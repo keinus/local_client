@@ -1,0 +1,536 @@
+# QS Test Spec v0.7 - Local RAG Electron
+
+- 기준일: 2026-04-01
+- 기준 구현: `local-rag-electron 0.2.2`
+- 기준 문서: `prd.md`
+- 목적: 현재 코드와 실제 실행 결과를 기준으로 회귀 범위를 다시 고정한다.
+
+## 1. 테스트 전략
+
+현재 저장소의 품질 기준은 아래 4층으로 본다.
+
+- 정적/모듈 검증
+  - 설정 검증, IPC 계약, 보안 플래그, context assembler, embedder
+- 로컬 smoke
+  - 문서/코드 인덱싱, KB reset, 하이브리드 검색, HTML URL 인입
+- Electron 실동작 검증
+  - 화면 진입, 채팅, 설정 저장, 스레드/지식 목록 반영
+- 외부 통합 검증
+  - Open WebUI 연동, 실제 upstream 모델 목록/채팅
+
+## 2. 2026-04-01 실행 기준선
+
+실행 완료:
+
+- `npm run smoke:provider:validate`
+- `npm run smoke:paths`
+- `npm run smoke:job-manager`
+- `npm run smoke:embedder-doc`
+- `npm run smoke:lancedb`
+- `npm run smoke:ipc-contract`
+- `npm run smoke:electron-security`
+- `npm run smoke:history`
+- `npm run smoke:config`
+- `npm run smoke:logger`
+- `npm run smoke:context`
+- `npm run smoke:knowledge-manage`
+- `npm run smoke:indexer`
+- `npm run smoke:kb-reset`
+- `npm run smoke:doc-atomic`
+- `npm run smoke:doc-reindex`
+- `npm run smoke:doc-hybrid`
+- `npm run smoke:doc-url-html`
+
+실행 메모:
+
+- `smoke:doc-url-html`은 샌드박스에서 `127.0.0.1` listen 제약 때문에 별도 재실행이 필요했다.
+- 기능 실패가 아니라 실행 환경 제약이었다.
+- `smoke:openwebui:e2e`는 `OPENWEBUI_TOKEN` 부재로 이번 기준선에서 제외했다.
+- Electron 앱은 실제로 기동했고 `Workspace`, `Knowledge`, `Operations`, `Admin` 4개 화면 캡처를 완료했다.
+- Electron 실기동 로그에서는 `better-sqlite3 ABI mismatch under Electron` 경고가 확인됐다.
+- 따라서 Node smoke 통과만으로 Electron 네이티브 경로 검증이 끝났다고 보면 안 된다.
+
+## 3. 자동화 커버리지 매핑
+
+### 3.1 Provider/API
+
+- `smoke:provider:validate`
+  - 요청 body validation
+  - metadata strip
+  - KB 선택 우선순위
+  - top-k clamp
+  - rate limiter
+
+- `smoke:provider`
+  - 비스트림 채팅
+  - 스트림 채팅
+  - invalid key
+  - `n > 1`
+  - content-part array
+  - invalid stop/max_tokens/temperature/top_p
+  - header KB not found
+
+### 3.2 Document KB
+
+- `smoke:lancedb`
+  - LanceDB dense 저장/검색
+
+- `smoke:doc-atomic`
+  - 취소 시 partial write 방지
+
+- `smoke:doc-reindex`
+  - 동일 source URI 재인입 시 교체 보장
+
+- `smoke:doc-hybrid`
+  - parent/child metadata
+  - dense + sparse + RRF
+  - json_only fallback
+
+- `smoke:doc-url-html`
+  - HTML URL title/body 추출
+  - script 제거
+
+### 3.3 Code KB
+
+- `smoke:indexer`
+  - 신규/변경/삭제/무변경/full reindex
+
+- `smoke:kb-reset`
+  - code/doc reset 후 재색인
+
+- `smoke:knowledge-manage`
+  - manual code CRUD
+  - indexed repo listing/remove
+  - manual entry 보존
+
+### 3.4 Shell/Runtime
+
+- `smoke:paths`
+  - data root 계산
+  - data layout 생성
+
+- `smoke:config`
+  - 설정 validation
+
+- `smoke:history`
+  - history JSON 저장
+
+- `smoke:logger`
+  - 회전 로그
+
+- `smoke:job-manager`
+  - job 상태/결과/history
+
+- `smoke:ipc-contract`
+  - preload invoke와 ipcMain handler 일치
+
+- `smoke:electron-security`
+  - Electron 보안 기본값
+
+- `smoke:context`
+  - context hit relevance filtering과 deterministic output
+
+## 4. 기능 시험 항목
+
+아래 TC는 자동화 여부와 무관하게 계속 유지해야 하는 시험 범위다.
+
+### QS-ELEC-001 Renderer 격리 확인
+
+- 목적: renderer에서 Node 직접 접근이 차단되는지 확인한다.
+- 절차:
+  1. 앱 실행
+  2. DevTools console에서 `typeof require`, `typeof process`, `window.require?.('fs')` 확인
+- 기대결과:
+  - direct Node API 접근이 불가하다.
+  - 앱 크래시가 없다.
+- 자동화 기준:
+  - `smoke:electron-security`
+
+### QS-ELEC-002 외부 링크 allowlist 확인
+
+- 목적: 허용 origin 외에는 외부 브라우저로 열리지 않음을 확인한다.
+- 절차:
+  1. `ALLOWED_EXTERNAL_ORIGINS` 미설정 상태에서 외부 링크 클릭
+  2. 허용 origin 설정 후 동일 링크 클릭
+- 기대결과:
+  - 미허용 origin은 열리지 않는다.
+  - 허용 origin만 `shell.openExternal`로 열린다.
+
+### QS-PATH-001 실행 모드별 데이터 루트 확인
+
+- 목적: `dirname(process.execPath)/data` 규칙이 실행 형태에 따라 일관되게 적용되는지 확인한다.
+- 절차:
+  1. Node smoke 스크립트 실행
+  2. `npm run start` 실행
+  3. 패키지 앱 실행
+- 기대결과:
+  - 규칙 자체는 동일하다.
+  - 실제 절대경로는 실행 바이너리에 따라 달라진다.
+- 자동화 기준:
+  - `smoke:paths`
+
+### QS-ELEC-003 Electron 네이티브 모듈 ABI 확인
+
+- 목적: Node smoke와 별개로 Electron 런타임에서 `better-sqlite3`가 실제 로드되는지 확인한다.
+- 절차:
+  1. `npm run start` 실행
+  2. 로그에서 `better-sqlite3 ABI mismatch under Electron` 여부 확인
+  3. 필요 시 `npm run rebuild:native` 후 재실행
+- 기대결과:
+  - 경고 없이 SQLite 경로가 활성화된다.
+  - 경고가 있으면 fallback 동작으로 분류하고 릴리스 블로커 여부를 판단한다.
+
+### QS-PROV-001 `/v1/models` fallback 응답
+
+- 목적: upstream 미설정 시 fallback 모델 목록을 반환하는지 확인한다.
+- 절차:
+  1. upstream base URL 미설정
+  2. `GET /v1/models` 호출
+- 기대결과:
+  - HTTP 200
+  - 최소 1개 모델
+  - 기본 모델 ID가 응답 data에 포함된다.
+
+### QS-PROV-002 비스트리밍 채팅
+
+- 목적: `chat.completion` 계약을 지키는지 확인한다.
+- 절차:
+  1. `stream=false` 요청
+- 기대결과:
+  - HTTP 200
+  - `object=chat.completion`
+  - `choices[0].message.role=assistant`
+- 자동화 기준:
+  - `smoke:provider`
+
+### QS-PROV-003 스트리밍 채팅
+
+- 목적: SSE chunk와 `[DONE]` 종료를 확인한다.
+- 절차:
+  1. `stream=true` 요청
+- 기대결과:
+  - HTTP 200
+  - `chat.completion.chunk` 이벤트가 1개 이상 온다.
+  - 마지막에 `[DONE]`이 온다.
+- 자동화 기준:
+  - `smoke:provider`
+
+### QS-PROV-004 요청 validation
+
+- 목적: 미지원 파라미터와 잘못된 타입을 거부하는지 확인한다.
+- 절차:
+  1. `n=2`
+  2. 잘못된 `stop`
+  3. `max_tokens=0`
+  4. `temperature=3`
+  5. `top_p=0`
+- 기대결과:
+  - 적절한 `400`과 오류 코드가 반환된다.
+- 자동화 기준:
+  - `smoke:provider`
+  - `smoke:provider:validate`
+
+### QS-PROV-005 KB 선택 우선순위
+
+- 목적: KB 선택이 header > body > default 순서로 적용되는지 확인한다.
+- 절차:
+  1. header와 body에 서로 다른 KB ID를 넣는다.
+  2. body만 넣는다.
+  3. 둘 다 빼고 default를 본다.
+- 기대결과:
+  - header가 최우선이다.
+  - 없으면 body, 그다음 default다.
+- 자동화 기준:
+  - `smoke:provider:validate`
+
+### QS-PROV-006 upstream 미설정 mock 응답
+
+- 목적: upstream 미설정 상태에서 앱이 죽지 않고 mock 응답을 반환하는지 확인한다.
+- 절차:
+  1. Admin에서 base URL 비움
+  2. Workspace에서 질문 전송
+- 기대결과:
+  - 채팅이 성공한다.
+  - mock 응답 문구가 저장된다.
+
+### QS-WORK-001 스레드 생성과 전환
+
+- 목적: 스레드 생성, 목록 갱신, 검색이 정상 동작하는지 확인한다.
+- 절차:
+  1. 새 대화 생성
+  2. 서로 다른 질문 2개 전송
+  3. 사이드바에서 스레드 검색/전환
+- 기대결과:
+  - 새 스레드가 목록 최상단에 보인다.
+  - 최근 메시지 preview가 표시된다.
+  - 전환 시 해당 스레드 메시지만 보인다.
+
+### QS-WORK-002 모델 목록 새로고침
+
+- 목적: Workspace 모델 목록이 applied config 기준으로 갱신되는지 확인한다.
+- 절차:
+  1. Admin 저장 후 앱 재시작
+  2. Workspace에서 모델 목록 새로고침
+- 기대결과:
+  - upstream 연결 시 원격 모델 목록이 나온다.
+  - 연결 실패 시 fallback 모델 정보로 내려간다.
+
+### QS-WORK-003 대화 압축 fallback
+
+- 목적: 긴 대화로 payload가 커질 때 요약 fallback이 동작하는지 확인한다.
+- 절차:
+  1. Provider body max를 낮춘 별도 테스트 설정 사용
+  2. 긴 대화를 누적한 뒤 새 질문 전송
+- 기대결과:
+  - 첫 시도 실패 후 이전 대화가 system summary로 압축된다.
+  - 최종 요청은 성공한다.
+- 현재 상태:
+  - 코드 구현은 존재하지만 전용 smoke는 아직 없다.
+
+### QS-WORK-004 현재 DOM에 없는 세션 제어 확인
+
+- 목적: Workspace에 `ragEnabled`, `docTopK`, `codeTopK`, `stream` 제어 UI가 실제로는 노출되지 않는다는 점을 회귀로 고정한다.
+- 절차:
+  1. Workspace 화면 확인
+- 기대결과:
+  - 모델 선택과 프롬프트 입력 외 별도 세션 제어 UI가 없다.
+
+### QS-DOC-001 텍스트 문서 즉시 추가
+
+- 목적: paste 문서가 즉시 수집되고 편집 가능 항목으로 보이는지 확인한다.
+- 절차:
+  1. Knowledge > 문서 추가 > Text
+  2. 제목/본문 저장
+- 기대결과:
+  - 목록에 새 문서가 보인다.
+  - 상세 화면에서 본문 직접 수정이 가능하다.
+
+### QS-DOC-002 파일 문서 재수집
+
+- 목적: file source가 수정 후 다시 읽혀 기존 내용이 교체되는지 확인한다.
+- 절차:
+  1. `.md` 또는 `.txt` 파일 수집
+  2. 파일 내용 수정
+  3. 상세 화면에서 원본 다시 수집
+- 기대결과:
+  - `source_uri`는 유지된다.
+  - 이전 내용이 남지 않는다.
+- 자동화 기준:
+  - `smoke:doc-reindex`
+
+### QS-DOC-003 URL HTML 수집
+
+- 목적: HTML URL을 차단하지 않고 제목/본문을 추출하는지 확인한다.
+- 절차:
+  1. HTML 페이지 URL 수집
+- 기대결과:
+  - `<title>`이 제목으로 사용된다.
+  - script/style 내용은 제거된다.
+  - 본문 텍스트가 chunk에 들어간다.
+- 자동화 기준:
+  - `smoke:doc-url-html`
+
+### QS-DOC-004 PDF URL 차단
+
+- 목적: PDF URL이 거부되는지 확인한다.
+- 절차:
+  1. `.pdf` URL 또는 `application/pdf` 응답 URL 수집
+- 기대결과:
+  - 즉시 실패한다.
+  - 인덱스가 오염되지 않는다.
+
+### QS-DOC-005 URL 제한값
+
+- 목적: redirect, connect timeout, read timeout, size limit이 적용되는지 확인한다.
+- 절차:
+  1. redirect 6회
+  2. 느린 connect/read
+  3. 20MB 초과 응답
+- 기대결과:
+  - 각 제한에 맞는 실패가 난다.
+  - partial row가 남지 않는다.
+
+### QS-DOC-006 취소 시 원자성
+
+- 목적: ingest 취소 시 `chunks.json`과 `parents.json`에 partial write가 남지 않는지 확인한다.
+- 절차:
+  1. 취소 가능한 긴 문서 ingest
+- 기대결과:
+  - child/parent row 수 모두 0이다.
+- 자동화 기준:
+  - `smoke:doc-atomic`
+
+### QS-DOC-007 하이브리드 검색과 parent 확장
+
+- 목적: dense+sparse+RRF와 parent context 확장을 확인한다.
+- 절차:
+  1. 긴 제목/섹션 문서 수집
+  2. keyword 질의 수행
+- 기대결과:
+  - sparse hit highlight가 생긴다.
+  - 최종 hit는 parent text를 포함한다.
+  - `matched_chunk_ids`가 채워진다.
+- 자동화 기준:
+  - `smoke:doc-hybrid`
+
+### QS-DOC-008 tags 스키마 회귀
+
+- 목적: 기존 LanceDB 테이블에 `tags` 필드가 없을 때 tagged row 추가가 깨지지 않도록 회귀를 추가한다.
+- 절차:
+  1. tags 없는 문서로 LanceDB table 생성
+  2. tags 있는 문서 추가
+- 기대결과:
+  - schema mismatch가 없어야 한다.
+- 현재 상태:
+  - 2026-04-01 Electron 실기동 중 실제 오류를 확인했다.
+  - 현재는 실패 가능성이 있는 known issue다.
+
+### QS-CODE-001 수동 코드 CRUD
+
+- 목적: manual snippet 저장/수정/삭제가 정상 동작하는지 확인한다.
+- 절차:
+  1. manual code 저장
+  2. 수정
+  3. 삭제
+- 기대결과:
+  - 목록과 상세가 일치한다.
+  - SQLite 사용 가능 시 검색 인덱스도 함께 반영된다.
+- 자동화 기준:
+  - `smoke:knowledge-manage`
+
+### QS-CODE-002 레포 증분 인덱싱
+
+- 목적: 신규/변경/삭제/무변경 카운트가 맞는지 확인한다.
+- 절차:
+  1. 파일 1개로 초기 인덱싱
+  2. 무변경 재실행
+  3. 수정
+  4. 파일 추가
+  5. 파일 삭제
+- 기대결과:
+  - `indexed_new`, `indexed_changed`, `deleted`, `unchanged`가 맞다.
+- 자동화 기준:
+  - `smoke:indexer`
+
+### QS-CODE-003 full reindex
+
+- 목적: full reindex가 기존 상태와 독립적으로 새 snapshot을 만드는지 확인한다.
+- 절차:
+  1. 증분 인덱싱 후 full reindex
+- 기대결과:
+  - 이전 stale row가 남지 않는다.
+- 자동화 기준:
+  - `smoke:indexer`
+
+### QS-CODE-004 repo 제거 시 manual 보존
+
+- 목적: indexed repo 제거가 manual snippet을 지우지 않는지 확인한다.
+- 절차:
+  1. manual code 저장
+  2. repo index 생성
+  3. repo 제거
+- 기대결과:
+  - manual entry는 남는다.
+  - indexed repo만 사라진다.
+- 자동화 기준:
+  - `smoke:knowledge-manage`
+
+### QS-CODE-005 검색 경로
+
+- 목적: SQLite가 있을 때 FTS/trigram, 없을 때 JSON fallback이 동작하는지 확인한다.
+- 절차:
+  1. Node smoke 환경에서 검색
+  2. Electron 런타임에서 검색
+  3. `better-sqlite3` 비활성 환경에서 검색
+- 기대결과:
+  - Node smoke에서는 `sqlite_index=true`가 나와야 한다.
+  - Electron 런타임에서는 ABI mismatch 여부를 별도로 확인해야 한다.
+  - 비정상 환경에서는 기능이 완전히 죽지 않고 fallback한다.
+
+### QS-OPS-001 Job 상태 조회와 취소
+
+- 목적: job 목록, 상태 이력, 취소 플로우를 확인한다.
+- 절차:
+  1. `job:start-*` IPC로 문서/코드 job 생성
+  2. Operations에서 필터/취소 사용
+- 기대결과:
+  - `queued -> ... -> completed|failed|canceled` 이력이 남는다.
+  - 취소 가능한 job은 canceled로 끝난다.
+
+### QS-OPS-002 stock UI job 부재
+
+- 목적: 현재 stock UI가 direct IPC만 사용한다는 사실을 회귀로 고정한다.
+- 절차:
+  1. Knowledge 화면에서 문서 추가, manual code 저장, repo 인덱싱 수행
+  2. Operations 화면 확인
+- 기대결과:
+  - 데이터는 반영되지만 job 목록이 자동으로 채워진다고 가정하면 안 된다.
+
+### QS-ADMIN-001 설정 저장과 restartRequired
+
+- 목적: 저장된 설정과 applied 설정이 분리되어 표시되는지 확인한다.
+- 절차:
+  1. Admin에서 base URL 또는 model 변경 후 저장
+- 기대결과:
+  - 저장은 즉시 된다.
+  - `pendingRestart`가 true가 된다.
+  - 재시작 전 채팅은 이전 applied 값을 계속 사용한다.
+
+### QS-ADMIN-002 토큰 저장과 적용 차이
+
+- 목적: 토큰 저장이 즉시 파일에는 반영되지만 chat path에는 재시작 후 반영된다는 점을 확인한다.
+- 절차:
+  1. token 저장
+  2. Admin 모델 동기화
+  3. 재시작 전후 채팅 비교
+- 기대결과:
+  - 모델 동기화는 즉시 될 수 있다.
+  - 채팅 applied token 상태는 재시작 후 true가 된다.
+
+### QS-ADMIN-003 UI 비노출 설정 확인
+
+- 목적: Provider host/port/body max/rate limit/profileId가 현재 Admin UI에 없음을 회귀로 고정한다.
+- 절차:
+  1. Admin 화면 확인
+- 기대결과:
+  - 위 5개 항목은 폼에 없다.
+  - 변경이 필요하면 config file 수동 편집이 필요하다.
+
+### QS-DATA-001 시크릿 저장 형식
+
+- 목적: provider key와 upstream token이 암호화 blob로 저장되는지 확인한다.
+- 절차:
+  1. 앱 실행 후 provider key 생성
+  2. token 저장
+  3. `data/secrets/*.bin` 확인
+- 기대결과:
+  - plain text가 아니라 `local_aes_gcm_v1` JSON blob가 기록된다.
+
+### QS-DATA-002 로그 회전
+
+- 목적: 로그가 최대 파일 수를 넘기지 않고 회전되는지 확인한다.
+- 절차:
+  1. 작은 rotateMaxBytes로 다량 로그 생성
+- 기대결과:
+  - `app.log`, `app.log.1`, `app.log.2`...만 남고 max를 넘는 파일은 없다.
+- 자동화 기준:
+  - `smoke:logger`
+
+### QS-HIST-001 히스토리 저장
+
+- 목적: thread별 메시지가 JSON에 저장되는지 확인한다.
+- 절차:
+  1. 질문/응답 2쌍 생성
+  2. `history:list`, `history:meta` 확인
+- 기대결과:
+  - `thread_id`, `role`, `content`, `created_at`, `metadata_json`이 저장된다.
+- 자동화 기준:
+  - `smoke:history`
+
+## 5. 종료 기준
+
+- P0/P1 결함 0건
+- 자동화 smoke 전체 통과
+- Electron 실기동 스모크 통과
+- Open WebUI 연동이 필요한 릴리스는 `smoke:openwebui:e2e` 추가 통과
+- Known issue로 남기는 항목은 문서와 릴리스 노트에 명시

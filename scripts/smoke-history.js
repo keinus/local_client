@@ -1,0 +1,64 @@
+/* eslint-disable no-console */
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createHistoryStore } = require('../src/historyStore');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-history-'));
+  fs.mkdirSync(path.join(dataRoot, 'logs'), { recursive: true });
+  fs.mkdirSync(path.join(dataRoot, 'secrets'), { recursive: true });
+  fs.mkdirSync(path.join(dataRoot, 'doc_kb'), { recursive: true });
+  fs.mkdirSync(path.join(dataRoot, 'code_kb'), { recursive: true });
+  fs.mkdirSync(path.join(dataRoot, 'models'), { recursive: true });
+
+  const store = createHistoryStore(dataRoot);
+
+  store.appendMessage({
+    threadId: '',
+    role: 'user',
+    content: 'hello',
+    model: 'm',
+    ragEnabled: true,
+    kbId: 'default',
+    codeKbId: 'default',
+    metadata: { req_id: 'r1' }
+  });
+  store.appendMessage({
+    threadId: 't2',
+    role: 'assistant',
+    content: 'world',
+    model: 'm',
+    ragEnabled: false,
+    kbId: 'k2',
+    codeKbId: 'c2',
+    metadata: { req_id: 'r2' }
+  });
+
+  const all = store.listRecentMessages('', 10);
+  assert(all.length >= 2, `expected >=2 messages got ${all.length}`);
+  assert(all.some((m) => m.thread_id === 'default'), 'default thread message missing');
+  assert(all.some((m) => m.thread_id === 't2'), 't2 thread message missing');
+
+  const byT2 = store.listRecentMessages('t2', 10);
+  assert(byT2.length === 1, `expected 1 t2 message got ${byT2.length}`);
+  assert(byT2[0].role === 'assistant', 't2 role mismatch');
+
+  const mode = store.getStoreMode();
+  const storePath = store.getStorePath();
+  assert(mode === 'json', `unexpected mode ${mode}`);
+  assert(typeof storePath === 'string' && storePath.length > 0, 'store path missing');
+
+  console.log(JSON.stringify({ ok: true, mode, storePath }));
+}
+
+try {
+  main();
+} catch (err) {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+}

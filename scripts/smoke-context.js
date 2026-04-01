@@ -1,0 +1,53 @@
+/* eslint-disable no-console */
+const { buildContextMessage } = require('../src/contextAssembler');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function run() {
+  const budgets = {
+    contextMaxCharsTotal: 24000,
+    contextDocsMaxChars: 14000,
+    contextCodeMaxChars: 10000
+  };
+
+  const docHitsA = [
+    { source_uri: 'b.txt', title: 'B', text: 'beta', score: 1 },
+    { source_uri: 'a.txt', title: 'A', text: 'alpha', score: 0.001 }
+  ];
+  const docHitsB = [...docHitsA].reverse();
+
+  const codeHitsA = [
+    { path: '/x/b.js', start_line: 2, end_line: 4, language: 'javascript', snippet: 'const b = 1;', score: 0.7 },
+    { path: '/x/a.js', start_line: 1, end_line: 3, language: 'javascript', snippet: 'const a = 1;', score: 0.001 }
+  ];
+  const codeHitsB = [...codeHitsA].reverse();
+
+  const out1 = buildContextMessage({ docHits: docHitsA, codeHits: codeHitsA, budgets });
+  const out2 = buildContextMessage({ docHits: docHitsB, codeHits: codeHitsB, budgets });
+  const out3 = buildContextMessage({
+    docHits: [{ source_uri: 'z.txt', title: 'Z', text: 'zeta', score: 0.001 }],
+    codeHits: [{ path: '/x/z.js', start_line: 1, end_line: 1, language: 'javascript', snippet: 'const z = 1;', score: 0.001 }],
+    budgets
+  });
+
+  assert(out1.role === 'system', 'role must be system');
+  assert(out1.content === out2.content, 'context output must be deterministic');
+  assert(out1.content.includes('[CONTEXT_DOCS]'), 'missing docs section');
+  assert(out1.content.includes('[CONTEXT_CODE]'), 'missing code section');
+  assert(out1.content.includes('source=b.txt'), 'top doc hit should remain');
+  assert(!out1.content.includes('source=a.txt'), 'low-score doc hit should be filtered');
+  assert(out1.content.includes('/x/b.js'), 'top code hit should remain');
+  assert(!out1.content.includes('/x/a.js'), 'low-score code hit should be filtered');
+  assert(out3 === null, 'context should be omitted when all hits fall below relevance threshold');
+
+  console.log(JSON.stringify({ ok: true, content_length: out1.content.length }));
+}
+
+try {
+  run();
+} catch (err) {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+}

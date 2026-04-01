@@ -1,0 +1,779 @@
+const http = require('node:http');
+const crypto = require('node:crypto');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
+const { kbExists } = require('./ragRetrievers');
+const { normalizeError } = require('./errors');
+const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
+
+function jsonError(res, status, message, code, type = 'invalid_request_error') {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(
+    JSON.stringify({
+      error: {
+        message,
+        type,
+        param: null,
+        code
+      }
+    })
+  );
+}
+
+function requestId() {
+  return crypto.randomUUID();
+}
+
+function extractTextContent(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('\n');
+}
+
+function parseJsonSafe(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(res, status, payload) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(payload));
+}
+
+function extractAssistantTextFromCompletionPayload(payload) {
+  const content = payload?.choices?.[0]?.message?.content;
+  return extractTextContent(content).trim();
+}
+
+function resolveKbSelection(reqHeaders, metadata, defaults) {
+  const headerKbId = String(reqHeaders?.['x-kb-id'] || '').trim();
+  const headerCodeKbId = String(reqHeaders?.['x-code-kb-id'] || '').trim();
+  const bodyKbId = String(metadata?.kb_id || '').trim();
+  const bodyCodeKbId = String(metadata?.code_kb_id || '').trim();
+  const selectedKbId = headerKbId || bodyKbId || String(defaults?.defaultKbId || 'default');
+  const selectedCodeKbId = headerCodeKbId || bodyCodeKbId || String(defaults?.defaultCodeKbId || 'default');
+  return {
+    selectedKbId,
+    selectedCodeKbId,
+    explicitDocKb: Boolean(headerKbId || bodyKbId),
+    explicitCodeKb: Boolean(headerCodeKbId || bodyCodeKbId)
+  };
+}
+
+function resolveTopK(ragMetadata, defaults) {
+  const docTopKRaw = Number(ragMetadata?.doc_top_k);
+  const codeTopKRaw = Number(ragMetadata?.code_top_k);
+  const docTopK =
+    Number.isFinite(docTopKRaw) && docTopKRaw > 0 ? docTopKRaw : Number((defaults && defaults.docTopKDefault) || 8);
+  const codeTopK =
+    Number.isFinite(codeTopKRaw) && codeTopKRaw > 0 ? codeTopKRaw : Number((defaults && defaults.codeTopKDefault) || 8);
+  return {
+    safeDocTopK: Math.max(1, Math.min(docTopK, 20)),
+    safeCodeTopK: Math.max(1, Math.min(codeTopK, 20))
+  };
+}
+
+function validateRequestBody(body) {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, status: 400, message: 'Invalid JSON body', code: 'invalid_json' };
+  }
+  if (typeof body.model !== 'string' || body.model.trim() === '') {
+    return { ok: false, status: 400, message: 'model is required', code: 'invalid_model' };
+  }
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    return { ok: false, status: 400, message: 'messages is required', code: 'invalid_messages' };
+  }
+  for (const msg of body.messages) {
+    if (!msg || !['system', 'user', 'assistant', 'tool'].includes(msg.role)) {
+      return { ok: false, status: 400, message: 'invalid role', code: 'invalid_role' };
+    }
+    if (typeof msg.content !== 'string' && !Array.isArray(msg.content)) {
+      return { ok: false, status: 400, message: 'invalid content', code: 'invalid_messages' };
+    }
+    if (Array.isArray(msg.content)) {
+      const valid = msg.content.every(
+        (part) => part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string'
+      );
+      if (!valid) {
+        return { ok: false, status: 400, message: 'invalid content-part array', code: 'invalid_messages' };
+      }
+    }
+  }
+  if (body.stream != null && typeof body.stream !== 'boolean') {
+    return { ok: false, status: 400, message: 'stream must be boolean', code: 'invalid_stream' };
+  }
+  if (body.n != null) {
+    const n = Number(body.n);
+    if (!Number.isInteger(n) || n <= 0) {
+      return { ok: false, status: 400, message: 'n must be positive integer', code: 'invalid_messages' };
+    }
+    if (n > 1) {
+      return { ok: false, status: 400, message: 'n>1 is not supported in MVP', code: 'unsupported_n' };
+    }
+  }
+  if (body.temperature != null && (typeof body.temperature !== 'number' || Number.isNaN(body.temperature))) {
+    return { ok: false, status: 400, message: 'temperature must be number', code: 'invalid_messages' };
+  }
+  if (body.temperature != null && (body.temperature < 0 || body.temperature > 2)) {
+    return { ok: false, status: 400, message: 'temperature out of range', code: 'invalid_messages' };
+  }
+  if (body.top_p != null && (typeof body.top_p !== 'number' || Number.isNaN(body.top_p))) {
+    return { ok: false, status: 400, message: 'top_p must be number', code: 'invalid_messages' };
+  }
+  if (body.top_p != null && (body.top_p <= 0 || body.top_p > 1)) {
+    return { ok: false, status: 400, message: 'top_p out of range', code: 'invalid_messages' };
+  }
+  if (body.max_tokens != null) {
+    const maxTokens = Number(body.max_tokens);
+    if (!Number.isInteger(maxTokens) || maxTokens <= 0) {
+      return { ok: false, status: 400, message: 'max_tokens must be positive integer', code: 'invalid_messages' };
+    }
+  }
+  if (body.stop != null) {
+    const isString = typeof body.stop === 'string';
+    const isStringArray = Array.isArray(body.stop) && body.stop.every((v) => typeof v === 'string');
+    if (!isString && !isStringArray) {
+      return { ok: false, status: 400, message: 'stop must be string|string[]', code: 'invalid_messages' };
+    }
+  }
+  const docTopKRaw = body?.metadata?.rag?.doc_top_k;
+  if (docTopKRaw != null) {
+    const docTopK = Number(docTopKRaw);
+    if (!Number.isInteger(docTopK) || docTopK <= 0) {
+      return { ok: false, status: 400, message: 'metadata.rag.doc_top_k must be positive integer', code: 'invalid_messages' };
+    }
+  }
+  const codeTopKRaw = body?.metadata?.rag?.code_top_k;
+  if (codeTopKRaw != null) {
+    const codeTopK = Number(codeTopKRaw);
+    if (!Number.isInteger(codeTopK) || codeTopK <= 0) {
+      return { ok: false, status: 400, message: 'metadata.rag.code_top_k must be positive integer', code: 'invalid_messages' };
+    }
+  }
+  return { ok: true };
+}
+
+function readBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject({ status: 413, message: 'Request entity too large', code: 'request_too_large' });
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(JSON.parse(raw));
+      } catch {
+        reject({ status: 400, message: 'Invalid JSON', code: 'invalid_json' });
+      }
+    });
+
+    req.on('error', (err) => reject({ status: 500, message: err.message, code: 'internal_error' }));
+  });
+}
+
+function writeSseHeaders(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive'
+  });
+}
+
+function createChunk(model, delta, finishReason = null) {
+  return {
+    id: `chatcmpl-${cryptoRandomId()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [
+      {
+        index: 0,
+        delta,
+        finish_reason: finishReason
+      }
+    ]
+  };
+}
+
+function cryptoRandomId() {
+  return Math.random().toString(16).slice(2) + Date.now().toString(16);
+}
+
+async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
+  if (!upstreamResp.body) {
+    throw new Error('upstream_stream_missing_body');
+  }
+  writeSseHeaders(res);
+  const reader = upstreamResp.body.getReader();
+  const decoder = new TextDecoder();
+  let doneSeen = false;
+  let carry = '';
+  let assistantText = '';
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    carry += decoder.decode(value, { stream: true });
+
+    let splitAt = carry.indexOf('\n\n');
+    while (splitAt >= 0) {
+      const frame = carry.slice(0, splitAt);
+      carry = carry.slice(splitAt + 2);
+      splitAt = carry.indexOf('\n\n');
+
+      if (!frame.trim()) continue;
+
+      const dataLines = frame
+        .split('\n')
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart());
+
+      if (dataLines.length > 0) {
+        const data = dataLines.join('\n');
+        if (data === '[DONE]') {
+          doneSeen = true;
+        } else {
+          const parsed = parseJsonSafe(data);
+          if (!parsed) {
+            throw new Error('invalid_upstream_sse_json');
+          }
+          const delta = parsed?.choices?.[0]?.delta?.content;
+          if (typeof delta === 'string') {
+            assistantText += delta;
+          }
+        }
+      }
+
+      const raw = `${frame}\n\n`;
+      res.write(raw);
+      onStreamEvent(raw);
+    }
+  }
+
+  const tail = carry.trim();
+  if (tail) {
+    onStreamEvent(`stream_tail=${tail}`);
+  }
+  if (!doneSeen) {
+    onStreamEvent('stream_truncated');
+  }
+  res.end();
+  return { doneSeen, assistantText: assistantText.trim() };
+}
+
+async function writeMockStream(res, model, answer, onStreamEvent) {
+  writeSseHeaders(res);
+  const chunks = [
+    createChunk(model, { role: 'assistant' }, null),
+    ...answer
+      .split(/(\s+)/)
+      .filter(Boolean)
+      .map((part) => createChunk(model, { content: part }, null)),
+    createChunk(model, {}, 'stop')
+  ];
+
+  for (const chunk of chunks) {
+    if (res.destroyed || res.writableEnded) {
+      onStreamEvent('mock_stream_client_disconnected');
+      return;
+    }
+    const line = `data: ${JSON.stringify(chunk)}\n\n`;
+    res.write(line);
+    onStreamEvent(line);
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+async function forwardNonStream(upstreamResp, res) {
+  const text = await upstreamResp.text();
+  res.writeHead(upstreamResp.status, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(text);
+  return {
+    status: upstreamResp.status,
+    payload: parseJsonSafe(text)
+  };
+}
+
+async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt }) {
+  const urls = buildChatCompletionUrls(baseUrl);
+  if (!urls.length) {
+    throw new Error('upstream_chat_url_missing');
+  }
+
+  let fallbackResp = null;
+  let fallbackUrl = '';
+  for (const url of urls) {
+    onAttempt?.(url);
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(upstreamBody),
+      signal
+    });
+
+    if (resp.ok) {
+      return { resp, url };
+    }
+
+    if (resp.status === 404 || resp.status === 405) {
+      fallbackResp = resp;
+      fallbackUrl = url;
+      continue;
+    }
+
+    return { resp, url };
+  }
+
+  if (fallbackResp) {
+    return { resp: fallbackResp, url: fallbackUrl };
+  }
+
+  throw new Error('upstream_chat_bad_response');
+}
+
+function buildUpstreamBody(body, ragEnabled, opts = {}) {
+  const forwarded = {
+    model: body.model,
+    messages: body.messages,
+    stream: Boolean(body.stream)
+  };
+
+  for (const key of ['temperature', 'top_p', 'max_tokens', 'stop']) {
+    if (body[key] != null) forwarded[key] = body[key];
+  }
+
+  if (!ragEnabled) {
+    return forwarded;
+  }
+
+  const selectedHits = selectContextHits({
+    docHits: opts.docHits || [],
+    codeHits: opts.codeHits || []
+  });
+  const contextMessage = buildContextMessage({
+    docHits: selectedHits.docHits,
+    codeHits: selectedHits.codeHits,
+    budgets: {
+      contextMaxCharsTotal: Number(opts.contextMaxCharsTotal || 24000),
+      contextDocsMaxChars: Number(opts.contextDocsMaxChars || 14000),
+      contextCodeMaxChars: Number(opts.contextCodeMaxChars || 10000)
+    }
+  });
+  forwarded.messages = injectAfterFirstSystem(forwarded.messages, contextMessage);
+  return forwarded;
+}
+
+function startRagWorker(workerData, onMessage, onError, onExit) {
+  const worker = new Worker(path.join(__dirname, 'workers', 'ragWorker.js'), { workerData });
+  worker.on('message', onMessage);
+  worker.on('error', onError);
+  worker.on('exit', onExit);
+  return worker;
+}
+
+function runRagWorkerOnce(workerData) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const worker = startRagWorker(
+      workerData,
+      (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'result' && !settled) {
+          settled = true;
+          resolve(msg.result || null);
+          return;
+        }
+        if (msg.type === 'error' && !settled) {
+          settled = true;
+          const e = normalizeError(msg.error, 'rag_worker_failed');
+          reject(new Error(`${e.code}:${e.message}`));
+        }
+      },
+      (err) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(err && err.message ? err.message : 'rag_worker_error'));
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('rag_worker_exited_without_result'));
+        }
+      }
+    );
+    void worker;
+  });
+}
+
+function createRateLimiter(maxPerMinute) {
+  const limit = Number(maxPerMinute || 0);
+  if (!Number.isFinite(limit) || limit <= 0) {
+    return {
+      allow: () => true
+    };
+  }
+  const windows = new Map();
+  return {
+    allow(key) {
+      const now = Date.now();
+      const windowStart = now - (now % 60000);
+      const k = String(key || 'default');
+      const current = windows.get(k);
+      if (!current || current.windowStart !== windowStart) {
+        windows.set(k, { windowStart, count: 1 });
+        return true;
+      }
+      if (current.count >= limit) {
+        return false;
+      }
+      current.count += 1;
+      return true;
+    }
+  };
+}
+
+function startProviderServer(options) {
+  const {
+    host,
+    port,
+    providerKey,
+    maxBodyBytes,
+    upstreamTimeoutMs,
+    rateLimitRpm,
+    upstreamBaseUrl,
+    upstreamToken,
+    ragEnabledDefault,
+    onLog,
+    historyStore,
+    ragBudgets,
+    ragDefaults,
+    dataRoot,
+    docStoreMode,
+    defaultKbId,
+    defaultCodeKbId,
+    defaultModelId
+  } = options;
+  const rateLimiter = createRateLimiter(rateLimitRpm);
+
+  const server = http.createServer(async (req, res) => {
+    const reqId = requestId();
+    res.setHeader('X-Request-Id', reqId);
+
+    if (req.method === 'GET' && req.url === '/v1/models') {
+      const auth = req.headers.authorization || '';
+      if (auth !== `Bearer ${providerKey}`) {
+        onLog(`req_id=${reqId} auth_failed`);
+        jsonError(res, 401, 'Invalid API key', 'invalid_api_key');
+        return;
+      }
+
+      if (!upstreamBaseUrl) {
+        writeJson(res, 200, modelCatalogPayload(fallbackModelCatalog(defaultModelId), defaultModelId));
+        return;
+      }
+
+      try {
+        const result = await fetchModelCatalog({
+          baseUrl: upstreamBaseUrl,
+          token: upstreamToken,
+          timeoutMs: upstreamTimeoutMs
+        });
+        writeJson(res, 200, modelCatalogPayload(result.models, defaultModelId));
+      } catch (err) {
+        onLog(`req_id=${reqId} models_error=${err.message}`);
+        if (String(err?.message || '') === 'upstream_timeout') {
+          jsonError(res, 504, 'Upstream timeout', 'upstream_timeout', 'api_error');
+          return;
+        }
+        jsonError(res, 502, 'Upstream error', 'upstream_bad_response', 'api_error');
+      }
+      return;
+    }
+
+    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+      jsonError(res, 404, 'Not found', 'not_found');
+      return;
+    }
+
+    const auth = req.headers.authorization || '';
+    if (auth !== `Bearer ${providerKey}`) {
+      onLog(`req_id=${reqId} auth_failed`);
+      jsonError(res, 401, 'Invalid API key', 'invalid_api_key');
+      return;
+    }
+
+    let body;
+    try {
+      body = await readBody(req, maxBodyBytes);
+    } catch (err) {
+      onLog(`req_id=${reqId} parse_error code=${err.code || 'internal_error'}`);
+      jsonError(res, err.status || 500, err.message || 'Internal error', err.code || 'internal_error');
+      return;
+    }
+
+    const validation = validateRequestBody(body);
+    if (!validation.ok) {
+      onLog(`req_id=${reqId} validation_error code=${validation.code}`);
+      jsonError(res, validation.status, validation.message, validation.code);
+      return;
+    }
+
+    const rateLimitKey = `${req.socket?.remoteAddress || 'local'}:${providerKey.slice(0, 8)}`;
+    if (!rateLimiter.allow(rateLimitKey)) {
+      onLog(`req_id=${reqId} rate_limited key=${rateLimitKey}`);
+      jsonError(res, 429, 'Rate limit exceeded', 'rate_limited');
+      return;
+    }
+
+    const { selectedKbId, selectedCodeKbId, explicitDocKb, explicitCodeKb } = resolveKbSelection(req.headers, body?.metadata, {
+      defaultKbId,
+      defaultCodeKbId
+    });
+    const threadId = String(body?.metadata?.thread_id || 'default').trim() || 'default';
+    const clientRequestId = String(body?.metadata?.client_request_id || '').trim().slice(0, 128);
+    const ragEnabled = body?.metadata?.rag?.enabled ?? ragEnabledDefault;
+    const { safeDocTopK, safeCodeTopK } = resolveTopK(body?.metadata?.rag, ragDefaults);
+    const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
+    const userText = extractTextContent(lastUserMessage?.content).trim();
+    const queryForRetrieval = userText;
+    let userStored = false;
+    const buildHistoryMetadata = (extra = {}) => ({
+      req_id: reqId,
+      ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+      ...extra
+    });
+    const appendUserHistory = (extra = {}) => {
+      if (userStored || !userText) return;
+      userStored = true;
+      historyStore?.appendMessage({
+        threadId,
+        role: 'user',
+        content: userText,
+        model: body.model,
+        ragEnabled,
+        kbId: selectedKbId,
+        codeKbId: selectedCodeKbId,
+        metadata: buildHistoryMetadata(extra)
+      });
+    };
+    if (explicitDocKb && !kbExists(dataRoot, selectedKbId, false)) {
+      jsonError(res, 404, `KB not found: ${selectedKbId}`, 'kb_not_found');
+      return;
+    }
+    if (explicitCodeKb && !kbExists(dataRoot, selectedCodeKbId, true)) {
+      jsonError(res, 404, `Code KB not found: ${selectedCodeKbId}`, 'kb_not_found');
+      return;
+    }
+    const ragResult = ragEnabled
+      ? await runRagWorkerOnce({
+          dataRoot,
+          selectedKbId,
+          selectedCodeKbId,
+          queryForRetrieval,
+          safeDocTopK,
+          safeCodeTopK,
+          docStoreMode,
+          messages: body.messages,
+          budgets: ragBudgets
+        })
+      : { docHits: [], codeHits: [], messages: body.messages };
+    const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
+    const codeHits = Array.isArray(ragResult?.codeHits) ? ragResult.codeHits : [];
+    const upstreamBody = {
+      ...buildUpstreamBody(body, false),
+      messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
+    };
+    const isStream = Boolean(body.stream);
+    onLog(
+      `req_id=${reqId} rag=${ragEnabled} stream=${isStream} kb_id=${selectedKbId || '-'} code_kb_id=${selectedCodeKbId || '-'} doc_top_k=${safeDocTopK} code_top_k=${safeCodeTopK}`
+    );
+
+    let abortReason = '';
+    try {
+      if (upstreamBaseUrl) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort('upstream_timeout'), upstreamTimeoutMs);
+        const abortByClient = () => {
+          if (!controller.signal.aborted) {
+            abortReason = 'client_disconnected';
+            controller.abort('client_disconnected');
+          }
+        };
+        req.on('aborted', abortByClient);
+        req.on('close', abortByClient);
+        res.on('close', () => {
+          if (!res.writableEnded) abortByClient();
+        });
+
+        let upstreamResp;
+        try {
+          const upstreamResult = await fetchUpstreamChatCompletion({
+            baseUrl: upstreamBaseUrl,
+            token: upstreamToken,
+            upstreamBody,
+            signal: controller.signal,
+            onAttempt: (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`)
+          });
+          upstreamResp = upstreamResult.resp;
+        } finally {
+          clearTimeout(timer);
+        }
+
+        if (!upstreamResp.ok) {
+          await forwardNonStream(upstreamResp, res);
+          return;
+        }
+
+        if (isStream) {
+          appendUserHistory({ streamed: true, source: 'upstream' });
+          const streamed = await relayUpstreamStream(upstreamResp, res, (line) => onLog(`req_id=${reqId} stream=${line}`));
+          if (streamed.assistantText) {
+            historyStore?.appendMessage({
+              threadId,
+              role: 'assistant',
+              content: streamed.assistantText,
+              model: body.model,
+              ragEnabled,
+              kbId: selectedKbId,
+              codeKbId: selectedCodeKbId,
+              metadata: buildHistoryMetadata({ streamed: true, source: 'upstream', done_seen: streamed.doneSeen })
+            });
+          }
+          return;
+        }
+
+        const forwarded = await forwardNonStream(upstreamResp, res);
+        const assistant = extractAssistantTextFromCompletionPayload(forwarded.payload);
+        if (forwarded.status >= 200 && forwarded.status < 300) {
+          appendUserHistory({ streamed: false, source: 'upstream' });
+          if (assistant) {
+            historyStore?.appendMessage({
+              threadId,
+              role: 'assistant',
+              content: assistant,
+              model: body.model,
+              ragEnabled,
+              kbId: selectedKbId,
+              codeKbId: selectedCodeKbId,
+              metadata: buildHistoryMetadata({ streamed: false, source: 'upstream' })
+            });
+          }
+        }
+        return;
+      }
+
+      const answer = 'MVP 로컬 응답입니다. 현재 upstream 미설정 상태입니다.';
+      if (isStream) {
+        appendUserHistory({ streamed: true, source: 'mock' });
+        await writeMockStream(res, body.model, answer, (line) => onLog(`req_id=${reqId} stream=${line}`));
+        historyStore?.appendMessage({
+          threadId,
+          role: 'assistant',
+          content: answer,
+          model: body.model,
+          ragEnabled,
+          kbId: selectedKbId,
+          codeKbId: selectedCodeKbId,
+          metadata: buildHistoryMetadata({ streamed: true, source: 'mock' })
+        });
+        return;
+      }
+
+      appendUserHistory({ streamed: false, source: 'mock' });
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          id: `chatcmpl-${cryptoRandomId()}`,
+          object: 'chat.completion',
+          created: Math.floor(Date.now() / 1000),
+          model: body.model,
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: answer },
+              finish_reason: 'stop'
+            }
+          ],
+          usage: {
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0
+          }
+        })
+      );
+      historyStore?.appendMessage({
+        threadId,
+        role: 'assistant',
+        content: answer,
+        model: body.model,
+        ragEnabled,
+        kbId: selectedKbId,
+        codeKbId: selectedCodeKbId,
+        metadata: buildHistoryMetadata({ streamed: false, source: 'mock' })
+      });
+    } catch (err) {
+      onLog(`req_id=${reqId} provider_error=${err.message}`);
+      if (err?.name === 'AbortError') {
+        const reason = String(err?.cause || '').trim() || String(err?.reason || '').trim() || '';
+        const normalized = reason ? reason : (String(err?.message || '').includes('client_disconnected') ? 'client_disconnected' : '');
+        const finalReason = abortReason || normalized;
+        if (finalReason === 'client_disconnected') {
+          onLog(`req_id=${reqId} client_disconnected`);
+          return;
+        }
+        if (!res.headersSent) {
+          jsonError(res, 504, 'Upstream timeout', 'upstream_timeout', 'api_error');
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
+      if (!res.headersSent) {
+        jsonError(res, 502, 'Upstream error', 'upstream_bad_response', 'api_error');
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    }
+  });
+
+  server.listen(port, host, () => {
+    onLog(`provider_listen ${host}:${port}`);
+  });
+
+  return server;
+}
+
+module.exports = {
+  startProviderServer,
+  __test: {
+    validateRequestBody,
+    buildUpstreamBody,
+    extractTextContent,
+    resolveKbSelection,
+    resolveTopK,
+    createRateLimiter
+  }
+};

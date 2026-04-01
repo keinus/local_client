@@ -1,0 +1,172 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const SECRET_SCHEME = 'local_aes_gcm_v1';
+const MASTER_KEY_FILENAME = 'local_secret_key.bin';
+
+function createProviderKey(dataRoot) {
+  const key = crypto.randomBytes(24).toString('hex');
+  saveSecret(dataRoot, 'provider_key.bin', key);
+  return key;
+}
+
+function loadOrCreateProviderKey(dataRoot) {
+  const secretPath = path.join(dataRoot, 'secrets', 'provider_key.bin');
+  if (!fs.existsSync(secretPath)) {
+    return createProviderKey(dataRoot);
+  }
+
+  try {
+    return loadSecret(dataRoot, 'provider_key.bin').trim();
+  } catch {
+    // Recoverable path: rotate key when legacy/corrupt blob is found.
+    return createProviderKey(dataRoot);
+  }
+}
+
+function safeProfileId(profileId) {
+  const id = String(profileId || 'default').trim().toLowerCase();
+  if (!id) return 'default';
+  return id.replace(/[^a-z0-9_-]/g, '_');
+}
+
+function tokenFilename(profileId) {
+  return `openwebui_token_${safeProfileId(profileId)}.bin`;
+}
+
+function saveOpenWebUiToken(dataRoot, profileId, token) {
+  saveSecret(dataRoot, tokenFilename(profileId), String(token || ''));
+}
+
+function loadOpenWebUiToken(dataRoot, profileId) {
+  const filename = tokenFilename(profileId);
+  const secretPath = path.join(dataRoot, 'secrets', filename);
+  if (!fs.existsSync(secretPath)) return '';
+  try {
+    return loadSecret(dataRoot, filename);
+  } catch {
+    // Do not fail app bootstrap when optional upstream token cannot be decrypted.
+    return '';
+  }
+}
+
+function hasOpenWebUiToken(dataRoot, profileId) {
+  const filename = tokenFilename(profileId);
+  const secretPath = path.join(dataRoot, 'secrets', filename);
+  return fs.existsSync(secretPath);
+}
+
+function loadSecret(dataRoot, filename) {
+  const secretPath = path.join(dataRoot, 'secrets', filename);
+  const raw = fs.readFileSync(secretPath, 'utf8');
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    // Legacy fallback (plain text); migrate eagerly to encrypted scheme.
+    saveSecret(dataRoot, filename, raw);
+    return raw;
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('invalid_secret_blob');
+  }
+
+  if (parsed.scheme === SECRET_SCHEME) {
+    return decryptSecret(dataRoot, parsed);
+  }
+
+  if (parsed.scheme === 'plain') {
+    const plain = String(parsed.value || '');
+    // Migrate legacy/plain blobs to encrypted local scheme on read.
+    saveSecret(dataRoot, filename, plain);
+    return plain;
+  }
+
+  if (parsed.scheme === 'dpapi' || parsed.scheme === 'dpapi_current_user' || parsed.scheme === 'dpapi_local_machine') {
+    throw new Error('legacy_secret_scheme_dpapi_unsupported');
+  }
+
+  throw new Error('unknown_secret_scheme');
+}
+
+function saveSecret(dataRoot, filename, plaintext) {
+  const secretPath = path.join(dataRoot, 'secrets', filename);
+  const payload = encryptSecret(dataRoot, String(plaintext || ''));
+  fs.writeFileSync(secretPath, JSON.stringify(payload), { encoding: 'utf8', mode: 0o600 });
+}
+
+function getMasterKeyPath(dataRoot) {
+  return path.join(dataRoot, 'secrets', MASTER_KEY_FILENAME);
+}
+
+function parseBase64(raw, label) {
+  const value = String(raw || '').trim();
+  if (!value) throw new Error(`invalid_secret_${label}`);
+  const buf = Buffer.from(value, 'base64');
+  if (!buf.length) throw new Error(`invalid_secret_${label}`);
+  return buf;
+}
+
+function createMasterKey() {
+  return crypto.randomBytes(32);
+}
+
+function loadOrCreateMasterKey(dataRoot) {
+  const keyPath = getMasterKeyPath(dataRoot);
+  if (fs.existsSync(keyPath)) {
+    try {
+      const key = parseBase64(fs.readFileSync(keyPath, 'utf8'), 'master_key');
+      if (key.length === 32) return key;
+    } catch {
+      // Fall through to key rotation.
+    }
+  }
+
+  const key = createMasterKey();
+  fs.writeFileSync(keyPath, key.toString('base64'), { encoding: 'utf8', mode: 0o600 });
+  return key;
+}
+
+function encryptSecret(dataRoot, plaintext) {
+  const key = loadOrCreateMasterKey(dataRoot);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const ciphertext = Buffer.concat([cipher.update(String(plaintext || ''), 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+
+  return {
+    scheme: SECRET_SCHEME,
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ciphertext: ciphertext.toString('base64')
+  };
+}
+
+function decryptSecret(dataRoot, payload) {
+  try {
+    const key = loadOrCreateMasterKey(dataRoot);
+    const iv = parseBase64(payload.iv, 'iv');
+    const tag = parseBase64(payload.tag, 'tag');
+    const ciphertext = parseBase64(payload.ciphertext, 'ciphertext');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return plaintext.toString('utf8');
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err || 'unknown');
+    throw new Error(`secret_decrypt_failed:${msg}`);
+  }
+}
+
+module.exports = {
+  loadOrCreateProviderKey,
+  loadOpenWebUiToken,
+  saveOpenWebUiToken,
+  hasOpenWebUiToken,
+  tokenFilename,
+  loadSecret,
+  saveSecret
+};
