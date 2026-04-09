@@ -1,9 +1,18 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function resolveDataRoot() {
-  const exeDir = path.dirname(process.execPath);
-  return path.join(exeDir, 'data');
+function resolvePortableBaseDir(options = {}) {
+  const env = options.env && typeof options.env === 'object' ? options.env : process.env;
+  const portableExeDir = String(env.PORTABLE_EXECUTABLE_DIR || '').trim();
+  if (portableExeDir) {
+    return portableExeDir;
+  }
+  const execPath = String(options.execPath || process.execPath || '');
+  return path.dirname(execPath);
+}
+
+function resolveDataRoot(options = {}) {
+  return path.join(resolvePortableBaseDir(options), 'data');
 }
 
 function assertInstallDirWritable(dataRoot) {

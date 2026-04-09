@@ -5,7 +5,7 @@ Electron 기반 로컬 RAG 클라이언트 + 로컬 OpenAI 호환 Provider MVP�
 기준 문서:
 - `prd.md`
 - `api-contract.md`
-- `MANUAL.md`
+- `manual.md`
 
 ## 핵심 기능
 
@@ -226,6 +226,6 @@ npm run dist:linux
 
 ## 참고 문서
 
-- 사용자 매뉴얼: `MANUAL.md`
+- 사용자 매뉴얼: `manual.md`
 - API 계약: `api-contract.md`
 - PRD: `prd.md`

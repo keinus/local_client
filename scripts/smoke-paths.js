@@ -13,6 +13,20 @@ function main() {
   const actual = resolveDataRoot();
   assert(actual === expected, `resolveDataRoot mismatch: ${actual} !== ${expected}`);
 
+  const portableDir = path.join(os.tmpdir(), 'portable-app-dir');
+  const portableActual = resolveDataRoot({
+    env: {
+      ...process.env,
+      PORTABLE_EXECUTABLE_DIR: portableDir
+    },
+    execPath: path.join(os.tmpdir(), 'ignored', 'LocalRag.exe')
+  });
+  const portableExpected = path.join(portableDir, 'data');
+  assert(
+    portableActual === portableExpected,
+    `portable resolveDataRoot mismatch: ${portableActual} !== ${portableExpected}`
+  );
+
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-paths-'));
   ensureDataLayout(tempRoot);
   const required = ['logs', 'secrets', 'doc_kb', 'code_kb', 'models'];
@@ -21,7 +35,7 @@ function main() {
   }
   assertInstallDirWritable(path.join(tempRoot, 'writable-check'));
 
-  console.log(JSON.stringify({ ok: true, dataRoot: actual }));
+  console.log(JSON.stringify({ ok: true, dataRoot: actual, portableDataRoot: portableActual }));
 }
 
 try {
