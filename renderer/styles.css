@@ -1375,78 +1375,181 @@ select:focus {
   color: #ffffff;
 }
 
-.knowledge-shell {
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes settle-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.knowledge-shell-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.knowledge-shell-head {
+  align-items: flex-start;
+}
+
+.knowledge-shell-actions {
+  justify-content: flex-end;
+}
+
+.knowledge-stage-body {
   display: grid;
   grid-template-columns: minmax(320px, 380px) minmax(0, 1fr);
   gap: 16px;
-  align-items: stretch;
   min-height: 0;
+  padding-top: 2px;
 }
 
 .knowledge-sidebar,
 .knowledge-detail {
   min-width: 0;
   min-height: 0;
-  overflow: auto;
   overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(95, 99, 104, 0.28) transparent;
 }
 
-.knowledge-side-stack,
-.knowledge-detail-stack {
-  display: grid;
-  gap: 16px;
+.knowledge-sidebar::-webkit-scrollbar,
+.knowledge-detail::-webkit-scrollbar,
+.knowledge-inline-result::-webkit-scrollbar {
+  width: 8px;
 }
 
-.knowledge-shell-panel {
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  min-height: 0;
-  overflow: hidden;
+.knowledge-sidebar::-webkit-scrollbar-thumb,
+.knowledge-detail::-webkit-scrollbar-thumb,
+.knowledge-inline-result::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(95, 99, 104, 0.22);
 }
 
-.knowledge-status-row {
+.knowledge-sidebar {
+  overflow: auto;
+  padding-right: 2px;
+}
+
+.knowledge-detail {
   display: grid;
-  grid-template-columns: minmax(220px, auto) minmax(0, 1fr);
-  gap: 12px;
-  align-items: start;
-  margin-bottom: 14px;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 14px;
+  overflow: auto;
+  padding-left: 2px;
+}
+
+.knowledge-column-stack,
+.knowledge-detail-host {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+.knowledge-rail-panel,
+.knowledge-collection,
+.knowledge-status-panel,
+.knowledge-editor-panel {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface-muted);
+  box-shadow: none;
+  animation: none;
+}
+
+.knowledge-status-panel {
+  display: grid;
+  gap: 10px;
+  background: var(--surface);
 }
 
 .knowledge-inline-result {
-  max-height: 84px;
+  max-height: 108px;
   overflow: auto;
 }
 
-.knowledge-compose-card,
-.knowledge-list-card {
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: 20px;
-  background: linear-gradient(180deg, #ffffff 0%, #fbfbfc 100%);
+.knowledge-section-head,
+.knowledge-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
 }
 
-.knowledge-item-list {
+.knowledge-section-head h3,
+.knowledge-editor-head h2 {
+  margin: 0;
+  letter-spacing: -0.03em;
+}
+
+.knowledge-section-head h3 {
+  font-size: 18px;
+}
+
+.knowledge-section-head.compact h3 {
+  font-size: 18px;
+}
+
+.knowledge-editor-head h2 {
+  font-size: 22px;
+  line-height: 1.25;
+}
+
+.knowledge-section-copy {
+  margin-top: 8px;
+}
+
+.knowledge-search-field {
+  margin-top: 14px;
+}
+
+.knowledge-record-list {
   display: grid;
   gap: 10px;
 }
 
-.knowledge-item-card {
+.knowledge-record {
   width: 100%;
   display: grid;
-  gap: 6px;
+  gap: 8px;
   padding: 12px;
   border-radius: 16px;
   border: 1px solid var(--line);
   background: var(--surface);
-  color: var(--text);
+  transition:
+    border-color 150ms ease,
+    background 150ms ease;
 }
 
-.knowledge-item-card.active {
-  border-color: #bfe6db;
+.knowledge-record:hover {
+  transform: none;
+  border-color: var(--line-strong);
+  background: var(--surface);
+}
+
+.knowledge-record.active {
+  border-color: #cbeee4;
   background: var(--accent-soft);
 }
 
-.knowledge-item-main {
+.knowledge-record-main {
   display: grid;
   gap: 6px;
   width: 100%;
@@ -1458,66 +1561,104 @@ select:focus {
   text-align: left;
 }
 
-.knowledge-item-main:hover {
+.knowledge-record-main:hover {
   transform: none;
 }
 
-.knowledge-item-main:focus-visible {
+.knowledge-record-main:focus-visible {
   outline: none;
   box-shadow: 0 0 0 3px rgba(16, 163, 127, 0.16);
   border-radius: 12px;
 }
 
-.knowledge-item-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
+.knowledge-record-kicker {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
-.knowledge-item-sub,
-.knowledge-item-meta,
-.knowledge-item-preview {
-  color: var(--text-soft);
+.knowledge-record-title {
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.knowledge-record-sub,
+.knowledge-record-meta,
+.knowledge-record-preview {
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
 }
 
-.knowledge-item-sub {
+.knowledge-record-sub,
+.knowledge-record-meta {
+  color: var(--text-soft);
+}
+
+.knowledge-record-sub {
   word-break: break-all;
 }
 
-.knowledge-item-preview {
+.knowledge-record-preview {
   color: var(--text);
 }
 
-.knowledge-item-actions {
+.knowledge-record-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 4px;
 }
 
-.knowledge-item-actions button {
+.knowledge-record-actions button {
   flex: 1 1 96px;
 }
 
-.knowledge-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.knowledge-meta-grid {
+.knowledge-fact-strip {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
+.knowledge-fact {
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.knowledge-fact span {
+  display: block;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.knowledge-fact strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+.knowledge-body-field textarea {
+  min-height: 280px;
+}
+
+.knowledge-detail-actions {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
 .knowledge-empty-state {
   display: grid;
+  align-content: center;
+  justify-items: start;
   gap: 8px;
+  min-height: 300px;
   padding: 28px;
   border: 1px dashed var(--line-strong);
   border-radius: 20px;
@@ -2086,13 +2227,25 @@ pre {
     grid-template-columns: 1fr;
   }
 
-  .knowledge-shell {
+  .knowledge-stage-body {
     grid-template-columns: 1fr;
-    grid-template-rows: minmax(260px, 36%) minmax(0, 1fr);
   }
 
-  .knowledge-status-row {
-    grid-template-columns: 1fr;
+  .knowledge-shell-actions {
+    justify-content: flex-start;
+  }
+
+  .knowledge-sidebar {
+    max-height: 38vh;
+    padding-right: 0;
+  }
+
+  .knowledge-detail {
+    padding-left: 0;
+  }
+
+  .knowledge-fact-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .model-meta-grid {
@@ -2170,12 +2323,17 @@ pre {
     grid-template-columns: 1fr;
   }
 
-  .knowledge-meta-grid {
+  .knowledge-shell-actions {
+    width: 100%;
+  }
+
+  .knowledge-fact-strip {
     grid-template-columns: 1fr;
   }
 
-  .knowledge-shell {
-    grid-template-rows: minmax(220px, 42%) minmax(0, 1fr);
+  .knowledge-record-actions button,
+  .knowledge-detail-actions button {
+    flex: 1 1 140px;
   }
 
   .model-meta-grid {
@@ -2226,8 +2384,29 @@ pre {
     max-width: 92%;
   }
 
-  .knowledge-shell {
-    grid-template-rows: minmax(200px, 40%) minmax(0, 1fr);
+  .knowledge-shell-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .knowledge-tab-switch {
+    width: 100%;
+  }
+
+  .knowledge-tab-switch button {
+    flex: 1 1 0;
+  }
+
+  .knowledge-rail-panel,
+  .knowledge-collection,
+  .knowledge-status-panel,
+  .knowledge-editor-panel {
+    border-radius: 16px;
+  }
+
+  .knowledge-empty-state {
+    min-height: 280px;
+    padding: 22px;
   }
 
   .knowledge-modal-backdrop {

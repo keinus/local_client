@@ -845,17 +845,6 @@ function renderSidebarSummary() {
   ].join('');
 }
 
-function renderKnowledgeHeroStats() {
-  const el = document.getElementById('knowledgeHeroStats');
-  if (!el) return;
-  const jobs = activeJobCount();
-  el.innerHTML = [
-    compactMetricHtml('문서 청크', formatNumber(totalKbChunks(state.kbStats?.doc)), '문서 KB 누적', ''),
-    compactMetricHtml('코드 청크', formatNumber(totalKbChunks(state.kbStats?.code)), '코드 KB 누적', ''),
-    compactMetricHtml('수집 상태', jobs ? `${jobs} active` : 'ready', jobs ? '작업 큐가 진행 중입니다.' : '즉시 인입 또는 Job 실행 가능', jobs ? 'warning' : 'good')
-  ].join('');
-}
-
 function renderOperationsHeroStats() {
   const el = document.getElementById('operationsHeroStats');
   if (!el) return;
@@ -971,36 +960,37 @@ function renderViews() {
       <div class="page-intro-copy">
         <p class="eyebrow">KNOWLEDGE</p>
         <h2>지식베이스 관리</h2>
+        <p>문서와 코드 자산을 추가하고, 필요한 항목을 선택해 수정하거나 재인덱싱합니다.</p>
       </div>
-      <div class="summary-grid compact-summary" id="knowledgeSummary"></div>
+      <div id="knowledgeSummary" class="summary-grid compact-summary"></div>
     </section>
 
     <section class="panel knowledge-shell-panel">
-      <div class="panel-head">
+      <div class="panel-head knowledge-shell-head">
         <div>
-          <p class="eyebrow">BROWSE</p>
-          <h2>목록과 상세 편집</h2>
-          <p class="panel-copy">이미 넣은 문서와 코드 항목을 먼저 보고, 필요한 경우 오른쪽에서 수정하거나 삭제합니다.</p>
+          <p class="eyebrow">LIBRARY</p>
+          <h2>선택하고 관리하기</h2>
+          <p class="panel-copy">왼쪽 목록에서 고르고, 오른쪽 작업 영역에서 수정하거나 삭제합니다.</p>
         </div>
-        <div class="toolbar wrap">
+        <div class="toolbar wrap knowledge-shell-actions">
           <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
           <button type="button" class="secondary" data-knowledge-open-modal="code">코드 추가</button>
-          <div class="segmented-control">
+          <div class="segmented-control knowledge-tab-switch">
             <button type="button" class="secondary" data-knowledge-tab="docs">문서</button>
             <button type="button" class="secondary" data-knowledge-tab="code">코드</button>
           </div>
         </div>
       </div>
-      <div class="knowledge-status-row">
-        <span id="ingestResultNotice" class="notice neutral">작업을 실행하면 결과가 여기에 표시됩니다.</span>
-        <pre id="ingestResult" class="compact-pre knowledge-inline-result">대기 중...</pre>
-      </div>
-      <div class="knowledge-shell">
-        <section class="knowledge-sidebar">
+      <div class="knowledge-stage-body">
+        <aside class="knowledge-sidebar">
           <div id="knowledgeSidebar"></div>
-        </section>
+        </aside>
         <section class="knowledge-detail">
-          <div id="knowledgeDetail"></div>
+          <div class="knowledge-status-panel">
+            <span id="ingestResultNotice" class="notice neutral">작업을 실행하면 결과가 여기에 표시됩니다.</span>
+            <pre id="ingestResult" class="compact-pre knowledge-inline-result">대기 중...</pre>
+          </div>
+          <div id="knowledgeDetail" class="knowledge-detail-host"></div>
         </section>
       </div>
     </section>
@@ -1252,7 +1242,7 @@ function updateView() {
   });
 
   renderMenu();
-  renderKnowledgeHeroStats();
+  renderKnowledgeSummary();
   renderKnowledgeWorkbench();
   renderKnowledgeModal();
   renderOperationsHeroStats();
@@ -1398,16 +1388,24 @@ function renderKnowledgeSummary() {
   const docSources = Array.isArray(state.docSources) ? state.docSources.length : 0;
   const manualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries.length : 0;
   const indexedRepos = Array.isArray(state.indexedRepos) ? state.indexedRepos.length : 0;
+  const docChunks = totalKbChunks(state.kbStats?.doc);
+  const codeChunks = totalKbChunks(state.kbStats?.code);
   const docMode = state.configSnapshot?.saved?.docIngest?.docStoreMode || '-';
-  const lanceName = state.status?.lanceStatus?.loadedName || 'not-loaded';
+  const lanceName = state.status?.lanceStatus?.loadedName || 'fallback';
+  const engineLabel = state.status?.lanceEnabled ? lanceName : docMode === 'json_only' ? 'json only' : 'fallback';
+  const activeJobs = activeJobCount();
 
   el.innerHTML = [
-    metricCardHtml('Docs', `${formatNumber(docSources)}개`, `${formatNumber(totalKbChunks(state.kbStats?.doc))} doc chunks`, ''),
-    metricCardHtml('Manual Code', `${formatNumber(manualEntries)}개`, `${formatNumber(totalKbChunks(state.kbStats?.code))} total code chunks`, ''),
-    metricCardHtml('Indexed Repos', `${formatNumber(indexedRepos)}개`, '레포 단위 재인덱싱/제거 가능', ''),
-    metricCardHtml('Doc Store Mode', docMode, state.status?.lanceEnabled ? `engine: ${lanceName}` : 'Lance 미활성 또는 fallback', docMode === 'json_only' ? 'warning' : ''),
+    metricCardHtml('Docs', `${formatNumber(docSources)}개`, `${formatNumber(docChunks)} doc chunks`, ''),
+    metricCardHtml('Manual Code', `${formatNumber(manualEntries)}개`, `${formatNumber(codeChunks)} code chunks`, ''),
+    metricCardHtml(
+      'Indexed Repos',
+      `${formatNumber(indexedRepos)}개`,
+      activeJobs ? `${formatNumber(activeJobs)} active jobs` : '레포 단위 재인덱싱/제거 가능',
+      activeJobs ? 'warning' : ''
+    ),
+    metricCardHtml('Doc Store Mode', docMode, `engine: ${engineLabel}`, docMode === 'json_only' ? 'warning' : '')
   ].join('');
-  renderKnowledgeHeroStats();
   renderSidebarSummary();
 }
 
@@ -1425,40 +1423,44 @@ function renderKnowledgeWorkbench() {
   if (state.knowledgeTab === 'docs') {
     const docs = filteredDocSources();
     const selected = selectedDocSource();
+    const totalDocs = Array.isArray(state.docSources) ? state.docSources.length : 0;
+    const docLibraryCopy = state.knowledgeDocSearch.trim()
+      ? `검색 결과 ${formatNumber(docs.length)}개 / 전체 ${formatNumber(totalDocs)}개`
+      : `전체 ${formatNumber(totalDocs)}개 문서 source · ${formatNumber(totalKbChunks(state.kbStats?.doc))}개 청크`;
     sidebar.innerHTML = `
-      <div class="knowledge-side-stack">
-        <label class="field">
-          <span>문서 검색</span>
-          <input id="knowledgeDocSearch" placeholder="제목, source, 태그 검색" value="${escAttr(state.knowledgeDocSearch)}" />
-        </label>
-
-        <section class="knowledge-list-card">
-          <div class="panel-head compact">
+      <div class="knowledge-column-stack">
+        <section class="knowledge-rail-panel">
+          <div class="panel-head compact knowledge-section-head">
             <div>
-              <p class="eyebrow">DOC LIST</p>
-              <h2>문서 목록</h2>
+              <p class="eyebrow">DOC SOURCES</p>
+              <h3>문서 라이브러리</h3>
             </div>
-            <span class="pill subtle">${esc(`${docs.length}건`)}</span>
+            <span class="pill subtle">${esc(`${docs.length}개`)}</span>
           </div>
-          <p class="panel-copy">목록 카드에서 바로 편집 또는 삭제를 시작할 수 있습니다.</p>
-          <div class="knowledge-item-list">
+          <p class="panel-copy knowledge-section-copy">${esc(docLibraryCopy)}</p>
+          <label class="field knowledge-search-field">
+            <span>문서 검색</span>
+            <input id="knowledgeDocSearch" placeholder="제목, source, 태그 검색" value="${escAttr(state.knowledgeDocSearch)}" />
+          </label>
+        </section>
+
+        <section class="knowledge-collection">
+          <div class="knowledge-record-list">
             ${
               docs.length
                 ? docs
                     .map((row) => {
                       const active = String(row.source_uri || '') === String(state.selectedDocSourceUri || '') ? 'active' : '';
                       return `
-                        <article class="knowledge-item-card ${active}">
-                          <button type="button" class="knowledge-item-main" data-doc-source-uri="${escAttr(row.source_uri)}">
-                            <span class="knowledge-item-top">
-                              <strong>${esc(row.title || row.source_uri)}</strong>
-                              <span class="pill subtle">${esc(docSourceTypeLabel(row.source_type))}</span>
-                            </span>
-                            <span class="knowledge-item-sub">${esc(row.source_uri)}</span>
-                            <span class="knowledge-item-meta">${esc(`${row.child_chunks || 0} chunks · ${safeDateLabel(row.updated_at)}`)}</span>
-                            <span class="knowledge-item-preview">${esc(row.preview_text || '미리보기 없음')}</span>
+                        <article class="knowledge-record ${active}">
+                          <button type="button" class="knowledge-record-main" data-doc-source-uri="${escAttr(row.source_uri)}">
+                            <span class="knowledge-record-kicker">${esc(docSourceTypeLabel(row.source_type))}</span>
+                            <strong class="knowledge-record-title">${esc(row.title || row.source_uri)}</strong>
+                            <span class="knowledge-record-sub">${esc(row.source_uri)}</span>
+                            <span class="knowledge-record-meta">${esc(`${row.child_chunks || 0} chunks · ${safeDateLabel(row.updated_at)}`)}</span>
+                            <span class="knowledge-record-preview">${esc(row.preview_text || '미리보기 없음')}</span>
                           </button>
-                          <div class="knowledge-item-actions">
+                          <div class="knowledge-record-actions">
                             <button type="button" class="secondary slim-btn" data-doc-edit="${escAttr(row.source_uri)}">편집</button>
                             <button type="button" class="danger slim-btn" data-doc-delete="${escAttr(row.source_uri)}">삭제</button>
                           </div>
@@ -1473,22 +1475,34 @@ function renderKnowledgeWorkbench() {
       </div>
     `;
 
-    document.querySelectorAll('[data-doc-compose-mode]').forEach((button) => {
-      const active = button.dataset.docComposeMode === state.docComposerMode;
-      button.classList.toggle('active', active);
-      button.classList.toggle('secondary', !active);
-    });
-
     detail.innerHTML = selected
       ? `
-          <div class="knowledge-detail-stack">
-            <div class="panel-head">
+          <article class="knowledge-editor-panel">
+            <div class="panel-head knowledge-editor-head">
               <div>
-                <p class="eyebrow">DETAIL</p>
+                <p class="eyebrow">DOC DETAIL</p>
                 <h2>${esc(selected.title || selected.source_uri)}</h2>
-                <p class="panel-copy">${esc(selected.content_editable ? '텍스트 문서는 제목, 태그, 본문을 바로 수정할 수 있습니다.' : '파일/URL 문서는 제목과 태그를 수정하고 원본 source에서 다시 수집할 수 있습니다.')}</p>
+                <p class="panel-copy knowledge-editor-copy">${esc(
+                  selected.content_editable
+                    ? '텍스트 문서는 제목, 태그, 본문을 바로 수정할 수 있습니다.'
+                    : '파일과 URL 문서는 제목과 태그를 수정하고, 원본 source에서 다시 수집할 수 있습니다.'
+                )}</p>
               </div>
               <span class="pill subtle">${esc(docSourceTypeLabel(selected.source_type))}</span>
+            </div>
+            <div class="knowledge-fact-strip">
+              <article class="knowledge-fact">
+                <span>Source</span>
+                <strong>${esc(selected.source_uri)}</strong>
+              </article>
+              <article class="knowledge-fact">
+                <span>Chunks</span>
+                <strong>${esc(`${selected.parent_chunks || 0} parent · ${selected.child_chunks || 0} child`)}</strong>
+              </article>
+              <article class="knowledge-fact">
+                <span>Updated</span>
+                <strong>${esc(safeDateLabel(selected.updated_at))}</strong>
+              </article>
             </div>
             <div class="field-grid two">
               <label class="field">
@@ -1504,15 +1518,11 @@ function renderKnowledgeWorkbench() {
                 <input id="docDetailSourceUri" value="${escAttr(selected.source_uri)}" readonly />
               </label>
             </div>
-            <div class="knowledge-meta-row">
-              <span class="pill subtle">${esc(`${selected.parent_chunks || 0} parent / ${selected.child_chunks || 0} child`)}</span>
-              <span class="pill subtle">수정 ${esc(safeDateLabel(selected.updated_at))}</span>
-            </div>
-            <label class="field">
+            <label class="field knowledge-body-field">
               <span>${selected.content_editable ? '문서 본문' : '문서 미리보기'}</span>
               <textarea id="docDetailContent" rows="16" ${selected.content_editable ? '' : 'readonly'}>${esc(selected.content || '')}</textarea>
             </label>
-            <div class="toolbar wrap">
+            <div class="toolbar wrap knowledge-detail-actions">
               <button type="button" data-doc-save="${escAttr(selected.source_uri)}">저장</button>
               ${
                 selected.refresh_supported
@@ -1521,13 +1531,16 @@ function renderKnowledgeWorkbench() {
               }
               <button type="button" class="danger" data-doc-delete="${escAttr(selected.source_uri)}">삭제</button>
             </div>
-          </div>
+          </article>
         `
       : `
           <div class="knowledge-empty-state">
-            <p class="eyebrow">DETAIL</p>
+            <p class="eyebrow">DOC DETAIL</p>
             <h2>문서를 선택하세요</h2>
-            <p class="panel-copy">왼쪽 목록에서 문서를 고르면 여기서 수정하거나 삭제할 수 있습니다.</p>
+            <p class="panel-copy">왼쪽 라이브러리에서 문서를 고르면 여기서 바로 수정하거나 삭제할 수 있습니다.</p>
+            <div class="toolbar wrap">
+              <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
+            </div>
           </div>
         `;
     return;
@@ -1539,24 +1552,42 @@ function renderKnowledgeWorkbench() {
   const selectedRepo = selectedIndexedRepo();
   const showManualDetail = state.selectedCodeKind !== 'repo' && selectedManual;
   const showRepoDetail = state.selectedCodeKind === 'repo' && selectedRepo;
+  const totalManualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries.length : 0;
+  const totalRepos = Array.isArray(state.indexedRepos) ? state.indexedRepos.length : 0;
+  const manualCopy = state.knowledgeCodeSearch.trim()
+    ? `검색 결과 ${formatNumber(manualEntries.length)}개 / 전체 ${formatNumber(totalManualEntries)}개`
+    : `전체 ${formatNumber(totalManualEntries)}개 수동 코드 항목`;
+  const repoCopy = state.knowledgeCodeSearch.trim()
+    ? `검색 결과 ${formatNumber(repos.length)}개 / 전체 ${formatNumber(totalRepos)}개`
+    : `전체 ${formatNumber(totalRepos)}개 레포 인덱스`;
 
   sidebar.innerHTML = `
-    <div class="knowledge-side-stack">
-      <label class="field">
-        <span>코드 검색</span>
-        <input id="knowledgeCodeSearch" placeholder="파일, 심볼, repo 검색" value="${escAttr(state.knowledgeCodeSearch)}" />
-      </label>
+    <div class="knowledge-column-stack">
+      <section class="knowledge-rail-panel">
+        <div class="panel-head compact knowledge-section-head">
+          <div>
+            <p class="eyebrow">CODE SOURCES</p>
+            <h3>코드 라이브러리</h3>
+          </div>
+          <span class="pill subtle">${esc(`${manualEntries.length + repos.length}개`)}</span>
+        </div>
+        <p class="panel-copy knowledge-section-copy">수동 코드와 레포 인덱스를 같은 검색 흐름으로 탐색하고, 오른쪽 작업면에서 각각 편집하거나 재인덱싱합니다.</p>
+        <label class="field knowledge-search-field">
+          <span>코드 검색</span>
+          <input id="knowledgeCodeSearch" placeholder="파일, 심볼, repo 검색" value="${escAttr(state.knowledgeCodeSearch)}" />
+        </label>
+      </section>
 
-      <section class="knowledge-list-card">
-        <div class="panel-head compact">
+      <section class="knowledge-collection">
+        <div class="panel-head compact knowledge-section-head">
           <div>
             <p class="eyebrow">MANUAL</p>
-            <h2>수동 코드</h2>
+            <h3>수동 코드</h3>
           </div>
-          <span class="pill subtle">${esc(`${manualEntries.length}건`)}</span>
+          <span class="pill subtle">${esc(`${manualEntries.length}개`)}</span>
         </div>
-        <p class="panel-copy">직접 저장한 코드 조각은 목록에서 바로 편집 또는 삭제할 수 있습니다.</p>
-        <div class="knowledge-item-list">
+        <p class="panel-copy knowledge-section-copy">${esc(manualCopy)}</p>
+        <div class="knowledge-record-list">
           ${
             manualEntries.length
               ? manualEntries
@@ -1566,16 +1597,14 @@ function renderKnowledgeWorkbench() {
                         ? 'active'
                         : '';
                     return `
-                      <article class="knowledge-item-card ${active}">
-                        <button type="button" class="knowledge-item-main" data-manual-code-entry="${escAttr(row.entry_id)}">
-                          <span class="knowledge-item-top">
-                            <strong>${esc(row.path)}</strong>
-                            <span class="pill subtle">${esc(row.language || 'text')}</span>
-                          </span>
-                          <span class="knowledge-item-meta">${esc(`${row.start_line}-${row.end_line} · ${safeDateLabel(row.updated_at)}`)}</span>
-                          <span class="knowledge-item-preview">${esc(row.preview_text || '미리보기 없음')}</span>
+                      <article class="knowledge-record ${active}">
+                        <button type="button" class="knowledge-record-main" data-manual-code-entry="${escAttr(row.entry_id)}">
+                          <span class="knowledge-record-kicker">${esc(row.language || 'text')}</span>
+                          <strong class="knowledge-record-title">${esc(row.path)}</strong>
+                          <span class="knowledge-record-meta">${esc(`${row.start_line}-${row.end_line} · ${safeDateLabel(row.updated_at)}`)}</span>
+                          <span class="knowledge-record-preview">${esc(row.preview_text || '미리보기 없음')}</span>
                         </button>
-                        <div class="knowledge-item-actions">
+                        <div class="knowledge-record-actions">
                           <button type="button" class="secondary slim-btn" data-code-edit="${escAttr(row.entry_id)}">편집</button>
                           <button type="button" class="danger slim-btn" data-code-delete="${escAttr(row.entry_id)}">삭제</button>
                         </div>
@@ -1588,16 +1617,16 @@ function renderKnowledgeWorkbench() {
         </div>
       </section>
 
-      <section class="knowledge-list-card">
-        <div class="panel-head compact">
+      <section class="knowledge-collection">
+        <div class="panel-head compact knowledge-section-head">
           <div>
             <p class="eyebrow">REPOS</p>
-            <h2>인덱싱된 레포</h2>
+            <h3>인덱싱된 레포</h3>
           </div>
-          <span class="pill subtle">${esc(`${repos.length}건`)}</span>
+          <span class="pill subtle">${esc(`${repos.length}개`)}</span>
         </div>
-        <p class="panel-copy">레포 인덱스는 카드에서 바로 관리 화면으로 열거나 제거할 수 있습니다.</p>
-        <div class="knowledge-item-list">
+        <p class="panel-copy knowledge-section-copy">${esc(repoCopy)}</p>
+        <div class="knowledge-record-list">
           ${
             repos.length
               ? repos
@@ -1607,16 +1636,14 @@ function renderKnowledgeWorkbench() {
                         ? 'active'
                         : '';
                     return `
-                      <article class="knowledge-item-card ${active}">
-                        <button type="button" class="knowledge-item-main" data-repo-root="${escAttr(row.repo_root)}">
-                          <span class="knowledge-item-top">
-                            <strong>${esc(row.repo_root)}</strong>
-                            <span class="pill subtle">${esc(`${row.file_count || 0} files`)}</span>
-                          </span>
-                          <span class="knowledge-item-meta">${esc(`${row.chunk_count || 0} chunks · ${safeDateLabel(row.updated_at)}`)}</span>
-                          <span class="knowledge-item-preview">${esc((row.sample_files || []).join(', ') || '샘플 파일 없음')}</span>
+                      <article class="knowledge-record ${active}">
+                        <button type="button" class="knowledge-record-main" data-repo-root="${escAttr(row.repo_root)}">
+                          <span class="knowledge-record-kicker">repo index</span>
+                          <strong class="knowledge-record-title">${esc(row.repo_root)}</strong>
+                          <span class="knowledge-record-meta">${esc(`${row.file_count || 0} files · ${row.chunk_count || 0} chunks · ${safeDateLabel(row.updated_at)}`)}</span>
+                          <span class="knowledge-record-preview">${esc((row.sample_files || []).join(', ') || '샘플 파일 없음')}</span>
                         </button>
-                        <div class="knowledge-item-actions">
+                        <div class="knowledge-record-actions">
                           <button type="button" class="secondary slim-btn" data-repo-manage="${escAttr(row.repo_root)}">관리</button>
                           <button type="button" class="danger slim-btn" data-repo-delete="${escAttr(row.repo_root)}">제거</button>
                         </div>
@@ -1631,22 +1658,30 @@ function renderKnowledgeWorkbench() {
     </div>
   `;
 
-  document.querySelectorAll('[data-code-compose-mode]').forEach((button) => {
-    const active = button.dataset.codeComposeMode === state.codeComposerMode;
-    button.classList.toggle('active', active);
-    button.classList.toggle('secondary', !active);
-  });
-
   if (showManualDetail) {
     detail.innerHTML = `
-      <div class="knowledge-detail-stack">
-        <div class="panel-head">
+      <article class="knowledge-editor-panel">
+        <div class="panel-head knowledge-editor-head">
           <div>
-            <p class="eyebrow">DETAIL</p>
-            <h2>수동 코드 편집</h2>
-            <p class="panel-copy">직접 저장한 코드는 여기서 수정하거나 삭제할 수 있습니다.</p>
+            <p class="eyebrow">MANUAL DETAIL</p>
+            <h2>${esc(showManualDetail.path || '수동 코드 편집')}</h2>
+            <p class="panel-copy knowledge-editor-copy">직접 저장한 스니펫을 수정하면 코드 KB에 즉시 반영됩니다.</p>
           </div>
           <span class="pill subtle">${esc(showManualDetail.language || 'text')}</span>
+        </div>
+        <div class="knowledge-fact-strip">
+          <article class="knowledge-fact">
+            <span>Language</span>
+            <strong>${esc(showManualDetail.language || 'text')}</strong>
+          </article>
+          <article class="knowledge-fact">
+            <span>Range</span>
+            <strong>${esc(`${showManualDetail.start_line}-${showManualDetail.end_line}`)}</strong>
+          </article>
+          <article class="knowledge-fact">
+            <span>Updated</span>
+            <strong>${esc(safeDateLabel(showManualDetail.updated_at))}</strong>
+          </article>
         </div>
         <div class="field-grid two">
           <label class="field">
@@ -1662,62 +1697,70 @@ function renderKnowledgeWorkbench() {
             <input id="codeDetailSymbols" value="${escAttr(showManualDetail.symbols)}" />
           </label>
         </div>
-        <div class="knowledge-meta-row">
-          <span class="pill subtle">${esc(`${showManualDetail.start_line}-${showManualDetail.end_line}`)}</span>
-          <span class="pill subtle">수정 ${esc(safeDateLabel(showManualDetail.updated_at))}</span>
-        </div>
-        <label class="field">
+        <label class="field knowledge-body-field">
           <span>코드 스니펫</span>
           <textarea id="codeDetailSnippet" rows="18">${esc(showManualDetail.snippet)}</textarea>
         </label>
-        <div class="toolbar wrap">
+        <div class="toolbar wrap knowledge-detail-actions">
           <button type="button" data-code-save="${escAttr(showManualDetail.entry_id)}">저장</button>
           <button type="button" class="danger" data-code-delete="${escAttr(showManualDetail.entry_id)}">삭제</button>
         </div>
-      </div>
+      </article>
     `;
     return;
   }
 
   if (showRepoDetail) {
     detail.innerHTML = `
-      <div class="knowledge-detail-stack">
-        <div class="panel-head">
+      <article class="knowledge-editor-panel">
+        <div class="panel-head knowledge-editor-head">
           <div>
-            <p class="eyebrow">DETAIL</p>
-            <h2>레포 인덱스 관리</h2>
-            <p class="panel-copy">레포 인덱스는 청크를 직접 수정하는 대신 재인덱싱하거나 제거합니다.</p>
+            <p class="eyebrow">REPO DETAIL</p>
+            <h2>${esc(showRepoDetail.repo_root)}</h2>
+            <p class="panel-copy knowledge-editor-copy">레포 인덱스는 청크를 직접 수정하는 대신 재인덱싱하거나 제거하는 방식으로 관리합니다.</p>
           </div>
           <span class="pill subtle">${esc(`${showRepoDetail.file_count || 0} files`)}</span>
+        </div>
+        <div class="knowledge-fact-strip">
+          <article class="knowledge-fact">
+            <span>Files</span>
+            <strong>${esc(formatNumber(showRepoDetail.file_count || 0))}</strong>
+          </article>
+          <article class="knowledge-fact">
+            <span>Chunks</span>
+            <strong>${esc(formatNumber(showRepoDetail.chunk_count || 0))}</strong>
+          </article>
+          <article class="knowledge-fact">
+            <span>Updated</span>
+            <strong>${esc(safeDateLabel(showRepoDetail.updated_at))}</strong>
+          </article>
         </div>
         <label class="field">
           <span>레포 루트</span>
           <input id="repoDetailRoot" value="${escAttr(showRepoDetail.repo_root)}" readonly />
         </label>
-        <div class="knowledge-meta-grid">
-          ${metricCardHtml('Files', formatNumber(showRepoDetail.file_count || 0), '인덱싱된 파일 수', '')}
-          ${metricCardHtml('Chunks', formatNumber(showRepoDetail.chunk_count || 0), '현재 저장된 청크', '')}
-          ${metricCardHtml('Updated', safeDateLabel(showRepoDetail.updated_at), '마지막 인덱싱 시각', '')}
-        </div>
-        <label class="field">
+        <label class="field knowledge-body-field">
           <span>샘플 파일</span>
           <textarea rows="10" readonly>${esc((showRepoDetail.sample_files || []).join('\n'))}</textarea>
         </label>
-        <div class="toolbar wrap">
+        <div class="toolbar wrap knowledge-detail-actions">
           <button type="button" data-repo-reindex-quick="${escAttr(showRepoDetail.repo_root)}">빠른 인덱싱</button>
           <button type="button" class="secondary" data-repo-reindex-full="${escAttr(showRepoDetail.repo_root)}">전체 재인덱싱</button>
           <button type="button" class="danger" data-repo-delete="${escAttr(showRepoDetail.repo_root)}">인덱스 제거</button>
         </div>
-      </div>
+      </article>
     `;
     return;
   }
 
   detail.innerHTML = `
     <div class="knowledge-empty-state">
-      <p class="eyebrow">DETAIL</p>
+      <p class="eyebrow">CODE DETAIL</p>
       <h2>코드 항목을 선택하세요</h2>
-      <p class="panel-copy">왼쪽에서 수동 코드나 레포 인덱스를 선택하면 여기서 관리할 수 있습니다.</p>
+      <p class="panel-copy">왼쪽 라이브러리에서 수동 코드나 레포 인덱스를 선택하면 여기서 관리할 수 있습니다.</p>
+      <div class="toolbar wrap">
+        <button type="button" data-knowledge-open-modal="code">코드 추가</button>
+      </div>
     </div>
   `;
 }
