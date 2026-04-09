@@ -11,7 +11,7 @@
     "postinstall": "npm run rebuild:native",
     "rebuild:native": "node scripts/rebuild-native.js",
     "dist:win": "electron-builder --win",
-    "dist:win:portable": "electron-builder --win portable -c build/portable-only.json",
+    "dist:win:portable": "electron-builder --win portable",
     "dist:linux": "electron-builder --linux",
     "smoke:provider": "node scripts/smoke-provider.js",
     "smoke:openwebui:e2e": "node scripts/smoke-openwebui-e2e.js",
@@ -83,13 +83,16 @@
         "nsis",
         "portable"
       ],
-      "signAndEditExecutable": false,
-      "artifactName": "${productName}-${version}-${arch}.${ext}"
+      "signAndEditExecutable": false
     },
     "nsis": {
+      "artifactName": "${productName}-${version}-${arch}-setup.${ext}",
       "perMachine": false,
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
+    },
+    "portable": {
+      "artifactName": "${productName}-${version}-${arch}-portable.${ext}"
     }
   }
 }

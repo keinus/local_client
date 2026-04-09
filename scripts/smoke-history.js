@@ -48,12 +48,25 @@ function main() {
   assert(byT2.length === 1, `expected 1 t2 message got ${byT2.length}`);
   assert(byT2[0].role === 'assistant', 't2 role mismatch');
 
+  const activeThreadId = store.setActiveThread({
+    threadId: 't3',
+    model: 'm3',
+    ragEnabled: true,
+    kbId: 'default',
+    codeKbId: 'default'
+  });
+  assert(activeThreadId === 't3', `unexpected active thread ${activeThreadId}`);
+  assert(store.getLastActiveThreadId() === 't3', 'last active thread mismatch');
+
+  const threads = store.listThreads();
+  assert(threads.some((row) => row.thread_id === 't3'), 'empty t3 thread missing');
+
   const mode = store.getStoreMode();
   const storePath = store.getStorePath();
   assert(mode === 'json', `unexpected mode ${mode}`);
   assert(typeof storePath === 'string' && storePath.length > 0, 'store path missing');
 
-  console.log(JSON.stringify({ ok: true, mode, storePath }));
+  console.log(JSON.stringify({ ok: true, mode, storePath, threadCount: threads.length }));
 }
 
 try {

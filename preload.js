@@ -7,6 +7,8 @@ contextBridge.exposeInMainWorld('appApi', {
   testChat: (payload) => ipcRenderer.invoke('provider:test-chat', payload),
   listProviderModels: (payload) => ipcRenderer.invoke('provider:list-models', payload),
   listHistory: (params) => ipcRenderer.invoke('history:list', params),
+  listHistoryThreads: () => ipcRenderer.invoke('history:list-threads'),
+  setActiveHistoryThread: (payload) => ipcRenderer.invoke('history:set-active-thread', payload),
   historyMeta: () => ipcRenderer.invoke('history:meta'),
   addDocChunk: (payload) => ipcRenderer.invoke('kb:add-doc', payload),
   addCodeChunk: (payload) => ipcRenderer.invoke('kb:add-code', payload),

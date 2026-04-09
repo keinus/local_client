@@ -13,17 +13,25 @@ function historyPath(dataRoot) {
 function createHistoryStore(dataRoot) {
   const filePath = historyPath(dataRoot);
 
+  function normalizeState(raw) {
+    const parsed = raw && typeof raw === 'object' ? raw : {};
+    const threads = parsed.threads && typeof parsed.threads === 'object' && !Array.isArray(parsed.threads) ? parsed.threads : {};
+    const ui = parsed.ui && typeof parsed.ui === 'object' && !Array.isArray(parsed.ui) ? parsed.ui : {};
+    return {
+      threads,
+      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
+      ui
+    };
+  }
+
   function readState() {
     if (!fs.existsSync(filePath)) {
-      return { threads: {}, messages: [] };
+      return normalizeState(null);
     }
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-      return parsed && typeof parsed === 'object'
-        ? { threads: parsed.threads || {}, messages: Array.isArray(parsed.messages) ? parsed.messages : [] }
-        : { threads: {}, messages: [] };
+      return normalizeState(JSON.parse(fs.readFileSync(filePath, 'utf8')));
     } catch {
-      return { threads: {}, messages: [] };
+      return normalizeState(null);
     }
   }
 
@@ -34,8 +42,18 @@ function createHistoryStore(dataRoot) {
     fs.renameSync(tmp, filePath);
   }
 
+  function applyThreadMetadata(row, model, ragEnabled, kbId = '', codeKbId = '') {
+    if (model) row.model_id = model;
+    if (ragEnabled != null) row.rag_enabled = Boolean(ragEnabled);
+    if (kbId) row.kb_id = kbId;
+    if (codeKbId) row.code_kb_id = codeKbId;
+    return row;
+  }
+
   function ensureThread(state, threadId, model, ragEnabled, kbId = '', codeKbId = '') {
-    if (state.threads[threadId]) return state.threads[threadId];
+    if (state.threads[threadId]) {
+      return applyThreadMetadata(state.threads[threadId], model, ragEnabled, kbId, codeKbId);
+    }
     const row = {
       thread_id: threadId,
       title: '',
@@ -46,7 +64,7 @@ function createHistoryStore(dataRoot) {
       created_at: nowMs(),
       updated_at: nowMs()
     };
-    state.threads[threadId] = row;
+    state.threads[threadId] = applyThreadMetadata(row, model, ragEnabled, kbId, codeKbId);
     return row;
   }
 
@@ -68,6 +86,15 @@ function createHistoryStore(dataRoot) {
     writeState(state);
   }
 
+  function setActiveThread({ threadId, model, ragEnabled, kbId, codeKbId }) {
+    const normalizedThreadId = String(threadId || 'default').trim() || 'default';
+    const state = readState();
+    ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId, codeKbId);
+    state.ui.last_active_thread_id = normalizedThreadId;
+    writeState(state);
+    return normalizedThreadId;
+  }
+
   function listRecentMessages(threadId, limit = 50) {
     const state = readState();
     return state.messages
@@ -81,6 +108,18 @@ function createHistoryStore(dataRoot) {
       }));
   }
 
+  function listThreads() {
+    const state = readState();
+    return Object.values(state.threads)
+      .sort((a, b) => Number(b?.updated_at || 0) - Number(a?.updated_at || 0))
+      .map((row) => ({ ...row }));
+  }
+
+  function getLastActiveThreadId() {
+    const state = readState();
+    return String(state.ui?.last_active_thread_id || '').trim();
+  }
+
   function getStorePath() {
     return filePath;
   }
@@ -91,7 +130,10 @@ function createHistoryStore(dataRoot) {
 
   return {
     appendMessage,
+    setActiveThread,
     listRecentMessages,
+    listThreads,
+    getLastActiveThreadId,
     getStorePath,
     getStoreMode
   };

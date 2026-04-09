@@ -145,8 +145,9 @@ npm run dist:win
 npm run dist:win:portable
 ```
 
-- 내부적으로 `build/portable-only.json`을 사용해 `win.target=portable`만 강제합니다.
-- WSL/Linux 환경에서 Windows 타깃을 빌드할 때는 환경에 따라 `wine` 요구가 발생할 수 있으므로, 가능하면 Windows 네이티브 환경에서 실행을 권장합니다.
+- `package.json`의 기존 `build` 설정을 그대로 유지한 채 `portable` 타깃만 선택합니다.
+- WSL/Linux 환경에서는 설치형(NSIS) 빌드에 `wine`이 필요할 수 있습니다.
+- portable 전용 빌드는 WSL/Linux에서도 동작할 수 있지만, 네이티브 의존성 다운로드가 가능해야 합니다.
 
 Linux 빌드:
 
@@ -155,8 +156,8 @@ npm run dist:linux
 ```
 
 출력물:
-- `dist/*.exe` (NSIS 설치 프로그램, `dist:win` 실행 시)
-- `dist/*.exe` (portable, `dist:win` 또는 `dist:win:portable` 실행 시)
+- `dist/*-setup.exe` (NSIS 설치 프로그램, `dist:win` 실행 시)
+- `dist/*-portable.exe` (portable, `dist:win` 또는 `dist:win:portable` 실행 시)
 - `dist/win-unpacked/` (언팩 실행 이미지)
 
 포함/패키징 정책:

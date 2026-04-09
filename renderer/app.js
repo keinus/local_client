@@ -68,6 +68,7 @@ const state = {
   configSnapshot: null,
   tokenMeta: null,
   chatInitialized: false,
+  historyInitialized: false,
   threadQuery: '',
   jobFilter: 'all',
   knowledgeTab: 'docs',
@@ -106,6 +107,28 @@ function saveStoredActiveThreadId(threadId) {
   } catch {
     // Best-effort UI preference only.
   }
+}
+
+async function persistActiveThreadId(threadId) {
+  const value = String(threadId || '').trim() || 'default';
+  saveStoredActiveThreadId(value);
+  if (typeof window.appApi?.setActiveHistoryThread !== 'function') return value;
+  try {
+    await window.appApi.setActiveHistoryThread({
+      threadId: value,
+      model: state.model,
+      ragEnabled: state.ragEnabled,
+      kbId: 'default',
+      codeKbId: 'default'
+    });
+    state.historyMeta = {
+      ...(state.historyMeta || {}),
+      lastActiveThreadId: value
+    };
+  } catch {
+    // Best-effort persistence. localStorage fallback remains available.
+  }
+  return value;
 }
 
 function esc(value) {
@@ -1230,20 +1253,33 @@ function updateView() {
   renderOperationsHeroStats();
 }
 
-function getThreadGroups(messages) {
+function getThreadGroups(messages, threadRows = []) {
   const byThread = new Map();
-  for (const msg of messages) {
-    const threadId = String(msg.thread_id || 'default');
-    if (!byThread.has(threadId)) byThread.set(threadId, []);
-    byThread.get(threadId).push(msg);
+  for (const row of Array.isArray(threadRows) ? threadRows : []) {
+    const threadId = String(row?.thread_id || '').trim();
+    if (!threadId) continue;
+    byThread.set(threadId, {
+      messages: [],
+      updatedAt: Number(row?.updated_at || 0)
+    });
   }
 
-  const groups = Array.from(byThread.entries()).map(([threadId, msgs]) => {
-    const sorted = [...msgs].sort((a, b) => a.created_at - b.created_at);
+  for (const msg of messages) {
+    const threadId = String(msg.thread_id || 'default');
+    if (!byThread.has(threadId)) {
+      byThread.set(threadId, { messages: [], updatedAt: 0 });
+    }
+    const bucket = byThread.get(threadId);
+    bucket.messages.push(msg);
+    bucket.updatedAt = Math.max(bucket.updatedAt, Number(msg?.created_at || 0));
+  }
+
+  const groups = Array.from(byThread.entries()).map(([threadId, bucket]) => {
+    const sorted = [...(bucket?.messages || [])].sort((a, b) => a.created_at - b.created_at);
     return {
       threadId,
       messages: sorted,
-      updatedAt: sorted[sorted.length - 1]?.created_at || 0
+      updatedAt: Math.max(Number(bucket?.updatedAt || 0), Number(sorted[sorted.length - 1]?.created_at || 0))
     };
   });
 
@@ -1251,16 +1287,16 @@ function getThreadGroups(messages) {
   return groups;
 }
 
-function resolveActiveThreadId(groups) {
+function resolveActiveThreadId(groups, preferredThreadId = '') {
   const rows = Array.isArray(groups) ? groups : [];
+  const preferredId = String(preferredThreadId || '').trim();
+  if (preferredId && rows.some((row) => row.threadId === preferredId)) {
+    return preferredId;
+  }
+
   const currentId = String(state.threadId || '').trim();
   if (currentId && rows.some((row) => row.threadId === currentId)) {
     return currentId;
-  }
-
-  const storedId = loadStoredActiveThreadId();
-  if (storedId && rows.some((row) => row.threadId === storedId)) {
-    return storedId;
   }
 
   return rows[0]?.threadId || currentId || 'default';
@@ -2195,16 +2231,21 @@ async function refreshTokenMeta() {
 }
 
 async function refreshHistory(options = {}) {
-  const [all, meta] = await Promise.all([
+  const [all, threads, meta] = await Promise.all([
     window.appApi.listHistory({ limit: 300 }),
+    typeof window.appApi.listHistoryThreads === 'function' ? window.appApi.listHistoryThreads() : [],
     window.appApi.historyMeta()
   ]);
   state.historyMeta = meta;
 
-  const groups = getThreadGroups(all || []);
+  const groups = getThreadGroups(all || [], threads || []);
+  const preferredThreadId = state.historyInitialized
+    ? String(options.preferredThreadId || '').trim()
+    : String(options.preferredThreadId || meta?.lastActiveThreadId || loadStoredActiveThreadId()).trim();
   state.threads = groups;
-  state.threadId = resolveActiveThreadId(groups);
-  saveStoredActiveThreadId(state.threadId);
+  state.threadId = resolveActiveThreadId(groups, preferredThreadId);
+  state.historyInitialized = true;
+  await persistActiveThreadId(state.threadId);
   const current = groups.find((row) => row.threadId === state.threadId);
   state.messages = current ? current.messages : [];
 
@@ -2369,9 +2410,8 @@ function bindEvents() {
     button.addEventListener('click', () => setView(button.dataset.quickView));
   });
 
-  document.getElementById('newThreadBtn').addEventListener('click', () => {
+  document.getElementById('newThreadBtn').addEventListener('click', async () => {
     state.threadId = `thread-${Date.now()}`;
-    saveStoredActiveThreadId(state.threadId);
     state.messages = [];
     clearPendingStream();
     renderThreadList();
@@ -2379,13 +2419,13 @@ function bindEvents() {
     renderWorkspaceHeroStats();
     renderTopContext();
     showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
+    await persistActiveThreadId(state.threadId);
   });
 
-  document.getElementById('threadList').addEventListener('click', (event) => {
+  document.getElementById('threadList').addEventListener('click', async (event) => {
     const button = event.target.closest('[data-thread-id]');
     if (!button) return;
     state.threadId = button.dataset.threadId;
-    saveStoredActiveThreadId(state.threadId);
     const current = state.threads.find((row) => row.threadId === state.threadId);
     state.messages = current ? current.messages : [];
     clearPendingStream();
@@ -2393,6 +2433,7 @@ function bindEvents() {
     renderMessages({ forceScrollToBottom: true });
     renderWorkspaceHeroStats();
     renderTopContext();
+    await persistActiveThreadId(state.threadId);
   });
   document.getElementById('threadSearch').addEventListener('input', (event) => {
     state.threadQuery = event.target.value || '';
@@ -2762,8 +2803,6 @@ async function bootstrap() {
   } catch {
     // Allow renderer to bootstrap with hardcoded defaults if config IPC is unavailable.
   }
-
-  state.threadId = loadStoredActiveThreadId() || state.threadId;
 
   renderViews();
   updateView();

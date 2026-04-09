@@ -382,8 +382,29 @@ function registerIpc({
     return historyStore.listRecentMessages(threadId, limit);
   });
 
+  ipcMain.handle('history:list-threads', async () => {
+    return historyStore.listThreads();
+  });
+
+  ipcMain.handle('history:set-active-thread', async (_event, payload) => {
+    const p = asObject(payload);
+    return {
+      threadId: historyStore.setActiveThread({
+        threadId: asString(p, 'threadId', 'default', 256),
+        model: asString(p, 'model', 'local-mvp-model', 256),
+        ragEnabled: Object.prototype.hasOwnProperty.call(p, 'ragEnabled') ? Boolean(p.ragEnabled) : true,
+        kbId: asString(p, 'kbId', '', 128),
+        codeKbId: asString(p, 'codeKbId', '', 128)
+      })
+    };
+  });
+
   ipcMain.handle('history:meta', async () => {
-    return { path: historyStore.getStorePath(), mode: historyStore.getStoreMode() };
+    return {
+      path: historyStore.getStorePath(),
+      mode: historyStore.getStoreMode(),
+      lastActiveThreadId: historyStore.getLastActiveThreadId()
+    };
   });
 
   ipcMain.handle('kb:add-doc', async (_event, payload) => {
