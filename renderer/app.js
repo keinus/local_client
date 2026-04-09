@@ -35,6 +35,12 @@ const CHAT_HISTORY_COMPACTION = Object.freeze({
 });
 
 const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
+const SESSION_PRESET_LABELS = Object.freeze({
+  balanced: 'Balanced',
+  docs: 'Docs',
+  code: 'Code',
+  fast: 'Fast'
+});
 
 const state = {
   view: 'workspace',
@@ -181,10 +187,6 @@ function compactMetricHtml(title, value, note, tone = '') {
       <span class="compact-metric-note">${esc(note)}</span>
     </article>
   `;
-}
-
-function highlightChipHtml(title, value, tone = '') {
-  return `<span class="highlight-chip ${tone}"><strong>${esc(title)}</strong><span>${esc(value)}</span></span>`;
 }
 
 function setInfo(id, value) {
@@ -423,6 +425,12 @@ function ensurePositiveInt(raw, label, fallback, min = 1) {
     throw new Error(`${label} 값이 올바르지 않습니다.`);
   }
   return value;
+}
+
+function normalizeSessionTuningValue(raw, fallback, min = 1, max = 50) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min) return fallback;
+  return Math.min(max, Math.floor(value));
 }
 
 function currentConfig() {
@@ -686,9 +694,6 @@ function applySessionPreset(presetKey) {
   state.docTopK = preset.docTopK;
   state.codeTopK = preset.codeTopK;
   syncChatControls();
-  renderSessionPresetButtons();
-  renderWorkspaceHeroStats();
-  renderTopContext();
 }
 
 function renderSessionPresetButtons() {
@@ -846,37 +851,6 @@ function renderSidebarSummary() {
   ].join('');
 }
 
-function renderTopContext() {
-  const el = document.getElementById('topContext');
-  if (!el) return;
-
-  const currentMessages = Array.isArray(state.messages) ? state.messages.length : 0;
-  const jobs = activeJobCount();
-
-  el.innerHTML = [
-    highlightChipHtml('Thread', state.threadId || 'default'),
-    highlightChipHtml('Model', state.model || state.configSnapshot?.saved?.upstream?.model || '-'),
-    highlightChipHtml('RAG', state.ragEnabled ? `ON · doc ${state.docTopK} / code ${state.codeTopK}` : 'OFF', state.ragEnabled ? 'good' : 'muted'),
-    highlightChipHtml('History', currentMessages ? `${currentMessages} msgs` : '새 대화', ''),
-    highlightChipHtml('Jobs', jobs ? `${jobs} active` : 'idle', jobs ? 'warning' : 'good')
-  ].join('');
-}
-
-function renderWorkspaceHeroStats() {
-  const el = document.getElementById('workspaceHeroStats');
-  if (!el) return;
-
-  const currentMessages = Array.isArray(state.messages) ? state.messages.length : 0;
-  const latestAt = currentMessages ? state.messages[currentMessages - 1]?.created_at : 0;
-  const restartText = state.status?.pendingRestart ? '저장된 설정이 실행 값과 다릅니다.' : '현재 세션 기준으로 바로 질문할 수 있습니다.';
-
-  el.innerHTML = [
-    compactMetricHtml('활성 스레드', state.threadId || 'default', currentMessages ? `${currentMessages}개 메시지` : '새 스레드', ''),
-    compactMetricHtml('최근 응답', latestAt ? formatTime(latestAt) : '없음', restartText, state.status?.pendingRestart ? 'warning' : ''),
-    compactMetricHtml('세션 프리셋', currentSessionPresetKey() || 'custom', state.ragEnabled ? 'RAG 기반 대화' : '빠른 일반 대화', state.ragEnabled ? 'good' : 'muted')
-  ].join('');
-}
-
 function renderKnowledgeHeroStats() {
   const el = document.getElementById('knowledgeHeroStats');
   if (!el) return;
@@ -927,29 +901,41 @@ function renderViews() {
   const admin = document.getElementById('view-admin');
 
   workspace.innerHTML = `
-    <section class="workspace-toolbar panel">
-      <div class="workspace-toolbar-main">
-        <label class="field compact-field model-select-field">
-          <span>모델</span>
-          <select id="workspaceModelSelect"></select>
-        </label>
-        <button type="button" class="secondary slim-btn" id="refreshModelListBtn">새로고침</button>
-      </div>
-      <div class="workspace-toolbar-side">
-        <span id="workspaceModelNotice" class="notice neutral">모델 목록을 준비 중입니다.</span>
-      </div>
-    </section>
-
     <div class="workspace-shell">
       <section class="panel conversation-panel chat-stage-panel">
+        <div id="workspaceSummary" class="summary-grid workspace-summary-grid"></div>
+
+        <div class="workspace-quick-row">
+          <div class="quick-prompts">
+            <span class="quick-prompts-label">빠른 시작</span>
+            <div class="prompt-strip prompt-template-strip">
+              ${PROMPT_TEMPLATES.map(
+                (text) =>
+                  `<button type="button" class="secondary prompt-chip" data-prompt-template="${escAttr(text)}">${esc(text)}</button>`
+              ).join('')}
+            </div>
+          </div>
+          <div class="workspace-quick-side">
+            <span class="pill subtle keyboard-hint">Enter 전송 · Shift+Enter 줄바꿈</span>
+            <span id="workspaceModelNotice" class="notice neutral">모델 목록을 준비 중입니다.</span>
+            <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
+          </div>
+        </div>
+
         <div class="chat-scroll-wrap">
           <div id="chatMessages" class="messages chat-messages"></div>
         </div>
 
         <div class="composer-shell">
-          <textarea id="chatPrompt" rows="4" placeholder="메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈"></textarea>
+          <label class="composer-field">
+            <span class="composer-label">PROMPT</span>
+            <textarea id="chatPrompt" rows="4" placeholder="메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈"></textarea>
+          </label>
           <div class="composer-footer">
-            <span id="chatSystemMessage" class="notice neutral">준비됨</span>
+            <div class="composer-meta">
+              <span id="chatSystemMessage" class="notice neutral">준비됨</span>
+              <span class="composer-tip">세션 설정을 바꾸면 다음 요청부터 바로 반영됩니다.</span>
+            </div>
             <div class="toolbar">
               <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">비우기</button>
               <button type="button" id="sendChatBtn">보내기</button>
@@ -957,6 +943,71 @@ function renderViews() {
           </div>
         </div>
       </section>
+
+      <aside class="workspace-sidecar">
+        <section class="panel workspace-sidecard">
+          <div class="panel-head compact">
+            <div>
+              <p class="eyebrow">SESSION</p>
+              <h2>런타임 조정</h2>
+            </div>
+          </div>
+          <p class="panel-copy">대화 맥락은 유지한 채 이번 스레드의 응답 성격만 빠르게 조절합니다.</p>
+          <div class="preset-row workspace-preset-row">
+            ${Object.keys(SESSION_PRESETS)
+              .map(
+                (key) =>
+                  `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
+              )
+              .join('')}
+          </div>
+          <div class="field-grid two workspace-session-grid">
+            <label class="field two-col compact-field model-select-field">
+              <span>모델</span>
+              <select id="workspaceModelSelect"></select>
+            </label>
+            <label class="field checkbox-field two-col">
+              <span>RAG 사용</span>
+              <input id="sessionRagEnabled" type="checkbox" />
+            </label>
+            <label class="field checkbox-field two-col">
+              <span>스트리밍 응답</span>
+              <input id="sessionStream" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>문서 Top-K</span>
+              <input id="sessionDocTopK" type="number" min="1" max="50" />
+            </label>
+            <label class="field">
+              <span>코드 Top-K</span>
+              <input id="sessionCodeTopK" type="number" min="1" max="50" />
+            </label>
+          </div>
+        </section>
+
+        <section class="panel workspace-sidecard">
+          <div class="panel-head compact">
+            <div>
+              <p class="eyebrow">FLOW</p>
+              <h2>사용 흐름</h2>
+            </div>
+          </div>
+          <div class="workspace-mini-stack">
+            <article class="support-card">
+              <strong>1. 왼쪽에서 스레드 선택</strong>
+              <p>이전 대화를 다시 열거나 새 대화를 만든 뒤, 중앙 스테이지에서 이어서 질문합니다.</p>
+            </article>
+            <article class="support-card">
+              <strong>2. 오른쪽에서 세션 조정</strong>
+              <p>RAG, 스트림, Top-K를 이번 스레드 목적에 맞게 즉시 바꿀 수 있습니다.</p>
+            </article>
+            <article class="support-card">
+              <strong>3. 템플릿으로 빠르게 시작</strong>
+              <p>자주 쓰는 질문형을 한 번에 넣고, 컴포저에서 바로 다듬어 전송합니다.</p>
+            </article>
+          </div>
+        </section>
+      </aside>
     </div>
   `;
 
@@ -1246,7 +1297,7 @@ function updateView() {
   });
 
   renderMenu();
-  renderWorkspaceHeroStats();
+  renderWorkspaceSummary();
   renderKnowledgeHeroStats();
   renderKnowledgeWorkbench();
   renderKnowledgeModal();
@@ -1401,11 +1452,9 @@ function renderWorkspaceSummary() {
     metricCardHtml('Provider', state.status ? `${state.status.providerHost}:${state.status.providerPort}` : '-', state.status?.pendingRestart ? '저장된 설정과 실행 값이 다릅니다.' : '현재 실행 중 포트', state.status?.pendingRestart ? 'warning' : ''),
     metricCardHtml('Upstream', upstream.appliedBaseUrl || '미설정', upstream.appliedTokenConfigured ? '토큰 적용됨' : upstream.storedTokenExists ? '토큰 저장됨 · 재시작 후 적용' : '토큰 필요', upstream.appliedBaseUrl ? '' : 'muted'),
     metricCardHtml('Knowledge', `${formatNumber(docTotal)} doc / ${formatNumber(codeTotal)} code`, state.status?.lanceEnabled ? 'LanceDB 사용 가능' : 'JSON fallback 또는 Lance 미사용', ''),
-    metricCardHtml('Session Model', state.model || savedModel || '-', activeJobs > 0 ? `${formatNumber(activeJobs)}개 작업이 백그라운드에서 진행 중` : `활성 스레드 ${state.threadId}`, activeJobs > 0 ? 'good' : '')
+    metricCardHtml('Session Model', state.model || savedModel || '-', activeJobs > 0 ? `${formatNumber(activeJobs)}개 작업이 백그라운드에서 진행 중` : `활성 스레드 ${state.threadId}`, activeJobs > 0 ? 'warning' : '')
   ].join('');
-  renderWorkspaceHeroStats();
   renderSidebarSummary();
-  renderTopContext();
 }
 
 function renderKnowledgeSummary() {
@@ -1944,7 +1993,6 @@ function renderOpsSummary() {
   ].join('');
   renderOperationsHeroStats();
   renderSidebarSummary();
-  renderTopContext();
 }
 
 function jobTone(status) {
@@ -2002,14 +2050,13 @@ function renderJobs() {
 
 function syncChatControls() {
   setValue('workspaceModelSelect', state.model);
-  setValue('sessionModel', state.model);
   setChecked('sessionRagEnabled', state.ragEnabled);
   setChecked('sessionStream', state.stream);
   setValue('sessionDocTopK', state.docTopK);
   setValue('sessionCodeTopK', state.codeTopK);
   renderModelSelect();
   renderSessionPresetButtons();
-  renderTopContext();
+  renderWorkspaceSummary();
 }
 
 function syncConfigForm() {
@@ -2416,8 +2463,7 @@ function bindEvents() {
     clearPendingStream();
     renderThreadList();
     renderMessages({ forceScrollToBottom: true });
-    renderWorkspaceHeroStats();
-    renderTopContext();
+    renderWorkspaceSummary();
     showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
     await persistActiveThreadId(state.threadId);
   });
@@ -2431,8 +2477,7 @@ function bindEvents() {
     clearPendingStream();
     renderThreadList();
     renderMessages({ forceScrollToBottom: true });
-    renderWorkspaceHeroStats();
-    renderTopContext();
+    renderWorkspaceSummary();
     await persistActiveThreadId(state.threadId);
   });
   document.getElementById('threadSearch').addEventListener('input', (event) => {
@@ -2442,7 +2487,23 @@ function bindEvents() {
 
   document.getElementById('workspaceModelSelect').addEventListener('change', (event) => {
     state.model = String(event.target.value || '').trim() || fallbackModelId();
-    renderModelSelect();
+    syncChatControls();
+  });
+  document.getElementById('sessionRagEnabled').addEventListener('change', (event) => {
+    state.ragEnabled = Boolean(event.target.checked);
+    syncChatControls();
+  });
+  document.getElementById('sessionStream').addEventListener('change', (event) => {
+    state.stream = Boolean(event.target.checked);
+    syncChatControls();
+  });
+  document.getElementById('sessionDocTopK').addEventListener('change', (event) => {
+    state.docTopK = normalizeSessionTuningValue(event.target.value, state.docTopK);
+    syncChatControls();
+  });
+  document.getElementById('sessionCodeTopK').addEventListener('change', (event) => {
+    state.codeTopK = normalizeSessionTuningValue(event.target.value, state.codeTopK);
+    syncChatControls();
   });
   document.getElementById('refreshModelListBtn').addEventListener('click', () => {
     refreshRuntimeModels().catch((err) => {
