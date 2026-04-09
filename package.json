@@ -61,6 +61,7 @@
   "build": {
     "appId": "com.localrag.electron",
     "productName": "LocalRag",
+    "icon": "renderer/assets/app-icon.png",
     "files": [
       "main.js",
       "preload.js",
@@ -83,7 +84,11 @@
         "nsis",
         "portable"
       ],
+      "icon": "renderer/assets/app-icon.ico",
       "signAndEditExecutable": false
+    },
+    "linux": {
+      "icon": "renderer/assets/app-icon.png"
     },
     "nsis": {
       "artifactName": "${productName}-${version}-${arch}-setup.${ext}",

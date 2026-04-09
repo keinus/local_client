@@ -69,6 +69,7 @@ function createWindow() {
     height,
     minWidth,
     minHeight,
+    icon: path.join(__dirname, 'renderer', 'assets', 'app-icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
