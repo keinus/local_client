@@ -13,12 +13,6 @@ const MENU = [
 ];
 
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
-const PROMPT_TEMPLATES = [
-  '이 프로젝트의 현재 구성과 주요 흐름을 5줄로 요약해줘.',
-  '최근 인덱싱/수집 작업에서 확인할 운영 리스크를 정리해줘.',
-  'KB에 들어간 문서와 코드 기준으로 다음 작업 순서를 제안해줘.'
-];
-
 const SESSION_PRESETS = {
   balanced: { ragEnabled: true, docTopK: 8, codeTopK: 8 },
   docs: { ragEnabled: true, docTopK: 12, codeTopK: 4 },
@@ -902,26 +896,52 @@ function renderViews() {
 
   workspace.innerHTML = `
     <div class="workspace-shell">
-      <section class="panel conversation-panel chat-stage-panel">
-        <div id="workspaceSummary" class="summary-grid workspace-summary-grid"></div>
-
-        <div class="workspace-quick-row">
-          <div class="quick-prompts">
-            <span class="quick-prompts-label">빠른 시작</span>
-            <div class="prompt-strip prompt-template-strip">
-              ${PROMPT_TEMPLATES.map(
-                (text) =>
-                  `<button type="button" class="secondary prompt-chip" data-prompt-template="${escAttr(text)}">${esc(text)}</button>`
-              ).join('')}
+      <section class="panel workspace-session-panel">
+        <div class="workspace-session-head">
+          <div class="panel-head compact">
+            <div>
+              <p class="eyebrow">SESSION</p>
+              <h2>런타임 조정</h2>
             </div>
           </div>
-          <div class="workspace-quick-side">
-            <span class="pill subtle keyboard-hint">Enter 전송 · Shift+Enter 줄바꿈</span>
+          <div class="workspace-session-actions">
             <span id="workspaceModelNotice" class="notice neutral">모델 목록을 준비 중입니다.</span>
             <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
           </div>
         </div>
+        <div class="preset-row workspace-preset-row">
+          ${Object.keys(SESSION_PRESETS)
+            .map(
+              (key) =>
+                `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
+            )
+            .join('')}
+        </div>
+        <div class="field-grid two workspace-session-grid">
+          <label class="field two-col compact-field model-select-field">
+            <span>모델</span>
+            <select id="workspaceModelSelect"></select>
+          </label>
+          <label class="field checkbox-field two-col">
+            <span>RAG 사용</span>
+            <input id="sessionRagEnabled" type="checkbox" />
+          </label>
+          <label class="field checkbox-field two-col">
+            <span>스트리밍 응답</span>
+            <input id="sessionStream" type="checkbox" />
+          </label>
+          <label class="field">
+            <span>문서 Top-K</span>
+            <input id="sessionDocTopK" type="number" min="1" max="50" />
+          </label>
+          <label class="field">
+            <span>코드 Top-K</span>
+            <input id="sessionCodeTopK" type="number" min="1" max="50" />
+          </label>
+        </div>
+      </section>
 
+      <section class="panel conversation-panel chat-stage-panel">
         <div class="chat-scroll-wrap">
           <div id="chatMessages" class="messages chat-messages"></div>
         </div>
@@ -943,71 +963,6 @@ function renderViews() {
           </div>
         </div>
       </section>
-
-      <aside class="workspace-sidecar">
-        <section class="panel workspace-sidecard">
-          <div class="panel-head compact">
-            <div>
-              <p class="eyebrow">SESSION</p>
-              <h2>런타임 조정</h2>
-            </div>
-          </div>
-          <p class="panel-copy">대화 맥락은 유지한 채 이번 스레드의 응답 성격만 빠르게 조절합니다.</p>
-          <div class="preset-row workspace-preset-row">
-            ${Object.keys(SESSION_PRESETS)
-              .map(
-                (key) =>
-                  `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
-              )
-              .join('')}
-          </div>
-          <div class="field-grid two workspace-session-grid">
-            <label class="field two-col compact-field model-select-field">
-              <span>모델</span>
-              <select id="workspaceModelSelect"></select>
-            </label>
-            <label class="field checkbox-field two-col">
-              <span>RAG 사용</span>
-              <input id="sessionRagEnabled" type="checkbox" />
-            </label>
-            <label class="field checkbox-field two-col">
-              <span>스트리밍 응답</span>
-              <input id="sessionStream" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>문서 Top-K</span>
-              <input id="sessionDocTopK" type="number" min="1" max="50" />
-            </label>
-            <label class="field">
-              <span>코드 Top-K</span>
-              <input id="sessionCodeTopK" type="number" min="1" max="50" />
-            </label>
-          </div>
-        </section>
-
-        <section class="panel workspace-sidecard">
-          <div class="panel-head compact">
-            <div>
-              <p class="eyebrow">FLOW</p>
-              <h2>사용 흐름</h2>
-            </div>
-          </div>
-          <div class="workspace-mini-stack">
-            <article class="support-card">
-              <strong>1. 왼쪽에서 스레드 선택</strong>
-              <p>이전 대화를 다시 열거나 새 대화를 만든 뒤, 중앙 스테이지에서 이어서 질문합니다.</p>
-            </article>
-            <article class="support-card">
-              <strong>2. 오른쪽에서 세션 조정</strong>
-              <p>RAG, 스트림, Top-K를 이번 스레드 목적에 맞게 즉시 바꿀 수 있습니다.</p>
-            </article>
-            <article class="support-card">
-              <strong>3. 템플릿으로 빠르게 시작</strong>
-              <p>자주 쓰는 질문형을 한 번에 넣고, 컴포저에서 바로 다듬어 전송합니다.</p>
-            </article>
-          </div>
-        </section>
-      </aside>
     </div>
   `;
 
@@ -1297,7 +1252,6 @@ function updateView() {
   });
 
   renderMenu();
-  renderWorkspaceSummary();
   renderKnowledgeHeroStats();
   renderKnowledgeWorkbench();
   renderKnowledgeModal();
@@ -1436,25 +1390,6 @@ function renderMessages(options = {}) {
       box.scrollTop = box.scrollHeight;
     }
   });
-}
-
-function renderWorkspaceSummary() {
-  const el = document.getElementById('workspaceSummary');
-  if (!el) return;
-
-  const docTotal = totalKbChunks(state.kbStats?.doc);
-  const codeTotal = totalKbChunks(state.kbStats?.code);
-  const activeJobs = activeJobCount();
-  const upstream = state.status?.upstream || {};
-  const savedModel = state.configSnapshot?.saved?.upstream?.model || '-';
-
-  el.innerHTML = [
-    metricCardHtml('Provider', state.status ? `${state.status.providerHost}:${state.status.providerPort}` : '-', state.status?.pendingRestart ? '저장된 설정과 실행 값이 다릅니다.' : '현재 실행 중 포트', state.status?.pendingRestart ? 'warning' : ''),
-    metricCardHtml('Upstream', upstream.appliedBaseUrl || '미설정', upstream.appliedTokenConfigured ? '토큰 적용됨' : upstream.storedTokenExists ? '토큰 저장됨 · 재시작 후 적용' : '토큰 필요', upstream.appliedBaseUrl ? '' : 'muted'),
-    metricCardHtml('Knowledge', `${formatNumber(docTotal)} doc / ${formatNumber(codeTotal)} code`, state.status?.lanceEnabled ? 'LanceDB 사용 가능' : 'JSON fallback 또는 Lance 미사용', ''),
-    metricCardHtml('Session Model', state.model || savedModel || '-', activeJobs > 0 ? `${formatNumber(activeJobs)}개 작업이 백그라운드에서 진행 중` : `활성 스레드 ${state.threadId}`, activeJobs > 0 ? 'warning' : '')
-  ].join('');
-  renderSidebarSummary();
 }
 
 function renderKnowledgeSummary() {
@@ -2056,7 +1991,6 @@ function syncChatControls() {
   setValue('sessionCodeTopK', state.codeTopK);
   renderModelSelect();
   renderSessionPresetButtons();
-  renderWorkspaceSummary();
 }
 
 function syncConfigForm() {
@@ -2232,7 +2166,6 @@ async function refreshConfig() {
   applyInitialChatDefaults(state.configSnapshot.saved || state.configSnapshot.applied);
   syncChatControls();
   syncConfigForm();
-  renderWorkspaceSummary();
   renderKnowledgeSummary();
   renderOpsSummary();
   setInfo('opsRawConfig', state.configSnapshot);
@@ -2247,7 +2180,6 @@ async function refreshConfig() {
 async function refreshStatus() {
   state.status = await window.appApi.getStatus();
   updateStatusBadge();
-  renderWorkspaceSummary();
   renderKnowledgeSummary();
   renderOpsSummary();
   setInfo('statusSummary', state.status);
@@ -2265,7 +2197,6 @@ async function refreshKbStats() {
   state.manualCodeEntries = Array.isArray(manualCodeEntries) ? manualCodeEntries : [];
   state.indexedRepos = Array.isArray(indexedRepos) ? indexedRepos : [];
   reconcileKnowledgeSelection();
-  renderWorkspaceSummary();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
   renderKnowledgeModal();
@@ -2299,7 +2230,6 @@ async function refreshHistory(options = {}) {
   renderThreadList();
   renderMessages({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
   renderOpsSummary();
-  renderWorkspaceSummary();
   setInfo('historySummary', {
     thread_count: groups.length,
     store: meta,
@@ -2314,7 +2244,6 @@ async function refreshJobs() {
   if (cancelEl && active?.job_id) cancelEl.value = active.job_id;
   setValue('jobFilter', state.jobFilter);
   renderJobs();
-  renderWorkspaceSummary();
   renderOpsSummary();
   setInfo('jobsRaw', state.jobs);
 }
@@ -2463,7 +2392,6 @@ function bindEvents() {
     clearPendingStream();
     renderThreadList();
     renderMessages({ forceScrollToBottom: true });
-    renderWorkspaceSummary();
     showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
     await persistActiveThreadId(state.threadId);
   });
@@ -2477,7 +2405,6 @@ function bindEvents() {
     clearPendingStream();
     renderThreadList();
     renderMessages({ forceScrollToBottom: true });
-    renderWorkspaceSummary();
     await persistActiveThreadId(state.threadId);
   });
   document.getElementById('threadSearch').addEventListener('input', (event) => {
@@ -2524,15 +2451,6 @@ function bindEvents() {
       event.preventDefault();
       sendChat();
     }
-  });
-  document.querySelectorAll('[data-prompt-template]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const promptEl = document.getElementById('chatPrompt');
-      if (!promptEl) return;
-      promptEl.value = button.dataset.promptTemplate || '';
-      promptEl.focus();
-      showChatNotice('템플릿을 입력창에 채웠습니다.', 'neutral');
-    });
   });
   document.querySelectorAll('[data-session-preset]').forEach((button) => {
     button.addEventListener('click', () => applySessionPreset(button.dataset.sessionPreset));

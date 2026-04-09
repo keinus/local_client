@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, shell, dialog } = require('electron');
+const { app, BrowserWindow, shell, dialog, screen } = require('electron');
 const { resolveDataRoot, assertInstallDirWritable, ensureDataLayout } = require('./src/paths');
 const { loadRuntimeConfig } = require('./src/config');
 const { loadOrCreateProviderKey, loadOpenWebUiToken, hasOpenWebUiToken } = require('./src/secretStore');
@@ -54,11 +54,21 @@ function showBootstrapError(dataRoot, err) {
 }
 
 function createWindow() {
+  const preferredWidth = 1480;
+  const preferredHeight = 920;
+  const hardMinWidth = 1180;
+  const hardMinHeight = 760;
+  const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
+  const minWidth = Math.min(hardMinWidth, workWidth);
+  const minHeight = Math.min(hardMinHeight, workHeight);
+  const width = Math.min(preferredWidth, Math.max(minWidth, workWidth - 72));
+  const height = Math.min(preferredHeight, Math.max(minHeight, workHeight - 72));
+
   const win = new BrowserWindow({
-    width: 1360,
-    height: 860,
-    minWidth: 1080,
-    minHeight: 720,
+    width,
+    height,
+    minWidth,
+    minHeight,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
