@@ -196,6 +196,7 @@ function registerIpc({
   const jobs = createJobManager();
   const activeCodeIndexByKb = new Map();
   const activeWorkerByJobId = new Map();
+  const activeChatRequestById = new Map();
   const activeDocIngestByKey = new Map();
   const isCodeIndexTerminal = (status) => ['completed', 'failed', 'canceled'].includes(String(status || ''));
   const isCodeIndexBusy = (codeKbId) => {
@@ -268,89 +269,139 @@ function registerIpc({
   ipcMain.handle('provider:test-chat', async (event, payload) => {
     const body = asObject(payload);
     const streamRequestId = asString(body, 'streamRequestId', '', 128);
+    const metadata = asObject(body.metadata);
+    const clientRequestId =
+      asString(body, 'clientRequestId', '', 128) ||
+      asString(metadata, 'client_request_id', '', 128) ||
+      `chat-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     const requestBody = { ...body };
     delete requestBody.streamRequestId;
-    const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}/v1/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${providerKey}`
-      },
-      body: JSON.stringify(requestBody)
-    });
+    delete requestBody.clientRequestId;
+    const controller = new AbortController();
+    const requestState = { controller, reader: null };
+    activeChatRequestById.set(clientRequestId, requestState);
 
-    if (!requestBody.stream) {
-      return {
-        status: resp.status,
-        body: await resp.json()
-      };
-    }
+    try {
+      const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${providerKey}`
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
+      });
 
-    if (!resp.ok || !resp.body) {
-      const text = await resp.text();
-      let parsed;
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        parsed = { error: { message: text || 'stream_error' } };
+      if (!requestBody.stream) {
+        return {
+          status: resp.status,
+          body: await resp.json()
+        };
       }
-      return {
-        status: resp.status,
-        body: parsed
-      };
-    }
 
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let sse = '';
-    let carry = '';
-    let doneSent = false;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const chunkText = decoder.decode(value, { stream: true });
-      sse += chunkText;
-      carry += chunkText;
+      if (!resp.ok || !resp.body) {
+        const text = await resp.text();
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { error: { message: text || 'stream_error' } };
+        }
+        return {
+          status: resp.status,
+          body: parsed
+        };
+      }
 
-      let splitAt = carry.indexOf('\n\n');
-      while (splitAt >= 0) {
-        const frame = carry.slice(0, splitAt);
-        carry = carry.slice(splitAt + 2);
-        splitAt = carry.indexOf('\n\n');
+      const reader = resp.body.getReader();
+      requestState.reader = reader;
+      const decoder = new TextDecoder();
+      let sse = '';
+      let carry = '';
+      let doneSent = false;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunkText = decoder.decode(value, { stream: true });
+        sse += chunkText;
+        carry += chunkText;
 
-        const lines = frame
-          .split('\n')
-          .map((line) => line.trim())
-          .filter((line) => line.startsWith('data:'))
-          .map((line) => line.slice(5).trim());
+        let splitAt = carry.indexOf('\n\n');
+        while (splitAt >= 0) {
+          const frame = carry.slice(0, splitAt);
+          carry = carry.slice(splitAt + 2);
+          splitAt = carry.indexOf('\n\n');
 
-        for (const line of lines) {
-          if (!streamRequestId) continue;
-          if (!line) continue;
-          if (line === '[DONE]') {
-            doneSent = true;
-            event.sender.send('provider:chat-stream', { streamRequestId, done: true });
-            continue;
-          }
-          try {
-            const parsed = JSON.parse(line);
-            const delta = parsed?.choices?.[0]?.delta?.content;
-            if (typeof delta === 'string' && delta) {
-              event.sender.send('provider:chat-stream', { streamRequestId, delta });
+          const lines = frame
+            .split('\n')
+            .map((line) => line.trim())
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trim());
+
+          for (const line of lines) {
+            if (!streamRequestId) continue;
+            if (!line) continue;
+            if (line === '[DONE]') {
+              doneSent = true;
+              event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+              continue;
             }
-          } catch {
-            event.sender.send('provider:chat-stream', {
-              streamRequestId,
-              error: 'invalid_sse_frame'
-            });
+            try {
+              const parsed = JSON.parse(line);
+              const delta = parsed?.choices?.[0]?.delta?.content;
+              if (typeof delta === 'string' && delta) {
+                event.sender.send('provider:chat-stream', { streamRequestId, delta });
+              }
+            } catch {
+              event.sender.send('provider:chat-stream', {
+                streamRequestId,
+                error: 'invalid_sse_frame'
+              });
+            }
           }
         }
       }
+      if (streamRequestId && !doneSent) {
+        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+      }
+      return { status: resp.status, sse };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        if (streamRequestId) {
+          event.sender.send('provider:chat-stream', {
+            streamRequestId,
+            done: true,
+            canceled: true
+          });
+        }
+        const reason = String(controller.signal.reason || 'chat_aborted').trim() || 'chat_aborted';
+        const abortErr = new Error(`chat_aborted:${reason}`);
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      throw err;
+    } finally {
+      activeChatRequestById.delete(clientRequestId);
     }
-    if (streamRequestId && !doneSent) {
-      event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+  });
+
+  ipcMain.handle('provider:abort-chat', async (_event, payload) => {
+    const p = asObject(payload);
+    const clientRequestId = asString(p, 'clientRequestId', '', 128);
+    const reason = asString(p, 'reason', 'renderer_canceled', 128) || 'renderer_canceled';
+    const requestState = activeChatRequestById.get(clientRequestId);
+    if (!requestState) return { ok: false };
+    if (!requestState.controller.signal.aborted) {
+      requestState.controller.abort(reason);
     }
-    return { status: resp.status, sse };
+    if (requestState.reader && typeof requestState.reader.cancel === 'function') {
+      try {
+        await requestState.reader.cancel(reason);
+      } catch {
+        // Best-effort: the fetch abort above is the primary stop signal.
+      }
+    }
+    return { ok: true };
   });
 
   ipcMain.handle('provider:list-models', async (_event, payload) => {

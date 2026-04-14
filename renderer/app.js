@@ -8,7 +8,6 @@ const VIEW_META = {
 const MENU = [
   { key: 'workspace', label: 'Workspace', detail: '대화와 세션' },
   { key: 'knowledge', label: 'Knowledge', detail: '문서와 코드 수집' },
-  { key: 'operations', label: 'Operations', detail: '작업과 진단' },
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
 
@@ -55,12 +54,16 @@ const state = {
   threads: [],
   messages: [],
   pendingMessages: [],
+  activeChatRequestId: '',
   activeStreamRequestId: '',
   jobs: [],
   sending: false,
+  cancelingChat: false,
+  ragSearching: false,
   lastChatRaw: '',
   status: null,
   kbStats: null,
+  workspaceStatusExpanded: false,
   docSources: [],
   manualCodeEntries: [],
   indexedRepos: [],
@@ -222,6 +225,282 @@ function showIngestNotice(text, tone = 'neutral') {
 
 function showAdminNotice(text, tone = 'neutral') {
   setNotice('adminNotice', text, tone);
+}
+
+function currentChatStatusLabel() {
+  if (state.cancelingChat) return '채팅 중단 요청 중';
+  if (state.ragSearching) return 'RAG 검색 중';
+  if (state.sending) return state.stream ? '응답 스트리밍 중' : '응답 생성 중';
+  return '대기 중';
+}
+
+function chatStatusTone() {
+  if (state.cancelingChat) return 'warning';
+  if (state.ragSearching) return 'warning';
+  if (state.sending) return 'good';
+  return 'neutral';
+}
+
+function chatStatusDetail() {
+  if (state.cancelingChat) return '현재 요청을 정리하고 연결을 해제하는 중입니다.';
+  if (state.ragSearching) return '문서와 코드 컨텍스트를 찾고 있습니다.';
+  if (state.sending) return state.stream ? '응답 토큰을 계속 수신하는 중입니다.' : '모델이 최종 응답을 작성하는 중입니다.';
+  return '질문을 입력하면 현재 세션 설정으로 바로 전송됩니다.';
+}
+
+function currentThreadRecord() {
+  return state.threads.find((row) => row.threadId === state.threadId) || null;
+}
+
+function currentThreadTitle() {
+  if (!state.threadId || state.threadId === 'default') return '기본 대화';
+  return state.threadId;
+}
+
+function workspaceStatusPillHtml(label, value, tone = '') {
+  return `
+    <article class="workspace-status-pill ${tone}">
+      <span class="workspace-status-pill-label">${esc(label)}</span>
+      <strong class="workspace-status-pill-value">${esc(value)}</strong>
+    </article>
+  `;
+}
+
+function workspaceSignalCardHtml(title, value, detail, tone = '') {
+  return `
+    <article class="workspace-signal-card ${tone}">
+      <span class="workspace-signal-label">${esc(title)}</span>
+      <strong class="workspace-signal-value">${esc(value)}</strong>
+      <span class="workspace-signal-detail">${esc(detail)}</span>
+    </article>
+  `;
+}
+
+function stagePillHtml(label, value, tone = '') {
+  return `
+    <article class="workspace-status-pill ${tone}">
+      <span class="workspace-status-pill-label">${esc(label)}</span>
+      <strong class="workspace-status-pill-value">${esc(value)}</strong>
+    </article>
+  `;
+}
+
+function chatSuggestionCardHtml(title, copy, prompt) {
+  return `
+    <button type="button" class="chat-empty-action" data-prompt-suggestion="${escAttr(prompt)}">
+      <span class="chat-empty-action-label">${esc(title)}</span>
+      <span class="chat-empty-action-copy">${esc(copy)}</span>
+    </button>
+  `;
+}
+
+function emptyConversationHtml() {
+  const modelMeta = findModelRecord(state.model);
+  const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
+  const presetKey = currentSessionPresetKey();
+  const presetLabel = SESSION_PRESET_LABELS[presetKey] || 'Custom';
+  const docTotal = totalKbChunks(state.kbStats?.doc);
+  const codeTotal = totalKbChunks(state.kbStats?.code);
+  const retrievalLabel = state.ragEnabled ? `${formatNumber(state.docTopK)} doc / ${formatNumber(state.codeTopK)} code` : '대화 전용';
+  const knowledgeLabel = `${formatNumber(docTotal + codeTotal)} chunks`;
+  const suggestions = [
+    chatSuggestionCardHtml(
+      '프로젝트 요약',
+      '현재 지식베이스와 코드 컨텍스트를 함께 보고 핵심만 빠르게 정리합니다.',
+      '현재 지식베이스와 코드 컨텍스트를 참고해서 이 프로젝트의 목적, 주요 구성, 사용 흐름을 5줄로 요약해줘.'
+    ),
+    chatSuggestionCardHtml(
+      '관련 코드 찾기',
+      '진입점과 핵심 파일을 먼저 좁혀서 설명받을 수 있습니다.',
+      '이 작업과 관련된 코드 흐름을 찾아서 주요 파일, 진입점, 호출 순서를 설명해줘.'
+    ),
+    chatSuggestionCardHtml(
+      '문서 기준 질문',
+      '문서에 있는 근거를 중심으로 설명을 시작합니다.',
+      '지식베이스 문서를 기준으로 핵심 개념, 주의사항, 자주 놓치는 포인트를 정리해줘.'
+    )
+  ].join('');
+
+  return `
+    <section class="chat-empty-state">
+      <div class="chat-empty-copy-block">
+        <span class="chat-empty-eyebrow">START HERE</span>
+        <h3 class="chat-empty-title">질문을 시작하면 이곳이 작업 타임라인이 됩니다.</h3>
+        <p class="chat-empty-copy">세로 화면에서는 첫 화면에서 바로 질문을 보낼 수 있어야 하므로, 자주 쓰는 시작 패턴을 카드로 배치했습니다.</p>
+      </div>
+      <div class="chat-empty-meta">
+        <span class="chat-empty-chip">Preset · ${esc(presetLabel)}</span>
+        <span class="chat-empty-chip">Model · ${esc(modelLabel)}</span>
+        <span class="chat-empty-chip">Context · ${esc(retrievalLabel)}</span>
+        <span class="chat-empty-chip">Knowledge · ${esc(knowledgeLabel)}</span>
+      </div>
+      <div class="chat-empty-actions">
+        ${suggestions}
+      </div>
+    </section>
+  `;
+}
+
+function bindEmptyConversationActions(container) {
+  container.querySelectorAll('[data-prompt-suggestion]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const promptEl = document.getElementById('chatPrompt');
+      if (!promptEl || state.sending) return;
+      promptEl.value = button.dataset.promptSuggestion || '';
+      promptEl.focus();
+      promptEl.setSelectionRange(promptEl.value.length, promptEl.value.length);
+    });
+  });
+}
+
+function renderStatusSummary() {
+  const summary = state.status
+    ? {
+        ...state.status,
+        chat: {
+          status: currentChatStatusLabel(),
+          thread_id: state.threadId,
+          rag_enabled: state.ragEnabled,
+          stream: state.stream,
+          request_id: state.activeChatRequestId || undefined
+        }
+      }
+    : {
+        chat: {
+          status: currentChatStatusLabel(),
+          thread_id: state.threadId,
+          rag_enabled: state.ragEnabled,
+          stream: state.stream,
+          request_id: state.activeChatRequestId || undefined
+        }
+      };
+  const text = JSON.stringify(summary, null, 2);
+  const modelMeta = findModelRecord(state.model);
+  const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
+  const presetKey = currentSessionPresetKey();
+  const presetLabel = SESSION_PRESET_LABELS[presetKey] || 'Custom';
+  const currentThread = currentThreadRecord();
+  const messageCount = Array.isArray(currentThread?.messages) ? currentThread.messages.length : Array.isArray(state.messages) ? state.messages.length : 0;
+  const upstream = state.status?.upstream || {};
+  const upstreamBaseUrl = String(upstream.appliedBaseUrl || '').trim();
+  const upstreamReady = Boolean(upstreamBaseUrl);
+  const tokenReady = Boolean(upstream.appliedTokenConfigured || upstream.storedTokenExists);
+  const providerHost = state.status ? `${state.status.providerHost}:${state.status.providerPort}` : '연결 준비 중';
+  const docTotal = totalKbChunks(state.kbStats?.doc);
+  const codeTotal = totalKbChunks(state.kbStats?.code);
+  const activeJobs = activeJobCount();
+  const chatStatus = currentChatStatusLabel();
+  const chatTone = chatStatusTone();
+  const statusPills = [
+    workspaceStatusPillHtml('현재 상태', chatStatus, chatTone),
+    workspaceStatusPillHtml('모델', modelLabel, ''),
+    workspaceStatusPillHtml('Preset', presetLabel, ''),
+    workspaceStatusPillHtml('RAG', state.ragEnabled ? 'On' : 'Off', state.ragEnabled ? 'good' : 'muted'),
+    workspaceStatusPillHtml('Stream', state.stream ? 'On' : 'Off', state.stream ? 'good' : 'muted')
+  ].join('');
+  const signalCards = [
+    workspaceSignalCardHtml('Provider', upstreamReady ? 'Connected' : 'Setup', providerHost, upstreamReady ? 'good' : 'warning'),
+    workspaceSignalCardHtml('Knowledge', formatNumber(docTotal + codeTotal), `${formatNumber(docTotal)} doc / ${formatNumber(codeTotal)} code`, ''),
+    workspaceSignalCardHtml('Thread', currentThreadTitle(), `${formatNumber(messageCount)}개 메시지`, ''),
+    workspaceSignalCardHtml('Jobs', formatNumber(activeJobs), activeJobs ? '백그라운드 작업 진행 중' : '활성 작업 없음', activeJobs ? 'warning' : 'good')
+  ].join('');
+
+  const sessionGlance = document.getElementById('workspaceSessionGlance');
+  if (sessionGlance) {
+    sessionGlance.innerHTML = [
+      workspaceStatusPillHtml('Preset', presetLabel, ''),
+      workspaceStatusPillHtml('RAG', state.ragEnabled ? '검색 컨텍스트 포함' : '대화 전용', state.ragEnabled ? 'good' : 'muted'),
+      workspaceStatusPillHtml('Reply', state.stream ? 'Streaming' : 'Single response', state.stream ? 'good' : '')
+    ].join('');
+  }
+
+  const conversationThreadLabel = document.getElementById('conversationThreadLabel');
+  if (conversationThreadLabel) {
+    conversationThreadLabel.textContent = `${currentThreadTitle()} · ${formatNumber(messageCount)}개 메시지`;
+  }
+
+  const conversationStatusStrip = document.getElementById('conversationStatusStrip');
+  if (conversationStatusStrip) {
+    conversationStatusStrip.innerHTML = [
+      workspaceStatusPillHtml('Activity', chatStatus, chatTone),
+      workspaceStatusPillHtml('Model', modelLabel, ''),
+      workspaceStatusPillHtml('Context', state.ragEnabled ? `${state.docTopK}/${state.codeTopK}` : 'Off', state.ragEnabled ? 'good' : 'muted')
+    ].join('');
+  }
+
+  const workspaceStatus = document.getElementById('workspaceStatusSummary');
+  if (workspaceStatus) {
+    workspaceStatus.innerHTML = `
+      <div class="workspace-status-current ${chatTone}">
+        <div class="workspace-status-copy">
+          <span class="workspace-status-kicker">ACTIVITY</span>
+          <strong class="workspace-status-title">${esc(chatStatus)}</strong>
+          <p class="workspace-status-detail">${esc(chatStatusDetail())}</p>
+        </div>
+        <span class="pill ${chatTone}">${esc(upstreamReady ? 'runtime ready' : 'runtime setup')}</span>
+      </div>
+      <div class="workspace-status-pill-row">
+        ${statusPills}
+      </div>
+      <div class="workspace-signal-grid">
+        ${signalCards}
+      </div>
+      <details class="details-block workspace-status-details">
+        <summary>Raw runtime status</summary>
+        <pre class="compact-pre workspace-raw-pre">${esc(text)}</pre>
+      </details>
+    `;
+  }
+
+  const workspaceStatusPill = document.getElementById('workspaceStatusCollapsedPill');
+  if (workspaceStatusPill) {
+    workspaceStatusPill.textContent = chatStatus;
+    workspaceStatusPill.className = `pill ${chatTone === 'neutral' ? 'subtle' : chatTone}`;
+  }
+
+  const opsStatusSummary = document.getElementById('opsStatusSummary');
+  if (opsStatusSummary) {
+    opsStatusSummary.textContent = text;
+  }
+}
+
+function syncWorkspaceStatusPanel() {
+  const panel = document.getElementById('workspaceStatusPanel');
+  const body = document.getElementById('workspaceStatusBody');
+  const button = document.getElementById('toggleWorkspaceStatusBtn');
+  if (!panel || !body || !button) return;
+
+  const expanded = Boolean(state.workspaceStatusExpanded);
+  panel.classList.toggle('collapsed', !expanded);
+  body.hidden = !expanded;
+  button.textContent = expanded ? '접기' : '펼치기';
+  button.setAttribute('aria-expanded', String(expanded));
+}
+
+function syncChatComposerState() {
+  const promptEl = document.getElementById('chatPrompt');
+  const sendBtn = document.getElementById('sendChatBtn');
+  const clearBtn = document.getElementById('clearChatPromptBtn');
+
+  if (promptEl) {
+    promptEl.disabled = state.sending;
+    promptEl.readOnly = state.sending;
+    promptEl.placeholder = state.sending
+      ? '응답 생성 중입니다. 중지 버튼으로 현재 요청을 멈출 수 있습니다.'
+      : '메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈';
+  }
+
+  if (clearBtn) {
+    clearBtn.disabled = state.sending;
+  }
+
+  if (sendBtn) {
+    sendBtn.textContent = state.cancelingChat ? '중지 중...' : state.sending ? '중지' : '보내기';
+    sendBtn.classList.toggle('danger', state.sending);
+    sendBtn.disabled = state.cancelingChat;
+  }
+
+  renderStatusSummary();
 }
 
 function parseAssistantFromCompletion(output) {
@@ -776,6 +1055,7 @@ function renderAdminModelCatalog() {
   } else {
     setNotice('adminModelCatalogNotice', '저장된 기본 모델 정보만 사용 중입니다.', 'neutral');
   }
+  renderAdminOverview();
 }
 
 function renderTokenMeta() {
@@ -806,6 +1086,7 @@ function renderTokenMeta() {
       ''
     )
   ].join('');
+  renderAdminOverview();
 }
 
 function updateStatusBadge() {
@@ -886,51 +1167,65 @@ function renderViews() {
   workspace.innerHTML = `
     <div class="workspace-shell">
       <section class="panel workspace-session-panel">
-        <div class="workspace-session-head">
-          <div class="panel-head compact">
-            <div>
-              <p class="eyebrow">SESSION</p>
-              <h2>런타임 조정</h2>
-            </div>
+        <div class="workspace-session-header">
+          <div class="workspace-session-title-block">
+            <p class="eyebrow">SESSION</p>
+            <h2>런타임 조정</h2>
           </div>
-          <div class="workspace-session-actions">
-            <span id="workspaceModelNotice" class="notice neutral">모델 목록을 준비 중입니다.</span>
-            <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
-          </div>
-        </div>
-        <div class="preset-row workspace-preset-row">
-          ${Object.keys(SESSION_PRESETS)
-            .map(
-              (key) =>
-                `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
-            )
-            .join('')}
-        </div>
-        <div class="field-grid two workspace-session-grid">
-          <label class="field two-col compact-field model-select-field">
+          <label class="field compact-field workspace-session-model-field model-select-field">
             <span>모델</span>
-            <select id="workspaceModelSelect"></select>
+            <div class="workspace-session-model-inline">
+              <select id="workspaceModelSelect"></select>
+              <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
+            </div>
           </label>
-          <label class="field checkbox-field two-col">
-            <span>RAG 사용</span>
-            <input id="sessionRagEnabled" type="checkbox" />
-          </label>
-          <label class="field checkbox-field two-col">
-            <span>스트리밍 응답</span>
-            <input id="sessionStream" type="checkbox" />
-          </label>
-          <label class="field">
-            <span>문서 Top-K</span>
-            <input id="sessionDocTopK" type="number" min="1" max="50" />
-          </label>
-          <label class="field">
-            <span>코드 Top-K</span>
-            <input id="sessionCodeTopK" type="number" min="1" max="50" />
-          </label>
+          <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
+        </div>
+        <div class="workspace-runtime-compact-grid">
+          <section class="workspace-runtime-card workspace-runtime-preset-block">
+            <span class="workspace-runtime-label">Preset</span>
+            <div class="preset-row workspace-runtime-presets">
+            ${Object.keys(SESSION_PRESETS)
+              .map(
+                (key) =>
+                  `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
+              )
+              .join('')}
+            </div>
+          </section>
+          <section class="workspace-runtime-card workspace-runtime-controls-block">
+            <span class="workspace-runtime-label">Retrieval</span>
+            <div class="workspace-runtime-inline-controls">
+              <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
+                <span>RAG</span>
+                <input id="sessionRagEnabled" type="checkbox" />
+              </label>
+              <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
+                <span>Stream</span>
+                <input id="sessionStream" type="checkbox" />
+              </label>
+              <label class="field compact-field workspace-runtime-inline-field">
+                <span>문서 Top-K</span>
+                <input id="sessionDocTopK" type="number" min="1" max="50" />
+              </label>
+              <label class="field compact-field workspace-runtime-inline-field">
+                <span>코드 Top-K</span>
+                <input id="sessionCodeTopK" type="number" min="1" max="50" />
+              </label>
+            </div>
+          </section>
         </div>
       </section>
 
       <section class="panel conversation-panel chat-stage-panel">
+        <div class="conversation-stage-head">
+          <div>
+            <p class="eyebrow">CHAT</p>
+            <h2>대화 작업면</h2>
+            <p id="conversationThreadLabel" class="conversation-thread-label">기본 대화 · 0개 메시지</p>
+          </div>
+          <div id="conversationStatusStrip" class="conversation-status-strip"></div>
+        </div>
         <div class="chat-scroll-wrap">
           <div id="chatMessages" class="messages chat-messages"></div>
         </div>
@@ -943,7 +1238,6 @@ function renderViews() {
           <div class="composer-footer">
             <div class="composer-meta">
               <span id="chatSystemMessage" class="notice neutral">준비됨</span>
-              <span class="composer-tip">세션 설정을 바꾸면 다음 요청부터 바로 반영됩니다.</span>
             </div>
             <div class="toolbar">
               <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">비우기</button>
@@ -952,8 +1246,25 @@ function renderViews() {
           </div>
         </div>
       </section>
+
+      <section id="workspaceStatusPanel" class="panel workspace-status-panel collapsed">
+        <div class="panel-head compact workspace-status-head">
+          <div>
+            <p class="eyebrow">STATUS</p>
+            <h2>운영 요약</h2>
+          </div>
+          <div class="workspace-status-head-actions">
+            <span id="workspaceStatusCollapsedPill" class="pill subtle">대기 중</span>
+            <button type="button" class="secondary slim-btn" id="toggleWorkspaceStatusBtn" aria-expanded="false">펼치기</button>
+          </div>
+        </div>
+        <div id="workspaceStatusBody" class="workspace-status-body" hidden>
+          <div id="workspaceStatusSummary" class="workspace-status-summary"></div>
+        </div>
+      </section>
     </div>
   `;
+  syncWorkspaceStatusPanel();
 
   knowledge.innerHTML = `
     <section class="panel page-intro">
@@ -966,20 +1277,23 @@ function renderViews() {
     </section>
 
     <section class="panel knowledge-shell-panel">
-      <div class="panel-head knowledge-shell-head">
-        <div>
-          <p class="eyebrow">LIBRARY</p>
-          <h2>선택하고 관리하기</h2>
-          <p class="panel-copy">왼쪽 목록에서 고르고, 오른쪽 작업 영역에서 수정하거나 삭제합니다.</p>
-        </div>
-        <div class="toolbar wrap knowledge-shell-actions">
-          <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
-          <button type="button" class="secondary" data-knowledge-open-modal="code">코드 추가</button>
-          <div class="segmented-control knowledge-tab-switch">
-            <button type="button" class="secondary" data-knowledge-tab="docs">문서</button>
-            <button type="button" class="secondary" data-knowledge-tab="code">코드</button>
+      <div class="knowledge-shell-header">
+        <div class="panel-head knowledge-shell-head">
+          <div>
+            <p class="eyebrow">LIBRARY</p>
+            <h2>선택하고 관리하기</h2>
+            <p class="panel-copy">왼쪽 목록에서 고르고, 오른쪽 작업 영역에서 수정하거나 삭제합니다.</p>
+          </div>
+          <div class="toolbar wrap knowledge-shell-actions">
+            <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
+            <button type="button" class="secondary" data-knowledge-open-modal="code">코드 추가</button>
+            <div class="segmented-control knowledge-tab-switch">
+              <button type="button" class="secondary" data-knowledge-tab="docs">문서</button>
+              <button type="button" class="secondary" data-knowledge-tab="code">코드</button>
+            </div>
           </div>
         </div>
+        <div id="knowledgeStageSummary" class="knowledge-stage-summary"></div>
       </div>
       <div class="knowledge-stage-body">
         <aside class="knowledge-sidebar">
@@ -1054,7 +1368,7 @@ function renderViews() {
           </div>
           <button type="button" id="refreshStatus" class="secondary">상태 갱신</button>
         </div>
-        <pre id="statusSummary">로딩 중...</pre>
+        <pre id="opsStatusSummary">로딩 중...</pre>
       </section>
     </div>
 
@@ -1070,6 +1384,15 @@ function renderViews() {
   `;
 
   admin.innerHTML = `
+    <section class="panel page-intro admin-intro-panel">
+      <div class="page-intro-copy">
+        <p class="eyebrow">ADMIN</p>
+        <h2>운영 제어 센터</h2>
+        <p>백엔드 연결, 기본 RAG 정책, 수집 정책을 한 화면에서 조정하되 자주 쓰는 값이 먼저 보이도록 정리했습니다.</p>
+      </div>
+      <div id="adminOverview" class="summary-grid compact-summary"></div>
+    </section>
+
     <section class="panel admin-actions-panel">
       <div class="panel-head">
         <div>
@@ -1138,81 +1461,108 @@ function renderViews() {
           <div>
             <p class="eyebrow">RAG</p>
             <h2>기본 정책</h2>
+            <p class="panel-copy">자주 조정하는 기본 검색 깊이와 컨텍스트 예산을 먼저 배치하고, 세부 튜닝은 아래 확장 영역으로 분리했습니다.</p>
           </div>
         </div>
-        <div class="field-grid two">
-          <label class="field checkbox-field two-col">
-            <span>기본 RAG 활성화</span>
-            <input id="adminRagEnabledDefault" type="checkbox" />
-          </label>
-          <label class="field">
-            <span>문서 Top-K 기본값</span>
-            <input id="adminDocTopKDefault" type="number" min="1" value="8" />
-          </label>
-          <label class="field">
-            <span>코드 Top-K 기본값</span>
-            <input id="adminCodeTopKDefault" type="number" min="1" value="8" />
-          </label>
-          <label class="field">
-            <span>총 컨텍스트 글자수</span>
-            <input id="adminContextMaxCharsTotal" type="number" min="1" value="24000" />
-          </label>
-          <label class="field">
-            <span>문서 컨텍스트 예산</span>
-            <input id="adminContextDocsMaxChars" type="number" min="1" value="14000" />
-          </label>
-          <label class="field">
-            <span>코드 컨텍스트 예산</span>
-            <input id="adminContextCodeMaxChars" type="number" min="1" value="10000" />
-          </label>
-          <label class="field">
-            <span>Embedding Provider</span>
-            <input id="adminEmbeddingProvider" type="text" value="builtin_lexical" />
-          </label>
-          <label class="field">
-            <span>Embedding Model</span>
-            <input id="adminEmbeddingModel" type="text" value="builtin-lexical-v2" />
-          </label>
-          <label class="field">
-            <span>Contextualization Provider</span>
-            <input id="adminContextualizationProvider" type="text" value="heuristic" />
-          </label>
-          <label class="field">
-            <span>Contextualization Model</span>
-            <input id="adminContextualizationModel" type="text" value="heuristic-contextualizer-v1" />
-          </label>
-          <label class="field checkbox-field">
-            <span>Reranker 활성화</span>
-            <input id="adminRerankerEnabled" type="checkbox" />
-          </label>
-          <label class="field">
-            <span>Reranker Provider</span>
-            <input id="adminRerankerProvider" type="text" value="heuristic" />
-          </label>
-          <label class="field">
-            <span>Reranker Model</span>
-            <input id="adminRerankerModel" type="text" value="heuristic-reranker-v1" />
-          </label>
-          <label class="field">
-            <span>Rerank Candidate Count</span>
-            <input id="adminRerankCandidateCount" type="number" min="1" value="60" />
-          </label>
-          <label class="field">
-            <span>최종 Context Chunk 수</span>
-            <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
-          </label>
-          <label class="field checkbox-field">
-            <span>Reverse Packing</span>
-            <input id="adminReversePacking" type="checkbox" />
-          </label>
-          <label class="field">
-            <span>Source Diversity Cap</span>
-            <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
-          </label>
-          <label class="field">
-            <span>Query Expansion Mode</span>
-            <input id="adminQueryExpansionMode" type="text" value="selective" />
-          </label>
+        <div class="admin-section-stack">
+          <section class="admin-section-card">
+            <div class="admin-section-head">
+              <div>
+                <p class="eyebrow">DEFAULTS</p>
+                <h3>기본 검색값</h3>
+              </div>
+              <p class="panel-copy">대부분의 질문에 바로 영향을 주는 값입니다.</p>
+            </div>
+            <div class="field-grid two">
+              <label class="field checkbox-field two-col">
+                <span>기본 RAG 활성화</span>
+                <input id="adminRagEnabledDefault" type="checkbox" />
+              </label>
+              <label class="field">
+                <span>문서 Top-K 기본값</span>
+                <input id="adminDocTopKDefault" type="number" min="1" value="8" />
+              </label>
+              <label class="field">
+                <span>코드 Top-K 기본값</span>
+                <input id="adminCodeTopKDefault" type="number" min="1" value="8" />
+              </label>
+              <label class="field">
+                <span>총 컨텍스트 글자수</span>
+                <input id="adminContextMaxCharsTotal" type="number" min="1" value="24000" />
+              </label>
+              <label class="field">
+                <span>문서 컨텍스트 예산</span>
+                <input id="adminContextDocsMaxChars" type="number" min="1" value="14000" />
+              </label>
+              <label class="field">
+                <span>코드 컨텍스트 예산</span>
+                <input id="adminContextCodeMaxChars" type="number" min="1" value="10000" />
+              </label>
+            </div>
+          </section>
+
+          <details class="details-block admin-advanced-details">
+            <summary>고급 retrieval 튜닝</summary>
+            <div class="admin-section-card admin-advanced-card">
+              <div class="admin-section-head">
+                <div>
+                  <p class="eyebrow">ADVANCED</p>
+                  <h3>Embedding, Rerank, Packing</h3>
+                </div>
+                <p class="panel-copy">튜닝이 필요한 경우에만 조정하는 확장 설정입니다.</p>
+              </div>
+              <div class="field-grid two">
+                <label class="field">
+                  <span>Embedding Provider</span>
+                  <input id="adminEmbeddingProvider" type="text" value="builtin_lexical" />
+                </label>
+                <label class="field">
+                  <span>Embedding Model</span>
+                  <input id="adminEmbeddingModel" type="text" value="builtin-lexical-v2" />
+                </label>
+                <label class="field">
+                  <span>Contextualization Provider</span>
+                  <input id="adminContextualizationProvider" type="text" value="heuristic" />
+                </label>
+                <label class="field">
+                  <span>Contextualization Model</span>
+                  <input id="adminContextualizationModel" type="text" value="heuristic-contextualizer-v1" />
+                </label>
+                <label class="field checkbox-field">
+                  <span>Reranker 활성화</span>
+                  <input id="adminRerankerEnabled" type="checkbox" />
+                </label>
+                <label class="field">
+                  <span>Reranker Provider</span>
+                  <input id="adminRerankerProvider" type="text" value="heuristic" />
+                </label>
+                <label class="field">
+                  <span>Reranker Model</span>
+                  <input id="adminRerankerModel" type="text" value="heuristic-reranker-v1" />
+                </label>
+                <label class="field">
+                  <span>Rerank Candidate Count</span>
+                  <input id="adminRerankCandidateCount" type="number" min="1" value="60" />
+                </label>
+                <label class="field">
+                  <span>최종 Context Chunk 수</span>
+                  <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
+                </label>
+                <label class="field checkbox-field">
+                  <span>Reverse Packing</span>
+                  <input id="adminReversePacking" type="checkbox" />
+                </label>
+                <label class="field">
+                  <span>Source Diversity Cap</span>
+                  <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
+                </label>
+                <label class="field">
+                  <span>Query Expansion Mode</span>
+                  <input id="adminQueryExpansionMode" type="text" value="selective" />
+                </label>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -1221,6 +1571,7 @@ function renderViews() {
           <div>
             <p class="eyebrow">INGEST</p>
             <h2>문서 수집 정책</h2>
+            <p class="panel-copy">외부 문서를 가져올 때의 저장 엔진과 네트워크 제한을 정합니다.</p>
           </div>
         </div>
         <div class="field-grid two">
@@ -1256,6 +1607,7 @@ function renderViews() {
           <div>
             <p class="eyebrow">LOGGING</p>
             <h2>로그 정책</h2>
+            <p class="panel-copy">디버깅 시 필요한 수준만 남기고 기본은 운영 친화적으로 유지합니다.</p>
           </div>
         </div>
         <div class="field-grid two">
@@ -1395,7 +1747,10 @@ function renderMessages(options = {}) {
   const combined = [...state.messages, ...state.pendingMessages];
   const shouldStickToBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
 
-  if (window.ChatMarkdownViewer?.renderConversation) {
+  if (!combined.length) {
+    box.innerHTML = emptyConversationHtml();
+    bindEmptyConversationActions(box);
+  } else if (window.ChatMarkdownViewer?.renderConversation) {
     window.ChatMarkdownViewer.renderConversation(box, {
       messages: combined.map((msg) => ({
         role: msg.role === 'user' ? 'user' : 'assistant',
@@ -1405,8 +1760,6 @@ function renderMessages(options = {}) {
       })),
       emptyText: '첫 질문을 보내면 이곳에 대화가 쌓입니다.'
     });
-  } else if (!combined.length) {
-    box.innerHTML = '<p class="empty-note">첫 질문을 보내면 이곳에 대화가 쌓입니다.</p>';
   } else {
     box.innerHTML = combined
       .map((msg) => {
@@ -1455,6 +1808,60 @@ function renderKnowledgeSummary() {
     metricCardHtml('Doc Store Mode', docMode, `engine: ${engineLabel}`, docMode === 'json_only' ? 'warning' : '')
   ].join('');
   renderSidebarSummary();
+}
+
+function renderKnowledgeStageSummary(summary) {
+  const el = document.getElementById('knowledgeStageSummary');
+  if (!el) return;
+  const info = summary || {};
+  el.innerHTML = [
+    stagePillHtml('탭', info.tabLabel || '-', ''),
+    stagePillHtml('선택', info.selectionLabel || '선택 없음', info.hasSelection ? 'good' : 'muted'),
+    stagePillHtml('결과', info.resultLabel || '-', ''),
+    stagePillHtml('Jobs', info.jobLabel || '0', Number(info.jobCount || 0) > 0 ? 'warning' : 'good')
+  ].join('');
+}
+
+function renderAdminOverview() {
+  const el = document.getElementById('adminOverview');
+  if (!el) return;
+
+  const cfg = currentConfig();
+  const upstream = state.status?.upstream || {};
+  const baseUrlField = document.getElementById('adminBaseUrl');
+  const modelField = document.getElementById('adminModelSelect');
+  const ragEnabledField = document.getElementById('adminRagEnabledDefault');
+  const docTopKField = document.getElementById('adminDocTopKDefault');
+  const codeTopKField = document.getElementById('adminCodeTopKDefault');
+  const docModeField = document.getElementById('adminDocStoreMode');
+  const logLevelField = document.getElementById('adminLogLevel');
+  const baseUrl = baseUrlField ? String(baseUrlField.value || '').trim() : String(cfg.upstream?.baseUrl || upstream.appliedBaseUrl || '').trim();
+  const upstreamReady = Boolean(baseUrl);
+  const tokenReady = Boolean(state.tokenMeta?.exists || upstream.appliedTokenConfigured || upstream.storedTokenExists);
+  const selectedModelId = modelField ? String(modelField.value || '').trim() : String(cfg.upstream?.model || state.model || '').trim();
+  const modelLabel =
+    findAdminModelRecord(selectedModelId)?.label ||
+    findModelRecord(selectedModelId)?.label ||
+    selectedModelId ||
+    state.model ||
+    '-';
+  const ragEnabled = ragEnabledField ? Boolean(ragEnabledField.checked) : (cfg.rag?.enabledDefault ?? true);
+  const docTopK = ensurePositiveInt(docTopKField?.value, '문서 Top-K', cfg.rag?.docTopKDefault || 8);
+  const codeTopK = ensurePositiveInt(codeTopKField?.value, '코드 Top-K', cfg.rag?.codeTopKDefault || 8);
+  const docMode = String(docModeField?.value || cfg.docIngest?.docStoreMode || '-').trim() || '-';
+  const logLevel = String(logLevelField?.value || cfg.logging?.level || '-').trim() || '-';
+
+  el.innerHTML = [
+    metricCardHtml(
+      'Upstream',
+      upstreamReady ? 'Ready' : 'Setup',
+      upstreamReady ? baseUrl : 'Base URL을 설정하세요.',
+      upstreamReady ? 'good' : 'warning'
+    ),
+    metricCardHtml('Default Model', modelLabel, cfg.upstream?.profileId ? `profile ${cfg.upstream.profileId}` : '기본 프로필', ''),
+    metricCardHtml('Token', tokenReady ? 'Stored' : 'Missing', tokenReady ? '저장 또는 적용된 토큰이 있습니다.' : '모델 동기화 전에 토큰을 확인하세요.', tokenReady ? 'good' : 'warning'),
+    metricCardHtml('RAG Defaults', ragEnabled ? `${docTopK}/${codeTopK}` : 'Off', `doc/code Top-K · store ${docMode} · log ${logLevel}`, ragEnabled ? '' : 'warning')
+  ].join('');
 }
 
 function renderKnowledgeWorkbench() {
@@ -1591,6 +1998,14 @@ function renderKnowledgeWorkbench() {
             </div>
           </div>
         `;
+    renderKnowledgeStageSummary({
+      tabLabel: '문서',
+      selectionLabel: selected?.title || selected?.source_uri || '선택 없음',
+      hasSelection: Boolean(selected),
+      resultLabel: `${formatNumber(docs.length)} / ${formatNumber(totalDocs)}`,
+      jobLabel: formatNumber(activeJobCount()),
+      jobCount: activeJobCount()
+    });
     return;
   }
 
@@ -1755,6 +2170,14 @@ function renderKnowledgeWorkbench() {
         </div>
       </article>
     `;
+    renderKnowledgeStageSummary({
+      tabLabel: '코드',
+      selectionLabel: showManualDetail.path || '수동 코드',
+      hasSelection: true,
+      resultLabel: `${formatNumber(manualEntries.length + repos.length)} / ${formatNumber(totalManualEntries + totalRepos)}`,
+      jobLabel: formatNumber(activeJobCount()),
+      jobCount: activeJobCount()
+    });
     return;
   }
 
@@ -1798,6 +2221,14 @@ function renderKnowledgeWorkbench() {
         </div>
       </article>
     `;
+    renderKnowledgeStageSummary({
+      tabLabel: '코드',
+      selectionLabel: showRepoDetail.repo_root || '레포 인덱스',
+      hasSelection: true,
+      resultLabel: `${formatNumber(manualEntries.length + repos.length)} / ${formatNumber(totalManualEntries + totalRepos)}`,
+      jobLabel: formatNumber(activeJobCount()),
+      jobCount: activeJobCount()
+    });
     return;
   }
 
@@ -1809,8 +2240,16 @@ function renderKnowledgeWorkbench() {
       <div class="toolbar wrap">
         <button type="button" data-knowledge-open-modal="code">코드 추가</button>
       </div>
-    </div>
-  `;
+      </div>
+    `;
+  renderKnowledgeStageSummary({
+    tabLabel: '코드',
+    selectionLabel: '선택 없음',
+    hasSelection: false,
+    resultLabel: `${formatNumber(manualEntries.length + repos.length)} / ${formatNumber(totalManualEntries + totalRepos)}`,
+    jobLabel: formatNumber(activeJobCount()),
+    jobCount: activeJobCount()
+  });
 }
 
 function renderKnowledgeModal() {
@@ -1824,7 +2263,7 @@ function renderKnowledgeModal() {
 
   if (state.knowledgeModalKind === 'docs') {
     host.innerHTML = `
-      <div class="knowledge-modal-backdrop" data-knowledge-close-modal="backdrop">
+      <div class="knowledge-modal-backdrop">
         <section class="knowledge-modal-card" role="dialog" aria-modal="true" aria-label="문서 추가">
           <div class="panel-head">
             <div>
@@ -1923,7 +2362,7 @@ function renderKnowledgeModal() {
   }
 
   host.innerHTML = `
-    <div class="knowledge-modal-backdrop" data-knowledge-close-modal="backdrop">
+    <div class="knowledge-modal-backdrop">
       <section class="knowledge-modal-card" role="dialog" aria-modal="true" aria-label="코드 추가">
         <div class="panel-head">
           <div>
@@ -2019,6 +2458,7 @@ function renderOpsSummary() {
   ].join('');
   renderOperationsHeroStats();
   renderSidebarSummary();
+  renderAdminOverview();
 }
 
 function jobTone(status) {
@@ -2082,6 +2522,7 @@ function syncChatControls() {
   setValue('sessionCodeTopK', state.codeTopK);
   renderModelSelect();
   renderSessionPresetButtons();
+  syncChatComposerState();
 }
 
 function syncConfigForm() {
@@ -2120,6 +2561,7 @@ function syncConfigForm() {
   setValue('adminLogRotateMaxBytes', cfg.logging?.rotateMaxBytes || 20 * 1024 * 1024);
   setValue('adminLogRotateMaxFiles', cfg.logging?.rotateMaxFiles || 5);
   renderAdminModelCatalog();
+  renderAdminOverview();
 }
 
 function readConfigForm() {
@@ -2290,6 +2732,7 @@ async function refreshConfig() {
       : '저장된 설정과 현재 실행 설정이 일치합니다.',
     state.configSnapshot.restartRequired ? 'warning' : 'good'
   );
+  renderAdminOverview();
 }
 
 async function refreshStatus() {
@@ -2297,7 +2740,8 @@ async function refreshStatus() {
   updateStatusBadge();
   renderKnowledgeSummary();
   renderOpsSummary();
-  setInfo('statusSummary', state.status);
+  renderStatusSummary();
+  renderAdminOverview();
 }
 
 async function refreshKbStats() {
@@ -2345,6 +2789,7 @@ async function refreshHistory(options = {}) {
   renderThreadList();
   renderMessages({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
   renderOpsSummary();
+  renderStatusSummary();
   setInfo('historySummary', {
     thread_count: groups.length,
     store: meta,
@@ -2368,20 +2813,65 @@ function clearPendingStream() {
   state.activeStreamRequestId = '';
 }
 
-function beginPendingStream(promptText) {
+function beginPendingStream(promptText, streamEnabled) {
   const now = Date.now();
-  state.pendingMessages = [
-    { role: 'user', content: promptText, created_at: now },
-    { role: 'assistant', content: '', created_at: now + 1, streaming: true }
-  ];
+  state.pendingMessages = [{ role: 'user', content: promptText, created_at: now }];
+  if (streamEnabled) {
+    state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true });
+  }
   renderMessages({ forceScrollToBottom: true });
+}
+
+function releaseActiveChatRequest() {
+  state.activeChatRequestId = '';
+  state.activeStreamRequestId = '';
+  state.sending = false;
+  state.cancelingChat = false;
+  state.ragSearching = false;
+  syncChatComposerState();
+}
+
+function finalizeCanceledPendingChat() {
+  state.activeStreamRequestId = '';
+  state.pendingMessages = state.pendingMessages
+    .map((msg) => ({ ...msg, streaming: false }))
+    .filter((msg) => msg.role !== 'assistant' || String(msg.content || '').trim());
+  renderMessages({ forceScrollToBottom: true });
+}
+
+function isChatAbortError(err) {
+  const message = String(err?.message || '');
+  return err?.name === 'AbortError' || message.includes('chat_aborted:');
+}
+
+async function cancelActiveChat() {
+  if (!state.sending || !state.activeChatRequestId || state.cancelingChat) return;
+  state.cancelingChat = true;
+  showChatNotice('중단 요청을 보내는 중입니다...', 'warning');
+  syncChatComposerState();
+  try {
+    await window.appApi.abortChat({
+      clientRequestId: state.activeChatRequestId,
+      reason: 'renderer_canceled'
+    });
+  } catch (err) {
+    state.cancelingChat = false;
+    showChatNotice(`중단 요청 실패: ${err.message}`, 'danger');
+    syncChatComposerState();
+  }
 }
 
 function handleChatStream(event) {
   if (!event || event.streamRequestId !== state.activeStreamRequestId) return;
   const pendingAssistant = state.pendingMessages.find((msg) => msg.role === 'assistant');
   if (event.delta && pendingAssistant) {
+    const hadContent = Boolean(pendingAssistant.content);
     pendingAssistant.content += event.delta;
+    if (!hadContent) {
+      state.ragSearching = false;
+      showChatNotice('스트리밍 응답을 수신 중입니다...', 'good');
+      renderStatusSummary();
+    }
     renderMessages();
   }
   if (event.error) {
@@ -2399,25 +2889,32 @@ async function sendChat() {
   state.model = (document.getElementById('workspaceModelSelect')?.value || state.model).trim() || fallbackModelId();
   renderModelSelect();
 
-  const sendBtn = document.getElementById('sendChatBtn');
-  state.sending = true;
-  if (sendBtn) sendBtn.disabled = true;
-
   const streamRequestId = state.stream ? `stream-${Date.now()}-${Math.random().toString(16).slice(2)}` : '';
   const clientRequestId = `chat-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  if (streamRequestId) {
-    state.activeStreamRequestId = streamRequestId;
-    beginPendingStream(text);
-    showChatNotice('스트리밍 응답을 수신 중입니다...', 'good');
-  } else {
-    showChatNotice('요청을 전송했습니다.', 'neutral');
-  }
+  state.activeChatRequestId = clientRequestId;
+  state.activeStreamRequestId = streamRequestId;
+  state.sending = true;
+  state.cancelingChat = false;
+  state.ragSearching = state.ragEnabled;
+  promptEl.value = '';
+  beginPendingStream(text, Boolean(streamRequestId));
+  showChatNotice(
+    state.ragEnabled
+      ? 'RAG 검색 중입니다...'
+      : state.stream
+        ? '스트리밍 응답을 준비 중입니다...'
+        : '응답을 생성 중입니다...',
+    state.ragEnabled ? 'warning' : 'neutral'
+  );
+  syncChatComposerState();
 
   try {
     const output = await submitChatWithCompactionFallback(text, streamRequestId, clientRequestId);
 
     state.lastChatRaw = JSON.stringify(output, null, 2);
     setInfo('chatRawResult', state.lastChatRaw);
+    state.ragSearching = false;
+    renderStatusSummary();
 
     if (output?.status >= 200 && output?.status < 300) {
       if (!state.stream) {
@@ -2426,7 +2923,6 @@ async function sendChat() {
       } else {
         showChatNotice('스트리밍 응답이 완료되었습니다.', 'good');
       }
-      promptEl.value = '';
       await refreshHistory({ forceScrollToBottom: true });
       clearPendingStream();
       renderMessages();
@@ -2437,12 +2933,16 @@ async function sendChat() {
       showChatNotice(`요청 실패: ${message}`, 'danger');
     }
   } catch (err) {
-    clearPendingStream();
-    renderMessages();
-    showChatNotice(`오류: ${err.message}`, 'danger');
+    if (isChatAbortError(err)) {
+      finalizeCanceledPendingChat();
+      showChatNotice('응답 생성을 중단했습니다.', 'warning');
+    } else {
+      clearPendingStream();
+      renderMessages();
+      showChatNotice(`오류: ${err.message}`, 'danger');
+    }
   } finally {
-    state.sending = false;
-    if (sendBtn) sendBtn.disabled = false;
+    releaseActiveChatRequest();
   }
 }
 
@@ -2507,6 +3007,7 @@ function bindEvents() {
     clearPendingStream();
     renderThreadList();
     renderMessages({ forceScrollToBottom: true });
+    renderStatusSummary();
     showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
     await persistActiveThreadId(state.threadId);
   });
@@ -2520,6 +3021,7 @@ function bindEvents() {
     clearPendingStream();
     renderThreadList();
     renderMessages({ forceScrollToBottom: true });
+    renderStatusSummary();
     await persistActiveThreadId(state.threadId);
   });
   document.getElementById('threadSearch').addEventListener('input', (event) => {
@@ -2553,8 +3055,18 @@ function bindEvents() {
       renderModelSelect();
     });
   });
+  document.getElementById('toggleWorkspaceStatusBtn').addEventListener('click', () => {
+    state.workspaceStatusExpanded = !state.workspaceStatusExpanded;
+    syncWorkspaceStatusPanel();
+  });
 
-  document.getElementById('sendChatBtn').addEventListener('click', sendChat);
+  document.getElementById('sendChatBtn').addEventListener('click', () => {
+    if (state.sending) {
+      cancelActiveChat();
+      return;
+    }
+    sendChat();
+  });
   document.getElementById('clearChatPromptBtn').addEventListener('click', () => {
     const promptEl = document.getElementById('chatPrompt');
     if (!promptEl) return;
@@ -2564,6 +3076,7 @@ function bindEvents() {
   document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
+      if (state.sending) return;
       sendChat();
     }
   });
@@ -2867,6 +3380,17 @@ function bindEvents() {
   });
   document.getElementById('adminModelSelect').addEventListener('change', () => {
     renderAdminModelCatalog();
+  });
+  [
+    'adminBaseUrl',
+    'adminRagEnabledDefault',
+    'adminDocTopKDefault',
+    'adminCodeTopKDefault',
+    'adminDocStoreMode',
+    'adminLogLevel'
+  ].forEach((id) => {
+    document.getElementById(id).addEventListener('input', renderAdminOverview);
+    document.getElementById(id).addEventListener('change', renderAdminOverview);
   });
 
   document.getElementById('saveUpstreamToken').addEventListener('click', async () => {

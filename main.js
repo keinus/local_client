@@ -54,21 +54,27 @@ function showBootstrapError(dataRoot, err) {
 }
 
 function createWindow() {
-  const preferredWidth = 1480;
-  const preferredHeight = 920;
-  const hardMinWidth = 1180;
-  const hardMinHeight = 760;
   const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
+  const portraitDisplay = workHeight > workWidth * 1.2;
+  const hardMinWidth = 1080;
+  const hardMinHeight = portraitDisplay ? 900 : 760;
+  const preferredWidth = portraitDisplay ? Math.min(1080, workWidth) : 1480;
+  const preferredHeight = portraitDisplay ? Math.min(1920, workHeight) : 920;
   const minWidth = Math.min(hardMinWidth, workWidth);
   const minHeight = Math.min(hardMinHeight, workHeight);
-  const width = Math.min(preferredWidth, Math.max(minWidth, workWidth - 72));
-  const height = Math.min(preferredHeight, Math.max(minHeight, workHeight - 72));
+  const width = portraitDisplay
+    ? Math.max(minWidth, Math.min(preferredWidth, workWidth))
+    : Math.min(preferredWidth, Math.max(minWidth, workWidth - 72));
+  const height = portraitDisplay
+    ? Math.max(minHeight, Math.min(preferredHeight, workHeight))
+    : Math.min(preferredHeight, Math.max(minHeight, workHeight - 72));
 
   const win = new BrowserWindow({
     width,
     height,
     minWidth,
     minHeight,
+    useContentSize: true,
     icon: path.join(__dirname, 'renderer', 'assets', 'app-icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),

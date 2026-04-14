@@ -216,6 +216,13 @@ function cryptoRandomId() {
   return Math.random().toString(16).slice(2) + Date.now().toString(16);
 }
 
+function createAbortError(reason = 'aborted') {
+  const err = new Error(String(reason || 'aborted'));
+  err.name = 'AbortError';
+  err.reason = reason;
+  return err;
+}
+
 async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
   if (!upstreamResp.body) {
     throw new Error('upstream_stream_missing_body');
@@ -393,38 +400,59 @@ function startRagWorker(workerData, onMessage, onError, onExit) {
   return worker;
 }
 
-function runRagWorkerOnce(workerData) {
+function runRagWorkerOnce(workerData, signal) {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const worker = startRagWorker(
+    let worker;
+    const cleanup = () => {
+      signal?.removeEventListener?.('abort', handleAbort);
+    };
+    const settleResolve = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const settleReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const handleAbort = () => {
+      if (settled) return;
+      if (worker) {
+        void worker.terminate();
+      }
+      settleReject(createAbortError(signal?.reason || 'rag_worker_aborted'));
+    };
+
+    if (signal?.aborted) {
+      settleReject(createAbortError(signal.reason || 'rag_worker_aborted'));
+      return;
+    }
+
+    worker = startRagWorker(
       workerData,
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'result' && !settled) {
-          settled = true;
-          resolve(msg.result || null);
+        if (msg.type === 'result') {
+          settleResolve(msg.result || null);
           return;
         }
-        if (msg.type === 'error' && !settled) {
-          settled = true;
+        if (msg.type === 'error') {
           const e = normalizeError(msg.error, 'rag_worker_failed');
-          reject(new Error(`${e.code}:${e.message}`));
+          settleReject(new Error(`${e.code}:${e.message}`));
         }
       },
       (err) => {
-        if (!settled) {
-          settled = true;
-          reject(new Error(err && err.message ? err.message : 'rag_worker_error'));
-        }
+        settleReject(new Error(err && err.message ? err.message : 'rag_worker_error'));
       },
       () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('rag_worker_exited_without_result'));
-        }
+        settleReject(new Error('rag_worker_exited_without_result'));
       }
     );
-    void worker;
+    signal?.addEventListener?.('abort', handleAbort, { once: true });
   });
 }
 
@@ -589,48 +617,66 @@ function startProviderServer(options) {
       jsonError(res, 404, `Code KB not found: ${selectedCodeKbId}`, 'kb_not_found');
       return;
     }
-    const ragResult = ragEnabled
-      ? await runRagWorkerOnce({
-          dataRoot,
-          selectedKbId,
-          selectedCodeKbId,
-          queryForRetrieval,
-          safeDocTopK,
-          safeCodeTopK,
-          docStoreMode,
-          ragConfig,
-          upstreamConfig,
-          messages: body.messages,
-          budgets: ragBudgets
-        })
-      : { docHits: [], codeHits: [], messages: body.messages };
-    const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
-    const codeHits = Array.isArray(ragResult?.codeHits) ? ragResult.codeHits : [];
-    const upstreamBody = {
-      ...buildUpstreamBody(body, false),
-      messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
-    };
-    const isStream = Boolean(body.stream);
-    onLog(
-      `req_id=${reqId} rag=${ragEnabled} stream=${isStream} kb_id=${selectedKbId || '-'} code_kb_id=${selectedCodeKbId || '-'} doc_top_k=${safeDocTopK} code_top_k=${safeCodeTopK}`
-    );
-
     let abortReason = '';
+    const requestAbortController = new AbortController();
+    const requestSignal = requestAbortController.signal;
+    const abortByClient = () => {
+      if (!requestSignal.aborted) {
+        abortReason = 'client_disconnected';
+        requestAbortController.abort('client_disconnected');
+      }
+    };
+    req.on('aborted', abortByClient);
+    req.on('close', abortByClient);
+    res.on('close', () => {
+      if (!res.writableEnded) abortByClient();
+    });
+
     try {
+      const ragResult = ragEnabled
+        ? await runRagWorkerOnce(
+            {
+              dataRoot,
+              selectedKbId,
+              selectedCodeKbId,
+              queryForRetrieval,
+              safeDocTopK,
+              safeCodeTopK,
+              docStoreMode,
+              ragConfig,
+              upstreamConfig,
+              messages: body.messages,
+              budgets: ragBudgets
+            },
+            requestSignal
+          )
+        : { docHits: [], codeHits: [], messages: body.messages };
+      const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
+      const codeHits = Array.isArray(ragResult?.codeHits) ? ragResult.codeHits : [];
+      const upstreamBody = {
+        ...buildUpstreamBody(body, false),
+        messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
+      };
+      const isStream = Boolean(body.stream);
+      onLog(
+        `req_id=${reqId} rag=${ragEnabled} stream=${isStream} kb_id=${selectedKbId || '-'} code_kb_id=${selectedCodeKbId || '-'} doc_top_k=${safeDocTopK} code_top_k=${safeCodeTopK}`
+      );
+
       if (upstreamBaseUrl) {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort('upstream_timeout'), upstreamTimeoutMs);
-        const abortByClient = () => {
+        const abortByRequest = () => {
+          const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
           if (!controller.signal.aborted) {
-            abortReason = 'client_disconnected';
-            controller.abort('client_disconnected');
+            abortReason = abortReason || reason;
+            controller.abort(reason);
           }
         };
-        req.on('aborted', abortByClient);
-        req.on('close', abortByClient);
-        res.on('close', () => {
-          if (!res.writableEnded) abortByClient();
-        });
+        if (requestSignal.aborted) {
+          abortByRequest();
+        } else {
+          requestSignal.addEventListener('abort', abortByRequest, { once: true });
+        }
 
         let upstreamResp;
         try {
@@ -644,6 +690,7 @@ function startProviderServer(options) {
           upstreamResp = upstreamResult.resp;
         } finally {
           clearTimeout(timer);
+          requestSignal.removeEventListener?.('abort', abortByRequest);
         }
 
         if (!upstreamResp.ok) {

@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('appApi', {
   getJob: (payload) => ipcRenderer.invoke('job:get', payload),
   listJobs: (payload) => ipcRenderer.invoke('job:list', payload),
   cancelJob: (payload) => ipcRenderer.invoke('job:cancel', payload),
+  abortChat: (payload) => ipcRenderer.invoke('provider:abort-chat', payload),
   onChatStream: (listener) => {
     const wrapped = (_event, payload) => listener(payload);
     ipcRenderer.on('provider:chat-stream', wrapped);

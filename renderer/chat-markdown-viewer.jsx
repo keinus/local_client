@@ -10,6 +10,7 @@ import mermaid from 'mermaid';
 
 const viewers = new WeakMap();
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
+const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml']);
 const REHYPE_PLUGINS = [
   rehypeSlug,
   [
@@ -228,6 +229,185 @@ function makeCompatId(prefix, value, index) {
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
   return `${prefix}_${base || 'node'}_${index}`;
+}
+
+function stripUmlEnvelope(source) {
+  return String(source || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => {
+      const trimmed = line.trim();
+      return !/^@startuml\b/i.test(trimmed) && !/^@enduml\b/i.test(trimmed);
+    })
+    .join('\n')
+    .trim();
+}
+
+function firstNonEmptyLine(source) {
+  return String(source || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .find(Boolean) || '';
+}
+
+function isMermaidDiagramHeader(line) {
+  return /^(?:graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|mindmap|timeline|gitGraph|requirementDiagram|quadrantChart|xychart-beta|block-beta|architecture|packet-beta|kanban|sankey-beta|radar-beta|treemap)\b/i.test(
+    String(line || '').trim()
+  );
+}
+
+function preprocessSequenceUmlSource(source) {
+  const body = stripUmlEnvelope(source);
+  const lines = body.split('\n');
+  const output = ['sequenceDiagram'];
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("'") || line.startsWith('//')) continue;
+    if (/^(skinparam|hide\b|title\b|caption\b|header\b|footer\b|legend\b|endlegend\b|scale\b|newpage\b)/i.test(line)) continue;
+
+    const declaration = /^(participant|actor|boundary|control|entity|database|collections|queue)\s+(.+)$/i.exec(line);
+    if (declaration) {
+      const keyword = /^actor$/i.test(declaration[1]) ? 'actor' : 'participant';
+      const aliasMatch = /^"(.+?)"\s+as\s+([A-Za-z0-9_]+)$/i.exec(declaration[2]) || /^(.+?)\s+as\s+([A-Za-z0-9_]+)$/i.exec(declaration[2]);
+      if (aliasMatch) {
+        output.push(`${keyword} ${aliasMatch[2]} as ${normalizeWrappedLabel(aliasMatch[1])}`);
+      } else {
+        const label = normalizeWrappedLabel(declaration[2]);
+        output.push(/\s/.test(label) ? `${keyword} ${makeCompatId('participant', label, output.length)} as ${label}` : `${keyword} ${label}`);
+      }
+      continue;
+    }
+
+    if (/^(autonumber|activate\b|deactivate\b|destroy\b|create\b|loop\b|alt\b|else\b|opt\b|par\b|and\b|break\b|critical\b|option\b|end\b|Note\b|box\b|end box\b)/i.test(line)) {
+      output.push(line);
+      continue;
+    }
+
+    const arrow = /^(.*?)\s+([ox<]*[-.]+[->ox]+)\s+(.*?)(?:\s*:\s*(.+))?$/.exec(line);
+    if (arrow) {
+      let from = normalizeWrappedLabel(arrow[1]);
+      let to = normalizeWrappedLabel(arrow[3]);
+      const reverse = arrow[2].startsWith('<');
+      if (reverse) {
+        [from, to] = [to, from];
+      }
+      const token = arrow[2];
+      const mermaidArrow = token.includes('--') || token.includes('..') ? '-->>' : '->>';
+      const label = String(arrow[4] || '').trim();
+      output.push(`${from}${mermaidArrow}${to}${label ? `: ${label}` : ''}`);
+      continue;
+    }
+
+    output.push(line);
+  }
+
+  return {
+    code: output.join('\n'),
+    mode: 'uml-sequence',
+    note: 'Compatibility render: UML sequence syntax was rendered via Mermaid.'
+  };
+}
+
+function preprocessClassUmlSource(source) {
+  const body = stripUmlEnvelope(source);
+  const output = ['classDiagram'];
+
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("'") || line.startsWith('//')) continue;
+    if (/^(skinparam|hide\b|title\b|caption\b|left to right direction\b)/i.test(line)) continue;
+
+    const interfaceMatch = /^interface\s+(.+)$/i.exec(line);
+    if (interfaceMatch) {
+      output.push(`class ${normalizeWrappedLabel(interfaceMatch[1])}`);
+      continue;
+    }
+
+    const abstractMatch = /^abstract\s+class\s+(.+)$/i.exec(line);
+    if (abstractMatch) {
+      output.push(`class ${normalizeWrappedLabel(abstractMatch[1])}`);
+      continue;
+    }
+
+    const enumMatch = /^enum\s+(.+)$/i.exec(line);
+    if (enumMatch) {
+      output.push(`class ${normalizeWrappedLabel(enumMatch[1])}`);
+      continue;
+    }
+
+    output.push(line);
+  }
+
+  return {
+    code: output.join('\n'),
+    mode: 'uml-class',
+    note: 'Compatibility render: UML class syntax was rendered via Mermaid.'
+  };
+}
+
+function preprocessStateUmlSource(source) {
+  const body = stripUmlEnvelope(source);
+  const output = ['stateDiagram-v2'];
+
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("'") || line.startsWith('//')) continue;
+    if (/^(skinparam|hide\b|title\b|caption\b|left to right direction\b)/i.test(line)) continue;
+    output.push(line);
+  }
+
+  return {
+    code: output.join('\n'),
+    mode: 'uml-state',
+    note: 'Compatibility render: UML state syntax was rendered via Mermaid.'
+  };
+}
+
+function preprocessUmlSource(source) {
+  const body = stripUmlEnvelope(source);
+  const header = firstNonEmptyLine(body);
+  if (!body) {
+    return { code: String(source || ''), mode: 'native', note: '' };
+  }
+
+  if (isMermaidDiagramHeader(header)) {
+    return {
+      code: body,
+      mode: 'uml-mermaid',
+      note: 'UML fenced block rendered via Mermaid.'
+    };
+  }
+
+  if (/\((.+)\)/.test(body) || /^\s*rectangle\s+.+\{$/im.test(body)) {
+    const compat = preprocessMermaidSource(`usecaseDiagram\n${body}`);
+    return {
+      ...compat,
+      mode: 'uml-usecase',
+      note: 'Compatibility render: UML use-case syntax was rendered via Mermaid.'
+    };
+  }
+
+  if (
+    /^\s*(participant|boundary|control|entity|database|collections|queue)\b/im.test(body) ||
+    /^\s*.+\s+[ox<]*[-.]+[->ox]+\s+.+?(?:\s*:\s*.+)?$/m.test(body)
+  ) {
+    return preprocessSequenceUmlSource(body);
+  }
+
+  if (/^\s*state\b/im.test(body) || /^\s*\[\*\]/m.test(body)) {
+    return preprocessStateUmlSource(body);
+  }
+
+  if (/^\s*(class|interface|enum|abstract\s+class)\b/im.test(body) || /<\|--|--\*|--o|-->|\.\.>|\*--|o--/m.test(body)) {
+    return preprocessClassUmlSource(body);
+  }
+
+  return {
+    code: body,
+    mode: 'uml-raw',
+    note: 'UML block could not be typed exactly, so the source was passed to Mermaid as-is.'
+  };
 }
 
 function unwrapUseCaseRef(value) {
@@ -467,11 +647,11 @@ function formatMermaidError(errorText, compatMode) {
   return raw;
 }
 
-function MermaidSourceFallback({ source, note = '' }) {
+function MermaidSourceFallback({ source, note = '', languageLabel = 'mermaid' }) {
   return (
     <div className="markdown-code-shell mermaid-shell">
       <div className="markdown-code-toolbar">
-        <span className="markdown-code-language">mermaid</span>
+        <span className="markdown-code-language">{languageLabel}</span>
         {note ? <span className="markdown-code-note">{note}</span> : <span className="markdown-code-note"></span>}
         <CopyButton text={source} />
       </div>
@@ -482,8 +662,9 @@ function MermaidSourceFallback({ source, note = '' }) {
   );
 }
 
-function MermaidBlock({ source, layoutTier }) {
-  const compat = preprocessMermaidSource(source);
+function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
+  const compat = language === 'mermaid' ? preprocessMermaidSource(source) : preprocessUmlSource(source);
+  const languageLabel = UML_LANGUAGES.has(language) ? 'uml' : 'mermaid';
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');
   const bindRef = useRef(null);
@@ -524,11 +705,11 @@ function MermaidBlock({ source, layoutTier }) {
 
   return (
     error ? (
-      <MermaidSourceFallback source={source} note={compat.note} />
+      <MermaidSourceFallback source={source} note={compat.note} languageLabel={languageLabel} />
     ) : (
       <div className="markdown-code-shell mermaid-shell">
         <div className="markdown-code-toolbar">
-          <span className="markdown-code-language">mermaid</span>
+          <span className="markdown-code-language">{languageLabel}</span>
           {compat.note ? <span className="markdown-code-note">{compat.note}</span> : <span className="markdown-code-note"></span>}
           <CopyButton text={source} />
         </div>
@@ -586,8 +767,8 @@ function MarkdownPre({ children, layoutTier }) {
   const language = parseLanguage(codeElement.props?.className);
   const codeText = flattenText(codeElement.props?.children).replace(/\n$/, '');
 
-  if (language === 'mermaid') {
-    return <MermaidBlock source={codeText} layoutTier={layoutTier} />;
+  if (language === 'mermaid' || UML_LANGUAGES.has(language)) {
+    return <MermaidBlock source={codeText} layoutTier={layoutTier} language={language} />;
   }
 
   return (
