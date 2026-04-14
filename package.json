@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "main.js",
