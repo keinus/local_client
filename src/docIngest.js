@@ -6,10 +6,11 @@ const {
   replaceDocParentsBySource,
   ensureKbSeed
 } = require('./ragRetrievers');
-const { embedDocument, tokenize, truncateTokens, MAX_TOKENS } = require('./embedder');
+const { embedDocuments, tokenize, truncateTokens, MAX_TOKENS } = require('./embedder');
 const { buildDocChunks } = require('./docChunker');
 const { upsertDocChunks, hasLanceSupport, hasDocSqliteSupport } = require('./docKbStore');
 const { normalizeError } = require('./errors');
+const { contextualizeDocumentRows } = require('./contextualizer');
 
 const FILE_ALLOWLIST = new Set(['.txt', '.md', '.markdown']);
 const DEFAULT_URL_MAX_BYTES = 20 * 1024 * 1024;
@@ -141,19 +142,33 @@ async function fetchWithRedirectLimit(url, maxRedirects, connectTimeoutMs) {
   throw new Error('redirect_limit_exceeded');
 }
 
-function embedChildRows(rows) {
-  return rows.map((row) => {
+async function embedChildRows(rows, options = {}) {
+  const prepared = rows.map((row) => {
     const tokens = tokenize(String(row.contextual_text || row.text || ''));
     const truncated = truncateTokens(tokens, MAX_TOKENS);
     const truncatedText = truncated.join(' ');
     return {
       ...row,
       text: truncatedText,
-      vector: embedDocument(truncatedText),
+      _embedding_input: truncatedText,
       token_count: truncated.length,
       token_truncated: truncated.length < tokens.length
     };
   });
+
+  const { provider, vectors } = await embedDocuments(
+    prepared.map((row) => row._embedding_input),
+    { ragConfig: options.ragConfig, upstreamConfig: options.upstreamConfig }
+  );
+
+  return prepared.map((row, index) => ({
+    ...row,
+    _embedding_input: undefined,
+    vector: Array.isArray(vectors[index]) ? vectors[index] : [],
+    embedding_model_id: provider.modelId,
+    embedding_version: provider.version,
+    embedded_at: new Date().toISOString()
+  }));
 }
 
 async function putChunks(dataRoot, kbId, sourceUri, title, text, options = {}) {
@@ -180,9 +195,29 @@ async function putChunks(dataRoot, kbId, sourceUri, title, text, options = {}) {
   });
 
   if (shouldCancel()) throw new Error('job_canceled');
+  onStatus('contextualizing');
+  const contextualized = await contextualizeDocumentRows({
+    dataRoot,
+    kbId,
+    title,
+    parentRows: structured.parentRows,
+    childRows: structured.childRows,
+    ragConfig: options.ragConfig,
+    upstreamConfig: options.upstreamConfig
+  });
+
+  if (shouldCancel()) throw new Error('job_canceled');
   onStatus('embedding');
-  const childRows = embedChildRows(structured.childRows);
-  const parentRows = structured.parentRows;
+  const childRows = await embedChildRows(contextualized.childRows, {
+    ragConfig: options.ragConfig,
+    upstreamConfig: options.upstreamConfig
+  });
+  const parentRows = contextualized.parentRows.map((row) => ({
+    ...row,
+    embedding_model_id: childRows[0]?.embedding_model_id || '',
+    embedding_version: childRows[0]?.embedding_version || '',
+    embedded_at: childRows[0]?.embedded_at || ''
+  }));
 
   if (shouldCancel()) throw new Error('job_canceled');
   onStatus('upserting');
@@ -199,7 +234,11 @@ async function putChunks(dataRoot, kbId, sourceUri, title, text, options = {}) {
     dense_store: stores.dense_store,
     sparse_store: stores.sparse_store,
     lance_enabled: hasLanceSupport(),
-    sqlite_enabled: hasDocSqliteSupport()
+    sqlite_enabled: hasDocSqliteSupport(),
+    embedding_model_id: childRows[0]?.embedding_model_id || '',
+    embedding_version: childRows[0]?.embedding_version || '',
+    contextualization_model_id: childRows[0]?.contextualization_model_id || '',
+    contextualization_version: childRows[0]?.contextualization_version || ''
   };
 }
 
@@ -218,7 +257,9 @@ async function ingestText({ dataRoot, kbId, text, title, sourceUri }) {
       onStatus,
       shouldCancel,
       docStoreMode: arguments[0]?.docStoreMode,
-      tags: arguments[0]?.tags
+      tags: arguments[0]?.tags,
+      ragConfig: arguments[0]?.ragConfig,
+      upstreamConfig: arguments[0]?.upstreamConfig
     }
   );
 }
@@ -238,7 +279,9 @@ async function ingestFile({ dataRoot, kbId, filePath, title }) {
     onStatus,
     shouldCancel,
     docStoreMode: arguments[0]?.docStoreMode,
-    tags: arguments[0]?.tags
+    tags: arguments[0]?.tags,
+    ragConfig: arguments[0]?.ragConfig,
+    upstreamConfig: arguments[0]?.upstreamConfig
   });
 }
 
@@ -313,7 +356,9 @@ async function ingestUrl({
     onStatus,
     shouldCancel,
     docStoreMode: arguments[0]?.docStoreMode,
-    tags: arguments[0]?.tags
+    tags: arguments[0]?.tags,
+    ragConfig: arguments[0]?.ragConfig,
+    upstreamConfig: arguments[0]?.upstreamConfig
   });
 }
 

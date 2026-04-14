@@ -97,8 +97,9 @@ function runForwardSuite() {
   );
   assert(withRag.messages.length === 3, 'rag message should be injected');
   assert(withRag.messages[1].role === 'system', 'context must be inserted after first system');
-  assert(String(withRag.messages[1].content).includes('[CONTEXT_DOCS]'), 'docs section missing');
-  assert(String(withRag.messages[1].content).includes('[CONTEXT_CODE]'), 'code section missing');
+  assert(String(withRag.messages[1].content).includes('[CONTEXT]'), 'context section missing');
+  assert(String(withRag.messages[1].content).includes('[D1]'), 'doc citation missing');
+  assert(String(withRag.messages[1].content).includes('[C1]'), 'code citation missing');
   assert(!String(withRag.messages[1].content).includes('drop-doc'), 'low-score doc hit should be filtered');
   assert(!String(withRag.messages[1].content).includes('/x/drop.js'), 'low-score code hit should be filtered');
 

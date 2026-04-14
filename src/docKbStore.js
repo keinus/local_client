@@ -119,6 +119,19 @@ function openDocSqliteDb(dataRoot, kbId) {
   }
 }
 
+function ensureTableColumns(db, tableName, definitions) {
+  const existing = new Set(
+    db
+      .prepare(`PRAGMA table_info(${tableName})`)
+      .all()
+      .map((row) => String(row?.name || ''))
+  );
+  for (const [name, sqlType] of Object.entries(definitions || {})) {
+    if (existing.has(name)) continue;
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${name} ${sqlType}`);
+  }
+}
+
 function initDocSqliteDb(db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -136,11 +149,19 @@ function initDocSqliteDb(db) {
       sequence_no    INTEGER NOT NULL,
       start_offset   INTEGER NOT NULL,
       end_offset     INTEGER NOT NULL,
+      start_line     INTEGER,
+      end_line       INTEGER,
       page_no        INTEGER,
       body           TEXT NOT NULL,
       contextual_text TEXT NOT NULL,
       excerpt        TEXT,
-      hash           TEXT NOT NULL
+      hash           TEXT NOT NULL,
+      embedding_model_id TEXT,
+      embedding_version TEXT,
+      embedded_at    TEXT,
+      contextualization_model_id TEXT,
+      contextualization_version TEXT,
+      contextualized_at TEXT
     );
 
     CREATE TABLE IF NOT EXISTS doc_chunks (
@@ -157,6 +178,8 @@ function initDocSqliteDb(db) {
       sequence_no    INTEGER NOT NULL,
       start_offset   INTEGER NOT NULL,
       end_offset     INTEGER NOT NULL,
+      start_line     INTEGER,
+      end_line       INTEGER,
       page_no        INTEGER,
       prev_chunk_id  TEXT,
       next_chunk_id  TEXT,
@@ -164,7 +187,13 @@ function initDocSqliteDb(db) {
       contextual_text TEXT NOT NULL,
       excerpt        TEXT,
       token_count    INTEGER NOT NULL,
-      hash           TEXT NOT NULL
+      hash           TEXT NOT NULL,
+      embedding_model_id TEXT,
+      embedding_version TEXT,
+      embedded_at    TEXT,
+      contextualization_model_id TEXT,
+      contextualization_version TEXT,
+      contextualized_at TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_doc_chunks_source_uri ON doc_chunks(source_uri);
@@ -180,6 +209,28 @@ function initDocSqliteDb(db) {
       content = ''
     );
   `);
+
+  ensureTableColumns(db, 'doc_parents', {
+    start_line: 'INTEGER',
+    end_line: 'INTEGER',
+    embedding_model_id: 'TEXT',
+    embedding_version: 'TEXT',
+    embedded_at: 'TEXT',
+    contextualization_model_id: 'TEXT',
+    contextualization_version: 'TEXT',
+    contextualized_at: 'TEXT'
+  });
+
+  ensureTableColumns(db, 'doc_chunks', {
+    start_line: 'INTEGER',
+    end_line: 'INTEGER',
+    embedding_model_id: 'TEXT',
+    embedding_version: 'TEXT',
+    embedded_at: 'TEXT',
+    contextualization_model_id: 'TEXT',
+    contextualization_version: 'TEXT',
+    contextualized_at: 'TEXT'
+  });
 }
 
 function clearAllDocData(db) {
@@ -192,7 +243,7 @@ function clearAllDocData(db) {
 
 function deleteSourceFromDocSqlite(db, sourceUri) {
   const listRows = db.prepare(`
-    SELECT row_id, title, headings, body
+    SELECT row_id, title, headings, contextual_text
     FROM doc_chunks
     WHERE source_uri = ?
   `);
@@ -206,7 +257,7 @@ function deleteSourceFromDocSqlite(db, sourceUri) {
   const tx = db.transaction(() => {
     const rows = listRows.all(sourceUri);
     for (const row of rows) {
-      delFts.run(Number(row.row_id), String(row.title || ''), String(row.headings || ''), String(row.body || ''));
+      delFts.run(Number(row.row_id), String(row.title || ''), String(row.headings || ''), String(row.contextual_text || ''));
     }
     delChunks.run(sourceUri);
     delParents.run(sourceUri);
@@ -219,21 +270,25 @@ function insertDocSource(db, parentRows, childRows) {
   const insertParent = db.prepare(`
     INSERT INTO doc_parents(
       parent_id, kb_id, doc_id, source_uri, source_type, title, headings, section_path,
-      sequence_no, start_offset, end_offset, page_no, body, contextual_text, excerpt, hash
+      sequence_no, start_offset, end_offset, start_line, end_line, page_no, body, contextual_text, excerpt, hash,
+      embedding_model_id, embedding_version, embedded_at, contextualization_model_id, contextualization_version, contextualized_at
     ) VALUES(
       @parent_id, @kb_id, @doc_id, @source_uri, @source_type, @title, @headings_text, @section_path,
-      @sequence_no, @start_offset, @end_offset, @page_no, @body_text, @contextual_text, @excerpt, @hash
+      @sequence_no, @start_offset, @end_offset, @start_line, @end_line, @page_no, @raw_body_text, @retrieval_text, @excerpt, @hash,
+      @embedding_model_id, @embedding_version, @embedded_at, @contextualization_model_id, @contextualization_version, @contextualized_at
     )
   `);
   const insertChunk = db.prepare(`
     INSERT INTO doc_chunks(
       child_id, kb_id, doc_id, parent_id, source_uri, source_type, title, headings, section_path,
-      sequence_no, start_offset, end_offset, page_no, prev_chunk_id, next_chunk_id, body,
-      contextual_text, excerpt, token_count, hash
+      sequence_no, start_offset, end_offset, start_line, end_line, page_no, prev_chunk_id, next_chunk_id, body,
+      contextual_text, excerpt, token_count, hash, embedding_model_id, embedding_version, embedded_at,
+      contextualization_model_id, contextualization_version, contextualized_at
     ) VALUES(
       @chunk_id, @kb_id, @doc_id, @parent_id, @source_uri, @source_type, @title, @headings_text, @section_path,
-      @sequence_no, @start_offset, @end_offset, @page_no, @prev_chunk_id, @next_chunk_id, @body_text,
-      @contextual_text, @excerpt, @token_count, @hash
+      @sequence_no, @start_offset, @end_offset, @start_line, @end_line, @page_no, @prev_chunk_id, @next_chunk_id, @raw_body_text,
+      @retrieval_text, @excerpt, @token_count, @hash, @embedding_model_id, @embedding_version, @embedded_at,
+      @contextualization_model_id, @contextualization_version, @contextualized_at
     )
   `);
   const insertFts = db.prepare(`
@@ -251,7 +306,7 @@ function insertDocSource(db, parentRows, childRows) {
         Number(info.lastInsertRowid),
         String(row.title || ''),
         String(row.headings_text || ''),
-        String(row.body_text || '')
+        String(row.retrieval_text || row.contextual_text || row.body_text || '')
       );
     }
   });
@@ -422,10 +477,18 @@ async function queryDenseDocHits(dataRoot, kbId, queryVector, topK, options = {}
       section_path: String(row.section_path || row.headings_text || ''),
       headings_text: String(row.headings_text || row.section_path || ''),
       body_text: String(row.body_text || row.text || ''),
-      contextual_text: String(row.contextual_text || row.text || ''),
+      raw_body_text: String(row.raw_body_text || row.body_text || row.text || ''),
+      retrieval_text: String(row.retrieval_text || row.contextual_text || row.text || ''),
+      contextual_text: String(row.retrieval_text || row.contextual_text || row.text || ''),
       excerpt: String(row.excerpt || ''),
       prev_chunk_id: row.prev_chunk_id == null ? null : String(row.prev_chunk_id),
       next_chunk_id: row.next_chunk_id == null ? null : String(row.next_chunk_id),
+      start_line: Number(row.start_line || 0),
+      end_line: Number(row.end_line || 0),
+      embedding_model_id: String(row.embedding_model_id || ''),
+      embedding_version: String(row.embedding_version || ''),
+      contextualization_model_id: String(row.contextualization_model_id || ''),
+      contextualization_version: String(row.contextualization_version || ''),
       rank: index + 1,
       raw_score: Number(row._distance != null ? row._distance : 0)
     }));
@@ -474,6 +537,8 @@ function querySparseDocHits(dataRoot, kbId, query, topK, options = {}) {
         headings,
         body,
         contextual_text,
+        start_line,
+        end_line,
         excerpt,
         prev_chunk_id,
         next_chunk_id
@@ -497,14 +562,18 @@ function querySparseDocHits(dataRoot, kbId, query, topK, options = {}) {
           title: String(chunk.title || ''),
           section_path: String(chunk.section_path || chunk.headings || ''),
           headings_text: String(chunk.headings || chunk.section_path || ''),
-          body_text: String(chunk.body || ''),
-          contextual_text: String(chunk.contextual_text || chunk.body || ''),
-          excerpt,
-          prev_chunk_id: chunk.prev_chunk_id == null ? null : String(chunk.prev_chunk_id),
-          next_chunk_id: chunk.next_chunk_id == null ? null : String(chunk.next_chunk_id),
-          rank: index + 1,
-          raw_score: Number(row.rank || 0)
-        };
+        body_text: String(chunk.body || ''),
+        raw_body_text: String(chunk.body || ''),
+        retrieval_text: String(chunk.contextual_text || chunk.body || ''),
+        contextual_text: String(chunk.contextual_text || chunk.body || ''),
+        excerpt,
+        prev_chunk_id: chunk.prev_chunk_id == null ? null : String(chunk.prev_chunk_id),
+        next_chunk_id: chunk.next_chunk_id == null ? null : String(chunk.next_chunk_id),
+        start_line: Number(chunk.start_line || 0),
+        end_line: Number(chunk.end_line || 0),
+        rank: index + 1,
+        raw_score: Number(row.rank || 0)
+      };
       })
       .filter(Boolean);
   } finally {

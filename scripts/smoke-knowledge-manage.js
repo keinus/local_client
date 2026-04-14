@@ -62,7 +62,7 @@ async function main() {
   docs = listDocSources(dataRoot, 'default');
   assert(docs.length === 0, 'doc delete should remove source');
 
-  let manual = upsertManualCodeEntry({
+  let manual = await upsertManualCodeEntry({
     dataRoot,
     codeKbId: 'default',
     path: 'src/manual.js',
@@ -78,7 +78,7 @@ async function main() {
   assert(manualList.length === 1, `expected 1 manual entry got ${manualList.length}`);
   assert(manualList[0].path === 'src/manual.js', 'manual path mismatch');
 
-  manual = upsertManualCodeEntry({
+  manual = await upsertManualCodeEntry({
     dataRoot,
     codeKbId: 'default',
     entryId: manual.entry_id,
@@ -93,7 +93,7 @@ async function main() {
   assert(manualList[0].snippet.includes('manual = 2'), 'manual update mismatch');
 
   fs.writeFileSync(path.join(repoRoot, 'a.js'), 'const repo = 1;\nfunction read(){ return repo; }\n', 'utf8');
-  const indexResult = indexRepo({ dataRoot, codeKbId: 'default', repoRoot });
+  const indexResult = await indexRepo({ dataRoot, codeKbId: 'default', repoRoot });
   assert(indexResult.files === 1, `repo index files mismatch ${indexResult.files}`);
 
   const repos = listIndexedRepos(dataRoot, 'default');

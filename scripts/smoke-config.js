@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 const { validateRuntimeConfig } = require('../src/config');
+const { defaultRagSettings } = require('../src/ragOptions');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -8,13 +9,7 @@ function assert(cond, message) {
 function baseConfig() {
   return {
     provider: { port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
-    rag: {
-      contextMaxCharsTotal: 24000,
-      contextDocsMaxChars: 14000,
-      contextCodeMaxChars: 10000,
-      docTopKDefault: 8,
-      codeTopKDefault: 8
-    },
+    rag: defaultRagSettings(),
     upstream: { profileId: 'default' },
     docIngest: {
       docStoreMode: 'lancedb_prefer',

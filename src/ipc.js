@@ -188,6 +188,11 @@ function registerIpc({
   upstreamTokenFromSecret
 }) {
   const upstreamProfileId = String(rawUpstreamProfileId || config?.upstream?.profileId || 'default');
+  const ragWorkerUpstreamConfig = {
+    baseUrl: config?.upstream?.baseUrl || '',
+    token: upstreamToken,
+    timeoutMs: Number(config?.provider?.upstreamTimeoutMs || 60000)
+  };
   const jobs = createJobManager();
   const activeCodeIndexByKb = new Map();
   const activeWorkerByJobId = new Map();
@@ -420,6 +425,8 @@ function registerIpc({
       title: asString(p, 'title', '', 1024),
       text: asString(p, 'text', '', 2 * 1024 * 1024),
       docStoreMode: config.docIngest.docStoreMode,
+      ragConfig: config.rag,
+      upstreamConfig: ragWorkerUpstreamConfig,
       tags
     });
   });
@@ -437,7 +444,9 @@ function registerIpc({
       endLine: asPositiveInt(p, 'endLine', Math.max(1, snippet.split('\n').length), 1000000),
       language: asString(p, 'language', 'text', 128),
       symbols: asString(p, 'symbols', '', 8192),
-      snippet
+      snippet,
+      ragConfig: config.rag,
+      upstreamConfig: ragWorkerUpstreamConfig
     });
   });
 
@@ -463,7 +472,11 @@ function registerIpc({
       title: asString(p, 'title', '', 1024),
       tags: asStringArray(p, 'tags', 32, 128) || [],
       text: asString(p, 'text', '', 2 * 1024 * 1024),
-      docStoreConfig: config.docIngest
+      docStoreConfig: {
+        ...config.docIngest,
+        ragConfig: config.rag,
+        upstreamConfig: ragWorkerUpstreamConfig
+      }
     });
   });
 
@@ -499,7 +512,9 @@ function registerIpc({
       endLine: asPositiveInt(p, 'endLine', Math.max(1, snippet.split('\n').length), 1000000),
       language: asString(p, 'language', 'text', 128),
       symbols: asString(p, 'symbols', '', 8192),
-      snippet
+      snippet,
+      ragConfig: config.rag,
+      upstreamConfig: ragWorkerUpstreamConfig
     });
   });
 
@@ -563,6 +578,8 @@ function registerIpc({
       text: asString(p, 'text', '', 2 * 1024 * 1024),
       title: asString(p, 'title', 'paste', 1024),
       docStoreMode: config.docIngest.docStoreMode,
+      ragConfig: config.rag,
+      upstreamConfig: ragWorkerUpstreamConfig,
       tags
     });
   });
@@ -578,6 +595,8 @@ function registerIpc({
       filePath: asString(p, 'filePath', '', 4096),
       title: asString(p, 'title', '', 1024),
       docStoreMode: config.docIngest.docStoreMode,
+      ragConfig: config.rag,
+      upstreamConfig: ragWorkerUpstreamConfig,
       tags
     });
   });
@@ -597,6 +616,8 @@ function registerIpc({
       connectTimeoutMs: Number(config.docIngest.connectTimeoutMs),
       readTimeoutMs: Number(config.docIngest.readTimeoutMs),
       docStoreMode: config.docIngest.docStoreMode,
+      ragConfig: config.rag,
+      upstreamConfig: ragWorkerUpstreamConfig,
       tags
     });
   });
@@ -612,7 +633,14 @@ function registerIpc({
     const token = `direct:${Date.now()}:${Math.random().toString(16).slice(2)}`;
     activeCodeIndexByKb.set(codeKbId, token);
     try {
-      return await runCodeIndexWorkerOnce({ dataRoot, codeKbId, repoRoot, fullReindex });
+      return await runCodeIndexWorkerOnce({
+        dataRoot,
+        codeKbId,
+        repoRoot,
+        fullReindex,
+        ragConfig: config.rag,
+        upstreamConfig: ragWorkerUpstreamConfig
+      });
     } finally {
       if (activeCodeIndexByKb.get(codeKbId) === token) {
         activeCodeIndexByKb.delete(codeKbId);
@@ -661,7 +689,9 @@ function registerIpc({
         redirectLimit: Number(config.docIngest.redirectLimit),
         connectTimeoutMs: Number(config.docIngest.connectTimeoutMs),
         readTimeoutMs: Number(config.docIngest.readTimeoutMs),
-        docStoreMode: config.docIngest.docStoreMode
+        docStoreMode: config.docIngest.docStoreMode,
+        ragConfig: config.rag,
+        upstreamConfig: ragWorkerUpstreamConfig
       },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
@@ -719,7 +749,9 @@ function registerIpc({
         title,
         text,
         tags,
-        docStoreMode: config.docIngest.docStoreMode
+        docStoreMode: config.docIngest.docStoreMode,
+        ragConfig: config.rag,
+        upstreamConfig: ragWorkerUpstreamConfig
       },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
@@ -789,7 +821,9 @@ function registerIpc({
         filePath,
         title,
         tags,
-        docStoreMode: config.docIngest.docStoreMode
+        docStoreMode: config.docIngest.docStoreMode,
+        ragConfig: config.rag,
+        upstreamConfig: ragWorkerUpstreamConfig
       },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
@@ -846,7 +880,14 @@ function registerIpc({
     };
 
     const worker = startCodeIndexWorker(
-      { dataRoot, codeKbId, repoRoot, fullReindex },
+      {
+        dataRoot,
+        codeKbId,
+        repoRoot,
+        fullReindex,
+        ragConfig: config.rag,
+        upstreamConfig: ragWorkerUpstreamConfig
+      },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'status' && msg.status) {

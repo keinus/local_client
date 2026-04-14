@@ -5,6 +5,9 @@ const { ensureKbSeed, replaceDocChunksBySource, replaceDocParentsBySource } = re
 const { ingestText, ingestFile, ingestUrl } = require('./docIngest');
 const { removeDocSource } = require('./docKbStore');
 const { openDb, initCodeKbDb, rebuildIndexForFile, listIndexedFiles, deleteFileIndex } = require('./codeKbStore');
+const { contextualizeCodeRows } = require('./contextualizer');
+const { embedDocuments, tokenize, truncateTokens, MAX_TOKENS } = require('./embedder');
+const { buildFileSummary } = require('./codeChunker');
 
 function loadJsonArray(filePath) {
   if (!fs.existsSync(filePath)) return [];
@@ -198,7 +201,9 @@ async function updateDocSource({
       title: nextTitle,
       text: String(text != null ? text : existing.content || ''),
       docStoreMode: docStoreConfig.docStoreMode,
-      tags: nextTags
+      tags: nextTags,
+      ragConfig: docStoreConfig.ragConfig,
+      upstreamConfig: docStoreConfig.upstreamConfig
     });
     return getDocSource(dataRoot, kbId, existing.source_uri);
   }
@@ -210,7 +215,9 @@ async function updateDocSource({
       filePath: existing.source_uri,
       title: nextTitle,
       docStoreMode: docStoreConfig.docStoreMode,
-      tags: nextTags
+      tags: nextTags,
+      ragConfig: docStoreConfig.ragConfig,
+      upstreamConfig: docStoreConfig.upstreamConfig
     });
     return getDocSource(dataRoot, kbId, existing.source_uri);
   }
@@ -226,7 +233,9 @@ async function updateDocSource({
       connectTimeoutMs: Number(docStoreConfig.connectTimeoutMs || 5000),
       readTimeoutMs: Number(docStoreConfig.readTimeoutMs || 30000),
       docStoreMode: docStoreConfig.docStoreMode,
-      tags: nextTags
+      tags: nextTags,
+      ragConfig: docStoreConfig.ragConfig,
+      upstreamConfig: docStoreConfig.upstreamConfig
     });
     return getDocSource(dataRoot, kbId, existing.source_uri);
   }
@@ -349,7 +358,15 @@ function syncManualCodeToSqlite(dataRoot, codeKbId, entry) {
           end_line: Number(entry.end_line || 1),
           symbols: String(entry.symbols || ''),
           content: String(entry.snippet || ''),
-          content_sha256: crypto.createHash('sha256').update(String(entry.snippet || '')).digest('hex')
+          retrieval_text: String(entry.retrieval_text || entry.snippet || ''),
+          file_summary: String(entry.file_summary || ''),
+          content_sha256: crypto.createHash('sha256').update(String(entry.snippet || '')).digest('hex'),
+          embedding_model_id: String(entry.embedding_model_id || ''),
+          embedding_version: String(entry.embedding_version || ''),
+          embedded_at: String(entry.embedded_at || ''),
+          contextualization_model_id: String(entry.contextualization_model_id || ''),
+          contextualization_version: String(entry.contextualization_version || ''),
+          contextualized_at: String(entry.contextualized_at || '')
         }
       ]
     );
@@ -374,7 +391,47 @@ function deleteManualCodeFromSqlite(dataRoot, codeKbId, entryId) {
   }
 }
 
-function upsertManualCodeEntry({
+async function enrichManualCodeEntry({ dataRoot, codeKbId, entry, ragConfig, upstreamConfig }) {
+  const fileSummary = buildFileSummary(String(entry.snippet || ''), entry.language);
+  const contextualized = await contextualizeCodeRows({
+    dataRoot,
+    codeKbId,
+    repoRoot: manualRepoRoot(codeKbId),
+    filePath: entry.path,
+    relPath: entry.entry_id,
+    language: entry.language,
+    fileSummary,
+    rows: [
+      {
+        start_line: Number(entry.start_line || 1),
+        end_line: Number(entry.end_line || 1),
+        symbols: String(entry.symbols || ''),
+        raw_body_text: String(entry.snippet || ''),
+        snippet: String(entry.snippet || ''),
+        content_sha256: crypto.createHash('sha256').update(String(entry.snippet || '')).digest('hex')
+      }
+    ],
+    ragConfig,
+    upstreamConfig
+  });
+
+  const embeddingInput = truncateTokens(tokenize(String(contextualized.rows[0]?.retrieval_text || entry.snippet || '')), MAX_TOKENS).join(' ');
+  const { provider, vectors } = await embedDocuments([embeddingInput], { ragConfig, upstreamConfig });
+  return {
+    ...entry,
+    retrieval_text: String(contextualized.rows[0]?.retrieval_text || entry.snippet || ''),
+    file_summary: fileSummary,
+    vector: Array.isArray(vectors[0]) ? vectors[0] : [],
+    embedding_model_id: provider.modelId,
+    embedding_version: provider.version,
+    embedded_at: new Date().toISOString(),
+    contextualization_model_id: String(contextualized.rows[0]?.contextualization_model_id || ''),
+    contextualization_version: String(contextualized.rows[0]?.contextualization_version || ''),
+    contextualized_at: String(contextualized.rows[0]?.contextualized_at || '')
+  };
+}
+
+async function upsertManualCodeEntry({
   dataRoot,
   codeKbId = 'default',
   entryId = '',
@@ -383,7 +440,9 @@ function upsertManualCodeEntry({
   endLine = 1,
   language = 'text',
   symbols = '',
-  snippet = ''
+  snippet = '',
+  ragConfig,
+  upstreamConfig
 }) {
   ensureKbSeed(dataRoot, 'default', codeKbId);
   const rows = loadJsonArray(codeChunksPath(dataRoot, codeKbId));
@@ -408,12 +467,19 @@ function upsertManualCodeEntry({
     created_at: existing?.created_at || now,
     updated_at: now
   };
+  const enriched = await enrichManualCodeEntry({
+    dataRoot,
+    codeKbId,
+    entry: normalized,
+    ragConfig,
+    upstreamConfig
+  });
 
-  if (idx >= 0) rows[idx] = normalized;
-  else rows.push(normalized);
+  if (idx >= 0) rows[idx] = enriched;
+  else rows.push(enriched);
   writeJsonAtomic(codeChunksPath(dataRoot, codeKbId), rows);
-  syncManualCodeToSqlite(dataRoot, codeKbId, normalized);
-  return normalizeManualCodeEntry(normalized);
+  syncManualCodeToSqlite(dataRoot, codeKbId, enriched);
+  return normalizeManualCodeEntry(enriched);
 }
 
 function deleteManualCodeEntry({ dataRoot, codeKbId = 'default', entryId }) {

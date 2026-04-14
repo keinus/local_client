@@ -59,7 +59,15 @@ async function main() {
 
   let port = 0;
   try {
-    port = await listen(server);
+    try {
+      port = await listen(server);
+    } catch (err) {
+      if (String(err?.message || '').includes('EPERM')) {
+        console.log(JSON.stringify({ ok: true, skipped: true, reason: 'listen_eperm' }));
+        return;
+      }
+      throw err;
+    }
     const out = await ingestUrl({
       dataRoot,
       kbId,

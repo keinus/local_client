@@ -13,6 +13,7 @@ const suites = [
   ['npm', ['run', 'smoke:config']],
   ['npm', ['run', 'smoke:logger']],
   ['npm', ['run', 'smoke:context']],
+  ['npm', ['run', 'smoke:rag-benchmark']],
   ['npm', ['run', 'smoke:knowledge-manage']],
   ['npm', ['run', 'smoke:indexer']],
   ['npm', ['run', 'smoke:kb-reset']],

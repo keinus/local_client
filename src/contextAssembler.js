@@ -1,3 +1,5 @@
+const { normalizeRagSettings } = require('./ragOptions');
+
 function clipByChars(text, maxChars) {
   if (typeof text !== 'string') return '';
   if (text.length <= maxChars) return text;
@@ -6,30 +8,55 @@ function clipByChars(text, maxChars) {
 
 const DEFAULT_RELEVANCE = Object.freeze({
   docMinScore: 0.012,
-  docRelativeMin: 0.65,
+  docRelativeMin: 0.45,
   codeMinScore: 0.01,
-  codeRelativeMin: 0.6
+  codeRelativeMin: 0.45
 });
+
+function finalScore(hit) {
+  return Number(hit.rerank_score ?? hit.score ?? 0);
+}
 
 function normalizeDocHit(hit) {
   return {
+    kind: 'doc',
     source_uri: String(hit.source_uri || ''),
     title: String(hit.title || ''),
     section_path: String(hit.section_path || ''),
     excerpt: String(hit.excerpt || ''),
-    text: String(hit.text || ''),
-    score: Number(hit.score || 0)
+    text: String(hit.text || hit.retrieval_text || ''),
+    raw_body_text: String(hit.raw_body_text || ''),
+    score: Number(hit.score || 0),
+    rerank_score: hit.rerank_score == null ? null : Number(hit.rerank_score),
+    dense_rank: hit.dense_rank == null ? null : Number(hit.dense_rank),
+    sparse_rank: hit.sparse_rank == null ? null : Number(hit.sparse_rank),
+    retrieval_rationale: String(hit.retrieval_rationale || ''),
+    source_diversity_group: String(hit.source_diversity_group || hit.source_uri || hit.title || ''),
+    start_line: Number(hit.start_line || 0),
+    end_line: Number(hit.end_line || 0)
   };
 }
 
 function normalizeCodeHit(hit) {
   return {
+    kind: 'code',
     path: String(hit.path || ''),
+    repo_rel_path: String(hit.repo_rel_path || ''),
     start_line: Number(hit.start_line || 1),
     end_line: Number(hit.end_line || 1),
     language: String(hit.language || 'text'),
     snippet: String(hit.snippet || ''),
-    score: Number(hit.score || 0)
+    text: String(hit.snippet || ''),
+    raw_body_text: String(hit.raw_body_text || hit.snippet || ''),
+    retrieval_text: String(hit.retrieval_text || hit.snippet || ''),
+    file_summary: String(hit.file_summary || ''),
+    symbols: String(hit.symbols || ''),
+    score: Number(hit.score || 0),
+    rerank_score: hit.rerank_score == null ? null : Number(hit.rerank_score),
+    dense_rank: hit.dense_rank == null ? null : Number(hit.dense_rank),
+    sparse_rank: hit.sparse_rank == null ? null : Number(hit.sparse_rank),
+    retrieval_rationale: String(hit.retrieval_rationale || ''),
+    source_diversity_group: String(hit.source_diversity_group || hit.repo_rel_path || hit.path || '')
   };
 }
 
@@ -71,109 +98,118 @@ function normalizeRelevance(raw = {}) {
   };
 }
 
-function fitHitsByBudget(items, field, maxChars) {
-  const kept = [];
-  let used = 0;
-  for (const item of items) {
-    const text = String(item[field] || '');
-    if (!text) continue;
-    const remain = maxChars - used;
-    if (remain <= 0) break;
-    const clipped = clipByChars(text, remain);
-    kept.push({ ...item, [field]: clipped });
-    used += clipped.length;
-  }
-  return kept;
-}
-
-function renderDocs(docHits) {
-  if (docHits.length === 0) return '(empty)';
-  return docHits
-    .map((d, idx) => {
-      const meta = [`source=${d.source_uri}`, `title=${d.title}`];
-      if (d.section_path) meta.push(`section=${d.section_path}`);
-      const parts = [`[D${idx + 1}] ${meta.join(' ')}`];
-      if (d.excerpt) parts.push(`excerpt=${d.excerpt}`);
-      parts.push(d.text);
-      return parts.join('\n');
-    })
-    .join('\n\n');
-}
-
-function renderCode(codeHits) {
-  if (codeHits.length === 0) return '(empty)';
-  return codeHits
-    .map(
-      (c, idx) =>
-        `[C${idx + 1}] file=${c.path}:${c.start_line}-${c.end_line}\n\`\`\`${c.language}\n${c.snippet}\n\`\`\``
-    )
-    .join('\n\n');
-}
-
-function sortDocHits(docHits) {
-  return (Array.isArray(docHits) ? docHits : [])
-    .map(normalizeDocHit)
-    .sort(
-      (a, c) =>
-        c.score - a.score || a.source_uri.localeCompare(c.source_uri) || a.title.localeCompare(c.title) || a.text.localeCompare(c.text)
-    );
-}
-
-function sortCodeHits(codeHits) {
-  return (Array.isArray(codeHits) ? codeHits : [])
-    .map(normalizeCodeHit)
-    .sort(
-      (a, c) =>
-        c.score - a.score ||
-        a.path.localeCompare(c.path) ||
-        a.start_line - c.start_line ||
-        a.end_line - c.end_line ||
-        a.snippet.localeCompare(c.snippet)
-    );
-}
-
-function filterHitsByScore(sortedHits, field, absoluteMinScore, relativeMinScore) {
-  const populated = sortedHits.filter((item) => String(item[field] || '').trim());
+function filterHitsByScore(sortedHits, absoluteMinScore, relativeMinScore) {
+  const populated = sortedHits.filter((item) => String(item.text || item.snippet || '').trim());
   if (populated.length === 0) return [];
-
-  const topScore = populated.reduce((max, item) => Math.max(max, Number(item.score || 0)), 0);
+  const topScore = populated.reduce((max, item) => Math.max(max, finalScore(item)), 0);
   const cutoff = topScore > 0 ? Math.max(absoluteMinScore, topScore * relativeMinScore) : absoluteMinScore;
-
-  return populated.filter((item) => Number(item.score || 0) >= cutoff);
+  return populated.filter((item) => finalScore(item) >= cutoff);
 }
 
-function selectContextHits({ docHits, codeHits, relevance }) {
+function orderByRelevance(items) {
+  return [...items].sort((a, b) => finalScore(b) - finalScore(a));
+}
+
+function selectContextHits({ docHits, codeHits, relevance, ragConfig }) {
   const r = normalizeRelevance(relevance);
-  const docs = filterHitsByScore(sortDocHits(docHits), 'text', r.docMinScore, r.docRelativeMin);
-  const codes = filterHitsByScore(sortCodeHits(codeHits), 'snippet', r.codeMinScore, r.codeRelativeMin);
+  const docs = filterHitsByScore(orderByRelevance((Array.isArray(docHits) ? docHits : []).map(normalizeDocHit)), r.docMinScore, r.docRelativeMin);
+  const codes = filterHitsByScore(orderByRelevance((Array.isArray(codeHits) ? codeHits : []).map(normalizeCodeHit)), r.codeMinScore, r.codeRelativeMin);
+  const cfg = normalizeRagSettings(ragConfig || {});
+  const combined = orderByRelevance([...docs, ...codes]);
+  const diversityCounts = new Map();
+  const selected = [];
+
+  for (const item of combined) {
+    const key = String(item.source_diversity_group || '');
+    const count = Number(diversityCounts.get(key) || 0);
+    if (count >= cfg.sourceDiversityCap) continue;
+    selected.push(item);
+    diversityCounts.set(key, count + 1);
+    if (selected.length >= cfg.finalContextChunkCount) break;
+  }
+
+  const finalOrdered = cfg.reversePacking ? [...selected].reverse() : selected;
   return {
-    docHits: docs,
-    codeHits: codes
+    docHits: finalOrdered.filter((item) => item.kind === 'doc'),
+    codeHits: finalOrdered.filter((item) => item.kind === 'code'),
+    orderedHits: finalOrdered
   };
 }
 
-function buildContextMessage({ docHits, codeHits, budgets, relevance }) {
+function applyBudgets(orderedHits, budgets) {
   const b = normalizeBudgets(budgets);
-  const selected = selectContextHits({ docHits, codeHits, relevance });
-  const docs = fitHitsByBudget(selected.docHits, 'text', b.contextDocsMaxChars);
-  const codes = fitHitsByBudget(selected.codeHits, 'snippet', b.contextCodeMaxChars);
+  const out = [];
+  let totalUsed = 0;
+  let docUsed = 0;
+  let codeUsed = 0;
 
-  if (docs.length === 0 && codes.length === 0) {
+  for (const item of orderedHits) {
+    const textField = item.kind === 'doc' ? 'text' : 'snippet';
+    const body = String(item[textField] || item.text || '');
+    if (!body) continue;
+
+    const totalRemain = b.contextMaxCharsTotal - totalUsed;
+    if (totalRemain <= 0) break;
+    const typeRemain = item.kind === 'doc' ? b.contextDocsMaxChars - docUsed : b.contextCodeMaxChars - codeUsed;
+    if (typeRemain <= 0) continue;
+
+    const clipped = clipByChars(body, Math.min(totalRemain, typeRemain));
+    if (!clipped.trim()) continue;
+    const next = { ...item, [textField]: clipped, text: item.kind === 'doc' ? clipped : item.text };
+    out.push(next);
+    totalUsed += clipped.length;
+    if (item.kind === 'doc') docUsed += clipped.length;
+    else codeUsed += clipped.length;
+  }
+
+  return out;
+}
+
+function renderHit(item, index, counters) {
+  if (item.kind === 'doc') {
+    counters.doc += 1;
+    const ref = `[D${counters.doc}]`;
+    const meta = [
+      `source=${item.source_uri}`,
+      `title=${item.title || '-'}`,
+      item.section_path ? `section=${item.section_path}` : '',
+      item.start_line && item.end_line ? `lines=${item.start_line}-${item.end_line}` : '',
+      item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
+    ].filter(Boolean);
+    return `${ref} ${meta.join(' ')}\n${item.text}`;
+  }
+
+  counters.code += 1;
+  const ref = `[C${counters.code}]`;
+  const meta = [
+    `file=${item.path}:${item.start_line}-${item.end_line}`,
+    item.repo_rel_path ? `repo_path=${item.repo_rel_path}` : '',
+    item.symbols ? `symbols=${clipByChars(item.symbols, 120)}` : '',
+    item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
+  ].filter(Boolean);
+  return `${ref} ${meta.join(' ')}\n\`\`\`${item.language}\n${item.snippet}\n\`\`\``;
+}
+
+function buildContextMessage({ docHits, codeHits, budgets, relevance, ragConfig }) {
+  const selected = selectContextHits({ docHits, codeHits, relevance, ragConfig });
+  const packed = applyBudgets(selected.orderedHits, budgets);
+
+  if (packed.length === 0) {
     return null;
   }
 
+  const counters = { doc: 0, code: 0 };
   let content = [
     'You are an assistant. Use the provided context to answer.',
+    'Cite the bracketed ids when you rely on a specific source.',
     '',
-    '[CONTEXT_DOCS]',
-    renderDocs(docs),
-    '',
-    '[CONTEXT_CODE]',
-    renderCode(codes)
+    '[CONTEXT]',
+    packed.map((item, index) => renderHit(item, index, counters)).join('\n\n')
   ].join('\n');
 
-  if (content.length > b.contextMaxCharsTotal) {
-    content = content.slice(0, b.contextMaxCharsTotal);
+  const budget = normalizeBudgets(budgets);
+  if (content.length > budget.contextMaxCharsTotal) {
+    content = content.slice(0, budget.contextMaxCharsTotal);
   }
 
   return { role: 'system', content };

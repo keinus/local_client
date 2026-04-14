@@ -60,6 +60,19 @@ function openDb(dataRoot, codeKbId) {
   }
 }
 
+function ensureTableColumns(db, tableName, definitions) {
+  const existing = new Set(
+    db
+      .prepare(`PRAGMA table_info(${tableName})`)
+      .all()
+      .map((row) => String(row?.name || ''))
+  );
+  for (const [name, sqlType] of Object.entries(definitions || {})) {
+    if (existing.has(name)) continue;
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${name} ${sqlType}`);
+  }
+}
+
 function initCodeKbDb(db) {
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -85,7 +98,15 @@ function initCodeKbDb(db) {
       end_line     INTEGER NOT NULL,
       symbols      TEXT,
       content      TEXT NOT NULL,
+      retrieval_text TEXT,
+      file_summary TEXT,
       content_sha256 TEXT NOT NULL,
+      embedding_model_id TEXT,
+      embedding_version TEXT,
+      embedded_at TEXT,
+      contextualization_model_id TEXT,
+      contextualization_version TEXT,
+      contextualized_at TEXT,
       UNIQUE(file_id, start_line, end_line)
     );
 
@@ -107,6 +128,17 @@ function initCodeKbDb(db) {
       content = ''
     );
   `);
+
+  ensureTableColumns(db, 'code_chunks', {
+    retrieval_text: 'TEXT',
+    file_summary: 'TEXT',
+    embedding_model_id: 'TEXT',
+    embedding_version: 'TEXT',
+    embedded_at: 'TEXT',
+    contextualization_model_id: 'TEXT',
+    contextualization_version: 'TEXT',
+    contextualized_at: 'TEXT'
+  });
 }
 
 function clearAllCodeData(db) {
@@ -132,7 +164,7 @@ function rebuildIndexForFile(db, fileMeta, chunks) {
   `);
   const getFileId = db.prepare('SELECT file_id FROM code_files WHERE repo_root = ? AND rel_path = ?');
   const listChunks = db.prepare(`
-    SELECT c.chunk_id, c.symbols, c.content, f.abs_path AS path
+    SELECT c.chunk_id, c.symbols, c.content, c.retrieval_text, f.abs_path AS path
     FROM code_chunks c
     JOIN code_files f ON f.file_id = c.file_id
     WHERE c.file_id = ?
@@ -147,8 +179,11 @@ function rebuildIndexForFile(db, fileMeta, chunks) {
     VALUES('delete', ?, ?, ?, ?)
   `);
   const insertChunk = db.prepare(`
-    INSERT INTO code_chunks(file_id, start_line, end_line, symbols, content, content_sha256)
-    VALUES(?, ?, ?, ?, ?, ?)
+    INSERT INTO code_chunks(
+      file_id, start_line, end_line, symbols, content, retrieval_text, file_summary, content_sha256,
+      embedding_model_id, embedding_version, embedded_at, contextualization_model_id, contextualization_version, contextualized_at
+    )
+    VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const insertFts = db.prepare('INSERT INTO code_fts(rowid, path, symbols, content) VALUES(?, ?, ?, ?)');
   const insertTri = db.prepare('INSERT INTO code_tri(rowid, path, symbols, content) VALUES(?, ?, ?, ?)');
@@ -160,16 +195,31 @@ function rebuildIndexForFile(db, fileMeta, chunks) {
 
     const old = listChunks.all(fileId);
     for (const r of old) {
-      delFts.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.content || ''));
-      delTri.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.content || ''));
+      delFts.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.retrieval_text || r.content || ''));
+      delTri.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.retrieval_text || r.content || ''));
       delChunk.run(r.chunk_id);
     }
 
     for (const c of chunks) {
-      const info = insertChunk.run(fileId, c.start_line, c.end_line, c.symbols, c.content, c.content_sha256);
+      const info = insertChunk.run(
+        fileId,
+        c.start_line,
+        c.end_line,
+        c.symbols,
+        c.content,
+        c.retrieval_text || c.content,
+        c.file_summary || '',
+        c.content_sha256,
+        c.embedding_model_id || '',
+        c.embedding_version || '',
+        c.embedded_at || '',
+        c.contextualization_model_id || '',
+        c.contextualization_version || '',
+        c.contextualized_at || ''
+      );
       const chunkId = Number(info.lastInsertRowid);
-      insertFts.run(chunkId, fileMeta.abs_path, c.symbols, c.content);
-      insertTri.run(chunkId, fileMeta.abs_path, c.symbols, c.content);
+      insertFts.run(chunkId, fileMeta.abs_path, c.symbols, c.retrieval_text || c.content);
+      insertTri.run(chunkId, fileMeta.abs_path, c.symbols, c.retrieval_text || c.content);
     }
   });
 
@@ -188,7 +238,7 @@ function listIndexedFiles(db, repoRoot) {
 
 function deleteFileIndex(db, fileId) {
   const listChunks = db.prepare(`
-    SELECT c.chunk_id, c.symbols, c.content, f.abs_path AS path
+    SELECT c.chunk_id, c.symbols, c.content, c.retrieval_text, f.abs_path AS path
     FROM code_chunks c
     JOIN code_files f ON f.file_id = c.file_id
     WHERE c.file_id = ?
@@ -207,8 +257,8 @@ function deleteFileIndex(db, fileId) {
   const tx = db.transaction(() => {
     const old = listChunks.all(fileId);
     for (const r of old) {
-      delFts.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.content || ''));
-      delTri.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.content || ''));
+      delFts.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.retrieval_text || r.content || ''));
+      delTri.run(r.chunk_id, String(r.path || ''), String(r.symbols || ''), String(r.retrieval_text || r.content || ''));
       delChunk.run(r.chunk_id);
     }
     delFile.run(fileId);
@@ -225,6 +275,12 @@ function exportCodeChunks(db, repoRoot = null) {
       f.language,
       c.symbols,
       c.content AS snippet,
+      c.retrieval_text,
+      c.file_summary,
+      c.embedding_model_id,
+      c.embedding_version,
+      c.contextualization_model_id,
+      c.contextualization_version,
       f.repo_root
     FROM code_chunks c
     JOIN code_files f ON f.file_id = c.file_id
@@ -242,6 +298,13 @@ function exportCodeChunks(db, repoRoot = null) {
       language: String(r.language || 'text'),
       symbols: String(r.symbols || ''),
       snippet: String(r.snippet || ''),
+      raw_body_text: String(r.snippet || ''),
+      retrieval_text: String(r.retrieval_text || r.snippet || ''),
+      file_summary: String(r.file_summary || ''),
+      embedding_model_id: String(r.embedding_model_id || ''),
+      embedding_version: String(r.embedding_version || ''),
+      contextualization_model_id: String(r.contextualization_model_id || ''),
+      contextualization_version: String(r.contextualization_version || ''),
       source_type: String(r.repo_root || '').startsWith('manual://') ? 'manual' : 'repo'
     }));
 }
@@ -314,7 +377,9 @@ function queryCodeHits(dataRoot, codeKbId, query, topK) {
         c.start_line,
         c.end_line,
         f.language,
-        c.content
+        c.content,
+        c.symbols,
+        c.retrieval_text
       FROM code_chunks c
       JOIN code_files f ON f.file_id = c.file_id
       WHERE c.chunk_id = ?
@@ -330,6 +395,8 @@ function queryCodeHits(dataRoot, codeKbId, query, topK) {
           end_line: Number(row.end_line || 1),
           language: String(row.language || 'text'),
           snippet: String(row.content || ''),
+          symbols: String(row.symbols || ''),
+          retrieval_text: String(row.retrieval_text || row.content || ''),
           score: Number(r.score)
         };
       })

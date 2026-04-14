@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { EMBED_DIM, MAX_TOKENS, QUERY_PREFIX, embedDocument, embedQuery, tokenize, truncateTokens } = require('../src/embedder');
+const { EMBED_DIM, MAX_TOKENS, QUERY_PREFIX, embedDocuments, embedQuery, tokenize, truncateTokens } = require('../src/embedder');
 const { ensureKbSeed, replaceDocChunksBySource, getDocHits } = require('../src/ragRetrievers');
 
 function assert(cond, message) {
@@ -10,8 +10,9 @@ function assert(cond, message) {
 }
 
 async function main() {
-  const v1 = embedDocument('hello world');
-  const v2 = embedQuery('hello world');
+  const embedded = await embedDocuments(['hello world']);
+  const v1 = embedded.vectors[0];
+  const v2 = (await embedQuery('hello world')).vector;
   assert(Array.isArray(v1) && v1.length === EMBED_DIM, `doc embed dim mismatch: ${v1.length}`);
   assert(Array.isArray(v2) && v2.length === EMBED_DIM, `query embed dim mismatch: ${v2.length}`);
   assert(QUERY_PREFIX.length > 0, 'query prefix missing');
@@ -24,11 +25,28 @@ async function main() {
 
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-embed-'));
   ensureKbSeed(dataRoot, 'default', 'default');
+  const vectors = await embedDocuments(['provider token path is data secrets', 'unrelated weather message']);
   replaceDocChunksBySource(dataRoot, 'default', 'doc://a', [
-    { source_uri: 'doc://a', title: 'A', text: 'provider token path is data secrets', vector: embedDocument('provider token path is data secrets') }
+    {
+      source_uri: 'doc://a',
+      title: 'A',
+      text: 'provider token path is data secrets',
+      retrieval_text: 'provider token path is data secrets',
+      raw_body_text: 'provider token path is data secrets',
+      vector: vectors.vectors[0],
+      embedding_model_id: vectors.provider.modelId
+    }
   ]);
   replaceDocChunksBySource(dataRoot, 'default', 'doc://b', [
-    { source_uri: 'doc://b', title: 'B', text: 'unrelated weather message', vector: embedDocument('unrelated weather message') }
+    {
+      source_uri: 'doc://b',
+      title: 'B',
+      text: 'unrelated weather message',
+      retrieval_text: 'unrelated weather message',
+      raw_body_text: 'unrelated weather message',
+      vector: vectors.vectors[1],
+      embedding_model_id: vectors.provider.modelId
+    }
   ]);
   const hits = await getDocHits(dataRoot, 'default', 'provider token path', 2);
   assert(hits.length > 0, 'doc hits missing');

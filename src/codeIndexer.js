@@ -9,9 +9,11 @@ const {
   rebuildIndexForFile,
   hasSqliteSupport,
   listIndexedFiles,
-  deleteFileIndex,
-  exportCodeChunks
+  deleteFileIndex
 } = require('./codeKbStore');
+const { buildSemanticCodeChunks } = require('./codeChunker');
+const { contextualizeCodeRows } = require('./contextualizer');
+const { embedDocuments, tokenize, truncateTokens, MAX_TOKENS } = require('./embedder');
 
 const INCLUDE_EXT = new Set([
   '.py', '.js', '.ts', '.java', '.kt', '.go', '.rs', '.cpp', '.c', '.h', '.cs', '.sql', '.yaml', '.yml', '.toml',
@@ -35,26 +37,8 @@ function detectLanguage(ext) {
   return map[ext] || 'text';
 }
 
-function extractSymbols(text) {
-  const m = String(text || '').match(/[A-Za-z_][A-Za-z0-9_]{1,63}/g);
-  if (!m) return '';
-  return m.slice(0, 200).join(' ');
-}
-
 function sha256(text) {
   return crypto.createHash('sha256').update(String(text || '')).digest('hex');
-}
-
-function chunkLines(lines, target = 120, overlap = 20) {
-  const chunks = [];
-  let start = 0;
-  while (start < lines.length) {
-    const end = Math.min(lines.length, start + target);
-    chunks.push({ start: start + 1, end, text: lines.slice(start, end).join('\n') });
-    if (end >= lines.length) break;
-    start = Math.max(0, end - overlap);
-  }
-  return chunks;
 }
 
 function walkFiles(root, out = []) {
@@ -80,15 +64,45 @@ function normalizeRepoRoot(repoRoot) {
   return path.resolve(repoRoot);
 }
 
-function buildChunkRowsFromText(text) {
-  const lines = String(text || '').split('\n');
-  const symbols = extractSymbols(text);
-  return chunkLines(lines).map((c) => ({
-    start_line: c.start,
-    end_line: c.end,
-    symbols,
-    content: c.text.slice(0, 8000),
-    content_sha256: sha256(c.text)
+async function buildChunkRowsFromText({ dataRoot, codeKbId, repoRoot, fullPath, relPath, language, text, ragConfig, upstreamConfig }) {
+  const chunked = buildSemanticCodeChunks(text, { language });
+  const baseRows = chunked.rows.map((row) => ({
+    ...row,
+    path: fullPath,
+    repo_rel_path: relPath,
+    language,
+    raw_body_text: String(row.raw_body_text || row.snippet || ''),
+    content: String(row.raw_body_text || row.snippet || '').slice(0, 12000),
+    content_sha256: String(row.content_sha256 || sha256(row.raw_body_text || row.snippet || ''))
+  }));
+
+  const contextualized = await contextualizeCodeRows({
+    dataRoot,
+    codeKbId,
+    repoRoot,
+    filePath: fullPath,
+    relPath,
+    language,
+    fileSummary: chunked.fileSummary,
+    rows: baseRows,
+    ragConfig,
+    upstreamConfig
+  });
+
+  const preparedInputs = contextualized.rows.map((row) => {
+    const tokens = tokenize(String(row.retrieval_text || row.content || ''));
+    return truncateTokens(tokens, MAX_TOKENS).join(' ');
+  });
+  const { provider, vectors } = await embedDocuments(preparedInputs, { ragConfig, upstreamConfig });
+  const embeddedAt = new Date().toISOString();
+
+  return contextualized.rows.map((row, index) => ({
+    ...row,
+    text: preparedInputs[index],
+    vector: Array.isArray(vectors[index]) ? vectors[index] : [],
+    embedding_model_id: provider.modelId,
+    embedding_version: provider.version,
+    embedded_at: embeddedAt
   }));
 }
 
@@ -145,7 +159,22 @@ function isRepoOwnedRow(row, repoRootAbs) {
   return String(row?.source_type || '') !== 'manual' && belongsToRepo(String(row?.path || ''), repoRootAbs);
 }
 
-function indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex }) {
+function fileStateMatches(prev, fileSha, ragConfig = {}) {
+  if (!prev) return false;
+  if (String(prev.sha256 || '') !== String(fileSha || '')) return false;
+  const expectedEmbeddingModel = String(ragConfig?.embeddingModel || '').trim();
+  const expectedEmbeddingVersion = String(ragConfig?.embeddingVersion || '').trim();
+  const expectedContextModel = String(ragConfig?.contextualizationModel || '').trim();
+  const expectedContextVersion = String(ragConfig?.contextualizationVersion || '').trim();
+
+  if (expectedEmbeddingModel && String(prev.embedding_model_id || '') !== expectedEmbeddingModel) return false;
+  if (expectedEmbeddingVersion && String(prev.embedding_version || '') !== expectedEmbeddingVersion) return false;
+  if (expectedContextModel && String(prev.contextualization_model_id || '') !== expectedContextModel) return false;
+  if (expectedContextVersion && String(prev.contextualization_version || '') !== expectedContextVersion) return false;
+  return true;
+}
+
+async function indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex, ragConfig, upstreamConfig }) {
   const repoRootAbs = normalizeRepoRoot(repoRoot);
   const files = walkFiles(repoRootAbs);
   const chunkFile = chunksPath(dataRoot, codeKbId);
@@ -189,7 +218,7 @@ function indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, should
     const ext = path.extname(fullPath).toLowerCase();
     const language = detectLanguage(ext);
     const prev = prevFiles[rel];
-    const same = Boolean(prev && String(prev.sha256) === fileSha);
+    const same = fileStateMatches(prev, fileSha, ragConfig);
 
     nextFiles[rel] = {
       abs_path: fullPath,
@@ -197,7 +226,11 @@ function indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, should
       size_bytes: st.size,
       mtime_epoch: Math.floor(st.mtimeMs),
       sha256: fileSha,
-      indexed_at: Date.now()
+      indexed_at: Date.now(),
+      embedding_model_id: String(ragConfig?.embeddingModel || ''),
+      embedding_version: String(ragConfig?.embeddingVersion || ''),
+      contextualization_model_id: String(ragConfig?.contextualizationModel || ''),
+      contextualization_version: String(ragConfig?.contextualizationVersion || '')
     };
 
     if (same && existingByPath.has(fullPath)) {
@@ -207,15 +240,36 @@ function indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, should
     }
 
     onStatus('chunking');
-    const chunkRows = buildChunkRowsFromText(text);
+    const chunkRows = await buildChunkRowsFromText({
+      dataRoot,
+      codeKbId,
+      repoRoot: repoRootAbs,
+      fullPath,
+      relPath: rel,
+      language,
+      text,
+      ragConfig,
+      upstreamConfig
+    });
     for (const chunk of chunkRows) {
       nextTargetRows.push({
         path: fullPath,
+        repo_rel_path: rel,
         start_line: chunk.start_line,
         end_line: chunk.end_line,
         language,
         symbols: chunk.symbols,
         snippet: chunk.content,
+        raw_body_text: chunk.raw_body_text,
+        retrieval_text: chunk.retrieval_text,
+        file_summary: chunk.file_summary,
+        vector: chunk.vector,
+        embedding_model_id: chunk.embedding_model_id,
+        embedding_version: chunk.embedding_version,
+        embedded_at: chunk.embedded_at,
+        contextualization_model_id: chunk.contextualization_model_id,
+        contextualization_version: chunk.contextualization_version,
+        contextualized_at: chunk.contextualized_at,
         source_type: 'repo'
       });
     }
@@ -250,10 +304,10 @@ function indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, should
   };
 }
 
-function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex }) {
+async function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex, ragConfig, upstreamConfig }) {
   const db = openDb(dataRoot, codeKbId);
   if (!db) {
-    return indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex });
+    return indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex, ragConfig, upstreamConfig });
   }
 
   try {
@@ -263,6 +317,19 @@ function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCan
     onStatus('diffing');
     initCodeKbDb(db);
     const existingSnapshot = loadJsonArray(chunksPath(dataRoot, codeKbId));
+    const targetExisting = [];
+    const nonTargetExisting = [];
+    for (const row of existingSnapshot) {
+      if (isRepoOwnedRow(row, repoRootAbs)) targetExisting.push(row);
+      else nonTargetExisting.push(row);
+    }
+    const existingByPath = new Map();
+    for (const row of targetExisting) {
+      const key = String(row.path || '');
+      const arr = existingByPath.get(key) || [];
+      arr.push(row);
+      existingByPath.set(key, arr);
+    }
     if (fullReindex) {
       const existingTarget = listIndexedFiles(db, repoRootAbs);
       for (const row of existingTarget) {
@@ -274,6 +341,7 @@ function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCan
     const existingMap = new Map(existing.map((r) => [String(r.rel_path), r]));
     const seenRel = new Set();
     const nextFiles = {};
+    const nextTargetRows = [];
 
     let indexedNew = 0;
     let indexedChanged = 0;
@@ -296,15 +364,30 @@ function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCan
         size_bytes: st.size,
         mtime_epoch: Math.floor(st.mtimeMs),
         sha256: fileSha,
-        indexed_at: Date.now()
+        indexed_at: Date.now(),
+        embedding_model_id: String(ragConfig?.embeddingModel || ''),
+        embedding_version: String(ragConfig?.embeddingVersion || ''),
+        contextualization_model_id: String(ragConfig?.contextualizationModel || ''),
+        contextualization_version: String(ragConfig?.contextualizationVersion || '')
       };
-      if (prev && String(prev.sha256) === fileSha) {
+      if (fileStateMatches(prev, fileSha, ragConfig) && existingByPath.has(fullPath)) {
         unchanged += 1;
+        nextTargetRows.push(...existingByPath.get(fullPath));
         continue;
       }
 
       onStatus('chunking');
-      const chunkRows = buildChunkRowsFromText(text);
+      const chunkRows = await buildChunkRowsFromText({
+        dataRoot,
+        codeKbId,
+        repoRoot: repoRootAbs,
+        fullPath,
+        relPath: rel,
+        language,
+        text,
+        ragConfig,
+        upstreamConfig
+      });
 
       onStatus('upserting');
       rebuildIndexForFile(
@@ -321,6 +404,28 @@ function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCan
         },
         chunkRows
       );
+      for (const chunk of chunkRows) {
+        nextTargetRows.push({
+          path: fullPath,
+          repo_rel_path: rel,
+          start_line: chunk.start_line,
+          end_line: chunk.end_line,
+          language,
+          symbols: chunk.symbols,
+          snippet: chunk.content,
+          raw_body_text: chunk.raw_body_text,
+          retrieval_text: chunk.retrieval_text,
+          file_summary: chunk.file_summary,
+          vector: chunk.vector,
+          embedding_model_id: chunk.embedding_model_id,
+          embedding_version: chunk.embedding_version,
+          embedded_at: chunk.embedded_at,
+          contextualization_model_id: chunk.contextualization_model_id,
+          contextualization_version: chunk.contextualization_version,
+          contextualized_at: chunk.contextualized_at,
+          source_type: 'repo'
+        });
+      }
       if (prev) indexedChanged += 1;
       else indexedNew += 1;
     }
@@ -336,16 +441,19 @@ function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCan
     }
 
     onStatus('snapshot');
-    const targetSnapshot = exportCodeChunks(db, repoRootAbs);
-    const manualRows = existingSnapshot.filter((row) => String(row?.source_type || '') === 'manual');
-    const snapshot = [...manualRows, ...exportCodeChunks(db).filter((row) => String(row?.source_type || '') !== 'manual')];
+    nextTargetRows.sort((a, b) => {
+      const p = String(a.path || '').localeCompare(String(b.path || ''));
+      if (p !== 0) return p;
+      return Number(a.start_line || 1) - Number(b.start_line || 1);
+    });
+    const snapshot = [...nonTargetExisting, ...nextTargetRows];
     writeCodeChunksSnapshot(dataRoot, codeKbId, snapshot);
     manifest.repos[repoRootAbs] = { files: nextFiles, updated_at: Date.now() };
     saveManifest(manFile, manifest);
 
     return {
       files: files.length,
-      chunks: targetSnapshot.length,
+      chunks: nextTargetRows.length,
       sqlite_index: true,
       indexed_new: indexedNew,
       indexed_changed: indexedChanged,
@@ -357,23 +465,23 @@ function indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCan
   }
 }
 
-function indexRepo({ dataRoot, codeKbId, repoRoot, onStatus = () => {}, shouldCancel = () => false }) {
+async function indexRepo({ dataRoot, codeKbId, repoRoot, onStatus = () => {}, shouldCancel = () => false, ragConfig, upstreamConfig }) {
   const fullReindex = Boolean(arguments[0]?.fullReindex);
   if (shouldCancel()) throw new Error('job_canceled');
   onStatus('scanning');
   ensureKbSeed(dataRoot, 'default', codeKbId);
 
   if (!hasSqliteSupport()) {
-    return indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex });
+    return indexRepoWithoutSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex, ragConfig, upstreamConfig });
   }
-  return indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex });
+  return indexRepoWithSqlite({ dataRoot, codeKbId, repoRoot, onStatus, shouldCancel, fullReindex, ragConfig, upstreamConfig });
 }
 
 module.exports = {
   indexRepo,
-  indexRepoResult: (args) => {
+  indexRepoResult: async (args) => {
     try {
-      return { ok: true, value: indexRepo(args) };
+      return { ok: true, value: await indexRepo(args) };
     } catch (err) {
       return { ok: false, error: normalizeError(err, 'code_index_failed') };
     }

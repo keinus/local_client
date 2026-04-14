@@ -4,6 +4,17 @@ const { queryCodeHits } = require('./codeKbStore');
 const { embedQuery, cosineSimilarity } = require('./embedder');
 const { queryDenseDocHits, querySparseDocHits } = require('./docKbStore');
 const { normalizeError } = require('./errors');
+const {
+  classifyQuery,
+  resolveCandidateCounts,
+  resolveDocWeights,
+  resolveCodeWeights,
+  assessConfidence,
+  shouldUseExpansion
+} = require('./queryRouter');
+const { expandQuery } = require('./queryExpansion');
+const { rerankCandidates } = require('./reranker');
+const { normalizeRagSettings } = require('./ragOptions');
 
 function scoreText(text, query) {
   const q = String(query || '').trim().toLowerCase();
@@ -62,6 +73,10 @@ function docParentsPath(dataRoot, kbId) {
   return path.join(dataRoot, 'doc_kb', kbId, 'parents.json');
 }
 
+function codeChunksPath(dataRoot, codeKbId) {
+  return path.join(dataRoot, 'code_kb', codeKbId, 'chunks.json');
+}
+
 function ensureKbSeed(dataRoot, kbId = 'default', codeKbId = 'default') {
   const docDir = path.join(dataRoot, 'doc_kb', kbId);
   const codeDir = path.join(dataRoot, 'code_kb', codeKbId);
@@ -70,7 +85,7 @@ function ensureKbSeed(dataRoot, kbId = 'default', codeKbId = 'default') {
 
   const docPath = docChunksPath(dataRoot, kbId);
   const docParents = docParentsPath(dataRoot, kbId);
-  const codePath = path.join(codeDir, 'chunks.json');
+  const codePath = codeChunksPath(dataRoot, codeKbId);
   if (!fs.existsSync(docPath)) fs.writeFileSync(docPath, '[]', 'utf8');
   if (!fs.existsSync(docParents)) fs.writeFileSync(docParents, '[]', 'utf8');
   if (!fs.existsSync(codePath)) fs.writeFileSync(codePath, '[]', 'utf8');
@@ -108,7 +123,7 @@ function appendCodeChunk(dataRoot, codeKbId, chunk) {
 }
 
 function appendCodeChunks(dataRoot, codeKbId, chunks) {
-  const filePath = path.join(dataRoot, 'code_kb', codeKbId, 'chunks.json');
+  const filePath = codeChunksPath(dataRoot, codeKbId);
   const rows = loadJsonArray(filePath);
   rows.push(...(Array.isArray(chunks) ? chunks : []));
   writeJsonArrayAtomic(filePath, rows);
@@ -128,7 +143,7 @@ function resetDocChunks(dataRoot, kbId) {
 function resetCodeChunks(dataRoot, codeKbId) {
   const dir = path.join(dataRoot, 'code_kb', codeKbId);
   fs.mkdirSync(dir, { recursive: true });
-  writeJsonArrayAtomic(path.join(dir, 'chunks.json'), []);
+  writeJsonArrayAtomic(codeChunksPath(dataRoot, codeKbId), []);
   fs.rmSync(path.join(dir, 'index-manifest.json'), { force: true });
 }
 
@@ -140,39 +155,72 @@ function normalizeDocJsonRow(row, fallbackChunkId = '') {
     title: String(row?.title || ''),
     section_path: String(row?.section_path || row?.headings_text || ''),
     headings_text: String(row?.headings_text || row?.section_path || ''),
-    body_text: String(row?.body_text || row?.text || ''),
-    contextual_text: String(row?.contextual_text || row?.text || row?.body_text || ''),
+    body_text: String(row?.body_text || row?.raw_body_text || row?.text || ''),
+    raw_body_text: String(row?.raw_body_text || row?.body_text || row?.text || ''),
+    retrieval_text: String(row?.retrieval_text || row?.contextual_text || row?.text || row?.body_text || ''),
+    contextual_text: String(row?.retrieval_text || row?.contextual_text || row?.text || row?.body_text || ''),
     excerpt: String(row?.excerpt || ''),
     prev_chunk_id: row?.prev_chunk_id == null ? null : String(row.prev_chunk_id),
     next_chunk_id: row?.next_chunk_id == null ? null : String(row.next_chunk_id),
-    vector: Array.isArray(row?.vector) ? row.vector : null
+    vector: Array.isArray(row?.vector) ? row.vector : null,
+    start_line: Number(row?.start_line || 0),
+    end_line: Number(row?.end_line || 0),
+    embedding_model_id: String(row?.embedding_model_id || ''),
+    embedding_version: String(row?.embedding_version || ''),
+    contextualization_model_id: String(row?.contextualization_model_id || ''),
+    contextualization_version: String(row?.contextualization_version || '')
   };
 }
 
-function classifyDocQuery(query) {
-  const text = String(query || '').trim();
-  if (!text) return 'semantic';
-  const terms = text.split(/\s+/).filter(Boolean);
-  const hasSpecial = /[./_:#()[\]"'`-]/.test(text);
-  if (hasSpecial) return 'keyword';
-  if (terms.length <= 4 && text.length <= 40) return 'keyword';
-  return 'semantic';
+function normalizeCodeJsonRow(row, fallbackId = '') {
+  const pathText = String(row?.path || '');
+  const startLine = Number(row?.start_line || 1);
+  const endLine = Number(row?.end_line || startLine);
+  const candidateId = fallbackId || `${pathText}:${startLine}-${endLine}`;
+  return {
+    candidate_id: candidateId,
+    path: pathText,
+    repo_rel_path: String(row?.repo_rel_path || ''),
+    start_line: startLine,
+    end_line: endLine,
+    language: String(row?.language || 'text'),
+    snippet: String(row?.snippet || row?.raw_body_text || ''),
+    raw_body_text: String(row?.raw_body_text || row?.snippet || ''),
+    retrieval_text: String(row?.retrieval_text || row?.contextual_text || row?.snippet || ''),
+    contextual_text: String(row?.retrieval_text || row?.contextual_text || row?.snippet || ''),
+    symbols: String(row?.symbols || ''),
+    file_summary: String(row?.file_summary || ''),
+    vector: Array.isArray(row?.vector) ? row.vector : null,
+    embedding_model_id: String(row?.embedding_model_id || ''),
+    embedding_version: String(row?.embedding_version || ''),
+    contextualization_model_id: String(row?.contextualization_model_id || ''),
+    contextualization_version: String(row?.contextualization_version || ''),
+    source_type: String(row?.source_type || 'repo')
+  };
 }
 
-function dynamicDocWeights(query) {
-  const style = classifyDocQuery(query);
-  if (style === 'keyword') {
-    return { dense: 0.85, sparse: 1.25, style };
-  }
-  return { dense: 1.15, sparse: 0.95, style };
+function mergeRankedLists(lists, idField) {
+  const merged = new Map();
+  (Array.isArray(lists) ? lists : []).forEach((rows) => {
+    (Array.isArray(rows) ? rows : []).forEach((row, index) => {
+      const key = String(row?.[idField] || '');
+      if (!key) return;
+      const prev = merged.get(key);
+      const nextRank = index + 1;
+      if (!prev || nextRank < prev.rank) {
+        merged.set(key, { ...row, rank: nextRank, raw_score: Math.max(Number(row.raw_score || 0), Number(prev?.raw_score || 0)) });
+      }
+    });
+  });
+  return [...merged.values()].sort((a, b) => Number(a.rank || 0) - Number(b.rank || 0));
 }
 
-function rrfFuseLists(denseRows, sparseRows, weights, topK) {
+function rrfFuseLists(denseRows, sparseRows, weights, topK, idField = 'chunk_id') {
   const fused = new Map();
   const rrfK = 60;
 
   denseRows.forEach((row, index) => {
-    const key = String(row.chunk_id || '');
+    const key = String(row?.[idField] || '');
     if (!key) return;
     const prev = fused.get(key) || {
       row,
@@ -190,7 +238,7 @@ function rrfFuseLists(denseRows, sparseRows, weights, topK) {
   });
 
   sparseRows.forEach((row, index) => {
-    const key = String(row.chunk_id || '');
+    const key = String(row?.[idField] || '');
     if (!key) return;
     const prev = fused.get(key) || {
       row,
@@ -216,7 +264,7 @@ function rrfFuseLists(denseRows, sparseRows, weights, topK) {
       dense_score: entry.dense_score,
       sparse_score: entry.sparse_score
     }))
-    .sort((a, b) => b.score - a.score || a.chunk_id.localeCompare(b.chunk_id))
+    .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
     .slice(0, topK);
 }
 
@@ -235,13 +283,15 @@ function mergeDocExcerpts(excerpts) {
 function expandDocHit(candidate, childById, parentById) {
   const child = childById.get(String(candidate.chunk_id || '')) || candidate;
   const parent = parentById.get(String(child.parent_id || ''));
+  const sourceGroup = String(parent?.source_uri || child.source_uri || child.parent_id || child.chunk_id || '');
 
   if (parent) {
     return {
       source_uri: String(parent.source_uri || child.source_uri || ''),
       title: String(parent.title || child.title || ''),
       section_path: String(parent.section_path || child.section_path || ''),
-      text: String(parent.contextual_text || parent.body_text || child.contextual_text || child.body_text || ''),
+      text: String(parent.retrieval_text || parent.contextual_text || parent.body_text || child.retrieval_text || child.body_text || ''),
+      raw_body_text: String(parent.raw_body_text || parent.body_text || ''),
       excerpt: String(child.excerpt || parent.excerpt || ''),
       matched_chunk_ids: [String(child.chunk_id || '')],
       parent_id: String(parent.parent_id || child.parent_id || ''),
@@ -249,7 +299,11 @@ function expandDocHit(candidate, childById, parentById) {
       dense_rank: candidate.dense_rank,
       sparse_rank: candidate.sparse_rank,
       dense_score: candidate.dense_score,
-      sparse_score: candidate.sparse_score
+      sparse_score: candidate.sparse_score,
+      retrieval_text: String(parent.retrieval_text || parent.contextual_text || parent.body_text || ''),
+      source_diversity_group: sourceGroup,
+      start_line: Number(child.start_line || parent.start_line || 0),
+      end_line: Number(child.end_line || parent.end_line || 0)
     };
   }
 
@@ -260,16 +314,16 @@ function expandDocHit(candidate, childById, parentById) {
   chain.push(child);
   if (next) chain.push(next);
 
-  const text = chain
-    .map((row) => String(row.contextual_text || row.body_text || row.text || ''))
-    .filter(Boolean)
-    .join('\n\n');
+  const text = chain.map((row) => String(row.retrieval_text || row.contextual_text || row.body_text || row.text || '')).filter(Boolean).join('\n\n');
+  const rawBody = chain.map((row) => String(row.raw_body_text || row.body_text || '')).filter(Boolean).join('\n\n');
 
   return {
     source_uri: String(child.source_uri || ''),
     title: String(child.title || ''),
     section_path: String(child.section_path || ''),
     text,
+    raw_body_text: rawBody,
+    retrieval_text: text,
     excerpt: String(child.excerpt || ''),
     matched_chunk_ids: chain.map((row) => String(row.chunk_id || '')).filter(Boolean),
     parent_id: String(child.parent_id || ''),
@@ -277,7 +331,10 @@ function expandDocHit(candidate, childById, parentById) {
     dense_rank: candidate.dense_rank,
     sparse_rank: candidate.sparse_rank,
     dense_score: candidate.dense_score,
-    sparse_score: candidate.sparse_score
+    sparse_score: candidate.sparse_score,
+    source_diversity_group: sourceGroup,
+    start_line: Number(child.start_line || 0),
+    end_line: Number(child.end_line || 0)
   };
 }
 
@@ -295,40 +352,48 @@ function collapseExpandedDocHits(expandedRows, topK) {
       continue;
     }
     prev.score = Math.max(Number(prev.score || 0), Number(row.score || 0));
+    prev.dense_rank = Math.min(Number(prev.dense_rank || Infinity), Number(row.dense_rank || Infinity));
+    prev.sparse_rank = Math.min(Number(prev.sparse_rank || Infinity), Number(row.sparse_rank || Infinity));
     prev.excerpts = mergeDocExcerpts([...(prev.excerpts || []), row.excerpt]);
     prev.matched_chunk_ids = [...new Set([...(prev.matched_chunk_ids || []), ...(row.matched_chunk_ids || [])])];
     if (!prev.text && row.text) prev.text = row.text;
+    if (!prev.raw_body_text && row.raw_body_text) prev.raw_body_text = row.raw_body_text;
   }
 
   return [...grouped.values()]
-    .sort(
-      (a, b) =>
-        Number(b.score || 0) - Number(a.score || 0) ||
-        String(a.source_uri || '').localeCompare(String(b.source_uri || '')) ||
-        String(a.section_path || '').localeCompare(String(b.section_path || ''))
-    )
+    .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
     .slice(0, topK)
     .map((row) => ({
       source_uri: row.source_uri,
       title: row.title,
       section_path: row.section_path,
       text: row.text,
+      retrieval_text: row.text,
+      raw_body_text: row.raw_body_text,
       excerpt: String((row.excerpts || [])[0] || row.excerpt || ''),
       matched_chunk_ids: row.matched_chunk_ids,
-      score: Number(row.score || 0)
+      score: Number(row.score || 0),
+      dense_rank: Number.isFinite(row.dense_rank) ? row.dense_rank : null,
+      sparse_rank: Number.isFinite(row.sparse_rank) ? row.sparse_rank : null,
+      source_diversity_group: row.source_diversity_group,
+      start_line: Number(row.start_line || 0),
+      end_line: Number(row.end_line || 0)
     }));
 }
 
-function buildDocFallbackDense(rows, queryVector, topK) {
+function buildDocFallbackDense(rows, queryVector, topK, providerModelId = '') {
   return rows
     .map((row, index) => {
       const normalized = normalizeDocJsonRow(row, `row:${index}`);
-      const vecScore = normalized.vector ? cosineSimilarity(queryVector, normalized.vector) : 0;
+      if (!Array.isArray(normalized.vector) || normalized.vector.length !== queryVector.length) return null;
+      if (providerModelId && normalized.embedding_model_id && normalized.embedding_model_id !== providerModelId) return null;
+      const vecScore = cosineSimilarity(queryVector, normalized.vector);
       return {
         ...normalized,
         raw_score: vecScore
       };
     })
+    .filter(Boolean)
     .filter((row) => Number(row.raw_score || 0) > 0)
     .sort((a, b) => Number(b.raw_score || 0) - Number(a.raw_score || 0))
     .slice(0, topK)
@@ -341,7 +406,7 @@ function buildDocFallbackSparse(rows, query, topK) {
       const normalized = normalizeDocJsonRow(row, `row:${index}`);
       const titleScore = scoreText(normalized.title, query) * 8;
       const headingScore = scoreText(normalized.headings_text || normalized.section_path, query) * 4;
-      const bodyScore = scoreText(normalized.body_text || normalized.contextual_text, query) * 1;
+      const bodyScore = scoreText(normalized.retrieval_text || normalized.body_text, query) * 1;
       return {
         ...normalized,
         raw_score: titleScore + headingScore + bodyScore,
@@ -359,6 +424,12 @@ async function getDocHits(dataRoot, kbId, query, topK, options = {}) {
   const parentRows = loadJsonArray(docParentsPath(dataRoot, kbId));
   const q = String(query || '').trim();
   if (!q) return [];
+  const ragConfig = normalizeRagSettings(options.ragConfig || {});
+  const route = classifyQuery(q);
+  const counts = resolveCandidateCounts(topK, ragConfig);
+  const queryEmbed = await embedQuery(q, { ragConfig, upstreamConfig: options.upstreamConfig });
+  const qv = queryEmbed.vector;
+  const providerModelId = queryEmbed.provider.modelId;
 
   const childById = new Map();
   childRows.forEach((row, index) => {
@@ -370,117 +441,202 @@ async function getDocHits(dataRoot, kbId, query, topK, options = {}) {
       String(row?.parent_id || ''),
       {
         ...row,
-        contextual_text: String(row?.contextual_text || row?.body_text || row?.text || ''),
-        body_text: String(row?.body_text || row?.text || '')
+        retrieval_text: String(row?.retrieval_text || row?.contextual_text || row?.body_text || row?.text || ''),
+        raw_body_text: String(row?.raw_body_text || row?.body_text || row?.text || ''),
+        body_text: String(row?.body_text || row?.raw_body_text || row?.text || '')
       }
     ])
   );
 
-  const denseTopK = Math.max(20, Math.min(50, Number(topK || 8) * 4));
-  const sparseTopK = Math.max(20, Math.min(50, Number(topK || 8) * 4));
-  const qv = embedQuery(q);
-  const weights = dynamicDocWeights(q);
-
-  let denseRows = await queryDenseDocHits(dataRoot, kbId, qv, denseTopK, options);
+  let denseRows = await queryDenseDocHits(dataRoot, kbId, qv, counts.dense, options);
   if (!Array.isArray(denseRows) || denseRows.length === 0) {
-    denseRows = buildDocFallbackDense(childRows, qv, denseTopK);
+    denseRows = buildDocFallbackDense(childRows, qv, counts.dense, providerModelId);
   }
-
-  let sparseRows = querySparseDocHits(dataRoot, kbId, q, sparseTopK, options);
+  let sparseRows = querySparseDocHits(dataRoot, kbId, q, counts.sparse, options);
   if (!Array.isArray(sparseRows) || sparseRows.length === 0) {
-    sparseRows = buildDocFallbackSparse(childRows, q, sparseTopK);
+    sparseRows = buildDocFallbackSparse(childRows, q, counts.sparse);
   }
 
-  const fusedChildren = rrfFuseLists(denseRows, sparseRows, weights, Math.max(topK * 3, topK));
+  let mergedDense = denseRows;
+  let mergedSparse = sparseRows;
+  const weights = resolveDocWeights(route);
+  let fusedChildren = rrfFuseLists(mergedDense, mergedSparse, weights, Math.max(topK * 6, ragConfig.rerankCandidateCount));
+  const confidence = assessConfidence(fusedChildren, mergedDense, mergedSparse);
+  if (shouldUseExpansion(route, confidence, ragConfig)) {
+    const expansions = await expandQuery(q, route, ragConfig);
+    const denseVariants = [mergedDense];
+    const sparseVariants = [mergedSparse];
+    for (const variant of expansions) {
+      const variantVector = (await embedQuery(variant, { ragConfig, upstreamConfig: options.upstreamConfig })).vector;
+      const variantDense = await queryDenseDocHits(dataRoot, kbId, variantVector, counts.dense, options);
+      denseVariants.push(
+        Array.isArray(variantDense) && variantDense.length > 0
+          ? variantDense
+          : buildDocFallbackDense(childRows, variantVector, counts.dense, providerModelId)
+      );
+      const variantSparse = querySparseDocHits(dataRoot, kbId, variant, counts.sparse, options);
+      sparseVariants.push(
+        Array.isArray(variantSparse) && variantSparse.length > 0
+          ? variantSparse
+          : buildDocFallbackSparse(childRows, variant, counts.sparse)
+      );
+    }
+    mergedDense = mergeRankedLists(denseVariants, 'chunk_id');
+    mergedSparse = mergeRankedLists(sparseVariants, 'chunk_id');
+    fusedChildren = rrfFuseLists(mergedDense, mergedSparse, weights, Math.max(topK * 6, ragConfig.rerankCandidateCount));
+  }
+
   const expanded = fusedChildren.map((row) => expandDocHit(row, childById, parentById));
-  return collapseExpandedDocHits(expanded, topK);
-}
-
-function getCodeHits(dataRoot, codeKbId, query, topK) {
-  const sqliteRows = queryCodeHits(dataRoot, codeKbId, query, topK);
-  if (Array.isArray(sqliteRows) && sqliteRows.length > 0) {
-    return sqliteRows;
-  }
-
-  const filePath = path.join(dataRoot, 'code_kb', codeKbId, 'chunks.json');
-  const rows = loadJsonArray(filePath);
-  const mapped = rows.map((row, idx) => {
-    const pathText = String(row.path || '');
-    const symbolsText = String(row.symbols || '');
-    const snippetText = String(row.snippet || '');
-    const body = `${pathText}\n${symbolsText}\n${snippetText}`;
-    return {
-      idx,
-      path: pathText,
-      start_line: Number(row.start_line || 1),
-      end_line: Number(row.end_line || 1),
-      language: String(row.language || 'text'),
-      snippet: snippetText,
-      symbols: symbolsText,
-      body
-    };
+  const collapsed = collapseExpandedDocHits(expanded, Math.max(ragConfig.rerankCandidateCount, topK * 3));
+  const reranked = await rerankCandidates({
+    query: q,
+    candidates: collapsed,
+    ragConfig,
+    upstreamConfig: options.upstreamConfig
   });
 
+  return reranked.slice(0, Math.max(topK, ragConfig.finalContextChunkCount)).map((row) => ({
+    ...row,
+    query_class: route.queryClass,
+    source_diversity_group: row.source_diversity_group || row.source_uri
+  }));
+}
+
+function buildCodeDenseCandidates(rows, queryVector, topK, providerModelId = '') {
+  return rows
+    .map((row, index) => {
+      const normalized = normalizeCodeJsonRow(row, `code:${index}`);
+      if (!Array.isArray(normalized.vector) || normalized.vector.length !== queryVector.length) return null;
+      if (providerModelId && normalized.embedding_model_id && normalized.embedding_model_id !== providerModelId) return null;
+      return {
+        ...normalized,
+        raw_score: cosineSimilarity(queryVector, normalized.vector)
+      };
+    })
+    .filter(Boolean)
+    .filter((row) => Number(row.raw_score || 0) > 0)
+    .sort((a, b) => Number(b.raw_score || 0) - Number(a.raw_score || 0))
+    .slice(0, topK)
+    .map((row, index) => ({ ...row, rank: index + 1 }));
+}
+
+function buildCodeFallbackSparse(rows, query, topK) {
   const qTerms = tokenizeQuery(query);
   const qRaw = String(query || '').trim().toLowerCase();
-
-  const keywordRanked = mapped
-    .map((item) => {
+  return rows
+    .map((row, index) => {
+      const item = normalizeCodeJsonRow(row, `code:${index}`);
       let score = 0;
       for (const term of qTerms) {
-        if (item.path.toLowerCase().includes(term)) score += 2.0;
-        if (item.symbols.toLowerCase().includes(term)) score += 6.0;
-        if (item.snippet.toLowerCase().includes(term)) score += 1.0;
+        if (item.path.toLowerCase().includes(term)) score += 2.4;
+        if (item.repo_rel_path.toLowerCase().includes(term)) score += 2.6;
+        if (item.symbols.toLowerCase().includes(term)) score += 6.5;
+        if (item.snippet.toLowerCase().includes(term)) score += 1.3;
       }
-      return { item, score };
-    })
-    .filter((row) => row.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 50);
-
-  let trigramRanked = [];
-  if (qRaw.length >= 3) {
-    const qTri = trigramSet(qRaw);
-    trigramRanked = mapped
-      .map((item) => {
-        const srcTri = trigramSet(`${item.path}\n${item.symbols}`);
+      if (qRaw.length >= 3) {
+        const qTri = trigramSet(qRaw);
+        const srcTri = trigramSet(`${item.path}\n${item.repo_rel_path}\n${item.symbols}`);
         let common = 0;
         for (const tri of qTri) {
           if (srcTri.has(tri)) common += 1;
         }
-        return { item, score: common };
-      })
-      .filter((row) => row.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 50);
+        score += common * 0.05;
+      }
+      return {
+        ...item,
+        raw_score: score
+      };
+    })
+    .filter((row) => Number(row.raw_score || 0) > 0)
+    .sort((a, b) => Number(b.raw_score || 0) - Number(a.raw_score || 0))
+    .slice(0, topK)
+    .map((row, index) => ({ ...row, rank: index + 1 }));
+}
+
+async function getCodeHits(dataRoot, codeKbId, query, topK, options = {}) {
+  const rows = loadJsonArray(codeChunksPath(dataRoot, codeKbId));
+  const q = String(query || '').trim();
+  if (!q) return [];
+  const ragConfig = normalizeRagSettings(options.ragConfig || {});
+  const route = classifyQuery(q);
+  const counts = resolveCandidateCounts(topK, ragConfig);
+  const queryEmbed = await embedQuery(q, { ragConfig, upstreamConfig: options.upstreamConfig });
+  const qv = queryEmbed.vector;
+  const providerModelId = queryEmbed.provider.modelId;
+
+  let denseRows = buildCodeDenseCandidates(rows, qv, counts.dense, providerModelId);
+  let sparseRows = queryCodeHits(dataRoot, codeKbId, q, counts.sparse);
+  if (Array.isArray(sparseRows) && sparseRows.length > 0) {
+    sparseRows = sparseRows.map((row, index) => ({
+      ...normalizeCodeJsonRow(row, `${row.path}:${row.start_line}-${row.end_line}`),
+      raw_score: Number(row.score || 0),
+      rank: index + 1
+    }));
+  } else {
+    sparseRows = buildCodeFallbackSparse(rows, q, counts.sparse);
   }
 
-  const rrfK = 60;
-  const wKw = 1.0;
-  const wTri = 0.7;
-  const combined = new Map();
+  let mergedDense = denseRows;
+  let mergedSparse = sparseRows;
+  const weights = resolveCodeWeights(route);
+  let fused = rrfFuseLists(mergedDense, mergedSparse, weights, Math.max(topK * 6, ragConfig.rerankCandidateCount), 'candidate_id');
+  const confidence = assessConfidence(fused, mergedDense, mergedSparse);
+  if (shouldUseExpansion(route, confidence, ragConfig)) {
+    const expansions = await expandQuery(q, route, ragConfig);
+    const denseVariants = [mergedDense];
+    const sparseVariants = [mergedSparse];
+    for (const variant of expansions) {
+      const variantVector = (await embedQuery(variant, { ragConfig, upstreamConfig: options.upstreamConfig })).vector;
+      denseVariants.push(buildCodeDenseCandidates(rows, variantVector, counts.dense, providerModelId));
+      const variantSparse = queryCodeHits(dataRoot, codeKbId, variant, counts.sparse);
+      sparseVariants.push(
+        Array.isArray(variantSparse) && variantSparse.length > 0
+          ? variantSparse.map((row, index) => ({
+              ...normalizeCodeJsonRow(row, `${row.path}:${row.start_line}-${row.end_line}`),
+              raw_score: Number(row.score || 0),
+              rank: index + 1
+            }))
+          : buildCodeFallbackSparse(rows, variant, counts.sparse)
+      );
+    }
+    mergedDense = mergeRankedLists(denseVariants, 'candidate_id');
+    mergedSparse = mergeRankedLists(sparseVariants, 'candidate_id');
+    fused = rrfFuseLists(mergedDense, mergedSparse, weights, Math.max(topK * 6, ragConfig.rerankCandidateCount), 'candidate_id');
+  }
 
-  keywordRanked.forEach((row, index) => {
-    const prev = combined.get(row.item.idx) || 0;
-    combined.set(row.item.idx, prev + wKw / (rrfK + index + 1));
-  });
-  trigramRanked.forEach((row, index) => {
-    const prev = combined.get(row.item.idx) || 0;
-    combined.set(row.item.idx, prev + wTri / (rrfK + index + 1));
+  const reranked = await rerankCandidates({
+    query: q,
+    candidates: fused.map((row) => ({
+      ...row,
+      source_diversity_group: String(row.repo_rel_path || row.path || ''),
+      text: row.snippet
+    })),
+    ragConfig,
+    upstreamConfig: options.upstreamConfig
   });
 
-  return [...combined.entries()]
-    .map(([idx, score]) => ({ item: mapped[idx], score }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, topK)
-    .map((row) => ({
-      path: row.item.path,
-      start_line: row.item.start_line,
-      end_line: row.item.end_line,
-      language: row.item.language,
-      snippet: row.item.snippet,
-      score: row.score
-    }));
+  return reranked.slice(0, Math.max(topK, ragConfig.finalContextChunkCount)).map((row) => ({
+    path: row.path,
+    repo_rel_path: row.repo_rel_path,
+    start_line: row.start_line,
+    end_line: row.end_line,
+    language: row.language,
+    snippet: row.snippet,
+    raw_body_text: row.raw_body_text,
+    retrieval_text: row.retrieval_text,
+    file_summary: row.file_summary,
+    symbols: row.symbols,
+    score: Number(row.score || 0),
+    rerank_score: Number(row.rerank_score || row.score || 0),
+    dense_rank: row.dense_rank,
+    sparse_rank: row.sparse_rank,
+    matched_terms: row.matched_terms || [],
+    matched_path_tokens: row.matched_path_tokens || [],
+    matched_symbols: row.matched_symbols || [],
+    retrieval_rationale: row.retrieval_rationale || '',
+    source_diversity_group: row.source_diversity_group,
+    query_class: route.queryClass
+  }));
 }
 
 function kbExists(dataRoot, kbId, isCodeKb = false) {
@@ -502,8 +658,7 @@ function listKbType(root, kind) {
   const entries = fs.readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
   return entries.map((entry) => {
     const kbId = entry.name;
-    const filePath =
-      kind === 'doc' ? docChunksPath(path.dirname(root), kbId) : path.join(root, kbId, 'chunks.json');
+    const filePath = kind === 'doc' ? docChunksPath(path.dirname(root), kbId) : codeChunksPath(path.dirname(root), kbId);
     const rows = loadJsonArray(filePath);
     return { kb_id: kbId, chunks: rows.length };
   });
@@ -517,9 +672,9 @@ async function getDocHitsResult(dataRoot, kbId, query, topK, options = {}) {
   }
 }
 
-function getCodeHitsResult(dataRoot, codeKbId, query, topK) {
+async function getCodeHitsResult(dataRoot, codeKbId, query, topK, options = {}) {
   try {
-    return { ok: true, value: getCodeHits(dataRoot, codeKbId, query, topK) };
+    return { ok: true, value: await getCodeHits(dataRoot, codeKbId, query, topK, options) };
   } catch (err) {
     return { ok: false, error: normalizeError(err, 'code_retrieval_failed') };
   }

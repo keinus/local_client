@@ -17,7 +17,7 @@ function readChunksCount(dataRoot, codeKbId) {
   return Array.isArray(rows) ? rows.length : 0;
 }
 
-function main() {
+async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-kb-'));
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-kb-repo-'));
   const kbId = 'default';
@@ -39,7 +39,7 @@ function main() {
   fs.writeFileSync(path.join(repoRoot, 'a.js'), 'const a = 1;\nfunction x(){return a;}\n', 'utf8');
   fs.writeFileSync(path.join(repoRoot, 'b.py'), 'def b():\n  return 1\n', 'utf8');
 
-  const first = indexRepo({ dataRoot, codeKbId, repoRoot, fullReindex: true });
+  const first = await indexRepo({ dataRoot, codeKbId, repoRoot, fullReindex: true });
   const codeBefore = readChunksCount(dataRoot, codeKbId);
   assert(codeBefore > 0, 'code before reset should be > 0');
 
@@ -56,7 +56,7 @@ function main() {
   const codeAfterReset = readChunksCount(dataRoot, codeKbId);
   assert(codeAfterReset === 0, `code after reset expected 0 got ${codeAfterReset}`);
 
-  const second = indexRepo({ dataRoot, codeKbId, repoRoot });
+  const second = await indexRepo({ dataRoot, codeKbId, repoRoot });
   const codeAfterReindex = readChunksCount(dataRoot, codeKbId);
   assert(codeAfterReindex === codeBefore, `code after reindex expected ${codeBefore} got ${codeAfterReindex}`);
 
@@ -75,9 +75,7 @@ function main() {
   );
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message}`);
   process.exit(1);
-}
+});

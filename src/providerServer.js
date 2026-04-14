@@ -470,6 +470,8 @@ function startProviderServer(options) {
     historyStore,
     ragBudgets,
     ragDefaults,
+    ragConfig,
+    upstreamConfig,
     dataRoot,
     docStoreMode,
     defaultKbId,
@@ -596,6 +598,8 @@ function startProviderServer(options) {
           safeDocTopK,
           safeCodeTopK,
           docStoreMode,
+          ragConfig,
+          upstreamConfig,
           messages: body.messages,
           budgets: ragBudgets
         })

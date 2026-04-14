@@ -417,6 +417,13 @@ function hashOf(crypto, input) {
   return crypto.createHash('sha256').update(String(input || '')).digest('hex');
 }
 
+function lineNumberAtOffset(text, offset) {
+  const limit = Math.max(0, Math.min(String(text || '').length, Number(offset || 0)));
+  return String(text || '')
+    .slice(0, limit)
+    .split('\n').length;
+}
+
 function buildDocChunks({
   crypto,
   kbId,
@@ -469,8 +476,12 @@ function buildDocChunks({
         sequence_no: parentSeq,
         start_offset: parentStart,
         end_offset: parentEnd,
+        start_line: lineNumberAtOffset(normalizedText, parentStart),
+        end_line: lineNumberAtOffset(normalizedText, parentEnd),
         page_no: 0,
         body_text: parentBody,
+        raw_body_text: parentBody,
+        retrieval_text: parentContext,
         contextual_text: parentContext,
         excerpt: buildExcerpt(parentBody),
         hash: hashOf(crypto, `${docId}|${parentId}|${parentBody}`),
@@ -506,10 +517,14 @@ function buildDocChunks({
           sequence_no: childSeq,
           start_offset: startOffset,
           end_offset: endOffset,
+          start_line: lineNumberAtOffset(normalizedText, startOffset),
+          end_line: lineNumberAtOffset(normalizedText, endOffset),
           page_no: 0,
           prev_chunk_id: '',
           next_chunk_id: '',
           body_text: bodyText,
+          raw_body_text: bodyText,
+          retrieval_text: contextualText,
           contextual_text: contextualText,
           text: contextualText,
           excerpt: buildExcerpt(bodyText),

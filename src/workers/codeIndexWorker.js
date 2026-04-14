@@ -4,11 +4,13 @@ const { createAppError, normalizeError } = require('../errors');
 
 async function main() {
   const payload = workerData && typeof workerData === 'object' ? workerData : {};
-  const out = indexRepoResult({
+  const out = await indexRepoResult({
     dataRoot: String(payload.dataRoot || ''),
     codeKbId: String(payload.codeKbId || 'default'),
     repoRoot: String(payload.repoRoot || '.'),
     fullReindex: Boolean(payload.fullReindex),
+    ragConfig: payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : undefined,
+    upstreamConfig: payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : undefined,
     onStatus: (status) => {
       parentPort?.postMessage({ type: 'status', status: String(status || '') });
     },

@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { defaultRagSettings, normalizeRagSettings } = require('./ragOptions');
 
 function configPath(dataRoot) {
   return path.join(dataRoot, 'app-config.json');
@@ -22,14 +23,7 @@ function defaultConfig() {
       upstreamTimeoutMs: 60000,
       rateLimitRpm: 0
     },
-    rag: {
-      enabledDefault: true,
-      contextMaxCharsTotal: 24000,
-      contextDocsMaxChars: 14000,
-      contextCodeMaxChars: 10000,
-      docTopKDefault: 8,
-      codeTopKDefault: 8
-    },
+    rag: defaultRagSettings(),
     upstream: {
       baseUrl: process.env.UPSTREAM_BASE_URL || '',
       token: process.env.UPSTREAM_BEARER_TOKEN || '',
@@ -56,7 +50,7 @@ function mergeConfig(defaults, raw) {
     ...defaults,
     ...(raw || {}),
     provider: { ...defaults.provider, ...((raw && raw.provider) || {}) },
-    rag: { ...defaults.rag, ...((raw && raw.rag) || {}) },
+    rag: normalizeRagSettings({ ...defaults.rag, ...((raw && raw.rag) || {}) }),
     upstream: { ...defaults.upstream, ...((raw && raw.upstream) || {}) },
     docIngest: { ...defaults.docIngest, ...((raw && raw.docIngest) || {}) },
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
@@ -124,6 +118,15 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.contextCodeMaxChars, 'rag.contextCodeMaxChars');
   assertPositiveNumber(config.rag.docTopKDefault, 'rag.docTopKDefault');
   assertPositiveNumber(config.rag.codeTopKDefault, 'rag.codeTopKDefault');
+  assertPositiveNumber(config.rag.embeddingDimensions, 'rag.embeddingDimensions');
+  assertPositiveNumber(config.rag.rerankCandidateCount, 'rag.rerankCandidateCount');
+  assertPositiveNumber(config.rag.finalContextChunkCount, 'rag.finalContextChunkCount');
+  assertPositiveNumber(config.rag.sourceDiversityCap, 'rag.sourceDiversityCap');
+  assertPositiveNumber(config.rag.denseCandidateMin, 'rag.denseCandidateMin');
+  assertPositiveNumber(config.rag.denseCandidateMax, 'rag.denseCandidateMax');
+  assertPositiveNumber(config.rag.sparseCandidateMin, 'rag.sparseCandidateMin');
+  assertPositiveNumber(config.rag.sparseCandidateMax, 'rag.sparseCandidateMax');
+  assertNonNegativeInteger(config.rag.queryExpansionMaxQueries, 'rag.queryExpansionMaxQueries');
   assertPositiveNumber(config.docIngest.urlMaxBytes, 'docIngest.urlMaxBytes');
   assertPositiveNumber(config.docIngest.redirectLimit, 'docIngest.redirectLimit');
   assertPositiveNumber(config.docIngest.connectTimeoutMs, 'docIngest.connectTimeoutMs');
@@ -142,6 +145,12 @@ function validateRuntimeConfig(config) {
 
   if (config.rag.contextDocsMaxChars + config.rag.contextCodeMaxChars > config.rag.contextMaxCharsTotal) {
     throw new Error('invalid_config: rag context budgets exceed total');
+  }
+  if (config.rag.denseCandidateMin > config.rag.denseCandidateMax) {
+    throw new Error('invalid_config: rag dense candidate min exceeds max');
+  }
+  if (config.rag.sparseCandidateMin > config.rag.sparseCandidateMax) {
+    throw new Error('invalid_config: rag sparse candidate min exceeds max');
   }
 
   if (typeof config.upstream.profileId !== 'string' || config.upstream.profileId.trim() === '') {

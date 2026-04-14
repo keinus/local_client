@@ -11,6 +11,8 @@ async function run() {
     dataRoot: String(payload.dataRoot || ''),
     kbId: String(payload.kbId || 'default'),
     docStoreMode: String(payload.docStoreMode || 'lancedb_prefer'),
+    ragConfig: payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : undefined,
+    upstreamConfig: payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : undefined,
     tags: Array.isArray(payload.tags) ? payload.tags : undefined,
     onStatus: (status) => parentPort?.postMessage({ type: 'status', status: String(status || '') }),
     shouldCancel: () => false

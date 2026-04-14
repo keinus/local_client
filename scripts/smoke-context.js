@@ -34,8 +34,9 @@ function run() {
 
   assert(out1.role === 'system', 'role must be system');
   assert(out1.content === out2.content, 'context output must be deterministic');
-  assert(out1.content.includes('[CONTEXT_DOCS]'), 'missing docs section');
-  assert(out1.content.includes('[CONTEXT_CODE]'), 'missing code section');
+  assert(out1.content.includes('[CONTEXT]'), 'missing merged context section');
+  assert(out1.content.includes('[D1]'), 'missing doc citation id');
+  assert(out1.content.includes('[C1]'), 'missing code citation id');
   assert(out1.content.includes('source=b.txt'), 'top doc hit should remain');
   assert(!out1.content.includes('source=a.txt'), 'low-score doc hit should be filtered');
   assert(out1.content.includes('/x/b.js'), 'top code hit should remain');

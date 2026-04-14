@@ -1165,6 +1165,54 @@ function renderViews() {
             <span>코드 컨텍스트 예산</span>
             <input id="adminContextCodeMaxChars" type="number" min="1" value="10000" />
           </label>
+          <label class="field">
+            <span>Embedding Provider</span>
+            <input id="adminEmbeddingProvider" type="text" value="builtin_lexical" />
+          </label>
+          <label class="field">
+            <span>Embedding Model</span>
+            <input id="adminEmbeddingModel" type="text" value="builtin-lexical-v2" />
+          </label>
+          <label class="field">
+            <span>Contextualization Provider</span>
+            <input id="adminContextualizationProvider" type="text" value="heuristic" />
+          </label>
+          <label class="field">
+            <span>Contextualization Model</span>
+            <input id="adminContextualizationModel" type="text" value="heuristic-contextualizer-v1" />
+          </label>
+          <label class="field checkbox-field">
+            <span>Reranker 활성화</span>
+            <input id="adminRerankerEnabled" type="checkbox" />
+          </label>
+          <label class="field">
+            <span>Reranker Provider</span>
+            <input id="adminRerankerProvider" type="text" value="heuristic" />
+          </label>
+          <label class="field">
+            <span>Reranker Model</span>
+            <input id="adminRerankerModel" type="text" value="heuristic-reranker-v1" />
+          </label>
+          <label class="field">
+            <span>Rerank Candidate Count</span>
+            <input id="adminRerankCandidateCount" type="number" min="1" value="60" />
+          </label>
+          <label class="field">
+            <span>최종 Context Chunk 수</span>
+            <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
+          </label>
+          <label class="field checkbox-field">
+            <span>Reverse Packing</span>
+            <input id="adminReversePacking" type="checkbox" />
+          </label>
+          <label class="field">
+            <span>Source Diversity Cap</span>
+            <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
+          </label>
+          <label class="field">
+            <span>Query Expansion Mode</span>
+            <input id="adminQueryExpansionMode" type="text" value="selective" />
+          </label>
         </div>
       </section>
 
@@ -2049,6 +2097,18 @@ function syncConfigForm() {
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 24000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 14000);
   setValue('adminContextCodeMaxChars', cfg.rag?.contextCodeMaxChars || 10000);
+  setValue('adminEmbeddingProvider', cfg.rag?.embeddingProvider || 'builtin_lexical');
+  setValue('adminEmbeddingModel', cfg.rag?.embeddingModel || 'builtin-lexical-v2');
+  setValue('adminContextualizationProvider', cfg.rag?.contextualizationProvider || 'heuristic');
+  setValue('adminContextualizationModel', cfg.rag?.contextualizationModel || 'heuristic-contextualizer-v1');
+  setChecked('adminRerankerEnabled', cfg.rag?.rerankerEnabled ?? true);
+  setValue('adminRerankerProvider', cfg.rag?.rerankerProvider || 'heuristic');
+  setValue('adminRerankerModel', cfg.rag?.rerankerModel || 'heuristic-reranker-v1');
+  setValue('adminRerankCandidateCount', cfg.rag?.rerankCandidateCount || 60);
+  setValue('adminFinalContextChunkCount', cfg.rag?.finalContextChunkCount || 12);
+  setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
+  setValue('adminSourceDiversityCap', cfg.rag?.sourceDiversityCap || 2);
+  setValue('adminQueryExpansionMode', cfg.rag?.queryExpansionMode || 'selective');
 
   setValue('adminDocStoreMode', cfg.docIngest?.docStoreMode || 'lancedb_required');
   setValue('adminUrlMaxBytes', cfg.docIngest?.urlMaxBytes || 20 * 1024 * 1024);
@@ -2083,6 +2143,18 @@ function readConfigForm() {
   cfg.rag.contextMaxCharsTotal = ensurePositiveInt(document.getElementById('adminContextMaxCharsTotal').value, '총 컨텍스트 예산', 24000);
   cfg.rag.contextDocsMaxChars = ensurePositiveInt(document.getElementById('adminContextDocsMaxChars').value, '문서 컨텍스트 예산', 14000);
   cfg.rag.contextCodeMaxChars = ensurePositiveInt(document.getElementById('adminContextCodeMaxChars').value, '코드 컨텍스트 예산', 10000);
+  cfg.rag.embeddingProvider = document.getElementById('adminEmbeddingProvider').value.trim() || 'builtin_lexical';
+  cfg.rag.embeddingModel = document.getElementById('adminEmbeddingModel').value.trim() || 'builtin-lexical-v2';
+  cfg.rag.contextualizationProvider = document.getElementById('adminContextualizationProvider').value.trim() || 'heuristic';
+  cfg.rag.contextualizationModel = document.getElementById('adminContextualizationModel').value.trim() || 'heuristic-contextualizer-v1';
+  cfg.rag.rerankerEnabled = Boolean(document.getElementById('adminRerankerEnabled').checked);
+  cfg.rag.rerankerProvider = document.getElementById('adminRerankerProvider').value.trim() || 'heuristic';
+  cfg.rag.rerankerModel = document.getElementById('adminRerankerModel').value.trim() || 'heuristic-reranker-v1';
+  cfg.rag.rerankCandidateCount = ensurePositiveInt(document.getElementById('adminRerankCandidateCount').value, 'Rerank Candidate Count', 60);
+  cfg.rag.finalContextChunkCount = ensurePositiveInt(document.getElementById('adminFinalContextChunkCount').value, 'Final Context Chunk Count', 12);
+  cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
+  cfg.rag.sourceDiversityCap = ensurePositiveInt(document.getElementById('adminSourceDiversityCap').value, 'Source Diversity Cap', 2);
+  cfg.rag.queryExpansionMode = document.getElementById('adminQueryExpansionMode').value.trim() || 'selective';
 
   cfg.docIngest.docStoreMode = document.getElementById('adminDocStoreMode').value;
   cfg.docIngest.urlMaxBytes = ensurePositiveInt(document.getElementById('adminUrlMaxBytes').value, 'URL Max Bytes', 20 * 1024 * 1024);

@@ -140,6 +140,12 @@ app.whenReady().then(() => {
         docTopKDefault: config.rag.docTopKDefault,
         codeTopKDefault: config.rag.codeTopKDefault
       },
+      ragConfig: config.rag,
+      upstreamConfig: {
+        baseUrl: config.upstream.baseUrl,
+        token: upstreamToken,
+        timeoutMs: config.provider.upstreamTimeoutMs
+      },
       dataRoot,
       docStoreMode,
       defaultKbId: 'default',
