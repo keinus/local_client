@@ -67,6 +67,8 @@ function docSqlitePath(dataRoot, kbId) {
 const sqliteState = {
   moduleTried: false,
   module: null,
+  probeTried: false,
+  probeOk: false,
   disabled: false,
   disableReason: '',
   loggedDisabled: false
@@ -102,13 +104,50 @@ function trySqlite() {
   return sqliteState.module;
 }
 
+function probeSqlite(Database) {
+  if (sqliteState.disabled) return false;
+  if (sqliteState.probeTried) return sqliteState.probeOk;
+  sqliteState.probeTried = true;
+  try {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS smoke_doc_fts USING fts5(
+        body,
+        tokenize = "unicode61 tokenchars '_-./' remove_diacritics 2"
+      );
+      INSERT INTO smoke_doc_fts(rowid, body) VALUES (1, 'sqlite probe');
+    `);
+    db.close();
+    sqliteState.probeOk = true;
+  } catch (err) {
+    sqliteState.probeOk = false;
+    noteSqliteDisabled(err && err.message ? err.message : err);
+  }
+  return sqliteState.probeOk;
+}
+
 function hasDocSqliteSupport() {
-  return Boolean(trySqlite()) && !sqliteState.disabled;
+  const Database = trySqlite();
+  return Boolean(Database) && probeSqlite(Database) && !sqliteState.disabled;
+}
+
+function getDocSqliteSupportStatus() {
+  const Database = trySqlite();
+  return {
+    ok: Boolean(Database) && probeSqlite(Database) && !sqliteState.disabled,
+    runtime: process.versions?.electron ? 'electron' : 'node',
+    moduleTried: Boolean(sqliteState.moduleTried),
+    moduleLoaded: Boolean(sqliteState.module),
+    probeTried: Boolean(sqliteState.probeTried),
+    probeOk: Boolean(sqliteState.probeOk),
+    disabled: Boolean(sqliteState.disabled),
+    reason: String(sqliteState.disableReason || '')
+  };
 }
 
 function openDocSqliteDb(dataRoot, kbId) {
   const Database = trySqlite();
-  if (!Database) return null;
+  if (!Database || !probeSqlite(Database)) return null;
   const filePath = docSqlitePath(dataRoot, kbId);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   try {
@@ -620,6 +659,7 @@ module.exports = {
   hasLanceSupport,
   getLanceSupportStatus,
   hasDocSqliteSupport,
+  getDocSqliteSupportStatus,
   docSqlitePath,
   initDocSqliteDb,
   clearAllDocData,

@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { ingestUrl } = require('../src/docIngest');
 const { ensureKbSeed } = require('../src/ragRetrievers');
+const { offlineRagConfig } = require('./testRagConfig');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -29,6 +30,7 @@ async function close(server) {
 }
 
 async function main() {
+  const ragConfig = offlineRagConfig();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-doc-url-html-'));
   const kbId = 'default';
   ensureKbSeed(dataRoot, kbId, 'default');
@@ -72,7 +74,8 @@ async function main() {
       dataRoot,
       kbId,
       url: `http://127.0.0.1:${port}/page`,
-      title: ''
+      title: '',
+      ragConfig
     });
 
     const chunks = readJsonArray(path.join(dataRoot, 'doc_kb', kbId, 'chunks.json'));

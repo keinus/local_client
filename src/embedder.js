@@ -5,16 +5,14 @@ const {
   BUILTIN_LEXICAL_EMBEDDING_MODEL_ID,
   resolveEmbeddingRuntime
 } = require('./ragOptions');
+const { tokenizeForSearch, splitIdentifier, charNgramArray } = require('./textNormalization');
 
 const EMBED_DIM = DEFAULT_EMBED_DIM;
 const MAX_TOKENS = 512;
 const QUERY_PREFIX = 'Represent this sentence for searching relevant passages: ';
 
 function tokenize(text) {
-  return String(text || '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
+  return tokenizeForSearch(text, { maxTokens: MAX_TOKENS * 2, includeIdentifierParts: false });
 }
 
 function truncateTokens(tokens, maxTokens = MAX_TOKENS) {
@@ -36,27 +34,8 @@ function l2Normalize(vec) {
   return vec;
 }
 
-function splitIdentifier(token) {
-  const base = String(token || '')
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/[_./:\\-]+/g, ' ')
-    .toLowerCase();
-  return base.split(/\s+/).filter(Boolean);
-}
-
-function charTrigrams(text) {
-  const src = String(text || '').toLowerCase().replace(/\s+/g, ' ').trim();
-  if (!src) return [];
-  if (src.length < 3) return [src];
-  const out = [];
-  for (let i = 0; i + 3 <= src.length; i += 1) {
-    out.push(src.slice(i, i + 3));
-  }
-  return out;
-}
-
 function lexicalTokenStream(text) {
-  const baseTokens = tokenize(String(text || '').toLowerCase());
+  const baseTokens = tokenizeForSearch(String(text || ''), { maxTokens: MAX_TOKENS, includeIdentifierParts: false });
   const enriched = [];
   for (const token of baseTokens) {
     enriched.push(token);
@@ -66,7 +45,7 @@ function lexicalTokenStream(text) {
     }
   }
   const source = truncateTokens(enriched, MAX_TOKENS);
-  const tri = charTrigrams(source.join(' ')).slice(0, MAX_TOKENS);
+  const tri = charNgramArray(source.join(' '), 3, { maxNgrams: MAX_TOKENS }).slice(0, MAX_TOKENS);
   return { source, tri };
 }
 
@@ -137,6 +116,30 @@ function normalizeEmbeddingRows(rows, dimensions) {
 function normalizeEmbeddingsPayload(payload) {
   const rows = Array.isArray(payload?.data) ? payload.data : [];
   return rows.map((row) => (Array.isArray(row?.embedding) ? row.embedding : []));
+}
+
+function builtinLexicalProvider(runtime) {
+  return {
+    providerId: 'builtin_lexical',
+    effectiveProviderId: 'builtin_lexical',
+    configuredProviderId: runtime.provider,
+    modelId: runtime.model || BUILTIN_LEXICAL_EMBEDDING_MODEL_ID,
+    version: runtime.version || '2',
+    dimensions: runtime.dimensions || EMBED_DIM,
+    supportsLongContext: false,
+    supportsLateChunking: false,
+    fallbackUsed: runtime.provider !== 'builtin_lexical',
+    fallbackReason: String(runtime.fallbackReason || ''),
+    async embedDocuments(texts) {
+      return normalizeEmbeddingRows(
+        (Array.isArray(texts) ? texts : []).map((text) => lexicalEmbed(text, runtime.dimensions || EMBED_DIM)),
+        runtime.dimensions || EMBED_DIM
+      );
+    },
+    async embedQuery(text) {
+      return lexicalEmbed(`${QUERY_PREFIX}${String(text || '')}`, runtime.dimensions || EMBED_DIM);
+    }
+  };
 }
 
 function buildEmbeddingUrls(baseUrl, apiPath = '') {
@@ -283,39 +286,57 @@ async function getEmbeddingProvider(options = {}) {
   if (runtime.provider === 'openai_compatible') {
     return {
       providerId: 'openai_compatible',
+      effectiveProviderId: 'openai_compatible',
+      configuredProviderId: 'openai_compatible',
       modelId: runtime.model,
       version: runtime.version,
       dimensions: runtime.dimensions,
       supportsLongContext: true,
       supportsLateChunking: false,
+      fallbackUsed: false,
+      fallbackReason: '',
       async embedDocuments(texts) {
-        const result = await fetchOpenAiCompatibleEmbeddings(Array.isArray(texts) ? texts : [], runtime);
-        return result.vectors;
+        try {
+          const result = await fetchOpenAiCompatibleEmbeddings(Array.isArray(texts) ? texts : [], runtime);
+          return result.vectors;
+        } catch (err) {
+          if (String(runtime.fallbackPolicy || '') !== 'fallback_to_builtin') throw err;
+          const fallback = builtinLexicalProvider({
+            ...runtime,
+            fallbackReason: err && err.message ? err.message : 'embedding_provider_failed'
+          });
+          this.modelId = fallback.modelId;
+          this.version = fallback.version;
+          this.dimensions = fallback.dimensions;
+          this.effectiveProviderId = fallback.effectiveProviderId;
+          this.fallbackUsed = true;
+          this.fallbackReason = fallback.fallbackReason;
+          return fallback.embedDocuments(texts);
+        }
       },
       async embedQuery(text) {
-        const result = await fetchOpenAiCompatibleEmbeddings([String(text || '')], runtime);
-        return result.vectors[0] || [];
+        try {
+          const result = await fetchOpenAiCompatibleEmbeddings([String(text || '')], runtime);
+          return result.vectors[0] || [];
+        } catch (err) {
+          if (String(runtime.fallbackPolicy || '') !== 'fallback_to_builtin') throw err;
+          const fallback = builtinLexicalProvider({
+            ...runtime,
+            fallbackReason: err && err.message ? err.message : 'embedding_provider_failed'
+          });
+          this.modelId = fallback.modelId;
+          this.version = fallback.version;
+          this.dimensions = fallback.dimensions;
+          this.effectiveProviderId = fallback.effectiveProviderId;
+          this.fallbackUsed = true;
+          this.fallbackReason = fallback.fallbackReason;
+          return fallback.embedQuery(text);
+        }
       }
     };
   }
 
-  return {
-    providerId: 'builtin_lexical',
-    modelId: runtime.model || BUILTIN_LEXICAL_EMBEDDING_MODEL_ID,
-    version: runtime.version || '2',
-    dimensions: runtime.dimensions || EMBED_DIM,
-    supportsLongContext: false,
-    supportsLateChunking: false,
-    async embedDocuments(texts) {
-      return normalizeEmbeddingRows(
-        (Array.isArray(texts) ? texts : []).map((text) => lexicalEmbed(text, runtime.dimensions || EMBED_DIM)),
-        runtime.dimensions || EMBED_DIM
-      );
-    },
-    async embedQuery(text) {
-      return lexicalEmbed(`${QUERY_PREFIX}${String(text || '')}`, runtime.dimensions || EMBED_DIM);
-    }
-  };
+  return builtinLexicalProvider(runtime);
 }
 
 async function embedDocuments(texts, options = {}) {

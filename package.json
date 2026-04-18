@@ -30,10 +30,13 @@
     "smoke:doc-atomic": "node scripts/smoke-doc-atomic.js",
     "smoke:doc-reindex": "node scripts/smoke-doc-reindex.js",
     "smoke:doc-hybrid": "node scripts/smoke-doc-hybrid.js",
+    "smoke:code-hybrid": "node scripts/smoke-code-hybrid.js",
     "smoke:doc-url-html": "node scripts/smoke-doc-url-html.js",
     "smoke:context": "node scripts/smoke-context.js",
     "smoke:knowledge-manage": "node scripts/smoke-knowledge-manage.js",
     "smoke:rag-benchmark": "node scripts/smoke-rag-benchmark.js",
+    "smoke:rag-fallbacks": "node scripts/smoke-rag-fallbacks.js",
+    "smoke:rag-controls": "node scripts/smoke-rag-controls.js",
     "smoke:all": "node scripts/smoke-all.js",
     "read:provider-key": "node scripts/read-provider-key.js"
   },

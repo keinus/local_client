@@ -1,9 +1,26 @@
+const AGGREGATE_METRIC_KEYS = [
+  'recall_at_20',
+  'mrr_at_10',
+  'ndcg_at_10',
+  'pass_at_10',
+  'no_answer_precision',
+  'citation_precision'
+];
+
 function reciprocalRank(results, expectedIds, keyField, cutoff) {
   for (let i = 0; i < Math.min(results.length, cutoff); i += 1) {
     const key = String(results[i]?.[keyField] || '');
     if (expectedIds.has(key)) return 1 / (i + 1);
   }
   return 0;
+}
+
+function firstRelevantRank(results, expectedIds, keyField, cutoff) {
+  for (let i = 0; i < Math.min(results.length, cutoff); i += 1) {
+    const key = String(results[i]?.[keyField] || '');
+    if (expectedIds.has(key)) return i + 1;
+  }
+  return null;
 }
 
 function dcgAt(results, expectedIds, keyField, cutoff) {
@@ -24,8 +41,28 @@ function evaluateRetrievalCase(results, expectedIdsRaw, options = {}) {
   const mrrCutoff = Number(options.mrrCutoff || 10);
   const ndcgCutoff = Number(options.ndcgCutoff || 10);
   const passCutoff = Number(options.passCutoff || 10);
+  const expectedNone = Boolean(options.expectedNone);
+  const noAnswerMaxScore = Number(options.noAnswerMaxScore ?? 0.08);
   const expectedIds = new Set((Array.isArray(expectedIdsRaw) ? expectedIdsRaw : []).map((value) => String(value || '')));
   const ranked = Array.isArray(results) ? results : [];
+  const topHitId = ranked.length ? String(ranked[0]?.[keyField] || '') : '';
+  const topHitScore = ranked.length ? Number(ranked[0]?.rerank_score ?? ranked[0]?.score ?? 0) : 0;
+
+  if (expectedNone) {
+    const passed = ranked.length === 0 || topHitScore <= noAnswerMaxScore;
+    return {
+      recall_at_20: passed ? 1 : 0,
+      mrr_at_10: passed ? 1 : 0,
+      ndcg_at_10: passed ? 1 : 0,
+      pass_at_10: passed ? 1 : 0,
+      no_answer_precision: passed ? 1 : 0,
+      citation_precision: 0,
+      top_hit_id: topHitId,
+      top_hit_score: topHitScore,
+      first_relevant_rank: null
+    };
+  }
+
   const seenRecall = new Set();
 
   let hitsAtRecall = 0;
@@ -48,52 +85,68 @@ function evaluateRetrievalCase(results, expectedIdsRaw, options = {}) {
     recall_at_20: expectedIds.size > 0 ? hitsAtRecall / expectedIds.size : 0,
     mrr_at_10: reciprocalRank(ranked, expectedIds, keyField, mrrCutoff),
     ndcg_at_10: idealDcg > 0 ? dcgAt(ranked, expectedIds, keyField, ndcgCutoff) / idealDcg : 0,
-    pass_at_10: reciprocalRank(ranked, expectedIds, keyField, passCutoff) > 0 ? 1 : 0
+    pass_at_10: reciprocalRank(ranked, expectedIds, keyField, passCutoff) > 0 ? 1 : 0,
+    no_answer_precision: 0,
+    citation_precision: 0,
+    top_hit_id: topHitId,
+    top_hit_score: topHitScore,
+    first_relevant_rank: firstRelevantRank(ranked, expectedIds, keyField, passCutoff)
   };
 }
 
 function averageMetrics(rows) {
   if (!rows.length) {
-    return {
-      count: 0,
-      recall_at_20: 0,
-      mrr_at_10: 0,
-      ndcg_at_10: 0,
-      pass_at_10: 0
-    };
+    return AGGREGATE_METRIC_KEYS.reduce(
+      (acc, key) => ({ ...acc, [key]: 0 }),
+      { count: 0 }
+    );
   }
 
-  const sums = rows.reduce(
-    (acc, row) => ({
-      recall_at_20: acc.recall_at_20 + Number(row.recall_at_20 || 0),
-      mrr_at_10: acc.mrr_at_10 + Number(row.mrr_at_10 || 0),
-      ndcg_at_10: acc.ndcg_at_10 + Number(row.ndcg_at_10 || 0),
-      pass_at_10: acc.pass_at_10 + Number(row.pass_at_10 || 0)
-    }),
-    { recall_at_20: 0, mrr_at_10: 0, ndcg_at_10: 0, pass_at_10: 0 }
-  );
+  const sums = rows.reduce((acc, row) => {
+    for (const key of AGGREGATE_METRIC_KEYS) {
+      acc[key] += Number(row?.[key] || 0);
+    }
+    return acc;
+  }, AGGREGATE_METRIC_KEYS.reduce((acc, key) => ({ ...acc, [key]: 0 }), {}));
 
-  return {
-    count: rows.length,
-    recall_at_20: sums.recall_at_20 / rows.length,
-    mrr_at_10: sums.mrr_at_10 / rows.length,
-    ndcg_at_10: sums.ndcg_at_10 / rows.length,
-    pass_at_10: sums.pass_at_10 / rows.length
-  };
+  return AGGREGATE_METRIC_KEYS.reduce(
+    (acc, key) => ({
+      ...acc,
+      [key]: sums[key] / rows.length
+    }),
+    { count: rows.length }
+  );
 }
 
 async function runRetrievalBenchmark(cases, retrieveFn, options = {}) {
   const evaluated = [];
   for (const benchmarkCase of Array.isArray(cases) ? cases : []) {
     const results = await retrieveFn(benchmarkCase);
-    const metrics = evaluateRetrievalCase(results, benchmarkCase.expected_ids, {
-      keyField: benchmarkCase.key_field || options.keyField || 'id'
+    const baseMetrics = evaluateRetrievalCase(results, benchmarkCase.expected_ids, {
+      keyField: benchmarkCase.key_field || options.keyField || 'id',
+      expectedNone: Boolean(benchmarkCase.expected_none),
+      noAnswerMaxScore: Number(benchmarkCase.no_answer_max_score ?? 0.08)
     });
+    const extraMetrics =
+      typeof options.caseMetricHook === 'function'
+        ? await options.caseMetricHook({
+            benchmarkCase,
+            results,
+            metrics: baseMetrics
+          })
+        : null;
+    const metrics = {
+      ...baseMetrics,
+      ...((extraMetrics && typeof extraMetrics === 'object') ? extraMetrics : {})
+    };
     evaluated.push({
       id: benchmarkCase.id,
       bucket: benchmarkCase.bucket || 'uncategorized',
       scope: benchmarkCase.scope || 'local',
       query: benchmarkCase.query,
+      top_hit_id: metrics.top_hit_id,
+      top_hit_score: metrics.top_hit_score,
+      first_relevant_rank: metrics.first_relevant_rank,
       metrics
     });
   }

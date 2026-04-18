@@ -13,7 +13,10 @@ const electronGypDir = path.join(rootDir, '.electron-gyp');
 function runElectronCheck() {
   const script = `
     try {
-      require('better-sqlite3');
+      const Database = require('better-sqlite3');
+      const db = new Database(':memory:');
+      db.exec("CREATE VIRTUAL TABLE smoke_native_fts USING fts5(body); INSERT INTO smoke_native_fts(rowid, body) VALUES (1, 'ok');");
+      db.close();
       process.stdout.write('better-sqlite3:ok');
     } catch (err) {
       process.stderr.write(String(err && err.message ? err.message : err || 'better-sqlite3_load_failed'));

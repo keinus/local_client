@@ -328,6 +328,8 @@ HTML URL이면 본문 텍스트를 추출해서 저장한다.
 - 태그 수정
 - 본문 수정(`paste` 문서만)
 - 원본에서 다시 수집(`file`, `url`만)
+- `reindex_required` 상태 확인
+- 현재 retrieval 설정으로 재색인
 - 삭제
 
 #### 문서 검색
@@ -358,6 +360,8 @@ HTML URL이면 본문 텍스트를 추출해서 저장한다.
 
 - 수정
 - 삭제
+- `reindex_required` 상태 확인
+- 현재 retrieval 설정으로 재임베드
 
 #### Repo 인덱싱
 
@@ -507,6 +511,23 @@ HTML URL이면 본문 텍스트를 추출해서 저장한다.
 - 총 컨텍스트 글자수
 - 문서 컨텍스트 예산
 - 코드 컨텍스트 예산
+- `Embedding Provider / Model`
+- `Embedding Failure Policy`
+- `Reranker Provider / Model / Failure Policy`
+- `Query Expansion Mode / Provider / Model / Failure Policy`
+
+현재 기본값:
+
+- embedding provider: `openai_compatible`
+- embedding model: `text-embedding-3-small`
+- embedding failure policy: `strict`
+- reranker provider: `openai_compatible`
+- reranker model: 비어 있으면 upstream 기본 모델 사용
+- query expansion provider: `openai_compatible`
+- query expansion model: 비어 있으면 upstream 기본 모델 사용
+- reranker/query expansion은 기본적으로 실제 모델 경로를 먼저 시도하고, 실패 시 fallback 정책에 따라 heuristic으로 내려갈 수 있다.
+
+설정을 바꾼 뒤 기존 KB 항목과 embedding/contextualization 정보가 달라지면 Knowledge 화면에서 `reindex_required`로 표시된다.
 
 ### 5.5.4 문서 수집 정책
 

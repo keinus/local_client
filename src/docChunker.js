@@ -242,7 +242,7 @@ function parseBlocks(text) {
     const heading = isHeading(line);
     if (heading) {
       blocks.push(
-        makeBlock('heading', heading.text, offsets[index], offsets[index] + line.length, {
+        makeBlock('heading', line, offsets[index], offsets[index] + line.length, {
           level: heading.level,
           heading: heading.text
         })
@@ -316,7 +316,7 @@ function buildSections(title, blocks) {
   const sections = [];
   let headingStack = [];
   let currentBlocks = [];
-  let currentStart = 0;
+  let pendingHeadingBlocks = [];
 
   function flush() {
     if (currentBlocks.length === 0) return;
@@ -334,14 +334,26 @@ function buildSections(title, blocks) {
       const level = Math.max(1, Math.min(Number(block.level || 1), 6));
       headingStack = headingStack.slice(0, level - 1);
       headingStack[level - 1] = String(block.heading || '').trim();
-      currentStart = block.endOffset;
-      void currentStart;
+      pendingHeadingBlocks.push(block);
       continue;
+    }
+
+    if (currentBlocks.length === 0 && pendingHeadingBlocks.length > 0) {
+      currentBlocks = [...pendingHeadingBlocks];
+      pendingHeadingBlocks = [];
     }
     currentBlocks.push(block);
   }
 
   flush();
+
+  if (pendingHeadingBlocks.length > 0) {
+    sections.push({
+      sectionPath: defaultSectionPath(title, headingStack),
+      headings: [...headingStack],
+      blocks: [...pendingHeadingBlocks]
+    });
+  }
 
   if (sections.length === 0 && compactWhitespace(title)) {
     return [

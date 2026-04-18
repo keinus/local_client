@@ -1,58 +1,140 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { EMBED_DIM, MAX_TOKENS, QUERY_PREFIX, embedDocuments, embedQuery, tokenize, truncateTokens } = require('../src/embedder');
-const { ensureKbSeed, replaceDocChunksBySource, getDocHits } = require('../src/ragRetrievers');
+const { EMBED_DIM, MAX_TOKENS, embedDocuments, embedQuery, tokenize, truncateTokens, lexicalEmbed } = require('../src/embedder');
+const { ingestText } = require('../src/docIngest');
+const { ensureKbSeed, getDocHits } = require('../src/ragRetrievers');
+const { defaultRagSettings } = require('../src/ragOptions');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 
+function readJsonArray(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  const rows = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function listen(server) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return server.address().port;
+}
+
+async function close(server) {
+  await new Promise((resolve) => server.close(() => resolve()));
+}
+
 async function main() {
-  const embedded = await embedDocuments(['hello world']);
-  const v1 = embedded.vectors[0];
-  const v2 = (await embedQuery('hello world')).vector;
-  assert(Array.isArray(v1) && v1.length === EMBED_DIM, `doc embed dim mismatch: ${v1.length}`);
-  assert(Array.isArray(v2) && v2.length === EMBED_DIM, `query embed dim mismatch: ${v2.length}`);
-  assert(QUERY_PREFIX.length > 0, 'query prefix missing');
+  const ragConfig = defaultRagSettings();
+  const server = http.createServer((req, res) => {
+    if (req.method !== 'POST' || (req.url !== '/v1/embeddings' && req.url !== '/api/v1/embeddings')) {
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'not_found' }));
+      return;
+    }
 
-  const many = Array.from({ length: MAX_TOKENS + 123 }, (_, i) => `t${i}`).join(' ');
-  const tokens = tokenize(many);
-  const clipped = truncateTokens(tokens);
-  assert(tokens.length > MAX_TOKENS, 'token fixture invalid');
-  assert(clipped.length === MAX_TOKENS, `truncate should cap to ${MAX_TOKENS}`);
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      try {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        const inputs = Array.isArray(body.input) ? body.input : [body.input];
+        const model = String(body.model || '').trim();
+        if (model !== ragConfig.embeddingModel) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ error: `unexpected_model:${model}` }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          object: 'list',
+          model,
+          data: inputs.map((text, index) => ({
+            object: 'embedding',
+            index,
+            embedding: lexicalEmbed(String(text || ''), EMBED_DIM)
+          }))
+        }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: String(err?.message || 'server_error') }));
+      }
+    });
+  });
 
-  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-embed-'));
-  ensureKbSeed(dataRoot, 'default', 'default');
-  const vectors = await embedDocuments(['provider token path is data secrets', 'unrelated weather message']);
-  replaceDocChunksBySource(dataRoot, 'default', 'doc://a', [
-    {
-      source_uri: 'doc://a',
+  let port = 0;
+  try {
+    port = await listen(server);
+    const upstreamConfig = {
+      baseUrl: `http://127.0.0.1:${port}`,
+      token: '',
+      timeoutMs: 1000
+    };
+
+    const embedded = await embedDocuments(['hello world'], { ragConfig, upstreamConfig });
+    const v1 = embedded.vectors[0];
+    const queryEmbedded = await embedQuery('hello world', { ragConfig, upstreamConfig });
+    const v2 = queryEmbedded.vector;
+    assert(Array.isArray(v1) && v1.length === EMBED_DIM, `doc embed dim mismatch: ${v1.length}`);
+    assert(Array.isArray(v2) && v2.length === EMBED_DIM, `query embed dim mismatch: ${v2.length}`);
+    assert(embedded.provider.effectiveProviderId === 'openai_compatible', 'doc embedding should use openai_compatible');
+    assert(embedded.provider.fallbackUsed === false, 'doc embedding should not use fallback');
+    assert(queryEmbedded.provider.effectiveProviderId === 'openai_compatible', 'query embedding should use openai_compatible');
+    assert(queryEmbedded.provider.fallbackUsed === false, 'query embedding should not use fallback');
+    assert(embedded.provider.modelId === ragConfig.embeddingModel, 'doc embedding model mismatch');
+    assert(queryEmbedded.provider.modelId === ragConfig.embeddingModel, 'query embedding model mismatch');
+
+    const many = Array.from({ length: MAX_TOKENS + 123 }, (_, i) => `t${i}`).join(' ');
+    const tokens = tokenize(many);
+    const clipped = truncateTokens(tokens);
+    assert(tokens.length > MAX_TOKENS, 'token fixture invalid');
+    assert(clipped.length === MAX_TOKENS, `truncate should cap to ${MAX_TOKENS}`);
+
+    const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-embed-'));
+    ensureKbSeed(dataRoot, 'default', 'default');
+    await ingestText({
+      dataRoot,
+      kbId: 'default',
+      sourceUri: 'doc://a',
       title: 'A',
       text: 'provider token path is data secrets',
-      retrieval_text: 'provider token path is data secrets',
-      raw_body_text: 'provider token path is data secrets',
-      vector: vectors.vectors[0],
-      embedding_model_id: vectors.provider.modelId
-    }
-  ]);
-  replaceDocChunksBySource(dataRoot, 'default', 'doc://b', [
-    {
-      source_uri: 'doc://b',
+      docStoreMode: 'json_only',
+      ragConfig,
+      upstreamConfig
+    });
+    await ingestText({
+      dataRoot,
+      kbId: 'default',
+      sourceUri: 'doc://b',
       title: 'B',
       text: 'unrelated weather message',
-      retrieval_text: 'unrelated weather message',
-      raw_body_text: 'unrelated weather message',
-      vector: vectors.vectors[1],
-      embedding_model_id: vectors.provider.modelId
-    }
-  ]);
-  const hits = await getDocHits(dataRoot, 'default', 'provider token path', 2);
-  assert(hits.length > 0, 'doc hits missing');
-  assert(hits[0].source_uri === 'doc://a', 'best hit should be doc://a');
+      docStoreMode: 'json_only',
+      ragConfig,
+      upstreamConfig
+    });
+    const rows = readJsonArray(path.join(dataRoot, 'doc_kb', 'default', 'chunks.json'));
+    assert(rows.length >= 2, `expected indexed chunks got ${rows.length}`);
+    assert(rows.every((row) => row.embedding_model_id === ragConfig.embeddingModel), 'stored chunk model should match default actual embedding model');
 
-  console.log(JSON.stringify({ ok: true, hits: hits.length }));
+    const hits = await getDocHits(dataRoot, 'default', 'provider token path', 2, { ragConfig, upstreamConfig });
+    assert(hits.length > 0, 'doc hits missing');
+    assert(hits[0].source_uri === 'doc://a', 'best hit should be doc://a');
+
+    console.log(JSON.stringify({
+      ok: true,
+      hits: hits.length,
+      provider: embedded.provider.effectiveProviderId,
+      model: embedded.provider.modelId
+    }));
+  } finally {
+    if (port) await close(server);
+  }
 }
 
 main().catch((err) => {

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { ingestText } = require('../src/docIngest');
 const { ensureKbSeed } = require('../src/ragRetrievers');
+const { offlineRagConfig } = require('./testRagConfig');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -24,6 +25,7 @@ function readDocParents(dataRoot, kbId) {
 }
 
 async function main() {
+  const ragConfig = offlineRagConfig();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-doc-'));
   const kbId = 'default';
   ensureKbSeed(dataRoot, kbId, 'default');
@@ -37,6 +39,7 @@ async function main() {
       kbId,
       title: 'atomic-cancel',
       text: longText,
+      ragConfig,
       shouldCancel: () => {
         checks += 1;
         return checks > 2;
@@ -55,7 +58,8 @@ async function main() {
     dataRoot,
     kbId,
     title: 'atomic-success',
-    text: longText
+    text: longText,
+    ragConfig
   });
   const afterSuccess = readDocChunks(dataRoot, kbId);
   const afterSuccessParents = readDocParents(dataRoot, kbId);

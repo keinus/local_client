@@ -31,6 +31,25 @@ function run() {
     codeHits: [{ path: '/x/z.js', start_line: 1, end_line: 1, language: 'javascript', snippet: 'const z = 1;', score: 0.001 }],
     budgets
   });
+  const out4 = buildContextMessage({
+    docHits: [
+      {
+        source_uri: 'packed.txt',
+        title: 'Packed',
+        text: 'Matched chunk:\nMATCH\n\nPrevious sibling:\nBEFORE\n\nNext sibling:\nAFTER\n\nParent summary:\nPARENT',
+        matched_child_id: 'child-1',
+        matched_child_text: 'prefix MATCH suffix',
+        matched_child_excerpt: 'MATCH',
+        sibling_before_text: 'BEFORE',
+        sibling_after_text: 'AFTER',
+        parent_summary: 'PARENT',
+        match_offsets: { start: 7, end: 12 },
+        score: 1
+      }
+    ],
+    codeHits: [],
+    budgets
+  });
 
   assert(out1.role === 'system', 'role must be system');
   assert(out1.content === out2.content, 'context output must be deterministic');
@@ -42,6 +61,16 @@ function run() {
   assert(out1.content.includes('/x/b.js'), 'top code hit should remain');
   assert(!out1.content.includes('/x/a.js'), 'low-score code hit should be filtered');
   assert(out3 === null, 'context should be omitted when all hits fall below relevance threshold');
+  assert(out4.content.includes('Matched chunk:\nMATCH'), 'matched child section should be preserved in final context');
+  assert(out4.content.includes('Previous sibling:\nBEFORE'), 'previous sibling should be preserved in final context');
+  assert(out4.content.includes('Next sibling:\nAFTER'), 'next sibling should be preserved in final context');
+  assert(out4.content.includes('Parent summary:\nPARENT'), 'parent summary should be preserved in final context');
+  assert(
+    out4.content.indexOf('Matched chunk:\nMATCH') < out4.content.indexOf('Previous sibling:\nBEFORE') &&
+      out4.content.indexOf('Previous sibling:\nBEFORE') < out4.content.indexOf('Next sibling:\nAFTER') &&
+      out4.content.indexOf('Next sibling:\nAFTER') < out4.content.indexOf('Parent summary:\nPARENT'),
+    'doc packing order should be matched child -> sibling context -> parent summary'
+  );
 
   console.log(JSON.stringify({ ok: true, content_length: out1.content.length }));
 }

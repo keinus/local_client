@@ -8,6 +8,7 @@ const { openDb, initCodeKbDb, rebuildIndexForFile, listIndexedFiles, deleteFileI
 const { contextualizeCodeRows } = require('./contextualizer');
 const { embedDocuments, tokenize, truncateTokens, MAX_TOKENS } = require('./embedder');
 const { buildFileSummary } = require('./codeChunker');
+const { resolveKnowledgeModelExpectations } = require('./ragOptions');
 
 function loadJsonArray(filePath) {
   if (!fs.existsSync(filePath)) return [];
@@ -82,6 +83,63 @@ function contentPreview(text, maxChars = 420) {
   return `${normalized.slice(0, Math.max(0, maxChars - 3))}...`;
 }
 
+function firstMismatch(rows, field, expectedValue) {
+  return (Array.isArray(rows) ? rows : []).find((row) => String(row?.[field] || '') !== String(expectedValue || '')) || null;
+}
+
+function buildReindexStatus(rows, ragConfig, strategy) {
+  const expected = resolveKnowledgeModelExpectations(ragConfig || {});
+  const sampleRows = Array.isArray(rows) ? rows.filter(Boolean) : [];
+  const reasons = [];
+  if (!sampleRows.length) {
+    return {
+      reindex_required: false,
+      index_stale_reason: '',
+      reindex_strategy: strategy,
+      expected_embedding_model_id: expected.embedding_model_id,
+      expected_embedding_version: expected.embedding_version,
+      expected_contextualization_model_id: expected.contextualization_model_id,
+      expected_contextualization_version: expected.contextualization_version
+    };
+  }
+
+  const embedModelMismatch = firstMismatch(sampleRows, 'embedding_model_id', expected.embedding_model_id);
+  const embedVersionMismatch = firstMismatch(sampleRows, 'embedding_version', expected.embedding_version);
+  const contextModelMismatch = firstMismatch(sampleRows, 'contextualization_model_id', expected.contextualization_model_id);
+  const contextVersionMismatch = firstMismatch(sampleRows, 'contextualization_version', expected.contextualization_version);
+
+  if (embedModelMismatch) {
+    reasons.push(
+      `embedding model ${String(embedModelMismatch.embedding_model_id || '-')} -> ${String(expected.embedding_model_id || '-')}`
+    );
+  }
+  if (embedVersionMismatch) {
+    reasons.push(
+      `embedding version ${String(embedVersionMismatch.embedding_version || '-')} -> ${String(expected.embedding_version || '-')}`
+    );
+  }
+  if (contextModelMismatch) {
+    reasons.push(
+      `contextualization model ${String(contextModelMismatch.contextualization_model_id || '-')} -> ${String(expected.contextualization_model_id || '-')}`
+    );
+  }
+  if (contextVersionMismatch) {
+    reasons.push(
+      `contextualization version ${String(contextVersionMismatch.contextualization_version || '-')} -> ${String(expected.contextualization_version || '-')}`
+    );
+  }
+
+  return {
+    reindex_required: reasons.length > 0,
+    index_stale_reason: reasons.join('; '),
+    reindex_strategy: strategy,
+    expected_embedding_model_id: expected.embedding_model_id,
+    expected_embedding_version: expected.embedding_version,
+    expected_contextualization_model_id: expected.contextualization_model_id,
+    expected_contextualization_version: expected.contextualization_version
+  };
+}
+
 function inferDocSourceType(sourceUri, sourceType = '') {
   const raw = String(sourceType || '').trim().toLowerCase();
   if (raw) return raw;
@@ -116,7 +174,7 @@ function buildDocSourceMap(dataRoot, kbId) {
   return grouped;
 }
 
-function summarizeDocSource(kbId, sourceUri, rows) {
+function summarizeDocSource(kbId, sourceUri, rows, ragConfig = {}) {
   const parents = [...(rows.parents || [])].sort(
     (a, b) => Number(a?.sequence_no || 0) - Number(b?.sequence_no || 0)
   );
@@ -143,6 +201,7 @@ function summarizeDocSource(kbId, sourceUri, rows) {
     .join('\n\n')
     .trim();
   const content = fullText || fallbackText;
+  const reindexStatus = buildReindexStatus(children.length ? children : parents, ragConfig, sourceType === 'paste' ? 'reembed' : 'refresh_source');
 
   return {
     kb_id: kbId,
@@ -157,13 +216,14 @@ function summarizeDocSource(kbId, sourceUri, rows) {
     preview_text: contentPreview(content),
     content: sourceType === 'paste' ? content : content.slice(0, 4000),
     content_editable: sourceType === 'paste',
-    refresh_supported: sourceType === 'file' || sourceType === 'url'
+    refresh_supported: sourceType === 'file' || sourceType === 'url',
+    ...reindexStatus
   };
 }
 
-function listDocSources(dataRoot, kbId = 'default') {
+function listDocSources(dataRoot, kbId = 'default', options = {}) {
   return [...buildDocSourceMap(dataRoot, kbId).entries()]
-    .map(([sourceUri, rows]) => summarizeDocSource(kbId, sourceUri, rows))
+    .map(([sourceUri, rows]) => summarizeDocSource(kbId, sourceUri, rows, options.ragConfig || {}))
     .sort(
       (a, b) =>
         toEpochMs(b.updated_at) - toEpochMs(a.updated_at) ||
@@ -172,8 +232,8 @@ function listDocSources(dataRoot, kbId = 'default') {
     );
 }
 
-function getDocSource(dataRoot, kbId, sourceUri) {
-  return listDocSources(dataRoot, kbId).find((row) => String(row.source_uri || '') === String(sourceUri || '')) || null;
+function getDocSource(dataRoot, kbId, sourceUri, options = {}) {
+  return listDocSources(dataRoot, kbId, options).find((row) => String(row.source_uri || '') === String(sourceUri || '')) || null;
 }
 
 async function updateDocSource({
@@ -185,7 +245,7 @@ async function updateDocSource({
   text,
   docStoreConfig = {}
 }) {
-  const existing = getDocSource(dataRoot, kbId, sourceUri);
+  const existing = getDocSource(dataRoot, kbId, sourceUri, { ragConfig: docStoreConfig.ragConfig || {} });
   if (!existing) {
     throw new Error(`doc_source_not_found:${sourceUri}`);
   }
@@ -205,7 +265,7 @@ async function updateDocSource({
       ragConfig: docStoreConfig.ragConfig,
       upstreamConfig: docStoreConfig.upstreamConfig
     });
-    return getDocSource(dataRoot, kbId, existing.source_uri);
+    return getDocSource(dataRoot, kbId, existing.source_uri, { ragConfig: docStoreConfig.ragConfig || {} });
   }
 
   if (existing.source_type === 'file') {
@@ -219,7 +279,7 @@ async function updateDocSource({
       ragConfig: docStoreConfig.ragConfig,
       upstreamConfig: docStoreConfig.upstreamConfig
     });
-    return getDocSource(dataRoot, kbId, existing.source_uri);
+    return getDocSource(dataRoot, kbId, existing.source_uri, { ragConfig: docStoreConfig.ragConfig || {} });
   }
 
   if (existing.source_type === 'url') {
@@ -237,7 +297,7 @@ async function updateDocSource({
       ragConfig: docStoreConfig.ragConfig,
       upstreamConfig: docStoreConfig.upstreamConfig
     });
-    return getDocSource(dataRoot, kbId, existing.source_uri);
+    return getDocSource(dataRoot, kbId, existing.source_uri, { ragConfig: docStoreConfig.ragConfig || {} });
   }
 
   throw new Error(`unsupported_doc_source_type:${existing.source_type}`);
@@ -301,6 +361,7 @@ function isManualCodeRow(row, indexedPaths) {
 }
 
 function normalizeManualCodeEntry(row) {
+  const reindexStatus = buildReindexStatus([row], row?.ragConfig || {}, 'reembed_manual_code');
   return {
     entry_id: codeEntryId(row),
     code_kb_id: String(row?.code_kb_id || 'default'),
@@ -313,11 +374,12 @@ function normalizeManualCodeEntry(row) {
     snippet: String(row?.snippet || ''),
     preview_text: contentPreview(String(row?.snippet || ''), 260),
     created_at: toIsoString(row?.created_at),
-    updated_at: toIsoString(row?.updated_at)
+    updated_at: toIsoString(row?.updated_at),
+    ...reindexStatus
   };
 }
 
-function listManualCodeEntries(dataRoot, codeKbId = 'default') {
+function listManualCodeEntries(dataRoot, codeKbId = 'default', options = {}) {
   ensureKbSeed(dataRoot, 'default', codeKbId);
   const manifest = loadCodeManifest(dataRoot, codeKbId);
   const indexedPaths = indexedPathSet(manifest);
@@ -325,7 +387,7 @@ function listManualCodeEntries(dataRoot, codeKbId = 'default') {
 
   return rows
     .filter((row) => isManualCodeRow(row, indexedPaths))
-    .map((row) => normalizeManualCodeEntry({ ...row, code_kb_id: codeKbId }))
+    .map((row) => normalizeManualCodeEntry({ ...row, code_kb_id: codeKbId, ragConfig: options.ragConfig || {} }))
     .sort(
       (a, b) =>
         toEpochMs(b.updated_at) - toEpochMs(a.updated_at) ||
@@ -501,7 +563,7 @@ function belongsToRepo(absPath, repoRootAbs) {
   return full.startsWith(`${repoRootAbs}${path.sep}`);
 }
 
-function listIndexedRepos(dataRoot, codeKbId = 'default') {
+function listIndexedRepos(dataRoot, codeKbId = 'default', options = {}) {
   ensureKbSeed(dataRoot, 'default', codeKbId);
   const manifest = loadCodeManifest(dataRoot, codeKbId);
   const rows = loadJsonArray(codeChunksPath(dataRoot, codeKbId));
@@ -509,20 +571,23 @@ function listIndexedRepos(dataRoot, codeKbId = 'default') {
   return Object.entries(manifest.repos || {})
     .map(([repoRoot, repo]) => {
       const files = Object.keys(repo?.files || {});
+      const fileStates = Object.values(repo?.files || {});
       const updatedAt = Math.max(
         Number(repo?.updated_at || 0),
-        ...Object.values(repo?.files || {}).map((file) => Number(file?.indexed_at || 0))
+        ...fileStates.map((file) => Number(file?.indexed_at || 0))
       );
       const chunkCount = rows.filter(
         (row) => String(row?.source_type || '') !== 'manual' && belongsToRepo(String(row?.path || ''), repoRoot)
       ).length;
+      const reindexStatus = buildReindexStatus(fileStates, options.ragConfig || {}, 'reindex_repo');
       return {
         code_kb_id: codeKbId,
         repo_root: repoRoot,
         file_count: files.length,
         chunk_count: chunkCount,
         sample_files: files.slice(0, 4),
-        updated_at: toIsoString(updatedAt)
+        updated_at: toIsoString(updatedAt),
+        ...reindexStatus
       };
     })
     .sort(

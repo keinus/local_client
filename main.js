@@ -149,6 +149,7 @@ app.whenReady().then(() => {
       ragConfig: config.rag,
       upstreamConfig: {
         baseUrl: config.upstream.baseUrl,
+        model: config.upstream.model,
         token: upstreamToken,
         timeoutMs: config.provider.upstreamTimeoutMs
       },

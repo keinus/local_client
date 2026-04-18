@@ -9,9 +9,9 @@ const {
   resetCodeChunks
 } = require('./ragRetrievers');
 const { createJobManager } = require('./jobManager');
-const { openDb, initCodeKbDb, clearAllCodeData } = require('./codeKbStore');
+const { openDb, initCodeKbDb, clearAllCodeData, getCodeSqliteSupportStatus } = require('./codeKbStore');
 const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
-const { hasLanceSupport, getLanceSupportStatus } = require('./docKbStore');
+const { hasLanceSupport, getLanceSupportStatus, getDocSqliteSupportStatus } = require('./docKbStore');
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
@@ -190,6 +190,7 @@ function registerIpc({
   const upstreamProfileId = String(rawUpstreamProfileId || config?.upstream?.profileId || 'default');
   const ragWorkerUpstreamConfig = {
     baseUrl: config?.upstream?.baseUrl || '',
+    model: config?.upstream?.model || '',
     token: upstreamToken,
     timeoutMs: Number(config?.provider?.upstreamTimeoutMs || 60000)
   };
@@ -214,6 +215,12 @@ function registerIpc({
     const savedConfig = loadRuntimeConfig(dataRoot);
     const appliedProfileId = upstreamProfileId;
     const savedProfileId = String(savedConfig?.upstream?.profileId || appliedProfileId || 'default');
+    const docSqliteStatus = getDocSqliteSupportStatus();
+    const codeSqliteStatus = getCodeSqliteSupportStatus();
+    const disableReasons = [
+      !docSqliteStatus.ok && docSqliteStatus.reason ? `doc:${docSqliteStatus.reason}` : '',
+      !codeSqliteStatus.ok && codeSqliteStatus.reason ? `code:${codeSqliteStatus.reason}` : ''
+    ].filter(Boolean);
     return {
       providerHost: config.provider.listenHost,
       providerPort: config.provider.port,
@@ -224,6 +231,15 @@ function registerIpc({
       historyStorePath: historyStore.getStorePath(),
       lanceEnabled: hasLanceSupport(),
       lanceStatus: getLanceSupportStatus(),
+      doc_sqlite_enabled: docSqliteStatus.ok,
+      docSqliteEnabled: docSqliteStatus.ok,
+      doc_disable_reason: String(docSqliteStatus.reason || ''),
+      docSqliteStatus,
+      code_sqlite_enabled: codeSqliteStatus.ok,
+      codeSqliteEnabled: codeSqliteStatus.ok,
+      code_disable_reason: String(codeSqliteStatus.reason || ''),
+      codeSqliteStatus,
+      disable_reason: disableReasons.join(' | '),
       docIngest: config.docIngest,
       pendingRestart: configSnapshot.restartRequired,
       upstream: {
@@ -508,7 +524,7 @@ function registerIpc({
   ipcMain.handle('kb:list-doc-sources', async (_event, payload) => {
     const p = asObject(payload);
     const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    return listDocSources(dataRoot, kbId);
+    return listDocSources(dataRoot, kbId, { ragConfig: config.rag });
   });
 
   ipcMain.handle('kb:update-doc-source', async (_event, payload) => {
@@ -547,7 +563,7 @@ function registerIpc({
   ipcMain.handle('kb:list-manual-code', async (_event, payload) => {
     const p = asObject(payload);
     const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    return listManualCodeEntries(dataRoot, codeKbId);
+    return listManualCodeEntries(dataRoot, codeKbId, { ragConfig: config.rag });
   });
 
   ipcMain.handle('kb:save-manual-code', async (_event, payload) => {
@@ -580,7 +596,7 @@ function registerIpc({
   ipcMain.handle('kb:list-indexed-repos', async (_event, payload) => {
     const p = asObject(payload);
     const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    return listIndexedRepos(dataRoot, codeKbId);
+    return listIndexedRepos(dataRoot, codeKbId, { ragConfig: config.rag });
   });
 
   ipcMain.handle('kb:remove-indexed-repo', async (_event, payload) => {

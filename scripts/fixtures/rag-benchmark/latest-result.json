@@ -1,0 +1,325 @@
+{
+  "generated_at": "2026-04-18T15:40:08.871Z",
+  "runtime": {
+    "electron": true,
+    "node": "v20.18.3",
+    "electron_version": "33.4.11"
+  },
+  "retrieval_mode": "hybrid_required",
+  "doc_overall": {
+    "count": 6,
+    "recall_at_20": 1,
+    "mrr_at_10": 1,
+    "ndcg_at_10": 1,
+    "pass_at_10": 1,
+    "no_answer_precision": 0.16666666666666666,
+    "citation_precision": 0
+  },
+  "code_overall": {
+    "count": 4,
+    "recall_at_20": 1,
+    "mrr_at_10": 1,
+    "ndcg_at_10": 1,
+    "pass_at_10": 1,
+    "no_answer_precision": 0,
+    "citation_precision": 0
+  },
+  "doc_by_bucket": {
+    "semantic paraphrase": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "lexical trap": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "korean factual": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "global theme": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "long parent late hit": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "no answer": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 1,
+      "citation_precision": 0
+    }
+  },
+  "code_by_bucket": {
+    "korean code symbol": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "file path query": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "path vs symbol": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    },
+    "structure intent": {
+      "count": 1,
+      "recall_at_20": 1,
+      "mrr_at_10": 1,
+      "ndcg_at_10": 1,
+      "pass_at_10": 1,
+      "no_answer_precision": 0,
+      "citation_precision": 0
+    }
+  },
+  "doc_cases": [
+    {
+      "id": "doc-semantic-paraphrase",
+      "bucket": "semantic paraphrase",
+      "scope": "local",
+      "query": "where do we keep the credential token file",
+      "top_hit_id": "doc://api",
+      "top_hit_score": 9.9309360126917,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "doc://api",
+        "top_hit_score": 9.9309360126917,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "doc-lexical-trap",
+      "bucket": "lexical trap",
+      "scope": "local",
+      "query": "provider token file location",
+      "top_hit_id": "doc://api",
+      "top_hit_score": 14.4309360126917,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "doc://api",
+        "top_hit_score": 14.4309360126917,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "doc-korean-factual",
+      "bucket": "korean factual",
+      "scope": "local",
+      "query": "토큰 파일은 어디에 저장돼",
+      "top_hit_id": "doc://api",
+      "top_hit_score": 12.833950290851401,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "doc://api",
+        "top_hit_score": 12.833950290851401,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "doc-global-theme",
+      "bucket": "global theme",
+      "scope": "global",
+      "query": "overall architecture of the repository",
+      "top_hit_id": "doc://arch",
+      "top_hit_score": 11.789344262295083,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "doc://arch",
+        "top_hit_score": 11.789344262295083,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "doc-long-parent-late-hit",
+      "bucket": "long parent late hit",
+      "scope": "local",
+      "query": "where is provider registry snapshot written",
+      "top_hit_id": "doc://late",
+      "top_hit_score": 17.539344262295085,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "doc://late",
+        "top_hit_score": 17.539344262295085,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "doc-no-answer",
+      "bucket": "no answer",
+      "scope": "local",
+      "query": "weather forecast for seoul tomorrow",
+      "top_hit_id": "",
+      "top_hit_score": 0,
+      "first_relevant_rank": null,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 1,
+        "citation_precision": 0,
+        "top_hit_id": "",
+        "top_hit_score": 0,
+        "first_relevant_rank": null
+      }
+    }
+  ],
+  "code_cases": [
+    {
+      "id": "code-korean-symbol",
+      "bucket": "korean code symbol",
+      "scope": "local",
+      "query": "토큰 읽는 함수",
+      "top_hit_id": "auth.js:1",
+      "top_hit_score": 28.729032258064517,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "auth.js:1",
+        "top_hit_score": 28.729032258064517,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "code-path-query",
+      "bucket": "file path query",
+      "scope": "local",
+      "query": "auth-cache.js",
+      "top_hit_id": "auth-cache.js:1",
+      "top_hit_score": 39.38770491803279,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "auth-cache.js:1",
+        "top_hit_score": 39.38770491803279,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "code-path-vs-symbol",
+      "bucket": "path vs symbol",
+      "scope": "local",
+      "query": "cache provider token function",
+      "top_hit_id": "auth-cache.js:1",
+      "top_hit_score": 44.68770491803279,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "auth-cache.js:1",
+        "top_hit_score": 44.68770491803279,
+        "first_relevant_rank": 1
+      }
+    },
+    {
+      "id": "code-structure-intent",
+      "bucket": "structure intent",
+      "scope": "local",
+      "query": "dependency graph builder",
+      "top_hit_id": "graph.py:1",
+      "top_hit_score": 25.772131147540986,
+      "first_relevant_rank": 1,
+      "metrics": {
+        "recall_at_20": 1,
+        "mrr_at_10": 1,
+        "ndcg_at_10": 1,
+        "pass_at_10": 1,
+        "no_answer_precision": 0,
+        "citation_precision": 0,
+        "top_hit_id": "graph.py:1",
+        "top_hit_score": 25.772131147540986,
+        "first_relevant_rank": 1
+      }
+    }
+  ]
+}

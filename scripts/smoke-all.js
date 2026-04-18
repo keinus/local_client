@@ -14,12 +14,15 @@ const suites = [
   ['npm', ['run', 'smoke:logger']],
   ['npm', ['run', 'smoke:context']],
   ['npm', ['run', 'smoke:rag-benchmark']],
+  ['npm', ['run', 'smoke:rag-fallbacks']],
+  ['npm', ['run', 'smoke:rag-controls']],
   ['npm', ['run', 'smoke:knowledge-manage']],
   ['npm', ['run', 'smoke:indexer']],
   ['npm', ['run', 'smoke:kb-reset']],
   ['npm', ['run', 'smoke:doc-atomic']],
   ['npm', ['run', 'smoke:doc-reindex']],
   ['npm', ['run', 'smoke:doc-hybrid']],
+  ['npm', ['run', 'smoke:code-hybrid']],
   ['npm', ['run', 'smoke:doc-url-html']]
 ];
 

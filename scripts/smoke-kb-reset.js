@@ -5,6 +5,7 @@ const path = require('node:path');
 const { ensureKbSeed, appendDocChunk, resetDocChunks, resetCodeChunks, listKbStats } = require('../src/ragRetrievers');
 const { indexRepo } = require('../src/codeIndexer');
 const { openDb, initCodeKbDb, clearAllCodeData } = require('../src/codeKbStore');
+const { offlineRagConfig } = require('./testRagConfig');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -18,6 +19,7 @@ function readChunksCount(dataRoot, codeKbId) {
 }
 
 async function main() {
+  const ragConfig = offlineRagConfig();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-kb-'));
   const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-kb-repo-'));
   const kbId = 'default';
@@ -39,7 +41,7 @@ async function main() {
   fs.writeFileSync(path.join(repoRoot, 'a.js'), 'const a = 1;\nfunction x(){return a;}\n', 'utf8');
   fs.writeFileSync(path.join(repoRoot, 'b.py'), 'def b():\n  return 1\n', 'utf8');
 
-  const first = await indexRepo({ dataRoot, codeKbId, repoRoot, fullReindex: true });
+  const first = await indexRepo({ dataRoot, codeKbId, repoRoot, fullReindex: true, ragConfig });
   const codeBefore = readChunksCount(dataRoot, codeKbId);
   assert(codeBefore > 0, 'code before reset should be > 0');
 
@@ -56,7 +58,7 @@ async function main() {
   const codeAfterReset = readChunksCount(dataRoot, codeKbId);
   assert(codeAfterReset === 0, `code after reset expected 0 got ${codeAfterReset}`);
 
-  const second = await indexRepo({ dataRoot, codeKbId, repoRoot });
+  const second = await indexRepo({ dataRoot, codeKbId, repoRoot, ragConfig });
   const codeAfterReindex = readChunksCount(dataRoot, codeKbId);
   assert(codeAfterReindex === codeBefore, `code after reindex expected ${codeBefore} got ${codeAfterReindex}`);
 

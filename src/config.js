@@ -152,6 +152,15 @@ function validateRuntimeConfig(config) {
   if (config.rag.sparseCandidateMin > config.rag.sparseCandidateMax) {
     throw new Error('invalid_config: rag sparse candidate min exceeds max');
   }
+  if (!new Set(['strict', 'fallback_to_builtin']).has(String(config.rag.embeddingFallbackPolicy || ''))) {
+    throw new Error('invalid_config: rag.embeddingFallbackPolicy must be strict|fallback_to_builtin');
+  }
+  if (!new Set(['strict', 'fallback_to_heuristic']).has(String(config.rag.rerankerFallbackPolicy || ''))) {
+    throw new Error('invalid_config: rag.rerankerFallbackPolicy must be strict|fallback_to_heuristic');
+  }
+  if (!new Set(['strict', 'fallback_to_heuristic']).has(String(config.rag.queryExpansionFallbackPolicy || ''))) {
+    throw new Error('invalid_config: rag.queryExpansionFallbackPolicy must be strict|fallback_to_heuristic');
+  }
 
   if (typeof config.upstream.profileId !== 'string' || config.upstream.profileId.trim() === '') {
     throw new Error('invalid_config: upstream.profileId must be a non-empty string');

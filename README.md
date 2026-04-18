@@ -24,12 +24,21 @@ Electron 기반 로컬 RAG 클라이언트 + 로컬 OpenAI 호환 Provider MVP�
   - 옵션형 로컬 rate limit (`provider.rateLimitRpm`)
 - Doc KB
   - LanceDB 기반 인덱싱/검색
+  - SQLite FTS5 hybrid 검색 상태를 런타임/UI에서 노출
   - 입력: text/file/url (+ optional tags)
   - URL 제한: redirect 5회, connect 5s, read 30s, 20MB
   - HTML/PDF 차단
 - Code KB
   - SQLite + FTS5(`code_fts`, `code_tri`)
   - 증분 인덱싱(신규/변경/삭제/무변경)
+- Retrieval 품질 경로
+  - 기본 embedding provider: `openai_compatible`
+  - embedding 실패 정책: `strict|fallback_to_builtin`
+  - 기본 reranker / query expansion provider: `openai_compatible`
+  - reranker / query expansion model을 비우면 upstream 기본 모델 사용
+  - 실제 reranker / query expansion provider 경로 + heuristic fallback metadata
+  - Unicode-aware 한국어/멀티링구얼 query normalization
+  - matched-child 중심 문서 packing + reindex required 상태 노출
 - Worker Thread 분리
   - doc ingest worker
   - code index worker
@@ -116,6 +125,10 @@ npm run smoke:kb-reset
 npm run smoke:doc-atomic
 npm run smoke:doc-reindex
 npm run smoke:context
+npm run smoke:doc-hybrid
+npm run smoke:code-hybrid
+npm run smoke:rag-benchmark
+npm run smoke:rag-fallbacks
 ```
 
 ## Windows 배포(.exe) 빌드
@@ -192,7 +205,24 @@ npm run dist:linux
 - `rag.enabledDefault` (default `true`)
 - `rag.docTopKDefault` (default `8`)
 - `rag.codeTopKDefault` (default `8`)
+- `rag.embeddingProvider` (default `openai_compatible`)
+- `rag.embeddingModel` (default `text-embedding-3-small`)
+- `rag.embeddingFallbackPolicy` (`strict|fallback_to_builtin`)
+- `rag.rerankerProvider` (default `openai_compatible`)
+- `rag.rerankerModel` (default `""`, 비우면 upstream 기본 모델 사용)
+- `rag.rerankerFallbackPolicy` (`strict|fallback_to_heuristic`)
+- `rag.queryExpansionMode` (default `selective`)
+- `rag.queryExpansionProvider` (default `openai_compatible`)
+- `rag.queryExpansionModel` (default `""`, 비우면 upstream 기본 모델 사용)
+- `rag.queryExpansionFallbackPolicy` (`strict|fallback_to_heuristic`)
 - `docIngest.docStoreMode` (`lancedb_required|lancedb_prefer|json_only`)
+
+재색인 규칙:
+- embedding/contextualization 설정이 바뀌면 기존 문서/코드 항목은 `reindex_required`로 표시됩니다.
+- `paste` 문서: 현재 본문 기준 재임베드
+- `file`/`url` 문서: 원본에서 다시 수집
+- manual code: 스니펫 재임베드
+- indexed repo: 레포 재인덱싱
 
 ## API 요약
 
@@ -217,6 +247,8 @@ npm run dist:linux
 
 - `lancedb_not_installed`:
   - `npm install @lancedb/lancedb`
+- `better-sqlite3` Electron ABI mismatch:
+  - `npm run rebuild:native`
 - 부팅 실패:
   - `data/logs/bootstrap-error.log` 확인
 - 429 응답:

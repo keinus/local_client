@@ -4,6 +4,8 @@ const path = require('node:path');
 const sqliteState = {
   moduleTried: false,
   module: null,
+  probeTried: false,
+  probeOk: false,
   disabled: false,
   disableReason: '',
   loggedDisabled: false
@@ -39,8 +41,45 @@ function trySqlite() {
   return sqliteState.module;
 }
 
+function probeSqlite(Database) {
+  if (sqliteState.disabled) return false;
+  if (sqliteState.probeTried) return sqliteState.probeOk;
+  sqliteState.probeTried = true;
+  try {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE VIRTUAL TABLE IF NOT EXISTS smoke_code_fts USING fts5(
+        body,
+        tokenize = "unicode61 tokenchars '_-./' remove_diacritics 2"
+      );
+      INSERT INTO smoke_code_fts(rowid, body) VALUES (1, 'sqlite probe');
+    `);
+    db.close();
+    sqliteState.probeOk = true;
+  } catch (err) {
+    sqliteState.probeOk = false;
+    noteSqliteDisabled(err && err.message ? err.message : err);
+  }
+  return sqliteState.probeOk;
+}
+
 function hasSqliteSupport() {
-  return Boolean(trySqlite()) && !sqliteState.disabled;
+  const Database = trySqlite();
+  return Boolean(Database) && probeSqlite(Database) && !sqliteState.disabled;
+}
+
+function getCodeSqliteSupportStatus() {
+  const Database = trySqlite();
+  return {
+    ok: Boolean(Database) && probeSqlite(Database) && !sqliteState.disabled,
+    runtime: process.versions?.electron ? 'electron' : 'node',
+    moduleTried: Boolean(sqliteState.moduleTried),
+    moduleLoaded: Boolean(sqliteState.module),
+    probeTried: Boolean(sqliteState.probeTried),
+    probeOk: Boolean(sqliteState.probeOk),
+    disabled: Boolean(sqliteState.disabled),
+    reason: String(sqliteState.disableReason || '')
+  };
 }
 
 function dbPath(dataRoot, codeKbId) {
@@ -49,7 +88,7 @@ function dbPath(dataRoot, codeKbId) {
 
 function openDb(dataRoot, codeKbId) {
   const Database = trySqlite();
-  if (!Database) return null;
+  if (!Database || !probeSqlite(Database)) return null;
   const file = dbPath(dataRoot, codeKbId);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   try {
@@ -408,6 +447,7 @@ function queryCodeHits(dataRoot, codeKbId, query, topK) {
 
 module.exports = {
   hasSqliteSupport,
+  getCodeSqliteSupportStatus,
   openDb,
   initCodeKbDb,
   clearAllCodeData,

@@ -1514,11 +1514,18 @@ function renderViews() {
               <div class="field-grid two">
                 <label class="field">
                   <span>Embedding Provider</span>
-                  <input id="adminEmbeddingProvider" type="text" value="builtin_lexical" />
+                  <input id="adminEmbeddingProvider" type="text" value="openai_compatible" />
                 </label>
                 <label class="field">
                   <span>Embedding Model</span>
-                  <input id="adminEmbeddingModel" type="text" value="builtin-lexical-v2" />
+                  <input id="adminEmbeddingModel" type="text" value="text-embedding-3-small" />
+                </label>
+                <label class="field">
+                  <span>Embedding Failure Policy</span>
+                  <select id="adminEmbeddingFallbackPolicy">
+                    <option value="strict">strict</option>
+                    <option value="fallback_to_builtin">fallback_to_builtin</option>
+                  </select>
                 </label>
                 <label class="field">
                   <span>Contextualization Provider</span>
@@ -1534,11 +1541,18 @@ function renderViews() {
                 </label>
                 <label class="field">
                   <span>Reranker Provider</span>
-                  <input id="adminRerankerProvider" type="text" value="heuristic" />
+                  <input id="adminRerankerProvider" type="text" value="openai_compatible" />
                 </label>
                 <label class="field">
                   <span>Reranker Model</span>
-                  <input id="adminRerankerModel" type="text" value="heuristic-reranker-v1" />
+                  <input id="adminRerankerModel" type="text" value="" placeholder="비우면 upstream 기본 모델 사용" />
+                </label>
+                <label class="field">
+                  <span>Reranker Failure Policy</span>
+                  <select id="adminRerankerFallbackPolicy">
+                    <option value="fallback_to_heuristic">fallback_to_heuristic</option>
+                    <option value="strict">strict</option>
+                  </select>
                 </label>
                 <label class="field">
                   <span>Rerank Candidate Count</span>
@@ -1559,6 +1573,21 @@ function renderViews() {
                 <label class="field">
                   <span>Query Expansion Mode</span>
                   <input id="adminQueryExpansionMode" type="text" value="selective" />
+                </label>
+                <label class="field">
+                  <span>Query Expansion Provider</span>
+                  <input id="adminQueryExpansionProvider" type="text" value="openai_compatible" />
+                </label>
+                <label class="field">
+                  <span>Query Expansion Model</span>
+                  <input id="adminQueryExpansionModel" type="text" value="" placeholder="비우면 upstream 기본 모델 사용" />
+                </label>
+                <label class="field">
+                  <span>Query Expansion Failure Policy</span>
+                  <select id="adminQueryExpansionFallbackPolicy">
+                    <option value="fallback_to_heuristic">fallback_to_heuristic</option>
+                    <option value="strict">strict</option>
+                  </select>
                 </label>
               </div>
             </div>
@@ -1789,11 +1818,23 @@ function renderKnowledgeSummary() {
   const docSources = Array.isArray(state.docSources) ? state.docSources.length : 0;
   const manualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries.length : 0;
   const indexedRepos = Array.isArray(state.indexedRepos) ? state.indexedRepos.length : 0;
+  const staleDocs = (Array.isArray(state.docSources) ? state.docSources : []).filter((row) => row.reindex_required).length;
+  const staleCode =
+    (Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries : []).filter((row) => row.reindex_required).length +
+    (Array.isArray(state.indexedRepos) ? state.indexedRepos : []).filter((row) => row.reindex_required).length;
   const docChunks = totalKbChunks(state.kbStats?.doc);
   const codeChunks = totalKbChunks(state.kbStats?.code);
   const docMode = state.configSnapshot?.saved?.docIngest?.docStoreMode || '-';
   const lanceName = state.status?.lanceStatus?.loadedName || 'fallback';
   const engineLabel = state.status?.lanceEnabled ? lanceName : docMode === 'json_only' ? 'json only' : 'fallback';
+  const docSqliteEnabled = state.status?.doc_sqlite_enabled ?? state.status?.docSqliteEnabled;
+  const codeSqliteEnabled = state.status?.code_sqlite_enabled ?? state.status?.codeSqliteEnabled;
+  const docSqliteLabel = docSqliteEnabled ? 'doc sqlite ok' : 'doc sqlite off';
+  const codeSqliteLabel = codeSqliteEnabled ? 'code sqlite ok' : 'code sqlite off';
+  const sqliteDisableReason = String(state.status?.disable_reason || '').trim();
+  const sqliteNote = sqliteDisableReason
+    ? `${docSqliteLabel} · ${codeSqliteLabel} · ${sqliteDisableReason.length > 96 ? `${sqliteDisableReason.slice(0, 93)}...` : sqliteDisableReason}`
+    : `${docSqliteLabel} · ${codeSqliteLabel}`;
   const activeJobs = activeJobCount();
 
   el.innerHTML = [
@@ -1805,7 +1846,18 @@ function renderKnowledgeSummary() {
       activeJobs ? `${formatNumber(activeJobs)} active jobs` : '레포 단위 재인덱싱/제거 가능',
       activeJobs ? 'warning' : ''
     ),
-    metricCardHtml('Doc Store Mode', docMode, `engine: ${engineLabel}`, docMode === 'json_only' ? 'warning' : '')
+    metricCardHtml(
+      'Doc Store Mode',
+      docMode,
+      `engine: ${engineLabel} · ${sqliteNote}`,
+      docMode === 'json_only' || !docSqliteEnabled || !codeSqliteEnabled ? 'warning' : ''
+    ),
+    metricCardHtml(
+      'Reindex Needed',
+      `${formatNumber(staleDocs + staleCode)}개`,
+      `${formatNumber(staleDocs)} doc / ${formatNumber(staleCode)} code`,
+      staleDocs + staleCode > 0 ? 'warning' : 'good'
+    )
   ].join('');
   renderSidebarSummary();
 }
@@ -1906,13 +1958,14 @@ function renderKnowledgeWorkbench() {
                 ? docs
                     .map((row) => {
                       const active = String(row.source_uri || '') === String(state.selectedDocSourceUri || '') ? 'active' : '';
+                      const staleLabel = row.reindex_required ? ' · reindex 필요' : '';
                       return `
                         <article class="knowledge-record ${active}">
                           <button type="button" class="knowledge-record-main" data-doc-source-uri="${escAttr(row.source_uri)}">
                             <span class="knowledge-record-kicker">${esc(docSourceTypeLabel(row.source_type))}</span>
                             <strong class="knowledge-record-title">${esc(row.title || row.source_uri)}</strong>
                             <span class="knowledge-record-sub">${esc(row.source_uri)}</span>
-                            <span class="knowledge-record-meta">${esc(`${row.child_chunks || 0} chunks · ${safeDateLabel(row.updated_at)}`)}</span>
+                            <span class="knowledge-record-meta">${esc(`${row.child_chunks || 0} chunks · ${safeDateLabel(row.updated_at)}${staleLabel}`)}</span>
                             <span class="knowledge-record-preview">${esc(row.preview_text || '미리보기 없음')}</span>
                           </button>
                           <div class="knowledge-record-actions">
@@ -1959,6 +2012,13 @@ function renderKnowledgeWorkbench() {
                 <strong>${esc(safeDateLabel(selected.updated_at))}</strong>
               </article>
             </div>
+            ${
+              selected.reindex_required
+                ? `
+                  <span class="notice warning">현재 retrieval 설정과 인덱스가 다릅니다. ${esc(selected.index_stale_reason || '재색인이 필요합니다.')}</span>
+                `
+                : ''
+            }
             <div class="field-grid two">
               <label class="field">
                 <span>문서 제목</span>
@@ -1979,6 +2039,11 @@ function renderKnowledgeWorkbench() {
             </label>
             <div class="toolbar wrap knowledge-detail-actions">
               <button type="button" data-doc-save="${escAttr(selected.source_uri)}">저장</button>
+              ${
+                selected.reindex_required
+                  ? `<button type="button" class="secondary" data-doc-reindex="${escAttr(selected.source_uri)}">현재 설정으로 재색인</button>`
+                  : ''
+              }
               ${
                 selected.refresh_supported
                   ? `<button type="button" class="secondary" data-doc-refresh="${escAttr(selected.source_uri)}">원본에서 다시 수집</button>`
@@ -2059,12 +2124,13 @@ function renderKnowledgeWorkbench() {
                       state.selectedCodeKind !== 'repo' && String(row.entry_id || '') === String(state.selectedManualCodeEntryId || '')
                         ? 'active'
                         : '';
+                    const staleLabel = row.reindex_required ? ' · reindex 필요' : '';
                     return `
                       <article class="knowledge-record ${active}">
                         <button type="button" class="knowledge-record-main" data-manual-code-entry="${escAttr(row.entry_id)}">
                           <span class="knowledge-record-kicker">${esc(row.language || 'text')}</span>
                           <strong class="knowledge-record-title">${esc(row.path)}</strong>
-                          <span class="knowledge-record-meta">${esc(`${row.start_line}-${row.end_line} · ${safeDateLabel(row.updated_at)}`)}</span>
+                          <span class="knowledge-record-meta">${esc(`${row.start_line}-${row.end_line} · ${safeDateLabel(row.updated_at)}${staleLabel}`)}</span>
                           <span class="knowledge-record-preview">${esc(row.preview_text || '미리보기 없음')}</span>
                         </button>
                         <div class="knowledge-record-actions">
@@ -2098,12 +2164,13 @@ function renderKnowledgeWorkbench() {
                       state.selectedCodeKind === 'repo' && String(row.repo_root || '') === String(state.selectedRepoRoot || '')
                         ? 'active'
                         : '';
+                    const staleLabel = row.reindex_required ? ' · reindex 필요' : '';
                     return `
                       <article class="knowledge-record ${active}">
                         <button type="button" class="knowledge-record-main" data-repo-root="${escAttr(row.repo_root)}">
                           <span class="knowledge-record-kicker">repo index</span>
                           <strong class="knowledge-record-title">${esc(row.repo_root)}</strong>
-                          <span class="knowledge-record-meta">${esc(`${row.file_count || 0} files · ${row.chunk_count || 0} chunks · ${safeDateLabel(row.updated_at)}`)}</span>
+                          <span class="knowledge-record-meta">${esc(`${row.file_count || 0} files · ${row.chunk_count || 0} chunks · ${safeDateLabel(row.updated_at)}${staleLabel}`)}</span>
                           <span class="knowledge-record-preview">${esc((row.sample_files || []).join(', ') || '샘플 파일 없음')}</span>
                         </button>
                         <div class="knowledge-record-actions">
@@ -2146,6 +2213,13 @@ function renderKnowledgeWorkbench() {
             <strong>${esc(safeDateLabel(showManualDetail.updated_at))}</strong>
           </article>
         </div>
+        ${
+          showManualDetail.reindex_required
+            ? `
+              <span class="notice warning">현재 retrieval 설정과 인덱스가 다릅니다. ${esc(showManualDetail.index_stale_reason || '재임베드가 필요합니다.')}</span>
+            `
+            : ''
+        }
         <div class="field-grid two">
           <label class="field">
             <span>파일 경로</span>
@@ -2166,6 +2240,11 @@ function renderKnowledgeWorkbench() {
         </label>
         <div class="toolbar wrap knowledge-detail-actions">
           <button type="button" data-code-save="${escAttr(showManualDetail.entry_id)}">저장</button>
+          ${
+            showManualDetail.reindex_required
+              ? `<button type="button" class="secondary" data-code-reindex="${escAttr(showManualDetail.entry_id)}">현재 설정으로 재임베드</button>`
+              : ''
+          }
           <button type="button" class="danger" data-code-delete="${escAttr(showManualDetail.entry_id)}">삭제</button>
         </div>
       </article>
@@ -2206,6 +2285,13 @@ function renderKnowledgeWorkbench() {
             <strong>${esc(safeDateLabel(showRepoDetail.updated_at))}</strong>
           </article>
         </div>
+        ${
+          showRepoDetail.reindex_required
+            ? `
+              <span class="notice warning">현재 retrieval 설정과 인덱스가 다릅니다. ${esc(showRepoDetail.index_stale_reason || '전체 재인덱싱이 필요합니다.')}</span>
+            `
+            : ''
+        }
         <label class="field">
           <span>레포 루트</span>
           <input id="repoDetailRoot" value="${escAttr(showRepoDetail.repo_root)}" readonly />
@@ -2538,18 +2624,23 @@ function syncConfigForm() {
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 24000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 14000);
   setValue('adminContextCodeMaxChars', cfg.rag?.contextCodeMaxChars || 10000);
-  setValue('adminEmbeddingProvider', cfg.rag?.embeddingProvider || 'builtin_lexical');
-  setValue('adminEmbeddingModel', cfg.rag?.embeddingModel || 'builtin-lexical-v2');
+  setValue('adminEmbeddingProvider', cfg.rag?.embeddingProvider || 'openai_compatible');
+  setValue('adminEmbeddingModel', cfg.rag?.embeddingModel || 'text-embedding-3-small');
+  setValue('adminEmbeddingFallbackPolicy', cfg.rag?.embeddingFallbackPolicy || 'strict');
   setValue('adminContextualizationProvider', cfg.rag?.contextualizationProvider || 'heuristic');
   setValue('adminContextualizationModel', cfg.rag?.contextualizationModel || 'heuristic-contextualizer-v1');
   setChecked('adminRerankerEnabled', cfg.rag?.rerankerEnabled ?? true);
-  setValue('adminRerankerProvider', cfg.rag?.rerankerProvider || 'heuristic');
-  setValue('adminRerankerModel', cfg.rag?.rerankerModel || 'heuristic-reranker-v1');
+  setValue('adminRerankerProvider', cfg.rag?.rerankerProvider || 'openai_compatible');
+  setValue('adminRerankerModel', cfg.rag?.rerankerModel || '');
+  setValue('adminRerankerFallbackPolicy', cfg.rag?.rerankerFallbackPolicy || 'fallback_to_heuristic');
   setValue('adminRerankCandidateCount', cfg.rag?.rerankCandidateCount || 60);
   setValue('adminFinalContextChunkCount', cfg.rag?.finalContextChunkCount || 12);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setValue('adminSourceDiversityCap', cfg.rag?.sourceDiversityCap || 2);
   setValue('adminQueryExpansionMode', cfg.rag?.queryExpansionMode || 'selective');
+  setValue('adminQueryExpansionProvider', cfg.rag?.queryExpansionProvider || 'openai_compatible');
+  setValue('adminQueryExpansionModel', cfg.rag?.queryExpansionModel || '');
+  setValue('adminQueryExpansionFallbackPolicy', cfg.rag?.queryExpansionFallbackPolicy || 'fallback_to_heuristic');
 
   setValue('adminDocStoreMode', cfg.docIngest?.docStoreMode || 'lancedb_required');
   setValue('adminUrlMaxBytes', cfg.docIngest?.urlMaxBytes || 20 * 1024 * 1024);
@@ -2585,18 +2676,23 @@ function readConfigForm() {
   cfg.rag.contextMaxCharsTotal = ensurePositiveInt(document.getElementById('adminContextMaxCharsTotal').value, '총 컨텍스트 예산', 24000);
   cfg.rag.contextDocsMaxChars = ensurePositiveInt(document.getElementById('adminContextDocsMaxChars').value, '문서 컨텍스트 예산', 14000);
   cfg.rag.contextCodeMaxChars = ensurePositiveInt(document.getElementById('adminContextCodeMaxChars').value, '코드 컨텍스트 예산', 10000);
-  cfg.rag.embeddingProvider = document.getElementById('adminEmbeddingProvider').value.trim() || 'builtin_lexical';
-  cfg.rag.embeddingModel = document.getElementById('adminEmbeddingModel').value.trim() || 'builtin-lexical-v2';
+  cfg.rag.embeddingProvider = document.getElementById('adminEmbeddingProvider').value.trim() || 'openai_compatible';
+  cfg.rag.embeddingModel = document.getElementById('adminEmbeddingModel').value.trim() || 'text-embedding-3-small';
+  cfg.rag.embeddingFallbackPolicy = document.getElementById('adminEmbeddingFallbackPolicy').value.trim() || 'strict';
   cfg.rag.contextualizationProvider = document.getElementById('adminContextualizationProvider').value.trim() || 'heuristic';
   cfg.rag.contextualizationModel = document.getElementById('adminContextualizationModel').value.trim() || 'heuristic-contextualizer-v1';
   cfg.rag.rerankerEnabled = Boolean(document.getElementById('adminRerankerEnabled').checked);
-  cfg.rag.rerankerProvider = document.getElementById('adminRerankerProvider').value.trim() || 'heuristic';
-  cfg.rag.rerankerModel = document.getElementById('adminRerankerModel').value.trim() || 'heuristic-reranker-v1';
+  cfg.rag.rerankerProvider = document.getElementById('adminRerankerProvider').value.trim() || 'openai_compatible';
+  cfg.rag.rerankerModel = document.getElementById('adminRerankerModel').value.trim();
+  cfg.rag.rerankerFallbackPolicy = document.getElementById('adminRerankerFallbackPolicy').value.trim() || 'fallback_to_heuristic';
   cfg.rag.rerankCandidateCount = ensurePositiveInt(document.getElementById('adminRerankCandidateCount').value, 'Rerank Candidate Count', 60);
   cfg.rag.finalContextChunkCount = ensurePositiveInt(document.getElementById('adminFinalContextChunkCount').value, 'Final Context Chunk Count', 12);
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.rag.sourceDiversityCap = ensurePositiveInt(document.getElementById('adminSourceDiversityCap').value, 'Source Diversity Cap', 2);
   cfg.rag.queryExpansionMode = document.getElementById('adminQueryExpansionMode').value.trim() || 'selective';
+  cfg.rag.queryExpansionProvider = document.getElementById('adminQueryExpansionProvider').value.trim() || 'openai_compatible';
+  cfg.rag.queryExpansionModel = document.getElementById('adminQueryExpansionModel').value.trim();
+  cfg.rag.queryExpansionFallbackPolicy = document.getElementById('adminQueryExpansionFallbackPolicy').value.trim() || 'fallback_to_heuristic';
 
   cfg.docIngest.docStoreMode = document.getElementById('adminDocStoreMode').value;
   cfg.docIngest.urlMaxBytes = ensurePositiveInt(document.getElementById('adminUrlMaxBytes').value, 'URL Max Bytes', 20 * 1024 * 1024);
@@ -3252,6 +3348,22 @@ function bindEvents() {
       return;
     }
 
+    const docReindexButton = event.target.closest('[data-doc-reindex]');
+    if (docReindexButton) {
+      const sourceUri = docReindexButton.dataset.docReindex || '';
+      runIngestAction(async () => {
+        const selected = selectedDocSource();
+        return window.appApi.updateDocSource({
+          kbId: 'default',
+          sourceUri,
+          title: document.getElementById('docDetailTitle')?.value?.trim() || selected?.title || '',
+          tags: parseTags(document.getElementById('docDetailTags')?.value || ''),
+          text: document.getElementById('docDetailContent')?.value || ''
+        });
+      });
+      return;
+    }
+
     const docDeleteButton = event.target.closest('[data-doc-delete]');
     if (docDeleteButton) {
       const sourceUri = docDeleteButton.dataset.docDelete || '';
@@ -3317,6 +3429,25 @@ function bindEvents() {
           state.selectedManualCodeEntryId = '';
         }
         return out;
+      });
+      return;
+    }
+
+    const codeReindexButton = event.target.closest('[data-code-reindex]');
+    if (codeReindexButton) {
+      const entryId = codeReindexButton.dataset.codeReindex || '';
+      runIngestAction(async () => {
+        const snippet = document.getElementById('codeDetailSnippet')?.value || '';
+        return window.appApi.saveManualCodeEntry({
+          codeKbId: 'default',
+          entryId,
+          path: document.getElementById('codeDetailPath')?.value?.trim() || 'src/example.js',
+          startLine: 1,
+          endLine: Math.max(1, snippet.split('\n').length),
+          language: document.getElementById('codeDetailLanguage')?.value?.trim() || 'text',
+          symbols: document.getElementById('codeDetailSymbols')?.value?.trim() || '',
+          snippet
+        });
       });
       return;
     }

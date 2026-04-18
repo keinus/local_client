@@ -46,26 +46,29 @@ function defaultRagSettings() {
     contextCodeMaxChars: 10000,
     docTopKDefault: 8,
     codeTopKDefault: 8,
-    embeddingProvider: 'builtin_lexical',
-    embeddingModel: BUILTIN_LEXICAL_EMBEDDING_MODEL_ID,
+    embeddingProvider: 'openai_compatible',
+    embeddingModel: 'text-embedding-3-small',
     embeddingDimensions: DEFAULT_EMBED_DIM,
     embeddingBaseUrl: '',
     embeddingApiPath: '',
-    embeddingVersion: '2',
+    embeddingVersion: '1',
+    embeddingFallbackPolicy: 'strict',
     contextualizationProvider: 'heuristic',
     contextualizationModel: HEURISTIC_CONTEXTUALIZER_MODEL_ID,
     contextualizationVersion: '1',
     rerankerEnabled: true,
-    rerankerProvider: 'heuristic',
-    rerankerModel: HEURISTIC_RERANKER_MODEL_ID,
+    rerankerProvider: 'openai_compatible',
+    rerankerModel: '',
+    rerankerFallbackPolicy: 'fallback_to_heuristic',
     rerankCandidateCount: 60,
     finalContextChunkCount: 12,
     reversePacking: true,
     sourceDiversityCap: 2,
     queryExpansionMode: 'selective',
     hydeEnabled: true,
-    queryExpansionProvider: 'heuristic',
-    queryExpansionModel: 'heuristic-query-expansion-v1',
+    queryExpansionProvider: 'openai_compatible',
+    queryExpansionModel: '',
+    queryExpansionFallbackPolicy: 'fallback_to_heuristic',
     queryExpansionMaxQueries: 2,
     denseCandidateMin: 50,
     denseCandidateMax: 100,
@@ -92,12 +95,14 @@ function normalizeRagSettings(raw = {}) {
     embeddingBaseUrl: normalizeBaseUrl(merged.embeddingBaseUrl),
     embeddingApiPath: String(merged.embeddingApiPath || '').trim(),
     embeddingVersion: clampString(merged.embeddingVersion, defaults.embeddingVersion),
+    embeddingFallbackPolicy: clampString(merged.embeddingFallbackPolicy, defaults.embeddingFallbackPolicy),
     contextualizationProvider: clampString(merged.contextualizationProvider, defaults.contextualizationProvider),
     contextualizationModel: clampString(merged.contextualizationModel, defaults.contextualizationModel),
     contextualizationVersion: clampString(merged.contextualizationVersion, defaults.contextualizationVersion),
     rerankerEnabled: clampBool(merged.rerankerEnabled, defaults.rerankerEnabled),
     rerankerProvider: clampString(merged.rerankerProvider, defaults.rerankerProvider),
     rerankerModel: clampString(merged.rerankerModel, defaults.rerankerModel),
+    rerankerFallbackPolicy: clampString(merged.rerankerFallbackPolicy, defaults.rerankerFallbackPolicy),
     rerankCandidateCount: clampInt(merged.rerankCandidateCount, defaults.rerankCandidateCount, 5, 200),
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
     reversePacking: clampBool(merged.reversePacking, defaults.reversePacking),
@@ -106,6 +111,7 @@ function normalizeRagSettings(raw = {}) {
     hydeEnabled: clampBool(merged.hydeEnabled, defaults.hydeEnabled),
     queryExpansionProvider: clampString(merged.queryExpansionProvider, defaults.queryExpansionProvider),
     queryExpansionModel: clampString(merged.queryExpansionModel, defaults.queryExpansionModel),
+    queryExpansionFallbackPolicy: clampString(merged.queryExpansionFallbackPolicy, defaults.queryExpansionFallbackPolicy),
     queryExpansionMaxQueries: clampInt(merged.queryExpansionMaxQueries, defaults.queryExpansionMaxQueries, 0, 5),
     denseCandidateMin: clampInt(merged.denseCandidateMin, defaults.denseCandidateMin, 5, 500),
     denseCandidateMax: clampInt(merged.denseCandidateMax, defaults.denseCandidateMax, 5, 500),
@@ -124,7 +130,8 @@ function resolveEmbeddingRuntime(ragConfig = {}, upstreamConfig = {}) {
     version: cfg.embeddingVersion,
     baseUrl: cfg.embeddingBaseUrl || normalizeBaseUrl(upstreamConfig.baseUrl),
     apiPath: String(cfg.embeddingApiPath || '').trim(),
-    token: String(upstreamConfig.token || process.env.RAG_EMBEDDING_TOKEN || '').trim()
+    token: String(upstreamConfig.token || process.env.RAG_EMBEDDING_TOKEN || '').trim(),
+    fallbackPolicy: cfg.embeddingFallbackPolicy
   };
 }
 
@@ -145,12 +152,41 @@ function resolveRerankerRuntime(ragConfig = {}, upstreamConfig = {}) {
   return {
     enabled: cfg.rerankerEnabled,
     provider: cfg.rerankerProvider,
-    model: cfg.rerankerModel,
+    model: String(cfg.rerankerModel || upstreamConfig.model || '').trim(),
+    fallbackPolicy: cfg.rerankerFallbackPolicy,
     candidateCount: cfg.rerankCandidateCount,
     finalContextChunkCount: cfg.finalContextChunkCount,
     baseUrl: normalizeBaseUrl(upstreamConfig.baseUrl),
     token: String(upstreamConfig.token || process.env.RAG_RERANKER_TOKEN || '').trim(),
     timeoutMs: clampInt(upstreamConfig.timeoutMs, 60000, 1000, 300000)
+  };
+}
+
+function resolveQueryExpansionRuntime(ragConfig = {}, upstreamConfig = {}) {
+  const cfg = normalizeRagSettings(ragConfig);
+  return {
+    mode: cfg.queryExpansionMode,
+    provider: cfg.queryExpansionProvider,
+    model: String(cfg.queryExpansionModel || upstreamConfig.model || '').trim(),
+    fallbackPolicy: cfg.queryExpansionFallbackPolicy,
+    maxQueries: cfg.queryExpansionMaxQueries,
+    hydeEnabled: cfg.hydeEnabled,
+    baseUrl: normalizeBaseUrl(upstreamConfig.baseUrl),
+    token: String(upstreamConfig.token || process.env.RAG_QUERY_EXPANSION_TOKEN || '').trim(),
+    timeoutMs: clampInt(upstreamConfig.timeoutMs, 60000, 1000, 300000)
+  };
+}
+
+function resolveKnowledgeModelExpectations(ragConfig = {}) {
+  const cfg = normalizeRagSettings(ragConfig);
+  return {
+    embedding_model_id: String(cfg.embeddingModel || '').trim(),
+    embedding_version: String(cfg.embeddingVersion || '').trim(),
+    contextualization_model_id:
+      String(cfg.contextualizationProvider || '').trim() === 'heuristic'
+        ? HEURISTIC_CONTEXTUALIZER_MODEL_ID
+        : String(cfg.contextualizationModel || '').trim(),
+    contextualization_version: String(cfg.contextualizationVersion || '').trim()
   };
 }
 
@@ -169,6 +205,8 @@ module.exports = {
   resolveEmbeddingRuntime,
   resolveContextualizationRuntime,
   resolveRerankerRuntime,
+  resolveQueryExpansionRuntime,
+  resolveKnowledgeModelExpectations,
   isLegacyEmbeddingModelId,
   clampNumber
 };

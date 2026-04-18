@@ -1,52 +1,67 @@
 const { normalizeRagSettings } = require('./ragOptions');
+const { buildSearchFingerprint } = require('./textNormalization');
 
-function tokenizeRouteQuery(query) {
-  return String(query || '')
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean);
-}
+const THEME_TERMS = new Set([
+  'overall', 'theme', 'summary', 'summarize', 'architecture', 'system', 'repo', 'repository', 'project', 'global', 'whole',
+  '전체', '전반', '요약', '구조', '아키텍처', '시스템', '흐름'
+]);
+const MULTI_HOP_TERMS = new Set([
+  'why', 'how', 'flow', 'relationship', 'compare', 'difference', 'interact', 'connect', 'across', 'between',
+  '왜', '어떻게', '흐름', '관계', '비교', '차이', '연결'
+]);
+const CODE_HINT_TERMS = new Set([
+  'function', 'class', 'file', 'module', 'symbol', 'path', 'method', 'api', 'import',
+  '함수', '클래스', '파일', '모듈', '심볼', '경로', '메서드', '구현'
+]);
 
 function hasCodeSignals(text) {
-  return /[./\\]|::|->|=>|#[A-Za-z_]|<[A-Za-z_][^>]*>|[A-Za-z_][A-Za-z0-9_]*\(|\b[A-Za-z0-9_-]+\.[a-z]{1,8}\b/.test(text);
+  const fingerprint = buildSearchFingerprint(text, { maxTokens: 48, dropStopwords: true });
+  return (
+    /[./\\]|::|->|=>|#[A-Za-z_]|<[A-Za-z_][^>]*>|[A-Za-z_][A-Za-z0-9_]*\(|\b[\p{L}\p{N}_-]+\.[a-z]{1,8}\b/iu.test(text) ||
+    fingerprint.tokens.some((token) => CODE_HINT_TERMS.has(token))
+  );
 }
 
 function hasThemeSignals(text) {
-  return /\b(overall|theme|summary|summarize|architecture|system|repo|repository|project|global|whole)\b/i.test(text);
+  const fingerprint = buildSearchFingerprint(text, { maxTokens: 48, dropStopwords: true });
+  return fingerprint.tokens.some((token) => THEME_TERMS.has(token));
 }
 
 function hasMultiHopSignals(text) {
-  return /\b(why|how|flow|relationship|compare|difference|interact|connect|across|between)\b/i.test(text);
+  const fingerprint = buildSearchFingerprint(text, { maxTokens: 48, dropStopwords: true });
+  return fingerprint.tokens.some((token) => MULTI_HOP_TERMS.has(token));
 }
 
 function classifyQuery(query) {
   const text = String(query || '').trim();
-  const tokens = tokenizeRouteQuery(text);
-  const lowered = text.toLowerCase();
+  const fingerprint = buildSearchFingerprint(text, { maxTokens: 64, dropStopwords: true });
+  const tokens = fingerprint.tokens;
+  const lowered = fingerprint.normalized;
+  const codeSignals = hasCodeSignals(text);
 
   if (!text) {
     return { queryClass: 'semantic-local', tokens, hasCodeSignals: false };
   }
 
-  if (hasThemeSignals(text) && tokens.length >= 4) {
-    return { queryClass: 'global/theme', tokens, hasCodeSignals: hasCodeSignals(text) };
+  if (hasThemeSignals(text) && tokens.length >= 2) {
+    return { queryClass: 'global/theme', tokens, hasCodeSignals: codeSignals };
   }
 
-  if (hasCodeSignals(text)) {
-    if (tokens.length <= 8 || /[A-Za-z_][A-Za-z0-9_]*\(/.test(text)) {
+  if (codeSignals) {
+    if (tokens.length <= 10 || /[\p{L}_][\p{L}\p{N}_]*\(/iu.test(text)) {
       return { queryClass: 'code-symbol', tokens, hasCodeSignals: true };
     }
   }
 
-  if (hasMultiHopSignals(text) && tokens.length >= 5) {
-    return { queryClass: 'multi-hop', tokens, hasCodeSignals: hasCodeSignals(text) };
+  if (hasMultiHopSignals(text) && tokens.length >= 2) {
+    return { queryClass: 'multi-hop', tokens, hasCodeSignals: codeSignals };
   }
 
-  if (/[./_:#()[\]"'`-]/.test(text) || (tokens.length <= 4 && lowered.length <= 48)) {
-    return { queryClass: 'keyword', tokens, hasCodeSignals: hasCodeSignals(text) };
+  if (/[./_:#()[\]"'`-]/.test(text) || (tokens.length <= 5 && lowered.length <= 64)) {
+    return { queryClass: 'keyword', tokens, hasCodeSignals: codeSignals };
   }
 
-  return { queryClass: 'semantic-local', tokens, hasCodeSignals: hasCodeSignals(text) };
+  return { queryClass: 'semantic-local', tokens, hasCodeSignals: codeSignals };
 }
 
 function resolveCandidateCounts(topK, ragConfig = {}) {
