@@ -2,6 +2,23 @@ const { parentPort, workerData } = require('node:worker_threads');
 const { ingestTextResult, ingestFileResult, ingestUrlResult } = require('../docIngest');
 const { createAppError, normalizeError } = require('../errors');
 
+const cancelState =
+  workerData?.cancelBuffer instanceof SharedArrayBuffer ? new Int32Array(workerData.cancelBuffer) : null;
+let cancelRequested = false;
+parentPort?.on('message', (msg) => {
+  if (msg && typeof msg === 'object' && msg.type === 'cancel') {
+    cancelRequested = true;
+    if (cancelState) {
+      Atomics.store(cancelState, 0, 1);
+    }
+  }
+});
+parentPort?.unref?.();
+
+function shouldCancel() {
+  return cancelRequested || Boolean(cancelState && Atomics.load(cancelState, 0) === 1);
+}
+
 async function run() {
   const payload = workerData && typeof workerData === 'object' ? workerData : {};
   const mode = String(payload.mode || '').toLowerCase();
@@ -15,7 +32,7 @@ async function run() {
     upstreamConfig: payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : undefined,
     tags: Array.isArray(payload.tags) ? payload.tags : undefined,
     onStatus: (status) => parentPort?.postMessage({ type: 'status', status: String(status || '') }),
-    shouldCancel: () => false
+    shouldCancel
   };
 
   if (mode === 'text') {

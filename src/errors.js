@@ -13,8 +13,10 @@ function normalizeError(err, fallbackCode = 'internal_error') {
       cause: null
     };
   }
-  const code = String(err.code || fallbackCode);
-  const message = String(err.message || code);
+  const message = String(err.message || err.code || fallbackCode);
+  const inferredCode =
+    message === 'job_canceled' || message.startsWith('job_canceled:') ? 'job_canceled' : fallbackCode;
+  const code = String(err.code || inferredCode);
   const cause = err.cause_detail != null ? String(err.cause_detail) : null;
   return { code, message, cause };
 }

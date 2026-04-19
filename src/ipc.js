@@ -15,6 +15,7 @@ const { hasLanceSupport, getLanceSupportStatus, getDocSqliteSupportStatus } = re
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
+const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const {
   listDocSources,
   updateDocSource,
@@ -102,10 +103,19 @@ function buildTokenMeta(dataRoot, profileId) {
   };
 }
 
+function createWorkerCancelState() {
+  return new Int32Array(new SharedArrayBuffer(4));
+}
+
 function startWorker(scriptFile, jobData, onMessage, onError, onExit) {
+  const cancelState = createWorkerCancelState();
   const worker = new Worker(path.join(__dirname, 'workers', scriptFile), {
-    workerData: jobData
+    workerData: {
+      ...(jobData || {}),
+      cancelBuffer: cancelState.buffer
+    }
   });
+  worker.cancelState = cancelState;
   worker.on('message', onMessage);
   worker.on('error', onError);
   worker.on('exit', onExit);
@@ -174,6 +184,62 @@ function runDocIngestWorkerOnce(jobData) {
     'doc_ingest_worker_error',
     'doc_ingest_worker_exited_without_result'
   );
+}
+
+function isJobCanceledError(err) {
+  const normalized = normalizeError(err, 'job_canceled');
+  const code = String(normalized.code || '');
+  const message = String(normalized.message || '');
+  return code === 'job_canceled' || message === 'job_canceled' || message.startsWith('job_canceled:');
+}
+
+function requestWorkerCancel(worker) {
+  if (worker?.cancelState) {
+    try {
+      Atomics.store(worker.cancelState, 0, 1);
+    } catch {
+      // Best-effort: message-based fallback remains below.
+    }
+  }
+  if (!worker || typeof worker.postMessage !== 'function') return;
+  try {
+    worker.postMessage({ type: 'cancel' });
+  } catch {
+    // Best-effort: fallback terminate path is handled separately.
+  }
+}
+
+async function cancelWorkerGracefully(worker, timeoutMs = 750) {
+  if (!worker) return;
+  requestWorkerCancel(worker);
+
+  await new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      worker.off?.('exit', finish);
+      worker.off?.('error', finish);
+      resolve();
+    };
+
+    worker.once('exit', finish);
+    worker.once('error', finish);
+    timer = setTimeout(async () => {
+      if (settled) return;
+      settled = true;
+      worker.off?.('exit', finish);
+      worker.off?.('error', finish);
+      try {
+        await worker.terminate();
+      } catch {
+        // Ignore terminate races.
+      }
+      resolve();
+    }, timeoutMs);
+  });
 }
 
 function registerIpc({
@@ -342,17 +408,10 @@ function registerIpc({
         sse += chunkText;
         carry += chunkText;
 
-        let splitAt = carry.indexOf('\n\n');
-        while (splitAt >= 0) {
-          const frame = carry.slice(0, splitAt);
-          carry = carry.slice(splitAt + 2);
-          splitAt = carry.indexOf('\n\n');
-
-          const lines = frame
-            .split('\n')
-            .map((line) => line.trim())
-            .filter((line) => line.startsWith('data:'))
-            .map((line) => line.slice(5).trim());
+        const shifted = shiftSseFrames(carry);
+        carry = shifted.remaining;
+        for (const frame of shifted.frames) {
+          const lines = extractSseDataLines(frame).map((line) => line.trim());
 
           for (const line of lines) {
             if (!streamRequestId) continue;
@@ -374,6 +433,33 @@ function registerIpc({
                 error: 'invalid_sse_frame'
               });
             }
+          }
+        }
+      }
+      carry += decoder.decode();
+      const flushed = shiftSseFrames(carry);
+      carry = flushed.remaining;
+      for (const frame of flushed.frames) {
+        const lines = extractSseDataLines(frame).map((line) => line.trim());
+        for (const line of lines) {
+          if (!streamRequestId) continue;
+          if (!line) continue;
+          if (line === '[DONE]') {
+            doneSent = true;
+            event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+            continue;
+          }
+          try {
+            const parsed = JSON.parse(line);
+            const delta = parsed?.choices?.[0]?.delta?.content;
+            if (typeof delta === 'string' && delta) {
+              event.sender.send('provider:chat-stream', { streamRequestId, delta });
+            }
+          } catch {
+            event.sender.send('provider:chat-stream', {
+              streamRequestId,
+              error: 'invalid_sse_frame'
+            });
           }
         }
       }
@@ -727,7 +813,7 @@ function registerIpc({
       jobs.cancelJob(prevJobId);
       const prevWorker = activeWorkerByJobId.get(prevJobId);
       if (prevWorker) {
-        await prevWorker.terminate();
+        await cancelWorkerGracefully(prevWorker);
       }
     }
     const jobId = jobs.startJob('doc_ingest_url', { kbId, url });
@@ -772,11 +858,19 @@ function registerIpc({
           return;
         }
         if (msg.type === 'error') {
+          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+            finalize('canceled');
+            return;
+          }
           const e = normalizeError(msg.error, 'doc_ingest_worker_failed');
           finalize('failed', `${e.code}:${e.message}`);
         }
       },
       (err) => {
+        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+          finalize('canceled');
+          return;
+        }
         finalize('failed', err && err.message ? err.message : 'doc_ingest_worker_error');
       },
       () => {
@@ -832,11 +926,19 @@ function registerIpc({
           return;
         }
         if (msg.type === 'error') {
+          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+            finalize('canceled');
+            return;
+          }
           const e = normalizeError(msg.error, 'doc_ingest_worker_failed');
           finalize('failed', `${e.code}:${e.message}`);
         }
       },
       (err) => {
+        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+          finalize('canceled');
+          return;
+        }
         finalize('failed', err && err.message ? err.message : 'doc_ingest_worker_error');
       },
       () => {
@@ -863,7 +965,7 @@ function registerIpc({
       jobs.cancelJob(prevJobId);
       const prevWorker = activeWorkerByJobId.get(prevJobId);
       if (prevWorker) {
-        await prevWorker.terminate();
+        await cancelWorkerGracefully(prevWorker);
       }
     }
     const jobId = jobs.startJob('doc_ingest_file', { kbId, filePath, title });
@@ -904,11 +1006,19 @@ function registerIpc({
           return;
         }
         if (msg.type === 'error') {
+          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+            finalize('canceled');
+            return;
+          }
           const e = normalizeError(msg.error, 'doc_ingest_worker_failed');
           finalize('failed', `${e.code}:${e.message}`);
         }
       },
       (err) => {
+        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+          finalize('canceled');
+          return;
+        }
         finalize('failed', err && err.message ? err.message : 'doc_ingest_worker_error');
       },
       () => {
@@ -967,11 +1077,19 @@ function registerIpc({
           return;
         }
         if (msg.type === 'error') {
+          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+            finalize('canceled');
+            return;
+          }
           const e = normalizeError(msg.error, 'index_worker_failed');
           finalize('failed', `${e.code}:${e.message}`);
         }
       },
       (err) => {
+        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+          finalize('canceled');
+          return;
+        }
         finalize('failed', err && err.message ? err.message : 'index_worker_error');
       },
       () => {
@@ -1002,7 +1120,7 @@ function registerIpc({
     const ok = jobs.cancelJob(jobId);
     const worker = activeWorkerByJobId.get(jobId);
     if (ok && worker) {
-      await worker.terminate();
+      await cancelWorkerGracefully(worker);
     }
     return { ok };
   });

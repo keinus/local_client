@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "main.js",
@@ -33,6 +33,8 @@
     "smoke:code-hybrid": "node scripts/smoke-code-hybrid.js",
     "smoke:doc-url-html": "node scripts/smoke-doc-url-html.js",
     "smoke:context": "node scripts/smoke-context.js",
+    "smoke:upstream-adapters": "node scripts/smoke-upstream-adapters.js",
+    "smoke:worker-cancel": "node scripts/smoke-worker-cancel.js",
     "smoke:knowledge-manage": "node scripts/smoke-knowledge-manage.js",
     "smoke:rag-benchmark": "node scripts/smoke-rag-benchmark.js",
     "smoke:rag-fallbacks": "node scripts/smoke-rag-fallbacks.js",

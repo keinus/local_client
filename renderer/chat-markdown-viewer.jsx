@@ -10,7 +10,8 @@ import mermaid from 'mermaid';
 
 const viewers = new WeakMap();
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
-const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml']);
+const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
+const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
 const REHYPE_PLUGINS = [
   rehypeSlug,
   [
@@ -364,9 +365,26 @@ function preprocessStateUmlSource(source) {
   };
 }
 
-function preprocessUmlSource(source) {
+function hasSequenceUmlMarkers(body) {
+  return (
+    /^\s*(participant|actor|boundary|control|entity|database|collections|queue)\b/im.test(body) ||
+    /^\s*(autonumber|activate|deactivate|destroy|create|loop|alt|else|opt|par|and|break|critical|option|end|Note|box|end box)\b/im.test(body) ||
+    /^\s*.+\s+[ox<]*[-.]+[->ox]+\s+.+?\s*:\s*.+$/m.test(body)
+  );
+}
+
+function hasClassUmlMarkers(body) {
+  return (
+    /^\s*(class|interface|enum|abstract\s+class)\b/im.test(body) ||
+    /<\|--|--\|>|<\|\.\.|\.\.\|>|--\*|\*--|--o|o--|\.\.>|<\.\./m.test(body)
+  );
+}
+
+function preprocessUmlSource(source, language = 'uml') {
   const body = stripUmlEnvelope(source);
   const header = firstNonEmptyLine(body);
+  const preferClassForAmbiguousRelations = STARUML_LANGUAGES.has(language);
+  const hasArrowRelations = /^\s*.+\s+[ox<]*[-.]+[->ox]+\s+.+?(?:\s*:\s*.+)?$/m.test(body);
   if (!body) {
     return { code: String(source || ''), mode: 'native', note: '' };
   }
@@ -388,19 +406,27 @@ function preprocessUmlSource(source) {
     };
   }
 
-  if (
-    /^\s*(participant|boundary|control|entity|database|collections|queue)\b/im.test(body) ||
-    /^\s*.+\s+[ox<]*[-.]+[->ox]+\s+.+?(?:\s*:\s*.+)?$/m.test(body)
-  ) {
-    return preprocessSequenceUmlSource(body);
-  }
-
   if (/^\s*state\b/im.test(body) || /^\s*\[\*\]/m.test(body)) {
     return preprocessStateUmlSource(body);
   }
 
-  if (/^\s*(class|interface|enum|abstract\s+class)\b/im.test(body) || /<\|--|--\*|--o|-->|\.\.>|\*--|o--/m.test(body)) {
+  if (hasClassUmlMarkers(body)) {
     return preprocessClassUmlSource(body);
+  }
+
+  if (hasSequenceUmlMarkers(body)) {
+    if (preferClassForAmbiguousRelations && /^\s*(class|interface|enum|abstract\s+class)\b/im.test(body)) {
+      return preprocessClassUmlSource(body);
+    }
+    return preprocessSequenceUmlSource(body);
+  }
+
+  if (preferClassForAmbiguousRelations && hasArrowRelations) {
+    return preprocessClassUmlSource(body);
+  }
+
+  if (hasArrowRelations) {
+    return preprocessSequenceUmlSource(body);
   }
 
   return {
@@ -663,7 +689,7 @@ function MermaidSourceFallback({ source, note = '', languageLabel = 'mermaid' })
 }
 
 function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
-  const compat = language === 'mermaid' ? preprocessMermaidSource(source) : preprocessUmlSource(source);
+  const compat = language === 'mermaid' ? preprocessMermaidSource(source) : preprocessUmlSource(source, language);
   const languageLabel = UML_LANGUAGES.has(language) ? 'uml' : 'mermaid';
   const [svg, setSvg] = useState('');
   const [error, setError] = useState('');

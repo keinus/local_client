@@ -1,5 +1,7 @@
 const { resolveRerankerRuntime } = require('./ragOptions');
 const { buildSearchFingerprint, countTokenMatches, scoreTextQuery, tokenizeForSearch, unique } = require('./textNormalization');
+const { buildChatCompletionUrls } = require('./modelCatalog');
+const { fetchWithTimeout } = require('./fetchUtils');
 
 function normalizeTerm(term) {
   return String(term || '').trim().normalize('NFKC').toLocaleLowerCase();
@@ -109,19 +111,6 @@ function heuristicRerank(query, candidates, metadata = {}) {
     }));
 }
 
-function completionUrls(baseUrl) {
-  const normalized = String(baseUrl || '').trim().replace(/\/$/, '');
-  if (!normalized) return [];
-  if (
-    normalized.endsWith('/v1/chat/completions') ||
-    normalized.endsWith('/api/v1/chat/completions') ||
-    normalized.endsWith('/api/chat/completions')
-  ) {
-    return [normalized];
-  }
-  return [`${normalized}/v1/chat/completions`, `${normalized}/api/v1/chat/completions`, `${normalized}/api/chat/completions`];
-}
-
 function extractJson(text) {
   const raw = String(text || '').trim();
   if (!raw) return null;
@@ -159,28 +148,33 @@ async function callModelReranker(query, candidates, runtime) {
   ].join('\n');
 
   let fallback = null;
-  for (const url of completionUrls(runtime.baseUrl)) {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
+  for (const url of buildChatCompletionUrls(runtime.baseUrl)) {
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
+        },
+        body: JSON.stringify({
+          model: runtime.model,
+          stream: false,
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You are a retrieval reranker. Return only valid JSON. Favor semantically relevant passages and exact path/symbol matches when the query is code-oriented.'
+            },
+            { role: 'user', content: prompt }
+          ]
+        })
       },
-      body: JSON.stringify({
-        model: runtime.model,
-        stream: false,
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a retrieval reranker. Return only valid JSON. Favor semantically relevant passages and exact path/symbol matches when the query is code-oriented.'
-          },
-          { role: 'user', content: prompt }
-        ]
-      })
-    });
+      runtime.timeoutMs,
+      'reranker_timeout'
+    );
 
     if (resp.ok) {
       const body = await resp.json();

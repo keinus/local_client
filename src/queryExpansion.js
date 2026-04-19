@@ -1,5 +1,7 @@
 const { resolveQueryExpansionRuntime } = require('./ragOptions');
 const { splitIdentifier, tokenizeForSearch, unique, buildSearchFingerprint } = require('./textNormalization');
+const { buildChatCompletionUrls } = require('./modelCatalog');
+const { fetchWithTimeout } = require('./fetchUtils');
 
 const BILINGUAL_HINTS = Object.freeze({
   '토큰': ['token'],
@@ -65,19 +67,6 @@ function heuristicExpandQuery(query, route, ragConfig = {}) {
     .slice(0, Number(ragConfig?.queryExpansionMaxQueries || 2));
 }
 
-function completionUrls(baseUrl) {
-  const normalized = String(baseUrl || '').trim().replace(/\/$/, '');
-  if (!normalized) return [];
-  if (
-    normalized.endsWith('/v1/chat/completions') ||
-    normalized.endsWith('/api/v1/chat/completions') ||
-    normalized.endsWith('/api/chat/completions')
-  ) {
-    return [normalized];
-  }
-  return [`${normalized}/v1/chat/completions`, `${normalized}/api/v1/chat/completions`, `${normalized}/api/chat/completions`];
-}
-
 function extractJson(text) {
   const raw = String(text || '').trim();
   if (!raw) return null;
@@ -127,28 +116,33 @@ async function modelExpandQuery(query, route, runtime) {
   ].join('\n');
 
   let fallback = null;
-  for (const url of completionUrls(runtime.baseUrl)) {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
+  for (const url of buildChatCompletionUrls(runtime.baseUrl)) {
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
+        },
+        body: JSON.stringify({
+          model: runtime.model,
+          stream: false,
+          temperature: 0.2,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content:
+                'You generate retrieval-oriented query rewrites. Return JSON only. Keep each query concise and focused.'
+            },
+            { role: 'user', content: prompt }
+          ]
+        })
       },
-      body: JSON.stringify({
-        model: runtime.model,
-        stream: false,
-        temperature: 0.2,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You generate retrieval-oriented query rewrites. Return JSON only. Keep each query concise and focused.'
-          },
-          { role: 'user', content: prompt }
-        ]
-      })
-    });
+      runtime.timeoutMs,
+      'query_expansion_timeout'
+    );
 
     if (resp.ok) {
       const body = await resp.json();

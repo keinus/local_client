@@ -6,6 +6,7 @@ const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = requi
 const { kbExists } = require('./ragRetrievers');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
+const { shiftSseFrames, extractSseDataLines } = require('./sse');
 
 function jsonError(res, status, message, code, type = 'invalid_request_error') {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -238,20 +239,12 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
     const { done, value } = await reader.read();
     if (done) break;
     carry += decoder.decode(value, { stream: true });
-
-    let splitAt = carry.indexOf('\n\n');
-    while (splitAt >= 0) {
-      const frame = carry.slice(0, splitAt);
-      carry = carry.slice(splitAt + 2);
-      splitAt = carry.indexOf('\n\n');
-
+    const shifted = shiftSseFrames(carry);
+    carry = shifted.remaining;
+    for (const frame of shifted.frames) {
       if (!frame.trim()) continue;
 
-      const dataLines = frame
-        .split('\n')
-        .filter((line) => line.startsWith('data:'))
-        .map((line) => line.slice(5).trimStart());
-
+      const dataLines = extractSseDataLines(frame);
       if (dataLines.length > 0) {
         const data = dataLines.join('\n');
         if (data === '[DONE]') {
@@ -272,6 +265,32 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
       res.write(raw);
       onStreamEvent(raw);
     }
+  }
+
+  carry += decoder.decode();
+  const flushed = shiftSseFrames(carry);
+  carry = flushed.remaining;
+  for (const frame of flushed.frames) {
+    if (!frame.trim()) continue;
+    const dataLines = extractSseDataLines(frame);
+    if (dataLines.length > 0) {
+      const data = dataLines.join('\n');
+      if (data === '[DONE]') {
+        doneSeen = true;
+      } else {
+        const parsed = parseJsonSafe(data);
+        if (!parsed) {
+          throw new Error('invalid_upstream_sse_json');
+        }
+        const delta = parsed?.choices?.[0]?.delta?.content;
+        if (typeof delta === 'string') {
+          assistantText += delta;
+        }
+      }
+    }
+    const raw = `${frame}\n\n`;
+    res.write(raw);
+    onStreamEvent(raw);
   }
 
   const tail = carry.trim();

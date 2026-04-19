@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { HEURISTIC_CONTEXTUALIZER_MODEL_ID, resolveContextualizationRuntime } = require('./ragOptions');
+const { buildChatCompletionUrls } = require('./modelCatalog');
+const { fetchWithTimeout } = require('./fetchUtils');
 
 function compactWhitespace(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
@@ -80,38 +82,35 @@ async function callChatContextualizer(prompt, runtime) {
   if (!runtime.baseUrl) {
     throw new Error('contextualizer_base_url_required');
   }
-  const urls = [];
-  const normalized = String(runtime.baseUrl || '').trim().replace(/\/$/, '');
-  if (normalized.endsWith('/v1/chat/completions') || normalized.endsWith('/api/chat/completions') || normalized.endsWith('/api/v1/chat/completions')) {
-    urls.push(normalized);
-  } else {
-    urls.push(`${normalized}/v1/chat/completions`);
-    urls.push(`${normalized}/api/v1/chat/completions`);
-    urls.push(`${normalized}/api/chat/completions`);
-  }
+  const urls = buildChatCompletionUrls(runtime.baseUrl);
 
   let fallback = null;
   for (const url of urls) {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
+        },
+        body: JSON.stringify({
+          model: runtime.model,
+          stream: false,
+          temperature: 0,
+          messages: [
+            {
+              role: 'system',
+              content:
+                'Produce a concise retrieval-focused context block. Preserve factual details. Do not add markdown lists unless needed.'
+            },
+            { role: 'user', content: prompt }
+          ]
+        })
       },
-      body: JSON.stringify({
-        model: runtime.model,
-        stream: false,
-        temperature: 0,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'Produce a concise retrieval-focused context block. Preserve factual details. Do not add markdown lists unless needed.'
-          },
-          { role: 'user', content: prompt }
-        ]
-      })
-    });
+      runtime.timeoutMs,
+      'contextualizer_timeout'
+    );
 
     if (resp.ok) {
       const payload = await resp.json();
