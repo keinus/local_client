@@ -77,6 +77,11 @@ const state = {
   knowledgeTab: 'docs',
   knowledgeDocSearch: '',
   knowledgeCodeSearch: '',
+  analysisGoal: '',
+  analysisResults: [],
+  activeAnalysisJobId: '',
+  activeAnalysisResult: null,
+  lastAppliedAnalysisJobId: '',
   docComposerMode: 'text',
   codeComposerMode: 'manual',
   selectedDocSourceUri: '',
@@ -753,7 +758,11 @@ function filteredDocSources() {
       row.title,
       row.source_uri,
       row.preview_text,
-      ...(Array.isArray(row.tags) ? row.tags : [])
+      row.analysis_summary,
+      ...(Array.isArray(row.tags) ? row.tags : []),
+      ...(Array.isArray(row.analysis_tags) ? row.analysis_tags : []),
+      ...(Array.isArray(row.analysis_topics) ? row.analysis_topics : []),
+      ...(Array.isArray(row.analysis_entities) ? row.analysis_entities : [])
     ]
       .join(' ')
       .toLowerCase();
@@ -835,6 +844,104 @@ function applyInitialChatDefaults(config) {
 
 function activeJobCount() {
   return state.jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))).length;
+}
+
+function analysisJobs() {
+  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'knowledge_analyze');
+}
+
+function activeAnalysisJob() {
+  return analysisJobs().find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function latestCompletedAnalysisJob() {
+  return analysisJobs().find((job) => String(job.status || '') === 'completed') || null;
+}
+
+function formatPercent(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return '-';
+  return `${Math.round(number)}%`;
+}
+
+function formatJobProgress(progress) {
+  if (!progress || typeof progress !== 'object') return '';
+  const current = Number(progress.current || 0);
+  const total = Number(progress.total || 0);
+  const unit = String(progress.unit || 'items').trim() || 'items';
+  if (total > 0) {
+    const percent = Math.min(100, Math.max(0, Math.round((current / total) * 100)));
+    return `${formatNumber(current)} / ${formatNumber(total)} ${unit} · ${percent}%`;
+  }
+  if (current > 0) {
+    return `${formatNumber(current)} ${unit}`;
+  }
+  return '';
+}
+
+function summarizeJobStats(stats) {
+  if (!stats || typeof stats !== 'object') return '';
+  const order = [
+    ['source_count', 'sources'],
+    ['read_groups', 'read'],
+    ['retrieved_groups', 'retrieved'],
+    ['followups', 'followups'],
+    ['failed_sources', 'failed'],
+    ['subqueries', 'queries']
+  ];
+  return order
+    .filter(([key]) => Number.isFinite(Number(stats[key])))
+    .map(([key, label]) => `${label}=${formatNumber(stats[key])}`)
+    .join(' · ');
+}
+
+function renderValuePills(values, tone = 'subtle') {
+  const rows = (Array.isArray(values) ? values : []).map((value) => String(value || '').trim()).filter(Boolean);
+  if (!rows.length) return '<span class="empty-note">없음</span>';
+  return rows.map((value) => `<span class="pill ${tone}">${esc(value)}</span>`).join('');
+}
+
+function latestAnalysisUpdatedAt() {
+  const rows = Array.isArray(state.analysisResults) ? state.analysisResults : [];
+  return rows[0]?.updated_at || '';
+}
+
+function activeAnalysisNotice() {
+  const activeJob = activeAnalysisJob();
+  if (activeJob) {
+    const phase = String(activeJob.phase || activeJob.status || 'running').trim() || 'running';
+    const progress = formatJobProgress(activeJob.progress);
+    const currentSource = String(activeJob.meta?.current_source_uri || activeJob.meta?.last_trace?.source_uri || '').trim();
+    return {
+      tone: 'warning',
+      text: [
+        `지식 정리 작업 진행 중 · ${phase}`,
+        progress || '',
+        currentSource ? `current ${currentSource}` : ''
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    };
+  }
+
+  const result = state.activeAnalysisResult;
+  if (result && typeof result === 'object') {
+    return {
+      tone: 'good',
+      text: [
+        `마지막 정리 완료 ${safeDateLabel(result.completed_at)}`,
+        Number.isFinite(Number(result?.stats?.read_count)) ? `${formatNumber(result.stats.read_count)}개 source 분석` : '',
+        Array.isArray(result?.duplicates) ? `중복군 ${formatNumber(result.duplicates.length)}개` : ''
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    };
+  }
+
+  return {
+    tone: 'neutral',
+    text: '아직 실행된 지식 정리 작업이 없습니다.'
+  };
 }
 
 function currentSessionPresetKey() {
@@ -1592,6 +1699,77 @@ function renderViews() {
               </div>
             </div>
           </details>
+
+          <details class="details-block admin-advanced-details">
+            <summary>지식 정리 백그라운드 분석</summary>
+            <div class="admin-section-card admin-advanced-card">
+              <div class="admin-section-head">
+                <div>
+                  <p class="eyebrow">ANALYSIS</p>
+                  <h3>Agentic Knowledge Analysis</h3>
+                </div>
+                <p class="panel-copy">백그라운드 정리 job의 계획, 읽기 병렬도, writeback 정책을 조정합니다.</p>
+              </div>
+              <div class="field-grid two">
+                <label class="field checkbox-field">
+                  <span>분석 기능 활성화</span>
+                  <input id="adminAgenticAnalysisEnabled" type="checkbox" />
+                </label>
+                <label class="field">
+                  <span>실행 모드</span>
+                  <select id="adminAgenticAnalysisMode">
+                    <option value="off">off</option>
+                    <option value="manual_only">manual_only</option>
+                    <option value="auto">auto</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>분석 모델</span>
+                  <input id="adminAgenticAnalysisModel" type="text" value="" placeholder="비우면 upstream 기본 모델 사용" />
+                </label>
+                <label class="field">
+                  <span>최대 Step</span>
+                  <input id="adminAgenticAnalysisMaxSteps" type="number" min="1" value="6" />
+                </label>
+                <label class="field">
+                  <span>최대 Source 수</span>
+                  <input id="adminAgenticAnalysisMaxSources" type="number" min="1" value="40" />
+                </label>
+                <label class="field">
+                  <span>병렬 Read 수</span>
+                  <input id="adminAgenticAnalysisParallelReads" type="number" min="1" value="4" />
+                </label>
+                <label class="field">
+                  <span>최대 Follow-up 수</span>
+                  <input id="adminAgenticAnalysisMaxFollowups" type="number" min="0" value="2" />
+                </label>
+                <label class="field">
+                  <span>Writeback Mode</span>
+                  <select id="adminAgenticAnalysisWritebackMode">
+                    <option value="metadata">metadata</option>
+                    <option value="derived_doc">derived_doc</option>
+                    <option value="both">both</option>
+                  </select>
+                </label>
+                <label class="field checkbox-field">
+                  <span>전역 요약 생성</span>
+                  <input id="adminAgenticAnalysisEnableGlobalSummary" type="checkbox" />
+                </label>
+                <label class="field checkbox-field">
+                  <span>중복 탐지</span>
+                  <input id="adminAgenticAnalysisEnableDedup" type="checkbox" />
+                </label>
+                <label class="field checkbox-field">
+                  <span>엔티티 추출</span>
+                  <input id="adminAgenticAnalysisEnableEntities" type="checkbox" />
+                </label>
+                <label class="field checkbox-field">
+                  <span>주제 추출</span>
+                  <input id="adminAgenticAnalysisEnableTopics" type="checkbox" />
+                </label>
+              </div>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -1836,6 +2014,10 @@ function renderKnowledgeSummary() {
     ? `${docSqliteLabel} · ${codeSqliteLabel} · ${sqliteDisableReason.length > 96 ? `${sqliteDisableReason.slice(0, 93)}...` : sqliteDisableReason}`
     : `${docSqliteLabel} · ${codeSqliteLabel}`;
   const activeJobs = activeJobCount();
+  const analysisJob = activeAnalysisJob();
+  const analysisNotice = activeAnalysisNotice();
+  const analysisDerivedDocs = Array.isArray(state.analysisResults) ? state.analysisResults.length : 0;
+  const latestAnalysisAt = latestAnalysisUpdatedAt();
 
   el.innerHTML = [
     metricCardHtml('Docs', `${formatNumber(docSources)}개`, `${formatNumber(docChunks)} doc chunks`, ''),
@@ -1857,6 +2039,16 @@ function renderKnowledgeSummary() {
       `${formatNumber(staleDocs + staleCode)}개`,
       `${formatNumber(staleDocs)} doc / ${formatNumber(staleCode)} code`,
       staleDocs + staleCode > 0 ? 'warning' : 'good'
+    ),
+    metricCardHtml(
+      'Analysis',
+      analysisJob ? String(analysisJob.phase || 'running') : analysisDerivedDocs ? `${formatNumber(analysisDerivedDocs)}개` : 'idle',
+      analysisJob
+        ? formatJobProgress(analysisJob.progress) || analysisNotice.text
+        : latestAnalysisAt
+          ? `${safeDateLabel(latestAnalysisAt)} · derived docs ${formatNumber(analysisDerivedDocs)}`
+          : analysisNotice.text,
+      analysisJob ? 'warning' : analysisDerivedDocs ? 'good' : ''
     )
   ].join('');
   renderSidebarSummary();
@@ -1887,6 +2079,7 @@ function renderAdminOverview() {
   const codeTopKField = document.getElementById('adminCodeTopKDefault');
   const docModeField = document.getElementById('adminDocStoreMode');
   const logLevelField = document.getElementById('adminLogLevel');
+  const analysisModeField = document.getElementById('adminAgenticAnalysisMode');
   const baseUrl = baseUrlField ? String(baseUrlField.value || '').trim() : String(cfg.upstream?.baseUrl || upstream.appliedBaseUrl || '').trim();
   const upstreamReady = Boolean(baseUrl);
   const tokenReady = Boolean(state.tokenMeta?.exists || upstream.appliedTokenConfigured || upstream.storedTokenExists);
@@ -1902,6 +2095,7 @@ function renderAdminOverview() {
   const codeTopK = ensurePositiveInt(codeTopKField?.value, '코드 Top-K', cfg.rag?.codeTopKDefault || 8);
   const docMode = String(docModeField?.value || cfg.docIngest?.docStoreMode || '-').trim() || '-';
   const logLevel = String(logLevelField?.value || cfg.logging?.level || '-').trim() || '-';
+  const analysisMode = String(analysisModeField?.value || cfg.rag?.agenticAnalysisMode || 'manual_only').trim() || 'manual_only';
 
   el.innerHTML = [
     metricCardHtml(
@@ -1912,7 +2106,8 @@ function renderAdminOverview() {
     ),
     metricCardHtml('Default Model', modelLabel, cfg.upstream?.profileId ? `profile ${cfg.upstream.profileId}` : '기본 프로필', ''),
     metricCardHtml('Token', tokenReady ? 'Stored' : 'Missing', tokenReady ? '저장 또는 적용된 토큰이 있습니다.' : '모델 동기화 전에 토큰을 확인하세요.', tokenReady ? 'good' : 'warning'),
-    metricCardHtml('RAG Defaults', ragEnabled ? `${docTopK}/${codeTopK}` : 'Off', `doc/code Top-K · store ${docMode} · log ${logLevel}`, ragEnabled ? '' : 'warning')
+    metricCardHtml('RAG Defaults', ragEnabled ? `${docTopK}/${codeTopK}` : 'Off', `doc/code Top-K · store ${docMode} · log ${logLevel}`, ragEnabled ? '' : 'warning'),
+    metricCardHtml('KB Analysis', analysisMode, cfg.rag?.agenticAnalysisEnabled === false ? '비활성화됨' : '백그라운드 정리 작업 정책', cfg.rag?.agenticAnalysisEnabled === false || analysisMode === 'off' ? 'warning' : 'good')
   ].join('');
 }
 
@@ -1930,12 +2125,74 @@ function renderKnowledgeWorkbench() {
   if (state.knowledgeTab === 'docs') {
     const docs = filteredDocSources();
     const selected = selectedDocSource();
+    const analysisNotice = activeAnalysisNotice();
+    const latestAnalysis = state.activeAnalysisResult && typeof state.activeAnalysisResult === 'object' ? state.activeAnalysisResult : null;
+    const latestSummary = String(latestAnalysis?.summary?.global_summary || '').trim();
+    const derivedDocCount = Array.isArray(state.analysisResults) ? state.analysisResults.length : 0;
     const totalDocs = Array.isArray(state.docSources) ? state.docSources.length : 0;
     const docLibraryCopy = state.knowledgeDocSearch.trim()
       ? `검색 결과 ${formatNumber(docs.length)}개 / 전체 ${formatNumber(totalDocs)}개`
       : `전체 ${formatNumber(totalDocs)}개 문서 source · ${formatNumber(totalKbChunks(state.kbStats?.doc))}개 청크`;
     sidebar.innerHTML = `
       <div class="knowledge-column-stack">
+        <section class="knowledge-rail-panel">
+          <div class="panel-head compact knowledge-section-head">
+            <div>
+              <p class="eyebrow">ANALYSIS</p>
+              <h3>지식 정리 백그라운드 작업</h3>
+            </div>
+            <span class="pill subtle">${esc(`${formatNumber(derivedDocCount)}개`)}</span>
+          </div>
+          <p class="panel-copy knowledge-section-copy">문서 전체 또는 선택 문서를 하나씩 읽어 요약, 태그, 엔티티, 중복 후보를 정리합니다.</p>
+          <label class="field knowledge-body-field">
+            <span>정리 목표</span>
+            <textarea id="knowledgeAnalysisGoal" rows="4" placeholder="비워 두면 기본 목표로 전체 KB를 정리합니다.">${esc(state.analysisGoal)}</textarea>
+          </label>
+          <div class="toolbar wrap">
+            <button type="button" data-doc-analysis-run="all">전체 정리 시작</button>
+            <button type="button" class="secondary" data-doc-analysis-run="selected" ${selected ? '' : 'disabled'}>선택 문서 정리</button>
+            ${
+              latestAnalysis?.job_id
+                ? `<button type="button" class="secondary" data-doc-analysis-apply="${escAttr(latestAnalysis.job_id)}">writeback 다시 적용</button>`
+                : ''
+            }
+          </div>
+          <span class="notice ${analysisNotice.tone}">${esc(analysisNotice.text)}</span>
+          ${
+            latestAnalysis
+              ? `
+                <details class="details-block">
+                  <summary>마지막 정리 결과</summary>
+                  <div class="field-grid two">
+                    <article class="knowledge-fact">
+                      <span>Job</span>
+                      <strong>${esc(latestAnalysis.job_id || '-')}</strong>
+                    </article>
+                    <article class="knowledge-fact">
+                      <span>Analyzed</span>
+                      <strong>${esc(`${formatNumber(latestAnalysis?.stats?.read_count || 0)} / ${formatNumber(latestAnalysis?.stats?.source_count || 0)}`)}</strong>
+                    </article>
+                    <article class="knowledge-fact">
+                      <span>Duplicates</span>
+                      <strong>${esc(formatNumber((latestAnalysis?.duplicates || []).length))}</strong>
+                    </article>
+                    <article class="knowledge-fact">
+                      <span>Updated</span>
+                      <strong>${esc(safeDateLabel(latestAnalysis.completed_at))}</strong>
+                    </article>
+                  </div>
+                  ${
+                    latestSummary
+                      ? `<p class="panel-copy knowledge-section-copy">${esc(latestSummary)}</p>`
+                      : '<p class="empty-note">전역 요약이 아직 없습니다.</p>'
+                  }
+                  <div class="toolbar wrap">${renderValuePills(latestAnalysis?.summary?.top_tags || [])}</div>
+                </details>
+              `
+              : ''
+          }
+        </section>
+
         <section class="knowledge-rail-panel">
           <div class="panel-head compact knowledge-section-head">
             <div>
@@ -2037,6 +2294,53 @@ function renderKnowledgeWorkbench() {
               <span>${selected.content_editable ? '문서 본문' : '문서 미리보기'}</span>
               <textarea id="docDetailContent" rows="16" ${selected.content_editable ? '' : 'readonly'}>${esc(selected.content || '')}</textarea>
             </label>
+            <section class="knowledge-rail-panel">
+              <div class="panel-head compact knowledge-section-head">
+                <div>
+                  <p class="eyebrow">AUTO ANALYSIS</p>
+                  <h3>자동 정리 결과</h3>
+                </div>
+                <span class="pill subtle">${esc(selected.analysis_confidence ? formatPercent(Number(selected.analysis_confidence) * 100) : 'n/a')}</span>
+              </div>
+              ${
+                selected.analysis_summary
+                  ? `
+                    <p class="panel-copy knowledge-section-copy">${esc(selected.analysis_summary)}</p>
+                    <div class="knowledge-fact-strip">
+                      <article class="knowledge-fact">
+                        <span>Updated</span>
+                        <strong>${esc(safeDateLabel(selected.analysis_updated_at))}</strong>
+                      </article>
+                      <article class="knowledge-fact">
+                        <span>Job</span>
+                        <strong>${esc(selected.analysis_job_id || '-')}</strong>
+                      </article>
+                      <article class="knowledge-fact">
+                        <span>Duplicate</span>
+                        <strong>${esc(selected.duplicate_cluster_id ? `${selected.duplicate_cluster_id} (${selected.duplicate_cluster_size || 0})` : 'none')}</strong>
+                      </article>
+                    </div>
+                    <label class="field">
+                      <span>분석 태그</span>
+                      <div class="toolbar wrap">${renderValuePills(selected.analysis_tags || [])}</div>
+                    </label>
+                    <label class="field">
+                      <span>주제</span>
+                      <div class="toolbar wrap">${renderValuePills(selected.analysis_topics || [])}</div>
+                    </label>
+                    <label class="field">
+                      <span>엔티티</span>
+                      <div class="toolbar wrap">${renderValuePills(selected.analysis_entities || [])}</div>
+                    </label>
+                  `
+                  : `
+                    <p class="empty-note">이 문서에는 아직 자동 정리 결과가 없습니다.</p>
+                    <div class="toolbar wrap">
+                      <button type="button" class="secondary" data-doc-analysis-run="selected">선택 문서 정리</button>
+                    </div>
+                  `
+              }
+            </section>
             <div class="toolbar wrap knowledge-detail-actions">
               <button type="button" data-doc-save="${escAttr(selected.source_uri)}">저장</button>
               ${
@@ -2575,6 +2879,11 @@ function renderJobs() {
     .map((job) => {
       const status = String(job.status || 'queued');
       const tone = jobTone(status);
+      const phase = String(job.phase || '').trim();
+      const progressText = formatJobProgress(job.progress);
+      const statsText = summarizeJobStats(job.stats);
+      const lastTrace = job.meta?.last_trace && typeof job.meta.last_trace === 'object' ? job.meta.last_trace : null;
+      const currentSource = String(job.meta?.current_source_uri || lastTrace?.source_uri || '').trim();
       const summary = Object.entries(job.payload || {})
         .map(([key, value]) => `${key}=${value}`)
         .join(' · ');
@@ -2589,6 +2898,18 @@ function renderJobs() {
             <span class="pill ${tone}">${esc(status)}</span>
           </div>
           <div class="job-meta">${esc(formatTime(job.created_at))} · ${esc(summary || 'payload 없음')}</div>
+          ${
+            phase || progressText
+              ? `<div class="job-meta">${esc([phase ? `phase=${phase}` : '', progressText].filter(Boolean).join(' · '))}</div>`
+              : ''
+          }
+          ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
+          ${currentSource ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
+          ${
+            String(job.kind || '') === 'knowledge_analyze' && job.result?.summary?.global_summary
+              ? `<div class="job-meta">${esc(job.result.summary.global_summary)}</div>`
+              : ''
+          }
           ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
           ${job.result ? `<details class="details-block"><summary>결과</summary><pre>${esc(JSON.stringify(job.result, null, 2))}</pre></details>` : ''}
           ${Array.isArray(job.history) && job.history.length > 0 ? `<details class="details-block"><summary>상태 이력</summary><pre>${esc(JSON.stringify(job.history, null, 2))}</pre></details>` : ''}
@@ -2641,6 +2962,18 @@ function syncConfigForm() {
   setValue('adminQueryExpansionProvider', cfg.rag?.queryExpansionProvider || 'openai_compatible');
   setValue('adminQueryExpansionModel', cfg.rag?.queryExpansionModel || '');
   setValue('adminQueryExpansionFallbackPolicy', cfg.rag?.queryExpansionFallbackPolicy || 'fallback_to_heuristic');
+  setChecked('adminAgenticAnalysisEnabled', cfg.rag?.agenticAnalysisEnabled ?? true);
+  setValue('adminAgenticAnalysisMode', cfg.rag?.agenticAnalysisMode || 'manual_only');
+  setValue('adminAgenticAnalysisModel', cfg.rag?.agenticAnalysisModel || '');
+  setValue('adminAgenticAnalysisMaxSteps', cfg.rag?.agenticAnalysisMaxSteps || 6);
+  setValue('adminAgenticAnalysisMaxSources', cfg.rag?.agenticAnalysisMaxSources || 40);
+  setValue('adminAgenticAnalysisParallelReads', cfg.rag?.agenticAnalysisParallelReads || 4);
+  setValue('adminAgenticAnalysisMaxFollowups', cfg.rag?.agenticAnalysisMaxFollowups || 2);
+  setValue('adminAgenticAnalysisWritebackMode', cfg.rag?.agenticAnalysisWritebackMode || 'both');
+  setChecked('adminAgenticAnalysisEnableGlobalSummary', cfg.rag?.agenticAnalysisEnableGlobalSummary ?? true);
+  setChecked('adminAgenticAnalysisEnableDedup', cfg.rag?.agenticAnalysisEnableDedup ?? true);
+  setChecked('adminAgenticAnalysisEnableEntities', cfg.rag?.agenticAnalysisEnableEntities ?? true);
+  setChecked('adminAgenticAnalysisEnableTopics', cfg.rag?.agenticAnalysisEnableTopics ?? true);
 
   setValue('adminDocStoreMode', cfg.docIngest?.docStoreMode || 'lancedb_required');
   setValue('adminUrlMaxBytes', cfg.docIngest?.urlMaxBytes || 20 * 1024 * 1024);
@@ -2693,6 +3026,18 @@ function readConfigForm() {
   cfg.rag.queryExpansionProvider = document.getElementById('adminQueryExpansionProvider').value.trim() || 'openai_compatible';
   cfg.rag.queryExpansionModel = document.getElementById('adminQueryExpansionModel').value.trim();
   cfg.rag.queryExpansionFallbackPolicy = document.getElementById('adminQueryExpansionFallbackPolicy').value.trim() || 'fallback_to_heuristic';
+  cfg.rag.agenticAnalysisEnabled = Boolean(document.getElementById('adminAgenticAnalysisEnabled').checked);
+  cfg.rag.agenticAnalysisMode = document.getElementById('adminAgenticAnalysisMode').value.trim() || 'manual_only';
+  cfg.rag.agenticAnalysisModel = document.getElementById('adminAgenticAnalysisModel').value.trim();
+  cfg.rag.agenticAnalysisMaxSteps = ensurePositiveInt(document.getElementById('adminAgenticAnalysisMaxSteps').value, 'Analysis Max Steps', 6);
+  cfg.rag.agenticAnalysisMaxSources = ensurePositiveInt(document.getElementById('adminAgenticAnalysisMaxSources').value, 'Analysis Max Sources', 40);
+  cfg.rag.agenticAnalysisParallelReads = ensurePositiveInt(document.getElementById('adminAgenticAnalysisParallelReads').value, 'Analysis Parallel Reads', 4);
+  cfg.rag.agenticAnalysisMaxFollowups = ensurePositiveInt(document.getElementById('adminAgenticAnalysisMaxFollowups').value, 'Analysis Max Followups', 2, 0);
+  cfg.rag.agenticAnalysisWritebackMode = document.getElementById('adminAgenticAnalysisWritebackMode').value.trim() || 'both';
+  cfg.rag.agenticAnalysisEnableGlobalSummary = Boolean(document.getElementById('adminAgenticAnalysisEnableGlobalSummary').checked);
+  cfg.rag.agenticAnalysisEnableDedup = Boolean(document.getElementById('adminAgenticAnalysisEnableDedup').checked);
+  cfg.rag.agenticAnalysisEnableEntities = Boolean(document.getElementById('adminAgenticAnalysisEnableEntities').checked);
+  cfg.rag.agenticAnalysisEnableTopics = Boolean(document.getElementById('adminAgenticAnalysisEnableTopics').checked);
 
   cfg.docIngest.docStoreMode = document.getElementById('adminDocStoreMode').value;
   cfg.docIngest.urlMaxBytes = ensurePositiveInt(document.getElementById('adminUrlMaxBytes').value, 'URL Max Bytes', 20 * 1024 * 1024);
@@ -2840,13 +3185,79 @@ async function refreshStatus() {
   renderAdminOverview();
 }
 
-async function refreshKbStats() {
-  const [stats, docSources, manualCodeEntries, indexedRepos] = await Promise.all([
+async function refreshAnalysisCatalog() {
+  if (typeof window.appApi.listAnalysisResults !== 'function') {
+    state.analysisResults = [];
+    return [];
+  }
+  const rows = await window.appApi.listAnalysisResults({ kbId: 'default' });
+  state.analysisResults = Array.isArray(rows) ? rows : [];
+  return state.analysisResults;
+}
+
+async function refreshActiveAnalysisResult(preferredJobId = '') {
+  const latestCompleted = latestCompletedAnalysisJob();
+  const candidateJobId =
+    String(preferredJobId || latestCompleted?.job_id || state.analysisResults?.[0]?.job_id || '').trim();
+  if (!candidateJobId) {
+    if (!activeAnalysisJob()) {
+      state.activeAnalysisResult = null;
+    }
+    return state.activeAnalysisResult;
+  }
+  if (String(state.activeAnalysisResult?.job_id || '') === candidateJobId) {
+    return state.activeAnalysisResult;
+  }
+  if (typeof window.appApi.getAnalysisResult === 'function') {
+    try {
+      state.activeAnalysisResult = await window.appApi.getAnalysisResult({ jobId: candidateJobId });
+      return state.activeAnalysisResult;
+    } catch {
+      // Fall through to cached in-memory job result below.
+    }
+  }
+  if (latestCompleted?.job_id === candidateJobId && latestCompleted.result && typeof latestCompleted.result === 'object') {
+    state.activeAnalysisResult = latestCompleted.result;
+  }
+  return state.activeAnalysisResult;
+}
+
+async function syncAnalysisState(options = {}) {
+  const activeJob = activeAnalysisJob();
+  const latestCompleted = latestCompletedAnalysisJob();
+  state.activeAnalysisJobId = String(
+    activeJob?.job_id || latestCompleted?.job_id || state.activeAnalysisJobId || state.analysisResults?.[0]?.job_id || ''
+  ).trim();
+
+  if (options.refreshCatalog) {
+    await refreshAnalysisCatalog();
+  }
+  const result = await refreshActiveAnalysisResult(options.preferredJobId || latestCompleted?.job_id || '');
+  const completedJobId = String(latestCompleted?.job_id || '').trim();
+  if (
+    completedJobId &&
+    String(result?.job_id || '').trim() === completedJobId &&
+    completedJobId !== String(state.lastAppliedAnalysisJobId || '').trim()
+  ) {
+    state.lastAppliedAnalysisJobId = completedJobId;
+    await refreshAnalysisCatalog();
+    await refreshKbStats({ skipAnalysisCatalog: true });
+  }
+  renderKnowledgeSummary();
+  renderKnowledgeWorkbench();
+}
+
+async function refreshKbStats(options = {}) {
+  const tasks = [
     window.appApi.kbStats(),
     window.appApi.listDocSources({ kbId: 'default' }),
     window.appApi.listManualCodeEntries({ codeKbId: 'default' }),
     window.appApi.listIndexedRepos({ codeKbId: 'default' })
-  ]);
+  ];
+  if (!options.skipAnalysisCatalog) {
+    tasks.push(refreshAnalysisCatalog());
+  }
+  const [stats, docSources, manualCodeEntries, indexedRepos] = await Promise.all(tasks);
   state.kbStats = stats;
   state.docSources = Array.isArray(docSources) ? docSources : [];
   state.manualCodeEntries = Array.isArray(manualCodeEntries) ? manualCodeEntries : [];
@@ -2899,6 +3310,7 @@ async function refreshJobs() {
   const cancelEl = document.getElementById('cancelJobId');
   if (cancelEl && active?.job_id) cancelEl.value = active.job_id;
   setValue('jobFilter', state.jobFilter);
+  await syncAnalysisState();
   renderJobs();
   renderOpsSummary();
   setInfo('jobsRaw', state.jobs);
@@ -3058,6 +3470,33 @@ async function runIngestAction(fn, options = {}) {
   }
 }
 
+async function startKnowledgeAnalysis(scope, sourceUris = []) {
+  try {
+    const payload = {
+      kbId: 'default',
+      scope,
+      sourceUris,
+      goal: String(state.analysisGoal || '').trim(),
+      writebackMode: String(currentConfig()?.rag?.agenticAnalysisWritebackMode || 'both')
+    };
+    const out = await window.appApi.startKnowledgeAnalysisJob(payload);
+    state.activeAnalysisJobId = String(out?.job_id || '').trim();
+    setInfo('ingestResult', out);
+    showIngestNotice(
+      state.activeAnalysisJobId
+        ? `지식 정리 작업을 시작했습니다. job=${state.activeAnalysisJobId}`
+        : '지식 정리 작업을 시작했습니다.',
+      'good'
+    );
+    await Promise.all([refreshJobs(), refreshAnalysisCatalog()]);
+    renderKnowledgeSummary();
+    renderKnowledgeWorkbench();
+  } catch (err) {
+    showIngestNotice(`오류: ${err.message}`, 'danger');
+    setInfo('ingestResult', `오류: ${err.message}`);
+  }
+}
+
 async function saveAdminConfig() {
   try {
     const config = readConfigForm();
@@ -3182,6 +3621,10 @@ function bindEvents() {
 
   const knowledgeView = document.getElementById('view-knowledge');
   knowledgeView.addEventListener('input', (event) => {
+    if (event.target.id === 'knowledgeAnalysisGoal') {
+      state.analysisGoal = event.target.value || '';
+      return;
+    }
     if (event.target.id === 'knowledgeDocSearch') {
       state.knowledgeDocSearch = event.target.value || '';
       renderKnowledgeWorkbench();
@@ -3222,6 +3665,25 @@ function bindEvents() {
       state.knowledgeTab = tabButton.dataset.knowledgeTab || 'docs';
       renderKnowledgeWorkbench();
       renderKnowledgeModal();
+      return;
+    }
+
+    const analysisRunButton = event.target.closest('[data-doc-analysis-run]');
+    if (analysisRunButton) {
+      const scope = analysisRunButton.dataset.docAnalysisRun || 'all';
+      const selectedSourceUri = String(selectedDocSource()?.source_uri || '').trim();
+      if (scope === 'selected' && !selectedSourceUri) {
+        showIngestNotice('먼저 문서를 선택하세요.', 'warning');
+        return;
+      }
+      startKnowledgeAnalysis(scope, scope === 'selected' ? [selectedSourceUri] : []);
+      return;
+    }
+
+    const analysisApplyButton = event.target.closest('[data-doc-analysis-apply]');
+    if (analysisApplyButton) {
+      const jobId = analysisApplyButton.dataset.docAnalysisApply || '';
+      runIngestAction(async () => window.appApi.applyAnalysisWriteback({ kbId: 'default', jobId }));
       return;
     }
 
@@ -3517,6 +3979,8 @@ function bindEvents() {
     'adminRagEnabledDefault',
     'adminDocTopKDefault',
     'adminCodeTopKDefault',
+    'adminAgenticAnalysisEnabled',
+    'adminAgenticAnalysisMode',
     'adminDocStoreMode',
     'adminLogLevel'
   ].forEach((id) => {

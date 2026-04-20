@@ -16,6 +16,9 @@ const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./confi
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
+const { applyStoredAnalysisWriteback } = require('./analysisWriter');
+const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const {
   listDocSources,
   updateDocSource,
@@ -128,6 +131,10 @@ function startCodeIndexWorker(jobData, onMessage, onError, onExit) {
 
 function startDocIngestWorker(jobData, onMessage, onError, onExit) {
   return startWorker('docIngestWorker.js', jobData, onMessage, onError, onExit);
+}
+
+function startAnalysisWorker(jobData, onMessage, onError, onExit) {
+  return startWorker('analysisWorker.js', jobData, onMessage, onError, onExit);
 }
 
 function runWorkerOnce(startFn, jobData, errorCode, workerErrorFallback, exitFallback) {
@@ -1102,6 +1109,164 @@ function registerIpc({
     );
     activeWorkerByJobId.set(jobId, worker);
     return { job_id: jobId };
+  });
+
+  ipcMain.handle('job:start-knowledge-analysis', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const scope = asString(p, 'scope', 'all', 32).trim() || 'all';
+    const sourceUris = asStringArray(p, 'sourceUris', 500, 4096) || [];
+    const goal = asString(p, 'goal', '', 4096).trim();
+    const writebackMode = asString(
+      p,
+      'writebackMode',
+      String(config.rag?.agenticAnalysisWritebackMode || 'both'),
+      64
+    ).trim();
+    if (!new Set(['all', 'selected']).has(scope)) throw new Error(`invalid_payload:scope`);
+    if (scope === 'selected' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
+
+    const jobId = jobs.startJob('knowledge_analyze', {
+      kbId,
+      scope,
+      sourceUris: sourceUris.length,
+      goal,
+      writebackMode
+    });
+    jobs.setStatus(jobId, 'running', '', {
+      phase: 'queued',
+      progress: { current: 0, total: 0, unit: 'sources' },
+      stats: { source_count: 0, read_groups: 0, followups: 0 }
+    });
+
+    let finalized = false;
+    const finalize = (status, error = '', extras = null) => {
+      if (finalized) return;
+      finalized = true;
+      jobs.setStatus(jobId, status, error, extras);
+      activeWorkerByJobId.delete(jobId);
+    };
+
+    const worker = startAnalysisWorker(
+      {
+        dataRoot,
+        kbId,
+        scope,
+        sourceUris,
+        goal,
+        writebackMode,
+        docStoreMode: config.docIngest.docStoreMode,
+        ragConfig: config.rag,
+        upstreamConfig: ragWorkerUpstreamConfig,
+        jobId
+      },
+      (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'status') {
+          jobs.updateJob(jobId, {
+            status: String(msg.status || 'running'),
+            phase: String(msg.phase || ''),
+            progress: msg.progress && typeof msg.progress === 'object' ? msg.progress : null,
+            stats: msg.stats && typeof msg.stats === 'object' ? msg.stats : null,
+            meta: msg.meta && typeof msg.meta === 'object' ? msg.meta : null
+          });
+          return;
+        }
+        if (msg.type === 'trace') {
+          const trace = msg.row && typeof msg.row === 'object' ? msg.row : null;
+          if (!trace) return;
+          jobs.updateJob(jobId, {
+            meta: {
+              ...(jobs.getJob(jobId)?.meta || {}),
+              last_trace: trace
+            }
+          });
+          return;
+        }
+        if (msg.type === 'result') {
+          jobs.setResult(jobId, msg.result || null);
+          finalize('completed', '', {
+            phase: 'completed',
+            progress: {
+              current: Number(msg.result?.stats?.read_count || 0),
+              total: Number(msg.result?.stats?.source_count || 0),
+              unit: 'sources'
+            },
+            stats: msg.result?.stats || null
+          });
+          return;
+        }
+        if (msg.type === 'error') {
+          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+            finalize('canceled', '', {
+              phase: 'canceled'
+            });
+            return;
+          }
+          const e = normalizeError(msg.error, 'analysis_worker_failed');
+          finalize('failed', `${e.code}:${e.message}`, {
+            phase: 'failed'
+          });
+        }
+      },
+      (err) => {
+        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+          finalize('canceled', '', { phase: 'canceled' });
+          return;
+        }
+        finalize('failed', err && err.message ? err.message : 'analysis_worker_error', {
+          phase: 'failed'
+        });
+      },
+      () => {
+        if (jobs.isCancelRequested(jobId)) {
+          finalize('canceled', '', { phase: 'canceled' });
+        } else if (!finalized) {
+          finalize('failed', 'analysis_worker_exited_without_result', { phase: 'failed' });
+        }
+      }
+    );
+    activeWorkerByJobId.set(jobId, worker);
+    return { job_id: jobId };
+  });
+
+  ipcMain.handle('job:get-analysis-result', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readAnalysisResult(dataRoot, jobId);
+  });
+
+  ipcMain.handle('knowledge:list-analysis-results', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    return listDerivedAnalysisDocs(dataRoot, kbId);
+  });
+
+  ipcMain.handle('knowledge:get-analysis-trace', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readAnalysisTrace(dataRoot, jobId);
+  });
+
+  ipcMain.handle('knowledge:apply-analysis-writeback', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    const writebackMode = asString(
+      p,
+      'writebackMode',
+      String(config.rag?.agenticAnalysisWritebackMode || 'both'),
+      64
+    ).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return applyStoredAnalysisWriteback({
+      dataRoot,
+      kbId,
+      jobId,
+      writebackMode
+    });
   });
 
   ipcMain.handle('job:get', async (_event, payload) => {

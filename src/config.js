@@ -127,6 +127,11 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.sparseCandidateMin, 'rag.sparseCandidateMin');
   assertPositiveNumber(config.rag.sparseCandidateMax, 'rag.sparseCandidateMax');
   assertNonNegativeInteger(config.rag.queryExpansionMaxQueries, 'rag.queryExpansionMaxQueries');
+  assertPositiveNumber(config.rag.agenticAnalysisMaxSteps, 'rag.agenticAnalysisMaxSteps');
+  assertPositiveNumber(config.rag.agenticAnalysisMaxSources, 'rag.agenticAnalysisMaxSources');
+  assertPositiveNumber(config.rag.agenticAnalysisParallelReads, 'rag.agenticAnalysisParallelReads');
+  assertNonNegativeInteger(config.rag.agenticAnalysisMaxFollowups, 'rag.agenticAnalysisMaxFollowups');
+  assertPositiveNumber(config.rag.agenticAnalysisSchemaVersion, 'rag.agenticAnalysisSchemaVersion');
   assertPositiveNumber(config.docIngest.urlMaxBytes, 'docIngest.urlMaxBytes');
   assertPositiveNumber(config.docIngest.redirectLimit, 'docIngest.redirectLimit');
   assertPositiveNumber(config.docIngest.connectTimeoutMs, 'docIngest.connectTimeoutMs');
@@ -160,6 +165,15 @@ function validateRuntimeConfig(config) {
   }
   if (!new Set(['strict', 'fallback_to_heuristic']).has(String(config.rag.queryExpansionFallbackPolicy || ''))) {
     throw new Error('invalid_config: rag.queryExpansionFallbackPolicy must be strict|fallback_to_heuristic');
+  }
+  if (!new Set(['off', 'manual_only', 'auto']).has(String(config.rag.agenticAnalysisMode || ''))) {
+    throw new Error('invalid_config: rag.agenticAnalysisMode must be off|manual_only|auto');
+  }
+  if (!new Set(['metadata', 'derived_doc', 'both']).has(String(config.rag.agenticAnalysisWritebackMode || ''))) {
+    throw new Error('invalid_config: rag.agenticAnalysisWritebackMode must be metadata|derived_doc|both');
+  }
+  if (config.rag.agenticAnalysisParallelReads > config.rag.agenticAnalysisMaxSources) {
+    throw new Error('invalid_config: rag.agenticAnalysisParallelReads exceeds rag.agenticAnalysisMaxSources');
   }
 
   if (typeof config.upstream.profileId !== 'string' || config.upstream.profileId.trim() === '') {

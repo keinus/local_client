@@ -81,6 +81,46 @@ function resolveTopK(ragMetadata, defaults) {
   };
 }
 
+function compactLogField(value, maxChars = 96) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!text) return '-';
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
+function collectRetrievalWarnings(hits) {
+  return [...new Set((Array.isArray(hits) ? hits : []).map((hit) => String(hit?.retrieval_warning || '').trim()).filter(Boolean))];
+}
+
+function summarizeRagHit(kind, hits) {
+  const rows = Array.isArray(hits) ? hits : [];
+  if (!rows.length) {
+    return `${kind}_hits=0`;
+  }
+
+  const top = rows[0] || {};
+  const warnings = collectRetrievalWarnings(rows);
+  const denseBackend = String(top?.dense_backend || '-');
+  const sparseBackend = String(top?.sparse_backend || '-');
+  const topRef =
+    kind === 'doc'
+      ? compactLogField(top?.title || top?.source_uri || top?.matched_child_id || '')
+      : compactLogField(top?.repo_rel_path || top?.path || '');
+  const topScore = Number(top?.rerank_score ?? top?.score ?? 0);
+  const topClass = compactLogField(top?.query_class || '', 24);
+  const expansionProvider = compactLogField(top?.query_expansion_effective_provider || top?.query_expansion_provider || '', 24);
+  return [
+    `${kind}_hits=${rows.length}`,
+    `${kind}_backend=${denseBackend}+${sparseBackend}`,
+    `${kind}_degraded=${Boolean(rows.some((row) => row?.degraded_mode))}`,
+    `${kind}_warn=${compactLogField(warnings.join(','), 64)}`,
+    `${kind}_class=${topClass}`,
+    `${kind}_expand=${expansionProvider}`,
+    `${kind}_top=${topRef}`,
+    `${kind}_score=${topScore.toFixed(3)}`
+  ].join(' ');
+}
+
 function validateRequestBody(body) {
   if (!body || typeof body !== 'object') {
     return { ok: false, status: 400, message: 'Invalid JSON body', code: 'invalid_json' };
@@ -680,6 +720,9 @@ function startProviderServer(options) {
       onLog(
         `req_id=${reqId} rag=${ragEnabled} stream=${isStream} kb_id=${selectedKbId || '-'} code_kb_id=${selectedCodeKbId || '-'} doc_top_k=${safeDocTopK} code_top_k=${safeCodeTopK}`
       );
+      if (ragEnabled) {
+        onLog(`req_id=${reqId} rag_result ${summarizeRagHit('doc', docHits)} ${summarizeRagHit('code', codeHits)}`);
+      }
 
       if (upstreamBaseUrl) {
         const controller = new AbortController();

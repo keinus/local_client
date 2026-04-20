@@ -66,11 +66,23 @@ async function main() {
   assert(path.basename(symbolHits[0].path) === 'auth.js', `expected auth.js top hit got ${symbolHits[0].path}`);
   assert(symbolHits[0].sparse_backend === 'sqlite', `expected sparse_backend=sqlite got ${symbolHits[0].sparse_backend}`);
   assert(symbolHits[0].degraded_mode === false, 'code hybrid retrieval should not be degraded');
+  assert(symbolHits[0].dense_rank != null, 'expected fused dense rank on top symbol hit');
+  assert(symbolHits[0].sparse_rank != null, 'expected fused sparse rank on top symbol hit');
+  assert(
+    new Set(symbolHits.map((hit) => `${hit.path}:${hit.start_line}-${hit.end_line}`)).size === symbolHits.length,
+    'code hybrid retrieval should not duplicate identical chunks'
+  );
 
   const pathHits = await getCodeHits(dataRoot, 'default', 'auth-cache.js', 3, { requireHybrid: true, ragConfig });
   assert(Array.isArray(pathHits) && pathHits.length > 0, 'code path retrieval returned no hits');
   assert(path.basename(pathHits[0].path) === 'auth-cache.js', `expected auth-cache.js top hit got ${pathHits[0].path}`);
   assert(Array.isArray(pathHits[0].matched_path_tokens), 'expected matched_path_tokens metadata');
+  assert(pathHits[0].dense_rank != null, 'expected fused dense rank on top path hit');
+  assert(pathHits[0].sparse_rank != null, 'expected fused sparse rank on top path hit');
+  assert(
+    new Set(pathHits.map((hit) => `${hit.path}:${hit.start_line}-${hit.end_line}`)).size === pathHits.length,
+    'code path retrieval should not duplicate identical chunks'
+  );
 
   console.log(
     JSON.stringify({

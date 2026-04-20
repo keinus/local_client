@@ -151,13 +151,14 @@ function normalizeDocJsonRow(row, fallbackChunkId = '') {
 
 function normalizeCodeJsonRow(row, fallbackId = '') {
   const pathText = String(row?.path || '');
+  const relPathText = String(row?.repo_rel_path || '');
   const startLine = Number(row?.start_line || 1);
   const endLine = Number(row?.end_line || startLine);
-  const candidateId = fallbackId || `${pathText}:${startLine}-${endLine}`;
+  const candidateId = fallbackId || `${pathText || relPathText}:${startLine}-${endLine}`;
   return {
     candidate_id: candidateId,
     path: pathText,
-    repo_rel_path: String(row?.repo_rel_path || ''),
+    repo_rel_path: relPathText,
     start_line: startLine,
     end_line: endLine,
     language: String(row?.language || 'text'),
@@ -593,7 +594,10 @@ async function getDocHits(dataRoot, kbId, query, topK, options = {}) {
 function buildCodeDenseCandidates(rows, queryVector, topK, providerModelId = '') {
   return rows
     .map((row, index) => {
-      const normalized = normalizeCodeJsonRow(row, `code:${index}`);
+      const normalized = normalizeCodeJsonRow(
+        row,
+        String(row?.path || row?.repo_rel_path || '').trim() ? '' : `code:${index}`
+      );
       if (!Array.isArray(normalized.vector) || normalized.vector.length !== queryVector.length) return null;
       if (providerModelId && normalized.embedding_model_id && normalized.embedding_model_id !== providerModelId) return null;
       return {
@@ -612,7 +616,10 @@ function buildCodeFallbackSparse(rows, query, topK) {
   const queryFingerprint = buildSearchFingerprint(query, { maxTokens: 48, dropStopwords: true });
   return rows
     .map((row, index) => {
-      const item = normalizeCodeJsonRow(row, `code:${index}`);
+      const item = normalizeCodeJsonRow(
+        row,
+        String(row?.path || row?.repo_rel_path || '').trim() ? '' : `code:${index}`
+      );
       const pathStats = scoreTextQuery(`${item.path}\n${item.repo_rel_path}`, queryFingerprint, { tokenWeight: 2.5, exactWeight: 1.2, ngramWeight: 0.06 });
       const symbolStats = scoreTextQuery(item.symbols, queryFingerprint, { tokenWeight: 6.8, exactWeight: 1.6, ngramWeight: 0.08 });
       const snippetStats = scoreTextQuery(item.snippet, queryFingerprint, { tokenWeight: 1.4, exactWeight: 1.0, ngramWeight: 0.04 });

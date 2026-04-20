@@ -376,6 +376,18 @@ npm run dist:linux
 - `rag.queryExpansionFallbackPolicy` (`strict|fallback_to_heuristic`)
 - `rag.queryExpansionMaxQueries` (default `2`)
 - `rag.hydeEnabled` (default `true`)
+- `rag.agenticAnalysisEnabled` (default `true`)
+- `rag.agenticAnalysisMode` (`off|manual_only|auto`, default `manual_only`)
+- `rag.agenticAnalysisModel` (default `""`, 비우면 upstream 기본 모델 사용)
+- `rag.agenticAnalysisMaxSteps` (default `6`)
+- `rag.agenticAnalysisMaxSources` (default `40`)
+- `rag.agenticAnalysisParallelReads` (default `4`)
+- `rag.agenticAnalysisMaxFollowups` (default `2`)
+- `rag.agenticAnalysisWritebackMode` (`metadata|derived_doc|both`, default `both`)
+- `rag.agenticAnalysisEnableGlobalSummary` (default `true`)
+- `rag.agenticAnalysisEnableDedup` (default `true`)
+- `rag.agenticAnalysisEnableEntities` (default `true`)
+- `rag.agenticAnalysisEnableTopics` (default `true`)
 - `rag.denseCandidateMin` / `rag.denseCandidateMax` (default `50` / `100`)
 - `rag.sparseCandidateMin` / `rag.sparseCandidateMax` (default `50` / `100`)
 - `docIngest.docStoreMode` (`lancedb_required|lancedb_prefer|json_only`)
@@ -386,6 +398,12 @@ npm run dist:linux
 - `file`/`url` 문서: 원본에서 다시 수집
 - manual code: 스니펫 재임베드
 - indexed repo: 레포 재인덱싱
+
+지식 정리 백그라운드 분석:
+- Knowledge 화면 문서 탭에서 전체 KB 또는 선택 문서를 대상으로 분석 job을 시작할 수 있습니다.
+- 분석은 source 단위로 읽으면서 요약, 태그, 엔티티, 주제, 중복 후보를 생성합니다.
+- 결과는 `data/analysis/<job_id>/` 아래 `plan.json`, `trace.jsonl`, `evidence.jsonl`, `result.json`으로 저장됩니다.
+- writeback이 켜져 있으면 문서 metadata와 derived docs(`analysis://global-summary/<job_id>`, `analysis://duplicates/<job_id>`)에도 반영됩니다.
 
 ## API 요약
 

@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "main.js",
@@ -36,11 +36,13 @@
     "smoke:upstream-adapters": "node scripts/smoke-upstream-adapters.js",
     "smoke:worker-cancel": "node scripts/smoke-worker-cancel.js",
     "smoke:knowledge-manage": "node scripts/smoke-knowledge-manage.js",
+    "smoke:knowledge-analysis": "node scripts/smoke-knowledge-analysis.js",
     "smoke:rag-benchmark": "node scripts/smoke-rag-benchmark.js",
     "smoke:rag-fallbacks": "node scripts/smoke-rag-fallbacks.js",
     "smoke:rag-controls": "node scripts/smoke-rag-controls.js",
     "smoke:all": "node scripts/smoke-all.js",
-    "read:provider-key": "node scripts/read-provider-key.js"
+    "read:provider-key": "node scripts/read-provider-key.js",
+    "debug:knowledge-analysis": "node scripts/debug-knowledge-analysis.js"
   },
   "devDependencies": {
     "electron": "^33.2.1",

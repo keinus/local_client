@@ -42,6 +42,12 @@ function main() {
   expectInvalid((c) => { c.docIngest.docStoreMode = 'lancedb'; }, 'docIngest.docStoreMode');
   expectInvalid((c) => { c.rag.contextDocsMaxChars = 20000; }, 'budgets exceed total');
   expectInvalid((c) => { c.upstream.profileId = ''; }, 'upstream.profileId');
+  expectInvalid((c) => { c.rag.agenticAnalysisMode = 'always'; }, 'rag.agenticAnalysisMode');
+  expectInvalid((c) => { c.rag.agenticAnalysisWritebackMode = 'inline'; }, 'rag.agenticAnalysisWritebackMode');
+  expectInvalid((c) => {
+    c.rag.agenticAnalysisMaxSources = 2;
+    c.rag.agenticAnalysisParallelReads = 3;
+  }, 'rag.agenticAnalysisParallelReads exceeds rag.agenticAnalysisMaxSources');
   console.log(JSON.stringify({ ok: true }));
 }
 

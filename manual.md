@@ -515,6 +515,10 @@ HTML URL이면 본문 텍스트를 추출해서 저장한다.
 - `Embedding Failure Policy`
 - `Reranker Provider / Model / Failure Policy`
 - `Query Expansion Mode / Provider / Model / Failure Policy`
+- `Knowledge Analysis Enabled / Mode / Model`
+- `Knowledge Analysis Max Steps / Max Sources / Parallel Reads / Max Follow-ups`
+- `Knowledge Analysis Writeback Mode`
+- `Knowledge Analysis Global Summary / Dedup / Entities / Topics`
 
 현재 기본값:
 
@@ -526,8 +530,17 @@ HTML URL이면 본문 텍스트를 추출해서 저장한다.
 - query expansion provider: `openai_compatible`
 - query expansion model: 비어 있으면 upstream 기본 모델 사용
 - reranker/query expansion은 기본적으로 실제 모델 경로를 먼저 시도하고, 실패 시 fallback 정책에 따라 heuristic으로 내려갈 수 있다.
+- knowledge analysis mode: `manual_only`
+- knowledge analysis writeback mode: `both`
 
 설정을 바꾼 뒤 기존 KB 항목과 embedding/contextualization 정보가 달라지면 Knowledge 화면에서 `reindex_required`로 표시된다.
+
+Knowledge 화면 문서 탭에서는 백그라운드 지식 정리 작업을 시작할 수 있다.
+
+- `전체 정리 시작`: 현재 문서 KB 전체를 대상으로 분석
+- `선택 문서 정리`: 선택한 문서만 대상으로 분석
+- 진행 상태는 Operations의 Jobs와 Knowledge 화면 상단 notice에서 확인
+- 완료되면 문서 detail에 자동 정리 결과가 표시되고 metadata/derived doc writeback이 적용된다.
 
 ### 5.5.4 문서 수집 정책
 

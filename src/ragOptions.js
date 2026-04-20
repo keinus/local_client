@@ -70,6 +70,19 @@ function defaultRagSettings() {
     queryExpansionModel: '',
     queryExpansionFallbackPolicy: 'fallback_to_heuristic',
     queryExpansionMaxQueries: 2,
+    agenticAnalysisEnabled: true,
+    agenticAnalysisMode: 'manual_only',
+    agenticAnalysisModel: '',
+    agenticAnalysisMaxSteps: 6,
+    agenticAnalysisMaxSources: 40,
+    agenticAnalysisParallelReads: 4,
+    agenticAnalysisMaxFollowups: 2,
+    agenticAnalysisWritebackMode: 'both',
+    agenticAnalysisEnableGlobalSummary: true,
+    agenticAnalysisEnableDedup: true,
+    agenticAnalysisEnableEntities: true,
+    agenticAnalysisEnableTopics: true,
+    agenticAnalysisSchemaVersion: 1,
     denseCandidateMin: 50,
     denseCandidateMax: 100,
     sparseCandidateMin: 50,
@@ -113,6 +126,43 @@ function normalizeRagSettings(raw = {}) {
     queryExpansionModel: clampString(merged.queryExpansionModel, defaults.queryExpansionModel),
     queryExpansionFallbackPolicy: clampString(merged.queryExpansionFallbackPolicy, defaults.queryExpansionFallbackPolicy),
     queryExpansionMaxQueries: clampInt(merged.queryExpansionMaxQueries, defaults.queryExpansionMaxQueries, 0, 5),
+    agenticAnalysisEnabled: clampBool(merged.agenticAnalysisEnabled, defaults.agenticAnalysisEnabled),
+    agenticAnalysisMode: clampString(merged.agenticAnalysisMode, defaults.agenticAnalysisMode),
+    agenticAnalysisModel: clampString(merged.agenticAnalysisModel, defaults.agenticAnalysisModel),
+    agenticAnalysisMaxSteps: clampInt(merged.agenticAnalysisMaxSteps, defaults.agenticAnalysisMaxSteps, 1, 50),
+    agenticAnalysisMaxSources: clampInt(merged.agenticAnalysisMaxSources, defaults.agenticAnalysisMaxSources, 1, 500),
+    agenticAnalysisParallelReads: clampInt(
+      merged.agenticAnalysisParallelReads,
+      defaults.agenticAnalysisParallelReads,
+      1,
+      20
+    ),
+    agenticAnalysisMaxFollowups: clampInt(
+      merged.agenticAnalysisMaxFollowups,
+      defaults.agenticAnalysisMaxFollowups,
+      0,
+      20
+    ),
+    agenticAnalysisWritebackMode: clampString(
+      merged.agenticAnalysisWritebackMode,
+      defaults.agenticAnalysisWritebackMode
+    ),
+    agenticAnalysisEnableGlobalSummary: clampBool(
+      merged.agenticAnalysisEnableGlobalSummary,
+      defaults.agenticAnalysisEnableGlobalSummary
+    ),
+    agenticAnalysisEnableDedup: clampBool(merged.agenticAnalysisEnableDedup, defaults.agenticAnalysisEnableDedup),
+    agenticAnalysisEnableEntities: clampBool(
+      merged.agenticAnalysisEnableEntities,
+      defaults.agenticAnalysisEnableEntities
+    ),
+    agenticAnalysisEnableTopics: clampBool(merged.agenticAnalysisEnableTopics, defaults.agenticAnalysisEnableTopics),
+    agenticAnalysisSchemaVersion: clampInt(
+      merged.agenticAnalysisSchemaVersion,
+      defaults.agenticAnalysisSchemaVersion,
+      1,
+      100
+    ),
     denseCandidateMin: clampInt(merged.denseCandidateMin, defaults.denseCandidateMin, 5, 500),
     denseCandidateMax: clampInt(merged.denseCandidateMax, defaults.denseCandidateMax, 5, 500),
     sparseCandidateMin: clampInt(merged.sparseCandidateMin, defaults.sparseCandidateMin, 5, 500),
@@ -177,6 +227,28 @@ function resolveQueryExpansionRuntime(ragConfig = {}, upstreamConfig = {}) {
   };
 }
 
+function resolveAgenticAnalysisRuntime(ragConfig = {}, upstreamConfig = {}) {
+  const cfg = normalizeRagSettings(ragConfig);
+  return {
+    enabled: cfg.agenticAnalysisEnabled,
+    mode: cfg.agenticAnalysisMode,
+    model: String(cfg.agenticAnalysisModel || upstreamConfig.model || '').trim(),
+    maxSteps: cfg.agenticAnalysisMaxSteps,
+    maxSources: cfg.agenticAnalysisMaxSources,
+    parallelReads: cfg.agenticAnalysisParallelReads,
+    maxFollowups: cfg.agenticAnalysisMaxFollowups,
+    writebackMode: cfg.agenticAnalysisWritebackMode,
+    enableGlobalSummary: cfg.agenticAnalysisEnableGlobalSummary,
+    enableDedup: cfg.agenticAnalysisEnableDedup,
+    enableEntities: cfg.agenticAnalysisEnableEntities,
+    enableTopics: cfg.agenticAnalysisEnableTopics,
+    schemaVersion: cfg.agenticAnalysisSchemaVersion,
+    baseUrl: normalizeBaseUrl(upstreamConfig.baseUrl),
+    token: String(upstreamConfig.token || process.env.RAG_AGENTIC_ANALYSIS_TOKEN || '').trim(),
+    timeoutMs: clampInt(upstreamConfig.timeoutMs, 60000, 1000, 300000)
+  };
+}
+
 function resolveKnowledgeModelExpectations(ragConfig = {}) {
   const cfg = normalizeRagSettings(ragConfig);
   return {
@@ -206,6 +278,7 @@ module.exports = {
   resolveContextualizationRuntime,
   resolveRerankerRuntime,
   resolveQueryExpansionRuntime,
+  resolveAgenticAnalysisRuntime,
   resolveKnowledgeModelExpectations,
   isLegacyEmbeddingModelId,
   clampNumber

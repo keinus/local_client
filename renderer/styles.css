@@ -1066,6 +1066,105 @@ select:focus {
   border-top: 1px solid var(--line);
 }
 
+.message-think-details {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid rgba(95, 99, 104, 0.18);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(247, 248, 250, 0.98) 0%, rgba(241, 243, 245, 0.98) 100%);
+}
+
+.message-think-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 0 12px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.message-think-summary::-webkit-details-marker {
+  display: none;
+}
+
+.message-think-summary::before {
+  content: '+';
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(95, 99, 104, 0.12);
+  color: var(--text-soft);
+  font-size: 14px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.message-think-details[open] .message-think-summary::before {
+  content: '-';
+}
+
+.message-think-title {
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.message-think-summary-spacer {
+  flex: 1 1 auto;
+}
+
+.message-think-state {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: rgba(15, 124, 99, 0.1);
+  color: #0f7c63;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.message-think-body {
+  padding: 0 12px 12px;
+  border-top: 1px solid rgba(95, 99, 104, 0.12);
+}
+
+.message-think-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  margin-bottom: 10px;
+}
+
+.message-think-note {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.message-think-copy {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.message-think-markdown {
+  --chat-prose-size: 13px;
+  --chat-prose-line-height: 1.62;
+  --chat-block-gap: 10px;
+  --chat-block-padding: 12px;
+  color: var(--text-soft);
+}
+
 .markdown-inline-code {
   padding: 0.18em 0.45em;
   border-radius: 8px;

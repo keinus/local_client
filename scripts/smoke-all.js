@@ -18,6 +18,7 @@ const suites = [
   ['npm', ['run', 'smoke:rag-fallbacks']],
   ['npm', ['run', 'smoke:rag-controls']],
   ['npm', ['run', 'smoke:knowledge-manage']],
+  ['npm', ['run', 'smoke:knowledge-analysis']],
   ['npm', ['run', 'smoke:indexer']],
   ['npm', ['run', 'smoke:kb-reset']],
   ['npm', ['run', 'smoke:doc-atomic']],

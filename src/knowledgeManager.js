@@ -9,6 +9,7 @@ const { contextualizeCodeRows } = require('./contextualizer');
 const { embedDocuments, tokenize, truncateTokens, MAX_TOKENS } = require('./embedder');
 const { buildFileSummary } = require('./codeChunker');
 const { resolveKnowledgeModelExpectations } = require('./ragOptions');
+const { readDocAnalysisMetadata } = require('./docAnalysisStore');
 
 function loadJsonArray(filePath) {
   if (!fs.existsSync(filePath)) return [];
@@ -174,7 +175,7 @@ function buildDocSourceMap(dataRoot, kbId) {
   return grouped;
 }
 
-function summarizeDocSource(kbId, sourceUri, rows, ragConfig = {}) {
+function summarizeDocSource(kbId, sourceUri, rows, ragConfig = {}, analysisEntry = null) {
   const parents = [...(rows.parents || [])].sort(
     (a, b) => Number(a?.sequence_no || 0) - Number(b?.sequence_no || 0)
   );
@@ -217,13 +218,25 @@ function summarizeDocSource(kbId, sourceUri, rows, ragConfig = {}) {
     content: sourceType === 'paste' ? content : content.slice(0, 4000),
     content_editable: sourceType === 'paste',
     refresh_supported: sourceType === 'file' || sourceType === 'url',
+    analysis_summary: String(analysisEntry?.analysis_summary || ''),
+    analysis_tags: normalizeTags(analysisEntry?.analysis_tags),
+    analysis_topics: normalizeTags(analysisEntry?.analysis_topics),
+    analysis_entities: normalizeTags(analysisEntry?.analysis_entities),
+    analysis_job_id: String(analysisEntry?.analysis_job_id || ''),
+    analysis_updated_at: toIsoString(analysisEntry?.analysis_updated_at),
+    duplicate_cluster_id: String(analysisEntry?.duplicate_cluster_id || ''),
+    duplicate_cluster_size: Number(analysisEntry?.duplicate_cluster_size || 0),
+    analysis_confidence: Number(analysisEntry?.confidence || 0),
     ...reindexStatus
   };
 }
 
 function listDocSources(dataRoot, kbId = 'default', options = {}) {
+  const analysisMap = readDocAnalysisMetadata(dataRoot, kbId);
   return [...buildDocSourceMap(dataRoot, kbId).entries()]
-    .map(([sourceUri, rows]) => summarizeDocSource(kbId, sourceUri, rows, options.ragConfig || {}))
+    .map(([sourceUri, rows]) =>
+      summarizeDocSource(kbId, sourceUri, rows, options.ragConfig || {}, analysisMap[String(sourceUri || '')] || null)
+    )
     .sort(
       (a, b) =>
         toEpochMs(b.updated_at) - toEpochMs(a.updated_at) ||

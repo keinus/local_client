@@ -33,9 +33,14 @@ contextBridge.exposeInMainWorld('appApi', {
   startDocIngestFileJob: (payload) => ipcRenderer.invoke('job:start-doc-ingest-file', payload),
   startDocIngestUrlJob: (payload) => ipcRenderer.invoke('job:start-doc-ingest-url', payload),
   startCodeIndexRepoJob: (payload) => ipcRenderer.invoke('job:start-code-index-repo', payload),
+  startKnowledgeAnalysisJob: (payload) => ipcRenderer.invoke('job:start-knowledge-analysis', payload),
   getJob: (payload) => ipcRenderer.invoke('job:get', payload),
+  getAnalysisResult: (payload) => ipcRenderer.invoke('job:get-analysis-result', payload),
   listJobs: (payload) => ipcRenderer.invoke('job:list', payload),
   cancelJob: (payload) => ipcRenderer.invoke('job:cancel', payload),
+  listAnalysisResults: (payload) => ipcRenderer.invoke('knowledge:list-analysis-results', payload),
+  getAnalysisTrace: (payload) => ipcRenderer.invoke('knowledge:get-analysis-trace', payload),
+  applyAnalysisWriteback: (payload) => ipcRenderer.invoke('knowledge:apply-analysis-writeback', payload),
   abortChat: (payload) => ipcRenderer.invoke('provider:abort-chat', payload),
   onChatStream: (listener) => {
     const wrapped = (_event, payload) => listener(payload);

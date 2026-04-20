@@ -12,6 +12,7 @@ const viewers = new WeakMap();
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
 const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
 const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
+const THINK_TAGS = ['think', 'thinking', 'reasoning'];
 const REHYPE_PLUGINS = [
   rehypeSlug,
   [
@@ -135,6 +136,82 @@ function flattenText(value) {
   if (Array.isArray(value)) return value.map(flattenText).join('');
   if (React.isValidElement(value)) return flattenText(value.props?.children);
   return '';
+}
+
+function trimBlockWhitespace(value) {
+  return String(value || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]*\n)+/, '')
+    .replace(/(?:\n[ \t]*)+$/, '');
+}
+
+function pushMessageSection(sections, nextSection) {
+  if (!nextSection || !nextSection.content) return;
+  const prevSection = sections[sections.length - 1];
+  if (prevSection?.type === 'text' && nextSection.type === 'text') {
+    prevSection.content += nextSection.content;
+    return;
+  }
+  sections.push(nextSection);
+}
+
+function parseMessageSections(content) {
+  const source = String(content || '').replace(/\r\n?/g, '\n');
+  const sections = [];
+  const thinkTagPattern = THINK_TAGS.join('|');
+  const openPattern = new RegExp(`(^|\\n)([ \\t]*)<(${thinkTagPattern})(?:\\s[^>]*)?>`, 'ig');
+  let cursor = 0;
+  let match;
+
+  while ((match = openPattern.exec(source))) {
+    const leadingBoundary = String(match[1] || '');
+    const leadingIndent = String(match[2] || '');
+    const tagName = String(match[3] || 'think').toLowerCase();
+    const blockStart = match.index + leadingBoundary.length + leadingIndent.length;
+    const blockOpenEnd = openPattern.lastIndex;
+
+    if (blockStart > cursor) {
+      pushMessageSection(sections, {
+        type: 'text',
+        content: source.slice(cursor, blockStart)
+      });
+    }
+
+    const closePattern = new RegExp(`</${tagName}\\s*>`, 'ig');
+    closePattern.lastIndex = blockOpenEnd;
+    const closeMatch = closePattern.exec(source);
+    const thinkContent = closeMatch ? source.slice(blockOpenEnd, closeMatch.index) : source.slice(blockOpenEnd);
+    const normalizedThinkContent = trimBlockWhitespace(thinkContent);
+
+    if (normalizedThinkContent.trim()) {
+      pushMessageSection(sections, {
+        type: 'think',
+        content: normalizedThinkContent,
+        tagName,
+        closed: Boolean(closeMatch)
+      });
+    }
+
+    cursor = closeMatch ? closePattern.lastIndex : source.length;
+    openPattern.lastIndex = cursor;
+  }
+
+  if (cursor < source.length) {
+    pushMessageSection(sections, {
+      type: 'text',
+      content: source.slice(cursor)
+    });
+  }
+
+  const filteredSections = sections.filter((section) => section.type === 'think' || section.content.trim());
+  return {
+    sections: filteredSections,
+    thinkCount: filteredSections.filter((section) => section.type === 'think').length,
+    visibleContent: filteredSections
+      .filter((section) => section.type === 'text')
+      .map((section) => section.content)
+      .join('')
+  };
 }
 
 async function copyText(text) {
@@ -878,11 +955,53 @@ function createMarkdownComponents(layoutTier) {
   };
 }
 
+function MarkdownSection({ content, markdownComponents }) {
+  return (
+    <MarkdownRenderBoundary resetKey={content} fallback={<MarkdownPlainFallback content={content} />}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
+        components={markdownComponents}
+      >
+        {content}
+      </ReactMarkdown>
+    </MarkdownRenderBoundary>
+  );
+}
+
+function ThinkBlock({ content, markdownComponents, streaming, closed }) {
+  return (
+    <details className="message-think-details">
+      <summary className="message-think-summary">
+        <span className="message-think-title">Think</span>
+        <span className="message-think-summary-spacer"></span>
+        {!closed && streaming ? <span className="message-think-state">streaming</span> : null}
+      </summary>
+      <div className="message-think-body">
+        <div className="message-think-toolbar">
+          <span className="message-think-note">
+            {!closed && streaming ? '스트리밍 중인 think 내용' : '모델이 생성한 think 내용'}
+          </span>
+          <CopyButton text={content} label="Copy think" className="message-think-copy" />
+        </div>
+        <div className="message-think-markdown markdown-viewer">
+          <MarkdownSection content={content} markdownComponents={markdownComponents} />
+        </div>
+      </div>
+    </details>
+  );
+}
+
 function MessageCard({ message, index, layoutTier }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
   const roleName = role === 'user' ? 'You' : 'Assistant';
   const content = String(message?.content || '');
   const markdownComponents = useMemo(() => createMarkdownComponents(layoutTier), [layoutTier]);
+  const parsedContent = useMemo(
+    () => (role === 'assistant' ? parseMessageSections(content) : { sections: [{ type: 'text', content }], visibleContent: content }),
+    [content, role]
+  );
+  const copyContent = role === 'assistant' ? String(parsedContent.visibleContent || content).trim() || content : content;
 
   return (
     <article className={joinClassNames('message', role)} key={`${message?.created_at || 'msg'}-${index}`}>
@@ -891,18 +1010,26 @@ function MessageCard({ message, index, layoutTier }) {
         <span>{formatTime(message?.created_at)}</span>
         {message?.streaming ? <span className="message-streaming">streaming</span> : null}
         <span className="message-meta-spacer"></span>
-        <CopyButton text={content} className="message-action" />
+        <CopyButton text={copyContent} className="message-action" />
       </div>
       <div className="message-body markdown-viewer">
-        <MarkdownRenderBoundary resetKey={content} fallback={<MarkdownPlainFallback content={content} />}>
-          <ReactMarkdown
-            remarkPlugins={REMARK_PLUGINS}
-            rehypePlugins={REHYPE_PLUGINS}
-            components={markdownComponents}
-          >
-            {content}
-          </ReactMarkdown>
-        </MarkdownRenderBoundary>
+        {parsedContent.sections.map((section, sectionIndex) =>
+          section.type === 'think' ? (
+            <ThinkBlock
+              key={`think-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}
+              content={section.content}
+              markdownComponents={markdownComponents}
+              streaming={Boolean(message?.streaming)}
+              closed={section.closed}
+            />
+          ) : (
+            <MarkdownSection
+              key={`text-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}
+              content={section.content}
+              markdownComponents={markdownComponents}
+            />
+          )
+        )}
       </div>
     </article>
   );
