@@ -39,13 +39,14 @@ function buildExpression() {
 
       await waitFor(() => window.appApi && typeof window.appApi.getStatus === 'function');
       await waitFor(() => document.getElementById('chatPrompt'));
+      click('[data-workspace-mode="chat"]');
+      await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('대화'));
 
       const chatDraft = 'chat-draft-' + Date.now();
       const bulkDraft = 'bulk-draft-' + Date.now();
       setValue('#chatPrompt', chatDraft);
 
       const initial = {
-        modeNotice: document.getElementById('workspaceModeNotice')?.textContent?.trim() || '',
         sidebarLabel: document.getElementById('workspaceSidebarSectionLabel')?.textContent?.trim() || '',
         searchLabel: document.getElementById('workspaceSidebarSearchLabel')?.textContent?.trim() || '',
         newButton: document.getElementById('newThreadBtn')?.textContent?.trim() || '',
@@ -53,7 +54,9 @@ function buildExpression() {
         composerLabel: document.getElementById('workspaceComposerLabel')?.textContent?.trim() || '',
         sendLabel: document.getElementById('sendChatBtn')?.textContent?.trim() || '',
         chatControlsHidden: document.getElementById('workspaceChatControls')?.classList?.contains('hidden') || false,
-        bulkControlsHidden: document.getElementById('workspaceBulkControls')?.classList?.contains('hidden') || false
+        bulkControlsHidden: document.getElementById('workspaceBulkControls')?.classList?.contains('hidden') || false,
+        modeNoticeExists: Boolean(document.getElementById('workspaceModeNotice')),
+        statusPanelExists: Boolean(document.getElementById('workspaceStatusPanel'))
       };
 
       click('[data-workspace-mode="bulk"]');
@@ -61,13 +64,14 @@ function buildExpression() {
 
       const toggle = document.getElementById('toggleWorkspaceBulkControlsBtn');
       if (!toggle) throw new Error('missing_bulk_toggle');
-      toggle.click();
+      if (toggle.getAttribute('aria-expanded') !== 'true') {
+        toggle.click();
+      }
       await waitFor(() => document.getElementById('workspaceBulkControlsPanel') && !document.getElementById('workspaceBulkControlsPanel').hidden);
 
       setValue('#chatPrompt', bulkDraft);
 
       const bulk = {
-        modeNotice: document.getElementById('workspaceModeNotice')?.textContent?.trim() || '',
         sidebarLabel: document.getElementById('workspaceSidebarSectionLabel')?.textContent?.trim() || '',
         searchLabel: document.getElementById('workspaceSidebarSearchLabel')?.textContent?.trim() || '',
         newButton: document.getElementById('newThreadBtn')?.textContent?.trim() || '',
@@ -128,11 +132,13 @@ async function main() {
     assert(result.initial.sendLabel === '보내기', 'chat send label mismatch');
     assert(result.initial.chatControlsHidden === false, 'chat controls should be visible');
     assert(result.initial.bulkControlsHidden === true, 'bulk controls should be hidden in chat mode');
+    assert(result.initial.modeNoticeExists === false, 'workspace mode notice should be removed');
+    assert(result.initial.statusPanelExists === false, 'workspace status panel should be removed');
 
     assert(result.bulk.sidebarLabel === 'BULK RUNS', 'bulk sidebar label mismatch');
     assert(result.bulk.newButton === '+ 새 Bulk Query', 'bulk new button label mismatch');
     assert(result.bulk.title === '대량 조회 작업면', 'bulk title mismatch');
-    assert(result.bulk.composerLabel === 'QUERY', 'bulk composer label mismatch');
+    assert(result.bulk.composerLabel === '질의', 'bulk composer label mismatch');
     assert(result.bulk.sendLabel === '실행', 'bulk send label mismatch');
     assert(result.bulk.prompt.includes('bulk-draft-'), 'bulk draft should be preserved');
     assert(result.bulk.chatControlsHidden === true, 'chat controls should be hidden in bulk mode');
@@ -141,12 +147,13 @@ async function main() {
 
     assert(result.backToChat.sidebarLabel === 'CONVERSATIONS', 'chat sidebar should restore');
     assert(result.backToChat.sendLabel === '보내기', 'chat send label should restore');
+    assert(result.backToChat.composerLabel === '질문', 'chat composer label should restore');
     assert(result.backToChat.prompt.includes('chat-draft-'), 'chat draft should be restored');
     assert(result.backToChat.chatControlsHidden === false, 'chat controls should restore');
     assert(result.backToChat.bulkControlsHidden === true, 'bulk controls should hide when back in chat');
 
     assert(result.backToBulk.prompt.includes('bulk-draft-'), 'bulk draft should survive mode switching');
-    assert(result.backToBulk.bulkControlsExpanded === true, 'bulk controls expanded state should persist');
+    assert(result.backToBulk.bulkControlsExpanded === false, 'bulk controls should return collapsed after leaving bulk mode');
 
     console.log(JSON.stringify(result));
   } finally {

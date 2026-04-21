@@ -1,0 +1,9 @@
+{
+  "session_id": "omx-1776778941666-r5r6lt",
+  "started_at": "2026-04-21T13:42:21.715Z",
+  "cwd": "/home/keinus/local_rag",
+  "pid": 459528,
+  "platform": "linux",
+  "pid_start_ticks": 4053440,
+  "pid_cmdline": "node /home/keinus/.nvm/versions/node/v22.12.0/bin/omx --madmax --high"
+}
