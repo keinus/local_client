@@ -18882,3 +18882,17 @@
 {"timestamp":"2026-04-21T15:03:07.240Z","type":"leader_nudge_tick","leader_only":true,"run_count":18455,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
 {"timestamp":"2026-04-21T15:03:07.502Z","type":"leader_nudge_tick","leader_only":true,"run_count":18456,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
 {"timestamp":"2026-04-21T15:03:07.763Z","type":"leader_nudge_tick","leader_only":true,"run_count":18457,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:08.025Z","type":"leader_nudge_tick","leader_only":true,"run_count":18458,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:08.289Z","type":"leader_nudge_tick","leader_only":true,"run_count":18459,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:08.555Z","type":"leader_nudge_tick","leader_only":true,"run_count":18460,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:08.818Z","type":"leader_nudge_tick","leader_only":true,"run_count":18461,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:09.081Z","type":"leader_nudge_tick","leader_only":true,"run_count":18462,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:09.345Z","type":"leader_nudge_tick","leader_only":true,"run_count":18463,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:09.609Z","type":"leader_nudge_tick","leader_only":true,"run_count":18464,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:09.873Z","type":"leader_nudge_tick","leader_only":true,"run_count":18465,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:10.136Z","type":"leader_nudge_tick","leader_only":true,"run_count":18466,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:10.398Z","type":"leader_nudge_tick","leader_only":true,"run_count":18467,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:10.662Z","type":"leader_nudge_tick","leader_only":true,"run_count":18468,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:10.927Z","type":"leader_nudge_tick","leader_only":true,"run_count":18469,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:11.190Z","type":"leader_nudge_tick","leader_only":true,"run_count":18470,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}
+{"timestamp":"2026-04-21T15:03:11.454Z","type":"leader_nudge_tick","leader_only":true,"run_count":18471,"stale_threshold_ms":180000,"precomputed_leader_stale":true,"reason":"leader_nudge_checked"}

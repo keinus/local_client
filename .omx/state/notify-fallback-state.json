@@ -6,7 +6,7 @@
   "notify_script": "/home/keinus/.nvm/versions/node/v22.12.0/lib/node_modules/oh-my-codex/dist/scripts/notify-hook.js",
   "authority_only": false,
   "poll_ms": 250,
-  "effective_poll_ms": 250,
+  "effective_poll_ms": 1000,
   "idle_max_poll_ms": 1000,
   "pid_file": "/home/keinus/local_rag/.omx/state/notify-fallback.pid",
   "max_lifetime_ms": 21600000,
@@ -15,9 +15,9 @@
   "dispatch_drain": {
     "enabled": true,
     "max_per_tick": 5,
-    "run_count": 18457,
+    "run_count": 18542,
     "leader_only": true,
-    "last_tick_at": "2026-04-21T15:03:07.762Z",
+    "last_tick_at": "2026-04-21T15:04:21.767Z",
     "last_result": {
       "processed": 0,
       "skipped": 0,
@@ -29,17 +29,17 @@
     "enabled": true,
     "leader_only": true,
     "stale_threshold_ms": 180000,
-    "precomputed_leader_stale": true,
-    "last_tick_at": "2026-04-21T15:03:07.762Z",
+    "precomputed_leader_stale": false,
+    "last_tick_at": "2026-04-21T15:04:21.768Z",
     "last_error": null,
-    "run_count": 18457
+    "run_count": 18542
   },
   "ralph_continue_steer": {
     "enabled": true,
     "cadence_ms": 60000,
     "message": "Ralph loop active continue",
     "active": false,
-    "last_state_check_at": "2026-04-21T15:03:07.772Z",
+    "last_state_check_at": "2026-04-21T15:04:21.778Z",
     "last_sent_at": "",
     "cooldown_anchor_at": "",
     "last_reason": "blocked_by_current_session",
@@ -57,7 +57,7 @@
   "fallback_auto_nudge": {
     "enabled": true,
     "stall_ms": 5000,
-    "last_tick_at": "2026-04-21T15:03:07.764Z",
+    "last_tick_at": "2026-04-21T15:04:21.769Z",
     "last_turn_at": "2026-04-21T15:01:32.435Z",
     "last_turn_count": 8,
     "last_message": "맞습니다. 전면 재검토했고, 원인도 확인해서 수정했습니다.\n\n원인\n- `workspaceBulkControls`와 `workspaceBulkControlsPanel`에 `hidde",
@@ -78,11 +78,11 @@
     "enabled": true,
     "base_ms": 250,
     "max_ms": 1000,
-    "current_ms": 250,
-    "idle_streak": 0,
-    "last_tick_at": "2026-04-21T15:03:07.773Z",
-    "last_activity_at": "2026-04-21T15:03:07.773Z",
-    "last_activity_reason": "leader_nudge"
+    "current_ms": 1000,
+    "idle_streak": 71,
+    "last_tick_at": "2026-04-21T15:04:21.778Z",
+    "last_activity_at": "2026-04-21T15:03:11.464Z",
+    "last_activity_reason": "eligible_but_not_sent"
   },
-  "last_cycle_activity": "leader_nudge"
+  "last_cycle_activity": "eligible_but_not_sent"
 }
