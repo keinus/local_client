@@ -515,16 +515,21 @@ function runRagWorkerOnce(workerData, signal) {
   });
 }
 
+function normalizeRateLimit(value) {
+  const limit = Number(value || 0);
+  if (!Number.isFinite(limit) || limit <= 0) return 0;
+  return Math.floor(limit);
+}
+
 function createRateLimiter(maxPerMinute) {
-  const limit = Number(maxPerMinute || 0);
-  if (!Number.isFinite(limit) || limit <= 0) {
-    return {
-      allow: () => true
-    };
-  }
+  const defaultLimit = normalizeRateLimit(maxPerMinute);
   const windows = new Map();
   return {
-    allow(key) {
+    allow(key, overrideLimit) {
+      const limit = normalizeRateLimit(overrideLimit == null ? defaultLimit : overrideLimit);
+      if (limit <= 0) {
+        return true;
+      }
       const now = Date.now();
       const windowStart = now - (now % 60000);
       const k = String(key || 'default');
@@ -547,28 +552,53 @@ function startProviderServer(options) {
     host,
     port,
     providerKey,
-    maxBodyBytes,
-    upstreamTimeoutMs,
-    rateLimitRpm,
-    upstreamBaseUrl,
-    upstreamToken,
-    ragEnabledDefault,
+    getRuntimeState,
     onLog,
     historyStore,
-    ragBudgets,
-    ragDefaults,
-    ragConfig,
-    upstreamConfig,
     dataRoot,
     docStoreMode,
     defaultKbId,
-    defaultCodeKbId,
-    defaultModelId
+    defaultCodeKbId
   } = options;
-  const rateLimiter = createRateLimiter(rateLimitRpm);
+  const rateLimiter = createRateLimiter();
+
+  function getLiveSettings() {
+    const runtimeState = getRuntimeState?.() || {};
+    const config = runtimeState.appliedConfig || {};
+    const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 60000);
+    return {
+      maxBodyBytes: Number(config?.provider?.requestBodyMaxBytes || 1048576),
+      upstreamTimeoutMs,
+      rateLimitRpm: Number(config?.provider?.rateLimitRpm || 0),
+      upstreamBaseUrl: String(config?.upstream?.baseUrl || '').trim(),
+      upstreamToken: String(runtimeState?.upstreamToken || '').trim(),
+      ragEnabledDefault: Object.prototype.hasOwnProperty.call(config?.rag || {}, 'enabledDefault')
+        ? Boolean(config.rag.enabledDefault)
+        : true,
+      ragBudgets: {
+        contextMaxCharsTotal: Number(config?.rag?.contextMaxCharsTotal || 24000),
+        contextDocsMaxChars: Number(config?.rag?.contextDocsMaxChars || 14000),
+        contextCodeMaxChars: Number(config?.rag?.contextCodeMaxChars || 10000)
+      },
+      ragDefaults: {
+        docTopKDefault: Number(config?.rag?.docTopKDefault || 8),
+        codeTopKDefault: Number(config?.rag?.codeTopKDefault || 8)
+      },
+      ragConfig: config?.rag || {},
+      upstreamConfig: {
+        baseUrl: String(config?.upstream?.baseUrl || '').trim(),
+        model: String(config?.upstream?.model || '').trim(),
+        token: String(runtimeState?.upstreamToken || '').trim(),
+        timeoutMs: upstreamTimeoutMs
+      },
+      docStoreMode: String(config?.docIngest?.docStoreMode || docStoreMode || 'lancedb_prefer'),
+      defaultModelId: String(config?.upstream?.model || '').trim()
+    };
+  }
 
   const server = http.createServer(async (req, res) => {
     const reqId = requestId();
+    const live = getLiveSettings();
     res.setHeader('X-Request-Id', reqId);
 
     if (req.method === 'GET' && req.url === '/v1/models') {
@@ -579,18 +609,18 @@ function startProviderServer(options) {
         return;
       }
 
-      if (!upstreamBaseUrl) {
-        writeJson(res, 200, modelCatalogPayload(fallbackModelCatalog(defaultModelId), defaultModelId));
+      if (!live.upstreamBaseUrl) {
+        writeJson(res, 200, modelCatalogPayload(fallbackModelCatalog(live.defaultModelId), live.defaultModelId));
         return;
       }
 
       try {
         const result = await fetchModelCatalog({
-          baseUrl: upstreamBaseUrl,
-          token: upstreamToken,
-          timeoutMs: upstreamTimeoutMs
+          baseUrl: live.upstreamBaseUrl,
+          token: live.upstreamToken,
+          timeoutMs: live.upstreamTimeoutMs
         });
-        writeJson(res, 200, modelCatalogPayload(result.models, defaultModelId));
+        writeJson(res, 200, modelCatalogPayload(result.models, live.defaultModelId));
       } catch (err) {
         onLog(`req_id=${reqId} models_error=${err.message}`);
         if (String(err?.message || '') === 'upstream_timeout') {
@@ -616,7 +646,7 @@ function startProviderServer(options) {
 
     let body;
     try {
-      body = await readBody(req, maxBodyBytes);
+      body = await readBody(req, live.maxBodyBytes);
     } catch (err) {
       onLog(`req_id=${reqId} parse_error code=${err.code || 'internal_error'}`);
       jsonError(res, err.status || 500, err.message || 'Internal error', err.code || 'internal_error');
@@ -631,7 +661,7 @@ function startProviderServer(options) {
     }
 
     const rateLimitKey = `${req.socket?.remoteAddress || 'local'}:${providerKey.slice(0, 8)}`;
-    if (!rateLimiter.allow(rateLimitKey)) {
+    if (!rateLimiter.allow(rateLimitKey, live.rateLimitRpm)) {
       onLog(`req_id=${reqId} rate_limited key=${rateLimitKey}`);
       jsonError(res, 429, 'Rate limit exceeded', 'rate_limited');
       return;
@@ -643,8 +673,8 @@ function startProviderServer(options) {
     });
     const threadId = String(body?.metadata?.thread_id || 'default').trim() || 'default';
     const clientRequestId = String(body?.metadata?.client_request_id || '').trim().slice(0, 128);
-    const ragEnabled = body?.metadata?.rag?.enabled ?? ragEnabledDefault;
-    const { safeDocTopK, safeCodeTopK } = resolveTopK(body?.metadata?.rag, ragDefaults);
+    const ragEnabled = body?.metadata?.rag?.enabled ?? live.ragEnabledDefault;
+    const { safeDocTopK, safeCodeTopK } = resolveTopK(body?.metadata?.rag, live.ragDefaults);
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
     const userText = extractTextContent(lastUserMessage?.content).trim();
     const queryForRetrieval = userText;
@@ -701,11 +731,11 @@ function startProviderServer(options) {
               queryForRetrieval,
               safeDocTopK,
               safeCodeTopK,
-              docStoreMode,
-              ragConfig,
-              upstreamConfig,
+              docStoreMode: live.docStoreMode,
+              ragConfig: live.ragConfig,
+              upstreamConfig: live.upstreamConfig,
               messages: body.messages,
-              budgets: ragBudgets
+              budgets: live.ragBudgets
             },
             requestSignal
           )
@@ -724,9 +754,9 @@ function startProviderServer(options) {
         onLog(`req_id=${reqId} rag_result ${summarizeRagHit('doc', docHits)} ${summarizeRagHit('code', codeHits)}`);
       }
 
-      if (upstreamBaseUrl) {
+      if (live.upstreamBaseUrl) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort('upstream_timeout'), upstreamTimeoutMs);
+        const timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
         const abortByRequest = () => {
           const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
           if (!controller.signal.aborted) {
@@ -743,8 +773,8 @@ function startProviderServer(options) {
         let upstreamResp;
         try {
           const upstreamResult = await fetchUpstreamChatCompletion({
-            baseUrl: upstreamBaseUrl,
-            token: upstreamToken,
+            baseUrl: live.upstreamBaseUrl,
+            token: live.upstreamToken,
             upstreamBody,
             signal: controller.signal,
             onAttempt: (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`)

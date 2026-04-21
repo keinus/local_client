@@ -18,6 +18,7 @@
     "smoke:provider:validate": "node scripts/smoke-provider-validate.js",
     "smoke:paths": "node scripts/smoke-paths.js",
     "smoke:job-manager": "node scripts/smoke-job-manager.js",
+    "smoke:bundled-nomic": "node scripts/smoke-bundled-nomic.js",
     "smoke:embedder-doc": "node scripts/smoke-embedder-doc.js",
     "smoke:lancedb": "node scripts/smoke-lancedb.js",
     "smoke:ipc-contract": "node scripts/smoke-ipc-contract.js",
@@ -30,6 +31,10 @@
     "smoke:doc-atomic": "node scripts/smoke-doc-atomic.js",
     "smoke:doc-reindex": "node scripts/smoke-doc-reindex.js",
     "smoke:doc-hybrid": "node scripts/smoke-doc-hybrid.js",
+    "smoke:bulk-query-law": "node scripts/smoke-bulk-query-law.js",
+    "smoke:bulk-query-use-cases": "node scripts/smoke-bulk-query-use-cases.js",
+    "smoke:workspace-mode-switch": "node scripts/smoke-workspace-mode-switch.js --port 9222",
+    "smoke:workspace-bulk-mode": "node scripts/smoke-workspace-bulk-mode.js --port 9222",
     "smoke:code-hybrid": "node scripts/smoke-code-hybrid.js",
     "smoke:doc-url-html": "node scripts/smoke-doc-url-html.js",
     "smoke:context": "node scripts/smoke-context.js",
@@ -37,6 +42,8 @@
     "smoke:worker-cancel": "node scripts/smoke-worker-cancel.js",
     "smoke:knowledge-manage": "node scripts/smoke-knowledge-manage.js",
     "smoke:knowledge-analysis": "node scripts/smoke-knowledge-analysis.js",
+    "smoke:kb-add-doc-ipc": "node scripts/smoke-kb-add-doc-ipc.js --port 9222",
+    "smoke:code-index-ipc": "node scripts/smoke-code-index-ipc.js --port 9222",
     "smoke:rag-benchmark": "node scripts/smoke-rag-benchmark.js",
     "smoke:rag-fallbacks": "node scripts/smoke-rag-fallbacks.js",
     "smoke:rag-controls": "node scripts/smoke-rag-controls.js",
@@ -49,6 +56,7 @@
     "electron-builder": "^24.13.3"
   },
   "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
     "@lancedb/lancedb": "^0.26.2",
     "apache-arrow": "18.1.0",
     "better-sqlite3": "^11.8.1",
@@ -80,8 +88,15 @@
     "asar": true,
     "asarUnpack": [
       "node_modules/**/*.node",
+      "node_modules/onnxruntime-node/**",
       "node_modules/better-sqlite3/**",
       "node_modules/@lancedb/**"
+    ],
+    "extraResources": [
+      {
+        "from": "models",
+        "to": "models"
+      }
     ],
     "beforeBuild": "scripts/electron-before-build.js",
     "afterPack": "scripts/electron-after-pack.js",

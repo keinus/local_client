@@ -3,13 +3,14 @@ const fs = require('node:fs');
 const { app, BrowserWindow, shell, dialog, screen } = require('electron');
 const { resolveDataRoot, assertInstallDirWritable, ensureDataLayout } = require('./src/paths');
 const { loadRuntimeConfig } = require('./src/config');
-const { loadOrCreateProviderKey, loadOpenWebUiToken, hasOpenWebUiToken } = require('./src/secretStore');
+const { loadOrCreateProviderKey } = require('./src/secretStore');
 const { createLogger } = require('./src/logger');
 const { registerIpc } = require('./src/ipc');
 const { startProviderServer } = require('./src/providerServer');
 const { createHistoryStore } = require('./src/historyStore');
 const { ensureKbSeed } = require('./src/ragRetrievers');
 const { hasLanceSupport, normalizeDocStoreMode, getLanceSupportStatus } = require('./src/docKbStore');
+const { createRuntimeState } = require('./src/runtimeState');
 
 let providerServer;
 const ALLOWED_EXTERNAL_ORIGINS = new Set(
@@ -120,58 +121,30 @@ app.whenReady().then(() => {
       throw new Error(detail ? `lancedb_not_installed: ${detail}` : 'lancedb_not_installed');
     }
     const providerKey = loadOrCreateProviderKey(dataRoot);
-    const upstreamProfileId = String(config.upstream.profileId || 'default');
-    const secretUpstreamToken = loadOpenWebUiToken(dataRoot, upstreamProfileId);
-    const upstreamToken = String(config.upstream.token || secretUpstreamToken || '');
     const logger = createLogger(dataRoot, config.logging);
     const historyStore = createHistoryStore(dataRoot);
+    const runtimeState = createRuntimeState(dataRoot, config);
     ensureKbSeed(dataRoot, 'default', 'default');
 
     providerServer = startProviderServer({
       host: config.provider.listenHost,
       port: config.provider.port,
       providerKey,
-      maxBodyBytes: config.provider.requestBodyMaxBytes,
-      upstreamTimeoutMs: config.provider.upstreamTimeoutMs,
-      rateLimitRpm: config.provider.rateLimitRpm,
-      upstreamBaseUrl: config.upstream.baseUrl,
-      upstreamToken,
-      ragEnabledDefault: config.rag.enabledDefault,
-      ragBudgets: {
-        contextMaxCharsTotal: config.rag.contextMaxCharsTotal,
-        contextDocsMaxChars: config.rag.contextDocsMaxChars,
-        contextCodeMaxChars: config.rag.contextCodeMaxChars
-      },
-      ragDefaults: {
-        docTopKDefault: config.rag.docTopKDefault,
-        codeTopKDefault: config.rag.codeTopKDefault
-      },
-      ragConfig: config.rag,
-      upstreamConfig: {
-        baseUrl: config.upstream.baseUrl,
-        model: config.upstream.model,
-        token: upstreamToken,
-        timeoutMs: config.provider.upstreamTimeoutMs
-      },
+      getRuntimeState: () => runtimeState,
       dataRoot,
       docStoreMode,
       defaultKbId: 'default',
       defaultCodeKbId: 'default',
-      defaultModelId: config.upstream.model,
       onLog: logger.log,
       historyStore
     });
 
     registerIpc({
-      config,
+      runtimeState,
       providerKey,
       dataRoot,
       logFile: logger.getLogFile(),
-      historyStore,
-      upstreamProfileId,
-      upstreamToken,
-      upstreamTokenConfigured: Boolean(upstreamToken),
-      upstreamTokenFromSecret: Boolean(!config.upstream.token && hasOpenWebUiToken(dataRoot, upstreamProfileId))
+      historyStore
     });
 
     createWindow();

@@ -34,8 +34,10 @@ Electron 기반 로컬 RAG 클라이언트 + 로컬 OpenAI 호환 Provider Produ
   - manual code + indexed repo 동시 지원
   - 증분 인덱싱(신규/변경/삭제/무변경)
 - Retrieval 품질 경로
-  - 기본 embedding provider: `openai_compatible`
+  - 기본 embedding provider: `builtin_nomic`
+  - 기본 embedding model: `nomic-ai/nomic-embed-text-v1.5`
   - embedding 실패 정책: `strict|fallback_to_builtin`
+  - 번들 포함된 ONNX(`uint8`)를 `Transformers.js + onnxruntime-node`로 CPU 실행
   - 기본 contextualization provider: `heuristic`
   - 기본 reranker / query expansion provider: `openai_compatible`
   - reranker / query expansion model을 비우면 upstream 기본 모델 사용
@@ -129,10 +131,12 @@ Electron 기반 로컬 RAG 클라이언트 + 로컬 OpenAI 호환 Provider Produ
   - query는 `semantic-local`, `keyword`, `code-symbol`, `multi-hop`, `global/theme`로 분류됩니다.
   - 분류 결과에 따라 dense/sparse 가중치와 candidate mix가 달라집니다.
 - embedding
-  - 기본 dense embedding provider는 `openai_compatible`입니다.
+  - 기본 dense embedding provider는 `builtin_nomic`입니다.
+  - 번들 모델은 `nomic-ai/nomic-embed-text-v1.5`의 `onnx/model_uint8.onnx`입니다.
   - embedding endpoint는 base URL에서 `/v1/embeddings`, `/api/v1/embeddings` 등을 자동 추론합니다.
   - 실패 정책이 `fallback_to_builtin`이면 builtin lexical embedding으로 자동 전환됩니다.
-  - builtin lexical embedding은 token, identifier part, trigram을 해시 기반 `768`차원 벡터로 투영하고 L2 normalize합니다.
+  - builtin nomic embedding은 `search_document:` / `search_query:` prefix를 붙여 mean pooling 후 layer norm + L2 normalize를 적용합니다.
+  - builtin lexical embedding은 fallback/호환 경로로 남아 있습니다.
   - legacy hash embedding도 하위 호환용으로 남아 있습니다.
 - candidate 생성과 hybrid fusion
   - dense/sparse 후보 수는 `denseCandidateMin/Max`, `sparseCandidateMin/Max` 범위에서 query와 Top-K에 맞게 자동 조정됩니다.
@@ -354,10 +358,10 @@ npm run dist:linux
 - `rag.contextMaxCharsTotal` (default `24000`)
 - `rag.contextDocsMaxChars` (default `14000`)
 - `rag.contextCodeMaxChars` (default `10000`)
-- `rag.embeddingProvider` (default `openai_compatible`)
-- `rag.embeddingModel` (default `text-embedding-3-small`)
+- `rag.embeddingProvider` (default `builtin_nomic`)
+- `rag.embeddingModel` (default `nomic-ai/nomic-embed-text-v1.5`)
 - `rag.embeddingDimensions` (default `768`)
-- `rag.embeddingVersion` (default `"1"`)
+- `rag.embeddingVersion` (default `"builtin-nomic-v1.5-uint8"`)
 - `rag.embeddingFallbackPolicy` (`strict|fallback_to_builtin`)
 - `rag.contextualizationProvider` (default `heuristic`)
 - `rag.contextualizationModel` (default `heuristic-contextualizer-v1`)

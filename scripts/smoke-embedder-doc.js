@@ -31,7 +31,13 @@ async function close(server) {
 }
 
 async function main() {
-  const ragConfig = defaultRagSettings();
+  const ragConfig = {
+    ...defaultRagSettings(),
+    embeddingProvider: 'openai_compatible',
+    embeddingModel: 'text-embedding-3-small',
+    embeddingVersion: '1'
+  };
+  const observedRequests = [];
   const server = http.createServer((req, res) => {
     if (req.method !== 'POST' || (req.url !== '/v1/embeddings' && req.url !== '/api/v1/embeddings')) {
       res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -44,13 +50,28 @@ async function main() {
     req.on('end', () => {
       try {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const inputs = Array.isArray(body.input) ? body.input : [body.input];
+        observedRequests.push({
+          hasEncodingFormat: Object.prototype.hasOwnProperty.call(body, 'encoding_format'),
+          hasDimensions: Object.prototype.hasOwnProperty.call(body, 'dimensions'),
+          inputIsArray: Array.isArray(body.input)
+        });
         const model = String(body.model || '').trim();
         if (model !== ragConfig.embeddingModel) {
           res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ error: `unexpected_model:${model}` }));
           return;
         }
+        if (Object.prototype.hasOwnProperty.call(body, 'encoding_format') || Object.prototype.hasOwnProperty.call(body, 'dimensions')) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Internal Server Error');
+          return;
+        }
+        if (Array.isArray(body.input)) {
+          res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Internal Server Error');
+          return;
+        }
+        const inputs = Array.isArray(body.input) ? body.input : [body.input];
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({
           object: 'list',
@@ -81,14 +102,22 @@ async function main() {
     const v1 = embedded.vectors[0];
     const queryEmbedded = await embedQuery('hello world', { ragConfig, upstreamConfig });
     const v2 = queryEmbedded.vector;
+    const batchCompat = await embedDocuments(['alpha', 'beta'], { ragConfig, upstreamConfig });
     assert(Array.isArray(v1) && v1.length === EMBED_DIM, `doc embed dim mismatch: ${v1.length}`);
     assert(Array.isArray(v2) && v2.length === EMBED_DIM, `query embed dim mismatch: ${v2.length}`);
+    assert(Array.isArray(batchCompat.vectors) && batchCompat.vectors.length === 2, 'batch compat should return two vectors');
+    assert(batchCompat.vectors.every((row) => Array.isArray(row) && row.length === EMBED_DIM), 'batch compat dims mismatch');
     assert(embedded.provider.effectiveProviderId === 'openai_compatible', 'doc embedding should use openai_compatible');
     assert(embedded.provider.fallbackUsed === false, 'doc embedding should not use fallback');
     assert(queryEmbedded.provider.effectiveProviderId === 'openai_compatible', 'query embedding should use openai_compatible');
     assert(queryEmbedded.provider.fallbackUsed === false, 'query embedding should not use fallback');
     assert(embedded.provider.modelId === ragConfig.embeddingModel, 'doc embedding model mismatch');
     assert(queryEmbedded.provider.modelId === ragConfig.embeddingModel, 'query embedding model mismatch');
+    assert(observedRequests.some((row) => row.hasEncodingFormat), 'should try encoding_format first');
+    assert(observedRequests.some((row) => row.hasDimensions), 'should try dimensions first');
+    assert(observedRequests.some((row) => !row.hasEncodingFormat && !row.hasDimensions), 'should retry without optional params');
+    assert(observedRequests.some((row) => row.inputIsArray), 'should attempt batch input before fallback');
+    assert(observedRequests.some((row) => !row.inputIsArray), 'should fallback to scalar input');
 
     const many = Array.from({ length: MAX_TOKENS + 123 }, (_, i) => `t${i}`).join(' ');
     const tokens = tokenize(many);

@@ -7,6 +7,16 @@ function clipByChars(text, maxChars) {
   return text.slice(0, Math.max(0, maxChars));
 }
 
+function compactMultiline(text) {
+  return String(text || '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 function contextIntroLines() {
   return [
     'You are an assistant. Use the provided context to answer.',
@@ -16,8 +26,8 @@ function contextIntroLines() {
   ];
 }
 
-function renderDocSection(label, body) {
-  const normalizedBody = compactWhitespace(body);
+function renderDocSection(label, body, options = {}) {
+  const normalizedBody = options.preserveLineBreaks ? compactMultiline(body) : compactWhitespace(body);
   if (!normalizedBody) return '';
   return label ? `${label}:\n${normalizedBody}` : normalizedBody;
 }
@@ -85,7 +95,9 @@ function packDocHitForBudget(hit, maxChars) {
 
   const blocks = [];
   for (const section of sections) {
-    const fullBlock = renderDocSection(section.label, section.body);
+    const fullBlock = renderDocSection(section.label, section.body, {
+      preserveLineBreaks: section.preserveLineBreaks === true
+    });
     if (!fullBlock) continue;
 
     const candidateFull = [...blocks, fullBlock].join('\n\n');

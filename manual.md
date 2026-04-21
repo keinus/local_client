@@ -522,8 +522,9 @@ HTML URL이면 본문 텍스트를 추출해서 저장한다.
 
 현재 기본값:
 
-- embedding provider: `openai_compatible`
-- embedding model: `text-embedding-3-small`
+- embedding provider: `builtin_nomic`
+- embedding model: `nomic-ai/nomic-embed-text-v1.5`
+- 앱에 동봉된 ONNX(`uint8`)를 CPU로 실행
 - embedding failure policy: `strict`
 - reranker provider: `openai_compatible`
 - reranker model: 비어 있으면 upstream 기본 모델 사용

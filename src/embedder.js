@@ -3,13 +3,24 @@ const {
   DEFAULT_EMBED_DIM,
   LEGACY_HASH_EMBEDDING_MODEL_ID,
   BUILTIN_LEXICAL_EMBEDDING_MODEL_ID,
+  BUNDLED_NOMIC_EMBEDDING_MODEL_ID,
+  BUNDLED_NOMIC_EMBEDDING_VERSION,
   resolveEmbeddingRuntime
 } = require('./ragOptions');
+const {
+  BUNDLED_NOMIC_EMBEDDING_DTYPE,
+  withTrailingSep,
+  resolveBundledModelsRoot,
+  getMissingBundledModelFiles
+} = require('./bundledModels');
 const { tokenizeForSearch, splitIdentifier, charNgramArray } = require('./textNormalization');
 
 const EMBED_DIM = DEFAULT_EMBED_DIM;
 const MAX_TOKENS = 512;
 const QUERY_PREFIX = 'Represent this sentence for searching relevant passages: ';
+const NOMIC_DOCUMENT_PREFIX = 'search_document: ';
+const NOMIC_QUERY_PREFIX = 'search_query: ';
+let nomicExtractorPromise = null;
 
 function tokenize(text) {
   return tokenizeForSearch(text, { maxTokens: MAX_TOKENS * 2, includeIdentifierParts: false });
@@ -118,6 +129,65 @@ function normalizeEmbeddingsPayload(payload) {
   return rows.map((row) => (Array.isArray(row?.embedding) ? row.embedding : []));
 }
 
+function normalizeEmbeddingInputs(texts) {
+  if (!Array.isArray(texts)) return [String(texts || '')];
+  return texts.map((text) => String(text || ''));
+}
+
+function buildEmbeddingRequestVariants(texts, runtime, options = {}) {
+  const normalizedTexts = normalizeEmbeddingInputs(texts);
+  const scalarInput = Boolean(options.scalarInput);
+  const input = scalarInput ? normalizedTexts[0] || '' : normalizedTexts;
+  const base = {
+    model: runtime.model,
+    input
+  };
+  const variants = [];
+  const seen = new Set();
+
+  function add(label, includeEncodingFormat, includeDimensions) {
+    const body = { ...base };
+    if (includeEncodingFormat) body.encoding_format = 'float';
+    if (includeDimensions && runtime.dimensions) body.dimensions = runtime.dimensions;
+    const key = JSON.stringify(body);
+    if (seen.has(key)) return;
+    seen.add(key);
+    variants.push({ label, body });
+  }
+
+  add(scalarInput ? 'scalar_full' : 'batch_full', true, true);
+  add(scalarInput ? 'scalar_no_dimensions' : 'batch_no_dimensions', true, false);
+  add(scalarInput ? 'scalar_no_encoding_format' : 'batch_no_encoding_format', false, true);
+  add(scalarInput ? 'scalar_plain' : 'batch_plain', false, false);
+
+  return variants;
+}
+
+function describeEmbeddingUrl(url) {
+  try {
+    const parsed = new URL(String(url || ''));
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return String(url || '');
+  }
+}
+
+function buildEmbeddingFailureError(attempt, options = {}) {
+  const detail = String(attempt?.detail || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 256);
+  const parts = [];
+  if (attempt?.label) parts.push(`attempt=${attempt.label}`);
+  if (Number.isInteger(options.failedIndex)) parts.push(`input_index=${options.failedIndex + 1}`);
+  if (attempt?.url) parts.push(`url=${describeEmbeddingUrl(attempt.url)}`);
+  const suffix = parts.length ? ` [${parts.join(' ')}]` : '';
+  if (attempt?.status) {
+    return new Error(`embedding_request_failed:${attempt.status}${detail ? `:${detail}` : ''}${suffix}`);
+  }
+  return new Error(`embedding_request_failed${detail ? `:${detail}` : ''}${suffix}`);
+}
+
 function builtinLexicalProvider(runtime) {
   return {
     providerId: 'builtin_lexical',
@@ -138,6 +208,81 @@ function builtinLexicalProvider(runtime) {
     },
     async embedQuery(text) {
       return lexicalEmbed(`${QUERY_PREFIX}${String(text || '')}`, runtime.dimensions || EMBED_DIM);
+    }
+  };
+}
+
+function normalizeNomicDimensions(value, fallback = EMBED_DIM) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(32, Math.min(EMBED_DIM, Math.floor(n)));
+}
+
+async function getBundledNomicRuntime() {
+  if (nomicExtractorPromise) return nomicExtractorPromise;
+
+  nomicExtractorPromise = (async () => {
+    const missing = getMissingBundledModelFiles(BUNDLED_NOMIC_EMBEDDING_MODEL_ID);
+    if (missing.length > 0) {
+      throw new Error(`bundled_model_missing:${missing.join(',')}`);
+    }
+
+    const mod = await import('@huggingface/transformers');
+    const { pipeline, env, layer_norm } = mod;
+    env.localModelPath = withTrailingSep(resolveBundledModelsRoot());
+    env.allowLocalModels = true;
+    env.allowRemoteModels = false;
+    env.useFSCache = false;
+    env.useBrowserCache = false;
+
+    const extractor = await pipeline('feature-extraction', BUNDLED_NOMIC_EMBEDDING_MODEL_ID, {
+      local_files_only: true,
+      device: 'cpu',
+      dtype: BUNDLED_NOMIC_EMBEDDING_DTYPE
+    });
+    return { extractor, layer_norm };
+  })().catch((err) => {
+    nomicExtractorPromise = null;
+    throw err;
+  });
+
+  return nomicExtractorPromise;
+}
+
+function prefixNomicTexts(texts, prefix) {
+  return (Array.isArray(texts) ? texts : []).map((text) => `${prefix}${String(text || '')}`);
+}
+
+async function embedWithBundledNomic(texts, runtime, prefix) {
+  const { extractor, layer_norm } = await getBundledNomicRuntime();
+  const output = await extractor(prefixNomicTexts(texts, prefix), {
+    pooling: 'mean',
+    normalize: false
+  });
+  const normalized = layer_norm(output, [output.dims[1]]);
+  const targetDim = normalizeNomicDimensions(runtime.dimensions, normalized.dims[1] || EMBED_DIM);
+  const sliced = targetDim < normalized.dims[1] ? normalized.slice(null, [0, targetDim]) : normalized;
+  return normalizeEmbeddingRows(sliced.normalize(2, -1).tolist(), targetDim);
+}
+
+function bundledNomicProvider(runtime) {
+  return {
+    providerId: 'builtin_nomic',
+    effectiveProviderId: 'builtin_nomic',
+    configuredProviderId: runtime.provider,
+    modelId: BUNDLED_NOMIC_EMBEDDING_MODEL_ID,
+    version: BUNDLED_NOMIC_EMBEDDING_VERSION,
+    dimensions: normalizeNomicDimensions(runtime.dimensions, EMBED_DIM),
+    supportsLongContext: true,
+    supportsLateChunking: false,
+    fallbackUsed: runtime.provider !== 'builtin_nomic',
+    fallbackReason: String(runtime.fallbackReason || ''),
+    async embedDocuments(texts) {
+      return embedWithBundledNomic(Array.isArray(texts) ? texts : [], runtime, NOMIC_DOCUMENT_PREFIX);
+    },
+    async embedQuery(text) {
+      const vectors = await embedWithBundledNomic([String(text || '')], runtime, NOMIC_QUERY_PREFIX);
+      return vectors[0] || [];
     }
   };
 }
@@ -217,22 +362,18 @@ async function fetchOpenAiCompatibleEmbeddings(texts, runtime) {
     throw new Error('embedding_base_url_required');
   }
 
+  const normalizedTexts = normalizeEmbeddingInputs(texts);
   let fallback = null;
-  for (const url of urls) {
-    const body = {
-      model: runtime.model,
-      input: texts,
-      encoding_format: 'float'
-    };
-    if (runtime.dimensions) body.dimensions = runtime.dimensions;
+  let lastFailure = null;
 
+  async function requestEmbeddingVariant(url, variant) {
     const resp = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
       },
-      body: JSON.stringify(body)
+      body: JSON.stringify(variant.body)
     });
 
     if (resp.ok) {
@@ -240,18 +381,113 @@ async function fetchOpenAiCompatibleEmbeddings(texts, runtime) {
       const embeddings = normalizeEmbeddingsPayload(payload);
       const dimensions = embeddings[0]?.length || runtime.dimensions || EMBED_DIM;
       return {
+        ok: true,
         vectors: normalizeEmbeddingRows(embeddings, dimensions),
         dimensions,
         modelId: String(payload?.model || runtime.model || 'openai-compatible-embedding').trim() || 'openai-compatible-embedding'
       };
     }
 
-    if (resp.status === 404 || resp.status === 405) {
-      fallback = resp;
+    const detail = await resp.text();
+    return {
+      ok: false,
+      attempt: {
+        status: resp.status,
+        detail,
+        label: variant.label,
+        url
+      }
+    };
+  }
+
+  async function requestWithVariants(url, requestTexts, options = {}) {
+    const variants = buildEmbeddingRequestVariants(requestTexts, runtime, options);
+    let lastAttempt = null;
+
+    for (const variant of variants) {
+      const result = await requestEmbeddingVariant(url, variant);
+      if (result.ok) return { ok: true, result };
+      lastAttempt = result.attempt;
+      if (lastAttempt.status === 404 || lastAttempt.status === 405) {
+        return { ok: false, kind: 'path_miss', attempt: lastAttempt };
+      }
+    }
+
+    return { ok: false, kind: 'failure', attempt: lastAttempt };
+  }
+
+  async function requestPerInput(url, requestTexts) {
+    const vectors = [];
+    let dimensions = runtime.dimensions || EMBED_DIM;
+    let modelId = String(runtime.model || 'openai-compatible-embedding').trim() || 'openai-compatible-embedding';
+
+    for (let index = 0; index < requestTexts.length; index += 1) {
+      const single = await requestWithVariants(url, [requestTexts[index]], { scalarInput: true });
+      if (!single.ok) {
+        return {
+          ok: false,
+          kind: single.kind,
+          attempt: single.attempt,
+          failedIndex: index
+        };
+      }
+      const vector = Array.isArray(single.result.vectors[0]) ? single.result.vectors[0] : [];
+      vectors.push(vector);
+      if (vector.length > 0) dimensions = vector.length;
+      if (single.result.modelId) modelId = single.result.modelId;
+    }
+
+    return {
+      ok: true,
+      result: {
+        vectors: normalizeEmbeddingRows(vectors, dimensions),
+        dimensions,
+        modelId
+      }
+    };
+  }
+
+  for (const url of urls) {
+    const batch = await requestWithVariants(url, normalizedTexts, { scalarInput: false });
+    if (batch.ok) {
+      return batch.result;
+    }
+
+    if (batch.kind === 'path_miss') {
+      fallback = batch.attempt;
       continue;
     }
-    const detail = await resp.text();
-    throw new Error(`embedding_request_failed:${resp.status}:${detail.slice(0, 256)}`);
+    lastFailure = batch.attempt;
+
+    if (normalizedTexts.length === 1) {
+      const scalar = await requestWithVariants(url, normalizedTexts, { scalarInput: true });
+      if (scalar.ok) {
+        return scalar.result;
+      }
+      if (scalar.kind === 'path_miss') {
+        fallback = scalar.attempt;
+        continue;
+      }
+      lastFailure = scalar.attempt;
+      continue;
+    }
+
+    const perInput = await requestPerInput(url, normalizedTexts);
+    if (perInput.ok) {
+      return perInput.result;
+    }
+    if (perInput.kind === 'path_miss') {
+      fallback = perInput.attempt;
+      continue;
+    }
+    lastFailure = {
+      ...perInput.attempt,
+      failedIndex: perInput.failedIndex
+    };
+  }
+
+  if (lastFailure) {
+    throw buildEmbeddingFailureError(lastFailure, { failedIndex: lastFailure.failedIndex });
   }
 
   if (fallback) {
@@ -320,6 +556,50 @@ async function getEmbeddingProvider(options = {}) {
           return result.vectors[0] || [];
         } catch (err) {
           if (String(runtime.fallbackPolicy || '') !== 'fallback_to_builtin') throw err;
+          const fallback = builtinLexicalProvider({
+            ...runtime,
+            fallbackReason: err && err.message ? err.message : 'embedding_provider_failed'
+          });
+          this.modelId = fallback.modelId;
+          this.version = fallback.version;
+          this.dimensions = fallback.dimensions;
+          this.effectiveProviderId = fallback.effectiveProviderId;
+          this.fallbackUsed = true;
+          this.fallbackReason = fallback.fallbackReason;
+          return fallback.embedQuery(text);
+        }
+      }
+    };
+  }
+
+  if (runtime.provider === 'builtin_nomic') {
+    const provider = bundledNomicProvider(runtime);
+    if (String(runtime.fallbackPolicy || '') !== 'fallback_to_builtin') {
+      return provider;
+    }
+    return {
+      ...provider,
+      async embedDocuments(texts) {
+        try {
+          return await provider.embedDocuments(texts);
+        } catch (err) {
+          const fallback = builtinLexicalProvider({
+            ...runtime,
+            fallbackReason: err && err.message ? err.message : 'embedding_provider_failed'
+          });
+          this.modelId = fallback.modelId;
+          this.version = fallback.version;
+          this.dimensions = fallback.dimensions;
+          this.effectiveProviderId = fallback.effectiveProviderId;
+          this.fallbackUsed = true;
+          this.fallbackReason = fallback.fallbackReason;
+          return fallback.embedDocuments(texts);
+        }
+      },
+      async embedQuery(text) {
+        try {
+          return await provider.embedQuery(text);
+        } catch (err) {
           const fallback = builtinLexicalProvider({
             ...runtime,
             fallbackReason: err && err.message ? err.message : 'embedding_provider_failed'

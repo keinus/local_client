@@ -5,6 +5,7 @@ const suites = [
   ['npm', ['run', 'smoke:provider:validate']],
   ['npm', ['run', 'smoke:paths']],
   ['npm', ['run', 'smoke:job-manager']],
+  ['npm', ['run', 'smoke:bundled-nomic']],
   ['npm', ['run', 'smoke:embedder-doc']],
   ['npm', ['run', 'smoke:lancedb']],
   ['npm', ['run', 'smoke:ipc-contract']],
@@ -25,6 +26,7 @@ const suites = [
   ['npm', ['run', 'smoke:worker-cancel']],
   ['npm', ['run', 'smoke:doc-reindex']],
   ['npm', ['run', 'smoke:doc-hybrid']],
+  ['npm', ['run', 'smoke:bulk-query-use-cases']],
   ['npm', ['run', 'smoke:code-hybrid']],
   ['npm', ['run', 'smoke:doc-url-html']]
 ];

@@ -575,7 +575,6 @@ async function getDocHits(dataRoot, kbId, query, topK, options = {}) {
   if (shouldSuppressAsNoAnswer(reranked, 'doc')) {
     return [];
   }
-
   return reranked.slice(0, Math.max(topK, ragConfig.finalContextChunkCount)).map((row) => ({
     ...row,
     query_class: route.queryClass,

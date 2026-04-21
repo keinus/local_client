@@ -16,8 +16,15 @@ const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./confi
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
 const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
 const { applyStoredAnalysisWriteback } = require('./analysisWriter');
+const {
+  readResult: readBulkQueryResult,
+  readTrace: readBulkQueryTrace,
+  listResults: listBulkQueryResults
+} = require('./bulkQueryStore');
+const { saveStoredBulkQueryResult } = require('./bulkQueryWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const {
   listDocSources,
@@ -137,6 +144,10 @@ function startAnalysisWorker(jobData, onMessage, onError, onExit) {
   return startWorker('analysisWorker.js', jobData, onMessage, onError, onExit);
 }
 
+function startBulkQueryWorker(jobData, onMessage, onError, onExit) {
+  return startWorker('bulkQueryWorker.js', jobData, onMessage, onError, onExit);
+}
+
 function runWorkerOnce(startFn, jobData, errorCode, workerErrorFallback, exitFallback) {
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -250,23 +261,42 @@ async function cancelWorkerGracefully(worker, timeoutMs = 750) {
 }
 
 function registerIpc({
-  config,
+  runtimeState,
   providerKey,
   dataRoot,
   logFile,
-  historyStore,
-  upstreamProfileId: rawUpstreamProfileId,
-  upstreamToken,
-  upstreamTokenConfigured,
-  upstreamTokenFromSecret
+  historyStore
 }) {
-  const upstreamProfileId = String(rawUpstreamProfileId || config?.upstream?.profileId || 'default');
-  const ragWorkerUpstreamConfig = {
-    baseUrl: config?.upstream?.baseUrl || '',
-    model: config?.upstream?.model || '',
-    token: upstreamToken,
-    timeoutMs: Number(config?.provider?.upstreamTimeoutMs || 60000)
-  };
+  function getAppliedConfig() {
+    return runtimeState?.appliedConfig || defaultConfig();
+  }
+
+  function getUpstreamProfileId() {
+    return String(runtimeState?.upstreamProfileId || getAppliedConfig()?.upstream?.profileId || 'default');
+  }
+
+  function getUpstreamToken() {
+    return String(runtimeState?.upstreamToken || '');
+  }
+
+  function buildRagWorkerUpstreamConfig() {
+    const appliedConfig = getAppliedConfig();
+    return {
+      baseUrl: appliedConfig?.upstream?.baseUrl || '',
+      model: appliedConfig?.upstream?.model || '',
+      token: getUpstreamToken(),
+      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 60000)
+    };
+  }
+
+  const config = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        return getAppliedConfig()?.[prop];
+      }
+    }
+  );
   const jobs = createJobManager();
   const activeCodeIndexByKb = new Map();
   const activeWorkerByJobId = new Map();
@@ -284,9 +314,10 @@ function registerIpc({
   };
 
   ipcMain.handle('app:get-status', async () => {
-    const configSnapshot = buildConfigSnapshot(dataRoot, config);
+    const appliedConfig = getAppliedConfig();
+    const configSnapshot = buildConfigSnapshot(dataRoot, appliedConfig);
     const savedConfig = loadRuntimeConfig(dataRoot);
-    const appliedProfileId = upstreamProfileId;
+    const appliedProfileId = getUpstreamProfileId();
     const savedProfileId = String(savedConfig?.upstream?.profileId || appliedProfileId || 'default');
     const docSqliteStatus = getDocSqliteSupportStatus();
     const codeSqliteStatus = getCodeSqliteSupportStatus();
@@ -295,8 +326,8 @@ function registerIpc({
       !codeSqliteStatus.ok && codeSqliteStatus.reason ? `code:${codeSqliteStatus.reason}` : ''
     ].filter(Boolean);
     return {
-      providerHost: config.provider.listenHost,
-      providerPort: config.provider.port,
+      providerHost: appliedConfig.provider.listenHost,
+      providerPort: appliedConfig.provider.port,
       dataRoot,
       logFile,
       providerKeyHint: `${providerKey.slice(0, 6)}...`,
@@ -313,15 +344,15 @@ function registerIpc({
       code_disable_reason: String(codeSqliteStatus.reason || ''),
       codeSqliteStatus,
       disable_reason: disableReasons.join(' | '),
-      docIngest: config.docIngest,
+      docIngest: appliedConfig.docIngest,
       pendingRestart: configSnapshot.restartRequired,
       upstream: {
-        appliedBaseUrl: config.upstream.baseUrl,
+        appliedBaseUrl: appliedConfig.upstream.baseUrl,
         savedBaseUrl: savedConfig.upstream.baseUrl,
         appliedProfileId,
         savedProfileId,
-        appliedTokenConfigured: upstreamTokenConfigured,
-        appliedTokenFromSecret: upstreamTokenFromSecret,
+        appliedTokenConfigured: Boolean(runtimeState?.upstreamTokenConfigured),
+        appliedTokenFromSecret: Boolean(runtimeState?.upstreamTokenFromSecret),
         storedTokenExists: hasOpenWebUiToken(dataRoot, savedProfileId),
         tokenFile: tokenFilename(savedProfileId)
       }
@@ -329,29 +360,31 @@ function registerIpc({
   });
 
   ipcMain.handle('config:get', async () => {
-    return buildConfigSnapshot(dataRoot, config);
+    return buildConfigSnapshot(dataRoot, getAppliedConfig());
   });
 
   ipcMain.handle('config:save', async (_event, payload) => {
     const p = asObject(payload);
-    saveRuntimeConfig(dataRoot, asObject(p.config));
-    return buildConfigSnapshot(dataRoot, config);
+    const savedConfig = saveRuntimeConfig(dataRoot, asObject(p.config));
+    applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
+    return buildConfigSnapshot(dataRoot, getAppliedConfig());
   });
 
   ipcMain.handle('upstream:token-meta', async (_event, payload) => {
     const p = asObject(payload);
-    const profileId = asString(p, 'profileId', upstreamProfileId, 128).trim() || 'default';
+    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
     return buildTokenMeta(dataRoot, profileId);
   });
 
   ipcMain.handle('upstream:save-token', async (_event, payload) => {
     const p = asObject(payload);
-    const profileId = asString(p, 'profileId', upstreamProfileId, 128).trim() || 'default';
+    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
     const token = asString(p, 'token', '', 32768);
     if (!token) {
       throw new Error('token_required');
     }
     saveOpenWebUiToken(dataRoot, profileId, token);
+    refreshRuntimeTokenState(runtimeState, dataRoot, profileId);
     return { ok: true, ...buildTokenMeta(dataRoot, profileId) };
   });
 
@@ -516,7 +549,7 @@ function registerIpc({
   ipcMain.handle('provider:list-models', async (_event, payload) => {
     const p = asObject(payload);
     const hasExplicitPayload = Object.keys(p).length > 0;
-    const profileId = asString(p, 'profileId', upstreamProfileId, 128).trim() || 'default';
+    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
     const baseUrl = asString(p, 'baseUrl', config?.upstream?.baseUrl || '', 8192).trim();
     const explicitToken = asString(p, 'token', '', 32768).trim();
     const fallbackModels = fallbackModelCatalog(config?.upstream?.model);
@@ -527,7 +560,7 @@ function registerIpc({
 
     const token = hasExplicitPayload
       ? explicitToken || String(config?.upstream?.token || loadOpenWebUiToken(dataRoot, profileId) || '')
-      : String(upstreamToken || '');
+      : getUpstreamToken();
     const result = await fetchModelCatalog({
       baseUrl,
       token,
@@ -586,7 +619,7 @@ function registerIpc({
       text: asString(p, 'text', '', 2 * 1024 * 1024),
       docStoreMode: config.docIngest.docStoreMode,
       ragConfig: config.rag,
-      upstreamConfig: ragWorkerUpstreamConfig,
+      upstreamConfig: buildRagWorkerUpstreamConfig(),
       tags
     });
   });
@@ -606,7 +639,7 @@ function registerIpc({
       symbols: asString(p, 'symbols', '', 8192),
       snippet,
       ragConfig: config.rag,
-      upstreamConfig: ragWorkerUpstreamConfig
+      upstreamConfig: buildRagWorkerUpstreamConfig()
     });
   });
 
@@ -635,7 +668,7 @@ function registerIpc({
       docStoreConfig: {
         ...config.docIngest,
         ragConfig: config.rag,
-        upstreamConfig: ragWorkerUpstreamConfig
+        upstreamConfig: buildRagWorkerUpstreamConfig()
       }
     });
   });
@@ -674,7 +707,7 @@ function registerIpc({
       symbols: asString(p, 'symbols', '', 8192),
       snippet,
       ragConfig: config.rag,
-      upstreamConfig: ragWorkerUpstreamConfig
+      upstreamConfig: buildRagWorkerUpstreamConfig()
     });
   });
 
@@ -739,7 +772,7 @@ function registerIpc({
       title: asString(p, 'title', 'paste', 1024),
       docStoreMode: config.docIngest.docStoreMode,
       ragConfig: config.rag,
-      upstreamConfig: ragWorkerUpstreamConfig,
+      upstreamConfig: buildRagWorkerUpstreamConfig(),
       tags
     });
   });
@@ -756,7 +789,7 @@ function registerIpc({
       title: asString(p, 'title', '', 1024),
       docStoreMode: config.docIngest.docStoreMode,
       ragConfig: config.rag,
-      upstreamConfig: ragWorkerUpstreamConfig,
+      upstreamConfig: buildRagWorkerUpstreamConfig(),
       tags
     });
   });
@@ -777,7 +810,7 @@ function registerIpc({
       readTimeoutMs: Number(config.docIngest.readTimeoutMs),
       docStoreMode: config.docIngest.docStoreMode,
       ragConfig: config.rag,
-      upstreamConfig: ragWorkerUpstreamConfig,
+      upstreamConfig: buildRagWorkerUpstreamConfig(),
       tags
     });
   });
@@ -799,7 +832,7 @@ function registerIpc({
         repoRoot,
         fullReindex,
         ragConfig: config.rag,
-        upstreamConfig: ragWorkerUpstreamConfig
+        upstreamConfig: buildRagWorkerUpstreamConfig()
       });
     } finally {
       if (activeCodeIndexByKb.get(codeKbId) === token) {
@@ -851,7 +884,7 @@ function registerIpc({
         readTimeoutMs: Number(config.docIngest.readTimeoutMs),
         docStoreMode: config.docIngest.docStoreMode,
         ragConfig: config.rag,
-        upstreamConfig: ragWorkerUpstreamConfig
+        upstreamConfig: buildRagWorkerUpstreamConfig()
       },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
@@ -919,7 +952,7 @@ function registerIpc({
         tags,
         docStoreMode: config.docIngest.docStoreMode,
         ragConfig: config.rag,
-        upstreamConfig: ragWorkerUpstreamConfig
+        upstreamConfig: buildRagWorkerUpstreamConfig()
       },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
@@ -999,7 +1032,7 @@ function registerIpc({
         tags,
         docStoreMode: config.docIngest.docStoreMode,
         ragConfig: config.rag,
-        upstreamConfig: ragWorkerUpstreamConfig
+        upstreamConfig: buildRagWorkerUpstreamConfig()
       },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
@@ -1070,7 +1103,7 @@ function registerIpc({
         repoRoot,
         fullReindex,
         ragConfig: config.rag,
-        upstreamConfig: ragWorkerUpstreamConfig
+        upstreamConfig: buildRagWorkerUpstreamConfig()
       },
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
@@ -1157,7 +1190,7 @@ function registerIpc({
         writebackMode,
         docStoreMode: config.docIngest.docStoreMode,
         ragConfig: config.rag,
-        upstreamConfig: ragWorkerUpstreamConfig,
+        upstreamConfig: buildRagWorkerUpstreamConfig(),
         jobId
       },
       (msg) => {
@@ -1230,11 +1263,148 @@ function registerIpc({
     return { job_id: jobId };
   });
 
+  ipcMain.handle('job:start-bulk-query', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const query = asString(p, 'query', '', 16000).trim();
+    const scope = asString(p, 'scope', 'selected_sources', 64).trim() || 'selected_sources';
+    const sourceUris = asStringArray(p, 'sourceUris', 1000, 4096) || [];
+    const outputFormat = asString(p, 'outputFormat', 'markdown_table', 64).trim() || 'markdown_table';
+    const scanUnit = asString(p, 'scanUnit', 'auto', 64).trim() || 'auto';
+    const saveMode = asString(p, 'saveMode', 'preview_only', 64).trim() || 'preview_only';
+    const rawThreshold = p.threshold;
+    const threshold =
+      rawThreshold == null || rawThreshold === '' ? undefined : Math.max(0, Math.min(1, Number(rawThreshold) || 0));
+
+    if (!query) throw new Error('query_required');
+    if (!new Set(['selected_sources', 'all_sources']).has(scope)) throw new Error('invalid_payload:scope');
+    if (scope === 'selected_sources' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
+    if (!new Set(['auto', 'markdown_table', 'markdown_list', 'json']).has(outputFormat)) {
+      throw new Error('invalid_payload:outputFormat');
+    }
+    if (!new Set(['auto', 'section', 'article', 'heading', 'chunk']).has(scanUnit)) {
+      throw new Error('invalid_payload:scanUnit');
+    }
+    if (!new Set(['preview_only', 'derived_doc']).has(saveMode)) {
+      throw new Error('invalid_payload:saveMode');
+    }
+
+    const jobId = jobs.startJob('bulk_query', {
+      kbId,
+      scope,
+      sourceUris: sourceUris.length,
+      outputFormat,
+      scanUnit,
+      saveMode,
+      query: query.slice(0, 160)
+    });
+    jobs.setStatus(jobId, 'running', '', {
+      phase: 'planning',
+      progress: { current: 0, total: 0, unit: 'sources' },
+      stats: { source_count: 0, unit_count: 0, read_units: 0, accepted_rows: 0 }
+    });
+
+    let finalized = false;
+    const finalize = (status, error = '', extras = null) => {
+      if (finalized) return;
+      finalized = true;
+      jobs.setStatus(jobId, status, error, extras);
+      activeWorkerByJobId.delete(jobId);
+    };
+
+    const worker = startBulkQueryWorker(
+      {
+        dataRoot,
+        kbId,
+        query,
+        scope,
+        sourceUris,
+        outputFormat,
+        scanUnit,
+        saveMode,
+        threshold,
+        ragConfig: config.rag,
+        upstreamConfig: buildRagWorkerUpstreamConfig(),
+        jobId
+      },
+      (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'status') {
+          jobs.updateJob(jobId, {
+            status: String(msg.status || 'running'),
+            phase: String(msg.phase || ''),
+            progress: msg.progress && typeof msg.progress === 'object' ? msg.progress : null,
+            stats: msg.stats && typeof msg.stats === 'object' ? msg.stats : null,
+            meta: msg.meta && typeof msg.meta === 'object' ? msg.meta : null
+          });
+          return;
+        }
+        if (msg.type === 'trace') {
+          const trace = msg.row && typeof msg.row === 'object' ? msg.row : null;
+          if (!trace) return;
+          jobs.updateJob(jobId, {
+            meta: {
+              ...(jobs.getJob(jobId)?.meta || {}),
+              last_trace: trace
+            }
+          });
+          return;
+        }
+        if (msg.type === 'result') {
+          jobs.setResult(jobId, msg.result || null);
+          finalize('completed', '', {
+            phase: 'completed',
+            progress: {
+              current: Number(msg.result?.stats?.read_units || 0),
+              total: Number(msg.result?.stats?.unit_count || 0),
+              unit: 'units'
+            },
+            stats: msg.result?.stats || null
+          });
+          return;
+        }
+        if (msg.type === 'error') {
+          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+            finalize('canceled', '', { phase: 'canceled' });
+            return;
+          }
+          const e = normalizeError(msg.error, 'bulk_query_worker_failed');
+          finalize('failed', `${e.code}:${e.message}`, { phase: 'failed' });
+        }
+      },
+      (err) => {
+        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+          finalize('canceled', '', { phase: 'canceled' });
+          return;
+        }
+        finalize('failed', err && err.message ? err.message : 'bulk_query_worker_error', {
+          phase: 'failed'
+        });
+      },
+      () => {
+        if (jobs.isCancelRequested(jobId)) {
+          finalize('canceled', '', { phase: 'canceled' });
+        } else if (!finalized) {
+          finalize('failed', 'bulk_query_worker_exited_without_result', { phase: 'failed' });
+        }
+      }
+    );
+    activeWorkerByJobId.set(jobId, worker);
+    return { job_id: jobId };
+  });
+
   ipcMain.handle('job:get-analysis-result', async (_event, payload) => {
     const p = asObject(payload);
     const jobId = asString(p, 'jobId', '', 128).trim();
     if (!jobId) throw new Error('job_id_required');
     return readAnalysisResult(dataRoot, jobId);
+  });
+
+  ipcMain.handle('job:get-bulk-query-result', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readBulkQueryResult(dataRoot, jobId);
   });
 
   ipcMain.handle('knowledge:list-analysis-results', async (_event, payload) => {
@@ -1248,6 +1418,19 @@ function registerIpc({
     const jobId = asString(p, 'jobId', '', 128).trim();
     if (!jobId) throw new Error('job_id_required');
     return readAnalysisTrace(dataRoot, jobId);
+  });
+
+  ipcMain.handle('knowledge:list-bulk-query-results', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    return listBulkQueryResults(dataRoot, kbId);
+  });
+
+  ipcMain.handle('knowledge:get-bulk-query-trace', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readBulkQueryTrace(dataRoot, jobId);
   });
 
   ipcMain.handle('knowledge:apply-analysis-writeback', async (_event, payload) => {
@@ -1266,6 +1449,18 @@ function registerIpc({
       kbId,
       jobId,
       writebackMode
+    });
+  });
+
+  ipcMain.handle('knowledge:save-bulk-query-result', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return saveStoredBulkQueryResult({
+      dataRoot,
+      kbId,
+      jobId
     });
   });
 

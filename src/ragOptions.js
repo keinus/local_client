@@ -1,6 +1,8 @@
 const DEFAULT_EMBED_DIM = 768;
 const LEGACY_HASH_EMBEDDING_MODEL_ID = 'legacy-hash-v1';
 const BUILTIN_LEXICAL_EMBEDDING_MODEL_ID = 'builtin-lexical-v2';
+const BUNDLED_NOMIC_EMBEDDING_MODEL_ID = 'nomic-ai/nomic-embed-text-v1.5';
+const BUNDLED_NOMIC_EMBEDDING_VERSION = 'builtin-nomic-v1.5-uint8';
 const HEURISTIC_CONTEXTUALIZER_MODEL_ID = 'heuristic-contextualizer-v1';
 const HEURISTIC_RERANKER_MODEL_ID = 'heuristic-reranker-v1';
 
@@ -46,13 +48,13 @@ function defaultRagSettings() {
     contextCodeMaxChars: 10000,
     docTopKDefault: 8,
     codeTopKDefault: 8,
-    embeddingProvider: 'openai_compatible',
-    embeddingModel: 'text-embedding-3-small',
+    embeddingProvider: 'builtin_nomic',
+    embeddingModel: BUNDLED_NOMIC_EMBEDDING_MODEL_ID,
     embeddingDimensions: DEFAULT_EMBED_DIM,
     embeddingBaseUrl: '',
     embeddingApiPath: '',
-    embeddingVersion: '1',
-    embeddingFallbackPolicy: 'strict',
+    embeddingVersion: BUNDLED_NOMIC_EMBEDDING_VERSION,
+    embeddingFallbackPolicy: 'fallback_to_builtin',
     contextualizationProvider: 'heuristic',
     contextualizationModel: HEURISTIC_CONTEXTUALIZER_MODEL_ID,
     contextualizationVersion: '1',
@@ -94,6 +96,20 @@ function defaultRagSettings() {
 function normalizeRagSettings(raw = {}) {
   const defaults = defaultRagSettings();
   const merged = { ...defaults, ...((raw && typeof raw === 'object') ? raw : {}) };
+  const embeddingProvider = clampString(merged.embeddingProvider, defaults.embeddingProvider);
+  let embeddingModel = clampString(merged.embeddingModel, defaults.embeddingModel);
+  let embeddingVersion = clampString(merged.embeddingVersion, defaults.embeddingVersion);
+
+  if (embeddingProvider === 'builtin_nomic') {
+    embeddingModel = BUNDLED_NOMIC_EMBEDDING_MODEL_ID;
+    embeddingVersion = BUNDLED_NOMIC_EMBEDDING_VERSION;
+  } else if (embeddingProvider === 'builtin_lexical') {
+    embeddingModel = BUILTIN_LEXICAL_EMBEDDING_MODEL_ID;
+    embeddingVersion = '2';
+  } else if (embeddingProvider === 'legacy_hash') {
+    embeddingModel = LEGACY_HASH_EMBEDDING_MODEL_ID;
+    embeddingVersion = '1';
+  }
 
   return {
     enabledDefault: clampBool(merged.enabledDefault, defaults.enabledDefault),
@@ -102,12 +118,12 @@ function normalizeRagSettings(raw = {}) {
     contextCodeMaxChars: clampInt(merged.contextCodeMaxChars, defaults.contextCodeMaxChars, 1000, 200000),
     docTopKDefault: clampInt(merged.docTopKDefault, defaults.docTopKDefault, 1, 100),
     codeTopKDefault: clampInt(merged.codeTopKDefault, defaults.codeTopKDefault, 1, 100),
-    embeddingProvider: clampString(merged.embeddingProvider, defaults.embeddingProvider),
-    embeddingModel: clampString(merged.embeddingModel, defaults.embeddingModel),
+    embeddingProvider,
+    embeddingModel,
     embeddingDimensions: clampInt(merged.embeddingDimensions, defaults.embeddingDimensions, 32, 8192),
     embeddingBaseUrl: normalizeBaseUrl(merged.embeddingBaseUrl),
     embeddingApiPath: String(merged.embeddingApiPath || '').trim(),
-    embeddingVersion: clampString(merged.embeddingVersion, defaults.embeddingVersion),
+    embeddingVersion,
     embeddingFallbackPolicy: clampString(merged.embeddingFallbackPolicy, defaults.embeddingFallbackPolicy),
     contextualizationProvider: clampString(merged.contextualizationProvider, defaults.contextualizationProvider),
     contextualizationModel: clampString(merged.contextualizationModel, defaults.contextualizationModel),
@@ -270,6 +286,8 @@ module.exports = {
   DEFAULT_EMBED_DIM,
   LEGACY_HASH_EMBEDDING_MODEL_ID,
   BUILTIN_LEXICAL_EMBEDDING_MODEL_ID,
+  BUNDLED_NOMIC_EMBEDDING_MODEL_ID,
+  BUNDLED_NOMIC_EMBEDDING_VERSION,
   HEURISTIC_CONTEXTUALIZER_MODEL_ID,
   HEURISTIC_RERANKER_MODEL_ID,
   defaultRagSettings,

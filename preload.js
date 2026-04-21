@@ -34,13 +34,18 @@ contextBridge.exposeInMainWorld('appApi', {
   startDocIngestUrlJob: (payload) => ipcRenderer.invoke('job:start-doc-ingest-url', payload),
   startCodeIndexRepoJob: (payload) => ipcRenderer.invoke('job:start-code-index-repo', payload),
   startKnowledgeAnalysisJob: (payload) => ipcRenderer.invoke('job:start-knowledge-analysis', payload),
+  startBulkQueryJob: (payload) => ipcRenderer.invoke('job:start-bulk-query', payload),
   getJob: (payload) => ipcRenderer.invoke('job:get', payload),
   getAnalysisResult: (payload) => ipcRenderer.invoke('job:get-analysis-result', payload),
+  getBulkQueryResult: (payload) => ipcRenderer.invoke('job:get-bulk-query-result', payload),
   listJobs: (payload) => ipcRenderer.invoke('job:list', payload),
   cancelJob: (payload) => ipcRenderer.invoke('job:cancel', payload),
   listAnalysisResults: (payload) => ipcRenderer.invoke('knowledge:list-analysis-results', payload),
+  listBulkQueryResults: (payload) => ipcRenderer.invoke('knowledge:list-bulk-query-results', payload),
   getAnalysisTrace: (payload) => ipcRenderer.invoke('knowledge:get-analysis-trace', payload),
+  getBulkQueryTrace: (payload) => ipcRenderer.invoke('knowledge:get-bulk-query-trace', payload),
   applyAnalysisWriteback: (payload) => ipcRenderer.invoke('knowledge:apply-analysis-writeback', payload),
+  saveBulkQueryResult: (payload) => ipcRenderer.invoke('knowledge:save-bulk-query-result', payload),
   abortChat: (payload) => ipcRenderer.invoke('provider:abort-chat', payload),
   onChatStream: (listener) => {
     const wrapped = (_event, payload) => listener(payload);

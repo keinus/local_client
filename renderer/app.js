@@ -12,6 +12,49 @@ const MENU = [
 ];
 
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
+const DOC_INGEST_JOB_KINDS = new Set(['doc_ingest_text', 'doc_ingest_file', 'doc_ingest_url']);
+const CODE_INDEX_JOB_KINDS = new Set(['code_index_repo']);
+const DOC_INGEST_STATUS_LABELS = Object.freeze({
+  queued: '대기 중',
+  validating: '입력 확인',
+  reading: '파일 읽는 중',
+  downloading: '다운로드 중',
+  chunking: '청크 분할',
+  contextualizing: '컨텍스트 정리',
+  embedding: '임베딩 생성',
+  upserting: '인덱스 저장',
+  completed: '완료',
+  failed: '실패',
+  canceled: '취소됨'
+});
+const CODE_INDEX_STATUS_LABELS = Object.freeze({
+  queued: '대기 중',
+  scanning: '파일 스캔',
+  diffing: '변경 비교',
+  hashing: '파일 해시',
+  chunking: '청크 분할',
+  upserting: '인덱스 저장',
+  deleting: '삭제 정리',
+  snapshot: '스냅샷 기록',
+  completed: '완료',
+  failed: '실패',
+  canceled: '취소됨'
+});
+const BULK_QUERY_STATUS_LABELS = Object.freeze({
+  queued: '대기 중',
+  running: '실행 중',
+  planning: '질의 계획',
+  selecting_sources: '대상 선택',
+  building_outline: '구조 생성',
+  retrieving: '후보 정렬',
+  reading: '문서 읽는 중',
+  extracting: '항목 추출',
+  formatting: '출력 정리',
+  writing: '결과 저장',
+  completed: '완료',
+  failed: '실패',
+  canceled: '취소됨'
+});
 const SESSION_PRESETS = {
   balanced: { ragEnabled: true, docTopK: 8, codeTopK: 8 },
   docs: { ragEnabled: true, docTopK: 12, codeTopK: 4 },
@@ -60,7 +103,6 @@ const state = {
   sending: false,
   cancelingChat: false,
   ragSearching: false,
-  lastChatRaw: '',
   status: null,
   kbStats: null,
   workspaceStatusExpanded: false,
@@ -74,6 +116,10 @@ const state = {
   historyInitialized: false,
   threadQuery: '',
   jobFilter: 'all',
+  workspaceMode: 'chat',
+  workspaceControlsExpanded: false,
+  workspaceSidebarMode: 'threads',
+  chatDraft: '',
   knowledgeTab: 'docs',
   knowledgeDocSearch: '',
   knowledgeCodeSearch: '',
@@ -82,6 +128,27 @@ const state = {
   activeAnalysisJobId: '',
   activeAnalysisResult: null,
   lastAppliedAnalysisJobId: '',
+  bulkQueryText: '국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘',
+  bulkQueryOutputFormat: 'markdown_table',
+  bulkQueryScanUnit: 'auto',
+  bulkQueryScope: 'selected_sources',
+  bulkQuerySaveMode: 'preview_only',
+  bulkQuerySourceSearch: '',
+  bulkRunQuery: '',
+  bulkQuerySourceTypeFilter: 'all',
+  bulkQueryTagFilter: 'all',
+  bulkQuerySelectedSources: [],
+  selectedBulkQueryRunId: '',
+  bulkQueryDragSourceUri: '',
+  bulkQueryDragOverSourceUri: '',
+  bulkQueryResults: [],
+  activeBulkQueryJobId: '',
+  activeBulkQueryResult: null,
+  activeBulkQueryTrace: [],
+  lastSavedBulkQueryJobId: '',
+  bulkQueryPickerOpen: false,
+  activeDocIngestJobId: '',
+  activeCodeIndexJobId: '',
   docComposerMode: 'text',
   codeComposerMode: 'manual',
   selectedDocSourceUri: '',
@@ -228,8 +295,29 @@ function showIngestNotice(text, tone = 'neutral') {
   setNotice('ingestResultNotice', text, tone);
 }
 
+function showBulkQueryNotice(text, tone = 'neutral') {
+  setNotice('chatSystemMessage', text, tone);
+}
+
 function showAdminNotice(text, tone = 'neutral') {
   setNotice('adminNotice', text, tone);
+}
+
+function workspacePromptElement() {
+  return document.getElementById('chatPrompt');
+}
+
+function activeWorkspacePromptValue() {
+  return currentWorkspaceMode() === 'bulk' ? state.bulkQueryText : state.chatDraft;
+}
+
+function setActiveWorkspacePromptValue(value) {
+  const text = String(value || '');
+  if (currentWorkspaceMode() === 'bulk') {
+    state.bulkQueryText = text;
+  } else {
+    state.chatDraft = text;
+  }
 }
 
 function currentChatStatusLabel() {
@@ -260,6 +348,15 @@ function currentThreadRecord() {
 function currentThreadTitle() {
   if (!state.threadId || state.threadId === 'default') return '기본 대화';
   return state.threadId;
+}
+
+function currentWorkspaceMode() {
+  return state.workspaceMode === 'bulk' ? 'bulk' : 'chat';
+}
+
+function syncWorkspaceSidebarMode() {
+  state.workspaceSidebarMode = currentWorkspaceMode() === 'bulk' ? 'bulk_runs' : 'threads';
+  return state.workspaceSidebarMode;
 }
 
 function workspaceStatusPillHtml(label, value, tone = '') {
@@ -349,16 +446,344 @@ function emptyConversationHtml() {
 function bindEmptyConversationActions(container) {
   container.querySelectorAll('[data-prompt-suggestion]').forEach((button) => {
     button.addEventListener('click', () => {
-      const promptEl = document.getElementById('chatPrompt');
+      const promptEl = workspacePromptElement();
       if (!promptEl || state.sending) return;
-      promptEl.value = button.dataset.promptSuggestion || '';
+      const value = button.dataset.promptSuggestion || '';
+      state.chatDraft = value;
+      promptEl.value = value;
       promptEl.focus();
       promptEl.setSelectionRange(promptEl.value.length, promptEl.value.length);
     });
   });
 }
 
+function bulkQuerySuggestionCardHtml(title, copy, prompt) {
+  return `
+    <button type="button" class="chat-empty-action" data-bulk-prompt-suggestion="${escAttr(prompt)}">
+      <span class="chat-empty-action-label">${esc(title)}</span>
+      <span class="chat-empty-action-copy">${esc(copy)}</span>
+    </button>
+  `;
+}
+
+function emptyBulkQueryConversationHtml() {
+  const selectedCount = selectedBulkQueryRows().length;
+  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
+  const recentCount = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults.length : 0;
+  const scopeLabel = currentBulkQueryScopeUsesSelection()
+    ? `선택 문서 ${formatNumber(selectedCount)}개`
+    : `전체 문서 ${formatNumber(allDocCount)}개`;
+  const suggestions = [
+    bulkQuerySuggestionCardHtml(
+      '조문 표 정리',
+      '법령 문서에서 제N조 단위로 표를 만들어 전체 조문을 빠짐없이 정리합니다.',
+      '국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘.'
+    ),
+    bulkQuerySuggestionCardHtml(
+      '선택 문서 비교',
+      '여러 문서를 순차 스캔해 문서별 공통점과 차이를 한 번에 정리합니다.',
+      '선택한 문서들의 제NN조를 문서별로 비교해서 마크다운 표로 정리해줘.'
+    ),
+    bulkQuerySuggestionCardHtml(
+      'JSON 추출',
+      '후속 처리용으로 구조화된 row 결과를 JSON으로 직접 뽑습니다.',
+      '선택한 문서의 조문을 article, title, summary 컬럼으로 JSON 형식으로 정리해줘.'
+    )
+  ].join('');
+
+  return `
+    <section class="chat-empty-state">
+      <div class="chat-empty-copy-block">
+        <span class="chat-empty-eyebrow">BULK QUERY</span>
+        <h3 class="chat-empty-title">질의를 실행하면 결과가 채팅 타임라인처럼 쌓입니다.</h3>
+        <p class="chat-empty-copy">일반 RAG처럼 일부 chunk만 뽑지 않고, 선택한 source를 순서대로 읽어 구조화 결과를 만듭니다.</p>
+      </div>
+      <div class="chat-empty-meta">
+        <span class="chat-empty-chip">Scope · ${esc(scopeLabel)}</span>
+        <span class="chat-empty-chip">Output · ${esc(state.bulkQueryOutputFormat || 'markdown_table')}</span>
+        <span class="chat-empty-chip">Scan · ${esc(state.bulkQueryScanUnit || 'auto')}</span>
+        <span class="chat-empty-chip">History · ${esc(`${formatNumber(recentCount)} runs`)}</span>
+      </div>
+      <div class="chat-empty-actions">
+        ${suggestions}
+      </div>
+    </section>
+  `;
+}
+
+function bindEmptyBulkQueryActions(container) {
+  container.querySelectorAll('[data-bulk-prompt-suggestion]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const promptEl = workspacePromptElement();
+      if (!promptEl || activeBulkQueryJob()) return;
+      const value = button.dataset.bulkPromptSuggestion || '';
+      state.bulkQueryText = value;
+      promptEl.value = value;
+      promptEl.focus();
+      promptEl.setSelectionRange(value.length, value.length);
+    });
+  });
+}
+
+function resolveMessageTimestamp(value, fallback = Date.now()) {
+  const direct = Number(value);
+  if (Number.isFinite(direct) && direct > 0) return direct;
+  const parsed = Date.parse(String(value || ''));
+  if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  return fallback;
+}
+
+function buildBulkQueryConversationMessages() {
+  const activeJob = activeBulkQueryJob();
+  const result = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
+  const selectedRunId = currentBulkRunId();
+  const activeJobId = String(activeJob?.job_id || '').trim();
+
+  if (
+    activeJob &&
+    !TERMINAL_JOB_STATUSES.has(String(activeJob.status || '')) &&
+    (!selectedRunId || selectedRunId === activeJobId)
+  ) {
+    const query = String(activeJob?.payload?.query || state.bulkQueryText || '').trim() || 'bulk query';
+    const phaseLabel = bulkQueryStatusLabel(activeJob.status, activeJob.phase);
+    const progressText = formatJobProgress(activeJob.progress);
+    const statsText = summarizeJobStats(activeJob.stats);
+    const currentLabel = String(activeJob?.meta?.current_label || '').trim();
+    const currentSource = String(activeJob?.meta?.current_source_uri || '').trim();
+    const lines = [
+      `현재 **${phaseLabel}** 단계입니다.`,
+      progressText ? `- 진행: ${progressText}` : '',
+      statsText ? `- 통계: ${statsText}` : '',
+      currentLabel ? `- 현재 단위: ${currentLabel}` : '',
+      currentSource ? `- source: ${currentSource}` : '',
+      '- 선택한 문서를 순서대로 읽으며 결과 row를 누적하고 있습니다.'
+    ].filter(Boolean);
+    const now = Date.now();
+    return [
+      {
+        role: 'user',
+        content: query,
+        created_at: resolveMessageTimestamp(activeJob.created_at, now - 1000)
+      },
+      {
+        role: 'assistant',
+        content: lines.join('\n'),
+        created_at: now,
+        streaming: true
+      }
+    ];
+  }
+
+  if (result && (!selectedRunId || selectedRunId === String(result.job_id || '').trim())) {
+    const query = String(result.query || '').trim() || String(state.bulkQueryText || '').trim() || 'bulk query';
+    const headerBits = [
+      `scope ${result.scope || '-'}`,
+      `sources ${formatNumber(result?.stats?.source_count || result?.source_uris?.length || 0)}`,
+      `units ${formatNumber(result?.stats?.unit_count || 0)}`,
+      `rows ${formatNumber(result?.stats?.accepted_rows || 0)}`
+    ];
+    if (result.saved_result_uri) {
+      headerBits.push(`saved ${result.saved_result_title || result.saved_result_uri}`);
+    }
+    let assistantContent = bulkQueryResultMarkdown(result);
+    if (!assistantContent) {
+      const resultJson = bulkQueryResultJson(result);
+      assistantContent = resultJson ? `\`\`\`json\n${resultJson}\n\`\`\`` : '구조화된 결과가 없습니다.';
+    }
+    if (headerBits.length) {
+      assistantContent = `_${headerBits.join(' · ')}_\n\n${assistantContent}`;
+    }
+    const createdAt = resolveMessageTimestamp(result.created_at, Date.now() - 1000);
+    const completedAt = resolveMessageTimestamp(result.completed_at, Date.now());
+    return [
+      {
+        role: 'user',
+        content: query,
+        created_at: createdAt
+      },
+      {
+        role: 'assistant',
+        content: assistantContent,
+        created_at: completedAt
+      }
+    ];
+  }
+
+  return [];
+}
+
+function renderBulkQueryConversation() {
+  const box = document.getElementById('chatMessages');
+  const label = document.getElementById('conversationThreadLabel');
+  const statusStrip = document.getElementById('conversationStatusStrip');
+  const textEl = workspacePromptElement();
+  const outputEl = document.getElementById('bulkQueryOutputFormat');
+  const scanEl = document.getElementById('bulkQueryScanUnit');
+  const scopeEl = document.getElementById('bulkQueryScope');
+  const saveEl = document.getElementById('bulkQuerySaveMode');
+  const metaEl = document.getElementById('workspaceComposerMeta');
+  const sessionMetaEl = document.getElementById('workspaceBulkControlsNotice');
+  const runtimeCopyEl = document.getElementById('bulkQueryRuntimeCopy');
+  const clearBtn = document.getElementById('clearChatPromptBtn');
+  const runBtn = document.getElementById('sendChatBtn');
+  const copyBtn = document.getElementById('workspaceCopyResultBtn');
+  const saveBtn = document.getElementById('workspaceSaveResultBtn');
+  const cancelBtn = document.getElementById('workspaceCancelBtn');
+  if (!box) return;
+
+  const messages = buildBulkQueryConversationMessages();
+  const bulkJob = activeBulkQueryJob();
+  const bulkResult = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
+  const selectedCount = selectedBulkQueryRows().length;
+  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
+  const resultMarkdown = bulkQueryResultMarkdown(bulkResult);
+  const resultJson = bulkQueryResultJson(bulkResult);
+  const preferredCopyMode =
+    String(state.bulkQueryOutputFormat || '') === 'json' && resultJson
+      ? 'json'
+      : resultMarkdown
+        ? 'markdown'
+        : resultJson
+          ? 'json'
+          : 'markdown';
+  const copyReady = preferredCopyMode === 'json' ? Boolean(resultJson) : Boolean(resultMarkdown || resultJson);
+  const activeResultJobId = String(bulkResult?.job_id || '').trim();
+  const busy = Boolean(bulkJob);
+  const composerLabel = document.getElementById('workspaceComposerLabel');
+
+  if (label) {
+    if (bulkJob) {
+      label.textContent = `${bulkQueryStatusLabel(bulkJob.status, bulkJob.phase)} · ${summarizeBulkQueryTarget(bulkJob)}`;
+    } else if (bulkResult) {
+      label.textContent = `${safeDateLabel(bulkResult.completed_at)} · ${formatNumber(bulkResult?.stats?.accepted_rows || 0)} rows · ${String(bulkResult.query || '').trim() || 'bulk query'}`;
+    } else {
+      label.textContent = currentBulkQueryScopeUsesSelection()
+        ? `선택 문서 ${formatNumber(selectedCount)}개를 기준으로 질의를 실행합니다.`
+        : `전체 문서 ${formatNumber(allDocCount)}개를 순차 스캔합니다.`;
+    }
+  }
+
+  if (statusStrip) {
+    statusStrip.innerHTML = [
+      stagePillHtml('Scope', currentBulkQueryScopeUsesSelection() ? `${formatNumber(selectedCount)} docs` : `${formatNumber(allDocCount)} docs`, currentBulkQueryScopeUsesSelection() && !selectedCount ? 'warning' : 'good'),
+      stagePillHtml('Output', String(state.bulkQueryOutputFormat || 'markdown_table'), ''),
+      stagePillHtml('Scan', String(state.bulkQueryScanUnit || 'auto'), ''),
+      stagePillHtml(
+        'Status',
+        bulkJob ? bulkQueryStatusLabel(bulkJob.status, bulkJob.phase) : bulkResult ? 'completed' : 'idle',
+        bulkJob ? 'warning' : bulkResult ? 'good' : 'muted'
+      )
+    ].join('');
+  }
+
+  if (textEl) {
+    if (textEl.value !== state.bulkQueryText) textEl.value = state.bulkQueryText;
+    textEl.disabled = busy;
+    textEl.readOnly = busy;
+    textEl.placeholder = busy
+      ? '대량 조회 작업이 실행 중입니다. 취소 버튼으로 현재 실행을 중단할 수 있습니다.'
+      : '예: 국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘';
+  }
+  if (outputEl) {
+    outputEl.value = String(state.bulkQueryOutputFormat || 'markdown_table');
+    outputEl.disabled = busy;
+  }
+  if (scanEl) {
+    scanEl.value = String(state.bulkQueryScanUnit || 'auto');
+    scanEl.disabled = busy;
+  }
+  if (scopeEl) {
+    scopeEl.value = String(state.bulkQueryScope || 'selected_sources');
+    scopeEl.disabled = busy;
+  }
+  if (saveEl) {
+    saveEl.value = String(state.bulkQuerySaveMode || 'preview_only');
+    saveEl.disabled = busy;
+  }
+  if (metaEl) {
+    metaEl.textContent = bulkJob
+      ? `${formatJobProgress(bulkJob.progress) || summarizeJobStats(bulkJob.stats) || '문서를 순차 스캔 중입니다.'}`
+      : bulkResult
+        ? `${formatNumber(bulkResult?.stats?.accepted_rows || 0)} rows · ${formatNumber(bulkResult?.stats?.unit_count || 0)} units · ${safeDateLabel(bulkResult.completed_at)}`
+        : 'Enter 실행, Shift+Enter 줄바꿈';
+  }
+  if (sessionMetaEl) {
+    sessionMetaEl.textContent = currentBulkQueryScopeUsesSelection()
+      ? `선택 문서 ${formatNumber(selectedCount)}개 · recent ${formatNumber((state.bulkQueryResults || []).length)} runs`
+      : `전체 문서 ${formatNumber(allDocCount)}개 · recent ${formatNumber((state.bulkQueryResults || []).length)} runs`;
+  }
+  if (runtimeCopyEl) {
+    runtimeCopyEl.textContent = currentBulkQueryScopeUsesSelection()
+      ? '선택 문서 모드에서는 체크한 source만 순차 스캔합니다.'
+      : '전체 문서 모드에서는 모든 source를 제목 순으로 순차 스캔합니다.';
+  }
+  if (clearBtn) clearBtn.disabled = busy;
+  if (runBtn) runBtn.disabled = busy;
+  if (copyBtn) {
+    copyBtn.disabled = !copyReady;
+    copyBtn.dataset.bulkCopyResult = preferredCopyMode;
+    copyBtn.textContent = preferredCopyMode === 'json' ? 'JSON 복사' : '결과 복사';
+    copyBtn.classList.toggle('hidden', false);
+  }
+  if (saveBtn) {
+    saveBtn.disabled = !(activeResultJobId && !bulkResult?.saved_result_uri);
+    saveBtn.dataset.bulkSaveResult = activeResultJobId;
+    saveBtn.classList.toggle('hidden', false);
+  }
+  if (cancelBtn) {
+    cancelBtn.disabled = !bulkJob;
+    cancelBtn.dataset.bulkCancelJob = String(bulkJob?.job_id || '');
+    cancelBtn.classList.toggle('hidden', false);
+  }
+  if (runBtn) {
+    runBtn.textContent = '실행';
+    runBtn.classList.remove('danger');
+  }
+  if (composerLabel) composerLabel.textContent = 'QUERY';
+
+  if (!messages.length) {
+    box.innerHTML = emptyBulkQueryConversationHtml();
+    bindEmptyBulkQueryActions(box);
+    return;
+  }
+
+  if (window.ChatMarkdownViewer?.renderConversation) {
+    window.ChatMarkdownViewer.renderConversation(box, {
+      messages,
+      emptyText: 'bulk query 결과가 아직 없습니다.'
+    });
+  } else {
+    box.innerHTML = messages
+      .map((msg) => {
+        const role = msg.role === 'user' ? 'user' : 'assistant';
+        const roleName = role === 'user' ? 'You' : 'BulkQuery';
+        const streaming = msg.streaming ? '<span class="message-streaming">running</span>' : '';
+        return `
+          <article class="message ${role}">
+            <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(msg.created_at))}</span>${streaming}</span>
+            <div class="message-body">${esc(msg.content || '')}</div>
+          </article>
+        `;
+      })
+      .join('');
+  }
+
+  window.requestAnimationFrame(() => {
+    box.scrollTop = box.scrollHeight;
+  });
+}
+
 function renderStatusSummary() {
+  const bulkMode = currentWorkspaceMode() === 'bulk';
+  const bulkJob = activeBulkQueryJob();
+  const bulkResult = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
+  const bulkRunId = currentBulkRunId();
+  const bulkStatus = bulkJob
+    ? bulkQueryStatusLabel(bulkJob.status, bulkJob.phase)
+    : bulkResult
+      ? '완료'
+      : '대기 중';
+  const bulkTone = bulkJob ? 'warning' : bulkResult ? 'good' : 'neutral';
   const summary = state.status
     ? {
         ...state.status,
@@ -396,53 +821,69 @@ function renderStatusSummary() {
   const activeJobs = activeJobCount();
   const chatStatus = currentChatStatusLabel();
   const chatTone = chatStatusTone();
-  const statusPills = [
-    workspaceStatusPillHtml('현재 상태', chatStatus, chatTone),
-    workspaceStatusPillHtml('모델', modelLabel, ''),
-    workspaceStatusPillHtml('Preset', presetLabel, ''),
-    workspaceStatusPillHtml('RAG', state.ragEnabled ? 'On' : 'Off', state.ragEnabled ? 'good' : 'muted'),
-    workspaceStatusPillHtml('Stream', state.stream ? 'On' : 'Off', state.stream ? 'good' : 'muted')
-  ].join('');
-  const signalCards = [
-    workspaceSignalCardHtml('Provider', upstreamReady ? 'Connected' : 'Setup', providerHost, upstreamReady ? 'good' : 'warning'),
-    workspaceSignalCardHtml('Knowledge', formatNumber(docTotal + codeTotal), `${formatNumber(docTotal)} doc / ${formatNumber(codeTotal)} code`, ''),
-    workspaceSignalCardHtml('Thread', currentThreadTitle(), `${formatNumber(messageCount)}개 메시지`, ''),
-    workspaceSignalCardHtml('Jobs', formatNumber(activeJobs), activeJobs ? '백그라운드 작업 진행 중' : '활성 작업 없음', activeJobs ? 'warning' : 'good')
-  ].join('');
+  const statusPills = bulkMode
+    ? [
+        workspaceStatusPillHtml('현재 상태', bulkStatus, bulkTone),
+        workspaceStatusPillHtml('Scope', currentBulkQueryScopeUsesSelection() ? 'Selected' : 'All', currentBulkQueryScopeUsesSelection() ? 'good' : 'muted'),
+        workspaceStatusPillHtml('Output', String(state.bulkQueryOutputFormat || 'markdown_table'), ''),
+        workspaceStatusPillHtml('Scan', String(state.bulkQueryScanUnit || 'auto'), ''),
+        workspaceStatusPillHtml('Save', String(state.bulkQuerySaveMode || 'preview_only'), '')
+      ].join('')
+    : [
+        workspaceStatusPillHtml('현재 상태', chatStatus, chatTone),
+        workspaceStatusPillHtml('모델', modelLabel, ''),
+        workspaceStatusPillHtml('Preset', presetLabel, ''),
+        workspaceStatusPillHtml('RAG', state.ragEnabled ? 'On' : 'Off', state.ragEnabled ? 'good' : 'muted'),
+        workspaceStatusPillHtml('Stream', state.stream ? 'On' : 'Off', state.stream ? 'good' : 'muted')
+      ].join('');
+  const signalCards = bulkMode
+    ? [
+        workspaceSignalCardHtml('Provider', upstreamReady ? 'Connected' : 'Setup', providerHost, upstreamReady ? 'good' : 'warning'),
+        workspaceSignalCardHtml('Knowledge', formatNumber(docTotal + codeTotal), `${formatNumber(docTotal)} doc / ${formatNumber(codeTotal)} code`, ''),
+        workspaceSignalCardHtml('Run', bulkRunId || '-', bulkResult ? `${formatNumber(bulkResult?.stats?.accepted_rows || 0)} rows` : bulkJob ? formatJobProgress(bulkJob.progress) || 'running' : '선택 없음', bulkResult ? 'good' : bulkJob ? 'warning' : ''),
+        workspaceSignalCardHtml('Jobs', formatNumber(activeJobs), activeJobs ? '백그라운드 작업 진행 중' : '활성 작업 없음', activeJobs ? 'warning' : 'good')
+      ].join('')
+    : [
+        workspaceSignalCardHtml('Provider', upstreamReady ? 'Connected' : 'Setup', providerHost, upstreamReady ? 'good' : 'warning'),
+        workspaceSignalCardHtml('Knowledge', formatNumber(docTotal + codeTotal), `${formatNumber(docTotal)} doc / ${formatNumber(codeTotal)} code`, ''),
+        workspaceSignalCardHtml('Thread', currentThreadTitle(), `${formatNumber(messageCount)}개 메시지`, ''),
+        workspaceSignalCardHtml('Jobs', formatNumber(activeJobs), activeJobs ? '백그라운드 작업 진행 중' : '활성 작업 없음', activeJobs ? 'warning' : 'good')
+      ].join('');
 
-  const sessionGlance = document.getElementById('workspaceSessionGlance');
-  if (sessionGlance) {
-    sessionGlance.innerHTML = [
-      workspaceStatusPillHtml('Preset', presetLabel, ''),
-      workspaceStatusPillHtml('RAG', state.ragEnabled ? '검색 컨텍스트 포함' : '대화 전용', state.ragEnabled ? 'good' : 'muted'),
-      workspaceStatusPillHtml('Reply', state.stream ? 'Streaming' : 'Single response', state.stream ? 'good' : '')
-    ].join('');
-  }
+  if (!bulkMode) {
+    const conversationThreadLabel = document.getElementById('conversationThreadLabel');
+    if (conversationThreadLabel) {
+      conversationThreadLabel.textContent = `${currentThreadTitle()} · ${formatNumber(messageCount)}개 메시지`;
+    }
 
-  const conversationThreadLabel = document.getElementById('conversationThreadLabel');
-  if (conversationThreadLabel) {
-    conversationThreadLabel.textContent = `${currentThreadTitle()} · ${formatNumber(messageCount)}개 메시지`;
-  }
-
-  const conversationStatusStrip = document.getElementById('conversationStatusStrip');
-  if (conversationStatusStrip) {
-    conversationStatusStrip.innerHTML = [
-      workspaceStatusPillHtml('Activity', chatStatus, chatTone),
-      workspaceStatusPillHtml('Model', modelLabel, ''),
-      workspaceStatusPillHtml('Context', state.ragEnabled ? `${state.docTopK}/${state.codeTopK}` : 'Off', state.ragEnabled ? 'good' : 'muted')
-    ].join('');
+    const conversationStatusStrip = document.getElementById('conversationStatusStrip');
+    if (conversationStatusStrip) {
+      conversationStatusStrip.innerHTML = [
+        workspaceStatusPillHtml('Activity', chatStatus, chatTone),
+        workspaceStatusPillHtml('Model', modelLabel, ''),
+        workspaceStatusPillHtml('Context', state.ragEnabled ? `${state.docTopK}/${state.codeTopK}` : 'Off', state.ragEnabled ? 'good' : 'muted')
+      ].join('');
+    }
   }
 
   const workspaceStatus = document.getElementById('workspaceStatusSummary');
   if (workspaceStatus) {
     workspaceStatus.innerHTML = `
-      <div class="workspace-status-current ${chatTone}">
+      <div class="workspace-status-current ${bulkMode ? bulkTone : chatTone}">
         <div class="workspace-status-copy">
           <span class="workspace-status-kicker">ACTIVITY</span>
-          <strong class="workspace-status-title">${esc(chatStatus)}</strong>
-          <p class="workspace-status-detail">${esc(chatStatusDetail())}</p>
+          <strong class="workspace-status-title">${esc(bulkMode ? bulkStatus : chatStatus)}</strong>
+          <p class="workspace-status-detail">${esc(
+            bulkMode
+              ? (bulkJob
+                  ? (formatJobProgress(bulkJob.progress) || '선택한 문서를 순차 스캔하는 중입니다.')
+                  : bulkResult
+                    ? `${formatNumber(bulkResult?.stats?.accepted_rows || 0)} rows · ${safeDateLabel(bulkResult.completed_at)}`
+                    : '문서를 선택하고 질의를 입력하면 같은 작업면에서 대량 조회를 실행합니다.')
+              : chatStatusDetail()
+          )}</p>
         </div>
-        <span class="pill ${chatTone}">${esc(upstreamReady ? 'runtime ready' : 'runtime setup')}</span>
+        <span class="pill ${bulkMode ? bulkTone : chatTone}">${esc(upstreamReady ? 'runtime ready' : 'runtime setup')}</span>
       </div>
       <div class="workspace-status-pill-row">
         ${statusPills}
@@ -459,8 +900,10 @@ function renderStatusSummary() {
 
   const workspaceStatusPill = document.getElementById('workspaceStatusCollapsedPill');
   if (workspaceStatusPill) {
-    workspaceStatusPill.textContent = chatStatus;
-    workspaceStatusPill.className = `pill ${chatTone === 'neutral' ? 'subtle' : chatTone}`;
+    const label = bulkMode ? bulkStatus : chatStatus;
+    const tone = bulkMode ? bulkTone : chatTone;
+    workspaceStatusPill.textContent = label;
+    workspaceStatusPill.className = `pill ${tone === 'neutral' ? 'subtle' : tone}`;
   }
 
   const opsStatusSummary = document.getElementById('opsStatusSummary');
@@ -483,11 +926,21 @@ function syncWorkspaceStatusPanel() {
 }
 
 function syncChatComposerState() {
-  const promptEl = document.getElementById('chatPrompt');
+  const promptEl = workspacePromptElement();
   const sendBtn = document.getElementById('sendChatBtn');
   const clearBtn = document.getElementById('clearChatPromptBtn');
+  const copyBtn = document.getElementById('workspaceCopyResultBtn');
+  const saveBtn = document.getElementById('workspaceSaveResultBtn');
+  const cancelBtn = document.getElementById('workspaceCancelBtn');
+  const metaEl = document.getElementById('workspaceComposerMeta');
+  const composerLabel = document.getElementById('workspaceComposerLabel');
+
+  if (currentWorkspaceMode() === 'bulk') {
+    return;
+  }
 
   if (promptEl) {
+    if (promptEl.value !== state.chatDraft) promptEl.value = state.chatDraft;
     promptEl.disabled = state.sending;
     promptEl.readOnly = state.sending;
     promptEl.placeholder = state.sending
@@ -503,6 +956,25 @@ function syncChatComposerState() {
     sendBtn.textContent = state.cancelingChat ? '중지 중...' : state.sending ? '중지' : '보내기';
     sendBtn.classList.toggle('danger', state.sending);
     sendBtn.disabled = state.cancelingChat;
+  }
+  if (copyBtn) {
+    copyBtn.classList.add('hidden');
+    copyBtn.disabled = true;
+  }
+  if (saveBtn) {
+    saveBtn.classList.add('hidden');
+    saveBtn.disabled = true;
+  }
+  if (cancelBtn) {
+    cancelBtn.classList.add('hidden');
+    cancelBtn.disabled = true;
+    cancelBtn.classList.remove('danger');
+  }
+  if (metaEl) {
+    metaEl.textContent = '';
+  }
+  if (composerLabel) {
+    composerLabel.textContent = 'PROMPT';
   }
 
   renderStatusSummary();
@@ -749,6 +1221,36 @@ function docSourceTypeLabel(type) {
   return type || 'Doc';
 }
 
+function userFacingDocSourceUri(sourceUri) {
+  const value = String(sourceUri || '').trim();
+  if (!value) return '';
+  if (value.startsWith('paste://')) return '';
+  if (value.startsWith('file://')) return value.slice('file://'.length);
+  return value;
+}
+
+function bulkQuerySourceSubLabel(row) {
+  const type = String(row?.source_type || '').trim();
+  if (type === 'paste') return '';
+  return userFacingDocSourceUri(row?.source_uri);
+}
+
+function bulkQuerySourceMetaLabel(row, options = {}) {
+  const parts = [];
+  const type = String(row?.source_type || '').trim();
+  const tags = normalizeTags(row?.tags);
+  if (type === 'paste') {
+    parts.push('직접 입력 문서');
+  }
+  if (options.includeTags && tags.length) {
+    parts.push(tags.slice(0, 2).map((tag) => `#${tag}`).join(' '));
+  }
+  parts.push(`${formatNumber(row?.child_chunks || 0)} chunks`);
+  const updatedAt = safeDateLabel(row?.updated_at);
+  if (updatedAt) parts.push(updatedAt);
+  return parts.filter(Boolean).join(' · ');
+}
+
 function filteredDocSources() {
   const query = state.knowledgeDocSearch.trim().toLowerCase();
   const rows = Array.isArray(state.docSources) ? state.docSources : [];
@@ -790,6 +1292,54 @@ function filteredIndexedRepos() {
   });
 }
 
+function filteredBulkQueryDocSources() {
+  const query = state.bulkQuerySourceSearch.trim().toLowerCase();
+  const typeFilter = String(state.bulkQuerySourceTypeFilter || 'all').trim();
+  const tagFilter = String(state.bulkQueryTagFilter || 'all').trim();
+  const rows = Array.isArray(state.docSources) ? state.docSources : [];
+  return rows.filter((row) => {
+    if (typeFilter !== 'all' && String(row?.source_type || '').trim() !== typeFilter) {
+      return false;
+    }
+    const tags = Array.isArray(row?.tags) ? row.tags.map((tag) => String(tag || '').trim()).filter(Boolean) : [];
+    if (tagFilter !== 'all' && !tags.includes(tagFilter)) {
+      return false;
+    }
+    if (!query) return true;
+    const haystack = [
+      row.title,
+      row.source_uri,
+      row.preview_text,
+      ...tags
+    ]
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
+function bulkQuerySourceTypeOptions() {
+  const rows = Array.isArray(state.docSources) ? state.docSources : [];
+  const values = [...new Set(
+    rows
+      .map((row) => String(row?.source_type || '').trim())
+      .filter(Boolean)
+  )];
+  return values.sort((left, right) => docSourceTypeLabel(left).localeCompare(docSourceTypeLabel(right), 'ko'));
+}
+
+function bulkQueryTagOptions() {
+  const rows = Array.isArray(state.docSources) ? state.docSources : [];
+  const values = [...new Set(
+    rows.flatMap((row) => (
+      Array.isArray(row?.tags)
+        ? row.tags.map((tag) => String(tag || '').trim()).filter(Boolean)
+        : []
+    ))
+  )];
+  return values.sort((left, right) => left.localeCompare(right, 'ko'));
+}
+
 function selectedDocSource() {
   return (Array.isArray(state.docSources) ? state.docSources : []).find(
     (row) => String(row.source_uri || '') === String(state.selectedDocSourceUri || '')
@@ -806,6 +1356,77 @@ function selectedIndexedRepo() {
   return (Array.isArray(state.indexedRepos) ? state.indexedRepos : []).find(
     (row) => String(row.repo_root || '') === String(state.selectedRepoRoot || '')
   ) || null;
+}
+
+function selectedBulkQuerySourceSet() {
+  return new Set(
+    (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
+      .map((value) => String(value || '').trim())
+      .filter(Boolean)
+  );
+}
+
+function currentBulkQueryScopeUsesSelection() {
+  return String(state.bulkQueryScope || 'selected_sources') === 'selected_sources';
+}
+
+function moveBulkQuerySelectedSource(sourceUri, targetUri) {
+  const source = String(sourceUri || '').trim();
+  const target = String(targetUri || '').trim();
+  const current = (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
+    .map((value) => String(value || '').trim())
+    .filter(Boolean);
+  if (!source || !target || source === target) return false;
+  const sourceIndex = current.indexOf(source);
+  const targetIndex = current.indexOf(target);
+  if (sourceIndex === -1 || targetIndex === -1) return false;
+  current.splice(sourceIndex, 1);
+  const nextTargetIndex = current.indexOf(target);
+  current.splice(nextTargetIndex, 0, source);
+  state.bulkQuerySelectedSources = current;
+  return true;
+}
+
+function clearBulkQueryDragMarkers(root) {
+  const host = root && typeof root.querySelectorAll === 'function' ? root : document;
+  host.querySelectorAll('.bulk-query-selection-preview-row.dragging').forEach((node) => node.classList.remove('dragging'));
+  host.querySelectorAll('.bulk-query-selection-preview-row.drag-target').forEach((node) => node.classList.remove('drag-target'));
+}
+
+function renderKnowledgeRecordRow(options = {}) {
+  const badges = Array.isArray(options.badges) ? options.badges.filter(Boolean) : [];
+  const preview = String(options.preview || '').trim();
+  const sub = String(options.sub || '').trim();
+  const meta = String(options.meta || '').trim();
+  const attrName = String(options.targetAttrName || '').trim();
+  const attrValue = String(options.targetAttrValue || '').trim();
+  const actionHtml = String(options.actionsHtml || '').trim();
+  const extraClass = actionHtml ? 'has-actions' : 'compact';
+
+  return `
+    <article class="knowledge-record ${options.active ? 'active' : ''} ${extraClass}">
+      <button type="button" class="knowledge-record-main" ${attrName}="${escAttr(attrValue)}">
+        <span class="knowledge-record-indicator" aria-hidden="true"></span>
+        <span class="knowledge-record-copy">
+          <span class="knowledge-record-topline">
+            <span class="knowledge-record-kicker">${esc(options.kicker || '')}</span>
+            ${
+              badges.length
+                ? badges
+                    .map((badge) => `<span class="knowledge-record-flag ${escAttr(String(badge?.tone || '').trim())}">${esc(badge?.label || '')}</span>`)
+                    .join('')
+                : ''
+            }
+          </span>
+          <strong class="knowledge-record-title">${esc(options.title || '')}</strong>
+          ${sub ? `<span class="knowledge-record-sub">${esc(sub)}</span>` : ''}
+          ${meta ? `<span class="knowledge-record-meta">${esc(meta)}</span>` : ''}
+          ${preview ? `<span class="knowledge-record-preview">${esc(preview)}</span>` : ''}
+        </span>
+      </button>
+      ${actionHtml ? `<div class="knowledge-record-actions">${actionHtml}</div>` : ''}
+    </article>
+  `;
 }
 
 function reconcileKnowledgeSelection() {
@@ -829,6 +1450,26 @@ function reconcileKnowledgeSelection() {
   }
   if (state.selectedCodeKind === 'repo' && !state.selectedRepoRoot && state.selectedManualCodeEntryId) {
     state.selectedCodeKind = 'manual';
+  }
+
+  const knownSources = new Set(docs.map((row) => String(row.source_uri || '')).filter(Boolean));
+  const nextBulkSources = (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
+    .map((value) => String(value || '').trim())
+    .filter((value) => knownSources.has(value));
+  state.bulkQuerySelectedSources = [...new Set(nextBulkSources)];
+  const knownTypes = new Set(bulkQuerySourceTypeOptions());
+  const knownTags = new Set(bulkQueryTagOptions());
+  if (state.bulkQuerySourceTypeFilter !== 'all' && !knownTypes.has(String(state.bulkQuerySourceTypeFilter || '').trim())) {
+    state.bulkQuerySourceTypeFilter = 'all';
+  }
+  if (state.bulkQueryTagFilter !== 'all' && !knownTags.has(String(state.bulkQueryTagFilter || '').trim())) {
+    state.bulkQueryTagFilter = 'all';
+  }
+  if (!knownSources.has(String(state.bulkQueryDragSourceUri || '').trim())) {
+    state.bulkQueryDragSourceUri = '';
+  }
+  if (!knownSources.has(String(state.bulkQueryDragOverSourceUri || '').trim())) {
+    state.bulkQueryDragOverSourceUri = '';
   }
 }
 
@@ -858,6 +1499,26 @@ function latestCompletedAnalysisJob() {
   return analysisJobs().find((job) => String(job.status || '') === 'completed') || null;
 }
 
+function bulkQueryJobs() {
+  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'bulk_query');
+}
+
+function activeBulkQueryJob() {
+  const rows = bulkQueryJobs();
+  const preferredId = String(state.activeBulkQueryJobId || '').trim();
+  if (preferredId) {
+    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
+    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
+      return preferred;
+    }
+  }
+  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function latestCompletedBulkQueryJob() {
+  return bulkQueryJobs().find((job) => String(job.status || '') === 'completed') || null;
+}
+
 function formatPercent(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return '-';
@@ -879,11 +1540,474 @@ function formatJobProgress(progress) {
   return '';
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function copyTextToClipboard(text) {
+  const value = String(text || '');
+  if (!value) throw new Error('copy_text_empty');
+  if (navigator?.clipboard?.writeText) {
+    await navigator.clipboard.writeText(value);
+    return true;
+  }
+  const area = document.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', 'readonly');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(area);
+  if (!ok) throw new Error('copy_failed');
+  return true;
+}
+
+function isDocIngestJob(job) {
+  return DOC_INGEST_JOB_KINDS.has(String(job?.kind || ''));
+}
+
+function activeDocIngestJob() {
+  const rows = Array.isArray(state.jobs) ? state.jobs : [];
+  const preferredId = String(state.activeDocIngestJobId || '').trim();
+  if (preferredId) {
+    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
+    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
+      return preferred;
+    }
+  }
+  return rows.find((job) => isDocIngestJob(job) && !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function isCodeIndexJob(job) {
+  return CODE_INDEX_JOB_KINDS.has(String(job?.kind || ''));
+}
+
+function activeCodeIndexJob() {
+  const rows = Array.isArray(state.jobs) ? state.jobs : [];
+  const preferredId = String(state.activeCodeIndexJobId || '').trim();
+  if (preferredId) {
+    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
+    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
+      return preferred;
+    }
+  }
+  return rows.find((job) => isCodeIndexJob(job) && !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function docIngestStatusLabel(status) {
+  const key = String(status || 'queued').trim().toLowerCase();
+  return DOC_INGEST_STATUS_LABELS[key] || key || '대기 중';
+}
+
+function codeIndexStatusLabel(status) {
+  const key = String(status || 'queued').trim().toLowerCase();
+  return CODE_INDEX_STATUS_LABELS[key] || key || '대기 중';
+}
+
+function bulkQueryStatusLabel(status, phase = '') {
+  const phaseKey = String(phase || '').trim().toLowerCase();
+  const statusKey = String(status || 'queued').trim().toLowerCase();
+  if (phaseKey && BULK_QUERY_STATUS_LABELS[phaseKey]) return BULK_QUERY_STATUS_LABELS[phaseKey];
+  return BULK_QUERY_STATUS_LABELS[statusKey] || phaseKey || statusKey || '대기 중';
+}
+
+function docIngestKindLabel(job) {
+  const kind = String(job?.kind || '').trim().toLowerCase();
+  if (kind === 'doc_ingest_text') return 'Text';
+  if (kind === 'doc_ingest_file') return 'File';
+  if (kind === 'doc_ingest_url') return 'URL';
+  return 'Doc';
+}
+
+function codeIndexKindLabel(job) {
+  return Boolean(job?.payload?.fullReindex) ? 'Full Reindex' : 'Quick Index';
+}
+
+function summarizeBulkQueryTarget(job) {
+  const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
+  const query = String(payload.query || '').trim();
+  if (!query) return 'bulk query';
+  return query.length <= 88 ? query : `${query.slice(0, 85)}...`;
+}
+
+function formatElapsedShort(startedAt) {
+  const base = Number(startedAt || 0);
+  if (!Number.isFinite(base) || base <= 0) return '-';
+  const seconds = Math.max(0, Math.round((Date.now() - base) / 1000));
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  if (mins <= 0) return `${secs}s`;
+  if (mins < 60) return `${mins}m ${String(secs).padStart(2, '0')}s`;
+  const hours = Math.floor(mins / 60);
+  return `${hours}h ${String(mins % 60).padStart(2, '0')}m`;
+}
+
+function summarizeDocIngestTarget(job) {
+  const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
+  const title = String(payload.title || '').trim();
+  const filePath = String(payload.filePath || '').trim();
+  const url = String(payload.url || '').trim();
+  if (title) return title;
+  if (filePath) return filePath;
+  if (url) return url;
+  return '새 문서';
+}
+
+function summarizeCodeIndexTarget(job) {
+  const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
+  return String(payload.repoRoot || payload.repo_root || '').trim() || 'repo';
+}
+
+function recentJobHistory(job, limit = 6) {
+  const rows = Array.isArray(job?.history) ? job.history : [];
+  const out = [];
+  let lastKey = '';
+  for (const row of rows) {
+    const status = String(row?.status || '').trim();
+    const phase = String(row?.phase || '').trim();
+    const key = `${status}|${phase}`;
+    if (!status || key === lastKey) continue;
+    lastKey = key;
+    out.push(row);
+  }
+  return out.slice(-limit);
+}
+
+function upsertTrackedJob(job) {
+  if (!job || typeof job !== 'object') return;
+  const rows = Array.isArray(state.jobs) ? [...state.jobs] : [];
+  const jobId = String(job.job_id || '').trim();
+  if (!jobId) return;
+  const index = rows.findIndex((row) => String(row?.job_id || '') === jobId);
+  if (index >= 0) rows[index] = job;
+  else rows.unshift(job);
+  state.jobs = rows
+    .sort((a, b) => Number(b?.created_at || 0) - Number(a?.created_at || 0))
+    .slice(0, 50);
+}
+
+function renderDocIngestActivityCard(job, options = {}) {
+  if (!job) return '';
+  const status = String(job.status || 'queued').trim() || 'queued';
+  const live = !TERMINAL_JOB_STATUSES.has(status);
+  const tone = live ? 'warning' : jobTone(status);
+  const progressText = formatJobProgress(job.progress);
+  const target = summarizeDocIngestTarget(job);
+  const source =
+    String(job?.payload?.filePath || '').trim() ||
+    String(job?.payload?.url || '').trim() ||
+    String(job?.payload?.sourceUri || '').trim() ||
+    '';
+  const history = recentJobHistory(job, options.compact ? 4 : 6);
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const resultText =
+    result && Number.isFinite(Number(result.chunks || 0))
+      ? `${formatNumber(result.chunks || 0)} child · ${formatNumber(result.parent_chunks || 0)} parent`
+      : '';
+
+  return `
+    <section class="doc-ingest-activity ${tone} ${live ? 'live' : ''}">
+      <div class="doc-ingest-activity-head">
+        <div>
+          <p class="eyebrow">DOC INGEST</p>
+          <h3>${esc(live ? '문서 추가 진행 중' : '문서 추가 결과')}</h3>
+          <p class="panel-copy doc-ingest-copy">${esc(`${docIngestKindLabel(job)} · ${target}`)}</p>
+        </div>
+        ${
+          live
+            ? `
+              <div class="doc-ingest-live-pill">
+                <span class="doc-ingest-spinner" aria-hidden="true"></span>
+                <span>${esc(docIngestStatusLabel(status))}</span>
+              </div>
+            `
+            : `<span class="pill ${tone}">${esc(docIngestStatusLabel(status))}</span>`
+        }
+      </div>
+      <div class="knowledge-fact-strip doc-ingest-facts">
+        <article class="knowledge-fact">
+          <span>상태</span>
+          <strong>${esc(docIngestStatusLabel(status))}</strong>
+        </article>
+        <article class="knowledge-fact">
+          <span>경과</span>
+          <strong>${esc(formatElapsedShort(job.created_at))}</strong>
+        </article>
+        <article class="knowledge-fact">
+          <span>Job</span>
+          <strong>${esc(String(job.job_id || '-').slice(0, 8) || '-')}</strong>
+        </article>
+      </div>
+      ${
+        progressText
+          ? `<div class="doc-ingest-progress-line">${esc(progressText)}</div>`
+          : '<div class="doc-ingest-progress-line muted">단계 진행 상황을 기다리는 중입니다.</div>'
+      }
+      ${source ? `<div class="doc-ingest-source">${esc(source)}</div>` : ''}
+      ${
+        history.length
+          ? `
+            <div class="doc-ingest-log">
+              ${history
+                .map((row) => {
+                  const rowStatus = String(row?.status || '').trim() || 'queued';
+                  return `
+                    <div class="doc-ingest-log-row">
+                      <span class="doc-ingest-log-time">${esc(formatTime(row?.at || 0))}</span>
+                      <span class="doc-ingest-log-text">${esc(docIngestStatusLabel(rowStatus))}</span>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          : ''
+      }
+      ${resultText ? `<div class="doc-ingest-result-line">${esc(resultText)}</div>` : ''}
+      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
+      ${
+        live && options.showHint !== false
+          ? '<p class="panel-copy doc-ingest-hint">창을 닫아도 작업은 백그라운드에서 계속됩니다.</p>'
+          : ''
+      }
+    </section>
+  `;
+}
+
+function renderCodeIndexActivityCard(job, options = {}) {
+  if (!job) return '';
+  const status = String(job.status || 'queued').trim() || 'queued';
+  const live = !TERMINAL_JOB_STATUSES.has(status);
+  const tone = live ? 'warning' : jobTone(status);
+  const progressText = formatJobProgress(job.progress);
+  const target = summarizeCodeIndexTarget(job);
+  const history = recentJobHistory(job, options.compact ? 4 : 6);
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const resultText =
+    result && Number.isFinite(Number(result.files || 0))
+      ? `${formatNumber(result.files || 0)} files · ${formatNumber(result.chunks || 0)} chunks`
+      : '';
+
+  return `
+    <section class="doc-ingest-activity ${tone} ${live ? 'live' : ''}">
+      <div class="doc-ingest-activity-head">
+        <div>
+          <p class="eyebrow">CODE INDEX</p>
+          <h3>${esc(live ? '코드 인덱싱 진행 중' : '코드 인덱싱 결과')}</h3>
+          <p class="panel-copy doc-ingest-copy">${esc(`${codeIndexKindLabel(job)} · ${target}`)}</p>
+        </div>
+        ${
+          live
+            ? `
+              <div class="doc-ingest-live-pill">
+                <span class="doc-ingest-spinner" aria-hidden="true"></span>
+                <span>${esc(codeIndexStatusLabel(status))}</span>
+              </div>
+            `
+            : `<span class="pill ${tone}">${esc(codeIndexStatusLabel(status))}</span>`
+        }
+      </div>
+      <div class="knowledge-fact-strip doc-ingest-facts">
+        <article class="knowledge-fact">
+          <span>상태</span>
+          <strong>${esc(codeIndexStatusLabel(status))}</strong>
+        </article>
+        <article class="knowledge-fact">
+          <span>경과</span>
+          <strong>${esc(formatElapsedShort(job.created_at))}</strong>
+        </article>
+        <article class="knowledge-fact">
+          <span>Job</span>
+          <strong>${esc(String(job.job_id || '-').slice(0, 8) || '-')}</strong>
+        </article>
+      </div>
+      ${
+        progressText
+          ? `<div class="doc-ingest-progress-line">${esc(progressText)}</div>`
+          : '<div class="doc-ingest-progress-line muted">phase 로그를 수집하는 중입니다.</div>'
+      }
+      <div class="doc-ingest-source">${esc(target)}</div>
+      ${
+        history.length
+          ? `
+            <div class="doc-ingest-log">
+              ${history
+                .map((row) => {
+                  const rowStatus = String(row?.status || '').trim() || 'queued';
+                  return `
+                    <div class="doc-ingest-log-row">
+                      <span class="doc-ingest-log-time">${esc(formatTime(row?.at || 0))}</span>
+                      <span class="doc-ingest-log-text">${esc(codeIndexStatusLabel(rowStatus))}</span>
+                    </div>
+                  `;
+                })
+                .join('')}
+            </div>
+          `
+          : ''
+      }
+      ${resultText ? `<div class="doc-ingest-result-line">${esc(resultText)}</div>` : ''}
+      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
+      ${
+        live && options.showHint !== false
+          ? '<p class="panel-copy doc-ingest-hint">레포 인덱싱 중에는 같은 KB에 대한 다른 repo 인덱싱은 대기시켜 주세요.</p>'
+          : ''
+      }
+    </section>
+  `;
+}
+
+function renderBulkQueryActivityCard(job, options = {}) {
+  if (!job) return '';
+  const status = String(job.status || 'queued').trim() || 'queued';
+  const phase = String(job.phase || '').trim();
+  const live = !TERMINAL_JOB_STATUSES.has(status);
+  const tone = live ? 'warning' : jobTone(status);
+  const progressText = formatJobProgress(job.progress);
+  const target = summarizeBulkQueryTarget(job);
+  const history = recentJobHistory(job, options.compact ? 4 : 6);
+  const statsText = summarizeJobStats(job.stats);
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const resultText =
+    result && Number.isFinite(Number(result?.stats?.accepted_rows || 0))
+      ? `${formatNumber(result.stats.accepted_rows || 0)} rows · ${formatNumber(result.stats.unit_count || 0)} units`
+      : '';
+
+  return `
+    <section class="doc-ingest-activity ${tone} ${live ? 'live' : ''}">
+      <div class="doc-ingest-activity-head">
+        <div>
+          <p class="eyebrow">BULK QUERY</p>
+          <h3>${esc(live ? '대량 조회 진행 중' : '대량 조회 결과')}</h3>
+          <p class="panel-copy doc-ingest-copy">${esc(target)}</p>
+        </div>
+        ${
+          live
+            ? `
+              <div class="doc-ingest-live-pill">
+                <span class="doc-ingest-spinner" aria-hidden="true"></span>
+                <span>${esc(bulkQueryStatusLabel(status, phase))}</span>
+              </div>
+            `
+            : `<span class="pill ${tone}">${esc(bulkQueryStatusLabel(status, phase))}</span>`
+        }
+      </div>
+      <div class="knowledge-fact-strip doc-ingest-facts">
+        <article class="knowledge-fact">
+          <span>상태</span>
+          <strong>${esc(bulkQueryStatusLabel(status, phase))}</strong>
+        </article>
+        <article class="knowledge-fact">
+          <span>경과</span>
+          <strong>${esc(formatElapsedShort(job.created_at))}</strong>
+        </article>
+        <article class="knowledge-fact">
+          <span>Job</span>
+          <strong>${esc(String(job.job_id || '-').slice(0, 8) || '-')}</strong>
+        </article>
+      </div>
+      ${
+        progressText
+          ? `<div class="doc-ingest-progress-line">${esc(progressText)}</div>`
+          : '<div class="doc-ingest-progress-line muted">구조 스캔 진행 상황을 기다리는 중입니다.</div>'
+      }
+      <div class="doc-ingest-source">${esc(target)}</div>
+      ${statsText ? `<div class="doc-ingest-result-line">${esc(statsText)}</div>` : ''}
+      ${
+        history.length
+          ? `
+            <div class="doc-ingest-log">
+              ${history
+                .map((row) => `
+                  <div class="doc-ingest-log-row">
+                    <span class="doc-ingest-log-time">${esc(formatTime(row?.at || 0))}</span>
+                    <span class="doc-ingest-log-text">${esc(bulkQueryStatusLabel(row?.status, row?.phase))}</span>
+                  </div>
+                `)
+                .join('')}
+            </div>
+          `
+          : ''
+      }
+      ${resultText ? `<div class="doc-ingest-result-line">${esc(resultText)}</div>` : ''}
+      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
+      ${
+        live && options.showHint !== false
+          ? '<p class="panel-copy doc-ingest-hint">선택된 문서를 순서대로 읽으므로, 문서 수가 많으면 시간이 걸릴 수 있습니다.</p>'
+          : ''
+      }
+    </section>
+  `;
+}
+
+function renderDocIngestFeedback() {
+  const host = document.getElementById('ingestActivityPanel');
+  if (!host) return;
+  const cards = [activeDocIngestJob(), activeCodeIndexJob()]
+    .filter(Boolean)
+    .map((job) => {
+      if (isDocIngestJob(job)) return renderDocIngestActivityCard(job, { compact: true });
+      return renderCodeIndexActivityCard(job, { compact: true });
+    })
+    .filter(Boolean);
+  if (!cards.length) {
+    host.hidden = true;
+    host.innerHTML = '';
+    return;
+  }
+  host.hidden = false;
+  host.innerHTML = cards.join('');
+}
+
+async function waitForTrackedJob(jobId, options = {}) {
+  const intervalMs = Math.max(250, Number(options.intervalMs || 600));
+  const timeoutMs = Math.max(intervalMs, Number(options.timeoutMs || 10 * 60 * 1000));
+  const startedAt = Date.now();
+  let signature = '';
+
+  while (Date.now() - startedAt < timeoutMs) {
+    const row = await window.appApi.getJob({ jobId });
+    if (row && typeof row === 'object') {
+      upsertTrackedJob(row);
+      const nextSignature = JSON.stringify([
+        row.status || '',
+        row.phase || '',
+        row.updated_at || 0,
+        row.error || '',
+        row.result?.chunks || 0,
+        row.result?.parent_chunks || 0
+      ]);
+      if (nextSignature !== signature) {
+        signature = nextSignature;
+        renderDocIngestFeedback();
+        renderJobs();
+        renderOpsSummary();
+        setInfo('jobsRaw', state.jobs);
+        if (state.knowledgeModalOpen) {
+          renderKnowledgeModal();
+        }
+      }
+      if (TERMINAL_JOB_STATUSES.has(String(row.status || ''))) {
+        return row;
+      }
+    }
+    await sleep(intervalMs);
+  }
+
+  throw new Error(`job_timeout:${jobId}`);
+}
+
 function summarizeJobStats(stats) {
   if (!stats || typeof stats !== 'object') return '';
   const order = [
     ['source_count', 'sources'],
-    ['read_groups', 'read'],
+    ['unit_count', 'units'],
+    ['read_units', 'read'],
+    ['accepted_units', 'accepted'],
+    ['accepted_rows', 'rows'],
+    ['read_groups', 'groups'],
     ['retrieved_groups', 'retrieved'],
     ['followups', 'followups'],
     ['failed_sources', 'failed'],
@@ -1048,6 +2172,78 @@ function filteredThreads() {
   });
 }
 
+function bulkRunRows() {
+  const activeJob = bulkQueryJobs().find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+  const resultRows = (Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults : []).map((row) => ({
+    jobId: String(row?.job_id || '').trim(),
+    query: String(row?.query || '').trim(),
+    outputFormat: String(row?.output_format || '').trim(),
+    scanUnit: String(row?.scan_unit || '').trim(),
+    scope: String(row?.scope || '').trim(),
+    sourceCount: Number(row?.source_count || 0),
+    unitCount: Number(row?.unit_count || 0),
+    acceptedRows: Number(row?.accepted_rows || 0),
+    completedAt: String(row?.completed_at || '').trim(),
+    savedResultUri: String(row?.saved_result_uri || '').trim(),
+    savedResultTitle: String(row?.saved_result_title || '').trim(),
+    updatedAt: resolveMessageTimestamp(row?.completed_at, 0),
+    active: false,
+    statusLabel: '완료'
+  })).filter((row) => row.jobId);
+
+  if (activeJob) {
+    const activeJobId = String(activeJob?.job_id || '').trim();
+    if (activeJobId && !resultRows.some((row) => row.jobId === activeJobId)) {
+      resultRows.unshift({
+        jobId: activeJobId,
+        query: String(activeJob?.payload?.query || '').trim(),
+        outputFormat: String(activeJob?.payload?.outputFormat || '').trim(),
+        scanUnit: String(activeJob?.payload?.scanUnit || '').trim(),
+        scope: String(activeJob?.payload?.scope || '').trim(),
+        sourceCount: Number(activeJob?.progress?.total || activeJob?.stats?.source_count || 0),
+        unitCount: Number(activeJob?.stats?.unit_count || 0),
+        acceptedRows: Number(activeJob?.stats?.accepted_rows || 0),
+        completedAt: '',
+        savedResultUri: '',
+        savedResultTitle: '',
+        updatedAt: resolveMessageTimestamp(activeJob?.updated_at, Date.now()),
+        active: true,
+        statusLabel: bulkQueryStatusLabel(activeJob.status, activeJob.phase)
+      });
+    }
+  }
+
+  resultRows.sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0));
+  return resultRows;
+}
+
+function currentBulkRunId() {
+  const selectedId = String(state.selectedBulkQueryRunId || '').trim();
+  if (selectedId) return selectedId;
+  const resultId = String(state.activeBulkQueryResult?.job_id || '').trim();
+  if (resultId) return resultId;
+  const activeJobId = String(state.activeBulkQueryJobId || '').trim();
+  if (activeJobId) return activeJobId;
+  return String(bulkRunRows()[0]?.jobId || '').trim();
+}
+
+function filteredBulkRuns() {
+  const rows = bulkRunRows();
+  const query = String(state.bulkRunQuery || '').trim().toLowerCase();
+  if (!query) return rows;
+  return rows.filter((row) => {
+    const haystack = [
+      row.query,
+      row.statusLabel,
+      row.scope,
+      row.outputFormat,
+      row.scanUnit,
+      row.savedResultTitle
+    ].join(' ').toLowerCase();
+    return haystack.includes(query);
+  });
+}
+
 function filteredJobs() {
   if (state.jobFilter === 'active') {
     return state.jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || '')));
@@ -1062,7 +2258,8 @@ function filteredJobs() {
 }
 
 function setView(view) {
-  state.view = Object.prototype.hasOwnProperty.call(VIEW_META, view) ? view : 'workspace';
+  const nextView = view === 'bulkQuery' ? 'workspace' : view;
+  state.view = Object.prototype.hasOwnProperty.call(VIEW_META, nextView) ? nextView : 'workspace';
   document.body.classList.remove('nav-open');
   updateView();
 }
@@ -1196,26 +2393,6 @@ function renderTokenMeta() {
   renderAdminOverview();
 }
 
-function updateStatusBadge() {
-  const badge = document.getElementById('statusBadge');
-  if (!badge) return;
-
-  if (!state.status) {
-    badge.textContent = '상태 확인 중...';
-    return;
-  }
-
-  const host = `${state.status.providerHost}:${state.status.providerPort}`;
-  const upstream = state.status.upstream || {};
-  const secretText = upstream.appliedTokenConfigured
-    ? '토큰 적용됨'
-    : upstream.storedTokenExists
-      ? '토큰 저장됨'
-      : '토큰 없음';
-  const restartText = state.status.pendingRestart ? ' · 재시작 필요' : '';
-  badge.textContent = `${host} · ${secretText}${restartText}`;
-}
-
 function renderSidebarSummary() {
   const el = document.getElementById('sidebarSummary');
   if (!el) return;
@@ -1230,18 +2407,6 @@ function renderSidebarSummary() {
     compactMetricHtml('Upstream', upstreamReady ? 'Ready' : 'Setup', tokenReady ? '토큰 상태 확인됨' : '토큰 필요', upstreamReady ? 'good' : 'warning'),
     compactMetricHtml('Knowledge', `${formatNumber(docTotal + codeTotal)}`, `${formatNumber(docTotal)} doc / ${formatNumber(codeTotal)} code`, ''),
     compactMetricHtml('Jobs', formatNumber(activeJobs), activeJobs > 0 ? '백그라운드 작업 진행 중' : '현재 대기 중', activeJobs > 0 ? 'warning' : '')
-  ].join('');
-}
-
-function renderOperationsHeroStats() {
-  const el = document.getElementById('operationsHeroStats');
-  if (!el) return;
-
-  const failed = state.jobs.filter((job) => String(job.status || '') === 'failed').length;
-  el.innerHTML = [
-    compactMetricHtml('작업 필터', state.jobFilter || 'all', 'active / failed / completed 기준으로 보기 변경', ''),
-    compactMetricHtml('히스토리', state.historyMeta?.mode || state.status?.historyStoreMode || '-', '현재 저장 방식', ''),
-    compactMetricHtml('문제 작업', formatNumber(failed), failed ? '실패 작업을 먼저 확인하세요.' : '눈에 띄는 실패 없음', failed ? 'warning' : 'good')
   ].join('');
 }
 
@@ -1276,50 +2441,122 @@ function renderViews() {
       <section class="panel workspace-session-panel">
         <div class="workspace-session-header">
           <div class="workspace-session-title-block">
-            <p class="eyebrow">SESSION</p>
-            <h2>런타임 조정</h2>
+            <p class="eyebrow">WORKSPACE</p>
+            <h2>대화와 Bulk 작업</h2>
           </div>
-          <label class="field compact-field workspace-session-model-field model-select-field">
-            <span>모델</span>
-            <div class="workspace-session-model-inline">
-              <select id="workspaceModelSelect"></select>
-              <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
-            </div>
-          </label>
-          <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
+          <div class="segmented-control workspace-mode-switch">
+            <button type="button" class="secondary" data-workspace-mode="chat">Chat</button>
+            <button type="button" class="secondary" data-workspace-mode="bulk">Bulk</button>
+          </div>
+          <span id="workspaceModeNotice" class="notice neutral workspace-session-notice">기본 대화 모드입니다.</span>
         </div>
-        <div class="workspace-runtime-compact-grid">
-          <section class="workspace-runtime-card workspace-runtime-preset-block">
-            <span class="workspace-runtime-label">Preset</span>
-            <div class="preset-row workspace-runtime-presets">
-            ${Object.keys(SESSION_PRESETS)
-              .map(
-                (key) =>
-                  `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
-              )
-              .join('')}
+        <div id="workspaceChatControls" class="workspace-mode-panel">
+          <div class="workspace-mode-panel-head">
+            <label class="field compact-field workspace-session-model-field model-select-field">
+              <span>모델</span>
+              <div class="workspace-session-model-inline">
+                <select id="workspaceModelSelect"></select>
+                <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
+              </div>
+            </label>
+            <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
+          </div>
+          <div class="workspace-runtime-compact-grid">
+            <section class="workspace-runtime-card workspace-runtime-preset-block">
+              <span class="workspace-runtime-label">Preset</span>
+              <div class="preset-row workspace-runtime-presets">
+              ${Object.keys(SESSION_PRESETS)
+                .map(
+                  (key) =>
+                    `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
+                )
+                .join('')}
+              </div>
+            </section>
+            <section class="workspace-runtime-card workspace-runtime-controls-block">
+              <span class="workspace-runtime-label">Retrieval</span>
+              <div class="workspace-runtime-inline-controls">
+                <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
+                  <span>RAG</span>
+                  <input id="sessionRagEnabled" type="checkbox" />
+                </label>
+                <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
+                  <span>Stream</span>
+                  <input id="sessionStream" type="checkbox" />
+                </label>
+                <label class="field compact-field workspace-runtime-inline-field">
+                  <span>문서 Top-K</span>
+                  <input id="sessionDocTopK" type="number" min="1" max="50" />
+                </label>
+                <label class="field compact-field workspace-runtime-inline-field">
+                  <span>코드 Top-K</span>
+                  <input id="sessionCodeTopK" type="number" min="1" max="50" />
+                </label>
+              </div>
+            </section>
+          </div>
+        </div>
+        <div id="workspaceBulkControls" class="workspace-mode-panel hidden">
+          <div class="workspace-mode-panel-head">
+            <div class="workspace-mode-panel-copy">
+              <span class="workspace-runtime-label">Bulk Controls</span>
+              <h3>대량 조회 설정과 문서 범위</h3>
+              <p class="panel-copy">문서 선택과 출력 형식은 접힌 패널에서 조정하고, 결과는 같은 작업면에서 thread처럼 탐색합니다.</p>
             </div>
-          </section>
-          <section class="workspace-runtime-card workspace-runtime-controls-block">
-            <span class="workspace-runtime-label">Retrieval</span>
-            <div class="workspace-runtime-inline-controls">
-              <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                <span>RAG</span>
-                <input id="sessionRagEnabled" type="checkbox" />
-              </label>
-              <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                <span>Stream</span>
-                <input id="sessionStream" type="checkbox" />
-              </label>
-              <label class="field compact-field workspace-runtime-inline-field">
-                <span>문서 Top-K</span>
-                <input id="sessionDocTopK" type="number" min="1" max="50" />
-              </label>
-              <label class="field compact-field workspace-runtime-inline-field">
-                <span>코드 Top-K</span>
-                <input id="sessionCodeTopK" type="number" min="1" max="50" />
-              </label>
+            <div class="workspace-mode-panel-actions">
+              <span id="workspaceBulkControlsNotice" class="notice neutral workspace-session-notice">선택 문서를 확인한 뒤 질의를 실행하세요.</span>
+              <button type="button" class="secondary slim-btn" id="toggleWorkspaceBulkControlsBtn" aria-expanded="false">설정 펼치기</button>
             </div>
+          </div>
+          <div id="bulkQuerySummary" class="summary-grid compact-summary"></div>
+          <section id="workspaceBulkControlsPanel" class="workspace-runtime-card workspace-bulk-controls" hidden>
+            <div id="bulkQueryStageSummary" class="knowledge-stage-summary"></div>
+            <div class="workspace-runtime-compact-grid bulk-query-runtime-grid">
+              <section class="workspace-runtime-card">
+                <span class="workspace-runtime-label">Output</span>
+                <div class="field-grid two">
+                  <label class="field compact-field">
+                    <span>출력 형식</span>
+                    <select id="bulkQueryOutputFormat">
+                      <option value="markdown_table">Markdown Table</option>
+                      <option value="markdown_list">Markdown List</option>
+                      <option value="json">JSON</option>
+                    </select>
+                  </label>
+                  <label class="field compact-field">
+                    <span>스캔 단위</span>
+                    <select id="bulkQueryScanUnit">
+                      <option value="auto">Auto</option>
+                      <option value="section">Section</option>
+                      <option value="article">Article</option>
+                      <option value="heading">Heading</option>
+                      <option value="chunk">Chunk</option>
+                    </select>
+                  </label>
+                </div>
+              </section>
+              <section class="workspace-runtime-card">
+                <span class="workspace-runtime-label">Scope</span>
+                <div class="field-grid two">
+                  <label class="field compact-field">
+                    <span>실행 범위</span>
+                    <select id="bulkQueryScope">
+                      <option value="selected_sources">선택 문서</option>
+                      <option value="all_sources">전체 문서</option>
+                    </select>
+                  </label>
+                  <label class="field compact-field">
+                    <span>결과 저장</span>
+                    <select id="bulkQuerySaveMode">
+                      <option value="preview_only">Preview Only</option>
+                      <option value="derived_doc">Derived Doc</option>
+                    </select>
+                  </label>
+                </div>
+                <p id="bulkQueryRuntimeCopy" class="panel-copy bulk-query-runtime-copy">선택한 source를 순서대로 읽도록 설정합니다.</p>
+              </section>
+            </div>
+            <section id="bulkQuerySelectionPanel" class="workspace-runtime-card bulk-query-selection-card"></section>
           </section>
         </div>
       </section>
@@ -1327,8 +2564,8 @@ function renderViews() {
       <section class="panel conversation-panel chat-stage-panel">
         <div class="conversation-stage-head">
           <div>
-            <p class="eyebrow">CHAT</p>
-            <h2>대화 작업면</h2>
+            <p id="workspaceConversationEyebrow" class="eyebrow">CHAT</p>
+            <h2 id="workspaceConversationTitle">대화 작업면</h2>
             <p id="conversationThreadLabel" class="conversation-thread-label">기본 대화 · 0개 메시지</p>
           </div>
           <div id="conversationStatusStrip" class="conversation-status-strip"></div>
@@ -1339,15 +2576,19 @@ function renderViews() {
 
         <div class="composer-shell">
           <label class="composer-field">
-            <span class="composer-label">PROMPT</span>
+            <span id="workspaceComposerLabel" class="composer-label">PROMPT</span>
             <textarea id="chatPrompt" rows="4" placeholder="메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈"></textarea>
           </label>
           <div class="composer-footer">
             <div class="composer-meta">
               <span id="chatSystemMessage" class="notice neutral">준비됨</span>
+              <span id="workspaceComposerMeta" class="composer-tip"></span>
             </div>
             <div class="toolbar">
               <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">비우기</button>
+              <button type="button" class="secondary hidden" id="workspaceCopyResultBtn" data-bulk-copy-result="markdown">결과 복사</button>
+              <button type="button" class="secondary hidden" id="workspaceSaveResultBtn" data-bulk-save-result="">derived doc 저장</button>
+              <button type="button" class="danger hidden" id="workspaceCancelBtn" data-bulk-cancel-job="">취소</button>
               <button type="button" id="sendChatBtn">보내기</button>
             </div>
           </div>
@@ -1370,37 +2611,38 @@ function renderViews() {
         </div>
       </section>
     </div>
+    <div id="bulkQueryModalHost"></div>
   `;
   syncWorkspaceStatusPanel();
 
   knowledge.innerHTML = `
-    <section class="panel page-intro">
+    <section class="panel page-intro knowledge-page-intro">
       <div class="page-intro-copy">
         <p class="eyebrow">KNOWLEDGE</p>
         <h2>지식베이스 관리</h2>
-        <p>문서와 코드 자산을 추가하고, 필요한 항목을 선택해 수정하거나 재인덱싱합니다.</p>
+        <p>문서와 코드를 고르고, 필요한 내용만 바로 수정하거나 다시 수집합니다.</p>
       </div>
-      <div id="knowledgeSummary" class="summary-grid compact-summary"></div>
     </section>
 
     <section class="panel knowledge-shell-panel">
       <div class="knowledge-shell-header">
-        <div class="panel-head knowledge-shell-head">
-          <div>
+        <div class="knowledge-shell-toolbar">
+          <div class="knowledge-shell-title-block">
             <p class="eyebrow">LIBRARY</p>
-            <h2>선택하고 관리하기</h2>
-            <p class="panel-copy">왼쪽 목록에서 고르고, 오른쪽 작업 영역에서 수정하거나 삭제합니다.</p>
+            <h2>라이브러리와 편집기</h2>
+            <p class="panel-copy">왼쪽에서는 가볍게 탐색하고, 오른쪽에서는 선택한 항목을 넓게 읽고 수정합니다.</p>
           </div>
-          <div class="toolbar wrap knowledge-shell-actions">
-            <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
-            <button type="button" class="secondary" data-knowledge-open-modal="code">코드 추가</button>
+          <div class="knowledge-shell-actions">
             <div class="segmented-control knowledge-tab-switch">
               <button type="button" class="secondary" data-knowledge-tab="docs">문서</button>
               <button type="button" class="secondary" data-knowledge-tab="code">코드</button>
             </div>
+            <div class="toolbar wrap knowledge-shell-action-buttons">
+              <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
+              <button type="button" class="secondary" data-knowledge-open-modal="code">코드 추가</button>
+            </div>
           </div>
         </div>
-        <div id="knowledgeStageSummary" class="knowledge-stage-summary"></div>
       </div>
       <div class="knowledge-stage-body">
         <aside class="knowledge-sidebar">
@@ -1408,8 +2650,8 @@ function renderViews() {
         </aside>
         <section class="knowledge-detail">
           <div class="knowledge-status-panel">
-            <span id="ingestResultNotice" class="notice neutral">작업을 실행하면 결과가 여기에 표시됩니다.</span>
-            <pre id="ingestResult" class="compact-pre knowledge-inline-result">대기 중...</pre>
+            <span id="ingestResultNotice" class="notice neutral">작업을 실행하면 상태가 여기에 표시됩니다.</span>
+            <div id="ingestActivityPanel" hidden></div>
           </div>
           <div id="knowledgeDetail" class="knowledge-detail-host"></div>
         </section>
@@ -1621,11 +2863,11 @@ function renderViews() {
               <div class="field-grid two">
                 <label class="field">
                   <span>Embedding Provider</span>
-                  <input id="adminEmbeddingProvider" type="text" value="openai_compatible" />
+                  <input id="adminEmbeddingProvider" type="text" value="builtin_nomic" />
                 </label>
                 <label class="field">
                   <span>Embedding Model</span>
-                  <input id="adminEmbeddingModel" type="text" value="text-embedding-3-small" />
+                  <input id="adminEmbeddingModel" type="text" value="nomic-ai/nomic-embed-text-v1.5" />
                 </label>
                 <label class="field">
                   <span>Embedding Failure Policy</span>
@@ -1849,10 +3091,15 @@ function updateView() {
   });
 
   renderMenu();
+  renderWorkspaceSidebar();
+  renderWorkspaceModeUi();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
+  renderBulkQuerySummary();
+  renderBulkQuerySelectionPanel();
+  renderWorkspaceConversation();
+  renderBulkQueryPickerModal();
   renderKnowledgeModal();
-  renderOperationsHeroStats();
 }
 
 function getThreadGroups(messages, threadRows = []) {
@@ -1946,6 +3193,85 @@ function renderThreadList() {
     .join('');
 }
 
+function renderBulkRunList() {
+  const list = document.getElementById('threadList');
+  const countPill = document.getElementById('threadCountPill');
+  const currentPill = document.getElementById('currentThreadPill');
+  const searchInput = document.getElementById('threadSearch');
+  if (!list || !countPill || !currentPill) return;
+  if (searchInput && searchInput.value !== state.bulkRunQuery) {
+    searchInput.value = state.bulkRunQuery;
+  }
+
+  const allRows = bulkRunRows();
+  const rows = filteredBulkRuns();
+  const activeId = currentBulkRunId();
+
+  countPill.textContent = state.bulkRunQuery.trim() ? `${rows.length}/${allRows.length}` : `${rows.length}개`;
+  currentPill.textContent = activeId || '-';
+
+  if (!rows.length) {
+    list.innerHTML = `<p class="empty-note">${state.bulkRunQuery.trim() ? '검색 결과가 없습니다.' : 'Bulk 실행 결과가 아직 없습니다.'}</p>`;
+    return;
+  }
+
+  list.innerHTML = rows
+    .map((row) => {
+      const active = row.jobId === activeId ? 'active' : '';
+      const title = row.query || 'bulk query';
+      const count = row.active ? row.statusLabel : `${formatNumber(row.acceptedRows || 0)} rows`;
+      const preview = [
+        row.scope ? `scope ${row.scope}` : '',
+        Number.isFinite(Number(row.sourceCount)) ? `sources ${formatNumber(row.sourceCount)}` : '',
+        row.savedResultUri ? 'saved' : ''
+      ].filter(Boolean).join(' · ');
+      const when = row.active ? formatTime(row.updatedAt || Date.now()) : formatTime(row.updatedAt || row.completedAt || 0);
+      return `
+        <button type="button" class="thread-item ${active}" data-bulk-job-id="${escAttr(row.jobId)}">
+          <span class="thread-item-title-row">
+            <span class="thread-item-title">${esc(title)}</span>
+            <span class="thread-item-count">${esc(count)}</span>
+          </span>
+          <span class="thread-item-preview">${esc(preview || 'bulk run')}</span>
+          <span class="thread-item-time">${esc(when || '-')}</span>
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function renderWorkspaceSidebar() {
+  syncWorkspaceSidebarMode();
+  const newButton = document.getElementById('newThreadBtn');
+  const sectionLabel = document.getElementById('workspaceSidebarSectionLabel');
+  const searchLabel = document.getElementById('workspaceSidebarSearchLabel');
+  const currentLabel = document.getElementById('workspaceSidebarCurrentLabel');
+  const searchInput = document.getElementById('threadSearch');
+  const bulkMode = currentWorkspaceMode() === 'bulk';
+
+  if (newButton) {
+    newButton.textContent = bulkMode ? '+ 새 Bulk Query' : '+ 새 대화';
+  }
+  if (sectionLabel) {
+    sectionLabel.textContent = bulkMode ? 'BULK RUNS' : 'CONVERSATIONS';
+  }
+  if (searchLabel) {
+    searchLabel.textContent = bulkMode ? 'Bulk 실행 검색' : '대화 검색';
+  }
+  if (currentLabel) {
+    currentLabel.textContent = bulkMode ? '현재 실행' : '현재 스레드';
+  }
+  if (searchInput) {
+    searchInput.placeholder = bulkMode ? '질의문 또는 실행 상태 검색' : '스레드명 또는 최근 메시지 검색';
+  }
+
+  if (bulkMode) {
+    renderBulkRunList();
+    return;
+  }
+  renderThreadList();
+}
+
 function renderMessages(options = {}) {
   const box = document.getElementById('chatMessages');
   if (!box) return;
@@ -1992,7 +3318,10 @@ function renderMessages(options = {}) {
 
 function renderKnowledgeSummary() {
   const el = document.getElementById('knowledgeSummary');
-  if (!el) return;
+  if (!el) {
+    renderSidebarSummary();
+    return;
+  }
   const docSources = Array.isArray(state.docSources) ? state.docSources.length : 0;
   const manualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries.length : 0;
   const indexedRepos = Array.isArray(state.indexedRepos) ? state.indexedRepos.length : 0;
@@ -2051,11 +3380,55 @@ function renderKnowledgeSummary() {
       analysisJob ? 'warning' : analysisDerivedDocs ? 'good' : ''
     )
   ].join('');
+  renderBulkQueryStageSummaryFromState();
   renderSidebarSummary();
 }
 
-function renderKnowledgeStageSummary(summary) {
-  const el = document.getElementById('knowledgeStageSummary');
+function renderBulkQuerySummary() {
+  const el = document.getElementById('bulkQuerySummary');
+  if (!el) return;
+  const totalDocs = Array.isArray(state.docSources) ? state.docSources.length : 0;
+  const selectedDocs = selectedBulkQueryRows().length;
+  const bulkJob = activeBulkQueryJob();
+  const bulkResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults.length : 0;
+  const latestBulkAt = state.bulkQueryResults?.[0]?.completed_at || '';
+  const activeResult = state.activeBulkQueryResult;
+
+  el.innerHTML = [
+    metricCardHtml(
+      'Scope',
+      currentBulkQueryScopeUsesSelection() ? `${formatNumber(selectedDocs)}개` : `${formatNumber(totalDocs)}개`,
+      currentBulkQueryScopeUsesSelection() ? '선택 문서만 순차 스캔' : '전체 문서를 순차 스캔',
+      currentBulkQueryScopeUsesSelection() && selectedDocs === 0 ? 'warning' : ''
+    ),
+    metricCardHtml(
+      'Output',
+      String(state.bulkQueryOutputFormat || 'markdown_table'),
+      `scan ${String(state.bulkQueryScanUnit || 'auto')} · save ${String(state.bulkQuerySaveMode || 'preview_only')}`,
+      ''
+    ),
+    metricCardHtml(
+      'Run Status',
+      bulkJob ? bulkQueryStatusLabel(bulkJob.status, bulkJob.phase) : bulkResults ? `${formatNumber(bulkResults)}개` : 'idle',
+      bulkJob
+        ? formatJobProgress(bulkJob.progress) || summarizeJobStats(bulkJob.stats) || summarizeBulkQueryTarget(bulkJob)
+        : latestBulkAt
+          ? `${safeDateLabel(latestBulkAt)} · recent results ${formatNumber(bulkResults)}`
+          : '실행 전',
+      bulkJob ? 'warning' : bulkResults ? 'good' : ''
+    ),
+    metricCardHtml(
+      'Last Result',
+      activeResult ? `${formatNumber(activeResult?.stats?.accepted_rows || 0)} rows` : '-',
+      activeResult ? `units ${formatNumber(activeResult?.stats?.unit_count || 0)} · ${safeDateLabel(activeResult.completed_at)}` : '아직 결과 없음',
+      activeResult ? 'good' : ''
+    )
+  ].join('');
+  renderSidebarSummary();
+}
+
+function renderStageSummary(targetId, summary) {
+  const el = document.getElementById(targetId);
   if (!el) return;
   const info = summary || {};
   el.innerHTML = [
@@ -2064,6 +3437,57 @@ function renderKnowledgeStageSummary(summary) {
     stagePillHtml('결과', info.resultLabel || '-', ''),
     stagePillHtml('Jobs', info.jobLabel || '0', Number(info.jobCount || 0) > 0 ? 'warning' : 'good')
   ].join('');
+}
+
+function renderBulkQueryStageSummary(summary) {
+  renderStageSummary('bulkQueryStageSummary', summary);
+}
+
+function renderWorkspaceModeUi() {
+  const mode = currentWorkspaceMode();
+  const bulkMode = mode === 'bulk';
+  const modeNotice = document.getElementById('workspaceModeNotice');
+  const chatControls = document.getElementById('workspaceChatControls');
+  const bulkControls = document.getElementById('workspaceBulkControls');
+  const bulkControlsPanel = document.getElementById('workspaceBulkControlsPanel');
+  const bulkToggle = document.getElementById('toggleWorkspaceBulkControlsBtn');
+  const eyebrow = document.getElementById('workspaceConversationEyebrow');
+  const title = document.getElementById('workspaceConversationTitle');
+  const composerLabel = document.getElementById('workspaceComposerLabel');
+
+  document.querySelectorAll('[data-workspace-mode]').forEach((button) => {
+    const active = button.dataset.workspaceMode === mode;
+    button.classList.toggle('active', active);
+  });
+
+  if (chatControls) chatControls.classList.toggle('hidden', bulkMode);
+  if (bulkControls) bulkControls.classList.toggle('hidden', !bulkMode);
+  if (bulkControlsPanel) bulkControlsPanel.hidden = !state.workspaceControlsExpanded;
+  if (bulkToggle) {
+    bulkToggle.textContent = state.workspaceControlsExpanded ? '설정 접기' : '설정 펼치기';
+    bulkToggle.setAttribute('aria-expanded', String(state.workspaceControlsExpanded));
+  }
+
+  if (modeNotice) {
+    if (bulkMode) {
+      setNotice('workspaceModeNotice', 'Bulk 모드에서는 선택한 문서 집합을 순차 스캔해 구조화 결과를 만듭니다.', 'warning');
+    } else {
+      setNotice('workspaceModeNotice', 'Chat 모드에서는 현재 세션 설정으로 바로 대화합니다.', 'good');
+    }
+  }
+  if (eyebrow) eyebrow.textContent = bulkMode ? 'BULK' : 'CHAT';
+  if (title) title.textContent = bulkMode ? '대량 조회 작업면' : '대화 작업면';
+  if (composerLabel) composerLabel.textContent = bulkMode ? 'QUERY' : 'PROMPT';
+}
+
+function renderWorkspaceConversation(options = {}) {
+  renderWorkspaceModeUi();
+  if (currentWorkspaceMode() === 'bulk') {
+    renderBulkQueryConversation();
+    return;
+  }
+  renderMessages(options);
+  syncChatControls();
 }
 
 function renderAdminOverview() {
@@ -2111,10 +3535,332 @@ function renderAdminOverview() {
   ].join('');
 }
 
+function activeBulkQueryNotice() {
+  const activeJob = activeBulkQueryJob();
+  if (activeJob) {
+    const phase = bulkQueryStatusLabel(activeJob.status, activeJob.phase);
+    const progress = formatJobProgress(activeJob.progress);
+    const traceEvent = String(activeJob.meta?.last_trace?.event || '').trim();
+    return {
+      tone: 'warning',
+      text: [phase, progress, traceEvent ? `event ${traceEvent}` : '']
+        .filter(Boolean)
+        .join(' · ')
+    };
+  }
+  const result = state.activeBulkQueryResult;
+  if (result && typeof result === 'object') {
+    return {
+      tone: 'good',
+      text: [
+        `마지막 실행 ${safeDateLabel(result.completed_at)}`,
+        Number.isFinite(Number(result?.stats?.accepted_rows)) ? `${formatNumber(result.stats.accepted_rows)} rows` : '',
+        Number.isFinite(Number(result?.stats?.unit_count)) ? `${formatNumber(result.stats.unit_count)} units` : ''
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    };
+  }
+  return {
+    tone: 'neutral',
+    text: '대량 조회 결과가 아직 없습니다.'
+  };
+}
+
+function selectedBulkQueryRows() {
+  const byUri = new Map(
+    (Array.isArray(state.docSources) ? state.docSources : []).map((row) => [String(row?.source_uri || ''), row])
+  );
+  return (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
+    .map((uri) => byUri.get(String(uri || '').trim()))
+    .filter(Boolean);
+}
+
+function renderBulkQuerySelectionPreviewList(rows, options = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const limit = Number.isFinite(Number(options.limit)) ? Math.max(0, Number(options.limit)) : list.length;
+  const removable = options.removable !== false;
+  const disabledAttr = options.disabled ? 'disabled' : '';
+  const emptyCopy = String(options.emptyCopy || '선택된 문서가 없습니다.').trim();
+  const reorderable = options.reorderable !== false;
+  const visibleRows = Number.isFinite(Number(options.limit)) ? list.slice(0, limit) : list;
+  const hiddenCount = Math.max(0, list.length - visibleRows.length);
+
+  if (!visibleRows.length) {
+    return `<p class="empty-note">${esc(emptyCopy)}</p>`;
+  }
+
+  return `
+    <div class="bulk-query-selection-preview-list">
+      ${visibleRows
+        .map((row) => {
+          const sourceUri = String(row?.source_uri || '').trim();
+          const title = String(row?.title || sourceUri).trim();
+          const sub = bulkQuerySourceSubLabel(row);
+          const meta = bulkQuerySourceMetaLabel(row, { includeTags: true });
+          const dragSource = String(state.bulkQueryDragSourceUri || '').trim();
+          const dragOver = String(state.bulkQueryDragOverSourceUri || '').trim();
+          const rowClasses = [
+            'bulk-query-selection-preview-row',
+            reorderable ? 'reorderable' : '',
+            dragSource && dragSource === sourceUri ? 'dragging' : '',
+            dragOver && dragOver === sourceUri && dragSource !== sourceUri ? 'drag-target' : ''
+          ]
+            .filter(Boolean)
+            .join(' ');
+          return `
+            <article class="${rowClasses}" ${reorderable ? `draggable="true" data-bulk-reorder-source="${escAttr(sourceUri)}"` : ''}>
+              <div class="bulk-query-selection-preview-main">
+                <span class="bulk-query-selection-preview-kicker">${esc(docSourceTypeLabel(row?.source_type))}</span>
+                <strong class="bulk-query-selection-preview-title">${esc(title)}</strong>
+                ${sub ? `<span class="bulk-query-selection-preview-sub">${esc(sub)}</span>` : ''}
+                ${meta ? `<span class="bulk-query-selection-preview-meta">${esc(meta)}</span>` : ''}
+              </div>
+              ${
+                removable
+                  ? `<button type="button" class="secondary slim-btn bulk-query-selection-preview-remove" data-bulk-remove-source="${escAttr(sourceUri)}" ${disabledAttr}>제외</button>`
+                  : ''
+              }
+            </article>
+          `;
+        })
+        .join('')}
+      ${hiddenCount ? `<p class="bulk-query-selection-preview-more">+${esc(String(hiddenCount))}개 문서가 더 선택되어 있습니다.</p>` : ''}
+    </div>
+  `;
+}
+
+function renderBulkQuerySelectionPanel() {
+  const host = document.getElementById('bulkQuerySelectionPanel');
+  if (!host) return;
+  const selectedRows = selectedBulkQueryRows();
+  const selectedCount = selectedRows.length;
+  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
+  const usingSelection = currentBulkQueryScopeUsesSelection();
+  const busy = Boolean(activeBulkQueryJob());
+  const disabledAttr = busy ? 'disabled' : '';
+  const stateTitle = usingSelection
+    ? selectedCount
+      ? `${formatNumber(selectedCount)}개 문서가 이 질의에 포함됩니다.`
+      : '이 질의에 포함될 문서를 먼저 선택하세요.'
+    : `현재는 전체 ${formatNumber(allDocCount)}개 문서를 사용합니다.`;
+  const stateCopy = usingSelection
+    ? '선택한 문서는 현재 순서 그대로 읽습니다. 필요한 경우 아래 목록을 드래그해서 읽는 순서를 바꿀 수 있습니다.'
+    : selectedCount
+      ? `selected mode로 돌아오면 저장된 ${formatNumber(selectedCount)}개 문서를 그대로 다시 씁니다.`
+      : 'selected mode로 전환하면 선택한 문서만 다시 읽도록 범위를 좁힐 수 있습니다.';
+  const previewTitle = usingSelection ? '현재 포함 문서' : '저장된 선택 목록';
+  const previewCopy = usingSelection
+    ? '이 문서들이 현재 BulkQuery 실행 대상입니다. 드래그해서 순서를 바꿀 수 있습니다.'
+    : '전체 문서를 쓰는 동안에도 selected mode용 선택 목록은 유지됩니다.';
+
+  host.innerHTML = `
+    <div class="bulk-query-selection-head">
+      <div>
+        <span class="workspace-runtime-label">Query Sources</span>
+        <h3>질의 대상 문서</h3>
+        <p class="panel-copy bulk-query-selection-copy">이 실행에서 어떤 문서를 읽을지 먼저 정한 뒤 질의를 보냅니다.</p>
+      </div>
+      <div class="toolbar wrap">
+        <button type="button" data-bulk-open-picker="sources" ${disabledAttr}>문서 고르기</button>
+        <button type="button" class="secondary" data-bulk-clear-selection="all" ${selectedCount ? '' : 'disabled'} ${disabledAttr}>선택 비우기</button>
+      </div>
+    </div>
+    <div class="bulk-query-selection-state ${usingSelection ? (selectedCount ? 'good' : 'warning') : 'neutral'}">
+      <div class="bulk-query-selection-state-copy">
+        <span class="bulk-query-selection-state-label">${esc(usingSelection ? 'Selected Mode' : 'All Sources Mode')}</span>
+        <strong class="bulk-query-selection-state-title">${esc(stateTitle)}</strong>
+        <p class="bulk-query-selection-state-text">${esc(stateCopy)}</p>
+      </div>
+      <div class="bulk-query-selection-state-side">
+        <strong class="bulk-query-selection-state-count">${esc(
+          usingSelection ? `${formatNumber(selectedCount)}개 선택` : `${formatNumber(allDocCount)}개 사용`
+        )}</strong>
+        <span class="pill subtle">${esc(`저장된 선택 ${formatNumber(selectedCount)}개`)}</span>
+      </div>
+    </div>
+    <div class="bulk-query-selection-preview-card">
+      <div class="bulk-query-selection-preview-head">
+        <div>
+          <span class="workspace-runtime-label">Selection Preview</span>
+          <h4>${esc(previewTitle)}</h4>
+          <p class="panel-copy">${esc(previewCopy)}</p>
+        </div>
+      </div>
+      ${renderBulkQuerySelectionPreviewList(selectedRows, {
+        limit: 5,
+        removable: true,
+        disabled: busy,
+        reorderable: true,
+        emptyCopy: '선택된 문서가 없습니다. `문서 고르기`를 눌러 범위를 지정하세요.'
+      })}
+    </div>
+  `;
+}
+
+function renderBulkQueryPickerModal() {
+  const host = document.getElementById('bulkQueryModalHost');
+  if (!host) return;
+  if (!state.bulkQueryPickerOpen) {
+    host.innerHTML = '';
+    return;
+  }
+  const docs = filteredBulkQueryDocSources();
+  const selectedSet = selectedBulkQuerySourceSet();
+  const selectedRows = selectedBulkQueryRows();
+  const selectedCount = selectedRows.length;
+  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
+  const typeOptions = bulkQuerySourceTypeOptions();
+  const tagOptions = bulkQueryTagOptions();
+
+  host.innerHTML = `
+    <div class="knowledge-modal-backdrop" data-bulk-picker-close="backdrop">
+      <section class="knowledge-modal-card bulk-picker-modal-card" role="dialog" aria-modal="true" aria-label="BulkQuery 문서 선택">
+        <div class="panel-head knowledge-editor-head">
+          <div>
+            <p class="eyebrow">SOURCE PICKER</p>
+            <h2>이 질의에 포함할 문서 고르기</h2>
+            <p class="panel-copy knowledge-editor-copy">문서를 클릭하면 바로 포함되며, selected mode에서는 이 순서대로 source를 읽습니다.</p>
+          </div>
+          <button type="button" class="secondary slim-btn" data-bulk-picker-close="button">닫기</button>
+        </div>
+        <div class="knowledge-modal-body bulk-picker-modal-body">
+          <div class="bulk-picker-toolbar">
+            <div class="bulk-picker-toolbar-main">
+              <label class="field bulk-picker-search-field">
+                <span>문서 검색</span>
+                <input id="bulkQuerySourceSearch" placeholder="제목, 내용, 태그 검색" value="${escAttr(state.bulkQuerySourceSearch)}" />
+              </label>
+              <div class="field-grid two bulk-picker-filter-grid">
+                <label class="field compact-field">
+                  <span>출처 유형</span>
+                  <select id="bulkQuerySourceTypeFilter">
+                    <option value="all">전체 유형</option>
+                    ${typeOptions
+                      .map((value) => `<option value="${escAttr(value)}" ${value === state.bulkQuerySourceTypeFilter ? 'selected' : ''}>${esc(docSourceTypeLabel(value))}</option>`)
+                      .join('')}
+                  </select>
+                </label>
+                <label class="field compact-field">
+                  <span>태그</span>
+                  <select id="bulkQueryTagFilter">
+                    <option value="all">전체 태그</option>
+                    ${tagOptions
+                      .map((value) => `<option value="${escAttr(value)}" ${value === state.bulkQueryTagFilter ? 'selected' : ''}>${esc(value)}</option>`)
+                      .join('')}
+                  </select>
+                </label>
+              </div>
+            </div>
+            <div class="toolbar wrap bulk-picker-toolbar-actions">
+              <button type="button" data-bulk-select-all="visible">표시 문서 전체 선택</button>
+              <button type="button" class="secondary" data-bulk-clear-selection="all" ${selectedCount ? '' : 'disabled'}>선택 비우기</button>
+            </div>
+          </div>
+          <section class="bulk-picker-selection-tray ${selectedCount ? '' : 'empty'}">
+            <div class="bulk-picker-selection-tray-head">
+              <div>
+                <span class="workspace-runtime-label">Current Selection</span>
+                <h3>${esc(selectedCount ? `${formatNumber(selectedCount)}개 문서 선택됨` : '선택된 문서가 없습니다.')}</h3>
+                <p class="panel-copy">
+                  ${esc(
+                    selectedCount
+                      ? '선택된 문서는 selected mode에서 위에서 아래 순서대로 읽습니다. 드래그해서 순서를 바꿀 수 있습니다.'
+                      : '아래 문서 목록에서 필요한 대상을 클릭해 현재 질의 범위를 만드세요.'
+                  )}
+                </p>
+              </div>
+              <button type="button" class="secondary" data-bulk-picker-close="done">완료</button>
+            </div>
+            ${renderBulkQuerySelectionPreviewList(selectedRows, {
+              limit: 4,
+              removable: true,
+              reorderable: true,
+              emptyCopy: '아직 선택된 문서가 없습니다.'
+            })}
+          </section>
+          <div class="bulk-picker-results-head">
+            <div>
+              <span class="workspace-runtime-label">Available Docs</span>
+              <h3>문서 목록</h3>
+              <p class="panel-copy">${esc(`검색 결과 ${formatNumber(docs.length)}개 · 전체 ${formatNumber(allDocCount)}개`)}</p>
+            </div>
+          </div>
+          <div class="knowledge-record-list bulk-picker-record-list">
+            ${
+              docs.length
+                ? docs
+                    .map((row) => {
+                      const sourceUri = String(row.source_uri || '');
+                      const selected = selectedSet.has(sourceUri);
+                      const badges = selected ? [{ label: 'Included', tone: 'good' }] : [];
+                      const preview = String(row?.source_type || '').trim() === 'paste'
+                        ? String(row?.preview_text || '').trim()
+                        : '';
+                      return renderKnowledgeRecordRow({
+                        active: selected,
+                        kicker: selected ? 'Included' : docSourceTypeLabel(row.source_type),
+                        badges,
+                        title: row.title || sourceUri,
+                        sub: bulkQuerySourceSubLabel(row),
+                        meta: bulkQuerySourceMetaLabel(row, { includeTags: true }),
+                        preview,
+                        targetAttrName: 'data-bulk-source-uri',
+                        targetAttrValue: sourceUri
+                      }).replace('knowledge-record ', 'knowledge-record bulk-picker-record ');
+                    })
+                    .join('')
+                : `<p class="empty-note">${state.bulkQuerySourceSearch.trim() ? '검색 결과가 없습니다.' : '문서 source가 없습니다.'}</p>`
+            }
+          </div>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function bulkQueryResultMarkdown(result) {
+  return String(result?.formatted?.markdown || '').trim();
+}
+
+function bulkQueryResultJson(result) {
+  const value = String(result?.formatted?.json || '').trim();
+  if (value) return value;
+  if (result && typeof result === 'object') {
+    try {
+      return JSON.stringify(result, null, 2);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
+function renderBulkQueryStageSummaryFromState() {
+  const selectionCount = selectedBulkQueryRows().length;
+  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
+  const bulkResult = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
+  const recentResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults : [];
+
+  renderBulkQueryStageSummary({
+    tabLabel: 'BulkQuery',
+    selectionLabel: currentBulkQueryScopeUsesSelection()
+      ? `${formatNumber(selectionCount)}개 선택`
+      : `전체 ${formatNumber(allDocCount)}개`,
+    hasSelection: state.bulkQueryScope === 'all_sources' ? allDocCount > 0 : selectionCount > 0,
+    resultLabel: bulkResult ? `${formatNumber(bulkResult?.stats?.accepted_rows || 0)} rows` : `${formatNumber(recentResults.length)} results`,
+    jobLabel: formatNumber(activeJobCount()),
+    jobCount: activeJobCount()
+  });
+}
+
 function renderKnowledgeWorkbench() {
   const sidebar = document.getElementById('knowledgeSidebar');
   const detail = document.getElementById('knowledgeDetail');
   if (!sidebar || !detail) return;
+  if (!new Set(['docs', 'code']).has(String(state.knowledgeTab || ''))) {
+    state.knowledgeTab = 'docs';
+  }
 
   document.querySelectorAll('[data-knowledge-tab]').forEach((button) => {
     const active = button.dataset.knowledgeTab === state.knowledgeTab;
@@ -2125,75 +3871,13 @@ function renderKnowledgeWorkbench() {
   if (state.knowledgeTab === 'docs') {
     const docs = filteredDocSources();
     const selected = selectedDocSource();
-    const analysisNotice = activeAnalysisNotice();
-    const latestAnalysis = state.activeAnalysisResult && typeof state.activeAnalysisResult === 'object' ? state.activeAnalysisResult : null;
-    const latestSummary = String(latestAnalysis?.summary?.global_summary || '').trim();
-    const derivedDocCount = Array.isArray(state.analysisResults) ? state.analysisResults.length : 0;
     const totalDocs = Array.isArray(state.docSources) ? state.docSources.length : 0;
     const docLibraryCopy = state.knowledgeDocSearch.trim()
       ? `검색 결과 ${formatNumber(docs.length)}개 / 전체 ${formatNumber(totalDocs)}개`
       : `전체 ${formatNumber(totalDocs)}개 문서 source · ${formatNumber(totalKbChunks(state.kbStats?.doc))}개 청크`;
     sidebar.innerHTML = `
-      <div class="knowledge-column-stack">
-        <section class="knowledge-rail-panel">
-          <div class="panel-head compact knowledge-section-head">
-            <div>
-              <p class="eyebrow">ANALYSIS</p>
-              <h3>지식 정리 백그라운드 작업</h3>
-            </div>
-            <span class="pill subtle">${esc(`${formatNumber(derivedDocCount)}개`)}</span>
-          </div>
-          <p class="panel-copy knowledge-section-copy">문서 전체 또는 선택 문서를 하나씩 읽어 요약, 태그, 엔티티, 중복 후보를 정리합니다.</p>
-          <label class="field knowledge-body-field">
-            <span>정리 목표</span>
-            <textarea id="knowledgeAnalysisGoal" rows="4" placeholder="비워 두면 기본 목표로 전체 KB를 정리합니다.">${esc(state.analysisGoal)}</textarea>
-          </label>
-          <div class="toolbar wrap">
-            <button type="button" data-doc-analysis-run="all">전체 정리 시작</button>
-            <button type="button" class="secondary" data-doc-analysis-run="selected" ${selected ? '' : 'disabled'}>선택 문서 정리</button>
-            ${
-              latestAnalysis?.job_id
-                ? `<button type="button" class="secondary" data-doc-analysis-apply="${escAttr(latestAnalysis.job_id)}">writeback 다시 적용</button>`
-                : ''
-            }
-          </div>
-          <span class="notice ${analysisNotice.tone}">${esc(analysisNotice.text)}</span>
-          ${
-            latestAnalysis
-              ? `
-                <details class="details-block">
-                  <summary>마지막 정리 결과</summary>
-                  <div class="field-grid two">
-                    <article class="knowledge-fact">
-                      <span>Job</span>
-                      <strong>${esc(latestAnalysis.job_id || '-')}</strong>
-                    </article>
-                    <article class="knowledge-fact">
-                      <span>Analyzed</span>
-                      <strong>${esc(`${formatNumber(latestAnalysis?.stats?.read_count || 0)} / ${formatNumber(latestAnalysis?.stats?.source_count || 0)}`)}</strong>
-                    </article>
-                    <article class="knowledge-fact">
-                      <span>Duplicates</span>
-                      <strong>${esc(formatNumber((latestAnalysis?.duplicates || []).length))}</strong>
-                    </article>
-                    <article class="knowledge-fact">
-                      <span>Updated</span>
-                      <strong>${esc(safeDateLabel(latestAnalysis.completed_at))}</strong>
-                    </article>
-                  </div>
-                  ${
-                    latestSummary
-                      ? `<p class="panel-copy knowledge-section-copy">${esc(latestSummary)}</p>`
-                      : '<p class="empty-note">전역 요약이 아직 없습니다.</p>'
-                  }
-                  <div class="toolbar wrap">${renderValuePills(latestAnalysis?.summary?.top_tags || [])}</div>
-                </details>
-              `
-              : ''
-          }
-        </section>
-
-        <section class="knowledge-rail-panel">
+      <div class="knowledge-column-stack knowledge-library-stack">
+        <section class="knowledge-rail-panel knowledge-library-panel">
           <div class="panel-head compact knowledge-section-head">
             <div>
               <p class="eyebrow">DOC SOURCES</p>
@@ -2208,30 +3892,31 @@ function renderKnowledgeWorkbench() {
           </label>
         </section>
 
-        <section class="knowledge-collection">
+        <section class="knowledge-collection knowledge-list-section">
+          <div class="panel-head compact knowledge-section-head">
+            <div>
+              <p class="eyebrow">BROWSE</p>
+              <h3>저장된 문서</h3>
+            </div>
+            <span class="pill subtle">${esc(`${docs.length}/${totalDocs}`)}</span>
+          </div>
           <div class="knowledge-record-list">
             ${
               docs.length
                 ? docs
-                    .map((row) => {
-                      const active = String(row.source_uri || '') === String(state.selectedDocSourceUri || '') ? 'active' : '';
-                      const staleLabel = row.reindex_required ? ' · reindex 필요' : '';
-                      return `
-                        <article class="knowledge-record ${active}">
-                          <button type="button" class="knowledge-record-main" data-doc-source-uri="${escAttr(row.source_uri)}">
-                            <span class="knowledge-record-kicker">${esc(docSourceTypeLabel(row.source_type))}</span>
-                            <strong class="knowledge-record-title">${esc(row.title || row.source_uri)}</strong>
-                            <span class="knowledge-record-sub">${esc(row.source_uri)}</span>
-                            <span class="knowledge-record-meta">${esc(`${row.child_chunks || 0} chunks · ${safeDateLabel(row.updated_at)}${staleLabel}`)}</span>
-                            <span class="knowledge-record-preview">${esc(row.preview_text || '미리보기 없음')}</span>
-                          </button>
-                          <div class="knowledge-record-actions">
-                            <button type="button" class="secondary slim-btn" data-doc-edit="${escAttr(row.source_uri)}">편집</button>
-                            <button type="button" class="danger slim-btn" data-doc-delete="${escAttr(row.source_uri)}">삭제</button>
-                          </div>
-                        </article>
-                      `;
-                    })
+                    .map((row) =>
+                      renderKnowledgeRecordRow({
+                        active: String(row.source_uri || '') === String(state.selectedDocSourceUri || ''),
+                        targetAttrName: 'data-doc-source-uri',
+                        targetAttrValue: row.source_uri,
+                        kicker: docSourceTypeLabel(row.source_type),
+                        title: row.title || row.source_uri,
+                        sub: row.source_uri,
+                        meta: `${row.child_chunks || 0} chunks · ${safeDateLabel(row.updated_at)}`,
+                        preview: row.preview_text || '',
+                        badges: row.reindex_required ? [{ label: 'reindex', tone: 'warning' }] : []
+                      })
+                    )
                     .join('')
                 : `<p class="empty-note">${state.knowledgeDocSearch.trim() ? '검색 결과가 없습니다.' : '문서가 아직 없습니다.'}</p>`
             }
@@ -2242,7 +3927,7 @@ function renderKnowledgeWorkbench() {
 
     detail.innerHTML = selected
       ? `
-          <article class="knowledge-editor-panel">
+          <article class="knowledge-editor-panel knowledge-editor-canvas">
             <div class="panel-head knowledge-editor-head">
               <div>
                 <p class="eyebrow">DOC DETAIL</p>
@@ -2255,20 +3940,9 @@ function renderKnowledgeWorkbench() {
               </div>
               <span class="pill subtle">${esc(docSourceTypeLabel(selected.source_type))}</span>
             </div>
-            <div class="knowledge-fact-strip">
-              <article class="knowledge-fact">
-                <span>Source</span>
-                <strong>${esc(selected.source_uri)}</strong>
-              </article>
-              <article class="knowledge-fact">
-                <span>Chunks</span>
-                <strong>${esc(`${selected.parent_chunks || 0} parent · ${selected.child_chunks || 0} child`)}</strong>
-              </article>
-              <article class="knowledge-fact">
-                <span>Updated</span>
-                <strong>${esc(safeDateLabel(selected.updated_at))}</strong>
-              </article>
-            </div>
+            <p class="knowledge-detail-meta">${esc(
+              `${selected.parent_chunks || 0} parent · ${selected.child_chunks || 0} child · ${safeDateLabel(selected.updated_at)}`
+            )}</p>
             ${
               selected.reindex_required
                 ? `
@@ -2285,59 +3959,34 @@ function renderKnowledgeWorkbench() {
                 <span>태그</span>
                 <input id="docDetailTags" value="${escAttr(summarizeTags(selected.tags))}" placeholder="쉼표로 구분" />
               </label>
-              <label class="field two-col">
-                <span>Source</span>
-                <input id="docDetailSourceUri" value="${escAttr(selected.source_uri)}" readonly />
-              </label>
             </div>
             <label class="field knowledge-body-field">
               <span>${selected.content_editable ? '문서 본문' : '문서 미리보기'}</span>
               <textarea id="docDetailContent" rows="16" ${selected.content_editable ? '' : 'readonly'}>${esc(selected.content || '')}</textarea>
             </label>
-            <section class="knowledge-rail-panel">
+            <section class="knowledge-subpanel">
               <div class="panel-head compact knowledge-section-head">
                 <div>
                   <p class="eyebrow">AUTO ANALYSIS</p>
                   <h3>자동 정리 결과</h3>
                 </div>
-                <span class="pill subtle">${esc(selected.analysis_confidence ? formatPercent(Number(selected.analysis_confidence) * 100) : 'n/a')}</span>
+                <button type="button" class="secondary slim-btn" data-doc-analysis-run="selected">다시 정리</button>
               </div>
               ${
                 selected.analysis_summary
                   ? `
                     <p class="panel-copy knowledge-section-copy">${esc(selected.analysis_summary)}</p>
-                    <div class="knowledge-fact-strip">
-                      <article class="knowledge-fact">
-                        <span>Updated</span>
-                        <strong>${esc(safeDateLabel(selected.analysis_updated_at))}</strong>
-                      </article>
-                      <article class="knowledge-fact">
-                        <span>Job</span>
-                        <strong>${esc(selected.analysis_job_id || '-')}</strong>
-                      </article>
-                      <article class="knowledge-fact">
-                        <span>Duplicate</span>
-                        <strong>${esc(selected.duplicate_cluster_id ? `${selected.duplicate_cluster_id} (${selected.duplicate_cluster_size || 0})` : 'none')}</strong>
-                      </article>
-                    </div>
-                    <label class="field">
+                    <label class="field knowledge-inline-tags">
                       <span>분석 태그</span>
                       <div class="toolbar wrap">${renderValuePills(selected.analysis_tags || [])}</div>
                     </label>
-                    <label class="field">
+                    <label class="field knowledge-inline-tags">
                       <span>주제</span>
                       <div class="toolbar wrap">${renderValuePills(selected.analysis_topics || [])}</div>
-                    </label>
-                    <label class="field">
-                      <span>엔티티</span>
-                      <div class="toolbar wrap">${renderValuePills(selected.analysis_entities || [])}</div>
                     </label>
                   `
                   : `
                     <p class="empty-note">이 문서에는 아직 자동 정리 결과가 없습니다.</p>
-                    <div class="toolbar wrap">
-                      <button type="button" class="secondary" data-doc-analysis-run="selected">선택 문서 정리</button>
-                    </div>
                   `
               }
             </section>
@@ -2367,14 +4016,6 @@ function renderKnowledgeWorkbench() {
             </div>
           </div>
         `;
-    renderKnowledgeStageSummary({
-      tabLabel: '문서',
-      selectionLabel: selected?.title || selected?.source_uri || '선택 없음',
-      hasSelection: Boolean(selected),
-      resultLabel: `${formatNumber(docs.length)} / ${formatNumber(totalDocs)}`,
-      jobLabel: formatNumber(activeJobCount()),
-      jobCount: activeJobCount()
-    });
     return;
   }
 
@@ -2386,106 +4027,77 @@ function renderKnowledgeWorkbench() {
   const showRepoDetail = state.selectedCodeKind === 'repo' && selectedRepo;
   const totalManualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries.length : 0;
   const totalRepos = Array.isArray(state.indexedRepos) ? state.indexedRepos.length : 0;
-  const manualCopy = state.knowledgeCodeSearch.trim()
-    ? `검색 결과 ${formatNumber(manualEntries.length)}개 / 전체 ${formatNumber(totalManualEntries)}개`
-    : `전체 ${formatNumber(totalManualEntries)}개 수동 코드 항목`;
-  const repoCopy = state.knowledgeCodeSearch.trim()
-    ? `검색 결과 ${formatNumber(repos.length)}개 / 전체 ${formatNumber(totalRepos)}개`
-    : `전체 ${formatNumber(totalRepos)}개 레포 인덱스`;
+  const codeItems = [
+    ...manualEntries.map((row) => ({
+      key: `manual:${row.entry_id}`,
+      active:
+        state.selectedCodeKind !== 'repo' &&
+        String(row.entry_id || '') === String(state.selectedManualCodeEntryId || ''),
+      kicker: row.language || 'text',
+      title: row.path,
+      meta: `${row.start_line}-${row.end_line} · ${safeDateLabel(row.updated_at)}`,
+      preview: row.preview_text || '',
+      badges: row.reindex_required ? [{ label: 'reindex', tone: 'warning' }] : []
+    })),
+    ...repos.map((row) => ({
+      key: `repo:${row.repo_root}`,
+      active:
+        state.selectedCodeKind === 'repo' &&
+        String(row.repo_root || '') === String(state.selectedRepoRoot || ''),
+      kicker: 'repo index',
+      title: row.repo_root,
+      meta: `${row.file_count || 0} files · ${row.chunk_count || 0} chunks · ${safeDateLabel(row.updated_at)}`,
+      preview: (row.sample_files || []).join(', ') || '샘플 파일 없음',
+      badges: row.reindex_required ? [{ label: 'reindex', tone: 'warning' }] : []
+    }))
+  ].sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'ko'));
+  const codeLibraryCopy = state.knowledgeCodeSearch.trim()
+    ? `검색 결과 ${formatNumber(codeItems.length)}개 / 전체 ${formatNumber(totalManualEntries + totalRepos)}개`
+    : `수동 코드 ${formatNumber(totalManualEntries)}개 · 레포 인덱스 ${formatNumber(totalRepos)}개`;
 
   sidebar.innerHTML = `
-    <div class="knowledge-column-stack">
-      <section class="knowledge-rail-panel">
+    <div class="knowledge-column-stack knowledge-library-stack">
+      <section class="knowledge-rail-panel knowledge-library-panel">
         <div class="panel-head compact knowledge-section-head">
           <div>
             <p class="eyebrow">CODE SOURCES</p>
             <h3>코드 라이브러리</h3>
           </div>
-          <span class="pill subtle">${esc(`${manualEntries.length + repos.length}개`)}</span>
+          <span class="pill subtle">${esc(`${codeItems.length}개`)}</span>
         </div>
-        <p class="panel-copy knowledge-section-copy">수동 코드와 레포 인덱스를 같은 검색 흐름으로 탐색하고, 오른쪽 작업면에서 각각 편집하거나 재인덱싱합니다.</p>
+        <p class="panel-copy knowledge-section-copy">${esc(codeLibraryCopy)}</p>
         <label class="field knowledge-search-field">
           <span>코드 검색</span>
           <input id="knowledgeCodeSearch" placeholder="파일, 심볼, repo 검색" value="${escAttr(state.knowledgeCodeSearch)}" />
         </label>
       </section>
 
-      <section class="knowledge-collection">
+      <section class="knowledge-collection knowledge-list-section">
         <div class="panel-head compact knowledge-section-head">
           <div>
-            <p class="eyebrow">MANUAL</p>
-            <h3>수동 코드</h3>
+            <p class="eyebrow">BROWSE</p>
+            <h3>저장된 코드 항목</h3>
           </div>
-          <span class="pill subtle">${esc(`${manualEntries.length}개`)}</span>
+          <span class="pill subtle">${esc(`${codeItems.length}/${totalManualEntries + totalRepos}`)}</span>
         </div>
-        <p class="panel-copy knowledge-section-copy">${esc(manualCopy)}</p>
         <div class="knowledge-record-list">
           ${
-            manualEntries.length
-              ? manualEntries
-                  .map((row) => {
-                    const active =
-                      state.selectedCodeKind !== 'repo' && String(row.entry_id || '') === String(state.selectedManualCodeEntryId || '')
-                        ? 'active'
-                        : '';
-                    const staleLabel = row.reindex_required ? ' · reindex 필요' : '';
-                    return `
-                      <article class="knowledge-record ${active}">
-                        <button type="button" class="knowledge-record-main" data-manual-code-entry="${escAttr(row.entry_id)}">
-                          <span class="knowledge-record-kicker">${esc(row.language || 'text')}</span>
-                          <strong class="knowledge-record-title">${esc(row.path)}</strong>
-                          <span class="knowledge-record-meta">${esc(`${row.start_line}-${row.end_line} · ${safeDateLabel(row.updated_at)}${staleLabel}`)}</span>
-                          <span class="knowledge-record-preview">${esc(row.preview_text || '미리보기 없음')}</span>
-                        </button>
-                        <div class="knowledge-record-actions">
-                          <button type="button" class="secondary slim-btn" data-code-edit="${escAttr(row.entry_id)}">편집</button>
-                          <button type="button" class="danger slim-btn" data-code-delete="${escAttr(row.entry_id)}">삭제</button>
-                        </div>
-                      </article>
-                    `;
-                  })
+            codeItems.length
+              ? codeItems
+                  .map((row) =>
+                    renderKnowledgeRecordRow({
+                      active: row.active,
+                      targetAttrName: 'data-code-library-key',
+                      targetAttrValue: row.key,
+                      kicker: row.kicker,
+                      title: row.title,
+                      meta: row.meta,
+                      preview: row.preview,
+                      badges: row.badges
+                    })
+                  )
                   .join('')
-              : `<p class="empty-note">${state.knowledgeCodeSearch.trim() ? '검색 결과가 없습니다.' : '수동 코드가 없습니다.'}</p>`
-          }
-        </div>
-      </section>
-
-      <section class="knowledge-collection">
-        <div class="panel-head compact knowledge-section-head">
-          <div>
-            <p class="eyebrow">REPOS</p>
-            <h3>인덱싱된 레포</h3>
-          </div>
-          <span class="pill subtle">${esc(`${repos.length}개`)}</span>
-        </div>
-        <p class="panel-copy knowledge-section-copy">${esc(repoCopy)}</p>
-        <div class="knowledge-record-list">
-          ${
-            repos.length
-              ? repos
-                  .map((row) => {
-                    const active =
-                      state.selectedCodeKind === 'repo' && String(row.repo_root || '') === String(state.selectedRepoRoot || '')
-                        ? 'active'
-                        : '';
-                    const staleLabel = row.reindex_required ? ' · reindex 필요' : '';
-                    return `
-                      <article class="knowledge-record ${active}">
-                        <button type="button" class="knowledge-record-main" data-repo-root="${escAttr(row.repo_root)}">
-                          <span class="knowledge-record-kicker">repo index</span>
-                          <strong class="knowledge-record-title">${esc(row.repo_root)}</strong>
-                          <span class="knowledge-record-meta">${esc(`${row.file_count || 0} files · ${row.chunk_count || 0} chunks · ${safeDateLabel(row.updated_at)}${staleLabel}`)}</span>
-                          <span class="knowledge-record-preview">${esc((row.sample_files || []).join(', ') || '샘플 파일 없음')}</span>
-                        </button>
-                        <div class="knowledge-record-actions">
-                          <button type="button" class="secondary slim-btn" data-repo-manage="${escAttr(row.repo_root)}">관리</button>
-                          <button type="button" class="danger slim-btn" data-repo-delete="${escAttr(row.repo_root)}">제거</button>
-                        </div>
-                      </article>
-                    `;
-                  })
-                  .join('')
-              : `<p class="empty-note">${state.knowledgeCodeSearch.trim() ? '검색 결과가 없습니다.' : '인덱싱된 레포가 없습니다.'}</p>`
+              : `<p class="empty-note">${state.knowledgeCodeSearch.trim() ? '검색 결과가 없습니다.' : '저장된 코드가 없습니다.'}</p>`
           }
         </div>
       </section>
@@ -2494,7 +4106,7 @@ function renderKnowledgeWorkbench() {
 
   if (showManualDetail) {
     detail.innerHTML = `
-      <article class="knowledge-editor-panel">
+      <article class="knowledge-editor-panel knowledge-editor-canvas">
         <div class="panel-head knowledge-editor-head">
           <div>
             <p class="eyebrow">MANUAL DETAIL</p>
@@ -2503,20 +4115,9 @@ function renderKnowledgeWorkbench() {
           </div>
           <span class="pill subtle">${esc(showManualDetail.language || 'text')}</span>
         </div>
-        <div class="knowledge-fact-strip">
-          <article class="knowledge-fact">
-            <span>Language</span>
-            <strong>${esc(showManualDetail.language || 'text')}</strong>
-          </article>
-          <article class="knowledge-fact">
-            <span>Range</span>
-            <strong>${esc(`${showManualDetail.start_line}-${showManualDetail.end_line}`)}</strong>
-          </article>
-          <article class="knowledge-fact">
-            <span>Updated</span>
-            <strong>${esc(safeDateLabel(showManualDetail.updated_at))}</strong>
-          </article>
-        </div>
+        <p class="knowledge-detail-meta">${esc(
+          `${showManualDetail.start_line}-${showManualDetail.end_line} · ${safeDateLabel(showManualDetail.updated_at)}`
+        )}</p>
         ${
           showManualDetail.reindex_required
             ? `
@@ -2553,20 +4154,12 @@ function renderKnowledgeWorkbench() {
         </div>
       </article>
     `;
-    renderKnowledgeStageSummary({
-      tabLabel: '코드',
-      selectionLabel: showManualDetail.path || '수동 코드',
-      hasSelection: true,
-      resultLabel: `${formatNumber(manualEntries.length + repos.length)} / ${formatNumber(totalManualEntries + totalRepos)}`,
-      jobLabel: formatNumber(activeJobCount()),
-      jobCount: activeJobCount()
-    });
     return;
   }
 
   if (showRepoDetail) {
     detail.innerHTML = `
-      <article class="knowledge-editor-panel">
+      <article class="knowledge-editor-panel knowledge-editor-canvas">
         <div class="panel-head knowledge-editor-head">
           <div>
             <p class="eyebrow">REPO DETAIL</p>
@@ -2575,20 +4168,9 @@ function renderKnowledgeWorkbench() {
           </div>
           <span class="pill subtle">${esc(`${showRepoDetail.file_count || 0} files`)}</span>
         </div>
-        <div class="knowledge-fact-strip">
-          <article class="knowledge-fact">
-            <span>Files</span>
-            <strong>${esc(formatNumber(showRepoDetail.file_count || 0))}</strong>
-          </article>
-          <article class="knowledge-fact">
-            <span>Chunks</span>
-            <strong>${esc(formatNumber(showRepoDetail.chunk_count || 0))}</strong>
-          </article>
-          <article class="knowledge-fact">
-            <span>Updated</span>
-            <strong>${esc(safeDateLabel(showRepoDetail.updated_at))}</strong>
-          </article>
-        </div>
+        <p class="knowledge-detail-meta">${esc(
+          `${formatNumber(showRepoDetail.file_count || 0)} files · ${formatNumber(showRepoDetail.chunk_count || 0)} chunks · ${safeDateLabel(showRepoDetail.updated_at)}`
+        )}</p>
         ${
           showRepoDetail.reindex_required
             ? `
@@ -2596,10 +4178,6 @@ function renderKnowledgeWorkbench() {
             `
             : ''
         }
-        <label class="field">
-          <span>레포 루트</span>
-          <input id="repoDetailRoot" value="${escAttr(showRepoDetail.repo_root)}" readonly />
-        </label>
         <label class="field knowledge-body-field">
           <span>샘플 파일</span>
           <textarea rows="10" readonly>${esc((showRepoDetail.sample_files || []).join('\n'))}</textarea>
@@ -2611,14 +4189,6 @@ function renderKnowledgeWorkbench() {
         </div>
       </article>
     `;
-    renderKnowledgeStageSummary({
-      tabLabel: '코드',
-      selectionLabel: showRepoDetail.repo_root || '레포 인덱스',
-      hasSelection: true,
-      resultLabel: `${formatNumber(manualEntries.length + repos.length)} / ${formatNumber(totalManualEntries + totalRepos)}`,
-      jobLabel: formatNumber(activeJobCount()),
-      jobCount: activeJobCount()
-    });
     return;
   }
 
@@ -2632,14 +4202,6 @@ function renderKnowledgeWorkbench() {
       </div>
       </div>
     `;
-  renderKnowledgeStageSummary({
-    tabLabel: '코드',
-    selectionLabel: '선택 없음',
-    hasSelection: false,
-    resultLabel: `${formatNumber(manualEntries.length + repos.length)} / ${formatNumber(totalManualEntries + totalRepos)}`,
-    jobLabel: formatNumber(activeJobCount()),
-    jobCount: activeJobCount()
-  });
 }
 
 function renderKnowledgeModal() {
@@ -2652,6 +4214,9 @@ function renderKnowledgeModal() {
   }
 
   if (state.knowledgeModalKind === 'docs') {
+    const ingestJob = activeDocIngestJob();
+    const busy = Boolean(ingestJob);
+    const disabledAttr = busy ? 'disabled' : '';
     host.innerHTML = `
       <div class="knowledge-modal-backdrop">
         <section class="knowledge-modal-card" role="dialog" aria-modal="true" aria-label="문서 추가">
@@ -2664,11 +4229,12 @@ function renderKnowledgeModal() {
             <button type="button" class="secondary slim-btn" data-knowledge-close-modal="button">닫기</button>
           </div>
           <div class="segmented-control compact">
-            <button type="button" class="secondary" data-doc-compose-mode="text">Text</button>
-            <button type="button" class="secondary" data-doc-compose-mode="file">File</button>
-            <button type="button" class="secondary" data-doc-compose-mode="url">URL</button>
+            <button type="button" class="secondary" data-doc-compose-mode="text" ${disabledAttr}>Text</button>
+            <button type="button" class="secondary" data-doc-compose-mode="file" ${disabledAttr}>File</button>
+            <button type="button" class="secondary" data-doc-compose-mode="url" ${disabledAttr}>URL</button>
           </div>
           <div class="knowledge-modal-body">
+            ${busy ? renderDocIngestActivityCard(ingestJob) : ''}
             ${
               state.docComposerMode === 'text'
                 ? `
@@ -2676,19 +4242,19 @@ function renderKnowledgeModal() {
                     <div class="field-grid two">
                       <label class="field">
                         <span>문서 제목</span>
-                        <input id="docCreateTitle" placeholder="예: 팀 운영 가이드" />
+                        <input id="docCreateTitle" placeholder="예: 팀 운영 가이드" ${disabledAttr} />
                       </label>
                       <label class="field">
                         <span>태그</span>
-                        <input id="docCreateTags" placeholder="예: ops, runbook" />
+                        <input id="docCreateTags" placeholder="예: ops, runbook" ${disabledAttr} />
                       </label>
                     </div>
                     <label class="field">
                       <span>텍스트 / Markdown</span>
-                      <textarea id="docCreateText" rows="12" placeholder="붙여넣은 문서를 바로 저장합니다."></textarea>
+                      <textarea id="docCreateText" rows="12" placeholder="붙여넣은 문서를 바로 저장합니다." ${disabledAttr}></textarea>
                     </label>
                     <div class="toolbar wrap">
-                      <button type="button" data-doc-create="text">문서 저장</button>
+                      <button type="button" data-doc-create="text" ${disabledAttr}>문서 저장</button>
                       <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
                     </div>
                   </div>
@@ -2699,19 +4265,19 @@ function renderKnowledgeModal() {
                       <div class="field-grid two">
                         <label class="field two-col">
                           <span>파일 경로</span>
-                          <input id="docCreateFilePath" value="./README.md" />
+                          <input id="docCreateFilePath" value="./README.md" ${disabledAttr} />
                         </label>
                         <label class="field">
                           <span>표시 제목</span>
-                          <input id="docCreateFileTitle" placeholder="비워두면 파일명 사용" />
+                          <input id="docCreateFileTitle" placeholder="비워두면 파일명 사용" ${disabledAttr} />
                         </label>
                         <label class="field">
                           <span>태그</span>
-                          <input id="docCreateFileTags" placeholder="예: onboarding, spec" />
+                          <input id="docCreateFileTags" placeholder="예: onboarding, spec" ${disabledAttr} />
                         </label>
                       </div>
                       <div class="toolbar wrap">
-                        <button type="button" data-doc-create="file">파일 수집</button>
+                        <button type="button" data-doc-create="file" ${disabledAttr}>파일 수집</button>
                         <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
                       </div>
                     </div>
@@ -2721,19 +4287,19 @@ function renderKnowledgeModal() {
                       <div class="field-grid two">
                         <label class="field two-col">
                           <span>URL</span>
-                          <input id="docCreateUrl" value="https://example.com/robots.txt" />
+                          <input id="docCreateUrl" value="https://example.com/robots.txt" ${disabledAttr} />
                         </label>
                         <label class="field">
                           <span>표시 제목</span>
-                          <input id="docCreateUrlTitle" placeholder="비워두면 URL 사용" />
+                          <input id="docCreateUrlTitle" placeholder="비워두면 URL 사용" ${disabledAttr} />
                         </label>
                         <label class="field">
                           <span>태그</span>
-                          <input id="docCreateUrlTags" placeholder="예: faq, external" />
+                          <input id="docCreateUrlTags" placeholder="예: faq, external" ${disabledAttr} />
                         </label>
                       </div>
                       <div class="toolbar wrap">
-                        <button type="button" data-doc-create="url">URL 수집</button>
+                        <button type="button" data-doc-create="url" ${disabledAttr}>URL 수집</button>
                         <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
                       </div>
                     </div>
@@ -2751,6 +4317,9 @@ function renderKnowledgeModal() {
     return;
   }
 
+  const codeIndexJob = activeCodeIndexJob();
+  const codeIndexBusy = Boolean(codeIndexJob);
+  const codeDisabledAttr = codeIndexBusy ? 'disabled' : '';
   host.innerHTML = `
     <div class="knowledge-modal-backdrop">
       <section class="knowledge-modal-card" role="dialog" aria-modal="true" aria-label="코드 추가">
@@ -2764,9 +4333,10 @@ function renderKnowledgeModal() {
         </div>
         <div class="segmented-control compact">
           <button type="button" class="secondary" data-code-compose-mode="manual">Manual</button>
-          <button type="button" class="secondary" data-code-compose-mode="repo">Repo</button>
+          <button type="button" class="secondary" data-code-compose-mode="repo" ${codeDisabledAttr}>Repo</button>
         </div>
         <div class="knowledge-modal-body">
+          ${codeIndexBusy ? renderCodeIndexActivityCard(codeIndexJob) : ''}
           ${
             state.codeComposerMode === 'manual'
               ? `
@@ -2799,11 +4369,11 @@ function renderKnowledgeModal() {
                 <div class="stack">
                   <label class="field">
                     <span>레포 루트</span>
-                    <input id="repoCreateRoot" value="." />
+                    <input id="repoCreateRoot" value="." ${codeDisabledAttr} />
                   </label>
                   <div class="toolbar wrap">
-                    <button type="button" data-code-create="repo-quick">빠른 인덱싱</button>
-                    <button type="button" class="secondary" data-code-create="repo-full">전체 재인덱싱</button>
+                    <button type="button" data-code-create="repo-quick" ${codeDisabledAttr}>빠른 인덱싱</button>
+                    <button type="button" class="secondary" data-code-create="repo-full" ${codeDisabledAttr}>전체 재인덱싱</button>
                     <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
                   </div>
                 </div>
@@ -2817,17 +4387,6 @@ function renderKnowledgeModal() {
     const active = button.dataset.codeComposeMode === state.codeComposerMode;
     button.classList.toggle('active', active);
     button.classList.toggle('secondary', !active);
-  });
-}
-
-function focusKnowledgeField(fieldId) {
-  window.requestAnimationFrame(() => {
-    const field = document.getElementById(fieldId);
-    if (!field) return;
-    field.focus();
-    if (typeof field.select === 'function' && field.tagName === 'INPUT') {
-      field.select();
-    }
   });
 }
 
@@ -2846,7 +4405,6 @@ function renderOpsSummary() {
     metricCardHtml('Failed', formatNumber(failed), '오류 또는 실패', failed > 0 ? 'warning' : ''),
     metricCardHtml('History Store', state.historyMeta?.mode || state.status?.historyStoreMode || '-', `${formatNumber(threads)}개 thread`, '')
   ].join('');
-  renderOperationsHeroStats();
   renderSidebarSummary();
   renderAdminOverview();
 }
@@ -2871,7 +4429,6 @@ function renderJobs() {
 
   if (!rows.length) {
     list.innerHTML = '<p class="empty-note">작업 내역이 없습니다.</p>';
-    renderOperationsHeroStats();
     return;
   }
 
@@ -2918,7 +4475,6 @@ function renderJobs() {
       `;
     })
     .join('');
-  renderOperationsHeroStats();
 }
 
 function syncChatControls() {
@@ -2945,9 +4501,9 @@ function syncConfigForm() {
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 24000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 14000);
   setValue('adminContextCodeMaxChars', cfg.rag?.contextCodeMaxChars || 10000);
-  setValue('adminEmbeddingProvider', cfg.rag?.embeddingProvider || 'openai_compatible');
-  setValue('adminEmbeddingModel', cfg.rag?.embeddingModel || 'text-embedding-3-small');
-  setValue('adminEmbeddingFallbackPolicy', cfg.rag?.embeddingFallbackPolicy || 'strict');
+  setValue('adminEmbeddingProvider', cfg.rag?.embeddingProvider || 'builtin_nomic');
+  setValue('adminEmbeddingModel', cfg.rag?.embeddingModel || 'nomic-ai/nomic-embed-text-v1.5');
+  setValue('adminEmbeddingFallbackPolicy', cfg.rag?.embeddingFallbackPolicy || 'fallback_to_builtin');
   setValue('adminContextualizationProvider', cfg.rag?.contextualizationProvider || 'heuristic');
   setValue('adminContextualizationModel', cfg.rag?.contextualizationModel || 'heuristic-contextualizer-v1');
   setChecked('adminRerankerEnabled', cfg.rag?.rerankerEnabled ?? true);
@@ -3009,9 +4565,9 @@ function readConfigForm() {
   cfg.rag.contextMaxCharsTotal = ensurePositiveInt(document.getElementById('adminContextMaxCharsTotal').value, '총 컨텍스트 예산', 24000);
   cfg.rag.contextDocsMaxChars = ensurePositiveInt(document.getElementById('adminContextDocsMaxChars').value, '문서 컨텍스트 예산', 14000);
   cfg.rag.contextCodeMaxChars = ensurePositiveInt(document.getElementById('adminContextCodeMaxChars').value, '코드 컨텍스트 예산', 10000);
-  cfg.rag.embeddingProvider = document.getElementById('adminEmbeddingProvider').value.trim() || 'openai_compatible';
-  cfg.rag.embeddingModel = document.getElementById('adminEmbeddingModel').value.trim() || 'text-embedding-3-small';
-  cfg.rag.embeddingFallbackPolicy = document.getElementById('adminEmbeddingFallbackPolicy').value.trim() || 'strict';
+  cfg.rag.embeddingProvider = document.getElementById('adminEmbeddingProvider').value.trim() || 'builtin_nomic';
+  cfg.rag.embeddingModel = document.getElementById('adminEmbeddingModel').value.trim() || 'nomic-ai/nomic-embed-text-v1.5';
+  cfg.rag.embeddingFallbackPolicy = document.getElementById('adminEmbeddingFallbackPolicy').value.trim() || 'fallback_to_builtin';
   cfg.rag.contextualizationProvider = document.getElementById('adminContextualizationProvider').value.trim() || 'heuristic';
   cfg.rag.contextualizationModel = document.getElementById('adminContextualizationModel').value.trim() || 'heuristic-contextualizer-v1';
   cfg.rag.rerankerEnabled = Boolean(document.getElementById('adminRerankerEnabled').checked);
@@ -3169,8 +4725,8 @@ async function refreshConfig() {
   setInfo('opsRawConfig', state.configSnapshot);
   showAdminNotice(
     state.configSnapshot.restartRequired
-      ? '저장된 설정이 현재 실행 프로세스와 다릅니다. 백엔드 연결값과 토큰 적용값은 재시작 후 반영됩니다.'
-      : '저장된 설정과 현재 실행 설정이 일치합니다.',
+      ? '일부 저장된 설정이 현재 실행 프로세스와 다릅니다. 재시작이 필요한 항목이 남아 있습니다.'
+      : '저장된 설정과 현재 실행 설정이 일치합니다. upstream 연결값과 토큰은 즉시 반영됩니다.',
     state.configSnapshot.restartRequired ? 'warning' : 'good'
   );
   renderAdminOverview();
@@ -3178,8 +4734,11 @@ async function refreshConfig() {
 
 async function refreshStatus() {
   state.status = await window.appApi.getStatus();
-  updateStatusBadge();
   renderKnowledgeSummary();
+  renderBulkQuerySummary();
+  renderBulkQuerySelectionPanel();
+  renderWorkspaceSidebar();
+  renderWorkspaceConversation();
   renderOpsSummary();
   renderStatusSummary();
   renderAdminOverview();
@@ -3222,6 +4781,60 @@ async function refreshActiveAnalysisResult(preferredJobId = '') {
   return state.activeAnalysisResult;
 }
 
+async function refreshBulkQueryCatalog() {
+  if (typeof window.appApi.listBulkQueryResults !== 'function') {
+    state.bulkQueryResults = [];
+    return [];
+  }
+  const rows = await window.appApi.listBulkQueryResults({ kbId: 'default' });
+  state.bulkQueryResults = Array.isArray(rows) ? rows : [];
+  return state.bulkQueryResults;
+}
+
+async function refreshActiveBulkQueryResult(preferredJobId = '') {
+  const latestCompleted = latestCompletedBulkQueryJob();
+  const candidateJobId = String(
+    preferredJobId || state.selectedBulkQueryRunId || latestCompleted?.job_id || state.bulkQueryResults?.[0]?.job_id || state.activeBulkQueryJobId || ''
+  ).trim();
+  if (!candidateJobId) {
+    if (!activeBulkQueryJob()) {
+      state.activeBulkQueryResult = null;
+      state.activeBulkQueryTrace = [];
+    }
+    return state.activeBulkQueryResult;
+  }
+  if (String(state.activeBulkQueryResult?.job_id || '') === candidateJobId) {
+    return state.activeBulkQueryResult;
+  }
+  if (typeof window.appApi.getBulkQueryResult === 'function') {
+    try {
+      state.activeBulkQueryResult = await window.appApi.getBulkQueryResult({ jobId: candidateJobId });
+      return state.activeBulkQueryResult;
+    } catch {
+      // Fall through to in-memory job result below.
+    }
+  }
+  if (latestCompleted?.job_id === candidateJobId && latestCompleted.result && typeof latestCompleted.result === 'object') {
+    state.activeBulkQueryResult = latestCompleted.result;
+  }
+  return state.activeBulkQueryResult;
+}
+
+async function refreshActiveBulkQueryTrace(preferredJobId = '') {
+  const candidateJobId = String(preferredJobId || state.selectedBulkQueryRunId || state.activeBulkQueryResult?.job_id || state.activeBulkQueryJobId || '').trim();
+  if (!candidateJobId || typeof window.appApi.getBulkQueryTrace !== 'function') {
+    state.activeBulkQueryTrace = [];
+    return state.activeBulkQueryTrace;
+  }
+  try {
+    const rows = await window.appApi.getBulkQueryTrace({ jobId: candidateJobId });
+    state.activeBulkQueryTrace = Array.isArray(rows) ? rows : [];
+  } catch {
+    state.activeBulkQueryTrace = [];
+  }
+  return state.activeBulkQueryTrace;
+}
+
 async function syncAnalysisState(options = {}) {
   const activeJob = activeAnalysisJob();
   const latestCompleted = latestCompletedAnalysisJob();
@@ -3247,6 +4860,30 @@ async function syncAnalysisState(options = {}) {
   renderKnowledgeWorkbench();
 }
 
+async function syncBulkQueryState(options = {}) {
+  const activeJob = activeBulkQueryJob();
+  const latestCompleted = latestCompletedBulkQueryJob();
+  state.activeBulkQueryJobId = String(
+    activeJob?.job_id || latestCompleted?.job_id || state.activeBulkQueryJobId || state.bulkQueryResults?.[0]?.job_id || ''
+  ).trim();
+  if (options.preferredJobId) {
+    state.selectedBulkQueryRunId = String(options.preferredJobId || '').trim();
+  } else if (!String(state.selectedBulkQueryRunId || '').trim()) {
+    state.selectedBulkQueryRunId = String(state.activeBulkQueryJobId || state.bulkQueryResults?.[0]?.job_id || '').trim();
+  }
+
+  if (options.refreshCatalog) {
+    await refreshBulkQueryCatalog();
+  }
+  await refreshActiveBulkQueryResult(options.preferredJobId || state.selectedBulkQueryRunId || latestCompleted?.job_id || '');
+  await refreshActiveBulkQueryTrace(options.preferredJobId || state.selectedBulkQueryRunId || latestCompleted?.job_id || '');
+  renderBulkQuerySummary();
+  renderBulkQuerySelectionPanel();
+  renderWorkspaceSidebar();
+  renderWorkspaceConversation();
+  renderBulkQueryPickerModal();
+}
+
 async function refreshKbStats(options = {}) {
   const tasks = [
     window.appApi.kbStats(),
@@ -3257,6 +4894,9 @@ async function refreshKbStats(options = {}) {
   if (!options.skipAnalysisCatalog) {
     tasks.push(refreshAnalysisCatalog());
   }
+  if (!options.skipBulkQueryCatalog) {
+    tasks.push(refreshBulkQueryCatalog());
+  }
   const [stats, docSources, manualCodeEntries, indexedRepos] = await Promise.all(tasks);
   state.kbStats = stats;
   state.docSources = Array.isArray(docSources) ? docSources : [];
@@ -3265,6 +4905,11 @@ async function refreshKbStats(options = {}) {
   reconcileKnowledgeSelection();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
+  renderBulkQuerySummary();
+  renderBulkQuerySelectionPanel();
+  renderWorkspaceSidebar();
+  renderWorkspaceConversation();
+  renderBulkQueryPickerModal();
   renderKnowledgeModal();
 }
 
@@ -3293,8 +4938,8 @@ async function refreshHistory(options = {}) {
   const current = groups.find((row) => row.threadId === state.threadId);
   state.messages = current ? current.messages : [];
 
-  renderThreadList();
-  renderMessages({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
+  renderWorkspaceSidebar();
+  renderWorkspaceConversation({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
   renderOpsSummary();
   renderStatusSummary();
   setInfo('historySummary', {
@@ -3311,8 +4956,13 @@ async function refreshJobs() {
   if (cancelEl && active?.job_id) cancelEl.value = active.job_id;
   setValue('jobFilter', state.jobFilter);
   await syncAnalysisState();
+  await syncBulkQueryState();
   renderJobs();
   renderOpsSummary();
+  renderDocIngestFeedback();
+  if (state.knowledgeModalOpen && (activeDocIngestJob() || activeCodeIndexJob())) {
+    renderKnowledgeModal();
+  }
   setInfo('jobsRaw', state.jobs);
 }
 
@@ -3327,7 +4977,7 @@ function beginPendingStream(promptText, streamEnabled) {
   if (streamEnabled) {
     state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true });
   }
-  renderMessages({ forceScrollToBottom: true });
+  renderWorkspaceConversation({ forceScrollToBottom: true });
 }
 
 function releaseActiveChatRequest() {
@@ -3344,7 +4994,7 @@ function finalizeCanceledPendingChat() {
   state.pendingMessages = state.pendingMessages
     .map((msg) => ({ ...msg, streaming: false }))
     .filter((msg) => msg.role !== 'assistant' || String(msg.content || '').trim());
-  renderMessages({ forceScrollToBottom: true });
+  renderWorkspaceConversation({ forceScrollToBottom: true });
 }
 
 function isChatAbortError(err) {
@@ -3380,7 +5030,7 @@ function handleChatStream(event) {
       showChatNotice('스트리밍 응답을 수신 중입니다...', 'good');
       renderStatusSummary();
     }
-    renderMessages();
+    renderWorkspaceConversation();
   }
   if (event.error) {
     showChatNotice(`스트림 파싱 경고: ${event.error}`, 'warning');
@@ -3389,9 +5039,9 @@ function handleChatStream(event) {
 
 async function sendChat() {
   if (state.sending) return;
-  const promptEl = document.getElementById('chatPrompt');
+  const promptEl = workspacePromptElement();
   if (!promptEl) return;
-  const text = promptEl.value.trim();
+  const text = String(state.chatDraft || promptEl.value || '').trim();
   if (!text) return;
 
   state.model = (document.getElementById('workspaceModelSelect')?.value || state.model).trim() || fallbackModelId();
@@ -3405,6 +5055,7 @@ async function sendChat() {
   state.cancelingChat = false;
   state.ragSearching = state.ragEnabled;
   promptEl.value = '';
+  state.chatDraft = '';
   beginPendingStream(text, Boolean(streamRequestId));
   showChatNotice(
     state.ragEnabled
@@ -3419,8 +5070,6 @@ async function sendChat() {
   try {
     const output = await submitChatWithCompactionFallback(text, streamRequestId, clientRequestId);
 
-    state.lastChatRaw = JSON.stringify(output, null, 2);
-    setInfo('chatRawResult', state.lastChatRaw);
     state.ragSearching = false;
     renderStatusSummary();
 
@@ -3433,10 +5082,10 @@ async function sendChat() {
       }
       await refreshHistory({ forceScrollToBottom: true });
       clearPendingStream();
-      renderMessages();
+      renderWorkspaceConversation();
     } else {
       clearPendingStream();
-      renderMessages();
+      renderWorkspaceConversation();
       const message = output?.body?.error?.message || `HTTP ${output?.status || 'unknown'}`;
       showChatNotice(`요청 실패: ${message}`, 'danger');
     }
@@ -3446,7 +5095,7 @@ async function sendChat() {
       showChatNotice('응답 생성을 중단했습니다.', 'warning');
     } else {
       clearPendingStream();
-      renderMessages();
+      renderWorkspaceConversation();
       showChatNotice(`오류: ${err.message}`, 'danger');
     }
   } finally {
@@ -3467,6 +5116,171 @@ async function runIngestAction(fn, options = {}) {
   } catch (err) {
     showIngestNotice(`오류: ${err.message}`, 'danger');
     setInfo('ingestResult', `오류: ${err.message}`);
+  }
+}
+
+async function startDocIngestJobFlow(mode, payload, options = {}) {
+  const kindMap = {
+    text: 'doc_ingest_text',
+    file: 'doc_ingest_file',
+    url: 'doc_ingest_url'
+  };
+  const initialStatusMap = {
+    text: 'validating',
+    file: 'validating',
+    url: 'downloading'
+  };
+  const starters = {
+    text: (body) => window.appApi.startDocIngestTextJob(body),
+    file: (body) => window.appApi.startDocIngestFileJob(body),
+    url: (body) => window.appApi.startDocIngestUrlJob(body)
+  };
+
+  const start = starters[mode];
+  if (typeof start !== 'function') {
+    throw new Error(`unsupported_doc_ingest_mode:${mode}`);
+  }
+
+  let jobId = '';
+  try {
+    const out = await start(payload);
+    jobId = String(out?.job_id || '').trim();
+    if (!jobId) throw new Error('doc_ingest_job_id_missing');
+
+    state.activeDocIngestJobId = jobId;
+    upsertTrackedJob({
+      job_id: jobId,
+      kind: kindMap[mode] || 'doc_ingest_text',
+      payload: deepClone(payload),
+      status: initialStatusMap[mode] || 'queued',
+      phase: '',
+      progress: null,
+      stats: null,
+      meta: null,
+      error: '',
+      result: null,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      history: [{ at: Date.now(), status: initialStatusMap[mode] || 'queued' }]
+    });
+
+    showIngestNotice(`문서 추가 작업을 시작했습니다. job=${jobId}`, 'warning');
+    setInfo('ingestResult', { job_id: jobId, mode, target: summarizeDocIngestTarget({ payload }) });
+    renderDocIngestFeedback();
+    renderKnowledgeModal();
+
+    const finalJob = await waitForTrackedJob(jobId);
+    await Promise.all([refreshKbStats(), refreshJobs()]);
+
+    if (String(finalJob?.status || '') === 'completed') {
+      const chunks = Number(finalJob?.result?.chunks || 0);
+      const target = summarizeDocIngestTarget(finalJob);
+      showIngestNotice(
+        `문서 추가가 완료되었습니다. ${target} · ${formatNumber(chunks)} child chunks`,
+        'good'
+      );
+      setInfo('ingestResult', finalJob.result || finalJob);
+      if (options.closeKnowledgeModal) {
+        state.knowledgeModalOpen = false;
+        renderKnowledgeModal();
+      }
+      return finalJob;
+    }
+
+    if (String(finalJob?.status || '') === 'canceled') {
+      showIngestNotice('문서 추가 작업이 취소되었습니다.', 'warning');
+      setInfo('ingestResult', finalJob);
+      return finalJob;
+    }
+
+    const message = String(finalJob?.error || 'doc_ingest_failed');
+    showIngestNotice(`오류: ${message}`, 'danger');
+    setInfo('ingestResult', finalJob);
+    return finalJob;
+  } catch (err) {
+    showIngestNotice(`오류: ${err.message}`, 'danger');
+    setInfo('ingestResult', `오류: ${err.message}`);
+    return null;
+  } finally {
+    if (jobId && String(state.activeDocIngestJobId || '') === jobId) {
+      state.activeDocIngestJobId = '';
+    }
+    renderDocIngestFeedback();
+    if (state.knowledgeModalOpen) {
+      renderKnowledgeModal();
+    }
+  }
+}
+
+async function startCodeIndexJobFlow(payload, options = {}) {
+  let jobId = '';
+  try {
+    const out = await window.appApi.startCodeIndexRepoJob(payload);
+    jobId = String(out?.job_id || '').trim();
+    if (!jobId) throw new Error('code_index_job_id_missing');
+
+    state.activeCodeIndexJobId = jobId;
+    upsertTrackedJob({
+      job_id: jobId,
+      kind: 'code_index_repo',
+      payload: deepClone(payload),
+      status: 'scanning',
+      phase: '',
+      progress: null,
+      stats: null,
+      meta: null,
+      error: '',
+      result: null,
+      created_at: Date.now(),
+      updated_at: Date.now(),
+      history: [{ at: Date.now(), status: 'scanning' }]
+    });
+
+    showIngestNotice(`코드 인덱싱을 시작했습니다. job=${jobId}`, 'warning');
+    setInfo('ingestResult', { job_id: jobId, repoRoot: payload.repoRoot, fullReindex: Boolean(payload.fullReindex) });
+    renderDocIngestFeedback();
+    if (state.knowledgeModalOpen) renderKnowledgeModal();
+
+    const finalJob = await waitForTrackedJob(jobId);
+    await Promise.all([refreshKbStats(), refreshJobs()]);
+
+    if (String(finalJob?.status || '') === 'completed') {
+      const files = Number(finalJob?.result?.files || 0);
+      const chunks = Number(finalJob?.result?.chunks || 0);
+      showIngestNotice(
+        `코드 인덱싱이 완료되었습니다. ${summarizeCodeIndexTarget(finalJob)} · ${formatNumber(files)} files · ${formatNumber(chunks)} chunks`,
+        'good'
+      );
+      setInfo('ingestResult', finalJob.result || finalJob);
+      if (options.closeKnowledgeModal) {
+        state.knowledgeModalOpen = false;
+        renderKnowledgeModal();
+      }
+      return finalJob;
+    }
+
+    if (String(finalJob?.status || '') === 'canceled') {
+      showIngestNotice('코드 인덱싱 작업이 취소되었습니다.', 'warning');
+      setInfo('ingestResult', finalJob);
+      return finalJob;
+    }
+
+    const message = String(finalJob?.error || 'code_index_failed');
+    showIngestNotice(`오류: ${message}`, 'danger');
+    setInfo('ingestResult', finalJob);
+    return finalJob;
+  } catch (err) {
+    showIngestNotice(`오류: ${err.message}`, 'danger');
+    setInfo('ingestResult', `오류: ${err.message}`);
+    return null;
+  } finally {
+    if (jobId && String(state.activeCodeIndexJobId || '') === jobId) {
+      state.activeCodeIndexJobId = '';
+    }
+    renderDocIngestFeedback();
+    if (state.knowledgeModalOpen) {
+      renderKnowledgeModal();
+    }
   }
 }
 
@@ -3497,13 +5311,90 @@ async function startKnowledgeAnalysis(scope, sourceUris = []) {
   }
 }
 
+async function startBulkQuery() {
+  try {
+    const query = String(state.bulkQueryText || '').trim();
+    const sourceUris = [...selectedBulkQuerySourceSet()];
+    if (!query) {
+      showBulkQueryNotice('bulk query 질의를 입력하세요.', 'warning');
+      return;
+    }
+    if (currentBulkQueryScopeUsesSelection() && sourceUris.length === 0) {
+      showBulkQueryNotice('bulk query 대상 문서를 하나 이상 선택하세요.', 'warning');
+      return;
+    }
+    const payload = {
+      kbId: 'default',
+      query,
+      scope: String(state.bulkQueryScope || 'selected_sources'),
+      sourceUris,
+      outputFormat: String(state.bulkQueryOutputFormat || 'markdown_table'),
+      scanUnit: String(state.bulkQueryScanUnit || 'auto'),
+      saveMode: String(state.bulkQuerySaveMode || 'preview_only')
+    };
+    const out = await window.appApi.startBulkQueryJob(payload);
+    state.activeBulkQueryJobId = String(out?.job_id || '').trim();
+    state.selectedBulkQueryRunId = state.activeBulkQueryJobId;
+    state.activeBulkQueryResult = null;
+    state.activeBulkQueryTrace = [];
+    showBulkQueryNotice(
+      state.activeBulkQueryJobId
+        ? `대량 조회 작업을 시작했습니다. job=${state.activeBulkQueryJobId}`
+        : '대량 조회 작업을 시작했습니다.',
+      'warning'
+    );
+    await Promise.all([refreshJobs(), refreshBulkQueryCatalog()]);
+    renderKnowledgeSummary();
+    renderBulkQuerySummary();
+    renderWorkspaceSidebar();
+    renderWorkspaceConversation();
+  } catch (err) {
+    showBulkQueryNotice(`오류: ${err.message}`, 'danger');
+  }
+}
+
+async function saveBulkQueryDerivedDoc(jobId) {
+  try {
+    const out = await window.appApi.saveBulkQueryResult({ kbId: 'default', jobId });
+    state.lastSavedBulkQueryJobId = String(jobId || '').trim();
+    state.activeBulkQueryResult = null;
+    showBulkQueryNotice(
+      `bulk query 결과를 저장했습니다. ${String(out?.title || out?.source_uri || '').trim() || jobId}`,
+      'good'
+    );
+    await Promise.all([refreshBulkQueryCatalog(), syncBulkQueryState({ preferredJobId: jobId }), refreshKbStats()]);
+  } catch (err) {
+    showBulkQueryNotice(`오류: ${err.message}`, 'danger');
+  }
+}
+
+async function copyBulkQueryResult(mode = 'markdown') {
+  try {
+    const result = state.activeBulkQueryResult;
+    const text = mode === 'json' ? bulkQueryResultJson(result) : bulkQueryResultMarkdown(result);
+    if (!text) {
+      showBulkQueryNotice('복사할 결과가 없습니다.', 'warning');
+      return;
+    }
+    await copyTextToClipboard(text);
+    showBulkQueryNotice(`${mode === 'json' ? 'JSON' : 'Markdown'} 결과를 클립보드에 복사했습니다.`, 'good');
+  } catch (err) {
+    showBulkQueryNotice(`오류: ${err.message}`, 'danger');
+  }
+}
+
 async function saveAdminConfig() {
   try {
     const config = readConfigForm();
     state.configSnapshot = await window.appApi.saveRuntimeConfig({ config });
     syncConfigForm();
     setInfo('opsRawConfig', state.configSnapshot);
-    showAdminNotice('설정을 저장했습니다. 백엔드 연결값과 토큰 적용값은 앱 재시작 후 반영됩니다.', 'warning');
+    showAdminNotice(
+      state.configSnapshot.restartRequired
+        ? '설정을 저장했습니다. upstream 연결값은 즉시 반영됐고, 일부 항목은 재시작 후 적용됩니다.'
+        : '설정을 저장했습니다. upstream 연결값이 즉시 반영되었습니다.',
+      state.configSnapshot.restartRequired ? 'warning' : 'good'
+    );
     await Promise.all([refreshStatus(), refreshTokenMeta()]);
     await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
   } catch (err) {
@@ -3537,31 +5428,60 @@ function bindEvents() {
   });
 
   document.getElementById('newThreadBtn').addEventListener('click', async () => {
+    if (currentWorkspaceMode() === 'bulk') {
+      state.selectedBulkQueryRunId = '';
+      state.activeBulkQueryResult = null;
+      state.activeBulkQueryTrace = [];
+      state.bulkQueryText = '';
+      const promptEl = workspacePromptElement();
+      if (promptEl) {
+        promptEl.value = '';
+        promptEl.focus();
+      }
+      renderWorkspaceSidebar();
+      renderWorkspaceConversation({ forceScrollToBottom: true });
+      showBulkQueryNotice('새 Bulk Query 실행을 준비했습니다.', 'neutral');
+      return;
+    }
     state.threadId = `thread-${Date.now()}`;
     state.messages = [];
+    state.chatDraft = '';
     clearPendingStream();
-    renderThreadList();
-    renderMessages({ forceScrollToBottom: true });
+    renderWorkspaceSidebar();
+    renderWorkspaceConversation({ forceScrollToBottom: true });
     renderStatusSummary();
     showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
     await persistActiveThreadId(state.threadId);
   });
 
   document.getElementById('threadList').addEventListener('click', async (event) => {
+    const bulkButton = event.target.closest('[data-bulk-job-id]');
+    if (bulkButton && currentWorkspaceMode() === 'bulk') {
+      const jobId = String(bulkButton.dataset.bulkJobId || '').trim();
+      if (!jobId) return;
+      state.selectedBulkQueryRunId = jobId;
+      await syncBulkQueryState({ preferredJobId: jobId });
+      renderWorkspaceSidebar();
+      return;
+    }
     const button = event.target.closest('[data-thread-id]');
-    if (!button) return;
+    if (!button || currentWorkspaceMode() === 'bulk') return;
     state.threadId = button.dataset.threadId;
     const current = state.threads.find((row) => row.threadId === state.threadId);
     state.messages = current ? current.messages : [];
     clearPendingStream();
-    renderThreadList();
-    renderMessages({ forceScrollToBottom: true });
+    renderWorkspaceSidebar();
+    renderWorkspaceConversation({ forceScrollToBottom: true });
     renderStatusSummary();
     await persistActiveThreadId(state.threadId);
   });
   document.getElementById('threadSearch').addEventListener('input', (event) => {
-    state.threadQuery = event.target.value || '';
-    renderThreadList();
+    if (currentWorkspaceMode() === 'bulk') {
+      state.bulkRunQuery = event.target.value || '';
+    } else {
+      state.threadQuery = event.target.value || '';
+    }
+    renderWorkspaceSidebar();
   });
 
   document.getElementById('workspaceModelSelect').addEventListener('change', (event) => {
@@ -3594,8 +5514,27 @@ function bindEvents() {
     state.workspaceStatusExpanded = !state.workspaceStatusExpanded;
     syncWorkspaceStatusPanel();
   });
+  document.querySelectorAll('[data-workspace-mode]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const nextMode = button.dataset.workspaceMode === 'bulk' ? 'bulk' : 'chat';
+      state.workspaceMode = nextMode;
+      syncWorkspaceSidebarMode();
+      renderWorkspaceSidebar();
+      renderWorkspaceConversation({ forceScrollToBottom: true });
+      renderStatusSummary();
+    });
+  });
+  document.getElementById('toggleWorkspaceBulkControlsBtn').addEventListener('click', () => {
+    state.workspaceControlsExpanded = !state.workspaceControlsExpanded;
+    renderWorkspaceModeUi();
+  });
 
   document.getElementById('sendChatBtn').addEventListener('click', () => {
+    if (currentWorkspaceMode() === 'bulk') {
+      if (activeBulkQueryJob()) return;
+      void startBulkQuery();
+      return;
+    }
     if (state.sending) {
       cancelActiveChat();
       return;
@@ -3603,14 +5542,23 @@ function bindEvents() {
     sendChat();
   });
   document.getElementById('clearChatPromptBtn').addEventListener('click', () => {
-    const promptEl = document.getElementById('chatPrompt');
+    const promptEl = workspacePromptElement();
     if (!promptEl) return;
+    setActiveWorkspacePromptValue('');
     promptEl.value = '';
     promptEl.focus();
+  });
+  document.getElementById('chatPrompt').addEventListener('input', (event) => {
+    setActiveWorkspacePromptValue(event.target.value || '');
   });
   document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
+      if (currentWorkspaceMode() === 'bulk') {
+        if (activeBulkQueryJob()) return;
+        void startBulkQuery();
+        return;
+      }
       if (state.sending) return;
       sendChat();
     }
@@ -3621,10 +5569,6 @@ function bindEvents() {
 
   const knowledgeView = document.getElementById('view-knowledge');
   knowledgeView.addEventListener('input', (event) => {
-    if (event.target.id === 'knowledgeAnalysisGoal') {
-      state.analysisGoal = event.target.value || '';
-      return;
-    }
     if (event.target.id === 'knowledgeDocSearch') {
       state.knowledgeDocSearch = event.target.value || '';
       renderKnowledgeWorkbench();
@@ -3680,13 +5624,6 @@ function bindEvents() {
       return;
     }
 
-    const analysisApplyButton = event.target.closest('[data-doc-analysis-apply]');
-    if (analysisApplyButton) {
-      const jobId = analysisApplyButton.dataset.docAnalysisApply || '';
-      runIngestAction(async () => window.appApi.applyAnalysisWriteback({ kbId: 'default', jobId }));
-      return;
-    }
-
     const docComposeButton = event.target.closest('[data-doc-compose-mode]');
     if (docComposeButton) {
       state.docComposerMode = docComposeButton.dataset.docComposeMode || 'text';
@@ -3701,14 +5638,6 @@ function bindEvents() {
       return;
     }
 
-    const docEditButton = event.target.closest('[data-doc-edit]');
-    if (docEditButton) {
-      state.selectedDocSourceUri = docEditButton.dataset.docEdit || '';
-      renderKnowledgeWorkbench();
-      focusKnowledgeField('docDetailTitle');
-      return;
-    }
-
     const docSelectButton = event.target.closest('[data-doc-source-uri]');
     if (docSelectButton) {
       state.selectedDocSourceUri = docSelectButton.dataset.docSourceUri || '';
@@ -3716,36 +5645,16 @@ function bindEvents() {
       return;
     }
 
-    const manualEditButton = event.target.closest('[data-code-edit]');
-    if (manualEditButton) {
-      state.selectedCodeKind = 'manual';
-      state.selectedManualCodeEntryId = manualEditButton.dataset.codeEdit || '';
-      renderKnowledgeWorkbench();
-      focusKnowledgeField('codeDetailPath');
-      return;
-    }
-
-    const manualSelectButton = event.target.closest('[data-manual-code-entry]');
-    if (manualSelectButton) {
-      state.selectedCodeKind = 'manual';
-      state.selectedManualCodeEntryId = manualSelectButton.dataset.manualCodeEntry || '';
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const repoManageButton = event.target.closest('[data-repo-manage]');
-    if (repoManageButton) {
-      state.selectedCodeKind = 'repo';
-      state.selectedRepoRoot = repoManageButton.dataset.repoManage || '';
-      renderKnowledgeWorkbench();
-      focusKnowledgeField('repoDetailRoot');
-      return;
-    }
-
-    const repoSelectButton = event.target.closest('[data-repo-root]');
-    if (repoSelectButton) {
-      state.selectedCodeKind = 'repo';
-      state.selectedRepoRoot = repoSelectButton.dataset.repoRoot || '';
+    const codeLibrarySelectButton = event.target.closest('[data-code-library-key]');
+    if (codeLibrarySelectButton) {
+      const key = String(codeLibrarySelectButton.dataset.codeLibraryKey || '');
+      if (key.startsWith('repo:')) {
+        state.selectedCodeKind = 'repo';
+        state.selectedRepoRoot = key.slice(5) || '';
+      } else {
+        state.selectedCodeKind = 'manual';
+        state.selectedManualCodeEntryId = key.startsWith('manual:') ? key.slice(7) : '';
+      }
       renderKnowledgeWorkbench();
       return;
     }
@@ -3753,30 +5662,34 @@ function bindEvents() {
     const docCreateButton = event.target.closest('[data-doc-create]');
     if (docCreateButton) {
       const mode = docCreateButton.dataset.docCreate;
-      runIngestAction(async () => {
-        if (mode === 'text') {
-          const title = document.getElementById('docCreateTitle')?.value?.trim() || 'manual-doc';
-          const text = document.getElementById('docCreateText')?.value || '';
-          const tags = parseTags(document.getElementById('docCreateTags')?.value || '');
-          return window.appApi.addDocChunk({
-            kbId: 'default',
-            sourceUri: `paste://${Date.now()}`,
-            title,
-            text,
-            tags
-          });
-        }
-        if (mode === 'file') {
-          const filePath = document.getElementById('docCreateFilePath')?.value?.trim() || '';
-          const title = document.getElementById('docCreateFileTitle')?.value?.trim() || '';
-          const tags = parseTags(document.getElementById('docCreateFileTags')?.value || '');
-          return window.appApi.ingestFile({ kbId: 'default', filePath, title, tags });
-        }
-        const url = document.getElementById('docCreateUrl')?.value?.trim() || '';
-        const title = document.getElementById('docCreateUrlTitle')?.value?.trim() || '';
-        const tags = parseTags(document.getElementById('docCreateUrlTags')?.value || '');
-        return window.appApi.ingestUrl({ kbId: 'default', url, title, tags });
-      }, { closeKnowledgeModal: true });
+      if (activeDocIngestJob()) {
+        showIngestNotice('이미 문서 추가 작업이 진행 중입니다.', 'warning');
+        return;
+      }
+      if (mode === 'text') {
+        const title = document.getElementById('docCreateTitle')?.value?.trim() || 'manual-doc';
+        const text = document.getElementById('docCreateText')?.value || '';
+        const tags = parseTags(document.getElementById('docCreateTags')?.value || '');
+        void startDocIngestJobFlow('text', {
+          kbId: 'default',
+          sourceUri: `paste://${Date.now()}`,
+          title,
+          text,
+          tags
+        }, { closeKnowledgeModal: true });
+        return;
+      }
+      if (mode === 'file') {
+        const filePath = document.getElementById('docCreateFilePath')?.value?.trim() || '';
+        const title = document.getElementById('docCreateFileTitle')?.value?.trim() || '';
+        const tags = parseTags(document.getElementById('docCreateFileTags')?.value || '');
+        void startDocIngestJobFlow('file', { kbId: 'default', filePath, title, tags }, { closeKnowledgeModal: true });
+        return;
+      }
+      const url = document.getElementById('docCreateUrl')?.value?.trim() || '';
+      const title = document.getElementById('docCreateUrlTitle')?.value?.trim() || '';
+      const tags = parseTags(document.getElementById('docCreateUrlTags')?.value || '');
+      void startDocIngestJobFlow('url', { kbId: 'default', url, title, tags }, { closeKnowledgeModal: true });
       return;
     }
 
@@ -3798,31 +5711,53 @@ function bindEvents() {
 
     const docRefreshButton = event.target.closest('[data-doc-refresh]');
     if (docRefreshButton) {
-      const sourceUri = docRefreshButton.dataset.docRefresh || '';
-      runIngestAction(async () =>
-        window.appApi.updateDocSource({
-          kbId: 'default',
-          sourceUri,
-          title: document.getElementById('docDetailTitle')?.value?.trim() || '',
-          tags: parseTags(document.getElementById('docDetailTags')?.value || '')
-        })
-      );
+      const selected = selectedDocSource();
+      if (!selected) {
+        showIngestNotice('먼저 문서를 선택하세요.', 'warning');
+        return;
+      }
+      if (activeDocIngestJob()) {
+        showIngestNotice('이미 문서 작업이 진행 중입니다.', 'warning');
+        return;
+      }
+      const title = document.getElementById('docDetailTitle')?.value?.trim() || selected.title || '';
+      const tags = parseTags(document.getElementById('docDetailTags')?.value || '');
+      if (String(selected.source_type || '') === 'file') {
+        void startDocIngestJobFlow('file', { kbId: 'default', filePath: selected.source_uri, title, tags });
+        return;
+      }
+      void startDocIngestJobFlow('url', { kbId: 'default', url: selected.source_uri, title, tags });
       return;
     }
 
     const docReindexButton = event.target.closest('[data-doc-reindex]');
     if (docReindexButton) {
-      const sourceUri = docReindexButton.dataset.docReindex || '';
-      runIngestAction(async () => {
-        const selected = selectedDocSource();
-        return window.appApi.updateDocSource({
+      const selected = selectedDocSource();
+      if (!selected) {
+        showIngestNotice('먼저 문서를 선택하세요.', 'warning');
+        return;
+      }
+      if (activeDocIngestJob()) {
+        showIngestNotice('이미 문서 작업이 진행 중입니다.', 'warning');
+        return;
+      }
+      const title = document.getElementById('docDetailTitle')?.value?.trim() || selected.title || '';
+      const tags = parseTags(document.getElementById('docDetailTags')?.value || '');
+      if (String(selected.source_type || '') === 'paste') {
+        void startDocIngestJobFlow('text', {
           kbId: 'default',
-          sourceUri,
-          title: document.getElementById('docDetailTitle')?.value?.trim() || selected?.title || '',
-          tags: parseTags(document.getElementById('docDetailTags')?.value || ''),
-          text: document.getElementById('docDetailContent')?.value || ''
+          sourceUri: selected.source_uri,
+          title,
+          text: document.getElementById('docDetailContent')?.value || '',
+          tags
         });
-      });
+        return;
+      }
+      if (String(selected.source_type || '') === 'file') {
+        void startDocIngestJobFlow('file', { kbId: 'default', filePath: selected.source_uri, title, tags });
+        return;
+      }
+      void startDocIngestJobFlow('url', { kbId: 'default', url: selected.source_uri, title, tags });
       return;
     }
 
@@ -3843,8 +5778,8 @@ function bindEvents() {
     const codeCreateButton = event.target.closest('[data-code-create]');
     if (codeCreateButton) {
       const mode = codeCreateButton.dataset.codeCreate;
-      runIngestAction(async () => {
-        if (mode === 'manual') {
+      if (mode === 'manual') {
+        runIngestAction(async () => {
           const snippet = document.getElementById('codeCreateSnippet')?.value || '';
           return window.appApi.saveManualCodeEntry({
             codeKbId: 'default',
@@ -3855,10 +5790,18 @@ function bindEvents() {
             symbols: document.getElementById('codeCreateSymbols')?.value?.trim() || '',
             snippet
           });
-        }
-        const repoRoot = document.getElementById('repoCreateRoot')?.value?.trim() || '.';
-        return window.appApi.indexRepo({ codeKbId: 'default', repoRoot, fullReindex: mode === 'repo-full' });
-      }, { closeKnowledgeModal: true });
+        }, { closeKnowledgeModal: true });
+        return;
+      }
+      if (activeCodeIndexJob()) {
+        showIngestNotice('이미 코드 인덱싱 작업이 진행 중입니다.', 'warning');
+        return;
+      }
+      const repoRoot = document.getElementById('repoCreateRoot')?.value?.trim() || '.';
+      void startCodeIndexJobFlow(
+        { codeKbId: 'default', repoRoot, fullReindex: mode === 'repo-full' },
+        { closeKnowledgeModal: true }
+      );
       return;
     }
 
@@ -3917,14 +5860,22 @@ function bindEvents() {
     const repoQuickButton = event.target.closest('[data-repo-reindex-quick]');
     if (repoQuickButton) {
       const repoRoot = repoQuickButton.dataset.repoReindexQuick || '';
-      runIngestAction(async () => window.appApi.indexRepo({ codeKbId: 'default', repoRoot, fullReindex: false }));
+      if (activeCodeIndexJob()) {
+        showIngestNotice('이미 코드 인덱싱 작업이 진행 중입니다.', 'warning');
+        return;
+      }
+      void startCodeIndexJobFlow({ codeKbId: 'default', repoRoot, fullReindex: false });
       return;
     }
 
     const repoFullButton = event.target.closest('[data-repo-reindex-full]');
     if (repoFullButton) {
       const repoRoot = repoFullButton.dataset.repoReindexFull || '';
-      runIngestAction(async () => window.appApi.indexRepo({ codeKbId: 'default', repoRoot, fullReindex: true }));
+      if (activeCodeIndexJob()) {
+        showIngestNotice('이미 코드 인덱싱 작업이 진행 중입니다.', 'warning');
+        return;
+      }
+      void startCodeIndexJobFlow({ codeKbId: 'default', repoRoot, fullReindex: true });
       return;
     }
 
@@ -3940,6 +5891,228 @@ function bindEvents() {
         return out;
       });
     }
+  });
+
+  const workspaceView = document.getElementById('view-workspace');
+  workspaceView.addEventListener('input', (event) => {
+    if (event.target.id === 'bulkQuerySourceSearch') {
+      const cursor = Number(event.target.selectionStart || 0);
+      state.bulkQuerySourceSearch = event.target.value || '';
+      renderBulkQueryPickerModal();
+      const input = document.getElementById('bulkQuerySourceSearch');
+      if (input) {
+        input.focus();
+        input.setSelectionRange(cursor, cursor);
+      }
+    }
+  });
+
+  workspaceView.addEventListener('change', (event) => {
+    if (event.target.id === 'bulkQueryOutputFormat') {
+      state.bulkQueryOutputFormat = event.target.value || 'markdown_table';
+      renderBulkQuerySummary();
+      renderWorkspaceConversation();
+      return;
+    }
+    if (event.target.id === 'bulkQueryScanUnit') {
+      state.bulkQueryScanUnit = event.target.value || 'auto';
+      renderBulkQuerySummary();
+      renderWorkspaceConversation();
+      return;
+    }
+    if (event.target.id === 'bulkQueryScope') {
+      state.bulkQueryScope = event.target.value || 'selected_sources';
+      renderBulkQuerySummary();
+      renderBulkQuerySelectionPanel();
+      renderWorkspaceConversation();
+      return;
+    }
+    if (event.target.id === 'bulkQuerySaveMode') {
+      state.bulkQuerySaveMode = event.target.value || 'preview_only';
+      renderBulkQuerySummary();
+      renderWorkspaceConversation();
+      return;
+    }
+    if (event.target.id === 'bulkQuerySourceTypeFilter') {
+      state.bulkQuerySourceTypeFilter = event.target.value || 'all';
+      renderBulkQueryPickerModal();
+      return;
+    }
+    if (event.target.id === 'bulkQueryTagFilter') {
+      state.bulkQueryTagFilter = event.target.value || 'all';
+      renderBulkQueryPickerModal();
+    }
+  });
+
+  workspaceView.addEventListener('click', (event) => {
+    const bulkPromptSuggestion = event.target.closest('[data-bulk-prompt-suggestion]');
+    if (bulkPromptSuggestion) {
+      const value = bulkPromptSuggestion.dataset.bulkPromptSuggestion || '';
+      const input = workspacePromptElement();
+      state.bulkQueryText = value;
+      if (input) {
+        input.value = value;
+        input.focus();
+        input.setSelectionRange(value.length, value.length);
+      }
+      return;
+    }
+
+    const bulkOpenPickerButton = event.target.closest('[data-bulk-open-picker]');
+    if (bulkOpenPickerButton) {
+      state.bulkQueryPickerOpen = true;
+      renderBulkQueryPickerModal();
+      const input = document.getElementById('bulkQuerySourceSearch');
+      if (input) input.focus();
+      return;
+    }
+
+    const bulkPickerCloseButton = event.target.closest('[data-bulk-picker-close]');
+    if (bulkPickerCloseButton) {
+      const reason = String(bulkPickerCloseButton.dataset.bulkPickerClose || '').trim();
+      if (!(reason === 'backdrop' && event.target !== bulkPickerCloseButton)) {
+        state.bulkQueryPickerOpen = false;
+        renderBulkQueryPickerModal();
+        return;
+      }
+    }
+
+    const bulkRemoveSourceButton = event.target.closest('[data-bulk-remove-source]');
+    if (bulkRemoveSourceButton) {
+      const sourceUri = String(bulkRemoveSourceButton.dataset.bulkRemoveSource || '').trim();
+      state.bulkQuerySelectedSources = [...selectedBulkQuerySourceSet()].filter((value) => value !== sourceUri);
+      state.bulkQueryDragSourceUri = '';
+      state.bulkQueryDragOverSourceUri = '';
+      renderBulkQuerySummary();
+      renderBulkQuerySelectionPanel();
+      renderWorkspaceConversation();
+      renderBulkQueryPickerModal();
+      return;
+    }
+
+    const bulkCancelButton = event.target.closest('[data-bulk-cancel-job]');
+    if (bulkCancelButton) {
+      const jobId = bulkCancelButton.dataset.bulkCancelJob || '';
+      if (jobId) {
+        void cancelSelectedJob(jobId);
+      }
+      return;
+    }
+
+    const bulkSourceButton = event.target.closest('[data-bulk-source-uri]');
+    if (bulkSourceButton) {
+      const sourceUri = String(bulkSourceButton.dataset.bulkSourceUri || '').trim();
+      const next = selectedBulkQuerySourceSet();
+      if (next.has(sourceUri)) next.delete(sourceUri);
+      else next.add(sourceUri);
+      state.bulkQuerySelectedSources = [...next];
+      renderBulkQuerySummary();
+      renderBulkQuerySelectionPanel();
+      renderWorkspaceConversation();
+      renderBulkQueryPickerModal();
+      return;
+    }
+
+    const bulkSelectAllButton = event.target.closest('[data-bulk-select-all]');
+    if (bulkSelectAllButton) {
+      state.bulkQuerySelectedSources = filteredBulkQueryDocSources()
+        .map((row) => String(row?.source_uri || '').trim())
+        .filter(Boolean);
+      state.bulkQueryDragSourceUri = '';
+      state.bulkQueryDragOverSourceUri = '';
+      renderBulkQuerySummary();
+      renderBulkQuerySelectionPanel();
+      renderWorkspaceConversation();
+      renderBulkQueryPickerModal();
+      return;
+    }
+
+    const bulkClearButton = event.target.closest('[data-bulk-clear-selection]');
+    if (bulkClearButton) {
+      state.bulkQuerySelectedSources = [];
+      state.bulkQueryDragSourceUri = '';
+      state.bulkQueryDragOverSourceUri = '';
+      renderBulkQuerySummary();
+      renderBulkQuerySelectionPanel();
+      renderWorkspaceConversation();
+      renderBulkQueryPickerModal();
+      return;
+    }
+
+    const bulkSaveButton = event.target.closest('[data-bulk-save-result]');
+    if (bulkSaveButton) {
+      const jobId = String(bulkSaveButton.dataset.bulkSaveResult || '').trim();
+      if (!jobId) {
+        showBulkQueryNotice('저장할 실행 결과를 먼저 선택하세요.', 'warning');
+        return;
+      }
+      void saveBulkQueryDerivedDoc(jobId);
+      return;
+    }
+
+    const bulkCopyButton = event.target.closest('[data-bulk-copy-result]');
+    if (bulkCopyButton) {
+      const mode = String(bulkCopyButton.dataset.bulkCopyResult || 'markdown').trim();
+      void copyBulkQueryResult(mode);
+    }
+  });
+
+  workspaceView.addEventListener('dragstart', (event) => {
+    const row = event.target.closest('[data-bulk-reorder-source]');
+    if (!row) return;
+    const sourceUri = String(row.dataset.bulkReorderSource || '').trim();
+    if (!sourceUri) return;
+    state.bulkQueryDragSourceUri = sourceUri;
+    state.bulkQueryDragOverSourceUri = '';
+    clearBulkQueryDragMarkers(workspaceView);
+    row.classList.add('dragging');
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', sourceUri);
+    }
+  });
+
+  workspaceView.addEventListener('dragover', (event) => {
+    const row = event.target.closest('[data-bulk-reorder-source]');
+    if (!row) return;
+    const targetUri = String(row.dataset.bulkReorderSource || '').trim();
+    if (!targetUri || !state.bulkQueryDragSourceUri || targetUri === state.bulkQueryDragSourceUri) return;
+    event.preventDefault();
+    if (state.bulkQueryDragOverSourceUri === targetUri) return;
+    state.bulkQueryDragOverSourceUri = targetUri;
+    clearBulkQueryDragMarkers(workspaceView);
+    const dragging = [...workspaceView.querySelectorAll('[data-bulk-reorder-source]')].find(
+      (node) => String(node.dataset.bulkReorderSource || '').trim() === state.bulkQueryDragSourceUri
+    );
+    if (dragging) dragging.classList.add('dragging');
+    row.classList.add('drag-target');
+  });
+
+  workspaceView.addEventListener('drop', (event) => {
+    const row = event.target.closest('[data-bulk-reorder-source]');
+    if (!row) return;
+    const targetUri = String(row.dataset.bulkReorderSource || '').trim();
+    const sourceUri = String(state.bulkQueryDragSourceUri || '').trim();
+    clearBulkQueryDragMarkers(workspaceView);
+    state.bulkQueryDragOverSourceUri = '';
+    if (!sourceUri || !targetUri || sourceUri === targetUri) {
+      state.bulkQueryDragSourceUri = '';
+      return;
+    }
+    event.preventDefault();
+    const moved = moveBulkQuerySelectedSource(sourceUri, targetUri);
+    state.bulkQueryDragSourceUri = '';
+    if (!moved) return;
+    renderBulkQuerySummary();
+    renderBulkQuerySelectionPanel();
+    renderWorkspaceConversation();
+    renderBulkQueryPickerModal();
+  });
+
+  workspaceView.addEventListener('dragend', () => {
+    state.bulkQueryDragSourceUri = '';
+    state.bulkQueryDragOverSourceUri = '';
+    clearBulkQueryDragMarkers(workspaceView);
   });
 
   document.getElementById('refreshJobs').addEventListener('click', refreshJobs);
@@ -3996,7 +6169,7 @@ function bindEvents() {
       document.getElementById('upstreamToken').value = '';
       await Promise.all([refreshTokenMeta(), refreshStatus()]);
       await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
-      showAdminNotice('토큰을 암호화 파일로 저장했습니다. 모델 동기화에는 바로 사용되지만 채팅 경로에는 앱 재시작 후 반영됩니다.', 'warning');
+      showAdminNotice('토큰을 암호화 파일로 저장했습니다. 채팅과 지식 작업 경로에 즉시 반영됩니다.', 'good');
     } catch (err) {
       showAdminNotice(`토큰 저장 실패: ${err.message}`, 'danger');
     }
@@ -4041,7 +6214,6 @@ async function bootstrap() {
 }
 
 bootstrap().catch((err) => {
-  updateStatusBadge();
   showAdminNotice(`초기화 실패: ${err.message}`, 'danger');
   showChatNotice(`초기화 실패: ${err.message}`, 'danger');
 });
