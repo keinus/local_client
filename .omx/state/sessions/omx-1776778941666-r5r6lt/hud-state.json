@@ -1,6 +1,0 @@
-{
-  "last_turn_at": "2026-04-21T15:01:32.435Z",
-  "last_progress_at": "2026-04-21T15:01:32.435Z",
-  "turn_count": 8,
-  "last_agent_output": "맞습니다. 전면 재검토했고, 원인도 확인해서 수정했습니다.\n\n원인\n- `workspaceBulkControls`와 `workspaceBulkControlsPanel`에 `hidde"
-}

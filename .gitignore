@@ -12,3 +12,4 @@ output/
 Thumbs.db
 *.log
 build/
+.omx/
