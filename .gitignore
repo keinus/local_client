@@ -13,3 +13,4 @@ Thumbs.db
 *.log
 build/
 .omx/
+models/nomic-ai/nomic-embed-text-v1.5/onnx/model_uint8.onnx
