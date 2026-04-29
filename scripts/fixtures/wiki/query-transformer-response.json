@@ -1,0 +1,39 @@
+{
+  "summary": "Answer about immutable raw sources",
+  "answerMarkdown": "# Answer\n\nThe wiki says immutable raw sources are the stable evidence layer. Derived wiki pages should accumulate synthesis, links, and claims around those sources instead of rewriting the raw record.\n\n## Citations\n\n- [[wiki/concepts/immutable-raw-sources.md|Immutable Raw Sources]]\n- [[wiki/sources/materialize-source.md|Materialize Source]]\n",
+  "citations": [
+    {
+      "path": "wiki/concepts/immutable-raw-sources.md",
+      "title": "Immutable Raw Sources",
+      "type": "concept",
+      "layer": "wiki"
+    },
+    {
+      "path": "wiki/sources/materialize-source.md",
+      "title": "Materialize Source",
+      "type": "source_summary",
+      "layer": "wiki"
+    }
+  ],
+  "claims": [
+    {
+      "claimId": "query-immutable-001",
+      "text": "Immutable raw sources are the stable evidence layer for the wiki.",
+      "type": "synthesis",
+      "confidence": 0.86
+    }
+  ],
+  "evidence": [
+    {
+      "claimId": "query-immutable-001",
+      "evidenceId": "query-ev-001",
+      "sourcePath": "wiki/concepts/immutable-raw-sources.md",
+      "sourceRevision": 1,
+      "locator": "body",
+      "quoteOffset": 0,
+      "quoteLength": 120,
+      "quote": "Raw sources remain immutable while derived wiki pages accumulate synthesis, links, and cited claims.",
+      "confidence": 0.86
+    }
+  ]
+}

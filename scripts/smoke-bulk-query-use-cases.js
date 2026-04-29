@@ -7,14 +7,10 @@ const { runBulkQueryResult } = require('../src/bulkQuery');
 const { readResult, resultMarkdownPath, listResults } = require('../src/bulkQueryStore');
 const { listDerivedAnalysisDocs } = require('../src/docAnalysisStore');
 const { offlineRagConfig } = require('./testRagConfig');
+const { buildBulkQueryUseCaseDocs } = require('./fixtures/bulk-query-docs');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
-}
-
-function countUniqueArticleHeadings(filePath) {
-  const text = fs.readFileSync(filePath, 'utf8');
-  return new Set([...text.matchAll(/^##### (제\d+조(?:의\d+)?) /gm)].map((match) => String(match[1] || ''))).size;
 }
 
 function uniqueArticleKeys(rows) {
@@ -27,8 +23,7 @@ function uniqueArticleKeys(rows) {
   ];
 }
 
-async function seedDoc(dataRoot, ragConfig, sourceUri, title, fileName) {
-  const text = fs.readFileSync(path.join(__dirname, '..', 'test_data', fileName), 'utf8');
+async function seedDoc(dataRoot, ragConfig, sourceUri, title, text) {
   await ingestText({
     dataRoot,
     kbId: 'default',
@@ -55,29 +50,10 @@ async function main() {
     agenticAnalysisMode: 'manual_only'
   });
 
-  const docs = [
-    {
-      sourceUri: 'paste://law',
-      title: '국가연구개발혁신법',
-      fileName: '법률.md',
-      expectedArticles: countUniqueArticleHeadings(path.join(__dirname, '..', 'test_data', '법률.md'))
-    },
-    {
-      sourceUri: 'paste://decree',
-      title: '국가연구개발혁신법 시행령',
-      fileName: '시행령.md',
-      expectedArticles: countUniqueArticleHeadings(path.join(__dirname, '..', 'test_data', '시행령.md'))
-    },
-    {
-      sourceUri: 'paste://rule',
-      title: '국가연구개발혁신법 시행규칙',
-      fileName: '시행규칙.md',
-      expectedArticles: countUniqueArticleHeadings(path.join(__dirname, '..', 'test_data', '시행규칙.md'))
-    }
-  ];
+  const docs = buildBulkQueryUseCaseDocs();
 
   for (const doc of docs) {
-    await seedDoc(dataRoot, ragConfig, doc.sourceUri, doc.title, doc.fileName);
+    await seedDoc(dataRoot, ragConfig, doc.sourceUri, doc.title, doc.text);
   }
 
   const singleLaw = await runCase({

@@ -1,0 +1,84 @@
+{
+  "summary": "Materialize transformer notes into source, concept, and overview pages",
+  "changes": [
+    {
+      "path": "wiki/sources/materialize-source.md",
+      "title": "Materialize Source",
+      "summary": "The source says LLM wiki systems should keep raw sources immutable and attach claims to stable evidence.",
+      "bodyMarkdown": "# Materialize Source\n\n## Summary\n\nThe source says LLM wiki systems should keep raw sources immutable. It also says claims need stable evidence identifiers and locators.\n\n## Key Claims\n\n- [claim:mat-source-001] LLM wiki systems should keep raw sources immutable.\n- [claim:mat-source-002] Claims need stable evidence identifiers and locators.\n\n## Evidence\n\n- [evidence:mat-ev-001] supports mat-source-001: [[raw/materialize-source.md|Materialize Source]], locator=\"body\", quote_offset=0, quote_length=78.\n- [evidence:mat-ev-002] supports mat-source-002: [[raw/materialize-source.md|Materialize Source]], locator=\"body\", quote_offset=79, quote_length=72.\n\n## Related\n\n- [[wiki/concepts/immutable-raw-sources.md]]\n- [[wiki/overview.md]]\n",
+      "claims": [
+        {
+          "claimId": "mat-source-001",
+          "text": "LLM wiki systems should keep raw sources immutable.",
+          "type": "assertion",
+          "confidence": 0.93
+        },
+        {
+          "claimId": "mat-source-002",
+          "text": "Claims need stable evidence identifiers and locators.",
+          "type": "assertion",
+          "confidence": 0.9
+        }
+      ],
+      "evidence": [
+        {
+          "claimId": "mat-source-001",
+          "evidenceId": "mat-ev-001",
+          "sourcePath": "raw/materialize-source.md",
+          "sourceRevision": 1,
+          "locator": "body",
+          "quoteOffset": 0,
+          "quoteLength": 78,
+          "quote": "This source says LLM wiki systems should keep raw sources immutable.",
+          "confidence": 0.93
+        },
+        {
+          "claimId": "mat-source-002",
+          "evidenceId": "mat-ev-002",
+          "sourcePath": "raw/materialize-source.md",
+          "sourceRevision": 1,
+          "locator": "body",
+          "quoteOffset": 79,
+          "quoteLength": 72,
+          "quote": "It also says claims need stable evidence identifiers and locators.",
+          "confidence": 0.9
+        }
+      ]
+    },
+    {
+      "path": "wiki/concepts/immutable-raw-sources.md",
+      "title": "Immutable Raw Sources",
+      "summary": "Raw sources remain immutable while wiki pages accumulate synthesis and citations.",
+      "bodyMarkdown": "# Immutable Raw Sources\n\n## Summary\n\nRaw sources remain immutable while derived wiki pages accumulate synthesis, links, and cited claims.\n\n## Key Claims\n\n- [claim:mat-concept-001] Immutable raw sources let the wiki compound without rewriting evidence.\n\n## Evidence\n\n- [evidence:mat-ev-003] supports mat-concept-001: [[raw/materialize-source.md|Materialize Source]], locator=\"body\", quote_offset=0, quote_length=78.\n\n## Related\n\n- [[wiki/sources/materialize-source.md]]\n- [[wiki/overview.md]]\n",
+      "claims": [
+        {
+          "claimId": "mat-concept-001",
+          "text": "Immutable raw sources let the wiki compound without rewriting evidence.",
+          "type": "synthesis",
+          "confidence": 0.84
+        }
+      ],
+      "evidence": [
+        {
+          "claimId": "mat-concept-001",
+          "evidenceId": "mat-ev-003",
+          "sourcePath": "raw/materialize-source.md",
+          "sourceRevision": 1,
+          "locator": "body",
+          "quoteOffset": 0,
+          "quoteLength": 78,
+          "quote": "This source says LLM wiki systems should keep raw sources immutable.",
+          "confidence": 0.84
+        }
+      ]
+    },
+    {
+      "path": "wiki/overview.md",
+      "title": "Overview",
+      "summary": "Current map of the wiki",
+      "bodyMarkdown": "# Overview\n\n## Current Map\n\n- [[wiki/sources/materialize-source.md|Materialize Source]] records the source-level takeaways.\n- [[wiki/concepts/immutable-raw-sources.md|Immutable Raw Sources]] captures the reusable concept.\n\n## Main Syntheses\n\n- Raw sources stay immutable while derived wiki pages carry synthesis and citations.\n\n## Open Questions\n\n- Which source family should be materialized next?\n\n## Recent Changes\n\n- Drafted materialization for [[raw/materialize-source.md|Materialize Source]].\n",
+      "claims": [],
+      "evidence": []
+    }
+  ]
+}

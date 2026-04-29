@@ -1,45 +1,18 @@
 const VIEW_META = {
   workspace: { title: 'Workspace', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
-  knowledge: { title: 'Knowledge', desc: '문서와 코드 KB를 일상적인 입력 흐름으로 수집하고 인덱싱합니다.' },
+  knowledge: { title: 'Knowledge', desc: 'LLM Wiki 원본, draft, approve, 검증을 관리합니다.' },
   operations: { title: 'Operations', desc: '백그라운드 작업, 히스토리, 진단 정보를 운영 관점에서 확인합니다.' },
   admin: { title: 'Admin', desc: '런타임 연결과 기본 정책을 관리합니다.' }
 };
 
 const MENU = [
   { key: 'workspace', label: 'Workspace', detail: '대화와 세션' },
-  { key: 'knowledge', label: 'Knowledge', detail: '문서와 코드 수집' },
+  { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
+  { key: 'operations', label: 'Operations', detail: '작업과 진단' },
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
 
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
-const DOC_INGEST_JOB_KINDS = new Set(['doc_ingest_text', 'doc_ingest_file', 'doc_ingest_url']);
-const CODE_INDEX_JOB_KINDS = new Set(['code_index_repo']);
-const DOC_INGEST_STATUS_LABELS = Object.freeze({
-  queued: '대기 중',
-  validating: '입력 확인',
-  reading: '파일 읽는 중',
-  downloading: '다운로드 중',
-  chunking: '청크 분할',
-  contextualizing: '컨텍스트 정리',
-  embedding: '임베딩 생성',
-  upserting: '인덱스 저장',
-  completed: '완료',
-  failed: '실패',
-  canceled: '취소됨'
-});
-const CODE_INDEX_STATUS_LABELS = Object.freeze({
-  queued: '대기 중',
-  scanning: '파일 스캔',
-  diffing: '변경 비교',
-  hashing: '파일 해시',
-  chunking: '청크 분할',
-  upserting: '인덱스 저장',
-  deleting: '삭제 정리',
-  snapshot: '스냅샷 기록',
-  completed: '완료',
-  failed: '실패',
-  canceled: '취소됨'
-});
 const BULK_QUERY_STATUS_LABELS = Object.freeze({
   queued: '대기 중',
   running: '실행 중',
@@ -218,8 +191,6 @@ const state = {
   kbStats: null,
   workspaceStatusExpanded: false,
   docSources: [],
-  manualCodeEntries: [],
-  indexedRepos: [],
   historyMeta: null,
   configSnapshot: null,
   tokenMeta: null,
@@ -234,10 +205,25 @@ const state = {
   workspaceChatControlsExpanded: false,
   workspaceSidebarMode: 'threads',
   chatDraft: '',
-  knowledgeTab: 'docs',
-  knowledgeDocSearch: '',
-  knowledgeCodeSearch: '',
-  analysisGoal: '',
+  knowledgeTab: 'raw',
+  wikiDocs: [],
+  wikiDrafts: [],
+  wikiStats: null,
+  wikiSelectedPath: 'wiki/overview.md',
+  wikiSelectedDraftId: '',
+  wikiDocSearch: '',
+  wikiRawSearch: '',
+  wikiDraftSearch: '',
+  wikiQuestion: '이 위키의 핵심 내용을 요약해줘',
+  wikiQueryResult: null,
+  wikiLintFindings: [],
+  wikiDocDetails: {},
+  wikiRawTitle: '',
+  wikiRawPath: '',
+  wikiRawSourceUri: '',
+  wikiRawTags: '',
+  wikiRawSummary: '',
+  wikiRawBody: '',
   analysisResults: [],
   activeAnalysisJobId: '',
   activeAnalysisResult: null,
@@ -261,16 +247,6 @@ const state = {
   activeBulkQueryTrace: [],
   lastSavedBulkQueryJobId: '',
   bulkQueryPickerOpen: false,
-  activeDocIngestJobId: '',
-  activeCodeIndexJobId: '',
-  docComposerMode: 'text',
-  codeComposerMode: 'manual',
-  selectedDocSourceUri: '',
-  selectedManualCodeEntryId: '',
-  selectedRepoRoot: '',
-  selectedCodeKind: 'manual',
-  knowledgeModalOpen: false,
-  knowledgeModalKind: 'docs',
   knowledgeMobilePane: 'list'
 };
 
@@ -1668,47 +1644,6 @@ function bulkQuerySourceMetaLabel(row, options = {}) {
   return parts.filter(Boolean).join(' · ');
 }
 
-function filteredDocSources() {
-  const query = state.knowledgeDocSearch.trim().toLowerCase();
-  const rows = Array.isArray(state.docSources) ? state.docSources : [];
-  if (!query) return rows;
-  return rows.filter((row) => {
-    const haystack = [
-      row.title,
-      row.source_uri,
-      row.preview_text,
-      row.analysis_summary,
-      ...(Array.isArray(row.tags) ? row.tags : []),
-      ...(Array.isArray(row.analysis_tags) ? row.analysis_tags : []),
-      ...(Array.isArray(row.analysis_topics) ? row.analysis_topics : []),
-      ...(Array.isArray(row.analysis_entities) ? row.analysis_entities : [])
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(query);
-  });
-}
-
-function filteredManualCodeEntries() {
-  const query = state.knowledgeCodeSearch.trim().toLowerCase();
-  const rows = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries : [];
-  if (!query) return rows;
-  return rows.filter((row) => {
-    const haystack = [row.path, row.language, row.symbols, row.preview_text, row.snippet].join(' ').toLowerCase();
-    return haystack.includes(query);
-  });
-}
-
-function filteredIndexedRepos() {
-  const query = state.knowledgeCodeSearch.trim().toLowerCase();
-  const rows = Array.isArray(state.indexedRepos) ? state.indexedRepos : [];
-  if (!query) return rows;
-  return rows.filter((row) => {
-    const haystack = [row.repo_root, ...(Array.isArray(row.sample_files) ? row.sample_files : [])].join(' ').toLowerCase();
-    return haystack.includes(query);
-  });
-}
-
 function filteredBulkQueryDocSources() {
   const query = state.bulkQuerySourceSearch.trim().toLowerCase();
   const typeFilter = String(state.bulkQuerySourceTypeFilter || 'all').trim();
@@ -1755,24 +1690,6 @@ function bulkQueryTagOptions() {
     ))
   )];
   return values.sort((left, right) => left.localeCompare(right, 'ko'));
-}
-
-function selectedDocSource() {
-  return (Array.isArray(state.docSources) ? state.docSources : []).find(
-    (row) => String(row.source_uri || '') === String(state.selectedDocSourceUri || '')
-  ) || null;
-}
-
-function selectedManualCodeEntry() {
-  return (Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries : []).find(
-    (row) => String(row.entry_id || '') === String(state.selectedManualCodeEntryId || '')
-  ) || null;
-}
-
-function selectedIndexedRepo() {
-  return (Array.isArray(state.indexedRepos) ? state.indexedRepos : []).find(
-    (row) => String(row.repo_root || '') === String(state.selectedRepoRoot || '')
-  ) || null;
 }
 
 function selectedBulkQuerySourceSet() {
@@ -1846,29 +1763,8 @@ function renderKnowledgeRecordRow(options = {}) {
   `;
 }
 
-function reconcileKnowledgeSelection() {
+function reconcileBulkQuerySelection() {
   const docs = Array.isArray(state.docSources) ? state.docSources : [];
-  if (!docs.some((row) => String(row.source_uri || '') === String(state.selectedDocSourceUri || ''))) {
-    state.selectedDocSourceUri = docs[0]?.source_uri || '';
-  }
-
-  const manualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries : [];
-  if (!manualEntries.some((row) => String(row.entry_id || '') === String(state.selectedManualCodeEntryId || ''))) {
-    state.selectedManualCodeEntryId = manualEntries[0]?.entry_id || '';
-  }
-
-  const repos = Array.isArray(state.indexedRepos) ? state.indexedRepos : [];
-  if (!repos.some((row) => String(row.repo_root || '') === String(state.selectedRepoRoot || ''))) {
-    state.selectedRepoRoot = repos[0]?.repo_root || '';
-  }
-
-  if (state.selectedCodeKind === 'manual' && !state.selectedManualCodeEntryId && state.selectedRepoRoot) {
-    state.selectedCodeKind = 'repo';
-  }
-  if (state.selectedCodeKind === 'repo' && !state.selectedRepoRoot && state.selectedManualCodeEntryId) {
-    state.selectedCodeKind = 'manual';
-  }
-
   const knownSources = new Set(docs.map((row) => String(row.source_uri || '')).filter(Boolean));
   const nextBulkSources = (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
     .map((value) => String(value || '').trim())
@@ -1981,65 +1877,11 @@ async function copyTextToClipboard(text) {
   return true;
 }
 
-function isDocIngestJob(job) {
-  return DOC_INGEST_JOB_KINDS.has(String(job?.kind || ''));
-}
-
-function activeDocIngestJob() {
-  const rows = Array.isArray(state.jobs) ? state.jobs : [];
-  const preferredId = String(state.activeDocIngestJobId || '').trim();
-  if (preferredId) {
-    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
-    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
-      return preferred;
-    }
-  }
-  return rows.find((job) => isDocIngestJob(job) && !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
-}
-
-function isCodeIndexJob(job) {
-  return CODE_INDEX_JOB_KINDS.has(String(job?.kind || ''));
-}
-
-function activeCodeIndexJob() {
-  const rows = Array.isArray(state.jobs) ? state.jobs : [];
-  const preferredId = String(state.activeCodeIndexJobId || '').trim();
-  if (preferredId) {
-    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
-    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
-      return preferred;
-    }
-  }
-  return rows.find((job) => isCodeIndexJob(job) && !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
-}
-
-function docIngestStatusLabel(status) {
-  const key = String(status || 'queued').trim().toLowerCase();
-  return DOC_INGEST_STATUS_LABELS[key] || key || '대기 중';
-}
-
-function codeIndexStatusLabel(status) {
-  const key = String(status || 'queued').trim().toLowerCase();
-  return CODE_INDEX_STATUS_LABELS[key] || key || '대기 중';
-}
-
 function bulkQueryStatusLabel(status, phase = '') {
   const phaseKey = String(phase || '').trim().toLowerCase();
   const statusKey = String(status || 'queued').trim().toLowerCase();
   if (phaseKey && BULK_QUERY_STATUS_LABELS[phaseKey]) return BULK_QUERY_STATUS_LABELS[phaseKey];
   return BULK_QUERY_STATUS_LABELS[statusKey] || phaseKey || statusKey || '대기 중';
-}
-
-function docIngestKindLabel(job) {
-  const kind = String(job?.kind || '').trim().toLowerCase();
-  if (kind === 'doc_ingest_text') return 'Text';
-  if (kind === 'doc_ingest_file') return 'File';
-  if (kind === 'doc_ingest_url') return 'URL';
-  return 'Doc';
-}
-
-function codeIndexKindLabel(job) {
-  return Boolean(job?.payload?.fullReindex) ? 'Full Reindex' : 'Quick Index';
 }
 
 function summarizeBulkQueryTarget(job) {
@@ -2061,22 +1903,6 @@ function formatElapsedShort(startedAt) {
   return `${hours}h ${String(mins % 60).padStart(2, '0')}m`;
 }
 
-function summarizeDocIngestTarget(job) {
-  const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
-  const title = String(payload.title || '').trim();
-  const filePath = String(payload.filePath || '').trim();
-  const url = String(payload.url || '').trim();
-  if (title) return title;
-  if (filePath) return filePath;
-  if (url) return url;
-  return '새 문서';
-}
-
-function summarizeCodeIndexTarget(job) {
-  const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
-  return String(payload.repoRoot || payload.repo_root || '').trim() || 'repo';
-}
-
 function recentJobHistory(job, limit = 6) {
   const rows = Array.isArray(job?.history) ? job.history : [];
   const out = [];
@@ -2090,190 +1916,6 @@ function recentJobHistory(job, limit = 6) {
     out.push(row);
   }
   return out.slice(-limit);
-}
-
-function upsertTrackedJob(job) {
-  if (!job || typeof job !== 'object') return;
-  const rows = Array.isArray(state.jobs) ? [...state.jobs] : [];
-  const jobId = String(job.job_id || '').trim();
-  if (!jobId) return;
-  const index = rows.findIndex((row) => String(row?.job_id || '') === jobId);
-  if (index >= 0) rows[index] = job;
-  else rows.unshift(job);
-  state.jobs = rows
-    .sort((a, b) => Number(b?.created_at || 0) - Number(a?.created_at || 0))
-    .slice(0, 50);
-}
-
-function renderDocIngestActivityCard(job, options = {}) {
-  if (!job) return '';
-  const status = String(job.status || 'queued').trim() || 'queued';
-  const live = !TERMINAL_JOB_STATUSES.has(status);
-  const tone = live ? 'warning' : jobTone(status);
-  const progressText = formatJobProgress(job.progress);
-  const target = summarizeDocIngestTarget(job);
-  const source =
-    String(job?.payload?.filePath || '').trim() ||
-    String(job?.payload?.url || '').trim() ||
-    String(job?.payload?.sourceUri || '').trim() ||
-    '';
-  const history = recentJobHistory(job, options.compact ? 4 : 6);
-  const result = job?.result && typeof job.result === 'object' ? job.result : null;
-  const resultText =
-    result && Number.isFinite(Number(result.chunks || 0))
-      ? `${formatNumber(result.chunks || 0)} child · ${formatNumber(result.parent_chunks || 0)} parent`
-      : '';
-
-  return `
-    <section class="doc-ingest-activity ${tone} ${live ? 'live' : ''}">
-      <div class="doc-ingest-activity-head">
-        <div>
-          <p class="eyebrow">DOC INGEST</p>
-          <h3>${esc(live ? '문서 추가 진행 중' : '문서 추가 결과')}</h3>
-          <p class="panel-copy doc-ingest-copy">${esc(`${docIngestKindLabel(job)} · ${target}`)}</p>
-        </div>
-        ${
-          live
-            ? `
-              <div class="doc-ingest-live-pill">
-                <span class="doc-ingest-spinner" aria-hidden="true"></span>
-                <span>${esc(docIngestStatusLabel(status))}</span>
-              </div>
-            `
-            : `<span class="pill ${tone}">${esc(docIngestStatusLabel(status))}</span>`
-        }
-      </div>
-      <div class="knowledge-fact-strip doc-ingest-facts">
-        <article class="knowledge-fact">
-          <span>상태</span>
-          <strong>${esc(docIngestStatusLabel(status))}</strong>
-        </article>
-        <article class="knowledge-fact">
-          <span>경과</span>
-          <strong>${esc(formatElapsedShort(job.created_at))}</strong>
-        </article>
-        <article class="knowledge-fact">
-          <span>실행 ID</span>
-          <strong>${esc(String(job.job_id || '-').slice(0, 8) || '-')}</strong>
-        </article>
-      </div>
-      ${
-        progressText
-          ? `<div class="doc-ingest-progress-line">${esc(progressText)}</div>`
-          : '<div class="doc-ingest-progress-line muted">단계 진행 상황을 기다리는 중입니다.</div>'
-      }
-      ${source ? `<div class="doc-ingest-source">${esc(source)}</div>` : ''}
-      ${
-        history.length
-          ? `
-            <div class="doc-ingest-log">
-              ${history
-                .map((row) => {
-                  const rowStatus = String(row?.status || '').trim() || 'queued';
-                  return `
-                    <div class="doc-ingest-log-row">
-                      <span class="doc-ingest-log-time">${esc(formatTime(row?.at || 0))}</span>
-                      <span class="doc-ingest-log-text">${esc(docIngestStatusLabel(rowStatus))}</span>
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
-          `
-          : ''
-      }
-      ${resultText ? `<div class="doc-ingest-result-line">${esc(resultText)}</div>` : ''}
-      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
-      ${
-        live && options.showHint !== false
-          ? '<p class="panel-copy doc-ingest-hint">창을 닫아도 작업은 백그라운드에서 계속됩니다.</p>'
-          : ''
-      }
-    </section>
-  `;
-}
-
-function renderCodeIndexActivityCard(job, options = {}) {
-  if (!job) return '';
-  const status = String(job.status || 'queued').trim() || 'queued';
-  const live = !TERMINAL_JOB_STATUSES.has(status);
-  const tone = live ? 'warning' : jobTone(status);
-  const progressText = formatJobProgress(job.progress);
-  const target = summarizeCodeIndexTarget(job);
-  const history = recentJobHistory(job, options.compact ? 4 : 6);
-  const result = job?.result && typeof job.result === 'object' ? job.result : null;
-  const resultText =
-    result && Number.isFinite(Number(result.files || 0))
-      ? `${formatNumber(result.files || 0)} files · ${formatNumber(result.chunks || 0)} chunks`
-      : '';
-
-  return `
-    <section class="doc-ingest-activity ${tone} ${live ? 'live' : ''}">
-      <div class="doc-ingest-activity-head">
-        <div>
-          <p class="eyebrow">CODE INDEX</p>
-          <h3>${esc(live ? '코드 인덱싱 진행 중' : '코드 인덱싱 결과')}</h3>
-          <p class="panel-copy doc-ingest-copy">${esc(`${codeIndexKindLabel(job)} · ${target}`)}</p>
-        </div>
-        ${
-          live
-            ? `
-              <div class="doc-ingest-live-pill">
-                <span class="doc-ingest-spinner" aria-hidden="true"></span>
-                <span>${esc(codeIndexStatusLabel(status))}</span>
-              </div>
-            `
-            : `<span class="pill ${tone}">${esc(codeIndexStatusLabel(status))}</span>`
-        }
-      </div>
-      <div class="knowledge-fact-strip doc-ingest-facts">
-        <article class="knowledge-fact">
-          <span>상태</span>
-          <strong>${esc(codeIndexStatusLabel(status))}</strong>
-        </article>
-        <article class="knowledge-fact">
-          <span>경과</span>
-          <strong>${esc(formatElapsedShort(job.created_at))}</strong>
-        </article>
-        <article class="knowledge-fact">
-          <span>실행 ID</span>
-          <strong>${esc(String(job.job_id || '-').slice(0, 8) || '-')}</strong>
-        </article>
-      </div>
-      ${
-        progressText
-          ? `<div class="doc-ingest-progress-line">${esc(progressText)}</div>`
-          : '<div class="doc-ingest-progress-line muted">phase 로그를 수집하는 중입니다.</div>'
-      }
-      <div class="doc-ingest-source">${esc(target)}</div>
-      ${
-        history.length
-          ? `
-            <div class="doc-ingest-log">
-              ${history
-                .map((row) => {
-                  const rowStatus = String(row?.status || '').trim() || 'queued';
-                  return `
-                    <div class="doc-ingest-log-row">
-                      <span class="doc-ingest-log-time">${esc(formatTime(row?.at || 0))}</span>
-                      <span class="doc-ingest-log-text">${esc(codeIndexStatusLabel(rowStatus))}</span>
-                    </div>
-                  `;
-                })
-                .join('')}
-            </div>
-          `
-          : ''
-      }
-      ${resultText ? `<div class="doc-ingest-result-line">${esc(resultText)}</div>` : ''}
-      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
-      ${
-        live && options.showHint !== false
-          ? '<p class="panel-copy doc-ingest-hint">레포 인덱싱 중에는 같은 KB에 대한 다른 repo 인덱싱은 대기시켜 주세요.</p>'
-          : ''
-      }
-    </section>
-  `;
 }
 
 function renderBulkQueryActivityCard(job, options = {}) {
@@ -2359,63 +2001,6 @@ function renderBulkQueryActivityCard(job, options = {}) {
   `;
 }
 
-function renderDocIngestFeedback() {
-  const host = document.getElementById('ingestActivityPanel');
-  if (!host) return;
-  const cards = [activeDocIngestJob(), activeCodeIndexJob()]
-    .filter(Boolean)
-    .map((job) => {
-      if (isDocIngestJob(job)) return renderDocIngestActivityCard(job, { compact: true });
-      return renderCodeIndexActivityCard(job, { compact: true });
-    })
-    .filter(Boolean);
-  if (!cards.length) {
-    host.hidden = true;
-    host.innerHTML = '';
-    return;
-  }
-  host.hidden = false;
-  host.innerHTML = cards.join('');
-}
-
-async function waitForTrackedJob(jobId, options = {}) {
-  const intervalMs = Math.max(250, Number(options.intervalMs || 600));
-  const timeoutMs = Math.max(intervalMs, Number(options.timeoutMs || 10 * 60 * 1000));
-  const startedAt = Date.now();
-  let signature = '';
-
-  while (Date.now() - startedAt < timeoutMs) {
-    const row = await window.appApi.getJob({ jobId });
-    if (row && typeof row === 'object') {
-      upsertTrackedJob(row);
-      const nextSignature = JSON.stringify([
-        row.status || '',
-        row.phase || '',
-        row.updated_at || 0,
-        row.error || '',
-        row.result?.chunks || 0,
-        row.result?.parent_chunks || 0
-      ]);
-      if (nextSignature !== signature) {
-        signature = nextSignature;
-        renderDocIngestFeedback();
-        renderJobs();
-        renderOpsSummary();
-        setInfo('jobsRaw', state.jobs);
-        if (state.knowledgeModalOpen) {
-          renderKnowledgeModal();
-        }
-      }
-      if (TERMINAL_JOB_STATUSES.has(String(row.status || ''))) {
-        return row;
-      }
-    }
-    await sleep(intervalMs);
-  }
-
-  throw new Error(`job_timeout:${jobId}`);
-}
-
 function summarizeJobStats(stats) {
   if (!stats || typeof stats !== 'object') return '';
   const order = [
@@ -2440,49 +2025,6 @@ function renderValuePills(values, tone = 'subtle') {
   const rows = (Array.isArray(values) ? values : []).map((value) => String(value || '').trim()).filter(Boolean);
   if (!rows.length) return '<span class="empty-note">없음</span>';
   return rows.map((value) => `<span class="pill ${tone}">${esc(value)}</span>`).join('');
-}
-
-function latestAnalysisUpdatedAt() {
-  const rows = Array.isArray(state.analysisResults) ? state.analysisResults : [];
-  return rows[0]?.updated_at || '';
-}
-
-function activeAnalysisNotice() {
-  const activeJob = activeAnalysisJob();
-  if (activeJob) {
-    const phase = String(activeJob.phase || activeJob.status || 'running').trim() || 'running';
-    const progress = formatJobProgress(activeJob.progress);
-    const currentSource = String(activeJob.meta?.current_source_uri || activeJob.meta?.last_trace?.source_uri || '').trim();
-    return {
-      tone: 'warning',
-      text: [
-        `지식 정리 작업 진행 중 · ${phase}`,
-        progress || '',
-        currentSource ? `current ${currentSource}` : ''
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    };
-  }
-
-  const result = state.activeAnalysisResult;
-  if (result && typeof result === 'object') {
-    return {
-      tone: 'good',
-      text: [
-        `마지막 정리 완료 ${safeDateLabel(result.completed_at)}`,
-        Number.isFinite(Number(result?.stats?.read_count)) ? `${formatNumber(result.stats.read_count)}개 source 분석` : '',
-        Array.isArray(result?.duplicates) ? `중복군 ${formatNumber(result.duplicates.length)}개` : ''
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    };
-  }
-
-  return {
-    tone: 'neutral',
-    text: '아직 실행된 지식 정리 작업이 없습니다.'
-  };
 }
 
 function currentSessionPresetKey() {
@@ -2959,8 +2501,8 @@ function renderViews() {
       <section class="panel workspace-session-panel">
         <div class="workspace-session-header">
           <div class="workspace-session-title-block">
-            <p class="eyebrow">WORKSPACE</p>
-            <h2>작업 설정</h2>
+            <p class="eyebrow">LOCAL RAG</p>
+            <h2>Workspace</h2>
           </div>
           <div class="segmented-control workspace-mode-switch">
             <button type="button" class="secondary" data-workspace-mode="chat">대화</button>
@@ -3126,33 +2668,32 @@ function renderViews() {
   syncWorkspaceStatusPanel();
 
   knowledge.innerHTML = `
-    <section class="panel page-intro knowledge-page-intro">
-      <div class="page-intro-copy">
-        <p class="eyebrow">KNOWLEDGE</p>
-        <h2>지식베이스 관리</h2>
-        <p>문서와 코드를 고르고, 필요한 내용만 바로 수정하거나 다시 수집합니다.</p>
-      </div>
-    </section>
-
     <section class="panel knowledge-shell-panel">
       <div class="knowledge-shell-header">
         <div class="knowledge-shell-toolbar">
           <div class="knowledge-shell-title-block">
-            <p class="eyebrow">LIBRARY</p>
-            <h2>라이브러리와 편집기</h2>
-            <p class="panel-copy">왼쪽에서는 가볍게 탐색하고, 오른쪽에서는 선택한 항목을 넓게 읽고 수정합니다.</p>
+            <p class="eyebrow">LLM WIKI</p>
+            <h2>Knowledge</h2>
           </div>
           <div class="knowledge-shell-actions">
             <div class="segmented-control knowledge-tab-switch">
-              <button type="button" class="secondary" data-knowledge-tab="docs">문서</button>
-              <button type="button" class="secondary" data-knowledge-tab="code">코드</button>
+              <button type="button" class="secondary" data-knowledge-tab="raw">Sources</button>
+              <button type="button" class="secondary" data-knowledge-tab="wiki">Wiki</button>
+              <button type="button" class="secondary" data-knowledge-tab="drafts">Drafts</button>
+              <button type="button" class="secondary" data-knowledge-tab="query">Query</button>
+              <button type="button" class="secondary" data-knowledge-tab="lint">Lint</button>
+              <button type="button" class="secondary" data-knowledge-tab="schema">Schema</button>
+              <button type="button" class="secondary" data-knowledge-tab="index">Index</button>
+              <button type="button" class="secondary" data-knowledge-tab="log">Log</button>
             </div>
             <div class="toolbar wrap knowledge-shell-action-buttons">
-              <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
-              <button type="button" class="secondary" data-knowledge-open-modal="code">코드 추가</button>
+              <button type="button" data-wiki-refresh="all">새로고침</button>
+              <button type="button" class="secondary" data-wiki-run-lint="header">검증</button>
             </div>
           </div>
         </div>
+        <div id="knowledgeOpsBoard" class="knowledge-ops-board"></div>
+        <div class="knowledge-stage-summary" id="knowledgeSummary"></div>
       </div>
       <div class="knowledge-stage-body">
         <aside class="knowledge-sidebar">
@@ -3161,13 +2702,11 @@ function renderViews() {
         <section class="knowledge-detail">
           <div class="knowledge-status-panel">
             <span id="ingestResultNotice" class="notice neutral">작업을 실행하면 상태가 여기에 표시됩니다.</span>
-            <div id="ingestActivityPanel" hidden></div>
           </div>
           <div id="knowledgeDetail" class="knowledge-detail-host"></div>
         </section>
       </div>
     </section>
-    <div id="knowledgeModalHost"></div>
   `;
 
   operations.innerHTML = `
@@ -3663,7 +3202,6 @@ function updateView() {
   renderBulkQuerySelectionPanel();
   renderWorkspaceConversation();
   renderBulkQueryPickerModal();
-  renderKnowledgeModal();
 }
 
 function getThreadGroups(messages, threadRows = []) {
@@ -3807,12 +3345,19 @@ function renderBulkRunList() {
 
 function renderWorkspaceSidebar() {
   syncWorkspaceSidebarMode();
+  const workspaceViewActive = state.view === 'workspace';
+  const navActions = document.querySelector('.nav-actions');
+  const navThreadPanel = document.querySelector('.nav-thread-panel');
   const newButton = document.getElementById('newThreadBtn');
   const sectionLabel = document.getElementById('workspaceSidebarSectionLabel');
   const searchLabel = document.getElementById('workspaceSidebarSearchLabel');
   const currentLabel = document.getElementById('workspaceSidebarCurrentLabel');
   const searchInput = document.getElementById('threadSearch');
   const bulkMode = currentWorkspaceMode() === 'bulk';
+
+  if (navActions) navActions.classList.toggle('hidden', !workspaceViewActive);
+  if (navThreadPanel) navThreadPanel.classList.toggle('hidden', !workspaceViewActive);
+  if (!workspaceViewActive) return;
 
   if (newButton) {
     newButton.textContent = bulkMode ? '+ 새 Bulk Query' : '+ 새 대화';
@@ -3883,69 +3428,9 @@ function renderMessages(options = {}) {
 
 function renderKnowledgeSummary() {
   const el = document.getElementById('knowledgeSummary');
-  if (!el) {
-    renderSidebarSummary();
-    return;
-  }
-  const docSources = Array.isArray(state.docSources) ? state.docSources.length : 0;
-  const manualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries.length : 0;
-  const indexedRepos = Array.isArray(state.indexedRepos) ? state.indexedRepos.length : 0;
-  const staleDocs = (Array.isArray(state.docSources) ? state.docSources : []).filter((row) => row.reindex_required).length;
-  const staleCode =
-    (Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries : []).filter((row) => row.reindex_required).length +
-    (Array.isArray(state.indexedRepos) ? state.indexedRepos : []).filter((row) => row.reindex_required).length;
-  const docChunks = totalKbChunks(state.kbStats?.doc);
-  const codeChunks = totalKbChunks(state.kbStats?.code);
-  const docMode = state.configSnapshot?.saved?.docIngest?.docStoreMode || '-';
-  const lanceName = state.status?.lanceStatus?.loadedName || 'fallback';
-  const engineLabel = state.status?.lanceEnabled ? lanceName : docMode === 'json_only' ? 'json only' : 'fallback';
-  const docSqliteEnabled = state.status?.doc_sqlite_enabled ?? state.status?.docSqliteEnabled;
-  const codeSqliteEnabled = state.status?.code_sqlite_enabled ?? state.status?.codeSqliteEnabled;
-  const docSqliteLabel = docSqliteEnabled ? 'doc sqlite ok' : 'doc sqlite off';
-  const codeSqliteLabel = codeSqliteEnabled ? 'code sqlite ok' : 'code sqlite off';
-  const sqliteDisableReason = String(state.status?.disable_reason || '').trim();
-  const sqliteNote = sqliteDisableReason
-    ? `${docSqliteLabel} · ${codeSqliteLabel} · ${sqliteDisableReason.length > 96 ? `${sqliteDisableReason.slice(0, 93)}...` : sqliteDisableReason}`
-    : `${docSqliteLabel} · ${codeSqliteLabel}`;
-  const activeJobs = activeJobCount();
-  const analysisJob = activeAnalysisJob();
-  const analysisNotice = activeAnalysisNotice();
-  const analysisDerivedDocs = Array.isArray(state.analysisResults) ? state.analysisResults.length : 0;
-  const latestAnalysisAt = latestAnalysisUpdatedAt();
-
-  el.innerHTML = [
-    metricCardHtml('Docs', `${formatNumber(docSources)}개`, `${formatNumber(docChunks)} doc chunks`, ''),
-    metricCardHtml('Manual Code', `${formatNumber(manualEntries)}개`, `${formatNumber(codeChunks)} code chunks`, ''),
-    metricCardHtml(
-      'Indexed Repos',
-      `${formatNumber(indexedRepos)}개`,
-      activeJobs ? `${formatNumber(activeJobs)} active jobs` : '레포 단위 재인덱싱/제거 가능',
-      activeJobs ? 'warning' : ''
-    ),
-    metricCardHtml(
-      'Doc Store Mode',
-      docMode,
-      `engine: ${engineLabel} · ${sqliteNote}`,
-      docMode === 'json_only' || !docSqliteEnabled || !codeSqliteEnabled ? 'warning' : ''
-    ),
-    metricCardHtml(
-      'Reindex Needed',
-      `${formatNumber(staleDocs + staleCode)}개`,
-      `${formatNumber(staleDocs)} doc / ${formatNumber(staleCode)} code`,
-      staleDocs + staleCode > 0 ? 'warning' : 'good'
-    ),
-    metricCardHtml(
-      'Analysis',
-      analysisJob ? String(analysisJob.phase || 'running') : analysisDerivedDocs ? `${formatNumber(analysisDerivedDocs)}개` : 'idle',
-      analysisJob
-        ? formatJobProgress(analysisJob.progress) || analysisNotice.text
-        : latestAnalysisAt
-          ? `${safeDateLabel(latestAnalysisAt)} · derived docs ${formatNumber(analysisDerivedDocs)}`
-          : analysisNotice.text,
-      analysisJob ? 'warning' : analysisDerivedDocs ? 'good' : ''
-    )
-  ].join('');
-  renderBulkQueryStageSummaryFromState();
+  const opsBoard = document.getElementById('knowledgeOpsBoard');
+  if (opsBoard) opsBoard.innerHTML = '';
+  if (el) el.innerHTML = '';
   renderSidebarSummary();
 }
 
@@ -4454,12 +3939,595 @@ function renderBulkQueryStageSummaryFromState() {
   });
 }
 
-function renderKnowledgeWorkbench() {
-  const sidebar = document.getElementById('knowledgeSidebar');
-  const detail = document.getElementById('knowledgeDetail');
-  if (!sidebar || !detail) return;
-  if (!new Set(['docs', 'code']).has(String(state.knowledgeTab || ''))) {
-    state.knowledgeTab = 'docs';
+const WIKI_TAB_DEFS = [
+  { id: 'raw', label: 'Sources' },
+  { id: 'wiki', label: 'Wiki' },
+  { id: 'drafts', label: 'Drafts' },
+  { id: 'query', label: 'Query' },
+  { id: 'lint', label: 'Lint' },
+  { id: 'schema', label: 'Schema' },
+  { id: 'index', label: 'Index' },
+  { id: 'log', label: 'Log' }
+];
+const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
+
+function wikiStatCount(key, value) {
+  const rows = Array.isArray(state.wikiStats?.[key]) ? state.wikiStats[key] : [];
+  const found = rows.find((row) => String(row.layer || row.type || row.status || row.finding_type || '') === String(value));
+  return Number(found?.count || 0);
+}
+
+function wikiDocs() {
+  return Array.isArray(state.wikiDocs) ? state.wikiDocs : [];
+}
+
+function wikiDrafts() {
+  return Array.isArray(state.wikiDrafts) ? state.wikiDrafts : [];
+}
+
+function wikiDraftCount() {
+  return wikiDrafts().filter((row) => row.status === 'draft').length || wikiStatCount('drafts', 'draft');
+}
+
+function wikiFindingCount() {
+  return (Array.isArray(state.wikiStats?.findings) ? state.wikiStats.findings : [])
+    .reduce((sum, row) => sum + Number(row.count || 0), 0);
+}
+
+function wikiTabCount(tabId) {
+  if (tabId === 'raw') return wikiStatCount('byLayer', 'raw');
+  if (tabId === 'wiki') return wikiStatCount('byLayer', 'wiki');
+  if (tabId === 'drafts') return wikiDraftCount();
+  if (tabId === 'lint') return wikiFindingCount();
+  return null;
+}
+
+function renderWikiTabSwitch() {
+  return WIKI_TAB_DEFS.map((tab) => {
+    const count = wikiTabCount(tab.id);
+    return `
+      <button type="button" class="secondary" data-knowledge-tab="${escAttr(tab.id)}">
+        <span class="knowledge-tab-label">${esc(tab.label)}</span>
+        ${count == null ? '' : `<span class="knowledge-tab-count">${esc(formatNumber(count))}</span>`}
+      </button>
+    `;
+  }).join('');
+}
+
+function wikiSearchMatches(row, query) {
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return true;
+  return [
+    row?.title,
+    row?.path,
+    row?.summary,
+    row?.body_text,
+    Array.isArray(row?.tags) ? row.tags.join(' ') : row?.tags_text
+  ].some((value) => String(value || '').toLowerCase().includes(q));
+}
+
+function filteredWikiRawDocs() {
+  return wikiDocs()
+    .filter((row) => row.layer === 'raw')
+    .filter((row) => wikiSearchMatches(row, state.wikiRawSearch))
+    .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+}
+
+function filteredWikiPages() {
+  return wikiDocs()
+    .filter((row) => row.layer === 'wiki')
+    .filter((row) => wikiSearchMatches(row, state.wikiDocSearch))
+    .sort((a, b) => String(a.path || '').localeCompare(String(b.path || ''), 'ko'));
+}
+
+function filteredWikiDrafts() {
+  const q = String(state.wikiDraftSearch || '').trim().toLowerCase();
+  return wikiDrafts().filter((row) => {
+    if (!q) return true;
+    return [row?.id, row?.draft_type, row?.status, row?.summary]
+      .some((value) => String(value || '').toLowerCase().includes(q));
+  });
+}
+
+function wikiDocDetailCache() {
+  if (!state.wikiDocDetails || typeof state.wikiDocDetails !== 'object') {
+    state.wikiDocDetails = {};
+  }
+  return state.wikiDocDetails;
+}
+
+function cacheWikiDocDetail(doc) {
+  if (doc?.path) {
+    wikiDocDetailCache()[String(doc.path)] = doc;
+  }
+  return doc || null;
+}
+
+function wikiDocByPath(docPath) {
+  const pathValue = String(docPath || '').trim();
+  if (!pathValue) return null;
+  return wikiDocDetailCache()[pathValue] || wikiDocs().find((row) => String(row.path || '') === pathValue) || null;
+}
+
+async function loadWikiDocDetail(docPath) {
+  const pathValue = String(docPath || '').trim();
+  if (!pathValue || typeof window.appApi?.wikiGetDoc !== 'function') return null;
+  const detail = await window.appApi.wikiGetDoc({ path: pathValue });
+  return cacheWikiDocDetail(detail);
+}
+
+async function refreshSelectedWikiDocDetail() {
+  const selected = wikiDocByPath(state.wikiSelectedPath) || wikiDocByPath('wiki/overview.md') || wikiDocs()[0];
+  if (!selected?.path) return null;
+  return loadWikiDocDetail(selected.path);
+}
+
+function firstWikiDocForTab(tab) {
+  if (tab === 'raw') return filteredWikiRawDocs()[0] || null;
+  if (tab === 'schema') return wikiDocByPath('schema.md');
+  if (tab === 'index') return wikiDocByPath('index.md');
+  if (tab === 'log') return wikiDocByPath('log.md');
+  if (tab === 'wiki') return filteredWikiPages()[0] || wikiDocByPath('wiki/overview.md');
+  return null;
+}
+
+function selectedWikiDocForTab(tab = state.knowledgeTab) {
+  const selected = wikiDocByPath(state.wikiSelectedPath);
+  if (selected) {
+    if (tab === 'raw' && selected.layer === 'raw') return selected;
+    if (tab === 'wiki' && selected.layer === 'wiki') return selected;
+    if (tab === 'schema' && selected.path === 'schema.md') return selected;
+    if (tab === 'index' && selected.path === 'index.md') return selected;
+    if (tab === 'log' && selected.path === 'log.md') return selected;
+  }
+  const fallback = firstWikiDocForTab(tab);
+  if (fallback) state.wikiSelectedPath = fallback.path;
+  return fallback;
+}
+
+function selectedWikiDraft() {
+  const draft = wikiDrafts().find((row) => String(row.id || '') === String(state.wikiSelectedDraftId || ''));
+  if (draft) return draft;
+  const fallback = filteredWikiDrafts()[0] || null;
+  if (fallback) state.wikiSelectedDraftId = fallback.id;
+  return fallback;
+}
+
+function wikiDocBadges(row) {
+  const badges = [];
+  if (row?.status && row.status !== 'active') badges.push({ label: row.status, tone: 'warning' });
+  if (row?.vector_status && row.vector_status !== 'synced') badges.push({ label: row.vector_status, tone: 'warning' });
+  if (row?.immutable) badges.push({ label: 'immutable', tone: 'good' });
+  if (row?.source_revision) badges.push({ label: `rev ${row.source_revision}`, tone: '' });
+  return badges;
+}
+
+function wikiDocMeta(row) {
+  return [
+    row?.type || row?.layer || '',
+    safeDateLabel(row?.updated_at),
+    Array.isArray(row?.tags) && row.tags.length ? `#${row.tags.join(' #')}` : ''
+  ].filter(Boolean).join(' · ');
+}
+
+function wikiMarkdownPreview(row, max = 260) {
+  const text = String(row?.summary || row?.body_text || row?.body_markdown || '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max - 3)}...` : text;
+}
+
+function wikiExtractLinks(markdown) {
+  const rows = [];
+  const re = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
+  let match;
+  while ((match = re.exec(String(markdown || '')))) {
+    rows.push({ target: String(match[1] || '').trim(), label: String(match[2] || match[1] || '').trim() });
+  }
+  return rows.filter((row) => row.target);
+}
+
+function renderWikiDocList(rows, emptyCopy) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return `<p class="empty-note">${esc(emptyCopy || '표시할 항목이 없습니다.')}</p>`;
+  return list
+    .map((row) => {
+      const raw = row.layer === 'raw';
+      return renderKnowledgeRecordRow({
+        active: String(row.path || '') === String(state.wikiSelectedPath || ''),
+        targetAttrName: 'data-wiki-select-doc',
+        targetAttrValue: row.path,
+        kicker: row.layer === 'raw' ? 'RAW SOURCE' : String(row.type || 'wiki').toUpperCase(),
+        title: row.title || row.path,
+        sub: row.path,
+        meta: wikiDocMeta(row),
+        preview: wikiMarkdownPreview(row),
+        badges: wikiDocBadges(row),
+        indicatorTone: row.status === 'stale' ? 'warning' : '',
+        actionsHtml: raw
+          ? `<button type="button" class="secondary slim-btn" data-wiki-materialize="${escAttr(row.path || '')}">Draft</button>`
+          : ''
+      });
+    })
+    .join('');
+}
+
+function renderWikiStatsStrip() {
+  const rawCount = wikiStatCount('byLayer', 'raw');
+  const wikiCount = wikiStatCount('byLayer', 'wiki');
+  const draftCount = wikiDrafts().filter((row) => row.status === 'draft').length || wikiStatCount('drafts', 'draft');
+  const findingCount = wikiFindingCount();
+  return `
+    <div class="summary-grid compact-summary">
+      ${metricCardHtml('Sources', `${formatNumber(rawCount)}개`, 'raw', rawCount ? 'good' : 'warning')}
+      ${metricCardHtml('Wiki', `${formatNumber(wikiCount)}개`, 'markdown', wikiCount ? 'good' : '')}
+      ${metricCardHtml('Drafts', `${formatNumber(draftCount)}개`, 'approve', draftCount ? 'warning' : 'good')}
+      ${metricCardHtml('Findings', `${formatNumber(findingCount)}개`, 'lint', findingCount ? 'warning' : 'good')}
+    </div>
+  `;
+}
+
+function renderWikiRawComposer() {
+  return `
+    <section class="knowledge-rail-panel knowledge-library-panel wiki-raw-composer">
+      <div class="panel-head compact knowledge-section-head">
+        <div>
+          <p class="eyebrow">SOURCES</p>
+          <h3>원본 추가</h3>
+        </div>
+      </div>
+      <label class="field">
+        <span>제목</span>
+        <input id="wikiRawTitle" value="${escAttr(state.wikiRawTitle)}" placeholder="예: Karpathy gist" />
+      </label>
+      <label class="field">
+        <span>Source URI</span>
+        <input id="wikiRawSourceUri" value="${escAttr(state.wikiRawSourceUri)}" placeholder="https://..." />
+      </label>
+      <label class="field">
+        <span>태그</span>
+        <input id="wikiRawTags" value="${escAttr(state.wikiRawTags)}" placeholder="llm, wiki" />
+      </label>
+      <label class="field knowledge-body-field">
+        <span>원본 본문</span>
+        <textarea id="wikiRawBody">${esc(state.wikiRawBody)}</textarea>
+      </label>
+      <div class="toolbar wrap">
+        <button type="button" data-wiki-add-raw="source">추가</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderWikiDocActionStrip(doc, options = {}) {
+  if (!doc) return '';
+  const raw = doc.layer === 'raw';
+  const editable = Boolean(options.editable);
+  if (raw) {
+    return `
+      <section class="knowledge-action-strip">
+        <div>
+          <span class="knowledge-action-kicker">INGEST</span>
+          <strong>Wiki draft 생성</strong>
+        </div>
+        <div class="toolbar wrap knowledge-action-buttons">
+          <button type="button" data-wiki-materialize="${escAttr(doc.path)}">Draft 생성</button>
+        </div>
+      </section>
+    `;
+  }
+  if (!editable) return '';
+  return `
+    <section class="knowledge-action-strip muted">
+      <div>
+        <span class="knowledge-action-kicker">SCHEMA</span>
+        <strong>규칙 저장</strong>
+      </div>
+      <div class="toolbar wrap knowledge-action-buttons">
+        <button type="button" data-wiki-save-doc="${escAttr(doc.path)}">저장</button>
+      </div>
+    </section>
+  `;
+}
+
+function renderWikiDocDetail(doc, options = {}) {
+  if (!doc) {
+    return `
+      <div class="knowledge-empty-state">
+        <p class="eyebrow">LLM WIKI</p>
+        <h2>항목을 선택하세요</h2>
+      </div>
+    `;
+  }
+  const editable = Boolean(options.editable);
+  const raw = doc.layer === 'raw';
+  return `
+    <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card">
+      <div class="knowledge-detail-frame">
+        <div class="knowledge-detail-scroll">
+          <div class="knowledge-detail-topbar">
+            ${renderKnowledgeMobileBackButton()}
+            <span class="pill subtle">${esc(raw ? 'RAW SOURCE' : doc.type || 'wiki')}</span>
+            <span class="pill subtle">${esc(doc.path || '')}</span>
+          </div>
+          <div class="knowledge-editor-head">
+            <div>
+              <p class="eyebrow">${esc(raw ? 'SOURCE' : doc.path === 'schema.md' ? 'SCHEMA' : 'WIKI')}</p>
+              <h2>${esc(doc.title || doc.path)}</h2>
+            </div>
+          </div>
+          <div class="knowledge-detail-meta-row">
+            <span class="knowledge-meta-pill">${esc(doc.layer || '-')}</span>
+            <span class="knowledge-meta-pill">${esc(doc.type || '-')}</span>
+            <span class="knowledge-meta-pill">${esc(`revision ${doc.revision || doc.source_revision || 1}`)}</span>
+            <span class="knowledge-meta-pill">${esc(safeDateLabel(doc.updated_at))}</span>
+          </div>
+          ${renderWikiDocActionStrip(doc, { editable })}
+          <div class="field-grid two">
+            <label class="field">
+              <span>제목</span>
+              <input id="wikiDetailTitle" value="${escAttr(doc.title || '')}" ${editable ? '' : 'readonly'} />
+            </label>
+            <label class="field">
+              <span>태그</span>
+              <input id="wikiDetailTags" value="${escAttr(Array.isArray(doc.tags) ? doc.tags.join(', ') : '')}" ${editable ? '' : 'readonly'} />
+            </label>
+          </div>
+          <label class="field">
+            <span>요약</span>
+            <input id="wikiDetailSummary" value="${escAttr(doc.summary || '')}" ${editable ? '' : 'readonly'} />
+          </label>
+          <label class="field knowledge-body-field knowledge-flex-field">
+            <span>${raw ? '원본 본문' : 'Markdown 본문'}</span>
+            <textarea id="wikiDetailBody" ${editable ? '' : 'readonly'}>${esc(doc.body_markdown || '')}</textarea>
+          </label>
+          ${renderWikiDocRelations(doc)}
+        </div>
+        <div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
+          ${editable ? `<button type="button" data-wiki-save-doc="${escAttr(doc.path)}">저장</button>` : ''}
+          ${raw ? `<button type="button" data-wiki-materialize="${escAttr(doc.path)}">Draft 생성</button>` : ''}
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderWikiDocRelations(doc) {
+  const links = Array.isArray(doc?.links) && doc.links.length
+    ? doc.links.map((link) => ({ target: link.target_path, label: link.link_text }))
+    : wikiExtractLinks(doc?.body_markdown || '');
+  const backlinks = Array.isArray(doc?.backlinks) && doc.backlinks.length
+    ? doc.backlinks.map((link) => ({ path: link.from_path || link.from_doc_id, title: link.from_title || link.from_path || link.from_doc_id }))
+    : wikiDocs().filter((row) =>
+      wikiExtractLinks(row.body_markdown || '').some((link) => link.target === doc.path)
+    );
+  if (!links.length && !backlinks.length) return '';
+  return `
+    <details class="knowledge-advanced-details-panel" open>
+      <summary>링크와 백링크</summary>
+      <div class="knowledge-advanced-grid">
+        <article class="knowledge-advanced-fact">
+          <span>Outlinks</span>
+          <strong>${esc(String(links.length))}</strong>
+        </article>
+        <article class="knowledge-advanced-fact">
+          <span>Backlinks</span>
+          <strong>${esc(String(backlinks.length))}</strong>
+        </article>
+      </div>
+      <div class="toolbar wrap">
+        ${links.map((link) => `<span class="pill subtle">[[${esc(link.target)}]]</span>`).join('')}
+        ${backlinks.map((row) => `<span class="pill subtle">from ${esc(row.path)}</span>`).join('')}
+      </div>
+    </details>
+  `;
+}
+
+function renderWikiDraftSidebar() {
+  const drafts = filteredWikiDrafts();
+  return `
+    <div class="knowledge-column-stack knowledge-library-stack">
+      <section class="knowledge-rail-panel knowledge-library-panel">
+        <div class="panel-head compact knowledge-section-head">
+          <div>
+            <p class="eyebrow">DRAFTS</p>
+            <h3>Draft / Diff / Approve</h3>
+          </div>
+          <span class="pill subtle">${esc(`${drafts.length}개`)}</span>
+        </div>
+        <label class="field knowledge-search-field">
+          <span>Draft 검색</span>
+          <input id="wikiDraftSearch" value="${escAttr(state.wikiDraftSearch)}" placeholder="summary, status 검색" />
+        </label>
+      </section>
+      <section class="knowledge-collection knowledge-list-section">
+        <div class="knowledge-record-list">
+          ${
+            drafts.length
+              ? drafts.map((row) =>
+                  renderKnowledgeRecordRow({
+                    active: String(row.id || '') === String(state.wikiSelectedDraftId || ''),
+                    targetAttrName: 'data-wiki-select-draft',
+                    targetAttrValue: row.id,
+                    kicker: String(row.draft_type || 'draft').toUpperCase(),
+                    title: row.summary || row.id,
+                    sub: row.id,
+                    meta: `${row.status || 'draft'} · changes ${row.change_count || 0} · ${safeDateLabel(row.updated_at)}`,
+                    badges: row.status === 'draft' ? [{ label: 'pending', tone: 'warning' }] : [{ label: row.status || '', tone: 'good' }]
+                  })
+                ).join('')
+              : '<p class="empty-note">draft가 없습니다. Raw Source에서 Draft 생성을 실행하세요.</p>'
+          }
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderWikiDraftDetail(draft) {
+  if (!draft) {
+    return `
+      <div class="knowledge-empty-state">
+        <p class="eyebrow">DRAFTS</p>
+        <h2>검토할 draft가 없습니다</h2>
+        <p class="panel-copy">Raw Source를 선택하고 Draft 생성을 실행하면 diff가 여기에 표시됩니다.</p>
+      </div>
+    `;
+  }
+  const changes = Array.isArray(draft.changes) ? draft.changes : [];
+  return `
+    <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card">
+      <div class="knowledge-detail-frame">
+        <div class="knowledge-detail-scroll">
+          <div class="knowledge-detail-topbar">
+            ${renderKnowledgeMobileBackButton()}
+            <span class="pill subtle">${esc(draft.status || 'draft')}</span>
+            <span class="pill subtle">${esc(draft.id || '')}</span>
+          </div>
+          <div class="knowledge-editor-head">
+            <div>
+              <p class="eyebrow">DRAFT SET</p>
+              <h2>${esc(draft.summary || draft.id)}</h2>
+              <p class="panel-copy knowledge-editor-copy">${esc(`${draft.draft_type || 'draft'} · ${changes.length} change(s)`)}</p>
+            </div>
+          </div>
+          ${
+            changes.length
+              ? changes.map((change) => `
+                  <section class="knowledge-analysis-highlight">
+                    <div class="knowledge-analysis-head">
+                      <div>
+                        <p class="eyebrow">${esc(change.change_type || 'change')}</p>
+                        <h3>${esc(change.target_path || '')}</h3>
+                      </div>
+                      <label class="pill subtle">
+                        <input type="checkbox" class="wiki-draft-change-checkbox" value="${escAttr(change.id || '')}" ${change.status === 'pending' ? 'checked' : ''} />
+                        ${esc(change.status || 'pending')}
+                      </label>
+                    </div>
+                    <p class="panel-copy knowledge-analysis-copy">${esc(change.draft_summary || '')}</p>
+                    <pre class="knowledge-code-block">${esc(change.diff_markdown || 'No diff.')}</pre>
+                  </section>
+                `).join('')
+              : '<p class="empty-note">이 draft에는 변경 항목이 없습니다.</p>'
+          }
+        </div>
+        <div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
+          ${
+            draft.status === 'draft'
+              ? `<button type="button" data-wiki-approve-selected-draft="${escAttr(draft.id)}">선택 Approve</button>
+                 <button type="button" class="secondary" data-wiki-approve-draft="${escAttr(draft.id)}">전체 Approve</button>
+                 <button type="button" class="secondary" data-wiki-reject-draft="${escAttr(draft.id)}">Reject</button>`
+              : ''
+          }
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderWikiQueryPanel() {
+  const queryResult = state.wikiQueryResult;
+  const citations = Array.isArray(queryResult?.citations) ? queryResult.citations : [];
+  return `
+    <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card">
+      <div class="knowledge-detail-frame">
+        <div class="knowledge-detail-scroll">
+          <div class="knowledge-editor-head">
+            <div>
+              <p class="eyebrow">QUERY</p>
+              <h2>Wiki 질의</h2>
+            </div>
+          </div>
+          <section class="knowledge-analysis-highlight">
+            <div class="knowledge-analysis-head">
+              <div>
+                <p class="eyebrow">ANSWER</p>
+                <h3>질문</h3>
+              </div>
+            </div>
+            <label class="field">
+              <span>Query</span>
+              <input id="wikiQuestion" value="${escAttr(state.wikiQuestion)}" placeholder="질문 입력" />
+            </label>
+            <div class="toolbar wrap">
+              <button type="button" data-wiki-run-query="answer">답변 생성</button>
+              <button type="button" class="secondary" data-wiki-run-query="draft">Draft로 저장</button>
+            </div>
+            ${queryResult ? `<pre class="knowledge-code-block">${esc(queryResult.answer || '')}</pre>` : ''}
+            ${
+              citations.length
+                ? `<div class="knowledge-record-list wiki-citation-list">${citations.map((citation) => `
+                    <article class="knowledge-record compact">
+                      <button type="button" class="knowledge-record-main" data-wiki-select-doc="${escAttr(citation.path || '')}">
+                        <span class="knowledge-record-indicator" aria-hidden="true"></span>
+                        <span class="knowledge-record-copy">
+                          <span class="knowledge-record-kicker">${esc(citation.layer || citation.type || 'source')}</span>
+                          <strong class="knowledge-record-title">${esc(citation.title || citation.path || '')}</strong>
+                          <span class="knowledge-record-meta">${esc(citation.path || '')}</span>
+                        </span>
+                      </button>
+                    </article>
+                  `).join('')}</div>`
+                : ''
+            }
+          </section>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderWikiLintPanel() {
+  const findings = Array.isArray(state.wikiLintFindings) ? state.wikiLintFindings : [];
+  return `
+    <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card">
+      <div class="knowledge-detail-frame">
+        <div class="knowledge-detail-scroll">
+          <div class="knowledge-editor-head">
+            <div>
+              <p class="eyebrow">LINT</p>
+              <h2>상태 점검</h2>
+            </div>
+          </div>
+          ${renderWikiStatsStrip()}
+          <section class="knowledge-analysis-highlight">
+            <div class="knowledge-analysis-head">
+              <div>
+                <p class="eyebrow">FINDINGS</p>
+                <h3>Wiki lint</h3>
+              </div>
+              <button type="button" class="secondary slim-btn" data-wiki-run-lint="detail">검증 실행</button>
+            </div>
+            ${
+              findings.length
+                ? `<div class="knowledge-record-list">${findings.map((finding) => `
+                    <article class="knowledge-record compact">
+                      <div class="knowledge-record-main">
+                        <span class="knowledge-record-indicator ${escAttr(finding.severity === 'warning' ? 'warning' : '')}" aria-hidden="true"></span>
+                        <span class="knowledge-record-copy">
+                          <span class="knowledge-record-kicker">${esc(finding.finding_type || '')}</span>
+                          <strong class="knowledge-record-title">${esc(finding.message || '')}</strong>
+                          <span class="knowledge-record-meta">${esc([finding.target_path, finding.claim_id, finding.evidence_id].filter(Boolean).join(' · '))}</span>
+                        </span>
+                      </div>
+                    </article>
+                  `).join('')}</div>`
+                : '<p class="empty-note">열린 finding이 없습니다. 검증을 실행하면 결과가 표시됩니다.</p>'
+            }
+          </section>
+        </div>
+      </div>
+    </article>
+  `;
+}
+
+function renderWikiKnowledgeWorkbench(sidebar, detail) {
+  if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) {
+    state.knowledgeTab = 'raw';
+  }
+
+  const tabSwitch = document.querySelector('.knowledge-tab-switch');
+  if (tabSwitch) {
+    tabSwitch.innerHTML = renderWikiTabSwitch();
   }
 
   document.querySelectorAll('[data-knowledge-tab]').forEach((button) => {
@@ -4468,644 +4536,107 @@ function renderKnowledgeWorkbench() {
     button.classList.toggle('secondary', !active);
   });
 
-  if (state.knowledgeTab === 'docs') {
-    const docs = filteredDocSources();
-    const selected = selectedDocSource();
-    const totalDocs = Array.isArray(state.docSources) ? state.docSources.length : 0;
-    const docLibraryCopy = state.knowledgeDocSearch.trim()
-      ? `검색 결과 ${formatNumber(docs.length)}개 / 전체 ${formatNumber(totalDocs)}개`
-      : `전체 ${formatNumber(totalDocs)}개 문서를 한곳에서 관리합니다.`;
+  if (state.knowledgeTab === 'raw') {
+    const rows = filteredWikiRawDocs();
+    const selected = selectedWikiDocForTab('raw');
+    sidebar.innerHTML = `
+      <div class="knowledge-column-stack knowledge-library-stack">
+        ${renderWikiRawComposer()}
+        <section class="knowledge-rail-panel knowledge-library-panel">
+          <div class="panel-head compact knowledge-section-head">
+            <div>
+              <p class="eyebrow">RAW LIBRARY</p>
+              <h3>원본 목록</h3>
+            </div>
+            <span class="pill subtle">${esc(`${rows.length}개`)}</span>
+          </div>
+          <label class="field knowledge-search-field">
+            <span>Raw 검색</span>
+            <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearch)}" placeholder="제목, 경로, 내용 검색" />
+          </label>
+        </section>
+        <section class="knowledge-collection knowledge-list-section">
+          <div class="knowledge-record-list">${renderWikiDocList(rows, 'raw source가 없습니다.')}</div>
+        </section>
+      </div>
+    `;
+    detail.innerHTML = renderWikiDocDetail(selected, { editable: false });
+  } else if (state.knowledgeTab === 'wiki') {
+    const rows = filteredWikiPages();
+    const selected = selectedWikiDocForTab('wiki');
     sidebar.innerHTML = `
       <div class="knowledge-column-stack knowledge-library-stack">
         <section class="knowledge-rail-panel knowledge-library-panel">
           <div class="panel-head compact knowledge-section-head">
             <div>
-              <p class="eyebrow">DOCUMENTS</p>
-              <h3>문서 라이브러리</h3>
+              <p class="eyebrow">WIKI LIBRARY</p>
+              <h3>Wiki Pages</h3>
             </div>
-            <span class="pill subtle">${esc(`${docs.length}개`)}</span>
+            <span class="pill subtle">${esc(`${rows.length}개`)}</span>
           </div>
-          <p class="panel-copy knowledge-section-copy">${esc(docLibraryCopy)}</p>
           <label class="field knowledge-search-field">
-            <span>문서 검색</span>
-            <input id="knowledgeDocSearch" placeholder="제목, 원본 위치, 태그 검색" value="${escAttr(state.knowledgeDocSearch)}" />
+            <span>Wiki 검색</span>
+            <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearch)}" placeholder="제목, 경로, 내용 검색" />
           </label>
         </section>
-
         <section class="knowledge-collection knowledge-list-section">
-          <div class="panel-head compact knowledge-section-head">
-            <div>
-              <p class="eyebrow">LIBRARY</p>
-              <h3>저장된 문서</h3>
-            </div>
-            <span class="pill subtle">${esc(`${docs.length}/${totalDocs}`)}</span>
-          </div>
-          <div class="knowledge-record-list">
-            ${
-              docs.length
-                ? docs
-                    .map((row) =>
-                      renderKnowledgeRecordRow({
-                        active: String(row.source_uri || '') === String(state.selectedDocSourceUri || ''),
-                        targetAttrName: 'data-doc-source-uri',
-                        targetAttrValue: row.source_uri,
-                        kicker: docSourceTypeLabel(row.source_type),
-                        title: row.title || row.source_uri,
-                        sub: userFacingDocSourceUri(row.source_uri) || '직접 입력 문서',
-                        meta: safeDateLabel(row.updated_at) || '업데이트 시각 없음',
-                        preview: row.preview_text || '',
-                        badges: row.reindex_required ? [{ label: '재색인 필요', tone: 'warning' }] : [],
-                        indicatorTone: row.reindex_required ? 'warning' : ''
-                      })
-                    )
-                    .join('')
-                : `<p class="empty-note">${state.knowledgeDocSearch.trim() ? '검색 결과가 없습니다.' : '문서가 아직 없습니다.'}</p>`
-            }
-          </div>
+          <div class="knowledge-record-list">${renderWikiDocList(rows, 'wiki page가 없습니다.')}</div>
         </section>
       </div>
     `;
-
-    detail.innerHTML = selected
-      ? `
-          <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card">
-            <div class="knowledge-detail-frame">
-              <div class="knowledge-detail-scroll">
-                <div class="knowledge-detail-topbar">
-                  ${renderKnowledgeMobileBackButton()}
-                  <span class="pill subtle">${esc(docSourceTypeLabel(selected.source_type))}</span>
-                </div>
-                <div class="knowledge-editor-head">
-                  <div>
-                    <p class="eyebrow">DOCUMENT DETAIL</p>
-                    <h2>${esc(selected.title || selected.source_uri)}</h2>
-                    <p class="panel-copy knowledge-editor-copy">${esc(
-                      selected.content_editable
-                        ? '텍스트 문서는 제목, 태그, 본문을 바로 수정할 수 있습니다.'
-                        : '파일과 URL 문서는 제목과 태그를 수정하고, 필요하면 원본에서 다시 수집합니다.'
-                    )}</p>
-                  </div>
-                </div>
-                <div class="knowledge-detail-meta-row">
-                  <span class="knowledge-meta-pill">${esc(docSourceTypeLabel(selected.source_type))}</span>
-                  <span class="knowledge-meta-pill">${esc(safeDateLabel(selected.updated_at) || '업데이트 시각 없음')}</span>
-                  <span class="knowledge-meta-pill">${esc(userFacingDocSourceUri(selected.source_uri) || '직접 입력 문서')}</span>
-                </div>
-                ${
-                  selected.reindex_required
-                    ? `
-                      <span class="notice warning">현재 검색 설정과 문서 인덱스가 다릅니다. ${esc(selected.index_stale_reason || '재색인이 필요합니다.')}</span>
-                    `
-                    : ''
-                }
-                <section class="knowledge-analysis-highlight">
-                  <div class="knowledge-analysis-head">
-                    <div>
-                      <p class="eyebrow">AUTO ANALYSIS</p>
-                      <h3>자동 정리 결과</h3>
-                    </div>
-                    <button type="button" class="secondary slim-btn" data-doc-analysis-run="selected">다시 정리</button>
-                  </div>
-                  ${
-                    selected.analysis_summary
-                      ? `
-                        <p class="panel-copy knowledge-analysis-copy">${esc(selected.analysis_summary)}</p>
-                        <div class="field-grid two">
-                          <label class="field knowledge-inline-tags">
-                            <span>분석 태그</span>
-                            <div class="toolbar wrap">${renderValuePills(selected.analysis_tags || [])}</div>
-                          </label>
-                          <label class="field knowledge-inline-tags">
-                            <span>주제</span>
-                            <div class="toolbar wrap">${renderValuePills(selected.analysis_topics || [])}</div>
-                          </label>
-                        </div>
-                      `
-                      : `
-                        <p class="empty-note">이 문서에는 아직 자동 정리 결과가 없습니다.</p>
-                      `
-                  }
-                </section>
-                <div class="field-grid two">
-                  <label class="field">
-                    <span>문서 제목</span>
-                    <input id="docDetailTitle" value="${escAttr(selected.title)}" />
-                  </label>
-                  ${renderChipInputField({
-                    id: 'docDetailTags',
-                    label: '태그',
-                    value: selected.tags || [],
-                    placeholder: '태그 없음',
-                    editorPlaceholder: '태그 입력 후 Enter',
-                    kind: 'tag'
-                  })}
-                </div>
-                <label class="field knowledge-body-field knowledge-flex-field">
-                  <span>${selected.content_editable ? '문서 본문' : '문서 미리보기'}</span>
-                  <textarea id="docDetailContent" ${selected.content_editable ? '' : 'readonly'}>${esc(selected.content || '')}</textarea>
-                </label>
-                <details class="knowledge-advanced-details-panel">
-                  <summary>고급 정보 보기</summary>
-                  <div class="knowledge-advanced-grid">
-                    <article class="knowledge-advanced-fact">
-                      <span>원본</span>
-                      <strong>${esc(userFacingDocSourceUri(selected.source_uri) || '직접 입력 문서')}</strong>
-                    </article>
-                    <article class="knowledge-advanced-fact">
-                      <span>색인 조각</span>
-                      <strong>${esc(`상위 ${selected.parent_chunks || 0}개 · 세부 ${selected.child_chunks || 0}개`)}</strong>
-                    </article>
-                  </div>
-                </details>
-              </div>
-              <div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
-                <button type="button" data-doc-save="${escAttr(selected.source_uri)}">저장</button>
-                ${
-                  selected.reindex_required
-                    ? `<button type="button" class="secondary" data-doc-reindex="${escAttr(selected.source_uri)}">현재 설정으로 재색인</button>`
-                    : ''
-                }
-                ${
-                  selected.refresh_supported
-                    ? `<button type="button" class="secondary" data-doc-refresh="${escAttr(selected.source_uri)}">원본에서 다시 수집</button>`
-                    : ''
-                }
-                <button type="button" class="danger" data-doc-delete="${escAttr(selected.source_uri)}">삭제</button>
-              </div>
-            </div>
-          </article>
-        `
-      : `
-          <div class="knowledge-empty-state">
-            <p class="eyebrow">DOCUMENT DETAIL</p>
-            <h2>문서를 선택하세요</h2>
-            <p class="panel-copy">왼쪽 라이브러리에서 문서를 고르면 여기서 바로 수정하거나 삭제할 수 있습니다.</p>
-            <div class="toolbar wrap">
-              <button type="button" data-knowledge-open-modal="docs">문서 추가</button>
-            </div>
-          </div>
-        `;
-    const stageBody = document.querySelector('.knowledge-stage-body');
-    if (stageBody) {
-      stageBody.dataset.mobilePane = currentKnowledgeMobilePane(Boolean(selected));
-    }
-    return;
-  }
-
-  const manualEntries = filteredManualCodeEntries();
-  const repos = filteredIndexedRepos();
-  const selectedManual = selectedManualCodeEntry();
-  const selectedRepo = selectedIndexedRepo();
-  const showManualDetail = state.selectedCodeKind !== 'repo' && selectedManual;
-  const showRepoDetail = state.selectedCodeKind === 'repo' && selectedRepo;
-  const totalManualEntries = Array.isArray(state.manualCodeEntries) ? state.manualCodeEntries.length : 0;
-  const totalRepos = Array.isArray(state.indexedRepos) ? state.indexedRepos.length : 0;
-  const codeItems = [
-    ...manualEntries.map((row) => ({
-      key: `manual:${row.entry_id}`,
-      active:
-        state.selectedCodeKind !== 'repo' &&
-        String(row.entry_id || '') === String(state.selectedManualCodeEntryId || ''),
-      kicker: codeLanguageDisplayLabel(row.language || 'text'),
-      title: row.path,
-      meta: safeDateLabel(row.updated_at) || '업데이트 시각 없음',
-      preview: row.preview_text || '',
-      badges: row.reindex_required ? [{ label: '재색인 필요', tone: 'warning' }] : [],
-      indicatorTone: row.reindex_required ? 'warning' : ''
-    })),
-    ...repos.map((row) => ({
-      key: `repo:${row.repo_root}`,
-      active:
-        state.selectedCodeKind === 'repo' &&
-        String(row.repo_root || '') === String(state.selectedRepoRoot || ''),
-      kicker: '레포 인덱스',
-      title: row.repo_root,
-      meta: `${knowledgeFileCountLabel(row.file_count || 0)} · ${safeDateLabel(row.updated_at)}`,
-      preview: (row.sample_files || []).join(', ') || '샘플 파일 없음',
-      badges: row.reindex_required ? [{ label: '재색인 필요', tone: 'warning' }] : [],
-      indicatorTone: row.reindex_required ? 'warning' : ''
-    }))
-  ].sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'ko'));
-  const codeLibraryCopy = state.knowledgeCodeSearch.trim()
-    ? `검색 결과 ${formatNumber(codeItems.length)}개 / 전체 ${formatNumber(totalManualEntries + totalRepos)}개`
-    : `수동 코드 ${formatNumber(totalManualEntries)}개 · 레포 인덱스 ${formatNumber(totalRepos)}개`;
-
-  sidebar.innerHTML = `
-    <div class="knowledge-column-stack knowledge-library-stack">
-      <section class="knowledge-rail-panel knowledge-library-panel">
-        <div class="panel-head compact knowledge-section-head">
-          <div>
-            <p class="eyebrow">CODE</p>
-            <h3>코드 라이브러리</h3>
-          </div>
-          <span class="pill subtle">${esc(`${codeItems.length}개`)}</span>
-        </div>
-        <p class="panel-copy knowledge-section-copy">${esc(codeLibraryCopy)}</p>
-        <label class="field knowledge-search-field">
-          <span>코드 검색</span>
-          <input id="knowledgeCodeSearch" placeholder="파일 경로, 심볼, 레포 검색" value="${escAttr(state.knowledgeCodeSearch)}" />
-        </label>
-      </section>
-
-      <section class="knowledge-collection knowledge-list-section">
-        <div class="panel-head compact knowledge-section-head">
-          <div>
-            <p class="eyebrow">LIBRARY</p>
-            <h3>저장된 코드 항목</h3>
-          </div>
-          <span class="pill subtle">${esc(`${codeItems.length}/${totalManualEntries + totalRepos}`)}</span>
-        </div>
-        <div class="knowledge-record-list">
-          ${
-            codeItems.length
-              ? codeItems
-                .map((row) =>
-                  renderKnowledgeRecordRow({
-                    active: row.active,
-                    targetAttrName: 'data-code-library-key',
-                    targetAttrValue: row.key,
-                    kicker: row.kicker,
-                    title: row.title,
-                    meta: row.meta,
-                    preview: row.preview,
-                    badges: row.badges,
-                    indicatorTone: row.indicatorTone
-                  })
-                )
-                .join('')
-              : `<p class="empty-note">${state.knowledgeCodeSearch.trim() ? '검색 결과가 없습니다.' : '저장된 코드가 없습니다.'}</p>`
-          }
-        </div>
-      </section>
-    </div>
-  `;
-
-  if (showManualDetail) {
-    detail.innerHTML = `
-      <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card">
-        <div class="knowledge-detail-frame">
-          <div class="knowledge-detail-scroll">
-            <div class="knowledge-detail-topbar">
-              ${renderKnowledgeMobileBackButton()}
-              <span class="pill subtle">${esc(codeLanguageDisplayLabel(showManualDetail.language || 'text'))}</span>
-            </div>
-            <div class="knowledge-editor-head">
-              <div>
-                <p class="eyebrow">MANUAL CODE</p>
-                <h2>${esc(showManualDetail.path || '수동 코드 편집')}</h2>
-                <p class="panel-copy knowledge-editor-copy">직접 저장한 스니펫을 수정하면 코드 KB에 즉시 반영됩니다.</p>
-              </div>
-            </div>
-            <div class="knowledge-detail-meta-row">
-              <span class="knowledge-meta-pill">${esc(codeLanguageDisplayLabel(showManualDetail.language || 'text'))}</span>
-              <span class="knowledge-meta-pill">${esc(safeDateLabel(showManualDetail.updated_at) || '업데이트 시각 없음')}</span>
-              <span class="knowledge-meta-pill">${esc(showManualDetail.path || 'path 없음')}</span>
-            </div>
-            ${
-              showManualDetail.reindex_required
-                ? `
-                  <span class="notice warning">현재 검색 설정과 코드 인덱스가 다릅니다. ${esc(showManualDetail.index_stale_reason || '재색인이 필요합니다.')}</span>
-                `
-                : ''
-            }
-            <div class="field-grid two">
-              <label class="field">
-                <span>파일 경로</span>
-                <input id="codeDetailPath" value="${escAttr(showManualDetail.path)}" />
-              </label>
-              ${renderCodeLanguageSelect('codeDetailLanguage', showManualDetail.language)}
-              ${renderChipInputField({
-                id: 'codeDetailSymbols',
-                label: '심볼 키워드',
-                value: showManualDetail.symbols,
-                placeholder: '심볼 없음',
-                editorPlaceholder: '심볼 입력 후 Enter',
-                className: 'two-col',
-                kind: 'symbol'
-              })}
-            </div>
-            <label class="field knowledge-body-field knowledge-flex-field">
-              <span>코드 스니펫</span>
-              <textarea id="codeDetailSnippet">${esc(showManualDetail.snippet)}</textarea>
-            </label>
-            <details class="knowledge-advanced-details-panel">
-              <summary>고급 정보 보기</summary>
-              <div class="knowledge-advanced-grid">
-                <article class="knowledge-advanced-fact">
-                  <span>라인 범위</span>
-                  <strong>${esc(`${showManualDetail.start_line}-${showManualDetail.end_line}`)}</strong>
-                </article>
-                <article class="knowledge-advanced-fact">
-                  <span>심볼 수</span>
-                  <strong>${esc(String(parseDelimitedValues(showManualDetail.symbols, 48).length))}</strong>
-                </article>
-              </div>
-            </details>
-          </div>
-          <div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
-            <button type="button" data-code-save="${escAttr(showManualDetail.entry_id)}">저장</button>
-            ${
-              showManualDetail.reindex_required
-                ? `<button type="button" class="secondary" data-code-reindex="${escAttr(showManualDetail.entry_id)}">현재 설정으로 재색인</button>`
-                : ''
-            }
-            <button type="button" class="danger" data-code-delete="${escAttr(showManualDetail.entry_id)}">삭제</button>
-          </div>
-        </div>
-      </article>
-    `;
-  } else if (showRepoDetail) {
-    detail.innerHTML = `
-      <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card">
-        <div class="knowledge-detail-frame">
-          <div class="knowledge-detail-scroll">
-            <div class="knowledge-detail-topbar">
-              ${renderKnowledgeMobileBackButton()}
-              <span class="pill subtle">${esc(knowledgeFileCountLabel(showRepoDetail.file_count || 0))}</span>
-            </div>
-            <div class="knowledge-editor-head">
-              <div>
-                <p class="eyebrow">REPOSITORY</p>
-                <h2>${esc(showRepoDetail.repo_root)}</h2>
-                <p class="panel-copy knowledge-editor-copy">레포 인덱스는 조각을 직접 수정하지 않고, 다시 인덱싱하거나 제거하는 방식으로 관리합니다.</p>
-              </div>
-            </div>
-            <div class="knowledge-detail-meta-row">
-              <span class="knowledge-meta-pill">${esc(knowledgeFileCountLabel(showRepoDetail.file_count || 0))}</span>
-              <span class="knowledge-meta-pill">${esc(safeDateLabel(showRepoDetail.updated_at) || '업데이트 시각 없음')}</span>
-              <span class="knowledge-meta-pill">${esc(showRepoDetail.repo_root)}</span>
-            </div>
-            ${
-              showRepoDetail.reindex_required
-                ? `
-                  <span class="notice warning">현재 검색 설정과 레포 인덱스가 다릅니다. ${esc(showRepoDetail.index_stale_reason || '전체 재인덱싱이 필요합니다.')}</span>
-                `
-                : ''
-            }
-            <section class="knowledge-analysis-highlight muted">
-              <div class="knowledge-analysis-head">
-                <div>
-                  <p class="eyebrow">INDEX STATUS</p>
-                  <h3>레포 인덱스 상태</h3>
-                </div>
-              </div>
-              <p class="panel-copy knowledge-analysis-copy">${esc(
-                showRepoDetail.reindex_required
-                  ? '현재 인덱스가 설정과 어긋나 있습니다. 필요하면 빠른 인덱싱이나 전체 재인덱싱을 실행하세요.'
-                  : '현재 인덱스는 최신 상태입니다. 새 파일이 늘었거나 큰 변경이 있으면 다시 인덱싱하세요.'
-              )}</p>
-            </section>
-            <details class="knowledge-advanced-details-panel" open>
-              <summary>파일 목록 보기</summary>
-              <div class="knowledge-advanced-grid">
-                <article class="knowledge-advanced-fact">
-                  <span>레포 경로</span>
-                  <strong>${esc(showRepoDetail.repo_root)}</strong>
-                </article>
-                <article class="knowledge-advanced-fact">
-                  <span>색인 조각</span>
-                  <strong>${esc(knowledgeChunkCountLabel(showRepoDetail.chunk_count || 0))}</strong>
-                </article>
-              </div>
-              <div class="knowledge-sample-file-shell">
-                ${
-                  Array.isArray(showRepoDetail.sample_files) && showRepoDetail.sample_files.length
-                    ? showRepoDetail.sample_files.map((file) => `<span class="knowledge-sample-file">${esc(file)}</span>`).join('')
-                    : '<span class="empty-note">샘플 파일이 없습니다.</span>'
-                }
-              </div>
-            </details>
-          </div>
-          <div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
-            <button type="button" data-repo-reindex-quick="${escAttr(showRepoDetail.repo_root)}">빠른 인덱싱</button>
-            <button type="button" class="secondary" data-repo-reindex-full="${escAttr(showRepoDetail.repo_root)}">전체 재인덱싱</button>
-            <button type="button" class="danger" data-repo-delete="${escAttr(showRepoDetail.repo_root)}">인덱스 제거</button>
-          </div>
-        </div>
-      </article>
-    `;
-  } else {
-    detail.innerHTML = `
-      <div class="knowledge-empty-state">
-        <p class="eyebrow">CODE DETAIL</p>
-        <h2>코드 항목을 선택하세요</h2>
-        <p class="panel-copy">왼쪽 라이브러리에서 수동 코드나 레포 인덱스를 선택하면 여기서 관리할 수 있습니다.</p>
-        <div class="toolbar wrap">
-          <button type="button" data-knowledge-open-modal="code">코드 추가</button>
-        </div>
+    detail.innerHTML = renderWikiDocDetail(selected, { editable: false });
+  } else if (state.knowledgeTab === 'drafts') {
+    sidebar.innerHTML = renderWikiDraftSidebar();
+    detail.innerHTML = renderWikiDraftDetail(selectedWikiDraft());
+  } else if (state.knowledgeTab === 'query') {
+    sidebar.innerHTML = `
+      <div class="knowledge-column-stack knowledge-library-stack">
+        <section class="knowledge-rail-panel knowledge-library-panel">${renderWikiStatsStrip()}</section>
       </div>
     `;
+    detail.innerHTML = renderWikiQueryPanel();
+  } else if (state.knowledgeTab === 'lint') {
+    sidebar.innerHTML = `
+      <div class="knowledge-column-stack knowledge-library-stack">
+        <section class="knowledge-rail-panel knowledge-library-panel">${renderWikiStatsStrip()}</section>
+      </div>
+    `;
+    detail.innerHTML = renderWikiLintPanel();
+  } else {
+    const selected = selectedWikiDocForTab(state.knowledgeTab);
+    sidebar.innerHTML = `
+      <div class="knowledge-column-stack knowledge-library-stack">
+        <section class="knowledge-rail-panel knowledge-library-panel">
+          <div class="panel-head compact knowledge-section-head">
+            <div>
+              <p class="eyebrow">${esc(String(state.knowledgeTab || '').toUpperCase())}</p>
+              <h3>${esc(selected?.title || selected?.path || 'System Page')}</h3>
+            </div>
+          </div>
+          ${renderWikiStatsStrip()}
+        </section>
+      </div>
+    `;
+    detail.innerHTML = renderWikiDocDetail(selected, { editable: state.knowledgeTab === 'schema' });
   }
 
-  const hasCodeSelection = Boolean(showManualDetail || showRepoDetail);
   const stageBody = document.querySelector('.knowledge-stage-body');
   if (stageBody) {
-    stageBody.dataset.mobilePane = currentKnowledgeMobilePane(hasCodeSelection);
+    const panelTabs = new Set(['query', 'lint']);
+    stageBody.dataset.mobilePane = currentKnowledgeMobilePane(
+      panelTabs.has(state.knowledgeTab) || Boolean(selectedWikiDocForTab(state.knowledgeTab) || selectedWikiDraft())
+    );
   }
 }
 
-function renderKnowledgeModal() {
-  const host = document.getElementById('knowledgeModalHost');
-  if (!host) return;
-
-  if (!state.knowledgeModalOpen) {
-    host.innerHTML = '';
-    return;
+function renderKnowledgeWorkbench() {
+  const sidebar = document.getElementById('knowledgeSidebar');
+  const detail = document.getElementById('knowledgeDetail');
+  if (!sidebar || !detail) return;
+  if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) {
+    state.knowledgeTab = 'raw';
   }
-
-  if (state.knowledgeModalKind === 'docs') {
-    const ingestJob = activeDocIngestJob();
-    const busy = Boolean(ingestJob);
-    const disabledAttr = busy ? 'disabled' : '';
-    host.innerHTML = `
-      <div class="knowledge-modal-backdrop">
-        <section class="knowledge-modal-card" role="dialog" aria-modal="true" aria-label="문서 추가">
-          <div class="panel-head">
-            <div>
-              <p class="eyebrow">ADD DOCUMENT</p>
-              <h2>문서 추가</h2>
-              <p class="panel-copy">기본 화면은 목록만 유지하고, 문서 추가는 이 팝업에서 처리합니다.</p>
-            </div>
-            <button type="button" class="secondary slim-btn" data-knowledge-close-modal="button">닫기</button>
-          </div>
-          <div class="segmented-control compact">
-            <button type="button" class="secondary" data-doc-compose-mode="text" ${disabledAttr}>직접 입력</button>
-            <button type="button" class="secondary" data-doc-compose-mode="file" ${disabledAttr}>파일</button>
-            <button type="button" class="secondary" data-doc-compose-mode="url" ${disabledAttr}>URL</button>
-          </div>
-          <div class="knowledge-modal-body">
-            ${busy ? renderDocIngestActivityCard(ingestJob) : ''}
-            ${
-              state.docComposerMode === 'text'
-                ? `
-                  <div class="stack">
-                    <div class="field-grid two">
-                      <label class="field">
-                        <span>문서 제목</span>
-                        <input id="docCreateTitle" placeholder="예: 팀 운영 가이드" ${disabledAttr} />
-                      </label>
-                      ${renderChipInputField({
-                        id: 'docCreateTags',
-                        label: '태그',
-                        value: '',
-                        placeholder: '태그 없음',
-                        editorPlaceholder: '예: ops',
-                        kind: 'tag',
-                        disabled: busy
-                      })}
-                    </div>
-                    <label class="field knowledge-body-field knowledge-modal-editor-field">
-                      <span>텍스트 / Markdown</span>
-                      <textarea id="docCreateText" placeholder="붙여넣은 문서를 바로 저장합니다." ${disabledAttr}></textarea>
-                    </label>
-                    <div class="toolbar wrap">
-                      <button type="button" data-doc-create="text" ${disabledAttr}>문서 저장</button>
-                      <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
-                    </div>
-                  </div>
-                `
-                : state.docComposerMode === 'file'
-                  ? `
-                    <div class="stack">
-                      <div class="field-grid two">
-                        <label class="field two-col">
-                          <span>파일 경로</span>
-                          <input id="docCreateFilePath" value="./README.md" ${disabledAttr} />
-                        </label>
-                        <label class="field">
-                          <span>표시 제목</span>
-                          <input id="docCreateFileTitle" placeholder="비워두면 파일명 사용" ${disabledAttr} />
-                        </label>
-                        ${renderChipInputField({
-                          id: 'docCreateFileTags',
-                          label: '태그',
-                          value: '',
-                          placeholder: '태그 없음',
-                          editorPlaceholder: '예: onboarding',
-                          kind: 'tag',
-                          disabled: busy
-                        })}
-                      </div>
-                      <div class="toolbar wrap">
-                        <button type="button" data-doc-create="file" ${disabledAttr}>파일 수집</button>
-                        <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
-                      </div>
-                    </div>
-                  `
-                  : `
-                    <div class="stack">
-                      <div class="field-grid two">
-                        <label class="field two-col">
-                          <span>URL</span>
-                          <input id="docCreateUrl" value="https://example.com/robots.txt" ${disabledAttr} />
-                        </label>
-                        <label class="field">
-                          <span>표시 제목</span>
-                          <input id="docCreateUrlTitle" placeholder="비워두면 URL 사용" ${disabledAttr} />
-                        </label>
-                        ${renderChipInputField({
-                          id: 'docCreateUrlTags',
-                          label: '태그',
-                          value: '',
-                          placeholder: '태그 없음',
-                          editorPlaceholder: '예: faq',
-                          kind: 'tag',
-                          disabled: busy
-                        })}
-                      </div>
-                      <div class="toolbar wrap">
-                        <button type="button" data-doc-create="url" ${disabledAttr}>URL 수집</button>
-                        <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
-                      </div>
-                    </div>
-                  `
-            }
-          </div>
-        </section>
-      </div>
-    `;
-    document.querySelectorAll('[data-doc-compose-mode]').forEach((button) => {
-      const active = button.dataset.docComposeMode === state.docComposerMode;
-      button.classList.toggle('active', active);
-      button.classList.toggle('secondary', !active);
-    });
-    return;
-  }
-
-  const codeIndexJob = activeCodeIndexJob();
-  const codeIndexBusy = Boolean(codeIndexJob);
-  const codeDisabledAttr = codeIndexBusy ? 'disabled' : '';
-  host.innerHTML = `
-    <div class="knowledge-modal-backdrop">
-      <section class="knowledge-modal-card" role="dialog" aria-modal="true" aria-label="코드 추가">
-          <div class="panel-head">
-          <div>
-            <p class="eyebrow">ADD CODE</p>
-            <h2>코드 추가</h2>
-            <p class="panel-copy">수동 코드 조각을 저장하거나 레포 인덱싱을 시작할 수 있습니다.</p>
-          </div>
-          <button type="button" class="secondary slim-btn" data-knowledge-close-modal="button">닫기</button>
-        </div>
-        <div class="segmented-control compact">
-          <button type="button" class="secondary" data-code-compose-mode="manual">직접 입력</button>
-          <button type="button" class="secondary" data-code-compose-mode="repo" ${codeDisabledAttr}>레포</button>
-        </div>
-        <div class="knowledge-modal-body">
-          ${codeIndexBusy ? renderCodeIndexActivityCard(codeIndexJob) : ''}
-          ${
-            state.codeComposerMode === 'manual'
-              ? `
-                <div class="stack">
-                  <div class="field-grid two">
-                    <label class="field">
-                      <span>파일 경로</span>
-                      <input id="codeCreatePath" value="src/provider.js" />
-                    </label>
-                    ${renderCodeLanguageSelect('codeCreateLanguage', 'javascript')}
-                    ${renderChipInputField({
-                      id: 'codeCreateSymbols',
-                      label: '심볼 키워드',
-                      value: 'provider key read',
-                      placeholder: '심볼 없음',
-                      editorPlaceholder: '예: provider',
-                      className: 'two-col',
-                      kind: 'symbol',
-                      disabled: codeIndexBusy
-                    })}
-                  </div>
-                  <label class="field knowledge-body-field knowledge-modal-editor-field">
-                    <span>코드 스니펫</span>
-                    <textarea id="codeCreateSnippet" placeholder="정확히 넣고 싶은 코드를 직접 저장합니다."></textarea>
-                  </label>
-                  <div class="toolbar wrap">
-                    <button type="button" data-code-create="manual">코드 저장</button>
-                    <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
-                  </div>
-                </div>
-              `
-              : `
-                <div class="stack">
-                  <label class="field">
-                    <span>레포 루트</span>
-                    <input id="repoCreateRoot" value="." ${codeDisabledAttr} />
-                  </label>
-                  <div class="toolbar wrap">
-                    <button type="button" data-code-create="repo-quick" ${codeDisabledAttr}>빠른 인덱싱</button>
-                    <button type="button" class="secondary" data-code-create="repo-full" ${codeDisabledAttr}>전체 재인덱싱</button>
-                    <button type="button" class="secondary" data-knowledge-close-modal="cancel">취소</button>
-                  </div>
-                </div>
-              `
-          }
-        </div>
-      </section>
-    </div>
-  `;
-  document.querySelectorAll('[data-code-compose-mode]').forEach((button) => {
-    const active = button.dataset.codeComposeMode === state.codeComposerMode;
-    button.classList.toggle('active', active);
-    button.classList.toggle('secondary', !active);
-  });
+  renderWikiKnowledgeWorkbench(sidebar, detail);
 }
 
 function renderOpsSummary() {
@@ -5513,6 +5044,38 @@ async function refreshBulkQueryCatalog() {
   return state.bulkQueryResults;
 }
 
+async function refreshWikiState() {
+  if (typeof window.appApi?.wikiInit !== 'function') return;
+  await window.appApi.wikiInit();
+  const [stats, docs, drafts] = await Promise.all([
+    window.appApi.wikiStats(),
+    window.appApi.wikiListDocs({ limit: 1000 }),
+    window.appApi.wikiListDrafts({ limit: 300 })
+  ]);
+  state.wikiStats = stats || null;
+  state.wikiDocs = Array.isArray(docs) ? docs : [];
+  state.wikiDrafts = Array.isArray(drafts) ? drafts : [];
+  const knownWikiPaths = new Set(state.wikiDocs.map((row) => String(row.path || '')).filter(Boolean));
+  state.wikiDocDetails = Object.fromEntries(
+    Object.entries(wikiDocDetailCache()).filter(([docPath]) => knownWikiPaths.has(docPath))
+  );
+
+  if (!wikiDocByPath(state.wikiSelectedPath)) {
+    state.wikiSelectedPath = wikiDocByPath('wiki/overview.md')?.path || state.wikiDocs[0]?.path || '';
+  }
+  await refreshSelectedWikiDocDetail();
+
+  const preferredDraftId = String(state.wikiSelectedDraftId || state.wikiDrafts[0]?.id || '').trim();
+  if (preferredDraftId && typeof window.appApi?.wikiGetDraft === 'function') {
+    const detail = await window.appApi.wikiGetDraft({ id: preferredDraftId });
+    if (detail) {
+      state.wikiSelectedDraftId = detail.id;
+      state.wikiDrafts = state.wikiDrafts.map((row) => (row.id === detail.id ? { ...row, ...detail } : row));
+      if (!state.wikiDrafts.some((row) => row.id === detail.id)) state.wikiDrafts.unshift(detail);
+    }
+  }
+}
+
 async function refreshActiveBulkQueryResult(preferredJobId = '') {
   const latestCompleted = latestCompletedBulkQueryJob();
   const candidateJobId = String(
@@ -5610,8 +5173,7 @@ async function refreshKbStats(options = {}) {
   const tasks = [
     window.appApi.kbStats(),
     window.appApi.listDocSources({ kbId: 'default' }),
-    window.appApi.listManualCodeEntries({ codeKbId: 'default' }),
-    window.appApi.listIndexedRepos({ codeKbId: 'default' })
+    refreshWikiState()
   ];
   if (!options.skipAnalysisCatalog) {
     tasks.push(refreshAnalysisCatalog());
@@ -5619,12 +5181,10 @@ async function refreshKbStats(options = {}) {
   if (!options.skipBulkQueryCatalog) {
     tasks.push(refreshBulkQueryCatalog());
   }
-  const [stats, docSources, manualCodeEntries, indexedRepos] = await Promise.all(tasks);
+  const [stats, docSources] = await Promise.all(tasks);
   state.kbStats = stats;
   state.docSources = Array.isArray(docSources) ? docSources : [];
-  state.manualCodeEntries = Array.isArray(manualCodeEntries) ? manualCodeEntries : [];
-  state.indexedRepos = Array.isArray(indexedRepos) ? indexedRepos : [];
-  reconcileKnowledgeSelection();
+  reconcileBulkQuerySelection();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
   renderBulkQuerySummary();
@@ -5632,7 +5192,6 @@ async function refreshKbStats(options = {}) {
   renderWorkspaceSidebar();
   renderWorkspaceConversation();
   renderBulkQueryPickerModal();
-  renderKnowledgeModal();
 }
 
 async function refreshTokenMeta() {
@@ -5678,13 +5237,9 @@ async function refreshJobs() {
   if (cancelEl && active?.job_id) cancelEl.value = active.job_id;
   setValue('jobFilter', state.jobFilter);
   await syncAnalysisState();
-  await syncBulkQueryState();
+  await syncBulkQueryState({ refreshCatalog: true });
   renderJobs();
   renderOpsSummary();
-  renderDocIngestFeedback();
-  if (state.knowledgeModalOpen && (activeDocIngestJob() || activeCodeIndexJob())) {
-    renderKnowledgeModal();
-  }
   setInfo('jobsRaw', state.jobs);
 }
 
@@ -5826,211 +5381,23 @@ async function sendChat() {
   }
 }
 
-async function runIngestAction(fn, options = {}) {
+async function runWikiAction(fn, successMessage = 'LLM Wiki 작업이 완료되었습니다.') {
   try {
     const out = await fn();
     setInfo('ingestResult', out);
-    showIngestNotice('작업이 성공적으로 제출되거나 완료되었습니다.', 'good');
-    await Promise.all([refreshKbStats(), refreshJobs()]);
-    if (options.closeKnowledgeModal) {
-      state.knowledgeModalOpen = false;
-      renderKnowledgeModal();
+    const message = typeof successMessage === 'function' ? successMessage(out) : successMessage;
+    if (message) {
+      showIngestNotice(message, 'good');
     }
-  } catch (err) {
-    showIngestNotice(`오류: ${err.message}`, 'danger');
-    setInfo('ingestResult', `오류: ${err.message}`);
-  }
-}
-
-async function startDocIngestJobFlow(mode, payload, options = {}) {
-  const kindMap = {
-    text: 'doc_ingest_text',
-    file: 'doc_ingest_file',
-    url: 'doc_ingest_url'
-  };
-  const initialStatusMap = {
-    text: 'validating',
-    file: 'validating',
-    url: 'downloading'
-  };
-  const starters = {
-    text: (body) => window.appApi.startDocIngestTextJob(body),
-    file: (body) => window.appApi.startDocIngestFileJob(body),
-    url: (body) => window.appApi.startDocIngestUrlJob(body)
-  };
-
-  const start = starters[mode];
-  if (typeof start !== 'function') {
-    throw new Error(`unsupported_doc_ingest_mode:${mode}`);
-  }
-
-  let jobId = '';
-  try {
-    const out = await start(payload);
-    jobId = String(out?.job_id || '').trim();
-    if (!jobId) throw new Error('doc_ingest_job_id_missing');
-
-    state.activeDocIngestJobId = jobId;
-    upsertTrackedJob({
-      job_id: jobId,
-      kind: kindMap[mode] || 'doc_ingest_text',
-      payload: deepClone(payload),
-      status: initialStatusMap[mode] || 'queued',
-      phase: '',
-      progress: null,
-      stats: null,
-      meta: null,
-      error: '',
-      result: null,
-      created_at: Date.now(),
-      updated_at: Date.now(),
-      history: [{ at: Date.now(), status: initialStatusMap[mode] || 'queued' }]
-    });
-
-    showIngestNotice(`문서 추가 작업을 시작했습니다. job=${jobId}`, 'warning');
-    setInfo('ingestResult', { job_id: jobId, mode, target: summarizeDocIngestTarget({ payload }) });
-    renderDocIngestFeedback();
-    renderKnowledgeModal();
-
-    const finalJob = await waitForTrackedJob(jobId);
-    await Promise.all([refreshKbStats(), refreshJobs()]);
-
-    if (String(finalJob?.status || '') === 'completed') {
-      const chunks = Number(finalJob?.result?.chunks || 0);
-      const target = summarizeDocIngestTarget(finalJob);
-      showIngestNotice(
-        `문서 추가가 완료되었습니다. ${target} · ${formatNumber(chunks)} child chunks`,
-        'good'
-      );
-      setInfo('ingestResult', finalJob.result || finalJob);
-      if (options.closeKnowledgeModal) {
-        state.knowledgeModalOpen = false;
-        renderKnowledgeModal();
-      }
-      return finalJob;
-    }
-
-    if (String(finalJob?.status || '') === 'canceled') {
-      showIngestNotice('문서 추가 작업이 취소되었습니다.', 'warning');
-      setInfo('ingestResult', finalJob);
-      return finalJob;
-    }
-
-    const message = String(finalJob?.error || 'doc_ingest_failed');
-    showIngestNotice(`오류: ${message}`, 'danger');
-    setInfo('ingestResult', finalJob);
-    return finalJob;
-  } catch (err) {
-    showIngestNotice(`오류: ${err.message}`, 'danger');
-    setInfo('ingestResult', `오류: ${err.message}`);
-    return null;
-  } finally {
-    if (jobId && String(state.activeDocIngestJobId || '') === jobId) {
-      state.activeDocIngestJobId = '';
-    }
-    renderDocIngestFeedback();
-    if (state.knowledgeModalOpen) {
-      renderKnowledgeModal();
-    }
-  }
-}
-
-async function startCodeIndexJobFlow(payload, options = {}) {
-  let jobId = '';
-  try {
-    const out = await window.appApi.startCodeIndexRepoJob(payload);
-    jobId = String(out?.job_id || '').trim();
-    if (!jobId) throw new Error('code_index_job_id_missing');
-
-    state.activeCodeIndexJobId = jobId;
-    upsertTrackedJob({
-      job_id: jobId,
-      kind: 'code_index_repo',
-      payload: deepClone(payload),
-      status: 'scanning',
-      phase: '',
-      progress: null,
-      stats: null,
-      meta: null,
-      error: '',
-      result: null,
-      created_at: Date.now(),
-      updated_at: Date.now(),
-      history: [{ at: Date.now(), status: 'scanning' }]
-    });
-
-    showIngestNotice(`코드 인덱싱을 시작했습니다. job=${jobId}`, 'warning');
-    setInfo('ingestResult', { job_id: jobId, repoRoot: payload.repoRoot, fullReindex: Boolean(payload.fullReindex) });
-    renderDocIngestFeedback();
-    if (state.knowledgeModalOpen) renderKnowledgeModal();
-
-    const finalJob = await waitForTrackedJob(jobId);
-    await Promise.all([refreshKbStats(), refreshJobs()]);
-
-    if (String(finalJob?.status || '') === 'completed') {
-      const files = Number(finalJob?.result?.files || 0);
-      const chunks = Number(finalJob?.result?.chunks || 0);
-      showIngestNotice(
-        `코드 인덱싱이 완료되었습니다. ${summarizeCodeIndexTarget(finalJob)} · ${formatNumber(files)} files · ${formatNumber(chunks)} chunks`,
-        'good'
-      );
-      setInfo('ingestResult', finalJob.result || finalJob);
-      if (options.closeKnowledgeModal) {
-        state.knowledgeModalOpen = false;
-        renderKnowledgeModal();
-      }
-      return finalJob;
-    }
-
-    if (String(finalJob?.status || '') === 'canceled') {
-      showIngestNotice('코드 인덱싱 작업이 취소되었습니다.', 'warning');
-      setInfo('ingestResult', finalJob);
-      return finalJob;
-    }
-
-    const message = String(finalJob?.error || 'code_index_failed');
-    showIngestNotice(`오류: ${message}`, 'danger');
-    setInfo('ingestResult', finalJob);
-    return finalJob;
-  } catch (err) {
-    showIngestNotice(`오류: ${err.message}`, 'danger');
-    setInfo('ingestResult', `오류: ${err.message}`);
-    return null;
-  } finally {
-    if (jobId && String(state.activeCodeIndexJobId || '') === jobId) {
-      state.activeCodeIndexJobId = '';
-    }
-    renderDocIngestFeedback();
-    if (state.knowledgeModalOpen) {
-      renderKnowledgeModal();
-    }
-  }
-}
-
-async function startKnowledgeAnalysis(scope, sourceUris = []) {
-  try {
-    const payload = {
-      kbId: 'default',
-      scope,
-      sourceUris,
-      goal: String(state.analysisGoal || '').trim(),
-      writebackMode: String(currentConfig()?.rag?.agenticAnalysisWritebackMode || 'both')
-    };
-    const out = await window.appApi.startKnowledgeAnalysisJob(payload);
-    state.activeAnalysisJobId = String(out?.job_id || '').trim();
-    setInfo('ingestResult', out);
-    showIngestNotice(
-      state.activeAnalysisJobId
-        ? `지식 정리 작업을 시작했습니다. job=${state.activeAnalysisJobId}`
-        : '지식 정리 작업을 시작했습니다.',
-      'good'
-    );
-    await Promise.all([refreshJobs(), refreshAnalysisCatalog()]);
+    await refreshWikiState();
     renderKnowledgeSummary();
     renderKnowledgeWorkbench();
+    renderWorkspaceSidebar();
+    return out;
   } catch (err) {
     showIngestNotice(`오류: ${err.message}`, 'danger');
     setInfo('ingestResult', `오류: ${err.message}`);
+    return null;
   }
 }
 
@@ -6327,14 +5694,25 @@ function bindEvents() {
 
   const knowledgeView = document.getElementById('view-knowledge');
   knowledgeView.addEventListener('input', (event) => {
-    if (event.target.id === 'knowledgeDocSearch') {
-      state.knowledgeDocSearch = event.target.value || '';
-      renderKnowledgeWorkbench();
+    const wikiFieldMap = {
+      wikiRawSearch: 'wikiRawSearch',
+      wikiDocSearch: 'wikiDocSearch',
+      wikiDraftSearch: 'wikiDraftSearch',
+      wikiQuestion: 'wikiQuestion',
+      wikiRawTitle: 'wikiRawTitle',
+      wikiRawPath: 'wikiRawPath',
+      wikiRawSourceUri: 'wikiRawSourceUri',
+      wikiRawTags: 'wikiRawTags',
+      wikiRawSummary: 'wikiRawSummary',
+      wikiRawBody: 'wikiRawBody'
+    };
+    const wikiStateKey = wikiFieldMap[event.target.id];
+    if (wikiStateKey) {
+      state[wikiStateKey] = event.target.value || '';
+      if (['wikiRawSearch', 'wikiDocSearch', 'wikiDraftSearch'].includes(wikiStateKey)) {
+        renderKnowledgeWorkbench();
+      }
       return;
-    }
-    if (event.target.id === 'knowledgeCodeSearch') {
-      state.knowledgeCodeSearch = event.target.value || '';
-      renderKnowledgeWorkbench();
     }
   });
 
@@ -6371,35 +5749,161 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('click', (event) => {
-    const openModalButton = event.target.closest('[data-knowledge-open-modal]');
-    if (openModalButton) {
-      state.knowledgeModalKind = openModalButton.dataset.knowledgeOpenModal || state.knowledgeTab || 'docs';
-      state.knowledgeModalOpen = true;
-      if (state.knowledgeModalKind === 'docs') {
-        state.docComposerMode = state.docComposerMode || 'text';
-      } else {
-        state.codeComposerMode = state.codeComposerMode || 'manual';
-      }
-      renderKnowledgeModal();
+    const wikiRefreshButton = event.target.closest('[data-wiki-refresh]');
+    if (wikiRefreshButton) {
+      void runWikiAction(async () => ({ ok: true, ...(await refreshWikiState()) }), 'LLM Wiki 상태를 새로고침했습니다.');
       return;
     }
 
-    const closeModalButton = event.target.closest('[data-knowledge-close-modal]');
-    if (closeModalButton) {
-      const closeReason = closeModalButton.dataset.knowledgeCloseModal || '';
-      if (!(closeReason === 'backdrop' && event.target !== closeModalButton)) {
-        state.knowledgeModalOpen = false;
-        renderKnowledgeModal();
+    const wikiSelectDocButton = event.target.closest('[data-wiki-select-doc]');
+    if (wikiSelectDocButton) {
+      state.wikiSelectedPath = wikiSelectDocButton.dataset.wikiSelectDoc || '';
+      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+      renderKnowledgeWorkbench();
+      void loadWikiDocDetail(state.wikiSelectedPath)
+        .catch(() => null)
+        .then(() => renderKnowledgeWorkbench());
+      return;
+    }
+
+    const wikiSelectDraftButton = event.target.closest('[data-wiki-select-draft]');
+    if (wikiSelectDraftButton) {
+      const draftId = wikiSelectDraftButton.dataset.wikiSelectDraft || '';
+      state.wikiSelectedDraftId = draftId;
+      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+      void (async () => {
+        try {
+          const detail = await window.appApi.wikiGetDraft({ id: draftId });
+          if (detail) {
+            state.wikiDrafts = state.wikiDrafts.map((row) => (row.id === detail.id ? { ...row, ...detail } : row));
+          }
+        } catch {
+          // Keep list-level draft data if detail loading fails.
+        }
+        renderKnowledgeWorkbench();
+      })();
+      return;
+    }
+
+    const wikiAddRawButton = event.target.closest('[data-wiki-add-raw]');
+    if (wikiAddRawButton) {
+      void runWikiAction(async () => {
+        const out = await window.appApi.wikiAddRawSource({
+          title: document.getElementById('wikiRawTitle')?.value?.trim() || '',
+          path: document.getElementById('wikiRawPath')?.value?.trim() || '',
+          sourceUri: document.getElementById('wikiRawSourceUri')?.value?.trim() || '',
+          summary: document.getElementById('wikiRawSummary')?.value || '',
+          tags: parseTags(document.getElementById('wikiRawTags')?.value || ''),
+          bodyMarkdown: document.getElementById('wikiRawBody')?.value || ''
+        });
+        if (out?.status === 'split_required') {
+          showIngestNotice('원본이 너무 큽니다. 본문을 나눠서 추가하세요.', 'warning');
+        } else if (out?.path) {
+          state.wikiSelectedPath = out.path;
+          state.wikiRawTitle = '';
+          state.wikiRawPath = '';
+          state.wikiRawSourceUri = '';
+          state.wikiRawTags = '';
+          state.wikiRawSummary = '';
+          state.wikiRawBody = '';
+        }
+        return out;
+      }, (out) => (out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'));
+      return;
+    }
+
+    const wikiSaveDocButton = event.target.closest('[data-wiki-save-doc]');
+    if (wikiSaveDocButton) {
+      const docPath = wikiSaveDocButton.dataset.wikiSaveDoc || '';
+      void runWikiAction(async () => window.appApi.wikiUpdateDoc({
+        path: docPath,
+        title: document.getElementById('wikiDetailTitle')?.value?.trim() || '',
+        summary: document.getElementById('wikiDetailSummary')?.value || '',
+        tags: parseTags(document.getElementById('wikiDetailTags')?.value || ''),
+        bodyMarkdown: document.getElementById('wikiDetailBody')?.value || '',
+        status: 'active'
+      }), 'Wiki Page를 저장했습니다.');
+      return;
+    }
+
+    const wikiMaterializeButton = event.target.closest('[data-wiki-materialize]');
+    if (wikiMaterializeButton) {
+      const docPath = wikiMaterializeButton.dataset.wikiMaterialize || '';
+      void runWikiAction(async () => {
+        const out = await window.appApi.wikiCreateMaterializeDraft({ path: docPath });
+        if (out?.id) {
+          state.wikiSelectedDraftId = out.id;
+          state.knowledgeTab = 'drafts';
+        }
+        return out;
+      }, 'Materialize draft를 생성했습니다.');
+      return;
+    }
+
+    const wikiApproveDraftButton = event.target.closest('[data-wiki-approve-draft]');
+    if (wikiApproveDraftButton) {
+      const draftId = wikiApproveDraftButton.dataset.wikiApproveDraft || '';
+      void runWikiAction(async () => window.appApi.wikiApproveDraft({ id: draftId }), 'Draft를 approve했습니다.');
+      return;
+    }
+
+    const wikiApproveSelectedDraftButton = event.target.closest('[data-wiki-approve-selected-draft]');
+    if (wikiApproveSelectedDraftButton) {
+      const draftId = wikiApproveSelectedDraftButton.dataset.wikiApproveSelectedDraft || '';
+      const selectedChangeIds = Array.from(knowledgeView.querySelectorAll('.wiki-draft-change-checkbox:checked'))
+        .map((node) => String(node.value || '').trim())
+        .filter(Boolean);
+      if (!selectedChangeIds.length) {
+        showIngestNotice('승인할 change를 하나 이상 선택하세요.', 'warning');
         return;
       }
+      void runWikiAction(
+        async () => window.appApi.wikiApproveDraft({ id: draftId, selectedChangeIds }),
+        '선택한 draft change를 approve했습니다.'
+      );
+      return;
+    }
+
+    const wikiRejectDraftButton = event.target.closest('[data-wiki-reject-draft]');
+    if (wikiRejectDraftButton) {
+      const draftId = wikiRejectDraftButton.dataset.wikiRejectDraft || '';
+      void runWikiAction(async () => window.appApi.wikiRejectDraft({ id: draftId, reason: 'Rejected in UI' }), 'Draft를 reject했습니다.');
+      return;
+    }
+
+    const wikiQueryButton = event.target.closest('[data-wiki-run-query]');
+    if (wikiQueryButton) {
+      const question = document.getElementById('wikiQuestion')?.value?.trim() || state.wikiQuestion || '';
+      state.wikiQuestion = question;
+      const saveMode = wikiQueryButton.dataset.wikiRunQuery === 'draft' ? 'draft' : '';
+      void runWikiAction(async () => {
+        const out = await window.appApi.wikiQuery({ question, saveMode });
+        state.wikiQueryResult = out || null;
+        if (out?.draft?.id) {
+          state.wikiSelectedDraftId = out.draft.id;
+          state.knowledgeTab = 'drafts';
+        }
+        return out;
+      }, saveMode ? '질의 답변 draft를 생성했습니다.' : 'Wiki 질의를 완료했습니다.');
+      return;
+    }
+
+    const wikiLintButton = event.target.closest('[data-wiki-run-lint]');
+    if (wikiLintButton) {
+      void runWikiAction(async () => {
+        const out = await window.appApi.wikiLint({});
+        state.wikiLintFindings = Array.isArray(out?.findings) ? out.findings : [];
+        state.knowledgeTab = 'lint';
+        return out;
+      }, 'Wiki 검증을 완료했습니다.');
+      return;
     }
 
     const tabButton = event.target.closest('[data-knowledge-tab]');
     if (tabButton) {
-      state.knowledgeTab = tabButton.dataset.knowledgeTab || 'docs';
+      state.knowledgeTab = tabButton.dataset.knowledgeTab || 'raw';
       setKnowledgeMobilePane('list');
       renderKnowledgeWorkbench();
-      renderKnowledgeModal();
       return;
     }
 
@@ -6425,287 +5929,7 @@ function bindEvents() {
       return;
     }
 
-    const analysisRunButton = event.target.closest('[data-doc-analysis-run]');
-    if (analysisRunButton) {
-      const scope = analysisRunButton.dataset.docAnalysisRun || 'all';
-      const selectedSourceUri = String(selectedDocSource()?.source_uri || '').trim();
-      if (scope === 'selected' && !selectedSourceUri) {
-        showIngestNotice('먼저 문서를 선택하세요.', 'warning');
-        return;
-      }
-      startKnowledgeAnalysis(scope, scope === 'selected' ? [selectedSourceUri] : []);
-      return;
-    }
 
-    const docComposeButton = event.target.closest('[data-doc-compose-mode]');
-    if (docComposeButton) {
-      state.docComposerMode = docComposeButton.dataset.docComposeMode || 'text';
-      renderKnowledgeModal();
-      return;
-    }
-
-    const codeComposeButton = event.target.closest('[data-code-compose-mode]');
-    if (codeComposeButton) {
-      state.codeComposerMode = codeComposeButton.dataset.codeComposeMode || 'manual';
-      renderKnowledgeModal();
-      return;
-    }
-
-    const docSelectButton = event.target.closest('[data-doc-source-uri]');
-    if (docSelectButton) {
-      state.selectedDocSourceUri = docSelectButton.dataset.docSourceUri || '';
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const codeLibrarySelectButton = event.target.closest('[data-code-library-key]');
-    if (codeLibrarySelectButton) {
-      const key = String(codeLibrarySelectButton.dataset.codeLibraryKey || '');
-      if (key.startsWith('repo:')) {
-        state.selectedCodeKind = 'repo';
-        state.selectedRepoRoot = key.slice(5) || '';
-      } else {
-        state.selectedCodeKind = 'manual';
-        state.selectedManualCodeEntryId = key.startsWith('manual:') ? key.slice(7) : '';
-      }
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const docCreateButton = event.target.closest('[data-doc-create]');
-    if (docCreateButton) {
-      const mode = docCreateButton.dataset.docCreate;
-      if (activeDocIngestJob()) {
-        showIngestNotice('이미 문서 추가 작업이 진행 중입니다.', 'warning');
-        return;
-      }
-      if (mode === 'text') {
-        const title = document.getElementById('docCreateTitle')?.value?.trim() || 'manual-doc';
-        const text = document.getElementById('docCreateText')?.value || '';
-        const tags = parseTags(document.getElementById('docCreateTags')?.value || '');
-        void startDocIngestJobFlow('text', {
-          kbId: 'default',
-          sourceUri: `paste://${Date.now()}`,
-          title,
-          text,
-          tags
-        }, { closeKnowledgeModal: true });
-        return;
-      }
-      if (mode === 'file') {
-        const filePath = document.getElementById('docCreateFilePath')?.value?.trim() || '';
-        const title = document.getElementById('docCreateFileTitle')?.value?.trim() || '';
-        const tags = parseTags(document.getElementById('docCreateFileTags')?.value || '');
-        void startDocIngestJobFlow('file', { kbId: 'default', filePath, title, tags }, { closeKnowledgeModal: true });
-        return;
-      }
-      const url = document.getElementById('docCreateUrl')?.value?.trim() || '';
-      const title = document.getElementById('docCreateUrlTitle')?.value?.trim() || '';
-      const tags = parseTags(document.getElementById('docCreateUrlTags')?.value || '');
-      void startDocIngestJobFlow('url', { kbId: 'default', url, title, tags }, { closeKnowledgeModal: true });
-      return;
-    }
-
-    const docSaveButton = event.target.closest('[data-doc-save]');
-    if (docSaveButton) {
-      const sourceUri = docSaveButton.dataset.docSave || '';
-      runIngestAction(async () => {
-        const selected = selectedDocSource();
-        return window.appApi.updateDocSource({
-          kbId: 'default',
-          sourceUri,
-          title: document.getElementById('docDetailTitle')?.value?.trim() || selected?.title || '',
-          tags: parseTags(document.getElementById('docDetailTags')?.value || ''),
-          text: document.getElementById('docDetailContent')?.value || ''
-        });
-      });
-      return;
-    }
-
-    const docRefreshButton = event.target.closest('[data-doc-refresh]');
-    if (docRefreshButton) {
-      const selected = selectedDocSource();
-      if (!selected) {
-        showIngestNotice('먼저 문서를 선택하세요.', 'warning');
-        return;
-      }
-      if (activeDocIngestJob()) {
-        showIngestNotice('이미 문서 작업이 진행 중입니다.', 'warning');
-        return;
-      }
-      const title = document.getElementById('docDetailTitle')?.value?.trim() || selected.title || '';
-      const tags = parseTags(document.getElementById('docDetailTags')?.value || '');
-      if (String(selected.source_type || '') === 'file') {
-        void startDocIngestJobFlow('file', { kbId: 'default', filePath: selected.source_uri, title, tags });
-        return;
-      }
-      void startDocIngestJobFlow('url', { kbId: 'default', url: selected.source_uri, title, tags });
-      return;
-    }
-
-    const docReindexButton = event.target.closest('[data-doc-reindex]');
-    if (docReindexButton) {
-      const selected = selectedDocSource();
-      if (!selected) {
-        showIngestNotice('먼저 문서를 선택하세요.', 'warning');
-        return;
-      }
-      if (activeDocIngestJob()) {
-        showIngestNotice('이미 문서 작업이 진행 중입니다.', 'warning');
-        return;
-      }
-      const title = document.getElementById('docDetailTitle')?.value?.trim() || selected.title || '';
-      const tags = parseTags(document.getElementById('docDetailTags')?.value || '');
-      if (String(selected.source_type || '') === 'paste') {
-        void startDocIngestJobFlow('text', {
-          kbId: 'default',
-          sourceUri: selected.source_uri,
-          title,
-          text: document.getElementById('docDetailContent')?.value || '',
-          tags
-        });
-        return;
-      }
-      if (String(selected.source_type || '') === 'file') {
-        void startDocIngestJobFlow('file', { kbId: 'default', filePath: selected.source_uri, title, tags });
-        return;
-      }
-      void startDocIngestJobFlow('url', { kbId: 'default', url: selected.source_uri, title, tags });
-      return;
-    }
-
-    const docDeleteButton = event.target.closest('[data-doc-delete]');
-    if (docDeleteButton) {
-      const sourceUri = docDeleteButton.dataset.docDelete || '';
-      if (!window.confirm(`이 문서를 삭제할까요?\n${sourceUri}`)) return;
-      runIngestAction(async () => {
-        const out = await window.appApi.deleteDocSource({ kbId: 'default', sourceUri });
-        if (state.selectedDocSourceUri === sourceUri) {
-          state.selectedDocSourceUri = '';
-        }
-        return out;
-      });
-      return;
-    }
-
-    const codeCreateButton = event.target.closest('[data-code-create]');
-    if (codeCreateButton) {
-      const mode = codeCreateButton.dataset.codeCreate;
-      if (mode === 'manual') {
-        runIngestAction(async () => {
-          const snippet = document.getElementById('codeCreateSnippet')?.value || '';
-          return window.appApi.saveManualCodeEntry({
-            codeKbId: 'default',
-            path: document.getElementById('codeCreatePath')?.value?.trim() || 'src/example.js',
-            startLine: 1,
-            endLine: Math.max(1, snippet.split('\n').length),
-            language: document.getElementById('codeCreateLanguage')?.value?.trim() || 'text',
-            symbols: serializeDelimitedValues(document.getElementById('codeCreateSymbols')?.value || '', 48),
-            snippet
-          });
-        }, { closeKnowledgeModal: true });
-        return;
-      }
-      if (activeCodeIndexJob()) {
-        showIngestNotice('이미 코드 인덱싱 작업이 진행 중입니다.', 'warning');
-        return;
-      }
-      const repoRoot = document.getElementById('repoCreateRoot')?.value?.trim() || '.';
-      void startCodeIndexJobFlow(
-        { codeKbId: 'default', repoRoot, fullReindex: mode === 'repo-full' },
-        { closeKnowledgeModal: true }
-      );
-      return;
-    }
-
-    const codeSaveButton = event.target.closest('[data-code-save]');
-    if (codeSaveButton) {
-      const entryId = codeSaveButton.dataset.codeSave || '';
-      runIngestAction(async () => {
-        const snippet = document.getElementById('codeDetailSnippet')?.value || '';
-        return window.appApi.saveManualCodeEntry({
-          codeKbId: 'default',
-          entryId,
-          path: document.getElementById('codeDetailPath')?.value?.trim() || 'src/example.js',
-          startLine: 1,
-          endLine: Math.max(1, snippet.split('\n').length),
-          language: document.getElementById('codeDetailLanguage')?.value?.trim() || 'text',
-          symbols: serializeDelimitedValues(document.getElementById('codeDetailSymbols')?.value || '', 48),
-          snippet
-        });
-      });
-      return;
-    }
-
-    const codeDeleteButton = event.target.closest('[data-code-delete]');
-    if (codeDeleteButton) {
-      const entryId = codeDeleteButton.dataset.codeDelete || '';
-      if (!window.confirm('이 수동 코드 항목을 삭제할까요?')) return;
-      runIngestAction(async () => {
-        const out = await window.appApi.deleteManualCodeEntry({ codeKbId: 'default', entryId });
-        if (state.selectedManualCodeEntryId === entryId) {
-          state.selectedManualCodeEntryId = '';
-        }
-        return out;
-      });
-      return;
-    }
-
-    const codeReindexButton = event.target.closest('[data-code-reindex]');
-    if (codeReindexButton) {
-      const entryId = codeReindexButton.dataset.codeReindex || '';
-      runIngestAction(async () => {
-        const snippet = document.getElementById('codeDetailSnippet')?.value || '';
-        return window.appApi.saveManualCodeEntry({
-          codeKbId: 'default',
-          entryId,
-          path: document.getElementById('codeDetailPath')?.value?.trim() || 'src/example.js',
-          startLine: 1,
-          endLine: Math.max(1, snippet.split('\n').length),
-          language: document.getElementById('codeDetailLanguage')?.value?.trim() || 'text',
-          symbols: serializeDelimitedValues(document.getElementById('codeDetailSymbols')?.value || '', 48),
-          snippet
-        });
-      });
-      return;
-    }
-
-    const repoQuickButton = event.target.closest('[data-repo-reindex-quick]');
-    if (repoQuickButton) {
-      const repoRoot = repoQuickButton.dataset.repoReindexQuick || '';
-      if (activeCodeIndexJob()) {
-        showIngestNotice('이미 코드 인덱싱 작업이 진행 중입니다.', 'warning');
-        return;
-      }
-      void startCodeIndexJobFlow({ codeKbId: 'default', repoRoot, fullReindex: false });
-      return;
-    }
-
-    const repoFullButton = event.target.closest('[data-repo-reindex-full]');
-    if (repoFullButton) {
-      const repoRoot = repoFullButton.dataset.repoReindexFull || '';
-      if (activeCodeIndexJob()) {
-        showIngestNotice('이미 코드 인덱싱 작업이 진행 중입니다.', 'warning');
-        return;
-      }
-      void startCodeIndexJobFlow({ codeKbId: 'default', repoRoot, fullReindex: true });
-      return;
-    }
-
-    const repoDeleteButton = event.target.closest('[data-repo-delete]');
-    if (repoDeleteButton) {
-      const repoRoot = repoDeleteButton.dataset.repoDelete || '';
-      if (!window.confirm(`이 레포 인덱스를 제거할까요?\n${repoRoot}`)) return;
-      runIngestAction(async () => {
-        const out = await window.appApi.removeIndexedRepo({ codeKbId: 'default', repoRoot });
-        if (state.selectedRepoRoot === repoRoot) {
-          state.selectedRepoRoot = '';
-        }
-        return out;
-      });
-    }
   });
 
   const workspaceView = document.getElementById('view-workspace');
@@ -6934,7 +6158,6 @@ function bindEvents() {
   window.addEventListener('resize', () => {
     if (state.view !== 'knowledge') return;
     renderKnowledgeWorkbench();
-    renderKnowledgeModal();
   });
 
   document.getElementById('refreshJobs').addEventListener('click', refreshJobs);

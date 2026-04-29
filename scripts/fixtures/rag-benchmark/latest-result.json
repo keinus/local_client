@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-04-18T15:40:08.871Z",
+  "generated_at": "2026-04-27T12:36:19.687Z",
   "runtime": {
     "electron": true,
     "node": "v20.18.3",
@@ -247,7 +247,7 @@
       "scope": "local",
       "query": "토큰 읽는 함수",
       "top_hit_id": "auth.js:1",
-      "top_hit_score": 28.729032258064517,
+      "top_hit_score": 29.0741935483871,
       "first_relevant_rank": 1,
       "metrics": {
         "recall_at_20": 1,
@@ -257,7 +257,7 @@
         "no_answer_precision": 0,
         "citation_precision": 0,
         "top_hit_id": "auth.js:1",
-        "top_hit_score": 28.729032258064517,
+        "top_hit_score": 29.0741935483871,
         "first_relevant_rank": 1
       }
     },
@@ -267,7 +267,7 @@
       "scope": "local",
       "query": "auth-cache.js",
       "top_hit_id": "auth-cache.js:1",
-      "top_hit_score": 39.38770491803279,
+      "top_hit_score": 42.93852459016393,
       "first_relevant_rank": 1,
       "metrics": {
         "recall_at_20": 1,
@@ -277,7 +277,7 @@
         "no_answer_precision": 0,
         "citation_precision": 0,
         "top_hit_id": "auth-cache.js:1",
-        "top_hit_score": 39.38770491803279,
+        "top_hit_score": 42.93852459016393,
         "first_relevant_rank": 1
       }
     },
@@ -287,7 +287,7 @@
       "scope": "local",
       "query": "cache provider token function",
       "top_hit_id": "auth-cache.js:1",
-      "top_hit_score": 44.68770491803279,
+      "top_hit_score": 45.03852459016394,
       "first_relevant_rank": 1,
       "metrics": {
         "recall_at_20": 1,
@@ -297,7 +297,7 @@
         "no_answer_precision": 0,
         "citation_precision": 0,
         "top_hit_id": "auth-cache.js:1",
-        "top_hit_score": 44.68770491803279,
+        "top_hit_score": 45.03852459016394,
         "first_relevant_rank": 1
       }
     },
@@ -307,7 +307,7 @@
       "scope": "local",
       "query": "dependency graph builder",
       "top_hit_id": "graph.py:1",
-      "top_hit_score": 25.772131147540986,
+      "top_hit_score": 26.139344262295083,
       "first_relevant_rank": 1,
       "metrics": {
         "recall_at_20": 1,
@@ -317,7 +317,7 @@
         "no_answer_precision": 0,
         "citation_precision": 0,
         "top_hit_id": "graph.py:1",
-        "top_hit_score": 25.772131147540986,
+        "top_hit_score": 26.139344262295083,
         "first_relevant_rank": 1
       }
     }

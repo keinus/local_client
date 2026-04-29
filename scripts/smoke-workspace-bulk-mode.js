@@ -117,6 +117,19 @@ function buildExpression(docText) {
           return row && Array.isArray(row.rows) && row.rows.length ? row : null;
         }, 20000, 200);
 
+        await waitFor('bulk_result_actions_ready', () => {
+          const saveButton = document.getElementById('workspaceSaveResultBtn');
+          const copyButton = document.getElementById('workspaceCopyResultBtn');
+          return Boolean(
+            saveButton &&
+              copyButton &&
+              !saveButton.disabled &&
+              !copyButton.disabled &&
+              String(saveButton.dataset.bulkSaveResult || '') === bulkJobId
+          );
+        }, 10000, 200);
+        await waitFor('completed_sidebar_run_visible', () => findByDataAttr('data-bulk-job-id', bulkJobId), 10000, 200);
+
         const threadLabel = document.getElementById('conversationThreadLabel')?.textContent || '';
         const saveButton = document.getElementById('workspaceSaveResultBtn');
         const copyButton = document.getElementById('workspaceCopyResultBtn');
@@ -188,8 +201,12 @@ async function main() {
     assert(result.unique_articles === 2, `expected 2 unique articles got ${result && result.unique_articles}`);
     assert(result.selected_count === 1, `expected selected_count=1 got ${result && result.selected_count}`);
     assert(result.markdown_header_ok === true, 'markdown table header missing');
+    assert(result.copy_button_enabled === true, 'copy button should be enabled after result render');
+    assert(result.save_button_enabled === true, 'save button should be enabled after result render');
+    assert(result.save_button_job === result.job_id, 'save button should target completed job');
     assert(result.result_query === '테스트법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘', 'result query mismatch');
     assert(result.result_source_count === 1, 'result source count mismatch');
+    assert(result.sidebar_run_visible === true, 'completed bulk run should remain visible in sidebar');
 
     console.log(JSON.stringify(result));
   } finally {

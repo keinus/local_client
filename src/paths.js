@@ -29,6 +29,10 @@ function ensureDataLayout(dataRoot) {
     path.join(dataRoot, 'secrets'),
     path.join(dataRoot, 'doc_kb'),
     path.join(dataRoot, 'code_kb'),
+    path.join(dataRoot, 'wiki_assets'),
+    path.join(dataRoot, 'wiki_vectors'),
+    path.join(dataRoot, 'lancedb'),
+    path.join(dataRoot, 'lancedb', 'wiki_vectors'),
     path.join(dataRoot, 'models')
   ];
 

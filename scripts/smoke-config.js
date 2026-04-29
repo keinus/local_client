@@ -18,6 +18,21 @@ function baseConfig() {
       connectTimeoutMs: 1000,
       readTimeoutMs: 1000
     },
+    wiki: {
+      databaseFile: 'llm_wiki.sqlite',
+      maxRawSourceChars: 40000,
+      maxWikiPageChars: 40000,
+      queryMaxPages: 8,
+      bm25Limit: 20,
+      semanticLimit: 20,
+      semanticSearchEnabled: true,
+      queryRawFallback: true,
+      requireApprovalForWikiWrites: true,
+      rawSourceEditMode: 'replace_row',
+      writeQueryAnswers: 'manual',
+      defaultQueryOutputFormat: 'markdown',
+      vectorSyncMode: 'after_commit'
+    },
     logging: { level: 'INFO', rotateMaxBytes: 1024, rotateMaxFiles: 5 }
   };
 }
@@ -40,6 +55,8 @@ function main() {
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
   expectInvalid((c) => { c.docIngest.docStoreMode = 'lancedb'; }, 'docIngest.docStoreMode');
+  expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');
+  expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');
   expectInvalid((c) => { c.rag.contextDocsMaxChars = 20000; }, 'budgets exceed total');
   expectInvalid((c) => { c.upstream.profileId = ''; }, 'upstream.profileId');
   expectInvalid((c) => { c.rag.agenticAnalysisMode = 'always'; }, 'rag.agenticAnalysisMode');

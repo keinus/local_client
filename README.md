@@ -585,3 +585,13 @@ npm run smoke:openwebui:e2e
 - 지식 정리: `src/knowledgeAnalysis.js`
 - 대량 조회: `src/bulkQuery.js`
 - 작업 관리: `src/jobManager.js`
+
+
+  - Sources: 원본 자료를 추가하고 목록을 보는 곳입니다. 원본은 Wiki가 근거로 삼는 raw source입니다.
+  - Wiki: 승인된 Wiki 페이지를 조회하는 곳입니다. 원본에서 파생된 요약, 개념, 합성 페이지를 읽습니다.
+  - Drafts: LLM이 만든 변경안을 검토하고 승인하는 곳입니다. Wiki에 바로 쓰지 않고 diff를 보고 approve합니다.
+  - Query: Wiki를 대상으로 질문하고 답변을 생성하는 곳입니다. 답변을 draft로 저장할 수도 있습니다.
+  - Lint: Wiki 상태를 점검하는 곳입니다. 깨진 링크, 근거 부족, 오래된 증거 같은 문제를 찾습니다.
+  - Schema: Wiki 작성 규칙과 구조를 담은 시스템 페이지입니다.
+  - Index: 현재 Wiki의 색인 페이지입니다. 어떤 페이지와 주제가 있는지 보는 기준점입니다.
+  - Log: Wiki 변경/질의/승인 같은 이벤트 로그를 보는 곳입니다.

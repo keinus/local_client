@@ -36,6 +36,30 @@ const {
   listIndexedRepos,
   removeIndexedRepo
 } = require('./knowledgeManager');
+const {
+  initWiki,
+  createWikiDoc,
+  updateWikiDoc,
+  deleteWikiDoc,
+  listWikiDocs,
+  getWikiDoc,
+  addRawSource,
+  replaceRawSource,
+  suggestSplit,
+  materializeDraftForRaw,
+  listDraftSets,
+  getWikiDraft,
+  approveDraft,
+  rejectDraft,
+  searchWikiDocs,
+  queryWiki,
+  relatedWikiDocs,
+  lintWiki,
+  exportMarkdown,
+  retryVectorSyncQueue,
+  rebuildVectorIndex,
+  wikiStats
+} = require('./wikiStore');
 
 function asObject(input) {
   return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
@@ -312,6 +336,142 @@ function registerIpc({
     activeCodeIndexByKb.delete(codeKbId);
     return false;
   };
+  const workerExtras = (value, result, msg) => {
+    return typeof value === 'function' ? value(result, msg) : value || null;
+  };
+
+  async function cancelPreviousWorkerForKey(activeMap, lockKey) {
+    const prevJobId = activeMap.get(lockKey);
+    if (!prevJobId) return;
+    jobs.cancelJob(prevJobId);
+    const prevWorker = activeWorkerByJobId.get(prevJobId);
+    if (prevWorker) {
+      await cancelWorkerGracefully(prevWorker);
+    }
+  }
+
+  function applyDetailedWorkerStatus(jobId, msg) {
+    jobs.updateJob(jobId, {
+      status: String(msg.status || 'running'),
+      phase: String(msg.phase || ''),
+      progress: msg.progress && typeof msg.progress === 'object' ? msg.progress : null,
+      stats: msg.stats && typeof msg.stats === 'object' ? msg.stats : null,
+      meta: msg.meta && typeof msg.meta === 'object' ? msg.meta : null
+    });
+  }
+
+  function applyWorkerTrace(jobId, msg) {
+    const trace = msg.row && typeof msg.row === 'object' ? msg.row : null;
+    if (!trace) return;
+    jobs.updateJob(jobId, {
+      meta: {
+        ...(jobs.getJob(jobId)?.meta || {}),
+        last_trace: trace
+      }
+    });
+  }
+
+  function startManagedWorkerJob({
+    kind,
+    payload,
+    initialStatus,
+    initialExtras = null,
+    activeMap = null,
+    activeKey = '',
+    startWorker,
+    workerData,
+    errorCode,
+    workerErrorFallback,
+    exitFallback,
+    onStatus = null,
+    onTrace = null,
+    completedExtras = null,
+    canceledExtras = null,
+    failedExtras = null
+  }) {
+    const jobId = jobs.startJob(kind, payload);
+    if (activeMap && activeKey) {
+      activeMap.set(activeKey, jobId);
+    }
+    if (initialStatus) {
+      jobs.setStatus(jobId, initialStatus, '', initialExtras);
+    }
+
+    let finalized = false;
+    const finalize = (status, error = '', extras = null) => {
+      if (finalized) return;
+      finalized = true;
+      const finalStatus = status || 'completed';
+      const finalError = finalStatus === 'failed' ? error || errorCode : error;
+      jobs.setStatus(jobId, finalStatus, finalError, extras);
+      if (activeMap && activeKey && activeMap.get(activeKey) === jobId) {
+        activeMap.delete(activeKey);
+      }
+      activeWorkerByJobId.delete(jobId);
+    };
+
+    const handleMessage = (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'status') {
+        if (onStatus) onStatus(jobId, msg);
+        else if (msg.status) jobs.setStatus(jobId, String(msg.status));
+        return;
+      }
+      if (msg.type === 'trace') {
+        if (onTrace) onTrace(jobId, msg);
+        return;
+      }
+      if (msg.type === 'result') {
+        const result = msg.result || null;
+        jobs.setResult(jobId, result);
+        finalize('completed', '', workerExtras(completedExtras, result, msg));
+        return;
+      }
+      if (msg.type === 'error') {
+        if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+          finalize('canceled', '', workerExtras(canceledExtras, null, msg));
+          return;
+        }
+        const e = normalizeError(msg.error, errorCode);
+        finalize('failed', `${e.code}:${e.message}`, workerExtras(failedExtras, null, msg));
+      }
+    };
+
+    let worker;
+    try {
+      worker = startWorker(
+        typeof workerData === 'function' ? workerData(jobId) : workerData,
+        handleMessage,
+        (err) => {
+          if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+            finalize('canceled', '', workerExtras(canceledExtras, null, { error: err }));
+            return;
+          }
+          finalize(
+            'failed',
+            err && err.message ? err.message : workerErrorFallback,
+            workerExtras(failedExtras, null, { error: err })
+          );
+        },
+        () => {
+          if (jobs.isCancelRequested(jobId)) {
+            finalize('canceled', '', workerExtras(canceledExtras, null, null));
+          } else if (!finalized) {
+            finalize('failed', exitFallback, workerExtras(failedExtras, null, null));
+          }
+        }
+      );
+    } catch (err) {
+      finalize(
+        'failed',
+        err && err.message ? err.message : workerErrorFallback,
+        workerExtras(failedExtras, null, { error: err })
+      );
+      throw err;
+    }
+    activeWorkerByJobId.set(jobId, worker);
+    return { job_id: jobId };
+  }
 
   ipcMain.handle('app:get-status', async () => {
     const appliedConfig = getAppliedConfig();
@@ -647,6 +807,213 @@ function registerIpc({
     return listKbStats(dataRoot);
   });
 
+  function ensureWikiInitialized() {
+    return initWiki(dataRoot, getAppliedConfig());
+  }
+
+  ipcMain.handle('wiki:init', async () => {
+    return ensureWikiInitialized();
+  });
+
+  ipcMain.handle('wiki:stats', async () => {
+    ensureWikiInitialized();
+    return wikiStats(dataRoot, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:list-docs', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return listWikiDocs(dataRoot, {
+      layer: asString(p, 'layer', '', 64).trim(),
+      type: asString(p, 'type', '', 64).trim(),
+      status: asString(p, 'status', '', 64).trim(),
+      query: asString(p, 'query', '', 512).trim(),
+      limit: asPositiveInt(p, 'limit', 500, 1000)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:get-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    return getWikiDoc(dataRoot, id, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:create-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return createWikiDoc(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      type: asString(p, 'type', 'concept', 64).trim() || 'concept',
+      path: asString(p, 'path', '', 1024).trim(),
+      title: asString(p, 'title', '', 512).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || []
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:update-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    return updateWikiDoc(dataRoot, id, {
+      title: asString(p, 'title', '', 512).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || [],
+      status: asString(p, 'status', 'active', 64).trim() || 'active'
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:delete-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    return deleteWikiDoc(dataRoot, id, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:add-raw-source', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return addRawSource(dataRoot, {
+      title: asString(p, 'title', '', 512).trim(),
+      path: asString(p, 'path', '', 1024).trim(),
+      sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || []
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:replace-raw-source', async (_event, payload) => {
+    const p = asObject(payload);
+    const sourcePath = asString(p, 'path', '', 1024).trim();
+    if (!sourcePath) throw new Error('source_path_required');
+    ensureWikiInitialized();
+    return replaceRawSource(dataRoot, {
+      path: sourcePath,
+      title: asString(p, 'title', '', 512).trim(),
+      sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:suggest-split', async (_event, payload) => {
+    const p = asObject(payload);
+    return suggestSplit({
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024)
+    });
+  });
+
+  ipcMain.handle('wiki:create-materialize-draft', async (_event, payload) => {
+    const p = asObject(payload);
+    const rawDocId = asString(p, 'rawDocId', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!rawDocId) throw new Error('raw_doc_id_required');
+    ensureWikiInitialized();
+    return materializeDraftForRaw(dataRoot, { rawDocId }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:list-drafts', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return listDraftSets(dataRoot, {
+      status: asString(p, 'status', '', 64).trim(),
+      limit: asPositiveInt(p, 'limit', 200, 500)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:get-draft', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 256).trim() || asString(p, 'draftSetId', '', 256).trim();
+    if (!id) throw new Error('draft_id_required');
+    ensureWikiInitialized();
+    return getWikiDraft(dataRoot, id, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:approve-draft', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 256).trim() || asString(p, 'draftSetId', '', 256).trim();
+    if (!id) throw new Error('draft_id_required');
+    ensureWikiInitialized();
+    return approveDraft(dataRoot, {
+      id,
+      selectedChangeIds: asStringArray(p, 'selectedChangeIds', 100, 256) || []
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:reject-draft', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 256).trim() || asString(p, 'draftSetId', '', 256).trim();
+    if (!id) throw new Error('draft_id_required');
+    ensureWikiInitialized();
+    return rejectDraft(dataRoot, {
+      id,
+      reason: asString(p, 'reason', '', 1024)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:search', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return searchWikiDocs(dataRoot, {
+      query: asString(p, 'query', '', 512).trim(),
+      limit: asPositiveInt(p, 'limit', 20, 100),
+      semantic: p.semantic !== false
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:related', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return relatedWikiDocs(dataRoot, {
+      id: asString(p, 'id', '', 1024).trim(),
+      path: asString(p, 'path', '', 1024).trim(),
+      query: asString(p, 'query', '', 512).trim(),
+      limit: asPositiveInt(p, 'limit', 20, 100)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:query', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return queryWiki(dataRoot, {
+      question: asString(p, 'question', '', 4096).trim() || asString(p, 'query', '', 4096).trim(),
+      limit: asPositiveInt(p, 'limit', 8, 50),
+      saveMode: asString(p, 'saveMode', '', 64).trim() || asString(p, 'save_mode', '', 64).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:lint', async (_event, payload) => {
+    ensureWikiInitialized();
+    return lintWiki(dataRoot, asObject(payload), getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:export-markdown', async (_event, payload) => {
+    const p = asObject(payload);
+    const targetDir = asString(p, 'targetDir', '', 4096).trim() || asString(p, 'target_dir', '', 4096).trim();
+    if (!targetDir) throw new Error('target_dir_required');
+    ensureWikiInitialized();
+    return exportMarkdown(dataRoot, { targetDir }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:retry-vector-sync', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return retryVectorSyncQueue(dataRoot, {
+      limit: asPositiveInt(p, 'limit', 1000, 1000)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:rebuild-vector-index', async (_event, payload) => {
+    ensureWikiInitialized();
+    return rebuildVectorIndex(dataRoot, asObject(payload), getAppliedConfig());
+  });
+
   ipcMain.handle('kb:list-doc-sources', async (_event, payload) => {
     const p = asObject(payload);
     const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
@@ -848,30 +1215,15 @@ function registerIpc({
     const title = asString(p, 'title', '', 1024);
     const tags = asStringArray(p, 'tags', 32, 128);
     const lockKey = `${kbId}|url|${url}`;
-    const prevJobId = activeDocIngestByKey.get(lockKey);
-    if (prevJobId) {
-      jobs.cancelJob(prevJobId);
-      const prevWorker = activeWorkerByJobId.get(prevJobId);
-      if (prevWorker) {
-        await cancelWorkerGracefully(prevWorker);
-      }
-    }
-    const jobId = jobs.startJob('doc_ingest_url', { kbId, url });
-    activeDocIngestByKey.set(lockKey, jobId);
-    jobs.setStatus(jobId, 'downloading');
-    let finalized = false;
-    const finalize = (status, error) => {
-      if (finalized) return;
-      finalized = true;
-      if (status === 'failed') jobs.setStatus(jobId, 'failed', error || 'doc_ingest_worker_failed');
-      else jobs.setStatus(jobId, status || 'completed');
-      if (activeDocIngestByKey.get(lockKey) === jobId) {
-        activeDocIngestByKey.delete(lockKey);
-      }
-      activeWorkerByJobId.delete(jobId);
-    };
-    const worker = startDocIngestWorker(
-      {
+    await cancelPreviousWorkerForKey(activeDocIngestByKey, lockKey);
+    return startManagedWorkerJob({
+      kind: 'doc_ingest_url',
+      payload: { kbId, url },
+      initialStatus: 'downloading',
+      activeMap: activeDocIngestByKey,
+      activeKey: lockKey,
+      startWorker: startDocIngestWorker,
+      workerData: {
         mode: 'url',
         dataRoot,
         kbId,
@@ -886,43 +1238,10 @@ function registerIpc({
         ragConfig: config.rag,
         upstreamConfig: buildRagWorkerUpstreamConfig()
       },
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'status' && msg.status) {
-          jobs.setStatus(jobId, String(msg.status));
-          return;
-        }
-        if (msg.type === 'result') {
-          jobs.setResult(jobId, msg.result || null);
-          finalize('completed');
-          return;
-        }
-        if (msg.type === 'error') {
-          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
-            finalize('canceled');
-            return;
-          }
-          const e = normalizeError(msg.error, 'doc_ingest_worker_failed');
-          finalize('failed', `${e.code}:${e.message}`);
-        }
-      },
-      (err) => {
-        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
-          finalize('canceled');
-          return;
-        }
-        finalize('failed', err && err.message ? err.message : 'doc_ingest_worker_error');
-      },
-      () => {
-        if (jobs.isCancelRequested(jobId)) {
-          finalize('canceled');
-        } else if (!finalized) {
-          finalize('failed', 'doc_ingest_worker_exited_without_result');
-        }
-      }
-    );
-    activeWorkerByJobId.set(jobId, worker);
-    return { job_id: jobId };
+      errorCode: 'doc_ingest_worker_failed',
+      workerErrorFallback: 'doc_ingest_worker_error',
+      exitFallback: 'doc_ingest_worker_exited_without_result'
+    });
   });
 
   ipcMain.handle('job:start-doc-ingest-text', async (_event, payload) => {
@@ -931,18 +1250,12 @@ function registerIpc({
     const title = asString(p, 'title', 'paste-job', 1024);
     const text = asString(p, 'text', '', 2 * 1024 * 1024);
     const tags = asStringArray(p, 'tags', 32, 128);
-    const jobId = jobs.startJob('doc_ingest_text', { kbId, title });
-    jobs.setStatus(jobId, 'validating');
-    let finalized = false;
-    const finalize = (status, error) => {
-      if (finalized) return;
-      finalized = true;
-      if (status === 'failed') jobs.setStatus(jobId, 'failed', error || 'doc_ingest_worker_failed');
-      else jobs.setStatus(jobId, status || 'completed');
-      activeWorkerByJobId.delete(jobId);
-    };
-    const worker = startDocIngestWorker(
-      {
+    return startManagedWorkerJob({
+      kind: 'doc_ingest_text',
+      payload: { kbId, title },
+      initialStatus: 'validating',
+      startWorker: startDocIngestWorker,
+      workerData: {
         mode: 'text',
         dataRoot,
         kbId,
@@ -954,43 +1267,10 @@ function registerIpc({
         ragConfig: config.rag,
         upstreamConfig: buildRagWorkerUpstreamConfig()
       },
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'status' && msg.status) {
-          jobs.setStatus(jobId, String(msg.status));
-          return;
-        }
-        if (msg.type === 'result') {
-          jobs.setResult(jobId, msg.result || null);
-          finalize('completed');
-          return;
-        }
-        if (msg.type === 'error') {
-          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
-            finalize('canceled');
-            return;
-          }
-          const e = normalizeError(msg.error, 'doc_ingest_worker_failed');
-          finalize('failed', `${e.code}:${e.message}`);
-        }
-      },
-      (err) => {
-        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
-          finalize('canceled');
-          return;
-        }
-        finalize('failed', err && err.message ? err.message : 'doc_ingest_worker_error');
-      },
-      () => {
-        if (jobs.isCancelRequested(jobId)) {
-          finalize('canceled');
-        } else if (!finalized) {
-          finalize('failed', 'doc_ingest_worker_exited_without_result');
-        }
-      }
-    );
-    activeWorkerByJobId.set(jobId, worker);
-    return { job_id: jobId };
+      errorCode: 'doc_ingest_worker_failed',
+      workerErrorFallback: 'doc_ingest_worker_error',
+      exitFallback: 'doc_ingest_worker_exited_without_result'
+    });
   });
 
   ipcMain.handle('job:start-doc-ingest-file', async (_event, payload) => {
@@ -1000,30 +1280,15 @@ function registerIpc({
     const filePath = asString(p, 'filePath', '', 4096);
     const tags = asStringArray(p, 'tags', 32, 128);
     const lockKey = `${kbId}|file|${filePath}`;
-    const prevJobId = activeDocIngestByKey.get(lockKey);
-    if (prevJobId) {
-      jobs.cancelJob(prevJobId);
-      const prevWorker = activeWorkerByJobId.get(prevJobId);
-      if (prevWorker) {
-        await cancelWorkerGracefully(prevWorker);
-      }
-    }
-    const jobId = jobs.startJob('doc_ingest_file', { kbId, filePath, title });
-    activeDocIngestByKey.set(lockKey, jobId);
-    jobs.setStatus(jobId, 'validating');
-    let finalized = false;
-    const finalize = (status, error) => {
-      if (finalized) return;
-      finalized = true;
-      if (status === 'failed') jobs.setStatus(jobId, 'failed', error || 'doc_ingest_worker_failed');
-      else jobs.setStatus(jobId, status || 'completed');
-      if (activeDocIngestByKey.get(lockKey) === jobId) {
-        activeDocIngestByKey.delete(lockKey);
-      }
-      activeWorkerByJobId.delete(jobId);
-    };
-    const worker = startDocIngestWorker(
-      {
+    await cancelPreviousWorkerForKey(activeDocIngestByKey, lockKey);
+    return startManagedWorkerJob({
+      kind: 'doc_ingest_file',
+      payload: { kbId, filePath, title },
+      initialStatus: 'validating',
+      activeMap: activeDocIngestByKey,
+      activeKey: lockKey,
+      startWorker: startDocIngestWorker,
+      workerData: {
         mode: 'file',
         dataRoot,
         kbId,
@@ -1034,43 +1299,10 @@ function registerIpc({
         ragConfig: config.rag,
         upstreamConfig: buildRagWorkerUpstreamConfig()
       },
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'status' && msg.status) {
-          jobs.setStatus(jobId, String(msg.status));
-          return;
-        }
-        if (msg.type === 'result') {
-          jobs.setResult(jobId, msg.result || null);
-          finalize('completed');
-          return;
-        }
-        if (msg.type === 'error') {
-          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
-            finalize('canceled');
-            return;
-          }
-          const e = normalizeError(msg.error, 'doc_ingest_worker_failed');
-          finalize('failed', `${e.code}:${e.message}`);
-        }
-      },
-      (err) => {
-        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
-          finalize('canceled');
-          return;
-        }
-        finalize('failed', err && err.message ? err.message : 'doc_ingest_worker_error');
-      },
-      () => {
-        if (jobs.isCancelRequested(jobId)) {
-          finalize('canceled');
-        } else if (!finalized) {
-          finalize('failed', 'doc_ingest_worker_exited_without_result');
-        }
-      }
-    );
-    activeWorkerByJobId.set(jobId, worker);
-    return { job_id: jobId };
+      errorCode: 'doc_ingest_worker_failed',
+      workerErrorFallback: 'doc_ingest_worker_error',
+      exitFallback: 'doc_ingest_worker_exited_without_result'
+    });
   });
 
   ipcMain.handle('job:start-code-index-repo', async (_event, payload) => {
@@ -1081,23 +1313,14 @@ function registerIpc({
     if (isCodeIndexBusy(codeKbId)) {
       throw new Error(`code_index_already_running:${codeKbId}`);
     }
-    const jobId = jobs.startJob('code_index_repo', { codeKbId, repoRoot, fullReindex });
-    activeCodeIndexByKb.set(codeKbId, jobId);
-    jobs.setStatus(jobId, 'scanning');
-    let finalized = false;
-    const finalize = (status, error) => {
-      if (finalized) return;
-      finalized = true;
-      if (status === 'failed') jobs.setStatus(jobId, 'failed', error || 'index_worker_failed');
-      else jobs.setStatus(jobId, status || 'completed');
-      if (activeCodeIndexByKb.get(codeKbId) === jobId) {
-        activeCodeIndexByKb.delete(codeKbId);
-      }
-      activeWorkerByJobId.delete(jobId);
-    };
-
-    const worker = startCodeIndexWorker(
-      {
+    return startManagedWorkerJob({
+      kind: 'code_index_repo',
+      payload: { codeKbId, repoRoot, fullReindex },
+      initialStatus: 'scanning',
+      activeMap: activeCodeIndexByKb,
+      activeKey: codeKbId,
+      startWorker: startCodeIndexWorker,
+      workerData: {
         dataRoot,
         codeKbId,
         repoRoot,
@@ -1105,43 +1328,10 @@ function registerIpc({
         ragConfig: config.rag,
         upstreamConfig: buildRagWorkerUpstreamConfig()
       },
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'status' && msg.status) {
-          jobs.setStatus(jobId, String(msg.status));
-          return;
-        }
-        if (msg.type === 'result') {
-          jobs.setResult(jobId, msg.result || null);
-          finalize('completed');
-          return;
-        }
-        if (msg.type === 'error') {
-          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
-            finalize('canceled');
-            return;
-          }
-          const e = normalizeError(msg.error, 'index_worker_failed');
-          finalize('failed', `${e.code}:${e.message}`);
-        }
-      },
-      (err) => {
-        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
-          finalize('canceled');
-          return;
-        }
-        finalize('failed', err && err.message ? err.message : 'index_worker_error');
-      },
-      () => {
-        if (jobs.isCancelRequested(jobId)) {
-          finalize('canceled');
-        } else if (!finalized) {
-          finalize('failed', 'index_worker_exited_without_result');
-        }
-      }
-    );
-    activeWorkerByJobId.set(jobId, worker);
-    return { job_id: jobId };
+      errorCode: 'index_worker_failed',
+      workerErrorFallback: 'index_worker_error',
+      exitFallback: 'index_worker_exited_without_result'
+    });
   });
 
   ipcMain.handle('job:start-knowledge-analysis', async (_event, payload) => {
@@ -1159,29 +1349,23 @@ function registerIpc({
     if (!new Set(['all', 'selected']).has(scope)) throw new Error(`invalid_payload:scope`);
     if (scope === 'selected' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
 
-    const jobId = jobs.startJob('knowledge_analyze', {
-      kbId,
-      scope,
-      sourceUris: sourceUris.length,
-      goal,
-      writebackMode
-    });
-    jobs.setStatus(jobId, 'running', '', {
-      phase: 'queued',
-      progress: { current: 0, total: 0, unit: 'sources' },
-      stats: { source_count: 0, read_groups: 0, followups: 0 }
-    });
-
-    let finalized = false;
-    const finalize = (status, error = '', extras = null) => {
-      if (finalized) return;
-      finalized = true;
-      jobs.setStatus(jobId, status, error, extras);
-      activeWorkerByJobId.delete(jobId);
-    };
-
-    const worker = startAnalysisWorker(
-      {
+    return startManagedWorkerJob({
+      kind: 'knowledge_analyze',
+      payload: {
+        kbId,
+        scope,
+        sourceUris: sourceUris.length,
+        goal,
+        writebackMode
+      },
+      initialStatus: 'running',
+      initialExtras: {
+        phase: 'queued',
+        progress: { current: 0, total: 0, unit: 'sources' },
+        stats: { source_count: 0, read_groups: 0, followups: 0 }
+      },
+      startWorker: startAnalysisWorker,
+      workerData: (jobId) => ({
         dataRoot,
         kbId,
         scope,
@@ -1192,75 +1376,24 @@ function registerIpc({
         ragConfig: config.rag,
         upstreamConfig: buildRagWorkerUpstreamConfig(),
         jobId
-      },
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'status') {
-          jobs.updateJob(jobId, {
-            status: String(msg.status || 'running'),
-            phase: String(msg.phase || ''),
-            progress: msg.progress && typeof msg.progress === 'object' ? msg.progress : null,
-            stats: msg.stats && typeof msg.stats === 'object' ? msg.stats : null,
-            meta: msg.meta && typeof msg.meta === 'object' ? msg.meta : null
-          });
-          return;
-        }
-        if (msg.type === 'trace') {
-          const trace = msg.row && typeof msg.row === 'object' ? msg.row : null;
-          if (!trace) return;
-          jobs.updateJob(jobId, {
-            meta: {
-              ...(jobs.getJob(jobId)?.meta || {}),
-              last_trace: trace
-            }
-          });
-          return;
-        }
-        if (msg.type === 'result') {
-          jobs.setResult(jobId, msg.result || null);
-          finalize('completed', '', {
-            phase: 'completed',
-            progress: {
-              current: Number(msg.result?.stats?.read_count || 0),
-              total: Number(msg.result?.stats?.source_count || 0),
-              unit: 'sources'
-            },
-            stats: msg.result?.stats || null
-          });
-          return;
-        }
-        if (msg.type === 'error') {
-          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
-            finalize('canceled', '', {
-              phase: 'canceled'
-            });
-            return;
-          }
-          const e = normalizeError(msg.error, 'analysis_worker_failed');
-          finalize('failed', `${e.code}:${e.message}`, {
-            phase: 'failed'
-          });
-        }
-      },
-      (err) => {
-        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
-          finalize('canceled', '', { phase: 'canceled' });
-          return;
-        }
-        finalize('failed', err && err.message ? err.message : 'analysis_worker_error', {
-          phase: 'failed'
-        });
-      },
-      () => {
-        if (jobs.isCancelRequested(jobId)) {
-          finalize('canceled', '', { phase: 'canceled' });
-        } else if (!finalized) {
-          finalize('failed', 'analysis_worker_exited_without_result', { phase: 'failed' });
-        }
-      }
-    );
-    activeWorkerByJobId.set(jobId, worker);
-    return { job_id: jobId };
+      }),
+      errorCode: 'analysis_worker_failed',
+      workerErrorFallback: 'analysis_worker_error',
+      exitFallback: 'analysis_worker_exited_without_result',
+      onStatus: applyDetailedWorkerStatus,
+      onTrace: applyWorkerTrace,
+      completedExtras: (result) => ({
+        phase: 'completed',
+        progress: {
+          current: Number(result?.stats?.read_count || 0),
+          total: Number(result?.stats?.source_count || 0),
+          unit: 'sources'
+        },
+        stats: result?.stats || null
+      }),
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' }
+    });
   });
 
   ipcMain.handle('job:start-bulk-query', async (_event, payload) => {
@@ -1289,31 +1422,25 @@ function registerIpc({
       throw new Error('invalid_payload:saveMode');
     }
 
-    const jobId = jobs.startJob('bulk_query', {
-      kbId,
-      scope,
-      sourceUris: sourceUris.length,
-      outputFormat,
-      scanUnit,
-      saveMode,
-      query: query.slice(0, 160)
-    });
-    jobs.setStatus(jobId, 'running', '', {
-      phase: 'planning',
-      progress: { current: 0, total: 0, unit: 'sources' },
-      stats: { source_count: 0, unit_count: 0, read_units: 0, accepted_rows: 0 }
-    });
-
-    let finalized = false;
-    const finalize = (status, error = '', extras = null) => {
-      if (finalized) return;
-      finalized = true;
-      jobs.setStatus(jobId, status, error, extras);
-      activeWorkerByJobId.delete(jobId);
-    };
-
-    const worker = startBulkQueryWorker(
-      {
+    return startManagedWorkerJob({
+      kind: 'bulk_query',
+      payload: {
+        kbId,
+        scope,
+        sourceUris: sourceUris.length,
+        outputFormat,
+        scanUnit,
+        saveMode,
+        query: query.slice(0, 160)
+      },
+      initialStatus: 'running',
+      initialExtras: {
+        phase: 'planning',
+        progress: { current: 0, total: 0, unit: 'sources' },
+        stats: { source_count: 0, unit_count: 0, read_units: 0, accepted_rows: 0 }
+      },
+      startWorker: startBulkQueryWorker,
+      workerData: (jobId) => ({
         dataRoot,
         kbId,
         query,
@@ -1326,71 +1453,24 @@ function registerIpc({
         ragConfig: config.rag,
         upstreamConfig: buildRagWorkerUpstreamConfig(),
         jobId
-      },
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'status') {
-          jobs.updateJob(jobId, {
-            status: String(msg.status || 'running'),
-            phase: String(msg.phase || ''),
-            progress: msg.progress && typeof msg.progress === 'object' ? msg.progress : null,
-            stats: msg.stats && typeof msg.stats === 'object' ? msg.stats : null,
-            meta: msg.meta && typeof msg.meta === 'object' ? msg.meta : null
-          });
-          return;
-        }
-        if (msg.type === 'trace') {
-          const trace = msg.row && typeof msg.row === 'object' ? msg.row : null;
-          if (!trace) return;
-          jobs.updateJob(jobId, {
-            meta: {
-              ...(jobs.getJob(jobId)?.meta || {}),
-              last_trace: trace
-            }
-          });
-          return;
-        }
-        if (msg.type === 'result') {
-          jobs.setResult(jobId, msg.result || null);
-          finalize('completed', '', {
-            phase: 'completed',
-            progress: {
-              current: Number(msg.result?.stats?.read_units || 0),
-              total: Number(msg.result?.stats?.unit_count || 0),
-              unit: 'units'
-            },
-            stats: msg.result?.stats || null
-          });
-          return;
-        }
-        if (msg.type === 'error') {
-          if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
-            finalize('canceled', '', { phase: 'canceled' });
-            return;
-          }
-          const e = normalizeError(msg.error, 'bulk_query_worker_failed');
-          finalize('failed', `${e.code}:${e.message}`, { phase: 'failed' });
-        }
-      },
-      (err) => {
-        if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
-          finalize('canceled', '', { phase: 'canceled' });
-          return;
-        }
-        finalize('failed', err && err.message ? err.message : 'bulk_query_worker_error', {
-          phase: 'failed'
-        });
-      },
-      () => {
-        if (jobs.isCancelRequested(jobId)) {
-          finalize('canceled', '', { phase: 'canceled' });
-        } else if (!finalized) {
-          finalize('failed', 'bulk_query_worker_exited_without_result', { phase: 'failed' });
-        }
-      }
-    );
-    activeWorkerByJobId.set(jobId, worker);
-    return { job_id: jobId };
+      }),
+      errorCode: 'bulk_query_worker_failed',
+      workerErrorFallback: 'bulk_query_worker_error',
+      exitFallback: 'bulk_query_worker_exited_without_result',
+      onStatus: applyDetailedWorkerStatus,
+      onTrace: applyWorkerTrace,
+      completedExtras: (result) => ({
+        phase: 'completed',
+        progress: {
+          current: Number(result?.stats?.read_units || 0),
+          total: Number(result?.stats?.unit_count || 0),
+          unit: 'units'
+        },
+        stats: result?.stats || null
+      }),
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' }
+    });
   });
 
   ipcMain.handle('job:get-analysis-result', async (_event, payload) => {

@@ -37,6 +37,21 @@ function defaultConfig() {
       connectTimeoutMs: 5000,
       readTimeoutMs: 30000
     },
+    wiki: {
+      databaseFile: 'llm_wiki.sqlite',
+      maxRawSourceChars: 40000,
+      maxWikiPageChars: 40000,
+      queryMaxPages: 8,
+      bm25Limit: 20,
+      semanticLimit: 20,
+      semanticSearchEnabled: true,
+      queryRawFallback: true,
+      requireApprovalForWikiWrites: true,
+      rawSourceEditMode: 'replace_row',
+      writeQueryAnswers: 'manual',
+      defaultQueryOutputFormat: 'markdown',
+      vectorSyncMode: 'after_commit'
+    },
     logging: {
       level: 'INFO',
       rotateMaxBytes: 20 * 1024 * 1024,
@@ -53,6 +68,7 @@ function mergeConfig(defaults, raw) {
     rag: normalizeRagSettings({ ...defaults.rag, ...((raw && raw.rag) || {}) }),
     upstream: { ...defaults.upstream, ...((raw && raw.upstream) || {}) },
     docIngest: { ...defaults.docIngest, ...((raw && raw.docIngest) || {}) },
+    wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
   };
 }
@@ -136,6 +152,23 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.docIngest.redirectLimit, 'docIngest.redirectLimit');
   assertPositiveNumber(config.docIngest.connectTimeoutMs, 'docIngest.connectTimeoutMs');
   assertPositiveNumber(config.docIngest.readTimeoutMs, 'docIngest.readTimeoutMs');
+  assertPositiveNumber(config.wiki.maxRawSourceChars, 'wiki.maxRawSourceChars');
+  assertPositiveNumber(config.wiki.maxWikiPageChars, 'wiki.maxWikiPageChars');
+  assertPositiveNumber(config.wiki.queryMaxPages, 'wiki.queryMaxPages');
+  assertPositiveNumber(config.wiki.bm25Limit, 'wiki.bm25Limit');
+  assertPositiveNumber(config.wiki.semanticLimit, 'wiki.semanticLimit');
+  if (String(config.wiki.rawSourceEditMode || '') !== 'replace_row') {
+    throw new Error('invalid_config: wiki.rawSourceEditMode must be replace_row');
+  }
+  if (!new Set(['manual', 'never']).has(String(config.wiki.writeQueryAnswers || ''))) {
+    throw new Error('invalid_config: wiki.writeQueryAnswers must be manual|never');
+  }
+  if (!new Set(['markdown']).has(String(config.wiki.defaultQueryOutputFormat || ''))) {
+    throw new Error('invalid_config: wiki.defaultQueryOutputFormat must be markdown');
+  }
+  if (!new Set(['after_commit']).has(String(config.wiki.vectorSyncMode || ''))) {
+    throw new Error('invalid_config: wiki.vectorSyncMode must be after_commit');
+  }
   const docStoreModes = new Set(['lancedb_required', 'lancedb_prefer', 'json_only']);
   if (!docStoreModes.has(String(config.docIngest.docStoreMode || '').toLowerCase())) {
     throw new Error('invalid_config: docIngest.docStoreMode must be lancedb_required|lancedb_prefer|json_only');
