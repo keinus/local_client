@@ -336,9 +336,18 @@ select:focus {
 }
 
 .nav-thread-current-label {
+  flex: 0 0 auto;
   color: var(--nav-soft);
   font-size: 12px;
   font-weight: 700;
+}
+
+.nav-thread-current .pill {
+  min-width: 0;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .nav-thread-search {
@@ -1149,13 +1158,14 @@ select:focus {
   width: 100%;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px;
-  border-radius: 14px;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
   text-align: left;
   color: var(--text);
+  min-width: 0;
 }
 
 .side-nav .thread-item {
@@ -1179,11 +1189,18 @@ select:focus {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
 }
 
 .thread-item-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   font-weight: 700;
+  line-height: 1.35;
 }
 
 .thread-item-count,
@@ -1191,6 +1208,25 @@ select:focus {
 .thread-item-time {
   color: var(--text-soft);
   font-size: 12px;
+}
+
+.thread-item-count,
+.thread-item-time {
+  flex: 0 0 auto;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+}
+
+.thread-item-preview {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.35;
 }
 
 .side-nav .thread-item-count,
@@ -1484,6 +1520,35 @@ select:focus {
 
 .markdown-viewer a:hover {
   border-bottom-color: currentColor;
+}
+
+.markdown-citation-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 22px;
+  margin: 0 1px;
+  padding: 0 6px;
+  border: 1px solid rgba(15, 124, 99, 0.28);
+  border-radius: 6px;
+  background: rgba(15, 124, 99, 0.08);
+  color: #0f7c63;
+  font: inherit;
+  font-size: 0.86em;
+  font-weight: 800;
+  line-height: 1.2;
+  cursor: pointer;
+  vertical-align: 0.08em;
+}
+
+.markdown-citation-btn:hover {
+  border-color: rgba(15, 124, 99, 0.5);
+  background: rgba(15, 124, 99, 0.14);
+}
+
+.markdown-citation-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .message.user .markdown-viewer a {
@@ -3851,6 +3916,66 @@ select:focus {
   gap: 16px;
 }
 
+.chat-citation-modal-card {
+  width: min(1040px, calc(100vw - 40px));
+}
+
+.chat-citation-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.chat-citation-modal-head h2 {
+  margin: 3px 0 0;
+  font-size: 20px;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+
+.chat-citation-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+  margin: 14px 0 0;
+}
+
+.chat-citation-meta div {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8faf9;
+}
+
+.chat-citation-meta dt {
+  margin-bottom: 4px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.chat-citation-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.chat-citation-modal-body {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.chat-citation-markdown {
+  min-height: min(52vh, 520px);
+  padding: 16px;
+}
+
 .knowledge-modal-card .segmented-control {
   margin-top: 8px;
 }
@@ -5736,6 +5861,15 @@ pre {
     max-height: calc(100vh - 24px);
     padding: 14px;
   }
+
+  .chat-citation-modal-head {
+    display: grid;
+  }
+
+  .chat-citation-markdown {
+    min-height: min(54vh, 460px);
+    padding: 12px;
+  }
 }
 
 /* --- Admin UI Modernization --- */
@@ -6711,18 +6845,23 @@ select:focus {
 }
 
 .thread-item-title-row {
-  align-items: flex-start;
+  align-items: center;
   min-width: 0;
 }
 
 .thread-item-title {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .thread-item-count {
   flex: 0 0 auto;
   max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-soft);
   text-align: right;
 }

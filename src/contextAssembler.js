@@ -402,6 +402,20 @@ function compactTraceHit(item, index) {
   };
 }
 
+function traceIncludedHit(item, index) {
+  return {
+    citation_id: `D${index + 1}`,
+    source_uri: String(item.source_uri || ''),
+    title: String(item.title || ''),
+    section_path: String(item.section_path || ''),
+    matched_child_id: String(item.matched_child_id || ''),
+    start_line: Number(item.start_line || 0),
+    end_line: Number(item.end_line || 0),
+    pack: String(item.context_pack_mode || ''),
+    score: finalScore(item)
+  };
+}
+
 function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {} }) {
   const selected = selectContextHits({ docHits, relevance, ragConfig });
   const normalizedBudgets = normalizeBudgets(budgets);
@@ -428,6 +442,7 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
         clipped_count: 0,
         omitted_count: budgeted.omitted.length,
         omitted_hits: budgeted.omitted.map(compactTraceHit),
+        included_hits: [],
         context_chars: 0,
         context_docs_budget: normalizedBudgets.contextDocsMaxChars,
         context_total_budget: normalizedBudgets.contextMaxCharsTotal
@@ -439,6 +454,7 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
   const omittedHits = [...budgeted.omitted, ...fitted.omitted];
   const compactedCount = fitted.packed.filter((item) => item.context_pack_mode === 'compacted').length;
   const clippedCount = fitted.packed.filter((item) => item.context_pack_mode === 'clipped').length;
+  const renderedHits = orderForRendering(fitted.packed, ragConfig);
   const contextTrace = {
     requested_top_k: Number(trace.requestedTopK || trace.requested_top_k || 0),
     retrieved_count: Number(trace.retrievedCount || trace.retrieved_count || (Array.isArray(docHits) ? docHits.length : 0)),
@@ -448,6 +464,7 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
     clipped_count: clippedCount,
     omitted_count: omittedHits.length,
     omitted_hits: omittedHits.map(compactTraceHit),
+    included_hits: renderedHits.map(traceIncludedHit),
     context_chars: fitted.content.length,
     context_docs_budget: normalizedBudgets.contextDocsMaxChars,
     context_total_budget: normalizedBudgets.contextMaxCharsTotal

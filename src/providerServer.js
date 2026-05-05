@@ -148,6 +148,19 @@ function compactRagTraceForHeader(trace = {}) {
     compaction_target_chars: Number(trace.compaction_target_chars || 0),
     compaction_candidate_count: Number(trace.compaction_candidate_count || 0),
     compaction_reduced_included_count: Boolean(trace.compaction_reduced_included_count),
+    included_hits: Array.isArray(trace.included_hits)
+      ? trace.included_hits.slice(0, 20).map((row) => ({
+          citation_id: String(row?.citation_id || ''),
+          source_uri: String(row?.source_uri || ''),
+          title: String(row?.title || ''),
+          section_path: String(row?.section_path || ''),
+          matched_child_id: String(row?.matched_child_id || ''),
+          start_line: Number(row?.start_line || 0),
+          end_line: Number(row?.end_line || 0),
+          pack: String(row?.pack || ''),
+          score: Number(row?.score || 0)
+        }))
+      : [],
     omitted_hits: Array.isArray(trace.omitted_hits) ? trace.omitted_hits.slice(0, 8) : []
   };
 }

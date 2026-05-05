@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
 import rehypeSlug from 'rehype-slug';
@@ -10,6 +10,7 @@ import mermaid from 'mermaid';
 
 const viewers = new WeakMap();
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
+const CITATION_LINK_PREFIX = 'rag-citation:';
 const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
 const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
 const THINK_TAGS = ['think', 'thinking', 'reasoning'];
@@ -136,6 +137,99 @@ function flattenText(value) {
   if (Array.isArray(value)) return value.map(flattenText).join('');
   if (React.isValidElement(value)) return flattenText(value.props?.children);
   return '';
+}
+
+function normalizeCitationId(value) {
+  const match = String(value || '').trim().match(/^D(\d+)$/i);
+  return match ? `D${Number(match[1])}` : '';
+}
+
+function normalizeCitationMap(value) {
+  if (!value || typeof value !== 'object') return {};
+  if (Array.isArray(value)) {
+    return value.reduce((out, row) => {
+      const id = normalizeCitationId(row?.citation_id || row?.id);
+      if (id) out[id] = { ...row, citation_id: id };
+      return out;
+    }, {});
+  }
+  return Object.entries(value).reduce((out, [key, row]) => {
+    const id = normalizeCitationId(row?.citation_id || key);
+    if (id) out[id] = { ...(row || {}), citation_id: id };
+    return out;
+  }, {});
+}
+
+function createCitationLinkNode(citationId) {
+  return {
+    type: 'link',
+    url: `${CITATION_LINK_PREFIX}${encodeURIComponent(citationId)}`,
+    title: null,
+    children: [{ type: 'text', value: `[${citationId}]` }]
+  };
+}
+
+function splitCitationText(value, availableIds) {
+  const source = String(value || '');
+  const re = /\[(D\d{1,4})\]/gi;
+  const parts = [];
+  let lastIndex = 0;
+  let match;
+
+  while ((match = re.exec(source))) {
+    const citationId = normalizeCitationId(match[1]);
+    if (!availableIds.has(citationId)) continue;
+    if (match.index > lastIndex) {
+      parts.push({ type: 'text', value: source.slice(lastIndex, match.index) });
+    }
+    parts.push(createCitationLinkNode(citationId));
+    lastIndex = match.index + match[0].length;
+  }
+
+  if (!parts.length) return null;
+  if (lastIndex < source.length) {
+    parts.push({ type: 'text', value: source.slice(lastIndex) });
+  }
+  return parts;
+}
+
+function createCitationLinkPlugin(citationMap) {
+  const availableIds = new Set(Object.keys(normalizeCitationMap(citationMap)));
+  return () => (tree) => {
+    if (!availableIds.size) return;
+
+    const visit = (node) => {
+      if (!node || !Array.isArray(node.children)) return;
+      if (['link', 'linkReference', 'definition', 'code', 'inlineCode'].includes(node.type)) return;
+
+      for (let index = node.children.length - 1; index >= 0; index -= 1) {
+        const child = node.children[index];
+        if (child?.type === 'text') {
+          const replacement = splitCitationText(child.value, availableIds);
+          if (replacement) {
+            node.children.splice(index, 1, ...replacement);
+          }
+          continue;
+        }
+        visit(child);
+      }
+    };
+
+    visit(tree);
+  };
+}
+
+function createRemarkPlugins(citationMap) {
+  const normalized = normalizeCitationMap(citationMap);
+  return Object.keys(normalized).length
+    ? [...REMARK_PLUGINS, createCitationLinkPlugin(normalized)]
+    : REMARK_PLUGINS;
+}
+
+function markdownUrlTransform(url) {
+  const value = String(url || '');
+  if (value.startsWith(CITATION_LINK_PREFIX)) return value;
+  return defaultUrlTransform(value);
 }
 
 function trimBlockWhitespace(value) {
@@ -902,8 +996,37 @@ function MarkdownCode({ className, children, ...rest }) {
   );
 }
 
-function MarkdownLink({ href, children, ...rest }) {
-  const external = /^(https?:)?\/\//i.test(String(href || ''));
+function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...rest }) {
+  const rawHref = String(href || '');
+  if (rawHref.startsWith(CITATION_LINK_PREFIX)) {
+    const citationId = normalizeCitationId(decodeURIComponent(rawHref.slice(CITATION_LINK_PREFIX.length)));
+    const normalizedMap = normalizeCitationMap(citationMap);
+    const citation = normalizedMap[citationId] || null;
+    return (
+      <button
+        type="button"
+        className="markdown-citation-btn"
+        data-rag-citation-id={citationId}
+        disabled={!citation}
+        title={citation ? `Open source ${citationId}` : `Source ${citationId} is unavailable`}
+        onClick={(event) => {
+          event.preventDefault();
+          if (!citation) return;
+          window.dispatchEvent(new CustomEvent('chat:citation-click', {
+            detail: {
+              citationId,
+              citation,
+              messageKey
+            }
+          }));
+        }}
+      >
+        {children}
+      </button>
+    );
+  }
+
+  const external = /^(https?:)?\/\//i.test(rawHref);
   return (
     <a
       {...rest}
@@ -943,9 +1066,9 @@ function MarkdownInput({ type, checked, ...rest }) {
   return <input {...rest} type={type} checked={checked} readOnly />;
 }
 
-function createMarkdownComponents(layoutTier) {
+function createMarkdownComponents(layoutTier, citationMap = {}, messageKey = '') {
   return {
-    a: MarkdownLink,
+    a: (props) => <MarkdownLink {...props} citationMap={citationMap} messageKey={messageKey} />,
     blockquote: MarkdownBlockquote,
     code: MarkdownCode,
     img: MarkdownImage,
@@ -955,13 +1078,14 @@ function createMarkdownComponents(layoutTier) {
   };
 }
 
-function MarkdownSection({ content, markdownComponents }) {
+function MarkdownSection({ content, markdownComponents, remarkPlugins = REMARK_PLUGINS }) {
   return (
     <MarkdownRenderBoundary resetKey={content} fallback={<MarkdownPlainFallback content={content} />}>
       <ReactMarkdown
-        remarkPlugins={REMARK_PLUGINS}
+        remarkPlugins={remarkPlugins}
         rehypePlugins={REHYPE_PLUGINS}
         components={markdownComponents}
+        urlTransform={markdownUrlTransform}
       >
         {content}
       </ReactMarkdown>
@@ -969,7 +1093,7 @@ function MarkdownSection({ content, markdownComponents }) {
   );
 }
 
-function ThinkBlock({ content, markdownComponents, streaming, closed }) {
+function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, closed }) {
   return (
     <details className="message-think-details">
       <summary className="message-think-summary">
@@ -985,7 +1109,7 @@ function ThinkBlock({ content, markdownComponents, streaming, closed }) {
           <CopyButton text={content} label="Copy think" className="message-think-copy" />
         </div>
         <div className="message-think-markdown markdown-viewer">
-          <MarkdownSection content={content} markdownComponents={markdownComponents} />
+          <MarkdownSection content={content} markdownComponents={markdownComponents} remarkPlugins={remarkPlugins} />
         </div>
       </div>
     </details>
@@ -996,7 +1120,13 @@ function MessageCard({ message, index, layoutTier }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
   const roleName = role === 'user' ? 'You' : 'Assistant';
   const content = String(message?.content || '');
-  const markdownComponents = useMemo(() => createMarkdownComponents(layoutTier), [layoutTier]);
+  const messageKey = String(message?.id || message?.message_id || `${message?.created_at || 'msg'}-${index}`);
+  const citationMap = useMemo(() => normalizeCitationMap(message?.citations), [message?.citations]);
+  const remarkPlugins = useMemo(() => createRemarkPlugins(citationMap), [citationMap]);
+  const markdownComponents = useMemo(
+    () => createMarkdownComponents(layoutTier, citationMap, messageKey),
+    [layoutTier, citationMap, messageKey]
+  );
   const parsedContent = useMemo(
     () => (role === 'assistant' ? parseMessageSections(content) : { sections: [{ type: 'text', content }], visibleContent: content }),
     [content, role]
@@ -1019,6 +1149,7 @@ function MessageCard({ message, index, layoutTier }) {
               key={`think-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}
               content={section.content}
               markdownComponents={markdownComponents}
+              remarkPlugins={remarkPlugins}
               streaming={Boolean(message?.streaming)}
               closed={section.closed}
             />
@@ -1027,6 +1158,7 @@ function MessageCard({ message, index, layoutTier }) {
               key={`text-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}
               content={section.content}
               markdownComponents={markdownComponents}
+              remarkPlugins={remarkPlugins}
             />
           )
         )}

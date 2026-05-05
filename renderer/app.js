@@ -318,6 +318,23 @@ function latestThreadPreview(msgs) {
   return content ? content.slice(0, 44) : '아직 메시지가 없습니다.';
 }
 
+function threadDisplayTitle(row) {
+  const messages = Array.isArray(row?.messages) ? row.messages : [];
+  const firstUser = messages.find((msg) => msg?.role === 'user' && compactConversationText(msg?.content));
+  const firstMessage = messages.find((msg) => compactConversationText(msg?.content));
+  const titleSource = compactConversationText(firstUser?.content || firstMessage?.content || '');
+  if (titleSource) return clipConversationText(titleSource, 30);
+  return String(row?.threadId || '') === 'default' ? '기본 대화' : '새 대화';
+}
+
+function threadSearchText(row) {
+  return [
+    row?.threadId,
+    threadDisplayTitle(row),
+    latestThreadPreview(row?.messages)
+  ].map((value) => String(value || '').toLowerCase()).join(' ');
+}
+
 function metricCardHtml(title, value, note, tone = '') {
   return `
     <article class="metric-card ${tone}">
@@ -542,8 +559,11 @@ function currentThreadRecord() {
 }
 
 function currentThreadTitle() {
-  if (!state.threadId || state.threadId === 'default') return '기본 대화';
-  return state.threadId;
+  return threadDisplayTitle(currentThreadRecord() || {
+    threadId: state.threadId || 'default',
+    messages: state.messages || [],
+    updatedAt: Date.now()
+  });
 }
 
 function currentWorkspaceMode() {
@@ -1618,6 +1638,54 @@ function escAttr(value) {
   return esc(value).replaceAll('`', '&#96;');
 }
 
+function normalizeRagCitationId(value) {
+  const match = String(value || '').trim().match(/^D(\d+)$/i);
+  return match ? `D${Number(match[1])}` : '';
+}
+
+function wikiPathFromCitation(citation) {
+  const sourceUri = String(citation?.source_uri || '').trim();
+  if (sourceUri.startsWith('wiki:')) return sourceUri.slice(5);
+  const sectionPath = String(citation?.section_path || '').trim();
+  if (sectionPath) return sectionPath;
+  return '';
+}
+
+function messageRagTrace(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : message?.metadata && typeof message.metadata === 'object'
+      ? message.metadata
+      : {};
+  return metadata?.rag_trace && typeof metadata.rag_trace === 'object'
+    ? metadata.rag_trace
+    : message?.rag_trace && typeof message.rag_trace === 'object'
+      ? message.rag_trace
+      : null;
+}
+
+function buildRagCitationMap(trace) {
+  const rows = Array.isArray(trace?.included_hits) ? trace.included_hits : [];
+  const out = {};
+  for (const row of rows) {
+    const citationId = normalizeRagCitationId(row?.citation_id);
+    if (!citationId) continue;
+    out[citationId] = {
+      citation_id: citationId,
+      source_uri: String(row?.source_uri || ''),
+      title: String(row?.title || ''),
+      section_path: String(row?.section_path || ''),
+      matched_child_id: String(row?.matched_child_id || ''),
+      start_line: Number(row?.start_line || 0),
+      end_line: Number(row?.end_line || 0),
+      pack: String(row?.pack || ''),
+      score: Number(row?.score || 0),
+      wiki_path: wikiPathFromCitation(row)
+    };
+  }
+  return out;
+}
+
 function docSourceTypeLabel(type) {
   if (type === 'paste') return '직접 입력';
   if (type === 'file') return '파일';
@@ -2153,8 +2221,7 @@ function filteredThreads() {
   const query = state.threadQuery.trim().toLowerCase();
   if (!query) return rows;
   return rows.filter((row) => {
-    const preview = latestThreadPreview(row.messages).toLowerCase();
-    return row.threadId.toLowerCase().includes(query) || preview.includes(query);
+    return threadSearchText(row).includes(query);
   });
 }
 
@@ -3203,7 +3270,8 @@ function renderThreadList() {
   const rows = filteredThreads();
 
   countPill.textContent = state.threadQuery.trim() ? `${rows.length}/${allRows.length}` : `${rows.length}개`;
-  currentPill.textContent = state.threadId;
+  currentPill.textContent = currentThreadTitle();
+  currentPill.title = state.threadId;
 
   if (!rows.length) {
     list.innerHTML = `<p class="empty-note">${state.threadQuery.trim() ? '검색 결과가 없습니다.' : '대화가 아직 없습니다.'}</p>`;
@@ -3213,15 +3281,16 @@ function renderThreadList() {
   list.innerHTML = rows
     .map((row) => {
       const active = row.threadId === state.threadId ? 'active' : '';
-      const count = Array.isArray(row.messages) ? row.messages.length : 0;
+      const title = threadDisplayTitle(row);
+      const preview = latestThreadPreview(row.messages);
+      const time = formatTime(row.updatedAt);
       return `
-        <button type="button" class="thread-item ${active}" data-thread-id="${esc(row.threadId)}">
+        <button type="button" class="thread-item ${active}" data-thread-id="${escAttr(row.threadId)}" title="${escAttr(`${title} · ${preview} · ${row.threadId}`)}">
           <span class="thread-item-title-row">
-            <span class="thread-item-title">${esc(row.threadId)}</span>
-            <span class="thread-item-count">${esc(`${count}개`)}</span>
+            <span class="thread-item-title">${esc(title)}</span>
+            <span class="thread-item-time">${esc(time || '-')}</span>
           </span>
-          <span class="thread-item-preview">${esc(latestThreadPreview(row.messages))}</span>
-          <span class="thread-item-time">${esc(formatTime(row.updatedAt))}</span>
+          <span class="thread-item-preview">${esc(preview)}</span>
         </button>
       `;
     })
@@ -3244,6 +3313,7 @@ function renderBulkRunList() {
 
   countPill.textContent = state.bulkRunQuery.trim() ? `${rows.length}/${allRows.length}` : `${rows.length}개`;
   currentPill.textContent = activeId || '-';
+  currentPill.title = activeId || '';
 
   if (!rows.length) {
     list.innerHTML = `<p class="empty-note">${state.bulkRunQuery.trim() ? '검색 결과가 없습니다.' : 'Bulk 실행 결과가 아직 없습니다.'}</p>`;
@@ -3281,6 +3351,7 @@ function renderWorkspaceSidebar() {
   const workspaceViewActive = state.view === 'workspace';
   const navActions = document.querySelector('.nav-actions');
   const navThreadPanel = document.querySelector('.nav-thread-panel');
+  const currentRow = document.querySelector('.nav-thread-current');
   const newButton = document.getElementById('newThreadBtn');
   const sectionLabel = document.getElementById('workspaceSidebarSectionLabel');
   const searchLabel = document.getElementById('workspaceSidebarSearchLabel');
@@ -3291,6 +3362,7 @@ function renderWorkspaceSidebar() {
   if (navActions) navActions.classList.toggle('hidden', !workspaceViewActive);
   if (navThreadPanel) navThreadPanel.classList.toggle('hidden', !workspaceViewActive);
   if (!workspaceViewActive) return;
+  if (currentRow) currentRow.classList.toggle('hidden', !bulkMode);
 
   if (newButton) {
     newButton.textContent = bulkMode ? '+ 새 Bulk Query' : '+ 새 대화';
@@ -3305,7 +3377,7 @@ function renderWorkspaceSidebar() {
     currentLabel.textContent = bulkMode ? '현재 실행' : '현재 스레드';
   }
   if (searchInput) {
-    searchInput.placeholder = bulkMode ? '질의문 또는 실행 상태 검색' : '스레드명 또는 최근 메시지 검색';
+    searchInput.placeholder = bulkMode ? 'Bulk 실행 검색' : '대화 검색';
   }
 
   if (bulkMode) {
@@ -3328,12 +3400,18 @@ function renderMessages(options = {}) {
     bindEmptyConversationActions(box);
   } else if (window.ChatMarkdownViewer?.renderConversation) {
     window.ChatMarkdownViewer.renderConversation(box, {
-      messages: combined.map((msg) => ({
-        role: msg.role === 'user' ? 'user' : 'assistant',
-        content: String(msg.content || ''),
-        created_at: msg.created_at,
-        streaming: Boolean(msg.streaming)
-      })),
+      messages: combined.map((msg) => {
+        const role = msg.role === 'user' ? 'user' : 'assistant';
+        const ragTrace = messageRagTrace(msg);
+        return {
+          id: String(msg.message_id || msg.id || `${msg.created_at || 'msg'}-${role}`),
+          role,
+          content: String(msg.content || ''),
+          created_at: msg.created_at,
+          streaming: Boolean(msg.streaming),
+          citations: role === 'assistant' ? buildRagCitationMap(ragTrace) : {}
+        };
+      }),
       emptyText: '첫 질문을 보내면 이곳에 대화가 쌓입니다.'
     });
   } else {
@@ -3357,6 +3435,125 @@ function renderMessages(options = {}) {
       scrollScrollableToBottom(box, { smooth: !forceScrollToBottom && !state.sending && !state.activeStreamRequestId });
     }
   });
+}
+
+function closeChatCitationModal() {
+  const modal = document.getElementById('chatCitationModal');
+  if (!modal) return;
+  modal.querySelectorAll('[data-chat-citation-markdown]').forEach((host) => {
+    if (window.ChatMarkdownViewer?.unmountMarkdown) {
+      window.ChatMarkdownViewer.unmountMarkdown(host);
+    }
+  });
+  modal.remove();
+}
+
+function citationMetaHtml(citation, doc) {
+  const rows = [
+    ['Citation', citation?.citation_id || ''],
+    ['Path', doc?.path || citation?.wiki_path || ''],
+    ['Source', citation?.source_uri || ''],
+    ['Lines', citation?.start_line && citation?.end_line ? `${citation.start_line}-${citation.end_line}` : ''],
+    ['Pack', citation?.pack || '']
+  ].filter((row) => String(row[1] || '').trim());
+  return rows.length
+    ? `<dl class="chat-citation-meta">${rows.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`
+    : '';
+}
+
+function showChatCitationModal({ citationId, citation, doc }) {
+  closeChatCitationModal();
+  const pathValue = String(doc?.path || citation?.wiki_path || '').trim();
+  const title = String(doc?.title || citation?.title || citationId || '근거 문서').trim();
+  const markdown = String(doc?.body_markdown || doc?.bodyMarkdown || doc?.body_text || '').trim();
+  const modal = document.createElement('div');
+  modal.id = 'chatCitationModal';
+  modal.className = 'knowledge-modal-backdrop chat-citation-backdrop';
+  modal.dataset.chatCitationClose = 'backdrop';
+  modal.innerHTML = `
+    <section class="knowledge-modal-card chat-citation-modal-card" role="dialog" aria-modal="true" aria-label="${escAttr(`${citationId} 근거 문서`)}" tabindex="-1">
+      <div class="chat-citation-modal-head">
+        <div>
+          <p class="eyebrow">${esc(citationId)}</p>
+          <h2>${esc(title)}</h2>
+        </div>
+        <div class="toolbar wrap">
+          ${pathValue ? `<button type="button" class="secondary" data-chat-citation-open-doc="${escAttr(pathValue)}">Knowledge에서 열기</button>` : ''}
+          <button type="button" class="secondary" data-chat-citation-close>닫기</button>
+        </div>
+      </div>
+      ${citationMetaHtml(citation, doc)}
+      <div class="knowledge-modal-body chat-citation-modal-body">
+        <div class="wiki-markdown-render-host chat-citation-markdown" data-chat-citation-markdown></div>
+      </div>
+    </section>
+  `;
+  document.body.appendChild(modal);
+
+  const markdownHost = modal.querySelector('[data-chat-citation-markdown]');
+  if (window.ChatMarkdownViewer?.renderMarkdown && markdownHost) {
+    window.ChatMarkdownViewer.renderMarkdown(markdownHost, {
+      content: markdown,
+      emptyText: '본문이 없습니다.'
+    });
+  } else if (markdownHost) {
+    markdownHost.innerHTML = markdown
+      ? `<pre class="knowledge-code-block wiki-markdown-fallback">${esc(markdown)}</pre>`
+      : '<p class="empty-note">본문이 없습니다.</p>';
+  }
+
+  modal.addEventListener('click', (event) => {
+    const closeTarget = event.target.closest('[data-chat-citation-close]');
+    const backdropTarget = event.target === modal && modal.dataset.chatCitationClose === 'backdrop';
+    if (closeTarget || backdropTarget) {
+      closeChatCitationModal();
+      return;
+    }
+
+    const openDocButton = event.target.closest('[data-chat-citation-open-doc]');
+    if (openDocButton) {
+      const nextPath = String(openDocButton.dataset.chatCitationOpenDoc || '').trim();
+      closeChatCitationModal();
+      if (!nextPath) return;
+      state.wikiSelectedPath = nextPath;
+      clearWikiEditorMode();
+      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+      setView('knowledge');
+      void loadWikiDocDetail(nextPath)
+        .catch(() => null)
+        .then(() => renderKnowledgeWorkbench());
+    }
+  });
+  modal.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeChatCitationModal();
+  });
+  modal.querySelector('.chat-citation-modal-card')?.focus();
+}
+
+async function handleChatCitationClick(event) {
+  const detail = event?.detail && typeof event.detail === 'object' ? event.detail : {};
+  const citationId = normalizeRagCitationId(detail.citationId || detail.citation?.citation_id);
+  const citation = detail.citation && typeof detail.citation === 'object' ? detail.citation : null;
+  if (!citationId || !citation) {
+    showChatNotice('근거 정보를 찾을 수 없습니다.', 'warning');
+    return;
+  }
+  const wikiPath = String(citation.wiki_path || wikiPathFromCitation(citation)).trim();
+  if (!wikiPath) {
+    showChatNotice(`${citationId}는 열 수 있는 Wiki 문서가 아닙니다.`, 'warning');
+    return;
+  }
+
+  try {
+    const doc = await window.appApi.wikiGetDoc({ path: wikiPath });
+    if (!doc) {
+      showChatNotice(`${citationId} 문서를 찾을 수 없습니다: ${wikiPath}`, 'warning');
+      return;
+    }
+    showChatCitationModal({ citationId, citation: { ...citation, wiki_path: wikiPath }, doc });
+  } catch (err) {
+    showChatNotice(`근거 문서 열기 실패: ${err.message}`, 'danger');
+  }
 }
 
 function renderKnowledgeSummary() {
@@ -5930,10 +6127,18 @@ async function cancelActiveChat() {
 
 function handleChatStream(event) {
   if (!event || event.streamRequestId !== state.activeStreamRequestId) return;
+  const pendingAssistant = state.pendingMessages.find((msg) => msg.role === 'assistant');
   if (event.ragTrace) {
     applyRagTraceToDebug(event.ragTrace);
+    if (pendingAssistant) {
+      pendingAssistant.metadata_json = {
+        ...(pendingAssistant.metadata_json || {}),
+        rag_trace: event.ragTrace
+      };
+      pendingAssistant.rag_trace = event.ragTrace;
+      renderWorkspaceConversation();
+    }
   }
-  const pendingAssistant = state.pendingMessages.find((msg) => msg.role === 'assistant');
   if (event.delta && pendingAssistant) {
     const hadContent = Boolean(pendingAssistant.content);
     pendingAssistant.content += event.delta;
@@ -6408,6 +6613,9 @@ function bindEvents() {
   window.addEventListener('resize', () => {
     renderWorkspaceModeUi();
     resizeWorkspacePrompt();
+  });
+  window.addEventListener('chat:citation-click', (event) => {
+    void handleChatCitationClick(event);
   });
   document.querySelectorAll('[data-session-preset]').forEach((button) => {
     button.addEventListener('click', () => applySessionPreset(button.dataset.sessionPreset));

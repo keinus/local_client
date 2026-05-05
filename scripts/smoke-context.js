@@ -83,6 +83,9 @@ async function run() {
   assert(scoreBudgeted.message.content.includes('source=mid.txt'), 'second score hit should survive budget pressure');
   assert(!scoreBudgeted.message.content.includes('source=low.txt'), 'lowest score hit should be omitted first');
   assert(scoreBudgeted.trace.omitted_count === 1, 'budget trace should count omitted low score hit');
+  assert(scoreBudgeted.trace.included_hits.length === scoreBudgeted.trace.included_count, 'included hit trace count mismatch');
+  assert(scoreBudgeted.trace.included_hits[0].citation_id === 'D1', 'included hit trace should use rendered D1 id');
+  assert(scoreBudgeted.message.content.includes(`[${scoreBudgeted.trace.included_hits[0].citation_id}] source=${scoreBudgeted.trace.included_hits[0].source_uri}`), 'included hit trace should match rendered citation');
 
   const compacted = buildContextPackage({
     docHits: [
