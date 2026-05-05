@@ -46,7 +46,7 @@ function buildExpression(docText) {
 
       const marker = 'workspace-bulk-ui-' + Date.now() + '-' + Math.random().toString(16).slice(2);
       const title = '테스트법 UI Smoke ' + marker;
-      const query = '테스트법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘';
+      const query = '테스트법의 핵심 내용을 근거와 함께 Wiki 답변 문서로 만들어줘';
       let sourceUri = '';
 
       let bulkJobId = '';
@@ -74,7 +74,7 @@ function buildExpression(docText) {
         );
 
         click('[data-workspace-mode="bulk"]');
-        await waitFor('bulk_mode_title', () => document.getElementById('workspaceConversationTitle')?.textContent?.includes('대량 조회'));
+        await waitFor('bulk_mode_title', () => document.getElementById('workspaceConversationTitle')?.textContent?.includes('KB 생성'));
 
         const toggle = document.getElementById('toggleWorkspaceBulkControlsBtn');
         if (!toggle) throw new Error('missing_bulk_toggle');
@@ -114,7 +114,7 @@ function buildExpression(docText) {
 
         const result = await waitFor('bulk_result_loaded', async () => {
           const row = await window.appApi.getBulkQueryResult({ jobId: bulkJobId });
-          return row && Array.isArray(row.rows) && row.rows.length ? row : null;
+          return row && Array.isArray(row.evidence_rows) && row.evidence_rows.length ? row : null;
         }, 20000, 200);
 
         await waitFor('bulk_result_actions_ready', () => {
@@ -123,12 +123,24 @@ function buildExpression(docText) {
           return Boolean(
             saveButton &&
               copyButton &&
-              !saveButton.disabled &&
               !copyButton.disabled &&
               String(saveButton.dataset.bulkSaveResult || '') === bulkJobId
           );
         }, 10000, 200);
         await waitFor('completed_sidebar_run_visible', () => findByDataAttr('data-bulk-job-id', bulkJobId), 10000, 200);
+        const citationButton = await waitFor(
+          'bulk_citation_button',
+          () => document.querySelector('.markdown-citation-btn[data-rag-citation-id="D1"]'),
+          10000,
+          200
+        );
+        citationButton.click();
+        const citationModal = await waitFor(
+          'bulk_citation_modal',
+          () => document.getElementById('chatCitationModal'),
+          10000,
+          200
+        );
 
         const threadLabel = document.getElementById('conversationThreadLabel')?.textContent || '';
         const saveButton = document.getElementById('workspaceSaveResultBtn');
@@ -137,18 +149,22 @@ function buildExpression(docText) {
         return {
           ok: true,
           job_id: bulkJobId,
-          rows: Array.isArray(result.rows) ? result.rows.length : 0,
-          unique_articles: [...new Set((result.rows || []).map((row) => String(row?.article_key || row?.row?.조문 || '').trim()).filter(Boolean))].length,
+          evidence: Array.isArray(result.evidence_rows) ? result.evidence_rows.length : 0,
+          saved_uri: String(result.saved_result_uri || ''),
           sidebar_label: document.getElementById('workspaceSidebarSectionLabel')?.textContent?.trim() || '',
           new_button: document.getElementById('newThreadBtn')?.textContent?.trim() || '',
           sidebar_run_visible: Boolean(findByDataAttr('data-bulk-job-id', bulkJobId)),
           thread_label: threadLabel,
           selected_count: document.querySelectorAll('[data-bulk-reorder-source]').length,
-          markdown_header_ok: String(result?.formatted?.markdown || '').includes('| 조문 | 제목 | 요약 | 근거 |'),
+          answer_ok: String(result?.formatted?.markdown || '').includes('## Answer') && String(result?.formatted?.markdown || '').includes('## Evidence'),
           copy_button_visible: Boolean(copyButton && !copyButton.classList.contains('hidden')),
           copy_button_enabled: Boolean(copyButton && !copyButton.disabled),
           save_button_enabled: Boolean(saveButton && !saveButton.disabled),
+          save_button_label: String(saveButton?.textContent || '').trim(),
           save_button_job: String(saveButton?.dataset?.bulkSaveResult || ''),
+          citation_button_visible: Boolean(citationButton),
+          citation_modal_visible: Boolean(citationModal),
+          citation_modal_text: String(citationModal?.textContent || '').slice(0, 400),
           result_query: String(result?.query || ''),
           result_source_count: Number(result?.stats?.source_count || 0)
         };
@@ -195,16 +211,20 @@ async function main() {
     const result = await client.evaluate(buildExpression(docText));
 
     assert(result && result.ok === true, 'expected ok result');
-    assert(result.sidebar_label === 'BULK RUNS', 'bulk sidebar label mismatch');
-    assert(result.new_button === '+ 새 Bulk Query', 'bulk new button mismatch');
-    assert(result.rows === 2, `expected 2 rows got ${result && result.rows}`);
-    assert(result.unique_articles === 2, `expected 2 unique articles got ${result && result.unique_articles}`);
+    assert(result.sidebar_label === 'KB ANSWERS', 'bulk sidebar label mismatch');
+    assert(result.new_button === '+ 새 KB 생성', 'bulk new button mismatch');
+    assert(result.evidence === 2, `expected 2 evidence rows got ${result && result.evidence}`);
     assert(result.selected_count === 1, `expected selected_count=1 got ${result && result.selected_count}`);
-    assert(result.markdown_header_ok === true, 'markdown table header missing');
+    assert(result.answer_ok === true, 'answer markdown sections missing');
     assert(result.copy_button_enabled === true, 'copy button should be enabled after result render');
-    assert(result.save_button_enabled === true, 'save button should be enabled after result render');
+    assert(result.save_button_enabled === false, 'save button should be disabled after automatic save');
+    assert(result.save_button_label === '저장됨', 'save button should show saved state');
     assert(result.save_button_job === result.job_id, 'save button should target completed job');
-    assert(result.result_query === '테스트법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘', 'result query mismatch');
+    assert(result.citation_button_visible === true, 'citation button should render in KB generation result');
+    assert(result.citation_modal_visible === true, 'citation click should open source popup');
+    assert(String(result.citation_modal_text || '').includes('테스트법'), 'citation modal should show source document');
+    assert(result.saved_uri.startsWith('wiki:wiki/queries/'), 'result should be saved as a query wiki doc');
+    assert(result.result_query === '테스트법의 핵심 내용을 근거와 함께 Wiki 답변 문서로 만들어줘', 'result query mismatch');
     assert(result.result_source_count === 1, 'result source count mismatch');
     assert(result.sidebar_run_visible === true, 'completed bulk run should remain visible in sidebar');
 

@@ -3,7 +3,7 @@ const { buildBulkQueryPlan } = require('./bulkQueryPlanner');
 const { buildBulkQueryOutline } = require('./bulkQueryOutline');
 const { retrieveBulkUnits } = require('./bulkQueryRetriever');
 const { readBulkUnit } = require('./bulkQueryReader');
-const { formatBulkQueryResult } = require('./bulkQueryFormatter');
+const { synthesizeBulkQueryAnswer } = require('./bulkQuerySynthesizer');
 const { writePlan, appendTrace, appendUnit, writeResult } = require('./bulkQueryStore');
 const { saveBulkQueryResult } = require('./bulkQueryWriter');
 const { createAppError } = require('./errors');
@@ -50,9 +50,9 @@ async function runBulkQueryResult({
   query = '',
   scope = 'selected_sources',
   sourceUris = [],
-  outputFormat = 'markdown_table',
+  outputFormat = 'markdown',
   scanUnit = 'auto',
-  saveMode = 'preview_only',
+  saveMode = 'derived_doc',
   threshold,
   ragConfig = {},
   upstreamConfig = {},
@@ -71,7 +71,7 @@ async function runBulkQueryResult({
     status: 'running',
     phase: 'planning',
     progress: { current: 0, total: 0, unit: 'sources' },
-    stats: { source_count: 0, unit_count: 0, read_units: 0, accepted_rows: 0 }
+    stats: { source_count: 0, unit_count: 0, read_units: 0, evidence_count: 0, accepted_rows: 0 }
   });
 
   const allSourceRows = listWikiKbSources(dataRoot, {
@@ -105,7 +105,7 @@ async function runBulkQueryResult({
   if (jobId) writePlan(dataRoot, jobId, fullPlan);
   const planTrace = makeTrace(jobId, 'planning', 'plan_created', {
     source_count: sourceRows.length,
-    output_format: fullPlan.output_format,
+    intent: fullPlan.intent,
     scan_unit: fullPlan.scan_unit
   });
   if (jobId) appendTrace(dataRoot, jobId, planTrace);
@@ -116,7 +116,7 @@ async function runBulkQueryResult({
     status: 'running',
     phase: 'building_outline',
     progress: { current: 0, total: sourceRows.length, unit: 'sources' },
-    stats: { source_count: sourceRows.length, unit_count: 0, read_units: 0, accepted_rows: 0 }
+    stats: { source_count: sourceRows.length, unit_count: 0, read_units: 0, evidence_count: 0, accepted_rows: 0 }
   });
 
   const outline = buildBulkQueryOutline({
@@ -137,7 +137,7 @@ async function runBulkQueryResult({
     status: 'running',
     phase: 'retrieving',
     progress: { current: 0, total: outline.unit_count, unit: 'units' },
-    stats: { source_count: sourceRows.length, unit_count: outline.unit_count, read_units: 0, accepted_rows: 0 }
+    stats: { source_count: sourceRows.length, unit_count: outline.unit_count, read_units: 0, evidence_count: 0, accepted_rows: 0 }
   });
 
   const candidateUnits = retrieveBulkUnits({
@@ -151,7 +151,7 @@ async function runBulkQueryResult({
   if (jobId) appendTrace(dataRoot, jobId, retrievalTrace);
   onTrace(retrievalTrace);
 
-  const acceptedRows = [];
+  const evidenceRows = [];
   let acceptedUnits = 0;
   for (let index = 0; index < candidateUnits.length; index += 1) {
     if (shouldStop(shouldCancel)) throw jobCanceled();
@@ -164,7 +164,8 @@ async function runBulkQueryResult({
         source_count: sourceRows.length,
         unit_count: candidateUnits.length,
         read_units: index,
-        accepted_rows: acceptedRows.length
+        evidence_count: evidenceRows.length,
+        accepted_rows: evidenceRows.length
       },
       meta: {
         current_source_uri: String(unit?.source_uri || ''),
@@ -184,15 +185,17 @@ async function runBulkQueryResult({
       unit_id: extracted.unit_id,
       source_uri: extracted.source_uri,
       accepted: Boolean(extracted.accepted),
-      row_count: Array.isArray(extracted.structured_rows) ? extracted.structured_rows.length : 0
+      evidence_count: Array.isArray(extracted.evidence_rows || extracted.structured_rows)
+        ? (extracted.evidence_rows || extracted.structured_rows).length
+        : 0
     });
     if (jobId) appendTrace(dataRoot, jobId, readTrace);
     onTrace(readTrace);
 
     if (extracted.accepted) {
       acceptedUnits += 1;
-      for (const row of extracted.structured_rows || []) {
-        acceptedRows.push({
+      for (const row of extracted.evidence_rows || extracted.structured_rows || []) {
+        evidenceRows.push({
           unit_id: extracted.unit_id,
           source_uri: extracted.source_uri,
           source_title: candidateUnits[index]?.source_title || '',
@@ -211,21 +214,24 @@ async function runBulkQueryResult({
   if (shouldStop(shouldCancel)) throw jobCanceled();
   onStatus({
     status: 'running',
-    phase: 'formatting',
-    progress: { current: acceptedRows.length, total: acceptedRows.length, unit: 'rows' },
+    phase: 'synthesizing',
+    progress: { current: evidenceRows.length, total: evidenceRows.length, unit: 'evidence' },
     stats: {
       source_count: sourceRows.length,
       unit_count: candidateUnits.length,
       read_units: candidateUnits.length,
       accepted_units: acceptedUnits,
-      accepted_rows: acceptedRows.length
+      evidence_count: evidenceRows.length,
+      accepted_rows: evidenceRows.length
     }
   });
 
-  const formatted = formatBulkQueryResult({
+  const formatted = await synthesizeBulkQueryAnswer({
     plan: fullPlan,
-    acceptedRows,
-    sourceCount: sourceRows.length
+    evidenceRows,
+    sourceRows,
+    ragConfig,
+    upstreamConfig
   });
   const completedAt = new Date().toISOString();
 
@@ -240,18 +246,20 @@ async function runBulkQueryResult({
         unit_count: candidateUnits.length,
         read_units: candidateUnits.length,
         accepted_units: acceptedUnits,
-        accepted_rows: acceptedRows.length
+        evidence_count: evidenceRows.length,
+        accepted_rows: evidenceRows.length
       }
     });
   }
 
   const result = {
     schema_version: Number(fullPlan.schema_version || 1),
+    intent: String(fullPlan.intent || 'query_answer_doc'),
     job_id: String(jobId || ''),
     kb_id: normalizedKbId,
     source_layer: normalizedSourceLayer,
     query: String(fullPlan.query || ''),
-    output_format: String(fullPlan.output_format || ''),
+    output_format: 'markdown',
     scan_unit: String(fullPlan.scan_unit || ''),
     scope: normalizedScope,
     source_uris: sourceRows.map((row) => String(row.source_uri || '')),
@@ -263,10 +271,14 @@ async function runBulkQueryResult({
       unit_count: candidateUnits.length,
       read_units: candidateUnits.length,
       accepted_units: acceptedUnits,
-      accepted_rows: acceptedRows.length,
-      output_chars: String(formatted.markdown || formatted.json || '').length
+      evidence_count: evidenceRows.length,
+      accepted_rows: evidenceRows.length,
+      output_chars: String(formatted.markdown || '').length,
+      coverage_sources: Number(formatted.coverage?.used || 0)
     },
-    rows: acceptedRows,
+    rows: evidenceRows,
+    evidence_rows: evidenceRows,
+    answer_markdown: String(formatted.markdown || ''),
     formatted,
     saved_result_uri: '',
     saved_result_title: ''
@@ -289,7 +301,8 @@ async function runBulkQueryResult({
       dataRoot,
       jobId,
       makeTrace(jobId, saveMode === 'derived_doc' ? 'writing' : 'formatting', 'result_written', {
-        accepted_rows: acceptedRows.length,
+        evidence_count: evidenceRows.length,
+        accepted_rows: evidenceRows.length,
         saved_result_uri: result.saved_result_uri
       })
     );

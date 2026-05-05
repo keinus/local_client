@@ -5,7 +5,7 @@
 - 기준 소스: `main.js`, `preload.js`, `renderer/*`, `src/*`, `scripts/*`, `package.json`
 - 문서 원칙: 계획이 아니라 현재 저장소에 실제로 구현되어 있는 것만 설명한다.
 
-Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Provider, LLM Wiki 관리 UI, Workspace RAG, Bulk query, 작업 상태 관리를 묶은 로컬 작업 환경이다.
+Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Provider, LLM Wiki 관리 UI, Workspace RAG, KB 생성, 작업 상태 관리를 묶은 로컬 작업 환경이다.
 
 관련 문서:
 
@@ -21,18 +21,17 @@ Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Prov
 - LLM Wiki page와 raw source 관리
 - Workspace 채팅의 Wiki RAG 검색 주입
 - 최근 RAG 검색 결과 디버그 표시
-- Wiki 문서 대상 Bulk query
-- Operations 화면의 job/status/history diagnostics
+- Wiki 문서 대상 KB 답변 문서 생성
+- Admin 내부 job/status/history diagnostics
 - 로컬 설정, 시크릿, 로그, 히스토리 저장
 
 ## 2. 화면 구성
 
-현재 메인 메뉴는 네 개다.
+현재 메인 메뉴는 세 개다.
 
-- `Workspace`: 채팅, 세션 설정, Bulk query
+- `Workspace`: 채팅, 세션 설정, KB 생성
 - `Knowledge`: Wiki page와 raw source 관리
-- `Operations`: job monitor, history snapshot, runtime status, raw diagnostics
-- `Admin`: 업스트림 연결, 기본 RAG 정책, 분석/로그/네트워크 설정, Wiki system 문서
+- `Admin`: 업스트림 연결, 기본 RAG 정책, 분석/로그/네트워크 설정, Wiki system 문서, job/status/history diagnostics
 
 ## 3. 런타임 아키텍처
 
@@ -72,9 +71,9 @@ Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Prov
 
 주요 책임:
 
-- Workspace/Knowledge/Operations/Admin UI 렌더링
+- Workspace/Knowledge/Admin UI 렌더링
 - 세션 상태 관리
-- 채팅, Bulk query, Wiki 관리, Admin 설정 처리
+- 채팅, KB 생성, Wiki 관리, Admin 설정 처리
 - RAG 검색 디버그 표시
 
 ### Worker Threads
@@ -105,7 +104,7 @@ dirname(process.execPath)/data
 - Wiki DB: `data/llm_wiki.sqlite`
 - Wiki assets: `data/wiki_assets/`
 - Wiki vector store: `data/lancedb/wiki_vectors/`
-- Bulk query 결과: `data/bulk_query/<jobId>/`
+- KB 생성 결과: `data/bulk_query/<jobId>/`
 
 개발 실행에서는 `<repo>/node_modules/electron/dist/data/`처럼 Electron 바이너리 옆에 데이터가 생길 수 있다.
 
@@ -206,15 +205,14 @@ IPC의 `wiki:search`는 `debug: true`를 받을 수 있으며, `bm25Hits`, `trig
 - `Deep Wiki`: RAG on, Wiki Top-K `14`
 - `Fast`: RAG off, Wiki Top-K `4`
 
-Bulk query 모드:
+KB 생성 모드:
 
-- 출력 형식: `markdown_table`, `markdown_list`, `json`
-- 스캔 단위: `auto`, `section`, `article`, `heading`, `chunk`
 - 범위: `selected_sources`, `all_sources`
-- 저장: `preview_only`, `derived_doc`
-- 결과 복사
-- 결과를 파생 Wiki 문서로 저장
-- 이전 bulk run 다시 열기
+- 선택 또는 전체 문서를 순차적으로 읽어 근거 수집
+- 수집한 근거를 하나의 Markdown 답변으로 합성
+- 답변을 단일 Wiki 문서(`wiki/queries/*.md`)로 자동 저장
+- 생성된 문서 복사
+- 이전 생성 실행 다시 열기
 
 ## 9. Admin
 
@@ -301,5 +299,5 @@ npm run smoke:openwebui:e2e
 - Wiki 저장소와 검색: `src/wikiStore.js`
 - Wiki 벡터 저장소: `src/wikiVectorStore.js`
 - 지식 정리: `src/knowledgeAnalysis.js`
-- Bulk query: `src/bulkQuery.js`
+- KB 생성: `src/bulkQuery.js`
 - 작업 관리: `src/jobManager.js`

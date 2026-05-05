@@ -125,7 +125,7 @@ function buildCompactExpression() {
       const expandedAfterClick = !panel.hidden;
 
       click('[data-workspace-mode="bulk"]');
-      await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('대량 조회'));
+      await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('KB 생성'));
       const bulkToggle = document.getElementById('toggleWorkspaceBulkControlsBtn');
       if (!bulkToggle) throw new Error('missing_bulk_toggle');
       const bulkPanel = document.getElementById('workspaceBulkControlsPanel');
@@ -207,8 +207,7 @@ async function main() {
     assert(compact.bulkInitiallyHidden === true, 'bulk controls should start collapsed');
     assert(compact.bulkScopeOptions.includes('선택 문서'), 'bulk scope should use user-facing labels');
     assert(compact.bulkScopeOptions.includes('전체 문서'), 'bulk scope should expose all docs label');
-    assert(compact.bulkScanOptions.includes('단락 기준'), 'bulk scan option should use simplified wording');
-    assert(compact.bulkScanOptions.includes('조문/항목 기준'), 'bulk scan option should include article wording');
+    assert(compact.bulkScanOptions.length === 0, 'bulk scan options should be removed');
     assert(compact.bulkHintsRemoved === true, 'bulk select hints should be removed');
     assert(compact.bulkRuntimeCopyRemoved === true, 'bulk runtime copy should be removed');
     assert(compact.bulkSummaryRemoved === true, 'bulk summary grid should be removed');

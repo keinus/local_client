@@ -66,28 +66,104 @@ function createHistoryStore(dataRoot) {
     return row;
   }
 
+  function completedThreadIds(state) {
+    const ids = new Set();
+    for (const msg of Array.isArray(state.messages) ? state.messages : []) {
+      if (String(msg?.role || '') === 'assistant' && String(msg?.content || '').trim()) {
+        ids.add(String(msg.thread_id || 'default'));
+      }
+    }
+    return ids;
+  }
+
+  function visibleMessageIndexes(state) {
+    const rows = Array.isArray(state.messages) ? state.messages : [];
+    const byThread = new Map();
+    rows.forEach((msg, index) => {
+      const threadId = String(msg?.thread_id || 'default');
+      if (!byThread.has(threadId)) byThread.set(threadId, []);
+      byThread.get(threadId).push({ msg, index });
+    });
+
+    const indexes = new Set();
+    for (const messages of byThread.values()) {
+      let lastAssistantIndex = -1;
+      for (let index = 0; index < messages.length; index += 1) {
+        const msg = messages[index].msg;
+        if (String(msg?.role || '') === 'assistant' && String(msg?.content || '').trim()) {
+          lastAssistantIndex = index;
+        }
+      }
+      for (let index = 0; index <= lastAssistantIndex; index += 1) {
+        indexes.add(messages[index].index);
+      }
+    }
+    return indexes;
+  }
+
+  function normalizeMessageRow({ threadId, role, content, metadata }, createdAt = nowMs()) {
+    return {
+      message_id: crypto.randomUUID(),
+      thread_id: threadId || 'default',
+      role,
+      content,
+      created_at: createdAt,
+      metadata_json: metadata || {}
+    };
+  }
+
   function appendMessage({ threadId, role, content, model, ragEnabled, kbId, metadata }) {
     const normalizedThreadId = threadId || 'default';
     const state = readState();
     const thread = ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
     thread.updated_at = nowMs();
 
-    state.messages.push({
-      message_id: crypto.randomUUID(),
-      thread_id: normalizedThreadId,
+    state.messages.push(normalizeMessageRow({
+      threadId: normalizedThreadId,
       role,
       content,
-      created_at: nowMs(),
-      metadata_json: metadata || {}
-    });
+      metadata
+    }));
 
     writeState(state);
+  }
+
+  function appendTurn({ threadId, userContent, assistantContent, model, ragEnabled, kbId, metadata, userMetadata, assistantMetadata }) {
+    const normalizedThreadId = String(threadId || 'default').trim() || 'default';
+    const userText = String(userContent || '').trim();
+    const assistantText = String(assistantContent || '').trim();
+    if (!userText || !assistantText) return false;
+
+    const state = readState();
+    const timestamp = nowMs();
+    const thread = ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
+    thread.updated_at = timestamp;
+
+    state.messages.push(
+      normalizeMessageRow({
+        threadId: normalizedThreadId,
+        role: 'user',
+        content: userText,
+        metadata: userMetadata || metadata || {}
+      }, timestamp),
+      normalizeMessageRow({
+        threadId: normalizedThreadId,
+        role: 'assistant',
+        content: assistantText,
+        metadata: assistantMetadata || metadata || {}
+      }, timestamp + 1)
+    );
+
+    writeState(state);
+    return true;
   }
 
   function setActiveThread({ threadId, model, ragEnabled, kbId }) {
     const normalizedThreadId = String(threadId || 'default').trim() || 'default';
     const state = readState();
-    ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
+    if (state.threads[normalizedThreadId]) {
+      applyThreadMetadata(state.threads[normalizedThreadId], model || 'local-mvp-model', ragEnabled, kbId);
+    }
     state.ui.last_active_thread_id = normalizedThreadId;
     writeState(state);
     return normalizedThreadId;
@@ -95,8 +171,17 @@ function createHistoryStore(dataRoot) {
 
   function listRecentMessages(threadId, limit = 50) {
     const state = readState();
+    const completeThreadIds = completedThreadIds(state);
+    const visibleIndexes = visibleMessageIndexes(state);
     return state.messages
-      .filter((msg) => (threadId ? msg.thread_id === threadId : true))
+      .map((msg, index) => ({ msg, index }))
+      .filter(({ msg, index }) => {
+        const msgThreadId = String(msg?.thread_id || 'default');
+        if (!visibleIndexes.has(index)) return false;
+        if (!completeThreadIds.has(msgThreadId)) return false;
+        return threadId ? msgThreadId === threadId : true;
+      })
+      .map(({ msg }) => msg)
       .sort((a, b) => b.created_at - a.created_at)
       .slice(0, limit)
       .map((msg) => ({
@@ -108,7 +193,9 @@ function createHistoryStore(dataRoot) {
 
   function listThreads() {
     const state = readState();
+    const completeThreadIds = completedThreadIds(state);
     return Object.values(state.threads)
+      .filter((row) => completeThreadIds.has(String(row?.thread_id || 'default')))
       .sort((a, b) => Number(b?.updated_at || 0) - Number(a?.updated_at || 0))
       .map((row) => ({ ...row }));
   }
@@ -128,6 +215,7 @@ function createHistoryStore(dataRoot) {
 
   return {
     appendMessage,
+    appendTurn,
     setActiveThread,
     listRecentMessages,
     listThreads,

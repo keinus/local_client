@@ -124,7 +124,8 @@ function listResults(dataRoot, kbId = '') {
       scope: String(row.scope || ''),
       source_count: Number(row.stats?.source_count || 0),
       unit_count: Number(row.stats?.unit_count || 0),
-      accepted_rows: Number(row.stats?.accepted_rows || 0),
+      evidence_count: Number(row.stats?.evidence_count || row.stats?.accepted_rows || 0),
+      accepted_rows: Number(row.stats?.evidence_count || row.stats?.accepted_rows || 0),
       completed_at: String(row.completed_at || ''),
       saved_result_uri: String(row.saved_result_uri || ''),
       saved_result_title: String(row.saved_result_title || '')

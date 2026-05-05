@@ -21,7 +21,9 @@ const suites = [
   ['npm', ['run', 'smoke:wiki-query']],
   ['npm', ['run', 'smoke:wiki-vector-sync']],
   ['npm', ['run', 'smoke:wiki-export']],
+  ['npm', ['run', 'smoke:wiki-import-folder']],
   ['npm', ['run', 'smoke:knowledge-wiki-ui']],
+  ['npm', ['run', 'smoke:admin-diagnostics-ui']],
   ['npm', ['run', 'smoke:worker-cancel']],
   ['npm', ['run', 'smoke:bulk-query-use-cases']]
 ];

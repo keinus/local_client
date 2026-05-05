@@ -1,14 +1,12 @@
 const VIEW_META = {
   workspace: { title: 'Workspace', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
   knowledge: { title: 'Knowledge', desc: 'LLM Wiki 조회, 원본, 검토를 관리합니다.' },
-  operations: { title: 'Operations', desc: '백그라운드 작업, 히스토리, 진단 정보를 운영 관점에서 확인합니다.' },
   admin: { title: 'Admin', desc: '런타임 연결과 기본 정책을 관리합니다.' }
 };
 
 const MENU = [
   { key: 'workspace', label: 'Workspace', detail: '대화와 세션' },
   { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
-  { key: 'operations', label: 'Operations', detail: '작업과 진단' },
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
 
@@ -21,9 +19,10 @@ const BULK_QUERY_STATUS_LABELS = Object.freeze({
   building_outline: '구조 생성',
   retrieving: '후보 정렬',
   reading: '문서 읽는 중',
-  extracting: '항목 추출',
-  formatting: '출력 정리',
-  writing: '결과 저장',
+  extracting: '근거 추출',
+  synthesizing: '답변 합성',
+  formatting: '답변 정리',
+  writing: 'Wiki 저장',
   completed: '완료',
   failed: '실패',
   canceled: '취소됨'
@@ -49,42 +48,6 @@ const SESSION_PRESET_LABELS = Object.freeze({
   deep: 'Deep Wiki',
   fast: 'Fast'
 });
-const BULK_OUTPUT_FORMAT_META = Object.freeze({
-  markdown_table: {
-    label: 'Markdown 표',
-    detail: '표 형태로 정리해 바로 읽고 비교하기 좋습니다.'
-  },
-  markdown_list: {
-    label: 'Markdown 목록',
-    detail: '문단형 목록으로 정리해 보고서 본문에 붙이기 좋습니다.'
-  },
-  json: {
-    label: 'JSON 데이터',
-    detail: '후속 가공이나 자동 처리에 적합한 구조화 형식입니다.'
-  }
-});
-const BULK_SCAN_UNIT_META = Object.freeze({
-  auto: {
-    label: '자동 스캔',
-    detail: '문서 구조를 보고 가장 알맞은 단위를 자동 선택합니다.'
-  },
-  section: {
-    label: '단락 기준',
-    detail: '비교적 큰 문단 묶음 단위로 읽습니다.'
-  },
-  article: {
-    label: '조문/항목 기준',
-    detail: '법령 조문이나 번호 항목처럼 명시된 항목 단위로 읽습니다.'
-  },
-  heading: {
-    label: '제목 기준',
-    detail: '헤딩으로 구분된 섹션 단위로 읽습니다.'
-  },
-  chunk: {
-    label: '작은 단위',
-    detail: '가장 잘게 나뉜 단위까지 확인해 누락을 줄입니다.'
-  }
-});
 const BULK_SCOPE_META = Object.freeze({
   selected_sources: {
     label: '선택 문서',
@@ -93,16 +56,6 @@ const BULK_SCOPE_META = Object.freeze({
   all_sources: {
     label: '전체 문서',
     detail: '문서 전체를 순차 스캔해 폭넓게 정리합니다.'
-  }
-});
-const BULK_SAVE_MODE_META = Object.freeze({
-  preview_only: {
-    label: '미리보기만',
-    detail: '결과를 현재 화면에서만 확인하고 저장하지 않습니다.'
-  },
-  derived_doc: {
-    label: '파생 문서 저장',
-    detail: '완성된 결과를 지식베이스 문서로 저장합니다.'
   }
 });
 const state = {
@@ -171,15 +124,19 @@ const state = {
   wikiRawTags: '',
   wikiRawSummary: '',
   wikiRawBody: '',
+  wikiImportFolderPath: '',
+  wikiImportTargetMode: 'folder_name',
+  wikiImportTargetPath: '',
+  wikiImportConflictPolicy: 'skip',
+  wikiImportJobId: '',
+  lastAppliedWikiImportJobId: '',
   analysisResults: [],
   activeAnalysisJobId: '',
   activeAnalysisResult: null,
   lastAppliedAnalysisJobId: '',
-  bulkQueryText: '국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘',
-  bulkQueryOutputFormat: 'markdown_table',
+  bulkQueryText: '국가연구개발혁신법의 핵심 내용을 근거와 함께 답변 문서로 만들어줘',
   bulkQueryScanUnit: 'auto',
   bulkQueryScope: 'selected_sources',
-  bulkQuerySaveMode: 'preview_only',
   bulkQuerySourceSearch: '',
   bulkRunQuery: '',
   bulkQuerySourceTypeFilter: 'all',
@@ -488,20 +445,8 @@ function bulkOptionMeta(map, value, fallbackLabel = '-') {
   return map[String(value || '').trim()] || { label: fallbackLabel, detail: '' };
 }
 
-function bulkOutputFormatMeta(value) {
-  return bulkOptionMeta(BULK_OUTPUT_FORMAT_META, value, String(value || 'markdown_table'));
-}
-
-function bulkScanUnitMeta(value) {
-  return bulkOptionMeta(BULK_SCAN_UNIT_META, value, String(value || 'auto'));
-}
-
 function bulkScopeMeta(value) {
   return bulkOptionMeta(BULK_SCOPE_META, value, String(value || 'selected_sources'));
-}
-
-function bulkSaveModeMeta(value) {
-  return bulkOptionMeta(BULK_SAVE_MODE_META, value, String(value || 'preview_only'));
 }
 
 function syncWorkspaceRangePair(numberId, rangeId, options = {}) {
@@ -687,40 +632,37 @@ function emptyBulkQueryConversationHtml() {
   const selectedCount = selectedBulkQueryRows().length;
   const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
   const recentCount = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults.length : 0;
-  const outputMeta = bulkOutputFormatMeta(state.bulkQueryOutputFormat);
-  const scanMeta = bulkScanUnitMeta(state.bulkQueryScanUnit);
   const scopeLabel = currentBulkQueryScopeUsesSelection()
     ? `선택 문서 ${formatNumber(selectedCount)}개`
     : `전체 문서 ${formatNumber(allDocCount)}개`;
   const suggestions = [
     bulkQuerySuggestionCardHtml(
-      '조문 표 정리',
-      '법령 문서에서 제N조 단위로 표를 만들어 전체 조문을 빠짐없이 정리합니다.',
-      '국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘.'
+      '질문 답변 문서',
+      '선택한 문서를 끝까지 읽고 하나의 Wiki 답변 문서로 저장합니다.',
+      '국가연구개발혁신법의 핵심 내용을 근거와 함께 답변 문서로 만들어줘.'
     ),
     bulkQuerySuggestionCardHtml(
-      '선택 문서 비교',
-      '여러 문서를 순차 스캔해 문서별 공통점과 차이를 한 번에 정리합니다.',
-      '선택한 문서들의 제NN조를 문서별로 비교해서 마크다운 표로 정리해줘.'
+      '선택 문서 기반 답변',
+      '선택한 문서들만 사용해 질의에 대한 근거 중심 답변을 만듭니다.',
+      '선택한 문서들을 기준으로 주요 공통점과 차이를 설명하는 Wiki 문서를 만들어줘.'
     ),
     bulkQuerySuggestionCardHtml(
-      'JSON 추출',
-      '후속 처리용으로 구조화된 결과를 JSON으로 바로 뽑습니다.',
-      '선택한 문서의 조문을 article, title, summary 컬럼으로 JSON 형식으로 정리해줘.'
+      '근거 정리',
+      '질문에 답하는 주장과 근거를 모아 재검색 가능한 KB 문서로 남깁니다.',
+      '이 KB에서 정책 판단에 필요한 근거를 정리해서 답변 문서로 저장해줘.'
     )
   ].join('');
 
   return `
     <section class="chat-empty-state">
       <div class="chat-empty-copy-block">
-        <span class="chat-empty-eyebrow">대량 조회</span>
-        <h3 class="chat-empty-title">질의를 실행하면 결과가 채팅 타임라인처럼 쌓입니다.</h3>
-        <p class="chat-empty-copy">일반 RAG처럼 일부 조각만 뽑지 않고, 선택한 문서를 순서대로 읽어 구조화 결과를 만듭니다.</p>
+        <span class="chat-empty-eyebrow">KB 생성</span>
+        <h3 class="chat-empty-title">질의를 실행하면 하나의 Wiki 답변 문서가 생성됩니다.</h3>
+        <p class="chat-empty-copy">일반 RAG처럼 일부 조각만 붙이지 않고, 대상 문서를 순서대로 읽어 근거 있는 답변을 저장합니다.</p>
       </div>
       <div class="chat-empty-meta">
         <span class="chat-empty-chip">실행 범위 · ${esc(scopeLabel)}</span>
-        <span class="chat-empty-chip">출력 · ${esc(outputMeta.label)}</span>
-        <span class="chat-empty-chip">스캔 · ${esc(scanMeta.label)}</span>
+        <span class="chat-empty-chip">결과 · 단일 Wiki 문서</span>
         <span class="chat-empty-chip">최근 실행 · ${esc(`${formatNumber(recentCount)}건`)}</span>
       </div>
       <div class="chat-empty-actions">
@@ -764,7 +706,7 @@ function buildBulkQueryConversationMessages() {
     !TERMINAL_JOB_STATUSES.has(String(activeJob.status || '')) &&
     (!selectedRunId || selectedRunId === activeJobId)
   ) {
-    const query = String(activeJob?.payload?.query || state.bulkQueryText || '').trim() || '대량 조회';
+    const query = String(activeJob?.payload?.query || state.bulkQueryText || '').trim() || 'KB 생성';
     const phaseLabel = bulkQueryStatusLabel(activeJob.status, activeJob.phase);
     const progressText = formatJobProgress(activeJob.progress);
     const statsText = summarizeJobStats(activeJob.stats);
@@ -776,7 +718,7 @@ function buildBulkQueryConversationMessages() {
       statsText ? `- 통계: ${statsText}` : '',
       currentLabel ? `- 현재 단위: ${currentLabel}` : '',
       currentSource ? `- 문서: ${currentSource}` : '',
-      '- 선택한 문서를 순서대로 읽으며 결과 행을 누적하고 있습니다.'
+      '- 선택한 문서를 순서대로 읽으며 답변 근거를 누적하고 있습니다.'
     ].filter(Boolean);
     const now = Date.now();
     return [
@@ -795,12 +737,12 @@ function buildBulkQueryConversationMessages() {
   }
 
   if (result && (!selectedRunId || selectedRunId === String(result.job_id || '').trim())) {
-    const query = String(result.query || '').trim() || String(state.bulkQueryText || '').trim() || '대량 조회';
+    const query = String(result.query || '').trim() || String(state.bulkQueryText || '').trim() || 'KB 생성';
     const headerBits = [
       `${bulkScopeMeta(result.scope).label}`,
       `문서 ${formatNumber(result?.stats?.source_count || result?.source_uris?.length || 0)}개`,
       `단위 ${formatNumber(result?.stats?.unit_count || 0)}개`,
-      `결과 ${formatNumber(result?.stats?.accepted_rows || 0)}개`
+      `근거 ${formatNumber(result?.stats?.evidence_count || result?.stats?.accepted_rows || 0)}개`
     ];
     if (result.saved_result_uri) {
       headerBits.push(`저장 ${result.saved_result_title || result.saved_result_uri}`);
@@ -824,7 +766,8 @@ function buildBulkQueryConversationMessages() {
       {
         role: 'assistant',
         content: assistantContent,
-        created_at: completedAt
+        created_at: completedAt,
+        citations: buildBulkQueryCitationMap(result)
       }
     ];
   }
@@ -837,10 +780,7 @@ function renderBulkQueryConversation() {
   const label = document.getElementById('conversationThreadLabel');
   const statusStrip = document.getElementById('conversationStatusStrip');
   const textEl = workspacePromptElement();
-  const outputEl = document.getElementById('bulkQueryOutputFormat');
-  const scanEl = document.getElementById('bulkQueryScanUnit');
   const scopeEl = document.getElementById('bulkQueryScope');
-  const saveEl = document.getElementById('bulkQuerySaveMode');
   const metaEl = document.getElementById('workspaceComposerMeta');
   const sessionMetaEl = document.getElementById('workspaceBulkControlsNotice');
   const clearBtn = document.getElementById('clearChatPromptBtn');
@@ -856,27 +796,17 @@ function renderBulkQueryConversation() {
   const selectedCount = selectedBulkQueryRows().length;
   const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
   const resultMarkdown = bulkQueryResultMarkdown(bulkResult);
-  const resultJson = bulkQueryResultJson(bulkResult);
-  const preferredCopyMode =
-    String(state.bulkQueryOutputFormat || '') === 'json' && resultJson
-      ? 'json'
-      : resultMarkdown
-        ? 'markdown'
-        : resultJson
-          ? 'json'
-          : 'markdown';
-  const copyReady = preferredCopyMode === 'json' ? Boolean(resultJson) : Boolean(resultMarkdown || resultJson);
+  const preferredCopyMode = 'markdown';
+  const copyReady = Boolean(resultMarkdown);
   const activeResultJobId = String(bulkResult?.job_id || '').trim();
   const busy = Boolean(bulkJob);
   const composerLabel = document.getElementById('workspaceComposerLabel');
-  const outputMeta = bulkOutputFormatMeta(state.bulkQueryOutputFormat);
-  const scanMeta = bulkScanUnitMeta(state.bulkQueryScanUnit);
 
   if (label) {
     if (bulkJob) {
       label.textContent = `${bulkQueryStatusLabel(bulkJob.status, bulkJob.phase)} · ${summarizeBulkQueryTarget(bulkJob)}`;
     } else if (bulkResult) {
-      label.textContent = `${safeDateLabel(bulkResult.completed_at)} · 결과 ${formatNumber(bulkResult?.stats?.accepted_rows || 0)}개 · ${String(bulkResult.query || '').trim() || '대량 조회'}`;
+      label.textContent = `${safeDateLabel(bulkResult.completed_at)} · 근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개 · ${String(bulkResult.query || '').trim() || 'KB 생성'}`;
     } else {
       label.textContent = currentBulkQueryScopeUsesSelection()
         ? `선택 문서 ${formatNumber(selectedCount)}개를 기준으로 질의를 실행합니다.`
@@ -887,8 +817,7 @@ function renderBulkQueryConversation() {
   if (statusStrip) {
     statusStrip.innerHTML = [
       stagePillHtml('범위', currentBulkQueryScopeUsesSelection() ? `${formatNumber(selectedCount)}개 문서` : `${formatNumber(allDocCount)}개 문서`, currentBulkQueryScopeUsesSelection() && !selectedCount ? 'warning' : 'good'),
-      stagePillHtml('출력', outputMeta.label, ''),
-      stagePillHtml('스캔', scanMeta.label, ''),
+      stagePillHtml('결과', '단일 Wiki 문서', ''),
       stagePillHtml(
         '상태',
         bulkJob ? bulkQueryStatusLabel(bulkJob.status, bulkJob.phase) : bulkResult ? '완료' : '대기 중',
@@ -902,30 +831,18 @@ function renderBulkQueryConversation() {
     textEl.disabled = busy;
     textEl.readOnly = busy;
     textEl.placeholder = busy
-      ? '대량 조회 작업이 실행 중입니다. 취소 버튼으로 현재 실행을 중단할 수 있습니다.'
-      : '예: 국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘';
-  }
-  if (outputEl) {
-    outputEl.value = String(state.bulkQueryOutputFormat || 'markdown_table');
-    outputEl.disabled = busy;
-  }
-  if (scanEl) {
-    scanEl.value = String(state.bulkQueryScanUnit || 'auto');
-    scanEl.disabled = busy;
+      ? 'KB 생성 작업이 실행 중입니다. 취소 버튼으로 현재 실행을 중단할 수 있습니다.'
+      : '예: 국가연구개발혁신법의 핵심 내용을 근거와 함께 답변 문서로 만들어줘';
   }
   if (scopeEl) {
     scopeEl.value = String(state.bulkQueryScope || 'selected_sources');
     scopeEl.disabled = busy;
   }
-  if (saveEl) {
-    saveEl.value = String(state.bulkQuerySaveMode || 'preview_only');
-    saveEl.disabled = busy;
-  }
   if (metaEl) {
     metaEl.textContent = bulkJob
-      ? `${formatJobProgress(bulkJob.progress) || summarizeJobStats(bulkJob.stats) || '문서를 순차 스캔 중입니다.'}`
+      ? `${formatJobProgress(bulkJob.progress) || summarizeJobStats(bulkJob.stats) || '문서를 읽고 근거를 모으는 중입니다.'}`
       : bulkResult
-        ? `결과 ${formatNumber(bulkResult?.stats?.accepted_rows || 0)}개 · 단위 ${formatNumber(bulkResult?.stats?.unit_count || 0)}개 · ${safeDateLabel(bulkResult.completed_at)}`
+        ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개 · 단위 ${formatNumber(bulkResult?.stats?.unit_count || 0)}개 · ${safeDateLabel(bulkResult.completed_at)}`
         : 'Enter 실행, Shift+Enter 줄바꿈';
   }
   if (sessionMetaEl) {
@@ -938,12 +855,13 @@ function renderBulkQueryConversation() {
   if (copyBtn) {
     copyBtn.disabled = !copyReady;
     copyBtn.dataset.bulkCopyResult = preferredCopyMode;
-    copyBtn.textContent = preferredCopyMode === 'json' ? 'JSON 복사' : '결과 복사';
+    copyBtn.textContent = '문서 복사';
     copyBtn.classList.toggle('hidden', false);
   }
   if (saveBtn) {
     saveBtn.disabled = !(activeResultJobId && !bulkResult?.saved_result_uri);
     saveBtn.dataset.bulkSaveResult = activeResultJobId;
+    saveBtn.textContent = bulkResult?.saved_result_uri ? '저장됨' : '문서로 저장';
     saveBtn.classList.toggle('hidden', false);
   }
   if (cancelBtn) {
@@ -952,7 +870,7 @@ function renderBulkQueryConversation() {
     cancelBtn.classList.toggle('hidden', false);
   }
   if (runBtn) {
-    runBtn.textContent = '실행';
+    runBtn.textContent = '생성';
     runBtn.classList.remove('danger');
   }
   if (composerLabel) composerLabel.textContent = '질의';
@@ -967,13 +885,13 @@ function renderBulkQueryConversation() {
   if (window.ChatMarkdownViewer?.renderConversation) {
     window.ChatMarkdownViewer.renderConversation(box, {
       messages,
-      emptyText: '대량 조회 결과가 아직 없습니다.'
+      emptyText: 'KB 생성 결과가 아직 없습니다.'
     });
   } else {
     box.innerHTML = messages
       .map((msg) => {
         const role = msg.role === 'user' ? 'user' : 'assistant';
-        const roleName = role === 'user' ? '나' : '대량 조회';
+        const roleName = role === 'user' ? '나' : 'KB 생성';
         const streaming = msg.streaming ? '<span class="message-streaming">실행 중</span>' : '';
         return `
           <article class="message ${role}">
@@ -1133,16 +1051,12 @@ function renderStatusSummary() {
   const activeJobs = activeJobCount();
   const chatStatus = currentChatStatusLabel();
   const chatTone = chatStatusTone();
-  const bulkOutput = bulkOutputFormatMeta(state.bulkQueryOutputFormat);
-  const bulkScan = bulkScanUnitMeta(state.bulkQueryScanUnit);
-  const bulkSave = bulkSaveModeMeta(state.bulkQuerySaveMode);
   const statusPills = bulkMode
     ? [
         workspaceStatusPillHtml('현재 상태', bulkStatus, bulkTone),
         workspaceStatusPillHtml('범위', currentBulkQueryScopeUsesSelection() ? '선택 문서' : '전체 문서', currentBulkQueryScopeUsesSelection() ? 'good' : 'muted'),
-        workspaceStatusPillHtml('출력', bulkOutput.label, ''),
-        workspaceStatusPillHtml('스캔', bulkScan.label, ''),
-        workspaceStatusPillHtml('저장', bulkSave.label, '')
+        workspaceStatusPillHtml('결과', '단일 Wiki 문서', ''),
+        workspaceStatusPillHtml('저장', '자동 저장', '')
       ].join('')
     : [
         workspaceStatusPillHtml('현재 상태', chatStatus, chatTone),
@@ -1155,7 +1069,7 @@ function renderStatusSummary() {
     ? [
         workspaceSignalCardHtml('연결 상태', upstreamReady ? '연결됨' : '설정 필요', providerHost, upstreamReady ? 'good' : 'warning'),
         workspaceSignalCardHtml('Wiki 자원', formatNumber(wikiPageCount), `원본 ${formatNumber(rawSourceCount)}개`, ''),
-        workspaceSignalCardHtml('실행', bulkRunId || '-', bulkResult ? `결과 ${formatNumber(bulkResult?.stats?.accepted_rows || 0)}개` : bulkJob ? formatJobProgress(bulkJob.progress) || '실행 중' : '선택 없음', bulkResult ? 'good' : bulkJob ? 'warning' : ''),
+        workspaceSignalCardHtml('실행', bulkRunId || '-', bulkResult ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개` : bulkJob ? formatJobProgress(bulkJob.progress) || '실행 중' : '선택 없음', bulkResult ? 'good' : bulkJob ? 'warning' : ''),
         workspaceSignalCardHtml('백그라운드 작업', formatNumber(activeJobs), activeJobs ? '백그라운드 작업 진행 중' : '활성 작업 없음', activeJobs ? 'warning' : 'good')
       ].join('')
     : [
@@ -1191,10 +1105,10 @@ function renderStatusSummary() {
           <p class="workspace-status-detail">${esc(
             bulkMode
               ? (bulkJob
-                  ? (formatJobProgress(bulkJob.progress) || '선택한 문서를 순차 스캔하는 중입니다.')
+                  ? (formatJobProgress(bulkJob.progress) || '선택한 문서를 읽고 근거를 모으는 중입니다.')
                   : bulkResult
-                    ? `결과 ${formatNumber(bulkResult?.stats?.accepted_rows || 0)}개 · ${safeDateLabel(bulkResult.completed_at)}`
-                    : '문서를 선택하고 질의를 입력하면 같은 작업면에서 대량 조회를 실행합니다.')
+                    ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개 · ${safeDateLabel(bulkResult.completed_at)}`
+                    : '문서를 선택하고 질의를 입력하면 같은 작업면에서 KB 답변 문서를 생성합니다.')
               : chatStatusDetail()
           )}</p>
         </div>
@@ -1686,6 +1600,68 @@ function buildRagCitationMap(trace) {
   return out;
 }
 
+function wikiPathFromSourceUri(sourceUri) {
+  const value = String(sourceUri || '').trim().split('#')[0];
+  if (value.startsWith('wiki:')) return value.slice(5);
+  return value.endsWith('.md') ? value : '';
+}
+
+function buildBulkQueryCitationMap(result) {
+  const formattedRows = Array.isArray(result?.formatted?.evidence_rows) ? result.formatted.evidence_rows : [];
+  const rawRows = formattedRows.length
+    ? formattedRows
+    : Array.isArray(result?.evidence_rows)
+      ? result.evidence_rows.map((entry, index) => ({ ...(entry?.row || {}), ...entry, id: `D${index + 1}` }))
+      : [];
+  const out = {};
+  rawRows.forEach((row, index) => {
+    const citationId = normalizeRagCitationId(row?.citation_id || row?.id || `D${index + 1}`);
+    if (!citationId) return;
+    const sourceUri = String(row?.source_uri || row?.citation || '').trim();
+    const wikiPath = String(row?.wiki_path || wikiPathFromSourceUri(sourceUri)).trim();
+    if (!wikiPath) return;
+    out[citationId] = {
+      citation_id: citationId,
+      source_uri: sourceUri,
+      title: String(row?.source_title || row?.title || wikiPath).trim(),
+      section_path: String(row?.section_path || '').trim(),
+      matched_child_id: String(row?.unit_id || '').trim(),
+      start_line: Number(row?.start_line || 0),
+      end_line: Number(row?.end_line || row?.start_line || 0),
+      pack: 'kb-generation',
+      score: Number(row?.confidence || row?.relevance || 0),
+      wiki_path: wikiPath
+    };
+  });
+  return out;
+}
+
+function buildMarkdownCitationMap(markdown) {
+  const out = {};
+  String(markdown || '').split(/\r?\n/).forEach((line) => {
+    const citationMatch = line.match(/\[(D\d{1,4})\]/i);
+    const wikiMatch = line.match(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/);
+    if (!citationMatch || !wikiMatch) return;
+    const citationId = normalizeRagCitationId(citationMatch[1]);
+    const wikiPath = String(wikiMatch[1] || '').trim();
+    if (!citationId || !wikiPath) return;
+    const lineMatch = line.match(/\bL(\d+)-(\d+)\b/i);
+    out[citationId] = {
+      citation_id: citationId,
+      source_uri: `wiki:${wikiPath}`,
+      title: String(wikiMatch[2] || wikiPath).trim(),
+      section_path: '',
+      matched_child_id: '',
+      start_line: lineMatch ? Number(lineMatch[1] || 0) : 0,
+      end_line: lineMatch ? Number(lineMatch[2] || 0) : 0,
+      pack: 'kb-generation',
+      score: 0,
+      wiki_path: wikiPath
+    };
+  });
+  return out;
+}
+
 function docSourceTypeLabel(type) {
   if (type === 'paste') return '직접 입력';
   if (type === 'file') return '파일';
@@ -1928,6 +1904,26 @@ function latestCompletedBulkQueryJob() {
   return bulkQueryJobs().find((job) => String(job.status || '') === 'completed') || null;
 }
 
+function wikiImportJobs() {
+  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_import');
+}
+
+function activeWikiImportJob() {
+  const rows = wikiImportJobs();
+  const preferredId = String(state.wikiImportJobId || '').trim();
+  if (preferredId) {
+    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
+    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
+      return preferred;
+    }
+  }
+  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function latestCompletedWikiImportJob() {
+  return wikiImportJobs().find((job) => String(job.status || '') === 'completed') || null;
+}
+
 function formatPercent(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return '-';
@@ -1983,7 +1979,7 @@ function bulkQueryStatusLabel(status, phase = '') {
 function summarizeBulkQueryTarget(job) {
   const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
   const query = String(payload.query || '').trim();
-  if (!query) return '대량 조회';
+  if (!query) return 'KB 생성';
   return query.length <= 88 ? query : `${query.slice(0, 85)}...`;
 }
 
@@ -2026,16 +2022,16 @@ function renderBulkQueryActivityCard(job, options = {}) {
   const statsText = summarizeJobStats(job.stats);
   const result = job?.result && typeof job.result === 'object' ? job.result : null;
   const resultText =
-    result && Number.isFinite(Number(result?.stats?.accepted_rows || 0))
-      ? `결과 ${formatNumber(result.stats.accepted_rows || 0)}개 · 단위 ${formatNumber(result.stats.unit_count || 0)}개`
+    result && Number.isFinite(Number(result?.stats?.evidence_count || result?.stats?.accepted_rows || 0))
+      ? `근거 ${formatNumber(result.stats.evidence_count || result.stats.accepted_rows || 0)}개 · 단위 ${formatNumber(result.stats.unit_count || 0)}개`
       : '';
 
   return `
     <section class="doc-ingest-activity ${tone} ${live ? 'live' : ''}">
       <div class="doc-ingest-activity-head">
         <div>
-          <p class="eyebrow">대량 조회</p>
-          <h3>${esc(live ? '대량 조회 진행 중' : '대량 조회 결과')}</h3>
+          <p class="eyebrow">KB 생성</p>
+          <h3>${esc(live ? 'KB 생성 진행 중' : 'KB 생성 결과')}</h3>
           <p class="panel-copy doc-ingest-copy">${esc(target)}</p>
         </div>
         ${
@@ -2104,12 +2100,18 @@ function summarizeJobStats(stats) {
     ['unit_count', 'units'],
     ['read_units', 'read'],
     ['accepted_units', 'accepted'],
-    ['accepted_rows', 'rows'],
+    ['evidence_count', 'evidence'],
     ['read_groups', 'groups'],
     ['retrieved_groups', 'retrieved'],
     ['followups', 'followups'],
     ['failed_sources', 'failed'],
-    ['subqueries', 'queries']
+    ['subqueries', 'queries'],
+    ['scanned', 'scanned'],
+    ['imported', 'imported'],
+    ['created', 'created'],
+    ['updated', 'updated'],
+    ['skipped', 'skipped'],
+    ['renamed', 'renamed']
   ];
   return order
     .filter(([key]) => Number.isFinite(Number(stats[key])))
@@ -2235,7 +2237,7 @@ function bulkRunRows() {
     scope: String(row?.scope || '').trim(),
     sourceCount: Number(row?.source_count || 0),
     unitCount: Number(row?.unit_count || 0),
-    acceptedRows: Number(row?.accepted_rows || 0),
+    acceptedRows: Number(row?.evidence_count || row?.accepted_rows || 0),
     completedAt: String(row?.completed_at || '').trim(),
     savedResultUri: String(row?.saved_result_uri || '').trim(),
     savedResultTitle: String(row?.saved_result_title || '').trim(),
@@ -2255,7 +2257,7 @@ function bulkRunRows() {
         scope: String(activeJob?.payload?.scope || '').trim(),
         sourceCount: Number(activeJob?.progress?.total || activeJob?.stats?.source_count || 0),
         unitCount: Number(activeJob?.stats?.unit_count || 0),
-        acceptedRows: Number(activeJob?.stats?.accepted_rows || 0),
+        acceptedRows: Number(activeJob?.stats?.evidence_count || activeJob?.stats?.accepted_rows || 0),
         completedAt: '',
         savedResultUri: '',
         savedResultTitle: '',
@@ -2311,7 +2313,7 @@ function filteredJobs() {
 }
 
 function setView(view) {
-  const nextView = view === 'bulkQuery' ? 'workspace' : view;
+  const nextView = view === 'bulkQuery' ? 'workspace' : view === 'operations' ? 'admin' : view;
   state.view = Object.prototype.hasOwnProperty.call(VIEW_META, nextView) ? nextView : 'workspace';
   document.body.classList.remove('nav-open');
   updateView();
@@ -2356,7 +2358,7 @@ function renderAdminUi() {
 
   const advancedSummary = document.getElementById('adminAdvancedSummary');
   if (advancedSummary) {
-    advancedSummary.textContent = state.adminShowAdvanced ? '고급 설정이 표시되는 중입니다.' : '고급 설정은 숨겨져 있습니다.';
+    advancedSummary.textContent = state.adminShowAdvanced ? '표시 중' : '숨김';
   }
 
   const tokenInput = document.getElementById('upstreamToken');
@@ -2384,13 +2386,13 @@ function renderAdminUi() {
     fallback: 14000
   });
 
-  setInfo('adminDocTopKDefaultHint', `현재 ${formatNumber(docTopK || 0)}개 Wiki 후보를 기본으로 읽습니다.`);
-  setInfo('adminContextMaxCharsTotalHint', `현재 총 예산 ${formatCharsCompact(totalChars)}입니다.`);
-  setInfo('adminContextDocsMaxCharsHint', `Wiki 컨텍스트 예산 ${formatCharsCompact(docChars)}입니다.`);
+  setInfo('adminDocTopKDefaultHint', `Wiki 후보 ${formatNumber(docTopK || 0)}개`);
+  setInfo('adminContextMaxCharsTotalHint', `총 ${formatCharsCompact(totalChars)}`);
+  setInfo('adminContextDocsMaxCharsHint', `Wiki ${formatCharsCompact(docChars)}`);
 
   const logRotateBytesField = document.getElementById('adminLogRotateMaxBytes');
   const logRotateBytes = previewMegabytesToBytes(logRotateBytesField?.value, 20 * BYTES_PER_MB);
-  setInfo('adminLogRotateMaxBytesHint', `현재 로그 회전 임계값 ${formatBytesCompact(logRotateBytes)}입니다. 입력 단위는 MB입니다.`);
+  setInfo('adminLogRotateMaxBytesHint', `${formatBytesCompact(logRotateBytes)} 단위`);
   renderAdminWikiSystemPanel();
 }
 
@@ -2400,12 +2402,11 @@ function renderAdminWikiSystemPanel() {
   const schemaDoc = wikiDocByPath('schema.md');
   const logDoc = wikiDocByPath('log.md');
   host.innerHTML = `
-    <section class="panel admin-secondary-panel admin-wiki-system-card">
+    <section class="panel admin-section-panel admin-wiki-system-card">
       <div class="admin-panel-head">
         <div>
           <p class="eyebrow">WIKI SYSTEM</p>
           <h2>Schema / Log</h2>
-          <p class="panel-copy">작성 규칙과 이벤트 로그는 일반 Knowledge 탭에서 분리해 Admin에서 관리합니다.</p>
         </div>
         <div class="toolbar wrap">
           <button type="button" class="secondary" data-admin-refresh-wiki-system="1">다시 읽기</button>
@@ -2521,16 +2522,16 @@ function renderAdminModelCatalog() {
       <div class="admin-meta-copy">
         <span class="admin-meta-label">선택 모델</span>
         <strong class="admin-meta-title">${esc(selected?.label || selected?.id || '-')}</strong>
-        <span class="admin-meta-note">${esc(selected?.description || '기본 질의와 RAG 응답에 공통으로 쓰는 모델입니다.')}</span>
+        <span class="admin-meta-note">${esc(selected?.id || '-')}</span>
       </div>
       <div class="admin-meta-chip-row">
         ${chips.length ? chips.map((chip) => `<span class="admin-meta-chip">${esc(chip)}</span>`).join('') : '<span class="admin-meta-chip">metadata unavailable</span>'}
       </div>
     </section>
-    ${adminMiniStatHtml('ID', selected?.id || '-', '실제 저장되는 식별자', '')}
-    ${adminMiniStatHtml('Context', formatModelMetaValue(selected?.contextWindow, ' tokens'), '입력 한도', '')}
-    ${adminMiniStatHtml('Output', formatModelMetaValue(selected?.maxOutputTokens, ' tokens'), '출력 한도', '')}
-    ${adminMiniStatHtml('Family', family || '-', selected?.format || '모델 계열', '')}
+    ${adminMiniStatHtml('ID', selected?.id || '-', 'model id', '')}
+    ${adminMiniStatHtml('Context', formatModelMetaValue(selected?.contextWindow, ' tokens'), 'input', '')}
+    ${adminMiniStatHtml('Output', formatModelMetaValue(selected?.maxOutputTokens, ' tokens'), 'output', '')}
+    ${adminMiniStatHtml('Family', family || '-', selected?.format || '-', '')}
   `;
 
   if (state.adminModelOptionsLoading) {
@@ -2571,16 +2572,16 @@ function renderTokenMeta() {
       <div class="admin-meta-copy">
         <span class="admin-meta-label">토큰 보관 상태</span>
         <strong class="admin-meta-title">${esc(exists ? 'Secret ready' : 'Secret missing')}</strong>
-        <span class="admin-meta-note">${esc(exists ? '앱 내부 시크릿 저장소 기준으로 즉시 재사용 가능합니다.' : '토큰 저장 전에는 모델 동기화와 실제 호출이 제한됩니다.')}</span>
+        <span class="admin-meta-note">${esc(exists ? 'stored' : 'not stored')}</span>
       </div>
       <div class="admin-meta-chip-row">
         <span class="admin-meta-chip">${esc(`profile ${state.tokenMeta.profileId || 'default'}`)}</span>
         <span class="admin-meta-chip">${esc(state.tokenMeta.sizeBytes ? formatBytesCompact(state.tokenMeta.sizeBytes) : 'size unknown')}</span>
       </div>
     </section>
-    ${adminMiniStatHtml('상태', exists ? '저장됨' : '미저장', exists ? '재시작 없이 즉시 반영' : '먼저 저장 필요', exists ? 'good' : 'warning')}
-    ${adminMiniStatHtml('최근 저장', state.tokenMeta.modifiedAt ? formatTime(state.tokenMeta.modifiedAt) : '-', '마지막 변경 시각', '')}
-    ${adminMiniStatHtml('보관 위치', '앱 내부 시크릿', '파일 경로는 UI에서 숨김', '')}
+    ${adminMiniStatHtml('상태', exists ? '저장됨' : '미저장', exists ? 'ready' : 'required', exists ? 'good' : 'warning')}
+    ${adminMiniStatHtml('최근 저장', state.tokenMeta.modifiedAt ? formatTime(state.tokenMeta.modifiedAt) : '-', 'updated', '')}
+    ${adminMiniStatHtml('보관 위치', '앱 내부 시크릿', 'local', '')}
   `;
   renderAdminUi();
   renderAdminOverview();
@@ -2623,10 +2624,72 @@ function renderMenu() {
   });
 }
 
+function adminDiagnosticsHtml() {
+  return `
+      <section class="panel admin-section-panel admin-diagnostics-panel">
+        <div class="panel-head">
+          <div>
+            <p class="eyebrow">DIAGNOSTICS</p>
+            <h2>작업과 진단</h2>
+          </div>
+          <div class="toolbar wrap admin-diagnostics-actions">
+            <button type="button" id="refreshJobs" class="secondary">새로고침</button>
+            <label class="field inline-field compact-field">
+              <span>보기</span>
+              <select id="jobFilter">
+                <option value="all">전체</option>
+                <option value="active">진행 중</option>
+                <option value="failed">실패</option>
+                <option value="completed">완료</option>
+              </select>
+            </label>
+            <label class="field inline-field">
+              <span>취소 Job ID</span>
+              <input id="cancelJobId" placeholder="job-uuid" />
+            </label>
+            <button type="button" id="cancelJob" class="danger">취소</button>
+          </div>
+        </div>
+        <div class="summary-grid compact-summary" id="opsSummary"></div>
+        <div class="admin-diagnostic-block">
+          <div class="admin-subhead">
+            <span>Jobs</span>
+            <span id="jobCountPill" class="pill subtle">0건</span>
+          </div>
+          <div id="jobsList" class="jobs-list"></div>
+        </div>
+
+        <div class="split-grid admin-diagnostics-grid">
+          <section class="admin-diagnostic-block">
+            <div class="admin-subhead">
+              <span>History</span>
+              <button type="button" id="refreshHistory" class="secondary slim-btn">갱신</button>
+            </div>
+            <pre id="historySummary">로딩 중...</pre>
+          </section>
+
+          <section class="admin-diagnostic-block">
+            <div class="admin-subhead">
+              <span>Status</span>
+              <button type="button" id="refreshStatus" class="secondary slim-btn">갱신</button>
+            </div>
+            <pre id="opsStatusSummary">로딩 중...</pre>
+          </section>
+        </div>
+        <details class="details-block">
+          <summary>Raw diagnostics</summary>
+          <div class="split-grid raw-grid">
+            <pre id="jobsRaw"></pre>
+            <pre id="opsRawConfig"></pre>
+          </div>
+        </details>
+      </section>
+  `;
+}
+
 function renderViews() {
   const workspace = document.getElementById('view-workspace');
   const knowledge = document.getElementById('view-knowledge');
-  const operations = document.getElementById('view-operations');
   const admin = document.getElementById('view-admin');
 
   workspace.innerHTML = `
@@ -2639,7 +2702,7 @@ function renderViews() {
           </div>
           <div class="segmented-control workspace-mode-switch">
             <button type="button" class="secondary" data-workspace-mode="chat">대화</button>
-            <button type="button" class="secondary" data-workspace-mode="bulk">대량 조회</button>
+            <button type="button" class="secondary" data-workspace-mode="bulk">KB 생성</button>
           </div>
         </div>
         <div id="workspaceChatControls" class="workspace-mode-panel">
@@ -2700,36 +2763,18 @@ function renderViews() {
         <div id="workspaceBulkControls" class="workspace-mode-panel hidden">
           <div class="workspace-mode-panel-head">
             <div class="workspace-mode-panel-copy">
-              <span class="workspace-runtime-label">대량 조회 설정</span>
-              <h3>대량 조회 설정</h3>
+              <span class="workspace-runtime-label">KB 생성 설정</span>
+              <h3>KB 생성 설정</h3>
             </div>
             <div class="workspace-mode-panel-actions">
-              <span id="workspaceBulkControlsNotice" class="pill subtle workspace-runtime-summary-pill">선택 문서를 확인한 뒤 질의를 실행하세요.</span>
-              <button type="button" class="secondary slim-btn" id="toggleWorkspaceBulkControlsBtn" aria-expanded="false">대량 조회 설정 펼치기</button>
+              <span id="workspaceBulkControlsNotice" class="pill subtle workspace-runtime-summary-pill">선택 문서를 확인한 뒤 답변 문서를 생성하세요.</span>
+              <button type="button" class="secondary slim-btn" id="toggleWorkspaceBulkControlsBtn" aria-expanded="false">KB 생성 설정 펼치기</button>
             </div>
           </div>
           <section id="workspaceBulkControlsPanel" class="workspace-runtime-card workspace-bulk-controls" hidden>
             <div class="workspace-runtime-compact-grid bulk-query-runtime-grid">
               <section class="workspace-runtime-card workspace-runtime-bulk-form-card">
                 <div class="field-grid two">
-                  <label class="field compact-field">
-                    <span>출력 형식</span>
-                    <select id="bulkQueryOutputFormat">
-                      <option value="markdown_table">Markdown 표</option>
-                      <option value="markdown_list">Markdown 목록</option>
-                      <option value="json">JSON 데이터</option>
-                    </select>
-                  </label>
-                  <label class="field compact-field">
-                    <span>스캔 단위</span>
-                    <select id="bulkQueryScanUnit">
-                      <option value="auto">자동 스캔</option>
-                      <option value="section">단락 기준</option>
-                      <option value="article">조문/항목 기준</option>
-                      <option value="heading">제목 기준</option>
-                      <option value="chunk">작은 단위</option>
-                    </select>
-                  </label>
                   <label class="field compact-field">
                     <span>실행 범위</span>
                     <select id="bulkQueryScope">
@@ -2738,11 +2783,8 @@ function renderViews() {
                     </select>
                   </label>
                   <label class="field compact-field">
-                    <span>결과 저장</span>
-                    <select id="bulkQuerySaveMode">
-                      <option value="preview_only">미리보기만</option>
-                      <option value="derived_doc">파생 문서 저장</option>
-                    </select>
+                    <span>생성 결과</span>
+                    <input value="단일 Wiki 답변 문서" readonly />
                   </label>
                 </div>
               </section>
@@ -2780,7 +2822,7 @@ function renderViews() {
             </div>
             <div class="toolbar wrap workspace-composer-secondary-actions">
               <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">비우기</button>
-              <button type="button" class="secondary hidden" id="workspaceCopyResultBtn" data-bulk-copy-result="markdown">결과 복사</button>
+              <button type="button" class="secondary hidden" id="workspaceCopyResultBtn" data-bulk-copy-result="markdown">문서 복사</button>
               <button type="button" class="secondary hidden" id="workspaceSaveResultBtn" data-bulk-save-result="">문서로 저장</button>
               <button type="button" class="danger hidden" id="workspaceCancelBtn" data-bulk-cancel-job="">취소</button>
             </div>
@@ -2807,6 +2849,7 @@ function renderViews() {
               <button type="button" class="secondary" data-knowledge-tab="raw">Sources</button>
             </div>
             <div class="toolbar wrap knowledge-shell-action-buttons">
+              <button type="button" class="secondary" data-wiki-import-markdown-folder>Markdown 가져오기</button>
               <button type="button" data-wiki-refresh="all">새로고침</button>
             </div>
           </div>
@@ -2828,207 +2871,116 @@ function renderViews() {
     </section>
   `;
 
-  operations.innerHTML = `
-    <section class="panel page-intro">
-      <div class="page-intro-copy">
-        <p class="eyebrow">OPERATIONS</p>
-        <h2>작업 큐와 상태</h2>
-      </div>
-      <div class="summary-grid compact-summary" id="opsSummary"></div>
-    </section>
-
-    <section class="panel">
-      <div class="panel-head">
-        <div>
-          <p class="eyebrow">JOBS</p>
-          <h2>작업 모니터</h2>
-        </div>
-        <div class="toolbar wrap">
-          <button type="button" id="refreshJobs" class="secondary">새로고침</button>
-          <label class="field inline-field compact-field">
-            <span>보기</span>
-            <select id="jobFilter">
-              <option value="all">전체</option>
-              <option value="active">진행 중</option>
-              <option value="failed">실패</option>
-              <option value="completed">완료</option>
-            </select>
-          </label>
-          <span id="jobCountPill" class="pill subtle">0건</span>
-          <label class="field inline-field">
-            <span>취소 Job ID</span>
-            <input id="cancelJobId" placeholder="job-uuid" />
-          </label>
-          <button type="button" id="cancelJob" class="danger">취소</button>
-        </div>
-      </div>
-      <div id="jobsList" class="jobs-list"></div>
-    </section>
-
-    <div class="split-grid">
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <p class="eyebrow">HISTORY</p>
-            <h2>히스토리 스냅샷</h2>
-          </div>
-          <button type="button" id="refreshHistory" class="secondary">히스토리 갱신</button>
-        </div>
-        <pre id="historySummary">로딩 중...</pre>
-      </section>
-
-      <section class="panel">
-        <div class="panel-head">
-          <div>
-            <p class="eyebrow">STATUS</p>
-            <h2>런타임 상태</h2>
-          </div>
-          <button type="button" id="refreshStatus" class="secondary">상태 갱신</button>
-        </div>
-        <pre id="opsStatusSummary">로딩 중...</pre>
-      </section>
-    </div>
-
-    <section class="panel">
-      <details class="details-block">
-        <summary>Raw diagnostics</summary>
-        <div class="split-grid raw-grid">
-          <pre id="jobsRaw"></pre>
-          <pre id="opsRawConfig"></pre>
-        </div>
-      </details>
-    </section>
-  `;
-
   admin.innerHTML = `
-    <div class="admin-shell">
-      <section class="panel admin-hero-panel">
-        <div class="admin-hero-head">
-          <div class="page-intro-copy">
-            <p class="eyebrow">ADMIN</p>
-            <h2>운영 제어 센터</h2>
-            <p>자주 만지는 연결값과 기본 정책만 앞에 두고, 드문 튜닝값은 고급 모드 뒤로 숨긴 운영 화면입니다.</p>
-          </div>
-          <div class="admin-hero-actions">
-            <label class="field checkbox-field admin-show-advanced-field">
-              <span>고급 설정 표시</span>
-              <input id="adminShowAdvanced" type="checkbox" />
-            </label>
-            <span id="adminAdvancedSummary" class="admin-hero-meta">고급 설정은 숨겨져 있습니다.</span>
-            <span id="adminNotice" class="notice neutral">설정을 불러오는 중입니다.</span>
+    <div class="admin-shell admin-console">
+      <section class="panel admin-sticky-actions admin-command-bar">
+        <div class="admin-title-stack">
+          <p class="eyebrow">ADMIN</p>
+          <h2>Admin</h2>
+        </div>
+        <div class="admin-command-side">
+          <span id="adminNotice" class="notice neutral">설정을 불러오는 중입니다.</span>
+          <div class="toolbar wrap">
+            <button type="button" id="loadConfigBtn" class="secondary">다시 읽기</button>
+            <button type="button" id="resetConfigDraftBtn" class="secondary">폼 되돌리기</button>
+            <button type="button" id="saveConfigBtn">설정 저장</button>
           </div>
         </div>
+      </section>
+
+      <section class="panel admin-overview-panel">
         <div id="adminOverview" class="admin-overview-grid"></div>
       </section>
 
-      <div class="admin-main-grid">
-        <section class="panel admin-primary-panel">
+      <div class="admin-config-grid">
+        <section class="panel admin-section-panel admin-connection-card">
           <div class="admin-panel-head">
             <div>
-              <p class="eyebrow">REQUIRED</p>
-              <h2>필수 연결 정보</h2>
-              <p class="panel-copy">Base URL, 토큰, 기본 모델만 먼저 보이게 정리했습니다.</p>
+              <p class="eyebrow">UPSTREAM</p>
+              <h2>연결</h2>
+            </div>
+            <button type="button" id="refreshAdminModelCatalogBtn" class="secondary">모델 동기화</button>
+          </div>
+          <div class="field-grid two">
+            <label class="field two-col">
+              <span>Base URL</span>
+              <input id="adminBaseUrl" placeholder="https://openwebui.example.com" />
+            </label>
+            <label class="field">
+              <span>기본 모델</span>
+              <select id="adminModelSelect"></select>
+            </label>
+          </div>
+          <span id="adminModelCatalogNotice" class="notice neutral">모델 카탈로그를 준비 중입니다.</span>
+          <div id="adminModelMetaGrid" class="model-meta-grid"></div>
+        </section>
+
+        <section class="panel admin-section-panel admin-token-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">TOKEN</p>
+              <h2>토큰</h2>
+            </div>
+            <div class="toolbar wrap">
+              <button type="button" id="checkUpstreamToken" class="secondary">상태 확인</button>
+              <button type="button" id="saveUpstreamToken">저장</button>
             </div>
           </div>
-          <div class="admin-core-grid">
-            <section class="admin-focus-card admin-connection-card">
-              <div class="admin-section-head">
-                <div>
-                  <p class="eyebrow">UPSTREAM</p>
-                  <h3>백엔드 연결과 기본 모델</h3>
-                </div>
-                <div class="toolbar wrap">
-                  <button type="button" id="refreshAdminModelCatalogBtn" class="secondary">모델 동기화</button>
-                </div>
-              </div>
-              <div class="field-grid two">
-                <label class="field two-col">
-                  <span>Base URL</span>
-                  <input id="adminBaseUrl" placeholder="https://openwebui.example.com" />
-                </label>
-                <label class="field">
-                  <span>기본 모델</span>
-                  <select id="adminModelSelect"></select>
-                </label>
-              </div>
-              <span id="adminModelCatalogNotice" class="notice neutral">모델 카탈로그를 준비 중입니다.</span>
-              <div id="adminModelMetaGrid" class="model-meta-grid"></div>
-            </section>
+          <label class="field">
+            <span>Secret</span>
+            <div class="admin-secret-row">
+              <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />
+              <button type="button" class="secondary slim-btn" id="toggleUpstreamTokenVisibility" aria-pressed="false">보기</button>
+            </div>
+          </label>
+          <span id="tokenStoredNotice" class="notice neutral">토큰 저장 상태 확인 대기 중입니다.</span>
+          <div id="tokenMetaGrid" class="token-meta-grid"></div>
+        </section>
 
-            <section class="admin-focus-card admin-token-card">
-              <div class="admin-section-head">
-                <div>
-                  <p class="eyebrow">TOKEN</p>
-                  <h3>Bearer Token</h3>
-                </div>
-                <div class="toolbar wrap">
-                  <button type="button" id="checkUpstreamToken" class="secondary">토큰 상태 확인</button>
-                  <button type="button" id="saveUpstreamToken">토큰 저장</button>
-                </div>
+        <section class="panel admin-section-panel admin-rag-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">RAG</p>
+              <h2>기본 RAG</h2>
+            </div>
+          </div>
+          <div class="field-grid two">
+            <label class="field checkbox-field two-col">
+              <span>기본 RAG 활성화</span>
+              <input id="adminRagEnabledDefault" type="checkbox" />
+            </label>
+            <label class="field admin-range-field">
+              <span>Wiki Top-K</span>
+              <div class="admin-range-control">
+                <input id="adminDocTopKDefault" type="number" min="1" max="20" value="8" />
+                <input id="adminDocTopKDefaultRange" type="range" min="1" max="20" step="1" value="8" />
               </div>
-              <label class="field">
-                <span>Secret</span>
-                <div class="admin-secret-row">
-                  <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />
-                  <button type="button" class="secondary slim-btn" id="toggleUpstreamTokenVisibility" aria-pressed="false">보기</button>
-                </div>
-              </label>
-              <span id="tokenStoredNotice" class="notice neutral">토큰 저장 상태 확인 대기 중입니다.</span>
-              <div id="tokenMetaGrid" class="token-meta-grid"></div>
-            </section>
+              <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
+            </label>
+            <label class="field admin-range-field">
+              <span>총 컨텍스트</span>
+              <div class="admin-range-control">
+                <input id="adminContextMaxCharsTotal" type="number" min="4000" step="1000" value="24000" />
+                <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="48000" step="1000" value="24000" />
+              </div>
+              <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
+            </label>
+            <label class="field admin-range-field">
+              <span>Wiki 컨텍스트</span>
+              <div class="admin-range-control">
+                <input id="adminContextDocsMaxChars" type="number" min="2000" step="1000" value="14000" />
+                <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="32000" step="1000" value="14000" />
+              </div>
+              <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
+            </label>
           </div>
         </section>
 
-        <section class="panel admin-primary-panel">
+        <section class="panel admin-section-panel admin-analysis-card">
           <div class="admin-panel-head">
             <div>
-              <p class="eyebrow">DEFAULTS</p>
-              <h2>기본 Wiki RAG 정책</h2>
-              <p class="panel-copy">Workspace 질의는 Wiki를 검색해 컨텍스트로 주입합니다.</p>
-            </div>
-          </div>
-          <div class="admin-section-stack">
-            <section class="admin-focus-card">
-              <div class="field-grid two">
-                <label class="field checkbox-field two-col">
-                  <span>기본 RAG 활성화</span>
-                  <input id="adminRagEnabledDefault" type="checkbox" />
-                </label>
-                <label class="field admin-range-field">
-                  <span>Wiki Top-K 기본값</span>
-                  <div class="admin-range-control">
-                    <input id="adminDocTopKDefault" type="number" min="1" max="20" value="8" />
-                    <input id="adminDocTopKDefaultRange" type="range" min="1" max="20" step="1" value="8" />
-                  </div>
-                  <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
-                </label>
-                <label class="field admin-range-field">
-                  <span>총 컨텍스트 글자수</span>
-                  <div class="admin-range-control">
-                    <input id="adminContextMaxCharsTotal" type="number" min="4000" step="1000" value="24000" />
-                    <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="48000" step="1000" value="24000" />
-                  </div>
-                  <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
-                </label>
-                <label class="field admin-range-field">
-                  <span>Wiki 컨텍스트 예산</span>
-                  <div class="admin-range-control">
-                    <input id="adminContextDocsMaxChars" type="number" min="2000" step="1000" value="14000" />
-                    <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="32000" step="1000" value="14000" />
-                  </div>
-                  <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
-                </label>
-              </div>
-            </section>
-          </div>
-        </section>
-
-        <section class="panel admin-secondary-panel">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">BACKGROUND</p>
-              <h2>지식 정리 기본값</h2>
-              <p class="panel-copy">분석 기능 활성화와 실행 모드만 먼저 노출합니다.</p>
+              <p class="eyebrow">ANALYSIS</p>
+              <h2>지식 정리</h2>
             </div>
           </div>
           <div class="field-grid two">
@@ -3048,7 +3000,23 @@ function renderViews() {
         </section>
       </div>
 
+${adminDiagnosticsHtml()}
+
       <div id="adminWikiSystemPanel"></div>
+
+      <section class="panel admin-section-panel admin-advanced-control-panel">
+        <div class="admin-panel-head">
+          <div>
+            <p class="eyebrow">ADVANCED</p>
+            <h2>고급 설정</h2>
+          </div>
+          <label class="field checkbox-field admin-show-advanced-field">
+            <span>표시</span>
+            <input id="adminShowAdvanced" type="checkbox" />
+          </label>
+        </div>
+        <span id="adminAdvancedSummary" class="admin-hero-meta">숨김</span>
+      </section>
 
       <div id="adminAdvancedSections" class="admin-advanced-zone hidden">
         <section class="panel admin-advanced-panel" data-admin-advanced-block="retrieval">
@@ -3167,19 +3135,6 @@ function renderViews() {
           </section>
         </div>
       </div>
-
-      <section class="panel admin-sticky-actions">
-        <div class="admin-sticky-copy">
-          <p class="eyebrow">ACTIONS</p>
-          <h3>현재 위치에서 바로 저장</h3>
-          <p class="panel-copy">스크롤 위치와 상관없이 다시 읽기, 폼 되돌리기, 저장을 바로 실행할 수 있습니다.</p>
-        </div>
-        <div class="toolbar wrap">
-          <button type="button" id="loadConfigBtn" class="secondary">다시 읽기</button>
-          <button type="button" id="resetConfigDraftBtn" class="secondary">폼 되돌리기</button>
-          <button type="button" id="saveConfigBtn">설정 저장</button>
-        </div>
-      </section>
     </div>
   `;
 }
@@ -3316,16 +3271,16 @@ function renderBulkRunList() {
   currentPill.title = activeId || '';
 
   if (!rows.length) {
-    list.innerHTML = `<p class="empty-note">${state.bulkRunQuery.trim() ? '검색 결과가 없습니다.' : 'Bulk 실행 결과가 아직 없습니다.'}</p>`;
+    list.innerHTML = `<p class="empty-note">${state.bulkRunQuery.trim() ? '검색 결과가 없습니다.' : 'KB 생성 결과가 아직 없습니다.'}</p>`;
     return;
   }
 
   list.innerHTML = rows
     .map((row) => {
       const active = row.jobId === activeId ? 'active' : '';
-      const title = row.query || 'bulk query';
+      const title = row.query || 'KB 생성';
       const scopeMeta = bulkScopeMeta(row.scope);
-      const count = row.active ? row.statusLabel : `결과 ${formatNumber(row.acceptedRows || 0)}개`;
+      const count = row.active ? row.statusLabel : `근거 ${formatNumber(row.acceptedRows || 0)}개`;
       const preview = [
         row.scope ? scopeMeta.label : '',
         Number.isFinite(Number(row.sourceCount)) ? `문서 ${formatNumber(row.sourceCount)}개` : '',
@@ -3338,7 +3293,7 @@ function renderBulkRunList() {
             <span class="thread-item-title">${esc(title)}</span>
             <span class="thread-item-count">${esc(count)}</span>
           </span>
-          <span class="thread-item-preview">${esc(preview || 'bulk run')}</span>
+          <span class="thread-item-preview">${esc(preview || 'KB 생성')}</span>
           <span class="thread-item-time">${esc(when || '-')}</span>
         </button>
       `;
@@ -3365,19 +3320,19 @@ function renderWorkspaceSidebar() {
   if (currentRow) currentRow.classList.toggle('hidden', !bulkMode);
 
   if (newButton) {
-    newButton.textContent = bulkMode ? '+ 새 Bulk Query' : '+ 새 대화';
+    newButton.textContent = bulkMode ? '+ 새 KB 생성' : '+ 새 대화';
   }
   if (sectionLabel) {
-    sectionLabel.textContent = bulkMode ? 'BULK RUNS' : 'CONVERSATIONS';
+    sectionLabel.textContent = bulkMode ? 'KB ANSWERS' : 'CONVERSATIONS';
   }
   if (searchLabel) {
-    searchLabel.textContent = bulkMode ? 'Bulk 실행 검색' : '대화 검색';
+    searchLabel.textContent = bulkMode ? 'KB 생성 검색' : '대화 검색';
   }
   if (currentLabel) {
-    currentLabel.textContent = bulkMode ? '현재 실행' : '현재 스레드';
+    currentLabel.textContent = bulkMode ? '현재 생성' : '현재 스레드';
   }
   if (searchInput) {
-    searchInput.placeholder = bulkMode ? 'Bulk 실행 검색' : '대화 검색';
+    searchInput.placeholder = bulkMode ? 'KB 생성 검색' : '대화 검색';
   }
 
   if (bulkMode) {
@@ -3573,9 +3528,6 @@ function renderBulkQuerySummary() {
   const bulkResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults.length : 0;
   const latestBulkAt = state.bulkQueryResults?.[0]?.completed_at || '';
   const activeResult = state.activeBulkQueryResult;
-  const outputMeta = bulkOutputFormatMeta(state.bulkQueryOutputFormat);
-  const scanMeta = bulkScanUnitMeta(state.bulkQueryScanUnit);
-  const saveMeta = bulkSaveModeMeta(state.bulkQuerySaveMode);
 
   el.innerHTML = [
     metricCardHtml(
@@ -3585,9 +3537,9 @@ function renderBulkQuerySummary() {
       currentBulkQueryScopeUsesSelection() && selectedDocs === 0 ? 'warning' : ''
     ),
     metricCardHtml(
-      '출력 형식',
-      outputMeta.label,
-      `${scanMeta.label} · ${saveMeta.label}`,
+      '생성 방식',
+      '단일 Wiki 문서',
+      '질의 답변 자동 저장',
       ''
     ),
     metricCardHtml(
@@ -3602,7 +3554,7 @@ function renderBulkQuerySummary() {
     ),
     metricCardHtml(
       '최근 결과',
-      activeResult ? `결과 ${formatNumber(activeResult?.stats?.accepted_rows || 0)}개` : '-',
+      activeResult ? `근거 ${formatNumber(activeResult?.stats?.evidence_count || activeResult?.stats?.accepted_rows || 0)}개` : '-',
       activeResult ? `단위 ${formatNumber(activeResult?.stats?.unit_count || 0)}개 · ${safeDateLabel(activeResult.completed_at)}` : '아직 결과 없음',
       activeResult ? 'good' : ''
     )
@@ -3676,11 +3628,11 @@ function renderWorkspaceModeUi() {
     bulkControlsPanel.classList.toggle('hidden', !shouldShowBulkPanel);
   }
   if (bulkToggle) {
-    bulkToggle.textContent = state.workspaceControlsExpanded ? '대량 조회 설정 접기' : '대량 조회 설정 펼치기';
+    bulkToggle.textContent = state.workspaceControlsExpanded ? 'KB 생성 설정 접기' : 'KB 생성 설정 펼치기';
     bulkToggle.setAttribute('aria-expanded', String(state.workspaceControlsExpanded));
   }
-  if (eyebrow) eyebrow.textContent = bulkMode ? '대량 조회' : '대화';
-  if (title) title.textContent = bulkMode ? '대량 조회 작업면' : '대화 작업면';
+  if (eyebrow) eyebrow.textContent = bulkMode ? 'KB 생성' : '대화';
+  if (title) title.textContent = bulkMode ? 'KB 생성 작업면' : '대화 작업면';
   if (composerLabel) composerLabel.textContent = bulkMode ? '질의' : '질문';
   renderWorkspaceTuningUi();
   resizeWorkspacePrompt();
@@ -3730,14 +3682,14 @@ function renderAdminOverview() {
     adminOverviewCardHtml(
       'Upstream',
       upstreamReady ? 'Ready' : 'Setup',
-      upstreamReady ? baseUrl : 'Base URL을 설정하세요.',
+      upstreamReady ? baseUrl : 'Base URL 필요',
       upstreamReady ? 'good' : 'warning',
       upstreamReady ? 'online' : 'needs setup'
     ),
     adminOverviewCardHtml(
       'Token',
       tokenReady ? 'Stored' : 'Missing',
-      tokenReady ? '저장된 토큰이 있어 즉시 호출 가능합니다.' : '모델 동기화 전에 토큰을 먼저 저장하세요.',
+      tokenReady ? 'ready' : 'required',
       tokenReady ? 'good' : 'warning',
       tokenReady ? 'secret ready' : 'missing'
     ),
@@ -3751,14 +3703,14 @@ function renderAdminOverview() {
     adminOverviewCardHtml(
       'RAG Defaults',
       ragEnabled ? `Wiki ${docTopK}` : 'Off',
-      `${formatCharsCompact(totalChars)} · Wiki context`,
+      formatCharsCompact(totalChars),
       ragEnabled ? 'good' : 'warning',
       ragEnabled ? 'enabled' : 'disabled'
     ),
     adminOverviewCardHtml(
       'KB Analysis',
       analysisMode,
-      cfg.rag?.agenticAnalysisEnabled === false ? '백그라운드 분석이 비활성화됨' : `log ${logLevel} · background policy`,
+      cfg.rag?.agenticAnalysisEnabled === false ? 'disabled' : `log ${logLevel}`,
       cfg.rag?.agenticAnalysisEnabled === false || analysisMode === 'off' ? 'warning' : 'good',
       cfg.rag?.agenticAnalysisEnabled === false || analysisMode === 'off' ? 'paused' : 'active'
     )
@@ -3784,7 +3736,7 @@ function activeBulkQueryNotice() {
       tone: 'good',
       text: [
         `마지막 실행 ${safeDateLabel(result.completed_at)}`,
-        Number.isFinite(Number(result?.stats?.accepted_rows)) ? `결과 ${formatNumber(result.stats.accepted_rows)}개` : '',
+        Number.isFinite(Number(result?.stats?.evidence_count || result?.stats?.accepted_rows)) ? `근거 ${formatNumber(result.stats.evidence_count || result.stats.accepted_rows)}개` : '',
         Number.isFinite(Number(result?.stats?.unit_count)) ? `단위 ${formatNumber(result.stats.unit_count)}개` : ''
       ]
         .filter(Boolean)
@@ -3793,7 +3745,7 @@ function activeBulkQueryNotice() {
   }
   return {
     tone: 'neutral',
-    text: '대량 조회 결과가 아직 없습니다.'
+    text: 'KB 생성 결과가 아직 없습니다.'
   };
 }
 
@@ -3926,7 +3878,7 @@ function renderBulkQueryPickerModal() {
 
   host.innerHTML = `
     <div class="knowledge-modal-backdrop" data-bulk-picker-close="backdrop">
-      <section class="knowledge-modal-card bulk-picker-modal-card" role="dialog" aria-modal="true" aria-label="대량 조회 문서 선택">
+      <section class="knowledge-modal-card bulk-picker-modal-card" role="dialog" aria-modal="true" aria-label="KB 생성 문서 선택">
         <div class="panel-head knowledge-editor-head">
           <div>
             <p class="eyebrow">문서 선택</p>
@@ -4054,12 +4006,12 @@ function renderBulkQueryStageSummaryFromState() {
   const recentResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults : [];
 
   renderBulkQueryStageSummary({
-    tabLabel: '대량 조회',
+    tabLabel: 'KB 생성',
     selectionLabel: currentBulkQueryScopeUsesSelection()
       ? `${formatNumber(selectionCount)}개 선택`
       : `전체 ${formatNumber(allDocCount)}개`,
     hasSelection: state.bulkQueryScope === 'all_sources' ? allDocCount > 0 : selectionCount > 0,
-    resultLabel: bulkResult ? `결과 ${formatNumber(bulkResult?.stats?.accepted_rows || 0)}개` : `최근 실행 ${formatNumber(recentResults.length)}건`,
+    resultLabel: bulkResult ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개` : `최근 실행 ${formatNumber(recentResults.length)}건`,
     jobLabel: formatNumber(activeJobCount()),
     jobCount: activeJobCount()
   });
@@ -4974,7 +4926,9 @@ function renderWikiMarkdownHosts(root) {
     if (window.ChatMarkdownViewer?.renderMarkdown) {
       window.ChatMarkdownViewer.renderMarkdown(host, {
         content: markdown,
-        emptyText: '본문이 없습니다.'
+        emptyText: '본문이 없습니다.',
+        citations: buildMarkdownCitationMap(markdown),
+        messageKey: String(doc?.path || host.dataset.wikiMarkdownDoc || 'wiki-doc')
       });
       return;
     }
@@ -5417,6 +5371,96 @@ function wikiTypeFromPath(pathValue) {
   return 'source_summary';
 }
 
+function wikiImportFolderName(folderPath) {
+  const parts = String(folderPath || '').replaceAll('\\', '/').replace(/\/+$/g, '').split('/').filter(Boolean);
+  return parts[parts.length - 1] || '';
+}
+
+function wikiImportDefaultTargetPath() {
+  const folderName = wikiImportFolderName(state.wikiImportFolderPath);
+  return folderName ? `wiki/${folderName}` : 'wiki/imports';
+}
+
+function renderWikiImportPanel() {
+  const activeJob = activeWikiImportJob();
+  const latestJob = activeJob || latestCompletedWikiImportJob();
+  const running = Boolean(activeJob);
+  const targetMode = String(state.wikiImportTargetMode || 'folder_name');
+  const conflictPolicy = String(state.wikiImportConflictPolicy || 'skip');
+  const targetPath = targetMode === 'custom'
+    ? String(state.wikiImportTargetPath || '')
+    : wikiImportDefaultTargetPath();
+  const progressText = latestJob ? formatJobProgress(latestJob.progress) : '';
+  const statsText = latestJob ? summarizeJobStats(latestJob.stats) : '';
+  const status = latestJob ? String(latestJob.status || 'running') : '';
+  const tone = latestJob ? jobTone(status) : 'neutral';
+  const result = latestJob?.result && typeof latestJob.result === 'object' ? latestJob.result : null;
+  const importedPaths = Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 8) : [];
+  const skippedCount = Number(result?.skipped?.length || latestJob?.stats?.skipped || 0);
+  return `
+    <section class="wiki-import-panel">
+      <div class="wiki-import-head">
+        <div>
+          <p class="eyebrow">MARKDOWN IMPORT</p>
+          <h3>폴더에서 Wiki 만들기</h3>
+        </div>
+        ${latestJob ? `<span class="pill ${tone}">${esc(status)}</span>` : ''}
+      </div>
+      <div class="wiki-import-grid">
+        <label class="field wiki-import-folder-field">
+          <span>Markdown 폴더</span>
+          <div class="inline-field-row">
+            <input id="wikiImportFolderPath" value="${escAttr(state.wikiImportFolderPath)}" placeholder="/path/to/markdown-folder" ${running ? 'disabled' : ''} />
+            <button type="button" class="secondary" data-wiki-import-pick-folder ${running ? 'disabled' : ''}>찾기</button>
+          </div>
+        </label>
+        <label class="field">
+          <span>Wiki 위치</span>
+          <select id="wikiImportTargetMode" ${running ? 'disabled' : ''}>
+            <option value="folder_name" ${targetMode === 'folder_name' ? 'selected' : ''}>선택한 폴더명 사용</option>
+            <option value="custom" ${targetMode === 'custom' ? 'selected' : ''}>직접 지정</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>대상 Wiki path</span>
+          <input id="wikiImportTargetPath" value="${escAttr(targetPath)}" placeholder="wiki/imports" ${targetMode !== 'custom' || running ? 'disabled' : ''} />
+        </label>
+        <label class="field">
+          <span>충돌 처리</span>
+          <select id="wikiImportConflictPolicy" ${running ? 'disabled' : ''}>
+            <option value="skip" ${conflictPolicy === 'skip' ? 'selected' : ''}>기존 문서 유지</option>
+            <option value="overwrite" ${conflictPolicy === 'overwrite' ? 'selected' : ''}>기존 Wiki 덮어쓰기</option>
+            <option value="rename" ${conflictPolicy === 'rename' ? 'selected' : ''}>새 이름으로 가져오기</option>
+          </select>
+        </label>
+      </div>
+      <div class="wiki-import-actions">
+        <button type="button" data-wiki-import-run ${running ? 'disabled' : ''}>가져오기</button>
+        ${running ? `<button type="button" class="danger" data-job-cancel="${escAttr(activeJob.job_id)}">취소</button>` : ''}
+      </div>
+      ${
+        latestJob
+          ? `<div class="wiki-import-status">
+              <div class="job-meta">${esc([String(latestJob.phase || '').trim(), progressText].filter(Boolean).join(' · ') || '대기 중')}</div>
+              ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
+              ${result?.baseWikiPath ? `<div class="job-meta">${esc(`target=${result.baseWikiPath}`)}</div>` : ''}
+              ${skippedCount > 0 ? `<div class="notice warning">${esc(`${skippedCount}개 파일을 건너뜀`)}</div>` : ''}
+            </div>`
+          : ''
+      }
+      ${
+        importedPaths.length
+          ? `<div class="wiki-import-result-list">
+              ${importedPaths.map((docPath) => `
+                <button type="button" class="wiki-import-result" data-wiki-select-doc="${escAttr(docPath)}">${esc(docPath)}</button>
+              `).join('')}
+            </div>`
+          : ''
+      }
+    </section>
+  `;
+}
+
 function renderWikiKnowledgeWorkbench(sidebar, detail) {
   if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) {
     state.knowledgeTab = 'wiki';
@@ -5493,7 +5537,9 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
         </section>
       </div>
     `;
-    if (state.wikiEditorMode === 'create') {
+    if (state.wikiEditorMode === 'import') {
+      setKnowledgeDetailHtml(detail, renderWikiImportPanel());
+    } else if (state.wikiEditorMode === 'create') {
       setKnowledgeDetailHtml(detail, renderWikiDocDetail(null, { editable: true, createMode: true }));
     } else {
       const editable = state.wikiEditorMode === 'edit' && String(state.wikiEditingPath || '') === String(selected?.path || '');
@@ -6000,6 +6046,28 @@ async function syncBulkQueryState(options = {}) {
   renderBulkQueryPickerModal();
 }
 
+async function syncWikiImportState() {
+  const activeJob = activeWikiImportJob();
+  const latestCompleted = latestCompletedWikiImportJob();
+  state.wikiImportJobId = String(activeJob?.job_id || latestCompleted?.job_id || state.wikiImportJobId || '').trim();
+  const completedJobId = String(latestCompleted?.job_id || '').trim();
+  if (!completedJobId || completedJobId === String(state.lastAppliedWikiImportJobId || '').trim()) {
+    return;
+  }
+  state.lastAppliedWikiImportJobId = completedJobId;
+  const result = latestCompleted?.result && typeof latestCompleted.result === 'object' ? latestCompleted.result : null;
+  const firstImported = Array.isArray(result?.importedPaths) ? String(result.importedPaths[0] || '').trim() : '';
+  if (firstImported) {
+    state.wikiSelectedPath = firstImported;
+    if (state.wikiEditorMode === 'import') {
+      clearWikiEditorMode();
+    }
+  }
+  await refreshWikiState();
+  renderKnowledgeSummary();
+  renderWorkspaceSidebar();
+}
+
 async function refreshKbStats(options = {}) {
   const tasks = [
     refreshWikiState()
@@ -6067,6 +6135,7 @@ async function refreshJobs() {
   setValue('jobFilter', state.jobFilter);
   await syncAnalysisState();
   await syncBulkQueryState({ refreshCatalog: true });
+  await syncWikiImportState();
   renderJobs();
   renderOpsSummary();
   setInfo('jobsRaw', state.jobs);
@@ -6326,21 +6395,21 @@ async function startBulkQuery() {
     const query = String(state.bulkQueryText || '').trim();
     const sourceUris = [...selectedBulkQuerySourceSet()];
     if (!query) {
-      showBulkQueryNotice('bulk query 질의를 입력하세요.', 'warning');
+      showBulkQueryNotice('KB 생성 질의를 입력하세요.', 'warning');
       return;
     }
     if (currentBulkQueryScopeUsesSelection() && sourceUris.length === 0) {
-      showBulkQueryNotice('bulk query 대상 문서를 하나 이상 선택하세요.', 'warning');
+      showBulkQueryNotice('KB 생성 대상 문서를 하나 이상 선택하세요.', 'warning');
       return;
     }
     const payload = {
       kbId: 'default',
+      sourceLayer: 'raw',
       query,
       scope: String(state.bulkQueryScope || 'selected_sources'),
       sourceUris,
-      outputFormat: String(state.bulkQueryOutputFormat || 'markdown_table'),
       scanUnit: String(state.bulkQueryScanUnit || 'auto'),
-      saveMode: String(state.bulkQuerySaveMode || 'preview_only')
+      saveMode: 'derived_doc'
     };
     const out = await window.appApi.startBulkQueryJob(payload);
     state.activeBulkQueryJobId = String(out?.job_id || '').trim();
@@ -6349,8 +6418,8 @@ async function startBulkQuery() {
     state.activeBulkQueryTrace = [];
     showBulkQueryNotice(
       state.activeBulkQueryJobId
-        ? `대량 조회 작업을 시작했습니다. job=${state.activeBulkQueryJobId}`
-        : '대량 조회 작업을 시작했습니다.',
+        ? `KB 생성 작업을 시작했습니다. job=${state.activeBulkQueryJobId}`
+        : 'KB 생성 작업을 시작했습니다.',
       'warning'
     );
     await Promise.all([refreshJobs(), refreshBulkQueryCatalog()]);
@@ -6369,7 +6438,7 @@ async function saveBulkQueryDerivedDoc(jobId) {
     state.lastSavedBulkQueryJobId = String(jobId || '').trim();
     state.activeBulkQueryResult = null;
     showBulkQueryNotice(
-      `bulk query 결과를 저장했습니다. ${String(out?.title || out?.source_uri || '').trim() || jobId}`,
+      `KB 답변 문서를 저장했습니다. ${String(out?.title || out?.source_uri || '').trim() || jobId}`,
       'good'
     );
     await Promise.all([refreshBulkQueryCatalog(), syncBulkQueryState({ preferredJobId: jobId }), refreshKbStats()]);
@@ -6383,11 +6452,11 @@ async function copyBulkQueryResult(mode = 'markdown') {
     const result = state.activeBulkQueryResult;
     const text = mode === 'json' ? bulkQueryResultJson(result) : bulkQueryResultMarkdown(result);
     if (!text) {
-      showBulkQueryNotice('복사할 결과가 없습니다.', 'warning');
+      showBulkQueryNotice('복사할 문서가 없습니다.', 'warning');
       return;
     }
     await copyTextToClipboard(text);
-    showBulkQueryNotice(`${mode === 'json' ? 'JSON' : 'Markdown'} 결과를 클립보드에 복사했습니다.`, 'good');
+    showBulkQueryNotice(`${mode === 'json' ? 'JSON 근거' : 'Markdown 문서'}를 클립보드에 복사했습니다.`, 'good');
   } catch (err) {
     showBulkQueryNotice(`오류: ${err.message}`, 'danger');
   }
@@ -6470,7 +6539,7 @@ function bindEvents() {
       }
       renderWorkspaceSidebar();
       renderWorkspaceConversation({ forceScrollToBottom: true });
-      showBulkQueryNotice('새 Bulk Query 실행을 준비했습니다.', 'neutral');
+      showBulkQueryNotice('새 KB 생성 실행을 준비했습니다.', 'neutral');
       return;
     }
     state.threadId = `thread-${Date.now()}`;
@@ -6633,7 +6702,9 @@ function bindEvents() {
       wikiRawTitle: 'wikiRawTitle',
       wikiRawTags: 'wikiRawTags',
       wikiRawSummary: 'wikiRawSummary',
-      wikiRawBody: 'wikiRawBody'
+      wikiRawBody: 'wikiRawBody',
+      wikiImportFolderPath: 'wikiImportFolderPath',
+      wikiImportTargetPath: 'wikiImportTargetPath'
     };
     const wikiStateKey = wikiFieldMap[event.target.id];
     if (wikiStateKey) {
@@ -6646,12 +6717,23 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('change', (event) => {
-    if (!['wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(event.target.id)) return;
+    if (![
+      'wikiSearchScope',
+      'wikiCategoryFilter',
+      'wikiSourceFilter',
+      'wikiSortMode',
+      'wikiImportTargetMode',
+      'wikiImportConflictPolicy'
+    ].includes(event.target.id)) return;
     if (event.target.id === 'wikiSearchScope') state.wikiSearchScope = event.target.value || 'all';
     if (event.target.id === 'wikiCategoryFilter') state.wikiCategoryFilter = event.target.value || 'all';
     if (event.target.id === 'wikiSourceFilter') state.wikiSourceFilter = event.target.value || 'all';
     if (event.target.id === 'wikiSortMode') state.wikiSortMode = event.target.value || 'sidebar';
-    state.wikiSelectedPath = '';
+    if (event.target.id === 'wikiImportTargetMode') state.wikiImportTargetMode = event.target.value || 'folder_name';
+    if (event.target.id === 'wikiImportConflictPolicy') state.wikiImportConflictPolicy = event.target.value || 'skip';
+    if (['wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(event.target.id)) {
+      state.wikiSelectedPath = '';
+    }
     renderKnowledgeWorkbench();
   });
 
@@ -6729,6 +6811,77 @@ function bindEvents() {
     const wikiRefreshButton = event.target.closest('[data-wiki-refresh]');
     if (wikiRefreshButton) {
       void runWikiAction(async () => ({ ok: true, ...(await refreshWikiState()) }), 'LLM Wiki 상태를 새로고침했습니다.');
+      return;
+    }
+
+    const wikiJobCancelButton = event.target.closest('[data-job-cancel]');
+    if (wikiJobCancelButton) {
+      void cancelSelectedJob(wikiJobCancelButton.dataset.jobCancel || '');
+      return;
+    }
+
+    const wikiImportMarkdownButton = event.target.closest('[data-wiki-import-markdown-folder]');
+    if (wikiImportMarkdownButton) {
+      state.knowledgeTab = 'wiki';
+      state.wikiEditorMode = 'import';
+      state.wikiEditingPath = '';
+      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+      renderKnowledgeWorkbench();
+      return;
+    }
+
+    const wikiImportPickFolderButton = event.target.closest('[data-wiki-import-pick-folder]');
+    if (wikiImportPickFolderButton) {
+      if (typeof window.appApi.selectDirectory !== 'function') {
+        showIngestNotice('폴더 선택 API를 사용할 수 없습니다.', 'danger');
+        return;
+      }
+      void (async () => {
+        try {
+          const out = await window.appApi.selectDirectory({
+            title: 'Markdown 폴더 선택',
+            buttonLabel: '가져올 폴더 선택'
+          });
+          if (out?.canceled || !out?.path) return;
+          state.wikiImportFolderPath = String(out.path || '');
+          renderKnowledgeWorkbench();
+        } catch (err) {
+          showIngestNotice(`오류: ${err.message}`, 'danger');
+        }
+      })();
+      return;
+    }
+
+    const wikiImportRunButton = event.target.closest('[data-wiki-import-run]');
+    if (wikiImportRunButton) {
+      state.wikiImportFolderPath = document.getElementById('wikiImportFolderPath')?.value?.trim() || state.wikiImportFolderPath;
+      state.wikiImportTargetMode = document.getElementById('wikiImportTargetMode')?.value || state.wikiImportTargetMode || 'folder_name';
+      state.wikiImportTargetPath = document.getElementById('wikiImportTargetPath')?.value?.trim() || state.wikiImportTargetPath;
+      state.wikiImportConflictPolicy = document.getElementById('wikiImportConflictPolicy')?.value || state.wikiImportConflictPolicy || 'skip';
+      if (!String(state.wikiImportFolderPath || '').trim()) {
+        showIngestNotice('가져올 Markdown 폴더를 선택하세요.', 'warning');
+        return;
+      }
+      if (state.wikiImportTargetMode === 'custom' && !String(state.wikiImportTargetPath || '').trim()) {
+        showIngestNotice('대상 Wiki path를 입력하세요.', 'warning');
+        return;
+      }
+      void (async () => {
+        try {
+          const out = await window.appApi.startWikiImportJob({
+            folderPath: state.wikiImportFolderPath,
+            targetMode: state.wikiImportTargetMode,
+            targetPath: state.wikiImportTargetMode === 'custom' ? state.wikiImportTargetPath : '',
+            conflictPolicy: state.wikiImportConflictPolicy
+          });
+          state.wikiImportJobId = String(out?.job_id || '');
+          showIngestNotice('Markdown 가져오기를 시작했습니다.', 'good');
+          await refreshJobs();
+          renderKnowledgeWorkbench();
+        } catch (err) {
+          showIngestNotice(`오류: ${err.message}`, 'danger');
+        }
+      })();
       return;
     }
 
@@ -7200,28 +7353,10 @@ function bindEvents() {
   });
 
   workspaceView.addEventListener('change', (event) => {
-    if (event.target.id === 'bulkQueryOutputFormat') {
-      state.bulkQueryOutputFormat = event.target.value || 'markdown_table';
-      renderBulkQuerySummary();
-      renderWorkspaceConversation();
-      return;
-    }
-    if (event.target.id === 'bulkQueryScanUnit') {
-      state.bulkQueryScanUnit = event.target.value || 'auto';
-      renderBulkQuerySummary();
-      renderWorkspaceConversation();
-      return;
-    }
     if (event.target.id === 'bulkQueryScope') {
       state.bulkQueryScope = event.target.value || 'selected_sources';
       renderBulkQuerySummary();
       renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      return;
-    }
-    if (event.target.id === 'bulkQuerySaveMode') {
-      state.bulkQuerySaveMode = event.target.value || 'preview_only';
-      renderBulkQuerySummary();
       renderWorkspaceConversation();
       return;
     }
@@ -7336,7 +7471,7 @@ function bindEvents() {
     if (bulkSaveButton) {
       const jobId = String(bulkSaveButton.dataset.bulkSaveResult || '').trim();
       if (!jobId) {
-        showBulkQueryNotice('저장할 실행 결과를 먼저 선택하세요.', 'warning');
+        showBulkQueryNotice('저장할 KB 생성 결과를 먼저 선택하세요.', 'warning');
         return;
       }
       void saveBulkQueryDerivedDoc(jobId);

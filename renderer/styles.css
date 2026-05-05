@@ -3455,6 +3455,72 @@ select:focus {
   margin-top: 10px;
 }
 
+.wiki-import-panel {
+  display: grid;
+  gap: 16px;
+  min-height: 0;
+  padding: 20px;
+  border: 1px solid rgba(95, 99, 104, 0.12);
+  border-radius: 14px;
+  background: #ffffff;
+}
+
+.wiki-import-head,
+.wiki-import-actions {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wiki-import-head h3 {
+  margin: 2px 0 0;
+  font-size: 22px;
+}
+
+.wiki-import-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(180px, 0.7fr);
+  gap: 12px;
+}
+
+.wiki-import-folder-field {
+  grid-column: 1 / -1;
+}
+
+.inline-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.wiki-import-actions {
+  justify-content: flex-end;
+}
+
+.wiki-import-status {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(248, 250, 249, 0.96);
+}
+
+.wiki-import-result-list {
+  display: grid;
+  gap: 8px;
+}
+
+.wiki-import-result {
+  justify-content: flex-start;
+  min-width: 0;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .wiki-linked-page-select {
   min-height: 36px;
   max-width: 220px;
@@ -6759,8 +6825,7 @@ select:focus {
   }
 }
 
-.admin-shell,
-.operations-shell {
+.admin-shell {
   gap: 12px;
 }
 
@@ -6891,4 +6956,348 @@ select:focus {
   grid-template-columns: 1fr;
   gap: 6px;
   justify-items: end;
+}
+
+.admin-console {
+  gap: 12px;
+}
+
+.admin-command-bar {
+  position: sticky;
+  top: 0;
+  bottom: auto;
+  z-index: 5;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 10px 24px rgba(24, 33, 43, 0.08);
+  backdrop-filter: blur(10px);
+}
+
+.admin-title-stack {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-title-stack h2 {
+  margin: 0;
+  font-size: 22px;
+  letter-spacing: 0;
+}
+
+.admin-command-side {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-width: 0;
+}
+
+.admin-command-side .notice {
+  max-width: min(46vw, 520px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.admin-overview-panel,
+.admin-section-panel,
+.admin-advanced-panel {
+  padding: 14px;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.admin-overview-panel {
+  padding: 10px;
+}
+
+.admin-overview-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.admin-overview-card {
+  min-width: 0;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: none;
+}
+
+.admin-overview-card.good,
+.admin-overview-card.warning {
+  background: #ffffff;
+}
+
+.admin-overview-value {
+  font-size: 17px;
+  letter-spacing: 0;
+}
+
+.admin-overview-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.admin-overview-badge {
+  min-height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 9px;
+}
+
+.admin-config-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.admin-connection-card,
+.admin-rag-card {
+  grid-column: 1;
+}
+
+.admin-token-card,
+.admin-analysis-card {
+  grid-column: 2;
+}
+
+.admin-panel-head,
+.admin-section-head {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+.admin-panel-head h2,
+.admin-section-head h3 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  letter-spacing: 0;
+}
+
+.admin-section-panel {
+  display: grid;
+  gap: 12px;
+}
+
+.admin-section-panel .field-grid {
+  gap: 10px;
+}
+
+.admin-section-panel .field {
+  min-width: 0;
+}
+
+.admin-shell .field.checkbox-field {
+  min-height: 44px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.admin-shell .field.checkbox-field input {
+  width: 46px;
+  min-width: 46px;
+  height: 26px;
+}
+
+.admin-shell .field.checkbox-field input::before {
+  width: 20px;
+  height: 20px;
+  top: 2px;
+  left: 2px;
+}
+
+.admin-shell .field.checkbox-field input:checked::before {
+  transform: translateX(20px);
+}
+
+.admin-range-control {
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.admin-field-hint {
+  min-height: 18px;
+  font-size: 11px;
+}
+
+.admin-meta-hero {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.admin-meta-title {
+  font-size: 15px;
+  letter-spacing: 0;
+}
+
+.admin-meta-note,
+.admin-mini-stat-note {
+  font-size: 11px;
+}
+
+.admin-meta-chip {
+  min-height: 24px;
+  border-radius: 6px;
+}
+
+.model-meta-grid,
+.token-meta-grid {
+  gap: 8px;
+  margin-top: 0;
+}
+
+.admin-mini-stat {
+  gap: 3px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.admin-mini-stat.good,
+.admin-mini-stat.warning {
+  background: #ffffff;
+}
+
+.admin-mini-stat-value {
+  font-size: 14px;
+  letter-spacing: 0;
+}
+
+.admin-diagnostics-panel {
+  gap: 12px;
+}
+
+.admin-diagnostics-actions {
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.admin-diagnostic-block {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.admin-subhead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.admin-diagnostic-block pre,
+.admin-diagnostics-panel details pre {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.admin-wiki-system-grid textarea {
+  min-height: 260px;
+}
+
+.admin-advanced-control-panel {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.admin-advanced-control-panel .admin-panel-head {
+  align-items: center;
+}
+
+.admin-show-advanced-field {
+  min-width: 180px;
+}
+
+.admin-hero-meta {
+  font-size: 12px;
+  letter-spacing: 0;
+}
+
+.admin-advanced-zone,
+.admin-advanced-grid {
+  gap: 12px;
+}
+
+@media (max-width: 1280px) {
+  .admin-command-bar,
+  .admin-config-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-connection-card,
+  .admin-rag-card,
+  .admin-token-card,
+  .admin-analysis-card {
+    grid-column: auto;
+  }
+
+  .admin-command-side {
+    justify-content: flex-start;
+  }
+
+  .admin-command-side .notice {
+    max-width: none;
+  }
+
+  .admin-overview-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .wiki-import-grid,
+  .wiki-import-head,
+  .wiki-import-actions,
+  .inline-field-row {
+    grid-template-columns: 1fr;
+  }
+
+  .wiki-import-head,
+  .wiki-import-actions {
+    display: grid;
+    justify-items: stretch;
+  }
+
+  .admin-command-side,
+  .admin-command-side .toolbar,
+  .admin-panel-head,
+  .admin-diagnostics-actions,
+  .admin-advanced-control-panel .admin-panel-head {
+    display: grid;
+    grid-template-columns: 1fr;
+    justify-items: stretch;
+  }
+
+  .admin-overview-grid,
+  .model-meta-grid,
+  .token-meta-grid,
+  .admin-range-control {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-command-side .notice {
+    white-space: normal;
+  }
 }

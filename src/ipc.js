@@ -1,5 +1,5 @@
 const fs = require('node:fs');
-const { ipcMain } = require('electron');
+const { BrowserWindow, dialog, ipcMain } = require('electron');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
@@ -170,6 +170,10 @@ function startAnalysisWorker(jobData, onMessage, onError, onExit) {
 
 function startBulkQueryWorker(jobData, onMessage, onError, onExit) {
   return startWorker('bulkQueryWorker.js', jobData, onMessage, onError, onExit);
+}
+
+function startWikiImportWorker(jobData, onMessage, onError, onExit) {
+  return startWorker('wikiImportWorker.js', jobData, onMessage, onError, onExit);
 }
 
 function isJobCanceledError(err) {
@@ -426,6 +430,21 @@ function registerIpc({
         tokenFile: tokenFilename(savedProfileId)
       }
     };
+  });
+
+  ipcMain.handle('app:select-directory', async (event, payload) => {
+    const p = asObject(payload);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      title: asString(p, 'title', '폴더 선택', 128).trim() || '폴더 선택',
+      buttonLabel: asString(p, 'buttonLabel', '선택', 64).trim() || '선택',
+      properties: ['openDirectory']
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths?.[0]) {
+      return { canceled: true, path: '' };
+    }
+    return { canceled: false, path: result.filePaths[0] };
   });
 
   ipcMain.handle('config:get', async () => {
@@ -1024,22 +1043,21 @@ function registerIpc({
   ipcMain.handle('job:start-bulk-query', async (_event, payload) => {
     const p = asObject(payload);
     const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const sourceLayer = asString(p, 'sourceLayer', 'raw', 64).trim() || 'raw';
     const query = asString(p, 'query', '', 16000).trim();
     const scope = asString(p, 'scope', 'selected_sources', 64).trim() || 'selected_sources';
     const sourceUris = asStringArray(p, 'sourceUris', 1000, 4096) || [];
-    const outputFormat = asString(p, 'outputFormat', 'markdown_table', 64).trim() || 'markdown_table';
+    const outputFormat = 'markdown';
     const scanUnit = asString(p, 'scanUnit', 'auto', 64).trim() || 'auto';
-    const saveMode = asString(p, 'saveMode', 'preview_only', 64).trim() || 'preview_only';
+    const saveMode = asString(p, 'saveMode', 'derived_doc', 64).trim() || 'derived_doc';
     const rawThreshold = p.threshold;
     const threshold =
       rawThreshold == null || rawThreshold === '' ? undefined : Math.max(0, Math.min(1, Number(rawThreshold) || 0));
 
     if (!query) throw new Error('query_required');
+    if (!new Set(['raw', 'wiki', 'all']).has(sourceLayer)) throw new Error('invalid_payload:sourceLayer');
     if (!new Set(['selected_sources', 'all_sources']).has(scope)) throw new Error('invalid_payload:scope');
     if (scope === 'selected_sources' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
-    if (!new Set(['auto', 'markdown_table', 'markdown_list', 'json']).has(outputFormat)) {
-      throw new Error('invalid_payload:outputFormat');
-    }
     if (!new Set(['auto', 'section', 'article', 'heading', 'chunk']).has(scanUnit)) {
       throw new Error('invalid_payload:scanUnit');
     }
@@ -1051,6 +1069,7 @@ function registerIpc({
       kind: 'bulk_query',
       payload: {
         kbId,
+        sourceLayer,
         scope,
         sourceUris: sourceUris.length,
         outputFormat,
@@ -1062,12 +1081,13 @@ function registerIpc({
       initialExtras: {
         phase: 'planning',
         progress: { current: 0, total: 0, unit: 'sources' },
-        stats: { source_count: 0, unit_count: 0, read_units: 0, accepted_rows: 0 }
+        stats: { source_count: 0, unit_count: 0, read_units: 0, evidence_count: 0, accepted_rows: 0 }
       },
       startWorker: startBulkQueryWorker,
       workerData: (jobId) => ({
         dataRoot,
         kbId,
+        sourceLayer,
         query,
         scope,
         sourceUris,
@@ -1092,6 +1112,65 @@ function registerIpc({
           unit: 'units'
         },
         stats: result?.stats || null
+      }),
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' }
+    });
+  });
+
+  ipcMain.handle('job:start-wiki-import', async (_event, payload) => {
+    const p = asObject(payload);
+    const folderPath = asString(p, 'folderPath', '', 4096).trim() || asString(p, 'folder_path', '', 4096).trim();
+    const targetMode = asString(p, 'targetMode', 'folder_name', 64).trim() || 'folder_name';
+    const targetPath = asString(p, 'targetPath', '', 1024).trim() || asString(p, 'target_path', '', 1024).trim();
+    const conflictPolicy = asString(p, 'conflictPolicy', 'skip', 64).trim() || 'skip';
+    if (!folderPath) throw new Error('markdown_import_folder_required');
+    if (!new Set(['folder_name', 'custom']).has(targetMode)) throw new Error('invalid_payload:targetMode');
+    if (targetMode === 'custom' && !targetPath) throw new Error('target_path_required');
+    if (!new Set(['skip', 'overwrite', 'rename']).has(conflictPolicy)) {
+      throw new Error('invalid_payload:conflictPolicy');
+    }
+    ensureWikiInitialized();
+
+    return startManagedWorkerJob({
+      kind: 'wiki_import',
+      payload: {
+        folderPath,
+        targetMode,
+        targetPath: targetMode === 'custom' ? targetPath : '',
+        conflictPolicy
+      },
+      initialStatus: 'running',
+      initialExtras: {
+        phase: 'queued',
+        progress: { current: 0, total: 0, unit: 'files' },
+        stats: { scanned: 0, imported: 0, created: 0, updated: 0, skipped: 0, renamed: 0 }
+      },
+      startWorker: startWikiImportWorker,
+      workerData: () => ({
+        dataRoot,
+        folderPath,
+        targetMode,
+        targetPath,
+        conflictPolicy,
+        wikiConfig: getAppliedConfig()
+      }),
+      errorCode: 'wiki_import_worker_failed',
+      workerErrorFallback: 'wiki_import_worker_error',
+      exitFallback: 'wiki_import_worker_exited_without_result',
+      onStatus: applyDetailedWorkerStatus,
+      completedExtras: (result) => ({
+        phase: 'completed',
+        progress: {
+          current: Number(result?.stats?.scanned || result?.stats?.imported || 0),
+          total: Number(result?.stats?.scanned || 0),
+          unit: 'files'
+        },
+        stats: result?.stats || null,
+        meta: {
+          base_wiki_path: String(result?.baseWikiPath || ''),
+          imported_paths: Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 20) : []
+        }
       }),
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }

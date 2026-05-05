@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { pathToFileURL } = require('node:url');
 const {
   wikiVectorHash,
   upsertWikiVectorDoc,
@@ -966,6 +967,11 @@ function updateDocRow(db, idOrPath, patch, options = {}) {
     : Number(existing.sort_order || 0);
   const summary = Object.prototype.hasOwnProperty.call(patch, 'summary') ? String(patch.summary || '') : existing.summary;
   const tags = Object.prototype.hasOwnProperty.call(patch, 'tags') ? splitTags(patch.tags) : JSON.parse(existing.tags_json || '[]');
+  const sourceUri = Object.prototype.hasOwnProperty.call(patch, 'source_uri')
+    ? String(patch.source_uri || '')
+    : Object.prototype.hasOwnProperty.call(patch, 'sourceUri')
+      ? String(patch.sourceUri || '')
+      : existing.source_uri;
   const now = isoNow();
   const nextRevision = Number(existing.revision || 1) + 1;
   const row = {
@@ -974,6 +980,7 @@ function updateDocRow(db, idOrPath, patch, options = {}) {
     category,
     sort_order: Number.isFinite(sortOrder) ? Math.max(0, Math.floor(sortOrder)) : 0,
     title,
+    source_uri: sourceUri,
     body_markdown: bodyMarkdown,
     body_text: normalizeBodyText(bodyMarkdown),
     summary,
@@ -988,7 +995,8 @@ function updateDocRow(db, idOrPath, patch, options = {}) {
   db.prepare(
     `UPDATE wiki_docs SET
       type = @type, category = @category, sort_order = @sort_order,
-      title = @title, body_markdown = @body_markdown, body_text = @body_text, summary = @summary,
+      title = @title, source_uri = @source_uri,
+      body_markdown = @body_markdown, body_text = @body_text, summary = @summary,
       tags_json = @tags_json, tags_text = @tags_text, status = @status, content_hash = @content_hash,
       revision = @revision, updated_at = @updated_at, vector_status = @vector_status
      WHERE id = @id`
@@ -1238,6 +1246,372 @@ function deleteWikiFolder(dataRoot, input = {}, config = {}) {
     appendEvent(db, 'folder_delete', '', `Deleted folder ${folderPath}`, { path: folderPath });
     return { ok: true, path: folderPath };
   });
+}
+
+function wikiImportCanceled() {
+  const err = new Error('job_canceled');
+  err.code = 'job_canceled';
+  return err;
+}
+
+function assertNotWikiImportCanceled(shouldCancel) {
+  if (typeof shouldCancel === 'function' && shouldCancel()) {
+    throw wikiImportCanceled();
+  }
+}
+
+function markdownImportSourceRoot(folderPath) {
+  const raw = String(folderPath || '').trim();
+  if (!raw) throw new Error('markdown_import_folder_required');
+  const root = path.resolve(raw);
+  const stat = fs.statSync(root);
+  if (!stat.isDirectory()) throw new Error(`markdown_import_not_directory:${root}`);
+  return root;
+}
+
+function markdownImportBaseWikiPath(root, input = {}) {
+  const targetMode = String(input.targetMode || input.target_mode || 'folder_name').trim();
+  if (targetMode === 'custom') {
+    return normalizeFolderPath(input.targetPath || input.target_path || '', 'wiki');
+  }
+  if (targetMode !== 'folder_name') throw new Error(`invalid_markdown_import_target_mode:${targetMode}`);
+  const folderName = path.basename(root);
+  if (!folderName) throw new Error('markdown_import_folder_name_required');
+  return normalizeFolderPath(`wiki/${folderName}`, 'wiki');
+}
+
+function markdownImportConflictPolicy(input = {}) {
+  const policy = String(input.conflictPolicy || input.conflict_policy || 'skip').trim() || 'skip';
+  if (!new Set(['skip', 'overwrite', 'rename']).has(policy)) {
+    throw new Error(`invalid_markdown_import_conflict_policy:${policy}`);
+  }
+  return policy;
+}
+
+function walkMarkdownImportFiles(root, shouldCancel) {
+  const rows = [];
+  const visit = (dir) => {
+    assertNotWikiImportCanceled(shouldCancel);
+    const entries = fs.readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => !entry.isSymbolicLink())
+      .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    for (const entry of entries) {
+      assertNotWikiImportCanceled(shouldCancel);
+      const filePath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        visit(filePath);
+      } else if (entry.isFile() && /\.md$/i.test(entry.name)) {
+        const relativePosix = path.relative(root, filePath).split(path.sep).join('/');
+        rows.push({
+          sourcePath: path.resolve(filePath),
+          relativePath: relativePosix
+        });
+      }
+    }
+  };
+  visit(root);
+  return rows.sort((a, b) => a.relativePath.localeCompare(b.relativePath, 'ko'));
+}
+
+function stripYamlQuotes(value) {
+  const text = String(value || '').trim();
+  if ((text.startsWith('"') && text.endsWith('"')) || (text.startsWith("'") && text.endsWith("'"))) {
+    return text.slice(1, -1).trim();
+  }
+  return text;
+}
+
+function parseFrontmatterValue(value) {
+  const text = stripYamlQuotes(value);
+  if (text.startsWith('[') && text.endsWith(']')) {
+    return text.slice(1, -1)
+      .split(',')
+      .map((item) => stripYamlQuotes(item))
+      .filter(Boolean);
+  }
+  return text;
+}
+
+function parseMarkdownFrontmatter(markdown) {
+  const text = String(markdown || '');
+  const lines = text.split(/\r?\n/);
+  if (String(lines[0] || '').trim() !== '---') {
+    return { metadata: {}, bodyMarkdown: text };
+  }
+  const endIndex = lines.findIndex((line, index) => index > 0 && String(line || '').trim() === '---');
+  if (endIndex <= 0) {
+    return { metadata: {}, bodyMarkdown: text };
+  }
+  const metadata = {};
+  let listKey = '';
+  for (const line of lines.slice(1, endIndex)) {
+    const listMatch = String(line || '').match(/^\s*-\s+(.+)$/);
+    if (listMatch && listKey) {
+      const current = Array.isArray(metadata[listKey]) ? metadata[listKey] : [];
+      metadata[listKey] = [...current, stripYamlQuotes(listMatch[1])].filter(Boolean);
+      continue;
+    }
+    const match = String(line || '').match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!match) continue;
+    const key = match[1].trim().toLowerCase();
+    const rawValue = match[2] || '';
+    if (!rawValue.trim()) {
+      metadata[key] = [];
+      listKey = key;
+    } else {
+      metadata[key] = parseFrontmatterValue(rawValue);
+      listKey = '';
+    }
+  }
+  return {
+    metadata,
+    bodyMarkdown: lines.slice(endIndex + 1).join('\n').replace(/^\n/, '')
+  };
+}
+
+function wikiTypeForImportedPath(docPath, metadata = {}) {
+  const explicit = String(metadata.type || '').trim();
+  if (explicit) return explicit.slice(0, 64);
+  const pathText = String(docPath || '');
+  if (pathText.startsWith('wiki/sources/')) return 'source_summary';
+  if (pathText.startsWith('wiki/queries/')) return 'query';
+  if (pathText.startsWith('wiki/outputs/')) return 'output';
+  if (pathText.startsWith('wiki/guides/')) return 'guide';
+  if (pathText.startsWith('wiki/references/')) return 'reference';
+  if (pathText.startsWith('wiki/decisions/')) return 'decision';
+  if (pathText.startsWith('wiki/research/')) return 'research';
+  return 'concept';
+}
+
+function importedMarkdownTitle(bodyMarkdown, metadata = {}, fallbackPath = '') {
+  const explicit = String(metadata.title || '').trim();
+  if (explicit) return explicit.slice(0, 512);
+  const fallback = path.basename(String(fallbackPath || ''), '.md') || 'Untitled';
+  return titleFromMarkdown(bodyMarkdown, fallback).slice(0, 512);
+}
+
+function importedMarkdownTags(metadata = {}) {
+  return uniqueTags(metadata.tags || metadata.tag || [], 32);
+}
+
+function isExternalMarkdownHref(href) {
+  const text = String(href || '').trim();
+  return !text || text.startsWith('#') || text.startsWith('//') || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(text);
+}
+
+function decodeMarkdownHrefPath(hrefPath) {
+  try {
+    return decodeURIComponent(String(hrefPath || ''));
+  } catch {
+    return String(hrefPath || '');
+  }
+}
+
+function rewriteImportedMarkdownLinks(markdown, sourcePath, sourceToWikiPath) {
+  if (!sourceToWikiPath || sourceToWikiPath.size === 0) return String(markdown || '');
+  return String(markdown || '').replace(/(!?)\[([^\]]+)\]\(([^)\s]+)\)/g, (match, bang, label, href) => {
+    if (bang || isExternalMarkdownHref(href)) return match;
+    const cleanHref = String(href || '').split('#')[0].split('?')[0];
+    if (!/\.md$/i.test(cleanHref)) return match;
+    const targetAbs = path.resolve(path.dirname(sourcePath), decodeMarkdownHrefPath(cleanHref));
+    const targetWikiPath = sourceToWikiPath.get(path.normalize(targetAbs));
+    if (!targetWikiPath) return match;
+    return `[[${targetWikiPath}|${String(label || '').trim() || targetWikiPath}]]`;
+  });
+}
+
+function markdownImportRequestedPath(baseWikiPath, relativePath) {
+  const cleanRelative = String(relativePath || '').replaceAll('\\', '/').replace(/^\/+/, '');
+  return assertSafeWikiPath(path.posix.join(baseWikiPath, cleanRelative));
+}
+
+function availableMarkdownImportPath(db, requestedPath, reservedPaths) {
+  const ext = '.md';
+  const base = requestedPath.endsWith(ext) ? requestedPath.slice(0, -ext.length) : requestedPath;
+  let index = 2;
+  let candidate = requestedPath;
+  while (reservedPaths.has(candidate) || getDocByPath(db, candidate)) {
+    candidate = assertSafeWikiPath(`${base}-${index}${ext}`);
+    index += 1;
+  }
+  return candidate;
+}
+
+function planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy) {
+  const reserved = new Set();
+  const rows = [];
+  for (const file of files) {
+    let requestedPath = '';
+    try {
+      requestedPath = markdownImportRequestedPath(baseWikiPath, file.relativePath);
+    } catch (err) {
+      rows.push({
+        ...file,
+        action: 'skipped',
+        reason: String(err.message || err || 'invalid_path')
+      });
+      continue;
+    }
+    const existing = getDocByPath(db, requestedPath);
+    if (conflictPolicy === 'skip' && (existing || reserved.has(requestedPath))) {
+      rows.push({
+        ...file,
+        requestedPath,
+        targetPath: requestedPath,
+        action: 'skipped',
+        reason: existing ? 'exists' : 'duplicate'
+      });
+      continue;
+    }
+    if (conflictPolicy === 'overwrite') {
+      if (reserved.has(requestedPath)) {
+        rows.push({ ...file, requestedPath, targetPath: requestedPath, action: 'skipped', reason: 'duplicate' });
+        continue;
+      }
+      if (existing && existing.layer !== 'wiki') {
+        rows.push({ ...file, requestedPath, targetPath: requestedPath, action: 'skipped', reason: 'existing_non_wiki' });
+        continue;
+      }
+      reserved.add(requestedPath);
+      rows.push({
+        ...file,
+        requestedPath,
+        targetPath: requestedPath,
+        action: existing ? 'update' : 'create',
+        existingId: existing?.id || ''
+      });
+      continue;
+    }
+    const targetPath = availableMarkdownImportPath(db, requestedPath, reserved);
+    const renamed = targetPath !== requestedPath;
+    reserved.add(targetPath);
+    rows.push({
+      ...file,
+      requestedPath,
+      targetPath,
+      action: 'create',
+      reason: renamed ? 'renamed' : '',
+      renamed
+    });
+  }
+  return rows;
+}
+
+function markdownImportStatus(onStatus, row = {}) {
+  if (typeof onStatus !== 'function') return;
+  onStatus({
+    status: 'running',
+    ...row
+  });
+}
+
+function importMarkdownFolder(dataRoot, input = {}, config = {}) {
+  const cfg = normalizeConfig(config);
+  const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
+  const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
+  const root = markdownImportSourceRoot(input.folderPath || input.folder_path);
+  const baseWikiPath = markdownImportBaseWikiPath(root, input);
+  const conflictPolicy = markdownImportConflictPolicy(input);
+  markdownImportStatus(onStatus, {
+    phase: 'scanning',
+    progress: { current: 0, total: 0, unit: 'files' },
+    stats: { scanned: 0, imported: 0, created: 0, updated: 0, skipped: 0, renamed: 0 }
+  });
+  const files = walkMarkdownImportFiles(root, shouldCancel);
+  const sourceToWikiPath = new Map();
+  const importedPaths = [];
+  const skipped = [];
+  const stats = {
+    scanned: files.length,
+    imported: 0,
+    created: 0,
+    updated: 0,
+    skipped: 0,
+    renamed: 0
+  };
+  const out = withDb(dataRoot, cfg, (db) => {
+    const tx = db.transaction(() => {
+      const planned = planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy);
+      for (const item of planned) {
+        if (item.action !== 'skipped' && item.targetPath) {
+          sourceToWikiPath.set(path.normalize(item.sourcePath), item.targetPath);
+        }
+      }
+      stats.skipped = planned.filter((item) => item.action === 'skipped').length;
+      stats.renamed = planned.filter((item) => item.renamed).length;
+      skipped.push(...planned
+        .filter((item) => item.action === 'skipped')
+        .map((item) => ({
+          source_path: item.sourcePath,
+          relative_path: item.relativePath,
+          target_path: item.targetPath || item.requestedPath || '',
+          reason: item.reason || 'skipped'
+        })));
+
+      let current = 0;
+      for (const item of planned) {
+        assertNotWikiImportCanceled(shouldCancel);
+        current += 1;
+        if (item.action === 'skipped') {
+          markdownImportStatus(onStatus, {
+            phase: 'importing',
+            progress: { current, total: planned.length, unit: 'files' },
+            stats
+          });
+          continue;
+        }
+        const rawMarkdown = fs.readFileSync(item.sourcePath, 'utf8');
+        const parsed = parseMarkdownFrontmatter(rawMarkdown);
+        const bodyMarkdown = rewriteImportedMarkdownLinks(parsed.bodyMarkdown, item.sourcePath, sourceToWikiPath);
+        const metadata = parsed.metadata || {};
+        const docType = wikiTypeForImportedPath(item.targetPath, metadata);
+        const docInput = {
+          layer: 'wiki',
+          type: docType,
+          path: item.targetPath,
+          category: String(metadata.category || docType).trim() || docType,
+          title: importedMarkdownTitle(bodyMarkdown, metadata, item.relativePath),
+          summary: String(metadata.summary || metadata.description || '').trim(),
+          tags: importedMarkdownTags(metadata),
+          sourceUri: pathToFileURL(item.sourcePath).href,
+          bodyMarkdown
+        };
+        let row;
+        if (item.action === 'update') {
+          row = updateDocRow(db, item.existingId || item.targetPath, docInput, { changeSummary: 'markdown folder import' });
+          stats.updated += 1;
+        } else {
+          row = insertDocRow(db, docInput);
+          stats.created += 1;
+        }
+        stats.imported += 1;
+        importedPaths.push(row.path);
+        markdownImportStatus(onStatus, {
+          phase: 'importing',
+          progress: { current, total: planned.length, unit: 'files' },
+          stats,
+          meta: { current_source_path: item.sourcePath, current_wiki_path: row.path }
+        });
+      }
+      rebuildIndexDoc(db);
+      appendLog(db, 'markdown_import', baseWikiPath, [
+        `Imported ${stats.imported} Markdown files into ${baseWikiPath}.`,
+        `Created ${stats.created}, updated ${stats.updated}, skipped ${stats.skipped}.`
+      ]);
+      return {
+        ok: true,
+        folderPath: root,
+        baseWikiPath,
+        conflictPolicy,
+        importedPaths,
+        skipped,
+        stats
+      };
+    });
+    return tx();
+  });
+  scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, stats.imported + 1), delayMs: 25 }, cfg);
+  return out;
 }
 
 function ensureSeedDoc(db, input) {
@@ -3321,6 +3695,7 @@ module.exports = {
   createWikiFolder,
   renameWikiFolder,
   deleteWikiFolder,
+  importMarkdownFolder,
   listWikiDocs,
   getWikiDoc,
   addRawSource,

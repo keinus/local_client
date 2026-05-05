@@ -1186,16 +1186,21 @@ function ConversationView({ messages, emptyText, layoutTier }) {
   );
 }
 
-function MarkdownDocumentView({ content, emptyText, layoutTier }) {
+function MarkdownDocumentView({ content, emptyText, layoutTier, citations = {}, messageKey = 'markdown-doc' }) {
   const markdown = String(content || '');
-  const markdownComponents = useMemo(() => createMarkdownComponents(layoutTier), [layoutTier]);
+  const citationMap = useMemo(() => normalizeCitationMap(citations), [citations]);
+  const remarkPlugins = useMemo(() => createRemarkPlugins(citationMap), [citationMap]);
+  const markdownComponents = useMemo(
+    () => createMarkdownComponents(layoutTier, citationMap, messageKey),
+    [layoutTier, citationMap, messageKey]
+  );
   if (!markdown.trim()) {
     return <p className="empty-note">{emptyText || 'No content.'}</p>;
   }
 
   return (
     <div className="markdown-document markdown-viewer">
-      <MarkdownSection content={markdown} markdownComponents={markdownComponents} />
+      <MarkdownSection content={markdown} markdownComponents={markdownComponents} remarkPlugins={remarkPlugins} />
     </div>
   );
 }
@@ -1215,6 +1220,8 @@ function renderMarkdownElement(payload, layoutTier) {
     <MarkdownDocumentView
       content={payload.content}
       emptyText={payload.emptyText}
+      citations={payload.citations}
+      messageKey={payload.messageKey}
       layoutTier={layoutTier}
     />
   );
@@ -1289,7 +1296,9 @@ function renderMarkdown(container, payload = {}) {
   const viewer = getResponsiveViewer(container, 'markdown', renderMarkdownElement);
   viewer.payload = {
     content: String(payload.content || ''),
-    emptyText: payload.emptyText
+    emptyText: payload.emptyText,
+    citations: payload.citations,
+    messageKey: payload.messageKey
   };
   applyResponsiveLayout(container);
   viewer.render();

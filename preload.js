@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('appApi', {
   getStatus: () => ipcRenderer.invoke('app:get-status'),
+  selectDirectory: (payload) => ipcRenderer.invoke('app:select-directory', payload),
   getRuntimeConfig: () => ipcRenderer.invoke('config:get'),
   saveRuntimeConfig: (payload) => ipcRenderer.invoke('config:save', payload),
   testChat: (payload) => ipcRenderer.invoke('provider:test-chat', payload),
@@ -37,6 +38,7 @@ contextBridge.exposeInMainWorld('appApi', {
   saveUpstreamToken: (payload) => ipcRenderer.invoke('upstream:save-token', payload),
   startKnowledgeAnalysisJob: (payload) => ipcRenderer.invoke('job:start-knowledge-analysis', payload),
   startBulkQueryJob: (payload) => ipcRenderer.invoke('job:start-bulk-query', payload),
+  startWikiImportJob: (payload) => ipcRenderer.invoke('job:start-wiki-import', payload),
   getJob: (payload) => ipcRenderer.invoke('job:get', payload),
   getAnalysisResult: (payload) => ipcRenderer.invoke('job:get-analysis-result', payload),
   getBulkQueryResult: (payload) => ipcRenderer.invoke('job:get-bulk-query-result', payload),

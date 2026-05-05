@@ -2,7 +2,7 @@ const { canUseModelRuntime, modelJsonChat } = require('./analysisModel');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 const { compactWhitespace } = require('./textNormalization');
 
-function clipText(text, maxChars = 240) {
+function clipText(text, maxChars = 320) {
   const value = compactWhitespace(text);
   if (!value) return '';
   if (value.length <= maxChars) return value;
@@ -16,14 +16,6 @@ function splitSentences(text) {
     .filter(Boolean);
 }
 
-function parseArticleLabel(label) {
-  const match = /^(제\s*\d+\s*조(?:의\s*\d+)?)(?:\s*\(([^)\n]+)\))?/u.exec(String(label || '').trim());
-  return {
-    article: String(match?.[1] || '').replace(/\s+/g, ''),
-    title: String(match?.[2] || '').trim()
-  };
-}
-
 function citationForUnit(unit) {
   const sourceUri = String(unit?.source_uri || '');
   const start = Number(unit?.start_line || 0);
@@ -31,81 +23,66 @@ function citationForUnit(unit) {
   return sourceUri && start > 0 ? `${sourceUri}#L${start}-${Math.max(start, end)}` : sourceUri;
 }
 
-function heuristicRows(unit, plan) {
-  const extractorKind = String(plan?.extractor?.kind || 'generic_table');
+function fallbackEvidenceRows(unit) {
   const sentences = splitSentences(unit?.body_text || '');
-  const summary = clipText(sentences.slice(0, 2).join(' '), 260) || clipText(unit?.excerpt || unit?.body_text || '', 260);
-  const citation = citationForUnit(unit);
-
-  if (extractorKind === 'article_table') {
-    const parsed = parseArticleLabel(unit?.label || unit?.article_key || '');
-    return [
-      {
-        조문: parsed.article || String(unit?.article_key || unit?.label || ''),
-        제목: parsed.title || String(unit?.article_title || ''),
-        요약: summary,
-        근거: citation
-      }
-    ];
-  }
-
+  const evidence = clipText(sentences.slice(0, 3).join(' ') || unit?.excerpt || unit?.body_text || '', 520);
+  const label = String(unit?.label || unit?.section_path || unit?.source_title || '문서 단위').trim();
+  const title = String(unit?.source_title || unit?.source_uri || '문서').trim();
+  if (!evidence) return [];
   return [
     {
-      항목: String(unit?.label || unit?.section_path || '항목'),
-      요약: summary,
-      근거: citation
+      claim: clipText(`${title}의 ${label}에서 질의와 관련된 근거를 확인했습니다.`, 240),
+      evidence,
+      citation: citationForUnit(unit),
+      relevance: 0.55
     }
   ];
 }
 
-function normalizeModelRows(rows, plan, unit) {
-  const extractorKind = String(plan?.extractor?.kind || 'generic_table');
+function normalizeEvidenceRows(rows, unit) {
   const citation = citationForUnit(unit);
-  const safeRows = Array.isArray(rows) ? rows : [];
-  if (extractorKind === 'article_table') {
-    return safeRows
-      .map((row) => ({
-        조문: String(row?.조문 || row?.article || unit?.article_key || '').trim(),
-        제목: String(row?.제목 || row?.title || unit?.article_title || '').trim(),
-        요약: clipText(String(row?.요약 || row?.summary || ''), 260),
-        근거: String(row?.근거 || row?.citation || citation).trim() || citation
-      }))
-      .filter((row) => row.조문 || row.요약);
-  }
+  const safeRows = Array.isArray(rows)
+    ? rows
+    : rows && typeof rows === 'object'
+      ? [rows]
+      : [];
+
   return safeRows
-    .map((row) => ({
-      항목: String(row?.항목 || row?.label || unit?.label || '').trim(),
-      요약: clipText(String(row?.요약 || row?.summary || ''), 260),
-      근거: String(row?.근거 || row?.citation || citation).trim() || citation
-    }))
-    .filter((row) => row.항목 || row.요약);
+    .map((row) => {
+      const claim = clipText(row?.claim || row?.주장 || row?.summary || row?.요약 || row?.label || '', 320);
+      const evidence = clipText(
+        row?.evidence || row?.근거 || row?.support || row?.quote || row?.excerpt || row?.summary || row?.요약 || '',
+        560
+      );
+      return {
+        claim,
+        evidence,
+        citation: String(row?.citation || row?.근거문서 || row?.source || citation).trim() || citation,
+        relevance: Math.max(0, Math.min(1, Number(row?.relevance || row?.confidence || 0.75) || 0.75))
+      };
+    })
+    .filter((row) => row.claim || row.evidence);
 }
 
 async function tryModelRead(unit, plan, runtime) {
-  const extractorKind = String(plan?.extractor?.kind || 'generic_table');
-  const schemaLine =
-    extractorKind === 'article_table'
-      ? '{"accepted":true,"confidence":0.0,"rows":[{"article":"제1조","title":"목적","summary":"...","citation":"..."}]}'
-      : '{"accepted":true,"confidence":0.0,"rows":[{"label":"...","summary":"...","citation":"..."}]}';
-
   const raw = await modelJsonChat({
     runtime,
     timeoutCode: 'bulk_query_read_timeout',
     systemPrompt:
-      'You extract concise structured rows from one document unit for a bulk knowledge query. Return JSON only.',
+      'You identify evidence from one document unit for answering a knowledge-base question. Return JSON only.',
     userPrompt: [
       'Return strict JSON only.',
-      `Extractor kind: ${extractorKind}`,
-      `User query: ${String(plan?.query || '')}`,
-      `JSON schema: ${schemaLine}`,
+      'If the unit is not useful for answering the question, return {"accepted":false,"confidence":0,"evidence":[]}.',
+      'JSON schema: {"accepted":true,"confidence":0.0,"evidence":[{"claim":"...","evidence":"...","citation":"...","relevance":0.0}]}',
+      `User question: ${String(plan?.query || '')}`,
       `Unit label: ${String(unit?.label || '')}`,
       `Section path: ${String(unit?.section_path || '')}`,
       `Line range: ${String(unit?.start_line || 0)}-${String(unit?.end_line || 0)}`,
-      `Content:\n${String(unit?.body_text || '').slice(0, 5000)}`
+      `Content:\n${String(unit?.body_text || '').slice(0, 6000)}`
     ].join('\n')
   });
 
-  const rows = normalizeModelRows(raw?.rows, plan, unit);
+  const rows = normalizeEvidenceRows(raw?.evidence || raw?.rows || raw?.claims, unit);
   return {
     accepted: Boolean(raw?.accepted ?? rows.length > 0),
     confidence: Math.max(0, Math.min(1, Number(raw?.confidence || 0.75) || 0.75)),
@@ -115,10 +92,11 @@ async function tryModelRead(unit, plan, runtime) {
 
 async function readBulkUnit({ unit, plan, ragConfig, upstreamConfig }) {
   const runtime = resolveAgenticAnalysisRuntime(ragConfig, upstreamConfig);
-  const fallbackRows = heuristicRows(unit, plan);
+  const fallbackRows = fallbackEvidenceRows(unit);
+  const fallbackConfidence = plan?.read_all_units ? 0.7 : Math.max(0.3, Number(unit?.retrieval_confidence || 0));
   const fallback = {
-    accepted: plan?.read_all_units ? true : Number(unit?.retrieval_confidence || 0) >= Number(plan?.threshold || 0),
-    confidence: plan?.read_all_units ? 0.95 : Math.max(0.3, Number(unit?.retrieval_confidence || 0)),
+    accepted: plan?.read_all_units ? fallbackRows.length > 0 : Number(unit?.retrieval_confidence || 0) >= Number(plan?.threshold || 0),
+    confidence: fallbackConfidence,
     rows: fallbackRows
   };
 
@@ -126,7 +104,7 @@ async function readBulkUnit({ unit, plan, ragConfig, upstreamConfig }) {
   if (canUseModelRuntime(runtime)) {
     try {
       const modelResult = await tryModelRead(unit, plan, runtime);
-      if (Array.isArray(modelResult.rows) && modelResult.rows.length > 0) {
+      if (modelResult.accepted === false || (Array.isArray(modelResult.rows) && modelResult.rows.length > 0)) {
         extracted = modelResult;
       }
     } catch {
@@ -158,6 +136,7 @@ async function readBulkUnit({ unit, plan, ragConfig, upstreamConfig }) {
     accepted: Boolean(extracted.accepted && enrichedRows.length > 0),
     confidence: Math.max(0, Math.min(1, Number(extracted.confidence || fallback.confidence) || fallback.confidence)),
     raw_excerpt: clipText(unit?.body_text || unit?.excerpt || '', 600),
+    evidence_rows: enrichedRows,
     structured_rows: enrichedRows
   };
 }

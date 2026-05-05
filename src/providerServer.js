@@ -712,15 +712,27 @@ function startProviderServer(options) {
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
     const userText = extractTextContent(lastUserMessage?.content).trim();
     const queryForRetrieval = userText;
-    let userStored = false;
     const buildHistoryMetadata = (extra = {}) => ({
       req_id: reqId,
       ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
       ...extra
     });
-    const appendUserHistory = (extra = {}) => {
-      if (userStored || !userText) return;
-      userStored = true;
+    const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
+      const answerText = String(assistantText || '').trim();
+      if (!userText || !answerText) return;
+      const metadata = buildHistoryMetadata(extra);
+      if (typeof historyStore?.appendTurn === 'function') {
+        historyStore.appendTurn({
+          threadId,
+          userContent: userText,
+          assistantContent: answerText,
+          model: body.model,
+          ragEnabled,
+          kbId: selectedKbId,
+          metadata
+        });
+        return;
+      }
       historyStore?.appendMessage({
         threadId,
         role: 'user',
@@ -728,7 +740,16 @@ function startProviderServer(options) {
         model: body.model,
         ragEnabled,
         kbId: selectedKbId,
-        metadata: buildHistoryMetadata(extra)
+        metadata
+      });
+      historyStore?.appendMessage({
+        threadId,
+        role: 'assistant',
+        content: answerText,
+        model: body.model,
+        ragEnabled,
+        kbId: selectedKbId,
+        metadata
       });
     };
     if (explicitDocKb) {
@@ -821,58 +842,31 @@ function startProviderServer(options) {
         }
 
         if (isStream) {
-          appendUserHistory({ streamed: true, source: 'upstream', rag_trace: ragTrace });
           const streamed = await relayUpstreamStream(upstreamResp, res, (line) => onLog(`req_id=${reqId} stream=${line}`));
-          if (streamed.assistantText) {
-            historyStore?.appendMessage({
-              threadId,
-              role: 'assistant',
-              content: streamed.assistantText,
-              model: body.model,
-              ragEnabled,
-              kbId: selectedKbId,
-              metadata: buildHistoryMetadata({ streamed: true, source: 'upstream', done_seen: streamed.doneSeen, rag_trace: ragTrace })
-            });
-          }
+          appendCompletedHistoryTurn(streamed.assistantText, {
+            streamed: true,
+            source: 'upstream',
+            done_seen: streamed.doneSeen,
+            rag_trace: ragTrace
+          });
           return;
         }
 
         const forwarded = await forwardNonStream(upstreamResp, res);
         const assistant = extractAssistantTextFromCompletionPayload(forwarded.payload);
         if (forwarded.status >= 200 && forwarded.status < 300) {
-          appendUserHistory({ streamed: false, source: 'upstream', rag_trace: ragTrace });
-          if (assistant) {
-            historyStore?.appendMessage({
-              threadId,
-              role: 'assistant',
-              content: assistant,
-              model: body.model,
-              ragEnabled,
-              kbId: selectedKbId,
-              metadata: buildHistoryMetadata({ streamed: false, source: 'upstream', rag_trace: ragTrace })
-            });
-          }
+          appendCompletedHistoryTurn(assistant, { streamed: false, source: 'upstream', rag_trace: ragTrace });
         }
         return;
       }
 
       const answer = 'MVP 로컬 응답입니다. 현재 upstream 미설정 상태입니다.';
       if (isStream) {
-        appendUserHistory({ streamed: true, source: 'mock', rag_trace: ragTrace });
         await writeMockStream(res, body.model, answer, (line) => onLog(`req_id=${reqId} stream=${line}`));
-        historyStore?.appendMessage({
-          threadId,
-          role: 'assistant',
-          content: answer,
-          model: body.model,
-          ragEnabled,
-          kbId: selectedKbId,
-          metadata: buildHistoryMetadata({ streamed: true, source: 'mock', rag_trace: ragTrace })
-        });
+        appendCompletedHistoryTurn(answer, { streamed: true, source: 'mock', rag_trace: ragTrace });
         return;
       }
 
-      appendUserHistory({ streamed: false, source: 'mock', rag_trace: ragTrace });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
@@ -894,15 +888,7 @@ function startProviderServer(options) {
           }
         })
       );
-      historyStore?.appendMessage({
-        threadId,
-        role: 'assistant',
-        content: answer,
-        model: body.model,
-        ragEnabled,
-        kbId: selectedKbId,
-        metadata: buildHistoryMetadata({ streamed: false, source: 'mock', rag_trace: ragTrace })
-      });
+      appendCompletedHistoryTurn(answer, { streamed: false, source: 'mock', rag_trace: ragTrace });
     } catch (err) {
       onLog(`req_id=${reqId} provider_error=${err.message}`);
       if (err?.name === 'AbortError') {

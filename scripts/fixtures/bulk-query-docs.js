@@ -15,7 +15,7 @@ function buildArticleBody({ title, label, index }) {
   return [
     `${title} 제${index}조는 ${titlePart}에 관한 사항을 규정한다.`,
     `기관은 제${index}조의 기준에 따라 필요한 절차와 기록을 관리해야 한다.`,
-    `이 조문은 대량 조회 스모크 테스트에서 조문 단위 추출 순서와 근거 링크를 확인하기 위한 고정 fixture다.`
+    `이 조문은 KB 생성 스모크 테스트에서 조문 단위 근거 수집 순서와 근거 링크를 확인하기 위한 고정 fixture다.`
   ].join('\n\n');
 }
 

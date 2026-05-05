@@ -35,7 +35,10 @@ function main() {
     'data-wiki-move-doc-folder',
     'data-wiki-materialize',
     'data-wiki-direct-page-from-source',
-    'data-wiki-save-materialized-doc'
+    'data-wiki-save-materialized-doc',
+    'data-wiki-import-markdown-folder',
+    'data-wiki-import-pick-folder',
+    'data-wiki-import-run'
   ];
   for (const action of actions) {
     assert(appText.includes(action), `missing UI action ${action}`);
@@ -68,7 +71,9 @@ function main() {
     'wikiListFolders',
     'wikiCreateFolder',
     'wikiRenameFolder',
-    'wikiDeleteFolder'
+    'wikiDeleteFolder',
+    'selectDirectory',
+    'startWikiImportJob'
   ];
   for (const method of apiMethods) {
     assert(preloadText.includes(method), `missing preload method ${method}`);

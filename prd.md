@@ -14,7 +14,7 @@ Local RAG Electron은 로컬 데스크톱 앱, 로컬 OpenAI 호환 Provider, LL
 - 외부 클라이언트와 Renderer가 함께 사용할 수 있는 로컬 OpenAI 호환 Provider 제공
 - raw source와 Wiki page를 SQLite 기반 LLM Wiki로 관리
 - Workspace 채팅에서 Wiki RAG 컨텍스트를 자동 주입
-- Bulk query로 선택한 Wiki 문서를 순차 스캔하고 구조화 결과 생성
+- KB 생성으로 선택한 문서 또는 전체 문서를 순차 스캔하고 단일 Wiki 답변 문서 생성
 - 검색 결과 디버그를 UI와 IPC에서 확인 가능
 - 설정, 시크릿, 히스토리, 로그, Wiki DB, 작업 산출물을 로컬 파일로 유지
 
@@ -27,7 +27,7 @@ Local RAG Electron은 로컬 데스크톱 앱, 로컬 OpenAI 호환 Provider, LL
 - Wiki page 본문 Markdown까지 검색 대상으로 삼아 식별자와 특수문자 포함 문자열을 찾는다.
 - BM25, 특수문자 보강용 trigram, vector 검색 결과를 병합한다.
 - 사용자가 검색 실패 여부를 판단할 수 있도록 최근 RAG 검색 결과를 노출한다.
-- 무거운 RAG, 분석, Bulk query 작업은 worker로 분리한다.
+- 무거운 RAG, 분석, KB 생성 작업은 worker로 분리한다.
 - Electron 보안 기본값을 유지한다.
 
 ### 2.2 비목표
@@ -44,14 +44,13 @@ Local RAG Electron은 로컬 데스크톱 앱, 로컬 OpenAI 호환 Provider, LL
 
 현재 코드 기준 스냅샷:
 
-- 앱 화면은 `Workspace`, `Knowledge`, `Operations`, `Admin` 네 개다.
+- 앱 화면은 `Workspace`, `Knowledge`, `Admin` 세 개다.
 - 채팅 요청은 항상 로컬 Provider를 거친다.
 - Provider는 `GET /v1/models`, `POST /v1/chat/completions`만 제공한다.
 - Workspace RAG는 LLM Wiki page만 기본 검색 대상으로 사용한다.
 - Knowledge는 `Wiki`와 `Sources` 탭으로 구성된다.
-- Admin은 연결, 기본 RAG 정책, 분석, 네트워크, 로그, Wiki system 문서를 관리한다.
-- Operations는 job monitor, history snapshot, runtime status, raw diagnostics를 제공한다.
-- Job 목록은 메모리 기반이며, Bulk query 결과 같은 산출물은 파일로 저장된다.
+- Admin은 연결, 기본 RAG 정책, 분석, 네트워크, 로그, Wiki system 문서, job monitor, history snapshot, runtime status, raw diagnostics를 관리한다.
+- Job 목록은 메모리 기반이며, KB 생성 결과 같은 산출물은 파일로 저장된다.
 
 ## 4. 사용자 시나리오
 
@@ -70,16 +69,16 @@ Local RAG Electron은 로컬 데스크톱 앱, 로컬 OpenAI 호환 Provider, LL
 3. Wiki 탭에서 page를 검토하고 category, sort order, tag, link를 정리한다.
 4. `schema.md`와 `log.md`는 Admin의 Wiki System 영역에서 관리한다.
 
-### 4.3 Bulk query 사용자
+### 4.3 KB 생성 사용자
 
-1. Workspace를 대량 조회 모드로 전환한다.
-2. 출력 형식, 스캔 단위, 범위, 저장 방식을 선택한다.
-3. 대상 Wiki 문서를 선택하거나 전체 문서를 대상으로 실행한다.
-4. 결과를 미리보기로 확인하거나 파생 Wiki 문서로 저장한다.
+1. Workspace를 KB 생성 모드로 전환한다.
+2. 실행 범위를 선택 문서 또는 전체 문서로 고른다.
+3. 질의를 입력하고 대상 문서를 순차적으로 읽는 작업을 실행한다.
+4. 생성된 단일 Wiki 답변 문서를 확인한다.
 
 ### 4.4 운영 사용자
 
-1. Operations에서 active/failed/completed job을 확인한다.
+1. Admin에서 active/failed/completed job을 확인한다.
 2. 필요한 경우 job ID로 취소한다.
 3. history snapshot과 runtime status를 확인한다.
 4. raw diagnostics로 jobs/config 상태를 점검한다.
@@ -110,7 +109,7 @@ Local RAG Electron은 로컬 데스크톱 앱, 로컬 OpenAI 호환 Provider, LL
 
 필수 동작:
 
-- 일반 채팅과 bulk query 모드 전환
+- 일반 채팅과 KB 생성 모드 전환
 - 세션 단위 model, RAG, stream, Wiki Top-K 변경
 - 세션 프리셋 `Balanced`, `Deep Wiki`, `Fast`
 - 응답 중단
@@ -145,7 +144,7 @@ RAG 디버그 표시 요구:
 - raw source는 Wiki page 생성을 위한 evidence/source layer다.
 - 승인된 Wiki page가 채팅 RAG의 기본 검색 단위다.
 
-### 5.4 Operations
+### 5.4 Admin diagnostics
 
 필수 동작:
 
@@ -342,7 +341,7 @@ semantic search가 활성화되어 있으면 vector 검색을 병행한다.
 
 FTS schema가 오래되었거나 row count가 맞지 않으면 시작 시 검색 테이블을 재생성하고 다시 채운다.
 
-### 7.5 Bulk Query
+### 7.5 KB 생성
 
 폴더:
 
@@ -411,7 +410,7 @@ Wiki:
 문서와 구현이 현재 기준으로 맞다고 보기 위한 최소 수용 기준:
 
 - README, Manual, PRD가 `0.2.8`과 `2026-05-04` 기준으로 정렬되어 있어야 한다.
-- 화면 구성이 `Workspace`, `Knowledge`, `Operations`, `Admin`으로 설명되어야 한다.
+- 화면 구성이 `Workspace`, `Knowledge`, `Admin`으로 설명되어야 한다.
 - Workspace 프리셋이 `Balanced`, `Deep Wiki`, `Fast`로 설명되어야 한다.
 - RAG 검색 대상이 Wiki page 중심으로 설명되어야 한다.
 - `body_markdown` BM25 색인과 trigram 보조 검색이 설명되어야 한다.

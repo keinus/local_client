@@ -10,7 +10,7 @@ function compactPreview(text, maxChars = 420) {
 
 function titleFromQuery(query) {
   const text = String(query || '').replace(/\s+/g, ' ').trim();
-  if (!text) return 'Bulk Query Result';
+  if (!text) return 'KB Query Answer';
   return text.length <= 80 ? text : `${text.slice(0, 77)}...`;
 }
 
@@ -37,22 +37,24 @@ async function saveBulkQueryResult({ dataRoot, kbId = 'wiki', jobId, result }) {
     throw new Error(`bulk_query_result_not_found:${jobId}`);
   }
 
-  const content = String(row?.formatted?.markdown || row?.formatted?.json || '').trim();
+  const content = String(row?.formatted?.markdown || row?.answer_markdown || '').trim();
   if (!content) {
     throw new Error(`bulk_query_content_empty:${jobId}`);
   }
 
   const updatedAt = new Date().toISOString();
-  const title = `Bulk Query · ${titleFromQuery(row.query)}`;
-  const targetPath = `wiki/bulk/${slugify(jobId || row.job_id || row.query)}.md`;
+  const title = titleFromQuery(row.query);
+  const targetPath = `wiki/queries/${slugify(row.query || jobId || row.job_id, 'query-answer')}.md`;
+  const stats = row?.stats && typeof row.stats === 'object' ? row.stats : {};
   const bodyMarkdown = [
     `# ${title}`,
     '',
     `- Job: ${String(jobId || row.job_id || '')}`,
     `- Query: ${String(row.query || '')}`,
-    `- Completed: ${updatedAt}`,
-    '',
-    '## Result',
+    `- Generated: ${updatedAt}`,
+    `- Sources: ${Number(stats.source_count || 0)}`,
+    `- Units read: ${Number(stats.read_units || 0)}`,
+    `- Evidence: ${Number(stats.evidence_count || stats.accepted_rows || 0)}`,
     '',
     content
   ].join('\n');
@@ -60,18 +62,18 @@ async function saveBulkQueryResult({ dataRoot, kbId = 'wiki', jobId, result }) {
   if (existing) {
     updateWikiDoc(dataRoot, existing.id, {
       title,
-      summary: compactPreview(content),
-      tags: ['bulk-query'],
+      summary: compactPreview(row?.formatted?.summary || content),
+      tags: ['query-answer', 'generated'],
       body_markdown: bodyMarkdown
     });
   } else {
     createWikiDoc(dataRoot, {
       layer: 'wiki',
-      type: 'bulk_query',
+      type: 'query',
       path: targetPath,
       title,
-      summary: compactPreview(content),
-      tags: ['bulk-query'],
+      summary: compactPreview(row?.formatted?.summary || content),
+      tags: ['query-answer', 'generated'],
       body_markdown: bodyMarkdown
     });
   }

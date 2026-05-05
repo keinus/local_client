@@ -15,33 +15,66 @@ function main() {
 
   const store = createHistoryStore(dataRoot);
 
-  store.appendMessage({
-    threadId: '',
-    role: 'user',
-    content: 'hello',
+  const skippedEmptyAssistant = store.appendTurn({
+    threadId: 'empty-answer',
+    userContent: 'hello',
+    assistantContent: '',
     model: 'm',
     ragEnabled: true,
     kbId: 'default',
     metadata: { req_id: 'r1' }
   });
-  store.appendMessage({
+  assert(skippedEmptyAssistant === false, 'empty assistant turn should not be stored');
+
+  store.appendTurn({
+    threadId: '',
+    userContent: 'hello',
+    assistantContent: 'world',
+    model: 'm',
+    ragEnabled: true,
+    kbId: 'default',
+    metadata: { req_id: 'r2' }
+  });
+  store.appendTurn({
     threadId: 't2',
-    role: 'assistant',
-    content: 'world',
+    userContent: 'question',
+    assistantContent: 'answer',
     model: 'm',
     ragEnabled: false,
     kbId: 'k2',
-    metadata: { req_id: 'r2' }
+    metadata: { req_id: 'r3' }
+  });
+  store.appendMessage({
+    threadId: 'legacy-user-only',
+    role: 'user',
+    content: 'legacy prompt without answer',
+    model: 'm',
+    ragEnabled: true,
+    kbId: 'default',
+    metadata: { req_id: 'legacy' }
+  });
+  store.appendMessage({
+    threadId: 't2',
+    role: 'user',
+    content: 'trailing prompt without answer',
+    model: 'm',
+    ragEnabled: false,
+    kbId: 'k2',
+    metadata: { req_id: 'trailing' }
   });
 
   const all = store.listRecentMessages('', 10);
-  assert(all.length >= 2, `expected >=2 messages got ${all.length}`);
+  assert(all.length === 4, `expected 4 completed-turn messages got ${all.length}`);
   assert(all.some((m) => m.thread_id === 'default'), 'default thread message missing');
   assert(all.some((m) => m.thread_id === 't2'), 't2 thread message missing');
+  assert(!all.some((m) => m.thread_id === 'empty-answer'), 'empty assistant thread should be hidden');
+  assert(!all.some((m) => m.thread_id === 'legacy-user-only'), 'legacy user-only thread should be hidden');
+  assert(!all.some((m) => m.content === 'trailing prompt without answer'), 'trailing user-only message should be hidden');
 
   const byT2 = store.listRecentMessages('t2', 10);
-  assert(byT2.length === 1, `expected 1 t2 message got ${byT2.length}`);
-  assert(byT2[0].role === 'assistant', 't2 role mismatch');
+  assert(byT2.length === 2, `expected 2 t2 messages got ${byT2.length}`);
+  assert(byT2.some((row) => row.role === 'user'), 't2 user role missing');
+  assert(byT2.some((row) => row.role === 'assistant'), 't2 assistant role missing');
 
   const activeThreadId = store.setActiveThread({
     threadId: 't3',
@@ -53,7 +86,11 @@ function main() {
   assert(store.getLastActiveThreadId() === 't3', 'last active thread mismatch');
 
   const threads = store.listThreads();
-  assert(threads.some((row) => row.thread_id === 't3'), 'empty t3 thread missing');
+  assert(threads.some((row) => row.thread_id === 'default'), 'default thread missing');
+  assert(threads.some((row) => row.thread_id === 't2'), 't2 thread missing');
+  assert(!threads.some((row) => row.thread_id === 't3'), 'empty active thread should not be listed');
+  assert(!threads.some((row) => row.thread_id === 'empty-answer'), 'empty assistant thread should not be listed');
+  assert(!threads.some((row) => row.thread_id === 'legacy-user-only'), 'legacy user-only thread should not be listed');
 
   const mode = store.getStoreMode();
   const storePath = store.getStorePath();

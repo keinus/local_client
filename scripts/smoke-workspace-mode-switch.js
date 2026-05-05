@@ -60,7 +60,7 @@ function buildExpression() {
       };
 
       click('[data-workspace-mode="bulk"]');
-      await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('대량 조회'));
+      await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('KB 생성'));
 
       const toggle = document.getElementById('toggleWorkspaceBulkControlsBtn');
       if (!toggle) throw new Error('missing_bulk_toggle');
@@ -98,7 +98,7 @@ function buildExpression() {
       };
 
       click('[data-workspace-mode="bulk"]');
-      await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('대량 조회'));
+      await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('KB 생성'));
 
       const backToBulk = {
         prompt: document.getElementById('chatPrompt')?.value || '',
@@ -135,11 +135,11 @@ async function main() {
     assert(result.initial.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(result.initial.statusPanelExists === false, 'workspace status panel should be removed');
 
-    assert(result.bulk.sidebarLabel === 'BULK RUNS', 'bulk sidebar label mismatch');
-    assert(result.bulk.newButton === '+ 새 Bulk Query', 'bulk new button label mismatch');
-    assert(result.bulk.title === '대량 조회 작업면', 'bulk title mismatch');
+    assert(result.bulk.sidebarLabel === 'KB ANSWERS', 'bulk sidebar label mismatch');
+    assert(result.bulk.newButton === '+ 새 KB 생성', 'bulk new button label mismatch');
+    assert(result.bulk.title === 'KB 생성 작업면', 'bulk title mismatch');
     assert(result.bulk.composerLabel === '질의', 'bulk composer label mismatch');
-    assert(result.bulk.sendLabel === '실행', 'bulk send label mismatch');
+    assert(result.bulk.sendLabel === '생성', 'bulk send label mismatch');
     assert(result.bulk.prompt.includes('bulk-draft-'), 'bulk draft should be preserved');
     assert(result.bulk.chatControlsHidden === true, 'chat controls should be hidden in bulk mode');
     assert(result.bulk.bulkControlsHidden === false, 'bulk controls should be visible in bulk mode');

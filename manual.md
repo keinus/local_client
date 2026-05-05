@@ -37,18 +37,17 @@ dirname(process.execPath)/data
 - 업스트림 토큰: `data/secrets/openwebui_token_<profile>.bin`
 - Wiki DB: `data/llm_wiki.sqlite`
 - Wiki assets: `data/wiki_assets/`
-- Bulk query 결과: `data/bulk_query/<jobId>/`
+- KB 생성 결과: `data/bulk_query/<jobId>/`
 
 `npm run start`로 개발 실행할 때는 Electron 바이너리 위치 기준의 `data/`를 볼 수 있으므로, 리포지토리 루트에 데이터가 없다고 해서 저장이 실패한 것은 아니다.
 
 ### 1.3 메인 메뉴
 
-현재 사이드바 메뉴는 네 개다.
+현재 사이드바 메뉴는 세 개다.
 
-- `Workspace`: 채팅과 대량 조회
+- `Workspace`: 채팅과 KB 생성
 - `Knowledge`: Wiki page와 raw source 관리
-- `Operations`: 작업 큐, 히스토리, 런타임 상태, raw diagnostics
-- `Admin`: 업스트림 연결과 기본 정책 관리
+- `Admin`: 업스트림 연결, 기본 정책 관리, 작업 큐, 히스토리, 런타임 상태, raw diagnostics
 
 ## 2. 빠른 시작
 
@@ -62,7 +61,7 @@ dirname(process.execPath)/data
 
 ## 3. Workspace
 
-Workspace에는 `대화`와 `대량 조회` 모드가 있다.
+Workspace에는 `대화`와 `KB 생성` 모드가 있다.
 
 ### 3.1 대화 모드
 
@@ -117,18 +116,16 @@ IPC의 `wiki:search`는 `debug: true`를 받을 수 있다. 이 경우 일반 hi
 
 UI는 이 중 사용자가 바로 볼 만한 query, terms, BM25 query, merged hits를 보여준다. 더 자세한 BM25/trigram/vector 후보는 IPC 응답으로 확인한다.
 
-### 3.3 대량 조회 모드
+### 3.3 KB 생성 모드
 
-대량 조회는 상위 몇 개 hit만 붙이는 일반 RAG와 다르게, 선택한 Wiki 문서를 순서대로 읽고 구조화된 결과를 만든다.
+KB 생성은 상위 몇 개 hit만 붙이는 일반 RAG와 다르게, 선택한 문서 또는 전체 문서를 순서대로 읽어 질의에 대한 근거를 모은 뒤 하나의 Wiki 답변 문서를 만든다.
 
 현재 옵션:
 
-- 출력 형식: `Markdown 표`, `Markdown 목록`, `JSON 데이터`
-- 스캔 단위: `자동 스캔`, `단락 기준`, `조문/항목 기준`, `제목 기준`, `작은 단위`
 - 실행 범위: `선택 문서`, `전체 문서`
-- 저장 방식: `미리보기만`, `파생 문서 저장`
+- 생성 결과: 단일 Wiki 답변 문서
 
-대량 조회 결과는 `data/bulk_query/<jobId>/` 아래에 plan, trace, units, result JSON/Markdown으로 저장된다. `파생 문서 저장`을 선택하면 결과가 Wiki 문서로도 생성된다.
+KB 생성 결과는 `data/bulk_query/<jobId>/` 아래에 plan, trace, units, result JSON/Markdown으로 저장된다. 최종 답변은 `wiki/queries/*.md` 경로의 Wiki 문서로 자동 저장된다.
 
 ## 4. Knowledge
 
@@ -264,9 +261,9 @@ Admin의 Wiki System 영역에서는 다음 시스템 문서를 관리한다.
 
 `schema.md`는 편집 가능하고, `log.md`는 조회 중심이다.
 
-## 7. Operations
+## 7. Admin diagnostics
 
-Operations는 현재 메인 메뉴에 노출된다.
+작업과 진단 기능은 Admin 화면에 통합되어 있다.
 
 제공 기능:
 
@@ -277,7 +274,7 @@ Operations는 현재 메인 메뉴에 노출된다.
 - runtime status 조회
 - jobs/config raw diagnostics 확인
 
-Job 상태는 메모리 기반으로 관리된다. 앱을 재시작하면 진행 중/최근 job 목록은 초기화될 수 있다. Bulk query 결과처럼 별도 파일로 저장되는 산출물은 `data/bulk_query/` 아래에 남는다.
+Job 상태는 메모리 기반으로 관리된다. 앱을 재시작하면 진행 중/최근 job 목록은 초기화될 수 있다. KB 생성 결과처럼 별도 파일로 저장되는 산출물은 `data/bulk_query/` 아래에 남는다.
 
 ## 8. 보안과 제한
 
