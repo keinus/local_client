@@ -112,6 +112,54 @@ function summarizeRagHit(kind, hits) {
   ].join(' ');
 }
 
+function summarizeRagTrace(trace = {}) {
+  if (!trace || typeof trace !== 'object') return 'rag_trace=-';
+  return [
+    `retrieved=${Number(trace.retrieved_count || 0)}`,
+    `selected=${Number(trace.selected_before_budget_count || 0)}`,
+    `included=${Number(trace.included_count || 0)}`,
+    `compacted=${Number(trace.compacted_count || 0)}`,
+    `clipped=${Number(trace.clipped_count || 0)}`,
+    `omitted=${Number(trace.omitted_count || 0)}`,
+    `chars=${Number(trace.context_chars || 0)}`,
+    `docs_budget=${Number(trace.context_docs_budget || 0)}`,
+    `compact_attempted=${Boolean(trace.compaction_attempted)}`,
+    `compact_strategy=${compactLogField(trace.compaction_strategy || '', 32)}`,
+    `compact_target=${Number(trace.compaction_target_chars || 0)}`
+  ].join(' ');
+}
+
+function compactRagTraceForHeader(trace = {}) {
+  if (!trace || typeof trace !== 'object') return {};
+  return {
+    requested_top_k: Number(trace.requested_top_k || 0),
+    retrieved_count: Number(trace.retrieved_count || 0),
+    selected_before_budget_count: Number(trace.selected_before_budget_count || 0),
+    included_count: Number(trace.included_count || 0),
+    compacted_count: Number(trace.compacted_count || 0),
+    clipped_count: Number(trace.clipped_count || 0),
+    omitted_count: Number(trace.omitted_count || 0),
+    context_chars: Number(trace.context_chars || 0),
+    context_docs_budget: Number(trace.context_docs_budget || 0),
+    context_total_budget: Number(trace.context_total_budget || 0),
+    compaction_attempted: Boolean(trace.compaction_attempted),
+    compaction_strategy: String(trace.compaction_strategy || ''),
+    balanced_compaction: Boolean(trace.balanced_compaction),
+    compaction_target_chars: Number(trace.compaction_target_chars || 0),
+    compaction_candidate_count: Number(trace.compaction_candidate_count || 0),
+    compaction_reduced_included_count: Boolean(trace.compaction_reduced_included_count),
+    omitted_hits: Array.isArray(trace.omitted_hits) ? trace.omitted_hits.slice(0, 8) : []
+  };
+}
+
+function ragTraceHeaderValue(trace = {}) {
+  try {
+    return Buffer.from(JSON.stringify(compactRagTraceForHeader(trace)), 'utf8').toString('base64');
+  } catch {
+    return '';
+  }
+}
+
 function validateRequestBody(body) {
   if (!body || typeof body !== 'object') {
     return { ok: false, status: 400, message: 'Invalid JSON body', code: 'invalid_json' };
@@ -705,6 +753,11 @@ function startProviderServer(options) {
           )
         : { docHits: [], messages: body.messages };
       const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
+      const ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
+      const ragTraceHeader = ragTraceHeaderValue(ragTrace);
+      if (ragEnabled && ragTraceHeader) {
+        res.setHeader('X-Rag-Trace', ragTraceHeader);
+      }
       const upstreamBody = {
         ...buildUpstreamBody(body, false),
         messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
@@ -715,6 +768,7 @@ function startProviderServer(options) {
       );
       if (ragEnabled) {
         onLog(`req_id=${reqId} rag_result ${summarizeRagHit('wiki', docHits)}`);
+        onLog(`req_id=${reqId} rag_trace ${summarizeRagTrace(ragTrace)}`);
       }
 
       if (live.upstreamBaseUrl) {
@@ -754,7 +808,7 @@ function startProviderServer(options) {
         }
 
         if (isStream) {
-          appendUserHistory({ streamed: true, source: 'upstream' });
+          appendUserHistory({ streamed: true, source: 'upstream', rag_trace: ragTrace });
           const streamed = await relayUpstreamStream(upstreamResp, res, (line) => onLog(`req_id=${reqId} stream=${line}`));
           if (streamed.assistantText) {
             historyStore?.appendMessage({
@@ -764,7 +818,7 @@ function startProviderServer(options) {
               model: body.model,
               ragEnabled,
               kbId: selectedKbId,
-              metadata: buildHistoryMetadata({ streamed: true, source: 'upstream', done_seen: streamed.doneSeen })
+              metadata: buildHistoryMetadata({ streamed: true, source: 'upstream', done_seen: streamed.doneSeen, rag_trace: ragTrace })
             });
           }
           return;
@@ -773,7 +827,7 @@ function startProviderServer(options) {
         const forwarded = await forwardNonStream(upstreamResp, res);
         const assistant = extractAssistantTextFromCompletionPayload(forwarded.payload);
         if (forwarded.status >= 200 && forwarded.status < 300) {
-          appendUserHistory({ streamed: false, source: 'upstream' });
+          appendUserHistory({ streamed: false, source: 'upstream', rag_trace: ragTrace });
           if (assistant) {
             historyStore?.appendMessage({
               threadId,
@@ -782,7 +836,7 @@ function startProviderServer(options) {
               model: body.model,
               ragEnabled,
               kbId: selectedKbId,
-              metadata: buildHistoryMetadata({ streamed: false, source: 'upstream' })
+              metadata: buildHistoryMetadata({ streamed: false, source: 'upstream', rag_trace: ragTrace })
             });
           }
         }
@@ -791,7 +845,7 @@ function startProviderServer(options) {
 
       const answer = 'MVP 로컬 응답입니다. 현재 upstream 미설정 상태입니다.';
       if (isStream) {
-        appendUserHistory({ streamed: true, source: 'mock' });
+        appendUserHistory({ streamed: true, source: 'mock', rag_trace: ragTrace });
         await writeMockStream(res, body.model, answer, (line) => onLog(`req_id=${reqId} stream=${line}`));
         historyStore?.appendMessage({
           threadId,
@@ -800,12 +854,12 @@ function startProviderServer(options) {
           model: body.model,
           ragEnabled,
           kbId: selectedKbId,
-          metadata: buildHistoryMetadata({ streamed: true, source: 'mock' })
+          metadata: buildHistoryMetadata({ streamed: true, source: 'mock', rag_trace: ragTrace })
         });
         return;
       }
 
-      appendUserHistory({ streamed: false, source: 'mock' });
+      appendUserHistory({ streamed: false, source: 'mock', rag_trace: ragTrace });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
@@ -834,7 +888,7 @@ function startProviderServer(options) {
         model: body.model,
         ragEnabled,
         kbId: selectedKbId,
-        metadata: buildHistoryMetadata({ streamed: false, source: 'mock' })
+        metadata: buildHistoryMetadata({ streamed: false, source: 'mock', rag_trace: ragTrace })
       });
     } catch (err) {
       onLog(`req_id=${reqId} provider_error=${err.message}`);

@@ -5069,6 +5069,45 @@ pre {
   overflow-wrap: anywhere;
 }
 
+.rag-debug-trace {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid #d7eadf;
+  border-radius: 8px;
+  background: #f4fbf7;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.rag-debug-trace strong {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.rag-debug-omitted {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rag-debug-omitted li {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rag-debug-omitted span {
+  color: var(--text-faint);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
 .rag-debug-fts-query {
   max-height: 96px;
   margin: 0 0 10px;

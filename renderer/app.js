@@ -976,8 +976,10 @@ function renderRagSearchDebugDetails() {
   const hits = Array.isArray(debug.hits) ? debug.hits : [];
   const terms = Array.isArray(debug.terms) ? debug.terms : [];
   const bm25Query = String(debug.bm25Query || '').trim();
+  const ragTrace = debug.ragTrace && typeof debug.ragTrace === 'object' ? debug.ragTrace : null;
   const status = String(debug.status || '').trim();
   const countLabel = status === 'searching' ? '검색 중' : `${formatNumber(hits.length)}개`;
+  const ragTraceHtml = ragTrace ? renderRagTraceSummary(ragTrace) : '';
   const rowsHtml = hits.slice(0, 8).map((row, index) => {
     const pathValue = String(row?.path || row?.source_uri || '').trim();
     const title = String(row?.title || pathValue || 'Wiki').trim();
@@ -1006,11 +1008,59 @@ function renderRagSearchDebugDetails() {
     <details class="details-block workspace-status-details rag-debug-details" open>
       <summary>최근 RAG 검색 결과 · ${esc(countLabel)}</summary>
       <div class="rag-debug-query">${esc(String(debug.query || '').trim())}</div>
+      ${ragTraceHtml}
       ${terms.length ? `<div class="rag-debug-terms">${terms.map((term) => `<span>${esc(term)}</span>`).join('')}</div>` : ''}
       ${bm25Query ? `<pre class="rag-debug-fts-query">${esc(bm25Query)}</pre>` : ''}
       ${body}
     </details>
   `;
+}
+
+function renderRagTraceSummary(trace) {
+  const requested = Number(trace.requested_top_k || 0);
+  const retrieved = Number(trace.retrieved_count || 0);
+  const included = Number(trace.included_count || 0);
+  const compacted = Number(trace.compacted_count || 0);
+  const omitted = Number(trace.omitted_count || 0);
+  const clipped = Number(trace.clipped_count || 0);
+  const chars = Number(trace.context_chars || 0);
+  const budget = Number(trace.context_docs_budget || 0);
+  const strategy = String(trace.compaction_strategy || '');
+  const targetChars = Number(trace.compaction_target_chars || 0);
+  const omittedHits = Array.isArray(trace.omitted_hits) ? trace.omitted_hits : [];
+  const summary = [
+    requested ? `Wiki 검색 ${formatNumber(requested)} 요청` : 'Wiki 검색',
+    `검색 ${formatNumber(retrieved)}`,
+    `포함 ${formatNumber(included)}`,
+    compacted ? `compact ${formatNumber(compacted)}${strategy === 'balanced_all' ? ' 균등' : ''}${targetChars ? ` ${formatNumber(targetChars)}자` : ''}` : '',
+    clipped ? `clip ${formatNumber(clipped)}` : '',
+    omitted ? `누락 ${formatNumber(omitted)}` : '',
+    chars ? `${formatCharsCompact(chars)} / ${formatCharsCompact(budget)}` : ''
+  ].filter(Boolean).join(' · ');
+  const omittedHtml = omittedHits.length
+    ? `<ul class="rag-debug-omitted">${omittedHits.slice(0, 6).map((row) => {
+        const title = String(row?.title || row?.source_uri || 'Wiki').trim();
+        const reason = String(row?.reason || 'context_budget').trim();
+        const score = Number(row?.score || 0);
+        return `<li>${esc(title)}<span>${esc(`${reason}${score ? ` · score ${score.toFixed(2)}` : ''}`)}</span></li>`;
+      }).join('')}</ul>`
+    : '';
+  return `
+    <div class="rag-debug-trace">
+      <strong>${esc(summary)}</strong>
+      ${omittedHtml}
+    </div>
+  `;
+}
+
+function applyRagTraceToDebug(ragTrace) {
+  if (!ragTrace || typeof ragTrace !== 'object') return;
+  if (!state.ragSearchDebug || typeof state.ragSearchDebug !== 'object') return;
+  state.ragSearchDebug = {
+    ...state.ragSearchDebug,
+    ragTrace
+  };
+  renderStatusSummary();
 }
 
 function renderStatusSummary() {
@@ -5880,6 +5930,9 @@ async function cancelActiveChat() {
 
 function handleChatStream(event) {
   if (!event || event.streamRequestId !== state.activeStreamRequestId) return;
+  if (event.ragTrace) {
+    applyRagTraceToDebug(event.ragTrace);
+  }
   const pendingAssistant = state.pendingMessages.find((msg) => msg.role === 'assistant');
   if (event.delta && pendingAssistant) {
     const hadContent = Boolean(pendingAssistant.content);
@@ -5918,21 +5971,25 @@ async function refreshRagSearchDebug(query) {
     const resultHits = Array.isArray(hits) ? hits : Array.isArray(hits?.hits) ? hits.hits : [];
     const resultDebug = hits && typeof hits === 'object' && !Array.isArray(hits) ? hits.debug || {} : {};
     if (state.ragSearchDebugRequestId !== requestId) return;
+    const existingTrace = state.ragSearchDebug?.ragTrace || null;
     state.ragSearchDebug = {
       query: cleanQuery,
       status: 'done',
       hits: resultHits,
       terms: Array.isArray(resultDebug.terms) ? resultDebug.terms : [],
       bm25Query: String(resultDebug.bm25Query || '').trim(),
-      trigramQuery: String(resultDebug.trigramQuery || '').trim()
+      trigramQuery: String(resultDebug.trigramQuery || '').trim(),
+      ...(existingTrace ? { ragTrace: existingTrace } : {})
     };
   } catch (err) {
     if (state.ragSearchDebugRequestId !== requestId) return;
+    const existingTrace = state.ragSearchDebug?.ragTrace || null;
     state.ragSearchDebug = {
       query: cleanQuery,
       status: 'error',
       hits: [],
-      error: err.message
+      error: err.message,
+      ...(existingTrace ? { ragTrace: existingTrace } : {})
     };
   } finally {
     if (state.ragSearchDebugRequestId === requestId) renderStatusSummary();
@@ -5973,6 +6030,9 @@ async function sendChat() {
 
   try {
     const output = await submitChatWithCompactionFallback(text, streamRequestId, clientRequestId);
+    if (output?.ragTrace) {
+      applyRagTraceToDebug(output.ragTrace);
+    }
 
     state.ragSearching = false;
     renderStatusSummary();

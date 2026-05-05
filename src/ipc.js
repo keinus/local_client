@@ -91,6 +91,17 @@ function asStringArray(input, key, maxItems = 64, maxLen = 256) {
     .map((v) => v.slice(0, maxLen));
 }
 
+function decodeRagTraceHeader(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 function redactConfigSecrets(config) {
   const cloned = JSON.parse(JSON.stringify(config || {}));
   if (cloned.upstream && Object.prototype.hasOwnProperty.call(cloned.upstream, 'token')) {
@@ -471,11 +482,13 @@ function registerIpc({
         body: JSON.stringify(requestBody),
         signal: controller.signal
       });
+      const ragTrace = decodeRagTraceHeader(resp.headers.get('x-rag-trace'));
 
       if (!requestBody.stream) {
         return {
           status: resp.status,
-          body: await resp.json()
+          body: await resp.json(),
+          ragTrace
         };
       }
 
@@ -489,8 +502,12 @@ function registerIpc({
         }
         return {
           status: resp.status,
-          body: parsed
+          body: parsed,
+          ragTrace
         };
+      }
+      if (streamRequestId && ragTrace) {
+        event.sender.send('provider:chat-stream', { streamRequestId, ragTrace });
       }
 
       const reader = resp.body.getReader();
@@ -564,7 +581,7 @@ function registerIpc({
       if (streamRequestId && !doneSent) {
         event.sender.send('provider:chat-stream', { streamRequestId, done: true });
       }
-      return { status: resp.status, sse };
+      return { status: resp.status, sse, ragTrace };
     } catch (err) {
       if (controller.signal.aborted || err?.name === 'AbortError') {
         if (streamRequestId) {

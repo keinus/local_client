@@ -3,6 +3,7 @@ const {
   initWiki,
   addRawSource,
   createWikiDoc,
+  updateWikiDoc,
   retryVectorSyncQueue,
   rebuildVectorIndex,
   getWikiDoc,
@@ -31,9 +32,18 @@ async function main() {
     bodyMarkdown: '# Vector Source\n\nWiki pages are vector indexed; raw sources are not default KB vectors.',
     tags: ['vector']
   });
+  updateWikiDoc(dataRoot, wiki.path, {
+    bodyMarkdown: '# Vector Source\n\nWiki pages are vector indexed after edits; raw sources are not default KB vectors.',
+    summary: 'Wiki pages are vector indexed after edits.'
+  });
+  updateWikiDoc(dataRoot, wiki.path, {
+    bodyMarkdown: '# Vector Source\n\nWiki pages are vector indexed after repeated edits; raw sources are not default KB vectors.',
+    summary: 'Wiki pages are vector indexed after repeated edits.'
+  });
 
   let stats = wikiStats(dataRoot);
   assert(Number(stats.vectorPending || 0) > 0, 'wiki writes should enqueue vector sync');
+  assert(Number(stats.vectorPending || 0) === 1, 'wiki vector queue should coalesce repeated writes per doc');
 
   const retry = await retryVectorSyncQueue(dataRoot, { limit: 100 });
   assert(retry.ok, `vector retry failed: ${JSON.stringify(retry.errors || [])}`);

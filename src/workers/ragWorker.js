@@ -1,23 +1,32 @@
 const { parentPort, workerData } = require('node:worker_threads');
 const { initWiki, searchWikiDocs } = require('../wikiStore');
-const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = require('../contextAssembler');
+const { buildContextPackage, injectAfterFirstSystem } = require('../contextAssembler');
+const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');
 const { normalizeError } = require('../errors');
+
+function clampInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
 
 function wikiDocToDocHit(row, index) {
   const body = String(row?.body_markdown || row?.body_text || row?.summary || '').trim();
   const path = String(row?.path || '').trim();
+  const summary = String(row?.summary || '').trim();
   const score = Number(row?.search_score || Math.max(1, 100 - index));
   return {
     source_uri: path ? `wiki:${path}` : 'wiki',
     title: String(row?.title || path || 'Wiki').trim(),
     section_path: path,
-    excerpt: String(row?.summary || '').trim(),
+    excerpt: summary,
     text: body,
     raw_body_text: body,
     retrieval_text: body,
     matched_child_id: path,
     matched_child_text: body,
-    matched_child_excerpt: String(row?.summary || body.slice(0, 700)).trim(),
+    matched_child_excerpt: '',
+    preserve_line_breaks: true,
     score,
     rerank_score: score,
     dense_rank: null,
@@ -29,6 +38,37 @@ function wikiDocToDocHit(row, index) {
   };
 }
 
+function estimateCompactedHitOverhead(hit, index) {
+  const ref = `[D${index + 1}] `;
+  const meta = [
+    `source=${hit.source_uri || ''}`,
+    `title=${hit.title || '-'}`,
+    hit.section_path ? `section=${hit.section_path}` : '',
+    hit.matched_child_id ? `child=${hit.matched_child_id}` : '',
+    hit.start_line && hit.end_line ? `lines=${hit.start_line}-${hit.end_line}` : '',
+    'pack=compacted',
+    hit.retrieval_rationale ? `why=${hit.retrieval_rationale}` : ''
+  ].filter(Boolean).join(' ');
+  return ref.length + meta.length + 8;
+}
+
+function estimateBalancedCompactionTarget(hits, budgets, compactionSettings) {
+  const rows = Array.isArray(hits) ? hits : [];
+  if (rows.length === 0) return compactionSettings.targetChars;
+  const contextTotal = Math.max(0, Number(budgets.contextMaxCharsTotal || 24000));
+  const contextDocs = Math.max(0, Number(budgets.contextDocsMaxChars || 14000));
+  const introReserve = 96;
+  const usableBudget = Math.max(0, Math.min(contextDocs, contextTotal - introReserve));
+  const overhead = rows.reduce((sum, hit, index) => sum + estimateCompactedHitOverhead(hit, index), 0);
+  const evenTarget = Math.floor(Math.max(0, usableBudget - overhead) / rows.length);
+  return clampInt(
+    evenTarget,
+    compactionSettings.targetChars,
+    600,
+    Math.min(3000, compactionSettings.targetChars)
+  );
+}
+
 async function main() {
   const payload = workerData && typeof workerData === 'object' ? workerData : {};
   const dataRoot = String(payload.dataRoot || '');
@@ -38,6 +78,11 @@ async function main() {
   const budgets = payload.budgets && typeof payload.budgets === 'object' ? payload.budgets : {};
   const ragConfig = payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {};
   const wikiConfig = payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {};
+  const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};
+  const normalizedBudgets = {
+    contextMaxCharsTotal: Number(budgets.contextMaxCharsTotal || 24000),
+    contextDocsMaxChars: Number(budgets.contextDocsMaxChars || 14000)
+  };
 
   initWiki(dataRoot, { wiki: wikiConfig });
   const wikiRows = queryForRetrieval
@@ -49,24 +94,92 @@ async function main() {
       }, { wiki: wikiConfig })
     : [];
   const docHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
-  const selectedHits = selectContextHits({
+  const traceBase = {
+    requestedTopK: safeDocTopK,
+    retrievedCount: docHits.length
+  };
+  let contextPackage = buildContextPackage({
     docHits,
-    ragConfig
+    budgets: normalizedBudgets,
+    ragConfig,
+    trace: traceBase
   });
-  const contextMessage = buildContextMessage({
-    docHits: selectedHits.docHits,
-    budgets: {
-      contextMaxCharsTotal: Number(budgets.contextMaxCharsTotal || 24000),
-      contextDocsMaxChars: Number(budgets.contextDocsMaxChars || 14000)
-    },
-    ragConfig
-  });
-  const injected = injectAfterFirstSystem(messages, contextMessage);
+  const compactionSettings = normalizeCompactionSettings(ragConfig);
+  const shouldCompact =
+    compactionSettings.enabled &&
+    contextPackage.selectedHits.length > 0 &&
+    (Number(contextPackage.trace.omitted_count || 0) > 0 || Number(contextPackage.trace.clipped_count || 0) > 0);
+
+  if (shouldCompact) {
+    const balancedTargetChars = estimateBalancedCompactionTarget(
+      contextPackage.selectedHits,
+      normalizedBudgets,
+      compactionSettings
+    );
+    const compactedHits = await compactHitsForContext(contextPackage.selectedHits, {
+      query: queryForRetrieval,
+      ragConfig,
+      upstreamConfig,
+      targetChars: balancedTargetChars,
+      compactAll: true
+    });
+    const compactedPackage = buildContextPackage({
+      docHits: compactedHits,
+      budgets: normalizedBudgets,
+      ragConfig,
+      trace: traceBase
+    });
+    const initialIncluded = Number(contextPackage.trace.included_count || 0);
+    const compactedIncluded = Number(compactedPackage.trace.included_count || 0);
+    const compactedCount = Number(compactedPackage.trace.compacted_count || 0);
+    if (compactedCount > 0) {
+      contextPackage = {
+        ...compactedPackage,
+        trace: {
+          ...compactedPackage.trace,
+          compaction_attempted: true,
+          compaction_strategy: 'balanced_all',
+          balanced_compaction: true,
+          compaction_target_chars: balancedTargetChars,
+          compaction_candidate_count: contextPackage.selectedHits.length,
+          compaction_compacted_hit_count: compactedHits.filter((hit) => hit.context_compacted === true).length,
+          compaction_reduced_included_count: compactedIncluded < initialIncluded
+        }
+      };
+    } else {
+      contextPackage = {
+        ...contextPackage,
+        trace: {
+          ...contextPackage.trace,
+          compaction_attempted: true,
+          compaction_discarded: true,
+          compaction_strategy: 'balanced_all',
+          balanced_compaction: true,
+          compaction_target_chars: balancedTargetChars,
+          compaction_candidate_count: contextPackage.selectedHits.length,
+          compaction_compacted_hit_count: compactedHits.filter((hit) => hit.context_compacted === true).length
+        }
+      };
+    }
+  } else {
+    contextPackage = {
+      ...contextPackage,
+      trace: {
+        ...contextPackage.trace,
+        compaction_attempted: false,
+        compaction_candidate_count: 0
+      }
+    };
+  }
+
+  const injected = injectAfterFirstSystem(messages, contextPackage.message);
   parentPort?.postMessage({
     type: 'result',
     result: {
-      docHits: selectedHits.docHits,
-      messages: injected
+      docHits: contextPackage.packedHits,
+      retrievedDocHits: docHits,
+      messages: injected,
+      ragTrace: contextPackage.trace
     }
   });
 }

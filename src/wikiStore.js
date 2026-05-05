@@ -524,8 +524,50 @@ CREATE INDEX IF NOT EXISTS idx_wiki_folders_layer_path ON wiki_folders(layer, pa
 `;
 }
 
+function dedupeVectorSyncQueue(db) {
+  const duplicates = db.prepare(
+    `SELECT doc_id
+     FROM vector_sync_queue
+     GROUP BY doc_id
+     HAVING COUNT(*) > 1`
+  ).all();
+  if (!duplicates.length) return;
+
+  const selectRows = db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id = ? ORDER BY created_at ASC, updated_at ASC');
+  const deleteRows = db.prepare('DELETE FROM vector_sync_queue WHERE doc_id = ?');
+  const insertRow = db.prepare(
+    `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
+     VALUES (@id, @doc_id, @op, @attempts, @last_error, @created_at, @updated_at)`
+  );
+
+  for (const item of duplicates) {
+    const rows = selectRows.all(item.doc_id);
+    if (!rows.length) continue;
+    const createdAt = rows.reduce((min, row) => String(row.created_at || '') < min ? String(row.created_at || '') : min, String(rows[0].created_at || isoNow()));
+    const updatedAt = rows.reduce((max, row) => String(row.updated_at || '') > max ? String(row.updated_at || '') : max, String(rows[0].updated_at || isoNow()));
+    const lastErrorRow = [...rows].reverse().find((row) => String(row.last_error || '').trim());
+    deleteRows.run(item.doc_id);
+    insertRow.run({
+      id: randomId('vsq'),
+      doc_id: item.doc_id,
+      op: rows.some((row) => row.op === 'delete') ? 'delete' : 'upsert',
+      attempts: Math.max(0, ...rows.map((row) => Number(row.attempts || 0))),
+      last_error: String(lastErrorRow?.last_error || '').slice(0, 1000),
+      created_at: createdAt || isoNow(),
+      updated_at: updatedAt || isoNow()
+    });
+  }
+}
+
+function ensureVectorSyncQueueIndexes(db) {
+  dedupeVectorSyncQueue(db);
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_vector_sync_queue_doc_id ON vector_sync_queue(doc_id)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_updated ON vector_sync_queue(updated_at)');
+}
+
 function initSchema(db) {
   db.exec(createSchemaSql());
+  ensureVectorSyncQueueIndexes(db);
   db.exec('DROP TABLE IF EXISTS wiki_draft_changes; DROP TABLE IF EXISTS wiki_draft_sets; DROP TABLE IF EXISTS wiki_lint_findings;');
   ensureWikiDocColumn(db, 'category', "TEXT NOT NULL DEFAULT ''");
   ensureWikiDocColumn(db, 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
@@ -639,17 +681,30 @@ function appendEvent(db, eventType, docId, message, meta = {}) {
 }
 
 function queueVectorSync(db, docId, op) {
+  const cleanDocId = String(docId || '').trim();
+  if (!cleanDocId) return null;
+  const cleanOp = op === 'delete' ? 'delete' : 'upsert';
   const now = isoNow();
   db.prepare(
     `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
      VALUES (@id, @doc_id, @op, 0, '', @created_at, @updated_at)`
+    + ` ON CONFLICT(doc_id) DO UPDATE SET
+        op = CASE
+          WHEN excluded.op = 'delete' THEN 'delete'
+          WHEN vector_sync_queue.op = 'delete' THEN 'delete'
+          ELSE 'upsert'
+        END,
+        attempts = 0,
+        last_error = '',
+        updated_at = excluded.updated_at`
   ).run({
     id: randomId('vsq'),
-    doc_id: docId,
-    op,
+    doc_id: cleanDocId,
+    op: cleanOp,
     created_at: now,
     updated_at: now
   });
+  return cleanDocId;
 }
 
 function rebuildLinks(db, doc) {
@@ -1129,7 +1184,8 @@ function createWikiFolder(dataRoot, input = {}, config = {}) {
 }
 
 function renameWikiFolder(dataRoot, input = {}, config = {}) {
-  return withDb(dataRoot, config, (db) => {
+  const cfg = normalizeConfig(config);
+  const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const oldPath = normalizeFolderPath(input.path || input.oldPath, input.layer || 'wiki');
       const newPath = normalizeFolderPath(input.newPath || input.path, folderLayerFromPath(oldPath));
@@ -1163,6 +1219,8 @@ function renameWikiFolder(dataRoot, input = {}, config = {}) {
     });
     return tx();
   });
+  scheduleVectorSyncDrain(dataRoot, { limit: 100 }, cfg);
+  return out;
 }
 
 function deleteWikiFolder(dataRoot, input = {}, config = {}) {
@@ -1279,8 +1337,104 @@ function appendLog(db, eventType, title, bullets = []) {
   }, { changeSummary: `append log ${eventType}` });
 }
 
+const vectorDrainStates = new Map();
+
+function vectorDrainKey(dataRoot, config = {}) {
+  return wikiDbPath(dataRoot, config);
+}
+
+function clampVectorSyncLimit(value, fallback = 100) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(1, Math.min(1000, Math.floor(n)));
+}
+
+function pendingVectorSyncCount(db) {
+  try {
+    return Number(db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue').get().n || 0);
+  } catch {
+    return 0;
+  }
+}
+
+function scheduleVectorSyncDrain(dataRoot, input = {}, config = {}) {
+  const cfg = normalizeConfig(config);
+  if (cfg.vectorSyncMode !== 'after_commit') return { scheduled: false, reason: 'vector_sync_disabled' };
+  const key = vectorDrainKey(dataRoot, cfg);
+  const state = vectorDrainStates.get(key) || {
+    running: false,
+    timer: null,
+    pending: false,
+    limit: 0,
+    preferDocId: ''
+  };
+  state.pending = true;
+  state.limit = Math.max(state.limit || 0, clampVectorSyncLimit(input.limit, 100));
+  state.preferDocId = String(input.preferDocId || input.docId || state.preferDocId || '').trim();
+  vectorDrainStates.set(key, state);
+
+  if (state.running || state.timer) {
+    return { scheduled: true, running: state.running };
+  }
+
+  const delayMs = Math.max(0, Math.min(60000, Number(input.delayMs || 0) || 0));
+  state.timer = setTimeout(() => {
+    state.timer = null;
+    runScheduledVectorSyncDrain(key, dataRoot, cfg).catch(() => {});
+  }, delayMs);
+  if (typeof state.timer.unref === 'function') state.timer.unref();
+  return { scheduled: true, running: false };
+}
+
+async function runScheduledVectorSyncDrain(key, dataRoot, config = {}) {
+  const state = vectorDrainStates.get(key);
+  if (!state || state.running) return;
+  state.running = true;
+  try {
+    const limit = clampVectorSyncLimit(state.limit, 100);
+    const preferDocId = state.preferDocId;
+    state.pending = false;
+    state.limit = 0;
+    state.preferDocId = '';
+    const result = await retryVectorSyncQueue(dataRoot, { limit, preferDocId }, config);
+    const touched = Number(result.processed || 0) + Number(result.failed || 0);
+    if (result.ok && touched >= limit) {
+      state.pending = true;
+      state.limit = limit;
+    }
+  } finally {
+    state.running = false;
+    if (state.pending && !state.timer) {
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        runScheduledVectorSyncDrain(key, dataRoot, config).catch(() => {});
+      }, 50);
+      if (typeof state.timer.unref === 'function') state.timer.unref();
+    }
+  }
+}
+
+function scheduleVectorSyncAfterWrite(dataRoot, config = {}, rowOrResult = {}) {
+  const docId = String(rowOrResult?.id || rowOrResult?.doc_id || '').trim();
+  return scheduleVectorSyncDrain(dataRoot, { limit: 100, preferDocId: docId }, config);
+}
+
+const vectorRetryLocks = new Map();
+
+function withVectorRetryLock(dataRoot, config, fn) {
+  const key = vectorDrainKey(dataRoot, config);
+  const previous = vectorRetryLocks.get(key) || Promise.resolve();
+  const next = previous.catch(() => {}).then(fn);
+  const stored = next.finally(() => {
+    if (vectorRetryLocks.get(key) === stored) vectorRetryLocks.delete(key);
+  });
+  vectorRetryLocks.set(key, stored);
+  return next;
+}
+
 function initWiki(dataRoot, config = {}) {
   const db = openWikiDb(dataRoot, config);
+  let out;
   try {
     initSchema(db);
     const now = isoNow();
@@ -1301,14 +1455,19 @@ function initWiki(dataRoot, config = {}) {
       body_markdown: `# Log\n\n## [${now.slice(0, 10)}] init | LLM Wiki\n\n- Initialized SQLite LLM Wiki.\n`
     });
     rebuildIndexDoc(db);
-    return {
+    out = {
       ok: true,
       databaseFile: wikiDbPath(dataRoot, config),
-      docs: db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n
+      docs: db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n,
+      vectorPending: pendingVectorSyncCount(db)
     };
   } finally {
     db.close();
   }
+  if (Number(out.vectorPending || 0) > 0) {
+    scheduleVectorSyncDrain(dataRoot, { limit: 100, delayMs: 25 }, config);
+  }
+  return out;
 }
 
 function withDb(dataRoot, config, fn) {
@@ -1328,7 +1487,7 @@ function createWikiDoc(dataRoot, input, config = {}) {
   if (layer !== 'raw' && body.length > maxWikiPageChars(cfg)) {
     return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: body }) };
   }
-  return withDb(dataRoot, config, (db) => {
+  const out = withDb(dataRoot, config, (db) => {
     const tx = db.transaction(() => {
       const row = insertDocRow(db, input);
       rebuildIndexDoc(db);
@@ -1336,11 +1495,13 @@ function createWikiDoc(dataRoot, input, config = {}) {
     });
     return tx();
   });
+  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  return out;
 }
 
 function updateWikiDoc(dataRoot, id, patch, config = {}) {
   const cfg = normalizeConfig(config);
-  return withDb(dataRoot, config, (db) => {
+  const out = withDb(dataRoot, config, (db) => {
     const existing = getDocById(db, id);
     if (!existing) throw new Error(`wiki_doc_not_found:${id}`);
     if (existing.layer === 'raw') throw new Error(`raw_source_immutable:${existing.path}`);
@@ -1359,10 +1520,13 @@ function updateWikiDoc(dataRoot, id, patch, config = {}) {
     });
     return tx();
   });
+  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  return out;
 }
 
 function moveWikiDoc(dataRoot, id, input = {}, config = {}) {
-  return withDb(dataRoot, config, (db) => {
+  const cfg = normalizeConfig(config);
+  const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const row = moveDocRow(db, id, input);
       rebuildIndexDoc(db);
@@ -1370,6 +1534,8 @@ function moveWikiDoc(dataRoot, id, input = {}, config = {}) {
     });
     return tx();
   });
+  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  return out;
 }
 
 function reorderWikiDocs(dataRoot, input = {}, config = {}) {
@@ -1410,7 +1576,8 @@ function reorderWikiDocs(dataRoot, input = {}, config = {}) {
 }
 
 function deleteWikiDoc(dataRoot, id, config = {}) {
-  return withDb(dataRoot, config, (db) => {
+  const cfg = normalizeConfig(config);
+  const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const out = deleteDocRow(db, id, true);
       rebuildIndexDoc(db);
@@ -1418,6 +1585,8 @@ function deleteWikiDoc(dataRoot, id, config = {}) {
     });
     return tx();
   });
+  scheduleVectorSyncDrain(dataRoot, { limit: 100, preferDocId: out?.id }, cfg);
+  return out;
 }
 
 function rowToDoc(row) {
@@ -1569,7 +1738,7 @@ function replaceRawSource(dataRoot, input = {}, config = {}) {
   if (nextBody.length > Number(cfg.maxRawSourceChars || DEFAULT_WIKI_CONFIG.maxRawSourceChars)) {
     return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: nextBody }) };
   }
-  return withDb(dataRoot, config, (db) => {
+  const out = withDb(dataRoot, config, (db) => {
     const tx = db.transaction(() => {
       const sourcePath = String(input.path || '').trim();
       if (!sourcePath) throw new Error('source_path_required');
@@ -1609,6 +1778,8 @@ function replaceRawSource(dataRoot, input = {}, config = {}) {
     });
     return tx();
   });
+  scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  return out;
 }
 
 function simpleDiff(oldText, newText) {
@@ -2679,13 +2850,41 @@ function searchWikiDocsBm25Detailed(dataRoot, input = {}, config = {}) {
   return withDb(dataRoot, config, (db) => searchWikiDocsInDbDetailed(db, input));
 }
 
+function wikiSearchLayerPredicate(input = {}) {
+  const includeRaw = input.includeRaw === true;
+  const includeSystem = input.includeSystem === true;
+  if (includeRaw && includeSystem) return '';
+  if (includeRaw) return "AND d.layer IN ('wiki', 'raw')";
+  if (includeSystem) return "AND d.layer <> 'raw'";
+  return "AND d.layer = 'wiki'";
+}
+
+function bm25ScoreToRelevance(score) {
+  const n = Number(score);
+  if (!Number.isFinite(n)) return 0;
+  const clamped = Math.max(-60, Math.min(60, n));
+  return 1 / (1 + Math.exp(clamped));
+}
+
+function semanticDistanceToRelevance(distance) {
+  const n = Number(distance);
+  if (!Number.isFinite(n)) return 0;
+  return 1 / (1 + Math.max(0, n));
+}
+
+function combineRelevanceScores(current, next) {
+  const a = Math.max(0, Math.min(1, Number(current || 0)));
+  const b = Math.max(0, Math.min(1, Number(next || 0)));
+  return 1 - ((1 - a) * (1 - b));
+}
+
 async function searchWikiDocs(dataRoot, input = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const query = String(input.query || '').trim();
   const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || cfg.bm25Limit || 20)));
   const includeRaw = input.includeRaw === true;
   const includeSystem = input.includeSystem === true;
-  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit }, cfg);
+  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit, includeRaw, includeSystem }, cfg);
   const bm25Rows = bm25Detailed.rows;
   const merged = new Map();
   const addScore = (doc, score, source) => {
@@ -2694,21 +2893,20 @@ async function searchWikiDocs(dataRoot, input = {}, config = {}) {
     if (doc.layer !== 'wiki' && doc.layer !== 'raw' && !includeSystem) return;
     const key = doc.id;
     const existing = merged.get(key) || { ...doc, search_score: 0, search_sources: [] };
-    existing.search_score += score;
+    existing.search_score = combineRelevanceScores(existing.search_score, score);
     if (!existing.search_sources.includes(source)) existing.search_sources.push(source);
     merged.set(key, existing);
   };
-  bm25Rows.forEach((doc, index) => {
-    const layerBonus = doc.layer === 'wiki' ? 4 : doc.layer === 'system' ? 2 : 0;
+  bm25Rows.forEach((doc) => {
     const source = doc.search_match_type === 'trigram' ? 'trigram' : 'bm25';
-    addScore(doc, (limit - index) * 2 + layerBonus, source);
+    addScore(doc, bm25ScoreToRelevance(doc.score), source);
   });
 
   const semanticDebug = [];
   if (query && cfg.semanticSearchEnabled !== false && input.semantic !== false) {
     try {
       const semanticRows = await searchWikiVectorDocs(dataRoot, query, {
-        limit: Math.max(1, Math.min(100, Number(input.semanticLimit || cfg.semanticLimit || limit)))
+        limit: Math.max(1, Math.min(100, Number(input.semanticLimit || cfg.semanticLimit || limit) * 3))
       });
       semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => ({
         rank: index + 1,
@@ -2717,12 +2915,14 @@ async function searchWikiDocs(dataRoot, input = {}, config = {}) {
         score: Number(row.score || row.distance || 0)
       })));
       const docs = withDb(dataRoot, cfg, (db) => semanticRows
-        .map((row) => row.doc_id ? getDocById(db, row.doc_id) : getDocByPath(db, row.path))
-        .filter((row) => row && row.status === 'active')
-        .map(rowToDoc));
-      docs.forEach((doc, index) => {
-        const layerBonus = doc.layer === 'wiki' ? 4 : doc.layer === 'system' ? 2 : 0;
-        addScore(doc, (semanticRows.length - index) * 1.5 + layerBonus, 'semantic');
+        .map((semanticRow) => ({
+          semanticRow,
+          doc: semanticRow.doc_id ? getDocById(db, semanticRow.doc_id) : getDocByPath(db, semanticRow.path)
+        }))
+        .filter((row) => row.doc && row.doc.status === 'active')
+        .map((row) => ({ ...row, doc: rowToDoc(row.doc) })));
+      docs.forEach(({ doc, semanticRow }) => {
+        addScore(doc, semanticDistanceToRelevance(semanticRow.score ?? semanticRow.distance), 'semantic');
       });
     } catch (err) {
       semanticDebug.push({ error: err.message });
@@ -2764,6 +2964,7 @@ function searchWikiDocsInDbDetailed(db, input = {}) {
   if (!query || !search.bm25Query) {
     return { rows: [], debug: { ...search, bm25Hits: [], trigramHits: [] } };
   }
+  const layerPredicate = wikiSearchLayerPredicate(input);
 
   const seen = new Set();
   const rows = [];
@@ -2781,7 +2982,7 @@ function searchWikiDocsInDbDetailed(db, input = {}) {
     `SELECT d.*, bm25(wiki_docs_fts) AS score
      FROM wiki_docs_fts
      JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
-     WHERE wiki_docs_fts MATCH @query AND d.status = 'active'
+     WHERE wiki_docs_fts MATCH @query AND d.status = 'active' ${layerPredicate}
      ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
      LIMIT @limit`
   ).all({ query: search.bm25Query, limit });
@@ -2793,7 +2994,7 @@ function searchWikiDocsInDbDetailed(db, input = {}) {
       `SELECT d.*, bm25(wiki_docs_trigram_fts) AS score
        FROM wiki_docs_trigram_fts
        JOIN wiki_docs d ON d.id = wiki_docs_trigram_fts.doc_id
-       WHERE wiki_docs_trigram_fts MATCH @query AND d.status = 'active'
+       WHERE wiki_docs_trigram_fts MATCH @query AND d.status = 'active' ${layerPredicate}
        ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
        LIMIT @limit`
     ).all({ query: search.trigramQuery, limit });
@@ -3013,23 +3214,35 @@ function exportMarkdown(dataRoot, input = {}, config = {}) {
 
 async function retryVectorSyncQueue(dataRoot, input = {}, config = {}) {
   const cfg = normalizeConfig(config);
+  return withVectorRetryLock(dataRoot, cfg, () => retryVectorSyncQueueUnlocked(dataRoot, input, cfg));
+}
+
+async function retryVectorSyncQueueUnlocked(dataRoot, input = {}, config = {}) {
+  const cfg = normalizeConfig(config);
   const limit = Math.max(1, Math.min(1000, Number(input.limit || 1000)));
+  const preferDocId = String(input.preferDocId || input.docId || '').trim();
   const db = openWikiDb(dataRoot, cfg);
   try {
     initSchema(db);
-    const rows = db.prepare('SELECT * FROM vector_sync_queue ORDER BY created_at LIMIT ?').all(limit);
+    const preferredRows = preferDocId
+      ? db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id = ? LIMIT 1').all(preferDocId)
+      : [];
+    const rows = [
+      ...preferredRows,
+      ...db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id != ? ORDER BY created_at LIMIT ?')
+        .all(preferDocId, Math.max(0, limit - preferredRows.length))
+    ].slice(0, limit);
     const processed = [];
     const failed = [];
     for (const row of rows) {
       try {
-        if (row.op === 'delete') {
-          await deleteWikiVectorDoc(dataRoot, row.doc_id);
-          db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-          processed.push(row.id);
-          continue;
-        }
         const doc = getDocById(db, row.doc_id);
-        if (!doc || doc.status !== 'active') {
+        if (!doc || doc.status !== 'active' || doc.layer !== 'wiki') {
+          await deleteWikiVectorDoc(dataRoot, row.doc_id);
+          if (doc) {
+            db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
+              .run(isoNow(), doc.id);
+          }
           db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
           processed.push(row.id);
           continue;
@@ -3072,14 +3285,17 @@ async function retryVectorSyncQueue(dataRoot, input = {}, config = {}) {
 }
 
 async function rebuildVectorIndex(dataRoot, input = {}, config = {}) {
-  const queued = withDb(dataRoot, config, (db) => {
-    const docs = db.prepare("SELECT id FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").all();
-    db.prepare('DELETE FROM vector_sync_queue').run();
-    for (const doc of docs) queueVectorSync(db, doc.id, 'upsert');
-    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END WHERE status = 'active'").run();
-    return docs.length;
+  const cfg = normalizeConfig(config);
+  return withVectorRetryLock(dataRoot, cfg, async () => {
+    const queued = withDb(dataRoot, cfg, (db) => {
+      const docs = db.prepare("SELECT id FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").all();
+      db.prepare('DELETE FROM vector_sync_queue').run();
+      for (const doc of docs) queueVectorSync(db, doc.id, 'upsert');
+      db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END WHERE status = 'active'").run();
+      return docs.length;
+    });
+    return retryVectorSyncQueueUnlocked(dataRoot, { limit: queued }, cfg);
   });
-  return retryVectorSyncQueue(dataRoot, { limit: queued }, config);
 }
 
 function wikiStats(dataRoot, config = {}) {

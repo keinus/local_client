@@ -125,6 +125,9 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.docTopKDefault, 'rag.docTopKDefault');
   assertPositiveNumber(config.rag.finalContextChunkCount, 'rag.finalContextChunkCount');
   assertPositiveNumber(config.rag.sourceDiversityCap, 'rag.sourceDiversityCap');
+  assertPositiveNumber(config.rag.contextCompactionTargetChars, 'rag.contextCompactionTargetChars');
+  assertPositiveNumber(config.rag.contextCompactionMaxDocs, 'rag.contextCompactionMaxDocs');
+  assertPositiveNumber(config.rag.contextCompactionTimeoutMs, 'rag.contextCompactionTimeoutMs');
   assertPositiveNumber(config.rag.agenticAnalysisMaxSteps, 'rag.agenticAnalysisMaxSteps');
   assertPositiveNumber(config.rag.agenticAnalysisMaxSources, 'rag.agenticAnalysisMaxSources');
   assertPositiveNumber(config.rag.agenticAnalysisParallelReads, 'rag.agenticAnalysisParallelReads');

@@ -35,6 +35,11 @@ function defaultRagSettings() {
     finalContextChunkCount: 12,
     reversePacking: true,
     sourceDiversityCap: 2,
+    contextCompactionEnabled: true,
+    contextCompactionUseLlm: true,
+    contextCompactionTargetChars: 1800,
+    contextCompactionMaxDocs: 12,
+    contextCompactionTimeoutMs: 20000,
     agenticAnalysisEnabled: true,
     agenticAnalysisMode: 'manual_only',
     agenticAnalysisModel: '',
@@ -63,6 +68,21 @@ function normalizeRagSettings(raw = {}) {
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
     reversePacking: clampBool(merged.reversePacking, defaults.reversePacking),
     sourceDiversityCap: clampInt(merged.sourceDiversityCap, defaults.sourceDiversityCap, 1, 20),
+    contextCompactionEnabled: clampBool(merged.contextCompactionEnabled, defaults.contextCompactionEnabled),
+    contextCompactionUseLlm: clampBool(merged.contextCompactionUseLlm, defaults.contextCompactionUseLlm),
+    contextCompactionTargetChars: clampInt(
+      merged.contextCompactionTargetChars,
+      defaults.contextCompactionTargetChars,
+      600,
+      8000
+    ),
+    contextCompactionMaxDocs: clampInt(merged.contextCompactionMaxDocs, defaults.contextCompactionMaxDocs, 1, 20),
+    contextCompactionTimeoutMs: clampInt(
+      merged.contextCompactionTimeoutMs,
+      defaults.contextCompactionTimeoutMs,
+      1000,
+      120000
+    ),
     agenticAnalysisEnabled: clampBool(merged.agenticAnalysisEnabled, defaults.agenticAnalysisEnabled),
     agenticAnalysisMode: clampString(merged.agenticAnalysisMode, defaults.agenticAnalysisMode),
     agenticAnalysisModel: clampString(merged.agenticAnalysisModel, defaults.agenticAnalysisModel),

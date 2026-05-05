@@ -30,8 +30,8 @@ async function main() {
     type: 'concept',
     path: 'wiki/concepts/wiki-rag-worker.md',
     title: 'Wiki RAG Worker',
-    summary: 'Workspace retrieval reads approved Wiki pages.',
-    bodyMarkdown: '# Wiki RAG Worker\n\nWorkspace retrieval reads approved Wiki pages.',
+    summary: 'Short retrieval summary.',
+    bodyMarkdown: '# Wiki RAG Worker\n\nWorkspace retrieval reads approved Wiki pages.\n\nFull body evidence marker: approved wiki page contents reach the LLM.',
     tags: ['wiki', 'rag']
   });
   createWikiDoc(dataRoot, {
@@ -78,8 +78,12 @@ async function main() {
     'worker should not use raw sources as default retrieval hits'
   );
   assert(
-    JSON.stringify(result.messages || []).includes('Workspace retrieval reads approved Wiki pages'),
-    'worker should inject wiki context into messages'
+    JSON.stringify(result.messages || []).includes('Full body evidence marker: approved wiki page contents reach the LLM.'),
+    'worker should inject full wiki body content into messages'
+  );
+  assert(
+    JSON.stringify(result.messages || []).includes('Matched chunk:\\n# Wiki RAG Worker'),
+    'worker should preserve wiki markdown body in injected context'
   );
 
   const stixResult = await runWorker({

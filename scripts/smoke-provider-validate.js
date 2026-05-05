@@ -87,7 +87,9 @@ function runForwardSuite() {
   );
   assert(withRag.messages.length === 3, 'rag message should be injected');
   assert(withRag.messages[1].role === 'system', 'context must be inserted after first system');
-  assert(String(withRag.messages[1].content).includes('[CONTEXT]'), 'context section missing');
+  assert(String(withRag.messages[1].content).includes('[REFERENCE NOTES]'), 'reference notes section missing');
+  assert(!String(withRag.messages[1].content).includes('provided context'), 'context prompt should avoid provided-context phrasing');
+  assert(String(withRag.messages[1].content).includes('must include at least one bracketed source id'), 'context prompt should require citations');
   assert(String(withRag.messages[1].content).includes('[D1]'), 'doc citation missing');
   assert(!String(withRag.messages[1].content).includes('drop-doc'), 'low-score doc hit should be filtered');
 

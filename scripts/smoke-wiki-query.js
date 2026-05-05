@@ -62,8 +62,55 @@ async function main() {
     ].join('\n'),
     tags: ['mitre', 'attack-pattern']
   });
+  addRawSource(dataRoot, {
+    title: 'Layer Filter Target Raw',
+    path: 'raw/layer-filter-target.md',
+    bodyMarkdown: '# Layer Filter Target Raw\n\nlayer filter target target target target target'
+  });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/layer-filter-target-a.md',
+    title: 'Layer Filter Target A',
+    summary: 'Layer filter target wiki page A.',
+    bodyMarkdown: '# Layer Filter Target A\n\nlayer filter target',
+    tags: ['layer-filter']
+  });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/layer-filter-target-b.md',
+    title: 'Layer Filter Target B',
+    summary: 'Layer filter target wiki page B.',
+    bodyMarkdown: '# Layer Filter Target B\n\nlayer filter target',
+    tags: ['layer-filter']
+  });
   const rebuild = await rebuildVectorIndex(dataRoot);
   assert(rebuild.ok, 'vector rebuild should prepare semantic query merge');
+
+  const layerHits = await searchWikiDocs(dataRoot, {
+    query: 'layer filter target',
+    limit: 2,
+    semantic: false,
+    debug: true
+  });
+  assert(layerHits.hits.length === 2, 'wiki search should apply limit after filtering to wiki docs');
+  assert(layerHits.hits.every((row) => row.layer === 'wiki'), 'wiki search should not return raw hits by default');
+  assert(
+    layerHits.hits.some((row) => row.path === 'wiki/concepts/layer-filter-target-a.md') &&
+      layerHits.hits.some((row) => row.path === 'wiki/concepts/layer-filter-target-b.md'),
+    'wiki search should return both wiki matches even when raw sources score highly'
+  );
+  const widerLayerHits = await searchWikiDocs(dataRoot, {
+    query: 'layer filter target',
+    limit: 5,
+    semantic: false
+  });
+  const topWideHit = widerLayerHits.find((row) => row.path === layerHits.hits[0].path);
+  assert(
+    Math.abs(Number(layerHits.hits[0].search_score || 0) - Number(topWideHit?.search_score || 0)) < 0.000001,
+    'BM25 search_score should not depend on requested limit'
+  );
 
   const merged = await searchWikiDocs(dataRoot, { query: 'immutable raw sources', limit: 8 });
   assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('bm25')), 'search should include BM25 hits');

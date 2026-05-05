@@ -1,11 +1,12 @@
 /* eslint-disable no-console */
-const { buildContextMessage } = require('../src/contextAssembler');
+const { buildContextMessage, buildContextPackage } = require('../src/contextAssembler');
+const { compactHitsForContext } = require('../src/contextCompactor');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
 }
 
-function run() {
+async function run() {
   const budgets = {
     contextMaxCharsTotal: 24000,
     contextDocsMaxChars: 14000
@@ -44,7 +45,9 @@ function run() {
 
   assert(out1.role === 'system', 'role must be system');
   assert(out1.content === out2.content, 'context output must be deterministic');
-  assert(out1.content.includes('[CONTEXT]'), 'missing merged context section');
+  assert(out1.content.includes('[REFERENCE NOTES]'), 'missing merged reference notes section');
+  assert(!out1.content.includes('provided context'), 'context prompt should not invite provided-context phrasing');
+  assert(out1.content.includes('must include at least one bracketed source id'), 'context prompt should require citations');
   assert(out1.content.includes('[D1]'), 'missing doc citation id');
   assert(out1.content.includes('source=b.txt'), 'top doc hit should remain');
   assert(!out1.content.includes('source=a.txt'), 'low-score doc hit should be filtered');
@@ -60,12 +63,77 @@ function run() {
     'doc packing order should be matched child -> sibling context -> parent summary'
   );
 
+  const scoreBudgeted = buildContextPackage({
+    docHits: [
+      { source_uri: 'high.txt', title: 'High', text: `high ${'A'.repeat(520)}`, score: 1 },
+      { source_uri: 'mid.txt', title: 'Mid', text: `mid ${'B'.repeat(520)}`, score: 0.9 },
+      { source_uri: 'low.txt', title: 'Low', text: `low ${'C'.repeat(520)}`, score: 0.8 }
+    ],
+    budgets: {
+      contextMaxCharsTotal: 2200,
+      contextDocsMaxChars: 1200
+    },
+    ragConfig: {
+      reversePacking: true,
+      finalContextChunkCount: 12,
+      sourceDiversityCap: 2
+    }
+  });
+  assert(scoreBudgeted.message.content.includes('source=high.txt'), 'highest score hit should survive budget pressure');
+  assert(scoreBudgeted.message.content.includes('source=mid.txt'), 'second score hit should survive budget pressure');
+  assert(!scoreBudgeted.message.content.includes('source=low.txt'), 'lowest score hit should be omitted first');
+  assert(scoreBudgeted.trace.omitted_count === 1, 'budget trace should count omitted low score hit');
+
+  const compacted = buildContextPackage({
+    docHits: [
+      { source_uri: 'compact.txt', title: 'Compact', text: 'body compacted from source', score: 1, context_compacted: true },
+      { source_uri: 'plain.txt', title: 'Plain', text: 'plain body', score: 0.9 }
+    ],
+    budgets,
+    ragConfig: { reversePacking: false }
+  });
+  assert(compacted.trace.compacted_count === 1, 'trace should count compacted context hits');
+  assert(compacted.message.content.includes('pack=compacted'), 'rendered context should mark compacted hit');
+
+  const balancedHits = await compactHitsForContext([
+    { source_uri: 'balanced-high.txt', title: 'Balanced High', text: `high ${'A'.repeat(1200)}`, score: 1 },
+    { source_uri: 'balanced-mid.txt', title: 'Balanced Mid', text: `mid ${'B'.repeat(1200)}`, score: 0.95 },
+    { source_uri: 'balanced-low.txt', title: 'Balanced Low', text: `low ${'C'.repeat(1200)}`, score: 0.9 }
+  ], {
+    query: 'balanced attack context',
+    ragConfig: {
+      contextCompactionUseLlm: false,
+      contextCompactionMaxDocs: 1
+    },
+    targetChars: 600,
+    compactAll: true
+  });
+  assert(balancedHits.every((hit) => hit.context_compacted === true), 'balanced compaction should mark every selected hit compacted');
+  assert(balancedHits.every((hit) => String(hit.text || '').length <= 600), 'balanced compaction should fit every hit target');
+  const balancedBudgeted = buildContextPackage({
+    docHits: balancedHits,
+    budgets: {
+      contextMaxCharsTotal: 2200,
+      contextDocsMaxChars: 1450
+    },
+    ragConfig: {
+      reversePacking: true,
+      finalContextChunkCount: 12,
+      sourceDiversityCap: 2
+    }
+  });
+  assert(balancedBudgeted.message.content.includes('source=balanced-high.txt'), 'balanced compact should keep highest score hit first');
+  assert(balancedBudgeted.message.content.includes('source=balanced-mid.txt'), 'balanced compact should keep second score hit first');
+  assert(!balancedBudgeted.message.content.includes('source=balanced-low.txt'), 'balanced compact should omit lowest score hit first');
+  assert(
+    balancedBudgeted.trace.compacted_count === balancedBudgeted.trace.included_count,
+    'balanced compact should not mix full and compacted included hits'
+  );
+
   console.log(JSON.stringify({ ok: true, content_length: out1.content.length }));
 }
 
-try {
-  run();
-} catch (err) {
+run().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message}`);
   process.exit(1);
-}
+});
