@@ -6,6 +6,12 @@ const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = requi
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const {
+  initWiki,
+  createWikiDoc,
+  updateWikiDoc,
+  getWikiDoc
+} = require('./wikiStore');
 
 function jsonError(res, status, message, code, type = 'invalid_request_error') {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -45,6 +51,14 @@ function parseJsonSafe(text) {
 function writeJson(res, status, payload) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(payload));
+}
+
+function requestPathname(url) {
+  try {
+    return new URL(String(url || '/'), 'http://localrag.local').pathname;
+  } catch {
+    return String(url || '').split('?')[0] || '/';
+  }
 }
 
 function extractAssistantTextFromCompletionPayload(payload) {
@@ -272,6 +286,230 @@ function readBody(req, maxBytes) {
 
     req.on('error', (err) => reject({ status: 500, message: err.message, code: 'internal_error' }));
   });
+}
+
+function isLoopbackAddress(address) {
+  const raw = String(address || '').trim().toLowerCase();
+  const clean = raw.startsWith('::ffff:') ? raw.slice('::ffff:'.length) : raw;
+  return clean === '::1' || clean === '0:0:0:0:0:0:0:1' || clean === 'localhost' || /^127\./.test(clean);
+}
+
+function assertLocalRestRequest(req) {
+  if (req.headers.authorization) {
+    return {
+      ok: false,
+      status: 400,
+      message: 'Authorization header is not supported for local wiki REST APIs',
+      code: 'auth_header_not_supported'
+    };
+  }
+  if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Wiki REST APIs are local-only',
+      code: 'local_only'
+    };
+  }
+  return { ok: true };
+}
+
+const FORBIDDEN_REST_INPUT_KEYS = new Set([
+  'token',
+  'apikey',
+  'api_key',
+  'authorization',
+  'auth',
+  'bearer',
+  'baseurl',
+  'base_url',
+  'headers',
+  'upstream',
+  'model'
+]);
+
+function findForbiddenRestInputKey(value, prefix = '') {
+  if (!value || typeof value !== 'object') return '';
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const found = findForbiddenRestInputKey(value[index], `${prefix}[${index}]`);
+      if (found) return found;
+    }
+    return '';
+  }
+  for (const [key, child] of Object.entries(value)) {
+    const normalized = String(key || '').replace(/[-_\s]/g, '').toLowerCase();
+    const childPath = prefix ? `${prefix}.${key}` : key;
+    if (FORBIDDEN_REST_INPUT_KEYS.has(normalized) || FORBIDDEN_REST_INPUT_KEYS.has(String(key || '').toLowerCase())) {
+      return childPath;
+    }
+    const found = findForbiddenRestInputKey(child, childPath);
+    if (found) return found;
+  }
+  return '';
+}
+
+function validateNoExternalRuntimeInput(body) {
+  const found = findForbiddenRestInputKey(body);
+  if (!found) return { ok: true };
+  return {
+    ok: false,
+    status: 400,
+    message: `Runtime connection values are managed by the app and cannot be supplied in this API: ${found}`,
+    code: 'external_runtime_input_not_allowed'
+  };
+}
+
+function normalizeTagsInput(value) {
+  if (Array.isArray(value)) return value.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 32);
+  if (typeof value === 'string') return value.split(/[,\n]/).map((item) => item.trim()).filter(Boolean).slice(0, 32);
+  return [];
+}
+
+function validateWikiRestDocBody(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, status: 400, message: 'Invalid JSON body', code: 'invalid_json' };
+  }
+  const forbidden = validateNoExternalRuntimeInput(body);
+  if (!forbidden.ok) return forbidden;
+  const mode = String(body.mode || 'upsert').trim().toLowerCase();
+  if (!new Set(['create', 'update', 'upsert', 'skip']).has(mode)) {
+    return { ok: false, status: 400, message: 'mode must be create|update|upsert|skip', code: 'invalid_mode' };
+  }
+  const docPath = String(body.path || '').trim().replaceAll('\\', '/');
+  if (!docPath || !docPath.startsWith('wiki/') || !docPath.endsWith('.md')) {
+    return { ok: false, status: 400, message: 'path must be a wiki/*.md path', code: 'invalid_wiki_path' };
+  }
+  if (docPath.includes('/../') || docPath.includes('/./') || docPath.startsWith('/') || /^[A-Za-z]:/.test(docPath)) {
+    return { ok: false, status: 400, message: 'path contains unsafe segments', code: 'invalid_wiki_path' };
+  }
+  const hasBody = Object.prototype.hasOwnProperty.call(body, 'bodyMarkdown')
+    || Object.prototype.hasOwnProperty.call(body, 'body_markdown')
+    || Object.prototype.hasOwnProperty.call(body, 'markdown');
+  if (!hasBody) {
+    return { ok: false, status: 400, message: 'bodyMarkdown is required', code: 'body_required' };
+  }
+  const docInput = {
+    layer: 'wiki',
+    path: docPath,
+    bodyMarkdown: String(body.bodyMarkdown ?? body.body_markdown ?? body.markdown ?? '')
+  };
+  if (body.type != null) docInput.type = String(body.type || '').trim();
+  if (body.title != null) docInput.title = String(body.title || '').trim();
+  if (body.summary != null) docInput.summary = String(body.summary || '').trim();
+  if (body.category != null) docInput.category = String(body.category || '').trim();
+  if (body.tags != null) docInput.tags = normalizeTagsInput(body.tags);
+  if (body.sourceUri != null || body.source_uri != null) {
+    docInput.sourceUri = String(body.sourceUri || body.source_uri || '').trim();
+  }
+  return {
+    ok: true,
+    mode,
+    docPath,
+    docInput
+  };
+}
+
+function validateWikiRestQueryBody(body, live) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { ok: false, status: 400, message: 'Invalid JSON body', code: 'invalid_json' };
+  }
+  const forbidden = validateNoExternalRuntimeInput(body);
+  if (!forbidden.ok) return forbidden;
+  const query = String(body.query || body.question || '').trim();
+  if (!query) return { ok: false, status: 400, message: 'query is required', code: 'query_required' };
+  if (query.length > 16000) {
+    return { ok: false, status: 400, message: 'query is too long', code: 'query_too_long' };
+  }
+  const topKRaw = body.topK ?? body.top_k ?? body.limit;
+  if (topKRaw != null) {
+    const topK = Number(topKRaw);
+    if (!Number.isInteger(topK) || topK <= 0) {
+      return { ok: false, status: 400, message: 'topK must be a positive integer', code: 'invalid_top_k' };
+    }
+  }
+  const { safeDocTopK } = resolveTopK({ doc_top_k: topKRaw }, live.ragDefaults);
+  return { ok: true, query, topK: safeDocTopK };
+}
+
+function decodeRagTraceHeader(value) {
+  const text = String(value || '').trim();
+  if (!text) return {};
+  try {
+    const parsed = JSON.parse(Buffer.from(text, 'base64').toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function citationPathFromSourceUri(sourceUri, fallback = '') {
+  const text = String(sourceUri || '').trim();
+  if (text.startsWith('wiki:')) return text.slice('wiki:'.length);
+  return String(fallback || text || '').trim();
+}
+
+function citationsFromRagTrace(trace = {}) {
+  const rows = Array.isArray(trace?.included_hits) ? trace.included_hits : [];
+  return rows.map((row, index) => ({
+    citationId: String(row?.citation_id || `D${index + 1}`),
+    path: citationPathFromSourceUri(row?.source_uri, row?.section_path || row?.matched_child_id || ''),
+    sourceUri: String(row?.source_uri || ''),
+    title: String(row?.title || ''),
+    sectionPath: String(row?.section_path || ''),
+    startLine: Number(row?.start_line || 0),
+    endLine: Number(row?.end_line || 0),
+    score: Number(row?.score || 0)
+  })).filter((row) => row.path || row.sourceUri || row.title);
+}
+
+function selfCallHostForProvider(host) {
+  const value = String(host || '').trim();
+  if (value === '::1' || value === '::') return '[::1]';
+  return '127.0.0.1';
+}
+
+async function runInternalWikiQuery({ server, host, providerKey, live, query, topK, signal }) {
+  const address = server.address();
+  const effectivePort = address && typeof address === 'object' ? address.port : live.port;
+  const url = `http://${selfCallHostForProvider(host)}:${effectivePort}/v1/chat/completions`;
+  const body = {
+    model: live.defaultModelId || 'local-mvp-model',
+    messages: [{ role: 'user', content: query }],
+    stream: false,
+    metadata: {
+      thread_id: 'wiki-rest-api',
+      rag: {
+        enabled: true,
+        doc_top_k: topK
+      }
+    }
+  };
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${providerKey}`
+    },
+    body: JSON.stringify(body),
+    signal
+  });
+  const text = await resp.text();
+  const payload = parseJsonSafe(text);
+  if (!resp.ok) {
+    const message = payload?.error?.message || text || `Internal query failed with status ${resp.status}`;
+    const err = new Error(message);
+    err.status = resp.status;
+    err.code = payload?.error?.code || 'internal_query_failed';
+    throw err;
+  }
+  const ragTrace = decodeRagTraceHeader(resp.headers.get('x-rag-trace'));
+  return {
+    payload,
+    answer: extractAssistantTextFromCompletionPayload(payload),
+    ragTrace,
+    citations: citationsFromRagTrace(ragTrace)
+  };
 }
 
 function writeSseHeaders(res) {
@@ -623,6 +861,7 @@ function startProviderServer(options) {
       },
       ragConfig: config?.rag || {},
       wikiConfig: config?.wiki || {},
+      port,
       upstreamConfig: {
         baseUrl: String(config?.upstream?.baseUrl || '').trim(),
         model: String(config?.upstream?.model || '').trim(),
@@ -636,9 +875,10 @@ function startProviderServer(options) {
   const server = http.createServer(async (req, res) => {
     const reqId = requestId();
     const live = getLiveSettings();
+    const pathname = requestPathname(req.url);
     res.setHeader('X-Request-Id', reqId);
 
-    if (req.method === 'GET' && req.url === '/v1/models') {
+    if (req.method === 'GET' && pathname === '/v1/models') {
       const auth = req.headers.authorization || '';
       if (auth !== `Bearer ${providerKey}`) {
         onLog(`req_id=${reqId} auth_failed`);
@@ -669,7 +909,124 @@ function startProviderServer(options) {
       return;
     }
 
-    if (req.method !== 'POST' || req.url !== '/v1/chat/completions') {
+    if (req.method === 'POST' && pathname === '/v1/wiki/docs') {
+      const local = assertLocalRestRequest(req);
+      if (!local.ok) {
+        onLog(`req_id=${reqId} wiki_rest_rejected code=${local.code}`);
+        jsonError(res, local.status, local.message, local.code);
+        return;
+      }
+      let body;
+      try {
+        body = await readBody(req, live.maxBodyBytes);
+      } catch (err) {
+        onLog(`req_id=${reqId} wiki_docs_parse_error code=${err.code || 'internal_error'}`);
+        jsonError(res, err.status || 500, err.message || 'Internal error', err.code || 'internal_error');
+        return;
+      }
+      const validation = validateWikiRestDocBody(body);
+      if (!validation.ok) {
+        onLog(`req_id=${reqId} wiki_docs_validation_error code=${validation.code}`);
+        jsonError(res, validation.status, validation.message, validation.code);
+        return;
+      }
+      try {
+        initWiki(dataRoot, { wiki: live.wikiConfig });
+        const existing = getWikiDoc(dataRoot, validation.docPath, { wiki: live.wikiConfig });
+        if (existing && existing.layer !== 'wiki') {
+          jsonError(res, 409, 'Existing path is not a wiki document', 'wiki_path_conflict');
+          return;
+        }
+        if (validation.mode === 'create' && existing) {
+          jsonError(res, 409, 'Wiki document already exists', 'wiki_doc_exists');
+          return;
+        }
+        if (validation.mode === 'update' && !existing) {
+          jsonError(res, 404, 'Wiki document not found', 'wiki_doc_not_found');
+          return;
+        }
+        if (validation.mode === 'skip' && existing) {
+          writeJson(res, 200, { ok: true, action: 'skipped', doc: existing });
+          return;
+        }
+        const doc = existing
+          ? updateWikiDoc(dataRoot, validation.docPath, validation.docInput, { wiki: live.wikiConfig })
+          : createWikiDoc(dataRoot, validation.docInput, { wiki: live.wikiConfig });
+        if (doc?.status === 'split_required') {
+          writeJson(res, 413, { ok: false, status: 'split_required', candidates: doc.candidates || [] });
+          return;
+        }
+        writeJson(res, existing ? 200 : 201, {
+          ok: true,
+          action: existing ? 'updated' : 'created',
+          doc
+        });
+      } catch (err) {
+        onLog(`req_id=${reqId} wiki_docs_error=${err.message}`);
+        jsonError(res, 400, err.message || 'Wiki document write failed', 'wiki_doc_write_failed');
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/v1/wiki/query') {
+      const local = assertLocalRestRequest(req);
+      if (!local.ok) {
+        onLog(`req_id=${reqId} wiki_rest_rejected code=${local.code}`);
+        jsonError(res, local.status, local.message, local.code);
+        return;
+      }
+      let body;
+      try {
+        body = await readBody(req, live.maxBodyBytes);
+      } catch (err) {
+        onLog(`req_id=${reqId} wiki_query_parse_error code=${err.code || 'internal_error'}`);
+        jsonError(res, err.status || 500, err.message || 'Internal error', err.code || 'internal_error');
+        return;
+      }
+      const validation = validateWikiRestQueryBody(body, live);
+      if (!validation.ok) {
+        onLog(`req_id=${reqId} wiki_query_validation_error code=${validation.code}`);
+        jsonError(res, validation.status, validation.message, validation.code);
+        return;
+      }
+      const controller = new AbortController();
+      const abortByClient = () => {
+        if (!controller.signal.aborted) controller.abort('client_disconnected');
+      };
+      req.on('aborted', abortByClient);
+      res.on('close', () => {
+        if (!res.writableEnded) abortByClient();
+      });
+      try {
+        const result = await runInternalWikiQuery({
+          server,
+          host,
+          providerKey,
+          live,
+          query: validation.query,
+          topK: validation.topK,
+          signal: controller.signal
+        });
+        writeJson(res, 200, {
+          ok: true,
+          answer: result.answer,
+          citations: result.citations,
+          ragTrace: result.ragTrace,
+          completionId: String(result.payload?.id || ''),
+          model: String(result.payload?.model || live.defaultModelId || ''),
+          usage: result.payload?.usage || null
+        });
+      } catch (err) {
+        onLog(`req_id=${reqId} wiki_query_error=${err.message}`);
+        if (err?.name === 'AbortError' || String(err?.message || '').includes('client_disconnected')) {
+          return;
+        }
+        jsonError(res, err.status || 502, err.message || 'Wiki query failed', err.code || 'wiki_query_failed', 'api_error');
+      }
+      return;
+    }
+
+    if (req.method !== 'POST' || pathname !== '/v1/chat/completions') {
       jsonError(res, 404, 'Not found', 'not_found');
       return;
     }

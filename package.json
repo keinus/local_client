@@ -46,6 +46,7 @@
     "smoke:wiki-vector-sync": "node scripts/run-electron-node.js scripts/smoke-wiki-vector-sync.js",
     "smoke:wiki-export": "node scripts/run-electron-node.js scripts/smoke-wiki-export.js",
     "smoke:wiki-import-folder": "node scripts/run-electron-node.js scripts/smoke-wiki-import-folder.js",
+    "smoke:wiki-rest-api": "node scripts/run-electron-node.js scripts/smoke-wiki-rest-api.js",
     "smoke:knowledge-wiki-ui": "node scripts/smoke-knowledge-wiki-ui.js",
     "smoke:all": "node scripts/smoke-all.js",
     "read:provider-key": "node scripts/read-provider-key.js",
