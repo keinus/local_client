@@ -4,12 +4,10 @@ const path = require('node:path');
 const {
   initWiki,
   addRawSource,
-  materializeDraftForRaw,
-  approveDraft,
+  createWikiDoc,
   rebuildVectorIndex,
   searchWikiDocs,
   queryWiki,
-  getWikiDoc
 } = require('../src/wikiStore');
 const { assert, tempDataRoot, sampleRawMarkdown } = require('./wiki-smoke-utils');
 
@@ -21,21 +19,71 @@ function readFixture(name) {
 async function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-query');
   initWiki(dataRoot);
-  const materializeFixture = readFixture('materialize-transformer-response.json');
   const queryFixture = readFixture('query-transformer-response.json');
-  const raw = addRawSource(dataRoot, {
+  addRawSource(dataRoot, {
     title: 'Materialize Source',
     path: 'raw/materialize-source.md',
     bodyMarkdown: sampleRawMarkdown('Materialize Source')
   });
-  const draft = materializeDraftForRaw(dataRoot, { rawDocId: raw.id, fixtureResponse: materializeFixture });
-  approveDraft(dataRoot, { id: draft.id });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'source_summary',
+    path: 'wiki/sources/materialize-source.md',
+    title: 'Materialize Source',
+    summary: 'The source says raw sources should remain immutable.',
+    bodyMarkdown: '# Materialize Source\n\nRaw sources remain immutable while derived wiki pages accumulate synthesis and citations.',
+    tags: ['source-summary']
+  });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/immutable-raw-sources.md',
+    title: 'Immutable Raw Sources',
+    summary: 'Raw sources are the stable evidence layer for the wiki.',
+    bodyMarkdown: '# Immutable Raw Sources\n\nImmutable raw sources are the stable evidence layer for the wiki.',
+    tags: ['concept']
+  });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/abuse-elevation-control-mechanism.md',
+    title: 'Abuse Elevation Control Mechanism',
+    summary: 'MITRE ATT&CK technique T1548.',
+    bodyMarkdown: [
+      '---',
+      'stix_id: "attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b"',
+      'attack_id: "T1548"',
+      '---',
+      '',
+      '# Abuse Elevation Control Mechanism',
+      '',
+      '- STIX ID: `attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b`',
+      '- Technique ID: `T1548`'
+    ].join('\n'),
+    tags: ['mitre', 'attack-pattern']
+  });
   const rebuild = await rebuildVectorIndex(dataRoot);
   assert(rebuild.ok, 'vector rebuild should prepare semantic query merge');
 
   const merged = await searchWikiDocs(dataRoot, { query: 'immutable raw sources', limit: 8 });
   assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('bm25')), 'search should include BM25 hits');
   assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('semantic')), 'search should include semantic hits');
+  const stixHits = await searchWikiDocs(dataRoot, {
+    query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
+    limit: 5,
+    semantic: false
+  });
+  assert(stixHits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'BM25 search should rank STIX ID keyword match first');
+  assert(stixHits[0]?.search_sources?.includes('bm25'), 'STIX ID keyword match should be visible as BM25 search source');
+  const stixDebug = await searchWikiDocs(dataRoot, {
+    query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
+    limit: 5,
+    semantic: false,
+    debug: true
+  });
+  assert(Array.isArray(stixDebug.hits) && stixDebug.hits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'debug search should return STIX hit');
+  assert(stixDebug.debug?.terms?.includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose extracted terms');
+  assert(String(stixDebug.debug?.bm25Query || '').includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose BM25 query');
 
   const answer = await queryWiki(dataRoot, {
     question: 'What does this wiki say about immutable raw sources?',
@@ -48,20 +96,15 @@ async function main() {
   assert(answer.answer.includes('stable evidence layer'), 'answer should come from fixture provider response');
   assert(answer.citations.some((row) => row.path === 'wiki/concepts/immutable-raw-sources.md'), 'answer should cite concept page');
 
-  const saved = await queryWiki(dataRoot, {
-    question: 'Save a query answer as a draft',
-    saveMode: 'draft',
+  const prepared = await queryWiki(dataRoot, {
+    question: 'Prepare a query answer page',
     fixtureResponse: queryFixture
   });
-  assert(saved.draft && saved.draft.status === 'draft', 'query saveMode=draft should create draft');
-  assert(saved.provider === 'fixture', 'saved query should use fixture provider');
-  assert(saved.draft.changes.some((change) => change.target_path.startsWith('wiki/queries/')), 'query draft target mismatch');
-  const approvedQuery = approveDraft(dataRoot, { id: saved.draft.id });
-  const queryPath = approvedQuery.committed.find((item) => item.startsWith('wiki/queries/'));
-  assert(queryPath, 'approved query draft should commit query page');
-  assert(getWikiDoc(dataRoot, queryPath), 'approved query page should be readable');
+  assert(prepared.provider === 'fixture', 'prepared query should use fixture provider');
+  assert(prepared.queryPage && prepared.queryPage.path.startsWith('wiki/queries/'), 'query page payload target mismatch');
+  assert(prepared.queryPage.bodyMarkdown.includes('stable evidence layer'), 'query page payload should contain answer markdown');
 
-  console.log(JSON.stringify({ ok: true, citations: answer.citations.length, draft: saved.draft.id }));
+  console.log(JSON.stringify({ ok: true, citations: answer.citations.length, queryPage: prepared.queryPage.path }));
 }
 
 main().catch((err) => {

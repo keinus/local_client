@@ -30,13 +30,6 @@ function defaultConfig() {
       profileId: process.env.UPSTREAM_PROFILE_ID || 'default',
       model: process.env.UPSTREAM_MODEL || ''
     },
-    docIngest: {
-      docStoreMode: process.env.DOC_STORE_MODE || 'lancedb_required',
-      urlMaxBytes: 20 * 1024 * 1024,
-      redirectLimit: 5,
-      connectTimeoutMs: 5000,
-      readTimeoutMs: 30000
-    },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
       maxRawSourceChars: 40000,
@@ -46,7 +39,6 @@ function defaultConfig() {
       semanticLimit: 20,
       semanticSearchEnabled: true,
       queryRawFallback: true,
-      requireApprovalForWikiWrites: true,
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
@@ -67,7 +59,6 @@ function mergeConfig(defaults, raw) {
     provider: { ...defaults.provider, ...((raw && raw.provider) || {}) },
     rag: normalizeRagSettings({ ...defaults.rag, ...((raw && raw.rag) || {}) }),
     upstream: { ...defaults.upstream, ...((raw && raw.upstream) || {}) },
-    docIngest: { ...defaults.docIngest, ...((raw && raw.docIngest) || {}) },
     wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
   };
@@ -131,27 +122,14 @@ function validateRuntimeConfig(config) {
 
   assertPositiveNumber(config.rag.contextMaxCharsTotal, 'rag.contextMaxCharsTotal');
   assertPositiveNumber(config.rag.contextDocsMaxChars, 'rag.contextDocsMaxChars');
-  assertPositiveNumber(config.rag.contextCodeMaxChars, 'rag.contextCodeMaxChars');
   assertPositiveNumber(config.rag.docTopKDefault, 'rag.docTopKDefault');
-  assertPositiveNumber(config.rag.codeTopKDefault, 'rag.codeTopKDefault');
-  assertPositiveNumber(config.rag.embeddingDimensions, 'rag.embeddingDimensions');
-  assertPositiveNumber(config.rag.rerankCandidateCount, 'rag.rerankCandidateCount');
   assertPositiveNumber(config.rag.finalContextChunkCount, 'rag.finalContextChunkCount');
   assertPositiveNumber(config.rag.sourceDiversityCap, 'rag.sourceDiversityCap');
-  assertPositiveNumber(config.rag.denseCandidateMin, 'rag.denseCandidateMin');
-  assertPositiveNumber(config.rag.denseCandidateMax, 'rag.denseCandidateMax');
-  assertPositiveNumber(config.rag.sparseCandidateMin, 'rag.sparseCandidateMin');
-  assertPositiveNumber(config.rag.sparseCandidateMax, 'rag.sparseCandidateMax');
-  assertNonNegativeInteger(config.rag.queryExpansionMaxQueries, 'rag.queryExpansionMaxQueries');
   assertPositiveNumber(config.rag.agenticAnalysisMaxSteps, 'rag.agenticAnalysisMaxSteps');
   assertPositiveNumber(config.rag.agenticAnalysisMaxSources, 'rag.agenticAnalysisMaxSources');
   assertPositiveNumber(config.rag.agenticAnalysisParallelReads, 'rag.agenticAnalysisParallelReads');
   assertNonNegativeInteger(config.rag.agenticAnalysisMaxFollowups, 'rag.agenticAnalysisMaxFollowups');
   assertPositiveNumber(config.rag.agenticAnalysisSchemaVersion, 'rag.agenticAnalysisSchemaVersion');
-  assertPositiveNumber(config.docIngest.urlMaxBytes, 'docIngest.urlMaxBytes');
-  assertPositiveNumber(config.docIngest.redirectLimit, 'docIngest.redirectLimit');
-  assertPositiveNumber(config.docIngest.connectTimeoutMs, 'docIngest.connectTimeoutMs');
-  assertPositiveNumber(config.docIngest.readTimeoutMs, 'docIngest.readTimeoutMs');
   assertPositiveNumber(config.wiki.maxRawSourceChars, 'wiki.maxRawSourceChars');
   assertPositiveNumber(config.wiki.maxWikiPageChars, 'wiki.maxWikiPageChars');
   assertPositiveNumber(config.wiki.queryMaxPages, 'wiki.queryMaxPages');
@@ -169,10 +147,6 @@ function validateRuntimeConfig(config) {
   if (!new Set(['after_commit']).has(String(config.wiki.vectorSyncMode || ''))) {
     throw new Error('invalid_config: wiki.vectorSyncMode must be after_commit');
   }
-  const docStoreModes = new Set(['lancedb_required', 'lancedb_prefer', 'json_only']);
-  if (!docStoreModes.has(String(config.docIngest.docStoreMode || '').toLowerCase())) {
-    throw new Error('invalid_config: docIngest.docStoreMode must be lancedb_required|lancedb_prefer|json_only');
-  }
   assertPositiveNumber(config.logging.rotateMaxBytes, 'logging.rotateMaxBytes');
   assertPositiveNumber(config.logging.rotateMaxFiles, 'logging.rotateMaxFiles');
 
@@ -181,23 +155,8 @@ function validateRuntimeConfig(config) {
     throw new Error('invalid_config: logging.level must be OFF|ERROR|INFO|DEBUG');
   }
 
-  if (config.rag.contextDocsMaxChars + config.rag.contextCodeMaxChars > config.rag.contextMaxCharsTotal) {
+  if (config.rag.contextDocsMaxChars > config.rag.contextMaxCharsTotal) {
     throw new Error('invalid_config: rag context budgets exceed total');
-  }
-  if (config.rag.denseCandidateMin > config.rag.denseCandidateMax) {
-    throw new Error('invalid_config: rag dense candidate min exceeds max');
-  }
-  if (config.rag.sparseCandidateMin > config.rag.sparseCandidateMax) {
-    throw new Error('invalid_config: rag sparse candidate min exceeds max');
-  }
-  if (!new Set(['strict', 'fallback_to_builtin']).has(String(config.rag.embeddingFallbackPolicy || ''))) {
-    throw new Error('invalid_config: rag.embeddingFallbackPolicy must be strict|fallback_to_builtin');
-  }
-  if (!new Set(['strict', 'fallback_to_heuristic']).has(String(config.rag.rerankerFallbackPolicy || ''))) {
-    throw new Error('invalid_config: rag.rerankerFallbackPolicy must be strict|fallback_to_heuristic');
-  }
-  if (!new Set(['strict', 'fallback_to_heuristic']).has(String(config.rag.queryExpansionFallbackPolicy || ''))) {
-    throw new Error('invalid_config: rag.queryExpansionFallbackPolicy must be strict|fallback_to_heuristic');
   }
   if (!new Set(['off', 'manual_only', 'auto']).has(String(config.rag.agenticAnalysisMode || ''))) {
     throw new Error('invalid_config: rag.agenticAnalysisMode must be off|manual_only|auto');

@@ -2,6 +2,7 @@
 const {
   initWiki,
   addRawSource,
+  createWikiDoc,
   retryVectorSyncQueue,
   rebuildVectorIndex,
   getWikiDoc,
@@ -21,6 +22,15 @@ async function main() {
     path: 'raw/vector-source.md',
     bodyMarkdown: sampleRawMarkdown('Vector Source')
   });
+  const wiki = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'source_summary',
+    path: 'wiki/sources/vector-source.md',
+    title: 'Vector Source',
+    summary: 'Wiki pages are vector indexed.',
+    bodyMarkdown: '# Vector Source\n\nWiki pages are vector indexed; raw sources are not default KB vectors.',
+    tags: ['vector']
+  });
 
   let stats = wikiStats(dataRoot);
   assert(Number(stats.vectorPending || 0) > 0, 'wiki writes should enqueue vector sync');
@@ -29,9 +39,12 @@ async function main() {
   assert(retry.ok, `vector retry failed: ${JSON.stringify(retry.errors || [])}`);
   assert(retry.processed > 0, 'vector retry should process queued rows');
 
-  const syncedRaw = getWikiDoc(dataRoot, raw.path);
-  assert(syncedRaw.vector_status === 'synced', 'raw doc vector_status should be synced');
-  assert(Boolean(syncedRaw.vector_hash), 'raw doc vector_hash should be set');
+  const syncedWiki = getWikiDoc(dataRoot, wiki.path);
+  assert(syncedWiki.vector_status === 'synced', 'wiki doc vector_status should be synced');
+  assert(Boolean(syncedWiki.vector_hash), 'wiki doc vector_hash should be set');
+  const rawDoc = getWikiDoc(dataRoot, raw.path);
+  assert(rawDoc.vector_status === 'skipped', 'raw doc vector_status should be skipped');
+  assert(!rawDoc.vector_hash, 'raw doc vector_hash should not be set');
 
   const rebuild = await rebuildVectorIndex(dataRoot);
   assert(rebuild.ok, `vector rebuild failed: ${JSON.stringify(rebuild.errors || [])}`);

@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const { app, BrowserWindow, shell, dialog, screen } = require('electron');
+const { app, BrowserWindow, shell, dialog } = require('electron');
 const { resolveDataRoot, assertInstallDirWritable, ensureDataLayout } = require('./src/paths');
 const { loadRuntimeConfig } = require('./src/config');
 const { loadOrCreateProviderKey } = require('./src/secretStore');
@@ -8,8 +8,6 @@ const { createLogger } = require('./src/logger');
 const { registerIpc } = require('./src/ipc');
 const { startProviderServer } = require('./src/providerServer');
 const { createHistoryStore } = require('./src/historyStore');
-const { ensureKbSeed } = require('./src/ragRetrievers');
-const { hasLanceSupport, normalizeDocStoreMode, getLanceSupportStatus } = require('./src/docKbStore');
 const { createRuntimeState } = require('./src/runtimeState');
 
 let providerServer;
@@ -55,26 +53,11 @@ function showBootstrapError(dataRoot, err) {
 }
 
 function createWindow() {
-  const { width: workWidth, height: workHeight } = screen.getPrimaryDisplay().workAreaSize;
-  const portraitDisplay = workHeight > workWidth * 1.2;
-  const hardMinWidth = 1080;
-  const hardMinHeight = portraitDisplay ? 900 : 760;
-  const preferredWidth = portraitDisplay ? Math.min(1080, workWidth) : 1480;
-  const preferredHeight = portraitDisplay ? Math.min(1920, workHeight) : 920;
-  const minWidth = Math.min(hardMinWidth, workWidth);
-  const minHeight = Math.min(hardMinHeight, workHeight);
-  const width = portraitDisplay
-    ? Math.max(minWidth, Math.min(preferredWidth, workWidth))
-    : Math.min(preferredWidth, Math.max(minWidth, workWidth - 72));
-  const height = portraitDisplay
-    ? Math.max(minHeight, Math.min(preferredHeight, workHeight))
-    : Math.min(preferredHeight, Math.max(minHeight, workHeight - 72));
-
   const win = new BrowserWindow({
-    width,
-    height,
-    minWidth,
-    minHeight,
+    width: 1680,
+    height: 1050,
+    minWidth: 1080,
+    minHeight: 1050,
     useContentSize: true,
     icon: path.join(__dirname, 'renderer', 'assets', 'app-icon.png'),
     webPreferences: {
@@ -114,17 +97,10 @@ app.whenReady().then(() => {
     ensureDataLayout(dataRoot);
 
     const config = loadRuntimeConfig(dataRoot);
-    const docStoreMode = normalizeDocStoreMode(config.docIngest?.docStoreMode);
-    if (docStoreMode === 'lancedb_required' && !hasLanceSupport()) {
-      const status = getLanceSupportStatus();
-      const detail = status.errors.slice(0, 3).join(' | ');
-      throw new Error(detail ? `lancedb_not_installed: ${detail}` : 'lancedb_not_installed');
-    }
     const providerKey = loadOrCreateProviderKey(dataRoot);
     const logger = createLogger(dataRoot, config.logging);
     const historyStore = createHistoryStore(dataRoot);
     const runtimeState = createRuntimeState(dataRoot, config);
-    ensureKbSeed(dataRoot, 'default', 'default');
 
     providerServer = startProviderServer({
       host: config.provider.listenHost,
@@ -132,9 +108,6 @@ app.whenReady().then(() => {
       providerKey,
       getRuntimeState: () => runtimeState,
       dataRoot,
-      docStoreMode,
-      defaultKbId: 'default',
-      defaultCodeKbId: 'default',
       onLog: logger.log,
       historyStore
     });

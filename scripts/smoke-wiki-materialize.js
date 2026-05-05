@@ -1,114 +1,88 @@
 /* eslint-disable no-console */
-const fs = require('node:fs');
-const path = require('node:path');
 const {
   initWiki,
-  createWikiDoc,
+  wikiDbPath,
   addRawSource,
-  materializeDraftForRaw,
-  listDraftSets,
-  approveDraft,
-  updateWikiDoc,
+  createWikiDoc,
   getWikiDoc,
-  getWikiDraft,
-  listWikiDocs
+  listWikiDocs,
+  materializeRawSourceWithLlm
 } = require('../src/wikiStore');
-const { assert, tempDataRoot, sampleRawMarkdown } = require('./wiki-smoke-utils');
+const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
-function readFixture(name) {
-  const filePath = path.join(__dirname, 'fixtures', 'wiki', name);
-  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-}
-
-function main() {
+async function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-materialize');
   initWiki(dataRoot);
-  createWikiDoc(dataRoot, {
-    title: 'Existing Immutable Context',
-    path: 'wiki/concepts/existing-immutable-context.md',
-    summary: 'Existing related wiki context about immutable raw sources.',
-    bodyMarkdown: '# Existing Immutable Context\n\nImmutable raw sources are already tracked as a reusable wiki concept.\n'
-  });
   const raw = addRawSource(dataRoot, {
-    title: 'Materialize Source',
-    path: 'raw/materialize-source.md',
-    bodyMarkdown: sampleRawMarkdown('Materialize Source')
+    title: 'LLM Source',
+    path: 'raw/llm-source.md',
+    summary: 'Raw source for direct materialize smoke.',
+    bodyMarkdown: '# LLM Source\n\nThis source explains that direct materialize returns an editable Wiki document before user save.\n',
+    tags: ['materialize']
   });
-  const fixtureResponse = readFixture('materialize-transformer-response.json');
-  const invalidResponse = readFixture('invalid-materialize-response.json');
+  const Database = require('better-sqlite3');
+  const db = new Database(wikiDbPath(dataRoot));
+  const tableNames = () => new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((row) => row.name));
 
-  const docsBeforeDraft = listWikiDocs(dataRoot, { limit: 1000 }).length;
-  const draft = materializeDraftForRaw(dataRoot, { rawDocId: raw.path, fixtureResponse });
-  assert(draft.status === 'draft', 'draft status mismatch');
-  assert(draft.provider === 'fixture', 'materialize should use fixture provider in smoke');
-  assert(draft.context && draft.context.indexRead === true, 'materialize should read index.md');
-  assert(draft.context && draft.context.overviewRead === true, 'materialize should read wiki/overview.md');
-  assert(
-    Array.isArray(draft.context.relatedPaths) && draft.context.relatedPaths.includes('wiki/concepts/existing-immutable-context.md'),
-    'materialize should include related wiki pages in context'
-  );
-  assert(listWikiDocs(dataRoot, { limit: 1000 }).length === docsBeforeDraft, 'materialize draft should not change wiki_docs');
-  assert(Array.isArray(draft.changes) && draft.changes.length >= 3, 'materialize should draft multiple page changes');
-  assert(draft.changes.some((change) => change.target_path.startsWith('wiki/concepts/')), 'materialize should include a concept candidate');
-  assert(draft.changes.some((change) => change.target_path === 'wiki/overview.md'), 'materialize should include overview candidate');
-  assert(draft.changes.every((change) => change.diff_markdown), 'draft changes should include diff');
-  assert(draft.changes.every((change) => typeof change.base_content_hash === 'string'), 'draft changes should include base hash');
-  assert(draft.changes.every((change) => typeof change.draft_claims_json === 'string'), 'draft changes should include claims json');
-  assert(draft.changes.every((change) => typeof change.draft_evidence_json === 'string'), 'draft changes should include evidence json');
-
-  const draftsBeforeInvalid = listDraftSets(dataRoot, { limit: 100 }).length;
-  let invalidRejected = false;
-  try {
-    materializeDraftForRaw(dataRoot, { rawDocId: raw.path, fixtureResponse: invalidResponse });
-  } catch (err) {
-    invalidRejected = String(err.message || '').includes('invalid_materialize_response');
-  }
-  assert(invalidRejected, 'invalid materialize fixture should fail validation');
-  assert(listDraftSets(dataRoot, { limit: 100 }).length === draftsBeforeInvalid, 'invalid fixture should not create draft');
-
-  const sourceSummaryChange = draft.changes.find((change) => String(change.target_path || '').startsWith('wiki/sources/'));
-  const selectedApproved = approveDraft(dataRoot, { id: draft.id, selectedChangeIds: [sourceSummaryChange.id] });
-  assert(selectedApproved.ok, 'selected approve should succeed');
-  assert(selectedApproved.committed.length === 1, 'selected approve should commit one change');
-  assert(selectedApproved.committed[0].startsWith('wiki/sources/'), 'selected approve target mismatch');
-
-  const secondDraft = materializeDraftForRaw(dataRoot, { rawDocId: raw.path, fixtureResponse });
-  const approved = approveDraft(dataRoot, { id: secondDraft.id });
-  assert(approved.ok, 'approve all should succeed');
-  assert(approved.committed.includes('wiki/overview.md'), 'overview update should be committed');
-  assert(approved.committed.includes('wiki/concepts/immutable-raw-sources.md'), 'concept page should be committed');
-
-  const docs = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
-  const summary = docs.find((row) => row.path.startsWith('wiki/sources/'));
-  assert(summary, 'source summary page missing after approve');
-  const loaded = getWikiDoc(dataRoot, summary.path);
-  assert(loaded.claims.length >= 1, 'approved summary should have claims');
-  assert(loaded.evidence.length >= 1, 'approved summary should have evidence');
-  assert(loaded.evidence[0].source_path === raw.path, 'evidence source_path mismatch');
-  assert(Number(loaded.evidence[0].quote_offset) === 0, 'evidence quote_offset missing');
-  assert(Number(loaded.evidence[0].source_revision) === 1, 'evidence source_revision missing');
-
-  const conflictDraft = materializeDraftForRaw(dataRoot, { rawDocId: raw.path, fixtureResponse });
-  const overviewChange = conflictDraft.changes.find((change) => change.target_path === 'wiki/overview.md');
-  updateWikiDoc(dataRoot, 'wiki/overview.md', {
-    bodyMarkdown: `${getWikiDoc(dataRoot, 'wiki/overview.md').body_markdown}\n\nManual edit before approve.\n`
+  const materialized = await materializeRawSourceWithLlm(dataRoot, {
+    path: raw.path,
+    fixtureResponse: {
+      path: 'wiki/sources/llm-source.md',
+      title: 'LLM Source Wiki',
+      summary: 'Direct materialize returns an editable Wiki document.',
+      tags: ['materialize', 'direct'],
+      bodyMarkdown: '# LLM Source Wiki\n\nDirect materialize returns an editable Wiki document before user save.\n',
+      claims: [{
+        claimId: 'claim-direct-materialize',
+        text: 'Direct materialize returns an editable Wiki document before user save.',
+        confidence: 0.9
+      }],
+      evidence: [{
+        claimId: 'claim-direct-materialize',
+        evidenceId: 'ev-direct-materialize',
+        sourcePath: raw.path,
+        sourceRevision: raw.source_revision,
+        sourceHash: raw.content_hash,
+        locator: 'body',
+        quoteOffset: 0,
+        quoteLength: 96,
+        quote: 'This source explains that direct materialize returns an editable Wiki document before user save.',
+        confidence: 0.9
+      }]
+    }
   });
-  let conflictOk = false;
-  try {
-    approveDraft(dataRoot, { id: conflictDraft.id, selectedChangeIds: [overviewChange.id] });
-  } catch (err) {
-    conflictOk = String(err.message || '').includes('draft_conflict');
-  }
-  assert(conflictOk, 'approve should reject stale base_content_hash conflicts');
-  const conflicted = getWikiDraft(dataRoot, conflictDraft.id);
-  assert(conflicted.status === 'conflict', 'conflict draft status should persist after failed approve');
 
-  console.log(JSON.stringify({ ok: true, draft: draft.id, summary: summary.path }));
+  assert(materialized.provider === 'fixture', 'fixture provider should be reported');
+  assert(materialized.document.targetPath === 'wiki/sources/llm-source.md', 'target path mismatch');
+  assert(materialized.document.bodyMarkdown.includes('editable Wiki document'), 'materialized body missing');
+  assert(!getWikiDoc(dataRoot, materialized.document.targetPath), 'materialize must not save wiki doc automatically');
+  assert(!tableNames().has('wiki_draft_sets'), 'materialize must not create backend draft table');
+  assert(!tableNames().has('wiki_draft_changes'), 'materialize must not create backend draft changes table');
+  db.close();
+
+  const saved = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'source_summary',
+    path: materialized.document.targetPath,
+    title: `${materialized.document.title} Edited`,
+    summary: materialized.document.summary,
+    tags: materialized.document.tags,
+    bodyMarkdown: `${materialized.document.bodyMarkdown}\n\nUser reviewed and saved this page.\n`,
+    claims: materialized.document.claims,
+    evidence: materialized.document.evidence
+  });
+  const loaded = getWikiDoc(dataRoot, saved.path);
+  assert(loaded && loaded.title.includes('Edited'), 'saved wiki title should reflect user-reviewed payload');
+  assert(loaded.body_markdown.includes('User reviewed and saved'), 'saved wiki body should reflect user edits');
+  assert(loaded.evidence.some((row) => row.source_path === raw.path), 'saved wiki evidence should point to raw source');
+  const rawRows = listWikiDocs(dataRoot, { layer: 'raw', limit: 20 });
+  const linkedRaw = rawRows.find((row) => row.path === raw.path);
+  assert(Number(linkedRaw?.wiki_link_count || 0) === 1, 'materialized wiki save should mark raw source as added');
+
+  console.log(JSON.stringify({ ok: true, path: loaded.path }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message}`);
   process.exit(1);
-}
+});

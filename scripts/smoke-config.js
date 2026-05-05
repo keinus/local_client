@@ -11,13 +11,6 @@ function baseConfig() {
     provider: { port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
     rag: defaultRagSettings(),
     upstream: { profileId: 'default' },
-    docIngest: {
-      docStoreMode: 'lancedb_prefer',
-      urlMaxBytes: 1024,
-      redirectLimit: 5,
-      connectTimeoutMs: 1000,
-      readTimeoutMs: 1000
-    },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
       maxRawSourceChars: 40000,
@@ -27,7 +20,6 @@ function baseConfig() {
       semanticLimit: 20,
       semanticSearchEnabled: true,
       queryRawFallback: true,
-      requireApprovalForWikiWrites: true,
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
@@ -54,10 +46,9 @@ function main() {
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
-  expectInvalid((c) => { c.docIngest.docStoreMode = 'lancedb'; }, 'docIngest.docStoreMode');
   expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');
   expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');
-  expectInvalid((c) => { c.rag.contextDocsMaxChars = 20000; }, 'budgets exceed total');
+  expectInvalid((c) => { c.rag.contextDocsMaxChars = 30000; }, 'budgets exceed total');
   expectInvalid((c) => { c.upstream.profileId = ''; }, 'upstream.profileId');
   expectInvalid((c) => { c.rag.agenticAnalysisMode = 'always'; }, 'rag.agenticAnalysisMode');
   expectInvalid((c) => { c.rag.agenticAnalysisWritebackMode = 'inline'; }, 'rag.agenticAnalysisWritebackMode');

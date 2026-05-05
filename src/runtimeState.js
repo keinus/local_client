@@ -44,7 +44,6 @@ function mergeHotReloadableConfig(appliedConfig, savedConfig) {
     },
     rag: saved.rag,
     upstream: saved.upstream,
-    docIngest: saved.docIngest,
     logging: current.logging
   };
 }

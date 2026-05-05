@@ -1,0 +1,79 @@
+/* eslint-disable no-console */
+const {
+  initWiki,
+  listWikiDocs,
+  createWikiDoc,
+  getWikiDoc,
+  moveWikiDoc,
+  reorderWikiDocs
+} = require('../src/wikiStore');
+const { assert, tempDataRoot } = require('./wiki-smoke-utils');
+
+function docByPath(rows, path) {
+  return rows.find((row) => row.path === path);
+}
+
+function main() {
+  const dataRoot = tempDataRoot('local-rag-wiki-management');
+  const init = initWiki(dataRoot);
+  assert(init.ok, 'wiki init should succeed');
+
+  const alpha = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'guide',
+    category: 'guides',
+    sortOrder: 20,
+    path: 'wiki/guides/alpha.md',
+    title: 'Alpha',
+    summary: 'Alpha guide',
+    tags: ['alpha'],
+    bodyMarkdown: '# Alpha\n\nSee [[wiki/guides/beta.md]].\n'
+  });
+  const beta = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'guide',
+    category: 'guides',
+    sortOrder: 10,
+    path: 'wiki/guides/beta.md',
+    title: 'Beta',
+    summary: 'Beta guide',
+    tags: ['beta'],
+    bodyMarkdown: '# Beta\n'
+  });
+  assert(alpha.category === 'guides', 'created doc should keep category');
+  assert(Number(beta.sort_order) === 10, 'created doc should keep sort order');
+
+  const moved = moveWikiDoc(dataRoot, beta.path, {
+    newPath: 'wiki/guides/beta-renamed.md',
+    title: 'Beta Renamed',
+    type: 'guide',
+    category: 'guides',
+    sortOrder: 30
+  });
+  assert(moved.path === 'wiki/guides/beta-renamed.md', 'move should update path');
+  assert(moved.title === 'Beta Renamed', 'move should update title');
+  assert(Number(moved.sort_order) === 30, 'move should update sort order');
+  assert(getWikiDoc(dataRoot, 'wiki/guides/alpha.md').body_markdown.includes('[[wiki/guides/beta-renamed.md]]'), 'move should rewrite wiki links');
+
+  const reordered = reorderWikiDocs(dataRoot, {
+    items: [
+      { path: 'wiki/guides/beta-renamed.md', category: 'guides', sortOrder: 10 },
+      { path: 'wiki/guides/alpha.md', category: 'guides', sortOrder: 20 }
+    ]
+  });
+  assert(reordered.length === 2, 'reorder should update two docs');
+
+  const rows = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
+  assert(Number(docByPath(rows, 'wiki/guides/beta-renamed.md').sort_order) === 10, 'beta sort order should be persisted');
+  assert(Number(docByPath(rows, 'wiki/guides/alpha.md').sort_order) === 20, 'alpha sort order should be persisted');
+  assert(docByPath(rows, 'wiki/guides/alpha.md').category === 'guides', 'category should survive reorder');
+
+  console.log(JSON.stringify({ ok: true, moved: moved.path, reordered: reordered.length }));
+}
+
+try {
+  main();
+} catch (err) {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+}

@@ -2,10 +2,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ingestText } = require('../src/docIngest');
 const { runBulkQueryResult } = require('../src/bulkQuery');
 const { readResult, readTrace, resultMarkdownPath, listResults } = require('../src/bulkQueryStore');
-const { listDerivedAnalysisDocs } = require('../src/docAnalysisStore');
+const { initWiki, addRawSource, listWikiDocs } = require('../src/wikiStore');
 const { offlineRagConfig } = require('./testRagConfig');
 const { buildBulkQueryLawDoc } = require('./fixtures/bulk-query-docs');
 
@@ -27,22 +26,19 @@ async function main() {
   const query = '국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘';
   const lawDoc = buildBulkQueryLawDoc();
 
-  await ingestText({
-    dataRoot,
-    kbId: 'default',
+  initWiki(dataRoot);
+  const raw = addRawSource(dataRoot, {
     sourceUri: 'paste://law-bulk-query-smoke',
     title: lawDoc.title,
-    text: lawDoc.text,
-    docStoreMode: 'json_only',
-    ragConfig
+    bodyMarkdown: lawDoc.text
   });
 
   const result = await runBulkQueryResult({
     dataRoot,
-    kbId: 'default',
+    kbId: 'wiki',
     query,
     scope: 'selected_sources',
-    sourceUris: ['paste://law-bulk-query-smoke'],
+    sourceUris: [`wiki:${raw.path}`],
     outputFormat: 'markdown_table',
     scanUnit: 'auto',
     saveMode: 'derived_doc',
@@ -54,8 +50,8 @@ async function main() {
   const articles = uniqueArticles(result.rows);
   const stored = readResult(dataRoot, jobId);
   const traceRows = readTrace(dataRoot, jobId);
-  const resultRows = listResults(dataRoot, 'default');
-  const derivedDocs = listDerivedAnalysisDocs(dataRoot, 'default');
+  const resultRows = listResults(dataRoot, 'wiki');
+  const wikiDocs = listWikiDocs(dataRoot, { layer: 'wiki', status: 'active', limit: 1000 });
   const markdownFile = resultMarkdownPath(dataRoot, jobId);
 
   assert(result && result.job_id === jobId, 'bulk query result job id mismatch');
@@ -69,8 +65,8 @@ async function main() {
   assert(stored && stored.job_id === jobId, 'stored result missing');
   assert(Array.isArray(traceRows) && traceRows.length >= 4, 'trace rows missing');
   assert(Array.isArray(resultRows) && resultRows.some((row) => row.job_id === jobId && Number(row.accepted_rows || 0) === 41), 'bulk query list missing job');
-  assert(result.saved_result_uri === `bulk://result/${jobId}`, 'saved result uri mismatch');
-  assert(derivedDocs.some((row) => row.source_uri === `bulk://result/${jobId}`), 'derived doc missing');
+  assert(result.saved_result_uri === `wiki:wiki/bulk/${jobId}.md`, 'saved result uri mismatch');
+  assert(wikiDocs.some((row) => row.path === `wiki/bulk/${jobId}.md`), 'bulk wiki doc missing');
 
   console.log(
     JSON.stringify({

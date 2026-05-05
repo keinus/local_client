@@ -2,10 +2,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ingestText } = require('../src/docIngest');
 const { runBulkQueryResult } = require('../src/bulkQuery');
 const { readResult, resultMarkdownPath, listResults } = require('../src/bulkQueryStore');
-const { listDerivedAnalysisDocs } = require('../src/docAnalysisStore');
+const { initWiki, addRawSource, listWikiDocs } = require('../src/wikiStore');
 const { offlineRagConfig } = require('./testRagConfig');
 const { buildBulkQueryUseCaseDocs } = require('./fixtures/bulk-query-docs');
 
@@ -23,16 +22,14 @@ function uniqueArticleKeys(rows) {
   ];
 }
 
-async function seedDoc(dataRoot, ragConfig, sourceUri, title, text) {
-  await ingestText({
-    dataRoot,
-    kbId: 'default',
+async function seedDoc(dataRoot, sourceUri, title, text) {
+  const row = addRawSource(dataRoot, {
     sourceUri,
     title,
-    text,
-    docStoreMode: 'json_only',
-    ragConfig
+    path: `raw/${String(sourceUri || '').replace(/^paste:\/\//, '')}.md`,
+    bodyMarkdown: text
   });
+  return `wiki:${row.path}`;
 }
 
 async function runCase(config) {
@@ -51,17 +48,19 @@ async function main() {
   });
 
   const docs = buildBulkQueryUseCaseDocs();
+  initWiki(dataRoot);
+  const sourceUriByOriginal = new Map();
 
   for (const doc of docs) {
-    await seedDoc(dataRoot, ragConfig, doc.sourceUri, doc.title, doc.text);
+    sourceUriByOriginal.set(doc.sourceUri, await seedDoc(dataRoot, doc.sourceUri, doc.title, doc.text));
   }
 
   const singleLaw = await runCase({
     dataRoot,
-    kbId: 'default',
+    kbId: 'wiki',
     query: '국가연구개발혁신법 법령의 제NN조만 정리해서 마크다운 표로 만들어줘',
     scope: 'selected_sources',
-    sourceUris: ['paste://law'],
+    sourceUris: [sourceUriByOriginal.get('paste://law')],
     outputFormat: 'auto',
     scanUnit: 'auto',
     saveMode: 'derived_doc',
@@ -76,10 +75,10 @@ async function main() {
 
   const decreeTable = await runCase({
     dataRoot,
-    kbId: 'default',
+    kbId: 'wiki',
     query: '국가연구개발혁신법 시행령의 제NN조만 정리해서 마크다운 표로 만들어줘',
     scope: 'selected_sources',
-    sourceUris: ['paste://decree'],
+    sourceUris: [sourceUriByOriginal.get('paste://decree')],
     outputFormat: 'auto',
     scanUnit: 'auto',
     saveMode: 'preview_only',
@@ -92,10 +91,10 @@ async function main() {
 
   const ruleTable = await runCase({
     dataRoot,
-    kbId: 'default',
+    kbId: 'wiki',
     query: '국가연구개발혁신법 시행규칙의 제NN조만 정리해서 마크다운 표로 만들어줘',
     scope: 'selected_sources',
-    sourceUris: ['paste://rule'],
+    sourceUris: [sourceUriByOriginal.get('paste://rule')],
     outputFormat: 'auto',
     scanUnit: 'auto',
     saveMode: 'preview_only',
@@ -108,7 +107,7 @@ async function main() {
 
   const combined = await runCase({
     dataRoot,
-    kbId: 'default',
+    kbId: 'wiki',
     query: '선택한 국가연구개발혁신법 관련 3개 문서의 제NN조를 문서별로 마크다운 표로 정리해줘',
     scope: 'all_sources',
     sourceUris: [],
@@ -126,10 +125,10 @@ async function main() {
 
   const lawJson = await runCase({
     dataRoot,
-    kbId: 'default',
+    kbId: 'wiki',
     query: '국가연구개발혁신법 법령의 제NN조만 json 형식으로 정리해줘',
     scope: 'selected_sources',
-    sourceUris: ['paste://law'],
+    sourceUris: [sourceUriByOriginal.get('paste://law')],
     outputFormat: 'auto',
     scanUnit: 'auto',
     saveMode: 'preview_only',
@@ -141,11 +140,11 @@ async function main() {
   assert(String(lawJson.formatted.markdown || '').startsWith('```json'), 'json markdown fence missing');
   assert(Array.isArray(JSON.parse(String(lawJson.formatted.json || '[]'))) && JSON.parse(String(lawJson.formatted.json || '[]')).length === docs[0].expectedArticles, 'json row count mismatch');
 
-  const storedResults = listResults(dataRoot, 'default');
-  const derivedDocs = listDerivedAnalysisDocs(dataRoot, 'default');
+  const storedResults = listResults(dataRoot, 'wiki');
+  const wikiDocs = listWikiDocs(dataRoot, { layer: 'wiki', status: 'active', limit: 1000 });
   assert(storedResults.length >= 5, 'expected stored results for all use cases');
-  assert(derivedDocs.some((row) => row.source_uri === 'bulk://result/bulk-use-case-law-table'), 'single derived doc missing');
-  assert(derivedDocs.some((row) => row.source_uri === 'bulk://result/bulk-use-case-combined-table'), 'combined derived doc missing');
+  assert(wikiDocs.some((row) => row.path === 'wiki/bulk/bulk-use-case-law-table.md'), 'single bulk wiki doc missing');
+  assert(wikiDocs.some((row) => row.path === 'wiki/bulk/bulk-use-case-combined-table.md'), 'combined bulk wiki doc missing');
 
   console.log(
     JSON.stringify({

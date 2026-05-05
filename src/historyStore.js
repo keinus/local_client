@@ -42,36 +42,34 @@ function createHistoryStore(dataRoot) {
     fs.renameSync(tmp, filePath);
   }
 
-  function applyThreadMetadata(row, model, ragEnabled, kbId = '', codeKbId = '') {
+  function applyThreadMetadata(row, model, ragEnabled, kbId = '') {
     if (model) row.model_id = model;
     if (ragEnabled != null) row.rag_enabled = Boolean(ragEnabled);
     if (kbId) row.kb_id = kbId;
-    if (codeKbId) row.code_kb_id = codeKbId;
     return row;
   }
 
-  function ensureThread(state, threadId, model, ragEnabled, kbId = '', codeKbId = '') {
+  function ensureThread(state, threadId, model, ragEnabled, kbId = '') {
     if (state.threads[threadId]) {
-      return applyThreadMetadata(state.threads[threadId], model, ragEnabled, kbId, codeKbId);
+      return applyThreadMetadata(state.threads[threadId], model, ragEnabled, kbId);
     }
     const row = {
       thread_id: threadId,
       title: '',
       model_id: model,
       kb_id: kbId,
-      code_kb_id: codeKbId,
       rag_enabled: Boolean(ragEnabled),
       created_at: nowMs(),
       updated_at: nowMs()
     };
-    state.threads[threadId] = applyThreadMetadata(row, model, ragEnabled, kbId, codeKbId);
+    state.threads[threadId] = applyThreadMetadata(row, model, ragEnabled, kbId);
     return row;
   }
 
-  function appendMessage({ threadId, role, content, model, ragEnabled, kbId, codeKbId, metadata }) {
+  function appendMessage({ threadId, role, content, model, ragEnabled, kbId, metadata }) {
     const normalizedThreadId = threadId || 'default';
     const state = readState();
-    const thread = ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId, codeKbId);
+    const thread = ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
     thread.updated_at = nowMs();
 
     state.messages.push({
@@ -86,10 +84,10 @@ function createHistoryStore(dataRoot) {
     writeState(state);
   }
 
-  function setActiveThread({ threadId, model, ragEnabled, kbId, codeKbId }) {
+  function setActiveThread({ threadId, model, ragEnabled, kbId }) {
     const normalizedThreadId = String(threadId || 'default').trim() || 'default';
     const state = readState();
-    ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId, codeKbId);
+    ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
     state.ui.last_active_thread_id = normalizedThreadId;
     writeState(state);
     return normalizedThreadId;

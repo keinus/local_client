@@ -32,11 +32,6 @@ function runValidationSuite() {
     { model: 'm', messages: [{ role: 'user', content: 'a' }], metadata: { rag: { doc_top_k: 0 } } },
     'invalid_messages'
   );
-  expectError(
-    { model: 'm', messages: [{ role: 'user', content: 'a' }], metadata: { rag: { code_top_k: 'bad' } } },
-    'invalid_messages'
-  );
-
   expectOk({
     model: 'm',
     messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }],
@@ -46,7 +41,7 @@ function runValidationSuite() {
     top_p: 0.8,
     max_tokens: 128,
     stop: ['\n\n'],
-    metadata: { rag: { doc_top_k: 8, code_top_k: 6 } }
+    metadata: { rag: { doc_top_k: 8 } }
   });
 }
 
@@ -86,22 +81,15 @@ function runForwardSuite() {
         { source_uri: 'a', title: 't', text: 'doc text', score: 1 },
         { source_uri: 'drop-doc', title: 'drop', text: 'drop me', score: 0.001 }
       ],
-      codeHits: [
-        { path: '/x/a.js', start_line: 1, end_line: 1, language: 'javascript', snippet: 'const a=1;', score: 1 },
-        { path: '/x/drop.js', start_line: 1, end_line: 1, language: 'javascript', snippet: 'const drop=1;', score: 0.001 }
-      ],
       contextMaxCharsTotal: 24000,
-      contextDocsMaxChars: 14000,
-      contextCodeMaxChars: 10000
+      contextDocsMaxChars: 14000
     }
   );
   assert(withRag.messages.length === 3, 'rag message should be injected');
   assert(withRag.messages[1].role === 'system', 'context must be inserted after first system');
   assert(String(withRag.messages[1].content).includes('[CONTEXT]'), 'context section missing');
   assert(String(withRag.messages[1].content).includes('[D1]'), 'doc citation missing');
-  assert(String(withRag.messages[1].content).includes('[C1]'), 'code citation missing');
   assert(!String(withRag.messages[1].content).includes('drop-doc'), 'low-score doc hit should be filtered');
-  assert(!String(withRag.messages[1].content).includes('/x/drop.js'), 'low-score code hit should be filtered');
 
   const noSystem = __test.buildUpstreamBody(
     {
@@ -112,10 +100,8 @@ function runForwardSuite() {
     true,
     {
       docHits: [],
-      codeHits: [],
       contextMaxCharsTotal: 24000,
-      contextDocsMaxChars: 14000,
-      contextCodeMaxChars: 10000
+      contextDocsMaxChars: 14000
     }
   );
   assert(noSystem.messages.length === 1, 'messages should remain unchanged when no relevant hits exist');
@@ -124,36 +110,31 @@ function runForwardSuite() {
 
 function runSelectionSuite() {
   const selected1 = __test.resolveKbSelection(
-    { 'x-kb-id': 'hdr-doc', 'x-code-kb-id': 'hdr-code' },
-    { kb_id: 'body-doc', code_kb_id: 'body-code' },
-    { defaultKbId: 'def-doc', defaultCodeKbId: 'def-code' }
+    { 'x-kb-id': 'hdr-doc' },
+    { kb_id: 'body-doc' },
+    { defaultKbId: 'def-doc' }
   );
-  assert(selected1.selectedKbId === 'hdr-doc', 'header kb should win');
-  assert(selected1.selectedCodeKbId === 'hdr-code', 'header code kb should win');
+  assert(selected1.selectedKbId === 'wiki', 'provider must always select wiki kb');
   assert(selected1.explicitDocKb === true, 'explicitDocKb expected true');
-  assert(selected1.explicitCodeKb === true, 'explicitCodeKb expected true');
+  assert(selected1.ignoredLegacyKbId === 'hdr-doc', 'header kb should be recorded as ignored legacy metadata');
 
   const selected2 = __test.resolveKbSelection(
     {},
-    { kb_id: 'body-doc', code_kb_id: 'body-code' },
-    { defaultKbId: 'def-doc', defaultCodeKbId: 'def-code' }
+    { kb_id: 'body-doc' },
+    { defaultKbId: 'def-doc' }
   );
-  assert(selected2.selectedKbId === 'body-doc', 'body kb should win when header missing');
-  assert(selected2.selectedCodeKbId === 'body-code', 'body code kb should win when header missing');
+  assert(selected2.selectedKbId === 'wiki', 'body kb must be ignored');
+  assert(selected2.ignoredLegacyKbId === 'body-doc', 'body kb should be recorded as ignored legacy metadata');
 
-  const selected3 = __test.resolveKbSelection({}, {}, { defaultKbId: 'def-doc', defaultCodeKbId: 'def-code' });
-  assert(selected3.selectedKbId === 'def-doc', 'default kb should be selected');
-  assert(selected3.selectedCodeKbId === 'def-code', 'default code kb should be selected');
+  const selected3 = __test.resolveKbSelection({}, {}, { defaultKbId: 'def-doc' });
+  assert(selected3.selectedKbId === 'wiki', 'default kb must be wiki');
   assert(selected3.explicitDocKb === false, 'explicitDocKb expected false');
-  assert(selected3.explicitCodeKb === false, 'explicitCodeKb expected false');
 
-  const top1 = __test.resolveTopK({ doc_top_k: 999, code_top_k: 0 }, { docTopKDefault: 8, codeTopKDefault: 7 });
+  const top1 = __test.resolveTopK({ doc_top_k: 999 }, { docTopKDefault: 8 });
   assert(top1.safeDocTopK === 20, 'doc_top_k should be clamped to 20');
-  assert(top1.safeCodeTopK === 7, 'invalid code_top_k should fallback to default');
 
-  const top2 = __test.resolveTopK({}, { docTopKDefault: 5, codeTopKDefault: 6 });
+  const top2 = __test.resolveTopK({}, { docTopKDefault: 5 });
   assert(top2.safeDocTopK === 5, 'doc topk default mismatch');
-  assert(top2.safeCodeTopK === 6, 'code topk default mismatch');
 }
 
 function runRateLimitSuite() {

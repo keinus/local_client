@@ -1,45 +1,63 @@
 const { parentPort, workerData } = require('node:worker_threads');
-const { getDocHitsResult, getCodeHitsResult } = require('../ragRetrievers');
+const { initWiki, searchWikiDocs } = require('../wikiStore');
 const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = require('../contextAssembler');
-const { createAppError, normalizeError } = require('../errors');
+const { normalizeError } = require('../errors');
+
+function wikiDocToDocHit(row, index) {
+  const body = String(row?.body_markdown || row?.body_text || row?.summary || '').trim();
+  const path = String(row?.path || '').trim();
+  const score = Number(row?.search_score || Math.max(1, 100 - index));
+  return {
+    source_uri: path ? `wiki:${path}` : 'wiki',
+    title: String(row?.title || path || 'Wiki').trim(),
+    section_path: path,
+    excerpt: String(row?.summary || '').trim(),
+    text: body,
+    raw_body_text: body,
+    retrieval_text: body,
+    matched_child_id: path,
+    matched_child_text: body,
+    matched_child_excerpt: String(row?.summary || body.slice(0, 700)).trim(),
+    score,
+    rerank_score: score,
+    dense_rank: null,
+    sparse_rank: index + 1,
+    retrieval_rationale: `wiki:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}`,
+    source_diversity_group: path || String(row?.id || ''),
+    start_line: 1,
+    end_line: Math.max(1, body.split(/\r?\n/).length)
+  };
+}
 
 async function main() {
   const payload = workerData && typeof workerData === 'object' ? workerData : {};
   const dataRoot = String(payload.dataRoot || '');
-  const selectedKbId = String(payload.selectedKbId || 'default');
-  const selectedCodeKbId = String(payload.selectedCodeKbId || 'default');
   const queryForRetrieval = String(payload.queryForRetrieval || '');
   const safeDocTopK = Number(payload.safeDocTopK || 8);
-  const safeCodeTopK = Number(payload.safeCodeTopK || 8);
-  const docStoreMode = String(payload.docStoreMode || 'lancedb_prefer');
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   const budgets = payload.budgets && typeof payload.budgets === 'object' ? payload.budgets : {};
   const ragConfig = payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {};
-  const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};
+  const wikiConfig = payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {};
 
-  const docOut = await getDocHitsResult(dataRoot, selectedKbId, queryForRetrieval, safeDocTopK, {
-    mode: docStoreMode,
-    ragConfig,
-    upstreamConfig
-  });
-  if (!docOut.ok) throw createAppError(docOut.error.code, docOut.error.message, docOut.error.cause);
-  const codeOut = await getCodeHitsResult(dataRoot, selectedCodeKbId, queryForRetrieval, safeCodeTopK, {
-    ragConfig,
-    upstreamConfig
-  });
-  if (!codeOut.ok) throw createAppError(codeOut.error.code, codeOut.error.message, codeOut.error.cause);
+  initWiki(dataRoot, { wiki: wikiConfig });
+  const wikiRows = queryForRetrieval
+    ? await searchWikiDocs(dataRoot, {
+        query: queryForRetrieval,
+        limit: safeDocTopK,
+        includeRaw: false,
+        includeSystem: false
+      }, { wiki: wikiConfig })
+    : [];
+  const docHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   const selectedHits = selectContextHits({
-    docHits: Array.isArray(docOut.value) ? docOut.value : [],
-    codeHits: Array.isArray(codeOut.value) ? codeOut.value : [],
+    docHits,
     ragConfig
   });
   const contextMessage = buildContextMessage({
     docHits: selectedHits.docHits,
-    codeHits: selectedHits.codeHits,
     budgets: {
       contextMaxCharsTotal: Number(budgets.contextMaxCharsTotal || 24000),
-      contextDocsMaxChars: Number(budgets.contextDocsMaxChars || 14000),
-      contextCodeMaxChars: Number(budgets.contextCodeMaxChars || 10000)
+      contextDocsMaxChars: Number(budgets.contextDocsMaxChars || 14000)
     },
     ragConfig
   });
@@ -48,7 +66,6 @@ async function main() {
     type: 'result',
     result: {
       docHits: selectedHits.docHits,
-      codeHits: selectedHits.codeHits,
       messages: injected
     }
   });

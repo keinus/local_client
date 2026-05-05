@@ -1054,27 +1054,69 @@ function ConversationView({ messages, emptyText, layoutTier }) {
   );
 }
 
-function renderConversation(container, payload = {}) {
-  if (!container) return;
+function MarkdownDocumentView({ content, emptyText, layoutTier }) {
+  const markdown = String(content || '');
+  const markdownComponents = useMemo(() => createMarkdownComponents(layoutTier), [layoutTier]);
+  if (!markdown.trim()) {
+    return <p className="empty-note">{emptyText || 'No content.'}</p>;
+  }
 
+  return (
+    <div className="markdown-document markdown-viewer">
+      <MarkdownSection content={markdown} markdownComponents={markdownComponents} />
+    </div>
+  );
+}
+
+function renderConversationElement(payload, layoutTier) {
+  return (
+    <ConversationView
+      messages={Array.isArray(payload.messages) ? payload.messages : []}
+      emptyText={payload.emptyText}
+      layoutTier={layoutTier}
+    />
+  );
+}
+
+function renderMarkdownElement(payload, layoutTier) {
+  return (
+    <MarkdownDocumentView
+      content={payload.content}
+      emptyText={payload.emptyText}
+      layoutTier={layoutTier}
+    />
+  );
+}
+
+function unmountViewer(container) {
+  const viewer = viewers.get(container);
+  if (!viewer) return;
+  if (viewer.frameId) window.cancelAnimationFrame(viewer.frameId);
+  if (viewer.observer) viewer.observer.disconnect();
+  viewer.root.unmount();
+  viewers.delete(container);
+}
+
+function getResponsiveViewer(container, kind, renderElement) {
   let viewer = viewers.get(container);
+  if (viewer && viewer.kind !== kind) {
+    unmountViewer(container);
+    viewer = null;
+  }
+
   if (!viewer) {
     const root = createRoot(container);
     const initialLayout = applyResponsiveLayout(container);
     viewer = {
+      kind,
       root,
-      payload: { messages: [], emptyText: '' },
+      payload: {},
       layoutTier: initialLayout.name,
       observer: null,
       frameId: 0,
+      renderElement,
       render() {
-        this.root.render(
-          <ConversationView
-            messages={Array.isArray(this.payload.messages) ? this.payload.messages : []}
-            emptyText={this.payload.emptyText}
-            layoutTier={this.layoutTier}
-          />
-        );
+        this.root.render(this.renderElement(this.payload, this.layoutTier));
       }
     };
 
@@ -1094,6 +1136,13 @@ function renderConversation(container, payload = {}) {
     viewers.set(container, viewer);
   }
 
+  return viewer;
+}
+
+function renderConversation(container, payload = {}) {
+  if (!container) return;
+
+  const viewer = getResponsiveViewer(container, 'conversation', renderConversationElement);
   viewer.payload = {
     messages: Array.isArray(payload.messages) ? payload.messages : [],
     emptyText: payload.emptyText
@@ -1102,16 +1151,29 @@ function renderConversation(container, payload = {}) {
   viewer.render();
 }
 
+function renderMarkdown(container, payload = {}) {
+  if (!container) return;
+
+  const viewer = getResponsiveViewer(container, 'markdown', renderMarkdownElement);
+  viewer.payload = {
+    content: String(payload.content || ''),
+    emptyText: payload.emptyText
+  };
+  applyResponsiveLayout(container);
+  viewer.render();
+}
+
 function unmountConversation(container) {
-  const viewer = viewers.get(container);
-  if (!viewer) return;
-  if (viewer.frameId) window.cancelAnimationFrame(viewer.frameId);
-  if (viewer.observer) viewer.observer.disconnect();
-  viewer.root.unmount();
-  viewers.delete(container);
+  unmountViewer(container);
+}
+
+function unmountMarkdown(container) {
+  unmountViewer(container);
 }
 
 window.ChatMarkdownViewer = {
   renderConversation,
-  unmountConversation
+  renderMarkdown,
+  unmountConversation,
+  unmountMarkdown
 };

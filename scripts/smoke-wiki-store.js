@@ -5,6 +5,11 @@ const {
   listWikiDocs,
   createWikiDoc,
   updateWikiDoc,
+  moveWikiDoc,
+  listWikiFolders,
+  createWikiFolder,
+  renameWikiFolder,
+  deleteWikiFolder,
   addRawSource,
   getWikiDoc,
   wikiStats
@@ -18,28 +23,32 @@ function main() {
   const Database = require('better-sqlite3');
   const db = new Database(wikiDbPath(dataRoot));
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all().map((row) => row.name));
+  const ftsColumns = db.prepare('PRAGMA table_info(wiki_docs_fts)').all().map((row) => row.name);
   db.close();
   [
     'wiki_docs',
     'wiki_docs_fts',
+    'wiki_docs_trigram_fts',
     'wiki_links',
     'wiki_claims',
     'wiki_evidence',
+    'wiki_source_links',
     'wiki_assets',
     'wiki_events',
     'wiki_revisions',
-    'wiki_draft_sets',
-    'wiki_draft_changes',
-    'wiki_lint_findings',
+    'wiki_folders',
     'vector_sync_queue'
   ].forEach((name) => assert(tables.has(name), `missing table ${name}`));
+  assert(ftsColumns.includes('body_markdown'), 'wiki FTS should index body_markdown');
+  ['wiki_draft_sets', 'wiki_draft_changes'].forEach((name) => assert(!tables.has(name), `removed table should not exist: ${name}`));
+  assert(!tables.has('wiki_lint_findings'), 'removed table should not exist: wiki_lint_findings');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => assert(!tables.has(name), `chunk table should not exist: ${name}`));
 
   const docs = listWikiDocs(dataRoot, { limit: 100 });
   const paths = new Set(docs.map((row) => row.path));
   assert(paths.has('schema.md'), 'schema seed missing');
   assert(paths.has('log.md'), 'log seed missing');
-  assert(paths.has('wiki/overview.md'), 'overview seed missing');
+  assert(!paths.has('wiki/overview.md'), 'overview seed should be removed');
   assert(paths.has('index.md'), 'index seed missing');
 
   const page = createWikiDoc(dataRoot, {
@@ -89,12 +98,48 @@ function main() {
 
   const raw = addRawSource(dataRoot, {
     title: 'Immutable Raw',
-    path: 'raw/immutable-raw.md',
+    path: 'raw/imports/immutable-raw.md',
     bodyMarkdown: '# Immutable Raw\n\nRaw source text.\n'
   });
+  createWikiFolder(dataRoot, { layer: 'raw', path: 'raw/archive', name: 'archive' });
+  const movedRaw = moveWikiDoc(dataRoot, raw.path, {
+    newPath: 'raw/archive/immutable-raw.md',
+    title: raw.title,
+    type: 'source'
+  });
+  assert(movedRaw.path === 'raw/archive/immutable-raw.md', 'raw source should move between folders');
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/projects', name: 'projects' });
+  const renamedFolder = renameWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/projects', newPath: 'wiki/domains', name: 'domains' });
+  assert(renamedFolder.path === 'wiki/domains', 'wiki folder should rename');
+  let nonEmptyFolderOk = false;
+  try {
+    deleteWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/concepts' });
+  } catch (err) {
+    const message = String(err.message || '');
+    nonEmptyFolderOk = message.includes('wiki_folder_not_empty:wiki/concepts') && message.includes('docs=');
+  }
+  assert(nonEmptyFolderOk, 'non-empty folder delete should explain hidden descendants');
+  const emptyFolder = createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/empty', name: 'empty' });
+  deleteWikiFolder(dataRoot, { layer: 'wiki', path: emptyFolder.path });
+  assert(!listWikiFolders(dataRoot, { layer: 'wiki' }).some((row) => row.path === 'wiki/empty' && row.persisted), 'empty folder should delete');
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'source_summary',
+    path: 'wiki/sources/immutable-raw.md',
+    title: 'Immutable Raw Wiki',
+    summary: 'Wiki page linked to a raw source',
+    bodyMarkdown: '# Immutable Raw Wiki\n\nRaw source text.',
+    sourcePath: movedRaw.path,
+    sourceRevision: movedRaw.source_revision,
+    sourceHash: movedRaw.content_hash
+  });
+  const rawRows = listWikiDocs(dataRoot, { layer: 'raw', limit: 10 });
+  const linkedRaw = rawRows.find((row) => row.path === movedRaw.path);
+  assert(Number(linkedRaw?.wiki_link_count || 0) === 1, 'raw source should expose linked wiki count');
+  assert(linkedRaw.linked_wiki_paths.includes('wiki/sources/immutable-raw.md'), 'raw source should expose linked wiki path');
   let immutableOk = false;
   try {
-    updateWikiDoc(dataRoot, raw.path, { bodyMarkdown: '# Mutated Raw\n' });
+    updateWikiDoc(dataRoot, movedRaw.path, { bodyMarkdown: '# Mutated Raw\n' });
   } catch (err) {
     immutableOk = String(err.message || '').includes('raw_source_immutable');
   }

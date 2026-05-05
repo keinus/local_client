@@ -24,13 +24,8 @@ function main() {
     'wiki:add-raw-source',
     'wiki:replace-raw-source',
     'wiki:suggest-split',
-    'wiki:create-materialize-draft',
-    'wiki:list-drafts',
-    'wiki:get-draft',
-    'wiki:approve-draft',
-    'wiki:reject-draft',
+    'wiki:materialize-raw-source',
     'wiki:query',
-    'wiki:lint',
     'wiki:search',
     'wiki:related',
     'wiki:export-markdown',
@@ -50,15 +45,10 @@ function main() {
     'wikiAddRawSource',
     'wikiReplaceRawSource',
     'wikiSuggestSplit',
-    'wikiCreateMaterializeDraft',
-    'wikiListDrafts',
-    'wikiGetDraft',
-    'wikiApproveDraft',
-    'wikiRejectDraft',
+    'wikiMaterializeRawSource',
     'wikiSearch',
     'wikiRelated',
     'wikiQuery',
-    'wikiLint',
     'wikiExportMarkdown',
     'wikiRetryVectorSync',
     'wikiRebuildVectorIndex'
@@ -69,6 +59,12 @@ function main() {
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_docs'), 'wiki_docs schema missing');
   assert(storeText.includes('CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_fts'), 'wiki FTS schema missing');
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS vector_sync_queue'), 'vector outbox schema missing');
+  assert(!storeText.includes('CREATE TABLE IF NOT EXISTS wiki_draft_sets'), 'draft set table schema should be removed');
+  assert(!storeText.includes('CREATE TABLE IF NOT EXISTS wiki_draft_changes'), 'draft change table schema should be removed');
+  assert(!storeText.includes('requireApprovalForWikiWrites'), 'approval config should be removed');
+  ['materializeDraftForRaw', 'materializeDraftForRawWithLlm', 'listDraftSets', 'getWikiDraft', 'updateDraftChange', 'approveDraft', 'rejectDraft'].forEach((name) => {
+    assert(!storeText.includes(name), `draft store API should be removed: ${name}`);
+  });
   assert(!/require\(['"].\/(doc|code|kb|knowledge)/.test(storeText), 'wikiStore should not depend on legacy KB modules');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => {
     assert(!storeText.includes(`CREATE TABLE IF NOT EXISTS ${name}`), `wikiStore must not recreate chunk table ${name}`);
@@ -76,8 +72,19 @@ function main() {
   assert(vectorText.includes('doc_id'), 'wiki vector rows should be doc-level');
   assert(!vectorText.includes('chunk_id'), 'wiki vector store should not be chunk-level');
 
-  ['raw', 'overview', 'wiki', 'drafts', 'schema', 'index', 'log', 'graph', 'health'].forEach((tab) => {
+  ['wiki', 'raw'].forEach((tab) => {
     assert(appText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI missing wiki tab ${tab}`);
+  });
+  assert(!appText.includes('data-knowledge-tab="lint"'), 'Knowledge UI should not expose lint tab');
+  assert(!appText.includes('data-knowledge-tab="drafts"'), 'Knowledge UI should not expose draft tab');
+  ['wiki:create-materialize-draft', 'wiki:list-drafts', 'wiki:get-draft', 'wiki:update-draft-change', 'wiki:approve-draft', 'wiki:reject-draft'].forEach((channel) => {
+    assert(!ipcText.includes(`'${channel}'`) && !ipcText.includes(`"${channel}"`), `removed draft IPC still exposed ${channel}`);
+  });
+  ['wikiCreateMaterializeDraft', 'wikiListDrafts', 'wikiGetDraft', 'wikiUpdateDraftChange', 'wikiApproveDraft', 'wikiRejectDraft'].forEach((method) => {
+    assert(!preloadText.includes(`${method}:`), `removed draft preload method remains ${method}`);
+  });
+  ['overview', 'query', 'schema', 'index', 'log', 'graph', 'health'].forEach((tab) => {
+    assert(!appText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI should not expose legacy tab ${tab}`);
   });
   assert(!appText.includes('data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
   assert(!appText.includes('data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');

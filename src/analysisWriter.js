@@ -1,5 +1,5 @@
 const { writeResult, readResult } = require('./analysisStore');
-const { mergeDocAnalysisEntries, upsertDerivedAnalysisDocs } = require('./docAnalysisStore');
+const { createWikiDoc, updateWikiDoc, listWikiDocs } = require('./wikiStore');
 
 function compactPreview(text, maxChars = 420) {
   const value = String(text || '').replace(/\s+/g, ' ').trim();
@@ -21,6 +21,46 @@ function buildDuplicateReportText(result) {
     .join('\n\n');
 }
 
+function slugify(text, fallback = 'analysis') {
+  const slug = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9가-힣]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return slug || fallback;
+}
+
+function findWikiDocByPath(dataRoot, targetPath) {
+  return listWikiDocs(dataRoot, {
+    layer: 'wiki',
+    status: 'active',
+    limit: 1000
+  }).find((row) => String(row?.path || '') === String(targetPath || ''));
+}
+
+function upsertWikiAnalysisDoc(dataRoot, input = {}) {
+  const targetPath = String(input.path || '').trim();
+  if (!targetPath) throw new Error('analysis_wiki_path_required');
+  const payload = {
+    title: String(input.title || ''),
+    summary: compactPreview(input.bodyMarkdown || ''),
+    tags: ['analysis'],
+    body_markdown: String(input.bodyMarkdown || '')
+  };
+  const existing = findWikiDocByPath(dataRoot, targetPath);
+  if (existing) {
+    updateWikiDoc(dataRoot, existing.id, payload);
+  } else {
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'analysis',
+      path: targetPath,
+      ...payload
+    });
+  }
+  return targetPath;
+}
+
 async function writeAnalysisOutputs({
   dataRoot,
   kbId,
@@ -38,52 +78,42 @@ async function writeAnalysisOutputs({
   }
   const written = {
     metadata_entries: 0,
-    derived_docs: 0
+    wiki_docs: 0
   };
 
   if (mode === 'metadata' || mode === 'both') {
-    const metadataRows = (Array.isArray(result?.sources) ? result.sources : []).map((row) => ({
-      source_uri: String(row?.source_uri || ''),
-      analysis_job_id: String(jobId || ''),
-      analysis_updated_at: String(result?.completed_at || new Date().toISOString()),
-      analysis_summary: String(row?.analysis_summary || ''),
-      analysis_tags: Array.isArray(row?.analysis_tags) ? row.analysis_tags : [],
-      analysis_topics: Array.isArray(row?.analysis_topics) ? row.analysis_topics : [],
-      analysis_entities: Array.isArray(row?.analysis_entities) ? row.analysis_entities : [],
-      duplicate_cluster_id: String(row?.duplicate_cluster_id || ''),
-      duplicate_cluster_size: Number(row?.duplicate_cluster_size || 0),
-      confidence: Number(row?.confidence || 0)
-    }));
-    mergeDocAnalysisEntries(dataRoot, kbId, metadataRows);
-    written.metadata_entries = metadataRows.length;
+    written.metadata_entries = Array.isArray(result?.sources) ? result.sources.length : 0;
   }
 
   if (mode === 'derived_doc' || mode === 'both') {
     const updatedAt = String(result?.completed_at || new Date().toISOString());
-    const rows = [
-      {
-        source_uri: `analysis://global-summary/${jobId}`,
-        title: 'Knowledge Analysis Global Summary',
-        source_type: 'analysis',
-        job_id: String(jobId || ''),
-        kind: 'global_summary',
-        content: String(result?.summary?.global_summary || ''),
-        preview_text: compactPreview(result?.summary?.global_summary || ''),
-        updated_at: updatedAt
-      },
-      {
-        source_uri: `analysis://duplicates/${jobId}`,
-        title: 'Knowledge Analysis Duplicate Report',
-        source_type: 'analysis',
-        job_id: String(jobId || ''),
-        kind: 'duplicate_report',
-        content: buildDuplicateReportText(result),
-        preview_text: compactPreview(buildDuplicateReportText(result)),
-        updated_at: updatedAt
-      }
-    ];
-    upsertDerivedAnalysisDocs(dataRoot, kbId, rows);
-    written.derived_docs = rows.length;
+    const globalBody = [
+      '# Knowledge Analysis Global Summary',
+      '',
+      `- Job: ${String(jobId || '')}`,
+      `- Completed: ${updatedAt}`,
+      '',
+      String(result?.summary?.global_summary || '')
+    ].join('\n');
+    const duplicateBody = [
+      '# Knowledge Analysis Duplicate Report',
+      '',
+      `- Job: ${String(jobId || '')}`,
+      `- Completed: ${updatedAt}`,
+      '',
+      buildDuplicateReportText(result)
+    ].join('\n');
+    upsertWikiAnalysisDoc(dataRoot, {
+      path: `wiki/analysis/${slugify(jobId, 'global-summary')}-summary.md`,
+      title: 'Knowledge Analysis Global Summary',
+      bodyMarkdown: globalBody
+    });
+    upsertWikiAnalysisDoc(dataRoot, {
+      path: `wiki/analysis/${slugify(jobId, 'duplicates')}-duplicates.md`,
+      title: 'Knowledge Analysis Duplicate Report',
+      bodyMarkdown: duplicateBody
+    });
+    written.wiki_docs = 2;
   }
 
   return written;

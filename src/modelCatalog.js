@@ -299,6 +299,7 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
   }
 
   let lastError = null;
+  let emptyResult = null;
   for (const url of urls) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -326,9 +327,16 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
       if (models.length) {
         return { models, sourceUrl: url, payload };
       }
+      if (!emptyResult) {
+        emptyResult = { models: [], sourceUrl: url, payload, empty: true };
+      }
       lastError = new Error('model_catalog_empty');
     } catch (err) {
       if (err?.name === 'AbortError') {
+        if (emptyResult) {
+          lastError = new Error('upstream_timeout');
+          continue;
+        }
         throw new Error('upstream_timeout');
       }
       lastError = err instanceof Error ? err : new Error(String(err || 'model_catalog_fetch_failed'));
@@ -337,6 +345,7 @@ async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl 
     }
   }
 
+  if (emptyResult) return emptyResult;
   throw lastError || new Error('model_catalog_fetch_failed');
 }
 

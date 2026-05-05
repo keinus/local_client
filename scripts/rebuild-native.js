@@ -18,11 +18,6 @@ function runElectronCheck() {
       db.exec("CREATE VIRTUAL TABLE smoke_native_fts USING fts5(body); INSERT INTO smoke_native_fts(rowid, body) VALUES (1, 'ok');");
       db.close();
       process.stdout.write('better-sqlite3:ok\\n');
-      const ort = require('onnxruntime-node');
-      if (!ort || typeof ort !== 'object') {
-        throw new Error('onnxruntime-node_load_failed');
-      }
-      process.stdout.write('onnxruntime-node:ok');
     } catch (err) {
       process.stderr.write(String(err && err.message ? err.message : err || 'native_module_load_failed'));
       process.exit(1);
@@ -45,7 +40,7 @@ function fail(message, code = 1) {
 }
 
 function runNpmRebuild() {
-  return spawnSync(npmBin, ['rebuild', 'better-sqlite3', 'onnxruntime-node'], {
+  return spawnSync(npmBin, ['rebuild', 'better-sqlite3'], {
     cwd: rootDir,
     stdio: 'inherit',
     env: {
@@ -77,7 +72,7 @@ function main() {
 
   const check = runElectronCheck();
   if (check.status === 0) {
-    process.stdout.write('[native-deps] better-sqlite3 and onnxruntime-node already match Electron ABI\n');
+    process.stdout.write('[native-deps] better-sqlite3 already matches Electron ABI\n');
     return;
   }
 
@@ -90,7 +85,7 @@ function main() {
   fs.mkdirSync(npmCacheDir, { recursive: true });
   fs.mkdirSync(electronGypDir, { recursive: true });
 
-  process.stdout.write('[native-deps] step 1/2: npm rebuild better-sqlite3 onnxruntime-node\n');
+  process.stdout.write('[native-deps] step 1/2: npm rebuild better-sqlite3\n');
   const npmRebuild = runNpmRebuild();
   if (npmRebuild.status === 0) {
     const recheck = runElectronCheck();

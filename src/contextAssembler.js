@@ -121,9 +121,7 @@ function packDocHitForBudget(hit, maxChars) {
 
 const DEFAULT_RELEVANCE = Object.freeze({
   docMinScore: 0.012,
-  docRelativeMin: 0.45,
-  codeMinScore: 0.01,
-  codeRelativeMin: 0.45
+  docRelativeMin: 0.45
 });
 
 function finalScore(hit) {
@@ -157,29 +155,6 @@ function normalizeDocHit(hit) {
   };
 }
 
-function normalizeCodeHit(hit) {
-  return {
-    kind: 'code',
-    path: String(hit.path || ''),
-    repo_rel_path: String(hit.repo_rel_path || ''),
-    start_line: Number(hit.start_line || 1),
-    end_line: Number(hit.end_line || 1),
-    language: String(hit.language || 'text'),
-    snippet: String(hit.snippet || ''),
-    text: String(hit.snippet || ''),
-    raw_body_text: String(hit.raw_body_text || hit.snippet || ''),
-    retrieval_text: String(hit.retrieval_text || hit.snippet || ''),
-    file_summary: String(hit.file_summary || ''),
-    symbols: String(hit.symbols || ''),
-    score: Number(hit.score || 0),
-    rerank_score: hit.rerank_score == null ? null : Number(hit.rerank_score),
-    dense_rank: hit.dense_rank == null ? null : Number(hit.dense_rank),
-    sparse_rank: hit.sparse_rank == null ? null : Number(hit.sparse_rank),
-    retrieval_rationale: String(hit.retrieval_rationale || ''),
-    source_diversity_group: String(hit.source_diversity_group || hit.repo_rel_path || hit.path || '')
-  };
-}
-
 function safePositiveInt(value, fallback) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -201,25 +176,21 @@ function safeRatio(value, fallback) {
 function normalizeBudgets(raw = {}) {
   const contextMaxCharsTotal = safePositiveInt(raw.contextMaxCharsTotal, 24000);
   const contextDocsMaxChars = safePositiveInt(raw.contextDocsMaxChars, 14000);
-  const contextCodeMaxChars = safePositiveInt(raw.contextCodeMaxChars, 10000);
   return {
     contextMaxCharsTotal,
-    contextDocsMaxChars: Math.min(contextDocsMaxChars, contextMaxCharsTotal),
-    contextCodeMaxChars: Math.min(contextCodeMaxChars, contextMaxCharsTotal)
+    contextDocsMaxChars: Math.min(contextDocsMaxChars, contextMaxCharsTotal)
   };
 }
 
 function normalizeRelevance(raw = {}) {
   return {
     docMinScore: safeNonNegativeNumber(raw.docMinScore, DEFAULT_RELEVANCE.docMinScore),
-    docRelativeMin: safeRatio(raw.docRelativeMin, DEFAULT_RELEVANCE.docRelativeMin),
-    codeMinScore: safeNonNegativeNumber(raw.codeMinScore, DEFAULT_RELEVANCE.codeMinScore),
-    codeRelativeMin: safeRatio(raw.codeRelativeMin, DEFAULT_RELEVANCE.codeRelativeMin)
+    docRelativeMin: safeRatio(raw.docRelativeMin, DEFAULT_RELEVANCE.docRelativeMin)
   };
 }
 
 function filterHitsByScore(sortedHits, absoluteMinScore, relativeMinScore) {
-  const populated = sortedHits.filter((item) => String(item.text || item.snippet || '').trim());
+  const populated = sortedHits.filter((item) => String(item.text || '').trim());
   if (populated.length === 0) return [];
   const topScore = populated.reduce((max, item) => Math.max(max, finalScore(item)), 0);
   const cutoff = topScore > 0 ? Math.max(absoluteMinScore, topScore * relativeMinScore) : absoluteMinScore;
@@ -230,16 +201,14 @@ function orderByRelevance(items) {
   return [...items].sort((a, b) => finalScore(b) - finalScore(a));
 }
 
-function selectContextHits({ docHits, codeHits, relevance, ragConfig }) {
+function selectContextHits({ docHits, relevance, ragConfig }) {
   const r = normalizeRelevance(relevance);
   const docs = filterHitsByScore(orderByRelevance((Array.isArray(docHits) ? docHits : []).map(normalizeDocHit)), r.docMinScore, r.docRelativeMin);
-  const codes = filterHitsByScore(orderByRelevance((Array.isArray(codeHits) ? codeHits : []).map(normalizeCodeHit)), r.codeMinScore, r.codeRelativeMin);
   const cfg = normalizeRagSettings(ragConfig || {});
-  const combined = orderByRelevance([...docs, ...codes]);
   const diversityCounts = new Map();
   const selected = [];
 
-  for (const item of combined) {
+  for (const item of docs) {
     const key = String(item.source_diversity_group || '');
     const count = Number(diversityCounts.get(key) || 0);
     if (count >= cfg.sourceDiversityCap) continue;
@@ -250,8 +219,7 @@ function selectContextHits({ docHits, codeHits, relevance, ragConfig }) {
 
   const finalOrdered = cfg.reversePacking ? [...selected].reverse() : selected;
   return {
-    docHits: finalOrdered.filter((item) => item.kind === 'doc'),
-    codeHits: finalOrdered.filter((item) => item.kind === 'code'),
+    docHits: finalOrdered,
     orderedHits: finalOrdered
   };
 }
@@ -269,80 +237,53 @@ function estimateDocHitOverhead(item) {
   return meta.length + 4;
 }
 
-function estimateCodeHitOverhead(item) {
-  const meta = [
-    '[C1] ',
-    `file=${item.path || ''}:${item.start_line || 1}-${item.end_line || 1} `,
-    item.repo_rel_path ? `repo_path=${item.repo_rel_path} ` : '',
-    item.symbols ? `symbols=${clipByChars(item.symbols, 120)}` : '',
-    item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
-  ].join('');
-  return meta.length + String(item.language || 'text').length + 12;
-}
-
 function applyBudgets(orderedHits, budgets) {
   const b = normalizeBudgets(budgets);
   const out = [];
   let totalUsed = 0;
   let docUsed = 0;
-  let codeUsed = 0;
 
   for (const item of orderedHits) {
-    const textField = item.kind === 'doc' ? 'text' : 'snippet';
-    const body = String(item[textField] || item.text || '');
+    const body = String(item.text || '');
     if (!body) continue;
 
     const totalRemain = b.contextMaxCharsTotal - totalUsed;
     if (totalRemain <= 0) break;
-    const typeRemain = item.kind === 'doc' ? b.contextDocsMaxChars - docUsed : b.contextCodeMaxChars - codeUsed;
+    const typeRemain = b.contextDocsMaxChars - docUsed;
     if (typeRemain <= 0) continue;
 
-    const framingOverhead = item.kind === 'doc' ? estimateDocHitOverhead(item) : estimateCodeHitOverhead(item);
+    const framingOverhead = estimateDocHitOverhead(item);
     const budget = Math.min(totalRemain, typeRemain) - framingOverhead;
     if (budget <= 0) continue;
 
-    const clipped = item.kind === 'doc' ? packDocHitForBudget(item, budget) : clipByChars(body, budget);
+    const clipped = packDocHitForBudget(item, budget);
     if (!clipped.trim()) continue;
 
-    const next = { ...item, [textField]: clipped, text: item.kind === 'doc' ? clipped : item.text };
-    out.push(next);
+    out.push({ ...item, text: clipped });
     totalUsed += clipped.length + framingOverhead;
-    if (item.kind === 'doc') docUsed += clipped.length;
-    else codeUsed += clipped.length;
+    docUsed += clipped.length;
   }
 
   return out;
 }
 
-function renderHit(item, index, counters) {
-  if (item.kind === 'doc') {
-    counters.doc += 1;
-    const ref = `[D${counters.doc}]`;
-    const meta = [
-      `source=${item.source_uri}`,
-      `title=${item.title || '-'}`,
-      item.section_path ? `section=${item.section_path}` : '',
-      item.matched_child_id ? `child=${item.matched_child_id}` : '',
-      item.start_line && item.end_line ? `lines=${item.start_line}-${item.end_line}` : '',
-      item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
-    ].filter(Boolean);
-    return `${ref} ${meta.join(' ')}\n${item.text}`;
-  }
-
-  counters.code += 1;
-  const ref = `[C${counters.code}]`;
+function renderHit(item, counters) {
+  counters.doc += 1;
+  const ref = `[D${counters.doc}]`;
   const meta = [
-    `file=${item.path}:${item.start_line}-${item.end_line}`,
-    item.repo_rel_path ? `repo_path=${item.repo_rel_path}` : '',
-    item.symbols ? `symbols=${clipByChars(item.symbols, 120)}` : '',
+    `source=${item.source_uri}`,
+    `title=${item.title || '-'}`,
+    item.section_path ? `section=${item.section_path}` : '',
+    item.matched_child_id ? `child=${item.matched_child_id}` : '',
+    item.start_line && item.end_line ? `lines=${item.start_line}-${item.end_line}` : '',
     item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
   ].filter(Boolean);
-  return `${ref} ${meta.join(' ')}\n\`\`\`${item.language}\n${item.snippet}\n\`\`\``;
+  return `${ref} ${meta.join(' ')}\n${item.text}`;
 }
 
 function renderContextContent(items) {
-  const counters = { doc: 0, code: 0 };
-  return [...contextIntroLines(), items.map((item, index) => renderHit(item, index, counters)).join('\n\n')].join('\n');
+  const counters = { doc: 0 };
+  return [...contextIntroLines(), items.map((item) => renderHit(item, counters)).join('\n\n')].join('\n');
 }
 
 function fitRenderedContentToBudget(packed, budgets) {
@@ -353,32 +294,17 @@ function fitRenderedContentToBudget(packed, budgets) {
   while (working.length > 0 && content.length > totalBudget) {
     const lastIndex = working.length - 1;
     const last = working[lastIndex];
-    const overflow = content.length - totalBudget;
-
-    if (last.kind === 'doc') {
-      const currentLength = String(last.text || '').length;
-      const nextBudget = currentLength - overflow - 16;
-      if (nextBudget >= 80) {
-        const clipped = packDocHitForBudget(last, nextBudget);
-        if (clipped && clipped.length < currentLength) {
-          working[lastIndex] = { ...last, text: clipped };
-        } else {
-          working.pop();
-        }
+    const currentLength = String(last.text || '').length;
+    const nextBudget = currentLength - (content.length - totalBudget) - 16;
+    if (nextBudget >= 80) {
+      const clipped = packDocHitForBudget(last, nextBudget);
+      if (clipped && clipped.length < currentLength) {
+        working[lastIndex] = { ...last, text: clipped };
       } else {
         working.pop();
       }
     } else {
-      const currentSnippet = String(last.snippet || '');
-      const nextBudget = currentSnippet.length - overflow - 16;
-      if (nextBudget >= 40) {
-        working[lastIndex] = {
-          ...last,
-          snippet: clipByChars(String(last.raw_body_text || last.snippet || ''), nextBudget)
-        };
-      } else {
-        working.pop();
-      }
+      working.pop();
     }
 
     content = working.length ? renderContextContent(working) : '';
@@ -390,8 +316,8 @@ function fitRenderedContentToBudget(packed, budgets) {
   };
 }
 
-function buildContextMessage({ docHits, codeHits, budgets, relevance, ragConfig }) {
-  const selected = selectContextHits({ docHits, codeHits, relevance, ragConfig });
+function buildContextMessage({ docHits, budgets, relevance, ragConfig }) {
+  const selected = selectContextHits({ docHits, relevance, ragConfig });
   const normalizedBudgets = normalizeBudgets(budgets);
   const headerReserve = contextIntroLines().join('\n').length + 2;
   const packed = applyBudgets(selected.orderedHits, {

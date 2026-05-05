@@ -3,7 +3,6 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
-const { kbExists } = require('./ragRetrievers');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
@@ -55,29 +54,21 @@ function extractAssistantTextFromCompletionPayload(payload) {
 
 function resolveKbSelection(reqHeaders, metadata, defaults) {
   const headerKbId = String(reqHeaders?.['x-kb-id'] || '').trim();
-  const headerCodeKbId = String(reqHeaders?.['x-code-kb-id'] || '').trim();
   const bodyKbId = String(metadata?.kb_id || '').trim();
-  const bodyCodeKbId = String(metadata?.code_kb_id || '').trim();
-  const selectedKbId = headerKbId || bodyKbId || String(defaults?.defaultKbId || 'default');
-  const selectedCodeKbId = headerCodeKbId || bodyCodeKbId || String(defaults?.defaultCodeKbId || 'default');
+  void defaults;
   return {
-    selectedKbId,
-    selectedCodeKbId,
+    selectedKbId: 'wiki',
     explicitDocKb: Boolean(headerKbId || bodyKbId),
-    explicitCodeKb: Boolean(headerCodeKbId || bodyCodeKbId)
+    ignoredLegacyKbId: headerKbId || bodyKbId
   };
 }
 
 function resolveTopK(ragMetadata, defaults) {
   const docTopKRaw = Number(ragMetadata?.doc_top_k);
-  const codeTopKRaw = Number(ragMetadata?.code_top_k);
   const docTopK =
     Number.isFinite(docTopKRaw) && docTopKRaw > 0 ? docTopKRaw : Number((defaults && defaults.docTopKDefault) || 8);
-  const codeTopK =
-    Number.isFinite(codeTopKRaw) && codeTopKRaw > 0 ? codeTopKRaw : Number((defaults && defaults.codeTopKDefault) || 8);
   return {
-    safeDocTopK: Math.max(1, Math.min(docTopK, 20)),
-    safeCodeTopK: Math.max(1, Math.min(codeTopK, 20))
+    safeDocTopK: Math.max(1, Math.min(docTopK, 20))
   };
 }
 
@@ -103,7 +94,7 @@ function summarizeRagHit(kind, hits) {
   const denseBackend = String(top?.dense_backend || '-');
   const sparseBackend = String(top?.sparse_backend || '-');
   const topRef =
-    kind === 'doc'
+    kind === 'doc' || kind === 'wiki'
       ? compactLogField(top?.title || top?.source_uri || top?.matched_child_id || '')
       : compactLogField(top?.repo_rel_path || top?.path || '');
   const topScore = Number(top?.rerank_score ?? top?.score ?? 0);
@@ -189,13 +180,6 @@ function validateRequestBody(body) {
     const docTopK = Number(docTopKRaw);
     if (!Number.isInteger(docTopK) || docTopK <= 0) {
       return { ok: false, status: 400, message: 'metadata.rag.doc_top_k must be positive integer', code: 'invalid_messages' };
-    }
-  }
-  const codeTopKRaw = body?.metadata?.rag?.code_top_k;
-  if (codeTopKRaw != null) {
-    const codeTopK = Number(codeTopKRaw);
-    if (!Number.isInteger(codeTopK) || codeTopK <= 0) {
-      return { ok: false, status: 400, message: 'metadata.rag.code_top_k must be positive integer', code: 'invalid_messages' };
     }
   }
   return { ok: true };
@@ -435,16 +419,13 @@ function buildUpstreamBody(body, ragEnabled, opts = {}) {
   }
 
   const selectedHits = selectContextHits({
-    docHits: opts.docHits || [],
-    codeHits: opts.codeHits || []
+    docHits: opts.docHits || []
   });
   const contextMessage = buildContextMessage({
     docHits: selectedHits.docHits,
-    codeHits: selectedHits.codeHits,
     budgets: {
       contextMaxCharsTotal: Number(opts.contextMaxCharsTotal || 24000),
-      contextDocsMaxChars: Number(opts.contextDocsMaxChars || 14000),
-      contextCodeMaxChars: Number(opts.contextCodeMaxChars || 10000)
+      contextDocsMaxChars: Number(opts.contextDocsMaxChars || 14000)
     }
   });
   forwarded.messages = injectAfterFirstSystem(forwarded.messages, contextMessage);
@@ -555,10 +536,7 @@ function startProviderServer(options) {
     getRuntimeState,
     onLog,
     historyStore,
-    dataRoot,
-    docStoreMode,
-    defaultKbId,
-    defaultCodeKbId
+    dataRoot
   } = options;
   const rateLimiter = createRateLimiter();
 
@@ -577,21 +555,19 @@ function startProviderServer(options) {
         : true,
       ragBudgets: {
         contextMaxCharsTotal: Number(config?.rag?.contextMaxCharsTotal || 24000),
-        contextDocsMaxChars: Number(config?.rag?.contextDocsMaxChars || 14000),
-        contextCodeMaxChars: Number(config?.rag?.contextCodeMaxChars || 10000)
+        contextDocsMaxChars: Number(config?.rag?.contextDocsMaxChars || 14000)
       },
       ragDefaults: {
-        docTopKDefault: Number(config?.rag?.docTopKDefault || 8),
-        codeTopKDefault: Number(config?.rag?.codeTopKDefault || 8)
+        docTopKDefault: Number(config?.rag?.docTopKDefault || 8)
       },
       ragConfig: config?.rag || {},
+      wikiConfig: config?.wiki || {},
       upstreamConfig: {
         baseUrl: String(config?.upstream?.baseUrl || '').trim(),
         model: String(config?.upstream?.model || '').trim(),
         token: String(runtimeState?.upstreamToken || '').trim(),
         timeoutMs: upstreamTimeoutMs
       },
-      docStoreMode: String(config?.docIngest?.docStoreMode || docStoreMode || 'lancedb_prefer'),
       defaultModelId: String(config?.upstream?.model || '').trim()
     };
   }
@@ -667,14 +643,11 @@ function startProviderServer(options) {
       return;
     }
 
-    const { selectedKbId, selectedCodeKbId, explicitDocKb, explicitCodeKb } = resolveKbSelection(req.headers, body?.metadata, {
-      defaultKbId,
-      defaultCodeKbId
-    });
+    const { selectedKbId, explicitDocKb, ignoredLegacyKbId } = resolveKbSelection(req.headers, body?.metadata, {});
     const threadId = String(body?.metadata?.thread_id || 'default').trim() || 'default';
     const clientRequestId = String(body?.metadata?.client_request_id || '').trim().slice(0, 128);
     const ragEnabled = body?.metadata?.rag?.enabled ?? live.ragEnabledDefault;
-    const { safeDocTopK, safeCodeTopK } = resolveTopK(body?.metadata?.rag, live.ragDefaults);
+    const { safeDocTopK } = resolveTopK(body?.metadata?.rag, live.ragDefaults);
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
     const userText = extractTextContent(lastUserMessage?.content).trim();
     const queryForRetrieval = userText;
@@ -694,17 +667,11 @@ function startProviderServer(options) {
         model: body.model,
         ragEnabled,
         kbId: selectedKbId,
-        codeKbId: selectedCodeKbId,
         metadata: buildHistoryMetadata(extra)
       });
     };
-    if (explicitDocKb && !kbExists(dataRoot, selectedKbId, false)) {
-      jsonError(res, 404, `KB not found: ${selectedKbId}`, 'kb_not_found');
-      return;
-    }
-    if (explicitCodeKb && !kbExists(dataRoot, selectedCodeKbId, true)) {
-      jsonError(res, 404, `Code KB not found: ${selectedCodeKbId}`, 'kb_not_found');
-      return;
+    if (explicitDocKb) {
+      onLog(`req_id=${reqId} legacy_kb_metadata_ignored kb_id=${ignoredLegacyKbId || '-'}`);
     }
     let abortReason = '';
     const requestAbortController = new AbortController();
@@ -726,32 +693,28 @@ function startProviderServer(options) {
         ? await runRagWorkerOnce(
             {
               dataRoot,
-              selectedKbId,
-              selectedCodeKbId,
               queryForRetrieval,
               safeDocTopK,
-              safeCodeTopK,
-              docStoreMode: live.docStoreMode,
               ragConfig: live.ragConfig,
+              wikiConfig: live.wikiConfig,
               upstreamConfig: live.upstreamConfig,
               messages: body.messages,
               budgets: live.ragBudgets
             },
             requestSignal
           )
-        : { docHits: [], codeHits: [], messages: body.messages };
+        : { docHits: [], messages: body.messages };
       const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
-      const codeHits = Array.isArray(ragResult?.codeHits) ? ragResult.codeHits : [];
       const upstreamBody = {
         ...buildUpstreamBody(body, false),
         messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
       };
       const isStream = Boolean(body.stream);
       onLog(
-        `req_id=${reqId} rag=${ragEnabled} stream=${isStream} kb_id=${selectedKbId || '-'} code_kb_id=${selectedCodeKbId || '-'} doc_top_k=${safeDocTopK} code_top_k=${safeCodeTopK}`
+        `req_id=${reqId} rag=${ragEnabled} stream=${isStream} wiki_top_k=${safeDocTopK}`
       );
       if (ragEnabled) {
-        onLog(`req_id=${reqId} rag_result ${summarizeRagHit('doc', docHits)} ${summarizeRagHit('code', codeHits)}`);
+        onLog(`req_id=${reqId} rag_result ${summarizeRagHit('wiki', docHits)}`);
       }
 
       if (live.upstreamBaseUrl) {
@@ -801,7 +764,6 @@ function startProviderServer(options) {
               model: body.model,
               ragEnabled,
               kbId: selectedKbId,
-              codeKbId: selectedCodeKbId,
               metadata: buildHistoryMetadata({ streamed: true, source: 'upstream', done_seen: streamed.doneSeen })
             });
           }
@@ -820,7 +782,6 @@ function startProviderServer(options) {
               model: body.model,
               ragEnabled,
               kbId: selectedKbId,
-              codeKbId: selectedCodeKbId,
               metadata: buildHistoryMetadata({ streamed: false, source: 'upstream' })
             });
           }
@@ -839,7 +800,6 @@ function startProviderServer(options) {
           model: body.model,
           ragEnabled,
           kbId: selectedKbId,
-          codeKbId: selectedCodeKbId,
           metadata: buildHistoryMetadata({ streamed: true, source: 'mock' })
         });
         return;
@@ -874,7 +834,6 @@ function startProviderServer(options) {
         model: body.model,
         ragEnabled,
         kbId: selectedKbId,
-        codeKbId: selectedCodeKbId,
         metadata: buildHistoryMetadata({ streamed: false, source: 'mock' })
       });
     } catch (err) {

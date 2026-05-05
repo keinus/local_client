@@ -4,7 +4,7 @@ const { readSourceGroup } = require('./analysisReader');
 const { mergeAnalysisEvidence } = require('./analysisMerger');
 const { writePlan, appendTrace, appendEvidence, writeResult } = require('./analysisStore');
 const { writeAnalysisOutputs } = require('./analysisWriter');
-const { listDocSources } = require('./knowledgeManager');
+const { listWikiKbSources } = require('./wikiKbSources');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 const { createAppError } = require('./errors');
 
@@ -51,10 +51,10 @@ async function mapLimit(items, limit, worker) {
 async function runKnowledgeAnalysisResult({
   dataRoot,
   kbId = 'default',
+  sourceLayer = 'raw',
   scope = 'all',
   sourceUris = [],
   goal = '',
-  docStoreMode = 'lancedb_prefer',
   ragConfig = {},
   upstreamConfig = {},
   writebackMode = '',
@@ -65,8 +65,9 @@ async function runKnowledgeAnalysisResult({
   shouldCancel = () => false
 }) {
   const runtime = resolveAgenticAnalysisRuntime(ragConfig, upstreamConfig);
-  const normalizedKbId = String(kbId || 'default').trim() || 'default';
+  const normalizedKbId = String(kbId || 'wiki').trim() || 'wiki';
   const normalizedScope = String(scope || 'all').trim() || 'all';
+  const normalizedSourceLayer = String(sourceLayer || 'raw').trim() || 'raw';
   const selectedSet = new Set((Array.isArray(sourceUris) ? sourceUris : []).map((value) => String(value || '').trim()).filter(Boolean));
 
   if (shouldStop(shouldCancel)) throw jobCanceled();
@@ -77,13 +78,16 @@ async function runKnowledgeAnalysisResult({
     stats: { source_count: 0, read_groups: 0, followups: 0 }
   });
 
-  const allSourceRows = listDocSources(dataRoot, normalizedKbId, { ragConfig });
+  const allSourceRows = listWikiKbSources(dataRoot, {
+    layer: normalizedSourceLayer,
+    limit: 2000
+  }, { wiki: ragConfig?.wiki || {} });
   const sourceRows =
     normalizedScope === 'selected' && selectedSet.size > 0
       ? allSourceRows.filter((row) => selectedSet.has(String(row?.source_uri || '')))
       : allSourceRows;
   if (!sourceRows.length) {
-    throw createAppError('analysis_sources_empty', `no_document_sources:${normalizedKbId}`);
+    throw createAppError('analysis_sources_empty', `no_wiki_sources:${normalizedSourceLayer}`);
   }
   const sourceByUri = new Map(sourceRows.map((row) => [String(row.source_uri || ''), row]));
 
@@ -134,8 +138,7 @@ async function runKnowledgeAnalysisResult({
       maxSources: runtime.maxSources,
       ragConfig,
       upstreamConfig,
-      docStoreMode,
-      allowedSourceUris: normalizedScope === 'selected' && selectedSet.size > 0 ? selectedSet : undefined,
+    allowedSourceUris: normalizedScope === 'selected' && selectedSet.size > 0 ? selectedSet : undefined,
       skipSourceUris: seenSourceUris
     });
 
@@ -284,6 +287,7 @@ async function runKnowledgeAnalysisResult({
     schema_version: Number(runtime.schemaVersion || 1),
     job_id: String(jobId || ''),
     kb_id: normalizedKbId,
+    source_layer: normalizedSourceLayer,
     completed_at: completedAt,
     goal: String(plan.goal || goal || ''),
     scope: normalizedScope,

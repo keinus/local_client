@@ -1,4 +1,3 @@
-const { getDocHits } = require('./ragRetrievers');
 const { buildSearchFingerprint, scoreTextQuery, buildCenteredExcerpt, findBestMatchOffsets, unique } = require('./textNormalization');
 
 function clipText(text, maxChars = 260) {
@@ -94,9 +93,6 @@ async function retrieveAnalysisCandidates({
   sourceRows,
   subqueries,
   maxSources,
-  ragConfig,
-  upstreamConfig,
-  docStoreMode,
   allowedSourceUris,
   skipSourceUris
 }) {
@@ -118,74 +114,35 @@ async function retrieveAnalysisCandidates({
   for (const subquery of Array.isArray(subqueries) ? subqueries : []) {
     const q = String(subquery?.text || '').trim();
     if (!q) continue;
-    let hits = [];
-    try {
-      hits = await getDocHits(dataRoot, kbId, q, Math.max(6, Math.min(Number(maxSources || 20), 12)), {
-        mode: docStoreMode,
-        ragConfig,
-        upstreamConfig
-      });
-    } catch {
-      hits = [];
-    }
-
-    const filteredHits = (Array.isArray(hits) ? hits : []).filter((hit) => {
-      const sourceUri = String(hit?.source_uri || '');
-      if (!sourceUri) return false;
-      if (allowedSet && !allowedSet.has(sourceUri)) return false;
-      if (skipSet.has(sourceUri)) return false;
-      return true;
-    });
-
-    let usedFallback = false;
-    if (!filteredHits.length) {
-      usedFallback = true;
-      const lexicalRows = buildLexicalFallbackGroups(
-        sourceRows,
-        subquery,
-        Math.max(4, Math.min(Number(maxSources || 20), 10)),
-        allowedSet
+    const lexicalRows = buildLexicalFallbackGroups(
+      sourceRows,
+      subquery,
+      Math.max(4, Math.min(Number(maxSources || 20), 10)),
+      allowedSet
+    );
+    for (const row of lexicalRows) {
+      if (skipSet.has(row.source_uri)) continue;
+      const group = groups.get(row.source_uri) || createGroup(row.source_uri, row);
+      mergeHitIntoGroup(
+        group,
+        {
+          source_uri: row.source_uri,
+          title: row.title,
+          score: row.raw_score,
+          excerpt: row.excerpt,
+          matched_chunk_ids: []
+        },
+        subquery
       );
-      for (const row of lexicalRows) {
-        if (skipSet.has(row.source_uri)) continue;
-        const group = groups.get(row.source_uri) || createGroup(row.source_uri, row);
-        mergeHitIntoGroup(
-          group,
-          {
-            source_uri: row.source_uri,
-            title: row.title,
-            score: row.raw_score,
-            excerpt: row.excerpt,
-            matched_chunk_ids: []
-          },
-          subquery
-        );
-        groups.set(row.source_uri, group);
-      }
-      retrieval_summary.push({
-        subquery_id: String(subquery.id || ''),
-        query: q,
-        purpose: String(subquery.purpose || ''),
-        hit_count: lexicalRows.length,
-        backend: 'lexical_source_fallback'
-      });
-      continue;
-    }
-
-    for (const hit of filteredHits) {
-      const sourceUri = String(hit?.source_uri || '');
-      if (!sourceUri) continue;
-      const group = groups.get(sourceUri) || createGroup(sourceUri, hit);
-      mergeHitIntoGroup(group, hit, subquery);
-      groups.set(sourceUri, group);
+      groups.set(row.source_uri, group);
     }
 
     retrieval_summary.push({
       subquery_id: String(subquery.id || ''),
       query: q,
       purpose: String(subquery.purpose || ''),
-      hit_count: filteredHits.length,
-      backend: usedFallback ? 'lexical_source_fallback' : String(filteredHits[0]?.dense_backend || 'hybrid')
+      hit_count: lexicalRows.length,
+      backend: 'wiki_source_lexical'
     });
   }
 

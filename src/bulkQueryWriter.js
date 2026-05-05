@@ -1,5 +1,5 @@
-const { upsertDerivedAnalysisDocs } = require('./docAnalysisStore');
 const { readResult, writeResult } = require('./bulkQueryStore');
+const { createWikiDoc, updateWikiDoc, listWikiDocs } = require('./wikiStore');
 
 function compactPreview(text, maxChars = 420) {
   const value = String(text || '').replace(/\s+/g, ' ').trim();
@@ -14,7 +14,24 @@ function titleFromQuery(query) {
   return text.length <= 80 ? text : `${text.slice(0, 77)}...`;
 }
 
-async function saveBulkQueryResult({ dataRoot, kbId = 'default', jobId, result }) {
+function slugify(text, fallback = 'bulk-query') {
+  const slug = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9가-힣]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return slug || fallback;
+}
+
+function findWikiDocByPath(dataRoot, targetPath) {
+  return listWikiDocs(dataRoot, {
+    layer: 'wiki',
+    status: 'active',
+    limit: 1000
+  }).find((row) => String(row?.path || '') === String(targetPath || ''));
+}
+
+async function saveBulkQueryResult({ dataRoot, kbId = 'wiki', jobId, result }) {
   const row = result && typeof result === 'object' ? result : readResult(dataRoot, jobId);
   if (!row || typeof row !== 'object') {
     throw new Error(`bulk_query_result_not_found:${jobId}`);
@@ -26,24 +43,43 @@ async function saveBulkQueryResult({ dataRoot, kbId = 'default', jobId, result }
   }
 
   const updatedAt = new Date().toISOString();
-  const sourceUri = `bulk://result/${jobId}`;
   const title = `Bulk Query · ${titleFromQuery(row.query)}`;
-  upsertDerivedAnalysisDocs(dataRoot, kbId, [
-    {
-      source_uri: sourceUri,
+  const targetPath = `wiki/bulk/${slugify(jobId || row.job_id || row.query)}.md`;
+  const bodyMarkdown = [
+    `# ${title}`,
+    '',
+    `- Job: ${String(jobId || row.job_id || '')}`,
+    `- Query: ${String(row.query || '')}`,
+    `- Completed: ${updatedAt}`,
+    '',
+    '## Result',
+    '',
+    content
+  ].join('\n');
+  const existing = findWikiDocByPath(dataRoot, targetPath);
+  if (existing) {
+    updateWikiDoc(dataRoot, existing.id, {
       title,
-      source_type: 'bulk_query',
-      job_id: String(jobId || row.job_id || ''),
-      kind: 'bulk_query_result',
-      content,
-      preview_text: compactPreview(content),
-      updated_at: updatedAt
-    }
-  ]);
+      summary: compactPreview(content),
+      tags: ['bulk-query'],
+      body_markdown: bodyMarkdown
+    });
+  } else {
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'bulk_query',
+      path: targetPath,
+      title,
+      summary: compactPreview(content),
+      tags: ['bulk-query'],
+      body_markdown: bodyMarkdown
+    });
+  }
 
   return {
-    derived_docs: 1,
-    source_uri: sourceUri,
+    wiki_docs: 1,
+    source_uri: `wiki:${targetPath}`,
+    path: targetPath,
     title
   };
 }
@@ -58,6 +94,7 @@ async function saveStoredBulkQueryResult({ dataRoot, kbId = 'default', jobId }) 
   const stored = readResult(dataRoot, jobId);
   if (stored && typeof stored === 'object') {
     stored.saved_result_uri = String(summary?.source_uri || '');
+    stored.saved_result_path = String(summary?.path || '');
     stored.saved_result_title = String(summary?.title || '');
     writeResult(dataRoot, jobId, stored);
   }

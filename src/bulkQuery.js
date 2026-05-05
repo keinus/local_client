@@ -1,4 +1,4 @@
-const { listDocSources } = require('./knowledgeManager');
+const { listWikiKbSources } = require('./wikiKbSources');
 const { buildBulkQueryPlan } = require('./bulkQueryPlanner');
 const { buildBulkQueryOutline } = require('./bulkQueryOutline');
 const { retrieveBulkUnits } = require('./bulkQueryRetriever');
@@ -46,6 +46,7 @@ function makeTrace(jobId, phase, event, extra = {}) {
 async function runBulkQueryResult({
   dataRoot,
   kbId = 'default',
+  sourceLayer = 'raw',
   query = '',
   scope = 'selected_sources',
   sourceUris = [],
@@ -61,8 +62,9 @@ async function runBulkQueryResult({
   shouldCancel = () => false
 }) {
   const createdAt = new Date().toISOString();
-  const normalizedKbId = String(kbId || 'default').trim() || 'default';
+  const normalizedKbId = String(kbId || 'wiki').trim() || 'wiki';
   const normalizedScope = String(scope || 'selected_sources').trim() || 'selected_sources';
+  const normalizedSourceLayer = String(sourceLayer || 'raw').trim() || 'raw';
 
   if (shouldStop(shouldCancel)) throw jobCanceled();
   onStatus({
@@ -72,11 +74,14 @@ async function runBulkQueryResult({
     stats: { source_count: 0, unit_count: 0, read_units: 0, accepted_rows: 0 }
   });
 
-  const allSourceRows = listDocSources(dataRoot, normalizedKbId, { ragConfig });
+  const allSourceRows = listWikiKbSources(dataRoot, {
+    layer: normalizedSourceLayer,
+    limit: 2000
+  }, { wiki: ragConfig?.wiki || {} });
   const sourceRows = resolveSourceRows(allSourceRows, normalizedScope, sourceUris);
 
   if (!sourceRows.length) {
-    throw createAppError('bulk_query_sources_empty', `no_document_sources:${normalizedKbId}`);
+    throw createAppError('bulk_query_sources_empty', `no_wiki_sources:${normalizedSourceLayer}`);
   }
 
   const plan = await buildBulkQueryPlan({
@@ -93,6 +98,7 @@ async function runBulkQueryResult({
   const fullPlan = {
     ...plan,
     kb_id: normalizedKbId,
+    source_layer: normalizedSourceLayer,
     job_id: String(jobId || ''),
     created_at: createdAt
   };
@@ -243,6 +249,7 @@ async function runBulkQueryResult({
     schema_version: Number(fullPlan.schema_version || 1),
     job_id: String(jobId || ''),
     kb_id: normalizedKbId,
+    source_layer: normalizedSourceLayer,
     query: String(fullPlan.query || ''),
     output_format: String(fullPlan.output_format || ''),
     scan_unit: String(fullPlan.scan_unit || ''),

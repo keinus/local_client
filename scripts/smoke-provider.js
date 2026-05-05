@@ -21,7 +21,7 @@ async function testNonStream(baseUrl, key) {
     model: 'local-mvp-model',
     messages: [{ role: 'user', content: '안녕' }],
     stream: false,
-    metadata: { rag: { enabled: true }, kb_id: 'default', code_kb_id: 'default' }
+    metadata: { rag: { enabled: true }, kb_id: 'default' }
   });
   assert(resp.status === 200, `non-stream status expected 200 got ${resp.status}`);
   const json = await resp.json();
@@ -35,7 +35,7 @@ async function testStream(baseUrl, key) {
     model: 'local-mvp-model',
     messages: [{ role: 'user', content: '스트림 테스트' }],
     stream: true,
-    metadata: { rag: { enabled: true }, kb_id: 'default', code_kb_id: 'default' }
+    metadata: { rag: { enabled: true }, kb_id: 'default' }
   });
   assert(resp.status === 200, `stream status expected 200 got ${resp.status}`);
 
@@ -93,7 +93,7 @@ async function testContentPartArray(baseUrl, key) {
   console.log('PASS content-part-array');
 }
 
-async function testKbNotFoundByHeader(baseUrl, key) {
+async function testLegacyKbHeaderIgnored(baseUrl, key) {
   const resp = await post(
     `${baseUrl}/v1/chat/completions`,
     key,
@@ -104,10 +104,10 @@ async function testKbNotFoundByHeader(baseUrl, key) {
     },
     { 'X-KB-ID': 'non-existent-kb' }
   );
-  assert(resp.status === 404, `kb-not-found expected 404 got ${resp.status}`);
+  assert(resp.status === 200, `legacy kb header should be ignored, expected 200 got ${resp.status}`);
   const json = await resp.json();
-  assert(json?.error?.code === 'kb_not_found', 'kb_not_found code mismatch');
-  console.log('PASS kb-not-found-header');
+  assert(json.object === 'chat.completion', 'legacy kb header response object mismatch');
+  console.log('PASS legacy-kb-header-ignored');
 }
 
 async function testInvalidContentPart(baseUrl, key) {
@@ -187,7 +187,7 @@ async function main() {
   await testInvalidKey(baseUrl, key);
   await testUnsupportedN(baseUrl, key);
   await testContentPartArray(baseUrl, key);
-  await testKbNotFoundByHeader(baseUrl, key);
+  await testLegacyKbHeaderIgnored(baseUrl, key);
   await testInvalidContentPart(baseUrl, key);
   await testInvalidStopType(baseUrl, key);
   await testInvalidMaxTokens(baseUrl, key);

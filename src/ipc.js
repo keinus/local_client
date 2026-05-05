@@ -2,16 +2,8 @@ const fs = require('node:fs');
 const { ipcMain } = require('electron');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
-const {
-  ensureKbSeed,
-  listKbStats,
-  resetDocChunks,
-  resetCodeChunks
-} = require('./ragRetrievers');
 const { createJobManager } = require('./jobManager');
-const { openDb, initCodeKbDb, clearAllCodeData, getCodeSqliteSupportStatus } = require('./codeKbStore');
 const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
-const { hasLanceSupport, getLanceSupportStatus, getDocSqliteSupportStatus } = require('./docKbStore');
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
@@ -26,35 +18,27 @@ const {
 } = require('./bulkQueryStore');
 const { saveStoredBulkQueryResult } = require('./bulkQueryWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
-const {
-  listDocSources,
-  updateDocSource,
-  deleteDocSourceEntry,
-  listManualCodeEntries,
-  upsertManualCodeEntry,
-  deleteManualCodeEntry,
-  listIndexedRepos,
-  removeIndexedRepo
-} = require('./knowledgeManager');
+const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const {
   initWiki,
   createWikiDoc,
   updateWikiDoc,
+  moveWikiDoc,
+  reorderWikiDocs,
   deleteWikiDoc,
+  listWikiFolders,
+  createWikiFolder,
+  renameWikiFolder,
+  deleteWikiFolder,
   listWikiDocs,
   getWikiDoc,
   addRawSource,
   replaceRawSource,
   suggestSplit,
-  materializeDraftForRaw,
-  listDraftSets,
-  getWikiDraft,
-  approveDraft,
-  rejectDraft,
+  materializeRawSourceWithLlm,
   searchWikiDocs,
   queryWiki,
   relatedWikiDocs,
-  lintWiki,
   exportMarkdown,
   retryVectorSyncQueue,
   rebuildVectorIndex,
@@ -63,6 +47,10 @@ const {
 
 function asObject(input) {
   return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+}
+
+function hasPayloadKey(input, key) {
+  return Object.prototype.hasOwnProperty.call(asObject(input), key);
 }
 
 function asString(input, key, defaultValue = '', maxLen = 4096) {
@@ -80,6 +68,15 @@ function asPositiveInt(input, key, defaultValue, maxValue = 10000) {
   if (raw == null || raw === '') return defaultValue;
   const n = Number(raw);
   if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid_payload:${key}`);
+  return Math.min(Math.floor(n), maxValue);
+}
+
+function asNonNegativeInt(input, key, defaultValue = 0, maxValue = 10000) {
+  const obj = asObject(input);
+  const raw = obj[key];
+  if (raw == null || raw === '') return defaultValue;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`invalid_payload:${key}`);
   return Math.min(Math.floor(n), maxValue);
 }
 
@@ -156,76 +153,12 @@ function startWorker(scriptFile, jobData, onMessage, onError, onExit) {
   return worker;
 }
 
-function startCodeIndexWorker(jobData, onMessage, onError, onExit) {
-  return startWorker('codeIndexWorker.js', jobData, onMessage, onError, onExit);
-}
-
-function startDocIngestWorker(jobData, onMessage, onError, onExit) {
-  return startWorker('docIngestWorker.js', jobData, onMessage, onError, onExit);
-}
-
 function startAnalysisWorker(jobData, onMessage, onError, onExit) {
   return startWorker('analysisWorker.js', jobData, onMessage, onError, onExit);
 }
 
 function startBulkQueryWorker(jobData, onMessage, onError, onExit) {
   return startWorker('bulkQueryWorker.js', jobData, onMessage, onError, onExit);
-}
-
-function runWorkerOnce(startFn, jobData, errorCode, workerErrorFallback, exitFallback) {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    startFn(
-      jobData,
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'result') {
-          if (!settled) {
-            settled = true;
-            resolve(msg.result || null);
-          }
-          return;
-        }
-        if (msg.type === 'error' && !settled) {
-          settled = true;
-          const e = normalizeError(msg.error, errorCode);
-          reject(new Error(`${e.code}:${e.message}`));
-        }
-      },
-      (err) => {
-        if (!settled) {
-          settled = true;
-          reject(new Error(err && err.message ? err.message : workerErrorFallback));
-        }
-      },
-      () => {
-        if (!settled) {
-          settled = true;
-          reject(new Error(exitFallback));
-        }
-      }
-    );
-  });
-}
-
-function runCodeIndexWorkerOnce(jobData) {
-  return runWorkerOnce(
-    startCodeIndexWorker,
-    jobData,
-    'index_worker_failed',
-    'index_worker_error',
-    'index_worker_exited_without_result'
-  );
-}
-
-function runDocIngestWorkerOnce(jobData) {
-  return runWorkerOnce(
-    startDocIngestWorker,
-    jobData,
-    'doc_ingest_worker_failed',
-    'doc_ingest_worker_error',
-    'doc_ingest_worker_exited_without_result'
-  );
 }
 
 function isJobCanceledError(err) {
@@ -322,33 +255,11 @@ function registerIpc({
     }
   );
   const jobs = createJobManager();
-  const activeCodeIndexByKb = new Map();
   const activeWorkerByJobId = new Map();
   const activeChatRequestById = new Map();
-  const activeDocIngestByKey = new Map();
-  const isCodeIndexTerminal = (status) => ['completed', 'failed', 'canceled'].includes(String(status || ''));
-  const isCodeIndexBusy = (codeKbId) => {
-    const activeId = activeCodeIndexByKb.get(codeKbId);
-    if (!activeId) return false;
-    if (String(activeId).startsWith('direct:')) return true;
-    const row = jobs.getJob(activeId);
-    if (row && !isCodeIndexTerminal(row.status)) return true;
-    activeCodeIndexByKb.delete(codeKbId);
-    return false;
-  };
   const workerExtras = (value, result, msg) => {
     return typeof value === 'function' ? value(result, msg) : value || null;
   };
-
-  async function cancelPreviousWorkerForKey(activeMap, lockKey) {
-    const prevJobId = activeMap.get(lockKey);
-    if (!prevJobId) return;
-    jobs.cancelJob(prevJobId);
-    const prevWorker = activeWorkerByJobId.get(prevJobId);
-    if (prevWorker) {
-      await cancelWorkerGracefully(prevWorker);
-    }
-  }
 
   function applyDetailedWorkerStatus(jobId, msg) {
     jobs.updateJob(jobId, {
@@ -479,12 +390,7 @@ function registerIpc({
     const savedConfig = loadRuntimeConfig(dataRoot);
     const appliedProfileId = getUpstreamProfileId();
     const savedProfileId = String(savedConfig?.upstream?.profileId || appliedProfileId || 'default');
-    const docSqliteStatus = getDocSqliteSupportStatus();
-    const codeSqliteStatus = getCodeSqliteSupportStatus();
-    const disableReasons = [
-      !docSqliteStatus.ok && docSqliteStatus.reason ? `doc:${docSqliteStatus.reason}` : '',
-      !codeSqliteStatus.ok && codeSqliteStatus.reason ? `code:${codeSqliteStatus.reason}` : ''
-    ].filter(Boolean);
+    const wikiVectorSupport = getWikiVectorSupportStatus();
     return {
       providerHost: appliedConfig.provider.listenHost,
       providerPort: appliedConfig.provider.port,
@@ -493,18 +399,10 @@ function registerIpc({
       providerKeyHint: `${providerKey.slice(0, 6)}...`,
       historyStoreMode: historyStore.getStoreMode(),
       historyStorePath: historyStore.getStorePath(),
-      lanceEnabled: hasLanceSupport(),
-      lanceStatus: getLanceSupportStatus(),
-      doc_sqlite_enabled: docSqliteStatus.ok,
-      docSqliteEnabled: docSqliteStatus.ok,
-      doc_disable_reason: String(docSqliteStatus.reason || ''),
-      docSqliteStatus,
-      code_sqlite_enabled: codeSqliteStatus.ok,
-      codeSqliteEnabled: codeSqliteStatus.ok,
-      code_disable_reason: String(codeSqliteStatus.reason || ''),
-      codeSqliteStatus,
-      disable_reason: disableReasons.join(' | '),
-      docIngest: appliedConfig.docIngest,
+      lanceEnabled: wikiVectorSupport.ok,
+      lanceStatus: wikiVectorSupport,
+      wikiVectorSupport,
+      disable_reason: wikiVectorSupport.ok ? '' : String(wikiVectorSupport.errors?.[0] || ''),
       pendingRestart: configSnapshot.restartRequired,
       upstream: {
         appliedBaseUrl: appliedConfig.upstream.baseUrl,
@@ -721,16 +619,27 @@ function registerIpc({
     const token = hasExplicitPayload
       ? explicitToken || String(config?.upstream?.token || loadOpenWebUiToken(dataRoot, profileId) || '')
       : getUpstreamToken();
-    const result = await fetchModelCatalog({
-      baseUrl,
-      token,
-      timeoutMs: config.provider.upstreamTimeoutMs
-    });
+    try {
+      const result = await fetchModelCatalog({
+        baseUrl,
+        token,
+        timeoutMs: config.provider.upstreamTimeoutMs
+      });
 
-    return {
-      models: result.models.length ? result.models : fallbackModels,
-      sourceUrl: result.sourceUrl
-    };
+      return {
+        models: result.models.length ? result.models : fallbackModels,
+        sourceUrl: result.models.length ? result.sourceUrl : '',
+        fallbackReason: result.models.length ? '' : 'model_catalog_empty',
+        error: ''
+      };
+    } catch (err) {
+      return {
+        models: fallbackModels,
+        sourceUrl: '',
+        fallbackReason: 'model_catalog_fetch_failed',
+        error: String(err?.message || err || 'model_catalog_fetch_failed')
+      };
+    }
   });
 
   ipcMain.handle('history:list', async (_event, payload) => {
@@ -751,8 +660,7 @@ function registerIpc({
         threadId: asString(p, 'threadId', 'default', 256),
         model: asString(p, 'model', 'local-mvp-model', 256),
         ragEnabled: Object.prototype.hasOwnProperty.call(p, 'ragEnabled') ? Boolean(p.ragEnabled) : true,
-        kbId: asString(p, 'kbId', '', 128),
-        codeKbId: asString(p, 'codeKbId', '', 128)
+        kbId: asString(p, 'kbId', '', 128)
       })
     };
   });
@@ -763,48 +671,6 @@ function registerIpc({
       mode: historyStore.getStoreMode(),
       lastActiveThreadId: historyStore.getLastActiveThreadId()
     };
-  });
-
-  ipcMain.handle('kb:add-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const tags = asStringArray(p, 'tags', 32, 128);
-    ensureKbSeed(dataRoot, kbId, 'default');
-    return runDocIngestWorkerOnce({
-      mode: 'text',
-      dataRoot,
-      kbId,
-      sourceUri: asString(p, 'sourceUri', `paste://${Date.now()}`, 4096),
-      title: asString(p, 'title', '', 1024),
-      text: asString(p, 'text', '', 2 * 1024 * 1024),
-      docStoreMode: config.docIngest.docStoreMode,
-      ragConfig: config.rag,
-      upstreamConfig: buildRagWorkerUpstreamConfig(),
-      tags
-    });
-  });
-
-  ipcMain.handle('kb:add-code', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    ensureKbSeed(dataRoot, 'default', codeKbId);
-    const snippet = asString(p, 'snippet', '', 2 * 1024 * 1024);
-    return upsertManualCodeEntry({
-      dataRoot,
-      codeKbId,
-      path: asString(p, 'path', 'src/example.js', 4096),
-      startLine: asPositiveInt(p, 'startLine', 1, 1000000),
-      endLine: asPositiveInt(p, 'endLine', Math.max(1, snippet.split('\n').length), 1000000),
-      language: asString(p, 'language', 'text', 128),
-      symbols: asString(p, 'symbols', '', 8192),
-      snippet,
-      ragConfig: config.rag,
-      upstreamConfig: buildRagWorkerUpstreamConfig()
-    });
-  });
-
-  ipcMain.handle('kb:stats', async () => {
-    return listKbStats(dataRoot);
   });
 
   function ensureWikiInitialized() {
@@ -832,6 +698,45 @@ function registerIpc({
     }, getAppliedConfig());
   });
 
+  ipcMain.handle('wiki:list-folders', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return listWikiFolders(dataRoot, {
+      layer: asString(p, 'layer', '', 64).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:create-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return createWikiFolder(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      path: asString(p, 'path', '', 1024).trim(),
+      name: asString(p, 'name', '', 256).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:rename-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return renameWikiFolder(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      path: asString(p, 'path', '', 1024).trim(),
+      oldPath: asString(p, 'oldPath', '', 1024).trim(),
+      newPath: asString(p, 'newPath', '', 1024).trim(),
+      name: asString(p, 'name', '', 256).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:delete-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return deleteWikiFolder(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      path: asString(p, 'path', '', 1024).trim()
+    }, getAppliedConfig());
+  });
+
   ipcMain.handle('wiki:get-doc', async (_event, payload) => {
     const p = asObject(payload);
     const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
@@ -847,10 +752,17 @@ function registerIpc({
       layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
       type: asString(p, 'type', 'concept', 64).trim() || 'concept',
       path: asString(p, 'path', '', 1024).trim(),
+      category: asString(p, 'category', '', 128).trim(),
+      sortOrder: hasPayloadKey(p, 'sortOrder')
+        ? asNonNegativeInt(p, 'sortOrder', 0, 100000)
+        : asNonNegativeInt(p, 'sort_order', 0, 100000),
       title: asString(p, 'title', '', 512).trim(),
       summary: asString(p, 'summary', '', 4096),
       bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || []
+      tags: asStringArray(p, 'tags', 32, 128) || [],
+      sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
+      sourceRevision: asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000),
+      sourceHash: asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim()
     }, getAppliedConfig());
   });
 
@@ -859,13 +771,72 @@ function registerIpc({
     const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
     if (!id) throw new Error('wiki_doc_id_required');
     ensureWikiInitialized();
-    return updateWikiDoc(dataRoot, id, {
+    const patch = {
       title: asString(p, 'title', '', 512).trim(),
       summary: asString(p, 'summary', '', 4096),
       bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
       tags: asStringArray(p, 'tags', 32, 128) || [],
       status: asString(p, 'status', 'active', 64).trim() || 'active'
-    }, getAppliedConfig());
+    };
+    if (hasPayloadKey(p, 'sourcePath') || hasPayloadKey(p, 'source_path')) {
+      patch.sourcePath = asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim();
+    }
+    if (hasPayloadKey(p, 'sourceRevision') || hasPayloadKey(p, 'source_revision')) {
+      patch.sourceRevision = asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000);
+    }
+    if (hasPayloadKey(p, 'sourceHash') || hasPayloadKey(p, 'source_hash')) {
+      patch.sourceHash = asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim();
+    }
+    if (hasPayloadKey(p, 'type')) patch.type = asString(p, 'type', '', 64).trim();
+    if (hasPayloadKey(p, 'category')) patch.category = asString(p, 'category', '', 128).trim();
+    if (hasPayloadKey(p, 'sortOrder')) {
+      patch.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
+    } else if (hasPayloadKey(p, 'sort_order')) {
+      patch.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
+    }
+    return updateWikiDoc(dataRoot, id, patch, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:move-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    const input = {
+      newPath: asString(p, 'newPath', '', 1024).trim(),
+      title: asString(p, 'title', '', 512).trim(),
+      type: asString(p, 'type', '', 64).trim(),
+      category: asString(p, 'category', '', 128).trim()
+    };
+    if (hasPayloadKey(p, 'sortOrder')) {
+      input.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
+    } else if (hasPayloadKey(p, 'sort_order')) {
+      input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
+    }
+    return moveWikiDoc(dataRoot, id, input, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:reorder-docs', async (_event, payload) => {
+    const p = asObject(payload);
+    const rawItems = Array.isArray(p.items) ? p.items.slice(0, 500) : [];
+    ensureWikiInitialized();
+    const items = rawItems
+      .map((item) => {
+        const row = asObject(item);
+        const out = {
+          id: asString(row, 'id', '', 1024).trim(),
+          path: asString(row, 'path', '', 1024).trim()
+        };
+        if (hasPayloadKey(row, 'category')) out.category = asString(row, 'category', '', 128).trim();
+        if (hasPayloadKey(row, 'sortOrder')) {
+          out.sortOrder = asNonNegativeInt(row, 'sortOrder', 0, 100000);
+        } else if (hasPayloadKey(row, 'sort_order')) {
+          out.sort_order = asNonNegativeInt(row, 'sort_order', 0, 100000);
+        }
+        return out;
+      })
+      .filter((item) => item.id || item.path);
+    return reorderWikiDocs(dataRoot, { items }, getAppliedConfig());
   });
 
   ipcMain.handle('wiki:delete-doc', async (_event, payload) => {
@@ -899,7 +870,8 @@ function registerIpc({
       title: asString(p, 'title', '', 512).trim(),
       sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
       summary: asString(p, 'summary', '', 4096),
-      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024)
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || []
     }, getAppliedConfig());
   });
 
@@ -910,51 +882,12 @@ function registerIpc({
     });
   });
 
-  ipcMain.handle('wiki:create-materialize-draft', async (_event, payload) => {
+  ipcMain.handle('wiki:materialize-raw-source', async (_event, payload) => {
     const p = asObject(payload);
     const rawDocId = asString(p, 'rawDocId', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
     if (!rawDocId) throw new Error('raw_doc_id_required');
     ensureWikiInitialized();
-    return materializeDraftForRaw(dataRoot, { rawDocId }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:list-drafts', async (_event, payload) => {
-    const p = asObject(payload);
-    ensureWikiInitialized();
-    return listDraftSets(dataRoot, {
-      status: asString(p, 'status', '', 64).trim(),
-      limit: asPositiveInt(p, 'limit', 200, 500)
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:get-draft', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 256).trim() || asString(p, 'draftSetId', '', 256).trim();
-    if (!id) throw new Error('draft_id_required');
-    ensureWikiInitialized();
-    return getWikiDraft(dataRoot, id, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:approve-draft', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 256).trim() || asString(p, 'draftSetId', '', 256).trim();
-    if (!id) throw new Error('draft_id_required');
-    ensureWikiInitialized();
-    return approveDraft(dataRoot, {
-      id,
-      selectedChangeIds: asStringArray(p, 'selectedChangeIds', 100, 256) || []
-    }, getAppliedConfig());
-  });
-
-  ipcMain.handle('wiki:reject-draft', async (_event, payload) => {
-    const p = asObject(payload);
-    const id = asString(p, 'id', '', 256).trim() || asString(p, 'draftSetId', '', 256).trim();
-    if (!id) throw new Error('draft_id_required');
-    ensureWikiInitialized();
-    return rejectDraft(dataRoot, {
-      id,
-      reason: asString(p, 'reason', '', 1024)
-    }, getAppliedConfig());
+    return materializeRawSourceWithLlm(dataRoot, { ...p, rawDocId }, getAppliedConfig(), buildRagWorkerUpstreamConfig());
   });
 
   ipcMain.handle('wiki:search', async (_event, payload) => {
@@ -963,7 +896,8 @@ function registerIpc({
     return searchWikiDocs(dataRoot, {
       query: asString(p, 'query', '', 512).trim(),
       limit: asPositiveInt(p, 'limit', 20, 100),
-      semantic: p.semantic !== false
+      semantic: p.semantic !== false,
+      debug: p.debug === true
     }, getAppliedConfig());
   });
 
@@ -988,11 +922,6 @@ function registerIpc({
     }, getAppliedConfig());
   });
 
-  ipcMain.handle('wiki:lint', async (_event, payload) => {
-    ensureWikiInitialized();
-    return lintWiki(dataRoot, asObject(payload), getAppliedConfig());
-  });
-
   ipcMain.handle('wiki:export-markdown', async (_event, payload) => {
     const p = asObject(payload);
     const targetDir = asString(p, 'targetDir', '', 4096).trim() || asString(p, 'target_dir', '', 4096).trim();
@@ -1012,326 +941,6 @@ function registerIpc({
   ipcMain.handle('wiki:rebuild-vector-index', async (_event, payload) => {
     ensureWikiInitialized();
     return rebuildVectorIndex(dataRoot, asObject(payload), getAppliedConfig());
-  });
-
-  ipcMain.handle('kb:list-doc-sources', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    return listDocSources(dataRoot, kbId, { ragConfig: config.rag });
-  });
-
-  ipcMain.handle('kb:update-doc-source', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const sourceUri = asString(p, 'sourceUri', '', 4096).trim();
-    if (!sourceUri) throw new Error('source_uri_required');
-    return updateDocSource({
-      dataRoot,
-      kbId,
-      sourceUri,
-      title: asString(p, 'title', '', 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || [],
-      text: asString(p, 'text', '', 2 * 1024 * 1024),
-      docStoreConfig: {
-        ...config.docIngest,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig()
-      }
-    });
-  });
-
-  ipcMain.handle('kb:delete-doc-source', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const sourceUri = asString(p, 'sourceUri', '', 4096).trim();
-    if (!sourceUri) throw new Error('source_uri_required');
-    return deleteDocSourceEntry({
-      dataRoot,
-      kbId,
-      sourceUri,
-      docStoreMode: config.docIngest.docStoreMode
-    });
-  });
-
-  ipcMain.handle('kb:list-manual-code', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    return listManualCodeEntries(dataRoot, codeKbId, { ragConfig: config.rag });
-  });
-
-  ipcMain.handle('kb:save-manual-code', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    const snippet = asString(p, 'snippet', '', 2 * 1024 * 1024);
-    return upsertManualCodeEntry({
-      dataRoot,
-      codeKbId,
-      entryId: asString(p, 'entryId', '', 256),
-      path: asString(p, 'path', 'src/example.js', 4096),
-      startLine: asPositiveInt(p, 'startLine', 1, 1000000),
-      endLine: asPositiveInt(p, 'endLine', Math.max(1, snippet.split('\n').length), 1000000),
-      language: asString(p, 'language', 'text', 128),
-      symbols: asString(p, 'symbols', '', 8192),
-      snippet,
-      ragConfig: config.rag,
-      upstreamConfig: buildRagWorkerUpstreamConfig()
-    });
-  });
-
-  ipcMain.handle('kb:delete-manual-code', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    const entryId = asString(p, 'entryId', '', 256).trim();
-    if (!entryId) throw new Error('entry_id_required');
-    return deleteManualCodeEntry({ dataRoot, codeKbId, entryId });
-  });
-
-  ipcMain.handle('kb:list-indexed-repos', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    return listIndexedRepos(dataRoot, codeKbId, { ragConfig: config.rag });
-  });
-
-  ipcMain.handle('kb:remove-indexed-repo', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    const repoRoot = asString(p, 'repoRoot', '', 4096).trim();
-    if (!repoRoot) throw new Error('repo_root_required');
-    return removeIndexedRepo({ dataRoot, codeKbId, repoRoot });
-  });
-
-  ipcMain.handle('kb:reset-doc', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    ensureKbSeed(dataRoot, kbId, 'default');
-    resetDocChunks(dataRoot, kbId);
-    return { ok: true, kbId };
-  });
-
-  ipcMain.handle('kb:reset-code', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    ensureKbSeed(dataRoot, 'default', codeKbId);
-    resetCodeChunks(dataRoot, codeKbId);
-
-    const db = openDb(dataRoot, codeKbId);
-    if (db) {
-      try {
-        initCodeKbDb(db);
-        clearAllCodeData(db);
-      } finally {
-        db.close();
-      }
-    }
-    return { ok: true, codeKbId };
-  });
-
-  ipcMain.handle('doc:ingest-text', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const tags = asStringArray(p, 'tags', 32, 128);
-    return runDocIngestWorkerOnce({
-      mode: 'text',
-      dataRoot,
-      kbId,
-      sourceUri: asString(p, 'sourceUri', '', 4096),
-      text: asString(p, 'text', '', 2 * 1024 * 1024),
-      title: asString(p, 'title', 'paste', 1024),
-      docStoreMode: config.docIngest.docStoreMode,
-      ragConfig: config.rag,
-      upstreamConfig: buildRagWorkerUpstreamConfig(),
-      tags
-    });
-  });
-
-  ipcMain.handle('doc:ingest-file', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const tags = asStringArray(p, 'tags', 32, 128);
-    return runDocIngestWorkerOnce({
-      mode: 'file',
-      dataRoot,
-      kbId,
-      filePath: asString(p, 'filePath', '', 4096),
-      title: asString(p, 'title', '', 1024),
-      docStoreMode: config.docIngest.docStoreMode,
-      ragConfig: config.rag,
-      upstreamConfig: buildRagWorkerUpstreamConfig(),
-      tags
-    });
-  });
-
-  ipcMain.handle('doc:ingest-url', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const tags = asStringArray(p, 'tags', 32, 128);
-    return runDocIngestWorkerOnce({
-      mode: 'url',
-      dataRoot,
-      kbId,
-      url: asString(p, 'url', '', 4096),
-      title: asString(p, 'title', '', 1024),
-      maxUrlBytes: Number(config.docIngest.urlMaxBytes),
-      redirectLimit: Number(config.docIngest.redirectLimit),
-      connectTimeoutMs: Number(config.docIngest.connectTimeoutMs),
-      readTimeoutMs: Number(config.docIngest.readTimeoutMs),
-      docStoreMode: config.docIngest.docStoreMode,
-      ragConfig: config.rag,
-      upstreamConfig: buildRagWorkerUpstreamConfig(),
-      tags
-    });
-  });
-
-  ipcMain.handle('code:index-repo', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    const repoRoot = asString(p, 'repoRoot', '.', 4096);
-    const fullReindex = Boolean(p.fullReindex);
-    if (isCodeIndexBusy(codeKbId)) {
-      throw new Error(`code_index_already_running:${codeKbId}`);
-    }
-    const token = `direct:${Date.now()}:${Math.random().toString(16).slice(2)}`;
-    activeCodeIndexByKb.set(codeKbId, token);
-    try {
-      return await runCodeIndexWorkerOnce({
-        dataRoot,
-        codeKbId,
-        repoRoot,
-        fullReindex,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig()
-      });
-    } finally {
-      if (activeCodeIndexByKb.get(codeKbId) === token) {
-        activeCodeIndexByKb.delete(codeKbId);
-      }
-    }
-  });
-
-  ipcMain.handle('job:start-doc-ingest-url', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const url = asString(p, 'url', '', 4096);
-    const title = asString(p, 'title', '', 1024);
-    const tags = asStringArray(p, 'tags', 32, 128);
-    const lockKey = `${kbId}|url|${url}`;
-    await cancelPreviousWorkerForKey(activeDocIngestByKey, lockKey);
-    return startManagedWorkerJob({
-      kind: 'doc_ingest_url',
-      payload: { kbId, url },
-      initialStatus: 'downloading',
-      activeMap: activeDocIngestByKey,
-      activeKey: lockKey,
-      startWorker: startDocIngestWorker,
-      workerData: {
-        mode: 'url',
-        dataRoot,
-        kbId,
-        url,
-        title,
-        tags,
-        maxUrlBytes: Number(config.docIngest.urlMaxBytes),
-        redirectLimit: Number(config.docIngest.redirectLimit),
-        connectTimeoutMs: Number(config.docIngest.connectTimeoutMs),
-        readTimeoutMs: Number(config.docIngest.readTimeoutMs),
-        docStoreMode: config.docIngest.docStoreMode,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig()
-      },
-      errorCode: 'doc_ingest_worker_failed',
-      workerErrorFallback: 'doc_ingest_worker_error',
-      exitFallback: 'doc_ingest_worker_exited_without_result'
-    });
-  });
-
-  ipcMain.handle('job:start-doc-ingest-text', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const title = asString(p, 'title', 'paste-job', 1024);
-    const text = asString(p, 'text', '', 2 * 1024 * 1024);
-    const tags = asStringArray(p, 'tags', 32, 128);
-    return startManagedWorkerJob({
-      kind: 'doc_ingest_text',
-      payload: { kbId, title },
-      initialStatus: 'validating',
-      startWorker: startDocIngestWorker,
-      workerData: {
-        mode: 'text',
-        dataRoot,
-        kbId,
-        sourceUri: asString(p, 'sourceUri', '', 4096),
-        title,
-        text,
-        tags,
-        docStoreMode: config.docIngest.docStoreMode,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig()
-      },
-      errorCode: 'doc_ingest_worker_failed',
-      workerErrorFallback: 'doc_ingest_worker_error',
-      exitFallback: 'doc_ingest_worker_exited_without_result'
-    });
-  });
-
-  ipcMain.handle('job:start-doc-ingest-file', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const title = asString(p, 'title', '', 1024);
-    const filePath = asString(p, 'filePath', '', 4096);
-    const tags = asStringArray(p, 'tags', 32, 128);
-    const lockKey = `${kbId}|file|${filePath}`;
-    await cancelPreviousWorkerForKey(activeDocIngestByKey, lockKey);
-    return startManagedWorkerJob({
-      kind: 'doc_ingest_file',
-      payload: { kbId, filePath, title },
-      initialStatus: 'validating',
-      activeMap: activeDocIngestByKey,
-      activeKey: lockKey,
-      startWorker: startDocIngestWorker,
-      workerData: {
-        mode: 'file',
-        dataRoot,
-        kbId,
-        filePath,
-        title,
-        tags,
-        docStoreMode: config.docIngest.docStoreMode,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig()
-      },
-      errorCode: 'doc_ingest_worker_failed',
-      workerErrorFallback: 'doc_ingest_worker_error',
-      exitFallback: 'doc_ingest_worker_exited_without_result'
-    });
-  });
-
-  ipcMain.handle('job:start-code-index-repo', async (_event, payload) => {
-    const p = asObject(payload);
-    const codeKbId = asString(p, 'codeKbId', 'default', 128).trim() || 'default';
-    const repoRoot = asString(p, 'repoRoot', '.', 4096);
-    const fullReindex = Boolean(p.fullReindex);
-    if (isCodeIndexBusy(codeKbId)) {
-      throw new Error(`code_index_already_running:${codeKbId}`);
-    }
-    return startManagedWorkerJob({
-      kind: 'code_index_repo',
-      payload: { codeKbId, repoRoot, fullReindex },
-      initialStatus: 'scanning',
-      activeMap: activeCodeIndexByKb,
-      activeKey: codeKbId,
-      startWorker: startCodeIndexWorker,
-      workerData: {
-        dataRoot,
-        codeKbId,
-        repoRoot,
-        fullReindex,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig()
-      },
-      errorCode: 'index_worker_failed',
-      workerErrorFallback: 'index_worker_error',
-      exitFallback: 'index_worker_exited_without_result'
-    });
   });
 
   ipcMain.handle('job:start-knowledge-analysis', async (_event, payload) => {
@@ -1372,7 +981,6 @@ function registerIpc({
         sourceUris,
         goal,
         writebackMode,
-        docStoreMode: config.docIngest.docStoreMode,
         ragConfig: config.rag,
         upstreamConfig: buildRagWorkerUpstreamConfig(),
         jobId

@@ -77,6 +77,64 @@ function normalizeRow(row) {
   };
 }
 
+function markdownRowsFromSource(sourceRow) {
+  const sourceUri = String(sourceRow?.source_uri || '');
+  const sourceType = String(sourceRow?.source_type || '');
+  const title = String(sourceRow?.title || '');
+  const body = String(sourceRow?.body_markdown || sourceRow?.content || sourceRow?.body_text || '');
+  if (!body.trim()) return [];
+
+  const lines = body.split(/\r?\n/);
+  const headings = [];
+  lines.forEach((line, index) => {
+    const match = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+    if (match) {
+      headings.push({
+        level: match[1].length,
+        title: String(match[2] || '').trim(),
+        line: index + 1
+      });
+    }
+  });
+
+  if (!headings.length) {
+    return [{
+      source_uri: sourceUri,
+      source_type: sourceType,
+      title,
+      section_path: title,
+      body_text: body,
+      start_line: 1,
+      end_line: lines.length,
+      sequence_no: 1,
+      parent_id: '',
+      chunk_id: `${sourceUri}#body`
+    }];
+  }
+
+  const rows = [];
+  const stack = [];
+  headings.forEach((heading, index) => {
+    while (stack.length && Number(stack[stack.length - 1].level || 0) >= heading.level) stack.pop();
+    stack.push(heading);
+    const endLine = headings[index + 1] ? headings[index + 1].line - 1 : lines.length;
+    const bodyText = lines.slice(heading.line - 1, endLine).join('\n').trim();
+    rows.push({
+      source_uri: sourceUri,
+      source_type: sourceType,
+      title,
+      section_path: stack.map((item) => item.title).join(' > '),
+      body_text: bodyText,
+      start_line: heading.line,
+      end_line: endLine,
+      sequence_no: index + 1,
+      parent_id: '',
+      chunk_id: `${sourceUri}#heading:${index + 1}`
+    });
+  });
+  return rows;
+}
+
 function sourceRows(dataRoot, kbId, sourceUri) {
   const parents = loadJsonArray(docParentsPath(dataRoot, kbId))
     .map(normalizeRow)
@@ -204,7 +262,10 @@ function buildChunkUnits(rows, sourceOrder = 0) {
 
 function unitsForSource(dataRoot, kbId, sourceRow, scanUnit = 'section', sourceOrder = 0) {
   const sourceUri = String(sourceRow?.source_uri || '');
-  const rows = sourceRows(dataRoot, kbId, sourceUri);
+  const inlineRows = markdownRowsFromSource(sourceRow);
+  const rows = inlineRows.length
+    ? { parents: inlineRows, children: [] }
+    : sourceRows(dataRoot, kbId, sourceUri);
   const baseRows = rows.parents.length ? rows.parents : rows.children;
   if (!baseRows.length) return [];
 

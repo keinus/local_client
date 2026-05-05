@@ -2,11 +2,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ingestText } = require('../src/docIngest');
 const { runKnowledgeAnalysisResult } = require('../src/knowledgeAnalysis');
 const { readResult, readTrace, readEvidence } = require('../src/analysisStore');
-const { readDocAnalysisMetadata, listDerivedAnalysisDocs } = require('../src/docAnalysisStore');
-const { listDocSources } = require('../src/knowledgeManager');
+const { initWiki, addRawSource, listWikiDocs } = require('../src/wikiStore');
 const { offlineRagConfig } = require('./testRagConfig');
 
 function assert(cond, message) {
@@ -48,15 +46,12 @@ async function seedDocs(dataRoot, ragConfig) {
   ];
 
   for (const row of docs) {
-    await ingestText({
+    addRawSource(dataRoot, {
       dataRoot,
-      kbId: 'default',
       sourceUri: row.sourceUri,
       title: row.title,
-      text: row.text,
-      docStoreMode: 'json_only',
-      tags: row.tags,
-      ragConfig
+      bodyMarkdown: row.text,
+      tags: row.tags
     });
   }
 }
@@ -73,14 +68,14 @@ async function main() {
     agenticAnalysisMaxFollowups: 1
   });
 
+  initWiki(dataRoot);
   await seedDocs(dataRoot, ragConfig);
 
   const result = await runKnowledgeAnalysisResult({
     dataRoot,
-    kbId: 'default',
+    kbId: 'wiki',
     scope: 'all',
     goal: '토큰 캐시와 운영 문서를 요약하고 태그와 중복 후보를 정리',
-    docStoreMode: 'json_only',
     ragConfig,
     upstreamConfig: {},
     writebackMode: 'both',
@@ -91,32 +86,26 @@ async function main() {
   assert(Array.isArray(result.sources) && result.sources.length >= 2, 'analysis should produce source results');
   assert(String(result?.summary?.global_summary || '').trim(), 'global summary missing');
   assert(result.writeback && result.writeback.metadata_entries >= 2, 'metadata writeback missing');
-  assert(result.writeback && result.writeback.derived_docs === 2, 'derived docs writeback mismatch');
+  assert(result.writeback && result.writeback.wiki_docs === 2, 'wiki docs writeback mismatch');
   assert(Array.isArray(result.duplicates) && result.duplicates.length >= 1, 'duplicate detection should find similar docs');
 
   const stored = readResult(dataRoot, jobId);
   const traceRows = readTrace(dataRoot, jobId);
   const evidenceRows = readEvidence(dataRoot, jobId);
-  const metadata = readDocAnalysisMetadata(dataRoot, 'default');
-  const derivedDocs = listDerivedAnalysisDocs(dataRoot, 'default');
-  const docs = listDocSources(dataRoot, 'default', { ragConfig });
+  const wikiDocs = listWikiDocs(dataRoot, { layer: 'wiki', status: 'active', limit: 1000 });
 
   assert(stored && stored.job_id === jobId, 'stored result missing');
   assert(Array.isArray(traceRows) && traceRows.length >= 3, 'trace rows missing');
   assert(Array.isArray(evidenceRows) && evidenceRows.length >= 2, 'evidence rows missing');
-  assert(metadata['paste://auth-cache-runbook'] && metadata['paste://auth-cache-runbook'].analysis_summary, 'metadata summary missing');
-  assert(metadata['paste://auth-cache-guide'] && metadata['paste://auth-cache-guide'].analysis_tags?.length, 'metadata tags missing');
-  assert(Array.isArray(derivedDocs) && derivedDocs.some((row) => row.source_uri === `analysis://global-summary/${jobId}`), 'global derived doc missing');
-  assert(derivedDocs.some((row) => row.source_uri === `analysis://duplicates/${jobId}`), 'duplicate derived doc missing');
-  assert(docs.some((row) => row.source_uri === 'paste://auth-cache-runbook' && row.analysis_summary), 'analysis summary not visible in doc list');
-  assert(docs.some((row) => row.source_uri === 'paste://auth-cache-runbook' && Array.isArray(row.analysis_tags) && row.analysis_tags.length > 0), 'analysis tags not visible in doc list');
+  assert(Array.isArray(wikiDocs) && wikiDocs.some((row) => row.path === `wiki/analysis/${jobId}-summary.md`), 'global analysis wiki doc missing');
+  assert(wikiDocs.some((row) => row.path === `wiki/analysis/${jobId}-duplicates.md`), 'duplicate analysis wiki doc missing');
 
   console.log(JSON.stringify({
     ok: true,
     job_id: jobId,
     analyzed_sources: result.sources.length,
     duplicates: result.duplicates.length,
-    derived_docs: derivedDocs.length
+    wiki_docs: wikiDocs.filter((row) => String(row.path || '').startsWith('wiki/analysis/')).length
   }));
 }
 

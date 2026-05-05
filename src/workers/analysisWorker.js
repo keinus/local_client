@@ -29,7 +29,6 @@ async function main() {
     scope: String(payload.scope || 'all'),
     sourceUris: Array.isArray(payload.sourceUris) ? payload.sourceUris : [],
     goal: String(payload.goal || ''),
-    docStoreMode: String(payload.docStoreMode || 'lancedb_prefer'),
     ragConfig: payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {},
     upstreamConfig: payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {},
     writebackMode: String(payload.writebackMode || ''),

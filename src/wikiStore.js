@@ -8,6 +8,8 @@ const {
   getWikiVectorSupportStatus,
   searchWikiVectorDocs
 } = require('./wikiVectorStore');
+const { buildChatCompletionUrls } = require('./modelCatalog');
+const { fetchWithTimeout } = require('./fetchUtils');
 
 let Database = null;
 let sqliteLoadError = null;
@@ -26,12 +28,35 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   semanticLimit: 20,
   semanticSearchEnabled: true,
   queryRawFallback: true,
-  requireApprovalForWikiWrites: true,
   rawSourceEditMode: 'replace_row',
   writeQueryAnswers: 'manual',
   defaultQueryOutputFormat: 'markdown',
   vectorSyncMode: 'after_commit'
 });
+
+const WIKI_FTS_TOKENCHARS = '_-.:/@#%+~$';
+const WIKI_DOCS_FTS_SQL = `
+CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_fts USING fts5(
+  doc_id UNINDEXED,
+  title,
+  summary,
+  body_text,
+  body_markdown,
+  tags_text,
+  tokenize = "unicode61 tokenchars '${WIKI_FTS_TOKENCHARS}' remove_diacritics 2"
+)`;
+const WIKI_DOCS_TRIGRAM_FTS_SQL = `
+CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
+  doc_id UNINDEXED,
+  body_markdown,
+  tokenize = "trigram"
+)`;
+
+const MATERIALIZE_SINGLE_PASS_CHAR_LIMIT = 12000;
+const MATERIALIZE_CHUNK_TARGET_CHARS = 7000;
+const MATERIALIZE_CHUNK_OVERLAP_CHARS = 500;
+const MATERIALIZE_MAX_CHUNKS = 80;
+const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
 
 function isoNow() {
   return new Date().toISOString();
@@ -51,6 +76,13 @@ function asObject(value) {
 
 function normalizeConfig(config = {}) {
   return { ...DEFAULT_WIKI_CONFIG, ...(asObject(config.wiki || config)) };
+}
+
+function maxWikiPageChars(cfg, options = {}) {
+  const configured = Number(cfg.maxWikiPageChars || DEFAULT_WIKI_CONFIG.maxWikiPageChars);
+  const base = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_WIKI_CONFIG.maxWikiPageChars;
+  if (!options.materialize) return base;
+  return Math.max(base, MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS);
 }
 
 function wikiDbPath(dataRoot, config = {}) {
@@ -87,7 +119,8 @@ function normalizeBodyText(markdown) {
     .replace(/\[\[([^\]]+)\]\]/g, '$1')
     .replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '$1 $2')
     .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1 $2')
-    .replace(/[#>*_`~-]+/g, ' ')
+    .replace(/[#>*_`~]+/g, ' ')
+    .replace(/(^|\s)-+(?=\s)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -113,7 +146,6 @@ function normalizePath(value, title, layer = 'wiki', type = 'concept') {
   if (raw) return assertSafeWikiPath(raw.endsWith('.md') ? raw : `${raw}.md`);
   const slug = slugify(title || type || 'page');
   if (layer === 'raw') return assertSafeWikiPath(`raw/${slug}.md`);
-  if (type === 'overview') return assertSafeWikiPath('wiki/overview.md');
   if (type === 'source_summary') return assertSafeWikiPath(`wiki/sources/${slug}.md`);
   if (type === 'entity') return assertSafeWikiPath(`wiki/entities/${slug}.md`);
   if (type === 'synthesis') return assertSafeWikiPath(`wiki/syntheses/${slug}.md`);
@@ -143,12 +175,61 @@ function assertSafeWikiPath(value) {
   return docPath;
 }
 
+function normalizeFolderPath(value, layer = 'wiki') {
+  const clean = String(value || '').trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
+  if (!clean) throw new Error('invalid_wiki_folder_path:empty');
+  if (clean.endsWith('.md')) throw new Error(`invalid_wiki_folder_path:document:${clean}`);
+  const prefixed = clean.startsWith('raw/') || clean.startsWith('wiki/')
+    ? clean
+    : `${String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki'}/${clean}`;
+  assertSafeWikiPath(`${prefixed}/__folder__.md`);
+  return prefixed;
+}
+
+function folderNameFromPath(folderPath) {
+  const parts = String(folderPath || '').split('/').filter(Boolean);
+  return parts[parts.length - 1] || folderPath;
+}
+
+function folderLayerFromPath(folderPath) {
+  return String(folderPath || '').startsWith('raw/') ? 'raw' : 'wiki';
+}
+
 function splitTags(input) {
   if (Array.isArray(input)) return input.map((v) => String(v || '').trim()).filter(Boolean);
   if (typeof input === 'string') {
     return input.split(/[,\n]/).map((v) => v.trim()).filter(Boolean);
   }
   return [];
+}
+
+function uniqueTags(input, maxItems = 12) {
+  const seen = new Set();
+  const out = [];
+  for (const tag of splitTags(input)) {
+    const clean = String(tag || '').replace(/^#+/, '').trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean.slice(0, 128));
+    if (out.length >= maxItems) break;
+  }
+  return out;
+}
+
+function parseJsonArrayText(text) {
+  try {
+    const parsed = JSON.parse(String(text || '[]'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function tagsFromRow(row) {
+  const parsed = parseJsonArrayText(row?.tags_json);
+  return uniqueTags(parsed.length ? parsed : row?.tags_text || row?.tags || []);
 }
 
 function extractLinks(markdown) {
@@ -268,11 +349,15 @@ function buildDocInput(input = {}) {
   const bodyText = String(input.body_text || input.bodyText || normalizeBodyText(bodyMarkdown));
   const tags = splitTags(input.tags || input.tags_json || input.tagsText);
   const pathValue = normalizePath(input.path, title, layer, type);
+  const category = String(input.category || input.category_text || input.categoryText || (layer === 'wiki' ? type : '')).trim();
+  const sortOrder = Number(input.sort_order ?? input.sortOrder ?? 0);
   return {
     id: String(input.id || randomId('doc')),
     layer,
     type,
     path: pathValue,
+    category,
+    sort_order: Number.isFinite(sortOrder) ? Math.max(0, Math.floor(sortOrder)) : 0,
     title,
     source_uri: String(input.source_uri || input.sourceUri || ''),
     mime_type: String(input.mime_type || input.mimeType || 'text/markdown'),
@@ -287,7 +372,7 @@ function buildDocInput(input = {}) {
     content_hash: sha256(bodyMarkdown),
     source_revision: Math.max(1, Number(input.source_revision || input.sourceRevision || 1) || 1),
     vector_hash: String(input.vector_hash || ''),
-    vector_status: String(input.vector_status || 'pending'),
+    vector_status: String(input.vector_status || (layer === 'wiki' ? 'pending' : 'skipped')),
     vector_updated_at: String(input.vector_updated_at || ''),
     revision: Math.max(1, Number(input.revision || 1) || 1)
   };
@@ -301,6 +386,8 @@ CREATE TABLE IF NOT EXISTS wiki_docs (
   layer TEXT NOT NULL,
   type TEXT NOT NULL,
   path TEXT NOT NULL UNIQUE,
+  category TEXT NOT NULL DEFAULT '',
+  sort_order INTEGER NOT NULL DEFAULT 0,
   title TEXT NOT NULL,
   source_uri TEXT NOT NULL DEFAULT '',
   mime_type TEXT NOT NULL DEFAULT 'text/markdown',
@@ -321,14 +408,8 @@ CREATE TABLE IF NOT EXISTS wiki_docs (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_fts USING fts5(
-  doc_id UNINDEXED,
-  title,
-  summary,
-  body_text,
-  tags_text,
-  tokenize = "unicode61 tokenchars '_-./' remove_diacritics 2"
-);
+${WIKI_DOCS_FTS_SQL};
+${WIKI_DOCS_TRIGRAM_FTS_SQL};
 CREATE TABLE IF NOT EXISTS wiki_links (
   id TEXT PRIMARY KEY,
   from_doc_id TEXT NOT NULL,
@@ -371,6 +452,19 @@ CREATE TABLE IF NOT EXISTS wiki_evidence (
   updated_at TEXT NOT NULL,
   UNIQUE(doc_id, claim_id, evidence_id)
 );
+CREATE TABLE IF NOT EXISTS wiki_source_links (
+  id TEXT PRIMARY KEY,
+  raw_doc_id TEXT NOT NULL DEFAULT '',
+  raw_path TEXT NOT NULL,
+  raw_revision INTEGER NOT NULL DEFAULT 1,
+  raw_hash TEXT NOT NULL DEFAULT '',
+  wiki_doc_id TEXT NOT NULL,
+  wiki_path TEXT NOT NULL,
+  link_type TEXT NOT NULL DEFAULT 'source',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(raw_path, wiki_doc_id)
+);
 CREATE TABLE IF NOT EXISTS wiki_assets (
   id TEXT PRIMARY KEY,
   owner_doc_id TEXT,
@@ -381,6 +475,15 @@ CREATE TABLE IF NOT EXISTS wiki_assets (
   byte_size INTEGER NOT NULL DEFAULT 0,
   content_hash TEXT NOT NULL DEFAULT '',
   local_path TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wiki_folders (
+  id TEXT PRIMARY KEY,
+  layer TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -401,34 +504,6 @@ CREATE TABLE IF NOT EXISTS wiki_revisions (
   change_summary TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS wiki_draft_sets (
-  id TEXT PRIMARY KEY,
-  job_id TEXT NOT NULL DEFAULT '',
-  draft_type TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'draft',
-  summary TEXT NOT NULL DEFAULT '',
-  created_by TEXT NOT NULL DEFAULT 'llm',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  approved_at TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE IF NOT EXISTS wiki_draft_changes (
-  id TEXT PRIMARY KEY,
-  draft_set_id TEXT NOT NULL,
-  target_doc_id TEXT NOT NULL DEFAULT '',
-  target_path TEXT NOT NULL,
-  change_type TEXT NOT NULL,
-  base_content_hash TEXT NOT NULL DEFAULT '',
-  draft_title TEXT NOT NULL DEFAULT '',
-  draft_summary TEXT NOT NULL DEFAULT '',
-  draft_body_markdown TEXT NOT NULL DEFAULT '',
-  draft_claims_json TEXT NOT NULL DEFAULT '[]',
-  draft_evidence_json TEXT NOT NULL DEFAULT '[]',
-  diff_markdown TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'pending',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS vector_sync_queue (
   id TEXT PRIMARY KEY,
   doc_id TEXT NOT NULL,
@@ -438,30 +513,81 @@ CREATE TABLE IF NOT EXISTS vector_sync_queue (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS wiki_lint_findings (
-  id TEXT PRIMARY KEY,
-  finding_type TEXT NOT NULL,
-  severity TEXT NOT NULL DEFAULT 'info',
-  doc_id TEXT,
-  claim_id TEXT NOT NULL DEFAULT '',
-  evidence_id TEXT NOT NULL DEFAULT '',
-  target_path TEXT NOT NULL DEFAULT '',
-  message TEXT NOT NULL,
-  meta_json TEXT NOT NULL DEFAULT '{}',
-  status TEXT NOT NULL DEFAULT 'open',
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_layer_type ON wiki_docs(layer, type);
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_path ON wiki_docs(path);
 CREATE INDEX IF NOT EXISTS idx_wiki_links_from ON wiki_links(from_doc_id);
 CREATE INDEX IF NOT EXISTS idx_wiki_links_target ON wiki_links(target_path);
 CREATE INDEX IF NOT EXISTS idx_wiki_evidence_source ON wiki_evidence(source_path, source_revision);
+CREATE INDEX IF NOT EXISTS idx_wiki_source_links_raw ON wiki_source_links(raw_path);
+CREATE INDEX IF NOT EXISTS idx_wiki_source_links_wiki ON wiki_source_links(wiki_doc_id);
+CREATE INDEX IF NOT EXISTS idx_wiki_folders_layer_path ON wiki_folders(layer, path);
 `;
 }
 
 function initSchema(db) {
   db.exec(createSchemaSql());
+  db.exec('DROP TABLE IF EXISTS wiki_draft_changes; DROP TABLE IF EXISTS wiki_draft_sets; DROP TABLE IF EXISTS wiki_lint_findings;');
+  ensureWikiDocColumn(db, 'category', "TEXT NOT NULL DEFAULT ''");
+  ensureWikiDocColumn(db, 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
+  ensureWikiSearchTables(db);
+  const overview = getDocByPath(db, 'wiki/overview.md');
+  if (overview) deleteDocRow(db, overview.id, true);
+  db.prepare(
+    `UPDATE wiki_docs
+     SET type = CASE WHEN path LIKE 'wiki/sources/%' THEN 'source_summary' ELSE 'concept' END,
+         category = CASE
+           WHEN category IN ('', 'page') THEN CASE WHEN path LIKE 'wiki/sources/%' THEN 'source_summary' ELSE 'concept' END
+           ELSE category
+         END
+     WHERE type = 'page'`
+  ).run();
+  db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_docs_sidebar ON wiki_docs(layer, category, sort_order, path)');
+}
+
+function sqliteTableSql(db, tableName) {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName);
+  return String(row?.sql || '');
+}
+
+function ftsRowCount(db, tableName) {
+  try {
+    return Number(db.prepare(`SELECT COUNT(*) AS n FROM ${tableName}`).get().n || 0);
+  } catch {
+    return -1;
+  }
+}
+
+function ensureWikiSearchTables(db) {
+  const ftsSql = sqliteTableSql(db, 'wiki_docs_fts');
+  let rebuild = false;
+  if (!ftsSql || !ftsSql.includes('body_markdown') || !ftsSql.includes(WIKI_FTS_TOKENCHARS)) {
+    db.exec('DROP TABLE IF EXISTS wiki_docs_fts');
+    db.exec(`${WIKI_DOCS_FTS_SQL};`);
+    rebuild = true;
+  }
+
+  const trigramSql = sqliteTableSql(db, 'wiki_docs_trigram_fts');
+  if (!trigramSql || !trigramSql.includes('tokenize = "trigram"')) {
+    db.exec('DROP TABLE IF EXISTS wiki_docs_trigram_fts');
+    db.exec(`${WIKI_DOCS_TRIGRAM_FTS_SQL};`);
+    rebuild = true;
+  }
+
+  const docCount = Number(db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n || 0);
+  if (ftsRowCount(db, 'wiki_docs_fts') !== docCount || ftsRowCount(db, 'wiki_docs_trigram_fts') !== docCount) {
+    rebuild = true;
+  }
+  if (rebuild) rebuildSearchIndexes(db);
+}
+
+function ensureWikiDocColumn(db, columnName, definition) {
+  ensureTableColumn(db, 'wiki_docs', columnName, definition);
+}
+
+function ensureTableColumn(db, tableName, columnName, definition) {
+  const rows = db.prepare(`PRAGMA table_info(${tableName})`).all();
+  if (rows.some((row) => row.name === columnName)) return;
+  db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
 }
 
 function getDocByPath(db, docPath) {
@@ -475,12 +601,24 @@ function getDocById(db, id) {
 function insertFts(db, doc) {
   db.prepare('DELETE FROM wiki_docs_fts WHERE doc_id = ?').run(doc.id);
   db.prepare(
-    'INSERT INTO wiki_docs_fts(doc_id, title, summary, body_text, tags_text) VALUES (?, ?, ?, ?, ?)'
-  ).run(doc.id, doc.title, doc.summary, doc.body_text, doc.tags_text);
+    'INSERT INTO wiki_docs_fts(doc_id, title, summary, body_text, body_markdown, tags_text) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(doc.id, doc.title, doc.summary, doc.body_text, doc.body_markdown, doc.tags_text);
+  db.prepare('DELETE FROM wiki_docs_trigram_fts WHERE doc_id = ?').run(doc.id);
+  db.prepare(
+    'INSERT INTO wiki_docs_trigram_fts(doc_id, body_markdown) VALUES (?, ?)'
+  ).run(doc.id, doc.body_markdown);
 }
 
 function deleteFts(db, docId) {
   db.prepare('DELETE FROM wiki_docs_fts WHERE doc_id = ?').run(docId);
+  db.prepare('DELETE FROM wiki_docs_trigram_fts WHERE doc_id = ?').run(docId);
+}
+
+function rebuildSearchIndexes(db) {
+  db.prepare('DELETE FROM wiki_docs_fts').run();
+  db.prepare('DELETE FROM wiki_docs_trigram_fts').run();
+  const docs = db.prepare('SELECT * FROM wiki_docs').all();
+  for (const doc of docs) insertFts(db, doc);
 }
 
 function appendEvent(db, eventType, docId, message, meta = {}) {
@@ -642,6 +780,86 @@ function upsertAssets(db, doc) {
   }
 }
 
+function hasSourceLinkInput(input = {}) {
+  return ['sourcePath', 'source_path', 'rawPath', 'raw_path'].some((key) =>
+    Object.prototype.hasOwnProperty.call(input || {}, key)
+  );
+}
+
+function sourceLinkInput(input = {}) {
+  const rawPath = String(input.sourcePath || input.source_path || input.rawPath || input.raw_path || '').trim();
+  if (!rawPath) return null;
+  return {
+    raw_path: rawPath,
+    raw_revision: Math.max(1, Number(input.sourceRevision || input.source_revision || input.rawRevision || input.raw_revision || 1) || 1),
+    raw_hash: String(input.sourceHash || input.source_hash || input.rawHash || input.raw_hash || '').trim(),
+    link_type: 'source'
+  };
+}
+
+function rebuildSourceLinks(db, doc, input = {}) {
+  if (!doc || doc.layer !== 'wiki') return;
+  const now = isoNow();
+  const existing = db.prepare('SELECT * FROM wiki_source_links WHERE wiki_doc_id = ?').all(doc.id);
+  const explicit = sourceLinkInput(input);
+  const preserved = explicit || hasSourceLinkInput(input)
+    ? []
+    : existing.filter((row) => row.link_type === 'source');
+  const evidenceLinks = db.prepare(
+    `SELECT source_path, MAX(source_revision) AS source_revision, MAX(source_hash) AS source_hash
+     FROM wiki_evidence
+     WHERE doc_id = ? AND source_path != ''
+     GROUP BY source_path`
+  ).all(doc.id).map((row) => ({
+    raw_path: String(row.source_path || '').trim(),
+    raw_revision: Math.max(1, Number(row.source_revision || 1) || 1),
+    raw_hash: String(row.source_hash || '').trim(),
+    link_type: 'evidence'
+  }));
+  const links = new Map();
+  for (const link of [...preserved, explicit, ...evidenceLinks].filter(Boolean)) {
+    const rawPath = String(link.raw_path || '').trim();
+    if (!rawPath) continue;
+    const previous = links.get(rawPath);
+    links.set(rawPath, {
+      raw_path: rawPath,
+      raw_revision: Math.max(1, Number(link.raw_revision || 1) || 1),
+      raw_hash: String(link.raw_hash || '').trim(),
+      link_type: previous?.link_type === 'source' || link.link_type === 'source' ? 'source' : 'evidence'
+    });
+  }
+  db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ?').run(doc.id);
+  const insert = db.prepare(
+    `INSERT INTO wiki_source_links(
+      id, raw_doc_id, raw_path, raw_revision, raw_hash, wiki_doc_id, wiki_path, link_type, created_at, updated_at
+    ) VALUES (
+      @id, @raw_doc_id, @raw_path, @raw_revision, @raw_hash, @wiki_doc_id, @wiki_path, @link_type, @created_at, @updated_at
+    )
+    ON CONFLICT(raw_path, wiki_doc_id) DO UPDATE SET
+      raw_doc_id = excluded.raw_doc_id,
+      raw_revision = excluded.raw_revision,
+      raw_hash = excluded.raw_hash,
+      wiki_path = excluded.wiki_path,
+      link_type = excluded.link_type,
+      updated_at = excluded.updated_at`
+  );
+  for (const link of links.values()) {
+    const raw = getDocByPath(db, link.raw_path);
+    insert.run({
+      id: randomId('src'),
+      raw_doc_id: raw?.id || '',
+      raw_path: link.raw_path,
+      raw_revision: Math.max(1, Number(link.raw_revision || raw?.source_revision || 1) || 1),
+      raw_hash: link.raw_hash || raw?.content_hash || '',
+      wiki_doc_id: doc.id,
+      wiki_path: doc.path,
+      link_type: link.link_type || 'source',
+      created_at: now,
+      updated_at: now
+    });
+  }
+}
+
 function insertDocRow(db, input, options = {}) {
   const doc = buildDocInput(input);
   const now = isoNow();
@@ -652,20 +870,21 @@ function insertDocRow(db, input, options = {}) {
   };
   db.prepare(
     `INSERT INTO wiki_docs(
-      id, layer, type, path, title, source_uri, mime_type, output_format, body_markdown, body_text, summary,
+      id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format, body_markdown, body_text, summary,
       tags_json, tags_text, status, immutable, content_hash, source_revision, vector_hash, vector_status,
       vector_updated_at, revision, created_at, updated_at
     ) VALUES (
-      @id, @layer, @type, @path, @title, @source_uri, @mime_type, @output_format, @body_markdown, @body_text, @summary,
+      @id, @layer, @type, @path, @category, @sort_order, @title, @source_uri, @mime_type, @output_format, @body_markdown, @body_text, @summary,
       @tags_json, @tags_text, @status, @immutable, @content_hash, @source_revision, @vector_hash, @vector_status,
       @vector_updated_at, @revision, @created_at, @updated_at
     )`
   ).run(row);
   insertFts(db, row);
   rebuildLinks(db, row);
-  rebuildClaimsAndEvidence(db, row, input.claims || input.draft_claims, input.evidence || input.draft_evidence);
+  rebuildClaimsAndEvidence(db, row, input.claims || input.wiki_claims, input.evidence || input.wiki_evidence);
+  rebuildSourceLinks(db, row, input);
   upsertAssets(db, row);
-  queueVectorSync(db, row.id, 'upsert');
+  if (row.layer === 'wiki') queueVectorSync(db, row.id, 'upsert');
   appendEvent(db, 'doc_create', row.id, `Created ${row.path}`, { path: row.path, type: row.type });
   return row;
 }
@@ -682,12 +901,23 @@ function updateDocRow(db, idOrPath, patch, options = {}) {
       ? String(patch.bodyMarkdown || '')
       : existing.body_markdown;
   const title = String(patch.title || existing.title || titleFromMarkdown(bodyMarkdown));
+  const type = Object.prototype.hasOwnProperty.call(patch, 'type') ? String(patch.type || existing.type || 'concept').trim() : existing.type;
+  const category = Object.prototype.hasOwnProperty.call(patch, 'category')
+    ? String(patch.category || '').trim()
+    : String(existing.category || '');
+  const sortOrderRaw = Object.prototype.hasOwnProperty.call(patch, 'sort_order') ? patch.sort_order : patch.sortOrder;
+  const sortOrder = Object.prototype.hasOwnProperty.call(patch, 'sort_order') || Object.prototype.hasOwnProperty.call(patch, 'sortOrder')
+    ? Number(sortOrderRaw)
+    : Number(existing.sort_order || 0);
   const summary = Object.prototype.hasOwnProperty.call(patch, 'summary') ? String(patch.summary || '') : existing.summary;
   const tags = Object.prototype.hasOwnProperty.call(patch, 'tags') ? splitTags(patch.tags) : JSON.parse(existing.tags_json || '[]');
   const now = isoNow();
   const nextRevision = Number(existing.revision || 1) + 1;
   const row = {
     ...existing,
+    type,
+    category,
+    sort_order: Number.isFinite(sortOrder) ? Math.max(0, Math.floor(sortOrder)) : 0,
     title,
     body_markdown: bodyMarkdown,
     body_text: normalizeBodyText(bodyMarkdown),
@@ -697,13 +927,15 @@ function updateDocRow(db, idOrPath, patch, options = {}) {
     status: String(patch.status || existing.status || 'active'),
     content_hash: sha256(bodyMarkdown),
     revision: nextRevision,
+    vector_status: existing.layer === 'wiki' ? 'pending' : 'skipped',
     updated_at: now
   };
   db.prepare(
     `UPDATE wiki_docs SET
+      type = @type, category = @category, sort_order = @sort_order,
       title = @title, body_markdown = @body_markdown, body_text = @body_text, summary = @summary,
       tags_json = @tags_json, tags_text = @tags_text, status = @status, content_hash = @content_hash,
-      revision = @revision, updated_at = @updated_at, vector_status = 'pending'
+      revision = @revision, updated_at = @updated_at, vector_status = @vector_status
      WHERE id = @id`
   ).run(row);
   db.prepare(
@@ -720,9 +952,10 @@ function updateDocRow(db, idOrPath, patch, options = {}) {
   });
   insertFts(db, row);
   rebuildLinks(db, row);
-  rebuildClaimsAndEvidence(db, row, patch.claims || patch.draft_claims, patch.evidence || patch.draft_evidence);
+  rebuildClaimsAndEvidence(db, row, patch.claims || patch.wiki_claims, patch.evidence || patch.wiki_evidence);
+  rebuildSourceLinks(db, row, patch);
   upsertAssets(db, row);
-  queueVectorSync(db, row.id, 'upsert');
+  if (row.layer === 'wiki') queueVectorSync(db, row.id, 'upsert');
   appendEvent(db, 'doc_update', row.id, `Updated ${row.path}`, { path: row.path, revision: nextRevision });
   return getDocById(db, row.id);
 }
@@ -736,12 +969,217 @@ function deleteDocRow(db, idOrPath, hardDelete = true) {
   db.prepare('DELETE FROM wiki_links WHERE from_doc_id = ?').run(existing.id);
   db.prepare('DELETE FROM wiki_claims WHERE doc_id = ?').run(existing.id);
   db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?').run(existing.id);
+  db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ? OR raw_path = ?').run(existing.id, existing.path);
   db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?').run(existing.id);
   db.prepare('DELETE FROM wiki_docs WHERE id = ?').run(existing.id);
   deleteFts(db, existing.id);
   queueVectorSync(db, existing.id, 'delete');
   appendEvent(db, 'doc_delete', existing.id, `Deleted ${existing.path}`, { path: existing.path });
   return { ok: true, id: existing.id, path: existing.path };
+}
+
+function rewriteWikiLinkTarget(markdown, oldPath, newPath) {
+  const oldText = String(oldPath || '').trim();
+  const nextText = String(newPath || '').trim();
+  if (!oldText || !nextText || oldText === nextText) return String(markdown || '');
+  return String(markdown || '').replace(/\[\[([^\]|]+)(\|[^\]]+)?\]\]/g, (match, target, labelPart) => {
+    if (String(target || '').trim() !== oldText) return match;
+    return `[[${nextText}${labelPart || ''}]]`;
+  });
+}
+
+function rewritePathPrefix(value, oldPrefix, nextPrefix) {
+  const text = String(value || '').trim();
+  const oldText = String(oldPrefix || '').replace(/\/+$/g, '');
+  const nextText = String(nextPrefix || '').replace(/\/+$/g, '');
+  if (!text || !oldText || !nextText) return text;
+  if (text === oldText) return nextText;
+  if (text.startsWith(`${oldText}/`)) return `${nextText}${text.slice(oldText.length)}`;
+  return text;
+}
+
+function moveDocRow(db, idOrPath, input = {}) {
+  const existing = getDocById(db, idOrPath);
+  if (!existing) throw new Error(`wiki_doc_not_found:${idOrPath}`);
+  if (existing.layer === 'wiki' && ['index.md', 'schema.md', 'log.md'].includes(existing.path)) {
+    throw new Error(`wiki_system_page_move_blocked:${existing.path}`);
+  }
+  const title = String(input.title || existing.title || '').trim() || existing.title;
+  const type = String(input.type || existing.type || (existing.layer === 'raw' ? 'source' : 'concept')).trim() || (existing.layer === 'raw' ? 'source' : 'concept');
+  const category = String(input.category || existing.category || '').trim();
+  const sortOrderRaw = Number(input.sort_order ?? input.sortOrder ?? existing.sort_order ?? 0);
+  const sortOrder = Number.isFinite(sortOrderRaw) ? Math.max(0, Math.floor(sortOrderRaw)) : 0;
+  const nextPath = normalizePath(input.newPath || input.path || existing.path, title, existing.layer, type);
+  const duplicate = getDocByPath(db, nextPath);
+  if (duplicate && duplicate.id !== existing.id) throw new Error(`wiki_path_exists:${nextPath}`);
+
+  const now = isoNow();
+  const nextRevision = Number(existing.revision || 1) + 1;
+  const row = {
+    ...existing,
+    path: nextPath,
+    title,
+    type,
+    category,
+    sort_order: sortOrder,
+    revision: nextRevision,
+    updated_at: now
+  };
+  db.prepare(
+    `UPDATE wiki_docs SET
+      path = @path, title = @title, type = @type, category = @category, sort_order = @sort_order,
+      revision = @revision, updated_at = @updated_at, vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END
+     WHERE id = @id`
+  ).run(row);
+  insertFts(db, row);
+  db.prepare(
+    `INSERT INTO wiki_revisions(id, doc_id, revision, body_markdown, summary, change_summary, created_at)
+     VALUES (@id, @doc_id, @revision, @body_markdown, @summary, @change_summary, @created_at)`
+  ).run({
+    id: randomId('rev'),
+    doc_id: existing.id,
+    revision: nextRevision,
+    body_markdown: existing.body_markdown,
+    summary: existing.summary,
+    change_summary: `move ${existing.path} -> ${nextPath}`,
+    created_at: now
+  });
+
+  if (nextPath !== existing.path) {
+    db.prepare('UPDATE wiki_links SET target_path = ? WHERE target_path = ?').run(nextPath, existing.path);
+    db.prepare('UPDATE wiki_evidence SET source_path = ? WHERE source_path = ?').run(nextPath, existing.path);
+    db.prepare('UPDATE wiki_source_links SET raw_path = ? WHERE raw_path = ?').run(nextPath, existing.path);
+    db.prepare('UPDATE wiki_source_links SET wiki_path = ? WHERE wiki_doc_id = ?').run(nextPath, existing.id);
+    const referencing = db.prepare(
+      'SELECT id, body_markdown FROM wiki_docs WHERE status = ? AND body_markdown LIKE ?'
+    ).all('active', `%[[${existing.path}%`);
+    for (const ref of referencing) {
+      const rewritten = rewriteWikiLinkTarget(ref.body_markdown, existing.path, nextPath);
+      if (rewritten !== ref.body_markdown) {
+        updateDocRow(db, ref.id, { body_markdown: rewritten }, { changeSummary: `rewrite link ${existing.path} -> ${nextPath}` });
+      }
+    }
+  }
+
+  const moved = getDocById(db, existing.id);
+  rebuildLinks(db, moved);
+  if (moved.layer === 'wiki') queueVectorSync(db, existing.id, 'upsert');
+  appendEvent(db, 'doc_move', existing.id, `Moved ${existing.path} to ${nextPath}`, {
+    old_path: existing.path,
+    path: nextPath,
+    category,
+    sort_order: sortOrder
+  });
+  return moved;
+}
+
+function listWikiFolders(dataRoot, filter = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => {
+    const folders = new Map(db.prepare('SELECT * FROM wiki_folders ORDER BY layer, sort_order, path').all()
+      .map((row) => [row.path, { ...row, persisted: true }]));
+    const docs = db.prepare("SELECT layer, path FROM wiki_docs WHERE status = 'active'").all();
+    for (const doc of docs) {
+      const parts = String(doc.path || '').split('/').filter(Boolean);
+      if (parts.length <= 1) continue;
+      parts.pop();
+      for (let index = 1; index <= parts.length; index += 1) {
+        const folderPath = parts.slice(0, index).join('/');
+        if (!folderPath.startsWith('raw/') && !folderPath.startsWith('wiki/')) continue;
+        if (!folders.has(folderPath)) {
+          folders.set(folderPath, {
+            id: `virtual:${folderPath}`,
+            layer: folderLayerFromPath(folderPath),
+            path: folderPath,
+            name: folderNameFromPath(folderPath),
+            sort_order: 0,
+            created_at: '',
+            updated_at: '',
+            persisted: false
+          });
+        }
+      }
+    }
+    const layer = String(filter.layer || '').trim();
+    return [...folders.values()].filter((row) => !layer || row.layer === layer);
+  });
+}
+
+function createWikiFolder(dataRoot, input = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => {
+    const layer = String(input.layer || 'wiki').trim() === 'raw' ? 'raw' : 'wiki';
+    const folderPath = normalizeFolderPath(input.path || input.name, layer);
+    const now = isoNow();
+    const row = {
+      id: randomId('folder'),
+      layer: folderLayerFromPath(folderPath),
+      path: folderPath,
+      name: String(input.name || folderNameFromPath(folderPath)).trim() || folderNameFromPath(folderPath),
+      sort_order: Math.max(0, Math.floor(Number(input.sort_order ?? input.sortOrder ?? 0) || 0)),
+      created_at: now,
+      updated_at: now
+    };
+    db.prepare(
+      `INSERT INTO wiki_folders(id, layer, path, name, sort_order, created_at, updated_at)
+       VALUES (@id, @layer, @path, @name, @sort_order, @created_at, @updated_at)
+       ON CONFLICT(path) DO UPDATE SET name = excluded.name, updated_at = excluded.updated_at`
+    ).run(row);
+    appendEvent(db, 'folder_create', row.id, `Created folder ${row.path}`, { path: row.path, layer: row.layer });
+    return db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(row.path);
+  });
+}
+
+function renameWikiFolder(dataRoot, input = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => {
+    const tx = db.transaction(() => {
+      const oldPath = normalizeFolderPath(input.path || input.oldPath, input.layer || 'wiki');
+      const newPath = normalizeFolderPath(input.newPath || input.path, folderLayerFromPath(oldPath));
+      if (folderLayerFromPath(oldPath) !== folderLayerFromPath(newPath)) throw new Error('wiki_folder_layer_change_blocked');
+      const duplicate = db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(newPath);
+      if (duplicate && duplicate.path !== oldPath) throw new Error(`wiki_folder_exists:${newPath}`);
+      const now = isoNow();
+      const existing = db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(oldPath);
+      if (existing) {
+        db.prepare('UPDATE wiki_folders SET path = ?, name = ?, updated_at = ? WHERE path = ?')
+          .run(newPath, String(input.name || folderNameFromPath(newPath)).trim() || folderNameFromPath(newPath), now, oldPath);
+      } else {
+        db.prepare(
+          `INSERT INTO wiki_folders(id, layer, path, name, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 0, ?, ?)`
+        ).run(randomId('folder'), folderLayerFromPath(newPath), newPath, folderNameFromPath(newPath), now, now);
+      }
+      const childFolders = db.prepare('SELECT * FROM wiki_folders WHERE path LIKE ?').all(`${oldPath}/%`);
+      for (const folder of childFolders) {
+        const nextChildPath = rewritePathPrefix(folder.path, oldPath, newPath);
+        db.prepare('UPDATE wiki_folders SET path = ?, name = ?, updated_at = ? WHERE id = ?')
+          .run(nextChildPath, folderNameFromPath(nextChildPath), now, folder.id);
+      }
+      const docs = db.prepare('SELECT id, path FROM wiki_docs WHERE path LIKE ?').all(`${oldPath}/%`);
+      for (const doc of docs) {
+        moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) });
+      }
+      rebuildIndexDoc(db);
+      appendEvent(db, 'folder_rename', existing?.id || '', `Renamed folder ${oldPath} to ${newPath}`, { old_path: oldPath, path: newPath });
+      return db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(newPath);
+    });
+    return tx();
+  });
+}
+
+function deleteWikiFolder(dataRoot, input = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => {
+    const folderPath = normalizeFolderPath(input.path, input.layer || 'wiki');
+    if (folderPath === 'wiki' || folderPath === 'raw') throw new Error(`wiki_folder_root_delete_blocked:${folderPath}`);
+    const childDocs = db.prepare('SELECT path, title, layer, status FROM wiki_docs WHERE path LIKE ? ORDER BY path LIMIT 20').all(`${folderPath}/%`);
+    const childFolders = db.prepare('SELECT path, name, layer FROM wiki_folders WHERE path LIKE ? ORDER BY path LIMIT 20').all(`${folderPath}/%`);
+    if (childDocs.length > 0 || childFolders.length > 0) {
+      const sample = [...childFolders.map((row) => row.path), ...childDocs.map((row) => row.path)].slice(0, 8).join(', ');
+      const detail = sample ? `:${sample}` : '';
+      throw new Error(`wiki_folder_not_empty:${folderPath}:docs=${childDocs.length}:folders=${childFolders.length}${detail}`);
+    }
+    db.prepare('DELETE FROM wiki_folders WHERE path = ?').run(folderPath);
+    appendEvent(db, 'folder_delete', '', `Deleted folder ${folderPath}`, { path: folderPath });
+    return { ok: true, path: folderPath };
+  });
 }
 
 function ensureSeedDoc(db, input) {
@@ -755,14 +1193,13 @@ function schemaSeed() {
 
 ## Role split
 
-- Human curates raw sources, asks questions, approves risky splits or broad rewrites.
-- LLM maintains wiki pages, overview, links, summaries, claims, evidence, index, and log.
+- Human curates raw sources, asks questions, and saves reviewed wiki pages.
+- LLM maintains source-based wiki pages, links, summaries, claims, evidence, index, and log.
 - LLM never rewrites immutable raw sources.
 
 ## Page conventions
 
 - Raw source path: raw/<slug>.md
-- Overview path: wiki/overview.md
 - Source summary path: wiki/sources/<slug>.md
 - Concept path: wiki/concepts/<slug>.md
 - Entity path: wiki/entities/<slug>.md
@@ -771,12 +1208,12 @@ function schemaSeed() {
 
 ## Ingest workflow
 
-1. Read one approved raw source unless batch mode is explicitly requested.
+1. Read one saved raw source unless batch mode is explicitly requested.
 2. Discuss or record key takeaways.
-3. Generate draft changes for source_summary, overview, concept, entity, synthesis, comparison pages.
-4. Show a diff and wait for approval before committing broad wiki rewrites.
+3. Generate one editable wiki document for the source.
+4. Let the user review and edit the generated document before saving.
 5. Add claim IDs and evidence IDs through Key Claims and Evidence sections.
-6. Update index.md and append log.md.
+6. Update index.md and append log.md when the user saves.
 
 ## Query workflow
 
@@ -785,22 +1222,18 @@ function schemaSeed() {
 3. Cite wiki pages and raw sources.
 4. Offer to save valuable answers as wiki/queries/<slug>.md.
 
-## Lint workflow
-
-- Check broken links, stale source hashes, contradictions, orphan pages, missing concepts, unsupported claims, and data gaps.
-- Suggest follow-up questions and sources when evidence is missing.
 `;
 }
 
 function rebuildIndexDoc(db) {
   const rows = db.prepare(
-    `SELECT path, title, type, summary, updated_at FROM wiki_docs
-     WHERE status = 'active' AND path NOT IN ('index.md')
-     ORDER BY layer, type, path`
+    `SELECT path, title, type, category, sort_order, summary, updated_at FROM wiki_docs
+     WHERE status = 'active' AND layer = 'wiki' AND path NOT IN ('index.md', 'schema.md', 'log.md')
+     ORDER BY category, sort_order, path`
   ).all();
   const groups = new Map();
   for (const row of rows) {
-    const key = row.type || 'other';
+    const key = row.category || row.type || 'uncategorized';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
@@ -808,7 +1241,7 @@ function rebuildIndexDoc(db) {
   for (const [type, items] of groups.entries()) {
     lines.push(`## ${type}`, '');
     for (const item of items) {
-      lines.push(`- [[${item.path}]] - ${item.summary || item.title}. type=${item.type} updated=${item.updated_at}`);
+      lines.push(`- [[${item.path}]] - ${item.summary || item.title}. type=${item.type} order=${item.sort_order || 0} updated=${item.updated_at}`);
     }
     lines.push('');
   }
@@ -867,14 +1300,6 @@ function initWiki(dataRoot, config = {}) {
       summary: 'Wiki event timeline',
       body_markdown: `# Log\n\n## [${now.slice(0, 10)}] init | LLM Wiki\n\n- Initialized SQLite LLM Wiki.\n`
     });
-    ensureSeedDoc(db, {
-      layer: 'wiki',
-      type: 'overview',
-      path: 'wiki/overview.md',
-      title: 'Overview',
-      summary: 'Current map of the wiki',
-      body_markdown: `# Overview\n\n## Current Map\n\nNo raw sources have been ingested yet.\n\n## Main Syntheses\n\n- Unsupported / Needs source: Add raw sources and approve materialization drafts.\n\n## Important Entities\n\n\n## Open Questions\n\n- What should be ingested first?\n\n## Recent Changes\n\n- Wiki initialized.\n`
-    });
     rebuildIndexDoc(db);
     return {
       ok: true,
@@ -900,7 +1325,7 @@ function createWikiDoc(dataRoot, input, config = {}) {
   const cfg = normalizeConfig(config);
   const body = String(input?.body_markdown || input?.bodyMarkdown || '');
   const layer = String(input?.layer || 'wiki');
-  if (layer !== 'raw' && body.length > Number(cfg.maxWikiPageChars || DEFAULT_WIKI_CONFIG.maxWikiPageChars)) {
+  if (layer !== 'raw' && body.length > maxWikiPageChars(cfg)) {
     return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: body }) };
   }
   return withDb(dataRoot, config, (db) => {
@@ -924,13 +1349,61 @@ function updateWikiDoc(dataRoot, id, patch, config = {}) {
       : Object.prototype.hasOwnProperty.call(patch || {}, 'bodyMarkdown')
         ? String(patch.bodyMarkdown || '')
         : null;
-    if (body != null && body.length > Number(cfg.maxWikiPageChars || DEFAULT_WIKI_CONFIG.maxWikiPageChars)) {
+    if (body != null && body.length > maxWikiPageChars(cfg)) {
       return { status: 'split_required', candidates: suggestSplit({ bodyMarkdown: body }) };
     }
     const tx = db.transaction(() => {
       const row = updateDocRow(db, id, patch);
       rebuildIndexDoc(db);
       return row;
+    });
+    return tx();
+  });
+}
+
+function moveWikiDoc(dataRoot, id, input = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => {
+    const tx = db.transaction(() => {
+      const row = moveDocRow(db, id, input);
+      rebuildIndexDoc(db);
+      return row;
+    });
+    return tx();
+  });
+}
+
+function reorderWikiDocs(dataRoot, input = {}, config = {}) {
+  const items = Array.isArray(input.items) ? input.items : [];
+  return withDb(dataRoot, config, (db) => {
+    const tx = db.transaction(() => {
+      const updated = [];
+      for (const item of items) {
+        const id = String(item.id || item.path || '').trim();
+        if (!id) continue;
+        const existing = getDocById(db, id);
+        if (!existing || existing.layer !== 'wiki') continue;
+        const sortOrder = Number(item.sort_order ?? item.sortOrder ?? existing.sort_order ?? 0);
+        const category = Object.prototype.hasOwnProperty.call(item, 'category')
+          ? String(item.category || '').trim()
+          : String(existing.category || '');
+        const row = {
+          ...existing,
+          category,
+          sort_order: Number.isFinite(sortOrder) ? Math.max(0, Math.floor(sortOrder)) : 0,
+          updated_at: isoNow()
+        };
+        db.prepare(
+          'UPDATE wiki_docs SET category = @category, sort_order = @sort_order, updated_at = @updated_at WHERE id = @id'
+        ).run(row);
+        appendEvent(db, 'doc_reorder', existing.id, `Reordered ${existing.path}`, {
+          path: existing.path,
+          category: row.category,
+          sort_order: row.sort_order
+        });
+        updated.push(getDocById(db, existing.id));
+      }
+      rebuildIndexDoc(db);
+      return updated;
     });
     return tx();
   });
@@ -962,6 +1435,39 @@ function rowToDoc(row) {
   };
 }
 
+function sourceLinkSummaryForRaw(db, rawPath) {
+  const rows = db.prepare(
+    `SELECT wiki_doc_id, wiki_path, link_type, updated_at
+     FROM wiki_source_links
+     WHERE raw_path = ?
+     ORDER BY updated_at DESC, wiki_path ASC`
+  ).all(rawPath);
+  return {
+    wiki_link_count: rows.length,
+    linked_wiki_paths: rows.map((row) => row.wiki_path).filter(Boolean),
+    linked_wiki_docs: rows
+  };
+}
+
+function attachSourceLinkSummary(db, doc) {
+  if (!doc) return doc;
+  if (doc.layer === 'raw') {
+    return { ...doc, ...sourceLinkSummaryForRaw(db, doc.path) };
+  }
+  const rows = db.prepare(
+    `SELECT raw_path, raw_revision, raw_hash, link_type, updated_at
+     FROM wiki_source_links
+     WHERE wiki_doc_id = ?
+     ORDER BY updated_at DESC, raw_path ASC`
+  ).all(doc.id);
+  return {
+    ...doc,
+    source_link_count: rows.length,
+    linked_raw_paths: rows.map((row) => row.raw_path).filter(Boolean),
+    source_links: rows
+  };
+}
+
 function listWikiDocs(dataRoot, filter = {}, config = {}) {
   return withDb(dataRoot, config, (db) => {
     const where = [];
@@ -985,13 +1491,13 @@ function listWikiDocs(dataRoot, filter = {}, config = {}) {
     }
     const sql = `SELECT * FROM wiki_docs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, path ASC LIMIT @limit`;
     params.limit = Math.max(1, Math.min(1000, Number(filter.limit || 500)));
-    return db.prepare(sql).all(params).map(rowToDoc);
+    return db.prepare(sql).all(params).map((row) => attachSourceLinkSummary(db, rowToDoc(row)));
   });
 }
 
 function getWikiDoc(dataRoot, idOrPath, config = {}) {
   return withDb(dataRoot, config, (db) => {
-    const doc = rowToDoc(getDocById(db, idOrPath));
+    const doc = attachSourceLinkSummary(db, rowToDoc(getDocById(db, idOrPath)));
     if (!doc) return null;
     const links = db.prepare('SELECT * FROM wiki_links WHERE from_doc_id = ? ORDER BY target_path').all(doc.id);
     const backlinks = db.prepare(
@@ -1010,12 +1516,7 @@ function getWikiDoc(dataRoot, idOrPath, config = {}) {
        WHERE e.source_path = ?
        ORDER BY d.path, e.claim_id, e.evidence_id`
     ).all(doc.path);
-    const findings = db.prepare(
-      `SELECT * FROM wiki_lint_findings
-       WHERE status = 'open' AND (doc_id = ? OR target_path = ?)
-       ORDER BY severity DESC, finding_type, created_at DESC`
-    ).all(doc.id, doc.path);
-    return { ...doc, links, backlinks, claims, evidence, sourceEvidence, findings };
+    return { ...doc, links, backlinks, claims, evidence, sourceEvidence };
   });
 }
 
@@ -1084,9 +1585,11 @@ function replaceRawSource(dataRoot, input = {}, config = {}) {
         source_uri: String(input.sourceUri || input.source_uri || existing.source_uri || ''),
         body_markdown: nextBody,
         summary: String(input.summary || existing.summary || ''),
-        tags: (() => {
-          try { return JSON.parse(existing.tags_json || '[]'); } catch { return []; }
-        })(),
+        tags: Array.isArray(input.tags)
+          ? input.tags
+          : (() => {
+              try { return JSON.parse(existing.tags_json || '[]'); } catch { return []; }
+            })(),
         immutable: 1,
         source_revision: nextRevision
       });
@@ -1170,22 +1673,19 @@ function relatedWikiRowsInDb(db, query, limit, excludePaths = []) {
 
 function buildMaterializeContext(db, raw, cfg, input = {}) {
   const index = getDocByPath(db, 'index.md');
-  const overview = getDocByPath(db, 'wiki/overview.md');
   const relatedQuery = String(input.relatedQuery || input.related_query || [
     raw.title,
     raw.summary,
     firstSentences(raw.body_markdown, 4)
   ].filter(Boolean).join('\n')).trim();
   const relatedLimit = Math.max(1, Math.min(12, Number(input.relatedLimit || input.related_limit || cfg.materializeRelatedLimit || 5)));
-  const related = relatedWikiRowsInDb(db, relatedQuery, relatedLimit, [raw.path, 'wiki/overview.md']);
+  const related = relatedWikiRowsInDb(db, relatedQuery, relatedLimit, [raw.path]);
   return {
-    trace: ['raw', 'index.md', 'wiki/overview.md', 'related-wiki'],
+    trace: ['raw', 'index.md', 'related-wiki'],
     raw: contextDoc(raw, Number(cfg.maxRawSourceChars || DEFAULT_WIKI_CONFIG.maxRawSourceChars)),
     index: contextDoc(index),
-    overview: contextDoc(overview),
     related: related.map((row) => contextDoc(row)),
     indexRead: Boolean(index),
-    overviewRead: Boolean(overview),
     relatedPaths: related.map((row) => row.path)
   };
 }
@@ -1194,7 +1694,6 @@ function contextMeta(context) {
   return {
     trace: Array.isArray(context?.trace) ? context.trace : [],
     indexRead: Boolean(context?.indexRead),
-    overviewRead: Boolean(context?.overviewRead),
     relatedPaths: Array.isArray(context?.relatedPaths) ? context.relatedPaths : []
   };
 }
@@ -1234,7 +1733,7 @@ function valueByAliases(obj, aliases) {
   return undefined;
 }
 
-function normalizeDraftClaims(input, bodyMarkdown) {
+function normalizeWikiClaims(input, bodyMarkdown) {
   const rows = Array.isArray(input) ? input : extractClaims(bodyMarkdown);
   return rows.map((row, index) => {
     const claimId = String(row.claim_id || row.claimId || row.id || `claim-${index + 1}`).trim();
@@ -1250,7 +1749,7 @@ function normalizeDraftClaims(input, bodyMarkdown) {
   }).filter(Boolean);
 }
 
-function normalizeDraftEvidence(input, raw, bodyMarkdown) {
+function normalizeWikiEvidence(input, raw, bodyMarkdown) {
   const rows = Array.isArray(input) ? input : extractEvidence(bodyMarkdown);
   return rows.map((row, index) => {
     const claimId = String(row.claim_id || row.claimId || '').trim();
@@ -1277,8 +1776,21 @@ function normalizeDraftEvidence(input, raw, bodyMarkdown) {
   }).filter(Boolean);
 }
 
-function assertSupportedDraftClaims(change) {
-  if (change.path === 'wiki/overview.md' || change.path.startsWith('wiki/queries/')) return;
+function inferMaterializeTags(raw, change = {}) {
+  const fromRaw = tagsFromRow(raw);
+  const pathText = String(change.path || '').toLowerCase();
+  const typeTags = [];
+  if (pathText.startsWith('wiki/sources/')) typeTags.push('source-summary');
+  else if (pathText.startsWith('wiki/concepts/')) typeTags.push('concept');
+  else if (pathText.startsWith('wiki/entities/')) typeTags.push('entity');
+  else if (pathText.startsWith('wiki/syntheses/')) typeTags.push('synthesis');
+  const titleTerms = String(`${change.title || ''} ${change.summary || ''}`)
+    .match(/[A-Za-z0-9가-힣][A-Za-z0-9가-힣_.-]{2,40}/g) || [];
+  return uniqueTags([...fromRaw, ...typeTags, ...titleTerms.slice(0, 3)], 8);
+}
+
+function assertSupportedMaterializeClaims(change) {
+  if (change.path.startsWith('wiki/queries/')) return;
   const evidenceClaimIds = new Set(change.evidence.map((row) => row.claimId));
   for (const claim of change.claims) {
     if (String(claim.status || 'active') === 'unsupported') continue;
@@ -1288,17 +1800,97 @@ function assertSupportedDraftClaims(change) {
   }
 }
 
+function looksLikeSingleMaterializeChange(value) {
+  const obj = asObject(value);
+  return Boolean(
+    valueByAliases(obj, ['bodyMarkdown', 'body_markdown', 'markdown'])
+      || valueByAliases(obj, ['path', 'targetPath', 'target_path'])
+      || valueByAliases(obj, ['title'])
+      || valueByAliases(obj, ['summary'])
+  );
+}
+
+function materializeResponseChanges(response) {
+  if (Array.isArray(response)) return response;
+  const obj = asObject(response);
+  if (Array.isArray(obj.changes)) return obj.changes;
+  if (obj.document && typeof obj.document === 'object') return [obj.document];
+  if (looksLikeSingleMaterializeChange(obj)) return [obj];
+  return [];
+}
+
+function defaultMaterializeTargetPath(raw, change = {}) {
+  const title = String(valueByAliases(change, ['title']) || '').trim();
+  const bodyMarkdown = String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
+  const fallbackTitle = title || titleFromMarkdown(bodyMarkdown, raw?.title || raw?.path || 'Source Summary');
+  return assertSafeWikiPath(`wiki/sources/${slugify(fallbackTitle || raw?.path || 'source-summary')}.md`);
+}
+
+function selectSingleMaterializeChange(rawChanges) {
+  const changes = Array.isArray(rawChanges) ? rawChanges.filter(Boolean) : [];
+  if (changes.length <= 1) return changes;
+  const scored = changes.map((change, index) => {
+    const obj = asObject(change);
+    const targetPath = String(valueByAliases(obj, ['path', 'targetPath', 'target_path']) || '').trim();
+    let score = 0;
+    if (targetPath.startsWith('wiki/sources/')) score += 100;
+    if (targetPath.startsWith('wiki/concepts/')) score += 20;
+    if (String(valueByAliases(obj, ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim()) score += 10;
+    if (String(valueByAliases(obj, ['title']) || '').trim()) score += 5;
+    return { change, index, score };
+  });
+  scored.sort((a, b) => (b.score - a.score) || (a.index - b.index));
+  return [scored[0].change];
+}
+
+function defaultRawEvidence(raw, claimId) {
+  const quote = String(raw?.body_text || raw?.body_markdown || '').slice(0, 240);
+  return {
+    claimId,
+    evidenceId: `ev-${claimId}`,
+    sourcePath: String(raw?.path || ''),
+    sourceRevision: Number(raw?.source_revision || raw?.sourceRevision || 1),
+    sourceHash: String(raw?.content_hash || raw?.contentHash || ''),
+    usageType: 'evidence',
+    citationLabel: String(raw?.title || raw?.path || ''),
+    locator: 'body',
+    quoteOffset: 0,
+    quoteLength: quote.length,
+    quote,
+    confidence: 0.7
+  };
+}
+
+function ensureSingleMaterializeEvidence(change, raw) {
+  if (!raw?.path || change.claims.length || change.evidence.length) return change;
+  const slug = slugify(change.title || change.path || raw.title || raw.path, 'source-summary');
+  const claimId = `claim-${slug}-summary`;
+  const text = change.summary || firstSentences(change.bodyMarkdown, 1) || change.title;
+  return {
+    ...change,
+    claims: [{
+      claimId,
+      text,
+      type: 'summary',
+      confidence: 0.7,
+      status: 'active'
+    }],
+    evidence: [defaultRawEvidence(raw, claimId)]
+  };
+}
+
 function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
   const response = asObject(responseValue);
-  const rawChanges = Array.isArray(response.changes) ? response.changes : [];
-  if (!rawChanges.length) throw new Error('invalid_materialize_response:changes_required');
-  const seenPaths = new Set();
+  const rawChanges = selectSingleMaterializeChange(materializeResponseChanges(responseValue));
+  if (!rawChanges.length) throw new Error('invalid_materialize_response:document_required');
+  const responseTags = uniqueTags(response.tags || response.tagList || response.tag_list || response.tags_text || response.tagsText);
   const changes = rawChanges.map((rawChange) => {
     const change = asObject(rawChange);
-    const targetPath = assertSafeWikiPath(String(valueByAliases(change, ['path', 'targetPath', 'target_path']) || '').trim());
+    const requestedTargetPath = String(valueByAliases(change, ['path', 'targetPath', 'target_path']) || '').trim();
+    const targetPath = requestedTargetPath
+      ? assertSafeWikiPath(requestedTargetPath)
+      : defaultMaterializeTargetPath(raw, change);
     if (!targetPath.startsWith('wiki/')) throw new Error(`invalid_materialize_response:target_must_be_wiki:${targetPath}`);
-    if (seenPaths.has(targetPath)) throw new Error(`invalid_materialize_response:duplicate_target:${targetPath}`);
-    seenPaths.add(targetPath);
     const changeTypeValue = valueByAliases(change, ['changeType', 'change_type']);
     const changeType = String(changeTypeValue || '').trim();
     if (changeType && !new Set(['create', 'update', 'delete']).has(changeType)) {
@@ -1306,387 +1898,800 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
     }
     const bodyMarkdown = String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
     if (changeType !== 'delete' && !bodyMarkdown) throw new Error(`invalid_materialize_response:body_required:${targetPath}`);
-    if (bodyMarkdown.length > Number(cfg.maxWikiPageChars || DEFAULT_WIKI_CONFIG.maxWikiPageChars)) {
+    if (bodyMarkdown.length > maxWikiPageChars(cfg, { materialize: true })) {
       throw new Error(`wiki_page_too_large:${targetPath}`);
     }
-    const claims = normalizeDraftClaims(valueByAliases(change, ['claims', 'draftClaims', 'draft_claims']), bodyMarkdown);
-    const evidence = normalizeDraftEvidence(valueByAliases(change, ['evidence', 'draftEvidence', 'draft_evidence']), raw, bodyMarkdown);
-    const normalized = {
+    const claims = normalizeWikiClaims(valueByAliases(change, ['claims', 'wikiClaims', 'wiki_claims']), bodyMarkdown);
+    const evidence = normalizeWikiEvidence(valueByAliases(change, ['evidence', 'wikiEvidence', 'wiki_evidence']), raw, bodyMarkdown);
+    let normalized = {
       path: targetPath,
       changeType: changeType || undefined,
       title: String(valueByAliases(change, ['title']) || titleFromMarkdown(bodyMarkdown, targetPath)),
       summary: String(valueByAliases(change, ['summary']) || firstSentences(bodyMarkdown, 1)),
       bodyMarkdown,
       claims,
-      evidence
+      evidence,
+      tags: uniqueTags(valueByAliases(change, ['tags', 'tagList', 'tag_list', 'tags_text', 'tagsText']))
     };
-    assertSupportedDraftClaims(normalized);
+    if (!normalized.tags.length) {
+      normalized.tags = uniqueTags([...responseTags, ...inferMaterializeTags(raw, normalized)], 8);
+    }
+    normalized = ensureSingleMaterializeEvidence(normalized, raw);
+    assertSupportedMaterializeClaims(normalized);
     return normalized;
   });
-  const overviewCount = changes.filter((change) => change.path === 'wiki/overview.md').length;
-  if (overviewCount > 1) throw new Error('invalid_materialize_response:multiple_overview_changes');
   return {
-    summary: String(response.summary || `Materialize ${raw.title}`).trim(),
+    summary: String(response.summary || changes[0]?.summary || `Materialize ${raw.title}`).trim(),
     changes,
     context
   };
 }
 
-function fallbackMaterializeResponse(raw) {
-  const slug = slugify(raw.title || raw.path);
-  const summaryPath = `wiki/sources/${slug}.md`;
-  const summaryText = firstSentences(raw.body_markdown, 3);
-  const sourceClaimId = `claim-${slug}-source`;
-  const sourceEvidenceId = `ev-${slug}-source`;
-  const conceptClaimId = `claim-${slug}-concept`;
-  const conceptEvidenceId = `ev-${slug}-concept`;
-  const quoteLength = Math.min(String(raw.body_text || '').length, 240);
-  const sourceSummaryBody = `# ${raw.title}
-
-## Summary
-
-${summaryText || 'No summary available.'}
-
-## Key Claims
-
-- [claim:${sourceClaimId}] ${summaryText || `${raw.title} should be reviewed.`}
-
-## Evidence
-
-- [evidence:${sourceEvidenceId}] supports ${sourceClaimId}: [[${raw.path}|${raw.title}]], locator="body", quote_offset=0, quote_length=${quoteLength}.
-
-## Related
-
-- [[wiki/overview.md]]
-- [[wiki/concepts/immutable-raw-sources.md]]
-`;
-  const conceptBody = `# Immutable Raw Sources
-
-## Summary
-
-Raw sources should remain immutable so wiki pages can compound around stable evidence.
-
-## Key Claims
-
-- [claim:${conceptClaimId}] LLM wiki systems should keep raw sources immutable and attach claims to stable evidence.
-
-## Evidence
-
-- [evidence:${conceptEvidenceId}] supports ${conceptClaimId}: [[${raw.path}|${raw.title}]], locator="body", quote_offset=0, quote_length=${quoteLength}.
-
-## Related
-
-- [[${summaryPath}|${raw.title}]]
-- [[wiki/overview.md]]
-`;
-  return {
-    summary: `Materialize ${raw.title}`,
-    changes: [
-      {
-        path: summaryPath,
-        type: 'source_summary',
-        title: raw.title,
-        summary: summaryText,
-        bodyMarkdown: sourceSummaryBody,
-        claims: [{ claimId: sourceClaimId, text: summaryText || `${raw.title} should be reviewed.`, type: 'assertion', confidence: 0.8 }],
-        evidence: [{
-          claimId: sourceClaimId,
-          evidenceId: sourceEvidenceId,
-          sourcePath: raw.path,
-          sourceRevision: raw.source_revision,
-          sourceHash: raw.content_hash,
-          locator: 'body',
-          quoteOffset: 0,
-          quoteLength,
-          quote: String(raw.body_text || '').slice(0, quoteLength),
-          usageType: 'evidence',
-          confidence: 0.8
-        }]
-      },
-      {
-        path: 'wiki/concepts/immutable-raw-sources.md',
-        type: 'concept',
-        title: 'Immutable Raw Sources',
-        summary: 'Raw sources remain immutable and wiki pages carry derived synthesis.',
-        bodyMarkdown: conceptBody,
-        claims: [{ claimId: conceptClaimId, text: 'LLM wiki systems should keep raw sources immutable and attach claims to stable evidence.', type: 'assertion', confidence: 0.8 }],
-        evidence: [{
-          claimId: conceptClaimId,
-          evidenceId: conceptEvidenceId,
-          sourcePath: raw.path,
-          sourceRevision: raw.source_revision,
-          sourceHash: raw.content_hash,
-          locator: 'body',
-          quoteOffset: 0,
-          quoteLength,
-          quote: String(raw.body_text || '').slice(0, quoteLength),
-          usageType: 'evidence',
-          confidence: 0.8
-        }]
-      },
-      {
-        path: 'wiki/overview.md',
-        type: 'overview',
-        title: 'Overview',
-        summary: 'Current map of the wiki',
-        bodyMarkdown: `# Overview
-
-## Current Map
-
-- [[${summaryPath}|${raw.title}]]
-- [[wiki/concepts/immutable-raw-sources.md]]
-
-## Main Syntheses
-
-- Raw sources stay immutable while wiki pages accumulate synthesized claims.
-
-## Recent Changes
-
-- Drafted materialization for [[${raw.path}|${raw.title}]].
-`,
-        claims: [],
-        evidence: []
-      }
-    ]
-  };
-}
-
-function createDraftSet(db, input = {}) {
-  const now = isoNow();
-  const draftSet = {
-    id: randomId('draft'),
-    job_id: String(input.jobId || input.job_id || ''),
-    draft_type: String(input.draftType || input.draft_type || 'materialize'),
-    status: 'draft',
-    summary: String(input.summary || ''),
-    created_by: String(input.createdBy || input.created_by || 'llm'),
-    created_at: now,
-    updated_at: now,
-    approved_at: ''
-  };
-  db.prepare(
-    `INSERT INTO wiki_draft_sets(id, job_id, draft_type, status, summary, created_by, created_at, updated_at, approved_at)
-     VALUES (@id, @job_id, @draft_type, @status, @summary, @created_by, @created_at, @updated_at, @approved_at)`
-  ).run(draftSet);
-  const insertChange = db.prepare(
-    `INSERT INTO wiki_draft_changes(
-      id, draft_set_id, target_doc_id, target_path, change_type, base_content_hash, draft_title,
-      draft_summary, draft_body_markdown, draft_claims_json, draft_evidence_json, diff_markdown,
-      status, created_at, updated_at
-    ) VALUES (
-      @id, @draft_set_id, @target_doc_id, @target_path, @change_type, @base_content_hash, @draft_title,
-      @draft_summary, @draft_body_markdown, @draft_claims_json, @draft_evidence_json, @diff_markdown,
-      @status, @created_at, @updated_at
-    )`
-  );
-  for (const change of Array.isArray(input.changes) ? input.changes : []) {
-    const existing = getDocByPath(db, change.path || change.target_path);
-    const body = String(change.bodyMarkdown || change.body_markdown || '');
-    insertChange.run({
-      id: randomId('change'),
-      draft_set_id: draftSet.id,
-      target_doc_id: existing?.id || '',
-      target_path: String(change.path || change.target_path || ''),
-      change_type: String(change.changeType || change.change_type || (existing ? 'update' : 'create')),
-      base_content_hash: existing?.content_hash || '',
-      draft_title: String(change.title || ''),
-      draft_summary: String(change.summary || ''),
-      draft_body_markdown: body,
-      draft_claims_json: JSON.stringify(change.claims || []),
-      draft_evidence_json: JSON.stringify(change.evidence || []),
-      diff_markdown: simpleDiff(existing?.body_markdown || '', body),
-      status: 'pending',
-      created_at: now,
-      updated_at: now
-    });
+function parseMaterializeJsonValue(value) {
+  if (value == null || value === '') return null;
+  if (Array.isArray(value)) return { changes: value };
+  if (typeof value === 'object') {
+    if (Array.isArray(value.changes)) return value;
+    if (value.document && typeof value.document === 'object') return value;
+    if (looksLikeSingleMaterializeChange(value)) return value;
+    if (Object.prototype.hasOwnProperty.call(value, 'json')) return parseMaterializeJsonValue(value.json);
+    if (Object.prototype.hasOwnProperty.call(value, 'input_json')) return parseMaterializeJsonValue(value.input_json);
+    if (Object.prototype.hasOwnProperty.call(value, 'arguments')) return parseMaterializeJsonValue(value.arguments);
+    return value;
   }
-  appendEvent(db, 'draft_create', draftSet.id, `Created draft ${draftSet.id}`, {
-    draft_type: draftSet.draft_type,
-    ...asObject(input.meta)
-  });
-  return draftSet;
-}
+  if (typeof value !== 'string') return null;
 
-function materializeDraftForRaw(dataRoot, input = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  return withDb(dataRoot, cfg, (db) => {
-    const tx = db.transaction(() => {
-      const raw = getDocById(db, input.rawDocId || input.raw_doc_id || input.id || input.path);
-      if (!raw || raw.layer !== 'raw') throw new Error('raw_source_required');
-      const context = buildMaterializeContext(db, raw, cfg, input);
-      const picked = pickStructuredResponse(input, 'materialize_response', [
-        'fixtureResponse',
-        'fixture_response',
-        'providerResponse',
-        'provider_response',
-        'llmResponse',
-        'llm_response',
-        'structuredResponse',
-        'structured_response',
-        'response'
-      ]);
-      const response = picked.response || fallbackMaterializeResponse(raw);
-      const materialized = normalizeMaterializeResponse(response, raw, context, cfg);
-      const draft = createDraftSet(db, {
-        draftType: 'materialize',
-        summary: materialized.summary || `Materialize ${raw.title}`,
-        createdBy: picked.provider,
-        changes: materialized.changes,
-        meta: {
-          provider: picked.provider,
-          context: contextMeta(context)
-        }
-      });
-      return {
-        ...getDraftSet(db, draft.id),
-        provider: picked.provider,
-        context: contextMeta(context)
-      };
-    });
-    return tx();
-  });
-}
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  const candidates = [
+    raw,
+    raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim()
+  ];
+  const startObj = raw.indexOf('{');
+  const endObj = raw.lastIndexOf('}');
+  if (startObj >= 0 && endObj > startObj) candidates.push(raw.slice(startObj, endObj + 1));
+  const startArray = raw.indexOf('[');
+  const endArray = raw.lastIndexOf(']');
+  if (startArray >= 0 && endArray > startArray) candidates.push(raw.slice(startArray, endArray + 1));
 
-function listDraftSets(dataRoot, filter = {}, config = {}) {
-  return withDb(dataRoot, config, (db) => {
-    const status = String(filter.status || '').trim();
-    const rows = status
-      ? db.prepare('SELECT * FROM wiki_draft_sets WHERE status = ? ORDER BY updated_at DESC').all(status)
-      : db.prepare('SELECT * FROM wiki_draft_sets ORDER BY updated_at DESC LIMIT ?').all(Math.max(1, Math.min(500, Number(filter.limit || 200))));
-    return rows.map((row) => ({
-      ...row,
-      change_count: db.prepare('SELECT COUNT(*) AS n FROM wiki_draft_changes WHERE draft_set_id = ?').get(row.id).n
-    }));
-  });
-}
-
-function getDraftSet(db, id) {
-  const set = db.prepare('SELECT * FROM wiki_draft_sets WHERE id = ?').get(id);
-  if (!set) return null;
-  const changes = db.prepare('SELECT * FROM wiki_draft_changes WHERE draft_set_id = ? ORDER BY created_at, target_path').all(id);
-  return { ...set, changes };
-}
-
-function getWikiDraft(dataRoot, id, config = {}) {
-  return withDb(dataRoot, config, (db) => getDraftSet(db, id));
-}
-
-function parseJsonArray(text) {
-  try {
-    const parsed = JSON.parse(String(text || '[]'));
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate);
+      return Array.isArray(parsed) ? { changes: parsed } : parsed;
+    } catch {
+      // Try the next common chat-completion wrapper shape.
+    }
   }
+  return null;
 }
 
-function approveDraft(dataRoot, input = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  return withDb(dataRoot, config, (db) => {
-    const draftId = String(input.id || input.draftSetId || '').trim();
-    const selected = new Set(Array.isArray(input.selectedChangeIds) ? input.selectedChangeIds.map(String) : []);
-    const draft = getDraftSet(db, draftId);
-    if (!draft) throw new Error(`draft_not_found:${draftId}`);
-    if (draft.status !== 'draft') throw new Error(`draft_not_pending:${draft.status}`);
-    const changes = draft.changes.filter((c) => selected.size === 0 || selected.has(c.id));
-    for (const change of changes) {
-      const existing = getDocByPath(db, change.target_path);
-      if (existing && change.base_content_hash && existing.content_hash !== change.base_content_hash) {
-        const now = isoNow();
-        db.prepare("UPDATE wiki_draft_sets SET status = 'conflict', updated_at = ? WHERE id = ?").run(now, draftId);
-        db.prepare("UPDATE wiki_draft_changes SET status = 'conflict', updated_at = ? WHERE id = ?").run(now, change.id);
-        appendEvent(db, 'draft_conflict', draftId, `Draft conflict for ${change.target_path}`, { target_path: change.target_path });
-        throw new Error(`draft_conflict:${change.target_path}`);
+function extractTextFromContentPart(part) {
+  if (part == null) return '';
+  if (typeof part === 'string') return part;
+  if (typeof part.text === 'string') return part.text;
+  if (part.text && typeof part.text.value === 'string') return part.text.value;
+  if (typeof part.content === 'string') return part.content;
+  if (part.output_text && typeof part.output_text === 'string') return part.output_text;
+  return '';
+}
+
+function materializeCandidateValues(payload) {
+  const choice = payload?.choices?.[0] || {};
+  const message = choice.message || {};
+  const candidates = [
+    message.parsed,
+    Array.isArray(message.content) ? null : message.content,
+    message.function_call?.arguments,
+    choice.text,
+    payload?.output_text,
+    payload?.response,
+    payload
+  ];
+  if (Array.isArray(message.content)) {
+    candidates.push(message.content.map(extractTextFromContentPart).filter(Boolean).join('\n'));
+    candidates.push(...message.content.map((part) => parseMaterializeJsonValue(part)).filter(Boolean));
+  }
+  if (Array.isArray(message.tool_calls)) {
+    for (const toolCall of message.tool_calls) {
+      candidates.push(toolCall?.function?.arguments);
+    }
+  }
+  if (Array.isArray(payload?.output)) {
+    for (const item of payload.output) {
+      candidates.push(Array.isArray(item?.content) ? null : item?.content);
+      if (Array.isArray(item?.content)) {
+        candidates.push(item.content.map(extractTextFromContentPart).filter(Boolean).join('\n'));
       }
     }
-    const tx = db.transaction(() => {
-      const committed = [];
-      for (const change of changes) {
-        if (String(change.draft_body_markdown || '').length > Number(cfg.maxWikiPageChars || DEFAULT_WIKI_CONFIG.maxWikiPageChars)) {
-          throw new Error(`wiki_page_too_large:${change.target_path}`);
-        }
-        const claims = parseJsonArray(change.draft_claims_json);
-        const evidence = parseJsonArray(change.draft_evidence_json);
-        const type = change.target_path === 'wiki/overview.md'
-          ? 'overview'
-          : change.target_path.startsWith('wiki/sources/')
-            ? 'source_summary'
-            : change.target_path.startsWith('wiki/entities/')
-              ? 'entity'
-              : change.target_path.startsWith('wiki/syntheses/')
-                ? 'synthesis'
-                : change.target_path.startsWith('wiki/comparisons/')
-                  ? 'comparison'
-                  : change.target_path.startsWith('wiki/queries/')
-                    ? 'query'
-                    : 'concept';
-        const existing = getDocByPath(db, change.target_path);
-        if (change.change_type === 'delete') {
-          if (existing) deleteDocRow(db, existing.id, true);
-          committed.push(change.target_path);
-          continue;
-        }
-        if (existing) {
-          updateDocRow(db, existing.id, {
-            title: change.draft_title || existing.title,
-            summary: change.draft_summary || existing.summary,
-            body_markdown: change.draft_body_markdown,
-            claims,
-            evidence,
-            status: 'active'
-          }, { changeSummary: `approve draft ${draftId}` });
-        } else {
-          insertDocRow(db, {
-            layer: 'wiki',
-            type,
-            path: change.target_path,
-            title: change.draft_title || titleFromMarkdown(change.draft_body_markdown, change.target_path),
-            summary: change.draft_summary,
-            body_markdown: change.draft_body_markdown,
-            claims,
-            evidence
-          });
-        }
-        db.prepare("UPDATE wiki_draft_changes SET status = 'approved', updated_at = ? WHERE id = ?").run(isoNow(), change.id);
-        committed.push(change.target_path);
-      }
-      if (selected.size > 0) {
-        const skipUnselected = db.prepare(
-          "UPDATE wiki_draft_changes SET status = 'skipped', updated_at = ? WHERE draft_set_id = ? AND status = 'pending'"
-        );
-        skipUnselected.run(isoNow(), draftId);
-      }
-      db.prepare("UPDATE wiki_draft_sets SET status = 'approved', approved_at = ?, updated_at = ? WHERE id = ?").run(isoNow(), isoNow(), draftId);
-      rebuildIndexDoc(db);
-      appendLog(db, 'draft', draft.summary || draftId, committed.map((p) => `Approved [[${p}]]`));
-      return { ok: true, draft_id: draftId, committed };
+  }
+  return candidates;
+}
+
+function extractMaterializeLlmResponse(payload) {
+  for (const candidate of materializeCandidateValues(payload)) {
+    const parsed = parseMaterializeJsonValue(candidate);
+    if (parsed && typeof parsed === 'object' && materializeResponseChanges(parsed).length) return parsed;
+  }
+  return null;
+}
+
+function materializeTextCandidates(payload) {
+  const out = [];
+  const push = (value) => {
+    if (value == null) return;
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (text) out.push(text);
+      return;
+    }
+    if (Array.isArray(value)) {
+      value.forEach(push);
+      return;
+    }
+    if (typeof value === 'object') {
+      const direct = extractTextFromContentPart(value);
+      if (direct) out.push(direct.trim());
+      push(value.content);
+      push(value.text);
+      push(value.value);
+      push(value.output_text);
+    }
+  };
+  materializeCandidateValues(payload).forEach(push);
+  return [...new Set(out)].filter(Boolean);
+}
+
+function cleanLlmMarkdown(text) {
+  const raw = String(text || '').trim();
+  const fenced = raw.match(/^```(?:markdown|md)?\s*([\s\S]*?)\s*```$/i);
+  return (fenced ? fenced[1] : raw).trim();
+}
+
+function cleanMalformedJsonLlmOutput(text) {
+  const raw = String(text || '').trim();
+  const fenced = raw.match(/^```json\s*([\s\S]*?)(?:\s*```)?$/i);
+  return (fenced ? fenced[1] : raw).trim();
+}
+
+function isLikelyMarkdownMaterialize(text) {
+  const markdown = cleanLlmMarkdown(text);
+  if (!markdown) return false;
+  if (/^\s*[{[]/.test(markdown) || /```json/i.test(text)) return false;
+  return /^#\s+/m.test(markdown) || /^#{2,6}\s+/m.test(markdown) || markdown.length >= 120;
+}
+
+function isMalformedJsonMaterialize(text) {
+  const raw = String(text || '').trim();
+  return /^```json/i.test(raw) && (/"changes"\s*:/.test(raw) || /"bodyMarkdown"\s*:/.test(raw) || /"markdown"\s*:/.test(raw));
+}
+
+function materializeResponseFromMarkdown(text, context, options = {}) {
+  const markdown = options.malformedJson ? cleanMalformedJsonLlmOutput(text) : cleanLlmMarkdown(text);
+  const raw = asObject(context?.raw);
+  const rawPath = String(raw.path || '').trim();
+  const rawTitle = String(raw.title || titleFromMarkdown(raw.bodyMarkdown || raw.body_markdown || '', 'Source Summary')).trim();
+  const title = titleFromMarkdown(markdown, rawTitle || 'Source Summary');
+  const summary = firstSentences(markdown, 1) || firstSentences(raw.bodyText || raw.bodyMarkdown || '', 1);
+  const slug = slugify(title || rawTitle || rawPath, 'source-summary');
+  const quote = String(raw.bodyText || raw.bodyMarkdown || '').slice(0, 240);
+  const claimId = `claim-${slug}-llm`;
+  return {
+    summary: summary || `Materialize ${title}`,
+    changes: [{
+      path: `wiki/sources/${slug}.md`,
+      changeType: 'create',
+      title,
+      summary,
+      tags: uniqueTags([...(Array.isArray(raw.tags) ? raw.tags : []), 'source-summary']),
+      bodyMarkdown: markdown,
+      claims: [{
+        claimId,
+        text: summary || title,
+        type: 'assertion',
+        confidence: 0.7
+      }],
+      evidence: rawPath ? [{
+        claimId,
+        evidenceId: `ev-${slug}-llm`,
+        sourcePath: rawPath,
+        sourceRevision: Number(raw.sourceRevision || raw.source_revision || 1),
+        sourceHash: String(raw.contentHash || raw.content_hash || ''),
+        locator: 'body',
+        quoteOffset: 0,
+        quoteLength: quote.length,
+        quote,
+        usageType: 'evidence',
+        confidence: 0.7
+      }] : []
+    }]
+  };
+}
+
+function materializeLlmErrorPreview(payload) {
+  const text = materializeTextCandidates(payload).join('\n').replace(/\s+/g, ' ').trim();
+  if (text) return text.slice(0, 300);
+  try {
+    return JSON.stringify(payload).slice(0, 300);
+  } catch {
+    return '';
+  }
+}
+
+function materializeSplitEnd(text, start, targetEnd, minEnd) {
+  const slice = String(text || '').slice(start, targetEnd);
+  const minRel = Math.max(0, minEnd - start);
+  const headingNeedles = ['\n# ', '\n## ', '\n### ', '\n#### ', '\n##### ', '\n###### '];
+  for (const needle of headingNeedles) {
+    const idx = slice.lastIndexOf(needle);
+    if (idx > minRel) return start + idx;
+  }
+  const boundaryNeedles = ['\n\n', '\n- ', '\n* ', '\n1. ', '\n', '. ', '。', '！', '？', '다. ', ' '];
+  for (const needle of boundaryNeedles) {
+    const idx = slice.lastIndexOf(needle);
+    if (idx > minRel) return start + idx + needle.length;
+  }
+  return targetEnd;
+}
+
+function titleFromChunkMarkdown(markdown, fallback) {
+  const match = String(markdown || '').match(/^#{1,6}\s+(.+)$/m);
+  return String(match?.[1] || fallback || '').replace(/\s+/g, ' ').trim();
+}
+
+function splitMarkdownForMaterialize(markdown, options = {}) {
+  const body = String(markdown || '').trim();
+  if (!body) return [];
+  const targetChars = Math.max(2000, Number(options.targetChars || MATERIALIZE_CHUNK_TARGET_CHARS));
+  const overlapChars = Math.max(0, Math.min(Math.floor(targetChars * 0.2), Number(options.overlapChars || MATERIALIZE_CHUNK_OVERLAP_CHARS)));
+  const maxChunks = Math.max(1, Number(options.maxChunks || MATERIALIZE_MAX_CHUNKS));
+  const chunks = [];
+  let start = 0;
+  while (start < body.length) {
+    let end = Math.min(body.length, start + targetChars);
+    if (end < body.length && chunks.length + 1 < maxChunks) {
+      end = materializeSplitEnd(body, start, end, start + Math.floor(targetChars * 0.55));
+    } else if (chunks.length + 1 >= maxChunks) {
+      end = body.length;
+    }
+    if (end <= start) end = Math.min(body.length, start + targetChars);
+    const overlapStart = chunks.length ? Math.max(0, start - overlapChars) : start;
+    const text = body.slice(overlapStart, end).trim();
+    if (text) {
+      chunks.push({
+        index: chunks.length,
+        startOffset: start,
+        endOffset: end,
+        overlapStartOffset: overlapStart,
+        hasLeadingOverlap: overlapStart < start,
+        title: titleFromChunkMarkdown(text, `Part ${chunks.length + 1}`),
+        bodyMarkdown: text
+      });
+    }
+    start = end;
+  }
+  return chunks;
+}
+
+function isChatCompletionWrapper(value) {
+  const obj = asObject(value);
+  return Boolean(Array.isArray(obj.choices) || Array.isArray(obj.output) || String(obj.object || '').includes('chat.completion'));
+}
+
+function extractGenericMaterializeJsonResponse(payload) {
+  for (const candidate of materializeCandidateValues(payload)) {
+    if (candidate === payload) continue;
+    const parsed = parseMaterializeJsonValue(candidate);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !isChatCompletionWrapper(parsed)) return parsed;
+  }
+  return null;
+}
+
+function fragmentMarkdownFromStructuredValue(value) {
+  const obj = asObject(value);
+  const direct = String(
+    valueByAliases(obj, ['fragmentMarkdown', 'fragment_markdown', 'bodyMarkdown', 'body_markdown', 'markdown']) || ''
+  ).trim();
+  if (direct) return direct;
+  if (Array.isArray(obj.sections)) {
+    return obj.sections.map((section) => {
+      if (typeof section === 'string') return section.trim();
+      const row = asObject(section);
+      const title = String(valueByAliases(row, ['title', 'heading']) || '').trim();
+      const body = String(valueByAliases(row, ['bodyMarkdown', 'body_markdown', 'body', 'markdown', 'content']) || '').trim();
+      return [title ? `### ${title}` : '', body].filter(Boolean).join('\n\n');
+    }).filter(Boolean).join('\n\n');
+  }
+  if (Array.isArray(obj.facts)) {
+    const facts = obj.facts.map((fact) => `- ${String(fact || '').trim()}`).filter((line) => line.length > 2);
+    if (facts.length) return ['### Details', ...facts].join('\n');
+  }
+  return '';
+}
+
+function normalizeChunkMaterializeFragment(payload, context, chunk, totalChunks) {
+  const parsed = extractGenericMaterializeJsonResponse(payload);
+  const markdownFallback = materializeTextCandidates(payload).find(isLikelyMarkdownMaterialize);
+  const fragmentMarkdown = cleanLlmMarkdown(
+    (parsed ? fragmentMarkdownFromStructuredValue(parsed) : '') || (markdownFallback ? cleanLlmMarkdown(markdownFallback) : '')
+  );
+  if (!fragmentMarkdown) {
+    const preview = materializeLlmErrorPreview(payload);
+    throw new Error(`invalid_materialize_llm_json${preview ? `:${preview}` : ''}`);
+  }
+  const title = String(
+    (parsed && valueByAliases(parsed, ['title', 'heading', 'titleHint', 'title_hint'])) ||
+    titleFromChunkMarkdown(fragmentMarkdown, chunk.title || `Part ${chunk.index + 1}`)
+  ).replace(/\s+/g, ' ').trim();
+  const summary = String((parsed && valueByAliases(parsed, ['summary'])) || firstSentences(fragmentMarkdown, 1)).trim();
+  const tags = parsed ? uniqueTags(valueByAliases(parsed, ['tags', 'tagList', 'tag_list', 'tags_text', 'tagsText'])) : [];
+  return {
+    index: chunk.index,
+    title: title || `Part ${chunk.index + 1}`,
+    summary,
+    tags,
+    bodyMarkdown: fragmentMarkdown,
+    startOffset: chunk.startOffset,
+    endOffset: chunk.endOffset,
+    hasLeadingOverlap: Boolean(chunk.hasLeadingOverlap),
+    totalChunks,
+    rawPath: context?.raw?.path || ''
+  };
+}
+
+function demoteMarkdownHeadings(markdown, by = 2) {
+  return String(markdown || '').replace(/^(#{1,6})\s+/gm, (match, hashes) => {
+    return `${'#'.repeat(Math.min(6, hashes.length + by))} `;
+  }).trim();
+}
+
+function materializeMarkdownLine(value, fallback = '') {
+  return String(value || fallback || '').replace(/\s+/g, ' ').trim();
+}
+
+function buildChunkedMaterializeResponse(context, fragments) {
+  const raw = asObject(context?.raw);
+  const rawPath = String(raw.path || '').trim();
+  const rawTitle = materializeMarkdownLine(raw.title || titleFromMarkdown(raw.bodyMarkdown || '', 'Source Summary'), 'Source Summary');
+  const fragmentTitle = materializeMarkdownLine(fragments.find((fragment) => String(fragment.title || '').trim())?.title, '');
+  const title = fragmentTitle || rawTitle;
+  const targetPath = assertSafeWikiPath(`wiki/sources/${slugify(title || rawPath, 'source-summary')}.md`);
+  const summaryParts = fragments.map((fragment) => fragment.summary).filter(Boolean);
+  const summary = summaryParts.slice(0, 6).join(' ') || firstSentences(raw.bodyText || raw.bodyMarkdown || '', 2) || `Materialize ${title}`;
+  const tags = uniqueTags([
+    'source-summary',
+    fragments.length > 1 ? 'long-document' : '',
+    ...fragments.flatMap((fragment) => fragment.tags || [])
+  ], 12);
+  const lines = [
+    `# ${title}`,
+    '',
+    '## Summary',
+    '',
+    summary,
+    '',
+    '## Source',
+    '',
+    rawPath ? `- Source: [[${rawPath}|${rawTitle}]]` : `- Source: ${rawTitle}`,
+    `- Revision: ${Number(raw.sourceRevision || raw.source_revision || 1)}`,
+    `- Coverage: ${fragments.length} source section${fragments.length === 1 ? '' : 's'} kept in source order.`,
+    '',
+    '## Structure Map',
+    '',
+    ...fragments.map((fragment) =>
+      `- ${fragment.index + 1}. ${materializeMarkdownLine(fragment.title, `Part ${fragment.index + 1}`)} (${fragment.startOffset}-${fragment.endOffset})`
+    )
+  ];
+  for (const fragment of fragments) {
+    lines.push(
+      '',
+      `## ${materializeMarkdownLine(fragment.title, `Part ${fragment.index + 1}`)}`,
+      '',
+      `> Source coverage: characters ${fragment.startOffset}-${fragment.endOffset}${fragment.hasLeadingOverlap ? '; leading overlap used only for continuity' : ''}.`,
+      '',
+      demoteMarkdownHeadings(fragment.bodyMarkdown)
+    );
+  }
+  const quote = String(raw.bodyText || raw.bodyMarkdown || '').slice(0, 240);
+  const claimId = `claim-${slugify(title, 'source-summary')}-coverage`;
+  return {
+    path: targetPath,
+    changeType: 'create',
+    title,
+    summary,
+    tags,
+    bodyMarkdown: lines.join('\n').replace(/\n{4,}/g, '\n\n\n').trim() + '\n',
+    claims: [{
+      claimId,
+      text: `This wiki page is a structured materialization of ${rawPath || rawTitle}.`,
+      type: 'summary',
+      confidence: 0.8
+    }],
+    evidence: rawPath ? [{
+      claimId,
+      evidenceId: `ev-${slugify(title, 'source-summary')}-coverage`,
+      sourcePath: rawPath,
+      sourceRevision: Number(raw.sourceRevision || raw.source_revision || 1),
+      sourceHash: String(raw.contentHash || raw.content_hash || ''),
+      locator: 'body',
+      quoteOffset: 0,
+      quoteLength: quote.length,
+      quote,
+      usageType: 'evidence',
+      confidence: 0.8
+    }] : []
+  };
+}
+
+async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout') {
+  let fallback = null;
+  for (const url of buildChatCompletionUrls(runtime.baseUrl)) {
+    const resp = await fetchWithTimeout(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
+        },
+        body: JSON.stringify({
+          model: runtime.model,
+          stream: false,
+          temperature: 0.2,
+          response_format: { type: 'json_object' },
+          messages
+        })
+      },
+      runtime.timeoutMs,
+      timeoutCode
+    );
+
+    if (resp.ok) return resp.json();
+    if (resp.status === 404 || resp.status === 405) {
+      fallback = resp;
+      continue;
+    }
+    const detail = await resp.text();
+    throw materializeLlmRequestError(resp.status, detail, runtime, url);
+  }
+  if (fallback) throw new Error(`materialize_llm_request_failed:${fallback.status}`);
+  throw new Error('materialize_llm_request_failed');
+}
+
+function materializeLlmRequestError(status, detail, runtime = {}, url = '') {
+  const detailText = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 256);
+  const model = String(runtime.model || '').trim();
+  let endpoint = '';
+  try {
+    endpoint = new URL(url).pathname;
+  } catch {
+    endpoint = String(url || '').trim();
+  }
+  const code = /model not found/i.test(detailText)
+    ? 'materialize_llm_model_not_found'
+    : 'materialize_llm_request_failed';
+  return new Error([
+    code,
+    String(status || ''),
+    model ? `model=${model}` : '',
+    endpoint ? `endpoint=${endpoint}` : '',
+    detailText
+  ].filter(Boolean).join(':'));
+}
+
+function resolveMaterializeRuntime(config = {}, upstreamConfig = {}) {
+  const applied = asObject(config);
+  const rag = asObject(applied.rag);
+  const upstream = asObject(applied.upstream);
+  const provider = asObject(applied.provider);
+  return {
+    baseUrl: String(upstreamConfig.baseUrl || upstream.baseUrl || '').trim(),
+    token: String(upstreamConfig.token || upstream.token || '').trim(),
+    model: String(upstreamConfig.model || upstream.model || rag.agenticAnalysisModel || '').trim(),
+    timeoutMs: Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000)
+  };
+}
+
+function buildMaterializeMessages(context) {
+  const payload = {
+    task: 'materialize_raw_source_into_single_wiki_document',
+    raw: context.raw,
+    index: context.index,
+    related: context.related
+  };
+  return [
+    {
+      role: 'system',
+      content: [
+        'You maintain an LLM Wiki from immutable raw sources.',
+        'Return strict JSON only. Do not wrap JSON in Markdown.',
+        'Create exactly one editable wiki document from the raw source.',
+        'Create only one source summary wiki page. Do not create separate concept, entity, synthesis, or index updates.',
+        'Write a richer, more detailed wiki page than the raw source, but do not invent facts.',
+        'Use the same primary language as the raw source unless the source is mixed language.',
+        'Always rewrite "title" as a concise wiki page title; do not merely copy the raw source filename unless it is already the clearest title.',
+        'Make bodyMarkdown start with an H1 that matches the rewritten title.',
+        'If you include claims, every claim must have evidence pointing to the raw source path with sourceRevision, locator, quoteOffset, quoteLength, and quote.',
+        'If title, summary, or tags would otherwise be empty, generate concise values.',
+        'JSON schema: {"path":"wiki/sources/<slug>.md","changeType":"create|update","title":"...","summary":"...","tags":["..."],"bodyMarkdown":"# ...","claims":[{"claimId":"...","text":"...","type":"assertion","confidence":0.8}],"evidence":[{"claimId":"...","evidenceId":"...","sourcePath":"raw/<source>.md","sourceRevision":1,"locator":"body","quoteOffset":0,"quoteLength":120,"quote":"...","confidence":0.8}]}'
+      ].join('\n')
+    },
+    {
+      role: 'user',
+      content: [
+        'Return one JSON object for one Wiki page only.',
+        'Use a wiki/sources/<slug>.md path unless the raw source clearly belongs in another existing wiki namespace.',
+        'Use related wiki pages only as context for links and wording; do not output additional pages.',
+        'Context JSON:',
+        JSON.stringify(payload)
+      ].join('\n\n')
+    }
+  ];
+}
+
+function buildMaterializeChunkMessages(context, chunk, totalChunks, previousSummary = '') {
+  const payload = {
+    task: 'materialize_raw_source_chunk_to_wiki_fragment',
+    raw: {
+      path: context.raw?.path || '',
+      title: context.raw?.title || '',
+      summary: context.raw?.summary || '',
+      revision: context.raw?.revision || 1,
+      sourceRevision: context.raw?.sourceRevision || 1,
+      contentHash: context.raw?.contentHash || ''
+    },
+    chunk: {
+      index: chunk.index + 1,
+      total: totalChunks,
+      startOffset: chunk.startOffset,
+      endOffset: chunk.endOffset,
+      hasLeadingOverlap: Boolean(chunk.hasLeadingOverlap),
+      title: chunk.title,
+      bodyMarkdown: chunk.bodyMarkdown
+    },
+    previousSummary,
+    index: context.index,
+    related: context.related
+  };
+  return [
+    {
+      role: 'system',
+      content: [
+        'You maintain an LLM Wiki from immutable raw sources.',
+        'You are converting one bounded source chunk into a detailed wiki fragment.',
+        'This is not a short summary. Preserve concrete information from the chunk: names, dates, numbers, requirements, definitions, decisions, exceptions, examples, caveats, lists, and table-like data.',
+        'Keep the source order. Use readable wiki headings, bullets, and tables when useful.',
+        'Use the same primary language as the raw source unless the source is mixed language.',
+        'If the chunk starts with overlap from the previous chunk, use it for continuity and avoid duplicating overlap-only material.',
+        'Rewrite "title" as a concise wiki section title for this chunk.',
+        'Do not invent facts. Do not omit details just to be concise.',
+        'Return strict JSON only. Schema: {"title":"...","summary":"...","tags":["..."],"fragmentMarkdown":"### ..."}'
+      ].join('\n')
+    },
+    {
+      role: 'user',
+      content: [
+        'Transform this source chunk into one detailed wiki fragment.',
+        'Context JSON:',
+        JSON.stringify(payload)
+      ].join('\n\n')
+    }
+  ];
+}
+
+async function callChunkedMaterializeLlm(context, runtime) {
+  const chunks = splitMarkdownForMaterialize(context?.raw?.bodyMarkdown || '');
+  if (chunks.length <= 1) return null;
+  const fragments = [];
+  for (const chunk of chunks) {
+    const previousSummary = fragments
+      .slice(-3)
+      .map((fragment) => `${fragment.index + 1}. ${fragment.title}: ${fragment.summary}`)
+      .filter(Boolean)
+      .join('\n');
+    const body = await requestMaterializeCompletion(
+      runtime,
+      buildMaterializeChunkMessages(context, chunk, chunks.length, previousSummary),
+      'materialize_llm_timeout'
+    );
+    fragments.push(normalizeChunkMaterializeFragment(body, context, chunk, chunks.length));
+  }
+  return {
+    response: buildChunkedMaterializeResponse(context, fragments),
+    model: runtime.model,
+    contentMode: 'chunked',
+    chunkCount: fragments.length
+  };
+}
+
+async function callMaterializeLlm(context, config = {}, upstreamConfig = {}) {
+  const runtime = resolveMaterializeRuntime(config, upstreamConfig);
+  if (!runtime.baseUrl) throw new Error('materialize_llm_base_url_required');
+  if (!runtime.model) throw new Error('materialize_llm_model_required');
+
+  const rawMarkdown = String(context?.raw?.bodyMarkdown || '');
+  if (rawMarkdown.length > MATERIALIZE_SINGLE_PASS_CHAR_LIMIT) {
+    const chunked = await callChunkedMaterializeLlm(context, runtime);
+    if (chunked) return chunked;
+  }
+
+  const body = await requestMaterializeCompletion(runtime, buildMaterializeMessages(context), 'materialize_llm_timeout');
+  const parsed = extractMaterializeLlmResponse(body);
+  if (!parsed) {
+    const markdown = materializeTextCandidates(body).find(isLikelyMarkdownMaterialize);
+    if (markdown) {
+      return { response: materializeResponseFromMarkdown(markdown, context), model: runtime.model, contentMode: 'markdown' };
+    }
+    const malformedJson = materializeTextCandidates(body).find(isMalformedJsonMaterialize);
+    if (malformedJson) {
+      return {
+        response: materializeResponseFromMarkdown(malformedJson, context, { malformedJson: true }),
+        model: runtime.model,
+        contentMode: 'malformed-json'
+      };
+    }
+    const preview = materializeLlmErrorPreview(body);
+    throw new Error(`invalid_materialize_llm_json${preview ? `:${preview}` : ''}`);
+  }
+  return { response: parsed, model: runtime.model };
+}
+
+function materializedDocumentPayload(db, raw, materialized, provider, meta = {}) {
+  const change = Array.isArray(materialized?.changes) ? materialized.changes[0] : null;
+  if (!change) throw new Error('invalid_materialize_response:document_required');
+  const existing = getDocByPath(db, change.path);
+  return {
+    provider,
+    model: String(meta.model || ''),
+    contentMode: String(meta.contentMode || 'json'),
+    chunkCount: Number(meta.chunkCount || 0),
+    context: contextMeta(materialized.context),
+    document: {
+      targetPath: change.path,
+      changeType: existing ? 'update' : 'create',
+      title: change.title,
+      summary: change.summary,
+      tags: uniqueTags(change.tags || []),
+      bodyMarkdown: change.bodyMarkdown,
+      claims: Array.isArray(change.claims) ? change.claims : [],
+      evidence: Array.isArray(change.evidence) ? change.evidence : [],
+      sourcePath: raw.path,
+      sourceRevision: Number(raw.source_revision || 1),
+      sourceHash: raw.content_hash,
+      targetDocId: existing?.id || '',
+      baseContentHash: existing?.content_hash || ''
+    }
+  };
+}
+
+async function materializeRawSourceWithLlm(dataRoot, input = {}, config = {}, upstreamConfig = {}) {
+  const cfg = normalizeConfig(config);
+  const picked = pickStructuredResponse(input, 'materialize_response', [
+    'fixtureResponse',
+    'fixture_response',
+    'providerResponse',
+    'provider_response',
+    'llmResponse',
+    'llm_response',
+    'structuredResponse',
+    'structured_response',
+    'response'
+  ]);
+
+  const context = withDb(dataRoot, cfg, (db) => {
+    const raw = getDocById(db, input.rawDocId || input.raw_doc_id || input.id || input.path);
+    if (!raw || raw.layer !== 'raw') throw new Error('raw_source_required');
+    return buildMaterializeContext(db, raw, cfg, input);
+  });
+
+  const llm = picked.response
+    ? { response: picked.response, model: '', contentMode: 'structured', chunkCount: 0, provider: picked.provider }
+    : await callMaterializeLlm(context, config, upstreamConfig);
+  const provider = picked.response ? picked.provider : 'llm';
+
+  return withDb(dataRoot, cfg, (db) => {
+    const raw = getDocById(db, input.rawDocId || input.raw_doc_id || input.id || input.path);
+    if (!raw || raw.layer !== 'raw') throw new Error('raw_source_required');
+    const materialized = normalizeMaterializeResponse(llm.response, raw, context, cfg);
+    return materializedDocumentPayload(db, raw, materialized, provider, {
+      model: llm.model,
+      contentMode: llm.contentMode || (picked.response ? 'structured' : 'json'),
+      chunkCount: llm.chunkCount
     });
-    return tx();
   });
 }
 
-function rejectDraft(dataRoot, input = {}, config = {}) {
-  return withDb(dataRoot, config, (db) => {
-    const draftId = String(input.id || input.draftSetId || '').trim();
-    const info = db.prepare("UPDATE wiki_draft_sets SET status = 'rejected', updated_at = ? WHERE id = ?").run(isoNow(), draftId);
-    if (!info.changes) throw new Error(`draft_not_found:${draftId}`);
-    appendEvent(db, 'draft_reject', draftId, `Rejected draft ${draftId}`, { reason: String(input.reason || '') });
-    return { ok: true, draft_id: draftId };
-  });
+const SEARCH_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'this', 'that', 'what', 'which', 'about', 'into', 'does',
+  '하는', '있는', '그리고', '에서', '으로', '대한', '무엇', '어떤', '관련', '정리'
+]);
+
+function pushUniqueKeyword(out, value, options = {}) {
+  const clean = String(value || '')
+    .trim()
+    .replace(/^[\s"'`“”‘’()[\]{}<>]+|[\s"'`“”‘’()[\]{}<>.,;!?]+$/g, '');
+  if (!clean) return;
+  if (clean.length < Number(options.minLength || 2)) return;
+  const key = clean.toLowerCase();
+  if (SEARCH_STOP_WORDS.has(key)) return;
+  if (out.some((term) => term.toLowerCase() === key)) return;
+  out.push(clean);
+}
+
+function extractWikiSearchKeywords(query, maxTerms = 16) {
+  const text = String(query || '').trim();
+  const terms = [];
+  const quoted = /"([^"]{2,160})"|'([^']{2,160})'|`([^`]{2,160})`/g;
+  for (const match of text.matchAll(quoted)) {
+    pushUniqueKeyword(terms, match[1] || match[2] || match[3], { minLength: 2 });
+  }
+  const patterns = [
+    /\b[a-zA-Z][a-zA-Z0-9-]*--[0-9a-fA-F-]{16,}\b/g,
+    /\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b/g,
+    /\bT\d{4}(?:\.\d{3})?\b/g,
+    /\bCVE-\d{4}-\d{4,}\b/gi
+  ];
+  for (const pattern of patterns) {
+    for (const match of text.matchAll(pattern)) pushUniqueKeyword(terms, match[0], { minLength: 3 });
+  }
+  const rawTokens = text.match(/[^\s"'`“”‘’()[\]{}<>]+/g) || [];
+  for (const token of rawTokens) {
+    const hasSpecial = /[^A-Za-z0-9가-힣]/.test(token);
+    pushUniqueKeyword(terms, token, { minLength: hasSpecial ? 3 : 4 });
+    if (hasSpecial) {
+      token.split(/[^A-Za-z0-9가-힣]+/).forEach((part) =>
+        pushUniqueKeyword(terms, part, { minLength: 3 })
+      );
+    }
+  }
+  const words = text.match(/[A-Za-z0-9가-힣]{2,}/g) || [];
+  for (const word of words) {
+    const hasKorean = /[가-힣]/.test(word);
+    pushUniqueKeyword(terms, word, { minLength: hasKorean ? 2 : 4 });
+  }
+  return terms.slice(0, Math.max(1, Math.min(40, Number(maxTerms || 16))));
+}
+
+function ftsPhrase(term) {
+  return `"${String(term || '').replace(/"/g, '""')}"`;
+}
+
+function buildWikiFtsSearch(query, options = {}) {
+  const terms = extractWikiSearchKeywords(query, options.maxTerms || 16);
+  const bm25Query = terms.map(ftsPhrase).join(' OR ');
+  const trigramTerms = terms
+    .filter((term) => term.length >= 3 && /[^A-Za-z0-9가-힣\s]/.test(term))
+    .slice(0, 8);
+  const trigramQuery = trigramTerms.map(ftsPhrase).join(' OR ');
+  return {
+    query: String(query || '').trim(),
+    terms,
+    bm25Query,
+    trigramTerms,
+    trigramQuery
+  };
 }
 
 function searchWikiDocsBm25(dataRoot, input = {}, config = {}) {
   return withDb(dataRoot, config, (db) => searchWikiDocsInDb(db, input));
 }
 
+function searchWikiDocsBm25Detailed(dataRoot, input = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => searchWikiDocsInDbDetailed(db, input));
+}
+
 async function searchWikiDocs(dataRoot, input = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const query = String(input.query || '').trim();
   const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || cfg.bm25Limit || 20)));
-  const bm25Rows = searchWikiDocsBm25(dataRoot, { ...input, limit }, cfg);
+  const includeRaw = input.includeRaw === true;
+  const includeSystem = input.includeSystem === true;
+  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit }, cfg);
+  const bm25Rows = bm25Detailed.rows;
   const merged = new Map();
   const addScore = (doc, score, source) => {
     if (!doc?.id || doc.status !== 'active') return;
+    if (doc.layer === 'raw' && !includeRaw) return;
+    if (doc.layer !== 'wiki' && doc.layer !== 'raw' && !includeSystem) return;
     const key = doc.id;
     const existing = merged.get(key) || { ...doc, search_score: 0, search_sources: [] };
     existing.search_score += score;
@@ -1695,14 +2700,22 @@ async function searchWikiDocs(dataRoot, input = {}, config = {}) {
   };
   bm25Rows.forEach((doc, index) => {
     const layerBonus = doc.layer === 'wiki' ? 4 : doc.layer === 'system' ? 2 : 0;
-    addScore(doc, (limit - index) * 2 + layerBonus, 'bm25');
+    const source = doc.search_match_type === 'trigram' ? 'trigram' : 'bm25';
+    addScore(doc, (limit - index) * 2 + layerBonus, source);
   });
 
+  const semanticDebug = [];
   if (query && cfg.semanticSearchEnabled !== false && input.semantic !== false) {
     try {
       const semanticRows = await searchWikiVectorDocs(dataRoot, query, {
         limit: Math.max(1, Math.min(100, Number(input.semanticLimit || cfg.semanticLimit || limit)))
       });
+      semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => ({
+        rank: index + 1,
+        doc_id: row.doc_id || '',
+        path: row.path || '',
+        score: Number(row.score || row.distance || 0)
+      })));
       const docs = withDb(dataRoot, cfg, (db) => semanticRows
         .map((row) => row.doc_id ? getDocById(db, row.doc_id) : getDocByPath(db, row.path))
         .filter((row) => row && row.status === 'active')
@@ -1711,58 +2724,100 @@ async function searchWikiDocs(dataRoot, input = {}, config = {}) {
         const layerBonus = doc.layer === 'wiki' ? 4 : doc.layer === 'system' ? 2 : 0;
         addScore(doc, (semanticRows.length - index) * 1.5 + layerBonus, 'semantic');
       });
-    } catch {
+    } catch (err) {
+      semanticDebug.push({ error: err.message });
       // Semantic search is optional; BM25 remains authoritative fallback.
     }
   }
 
-  return Array.from(merged.values())
+  const hits = Array.from(merged.values())
     .sort((a, b) => b.search_score - a.search_score || String(a.path || '').localeCompare(String(b.path || '')))
     .slice(0, limit);
+
+  if (input.debug === true) {
+    return {
+      hits,
+      debug: {
+        ...bm25Detailed.debug,
+        semanticHits: semanticDebug,
+        mergedHits: hits.map((row, index) => ({
+          rank: index + 1,
+          path: row.path,
+          title: row.title,
+          sources: row.search_sources,
+          score: Number(row.search_score || 0)
+        }))
+      }
+    };
+  }
+  return hits;
 }
 
 function searchWikiDocsInDb(db, input = {}) {
+  return searchWikiDocsInDbDetailed(db, input).rows;
+}
+
+function searchWikiDocsInDbDetailed(db, input = {}) {
   const query = String(input.query || '').trim();
   const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || 20)));
-  if (!query) return [];
-  const fallbackSearch = () => {
-    const terms = query
-      .toLowerCase()
-      .split(/[^a-z0-9가-힣_./-]+/)
-      .map((term) => term.trim())
-      .filter((term) => term.length >= 3)
-      .slice(0, 12);
-    const rows = db.prepare(
-      `SELECT * FROM wiki_docs
-       WHERE status = 'active'
-       ORDER BY CASE WHEN layer = 'wiki' THEN 0 WHEN layer = 'system' THEN 1 ELSE 2 END, updated_at DESC`
-    ).all();
-    const ranked = rows
-      .map((row) => {
-        const haystack = [row.title, row.summary, row.body_text, row.tags_text, row.path].join(' ').toLowerCase();
-        const score = terms.reduce((sum, term) => sum + (haystack.includes(term) ? 1 : 0), 0);
-        return { row, score };
-      })
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score || String(b.row.updated_at || '').localeCompare(String(a.row.updated_at || '')))
-      .slice(0, limit)
-      .map((item) => item.row);
-    return ranked.map(rowToDoc);
+  const search = buildWikiFtsSearch(query, { maxTerms: input.maxTerms || 16 });
+  if (!query || !search.bm25Query) {
+    return { rows: [], debug: { ...search, bm25Hits: [], trigramHits: [] } };
+  }
+
+  const seen = new Set();
+  const rows = [];
+  const addRows = (items, matchType) => {
+    for (const row of items) {
+      const key = String(row?.id || row?.path || '').trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      rows.push(rowToDoc({ ...row, search_match_type: matchType }));
+      if (rows.length >= limit) break;
+    }
   };
-  try {
-    const rows = db.prepare(
-      `SELECT d.*, bm25(wiki_docs_fts) AS score
-       FROM wiki_docs_fts
-       JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
-       WHERE wiki_docs_fts MATCH @query AND d.status = 'active'
+
+  const bm25Rows = db.prepare(
+    `SELECT d.*, bm25(wiki_docs_fts) AS score
+     FROM wiki_docs_fts
+     JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
+     WHERE wiki_docs_fts MATCH @query AND d.status = 'active'
+     ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
+     LIMIT @limit`
+  ).all({ query: search.bm25Query, limit });
+  addRows(bm25Rows, 'bm25');
+
+  let trigramRows = [];
+  if (search.trigramQuery && rows.length < limit) {
+    trigramRows = db.prepare(
+      `SELECT d.*, bm25(wiki_docs_trigram_fts) AS score
+       FROM wiki_docs_trigram_fts
+       JOIN wiki_docs d ON d.id = wiki_docs_trigram_fts.doc_id
+       WHERE wiki_docs_trigram_fts MATCH @query AND d.status = 'active'
        ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
        LIMIT @limit`
-    ).all({ query, limit });
-    const docs = rows.map(rowToDoc);
-    return docs.length ? docs : fallbackSearch();
-  } catch {
-    return fallbackSearch();
+    ).all({ query: search.trigramQuery, limit });
+    addRows(trigramRows, 'trigram');
   }
+
+  return {
+    rows,
+    debug: {
+      ...search,
+      bm25Hits: bm25Rows.slice(0, 20).map((row, index) => ({
+        rank: index + 1,
+        path: row.path,
+        title: row.title,
+        score: Number(row.score || 0)
+      })),
+      trigramHits: trigramRows.slice(0, 20).map((row, index) => ({
+        rank: index + 1,
+        path: row.path,
+        title: row.title,
+        score: Number(row.score || 0)
+      }))
+    }
+  };
 }
 
 function buildQueryRowsInDb(db, hits, cfg) {
@@ -1853,8 +2908,8 @@ function normalizeQueryResponse(responseValue, question, contextRows, provider) 
     answer,
     citations,
     summary: String(response.summary || question).trim(),
-    claims: normalizeDraftClaims(response.claims, answer),
-    evidence: normalizeDraftEvidence(response.evidence, null, answer)
+    claims: normalizeWikiClaims(response.claims, answer),
+    evidence: normalizeWikiEvidence(response.evidence, null, answer)
   };
 }
 
@@ -1889,35 +2944,15 @@ async function queryWiki(dataRoot, input = {}, config = {}) {
       rawFallbackUsed ? 'context:raw-fallback' : 'context:wiki-only',
       'answer:structured-provider'
     ];
-    let draft = null;
-    const saveMode = String(input.saveMode || input.save_mode || '').trim();
-    if (saveMode === 'manual' || saveMode === 'draft') {
-      const slug = slugify(question, 'query');
-      const draftSet = createDraftSet(db, {
-        draftType: 'query',
-        summary: `Query answer: ${question.slice(0, 80)}`,
-        createdBy: picked.provider,
-        changes: [{
-          path: `wiki/queries/${slug}.md`,
-          title: question.slice(0, 120),
-          summary: queryResponse.summary,
-          bodyMarkdown: queryResponse.answer,
-          claims: queryResponse.claims,
-          evidence: queryResponse.evidence
-        }],
-        meta: {
-          provider: picked.provider,
-          context: {
-            trace: contextTrace,
-            indexRead: Boolean(indexSnapshot || index),
-            contextPaths: contextRows.map((row) => row.path),
-            rawFallbackUsed
-          }
-        }
-      });
-      draft = getDraftSet(db, draftSet.id);
-    }
-    appendEvent(db, 'query', draft?.id || '', `Query: ${question}`, {
+    const queryPage = {
+      path: `wiki/queries/${slugify(question, 'query')}.md`,
+      title: question.slice(0, 120),
+      summary: queryResponse.summary,
+      bodyMarkdown: queryResponse.answer,
+      claims: queryResponse.claims,
+      evidence: queryResponse.evidence
+    };
+    appendEvent(db, 'query', '', `Query: ${question}`, {
       provider: picked.provider,
       contextTrace,
       citations: queryResponse.citations.map((c) => c.path)
@@ -1929,7 +2964,7 @@ async function queryWiki(dataRoot, input = {}, config = {}) {
       contextTrace,
       provider: picked.provider,
       rawFallbackUsed,
-      draft
+      queryPage
     };
   });
 }
@@ -1957,250 +2992,6 @@ async function relatedWikiDocs(dataRoot, input = {}, config = {}) {
     return searchWikiDocsBm25(dataRoot, { query: queryText, limit: Number(input.limit || cfg.bm25Limit || 20) }, cfg)
       .filter((row) => !idOrPath || (row.id !== idOrPath && row.path !== idOrPath));
   }
-}
-
-function lintWiki(dataRoot, input = {}, config = {}) {
-  return withDb(dataRoot, config, (db) => {
-    const tx = db.transaction(() => {
-      db.prepare("UPDATE wiki_lint_findings SET status = 'closed', updated_at = ? WHERE status = 'open'").run(isoNow());
-      const findings = [];
-      const addFinding = (finding) => {
-        findings.push({
-          id: randomId('finding'),
-          finding_type: finding.type,
-          severity: finding.severity || 'info',
-          doc_id: finding.doc_id || '',
-          claim_id: finding.claim_id || '',
-          evidence_id: finding.evidence_id || '',
-          target_path: finding.target_path || '',
-          message: finding.message || '',
-          meta_json: JSON.stringify(finding.meta || {}),
-          status: 'open',
-          created_at: isoNow(),
-          updated_at: isoNow()
-        });
-      };
-
-      const links = db.prepare('SELECT * FROM wiki_links').all();
-      for (const link of links) {
-        if (!getDocByPath(db, link.target_path)) {
-          addFinding({
-            type: 'broken_link',
-            severity: 'warning',
-            doc_id: link.from_doc_id,
-            target_path: link.target_path,
-            message: `Broken link target: ${link.target_path}`
-          });
-        }
-      }
-
-      const wikiDocs = db.prepare("SELECT * FROM wiki_docs WHERE layer = 'wiki' AND status = 'active'").all();
-      for (const doc of wikiDocs) {
-        if (doc.type !== 'overview' && doc.type !== 'source_summary') {
-          const inbound = db.prepare('SELECT COUNT(*) AS n FROM wiki_links WHERE target_path = ?').get(doc.path).n;
-          if (!inbound) {
-            addFinding({
-              type: 'orphan',
-              severity: 'info',
-              doc_id: doc.id,
-              target_path: doc.path,
-              message: `No inbound links for ${doc.path}`
-            });
-          }
-        }
-      }
-
-      const claims = db.prepare('SELECT * FROM wiki_claims').all();
-      for (const claim of claims) {
-        const evidenceCount = db.prepare('SELECT COUNT(*) AS n FROM wiki_evidence WHERE doc_id = ? AND claim_id = ?').get(claim.doc_id, claim.claim_id).n;
-        if (!evidenceCount && claim.status !== 'unsupported') {
-          addFinding({
-            type: 'unsupported_claim',
-            severity: 'warning',
-            doc_id: claim.doc_id,
-            claim_id: claim.claim_id,
-            message: `Claim has no evidence: ${claim.claim_text}`
-          });
-          addFinding({
-            type: 'data_gap',
-            severity: 'info',
-            doc_id: claim.doc_id,
-            claim_id: claim.claim_id,
-            message: `Evidence is needed for claim: ${claim.claim_text}`,
-            meta: { suggested_query: claim.claim_text }
-          });
-          addFinding({
-            type: 'source_suggestion',
-            severity: 'info',
-            doc_id: claim.doc_id,
-            claim_id: claim.claim_id,
-            message: `Collect a raw source that supports or refutes: ${claim.claim_text}`,
-            meta: { source_type: 'raw_source', search_query: claim.claim_text }
-          });
-        }
-      }
-
-      const evidenceRows = db.prepare('SELECT * FROM wiki_evidence').all();
-      for (const ev of evidenceRows) {
-        const source = getDocByPath(db, ev.source_path);
-        if (!source) {
-          addFinding({
-            type: 'missing_source',
-            severity: 'warning',
-            doc_id: ev.doc_id,
-            claim_id: ev.claim_id,
-            evidence_id: ev.evidence_id,
-            target_path: ev.source_path,
-            message: `Evidence source not found: ${ev.source_path}`
-          });
-          continue;
-        }
-        if (Number(source.source_revision || 1) !== Number(ev.source_revision || 1) || source.content_hash !== ev.source_hash) {
-          addFinding({
-            type: 'stale_evidence',
-            severity: 'warning',
-            doc_id: ev.doc_id,
-            claim_id: ev.claim_id,
-            evidence_id: ev.evidence_id,
-            target_path: ev.source_path,
-            message: `Evidence is stale for ${ev.source_path}`
-          });
-        }
-        if (ev.evidence_quote && !String(source.body_markdown || source.body_text || '').includes(ev.evidence_quote)) {
-          addFinding({
-            type: 'stale_evidence',
-            severity: 'warning',
-            doc_id: ev.doc_id,
-            claim_id: ev.claim_id,
-            evidence_id: ev.evidence_id,
-            target_path: ev.source_path,
-            message: `Evidence quote no longer matches ${ev.source_path}`
-          });
-        }
-        if (Number(ev.quote_offset) >= 0 && Number(ev.quote_length) > 0 && ev.evidence_quote) {
-          const actual = String(source.body_text || '').slice(Number(ev.quote_offset), Number(ev.quote_offset) + Number(ev.quote_length));
-          if (actual && !actual.includes(ev.evidence_quote) && !ev.evidence_quote.includes(actual.trim())) {
-            addFinding({
-              type: 'stale_evidence',
-              severity: 'warning',
-              doc_id: ev.doc_id,
-              claim_id: ev.claim_id,
-              evidence_id: ev.evidence_id,
-              target_path: ev.source_path,
-              message: `Evidence quote offset no longer matches ${ev.source_path}`
-            });
-          }
-        }
-      }
-
-      const conceptDocs = db.prepare("SELECT * FROM wiki_docs WHERE layer = 'wiki' AND type = 'concept' AND status = 'active'").all();
-      const conceptsBySlug = new Map();
-      for (const doc of conceptDocs) {
-        const slug = slugify(doc.title || path.basename(doc.path, '.md'));
-        const list = conceptsBySlug.get(slug) || [];
-        list.push(doc);
-        conceptsBySlug.set(slug, list);
-      }
-      for (const [slug, docs] of conceptsBySlug.entries()) {
-        if (docs.length > 1) {
-          addFinding({
-            type: 'duplicate_concept',
-            severity: 'info',
-            doc_id: docs[0].id,
-            target_path: docs[0].path,
-            message: `Duplicate concept candidate: ${slug}`,
-            meta: { paths: docs.map((doc) => doc.path) }
-          });
-        }
-      }
-
-      const knownConceptSlugs = new Set(conceptDocs.map((doc) => slugify(doc.title || path.basename(doc.path, '.md'))));
-      const stop = new Set(['source', 'wiki', 'claim', 'evidence', 'should', 'about', 'there', 'their', 'with', 'from', 'that', 'this', '문서', '원본']);
-      const termDocs = new Map();
-      const activeDocs = db.prepare("SELECT id, path, body_text FROM wiki_docs WHERE status = 'active' AND layer IN ('raw', 'wiki')").all();
-      for (const doc of activeDocs) {
-        const seen = new Set(String(doc.body_text || '').toLowerCase().match(/[a-z0-9가-힣][a-z0-9가-힣_.-]{3,40}/g) || []);
-        for (const term of seen) {
-          if (stop.has(term) || knownConceptSlugs.has(slugify(term))) continue;
-          const list = termDocs.get(term) || [];
-          list.push(doc.path);
-          termDocs.set(term, list);
-        }
-      }
-      Array.from(termDocs.entries())
-        .filter(([, paths]) => paths.length >= 3)
-        .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
-        .slice(0, 5)
-        .forEach(([term, paths]) => {
-          addFinding({
-            type: 'missing_concept',
-            severity: 'info',
-            target_path: `wiki/concepts/${slugify(term)}.md`,
-            message: `Repeated term may need a concept page: ${term}`,
-            meta: { term, paths: paths.slice(0, 8) }
-          });
-        });
-
-      const vectorDocs = db.prepare("SELECT * FROM wiki_docs WHERE status = 'active'").all();
-      for (const doc of vectorDocs) {
-        const expectedHash = wikiVectorHash(doc);
-        if (doc.vector_status === 'failed') {
-          addFinding({
-            type: 'vector_failure',
-            severity: 'warning',
-            doc_id: doc.id,
-            target_path: doc.path,
-            message: `Vector sync failed for ${doc.path}`
-          });
-          continue;
-        }
-        if (doc.vector_status === 'synced' && doc.vector_hash && doc.vector_hash !== expectedHash) {
-          addFinding({
-            type: 'vector_drift',
-            severity: 'warning',
-            doc_id: doc.id,
-            target_path: doc.path,
-            message: `Vector hash drift for ${doc.path}`
-          });
-        }
-      }
-
-      const insertFinding = db.prepare(
-        `INSERT INTO wiki_lint_findings(
-          id, finding_type, severity, doc_id, claim_id, evidence_id, target_path, message,
-          meta_json, status, created_at, updated_at
-        ) VALUES (
-          @id, @finding_type, @severity, @doc_id, @claim_id, @evidence_id, @target_path, @message,
-          @meta_json, @status, @created_at, @updated_at
-        )`
-      );
-      for (const finding of findings) insertFinding.run(finding);
-
-      const report = [
-        '# Wiki Lint Report',
-        '',
-        `Generated: ${isoNow()}`,
-        '',
-        findings.length ? findings.map((f) => `- ${f.severity} ${f.finding_type}: ${f.message}`).join('\n') : '- No findings.'
-      ].join('\n');
-      const existing = getDocByPath(db, 'wiki/lint-report.md');
-      if (existing) {
-        updateDocRow(db, existing.id, { body_markdown: report, summary: `${findings.length} finding(s)` }, { changeSummary: 'lint report' });
-      } else {
-        insertDocRow(db, {
-          layer: 'system',
-          type: 'lint_report',
-          path: 'wiki/lint-report.md',
-          title: 'Wiki Lint Report',
-          summary: `${findings.length} finding(s)`,
-          body_markdown: report
-        });
-      }
-      appendLog(db, 'lint', 'Wiki health check', [`Findings: ${findings.length}`]);
-      return { ok: true, findings };
-    });
-    return tx();
-  });
 }
 
 function exportMarkdown(dataRoot, input = {}, config = {}) {
@@ -2282,10 +3073,10 @@ async function retryVectorSyncQueue(dataRoot, input = {}, config = {}) {
 
 async function rebuildVectorIndex(dataRoot, input = {}, config = {}) {
   const queued = withDb(dataRoot, config, (db) => {
-    const docs = db.prepare("SELECT id FROM wiki_docs WHERE status = 'active'").all();
+    const docs = db.prepare("SELECT id FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").all();
     db.prepare('DELETE FROM vector_sync_queue').run();
     for (const doc of docs) queueVectorSync(db, doc.id, 'upsert');
-    db.prepare("UPDATE wiki_docs SET vector_status = 'pending' WHERE status = 'active'").run();
+    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END WHERE status = 'active'").run();
     return docs.length;
   });
   return retryVectorSyncQueue(dataRoot, { limit: queued }, config);
@@ -2295,11 +3086,9 @@ function wikiStats(dataRoot, config = {}) {
   return withDb(dataRoot, config, (db) => {
     const byLayer = db.prepare('SELECT layer, COUNT(*) AS count FROM wiki_docs GROUP BY layer').all();
     const byType = db.prepare('SELECT type, COUNT(*) AS count FROM wiki_docs GROUP BY type').all();
-    const drafts = db.prepare("SELECT status, COUNT(*) AS count FROM wiki_draft_sets GROUP BY status").all();
-    const findings = db.prepare("SELECT finding_type, COUNT(*) AS count FROM wiki_lint_findings WHERE status = 'open' GROUP BY finding_type").all();
     const vectorPending = db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue').get().n;
     const vectorFailed = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE vector_status = 'failed'").get().n;
-    return { byLayer, byType, drafts, findings, vectorPending, vectorFailed, vectorSupport: getWikiVectorSupportStatus() };
+    return { byLayer, byType, vectorPending, vectorFailed, vectorSupport: getWikiVectorSupportStatus() };
   });
 }
 
@@ -2309,21 +3098,22 @@ module.exports = {
   initWiki,
   createWikiDoc,
   updateWikiDoc,
+  moveWikiDoc,
+  reorderWikiDocs,
   deleteWikiDoc,
+  listWikiFolders,
+  createWikiFolder,
+  renameWikiFolder,
+  deleteWikiFolder,
   listWikiDocs,
   getWikiDoc,
   addRawSource,
   replaceRawSource,
   suggestSplit,
-  materializeDraftForRaw,
-  listDraftSets,
-  getWikiDraft,
-  approveDraft,
-  rejectDraft,
+  materializeRawSourceWithLlm,
   searchWikiDocs,
   queryWiki,
   relatedWikiDocs,
-  lintWiki,
   exportMarkdown,
   retryVectorSyncQueue,
   rebuildVectorIndex,

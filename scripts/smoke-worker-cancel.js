@@ -3,21 +3,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { offlineRagConfig } = require('./testRagConfig');
+const { initWiki, addRawSource } = require('../src/wikiStore');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
-}
-
-function readJsonArray(filePath) {
-  if (!fs.existsSync(filePath)) return [];
-  const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  return Array.isArray(parsed) ? parsed : [];
-}
-
-function writeFile(filePath, content) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, content, 'utf8');
 }
 
 async function runCanceledWorker(scriptFile, workerData) {
@@ -57,33 +46,39 @@ async function runCanceledWorker(scriptFile, workerData) {
   return message;
 }
 
-async function testCodeWorkerCancel() {
-  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-worker-code-'));
-  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-worker-repo-'));
-  for (let i = 0; i < 200; i += 1) {
-    writeFile(
-      path.join(repoRoot, `file-${i}.js`),
-      `const value${i} = ${i};\nfunction readToken${i}() { return value${i}; }\n`
-    );
+async function testAnalysisWorkerCancel() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-worker-analysis-'));
+  initWiki(dataRoot);
+  for (let i = 0; i < 80; i += 1) {
+    addRawSource(dataRoot, {
+      title: `Cancel Source ${i}`,
+      path: `raw/cancel-source-${i}.md`,
+      summary: 'Cancellation smoke source',
+      bodyMarkdown: `# Cancel Source ${i}\n\nThis source exists so the analysis worker has cancellable work.`,
+      tags: ['cancel']
+    });
   }
 
-  const message = await runCanceledWorker(path.join(__dirname, '..', 'src', 'workers', 'codeIndexWorker.js'), {
+  const message = await runCanceledWorker(path.join(__dirname, '..', 'src', 'workers', 'analysisWorker.js'), {
     dataRoot,
-    codeKbId: 'default',
-    repoRoot,
-    fullReindex: false,
-    ragConfig: offlineRagConfig()
+    kbId: 'default',
+    scope: 'all',
+    goal: 'cancel smoke',
+    ragConfig: {
+      agenticAnalysisMaxSteps: 6,
+      agenticAnalysisMaxSources: 40,
+      agenticAnalysisParallelReads: 4,
+      agenticAnalysisMaxFollowups: 2
+    },
+    upstreamConfig: {}
   });
 
-  assert(message.type === 'error', 'expected code worker to stop with error');
-  assert(message.error?.code === 'job_canceled', `unexpected code worker error code: ${message.error?.code}`);
-
-  const chunks = readJsonArray(path.join(dataRoot, 'code_kb', 'default', 'chunks.json'));
-  assert(chunks.length === 0, `expected no persisted code chunks after cancel, got ${chunks.length}`);
+  assert(message.type === 'error', 'expected analysis worker to stop with error');
+  assert(message.error?.code === 'job_canceled', `unexpected analysis worker error code: ${message.error?.code}`);
 }
 
 async function main() {
-  await testCodeWorkerCancel();
+  await testAnalysisWorkerCancel();
   console.log(JSON.stringify({ ok: true }));
 }
 

@@ -11,7 +11,7 @@ function printUsage() {
       '',
       'Options:',
       '  --data-root <path>   분석 결과가 저장된 data root',
-      '  --kb-id <id>         문서 KB id (default: default)',
+      '  --kb-id <id>         Wiki KB id (default: default)',
       '  --json               전체 JSON 출력',
       '  --help               도움말 출력'
     ].join('\n')

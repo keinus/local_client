@@ -50,10 +50,9 @@ function buildExpression() {
         saveButtonLabel: document.getElementById('saveConfigBtn')?.textContent?.trim() || '',
         topKNumber: document.getElementById('adminDocTopKDefault')?.value || '',
         topKRange: document.getElementById('adminDocTopKDefaultRange')?.value || '',
-        urlMaxSizeMb: document.getElementById('adminUrlMaxBytes')?.value || '',
         logRotateSizeMb: document.getElementById('adminLogRotateMaxBytes')?.value || '',
-        timeoutInAdvanced: Boolean(document.getElementById('adminUpstreamTimeoutMs')?.closest('[data-admin-advanced-block=\"ingest\"]')),
-        redirectInAdvanced: Boolean(document.getElementById('adminRedirectLimit')?.closest('[data-admin-advanced-block=\"ingest\"]')),
+        timeoutInAdvanced: Boolean(document.getElementById('adminUpstreamTimeoutMs')?.closest('[data-admin-advanced-block=\"runtime\"]')),
+        redirectFieldPresent: Boolean(document.getElementById('adminRedirectLimit')),
         modelMiniStats: document.querySelectorAll('#adminModelMetaGrid .admin-mini-stat').length
       };
 
@@ -89,10 +88,8 @@ function buildExpression() {
         hint: document.getElementById('adminContextMaxCharsTotalHint')?.textContent?.trim() || ''
       };
 
-      inputValue('#adminUrlMaxBytes', '32');
       inputValue('#adminLogRotateMaxBytes', '48');
       const sizeHints = {
-        url: document.getElementById('adminUrlMaxBytesHint')?.textContent?.trim() || '',
         log: document.getElementById('adminLogRotateMaxBytesHint')?.textContent?.trim() || ''
       };
 
@@ -104,11 +101,9 @@ function buildExpression() {
 
       const savedConfig = await window.appApi.getRuntimeConfig();
       const persistedAfterSave = {
-        urlMaxBytes: Number(savedConfig?.saved?.docIngest?.urlMaxBytes || 0),
         logRotateMaxBytes: Number(savedConfig?.saved?.logging?.rotateMaxBytes || 0)
       };
 
-      inputValue('#adminUrlMaxBytes', initial.urlMaxSizeMb || '20');
       inputValue('#adminLogRotateMaxBytes', initial.logRotateSizeMb || '20');
       click('#saveConfigBtn');
       await waitFor('admin_restored', () => {
@@ -150,10 +145,9 @@ async function main() {
     assert(result.advanced.shown === true, 'advanced sections should be visible after toggle');
     assert(result.initial.stickyBarVisible === true, 'sticky action bar should exist');
     assert(result.initial.saveButtonLabel === '설정 저장', 'save button label mismatch');
-    assert(result.initial.urlMaxSizeMb === '20', 'url max size input should use MB units');
     assert(result.initial.logRotateSizeMb === '20', 'log rotate size input should use MB units');
     assert(result.initial.timeoutInAdvanced === true, 'API timeout should be placed in advanced network block');
-    assert(result.initial.redirectInAdvanced === true, 'redirect limit should be placed in advanced network block');
+    assert(result.initial.redirectFieldPresent === false, 'legacy redirect limit field should be removed');
     assert(result.initial.modelMiniStats >= 4, 'model meta should render compact mini stats');
     assert(result.topKAfterRange.number === '12', 'Top-K number should sync from range');
     assert(result.topKAfterRange.range === '12', 'Top-K range value mismatch');
@@ -161,9 +155,7 @@ async function main() {
     assert(result.contextAfterNumber.number === '30000', 'context number should keep entered value');
     assert(result.contextAfterNumber.range === '30000', 'context range should sync from number');
     assert(result.contextAfterNumber.hint.toLowerCase().includes('30'), 'context hint should update');
-    assert(result.sizeHints.url.includes('32 MB'), 'download size hint should use MB units');
     assert(result.sizeHints.log.includes('48 MB'), 'log rotate hint should use MB units');
-    assert(result.persistedAfterSave.urlMaxBytes === 32 * 1024 * 1024, 'download size should persist as bytes');
     assert(result.persistedAfterSave.logRotateMaxBytes === 48 * 1024 * 1024, 'log rotate size should persist as bytes');
 
     console.log(JSON.stringify(result));

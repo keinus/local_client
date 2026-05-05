@@ -12,9 +12,6 @@ function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-history-'));
   fs.mkdirSync(path.join(dataRoot, 'logs'), { recursive: true });
   fs.mkdirSync(path.join(dataRoot, 'secrets'), { recursive: true });
-  fs.mkdirSync(path.join(dataRoot, 'doc_kb'), { recursive: true });
-  fs.mkdirSync(path.join(dataRoot, 'code_kb'), { recursive: true });
-  fs.mkdirSync(path.join(dataRoot, 'models'), { recursive: true });
 
   const store = createHistoryStore(dataRoot);
 
@@ -25,7 +22,6 @@ function main() {
     model: 'm',
     ragEnabled: true,
     kbId: 'default',
-    codeKbId: 'default',
     metadata: { req_id: 'r1' }
   });
   store.appendMessage({
@@ -35,7 +31,6 @@ function main() {
     model: 'm',
     ragEnabled: false,
     kbId: 'k2',
-    codeKbId: 'c2',
     metadata: { req_id: 'r2' }
   });
 
@@ -52,8 +47,7 @@ function main() {
     threadId: 't3',
     model: 'm3',
     ragEnabled: true,
-    kbId: 'default',
-    codeKbId: 'default'
+    kbId: 'default'
   });
   assert(activeThreadId === 't3', `unexpected active thread ${activeThreadId}`);
   assert(store.getLastActiveThreadId() === 't3', 'last active thread mismatch');
