@@ -5730,12 +5730,41 @@ function renderWikiImportStatusPillHtml(job) {
   return `<span class="pill ${jobTone(status)}">${esc(wikiImportStatusLabel(job))}</span>`;
 }
 
+function renderWikiImportActionsHtml(activeJob) {
+  const running = Boolean(activeJob);
+  return `
+    <button type="button" data-wiki-import-run ${running ? 'disabled' : ''}>가져오기</button>
+    ${running ? `<button type="button" class="danger" data-job-cancel="${escAttr(activeJob.job_id)}">취소</button>` : ''}
+  `;
+}
+
+function syncWikiImportControlsState() {
+  const activeJob = activeWikiImportJob();
+  const running = Boolean(activeJob);
+  const targetMode = document.getElementById('wikiImportTargetMode')?.value || state.wikiImportTargetMode || 'folder_name';
+  const fields = [
+    ['wikiImportFolderPath', running],
+    ['wikiImportTargetMode', running],
+    ['wikiImportTargetPath', running || targetMode !== 'custom'],
+    ['wikiImportConflictPolicy', running]
+  ];
+  for (const [id, disabled] of fields) {
+    const el = document.getElementById(id);
+    if (el) el.disabled = Boolean(disabled);
+  }
+  const pickButton = document.querySelector('[data-wiki-import-pick-folder]');
+  if (pickButton) pickButton.disabled = running;
+  const actions = document.getElementById('wikiImportActionsMount');
+  if (actions) actions.innerHTML = renderWikiImportActionsHtml(activeJob);
+}
+
 function renderWikiImportStatus() {
   const mount = document.getElementById('wikiImportStatusMount');
   const pillMount = document.getElementById('wikiImportStatusPillMount');
   const job = currentWikiImportPanelJob();
   if (mount) mount.innerHTML = renderWikiImportStatusHtml(job);
   if (pillMount) pillMount.innerHTML = renderWikiImportStatusPillHtml(job);
+  syncWikiImportControlsState();
 }
 
 function renderWikiImportPanel() {
@@ -5766,18 +5795,18 @@ function renderWikiImportPanel() {
             <button type="button" class="secondary" data-wiki-import-pick-folder ${running ? 'disabled' : ''}>찾기</button>
           </div>
         </label>
-        <label class="field">
+        <label class="field wiki-import-target-mode-field">
           <span>Wiki 위치</span>
           <select id="wikiImportTargetMode" ${running ? 'disabled' : ''}>
             <option value="folder_name" ${targetMode === 'folder_name' ? 'selected' : ''}>선택한 폴더명 사용</option>
             <option value="custom" ${targetMode === 'custom' ? 'selected' : ''}>직접 지정</option>
           </select>
         </label>
-        <label class="field">
+        <label class="field wiki-import-target-path-field">
           <span>대상 Wiki path</span>
           <input id="wikiImportTargetPath" value="${escAttr(targetPath)}" placeholder="wiki/imports" ${targetMode !== 'custom' || running ? 'disabled' : ''} />
         </label>
-        <label class="field">
+        <label class="field wiki-import-conflict-field">
           <span>충돌 처리</span>
           <select id="wikiImportConflictPolicy" ${running ? 'disabled' : ''}>
             <option value="skip" ${conflictPolicy === 'skip' ? 'selected' : ''}>기존 문서 유지</option>
@@ -5786,10 +5815,7 @@ function renderWikiImportPanel() {
           </select>
         </label>
       </div>
-      <div class="wiki-import-actions">
-        <button type="button" data-wiki-import-run ${running ? 'disabled' : ''}>가져오기</button>
-        ${running ? `<button type="button" class="danger" data-job-cancel="${escAttr(activeJob.job_id)}">취소</button>` : ''}
-      </div>
+      <div id="wikiImportActionsMount" class="wiki-import-actions">${renderWikiImportActionsHtml(activeJob)}</div>
       <div id="wikiImportStatusMount">${renderWikiImportStatusHtml(latestJob)}</div>
       ${
         importedPaths.length

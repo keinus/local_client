@@ -3465,9 +3465,11 @@ select:focus {
 
 .wiki-import-panel {
   display: grid;
-  gap: 16px;
+  align-content: start;
+  align-self: start;
+  gap: 14px;
   min-height: 0;
-  padding: 20px;
+  padding: 18px;
   border: 1px solid rgba(95, 99, 104, 0.12);
   border-radius: 14px;
   background: #ffffff;
@@ -3476,7 +3478,7 @@ select:focus {
 .wiki-import-head,
 .wiki-import-actions {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
@@ -3488,12 +3490,24 @@ select:focus {
 
 .wiki-import-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(180px, 0.7fr);
+  grid-template-columns: repeat(12, minmax(0, 1fr));
   gap: 12px;
 }
 
 .wiki-import-folder-field {
   grid-column: 1 / -1;
+}
+
+.wiki-import-target-mode-field {
+  grid-column: span 4;
+}
+
+.wiki-import-target-path-field {
+  grid-column: span 5;
+}
+
+.wiki-import-conflict-field {
+  grid-column: span 3;
 }
 
 .inline-field-row {
@@ -3530,11 +3544,15 @@ select:focus {
   justify-content: flex-end;
 }
 
+#wikiImportStatusPillMount:empty {
+  display: none;
+}
+
 .wiki-import-status {
   display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-radius: 10px;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
   background: rgba(248, 250, 249, 0.96);
 }
 
@@ -7329,6 +7347,13 @@ select:focus {
   .wiki-import-actions {
     display: grid;
     justify-items: stretch;
+  }
+
+  .wiki-import-folder-field,
+  .wiki-import-target-mode-field,
+  .wiki-import-target-path-field,
+  .wiki-import-conflict-field {
+    grid-column: 1 / -1;
   }
 
   .admin-command-side,

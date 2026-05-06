@@ -49,6 +49,7 @@ function main() {
   assert(appText.includes('Markdown 파일(.md)이 없습니다'), 'markdown import should explain empty-folder failures');
   assert(appText.includes('function formatWikiImportProgress'), 'markdown import should expose current/total progress text');
   assert(appText.includes('function renderWikiImportStatus'), 'markdown import status should update without full workbench rerender');
+  assert(appText.includes('function syncWikiImportControlsState'), 'markdown import controls should follow background job status');
   assert(appText.includes('백그라운드에서 진행 중입니다.'), 'markdown import should show background job status');
   assert(appText.includes('Markdown 가져오기를 완료했습니다.'), 'markdown import should show completion copy');
   for (const extraAction of [
