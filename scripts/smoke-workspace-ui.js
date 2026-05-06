@@ -48,6 +48,63 @@ function buildDesktopExpression() {
       await waitFor(() => document.getElementById('workspaceConversationTitle')?.textContent?.includes('대화'));
       await waitFor(() => document.getElementById('workspaceComposerLabel')?.textContent?.trim() === '질문');
 
+      state.messages = Array.from({ length: 28 }, (_, index) => ({
+        role: index % 2 === 0 ? 'user' : 'assistant',
+        content: '스크롤 보존 검증 메시지 ' + (index + 1) + '\\n\\n' + Array.from({ length: 5 }, () => '긴 본문 줄입니다.').join('\\n'),
+        created_at: Date.now() - (28 - index) * 1000
+      }));
+      state.pendingMessages = [];
+      renderWorkspaceConversation({ forceScrollToBottom: true });
+      await wait(260);
+      const messageBox = document.getElementById('chatMessages');
+      if (!messageBox || messageBox.scrollHeight <= messageBox.clientHeight) throw new Error('messages_not_scrollable');
+      messageBox.scrollTop = Math.max(40, Math.floor((messageBox.scrollHeight - messageBox.clientHeight) / 3));
+      await wait(60);
+      const scrollBeforeRerender = Math.round(messageBox.scrollTop || 0);
+      state.messages = state.messages.map((msg, index) => (
+        index === 3
+          ? { ...msg, content: msg.content + '\\n\\n클릭으로 인한 재렌더를 가정한 추가 상태입니다.' }
+          : msg
+      ));
+      renderWorkspaceConversation();
+      await wait(260);
+      const scrollAfterRerender = Math.round(messageBox.scrollTop || 0);
+      messageBox.scrollTop = messageBox.scrollHeight;
+      await wait(60);
+      state.messages = [
+        ...state.messages,
+        {
+          role: 'assistant',
+          content: '최하단 유지 검증 메시지\\n\\n' + Array.from({ length: 5 }, () => '추가 본문 줄입니다.').join('\\n'),
+          created_at: Date.now()
+        }
+      ];
+      renderWorkspaceConversation();
+      await wait(260);
+      const bottomDistanceAfterRerender = Math.round(
+        Math.max(0, messageBox.scrollHeight - messageBox.scrollTop - messageBox.clientHeight)
+      );
+
+      state.messages = [{
+        role: 'assistant',
+        content: '묶음 citation [D1, D2]와 전각 citation 【D3】, 개별 citation [D4], 없는 citation [D99]',
+        created_at: Date.now(),
+        metadata_json: {
+          rag_trace: {
+            included_hits: [1, 2, 3, 4].map((value) => ({
+              citation_id: 'D' + value,
+              source_uri: 'wiki:smoke/citation-' + value + '.md',
+              title: 'Citation ' + value
+            }))
+          }
+        }
+      }];
+      renderWorkspaceConversation({ forceScrollToBottom: true });
+      await wait(260);
+      const citationButtons = Array.from(document.querySelectorAll('.markdown-citation-btn'));
+      const citationIds = citationButtons.map((button) => button.dataset.ragCitationId || '');
+      const disabledCitationIds = citationButtons.filter((button) => button.disabled).map((button) => button.dataset.ragCitationId || '');
+
       const prompt = document.getElementById('chatPrompt');
       setValue('#chatPrompt', '짧은 입력');
       await wait(80);
@@ -75,6 +132,11 @@ function buildDesktopExpression() {
         composerLabel: document.getElementById('workspaceComposerLabel')?.textContent?.trim() || '',
         docTopKNumber: document.getElementById('sessionDocTopK')?.value || '',
         docTopKRange: document.getElementById('sessionDocTopKRange')?.value || '',
+        scrollBeforeRerender,
+        scrollAfterRerender,
+        bottomDistanceAfterRerender,
+        citationIds,
+        disabledCitationIds,
         chatControlsToggleVisible: !!document.getElementById('toggleWorkspaceChatControlsBtn') && window.getComputedStyle(document.getElementById('toggleWorkspaceChatControlsBtn')).display !== 'none',
         chatControlCards: document.querySelectorAll('#workspaceChatControlsPanel .workspace-runtime-card').length,
         modeNoticeExists: Boolean(document.getElementById('workspaceModeNotice')),
@@ -147,6 +209,8 @@ function buildCompactExpression() {
         initialExpanded,
         expandedAfterClick,
         bulkComposerLabel: document.getElementById('workspaceComposerLabel')?.textContent?.trim() || '',
+        bulkLayerOptions: Array.from(document.querySelectorAll('#bulkQuerySourceLayer option')).map((el) => el.textContent.trim()),
+        bulkLayerValue: document.getElementById('bulkQuerySourceLayer')?.value || '',
         bulkInitiallyHidden,
         bulkScopeOptions: Array.from(document.querySelectorAll('#bulkQueryScope option')).map((el) => el.textContent.trim()),
         bulkScanOptions: Array.from(document.querySelectorAll('#bulkQueryScanUnit option')).map((el) => el.textContent.trim()),
@@ -184,6 +248,11 @@ async function main() {
     assert(desktop.composerLabel === '질문', 'desktop composer label mismatch');
     assert(desktop.docTopKNumber === '17', `doc top-k number should sync from range, got ${desktop.docTopKNumber}`);
     assert(desktop.docTopKRange === '17', `doc top-k range mismatch ${desktop.docTopKRange}`);
+    assert(Math.abs(desktop.scrollAfterRerender - desktop.scrollBeforeRerender) <= 4, `workspace scroll should stay put when not at bottom (${desktop.scrollBeforeRerender} -> ${desktop.scrollAfterRerender})`);
+    assert(desktop.bottomDistanceAfterRerender <= 4, `workspace scroll should stay at bottom when already pinned, distance=${desktop.bottomDistanceAfterRerender}`);
+    assert(['D1', 'D2', 'D3', 'D4'].every((id) => desktop.citationIds.includes(id)), `grouped citation ids should render as links, got ${desktop.citationIds.join(',')}`);
+    assert(!desktop.citationIds.includes('D99'), 'missing citation id should not render as a link');
+    assert(desktop.disabledCitationIds.length === 0, `citation links should be enabled, disabled=${desktop.disabledCitationIds.join(',')}`);
     assert(desktop.chatControlCards === 2, `chat controls should render 2 main cards, got ${desktop.chatControlCards}`);
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
@@ -204,6 +273,10 @@ async function main() {
     assert(compact.initialExpanded === 'false', 'chat controls toggle aria-expanded should start false');
     assert(compact.expandedAfterClick === true, 'chat controls should expand after clicking toggle');
     assert(compact.bulkComposerLabel === '질의', 'bulk composer label mismatch');
+    assert(compact.bulkLayerValue === 'all', 'bulk source layer should default to all');
+    assert(compact.bulkLayerOptions.includes('Raw + Wiki'), 'bulk source layer should expose combined raw/wiki option');
+    assert(compact.bulkLayerOptions.includes('Raw'), 'bulk source layer should expose raw option');
+    assert(compact.bulkLayerOptions.includes('Wiki'), 'bulk source layer should expose wiki option');
     assert(compact.bulkInitiallyHidden === true, 'bulk controls should start collapsed');
     assert(compact.bulkScopeOptions.includes('선택 문서'), 'bulk scope should use user-facing labels');
     assert(compact.bulkScopeOptions.includes('전체 문서'), 'bulk scope should expose all docs label');

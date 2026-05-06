@@ -12,7 +12,8 @@ const {
   deleteWikiFolder,
   addRawSource,
   getWikiDoc,
-  wikiStats
+  wikiStats,
+  slugify
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
@@ -50,6 +51,8 @@ function main() {
   assert(paths.has('log.md'), 'log seed missing');
   assert(!paths.has('wiki/overview.md'), 'overview seed should be removed');
   assert(paths.has('index.md'), 'index seed missing');
+  assert(slugify('한글 테스트', 'fallback') === '한글-테스트', 'slugify should preserve Hangul syllables');
+  assert(slugify('Café 한글', 'fallback') === 'cafe-한글', 'slugify should preserve Hangul and strip Latin accents');
 
   const page = createWikiDoc(dataRoot, {
     layer: 'wiki',
@@ -66,6 +69,14 @@ function main() {
     tags: ['schema', 'evidence']
   });
   assert(page.path === 'wiki/concepts/evidence.md', 'created wiki page path mismatch');
+
+  const koreanAutoPath = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    title: '한글 자동 경로',
+    bodyMarkdown: '# 한글 자동 경로\n'
+  });
+  assert(koreanAutoPath.path === 'wiki/concepts/한글-자동-경로.md', 'generated wiki path should preserve Hangul title');
 
   const loaded = getWikiDoc(dataRoot, 'wiki/concepts/evidence.md');
   assert(loaded.claims.length === 1, 'claim extraction failed');

@@ -56,6 +56,27 @@ async function main() {
   assert(materialized.document.targetPath === 'wiki/sources/llm-source.md', 'target path mismatch');
   assert(materialized.document.bodyMarkdown.includes('editable Wiki document'), 'materialized body missing');
   assert(!getWikiDoc(dataRoot, materialized.document.targetPath), 'materialize must not save wiki doc automatically');
+
+  const koreanRaw = addRawSource(dataRoot, {
+    title: '한글 원본',
+    path: 'raw/korean-source.md',
+    summary: '한글 경로 재현용 원본.',
+    bodyMarkdown: '# 한글 원본\n\n한글 제목일 때 모델이 unknown 경로를 반환해도 로컬 경로명을 사용해야 합니다.\n'
+  });
+  const koreanMaterialized = await materializeRawSourceWithLlm(dataRoot, {
+    path: koreanRaw.path,
+    fixtureResponse: {
+      path: 'wiki/sources/unknown.md',
+      title: '한글 정리 문서',
+      summary: '한글 제목 기반 경로 확인.',
+      bodyMarkdown: '# 한글 정리 문서\n\n한글 제목 기반 경로를 사용합니다.\n'
+    }
+  });
+  assert(
+    koreanMaterialized.document.targetPath === 'wiki/sources/한글-정리-문서.md',
+    'generic materialize path should be replaced with Hangul title path'
+  );
+
   assert(!tableNames().has('wiki_draft_sets'), 'materialize must not create backend draft table');
   assert(!tableNames().has('wiki_draft_changes'), 'materialize must not create backend draft changes table');
   db.close();

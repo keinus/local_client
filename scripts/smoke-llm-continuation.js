@@ -1,0 +1,401 @@
+/* eslint-disable no-console */
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const { chatJson, runPagedJson, runPagedText } = require('../src/llmClient');
+const { startProviderServer } = require('../src/providerServer');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label || 'operation'} timed out`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function completion(content, finishReason = 'stop') {
+  return {
+    id: `chatcmpl-smoke-${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'smoke-model',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content },
+        finish_reason: finishReason
+      }
+    ]
+  };
+}
+
+function chunk(content = '', finishReason = null) {
+  return `data: ${JSON.stringify({
+    id: `chatcmpl-smoke-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model: 'smoke-model',
+    choices: [
+      {
+        index: 0,
+        delta: content ? { content } : {},
+        finish_reason: finishReason
+      }
+    ]
+  })}\n\n`;
+}
+
+async function startJsonContinuationUpstream() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body = await readJson(req);
+    calls.push(body);
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const lastUser = [...messages].reverse().find((msg) => msg.role === 'user')?.content || '';
+
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    if (String(lastUser).includes('paged-json') && !String(lastUser).includes('Cursor: p2')) {
+      res.end(JSON.stringify(completion(JSON.stringify({ items: ['a'], nextCursor: 'p2', done: false }))));
+      return;
+    }
+    if (String(lastUser).includes('Cursor: p2')) {
+      res.end(JSON.stringify(completion(JSON.stringify({ items: ['b'], nextCursor: '', done: true }))));
+      return;
+    }
+    if (String(lastUser).includes('text-continuation')) {
+      res.end(JSON.stringify(completion('hello ', 'length')));
+      return;
+    }
+    if (String(lastUser).includes('Continue exactly')) {
+      res.end(JSON.stringify(completion('world', 'stop')));
+      return;
+    }
+    if (String(lastUser).includes('previous JSON response')) {
+      res.end(JSON.stringify(completion(JSON.stringify({ value: 'continued' }), 'stop')));
+      return;
+    }
+    res.end(JSON.stringify(completion('{"value":', 'length')));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+async function runLlmClientSuite() {
+  const upstream = await startJsonContinuationUpstream();
+  try {
+    const runtime = {
+      baseUrl: upstream.baseUrl,
+      model: 'smoke-model',
+      timeoutMs: 5000
+    };
+
+    const repaired = await chatJson({
+      runtime,
+      systemPrompt: 'Return JSON.',
+      userPrompt: 'broken-json'
+    });
+    assert(repaired.value === 'continued', 'chatJson should repair truncated JSON through continuation');
+
+    const paged = await runPagedJson({
+      runtime,
+      systemPrompt: 'Return paged JSON.',
+      userPrompt: 'paged-json',
+      continuationUserPrompt: ({ cursor }) => `paged-json\nCursor: ${cursor}`,
+      mergePages: (pages, meta) => ({
+        items: pages.flatMap((page) => page.items || []),
+        continuationCount: meta.continuationCount
+      })
+    });
+    assert(paged.items.join(',') === 'a,b', 'runPagedJson should merge pages');
+    assert(paged.continuationCount === 1, 'runPagedJson continuation count mismatch');
+
+    const text = await runPagedText({
+      runtime,
+      systemPrompt: 'Return text.',
+      userPrompt: 'text-continuation'
+    });
+    assert(text.text === 'hello world', `runPagedText mismatch: ${text.text}`);
+    assert(text.continuationCount === 1, 'runPagedText continuation count mismatch');
+  } finally {
+    upstream.server.close();
+    await once(upstream.server, 'close');
+  }
+}
+
+async function startProviderUpstream() {
+  const calls = { nonStream: 0, stream: 0 };
+  const server = http.createServer(async (req, res) => {
+    const body = await readJson(req);
+    if (body.stream) {
+      calls.stream += 1;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      });
+      if (calls.stream === 1) {
+        res.write(chunk('S1 ', null));
+        res.write(chunk('', 'length'));
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+      res.write(chunk('S2', null));
+      res.write(chunk('', 'stop'));
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    calls.nonStream += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    if (calls.nonStream === 1) {
+      res.end(JSON.stringify(completion('N1 ', 'length')));
+      return;
+    }
+    res.end(JSON.stringify(completion('N2', 'stop')));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+async function readText(resp) {
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    text += decoder.decode(value, { stream: true });
+  }
+  return text + decoder.decode();
+}
+
+async function runProviderSuite() {
+  const upstream = await startProviderUpstream();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-continuation-'));
+  const providerKey = 'provider-smoke-key';
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 5000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'smoke-model'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+
+  try {
+    const nonStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'non stream' }],
+        stream: false,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(nonStreamResp.status === 200, `provider non-stream status ${nonStreamResp.status}`);
+    const nonStreamJson = await nonStreamResp.json();
+    assert(
+      nonStreamJson.choices?.[0]?.message?.content === 'N1 N2',
+      `provider non-stream should combine continuation, got ${JSON.stringify(nonStreamJson.choices?.[0]?.message?.content)} calls=${upstream.calls.nonStream}`
+    );
+    assert(upstream.calls.nonStream === 2, `provider non-stream should call upstream twice, got ${upstream.calls.nonStream}`);
+
+    const streamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'stream' }],
+        stream: true,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(streamResp.status === 200, `provider stream status ${streamResp.status}`);
+    const sse = await readText(streamResp);
+    assert(sse.includes('S1 ') && sse.includes('S2'), 'provider stream should relay both continuation parts');
+    assert((sse.match(/data: \[DONE\]/g) || []).length === 1, 'provider stream should emit one final DONE');
+    assert(upstream.calls.stream === 2, 'provider stream should call upstream twice');
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+async function startCancellationUpstream() {
+  const calls = { nonStream: 0 };
+  const secondStarted = deferred();
+  const secondClosed = deferred();
+  const server = http.createServer(async (req, res) => {
+    await readJson(req);
+    calls.nonStream += 1;
+    if (calls.nonStream === 1) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(completion('C1 ', 'length')));
+      return;
+    }
+
+    secondStarted.resolve(true);
+    const closeSecond = () => secondClosed.resolve(true);
+    req.on('close', closeSecond);
+    res.on('close', closeSecond);
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (!res.destroyed && !res.writableEnded) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(completion('C2', 'stop')));
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    secondStarted: secondStarted.promise,
+    secondClosed: secondClosed.promise,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+async function runProviderCancellationSuite() {
+  const upstream = await startCancellationUpstream();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-continuation-cancel-'));
+  const providerKey = 'provider-smoke-key';
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 5000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'smoke-model'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+  const controller = new AbortController();
+  const request = fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${providerKey}`
+    },
+    signal: controller.signal,
+    body: JSON.stringify({
+      model: 'smoke-model',
+      messages: [{ role: 'user', content: 'cancel continuation' }],
+      stream: false,
+      metadata: { rag: { enabled: false } }
+    })
+  }).catch((err) => err);
+
+  try {
+    await withTimeout(upstream.secondStarted, 2000, 'continuation request start');
+    controller.abort();
+    await withTimeout(upstream.secondClosed, 2000, 'continuation request abort');
+    const result = await request;
+    assert(result?.name === 'AbortError', `provider request should be aborted, got ${result?.name || result?.status}`);
+    assert(upstream.calls.nonStream === 2, `provider cancellation should reach second upstream call, got ${upstream.calls.nonStream}`);
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+async function main() {
+  await runLlmClientSuite();
+  await runProviderSuite();
+  await runProviderCancellationSuite();
+  console.log(JSON.stringify({ ok: true }));
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

@@ -1,4 +1,5 @@
 const { canUseModelRuntime, modelJsonChat } = require('./analysisModel');
+const { runPagedJson } = require('./llmClient');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 
 function compactWhitespace(text) {
@@ -85,7 +86,34 @@ function normalizeModelSynthesis(raw, query, rows, coverage) {
     markdown: answer,
     summary: clipText(raw?.summary || query, 420),
     citations,
+    continuationCount: Number(raw?.continuationCount || raw?.continuation_count || 0),
     coverage
+  };
+}
+
+function mergeSynthesisPages(pages, meta = {}) {
+  const safePages = (Array.isArray(pages) ? pages : []).filter((page) => page && typeof page === 'object');
+  if (!safePages.length) return {};
+  const answerMarkdown = safePages
+    .map((page) => String(page?.answerMarkdown || page?.answer_markdown || page?.markdown || page?.answer || '').trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .replace(/\n{4,}/g, '\n\n\n')
+    .trim();
+  const citations = [...new Set(
+    safePages.flatMap((page) => (
+      Array.isArray(page?.citations)
+        ? page.citations.map((row) => String(row?.id || row?.citation_id || row).trim()).filter(Boolean)
+        : []
+    ))
+  )];
+  const firstSummary = safePages.map((page) => String(page?.summary || '').trim()).find(Boolean);
+  return {
+    ...safePages[safePages.length - 1],
+    summary: firstSummary,
+    answerMarkdown,
+    citations,
+    continuationCount: Number(meta.continuationCount || 0)
   };
 }
 
@@ -93,22 +121,59 @@ async function tryModelSynthesis({ plan, evidenceRows, sourceRows, ragConfig, up
   const runtime = resolveAgenticAnalysisRuntime(ragConfig, upstreamConfig);
   if (!canUseModelRuntime(runtime)) throw new Error('bulk_query_synthesis_model_unavailable');
   const coverage = sourceCoverage(sourceRows, evidenceRows);
-  const raw = await modelJsonChat({
-    runtime,
-    timeoutCode: 'bulk_query_synthesis_timeout',
-    systemPrompt:
-      'You synthesize one Markdown wiki answer page from evidence gathered across a local knowledge base. Return JSON only.',
-    userPrompt: [
+  const systemPrompt =
+    'You synthesize one Markdown wiki answer page from evidence gathered across a local knowledge base. Return JSON only.';
+  const evidenceText = evidencePromptRows(evidenceRows);
+  const userPrompt = [
+    'Return strict JSON only.',
+    'JSON schema: {"summary":"...","answerMarkdown":"## Answer\\n...\\n\\n## Evidence\\n- [D1] ...","citations":["D1"],"done":true,"nextCursor":""}',
+    'If the answer is too long for one response, return a complete next part in answerMarkdown, set done=false, and set nextCursor to a short cursor.',
+    'Write one cohesive Markdown answer, not a table/list extraction artifact.',
+    'Use citation IDs like [D1] where claims depend on evidence.',
+    `Question: ${String(plan?.query || '')}`,
+    `Coverage: sources=${coverage.used}/${coverage.total}, evidence=${evidenceRows.length}`,
+    'Evidence:',
+    evidenceText
+  ].join('\n');
+  const continuationUserPrompt = ({ cursor, pages }) => {
+    const previousTail = pages
+      .map((page) => String(page?.answerMarkdown || page?.answer_markdown || page?.markdown || page?.answer || '').trim())
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(-1600);
+    return [
       'Return strict JSON only.',
-      'JSON schema: {"summary":"...","answerMarkdown":"## Answer\\n...\\n\\n## Evidence\\n- [D1] ...","citations":["D1"]}',
-      'Write one cohesive Markdown answer, not a table/list extraction artifact.',
-      'Use citation IDs like [D1] where claims depend on evidence.',
+      'Continue the same Markdown wiki answer from the previous part.',
+      'Do not repeat previous Markdown.',
+      'JSON schema: {"summary":"...","answerMarkdown":"next markdown part only","citations":["D1"],"done":true,"nextCursor":""}',
+      `Cursor: ${cursor || pages.length + 1}`,
+      `Previous tail:\n${previousTail}`,
       `Question: ${String(plan?.query || '')}`,
-      `Coverage: sources=${coverage.used}/${coverage.total}, evidence=${evidenceRows.length}`,
       'Evidence:',
-      evidencePromptRows(evidenceRows)
-    ].join('\n')
-  });
+      evidenceText
+    ].join('\n');
+  };
+
+  let raw;
+  try {
+    raw = await runPagedJson({
+      runtime,
+      timeoutCode: 'bulk_query_synthesis_timeout',
+      systemPrompt,
+      userPrompt,
+      continuationUserPrompt,
+      maxPages: 4,
+      maxContinuations: 1,
+      mergePages: mergeSynthesisPages
+    });
+  } catch {
+    raw = await modelJsonChat({
+      runtime,
+      timeoutCode: 'bulk_query_synthesis_timeout',
+      systemPrompt,
+      userPrompt
+    });
+  }
   return normalizeModelSynthesis(raw, String(plan?.query || ''), evidenceRows, coverage);
 }
 
@@ -197,6 +262,7 @@ async function synthesizeBulkQueryAnswer({ plan, evidenceRows, sourceRows, ragCo
     evidence_count: normalizedRows.length,
     summary: String(synthesized.summary || '').trim(),
     citations: Array.isArray(synthesized.citations) ? synthesized.citations : [],
+    continuation_count: Number(synthesized.continuationCount || 0),
     coverage: synthesized.coverage || sourceCoverage(sourceRows, normalizedRows),
     evidence_rows: normalizedRows
   };

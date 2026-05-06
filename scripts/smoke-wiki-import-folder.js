@@ -14,12 +14,46 @@ function writeText(filePath, text) {
   fs.writeFileSync(filePath, text, 'utf8');
 }
 
+function assertThrows(fn, code, message) {
+  try {
+    fn();
+  } catch (err) {
+    const errCode = String(err?.code || '');
+    const errMessage = String(err?.message || '');
+    assert(errCode === code || errMessage.includes(code), `${message}: expected ${code}, got ${errCode || errMessage}`);
+    return err;
+  }
+  throw new Error(`${message}: expected ${code}`);
+}
+
 function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-import');
   const sourceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-folder-'));
   const baseName = path.basename(sourceRoot);
   const baseWikiPath = `wiki/${baseName}`;
   initWiki(dataRoot);
+
+  const missingRoot = path.join(sourceRoot, 'missing-folder');
+  assertThrows(() => importMarkdownFolder(dataRoot, {
+    folderPath: missingRoot,
+    targetMode: 'folder_name',
+    conflictPolicy: 'skip'
+  }), 'markdown_import_folder_not_found', 'missing folder should fail clearly');
+
+  const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-empty-folder-'));
+  assertThrows(() => importMarkdownFolder(dataRoot, {
+    folderPath: emptyRoot,
+    targetMode: 'folder_name',
+    conflictPolicy: 'skip'
+  }), 'markdown_import_no_markdown_files', 'folder without markdown files should fail clearly');
+
+  const filePath = path.join(emptyRoot, 'not-a-folder.md');
+  writeText(filePath, '# Not a folder');
+  assertThrows(() => importMarkdownFolder(dataRoot, {
+    folderPath: filePath,
+    targetMode: 'folder_name',
+    conflictPolicy: 'skip'
+  }), 'markdown_import_not_directory', 'file path should not be accepted as a folder');
 
   writeText(path.join(sourceRoot, 'intro.md'), [
     '---',

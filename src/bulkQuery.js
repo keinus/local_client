@@ -1,4 +1,4 @@
-const { listWikiKbSources } = require('./wikiKbSources');
+const { listWikiKbSources, normalizeSourceLayer } = require('./wikiKbSources');
 const { buildBulkQueryPlan } = require('./bulkQueryPlanner');
 const { buildBulkQueryOutline } = require('./bulkQueryOutline');
 const { retrieveBulkUnits } = require('./bulkQueryRetriever');
@@ -64,7 +64,7 @@ async function runBulkQueryResult({
   const createdAt = new Date().toISOString();
   const normalizedKbId = String(kbId || 'wiki').trim() || 'wiki';
   const normalizedScope = String(scope || 'selected_sources').trim() || 'selected_sources';
-  const normalizedSourceLayer = String(sourceLayer || 'raw').trim() || 'raw';
+  const normalizedSourceLayer = normalizeSourceLayer(sourceLayer, 'raw');
 
   if (shouldStop(shouldCancel)) throw jobCanceled();
   onStatus({
@@ -274,7 +274,8 @@ async function runBulkQueryResult({
       evidence_count: evidenceRows.length,
       accepted_rows: evidenceRows.length,
       output_chars: String(formatted.markdown || '').length,
-      coverage_sources: Number(formatted.coverage?.used || 0)
+      coverage_sources: Number(formatted.coverage?.used || 0),
+      continuation_count: Number(formatted.continuation_count || 0)
     },
     rows: evidenceRows,
     evidence_rows: evidenceRows,
@@ -303,6 +304,7 @@ async function runBulkQueryResult({
       makeTrace(jobId, saveMode === 'derived_doc' ? 'writing' : 'formatting', 'result_written', {
         evidence_count: evidenceRows.length,
         accepted_rows: evidenceRows.length,
+        continuation_count: Number(formatted.continuation_count || 0),
         saved_result_uri: result.saved_result_uri
       })
     );

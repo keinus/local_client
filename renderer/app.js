@@ -43,6 +43,7 @@ const CHAT_HISTORY_COMPACTION = Object.freeze({
 
 const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
 const BYTES_PER_MB = 1024 * 1024;
+const MAX_CONTEXT_BUDGET_CHARS = 1000000;
 const SESSION_PRESET_LABELS = Object.freeze({
   balanced: 'Balanced',
   deep: 'Deep Wiki',
@@ -57,6 +58,11 @@ const BULK_SCOPE_META = Object.freeze({
     label: '전체 문서',
     detail: '문서 전체를 순차 스캔해 폭넓게 정리합니다.'
   }
+});
+const BULK_SOURCE_LAYER_META = Object.freeze({
+  all: { label: 'Raw + Wiki', detail: '원본과 Wiki 문서를 함께 읽습니다.' },
+  raw: { label: 'Raw', detail: '원본 문서만 읽습니다.' },
+  wiki: { label: 'Wiki', detail: '정리된 Wiki 문서만 읽습니다.' }
 });
 const state = {
   view: 'workspace',
@@ -120,6 +126,7 @@ const state = {
   wikiMaterializingPath: '',
   wikiMaterializedDocs: {},
   wikiCreateDraft: null,
+  wikiFolderDraft: null,
   wikiRawTitle: '',
   wikiRawTags: '',
   wikiRawSummary: '',
@@ -130,6 +137,7 @@ const state = {
   wikiImportConflictPolicy: 'skip',
   wikiImportJobId: '',
   lastAppliedWikiImportJobId: '',
+  lastNotifiedWikiImportJobId: '',
   analysisResults: [],
   activeAnalysisJobId: '',
   activeAnalysisResult: null,
@@ -137,6 +145,7 @@ const state = {
   bulkQueryText: '국가연구개발혁신법의 핵심 내용을 근거와 함께 답변 문서로 만들어줘',
   bulkQueryScanUnit: 'auto',
   bulkQueryScope: 'selected_sources',
+  bulkQuerySourceLayer: 'all',
   bulkQuerySourceSearch: '',
   bulkRunQuery: '',
   bulkQuerySourceTypeFilter: 'all',
@@ -229,6 +238,11 @@ function formatNumber(value) {
 function formatCharsCompact(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return '-';
+  if (num >= 1000000) {
+    const scaled = num / 1000000;
+    const digits = scaled >= 10 ? 0 : 1;
+    return `${scaled.toFixed(digits)}M chars`;
+  }
   if (num >= 1000) {
     const scaled = num / 1000;
     const digits = scaled >= 10 ? 0 : 1;
@@ -441,12 +455,44 @@ function scrollScrollableToBottom(el, options = {}) {
   }
 }
 
+function scrollDistanceFromBottom(el) {
+  if (!el) return 0;
+  return Math.max(0, Number(el.scrollHeight || 0) - Number(el.scrollTop || 0) - Number(el.clientHeight || 0));
+}
+
+function shouldKeepScrollAtBottom(el, threshold = 8) {
+  if (!el) return false;
+  return scrollDistanceFromBottom(el) <= Math.max(0, Number(threshold || 0));
+}
+
+function restoreScrollablePosition(el, scrollTop) {
+  if (!el) return;
+  const maxTop = Math.max(0, Number(el.scrollHeight || 0) - Number(el.clientHeight || 0));
+  el.scrollTop = Math.max(0, Math.min(Number(scrollTop || 0), maxTop));
+}
+
+function afterConversationRender(callback) {
+  window.requestAnimationFrame(() => {
+    callback();
+    window.requestAnimationFrame(callback);
+  });
+}
+
 function bulkOptionMeta(map, value, fallbackLabel = '-') {
   return map[String(value || '').trim()] || { label: fallbackLabel, detail: '' };
 }
 
 function bulkScopeMeta(value) {
   return bulkOptionMeta(BULK_SCOPE_META, value, String(value || 'selected_sources'));
+}
+
+function normalizeBulkQuerySourceLayer(value) {
+  const layer = String(value || '').trim();
+  return Object.prototype.hasOwnProperty.call(BULK_SOURCE_LAYER_META, layer) ? layer : 'all';
+}
+
+function bulkSourceLayerMeta(value) {
+  return bulkOptionMeta(BULK_SOURCE_LAYER_META, normalizeBulkQuerySourceLayer(value), 'Raw + Wiki');
 }
 
 function syncWorkspaceRangePair(numberId, rangeId, options = {}) {
@@ -739,6 +785,7 @@ function buildBulkQueryConversationMessages() {
   if (result && (!selectedRunId || selectedRunId === String(result.job_id || '').trim())) {
     const query = String(result.query || '').trim() || String(state.bulkQueryText || '').trim() || 'KB 생성';
     const headerBits = [
+      `${bulkSourceLayerMeta(result.source_layer).label}`,
       `${bulkScopeMeta(result.scope).label}`,
       `문서 ${formatNumber(result?.stats?.source_count || result?.source_uris?.length || 0)}개`,
       `단위 ${formatNumber(result?.stats?.unit_count || 0)}개`,
@@ -775,12 +822,13 @@ function buildBulkQueryConversationMessages() {
   return [];
 }
 
-function renderBulkQueryConversation() {
+function renderBulkQueryConversation(options = {}) {
   const box = document.getElementById('chatMessages');
   const label = document.getElementById('conversationThreadLabel');
   const statusStrip = document.getElementById('conversationStatusStrip');
   const textEl = workspacePromptElement();
   const scopeEl = document.getElementById('bulkQueryScope');
+  const layerEl = document.getElementById('bulkQuerySourceLayer');
   const metaEl = document.getElementById('workspaceComposerMeta');
   const sessionMetaEl = document.getElementById('workspaceBulkControlsNotice');
   const clearBtn = document.getElementById('clearChatPromptBtn');
@@ -801,6 +849,10 @@ function renderBulkQueryConversation() {
   const activeResultJobId = String(bulkResult?.job_id || '').trim();
   const busy = Boolean(bulkJob);
   const composerLabel = document.getElementById('workspaceComposerLabel');
+  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
+  const forceScrollToBottom = Boolean(options.forceScrollToBottom);
+  const shouldStickToBottom = shouldKeepScrollAtBottom(box);
+  const previousScrollTop = Number(box.scrollTop || 0);
 
   if (label) {
     if (bulkJob) {
@@ -809,13 +861,14 @@ function renderBulkQueryConversation() {
       label.textContent = `${safeDateLabel(bulkResult.completed_at)} · 근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개 · ${String(bulkResult.query || '').trim() || 'KB 생성'}`;
     } else {
       label.textContent = currentBulkQueryScopeUsesSelection()
-        ? `선택 문서 ${formatNumber(selectedCount)}개를 기준으로 질의를 실행합니다.`
-        : `전체 문서 ${formatNumber(allDocCount)}개를 순차 스캔합니다.`;
+        ? `${sourceLayerLabel} 선택 문서 ${formatNumber(selectedCount)}개를 기준으로 질의를 실행합니다.`
+        : `${sourceLayerLabel} 전체 문서 ${formatNumber(allDocCount)}개를 순차 스캔합니다.`;
     }
   }
 
   if (statusStrip) {
     statusStrip.innerHTML = [
+      stagePillHtml('대상', sourceLayerLabel, 'good'),
       stagePillHtml('범위', currentBulkQueryScopeUsesSelection() ? `${formatNumber(selectedCount)}개 문서` : `${formatNumber(allDocCount)}개 문서`, currentBulkQueryScopeUsesSelection() && !selectedCount ? 'warning' : 'good'),
       stagePillHtml('결과', '단일 Wiki 문서', ''),
       stagePillHtml(
@@ -838,6 +891,10 @@ function renderBulkQueryConversation() {
     scopeEl.value = String(state.bulkQueryScope || 'selected_sources');
     scopeEl.disabled = busy;
   }
+  if (layerEl) {
+    layerEl.value = normalizeBulkQuerySourceLayer(state.bulkQuerySourceLayer);
+    layerEl.disabled = busy;
+  }
   if (metaEl) {
     metaEl.textContent = bulkJob
       ? `${formatJobProgress(bulkJob.progress) || summarizeJobStats(bulkJob.stats) || '문서를 읽고 근거를 모으는 중입니다.'}`
@@ -847,8 +904,8 @@ function renderBulkQueryConversation() {
   }
   if (sessionMetaEl) {
     sessionMetaEl.textContent = currentBulkQueryScopeUsesSelection()
-      ? `선택 문서 ${formatNumber(selectedCount)}개 · 최근 실행 ${formatNumber((state.bulkQueryResults || []).length)}건`
-      : `전체 문서 ${formatNumber(allDocCount)}개 · 최근 실행 ${formatNumber((state.bulkQueryResults || []).length)}건`;
+      ? `${sourceLayerLabel} · 선택 문서 ${formatNumber(selectedCount)}개 · 최근 실행 ${formatNumber((state.bulkQueryResults || []).length)}건`
+      : `${sourceLayerLabel} · 전체 문서 ${formatNumber(allDocCount)}개 · 최근 실행 ${formatNumber((state.bulkQueryResults || []).length)}건`;
   }
   if (clearBtn) clearBtn.disabled = busy;
   if (runBtn) runBtn.disabled = busy;
@@ -903,8 +960,12 @@ function renderBulkQueryConversation() {
       .join('');
   }
 
-  window.requestAnimationFrame(() => {
-    scrollScrollableToBottom(box, { smooth: !busy });
+  afterConversationRender(() => {
+    if (forceScrollToBottom || shouldStickToBottom) {
+      scrollScrollableToBottom(box);
+    } else {
+      restoreScrollablePosition(box, previousScrollTop);
+    }
   });
 }
 
@@ -1051,9 +1112,11 @@ function renderStatusSummary() {
   const activeJobs = activeJobCount();
   const chatStatus = currentChatStatusLabel();
   const chatTone = chatStatusTone();
+  const bulkSourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
   const statusPills = bulkMode
     ? [
         workspaceStatusPillHtml('현재 상태', bulkStatus, bulkTone),
+        workspaceStatusPillHtml('대상', bulkSourceLayerLabel, 'good'),
         workspaceStatusPillHtml('범위', currentBulkQueryScopeUsesSelection() ? '선택 문서' : '전체 문서', currentBulkQueryScopeUsesSelection() ? 'good' : 'muted'),
         workspaceStatusPillHtml('결과', '단일 Wiki 문서', ''),
         workspaceStatusPillHtml('저장', '자동 저장', '')
@@ -1639,25 +1702,30 @@ function buildBulkQueryCitationMap(result) {
 function buildMarkdownCitationMap(markdown) {
   const out = {};
   String(markdown || '').split(/\r?\n/).forEach((line) => {
-    const citationMatch = line.match(/\[(D\d{1,4})\]/i);
+    const citationIds = [...new Set(
+      [...String(line || '').matchAll(/\bD\d{1,4}\b/gi)]
+        .map((match) => normalizeRagCitationId(match[0]))
+        .filter(Boolean)
+    )];
     const wikiMatch = line.match(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/);
-    if (!citationMatch || !wikiMatch) return;
-    const citationId = normalizeRagCitationId(citationMatch[1]);
+    if (!citationIds.length || !wikiMatch) return;
     const wikiPath = String(wikiMatch[1] || '').trim();
-    if (!citationId || !wikiPath) return;
+    if (!wikiPath) return;
     const lineMatch = line.match(/\bL(\d+)-(\d+)\b/i);
-    out[citationId] = {
-      citation_id: citationId,
-      source_uri: `wiki:${wikiPath}`,
-      title: String(wikiMatch[2] || wikiPath).trim(),
-      section_path: '',
-      matched_child_id: '',
-      start_line: lineMatch ? Number(lineMatch[1] || 0) : 0,
-      end_line: lineMatch ? Number(lineMatch[2] || 0) : 0,
-      pack: 'kb-generation',
-      score: 0,
-      wiki_path: wikiPath
-    };
+    citationIds.forEach((citationId) => {
+      out[citationId] = {
+        citation_id: citationId,
+        source_uri: `wiki:${wikiPath}`,
+        title: String(wikiMatch[2] || wikiPath).trim(),
+        section_path: '',
+        matched_child_id: '',
+        start_line: lineMatch ? Number(lineMatch[1] || 0) : 0,
+        end_line: lineMatch ? Number(lineMatch[2] || 0) : 0,
+        pack: 'kb-generation',
+        score: 0,
+        wiki_path: wikiPath
+      };
+    });
   });
   return out;
 }
@@ -1666,6 +1734,8 @@ function docSourceTypeLabel(type) {
   if (type === 'paste') return '직접 입력';
   if (type === 'file') return '파일';
   if (type === 'url') return 'URL';
+  if (type === 'raw_source') return 'Raw';
+  if (type === 'wiki_page') return 'Wiki';
   return type || '문서';
 }
 
@@ -1908,6 +1978,10 @@ function wikiImportJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_import');
 }
 
+function latestWikiImportJob() {
+  return wikiImportJobs()[0] || null;
+}
+
 function activeWikiImportJob() {
   const rows = wikiImportJobs();
   const preferredId = String(state.wikiImportJobId || '').trim();
@@ -1922,6 +1996,10 @@ function activeWikiImportJob() {
 
 function latestCompletedWikiImportJob() {
   return wikiImportJobs().find((job) => String(job.status || '') === 'completed') || null;
+}
+
+function currentWikiImportPanelJob() {
+  return activeWikiImportJob() || latestWikiImportJob();
 }
 
 function formatPercent(value) {
@@ -1943,6 +2021,125 @@ function formatJobProgress(progress) {
     return `${formatNumber(current)} ${unit}`;
   }
   return '';
+}
+
+function parseWikiImportError(value) {
+  let message = String(value?.message || value || '').trim();
+  const explicitCode = String(value?.code || '').trim();
+  if (!message) return { code: '', detail: '' };
+  message = message.replace(/^Error:\s*/i, '');
+  for (const prefix of ['wiki_import_worker_failed:', 'wiki_import_worker_error:']) {
+    if (message.startsWith(prefix)) {
+      message = message.slice(prefix.length);
+    }
+  }
+  const codes = [
+    'markdown_import_folder_required',
+    'markdown_import_invalid_folder_path',
+    'markdown_import_folder_not_found',
+    'markdown_import_not_directory',
+    'markdown_import_folder_unreadable',
+    'markdown_import_folder_stat_failed',
+    'markdown_import_no_markdown_files',
+    'target_path_required',
+    'invalid_wiki_folder_path',
+    'invalid_wiki_path',
+    'invalid_markdown_import_target_mode',
+    'invalid_markdown_import_conflict_policy',
+    'job_canceled'
+  ];
+  if (codes.includes(explicitCode)) {
+    return { code: explicitCode, detail: message === explicitCode ? '' : message };
+  }
+  for (const code of codes) {
+    if (message === code) return { code, detail: '' };
+    if (message.startsWith(`${code}:`)) {
+      let detail = message.slice(code.length + 1);
+      while (detail.startsWith(`${code}:`)) {
+        detail = detail.slice(code.length + 1);
+      }
+      return { code, detail };
+    }
+  }
+  return { code: '', detail: message };
+}
+
+function wikiImportErrorMessage(value) {
+  const parsed = parseWikiImportError(value);
+  const detail = String(parsed.detail || '').trim();
+  if (parsed.code === 'markdown_import_folder_required') return 'Markdown 폴더를 입력하거나 선택하세요.';
+  if (parsed.code === 'markdown_import_invalid_folder_path') return `Markdown 폴더 경로가 올바르지 않습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'markdown_import_folder_not_found') return `Markdown 폴더를 찾을 수 없습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'markdown_import_not_directory') return `Markdown 폴더가 아닙니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'markdown_import_folder_unreadable') return `Markdown 폴더를 읽을 수 없습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'markdown_import_folder_stat_failed') return `Markdown 폴더 정보를 확인하지 못했습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'markdown_import_no_markdown_files') return `Markdown 파일(.md)이 없습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'target_path_required') return '대상 Wiki path를 입력하세요.';
+  if (parsed.code === 'invalid_wiki_folder_path' || parsed.code === 'invalid_wiki_path') {
+    return `대상 Wiki path가 올바르지 않습니다. wiki/... 형식의 폴더 경로를 입력하세요${detail ? `: ${detail}` : ''}`;
+  }
+  if (parsed.code === 'invalid_markdown_import_target_mode') return 'Markdown 가져오기 대상 설정이 올바르지 않습니다.';
+  if (parsed.code === 'invalid_markdown_import_conflict_policy') return 'Markdown 가져오기 충돌 처리 설정이 올바르지 않습니다.';
+  if (parsed.code === 'job_canceled') return 'Markdown 가져오기를 취소했습니다.';
+  return detail || parsed.code || '알 수 없는 오류가 발생했습니다.';
+}
+
+function wikiImportStatusLabel(job) {
+  const status = String(job?.status || '').trim();
+  const phase = String(job?.phase || '').trim();
+  const labels = {
+    queued: '대기 중',
+    scanning: 'Markdown 파일 확인 중',
+    importing: '가져오는 중',
+    completed: '완료',
+    failed: '실패',
+    canceled: '취소됨'
+  };
+  return labels[phase] || labels[status] || phase || status || '대기 중';
+}
+
+function formatWikiImportProgress(job) {
+  if (!job) return '';
+  const status = String(job.status || '').trim();
+  const phase = String(job.phase || '').trim();
+  const progress = job.progress && typeof job.progress === 'object' ? job.progress : {};
+  const stats = job.stats && typeof job.stats === 'object' ? job.stats : {};
+  const current = Number(progress.current || 0);
+  const total = Number(progress.total || stats.scanned || 0);
+  if (total > 0) {
+    const safeCurrent = Math.min(Math.max(0, current), total);
+    const percent = Math.min(100, Math.max(0, Math.round((safeCurrent / total) * 100)));
+    return `진행 ${formatNumber(safeCurrent)} / ${formatNumber(total)}개 파일 · ${percent}%`;
+  }
+  if (current > 0) return `진행 ${formatNumber(current)}개 파일`;
+  if (phase === 'scanning') return 'Markdown 파일을 찾는 중입니다.';
+  if (status === 'completed') return '완료';
+  if (status === 'failed') return '오류로 중단되었습니다.';
+  if (status === 'canceled') return '취소되었습니다.';
+  return '';
+}
+
+function summarizeWikiImportStats(stats) {
+  if (!stats || typeof stats !== 'object') return '';
+  const order = [
+    ['scanned', '스캔'],
+    ['imported', '가져옴'],
+    ['created', '생성'],
+    ['updated', '갱신'],
+    ['skipped', '건너뜀'],
+    ['renamed', '이름변경']
+  ];
+  return order
+    .filter(([key]) => Number.isFinite(Number(stats[key])))
+    .map(([key, label]) => `${label} ${formatNumber(stats[key])}`)
+    .join(' · ');
+}
+
+function wikiImportCompletionMessage(job) {
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const stats = result?.stats || job?.stats || null;
+  const statsText = summarizeWikiImportStats(stats);
+  return `Markdown 가져오기를 완료했습니다.${statsText ? ` ${statsText}` : ' 정상 종료되었습니다.'}`;
 }
 
 function sleep(ms) {
@@ -2375,13 +2572,13 @@ function renderAdminUi() {
   const docTopK = syncAdminRangePair('adminDocTopKDefault', 'adminDocTopKDefaultRange', { min: 1, max: 20, fallback: 8 });
   const totalChars = syncAdminRangePair('adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange', {
     min: 4000,
-    max: 48000,
+    max: MAX_CONTEXT_BUDGET_CHARS,
     step: 1000,
     fallback: 24000
   });
   const docChars = syncAdminRangePair('adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange', {
     min: 2000,
-    max: 32000,
+    max: MAX_CONTEXT_BUDGET_CHARS,
     step: 1000,
     fallback: 14000
   });
@@ -2776,6 +2973,14 @@ function renderViews() {
               <section class="workspace-runtime-card workspace-runtime-bulk-form-card">
                 <div class="field-grid two">
                   <label class="field compact-field">
+                    <span>대상 레이어</span>
+                    <select id="bulkQuerySourceLayer">
+                      <option value="all">Raw + Wiki</option>
+                      <option value="raw">Raw</option>
+                      <option value="wiki">Wiki</option>
+                    </select>
+                  </label>
+                  <label class="field compact-field">
                     <span>실행 범위</span>
                     <select id="bulkQueryScope">
                       <option value="selected_sources">선택 문서</option>
@@ -2960,16 +3165,16 @@ function renderViews() {
             <label class="field admin-range-field">
               <span>총 컨텍스트</span>
               <div class="admin-range-control">
-                <input id="adminContextMaxCharsTotal" type="number" min="4000" step="1000" value="24000" />
-                <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="48000" step="1000" value="24000" />
+                <input id="adminContextMaxCharsTotal" type="number" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="24000" />
+                <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="24000" />
               </div>
               <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
             </label>
             <label class="field admin-range-field">
               <span>Wiki 컨텍스트</span>
               <div class="admin-range-control">
-                <input id="adminContextDocsMaxChars" type="number" min="2000" step="1000" value="14000" />
-                <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="32000" step="1000" value="14000" />
+                <input id="adminContextDocsMaxChars" type="number" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="14000" />
+                <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="14000" />
               </div>
               <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
             </label>
@@ -3348,7 +3553,8 @@ function renderMessages(options = {}) {
 
   const forceScrollToBottom = Boolean(options.forceScrollToBottom);
   const combined = [...state.messages, ...state.pendingMessages];
-  const shouldStickToBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const shouldStickToBottom = shouldKeepScrollAtBottom(box);
+  const previousScrollTop = Number(box.scrollTop || 0);
 
   if (!combined.length) {
     box.innerHTML = emptyConversationHtml();
@@ -3385,9 +3591,11 @@ function renderMessages(options = {}) {
       .join('');
   }
 
-  window.requestAnimationFrame(() => {
-    if (forceScrollToBottom || shouldStickToBottom || combined.length <= 1 || state.sending || state.activeStreamRequestId) {
-      scrollScrollableToBottom(box, { smooth: !forceScrollToBottom && !state.sending && !state.activeStreamRequestId });
+  afterConversationRender(() => {
+    if (forceScrollToBottom || shouldStickToBottom) {
+      scrollScrollableToBottom(box);
+    } else {
+      restoreScrollablePosition(box, previousScrollTop);
     }
   });
 }
@@ -3528,12 +3736,13 @@ function renderBulkQuerySummary() {
   const bulkResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults.length : 0;
   const latestBulkAt = state.bulkQueryResults?.[0]?.completed_at || '';
   const activeResult = state.activeBulkQueryResult;
+  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
 
   el.innerHTML = [
     metricCardHtml(
       '실행 범위',
       currentBulkQueryScopeUsesSelection() ? `${formatNumber(selectedDocs)}개` : `${formatNumber(totalDocs)}개`,
-      currentBulkQueryScopeUsesSelection() ? '선택 문서만 순차 스캔' : '전체 문서를 순차 스캔',
+      currentBulkQueryScopeUsesSelection() ? `${sourceLayerLabel} 선택 문서만 순차 스캔` : `${sourceLayerLabel} 전체 문서를 순차 스캔`,
       currentBulkQueryScopeUsesSelection() && selectedDocs === 0 ? 'warning' : ''
     ),
     metricCardHtml(
@@ -3641,7 +3850,7 @@ function renderWorkspaceModeUi() {
 function renderWorkspaceConversation(options = {}) {
   renderWorkspaceModeUi();
   if (currentWorkspaceMode() === 'bulk') {
-    renderBulkQueryConversation();
+    renderBulkQueryConversation(options);
     return;
   }
   renderMessages(options);
@@ -3821,11 +4030,12 @@ function renderBulkQuerySelectionPanel() {
   const usingSelection = currentBulkQueryScopeUsesSelection();
   const busy = Boolean(activeBulkQueryJob());
   const disabledAttr = busy ? 'disabled' : '';
+  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
   const stateTitle = usingSelection
     ? selectedCount
-      ? `${formatNumber(selectedCount)}개 문서가 이 질의에 포함됩니다.`
-      : '이 질의에 포함될 문서를 먼저 선택하세요.'
-    : `현재는 전체 ${formatNumber(allDocCount)}개 문서를 사용합니다.`;
+      ? `${sourceLayerLabel} ${formatNumber(selectedCount)}개 문서가 이 질의에 포함됩니다.`
+      : `이 질의에 포함될 ${sourceLayerLabel} 문서를 먼저 선택하세요.`
+    : `현재는 ${sourceLayerLabel} 전체 ${formatNumber(allDocCount)}개 문서를 사용합니다.`;
   const stateCopy = usingSelection
     ? '선택한 문서는 현재 순서 그대로 읽습니다. 필요한 경우 아래 목록을 드래그해서 읽는 순서를 바꿀 수 있습니다.'
     : selectedCount
@@ -3875,6 +4085,7 @@ function renderBulkQueryPickerModal() {
   const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
   const typeOptions = bulkQuerySourceTypeOptions();
   const tagOptions = bulkQueryTagOptions();
+  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
 
   host.innerHTML = `
     <div class="knowledge-modal-backdrop" data-bulk-picker-close="backdrop">
@@ -3946,7 +4157,7 @@ function renderBulkQueryPickerModal() {
             <div>
               <span class="workspace-runtime-label">선택 가능한 문서</span>
               <h3>문서 목록</h3>
-              <p class="panel-copy">${esc(`검색 결과 ${formatNumber(docs.length)}개 · 전체 ${formatNumber(allDocCount)}개`)}</p>
+              <p class="panel-copy">${esc(`${sourceLayerLabel} · 검색 결과 ${formatNumber(docs.length)}개 · 전체 ${formatNumber(allDocCount)}개`)}</p>
             </div>
           </div>
           <div class="knowledge-record-list bulk-picker-record-list">
@@ -4004,12 +4215,13 @@ function renderBulkQueryStageSummaryFromState() {
   const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
   const bulkResult = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
   const recentResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults : [];
+  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
 
   renderBulkQueryStageSummary({
     tabLabel: 'KB 생성',
     selectionLabel: currentBulkQueryScopeUsesSelection()
-      ? `${formatNumber(selectionCount)}개 선택`
-      : `전체 ${formatNumber(allDocCount)}개`,
+      ? `${sourceLayerLabel} ${formatNumber(selectionCount)}개 선택`
+      : `${sourceLayerLabel} 전체 ${formatNumber(allDocCount)}개`,
     hasSelection: state.bulkQueryScope === 'all_sources' ? allDocCount > 0 : selectionCount > 0,
     resultLabel: bulkResult ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개` : `최근 실행 ${formatNumber(recentResults.length)}건`,
     jobLabel: formatNumber(activeJobCount()),
@@ -4057,15 +4269,27 @@ function wikiDocToBulkSource(row) {
   };
 }
 
-function wikiRawSourcesForBulk() {
+function wikiSourcesForBulk(layerValue = state.bulkQuerySourceLayer) {
+  const sourceLayer = normalizeBulkQuerySourceLayer(layerValue);
   return wikiDocs()
-    .filter((row) => String(row?.layer || '') === 'raw' && String(row?.status || 'active') === 'active')
+    .filter((row) => {
+      const layer = String(row?.layer || '').trim();
+      return (sourceLayer === 'all' ? layer === 'raw' || layer === 'wiki' : layer === sourceLayer) &&
+        String(row?.status || 'active') === 'active' &&
+        (layer === 'raw' || (!isGeneratedWikiPath(row?.path) && !isAdminWikiSystemPath(row?.path)));
+    })
     .map(wikiDocToBulkSource)
     .filter((row) => row.source_uri && row.content)
     .sort((a, b) => (
       String(a.title || '').localeCompare(String(b.title || ''), 'ko') ||
       String(a.source_uri || '').localeCompare(String(b.source_uri || ''), 'ko')
     ));
+}
+
+function syncBulkQueryDocSources() {
+  state.bulkQuerySourceLayer = normalizeBulkQuerySourceLayer(state.bulkQuerySourceLayer);
+  state.docSources = wikiSourcesForBulk(state.bulkQuerySourceLayer);
+  reconcileBulkQuerySelection();
 }
 
 function wikiTabCount(tabId) {
@@ -4616,6 +4840,98 @@ function wikiDocFolderPath(doc) {
 function wikiDocFileName(doc) {
   const parts = String(doc?.path || '').split('/').filter(Boolean);
   return parts[parts.length - 1] || `${slugifyClient(doc?.title || 'page')}.md`;
+}
+
+function openWikiFolderDraft(mode, options = {}) {
+  const layer = String(options.layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
+  const pathValue = String(options.path || '').trim();
+  const parentPath = String(options.parentPath || '').trim() || layer;
+  state.wikiFolderDraft = {
+    mode: mode === 'rename' ? 'rename' : 'create',
+    layer,
+    parentPath,
+    path: pathValue,
+    name: String(options.name || '').trim()
+  };
+}
+
+function activeWikiFolderDraft(layer) {
+  const draft = state.wikiFolderDraft && typeof state.wikiFolderDraft === 'object' ? state.wikiFolderDraft : null;
+  if (!draft) return null;
+  const layerValue = String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
+  return draft.layer === layerValue ? draft : null;
+}
+
+function wikiFolderDraftTargetPath(draft) {
+  if (!draft) return '';
+  const slug = slugifyClient(draft.name || 'folder', 'folder');
+  const parent = String(draft.parentPath || draft.layer || 'wiki').replace(/\/+$/g, '') || draft.layer || 'wiki';
+  return `${parent}/${slug}`;
+}
+
+function focusInputById(id, options = {}) {
+  const input = document.getElementById(id);
+  if (!input || typeof input.focus !== 'function') return;
+  try {
+    input.focus({ preventScroll: true });
+  } catch {
+    input.focus();
+  }
+  if (typeof input.setSelectionRange === 'function') {
+    const fallback = String(input.value || '').length;
+    const start = Number.isFinite(Number(options.start)) ? Number(options.start) : fallback;
+    const end = Number.isFinite(Number(options.end)) ? Number(options.end) : start;
+    input.setSelectionRange(Math.max(0, start), Math.max(0, end));
+  }
+}
+
+function restoreInputFocusAfterRender(id, options = {}) {
+  window.requestAnimationFrame(() => {
+    focusInputById(id, options);
+    window.requestAnimationFrame(() => focusInputById(id, options));
+  });
+}
+
+function focusWikiFolderDraftName() {
+  const focus = () => {
+    const input = document.getElementById('wikiFolderDraftName');
+    focusInputById('wikiFolderDraftName', { start: input?.value?.length, end: input?.value?.length });
+  };
+  focus();
+  window.requestAnimationFrame(() => {
+    focus();
+  });
+}
+
+function renderWikiFolderDraftPanel(layer) {
+  const draft = activeWikiFolderDraft(layer);
+  if (!draft) return '';
+  const mode = draft.mode === 'rename' ? 'rename' : 'create';
+  const targetPath = wikiFolderDraftTargetPath(draft);
+  return `
+    <section class="knowledge-rail-panel wiki-folder-draft-panel" data-wiki-folder-draft-panel>
+      <div class="panel-head compact knowledge-section-head">
+        <div>
+          <p class="eyebrow">${mode === 'rename' ? 'RENAME FOLDER' : 'NEW FOLDER'}</p>
+          <h3>${esc(mode === 'rename' ? '폴더 이름 변경' : '폴더 추가')}</h3>
+        </div>
+      </div>
+      <div class="wiki-folder-draft-grid">
+        <label class="field" for="wikiFolderDraftName">
+          <span>폴더 이름</span>
+          <input id="wikiFolderDraftName" type="text" value="${escAttr(draft.name || '')}" placeholder="폴더 이름" autocomplete="off" data-wiki-folder-draft-name autofocus />
+        </label>
+        <label class="field" for="wikiFolderDraftTargetPath">
+          <span>대상 path</span>
+          <input id="wikiFolderDraftTargetPath" value="${escAttr(targetPath)}" readonly />
+        </label>
+      </div>
+      <div class="toolbar wrap wiki-folder-draft-actions">
+        <button type="button" data-wiki-folder-draft-save="1">${mode === 'rename' ? '이름 변경' : '추가'}</button>
+        <button type="button" class="secondary" data-wiki-folder-draft-cancel="1">취소</button>
+      </div>
+    </section>
+  `;
 }
 
 function renderWikiFolderOptions(layer, selectedPath = '') {
@@ -5381,22 +5697,58 @@ function wikiImportDefaultTargetPath() {
   return folderName ? `wiki/${folderName}` : 'wiki/imports';
 }
 
+function renderWikiImportStatusHtml(job) {
+  if (!job) return '';
+  const status = String(job.status || 'running');
+  const live = !TERMINAL_JOB_STATUSES.has(status);
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const progressText = formatWikiImportProgress(job);
+  const statsText = summarizeWikiImportStats(job.stats || result?.stats);
+  const baseWikiPath = String(result?.baseWikiPath || job?.meta?.base_wiki_path || '').trim();
+  const currentSource = String(job?.meta?.current_source_path || '').trim();
+  const currentWikiPath = String(job?.meta?.current_wiki_path || '').trim();
+  const skippedCount = Number(result?.skipped?.length || job?.stats?.skipped || 0);
+  const errorText = job.error ? wikiImportErrorMessage(job.error) : '';
+  return `
+    <div class="wiki-import-status">
+      <div class="job-meta">${esc(wikiImportStatusLabel(job))}</div>
+      ${live ? '<div class="job-meta">백그라운드에서 진행 중입니다.</div>' : ''}
+      ${progressText ? `<div class="wiki-import-progress-line">${esc(progressText)}</div>` : ''}
+      ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
+      ${baseWikiPath ? `<div class="job-meta">${esc(`target=${baseWikiPath}`)}</div>` : ''}
+      ${currentWikiPath ? `<div class="job-meta">${esc(`current=${currentWikiPath}`)}</div>` : ''}
+      ${currentSource && !currentWikiPath ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
+      ${skippedCount > 0 ? `<div class="notice warning">${esc(`${skippedCount}개 파일을 건너뜀`)}</div>` : ''}
+      ${errorText ? `<div class="job-error">${esc(errorText)}</div>` : ''}
+    </div>
+  `;
+}
+
+function renderWikiImportStatusPillHtml(job) {
+  if (!job) return '';
+  const status = String(job.status || 'running');
+  return `<span class="pill ${jobTone(status)}">${esc(wikiImportStatusLabel(job))}</span>`;
+}
+
+function renderWikiImportStatus() {
+  const mount = document.getElementById('wikiImportStatusMount');
+  const pillMount = document.getElementById('wikiImportStatusPillMount');
+  const job = currentWikiImportPanelJob();
+  if (mount) mount.innerHTML = renderWikiImportStatusHtml(job);
+  if (pillMount) pillMount.innerHTML = renderWikiImportStatusPillHtml(job);
+}
+
 function renderWikiImportPanel() {
   const activeJob = activeWikiImportJob();
-  const latestJob = activeJob || latestCompletedWikiImportJob();
+  const latestJob = activeJob || latestWikiImportJob();
   const running = Boolean(activeJob);
   const targetMode = String(state.wikiImportTargetMode || 'folder_name');
   const conflictPolicy = String(state.wikiImportConflictPolicy || 'skip');
   const targetPath = targetMode === 'custom'
     ? String(state.wikiImportTargetPath || '')
     : wikiImportDefaultTargetPath();
-  const progressText = latestJob ? formatJobProgress(latestJob.progress) : '';
-  const statsText = latestJob ? summarizeJobStats(latestJob.stats) : '';
-  const status = latestJob ? String(latestJob.status || 'running') : '';
-  const tone = latestJob ? jobTone(status) : 'neutral';
   const result = latestJob?.result && typeof latestJob.result === 'object' ? latestJob.result : null;
   const importedPaths = Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 8) : [];
-  const skippedCount = Number(result?.skipped?.length || latestJob?.stats?.skipped || 0);
   return `
     <section class="wiki-import-panel">
       <div class="wiki-import-head">
@@ -5404,7 +5756,7 @@ function renderWikiImportPanel() {
           <p class="eyebrow">MARKDOWN IMPORT</p>
           <h3>폴더에서 Wiki 만들기</h3>
         </div>
-        ${latestJob ? `<span class="pill ${tone}">${esc(status)}</span>` : ''}
+        <div id="wikiImportStatusPillMount">${renderWikiImportStatusPillHtml(latestJob)}</div>
       </div>
       <div class="wiki-import-grid">
         <label class="field wiki-import-folder-field">
@@ -5438,16 +5790,7 @@ function renderWikiImportPanel() {
         <button type="button" data-wiki-import-run ${running ? 'disabled' : ''}>가져오기</button>
         ${running ? `<button type="button" class="danger" data-job-cancel="${escAttr(activeJob.job_id)}">취소</button>` : ''}
       </div>
-      ${
-        latestJob
-          ? `<div class="wiki-import-status">
-              <div class="job-meta">${esc([String(latestJob.phase || '').trim(), progressText].filter(Boolean).join(' · ') || '대기 중')}</div>
-              ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
-              ${result?.baseWikiPath ? `<div class="job-meta">${esc(`target=${result.baseWikiPath}`)}</div>` : ''}
-              ${skippedCount > 0 ? `<div class="notice warning">${esc(`${skippedCount}개 파일을 건너뜀`)}</div>` : ''}
-            </div>`
-          : ''
-      }
+      <div id="wikiImportStatusMount">${renderWikiImportStatusHtml(latestJob)}</div>
       ${
         importedPaths.length
           ? `<div class="wiki-import-result-list">
@@ -5481,8 +5824,9 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
     const rows = filteredWikiRawDocs();
     const selected = state.wikiEditorMode === 'createRaw' ? null : selectedWikiDocForTab('raw');
     sidebar.innerHTML = `
-      <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack">
+      <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack ${activeWikiFolderDraft('raw') ? 'has-folder-draft' : ''}">
         ${renderWikiRawToolbar()}
+        ${renderWikiFolderDraftPanel('raw')}
         <section class="knowledge-rail-panel knowledge-library-panel">
           <div class="panel-head compact knowledge-section-head">
             <div>
@@ -5511,7 +5855,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
     const rows = filteredWikiPages();
     const selected = selectedWikiDocForTab('wiki');
     sidebar.innerHTML = `
-      <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack">
+      <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${activeWikiFolderDraft('wiki') ? 'has-folder-draft' : ''}">
         <section class="knowledge-rail-panel knowledge-library-panel">
           <div class="panel-head compact knowledge-section-head">
             <div>
@@ -5529,6 +5873,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </label>
           <p class="panel-copy wiki-navigator-count">${esc(`${rows.length}개 Wiki page`)}</p>
         </section>
+        ${renderWikiFolderDraftPanel('wiki')}
         <section class="knowledge-collection knowledge-list-section">
           <div class="wiki-structure-list">${renderWikiStructureList(rows, { layer: 'wiki' })}</div>
         </section>
@@ -5933,6 +6278,7 @@ async function refreshWikiState() {
   state.wikiStats = stats || null;
   state.wikiDocs = Array.isArray(docs) ? docs : [];
   state.wikiFolders = Array.isArray(folders) ? folders : [];
+  syncBulkQueryDocSources();
   if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
     state.wikiCategoryFilter = 'all';
   }
@@ -6048,13 +6394,35 @@ async function syncBulkQueryState(options = {}) {
 
 async function syncWikiImportState() {
   const activeJob = activeWikiImportJob();
+  const latestJob = latestWikiImportJob();
   const latestCompleted = latestCompletedWikiImportJob();
-  state.wikiImportJobId = String(activeJob?.job_id || latestCompleted?.job_id || state.wikiImportJobId || '').trim();
+  state.wikiImportJobId = String(activeJob?.job_id || latestJob?.job_id || latestCompleted?.job_id || state.wikiImportJobId || '').trim();
+  const latestStatus = String(latestJob?.status || '').trim();
+  const latestJobId = String(latestJob?.job_id || '').trim();
+  if (
+    latestJobId &&
+    latestStatus &&
+    latestStatus !== 'completed' &&
+    TERMINAL_JOB_STATUSES.has(latestStatus) &&
+    latestJobId !== String(state.lastNotifiedWikiImportJobId || '').trim()
+  ) {
+    state.lastNotifiedWikiImportJobId = latestJobId;
+    if (latestStatus === 'failed') {
+      showIngestNotice(`Markdown 가져오기에 실패했습니다. ${wikiImportErrorMessage(latestJob.error)}`, 'danger');
+    } else if (latestStatus === 'canceled') {
+      showIngestNotice('Markdown 가져오기를 취소했습니다.', 'warning');
+    }
+  }
   const completedJobId = String(latestCompleted?.job_id || '').trim();
+  if (latestJobId && latestJobId !== completedJobId && latestStatus !== 'completed') {
+    return;
+  }
   if (!completedJobId || completedJobId === String(state.lastAppliedWikiImportJobId || '').trim()) {
     return;
   }
   state.lastAppliedWikiImportJobId = completedJobId;
+  state.lastNotifiedWikiImportJobId = completedJobId;
+  showIngestNotice(wikiImportCompletionMessage(latestCompleted), 'good');
   const result = latestCompleted?.result && typeof latestCompleted.result === 'object' ? latestCompleted.result : null;
   const firstImported = Array.isArray(result?.importedPaths) ? String(result.importedPaths[0] || '').trim() : '';
   if (firstImported) {
@@ -6079,8 +6447,7 @@ async function refreshKbStats(options = {}) {
     tasks.push(refreshBulkQueryCatalog());
   }
   await Promise.all(tasks);
-  state.docSources = wikiRawSourcesForBulk();
-  reconcileBulkQuerySelection();
+  syncBulkQueryDocSources();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
   renderAdminWikiSystemPanel();
@@ -6136,6 +6503,7 @@ async function refreshJobs() {
   await syncAnalysisState();
   await syncBulkQueryState({ refreshCatalog: true });
   await syncWikiImportState();
+  renderWikiImportStatus();
   renderJobs();
   renderOpsSummary();
   setInfo('jobsRaw', state.jobs);
@@ -6404,7 +6772,7 @@ async function startBulkQuery() {
     }
     const payload = {
       kbId: 'default',
-      sourceLayer: 'raw',
+      sourceLayer: normalizeBulkQuerySourceLayer(state.bulkQuerySourceLayer),
       query,
       scope: String(state.bulkQueryScope || 'selected_sources'),
       sourceUris,
@@ -6692,6 +7060,15 @@ function bindEvents() {
 
   const knowledgeView = document.getElementById('view-knowledge');
   knowledgeView.addEventListener('input', (event) => {
+    if (event.target.id === 'wikiFolderDraftName') {
+      state.wikiFolderDraft = {
+        ...(state.wikiFolderDraft || {}),
+        name: event.target.value || ''
+      };
+      const target = document.getElementById('wikiFolderDraftTargetPath');
+      if (target) target.value = wikiFolderDraftTargetPath(state.wikiFolderDraft);
+      return;
+    }
     const wikiFieldMap = {
       wikiRawSearch: 'wikiRawSearch',
       wikiDocSearch: 'wikiDocSearch',
@@ -6708,9 +7085,17 @@ function bindEvents() {
     };
     const wikiStateKey = wikiFieldMap[event.target.id];
     if (wikiStateKey) {
+      const restoreSearchFocus = ['wikiRawSearch', 'wikiDocSearch'].includes(wikiStateKey)
+        ? {
+            id: event.target.id,
+            start: Number(event.target.selectionStart || 0),
+            end: Number(event.target.selectionEnd || event.target.selectionStart || 0)
+          }
+        : null;
       state[wikiStateKey] = event.target.value || '';
       if (['wikiRawSearch', 'wikiDocSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
         renderKnowledgeWorkbench();
+        if (restoreSearchFocus) restoreInputFocusAfterRender(restoreSearchFocus.id, restoreSearchFocus);
       }
       return;
     }
@@ -6776,6 +7161,16 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('keydown', (event) => {
+    if (event.target.id === 'wikiFolderDraftName') {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        document.querySelector('[data-wiki-folder-draft-save]')?.click();
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        document.querySelector('[data-wiki-folder-draft-cancel]')?.click();
+      }
+      return;
+    }
     const editor = event.target.closest('.knowledge-chip-editor');
     if (!editor) return;
     if (event.key !== 'Enter' && event.key !== ',') return;
@@ -6879,7 +7274,7 @@ function bindEvents() {
           await refreshJobs();
           renderKnowledgeWorkbench();
         } catch (err) {
-          showIngestNotice(`오류: ${err.message}`, 'danger');
+          showIngestNotice(`오류: ${wikiImportErrorMessage(err)}`, 'danger');
         }
       })();
       return;
@@ -6916,13 +7311,9 @@ function bindEvents() {
     if (wikiAddFolderButton) {
       const parentPath = wikiAddFolderButton.dataset.wikiAddFolder || wikiAddFolderButton.dataset.wikiFolderLayer || 'wiki';
       const layer = wikiAddFolderButton.dataset.wikiFolderLayer || (String(parentPath).startsWith('raw') ? 'raw' : 'wiki');
-      const name = window.prompt('새 폴더 이름을 입력하세요.');
-      if (!name) return;
-      const nextPath = `${String(parentPath || layer).replace(/\/+$/g, '')}/${slugifyClient(name)}`;
-      void runWikiAction(
-        () => window.appApi.wikiCreateFolder({ layer, path: nextPath, name }),
-        '폴더를 추가했습니다.'
-      );
+      openWikiFolderDraft('create', { layer, parentPath });
+      renderKnowledgeWorkbench();
+      focusWikiFolderDraftName();
       return;
     }
 
@@ -6931,14 +7322,57 @@ function bindEvents() {
       const pathValue = wikiRenameFolderButton.dataset.wikiRenameFolder || '';
       const layer = wikiRenameFolderButton.dataset.wikiFolderLayer || (pathValue.startsWith('raw/') ? 'raw' : 'wiki');
       if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
-      const name = window.prompt('새 폴더 이름을 입력하세요.', pathValue.split('/').filter(Boolean).pop() || '');
-      if (!name) return;
       const parent = pathValue.split('/').filter(Boolean).slice(0, -1).join('/');
-      const nextPath = `${parent}/${slugifyClient(name)}`;
-      void runWikiAction(
-        () => window.appApi.wikiRenameFolder({ layer, path: pathValue, newPath: nextPath, name }),
-        '폴더 이름을 변경했습니다.'
-      );
+      const name = pathValue.split('/').filter(Boolean).pop() || '';
+      openWikiFolderDraft('rename', { layer, parentPath: parent || layer, path: pathValue, name });
+      renderKnowledgeWorkbench();
+      focusWikiFolderDraftName();
+      return;
+    }
+
+    const wikiFolderDraftPanel = event.target.closest('[data-wiki-folder-draft-panel]');
+    if (wikiFolderDraftPanel && !event.target.closest('button')) {
+      focusWikiFolderDraftName();
+      return;
+    }
+
+    const wikiFolderDraftSaveButton = event.target.closest('[data-wiki-folder-draft-save]');
+    if (wikiFolderDraftSaveButton) {
+      const draft = state.wikiFolderDraft && typeof state.wikiFolderDraft === 'object' ? state.wikiFolderDraft : null;
+      const name = document.getElementById('wikiFolderDraftName')?.value?.trim() || String(draft?.name || '').trim();
+      if (!draft || !name) {
+        showIngestNotice('폴더 이름을 입력하세요.', 'warning');
+        return;
+      }
+      const nextPath = wikiFolderDraftTargetPath({ ...draft, name });
+      const mode = draft.mode === 'rename' ? 'rename' : 'create';
+      void runWikiAction(async () => {
+        const out = mode === 'rename'
+          ? await window.appApi.wikiRenameFolder({
+              layer: draft.layer,
+              path: draft.path,
+              newPath: nextPath,
+              name
+            })
+          : await window.appApi.wikiCreateFolder({
+              layer: draft.layer,
+              path: nextPath,
+              name
+            });
+        state.wikiFolderDraft = null;
+        state.wikiTreeCollapsedPaths = {
+          ...(state.wikiTreeCollapsedPaths || {}),
+          [nextPath]: false
+        };
+        return out;
+      }, mode === 'rename' ? '폴더 이름을 변경했습니다.' : '폴더를 추가했습니다.');
+      return;
+    }
+
+    const wikiFolderDraftCancelButton = event.target.closest('[data-wiki-folder-draft-cancel]');
+    if (wikiFolderDraftCancelButton) {
+      state.wikiFolderDraft = null;
+      renderKnowledgeWorkbench();
       return;
     }
 
@@ -7358,6 +7792,16 @@ function bindEvents() {
       renderBulkQuerySummary();
       renderBulkQuerySelectionPanel();
       renderWorkspaceConversation();
+      return;
+    }
+    if (event.target.id === 'bulkQuerySourceLayer') {
+      state.bulkQuerySourceLayer = normalizeBulkQuerySourceLayer(event.target.value);
+      syncBulkQueryDocSources();
+      renderBulkQuerySummary();
+      renderBulkQuerySelectionPanel();
+      renderWorkspaceConversation();
+      renderBulkQueryPickerModal();
+      renderSidebarSummary();
       return;
     }
     if (event.target.id === 'bulkQuerySourceTypeFilter') {

@@ -11,6 +11,7 @@ const suites = [
   ['npm', ['run', 'smoke:config']],
   ['npm', ['run', 'smoke:logger']],
   ['npm', ['run', 'smoke:context']],
+  ['npm', ['run', 'smoke:llm-continuation']],
   ['npm', ['run', 'smoke:upstream-adapters']],
   ['npm', ['run', 'smoke:knowledge-analysis']],
   ['npm', ['run', 'smoke:wiki-replacement-plan']],

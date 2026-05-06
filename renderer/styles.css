@@ -2258,6 +2258,14 @@ select:focus {
   grid-template-rows: auto auto minmax(0, 1fr);
 }
 
+.wiki-navigator-stack.has-folder-draft {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.wiki-source-stack.has-folder-draft {
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+
 .knowledge-rail-panel,
 .knowledge-collection,
 .knowledge-status-panel,
@@ -3495,6 +3503,29 @@ select:focus {
   align-items: center;
 }
 
+.wiki-folder-draft-panel {
+  display: grid;
+  gap: 12px;
+  position: relative;
+  z-index: 2;
+  pointer-events: auto;
+}
+
+.wiki-folder-draft-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.wiki-folder-draft-panel input {
+  position: relative;
+  z-index: 3;
+  pointer-events: auto;
+}
+
+.wiki-folder-draft-actions {
+  justify-content: flex-end;
+}
+
 .wiki-import-actions {
   justify-content: flex-end;
 }
@@ -3505,6 +3536,18 @@ select:focus {
   padding: 12px;
   border-radius: 10px;
   background: rgba(248, 250, 249, 0.96);
+}
+
+#wikiImportStatusMount:empty {
+  display: none;
+}
+
+.wiki-import-progress-line {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 13px;
 }
 
 .wiki-import-result-list {
@@ -6630,6 +6673,14 @@ select:focus {
   grid-template-rows: auto auto minmax(0, 1fr);
   height: 100%;
   align-content: stretch;
+}
+
+.wiki-navigator-stack.has-folder-draft {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.wiki-source-stack.has-folder-draft {
+  grid-template-rows: auto auto auto minmax(0, 1fr);
 }
 
 .knowledge-rail-panel,

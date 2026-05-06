@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 const { validateRuntimeConfig } = require('../src/config');
-const { defaultRagSettings } = require('../src/ragOptions');
+const { MAX_CONTEXT_BUDGET_CHARS, defaultRagSettings, normalizeRagSettings } = require('../src/ragOptions');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -43,6 +43,18 @@ function expectInvalid(mutator, expectedText) {
 
 function main() {
   validateRuntimeConfig(baseConfig());
+  const maxContext = normalizeRagSettings({
+    contextMaxCharsTotal: MAX_CONTEXT_BUDGET_CHARS,
+    contextDocsMaxChars: MAX_CONTEXT_BUDGET_CHARS
+  });
+  assert(maxContext.contextMaxCharsTotal === 1000000, 'rag context total should support 1M chars');
+  assert(maxContext.contextDocsMaxChars === 1000000, 'rag docs context should support 1M chars');
+  const overMaxContext = normalizeRagSettings({
+    contextMaxCharsTotal: MAX_CONTEXT_BUDGET_CHARS + 1000,
+    contextDocsMaxChars: MAX_CONTEXT_BUDGET_CHARS + 1000
+  });
+  assert(overMaxContext.contextMaxCharsTotal === MAX_CONTEXT_BUDGET_CHARS, 'rag context total should clamp above 1M');
+  assert(overMaxContext.contextDocsMaxChars === MAX_CONTEXT_BUDGET_CHARS, 'rag docs context should clamp above 1M');
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');

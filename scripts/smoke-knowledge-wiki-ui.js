@@ -32,6 +32,8 @@ function main() {
     'data-wiki-add-folder',
     'data-wiki-rename-folder',
     'data-wiki-delete-folder',
+    'data-wiki-folder-draft-save',
+    'data-wiki-folder-draft-cancel',
     'data-wiki-move-doc-folder',
     'data-wiki-materialize',
     'data-wiki-direct-page-from-source',
@@ -43,6 +45,12 @@ function main() {
   for (const action of actions) {
     assert(appText.includes(action), `missing UI action ${action}`);
   }
+  assert(appText.includes('function wikiImportErrorMessage'), 'markdown import should map worker errors to user-facing messages');
+  assert(appText.includes('Markdown 파일(.md)이 없습니다'), 'markdown import should explain empty-folder failures');
+  assert(appText.includes('function formatWikiImportProgress'), 'markdown import should expose current/total progress text');
+  assert(appText.includes('function renderWikiImportStatus'), 'markdown import status should update without full workbench rerender');
+  assert(appText.includes('백그라운드에서 진행 중입니다.'), 'markdown import should show background job status');
+  assert(appText.includes('Markdown 가져오기를 완료했습니다.'), 'markdown import should show completion copy');
   for (const extraAction of [
     'data-wiki-suggest-split',
     'data-wiki-save-split',
@@ -86,11 +94,19 @@ function main() {
   assert(appText.includes('renderWikiKnowledgeWorkbench'), 'wiki workbench renderer missing');
   assert(appText.includes('renderWikiNavigatorFilters'), 'wiki navigator filters should be rendered');
   assert(appText.includes('buildWikiTree'), 'wiki navigator should build a path-based tree');
+  assert(appText.includes('data-wiki-folder-draft-panel'), 'folder draft panel should expose a focusable click target');
+  assert(appText.includes('data-wiki-folder-draft-name'), 'folder draft name input should be explicitly marked');
+  assert(appText.includes("event.target.closest('[data-wiki-folder-draft-panel]')"), 'folder draft panel click should focus the name input');
+  assert(appText.includes('focusWikiFolderDraftName();'), 'folder draft actions should focus the name input after rendering');
+  assert(appText.includes('restoreInputFocusAfterRender'), 'search inputs should restore focus after rerender');
+  assert(appText.includes("['wikiRawSearch', 'wikiDocSearch'].includes(wikiStateKey)"), 'wiki search fields should preserve focus on input');
   assert(appText.includes('renderWikiTreeNode'), 'wiki navigator should render tree nodes');
   assert(appText.includes('renderWikiTreeLeaf'), 'wiki navigator should render compact page leaf rows');
   assert(appText.includes('wiki-tree-list'), 'wiki navigator should expose a tree list class');
   assert(appText.includes('wikiTreeCollapsedPaths'), 'wiki navigator should support collapsed tree folders');
   assert(appText.includes('wikiFolderChildDocCount'), 'wiki folders should show hidden descendant doc counts');
+  assert(!appText.includes('window.prompt'), 'wiki folder actions should not depend on browser prompt dialogs');
+  assert(appText.includes('renderWikiFolderDraftPanel'), 'wiki folder actions should render an inline draft panel');
   assert(appText.includes("return ['wiki', 'index'];"), 'index should live under the wiki tree root');
   assert(!appText.includes(".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
   assert(appText.includes('wikiSourceFilter'), 'wiki source-linked filter missing');
@@ -172,6 +188,7 @@ function main() {
   assert(refreshJobsStart >= 0 && refreshJobsEnd > refreshJobsStart, 'refreshJobs block missing');
   const refreshJobsBlock = appText.slice(refreshJobsStart, refreshJobsEnd);
   assert(refreshJobsBlock.includes('await syncAnalysisState();'), 'refreshJobs should keep syncing analysis state');
+  assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
   assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
   assert(appText.includes('if (options.renderKnowledge) {\n    renderKnowledgeSummary();\n    renderKnowledgeWorkbench();\n  }'), 'analysis render should require explicit renderKnowledge option');
   assert(appText.includes("out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'"), 'split-required raw add must not show success copy');

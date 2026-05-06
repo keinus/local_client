@@ -32,6 +32,7 @@
     "smoke:workspace-ui": "node scripts/smoke-workspace-ui.js --port 9222",
     "smoke:workspace-bulk-mode": "node scripts/smoke-workspace-bulk-mode.js --port 9222",
     "smoke:context": "node scripts/smoke-context.js",
+    "smoke:llm-continuation": "node scripts/smoke-llm-continuation.js",
     "smoke:upstream-adapters": "node scripts/smoke-upstream-adapters.js",
     "smoke:worker-cancel": "node scripts/run-electron-node.js scripts/smoke-worker-cancel.js",
     "smoke:knowledge-analysis": "node scripts/run-electron-node.js scripts/smoke-knowledge-analysis.js",

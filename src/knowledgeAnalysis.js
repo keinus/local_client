@@ -4,7 +4,7 @@ const { readSourceGroup } = require('./analysisReader');
 const { mergeAnalysisEvidence } = require('./analysisMerger');
 const { writePlan, appendTrace, appendEvidence, writeResult } = require('./analysisStore');
 const { writeAnalysisOutputs } = require('./analysisWriter');
-const { listWikiKbSources } = require('./wikiKbSources');
+const { listWikiKbSources, normalizeSourceLayer } = require('./wikiKbSources');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 const { createAppError } = require('./errors');
 
@@ -67,7 +67,7 @@ async function runKnowledgeAnalysisResult({
   const runtime = resolveAgenticAnalysisRuntime(ragConfig, upstreamConfig);
   const normalizedKbId = String(kbId || 'wiki').trim() || 'wiki';
   const normalizedScope = String(scope || 'all').trim() || 'all';
-  const normalizedSourceLayer = String(sourceLayer || 'raw').trim() || 'raw';
+  const normalizedSourceLayer = normalizeSourceLayer(sourceLayer, 'raw');
   const selectedSet = new Set((Array.isArray(sourceUris) ? sourceUris : []).map((value) => String(value || '').trim()).filter(Boolean));
 
   if (shouldStop(shouldCancel)) throw jobCanceled();

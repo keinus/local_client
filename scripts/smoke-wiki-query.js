@@ -151,7 +151,13 @@ async function main() {
   assert(prepared.queryPage && prepared.queryPage.path.startsWith('wiki/queries/'), 'query page payload target mismatch');
   assert(prepared.queryPage.bodyMarkdown.includes('stable evidence layer'), 'query page payload should contain answer markdown');
 
-  console.log(JSON.stringify({ ok: true, citations: answer.citations.length, queryPage: prepared.queryPage.path }));
+  const koreanPrepared = await queryWiki(dataRoot, {
+    question: '한글 질문 경로',
+    fixtureResponse: queryFixture
+  });
+  assert(koreanPrepared.queryPage.path === 'wiki/queries/한글-질문-경로.md', 'query page path should preserve Hangul question');
+
+  console.log(JSON.stringify({ ok: true, citations: answer.citations.length, queryPage: koreanPrepared.queryPage.path }));
 }
 
 main().catch((err) => {

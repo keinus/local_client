@@ -1,5 +1,7 @@
 const { listWikiDocs } = require('./wikiStore');
 
+const KB_SOURCE_SYSTEM_PATHS = new Set(['index.md', 'schema.md', 'log.md']);
+
 function compactWhitespace(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
 }
@@ -16,6 +18,10 @@ function normalizeSourceLayer(value, fallback = 'raw') {
   if (layer === 'wiki' || layer === 'raw') return layer;
   if (layer === 'all') return 'all';
   return fallback;
+}
+
+function isKbSourcePath(pathValue) {
+  return !KB_SOURCE_SYSTEM_PATHS.has(String(pathValue || '').trim());
 }
 
 function wikiDocToSourceRow(row) {
@@ -57,7 +63,7 @@ function listWikiKbSources(dataRoot, input = {}, config = {}) {
   }
   return rows
     .map(wikiDocToSourceRow)
-    .filter((row) => row.source_uri && row.content)
+    .filter((row) => row.source_uri && row.content && (row.layer === 'raw' || isKbSourcePath(row.wiki_path)))
     .sort((a, b) => (
       String(a.title || '').localeCompare(String(b.title || ''), 'ko') ||
       String(a.source_uri || '').localeCompare(String(b.source_uri || ''), 'ko')
@@ -67,5 +73,6 @@ function listWikiKbSources(dataRoot, input = {}, config = {}) {
 
 module.exports = {
   listWikiKbSources,
+  normalizeSourceLayer,
   wikiDocToSourceRow
 };

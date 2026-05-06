@@ -81,7 +81,7 @@ function buildExpression() {
         hint: document.getElementById('adminDocTopKDefaultHint')?.textContent?.trim() || ''
       };
 
-      inputValue('#adminContextMaxCharsTotal', '30000');
+      inputValue('#adminContextMaxCharsTotal', '900000');
       const contextAfterNumber = {
         number: document.getElementById('adminContextMaxCharsTotal')?.value || '',
         range: document.getElementById('adminContextMaxCharsTotalRange')?.value || '',
@@ -152,9 +152,9 @@ async function main() {
     assert(result.topKAfterRange.number === '12', 'Top-K number should sync from range');
     assert(result.topKAfterRange.range === '12', 'Top-K range value mismatch');
     assert(result.topKAfterRange.hint.includes('12'), 'Top-K hint should reflect synced value');
-    assert(result.contextAfterNumber.number === '30000', 'context number should keep entered value');
-    assert(result.contextAfterNumber.range === '30000', 'context range should sync from number');
-    assert(result.contextAfterNumber.hint.toLowerCase().includes('30'), 'context hint should update');
+    assert(result.contextAfterNumber.number === '900000', 'context number should keep high entered value');
+    assert(result.contextAfterNumber.range === '900000', 'context range should sync high value from number');
+    assert(result.contextAfterNumber.hint.toLowerCase().includes('900'), 'context hint should update high value');
     assert(result.sizeHints.log.includes('48 MB'), 'log rotate hint should use MB units');
     assert(result.persistedAfterSave.logRotateMaxBytes === 48 * 1024 * 1024, 'log rotate size should persist as bytes');
 

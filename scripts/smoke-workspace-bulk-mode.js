@@ -166,6 +166,7 @@ function buildExpression(docText) {
           citation_modal_visible: Boolean(citationModal),
           citation_modal_text: String(citationModal?.textContent || '').slice(0, 400),
           result_query: String(result?.query || ''),
+          result_source_layer: String(result?.source_layer || ''),
           result_source_count: Number(result?.stats?.source_count || 0)
         };
       } finally {
@@ -225,6 +226,7 @@ async function main() {
     assert(String(result.citation_modal_text || '').includes('테스트법'), 'citation modal should show source document');
     assert(result.saved_uri.startsWith('wiki:wiki/queries/'), 'result should be saved as a query wiki doc');
     assert(result.result_query === '테스트법의 핵심 내용을 근거와 함께 Wiki 답변 문서로 만들어줘', 'result query mismatch');
+    assert(result.result_source_layer === 'all', 'bulk UI should request combined raw/wiki source layer');
     assert(result.result_source_count === 1, 'result source count mismatch');
     assert(result.sidebar_run_visible === true, 'completed bulk run should remain visible in sidebar');
 

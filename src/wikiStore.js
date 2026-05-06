@@ -9,8 +9,7 @@ const {
   getWikiVectorSupportStatus,
   searchWikiVectorDocs
 } = require('./wikiVectorStore');
-const { buildChatCompletionUrls } = require('./modelCatalog');
-const { fetchWithTimeout } = require('./fetchUtils');
+const { chatJson } = require('./llmClient');
 
 let Database = null;
 let sqliteLoadError = null;
@@ -136,6 +135,7 @@ function slugify(value, fallback = 'untitled') {
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFC')
     .replace(/[^a-z0-9가-힣]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 96);
@@ -1260,12 +1260,42 @@ function assertNotWikiImportCanceled(shouldCancel) {
   }
 }
 
+function markdownImportError(code, detail = '') {
+  const err = new Error(detail ? String(detail) : String(code || 'markdown_import_error'));
+  err.code = String(code || 'markdown_import_error');
+  return err;
+}
+
+function markdownImportPathDetail(value) {
+  return String(value || '').replace(/\0/g, '\\0');
+}
+
 function markdownImportSourceRoot(folderPath) {
   const raw = String(folderPath || '').trim();
-  if (!raw) throw new Error('markdown_import_folder_required');
-  const root = path.resolve(raw);
-  const stat = fs.statSync(root);
-  if (!stat.isDirectory()) throw new Error(`markdown_import_not_directory:${root}`);
+  if (!raw) throw markdownImportError('markdown_import_folder_required');
+  let root;
+  try {
+    root = path.resolve(raw);
+  } catch (err) {
+    throw markdownImportError('markdown_import_invalid_folder_path', markdownImportPathDetail(raw));
+  }
+  let stat;
+  try {
+    stat = fs.statSync(root);
+  } catch (err) {
+    const code = String(err?.code || '');
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      throw markdownImportError('markdown_import_folder_not_found', root);
+    }
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw markdownImportError('markdown_import_folder_unreadable', `${root}:${code}`);
+    }
+    if (code === 'ERR_INVALID_ARG_VALUE' || code === 'ERR_INVALID_ARG_TYPE') {
+      throw markdownImportError('markdown_import_invalid_folder_path', markdownImportPathDetail(raw));
+    }
+    throw markdownImportError('markdown_import_folder_stat_failed', `${root}:${code || err?.message || 'unknown'}`);
+  }
+  if (!stat.isDirectory()) throw markdownImportError('markdown_import_not_directory', root);
   return root;
 }
 
@@ -1292,7 +1322,14 @@ function walkMarkdownImportFiles(root, shouldCancel) {
   const rows = [];
   const visit = (dir) => {
     assertNotWikiImportCanceled(shouldCancel);
-    const entries = fs.readdirSync(dir, { withFileTypes: true })
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (err) {
+      const code = String(err?.code || err?.message || 'unknown');
+      throw markdownImportError('markdown_import_folder_unreadable', `${dir}:${code}`);
+    }
+    entries = entries
       .filter((entry) => !entry.isSymbolicLink())
       .sort((a, b) => a.name.localeCompare(b.name, 'ko'));
     for (const entry of entries) {
@@ -1518,6 +1555,9 @@ function importMarkdownFolder(dataRoot, input = {}, config = {}) {
     stats: { scanned: 0, imported: 0, created: 0, updated: 0, skipped: 0, renamed: 0 }
   });
   const files = walkMarkdownImportFiles(root, shouldCancel);
+  if (files.length === 0) {
+    throw markdownImportError('markdown_import_no_markdown_files', root);
+  }
   const sourceToWikiPath = new Map();
   const importedPaths = [];
   const skipped = [];
@@ -1529,6 +1569,11 @@ function importMarkdownFolder(dataRoot, input = {}, config = {}) {
     skipped: 0,
     renamed: 0
   };
+  markdownImportStatus(onStatus, {
+    phase: 'importing',
+    progress: { current: 0, total: files.length, unit: 'files' },
+    stats
+  });
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const planned = planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy);
@@ -2371,6 +2416,33 @@ function defaultMaterializeTargetPath(raw, change = {}) {
   return assertSafeWikiPath(`wiki/sources/${slugify(fallbackTitle || raw?.path || 'source-summary')}.md`);
 }
 
+const GENERIC_MATERIALIZE_PATH_SLUGS = new Set([
+  'doc',
+  'document',
+  'page',
+  'source',
+  'source-summary',
+  'unknown',
+  'untitled'
+]);
+
+function wikiPathSlug(docPath) {
+  return path.posix.basename(String(docPath || ''), '.md').toLowerCase();
+}
+
+function materializeTargetPath(raw, change = {}) {
+  const requestedTargetPath = String(valueByAliases(change, ['path', 'targetPath', 'target_path']) || '').trim();
+  const fallbackPath = defaultMaterializeTargetPath(raw, change);
+  if (!requestedTargetPath) return fallbackPath;
+  const targetPath = assertSafeWikiPath(requestedTargetPath);
+  const requestedSlug = wikiPathSlug(targetPath);
+  const fallbackSlug = wikiPathSlug(fallbackPath);
+  if (GENERIC_MATERIALIZE_PATH_SLUGS.has(requestedSlug) && !GENERIC_MATERIALIZE_PATH_SLUGS.has(fallbackSlug)) {
+    return fallbackPath;
+  }
+  return targetPath;
+}
+
 function selectSingleMaterializeChange(rawChanges) {
   const changes = Array.isArray(rawChanges) ? rawChanges.filter(Boolean) : [];
   if (changes.length <= 1) return changes;
@@ -2431,10 +2503,7 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
   const responseTags = uniqueTags(response.tags || response.tagList || response.tag_list || response.tags_text || response.tagsText);
   const changes = rawChanges.map((rawChange) => {
     const change = asObject(rawChange);
-    const requestedTargetPath = String(valueByAliases(change, ['path', 'targetPath', 'target_path']) || '').trim();
-    const targetPath = requestedTargetPath
-      ? assertSafeWikiPath(requestedTargetPath)
-      : defaultMaterializeTargetPath(raw, change);
+    const targetPath = materializeTargetPath(raw, change);
     if (!targetPath.startsWith('wiki/')) throw new Error(`invalid_materialize_response:target_must_be_wiki:${targetPath}`);
     const changeTypeValue = valueByAliases(change, ['changeType', 'change_type']);
     const changeType = String(changeTypeValue || '').trim();
@@ -2868,38 +2937,29 @@ function buildChunkedMaterializeResponse(context, fragments) {
 }
 
 async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout') {
-  let fallback = null;
-  for (const url of buildChatCompletionUrls(runtime.baseUrl)) {
-    const resp = await fetchWithTimeout(
-      url,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {})
-        },
-        body: JSON.stringify({
-          model: runtime.model,
-          stream: false,
-          temperature: 0.2,
-          response_format: { type: 'json_object' },
-          messages
-        })
-      },
-      runtime.timeoutMs,
-      timeoutCode
-    );
-
-    if (resp.ok) return resp.json();
-    if (resp.status === 404 || resp.status === 405) {
-      fallback = resp;
-      continue;
+  try {
+    return await chatJson({
+      runtime,
+      messages,
+      timeoutCode,
+      temperature: 0.2,
+      maxContinuations: 2,
+      unavailableCode: 'materialize_llm_model_unavailable'
+    });
+  } catch (err) {
+    const message = String(err?.message || err || '');
+    if (message.includes('model_unavailable')) throw new Error('materialize_llm_model_required');
+    if (message.startsWith('llm_json_request_failed:')) {
+      const parts = message.split(':');
+      const status = parts[1] || '';
+      const detail = parts.slice(2).join(':');
+      throw materializeLlmRequestError(status, detail, runtime);
     }
-    const detail = await resp.text();
-    throw materializeLlmRequestError(resp.status, detail, runtime, url);
+    if (message.startsWith('llm_json_invalid')) {
+      throw new Error(`invalid_materialize_llm_json${message.includes(':') ? `:${message.split(':').slice(1).join(':')}` : ''}`);
+    }
+    throw err;
   }
-  if (fallback) throw new Error(`materialize_llm_request_failed:${fallback.status}`);
-  throw new Error('materialize_llm_request_failed');
 }
 
 function materializeLlmRequestError(status, detail, runtime = {}, url = '') {

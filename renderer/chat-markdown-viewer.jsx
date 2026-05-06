@@ -160,35 +160,100 @@ function normalizeCitationMap(value) {
   }, {});
 }
 
-function createCitationLinkNode(citationId) {
+function createTextNode(value) {
+  return {
+    type: 'text',
+    value: String(value || '')
+  };
+}
+
+function createCitationLinkNode(citationId, label) {
   return {
     type: 'link',
     url: `${CITATION_LINK_PREFIX}${encodeURIComponent(citationId)}`,
     title: null,
-    children: [{ type: 'text', value: `[${citationId}]` }]
+    children: [createTextNode(label || `[${citationId}]`)]
   };
+}
+
+function isCitationSeparatorText(value) {
+  const stripped = String(value || '')
+    .replace(/\band\b/gi, '')
+    .replace(/및|그리고|와|과/g, '')
+    .replace(/[\s,;:/\\|&+·ㆍ、，.。-]+/g, '');
+  return stripped.length === 0;
+}
+
+function citationGroupNodes(inner, availableIds, openBracket, closeBracket) {
+  const text = String(inner || '');
+  const tokenRe = /\bD\d{1,4}\b/gi;
+  const tokens = [];
+  let match;
+
+  while ((match = tokenRe.exec(text))) {
+    tokens.push({
+      raw: match[0],
+      id: normalizeCitationId(match[0]),
+      start: match.index,
+      end: match.index + match[0].length
+    });
+  }
+
+  if (!tokens.length) return null;
+  if (!tokens.some((token) => availableIds.has(token.id))) return null;
+  if (!isCitationSeparatorText(text.replace(tokenRe, ''))) return null;
+
+  const trimmed = text.trim();
+  if (
+    tokens.length === 1 &&
+    availableIds.has(tokens[0].id) &&
+    normalizeCitationId(trimmed) === tokens[0].id &&
+    openBracket === '[' &&
+    closeBracket === ']'
+  ) {
+    return [createCitationLinkNode(tokens[0].id)];
+  }
+
+  const nodes = [createTextNode(openBracket)];
+  let cursor = 0;
+  for (const token of tokens) {
+    if (token.start > cursor) {
+      nodes.push(createTextNode(text.slice(cursor, token.start)));
+    }
+    nodes.push(availableIds.has(token.id) ? createCitationLinkNode(token.id, token.id) : createTextNode(token.raw));
+    cursor = token.end;
+  }
+  if (cursor < text.length) {
+    nodes.push(createTextNode(text.slice(cursor)));
+  }
+  nodes.push(createTextNode(closeBracket));
+  return nodes;
 }
 
 function splitCitationText(value, availableIds) {
   const source = String(value || '');
-  const re = /\[(D\d{1,4})\]/gi;
+  const re = /(\[([^\[\]\n]{1,160})\]|【([^【】\n]{1,160})】)/g;
   const parts = [];
   let lastIndex = 0;
   let match;
 
   while ((match = re.exec(source))) {
-    const citationId = normalizeCitationId(match[1]);
-    if (!availableIds.has(citationId)) continue;
+    const raw = match[0];
+    const openBracket = raw.startsWith('【') ? '【' : '[';
+    const closeBracket = openBracket === '【' ? '】' : ']';
+    const inner = openBracket === '【' ? match[3] : match[2];
+    const replacement = citationGroupNodes(inner, availableIds, openBracket, closeBracket);
+    if (!replacement) continue;
     if (match.index > lastIndex) {
-      parts.push({ type: 'text', value: source.slice(lastIndex, match.index) });
+      parts.push(createTextNode(source.slice(lastIndex, match.index)));
     }
-    parts.push(createCitationLinkNode(citationId));
-    lastIndex = match.index + match[0].length;
+    parts.push(...replacement);
+    lastIndex = match.index + raw.length;
   }
 
   if (!parts.length) return null;
   if (lastIndex < source.length) {
-    parts.push({ type: 'text', value: source.slice(lastIndex) });
+    parts.push(createTextNode(source.slice(lastIndex)));
   }
   return parts;
 }

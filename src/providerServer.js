@@ -5,6 +5,7 @@ const { Worker } = require('node:worker_threads');
 const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
+const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const {
   initWiki,
@@ -12,6 +13,8 @@ const {
   updateWikiDoc,
   getWikiDoc
 } = require('./wikiStore');
+
+const MAX_CHAT_CONTINUATIONS = 3;
 
 function jsonError(res, status, message, code, type = 'invalid_request_error') {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -547,16 +550,19 @@ function createAbortError(reason = 'aborted') {
   return err;
 }
 
-async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
+async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options = {}) {
   if (!upstreamResp.body) {
     throw new Error('upstream_stream_missing_body');
   }
-  writeSseHeaders(res);
+  const suppressDone = Boolean(options.suppressDone);
+  const suppressLengthFinish = Boolean(options.suppressLengthFinish);
+  if (!res.headersSent) writeSseHeaders(res);
   const reader = upstreamResp.body.getReader();
   const decoder = new TextDecoder();
   let doneSeen = false;
   let carry = '';
   let assistantText = '';
+  let finishReason = '';
 
   while (true) {
     const { done, value } = await reader.read();
@@ -572,6 +578,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
         const data = dataLines.join('\n');
         if (data === '[DONE]') {
           doneSeen = true;
+          if (suppressDone) continue;
         } else {
           const parsed = parseJsonSafe(data);
           if (!parsed) {
@@ -581,6 +588,8 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
           if (typeof delta === 'string') {
             assistantText += delta;
           }
+          finishReason = String(parsed?.choices?.[0]?.finish_reason || parsed?.choices?.[0]?.finishReason || finishReason || '').trim();
+          if (suppressLengthFinish && isLengthFinishReason(finishReason) && !delta) continue;
         }
       }
 
@@ -600,6 +609,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
       const data = dataLines.join('\n');
       if (data === '[DONE]') {
         doneSeen = true;
+        if (suppressDone) continue;
       } else {
         const parsed = parseJsonSafe(data);
         if (!parsed) {
@@ -609,6 +619,8 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
         if (typeof delta === 'string') {
           assistantText += delta;
         }
+        finishReason = String(parsed?.choices?.[0]?.finish_reason || parsed?.choices?.[0]?.finishReason || finishReason || '').trim();
+        if (suppressLengthFinish && isLengthFinishReason(finishReason) && !delta) continue;
       }
     }
     const raw = `${frame}\n\n`;
@@ -623,8 +635,8 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent) {
   if (!doneSeen) {
     onStreamEvent('stream_truncated');
   }
-  res.end();
-  return { doneSeen, assistantText: assistantText.trim() };
+  if (options.end !== false) res.end();
+  return { doneSeen, assistantText, finishReason };
 }
 
 async function writeMockStream(res, model, answer, onStreamEvent) {
@@ -660,6 +672,136 @@ async function forwardNonStream(upstreamResp, res) {
     status: upstreamResp.status,
     payload: parseJsonSafe(text)
   };
+}
+
+function completionPayloadWithText(payload, text, finishReason = 'stop') {
+  const out = payload && typeof payload === 'object' ? { ...payload } : {};
+  const choices = Array.isArray(out.choices) && out.choices.length ? [...out.choices] : [{ index: 0, message: { role: 'assistant', content: '' }, finish_reason: 'stop' }];
+  const first = choices[0] && typeof choices[0] === 'object' ? { ...choices[0] } : {};
+  const message = first.message && typeof first.message === 'object' ? { ...first.message } : { role: 'assistant' };
+  message.role = message.role || 'assistant';
+  message.content = String(text || '');
+  first.message = message;
+  first.finish_reason = finishReason || first.finish_reason || 'stop';
+  choices[0] = first;
+  out.choices = choices;
+  return out;
+}
+
+async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, onAttempt }) {
+  const upstreamResult = await fetchUpstreamChatCompletion({
+    baseUrl,
+    token,
+    upstreamBody,
+    signal,
+    onAttempt
+  });
+  const resp = upstreamResult.resp;
+  const text = await resp.text();
+  const payload = parseJsonSafe(text);
+  return { resp, text, payload, url: upstreamResult.url };
+}
+
+async function completeNonStreamWithContinuation({ baseUrl, token, upstreamBody, signal, onAttempt, onContinue }) {
+  const baseMessages = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages : [];
+  let requestBody = { ...upstreamBody, stream: false };
+  let accumulated = '';
+  let lastPayload = null;
+  let continuationCount = 0;
+
+  for (let attempt = 0; attempt <= MAX_CHAT_CONTINUATIONS; attempt += 1) {
+    const out = await fetchCompletionPayload({
+      baseUrl,
+      token,
+      upstreamBody: requestBody,
+      signal,
+      onAttempt
+    });
+    if (!out.resp.ok) return { ok: false, status: out.resp.status, text: out.text, payload: out.payload, continuationCount };
+    lastPayload = out.payload || {};
+    const chunk = extractTextContent(lastPayload?.choices?.[0]?.message?.content || '');
+    accumulated += chunk;
+    const finishReason = completionFinishReason(lastPayload);
+    if (!isLengthFinishReason(finishReason) || attempt >= MAX_CHAT_CONTINUATIONS) {
+      return {
+        ok: true,
+        status: out.resp.status,
+        payload: completionPayloadWithText(lastPayload, accumulated, isLengthFinishReason(finishReason) ? finishReason : 'stop'),
+        continuationCount
+      };
+    }
+    continuationCount += 1;
+    onContinue?.(continuationCount, finishReason);
+    requestBody = {
+      ...upstreamBody,
+      stream: false,
+      messages: textContinuationMessages(baseMessages, accumulated)
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    payload: completionPayloadWithText(lastPayload, accumulated, 'length'),
+    continuationCount
+  };
+}
+
+async function relayStreamWithContinuation({ baseUrl, token, upstreamBody, signal, res, onAttempt, onStreamEvent, onContinue }) {
+  const baseMessages = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages : [];
+  let requestBody = { ...upstreamBody, stream: true };
+  let accumulated = '';
+  let continuationCount = 0;
+
+  for (let attempt = 0; attempt <= MAX_CHAT_CONTINUATIONS; attempt += 1) {
+    const upstreamResult = await fetchUpstreamChatCompletion({
+      baseUrl,
+      token,
+      upstreamBody: requestBody,
+      signal,
+      onAttempt
+    });
+    const upstreamResp = upstreamResult.resp;
+    if (!upstreamResp.ok) {
+      if (!res.headersSent) {
+        await forwardNonStream(upstreamResp, res);
+        return { assistantText: accumulated, doneSeen: false, continuationCount };
+      }
+      const text = await upstreamResp.text();
+      const chunk = createChunk(String(upstreamBody?.model || 'model'), { content: `\n\n[Continuation failed: HTTP ${upstreamResp.status}]` }, 'stop');
+      const raw = `data: ${JSON.stringify(chunk)}\n\n`;
+      res.write(raw);
+      onStreamEvent(raw);
+      onStreamEvent(`continuation_error=${compactLogField(text, 128)}`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return { assistantText: accumulated, doneSeen: true, continuationCount };
+    }
+
+    const streamed = await relayUpstreamStream(upstreamResp, res, onStreamEvent, {
+      suppressDone: true,
+      suppressLengthFinish: true,
+      end: false
+    });
+    accumulated += streamed.assistantText;
+    const finishReason = streamed.finishReason;
+    if (!isLengthFinishReason(finishReason) || attempt >= MAX_CHAT_CONTINUATIONS) {
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return { ...streamed, assistantText: accumulated, doneSeen: true, continuationCount };
+    }
+    continuationCount += 1;
+    onContinue?.(continuationCount, finishReason);
+    requestBody = {
+      ...upstreamBody,
+      stream: true,
+      messages: textContinuationMessages(baseMessages, accumulated)
+    };
+  }
+
+  res.write('data: [DONE]\n\n');
+  res.end();
+  return { assistantText: accumulated, doneSeen: true, continuationCount };
 }
 
 async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt }) {
@@ -1178,43 +1320,56 @@ function startProviderServer(options) {
           requestSignal.addEventListener('abort', abortByRequest, { once: true });
         }
 
-        let upstreamResp;
         try {
-          const upstreamResult = await fetchUpstreamChatCompletion({
+          const onAttempt = (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`);
+          const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
+          if (isStream) {
+            const streamed = await relayStreamWithContinuation({
+              baseUrl: live.upstreamBaseUrl,
+              token: live.upstreamToken,
+              upstreamBody,
+              signal: controller.signal,
+              res,
+              onAttempt,
+              onStreamEvent: (line) => onLog(`req_id=${reqId} stream=${line}`),
+              onContinue
+            });
+            appendCompletedHistoryTurn(streamed.assistantText, {
+              streamed: true,
+              source: 'upstream',
+              done_seen: streamed.doneSeen,
+              continuation_count: streamed.continuationCount,
+              rag_trace: ragTrace
+            });
+            return;
+          }
+
+          const completed = await completeNonStreamWithContinuation({
             baseUrl: live.upstreamBaseUrl,
             token: live.upstreamToken,
             upstreamBody,
             signal: controller.signal,
-            onAttempt: (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`)
+            onAttempt,
+            onContinue
           });
-          upstreamResp = upstreamResult.resp;
+          if (!completed.ok) {
+            res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
+            res.end(completed.text || JSON.stringify(completed.payload || {}));
+            return;
+          }
+          writeJson(res, completed.status || 200, completed.payload);
+          const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
+          appendCompletedHistoryTurn(assistant, {
+            streamed: false,
+            source: 'upstream',
+            continuation_count: completed.continuationCount,
+            rag_trace: ragTrace
+          });
+          return;
         } finally {
           clearTimeout(timer);
           requestSignal.removeEventListener?.('abort', abortByRequest);
         }
-
-        if (!upstreamResp.ok) {
-          await forwardNonStream(upstreamResp, res);
-          return;
-        }
-
-        if (isStream) {
-          const streamed = await relayUpstreamStream(upstreamResp, res, (line) => onLog(`req_id=${reqId} stream=${line}`));
-          appendCompletedHistoryTurn(streamed.assistantText, {
-            streamed: true,
-            source: 'upstream',
-            done_seen: streamed.doneSeen,
-            rag_trace: ragTrace
-          });
-          return;
-        }
-
-        const forwarded = await forwardNonStream(upstreamResp, res);
-        const assistant = extractAssistantTextFromCompletionPayload(forwarded.payload);
-        if (forwarded.status >= 200 && forwarded.status < 300) {
-          appendCompletedHistoryTurn(assistant, { streamed: false, source: 'upstream', rag_trace: ragTrace });
-        }
-        return;
       }
 
       const answer = 'MVP 로컬 응답입니다. 현재 upstream 미설정 상태입니다.';

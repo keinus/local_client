@@ -1,12 +1,14 @@
 const path = require('node:path');
+const fs = require('node:fs/promises');
 const esbuild = require('esbuild');
 
 async function build() {
   const rootDir = path.resolve(__dirname, '..');
+  const outfile = path.join(rootDir, 'renderer', 'chat-markdown-viewer.bundle.js');
 
   await esbuild.build({
     entryPoints: [path.join(rootDir, 'renderer', 'chat-markdown-viewer.jsx')],
-    outfile: path.join(rootDir, 'renderer', 'chat-markdown-viewer.bundle.js'),
+    outfile,
     bundle: true,
     format: 'iife',
     platform: 'browser',
@@ -22,6 +24,9 @@ async function build() {
     },
     logLevel: 'info'
   });
+
+  const bundled = await fs.readFile(outfile, 'utf8');
+  await fs.writeFile(outfile, bundled.replace(/[ \t]+$/gm, ''));
 }
 
 build().catch((err) => {

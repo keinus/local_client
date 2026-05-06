@@ -4,7 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { runBulkQueryResult } = require('../src/bulkQuery');
 const { readResult, resultMarkdownPath, listResults } = require('../src/bulkQueryStore');
-const { initWiki, addRawSource, listWikiDocs } = require('../src/wikiStore');
+const { initWiki, addRawSource, createWikiDoc, listWikiDocs } = require('../src/wikiStore');
 const { offlineRagConfig } = require('./testRagConfig');
 const { buildBulkQueryUseCaseDocs } = require('./fixtures/bulk-query-docs');
 
@@ -18,6 +18,18 @@ async function seedDoc(dataRoot, sourceUri, title, text) {
     title,
     path: `raw/${String(sourceUri || '').replace(/^paste:\/\//, '')}.md`,
     bodyMarkdown: text
+  });
+  return `wiki:${row.path}`;
+}
+
+async function seedWikiDoc(dataRoot, title, text) {
+  const row = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    title,
+    bodyMarkdown: text,
+    summary: title,
+    tags: ['bulk-query-smoke']
   });
   return `wiki:${row.path}`;
 }
@@ -79,6 +91,36 @@ async function main() {
   assert(String(combined.formatted.markdown || '').includes('국가연구개발혁신법 시행령'), 'combined answer should include decree evidence');
   assert(String(combined.saved_result_uri || '').startsWith('wiki:wiki/queries/'), 'combined answer should save to query wiki path');
 
+  const allLayerRaw = await seedDoc(
+    dataRoot,
+    'paste://raw-wiki-layer-raw',
+    'Raw Wiki Layer Raw',
+    '# Raw Wiki Layer Raw\n\nRaw layer evidence marker for mixed KB generation.\n'
+  );
+  const allLayerWiki = await seedWikiDoc(
+    dataRoot,
+    'Raw Wiki Layer Wiki',
+    '# Raw Wiki Layer Wiki\n\nWiki layer evidence marker for mixed KB generation.\n'
+  );
+  const allLayer = await runCase({
+    dataRoot,
+    kbId: 'wiki',
+    sourceLayer: 'all',
+    query: 'Raw layer evidence marker와 Wiki layer evidence marker를 함께 근거로 답변 문서를 만들어줘',
+    scope: 'selected_sources',
+    sourceUris: [allLayerRaw, allLayerWiki],
+    saveMode: 'preview_only',
+    ragConfig,
+    upstreamConfig: {},
+    jobId: 'bulk-use-case-all-layer-answer'
+  });
+  assert(allLayer.source_layer === 'all', 'all-layer result should keep source_layer=all');
+  assert(allLayer.stats.source_count === 2, `all-layer source count mismatch: ${allLayer.stats.source_count}`);
+  assert(allLayer.source_uris.includes(allLayerRaw), 'all-layer result missing raw source uri');
+  assert(allLayer.source_uris.includes(allLayerWiki), 'all-layer result missing wiki source uri');
+  assert(allLayer.evidence_rows.some((row) => String(row.source_uri || '') === allLayerRaw), 'all-layer raw evidence missing');
+  assert(allLayer.evidence_rows.some((row) => String(row.source_uri || '') === allLayerWiki), 'all-layer wiki evidence missing');
+
   const storedResults = listResults(dataRoot, 'wiki');
   const wikiDocs = listWikiDocs(dataRoot, { layer: 'wiki', status: 'active', limit: 1000 });
   assert(storedResults.length >= 2, 'expected stored results for answer use cases');
@@ -88,9 +130,10 @@ async function main() {
   console.log(
     JSON.stringify({
       ok: true,
-      cases: 2,
+      cases: 3,
       law_evidence: singleLaw.evidence_rows.length,
       combined_evidence: combined.evidence_rows.length,
+      all_layer_evidence: allLayer.evidence_rows.length,
       saved: [singleLaw.saved_result_uri, combined.saved_result_uri]
     })
   );
