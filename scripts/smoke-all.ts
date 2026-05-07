@@ -1,0 +1,62 @@
+/* eslint-disable no-console */
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+
+const rootDir = path.resolve(__dirname, '..', '..');
+const scriptDir = __dirname;
+const nodeScript = (name) => [process.execPath, [path.join(scriptDir, `${name}.js`)]];
+const electronScript = (name) => [
+  process.execPath,
+  [path.join(scriptDir, 'run-electron-node.js'), path.join(scriptDir, `${name}.js`)]
+];
+
+const suites = [
+  nodeScript('smoke-provider-validate'),
+  nodeScript('smoke-paths'),
+  nodeScript('smoke-job-manager'),
+  nodeScript('smoke-ipc-contract'),
+  nodeScript('smoke-electron-security'),
+  nodeScript('smoke-history'),
+  nodeScript('smoke-config'),
+  nodeScript('smoke-logger'),
+  nodeScript('smoke-context'),
+  nodeScript('smoke-llm-continuation'),
+  nodeScript('smoke-upstream-adapters'),
+  electronScript('smoke-knowledge-analysis'),
+  nodeScript('smoke-wiki-replacement-plan'),
+  electronScript('smoke-wiki-store'),
+  electronScript('smoke-wiki-assets'),
+  electronScript('smoke-wiki-raw-ingest'),
+  electronScript('smoke-wiki-materialize'),
+  electronScript('smoke-wiki-query'),
+  electronScript('smoke-wiki-vector-sync'),
+  electronScript('smoke-wiki-export'),
+  electronScript('smoke-wiki-import-folder'),
+  electronScript('smoke-wiki-rest-api'),
+  nodeScript('smoke-knowledge-wiki-ui'),
+  nodeScript('smoke-admin-diagnostics-ui'),
+  electronScript('smoke-worker-cancel'),
+  electronScript('smoke-bulk-query-use-cases')
+];
+
+function runOne(cmd, args) {
+  const out = spawnSync(cmd, args, {
+    stdio: 'inherit',
+    env: process.env,
+    cwd: rootDir
+  });
+  return out.status === 0;
+}
+
+function main() {
+  for (const [cmd, args] of suites) {
+    const ok = runOne(cmd, args);
+    if (!ok) {
+      console.error(`SMOKE FAIL: ${cmd} ${(args as any[]).join(' ')}`);
+      process.exit(1);
+    }
+  }
+  console.log(JSON.stringify({ ok: true, suites: suites.length }));
+}
+
+main();

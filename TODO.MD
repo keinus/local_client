@@ -6,39 +6,39 @@ LLM 조회/생성 기능에서 모델 출력이 길어 잘리는 경우, 자동�
 
 ## Implementation Status
 
-- [x] Common LLM client: `src/llmClient.js`
-- [x] Agentic JSON calls delegate to `chatJson`: `src/analysisModel.js`
-- [x] KB bulk synthesis uses paged JSON merge: `src/bulkQuerySynthesizer.js`
-- [x] Raw source materialize retries truncated/invalid JSON: `src/wikiStore.js`
-- [x] General chat combines non-stream and stream continuations: `src/providerServer.js`
-- [x] Smoke coverage for JSON repair, paged merge, text continuation, provider stream/non-stream, and cancellation: `scripts/smoke-llm-continuation.js`
+- [x] Common LLM client: `src/llmClient.ts`
+- [x] Agentic JSON calls delegate to `chatJson`: `src/analysisModel.ts`
+- [x] KB bulk synthesis uses paged JSON merge: `src/bulkQuerySynthesizer.ts`
+- [x] Raw source materialize retries truncated/invalid JSON: `src/wikiStore.ts`
+- [x] General chat combines non-stream and stream continuations: `src/providerServer.ts`
+- [x] Smoke coverage for JSON repair, paged merge, text continuation, provider stream/non-stream, and cancellation: `scripts/smoke-llm-continuation.ts`
 
 ## Current LLM Call Paths
 
 1. General chat
-   - UI payload: `renderer/app.js`
-   - IPC bridge: `src/ipc.js`
-   - Upstream forwarding: `src/providerServer.js`
+   - UI payload: `renderer/app.ts`
+   - IPC bridge: `src/ipc.ts`
+   - Upstream forwarding: `src/providerServer.ts`
 
 2. Agentic analysis and KB generation JSON calls
-   - Shared JSON caller: `src/analysisModel.js`
+   - Shared JSON caller: `src/analysisModel.ts`
    - Main users:
-     - `src/analysisPlanner.js`
-     - `src/analysisReader.js`
-     - `src/analysisMerger.js`
-     - `src/bulkQueryReader.js`
-     - `src/bulkQuerySynthesizer.js`
-     - `src/contextCompactor.js`
+     - `src/analysisPlanner.ts`
+     - `src/analysisReader.ts`
+     - `src/analysisMerger.ts`
+     - `src/bulkQueryReader.ts`
+     - `src/bulkQuerySynthesizer.ts`
+     - `src/contextCompactor.ts`
 
 3. Raw source materialize
-   - LLM request: `src/wikiStore.js`
+   - LLM request: `src/wikiStore.ts`
    - Prompt builders:
      - `buildMaterializeMessages`
      - `buildMaterializeChunkMessages`
 
 ## Design Direction
 
-Add a common LLM client module, for example `src/llmClient.js`, and move repeated OpenAI-compatible chat completion behavior into it.
+Add a common LLM client module, for example `src/llmClient.ts`, and move repeated OpenAI-compatible chat completion behavior into it.
 
 Suggested APIs:
 
@@ -106,9 +106,9 @@ Continuation request includes the previous `nextCursor` and asks only for the ne
 
 Files:
 
-- `renderer/app.js`
-- `src/ipc.js`
-- `src/providerServer.js`
+- `renderer/app.ts`
+- `src/ipc.ts`
+- `src/providerServer.ts`
 
 Plan:
 
@@ -122,19 +122,19 @@ Plan:
 
 Files:
 
-- `src/analysisModel.js`
-- `src/analysisPlanner.js`
-- `src/analysisReader.js`
-- `src/analysisMerger.js`
-- `src/bulkQueryReader.js`
-- `src/bulkQuerySynthesizer.js`
-- `src/contextCompactor.js`
+- `src/analysisModel.ts`
+- `src/analysisPlanner.ts`
+- `src/analysisReader.ts`
+- `src/analysisMerger.ts`
+- `src/bulkQueryReader.ts`
+- `src/bulkQuerySynthesizer.ts`
+- `src/contextCompactor.ts`
 
 Plan:
 
 - Replace direct `modelJsonChat` internals with `llmClient.chatJson`.
 - Add `runPagedJson` for outputs that can grow large.
-- Start with `src/bulkQuerySynthesizer.js`, because KB answer Markdown can become long.
+- Start with `src/bulkQuerySynthesizer.ts`, because KB answer Markdown can become long.
 - Keep smaller extraction calls single-shot unless they hit truncation.
 - Store continuation stats in job trace when called from a managed job.
 
@@ -142,7 +142,7 @@ Plan:
 
 Files:
 
-- `src/wikiStore.js`
+- `src/wikiStore.ts`
 
 Plan:
 
@@ -155,12 +155,12 @@ Plan:
 
 ## Implementation Order
 
-1. Add `src/llmClient.js` with single-request `chatCompletion` and `chatJson`.
-2. Refactor `src/analysisModel.js` to call `chatJson`.
-3. Add `runPagedJson` and apply it to `src/bulkQuerySynthesizer.js`.
+1. Add `src/llmClient.ts` with single-request `chatCompletion` and `chatJson`.
+2. Refactor `src/analysisModel.ts` to call `chatJson`.
+3. Add `runPagedJson` and apply it to `src/bulkQuerySynthesizer.ts`.
 4. Add tests for truncated JSON/page merging.
-5. Add materialize fragment continuation in `src/wikiStore.js`.
-6. Add general chat text continuation in `src/providerServer.js`.
+5. Add materialize fragment continuation in `src/wikiStore.ts`.
+6. Add general chat text continuation in `src/providerServer.ts`.
 7. Add smoke tests for:
    - chat continuation
    - KB generation continuation

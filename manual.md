@@ -2,7 +2,7 @@
 
 - 기준 버전: `local-rag-electron 0.2.8`
 - 문서 기준일: `2026-05-04`
-- 분석 기준: 현재 저장소의 `main.js`, `preload.js`, `renderer/*`, `src/*`, `scripts/*`, `package.json`
+- 분석 기준: 현재 저장소의 `main.ts`, `preload.ts`, `renderer/*`, `src/*`, `scripts/*`, `package.json`
 - 문서 원칙: 계획이 아니라 현재 구현되어 있는 화면, 저장소, 검색 루틴만 설명한다.
 
 이 앱은 Electron 데스크톱 UI, 로컬 OpenAI 호환 Provider, LLM Wiki 저장소, Workspace RAG를 한 프로세스 묶음으로 제공한다. 현재 사용자 흐름의 지식베이스는 LLM Wiki가 중심이며, 과거의 별도 문서 KB/코드 KB 중심 UI는 기본 동선에서 제거되어 있다.

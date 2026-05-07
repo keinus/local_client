@@ -1,0 +1,111 @@
+/* eslint-disable no-console */
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const {
+  initWiki,
+  createWikiDoc,
+  addRawSource
+} = require('../src/wikiStore');
+const { assert, tempDataRoot } = require('./wiki-smoke-utils');
+
+function runWorker(workerData): Promise<any> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, '..', 'src', 'workers', 'ragWorker.js'), { workerData });
+    worker.on('message', (msg) => {
+      if (msg?.type === 'result') resolve(msg.result || {});
+      if (msg?.type === 'error') reject(new Error(msg.error?.message || 'worker_error'));
+    });
+    worker.on('error', reject);
+    worker.on('exit', (code) => {
+      if (code) reject(new Error(`worker_exit:${code}`));
+    });
+  });
+}
+
+async function main() {
+  const dataRoot = tempDataRoot('local-rag-wiki-rag-worker');
+  initWiki(dataRoot);
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/wiki-rag-worker.md',
+    title: 'Wiki RAG Worker',
+    summary: 'Short retrieval summary.',
+    bodyMarkdown: '# Wiki RAG Worker\n\nWorkspace retrieval reads approved Wiki pages.\n\nFull body evidence marker: approved wiki page contents reach the LLM.',
+    tags: ['wiki', 'rag']
+  });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/abuse-elevation-control-mechanism.md',
+    title: 'Abuse Elevation Control Mechanism',
+    summary: 'MITRE ATT&CK technique T1548.',
+    bodyMarkdown: [
+      '# Abuse Elevation Control Mechanism',
+      '',
+      '- STIX ID: `attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b`',
+      '- Technique ID: `T1548`'
+    ].join('\n'),
+    tags: ['mitre', 'attack-pattern']
+  });
+  addRawSource(dataRoot, {
+    title: 'Raw RAG Worker Source',
+    path: 'raw/wiki-rag-worker-source.md',
+    summary: 'Raw sources should not be default RAG hits.',
+    bodyMarkdown: '# Raw RAG Worker Source\n\nThis raw source mentions approved Wiki pages, but it should not enter default chat context.',
+    tags: ['wiki', 'rag', 'raw']
+  });
+
+  const result = await runWorker({
+    dataRoot,
+    queryForRetrieval: 'Wiki RAG Worker',
+    safeDocTopK: 5,
+    messages: [{ role: 'user', content: 'What does workspace retrieval read?' }],
+    budgets: {
+      contextMaxCharsTotal: 4000,
+      contextDocsMaxChars: 3000
+    },
+    ragConfig: {}
+  });
+
+  assert(Array.isArray(result.docHits) && result.docHits.length > 0, 'worker should return wiki doc hits');
+  assert(
+    result.docHits.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/wiki-rag-worker.md')),
+    'worker should use wiki docs as retrieval hits'
+  );
+  assert(
+    result.docHits.every((hit) => !String(hit.source_uri || '').includes('raw/wiki-rag-worker-source.md')),
+    'worker should not use raw sources as default retrieval hits'
+  );
+  assert(
+    JSON.stringify(result.messages || []).includes('Full body evidence marker: approved wiki page contents reach the LLM.'),
+    'worker should inject full wiki body content into messages'
+  );
+  assert(
+    JSON.stringify(result.messages || []).includes('Matched chunk:\\n# Wiki RAG Worker'),
+    'worker should preserve wiki markdown body in injected context'
+  );
+
+  const stixResult = await runWorker({
+    dataRoot,
+    queryForRetrieval: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
+    safeDocTopK: 5,
+    messages: [{ role: 'user', content: 'What is this STIX ID?' }],
+    budgets: {
+      contextMaxCharsTotal: 4000,
+      contextDocsMaxChars: 3000
+    },
+    ragConfig: {}
+  });
+  assert(
+    stixResult.docHits.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/abuse-elevation-control-mechanism.md')),
+    'worker should retrieve STIX ID keyword matches'
+  );
+
+  console.log(JSON.stringify({ ok: true, docHits: result.docHits.length }));
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

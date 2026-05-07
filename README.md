@@ -2,7 +2,7 @@
 
 - 기준 버전: `local-rag-electron 0.2.8`
 - 문서 기준일: `2026-05-04`
-- 기준 소스: `main.js`, `preload.js`, `renderer/*`, `src/*`, `scripts/*`, `package.json`
+- 기준 소스: `main.ts`, `preload.ts`, `renderer/*`, `src/*`, `scripts/*`, `package.json`
 - 문서 원칙: 계획이 아니라 현재 저장소에 실제로 구현되어 있는 것만 설명한다.
 
 Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Provider, LLM Wiki 관리 UI, Workspace RAG, KB 생성, 작업 상태 관리를 묶은 로컬 작업 환경이다.
@@ -37,7 +37,7 @@ Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Prov
 
 ### Main Process
 
-핵심 파일: `main.js`
+핵심 파일: `main.ts`
 
 주요 책임:
 
@@ -52,7 +52,7 @@ Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Prov
 
 ### Preload
 
-핵심 파일: `preload.js`
+핵심 파일: `preload.ts`
 
 주요 책임:
 
@@ -65,9 +65,9 @@ Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Prov
 핵심 파일:
 
 - `renderer/index.html`
-- `renderer/app.js`
+- `renderer/app.ts`
 - `renderer/styles.css`
-- `renderer/chat-markdown-viewer.jsx`
+- `renderer/chat-markdown-viewer.tsx`
 
 주요 책임:
 
@@ -80,9 +80,9 @@ Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Prov
 
 실사용 worker:
 
-- `src/workers/ragWorker.js`
-- `src/workers/analysisWorker.js`
-- `src/workers/bulkQueryWorker.js`
+- `src/workers/ragWorker.ts`
+- `src/workers/analysisWorker.ts`
+- `src/workers/bulkQueryWorker.ts`
 
 작업 시작 시 worker를 만들고 완료/실패/취소 시 정리한다. Job queue는 메모리 기반이다.
 
@@ -242,7 +242,7 @@ npm install
 npm run start
 ```
 
-마크다운 뷰어 JSX를 수정했다면:
+마크다운 뷰어 TSX를 수정했다면:
 
 ```bash
 npm run build:chat-viewer
@@ -289,15 +289,15 @@ npm run smoke:openwebui:e2e
 
 ## 13. 핵심 파일
 
-- 앱 부팅: `main.js`
-- 브리지: `preload.js`
-- UI: `renderer/app.js`
-- Provider 서버: `src/providerServer.js`
-- 설정: `src/config.js`
-- RAG 기본값: `src/ragOptions.js`
-- Context 조립: `src/contextAssembler.js`
-- Wiki 저장소와 검색: `src/wikiStore.js`
-- Wiki 벡터 저장소: `src/wikiVectorStore.js`
-- 지식 정리: `src/knowledgeAnalysis.js`
-- KB 생성: `src/bulkQuery.js`
-- 작업 관리: `src/jobManager.js`
+- 앱 부팅: `main.ts`
+- 브리지: `preload.ts`
+- UI: `renderer/app.ts`
+- Provider 서버: `src/providerServer.ts`
+- 설정: `src/config.ts`
+- RAG 기본값: `src/ragOptions.ts`
+- Context 조립: `src/contextAssembler.ts`
+- Wiki 저장소와 검색: `src/wikiStore.ts`
+- Wiki 벡터 저장소: `src/wikiVectorStore.ts`
+- 지식 정리: `src/knowledgeAnalysis.ts`
+- KB 생성: `src/bulkQuery.ts`
+- 작업 관리: `src/jobManager.ts`

@@ -1,0 +1,1275 @@
+const fs = require('node:fs');
+const { BrowserWindow, dialog, ipcMain } = require('electron');
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const { createJobManager } = require('./jobManager');
+const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
+const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./config');
+const { normalizeError } = require('./errors');
+const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
+const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
+const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
+const { applyStoredAnalysisWriteback } = require('./analysisWriter');
+const {
+  readResult: readBulkQueryResult,
+  readTrace: readBulkQueryTrace,
+  listResults: listBulkQueryResults
+} = require('./bulkQueryStore');
+const { saveStoredBulkQueryResult } = require('./bulkQueryWriter');
+const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
+const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
+const {
+  initWiki,
+  createWikiDoc,
+  updateWikiDoc,
+  moveWikiDoc,
+  reorderWikiDocs,
+  deleteWikiDoc,
+  listWikiFolders,
+  createWikiFolder,
+  renameWikiFolder,
+  deleteWikiFolder,
+  listWikiDocs,
+  getWikiDoc,
+  addRawSource,
+  replaceRawSource,
+  suggestSplit,
+  materializeRawSourceWithLlm,
+  searchWikiDocs,
+  queryWiki,
+  relatedWikiDocs,
+  exportMarkdown,
+  retryVectorSyncQueue,
+  rebuildVectorIndex,
+  wikiStats
+} = require('./wikiStore');
+
+function asObject(input): any {
+  return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+}
+
+function hasPayloadKey(input, key) {
+  return Object.prototype.hasOwnProperty.call(asObject(input), key);
+}
+
+function asString(input, key, defaultValue = '', maxLen = 4096) {
+  const obj = asObject(input);
+  const raw = obj[key];
+  if (raw == null) return defaultValue;
+  const value = String(raw);
+  if (value.length > maxLen) throw new Error(`invalid_payload:${key}_too_long`);
+  return value;
+}
+
+function asPositiveInt(input, key, defaultValue, maxValue = 10000) {
+  const obj = asObject(input);
+  const raw = obj[key];
+  if (raw == null || raw === '') return defaultValue;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid_payload:${key}`);
+  return Math.min(Math.floor(n), maxValue);
+}
+
+function asNonNegativeInt(input, key, defaultValue = 0, maxValue = 10000) {
+  const obj = asObject(input);
+  const raw = obj[key];
+  if (raw == null || raw === '') return defaultValue;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`invalid_payload:${key}`);
+  return Math.min(Math.floor(n), maxValue);
+}
+
+function asStringArray(input, key, maxItems = 64, maxLen = 256) {
+  const obj = asObject(input);
+  const raw = obj[key];
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw)) throw new Error(`invalid_payload:${key}`);
+  return raw
+    .slice(0, maxItems)
+    .map((v) => String(v || ''))
+    .map((v) => v.slice(0, maxLen));
+}
+
+function decodeRagTraceHeader(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function redactConfigSecrets(config) {
+  const cloned = JSON.parse(JSON.stringify(config || {}));
+  if (cloned.upstream && Object.prototype.hasOwnProperty.call(cloned.upstream, 'token')) {
+    delete cloned.upstream.token;
+  }
+  return cloned;
+}
+
+function buildConfigSnapshot(dataRoot, appliedConfig) {
+  const savedConfig = loadRuntimeConfig(dataRoot);
+  return {
+    defaults: redactConfigSecrets(defaultConfig()),
+    applied: redactConfigSecrets(appliedConfig),
+    saved: redactConfigSecrets(savedConfig),
+    restartRequired: JSON.stringify(savedConfig) !== JSON.stringify(appliedConfig)
+  };
+}
+
+function buildTokenMeta(dataRoot, profileId) {
+  const tokenFile = tokenFilename(profileId);
+  const tokenPath = path.join(dataRoot, 'secrets', tokenFile);
+  const exists = hasOpenWebUiToken(dataRoot, profileId);
+  let sizeBytes = 0;
+  let modifiedAt = 0;
+  if (exists) {
+    try {
+      const stat = fs.statSync(tokenPath);
+      sizeBytes = stat.size;
+      modifiedAt = stat.mtimeMs;
+    } catch {
+      // Best-effort metadata only.
+    }
+  }
+  return {
+    profileId,
+    exists,
+    tokenFile,
+    tokenPath,
+    sizeBytes,
+    modifiedAt
+  };
+}
+
+function createWorkerCancelState() {
+  return new Int32Array(new SharedArrayBuffer(4));
+}
+
+function startWorker(scriptFile, jobData, onMessage, onError, onExit) {
+  const cancelState = createWorkerCancelState();
+  const worker = new Worker(path.join(__dirname, 'workers', scriptFile), {
+    workerData: {
+      ...(jobData || {}),
+      cancelBuffer: cancelState.buffer
+    }
+  });
+  worker.cancelState = cancelState;
+  worker.on('message', onMessage);
+  worker.on('error', onError);
+  worker.on('exit', onExit);
+  return worker;
+}
+
+function startAnalysisWorker(jobData, onMessage, onError, onExit) {
+  return startWorker('analysisWorker.js', jobData, onMessage, onError, onExit);
+}
+
+function startBulkQueryWorker(jobData, onMessage, onError, onExit) {
+  return startWorker('bulkQueryWorker.js', jobData, onMessage, onError, onExit);
+}
+
+function startWikiImportWorker(jobData, onMessage, onError, onExit) {
+  return startWorker('wikiImportWorker.js', jobData, onMessage, onError, onExit);
+}
+
+function isJobCanceledError(err) {
+  const normalized = normalizeError(err, 'job_canceled');
+  const code = String(normalized.code || '');
+  const message = String(normalized.message || '');
+  return code === 'job_canceled' || message === 'job_canceled' || message.startsWith('job_canceled:');
+}
+
+function requestWorkerCancel(worker) {
+  if (worker?.cancelState) {
+    try {
+      Atomics.store(worker.cancelState, 0, 1);
+    } catch {
+      // Best-effort: message-based fallback remains below.
+    }
+  }
+  if (!worker || typeof worker.postMessage !== 'function') return;
+  try {
+    worker.postMessage({ type: 'cancel' });
+  } catch {
+    // Best-effort: fallback terminate path is handled separately.
+  }
+}
+
+async function cancelWorkerGracefully(worker, timeoutMs = 750) {
+  if (!worker) return;
+  requestWorkerCancel(worker);
+
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      worker.off?.('exit', finish);
+      worker.off?.('error', finish);
+      resolve();
+    };
+
+    worker.once('exit', finish);
+    worker.once('error', finish);
+    timer = setTimeout(async () => {
+      if (settled) return;
+      settled = true;
+      worker.off?.('exit', finish);
+      worker.off?.('error', finish);
+      try {
+        await worker.terminate();
+      } catch {
+        // Ignore terminate races.
+      }
+      resolve();
+    }, timeoutMs);
+  });
+}
+
+function registerIpc({
+  runtimeState,
+  providerKey,
+  dataRoot,
+  logFile,
+  historyStore
+}) {
+  function getAppliedConfig() {
+    return runtimeState?.appliedConfig || defaultConfig();
+  }
+
+  function getUpstreamProfileId() {
+    return String(runtimeState?.upstreamProfileId || getAppliedConfig()?.upstream?.profileId || 'default');
+  }
+
+  function getUpstreamToken() {
+    return String(runtimeState?.upstreamToken || '');
+  }
+
+  function buildRagWorkerUpstreamConfig() {
+    const appliedConfig = getAppliedConfig();
+    return {
+      baseUrl: appliedConfig?.upstream?.baseUrl || '',
+      model: appliedConfig?.upstream?.model || '',
+      token: getUpstreamToken(),
+      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 60000)
+    };
+  }
+
+  const config: any = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        return getAppliedConfig()?.[prop];
+      }
+    }
+  );
+  const jobs = createJobManager();
+  const activeWorkerByJobId = new Map();
+  const activeChatRequestById = new Map();
+  const workerExtras = (value, result, msg) => {
+    return typeof value === 'function' ? value(result, msg) : value || null;
+  };
+
+  function applyDetailedWorkerStatus(jobId, msg) {
+    jobs.updateJob(jobId, {
+      status: String(msg.status || 'running'),
+      phase: String(msg.phase || ''),
+      progress: msg.progress && typeof msg.progress === 'object' ? msg.progress : null,
+      stats: msg.stats && typeof msg.stats === 'object' ? msg.stats : null,
+      meta: msg.meta && typeof msg.meta === 'object' ? msg.meta : null
+    });
+  }
+
+  function applyWorkerTrace(jobId, msg) {
+    const trace = msg.row && typeof msg.row === 'object' ? msg.row : null;
+    if (!trace) return;
+    jobs.updateJob(jobId, {
+      meta: {
+        ...(jobs.getJob(jobId)?.meta || {}),
+        last_trace: trace
+      }
+    });
+  }
+
+  function startManagedWorkerJob({
+    kind,
+    payload,
+    initialStatus,
+    initialExtras = null,
+    activeMap = null,
+    activeKey = '',
+    startWorker,
+    workerData,
+    errorCode,
+    workerErrorFallback,
+    exitFallback,
+    onStatus = null,
+    onTrace = null,
+    completedExtras = null,
+    canceledExtras = null,
+    failedExtras = null
+  }) {
+    const jobId = jobs.startJob(kind, payload);
+    if (activeMap && activeKey) {
+      activeMap.set(activeKey, jobId);
+    }
+    if (initialStatus) {
+      jobs.setStatus(jobId, initialStatus, '', initialExtras);
+    }
+
+    let finalized = false;
+    const finalize = (status, error = '', extras = null) => {
+      if (finalized) return;
+      finalized = true;
+      const finalStatus = status || 'completed';
+      const finalError = finalStatus === 'failed' ? error || errorCode : error;
+      jobs.setStatus(jobId, finalStatus, finalError, extras);
+      if (activeMap && activeKey && activeMap.get(activeKey) === jobId) {
+        activeMap.delete(activeKey);
+      }
+      activeWorkerByJobId.delete(jobId);
+    };
+
+    const handleMessage = (msg) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'status') {
+        if (onStatus) onStatus(jobId, msg);
+        else if (msg.status) jobs.setStatus(jobId, String(msg.status));
+        return;
+      }
+      if (msg.type === 'trace') {
+        if (onTrace) onTrace(jobId, msg);
+        return;
+      }
+      if (msg.type === 'result') {
+        const result = msg.result || null;
+        jobs.setResult(jobId, result);
+        finalize('completed', '', workerExtras(completedExtras, result, msg));
+        return;
+      }
+      if (msg.type === 'error') {
+        if (isJobCanceledError(msg.error) || jobs.isCancelRequested(jobId)) {
+          finalize('canceled', '', workerExtras(canceledExtras, null, msg));
+          return;
+        }
+        const e = normalizeError(msg.error, errorCode);
+        finalize('failed', `${e.code}:${e.message}`, workerExtras(failedExtras, null, msg));
+      }
+    };
+
+    let worker;
+    try {
+      worker = startWorker(
+        typeof workerData === 'function' ? workerData(jobId) : workerData,
+        handleMessage,
+        (err) => {
+          if (jobs.isCancelRequested(jobId) || isJobCanceledError(err)) {
+            finalize('canceled', '', workerExtras(canceledExtras, null, { error: err }));
+            return;
+          }
+          finalize(
+            'failed',
+            err && err.message ? err.message : workerErrorFallback,
+            workerExtras(failedExtras, null, { error: err })
+          );
+        },
+        () => {
+          if (jobs.isCancelRequested(jobId)) {
+            finalize('canceled', '', workerExtras(canceledExtras, null, null));
+          } else if (!finalized) {
+            finalize('failed', exitFallback, workerExtras(failedExtras, null, null));
+          }
+        }
+      );
+    } catch (err) {
+      finalize(
+        'failed',
+        err && err.message ? err.message : workerErrorFallback,
+        workerExtras(failedExtras, null, { error: err })
+      );
+      throw err;
+    }
+    activeWorkerByJobId.set(jobId, worker);
+    return { job_id: jobId };
+  }
+
+  ipcMain.handle('app:get-status', async () => {
+    const appliedConfig = getAppliedConfig();
+    const configSnapshot = buildConfigSnapshot(dataRoot, appliedConfig);
+    const savedConfig = loadRuntimeConfig(dataRoot);
+    const appliedProfileId = getUpstreamProfileId();
+    const savedProfileId = String(savedConfig?.upstream?.profileId || appliedProfileId || 'default');
+    const wikiVectorSupport = getWikiVectorSupportStatus();
+    return {
+      providerHost: appliedConfig.provider.listenHost,
+      providerPort: appliedConfig.provider.port,
+      dataRoot,
+      logFile,
+      providerKeyHint: `${providerKey.slice(0, 6)}...`,
+      historyStoreMode: historyStore.getStoreMode(),
+      historyStorePath: historyStore.getStorePath(),
+      lanceEnabled: wikiVectorSupport.ok,
+      lanceStatus: wikiVectorSupport,
+      wikiVectorSupport,
+      disable_reason: wikiVectorSupport.ok ? '' : String(wikiVectorSupport.errors?.[0] || ''),
+      pendingRestart: configSnapshot.restartRequired,
+      upstream: {
+        appliedBaseUrl: appliedConfig.upstream.baseUrl,
+        savedBaseUrl: savedConfig.upstream.baseUrl,
+        appliedProfileId,
+        savedProfileId,
+        appliedTokenConfigured: Boolean(runtimeState?.upstreamTokenConfigured),
+        appliedTokenFromSecret: Boolean(runtimeState?.upstreamTokenFromSecret),
+        storedTokenExists: hasOpenWebUiToken(dataRoot, savedProfileId),
+        tokenFile: tokenFilename(savedProfileId)
+      }
+    };
+  });
+
+  ipcMain.handle('app:select-directory', async (event, payload) => {
+    const p = asObject(payload);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      title: asString(p, 'title', '폴더 선택', 128).trim() || '폴더 선택',
+      buttonLabel: asString(p, 'buttonLabel', '선택', 64).trim() || '선택',
+      properties: ['openDirectory']
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths?.[0]) {
+      return { canceled: true, path: '' };
+    }
+    return { canceled: false, path: result.filePaths[0] };
+  });
+
+  ipcMain.handle('config:get', async () => {
+    return buildConfigSnapshot(dataRoot, getAppliedConfig());
+  });
+
+  ipcMain.handle('config:save', async (_event, payload) => {
+    const p = asObject(payload);
+    const savedConfig = saveRuntimeConfig(dataRoot, asObject(p.config));
+    applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
+    return buildConfigSnapshot(dataRoot, getAppliedConfig());
+  });
+
+  ipcMain.handle('upstream:token-meta', async (_event, payload) => {
+    const p = asObject(payload);
+    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
+    return buildTokenMeta(dataRoot, profileId);
+  });
+
+  ipcMain.handle('upstream:save-token', async (_event, payload) => {
+    const p = asObject(payload);
+    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
+    const token = asString(p, 'token', '', 32768);
+    if (!token) {
+      throw new Error('token_required');
+    }
+    saveOpenWebUiToken(dataRoot, profileId, token);
+    refreshRuntimeTokenState(runtimeState, dataRoot, profileId);
+    return { ok: true, ...buildTokenMeta(dataRoot, profileId) };
+  });
+
+  ipcMain.handle('provider:test-chat', async (event, payload) => {
+    const body = asObject(payload);
+    const streamRequestId = asString(body, 'streamRequestId', '', 128);
+    const metadata = asObject(body.metadata);
+    const clientRequestId =
+      asString(body, 'clientRequestId', '', 128) ||
+      asString(metadata, 'client_request_id', '', 128) ||
+      `chat-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const requestBody = { ...body };
+    delete requestBody.streamRequestId;
+    delete requestBody.clientRequestId;
+    const controller = new AbortController();
+    const requestState = { controller, reader: null };
+    activeChatRequestById.set(clientRequestId, requestState);
+
+    try {
+      const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${providerKey}`
+        },
+        body: JSON.stringify(requestBody),
+        signal: controller.signal
+      });
+      const ragTrace = decodeRagTraceHeader(resp.headers.get('x-rag-trace'));
+
+      if (!requestBody.stream) {
+        return {
+          status: resp.status,
+          body: await resp.json(),
+          ragTrace
+        };
+      }
+
+      if (!resp.ok || !resp.body) {
+        const text = await resp.text();
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { error: { message: text || 'stream_error' } };
+        }
+        return {
+          status: resp.status,
+          body: parsed,
+          ragTrace
+        };
+      }
+      if (streamRequestId && ragTrace) {
+        event.sender.send('provider:chat-stream', { streamRequestId, ragTrace });
+      }
+
+      const reader = resp.body.getReader();
+      requestState.reader = reader;
+      const decoder = new TextDecoder();
+      let sse = '';
+      let carry = '';
+      let doneSent = false;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunkText = decoder.decode(value, { stream: true });
+        sse += chunkText;
+        carry += chunkText;
+
+        const shifted = shiftSseFrames(carry);
+        carry = shifted.remaining;
+        for (const frame of shifted.frames) {
+          const lines = extractSseDataLines(frame).map((line) => line.trim());
+
+          for (const line of lines) {
+            if (!streamRequestId) continue;
+            if (!line) continue;
+            if (line === '[DONE]') {
+              doneSent = true;
+              event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+              continue;
+            }
+            try {
+              const parsed = JSON.parse(line);
+              const delta = parsed?.choices?.[0]?.delta?.content;
+              if (typeof delta === 'string' && delta) {
+                event.sender.send('provider:chat-stream', { streamRequestId, delta });
+              }
+            } catch {
+              event.sender.send('provider:chat-stream', {
+                streamRequestId,
+                error: 'invalid_sse_frame'
+              });
+            }
+          }
+        }
+      }
+      carry += decoder.decode();
+      const flushed = shiftSseFrames(carry);
+      carry = flushed.remaining;
+      for (const frame of flushed.frames) {
+        const lines = extractSseDataLines(frame).map((line) => line.trim());
+        for (const line of lines) {
+          if (!streamRequestId) continue;
+          if (!line) continue;
+          if (line === '[DONE]') {
+            doneSent = true;
+            event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+            continue;
+          }
+          try {
+            const parsed = JSON.parse(line);
+            const delta = parsed?.choices?.[0]?.delta?.content;
+            if (typeof delta === 'string' && delta) {
+              event.sender.send('provider:chat-stream', { streamRequestId, delta });
+            }
+          } catch {
+            event.sender.send('provider:chat-stream', {
+              streamRequestId,
+              error: 'invalid_sse_frame'
+            });
+          }
+        }
+      }
+      if (streamRequestId && !doneSent) {
+        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+      }
+      return { status: resp.status, sse, ragTrace };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        if (streamRequestId) {
+          event.sender.send('provider:chat-stream', {
+            streamRequestId,
+            done: true,
+            canceled: true
+          });
+        }
+        const reason = String(controller.signal.reason || 'chat_aborted').trim() || 'chat_aborted';
+        const abortErr = new Error(`chat_aborted:${reason}`);
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      throw err;
+    } finally {
+      activeChatRequestById.delete(clientRequestId);
+    }
+  });
+
+  ipcMain.handle('provider:abort-chat', async (_event, payload) => {
+    const p = asObject(payload);
+    const clientRequestId = asString(p, 'clientRequestId', '', 128);
+    const reason = asString(p, 'reason', 'renderer_canceled', 128) || 'renderer_canceled';
+    const requestState = activeChatRequestById.get(clientRequestId);
+    if (!requestState) return { ok: false };
+    if (!requestState.controller.signal.aborted) {
+      requestState.controller.abort(reason);
+    }
+    if (requestState.reader && typeof requestState.reader.cancel === 'function') {
+      try {
+        await requestState.reader.cancel(reason);
+      } catch {
+        // Best-effort: the fetch abort above is the primary stop signal.
+      }
+    }
+    return { ok: true };
+  });
+
+  ipcMain.handle('provider:list-models', async (_event, payload) => {
+    const p = asObject(payload);
+    const hasExplicitPayload = Object.keys(p).length > 0;
+    const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
+    const baseUrl = asString(p, 'baseUrl', config?.upstream?.baseUrl || '', 8192).trim();
+    const explicitToken = asString(p, 'token', '', 32768).trim();
+    const fallbackModels = fallbackModelCatalog(config?.upstream?.model);
+
+    if (!baseUrl) {
+      return { models: fallbackModels, sourceUrl: '' };
+    }
+
+    const token = hasExplicitPayload
+      ? explicitToken || String(config?.upstream?.token || loadOpenWebUiToken(dataRoot, profileId) || '')
+      : getUpstreamToken();
+    try {
+      const result = await fetchModelCatalog({
+        baseUrl,
+        token,
+        timeoutMs: config.provider.upstreamTimeoutMs
+      });
+
+      return {
+        models: result.models.length ? result.models : fallbackModels,
+        sourceUrl: result.models.length ? result.sourceUrl : '',
+        fallbackReason: result.models.length ? '' : 'model_catalog_empty',
+        error: ''
+      };
+    } catch (err) {
+      return {
+        models: fallbackModels,
+        sourceUrl: '',
+        fallbackReason: 'model_catalog_fetch_failed',
+        error: String(err?.message || err || 'model_catalog_fetch_failed')
+      };
+    }
+  });
+
+  ipcMain.handle('history:list', async (_event, payload) => {
+    const p = asObject(payload);
+    const threadId = asString(p, 'threadId', '', 256);
+    const limit = asPositiveInt(p, 'limit', 50, 500);
+    return historyStore.listRecentMessages(threadId, limit);
+  });
+
+  ipcMain.handle('history:list-threads', async () => {
+    return historyStore.listThreads();
+  });
+
+  ipcMain.handle('history:set-active-thread', async (_event, payload) => {
+    const p = asObject(payload);
+    return {
+      threadId: historyStore.setActiveThread({
+        threadId: asString(p, 'threadId', 'default', 256),
+        model: asString(p, 'model', 'local-mvp-model', 256),
+        ragEnabled: Object.prototype.hasOwnProperty.call(p, 'ragEnabled') ? Boolean(p.ragEnabled) : true,
+        kbId: asString(p, 'kbId', '', 128)
+      })
+    };
+  });
+
+  ipcMain.handle('history:meta', async () => {
+    return {
+      path: historyStore.getStorePath(),
+      mode: historyStore.getStoreMode(),
+      lastActiveThreadId: historyStore.getLastActiveThreadId()
+    };
+  });
+
+  function ensureWikiInitialized() {
+    return initWiki(dataRoot, getAppliedConfig());
+  }
+
+  ipcMain.handle('wiki:init', async () => {
+    return ensureWikiInitialized();
+  });
+
+  ipcMain.handle('wiki:stats', async () => {
+    ensureWikiInitialized();
+    return wikiStats(dataRoot, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:list-docs', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return listWikiDocs(dataRoot, {
+      layer: asString(p, 'layer', '', 64).trim(),
+      type: asString(p, 'type', '', 64).trim(),
+      status: asString(p, 'status', '', 64).trim(),
+      query: asString(p, 'query', '', 512).trim(),
+      limit: asPositiveInt(p, 'limit', 500, 1000)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:list-folders', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return listWikiFolders(dataRoot, {
+      layer: asString(p, 'layer', '', 64).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:create-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return createWikiFolder(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      path: asString(p, 'path', '', 1024).trim(),
+      name: asString(p, 'name', '', 256).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:rename-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return renameWikiFolder(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      path: asString(p, 'path', '', 1024).trim(),
+      oldPath: asString(p, 'oldPath', '', 1024).trim(),
+      newPath: asString(p, 'newPath', '', 1024).trim(),
+      name: asString(p, 'name', '', 256).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:delete-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return deleteWikiFolder(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      path: asString(p, 'path', '', 1024).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:get-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    return getWikiDoc(dataRoot, id, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:create-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return createWikiDoc(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      type: asString(p, 'type', 'concept', 64).trim() || 'concept',
+      path: asString(p, 'path', '', 1024).trim(),
+      category: asString(p, 'category', '', 128).trim(),
+      sortOrder: hasPayloadKey(p, 'sortOrder')
+        ? asNonNegativeInt(p, 'sortOrder', 0, 100000)
+        : asNonNegativeInt(p, 'sort_order', 0, 100000),
+      title: asString(p, 'title', '', 512).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || [],
+      sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
+      sourceRevision: asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000),
+      sourceHash: asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:update-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    const patch: any = {
+      title: asString(p, 'title', '', 512).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || [],
+      status: asString(p, 'status', 'active', 64).trim() || 'active'
+    };
+    if (hasPayloadKey(p, 'sourcePath') || hasPayloadKey(p, 'source_path')) {
+      patch.sourcePath = asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim();
+    }
+    if (hasPayloadKey(p, 'sourceRevision') || hasPayloadKey(p, 'source_revision')) {
+      patch.sourceRevision = asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000);
+    }
+    if (hasPayloadKey(p, 'sourceHash') || hasPayloadKey(p, 'source_hash')) {
+      patch.sourceHash = asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim();
+    }
+    if (hasPayloadKey(p, 'type')) patch.type = asString(p, 'type', '', 64).trim();
+    if (hasPayloadKey(p, 'category')) patch.category = asString(p, 'category', '', 128).trim();
+    if (hasPayloadKey(p, 'sortOrder')) {
+      patch.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
+    } else if (hasPayloadKey(p, 'sort_order')) {
+      patch.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
+    }
+    return updateWikiDoc(dataRoot, id, patch, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:move-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    const input: any = {
+      newPath: asString(p, 'newPath', '', 1024).trim(),
+      title: asString(p, 'title', '', 512).trim(),
+      type: asString(p, 'type', '', 64).trim(),
+      category: asString(p, 'category', '', 128).trim()
+    };
+    if (hasPayloadKey(p, 'sortOrder')) {
+      input.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
+    } else if (hasPayloadKey(p, 'sort_order')) {
+      input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
+    }
+    return moveWikiDoc(dataRoot, id, input, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:reorder-docs', async (_event, payload) => {
+    const p = asObject(payload);
+    const rawItems = Array.isArray(p.items) ? p.items.slice(0, 500) : [];
+    ensureWikiInitialized();
+    const items = rawItems
+      .map((item) => {
+        const row = asObject(item);
+        const out: any = {
+          id: asString(row, 'id', '', 1024).trim(),
+          path: asString(row, 'path', '', 1024).trim()
+        };
+        if (hasPayloadKey(row, 'category')) out.category = asString(row, 'category', '', 128).trim();
+        if (hasPayloadKey(row, 'sortOrder')) {
+          out.sortOrder = asNonNegativeInt(row, 'sortOrder', 0, 100000);
+        } else if (hasPayloadKey(row, 'sort_order')) {
+          out.sort_order = asNonNegativeInt(row, 'sort_order', 0, 100000);
+        }
+        return out;
+      })
+      .filter((item) => item.id || item.path);
+    return reorderWikiDocs(dataRoot, { items }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:delete-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    return deleteWikiDoc(dataRoot, id, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:add-raw-source', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return addRawSource(dataRoot, {
+      title: asString(p, 'title', '', 512).trim(),
+      path: asString(p, 'path', '', 1024).trim(),
+      sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || []
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:replace-raw-source', async (_event, payload) => {
+    const p = asObject(payload);
+    const sourcePath = asString(p, 'path', '', 1024).trim();
+    if (!sourcePath) throw new Error('source_path_required');
+    ensureWikiInitialized();
+    return replaceRawSource(dataRoot, {
+      path: sourcePath,
+      title: asString(p, 'title', '', 512).trim(),
+      sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || []
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:suggest-split', async (_event, payload) => {
+    const p = asObject(payload);
+    return suggestSplit({
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024)
+    });
+  });
+
+  ipcMain.handle('wiki:materialize-raw-source', async (_event, payload) => {
+    const p = asObject(payload);
+    const rawDocId = asString(p, 'rawDocId', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!rawDocId) throw new Error('raw_doc_id_required');
+    ensureWikiInitialized();
+    return materializeRawSourceWithLlm(dataRoot, { ...p, rawDocId }, getAppliedConfig(), buildRagWorkerUpstreamConfig());
+  });
+
+  ipcMain.handle('wiki:search', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return searchWikiDocs(dataRoot, {
+      query: asString(p, 'query', '', 512).trim(),
+      limit: asPositiveInt(p, 'limit', 20, 100),
+      semantic: p.semantic !== false,
+      debug: p.debug === true
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:related', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return relatedWikiDocs(dataRoot, {
+      id: asString(p, 'id', '', 1024).trim(),
+      path: asString(p, 'path', '', 1024).trim(),
+      query: asString(p, 'query', '', 512).trim(),
+      limit: asPositiveInt(p, 'limit', 20, 100)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:query', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return queryWiki(dataRoot, {
+      question: asString(p, 'question', '', 4096).trim() || asString(p, 'query', '', 4096).trim(),
+      limit: asPositiveInt(p, 'limit', 8, 50),
+      saveMode: asString(p, 'saveMode', '', 64).trim() || asString(p, 'save_mode', '', 64).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:export-markdown', async (_event, payload) => {
+    const p = asObject(payload);
+    const targetDir = asString(p, 'targetDir', '', 4096).trim() || asString(p, 'target_dir', '', 4096).trim();
+    if (!targetDir) throw new Error('target_dir_required');
+    ensureWikiInitialized();
+    return exportMarkdown(dataRoot, { targetDir }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:retry-vector-sync', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return retryVectorSyncQueue(dataRoot, {
+      limit: asPositiveInt(p, 'limit', 1000, 1000)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:rebuild-vector-index', async (_event, payload) => {
+    ensureWikiInitialized();
+    return rebuildVectorIndex(dataRoot, asObject(payload), getAppliedConfig());
+  });
+
+  ipcMain.handle('job:start-knowledge-analysis', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const scope = asString(p, 'scope', 'all', 32).trim() || 'all';
+    const sourceUris = asStringArray(p, 'sourceUris', 500, 4096) || [];
+    const goal = asString(p, 'goal', '', 4096).trim();
+    const writebackMode = asString(
+      p,
+      'writebackMode',
+      String(config.rag?.agenticAnalysisWritebackMode || 'both'),
+      64
+    ).trim();
+    if (!new Set(['all', 'selected']).has(scope)) throw new Error(`invalid_payload:scope`);
+    if (scope === 'selected' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
+
+    return startManagedWorkerJob({
+      kind: 'knowledge_analyze',
+      payload: {
+        kbId,
+        scope,
+        sourceUris: sourceUris.length,
+        goal,
+        writebackMode
+      },
+      initialStatus: 'running',
+      initialExtras: {
+        phase: 'queued',
+        progress: { current: 0, total: 0, unit: 'sources' },
+        stats: { source_count: 0, read_groups: 0, followups: 0 }
+      },
+      startWorker: startAnalysisWorker,
+      workerData: (jobId) => ({
+        dataRoot,
+        kbId,
+        scope,
+        sourceUris,
+        goal,
+        writebackMode,
+        ragConfig: config.rag,
+        upstreamConfig: buildRagWorkerUpstreamConfig(),
+        jobId
+      }),
+      errorCode: 'analysis_worker_failed',
+      workerErrorFallback: 'analysis_worker_error',
+      exitFallback: 'analysis_worker_exited_without_result',
+      onStatus: applyDetailedWorkerStatus,
+      onTrace: applyWorkerTrace,
+      completedExtras: (result) => ({
+        phase: 'completed',
+        progress: {
+          current: Number(result?.stats?.read_count || 0),
+          total: Number(result?.stats?.source_count || 0),
+          unit: 'sources'
+        },
+        stats: result?.stats || null
+      }),
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' }
+    });
+  });
+
+  ipcMain.handle('job:start-bulk-query', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const sourceLayer = asString(p, 'sourceLayer', 'raw', 64).trim() || 'raw';
+    const query = asString(p, 'query', '', 16000).trim();
+    const scope = asString(p, 'scope', 'selected_sources', 64).trim() || 'selected_sources';
+    const sourceUris = asStringArray(p, 'sourceUris', 1000, 4096) || [];
+    const outputFormat = 'markdown';
+    const scanUnit = asString(p, 'scanUnit', 'auto', 64).trim() || 'auto';
+    const saveMode = asString(p, 'saveMode', 'derived_doc', 64).trim() || 'derived_doc';
+    const rawThreshold = p.threshold;
+    const threshold =
+      rawThreshold == null || rawThreshold === '' ? undefined : Math.max(0, Math.min(1, Number(rawThreshold) || 0));
+
+    if (!query) throw new Error('query_required');
+    if (!new Set(['raw', 'wiki', 'all']).has(sourceLayer)) throw new Error('invalid_payload:sourceLayer');
+    if (!new Set(['selected_sources', 'all_sources']).has(scope)) throw new Error('invalid_payload:scope');
+    if (scope === 'selected_sources' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
+    if (!new Set(['auto', 'section', 'article', 'heading', 'chunk']).has(scanUnit)) {
+      throw new Error('invalid_payload:scanUnit');
+    }
+    if (!new Set(['preview_only', 'derived_doc']).has(saveMode)) {
+      throw new Error('invalid_payload:saveMode');
+    }
+
+    return startManagedWorkerJob({
+      kind: 'bulk_query',
+      payload: {
+        kbId,
+        sourceLayer,
+        scope,
+        sourceUris: sourceUris.length,
+        outputFormat,
+        scanUnit,
+        saveMode,
+        query: query.slice(0, 160)
+      },
+      initialStatus: 'running',
+      initialExtras: {
+        phase: 'planning',
+        progress: { current: 0, total: 0, unit: 'sources' },
+        stats: { source_count: 0, unit_count: 0, read_units: 0, evidence_count: 0, accepted_rows: 0 }
+      },
+      startWorker: startBulkQueryWorker,
+      workerData: (jobId) => ({
+        dataRoot,
+        kbId,
+        sourceLayer,
+        query,
+        scope,
+        sourceUris,
+        outputFormat,
+        scanUnit,
+        saveMode,
+        threshold,
+        ragConfig: config.rag,
+        upstreamConfig: buildRagWorkerUpstreamConfig(),
+        jobId
+      }),
+      errorCode: 'bulk_query_worker_failed',
+      workerErrorFallback: 'bulk_query_worker_error',
+      exitFallback: 'bulk_query_worker_exited_without_result',
+      onStatus: applyDetailedWorkerStatus,
+      onTrace: applyWorkerTrace,
+      completedExtras: (result) => ({
+        phase: 'completed',
+        progress: {
+          current: Number(result?.stats?.read_units || 0),
+          total: Number(result?.stats?.unit_count || 0),
+          unit: 'units'
+        },
+        stats: result?.stats || null
+      }),
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' }
+    });
+  });
+
+  ipcMain.handle('job:start-wiki-import', async (_event, payload) => {
+    const p = asObject(payload);
+    const folderPath = asString(p, 'folderPath', '', 4096).trim() || asString(p, 'folder_path', '', 4096).trim();
+    const targetMode = asString(p, 'targetMode', 'folder_name', 64).trim() || 'folder_name';
+    const targetPath = asString(p, 'targetPath', '', 1024).trim() || asString(p, 'target_path', '', 1024).trim();
+    const conflictPolicy = asString(p, 'conflictPolicy', 'skip', 64).trim() || 'skip';
+    if (!folderPath) throw new Error('markdown_import_folder_required');
+    if (!new Set(['folder_name', 'custom']).has(targetMode)) throw new Error('invalid_payload:targetMode');
+    if (targetMode === 'custom' && !targetPath) throw new Error('target_path_required');
+    if (!new Set(['skip', 'overwrite', 'rename']).has(conflictPolicy)) {
+      throw new Error('invalid_payload:conflictPolicy');
+    }
+    ensureWikiInitialized();
+
+    return startManagedWorkerJob({
+      kind: 'wiki_import',
+      payload: {
+        folderPath,
+        targetMode,
+        targetPath: targetMode === 'custom' ? targetPath : '',
+        conflictPolicy
+      },
+      initialStatus: 'running',
+      initialExtras: {
+        phase: 'queued',
+        progress: { current: 0, total: 0, unit: 'files' },
+        stats: { scanned: 0, imported: 0, created: 0, updated: 0, skipped: 0, renamed: 0 }
+      },
+      startWorker: startWikiImportWorker,
+      workerData: () => ({
+        dataRoot,
+        folderPath,
+        targetMode,
+        targetPath,
+        conflictPolicy,
+        wikiConfig: getAppliedConfig()
+      }),
+      errorCode: 'wiki_import_worker_failed',
+      workerErrorFallback: 'wiki_import_worker_error',
+      exitFallback: 'wiki_import_worker_exited_without_result',
+      onStatus: applyDetailedWorkerStatus,
+      completedExtras: (result) => ({
+        phase: 'completed',
+        progress: {
+          current: Number(result?.stats?.scanned || result?.stats?.imported || 0),
+          total: Number(result?.stats?.scanned || 0),
+          unit: 'files'
+        },
+        stats: result?.stats || null,
+        meta: {
+          base_wiki_path: String(result?.baseWikiPath || ''),
+          imported_paths: Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 20) : []
+        }
+      }),
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' }
+    });
+  });
+
+  ipcMain.handle('job:get-analysis-result', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readAnalysisResult(dataRoot, jobId);
+  });
+
+  ipcMain.handle('job:get-bulk-query-result', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readBulkQueryResult(dataRoot, jobId);
+  });
+
+  ipcMain.handle('knowledge:list-analysis-results', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    return listDerivedAnalysisDocs(dataRoot, kbId);
+  });
+
+  ipcMain.handle('knowledge:get-analysis-trace', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readAnalysisTrace(dataRoot, jobId);
+  });
+
+  ipcMain.handle('knowledge:list-bulk-query-results', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    return listBulkQueryResults(dataRoot, kbId);
+  });
+
+  ipcMain.handle('knowledge:get-bulk-query-trace', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return readBulkQueryTrace(dataRoot, jobId);
+  });
+
+  ipcMain.handle('knowledge:apply-analysis-writeback', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    const writebackMode = asString(
+      p,
+      'writebackMode',
+      String(config.rag?.agenticAnalysisWritebackMode || 'both'),
+      64
+    ).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return applyStoredAnalysisWriteback({
+      dataRoot,
+      kbId,
+      jobId,
+      writebackMode
+    });
+  });
+
+  ipcMain.handle('knowledge:save-bulk-query-result', async (_event, payload) => {
+    const p = asObject(payload);
+    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
+    const jobId = asString(p, 'jobId', '', 128).trim();
+    if (!jobId) throw new Error('job_id_required');
+    return saveStoredBulkQueryResult({
+      dataRoot,
+      kbId,
+      jobId
+    });
+  });
+
+  ipcMain.handle('job:get', async (_event, payload) => {
+    const p = asObject(payload);
+    return jobs.getJob(asString(p, 'jobId', '', 128)) || null;
+  });
+
+  ipcMain.handle('job:list', async (_event, payload) => {
+    const p = asObject(payload);
+    return jobs.listJobs(asPositiveInt(p, 'limit', 100, 500));
+  });
+
+  ipcMain.handle('job:cancel', async (_event, payload) => {
+    const p = asObject(payload);
+    const jobId = asString(p, 'jobId', '', 128);
+    const ok = jobs.cancelJob(jobId);
+    const worker = activeWorkerByJobId.get(jobId);
+    if (ok && worker) {
+      await cancelWorkerGracefully(worker);
+    }
+    return { ok };
+  });
+}
+
+module.exports = {
+  registerIpc
+};
