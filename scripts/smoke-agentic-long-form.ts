@@ -1,0 +1,195 @@
+/* eslint-disable no-console */
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const { startProviderServer } = require('../src/providerServer');
+const { initWiki, createWikiDoc } = require('../src/wikiStore');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function completion(content) {
+  return {
+    id: `chatcmpl-agentic-long-${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'smoke-model',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content },
+        finish_reason: 'stop'
+      }
+    ]
+  };
+}
+
+async function startLongFormUpstream() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    const text = Array.isArray(body.messages) ? body.messages.map((msg) => String(msg.content || '')).join('\n') : '';
+    if (text.includes('Create a research and writing plan')) {
+      res.end(JSON.stringify(completion(JSON.stringify({
+        title: 'ATT&CK Mitigation Agentic Chat Client 보고서',
+        sections: [
+          { heading: '목표와 범위', objective: '목표 정의', queries: ['ATT&CK mitigation agentic client goal'] },
+          { heading: 'Mitigation 지식 모델', objective: '지식 모델', queries: ['ATT&CK mitigation knowledge model'] },
+          { heading: 'Agentic RAG 아키텍처', objective: '아키텍처', queries: ['agentic RAG architecture mitigation'] },
+          { heading: '플래닝과 도구 호출', objective: '플래닝', queries: ['agent planning tool calling RAG'] },
+          { heading: '검증과 운영', objective: '검증', queries: ['mitigation validation operations'] }
+        ]
+      }))));
+      return;
+    }
+    const sectionMatch = text.match(/Section \d+\/\d+: ([^\n]+)/);
+    if (!sectionMatch) {
+      res.end(JSON.stringify(completion('I can\'t provide such a long answer in one response.')));
+      return;
+    }
+    const heading = sectionMatch ? sectionMatch[1] : `섹션 ${calls.length}`;
+    assert(text.includes('Local evidence JSON'), 'section draft should include evidence');
+    res.end(JSON.stringify(completion(`## ${heading}\n\n${heading} 본문입니다. wiki/concepts/attack-mitigation-agentic.md 근거를 사용해 한국어 보고서 섹션을 작성합니다.\n\n- 핵심 근거: ATT&CK mitigation과 agentic RAG를 연결합니다.`)));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+function startProvider({ upstream, dataRoot }) {
+  const providerKey = 'provider-smoke-key';
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 10000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'smoke-model'
+        },
+        rag: {
+          enabledDefault: true
+        },
+        wiki: {}
+      }
+    })
+  });
+  return { provider, providerKey };
+}
+
+async function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-long-'));
+  initWiki(dataRoot);
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/attack-mitigation-agentic.md',
+    title: 'ATT&CK Mitigation Agentic Client',
+    summary: 'ATT&CK mitigation agentic RAG client architecture and validation.',
+    bodyMarkdown: '# ATT&CK Mitigation Agentic Client\n\nAgentic RAG uses planning, evidence retrieval, section drafting, and validation for ATT&CK mitigation reports.',
+    tags: ['attack', 'mitigation', 'agentic']
+  });
+
+  const upstream = await startLongFormUpstream();
+  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+
+  try {
+    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'ATT&CK mitigation agentic chat client를 전체적으로 자세히 4페이지 이상 한국어로 작성해줘.' }],
+        stream: false,
+        metadata: {
+          rag: { enabled: true },
+          agentic: { enabled: true, max_steps: 5 },
+          thread_id: 'agentic-long-form-smoke'
+        }
+      })
+    });
+    assert(resp.status === 200, `long-form status ${resp.status}`);
+    const payload = await resp.json();
+    const answer = String(payload.choices?.[0]?.message?.content || '');
+    assert(answer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'), 'final report title missing');
+    assert(answer.includes('## 목차'), 'final report should include table of contents');
+    assert(answer.includes('## 플래닝과 도구 호출'), 'planned section missing');
+    assert(!/too long|cannot|can't|못하겠/i.test(answer), 'long-form path should not refuse');
+    assert(upstream.calls.length === 6, `expected plan + 5 section calls, got ${upstream.calls.length}`);
+
+    const fallbackResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'Fallback Target에 대해 답해줘.' }],
+        stream: false,
+        metadata: {
+          rag: { enabled: true },
+          agentic: { enabled: true, max_steps: 5 },
+          thread_id: 'agentic-long-form-refusal-smoke'
+        }
+      })
+    });
+    assert(fallbackResp.status === 200, `fallback status ${fallbackResp.status}`);
+    const fallbackPayload = await fallbackResp.json();
+    const fallbackAnswer = String(fallbackPayload.choices?.[0]?.message?.content || '');
+    assert(fallbackAnswer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'), 'fallback final report title missing');
+    assert(!/too long|cannot|can't|못하겠/i.test(fallbackAnswer), 'length-refusal fallback should not return refusal');
+    assert(upstream.calls.length === 13, `expected direct plan calls plus refusal fallback calls, got ${upstream.calls.length}`);
+    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, chars: answer.length, fallback_chars: fallbackAnswer.length }));
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

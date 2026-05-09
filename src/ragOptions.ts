@@ -36,7 +36,7 @@ function defaultRagSettings() {
     reversePacking: true,
     sourceDiversityCap: 2,
     contextCompactionEnabled: true,
-    contextCompactionUseLlm: true,
+    contextCompactionUseLlm: false,
     contextCompactionTargetChars: 1800,
     contextCompactionMaxDocs: 12,
     contextCompactionTimeoutMs: 20000,

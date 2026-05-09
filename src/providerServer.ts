@@ -13,6 +13,8 @@ const {
   updateWikiDoc,
   getWikiDoc
 } = require('./wikiStore');
+const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
+const { createAgenticSessionStore } = require('./agentic/sessionStore');
 
 const MAX_CHAT_CONTINUATIONS = 3;
 
@@ -548,6 +550,68 @@ function createAbortError(reason = 'aborted') {
   err.name = 'AbortError';
   err.reason = reason;
   return err;
+}
+
+function clampAgenticInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function compactAgenticEvent(event: any = {}) {
+  const out: any = {
+    type: String(event.type || ''),
+    step: Number(event.step || 0)
+  };
+  if (event.tool) out.tool = String(event.tool || '');
+  if (event.callId) out.callId = String(event.callId || '');
+  if (event.finishReason) out.finishReason = String(event.finishReason || '');
+  if (event.message) out.message = compactLogField(event.message, 240);
+  if (event.text) out.text = compactLogField(event.text, 1200);
+  if (event.input != null) out.input = event.input;
+  if (event.output != null) out.output = event.output;
+  return out;
+}
+
+function writeAgenticProgressEvent(res, model, event, onStreamEvent) {
+  if (res.destroyed || res.writableEnded) return;
+  if (!res.headersSent) writeSseHeaders(res);
+  const compact = compactAgenticEvent(event);
+  const payload: any = createChunk(model, { agentic_event: compact }, null);
+  payload.agentic_event = compact;
+  const raw = `data: ${JSON.stringify(payload)}\n\n`;
+  res.write(raw);
+  onStreamEvent?.(raw);
+}
+
+function splitStreamText(text, chunkSize = 180) {
+  const raw = String(text || '');
+  if (!raw) return [];
+  const chunks = [];
+  for (let index = 0; index < raw.length; index += chunkSize) {
+    chunks.push(raw.slice(index, index + chunkSize));
+  }
+  return chunks;
+}
+
+async function writeAgenticTextStream(res, model, text, onStreamEvent) {
+  if (res.destroyed || res.writableEnded) return;
+  if (!res.headersSent) writeSseHeaders(res);
+  const roleRaw = `data: ${JSON.stringify(createChunk(model, { role: 'assistant' }, null))}\n\n`;
+  res.write(roleRaw);
+  onStreamEvent?.(roleRaw);
+  for (const part of splitStreamText(text)) {
+    if (res.destroyed || res.writableEnded) return;
+    const raw = `data: ${JSON.stringify(createChunk(model, { content: part }, null))}\n\n`;
+    res.write(raw);
+    onStreamEvent?.(raw);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const finishRaw = `data: ${JSON.stringify(createChunk(model, {}, 'stop'))}\n\n`;
+  res.write(finishRaw);
+  onStreamEvent?.(finishRaw);
+  res.write('data: [DONE]\n\n');
+  res.end();
 }
 
 async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: any = {}) {
@@ -1207,6 +1271,17 @@ function startProviderServer(options) {
     const threadId = String(body?.metadata?.thread_id || 'default').trim() || 'default';
     const clientRequestId = String(body?.metadata?.client_request_id || '').trim().slice(0, 128);
     const ragEnabled = body?.metadata?.rag?.enabled ?? live.ragEnabledDefault;
+    const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
+    const agenticEnabled = agenticMetadata.enabled === true;
+    const preRagEnabled = Boolean(ragEnabled && !agenticEnabled);
+    const agenticMaxSteps = clampAgenticInt(agenticMetadata.max_steps || agenticMetadata.maxSteps, 5, 1, 12);
+    const agenticToolTimeoutMs = clampAgenticInt(agenticMetadata.tool_timeout_ms || agenticMetadata.toolTimeoutMs, 15000, 1000, 120000);
+    const agenticToolOutputMaxChars = clampAgenticInt(
+      agenticMetadata.tool_output_max_chars || agenticMetadata.toolOutputMaxChars,
+      12000,
+      1000,
+      60000
+    );
     const { safeDocTopK } = resolveTopK(body?.metadata?.rag, live.ragDefaults);
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
     const userText = extractTextContent(lastUserMessage?.content).trim();
@@ -1270,7 +1345,7 @@ function startProviderServer(options) {
     });
 
     try {
-      const ragResult: any = ragEnabled
+      const ragResult: any = preRagEnabled
         ? await runRagWorkerOnce(
             {
               dataRoot,
@@ -1288,7 +1363,7 @@ function startProviderServer(options) {
       const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
       const ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
       const ragTraceHeader = ragTraceHeaderValue(ragTrace);
-      if (ragEnabled && ragTraceHeader) {
+      if (preRagEnabled && ragTraceHeader) {
         res.setHeader('X-Rag-Trace', ragTraceHeader);
       }
       const upstreamBody = {
@@ -1297,11 +1372,114 @@ function startProviderServer(options) {
       };
       const isStream = Boolean(body.stream);
       onLog(
-        `req_id=${reqId} rag=${ragEnabled} stream=${isStream} wiki_top_k=${safeDocTopK}`
+        `req_id=${reqId} rag=${ragEnabled} pre_rag=${preRagEnabled} agentic=${agenticEnabled} stream=${isStream} wiki_top_k=${safeDocTopK}`
       );
-      if (ragEnabled) {
+      if (preRagEnabled) {
         onLog(`req_id=${reqId} rag_result ${summarizeRagHit('wiki', docHits)}`);
         onLog(`req_id=${reqId} rag_trace ${summarizeRagTrace(ragTrace)}`);
+      }
+
+      if (agenticEnabled && live.upstreamBaseUrl) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
+        const abortByRequest = () => {
+          const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
+          if (!controller.signal.aborted) {
+            abortReason = abortReason || reason;
+            controller.abort(reason);
+          }
+        };
+        if (requestSignal.aborted) {
+          abortByRequest();
+        } else {
+          requestSignal.addEventListener('abort', abortByRequest, { once: true });
+        }
+
+        const runId = createAgenticRunId();
+        const runStartedAt = Date.now();
+        const streamEvents = [];
+        try {
+          const onAgenticEvent = (event) => {
+            const compact = compactAgenticEvent(event);
+            streamEvents.push(compact);
+            onLog(`req_id=${reqId} agentic_event=${compactLogField(`${compact.type}:${compact.tool || ''}:${compact.step || ''}`, 96)}`);
+            if (isStream && compact.type !== 'final_text' && compact.type !== 'done') {
+              writeAgenticProgressEvent(res, body.model, compact, (line) => onLog(`req_id=${reqId} stream=${line}`));
+            }
+          };
+          const result = await runAgenticLoop({
+            runtime: {
+              ...live.upstreamConfig,
+              model: body.model
+            },
+            dataRoot,
+            wikiConfig: live.wikiConfig,
+            historyStore,
+            threadId,
+            messages: upstreamBody.messages,
+            maxSteps: agenticMaxSteps,
+            toolTimeoutMs: agenticToolTimeoutMs,
+            toolOutputMaxChars: agenticToolOutputMaxChars,
+            temperature: body.temperature,
+            maxTokens: body.max_tokens,
+            extraBody: {
+              ...(body.top_p != null ? { top_p: body.top_p } : {}),
+              ...(body.stop != null ? { stop: body.stop } : {})
+            },
+            signal: controller.signal,
+            onEvent: onAgenticEvent
+          });
+          const finalText = String(result.finalText || '').trim();
+          const stats = summarizeAgenticEvents(result.events);
+          try {
+            createAgenticSessionStore(dataRoot).appendRun({
+              runId,
+              threadId,
+              requestId: reqId,
+              model: body.model,
+              createdAt: runStartedAt,
+              completedAt: Date.now(),
+              finalText,
+              events: streamEvents,
+              messages: result.messages,
+              stats
+            });
+          } catch (storeErr) {
+            onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
+          }
+
+          appendCompletedHistoryTurn(finalText, {
+            streamed: isStream,
+            source: 'agentic',
+            rag_trace: ragTrace,
+            agentic_trace: {
+              run_id: runId,
+              ...stats,
+              events: streamEvents.slice(0, 80)
+            }
+          });
+
+          if (isStream) {
+            await writeAgenticTextStream(res, body.model, finalText, (line) => onLog(`req_id=${reqId} stream=${line}`));
+            return;
+          }
+
+          writeJson(res, 200, completionPayloadWithText({
+            id: `chatcmpl-${cryptoRandomId()}`,
+            object: 'chat.completion',
+            created: Math.floor(Date.now() / 1000),
+            model: body.model,
+            usage: {
+              prompt_tokens: 0,
+              completion_tokens: 0,
+              total_tokens: 0
+            }
+          }, finalText, result.finishReason || 'stop'));
+          return;
+        } finally {
+          clearTimeout(timer);
+          requestSignal.removeEventListener?.('abort', abortByRequest);
+        }
       }
 
       if (live.upstreamBaseUrl) {

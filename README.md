@@ -20,6 +20,7 @@ Local RAG Electron은 Electron 데스크톱 앱 안에 로컬 OpenAI 호환 Prov
 - 업스트림 모델 연결과 모델 카탈로그 조회
 - LLM Wiki page와 raw source 관리
 - Workspace 채팅의 Wiki RAG 검색 주입
+- Workspace 채팅의 읽기 전용 Agentic mode
 - 최근 RAG 검색 결과 디버그 표시
 - Wiki 문서 대상 KB 답변 문서 생성
 - Admin 내부 job/status/history diagnostics
@@ -98,6 +99,7 @@ dirname(process.execPath)/data
 
 - 설정: `data/app-config.json`
 - 히스토리: `data/chat-history.json`
+- Agentic 실행 기록: `data/agentic-history.json`
 - 로그: `data/logs/app.log`
 - Provider key: `data/secrets/provider_key.bin`
 - 업스트림 토큰: `data/secrets/openwebui_token_<profile>.bin`
@@ -122,6 +124,8 @@ dirname(process.execPath)/data
 - `Authorization: Bearer <providerKey>` 필요
 - streaming/non-streaming 지원
 - Workspace RAG 설정을 metadata로 반영
+- `metadata.agentic.enabled`가 켜진 요청에서 읽기 전용 tool loop 실행
+- 앱 Workspace 채팅은 항상 `metadata.rag.enabled: true`와 `metadata.agentic.enabled: true`로 호출
 - 업스트림 설정이 없으면 mock response fallback
 - `n > 1`, Responses API, Files API, Embeddings API는 미지원
 
@@ -190,7 +194,7 @@ IPC의 `wiki:search`는 `debug: true`를 받을 수 있으며, `bm25Hits`, `trig
 - 모델 선택
 - 모델 목록 새로고침
 - 세션 프리셋 `Balanced`, `Deep Wiki`, `Fast`
-- RAG on/off
+- Agentic RAG 고정
 - Stream on/off
 - Wiki Top-K
 - Markdown 응답 렌더링
@@ -199,11 +203,17 @@ IPC의 `wiki:search`는 `debug: true`를 받을 수 있으며, `bm25Hits`, `trig
 - payload 초과 시 대화 압축 재시도
 - 최근 RAG 검색 결과 표시
 
+Workspace 채팅은 기본 채팅 모드를 제공하지 않고 항상 Agentic RAG로 동작한다. Agentic mode는 로컬 OpenAI 호환 업스트림에 `tools`를 전달하고, 모델이 요청한 읽기 전용 도구를 실행한 뒤 tool result를 다시 모델에 넣어 최종 답변을 만든다. 현재 등록된 도구는 `rag_retrieve`, `wiki_search`, `wiki_get_doc`, `conversation_context`이며, 파일 수정이나 shell 실행 도구는 제공하지 않는다. 스트림 요청에서는 tool 실행 상태가 SSE의 `agentic_event`로 함께 전달된다.
+
+성능을 위해 Workspace 채팅 중에는 별도 디버그 검색을 자동 실행하지 않고, Agentic 요청에서는 Provider의 선행 RAG worker 주입을 건너뛰어 agentic tool RAG만 사용한다. context compaction은 기본적으로 규칙 기반으로 수행하며 LLM compaction은 명시 설정된 경우에만 사용한다.
+
+긴 보고서나 다중 페이지 답변 요청은 opencode의 loop/subtask 패턴을 축약 적용해 한 번의 거대 응답으로 바로 쓰지 않는다. 먼저 내부 계획을 JSON으로 만들고, 섹션별로 `rag_retrieve`를 여러 번 실행한 뒤, 각 섹션을 별도 LLM 호출로 작성하고 최종 Markdown 보고서로 합성한다.
+
 프리셋:
 
 - `Balanced`: RAG on, Wiki Top-K `8`
 - `Deep Wiki`: RAG on, Wiki Top-K `14`
-- `Fast`: RAG off, Wiki Top-K `4`
+- `Fast`: RAG on, Wiki Top-K `4`
 
 KB 생성 모드:
 

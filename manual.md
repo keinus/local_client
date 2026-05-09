@@ -17,8 +17,9 @@ Workspace에서 질문을 보내면 Renderer가 업스트림 모델을 직접 �
 2. Provider가 세션의 RAG 설정과 Wiki Top-K를 확인한다.
 3. RAG가 켜져 있으면 `ragWorker`가 LLM Wiki에서 관련 Wiki page를 검색한다.
 4. 검색 결과가 context message로 조립되어 기존 메시지 뒤에 삽입된다.
-5. 업스트림 모델이 설정되어 있으면 업스트림으로 전달하고, 없으면 mock 응답을 반환한다.
-6. 응답과 히스토리는 로컬 파일에 저장된다.
+5. Agentic이 켜져 있으면 Provider가 읽기 전용 tool loop를 실행해 Wiki/RAG/대화 컨텍스트 도구 결과를 모델에 재주입한다.
+6. 업스트림 모델이 설정되어 있으면 업스트림으로 전달하고, 없으면 mock 응답을 반환한다.
+7. 응답과 히스토리는 로컬 파일에 저장된다.
 
 ### 1.2 데이터 저장 위치
 
@@ -32,6 +33,7 @@ dirname(process.execPath)/data
 
 - 설정: `data/app-config.json`
 - 채팅 히스토리: `data/chat-history.json`
+- Agentic 실행 기록: `data/agentic-history.json`
 - 로그: `data/logs/app.log`
 - Provider key: `data/secrets/provider_key.bin`
 - 업스트림 토큰: `data/secrets/openwebui_token_<profile>.bin`
@@ -68,7 +70,8 @@ Workspace에는 `대화`와 `KB 생성` 모드가 있다.
 대화 모드는 Wiki RAG를 붙인 일반 채팅 화면이다.
 
 - 모델 선택은 현재 세션의 다음 요청부터 적용된다.
-- `RAG`를 켜면 LLM Wiki page를 검색해 답변 컨텍스트로 넣는다.
+- 대화 모드는 항상 Agentic RAG로 실행되며 LLM Wiki page를 검색해 답변 컨텍스트로 넣는다.
+- 모델이 필요한 Wiki/RAG 도구를 선택해 호출하고, 결과를 반영해 답변한다.
 - `Stream`을 켜면 SSE로 토큰이 순차 표시된다.
 - `Wiki Top-K`는 검색된 Wiki 후보를 몇 개까지 컨텍스트 후보로 볼지 정한다.
 - 요청 중에는 전송 버튼이 중지 동작으로 바뀌며 `provider:abort-chat`을 호출한다.
@@ -78,9 +81,30 @@ Workspace에는 `대화`와 `KB 생성` 모드가 있다.
 
 - `Balanced`: RAG on, Wiki Top-K `8`
 - `Deep Wiki`: RAG on, Wiki Top-K `14`
-- `Fast`: RAG off, Wiki Top-K `4`
+- `Fast`: RAG on, Wiki Top-K `4`
 
 프리셋은 현재 세션 상태만 바꾼다. Admin의 기본값을 저장하는 기능은 아니다.
+
+Agentic 대화 모드의 현재 도구는 모두 읽기 전용이다.
+
+- `rag_retrieve`: Wiki/RAG 검색 결과와 근거 snippet을 반환한다.
+- `wiki_search`: Wiki 문서 목록과 metadata를 검색한다.
+- `wiki_get_doc`: 허용된 `wiki/*.md` 문서 본문을 읽는다.
+- `conversation_context`: 현재 thread의 최근 메시지를 읽는다.
+
+Workspace 채팅 요청은 항상 `metadata.rag.enabled: true`와 `metadata.agentic.enabled: true`로 전송된다. tool 실행 상태는 스트리밍 응답의 `agentic_event`로 전달되고, 완료된 실행 trace는 `data/agentic-history.json`에 저장된다. 파일 수정, shell 실행, 임의 tool definition 주입은 현재 지원하지 않는다.
+
+성능 정책:
+
+- 채팅 전송 시 `최근 RAG 검색 결과`용 디버그 검색은 자동으로 따로 실행하지 않는다.
+- Agentic 요청에서는 Provider의 선행 RAG worker 주입을 건너뛰고, 모델이 호출하는 agentic tool RAG만 사용한다.
+- context compaction LLM 호출은 기본 off이며, 기본 compaction은 로컬 규칙 기반으로 처리한다.
+
+긴 보고서 요청:
+
+- `report`, `page`, `장문`, `보고서`처럼 긴 산출물을 암시하는 요청은 내부 long-form planner가 처리한다.
+- planner는 먼저 목차와 섹션별 검색 질의를 만들고, 섹션마다 `rag_retrieve`를 실행한 뒤 별도 LLM 호출로 섹션을 작성한다.
+- 최종 응답은 섹션 결과를 로컬에서 합성한 Markdown 보고서다. 따라서 모델에 한 번에 긴 보고서를 쓰게 해서 거절되거나 잘리는 경우를 줄인다.
 
 ### 3.2 RAG 검색 디버그
 
@@ -240,7 +264,7 @@ Admin은 연결값과 기본 정책을 저장한다. Workspace에서 바꾸는 �
 - 업스트림 Base URL
 - 업스트림 token
 - 기본 모델
-- 기본 RAG on/off
+- 기본 RAG on/off. Workspace 채팅은 항상 Agentic RAG로 고정되며 이 값은 외부 Provider 요청과 기본 정책 표시에만 사용된다.
 - Wiki Top-K 기본값
 - 총 context budget
 - Wiki context budget

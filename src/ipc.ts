@@ -487,6 +487,17 @@ function registerIpc({
     const requestBody = { ...body };
     delete requestBody.streamRequestId;
     delete requestBody.clientRequestId;
+    requestBody.metadata = {
+      ...asObject(requestBody.metadata),
+      rag: {
+        ...asObject(requestBody.metadata?.rag),
+        enabled: true
+      },
+      agentic: {
+        ...asObject(requestBody.metadata?.agentic),
+        enabled: true
+      }
+    };
     const controller = new AbortController();
     const requestState = { controller, reader: null };
     activeChatRequestById.set(clientRequestId, requestState);
@@ -557,6 +568,10 @@ function registerIpc({
             }
             try {
               const parsed = JSON.parse(line);
+              const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
+              if (agentic && streamRequestId) {
+                event.sender.send('provider:chat-stream', { streamRequestId, agentic });
+              }
               const delta = parsed?.choices?.[0]?.delta?.content;
               if (typeof delta === 'string' && delta) {
                 event.sender.send('provider:chat-stream', { streamRequestId, delta });
@@ -585,6 +600,10 @@ function registerIpc({
           }
           try {
             const parsed = JSON.parse(line);
+            const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
+            if (agentic && streamRequestId) {
+              event.sender.send('provider:chat-stream', { streamRequestId, agentic });
+            }
             const delta = parsed?.choices?.[0]?.delta?.content;
             if (typeof delta === 'string' && delta) {
               event.sender.send('provider:chat-stream', { streamRequestId, delta });
@@ -695,7 +714,7 @@ function registerIpc({
       threadId: historyStore.setActiveThread({
         threadId: asString(p, 'threadId', 'default', 256),
         model: asString(p, 'model', 'local-mvp-model', 256),
-        ragEnabled: Object.prototype.hasOwnProperty.call(p, 'ragEnabled') ? Boolean(p.ragEnabled) : true,
+        ragEnabled: true,
         kbId: asString(p, 'kbId', '', 128)
       })
     };

@@ -28,9 +28,9 @@ const BULK_QUERY_STATUS_LABELS = Object.freeze({
   canceled: '취소됨'
 });
 const SESSION_PRESETS = {
-  balanced: { ragEnabled: true, docTopK: 8 },
-  deep: { ragEnabled: true, docTopK: 14 },
-  fast: { ragEnabled: false, docTopK: 4 }
+  balanced: { docTopK: 8 },
+  deep: { docTopK: 14 },
+  fast: { docTopK: 4 }
 };
 
 const CHAT_HISTORY_COMPACTION = Object.freeze({
@@ -77,6 +77,7 @@ const state = {
   adminModelOptionsError: '',
   adminModelOptionsSourceUrl: '',
   ragEnabled: true,
+  agenticEnabled: true,
   docTopK: 8,
   stream: true,
   threads: [],
@@ -196,7 +197,7 @@ async function persistActiveThreadId(threadId) {
     await window.appApi.setActiveHistoryThread({
       threadId: value,
       model: state.model,
-      ragEnabled: state.ragEnabled,
+      ragEnabled: true,
       kbId: 'wiki'
     });
     state.historyMeta = {
@@ -517,11 +518,15 @@ function renderWorkspaceTuningUi() {
   const docTopK = syncWorkspaceRangePair('sessionDocTopK', 'sessionDocTopKRange', { min: 1, max: 50, fallback: 8 });
   const presetKey = currentSessionPresetKey();
   const presetLabel = SESSION_PRESET_LABELS[presetKey] || '사용자 설정';
-  const modeText = state.ragEnabled ? `RAG ${state.stream ? '· Stream On' : '· Stream Off'}` : `대화 전용 ${state.stream ? '· Stream On' : '· Stream Off'}`;
+  const modeText = [
+    'Agentic',
+    'RAG',
+    state.stream ? 'Stream On' : 'Stream Off'
+  ].join(' · ');
   const summaryEl = document.getElementById('workspaceChatControlsNotice');
   if (!summaryEl) return;
   summaryEl.textContent = `${presetLabel} · ${modeText} · Wiki ${formatNumber(docTopK || 0)}`;
-  summaryEl.className = `pill ${state.ragEnabled ? 'good' : 'subtle'} workspace-runtime-summary-pill`;
+  summaryEl.className = 'pill good workspace-runtime-summary-pill';
 }
 
 function currentChatStatusLabel() {
@@ -610,7 +615,7 @@ function emptyConversationHtml() {
   const presetLabel = SESSION_PRESET_LABELS[presetKey] || '사용자 설정';
   const wikiPageCount = wikiStatCount('byLayer', 'wiki');
   const rawSourceCount = wikiStatCount('byLayer', 'raw');
-  const retrievalLabel = state.ragEnabled ? `Wiki ${formatNumber(state.docTopK)}` : '대화 전용';
+  const retrievalLabel = `Agentic RAG · Wiki ${formatNumber(state.docTopK)}`;
   const knowledgeLabel = `${formatNumber(wikiPageCount)} wiki / ${formatNumber(rawSourceCount)} raw`;
   const suggestions = [
     chatSuggestionCardHtml(
@@ -1079,7 +1084,8 @@ function renderStatusSummary() {
         chat: {
           status: currentChatStatusLabel(),
           thread_id: state.threadId,
-          rag_enabled: state.ragEnabled,
+          rag_enabled: true,
+          agentic_enabled: true,
           stream: state.stream,
           request_id: state.activeChatRequestId || undefined,
           rag_search_debug: state.ragSearchDebug || undefined
@@ -1089,7 +1095,8 @@ function renderStatusSummary() {
         chat: {
           status: currentChatStatusLabel(),
           thread_id: state.threadId,
-          rag_enabled: state.ragEnabled,
+          rag_enabled: true,
+          agentic_enabled: true,
           stream: state.stream,
           request_id: state.activeChatRequestId || undefined,
           rag_search_debug: state.ragSearchDebug || undefined
@@ -1125,7 +1132,7 @@ function renderStatusSummary() {
         workspaceStatusPillHtml('현재 상태', chatStatus, chatTone),
         workspaceStatusPillHtml('모델', modelLabel, ''),
         workspaceStatusPillHtml('프리셋', presetLabel, ''),
-        workspaceStatusPillHtml('RAG', state.ragEnabled ? '켜짐' : '꺼짐', state.ragEnabled ? 'good' : 'muted'),
+        workspaceStatusPillHtml('모드', 'Agentic RAG', 'good'),
         workspaceStatusPillHtml('스트림', state.stream ? '켜짐' : '꺼짐', state.stream ? 'good' : 'muted')
       ].join('');
   const signalCards = bulkMode
@@ -1153,7 +1160,7 @@ function renderStatusSummary() {
       conversationStatusStrip.innerHTML = [
         workspaceStatusPillHtml('상태', chatStatus, chatTone),
         workspaceStatusPillHtml('모델', modelLabel, ''),
-        workspaceStatusPillHtml('검색 범위', state.ragEnabled ? `Wiki ${state.docTopK}` : '꺼짐', state.ragEnabled ? 'good' : 'muted')
+        workspaceStatusPillHtml('검색 범위', `Agentic RAG · Wiki ${state.docTopK}`, 'good')
       ].join('');
     }
   }
@@ -1641,6 +1648,50 @@ function messageRagTrace(message) {
       : null;
 }
 
+function messageAgenticEvents(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : message?.metadata && typeof message.metadata === 'object'
+      ? message.metadata
+      : {};
+  const traceEvents = Array.isArray(metadata?.agentic_trace?.events) ? metadata.agentic_trace.events : [];
+  const metadataEvents = Array.isArray(metadata?.agentic_events) ? metadata.agentic_events : [];
+  const directEvents = Array.isArray(message?.agentic_events) ? message.agentic_events : [];
+  const seen = new Set();
+  return [...traceEvents, ...metadataEvents, ...directEvents].filter((event) => {
+    const key = [
+      String(event?.type || ''),
+      String(event?.step || ''),
+      String(event?.tool || ''),
+      String(event?.callId || ''),
+      String(event?.finishReason || ''),
+      String(event?.text || event?.message || '')
+    ].join('|');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 12);
+}
+
+function agenticEventLabel(event) {
+  const type = String(event?.type || '');
+  const tool = String(event?.tool || '').trim();
+  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
+  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
+  if (type === 'plan_start') return '보고서 계획 수립';
+  if (type === 'plan_ready') return '보고서 계획 완료';
+  if (type === 'section_start') return `섹션 작성 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'section_finish') return `섹션 작성 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'step_start') return `step ${Number(event?.step || 0)} 시작`;
+  if (type === 'step_finish') return `step ${Number(event?.step || 0)} 종료`;
+  return '';
+}
+
+function agenticPrelude(message) {
+  const rows = [...new Set(messageAgenticEvents(message).map(agenticEventLabel).filter(Boolean))].slice(0, 6);
+  return rows.length ? `> Agentic: ${rows.join(' · ')}\n\n` : '';
+}
+
 function buildRagCitationMap(trace) {
   const rows = Array.isArray(trace?.included_hits) ? trace.included_hits : [];
   const out = {};
@@ -1932,7 +1983,8 @@ function reconcileBulkQuerySelection() {
 function applyInitialChatDefaults(config) {
   if (!config || state.chatInitialized) return;
   state.model = String(config?.upstream?.model || '').trim() || 'local-mvp-model';
-  state.ragEnabled = Boolean(config?.rag?.enabledDefault ?? true);
+  state.ragEnabled = true;
+  state.agenticEnabled = true;
   state.docTopK = Number(config?.rag?.docTopKDefault || 8);
   state.stream = true;
   state.chatInitialized = true;
@@ -2324,10 +2376,7 @@ function renderValuePills(values, tone = 'subtle') {
 
 function currentSessionPresetKey() {
   return Object.entries(SESSION_PRESETS).find(([, preset]) => {
-    return (
-      Boolean(preset.ragEnabled) === Boolean(state.ragEnabled) &&
-      Number(preset.docTopK) === Number(state.docTopK)
-    );
+    return Number(preset.docTopK) === Number(state.docTopK);
   })?.[0] || '';
 }
 
@@ -2519,7 +2568,8 @@ function setView(view) {
 function applySessionPreset(presetKey) {
   const preset = SESSION_PRESETS[presetKey];
   if (!preset) return;
-  state.ragEnabled = preset.ragEnabled;
+  state.ragEnabled = true;
+  state.agenticEnabled = true;
   state.docTopK = preset.docTopK;
   syncChatControls();
 }
@@ -2924,7 +2974,7 @@ function renderViews() {
               </section>
               <section class="workspace-runtime-card workspace-runtime-tuning-card workspace-runtime-controls-block">
                 <div class="workspace-runtime-tuning-head">
-                  <span class="workspace-runtime-label">검색 설정</span>
+                  <span class="workspace-runtime-label">Agentic RAG 설정</span>
                   <div class="preset-row workspace-runtime-presets">
                   ${Object.keys(SESSION_PRESETS)
                     .map(
@@ -2935,10 +2985,7 @@ function renderViews() {
                   </div>
                 </div>
                 <div class="workspace-runtime-inline-controls">
-                  <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                    <span>RAG</span>
-                    <input id="sessionRagEnabled" type="checkbox" />
-                  </label>
+                  <span class="pill good">Agentic RAG 고정</span>
                   <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
                     <span>Stream</span>
                     <input id="sessionStream" type="checkbox" />
@@ -3567,7 +3614,7 @@ function renderMessages(options = {}) {
         return {
           id: String(msg.message_id || msg.id || `${msg.created_at || 'msg'}-${role}`),
           role,
-          content: String(msg.content || ''),
+          content: role === 'assistant' ? `${agenticPrelude(msg)}${String(msg.content || '')}` : String(msg.content || ''),
           created_at: msg.created_at,
           streaming: Boolean(msg.streaming),
           citations: role === 'assistant' ? buildRagCitationMap(ragTrace) : {}
@@ -3584,7 +3631,7 @@ function renderMessages(options = {}) {
         return `
           <article class="message ${role}">
             <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(msg.created_at))}</span>${streaming}</span>
-            <div class="message-body">${esc(msg.content || '')}</div>
+            <div class="message-body">${esc(role === 'assistant' ? `${agenticPrelude(msg)}${String(msg.content || '')}` : msg.content || '')}</div>
           </article>
         `;
       })
@@ -6024,8 +6071,9 @@ function renderJobs() {
 }
 
 function syncChatControls() {
+  state.ragEnabled = true;
+  state.agenticEnabled = true;
   setValue('workspaceModelSelect', state.model);
-  setChecked('sessionRagEnabled', state.ragEnabled);
   setChecked('sessionStream', state.stream);
   setValue('sessionDocTopK', state.docTopK);
   setValue('sessionDocTopKRange', state.docTopK);
@@ -6122,8 +6170,14 @@ function buildPayload(messages, clientRequestId = '') {
     stream: state.stream,
     metadata: {
       rag: {
-        enabled: state.ragEnabled,
+        enabled: true,
         doc_top_k: Number(state.docTopK)
+      },
+      agentic: {
+        enabled: true,
+        max_steps: 5,
+        tool_timeout_ms: 15000,
+        tool_output_max_chars: 12000
       },
       thread_id: state.threadId,
       ...(clientRequestId ? { client_request_id: clientRequestId } : {})
@@ -6612,6 +6666,24 @@ function handleChatStream(event) {
     }
     renderWorkspaceConversation();
   }
+  if (event.agentic && pendingAssistant) {
+    const nextEvents = [
+      ...(Array.isArray(pendingAssistant.agentic_events) ? pendingAssistant.agentic_events : []),
+      event.agentic
+    ].slice(-20);
+    pendingAssistant.agentic_events = nextEvents;
+    pendingAssistant.metadata_json = {
+      ...(pendingAssistant.metadata_json || {}),
+      agentic_events: nextEvents
+    };
+    const label = agenticEventLabel(event.agentic);
+    if (label) {
+      showChatNotice(label, event.agentic?.type === 'tool_result' && event.agentic?.output?.ok === false ? 'warning' : 'neutral');
+    }
+    state.ragSearching = false;
+    renderWorkspaceConversation();
+    renderStatusSummary();
+  }
   if (event.error) {
     showChatNotice(`스트림 파싱 경고: ${event.error}`, 'warning');
   }
@@ -6619,7 +6691,7 @@ function handleChatStream(event) {
 
 async function refreshRagSearchDebug(query) {
   const cleanQuery = String(query || '').trim();
-  if (!state.ragEnabled || !cleanQuery) {
+  if (!cleanQuery) {
     state.ragSearchDebug = null;
     state.ragSearchDebugRequestId = '';
     renderStatusSummary();
@@ -6680,21 +6752,15 @@ async function sendChat() {
   state.activeStreamRequestId = streamRequestId;
   state.sending = true;
   state.cancelingChat = false;
-  state.ragSearching = state.ragEnabled;
+  state.ragEnabled = true;
+  state.agenticEnabled = true;
+  state.ragSearching = true;
   promptEl.value = '';
   state.chatDraft = '';
   resizeWorkspacePrompt();
   beginPendingStream(text, Boolean(streamRequestId));
-  showChatNotice(
-    state.ragEnabled
-      ? 'RAG 검색 중입니다...'
-      : state.stream
-        ? '스트리밍 응답을 준비 중입니다...'
-        : '응답을 생성 중입니다...',
-    state.ragEnabled ? 'warning' : 'neutral'
-  );
+  showChatNotice('Agentic RAG 검색 중입니다...', 'warning');
   syncChatComposerState();
-  void refreshRagSearchDebug(text);
 
   try {
     const output = await submitChatWithCompactionFallback(text, streamRequestId, clientRequestId);
@@ -6979,10 +7045,6 @@ function bindEvents() {
 
   document.getElementById('workspaceModelSelect').addEventListener('change', (event) => {
     state.model = String(event.target.value || '').trim() || fallbackModelId();
-    syncChatControls();
-  });
-  document.getElementById('sessionRagEnabled').addEventListener('change', (event) => {
-    state.ragEnabled = Boolean(event.target.checked);
     syncChatControls();
   });
   document.getElementById('sessionStream').addEventListener('change', (event) => {

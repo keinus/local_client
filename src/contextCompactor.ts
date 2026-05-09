@@ -16,7 +16,7 @@ function normalizeCompactionSettings(ragConfig: any = {}) {
   const raw = ragConfig && typeof ragConfig === 'object' ? ragConfig : {};
   return {
     enabled: raw.contextCompactionEnabled !== false,
-    useLlm: raw.contextCompactionUseLlm !== false,
+    useLlm: raw.contextCompactionUseLlm === true,
     targetChars: clampInt(raw.contextCompactionTargetChars, 1800, 600, 8000),
     maxDocs: clampInt(raw.contextCompactionMaxDocs, 12, 1, 20),
     timeoutMs: clampInt(raw.contextCompactionTimeoutMs, 20000, 1000, 120000)
