@@ -2400,7 +2400,17 @@ function fallbackModelRecord() {
     format: String(modelMeta.format || '').trim(),
     tokenizer: String(modelMeta.tokenizer || '').trim(),
     contextWindow: Number.isFinite(Number(modelMeta.contextWindow)) ? Number(modelMeta.contextWindow) : null,
-    maxOutputTokens: Number.isFinite(Number(modelMeta.maxOutputTokens)) ? Number(modelMeta.maxOutputTokens) : null
+    maxOutputTokens: Number.isFinite(Number(modelMeta.maxOutputTokens)) ? Number(modelMeta.maxOutputTokens) : null,
+    supportedParameters: Array.isArray(modelMeta.supportedParameters) ? modelMeta.supportedParameters : [],
+    inputModalities: Array.isArray(modelMeta.inputModalities) ? modelMeta.inputModalities : [],
+    outputModalities: Array.isArray(modelMeta.outputModalities) ? modelMeta.outputModalities : [],
+    toolCallStrategy: String(modelMeta.toolCallStrategy || '').trim(),
+    supportsNativeToolCalls: Boolean(modelMeta.supportsNativeToolCalls),
+    supportsJsonMode: Boolean(modelMeta.supportsJsonMode),
+    supportsTemperature: Boolean(modelMeta.supportsTemperature),
+    reasoningMode: String(modelMeta.reasoningMode || '').trim(),
+    recommendedForAgentic: modelMeta.recommendedForAgentic !== false,
+    profileWarnings: Array.isArray(modelMeta.profileWarnings) ? modelMeta.profileWarnings : []
   };
 }
 
@@ -2426,7 +2436,21 @@ function normalizeStoredModelMeta(row) {
     format: String(row.format || '').trim(),
     tokenizer: String(row.tokenizer || '').trim(),
     contextWindow: Number.isFinite(Number(row.contextWindow)) ? Number(row.contextWindow) : null,
-    maxOutputTokens: Number.isFinite(Number(row.maxOutputTokens)) ? Number(row.maxOutputTokens) : null
+    maxOutputTokens: Number.isFinite(Number(row.maxOutputTokens)) ? Number(row.maxOutputTokens) : null,
+    supportedParameters: Array.isArray(row.supportedParameters) ? row.supportedParameters.map((item) => String(item || '').trim()).filter(Boolean) : [],
+    inputModalities: Array.isArray(row.inputModalities) ? row.inputModalities.map((item) => String(item || '').trim()).filter(Boolean) : [],
+    outputModalities: Array.isArray(row.outputModalities) ? row.outputModalities.map((item) => String(item || '').trim()).filter(Boolean) : [],
+    toolCallStrategy: String(row.toolCallStrategy || row.profile?.toolCallStrategy || '').trim(),
+    supportsNativeToolCalls: Boolean(row.supportsNativeToolCalls ?? row.profile?.supportsNativeToolCalls),
+    supportsJsonMode: Boolean(row.supportsJsonMode ?? row.profile?.supportsJsonMode),
+    supportsTemperature: Boolean(row.supportsTemperature ?? row.profile?.supportsTemperature),
+    reasoningMode: String(row.reasoningMode || row.profile?.reasoningMode || '').trim(),
+    recommendedForAgentic: row.recommendedForAgentic !== false && row.profile?.recommendedForAgentic !== false,
+    profileWarnings: Array.isArray(row.profileWarnings)
+      ? row.profileWarnings.map((item) => String(item || '').trim()).filter(Boolean)
+      : Array.isArray(row.profile?.warnings)
+        ? row.profile.warnings.map((item) => String(item || '').trim()).filter(Boolean)
+        : []
   };
 }
 
@@ -2762,7 +2786,10 @@ function renderAdminModelCatalog() {
   const chips = [
     selected?.ownedBy ? `provider ${selected.ownedBy}` : '',
     selected?.parameterSize ? `size ${selected.parameterSize}` : '',
-    selected?.quantization ? `quant ${selected.quantization}` : ''
+    selected?.quantization ? `quant ${selected.quantization}` : '',
+    selected?.toolCallStrategy ? `agentic ${selected.toolCallStrategy}` : '',
+    selected?.supportsNativeToolCalls ? 'native tools' : '',
+    selected?.supportsJsonMode ? 'json mode' : ''
   ].filter(Boolean);
   metaGrid.innerHTML = `
     <section class="admin-meta-hero">
@@ -2779,6 +2806,7 @@ function renderAdminModelCatalog() {
     ${adminMiniStatHtml('Context', formatModelMetaValue(selected?.contextWindow, ' tokens'), 'input', '')}
     ${adminMiniStatHtml('Output', formatModelMetaValue(selected?.maxOutputTokens, ' tokens'), 'output', '')}
     ${adminMiniStatHtml('Family', family || '-', selected?.format || '-', '')}
+    ${adminMiniStatHtml('Agentic', selected?.recommendedForAgentic === false ? 'Limited' : (selected?.toolCallStrategy || '-'), selected?.reasoningMode || '-', selected?.profileWarnings?.length ? 'warning' : '')}
   `;
 
   if (state.adminModelOptionsLoading) {

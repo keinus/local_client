@@ -2,10 +2,12 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { buildContextMessage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
+const { buildContextMessage, buildContextPackage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
+const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
+const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const {
   initWiki,
@@ -17,6 +19,8 @@ const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 
 const MAX_CHAT_CONTINUATIONS = 3;
+const MAX_RAG_DOC_TOP_K = 100;
+const MAX_EMPTY_CHAT_RETRIES = 2;
 
 function jsonError(res, status, message, code, type = 'invalid_request_error') {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -87,7 +91,7 @@ function resolveTopK(ragMetadata, defaults) {
   const docTopK =
     Number.isFinite(docTopKRaw) && docTopKRaw > 0 ? docTopKRaw : Number((defaults && defaults.docTopKDefault) || 8);
   return {
-    safeDocTopK: Math.max(1, Math.min(docTopK, 20))
+    safeDocTopK: Math.max(1, Math.min(docTopK, MAX_RAG_DOC_TOP_K))
   };
 }
 
@@ -730,11 +734,23 @@ async function writeMockStream(res, model, answer, onStreamEvent) {
 
 async function forwardNonStream(upstreamResp, res) {
   const text = await upstreamResp.text();
+  const payload = parseJsonSafe(text) || upstreamErrorPayload(upstreamResp.status, text);
   res.writeHead(upstreamResp.status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(text);
+  res.end(JSON.stringify(payload));
   return {
     status: upstreamResp.status,
-    payload: parseJsonSafe(text)
+    payload
+  };
+}
+
+function upstreamErrorPayload(status, text) {
+  return {
+    error: {
+      message: String(text || `Upstream HTTP ${status}`).slice(0, 4096),
+      type: 'api_error',
+      param: null,
+      code: 'upstream_bad_response'
+    }
   };
 }
 
@@ -752,6 +768,44 @@ function completionPayloadWithText(payload, text, finishReason = 'stop') {
   return out;
 }
 
+function countRegexMatches(text, re) {
+  return (String(text || '').match(re) || []).length;
+}
+
+function looksLikeIncompleteStructuredText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  if (countRegexMatches(raw, /```/g) % 2 === 1) return true;
+  if (/^[\[{]/.test(raw) && !parseJsonSafe(raw)) {
+    const openCurly = countRegexMatches(raw, /\{/g);
+    const closeCurly = countRegexMatches(raw, /\}/g);
+    const openSquare = countRegexMatches(raw, /\[/g);
+    const closeSquare = countRegexMatches(raw, /\]/g);
+    if (openCurly > closeCurly || openSquare > closeSquare) return true;
+  }
+  if (/[,:|([{]\s*$/.test(raw)) return true;
+  if (/\n\s*[-*]\s*$/.test(raw)) return true;
+  return false;
+}
+
+function emptyResponseRetryMessages(baseMessages) {
+  return [
+    ...baseMessages,
+    {
+      role: 'assistant',
+      content: ''
+    },
+    {
+      role: 'user',
+      content: [
+        'Your previous response was empty.',
+        'Answer the original request now using the provided context.',
+        'If the answer is long, continue until it is complete rather than returning an empty message.'
+      ].join('\n')
+    }
+  ];
+}
+
 async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, onAttempt }) {
   const upstreamResult = await fetchUpstreamChatCompletion({
     baseUrl,
@@ -766,18 +820,19 @@ async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, on
   return { resp, text, payload, url: upstreamResult.url };
 }
 
-async function completeNonStreamWithContinuation({ baseUrl, token, upstreamBody, signal, onAttempt, onContinue }) {
+async function completeNonStreamWithContinuation({ baseUrl, token, upstreamBody, modelProfile, signal, onAttempt, onContinue }) {
   const baseMessages = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages : [];
   let requestBody = { ...upstreamBody, stream: false };
   let accumulated = '';
   let lastPayload = null;
   let continuationCount = 0;
+  let emptyRetryCount = 0;
 
-  for (let attempt = 0; attempt <= MAX_CHAT_CONTINUATIONS; attempt += 1) {
+  for (let attempt = 0; attempt <= MAX_CHAT_CONTINUATIONS + MAX_EMPTY_CHAT_RETRIES; attempt += 1) {
     const out = await fetchCompletionPayload({
       baseUrl,
       token,
-      upstreamBody: requestBody,
+      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile }).body,
       signal,
       onAttempt
     });
@@ -786,16 +841,34 @@ async function completeNonStreamWithContinuation({ baseUrl, token, upstreamBody,
     const chunk = extractTextContent(lastPayload?.choices?.[0]?.message?.content || '');
     accumulated += chunk;
     const finishReason = completionFinishReason(lastPayload);
-    if (!isLengthFinishReason(finishReason) || attempt >= MAX_CHAT_CONTINUATIONS) {
+    const emptyFinal = !String(accumulated || '').trim() && !String(chunk || '').trim() && !isLengthFinishReason(finishReason);
+    if (emptyFinal && emptyRetryCount < MAX_EMPTY_CHAT_RETRIES) {
+      emptyRetryCount += 1;
+      onContinue?.(continuationCount, 'empty_response_retry');
+      requestBody = {
+        ...upstreamBody,
+        stream: false,
+        messages: emptyResponseRetryMessages(baseMessages)
+      };
+      continue;
+    }
+
+    const incompleteStop = !isLengthFinishReason(finishReason) && looksLikeIncompleteStructuredText(accumulated);
+    if ((!isLengthFinishReason(finishReason) && !incompleteStop) || continuationCount >= MAX_CHAT_CONTINUATIONS) {
       return {
         ok: true,
         status: out.resp.status,
-        payload: completionPayloadWithText(lastPayload, accumulated, isLengthFinishReason(finishReason) ? finishReason : 'stop'),
-        continuationCount
+        payload: completionPayloadWithText(
+          lastPayload,
+          accumulated,
+          isLengthFinishReason(finishReason) || incompleteStop ? finishReason || 'length' : 'stop'
+        ),
+        continuationCount,
+        emptyRetryCount
       };
     }
     continuationCount += 1;
-    onContinue?.(continuationCount, finishReason);
+    onContinue?.(continuationCount, incompleteStop ? 'incomplete_response' : finishReason);
     requestBody = {
       ...upstreamBody,
       stream: false,
@@ -807,11 +880,12 @@ async function completeNonStreamWithContinuation({ baseUrl, token, upstreamBody,
     ok: true,
     status: 200,
     payload: completionPayloadWithText(lastPayload, accumulated, 'length'),
-    continuationCount
+    continuationCount,
+    emptyRetryCount
   };
 }
 
-async function relayStreamWithContinuation({ baseUrl, token, upstreamBody, signal, res, onAttempt, onStreamEvent, onContinue }) {
+async function relayStreamWithContinuation({ baseUrl, token, upstreamBody, modelProfile, signal, res, onAttempt, onStreamEvent, onContinue }) {
   const baseMessages = Array.isArray(upstreamBody?.messages) ? upstreamBody.messages : [];
   let requestBody = { ...upstreamBody, stream: true };
   let accumulated = '';
@@ -821,7 +895,7 @@ async function relayStreamWithContinuation({ baseUrl, token, upstreamBody, signa
     const upstreamResult = await fetchUpstreamChatCompletion({
       baseUrl,
       token,
-      upstreamBody: requestBody,
+      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile }).body,
       signal,
       onAttempt
     });
@@ -935,6 +1009,277 @@ function buildUpstreamBody(body, ragEnabled, opts: any = {}) {
   });
   forwarded.messages = injectAfterFirstSystem(forwarded.messages, contextMessage);
   return forwarded;
+}
+
+function safeInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function longContextSynthesisOptions(ragConfig: any = {}, metadata: any = {}) {
+  const ragMeta = metadata?.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
+  const enabled = ragMeta.long_context_synthesis_enabled ?? ragConfig.longContextSynthesisEnabled;
+  return {
+    enabled: enabled !== false,
+    minDocs: safeInt(ragMeta.long_context_synthesis_min_docs ?? ragConfig.longContextSynthesisMinDocs, 24, 2, 100),
+    groupSize: safeInt(ragMeta.long_context_synthesis_group_size ?? ragConfig.longContextSynthesisGroupSize, 10, 2, 25),
+    groupMaxTokens: safeInt(ragMeta.long_context_synthesis_group_max_tokens ?? ragConfig.longContextSynthesisGroupMaxTokens, 4096, 256, 32768),
+    finalMaxTokens: safeInt(ragMeta.long_context_synthesis_final_max_tokens ?? ragConfig.longContextSynthesisFinalMaxTokens, 8192, 256, 65536)
+  };
+}
+
+function shouldUseLongContextSynthesis({ isStream, agenticEnabled, docHits, ragTrace, ragConfig, metadata }) {
+  if (isStream || agenticEnabled) return false;
+  const opts = longContextSynthesisOptions(ragConfig, metadata);
+  if (!opts.enabled) return false;
+  const included = Number(ragTrace?.included_count || (Array.isArray(docHits) ? docHits.length : 0));
+  return included >= opts.minDocs;
+}
+
+function chunkRows(rows, size) {
+  const out = [];
+  for (let index = 0; index < rows.length; index += size) {
+    out.push(rows.slice(index, index + size));
+  }
+  return out;
+}
+
+function withDefaultMaxTokens(upstreamBody, maxTokens) {
+  if (upstreamBody?.max_tokens != null) return { ...upstreamBody, stream: false };
+  return { ...upstreamBody, stream: false, max_tokens: maxTokens };
+}
+
+function groupContextMessage(groupHits, groupIndex, groupCount, budgets, ragConfig) {
+  const groupConfig = {
+    ...(ragConfig || {}),
+    finalContextChunkCount: groupHits.length,
+    sourceDiversityCap: groupHits.length,
+    reversePacking: false,
+    contextCompactionEnabled: false
+  };
+  const contextPackage = buildContextPackage({
+    docHits: groupHits,
+    budgets: {
+      contextMaxCharsTotal: Math.max(4000, Math.floor(Number(budgets.contextMaxCharsTotal || 24000) / Math.max(1, Math.min(groupCount, 3)))),
+      contextDocsMaxChars: Math.max(3000, Math.floor(Number(budgets.contextDocsMaxChars || 14000) / Math.max(1, Math.min(groupCount, 3))))
+    },
+    ragConfig: groupConfig,
+    trace: {
+      requestedTopK: groupHits.length,
+      retrievedCount: groupHits.length
+    }
+  });
+  if (!contextPackage.message) return null;
+  return {
+    ...contextPackage.message,
+    content: [
+      `This is evidence group ${groupIndex + 1} of ${groupCount} for a long-context RAG answer.`,
+      'Use every relevant fact in this group. Preserve exact identifiers, names, dates, numbers, table rows, and source ids.',
+      contextPackage.message.content
+    ].join('\n')
+  };
+}
+
+function groupSynthesisMessages(originalMessages, contextMessage, userText, groupIndex, groupCount) {
+  const withContext = injectAfterFirstSystem(originalMessages, contextMessage);
+  return [
+    ...withContext,
+    {
+      role: 'user',
+      content: [
+        `Draft partial answer ${groupIndex + 1}/${groupCount} for the original user request below.`,
+        'Use only this evidence group.',
+        'Include every relevant item from this group; do not collapse long lists if the user asks for complete coverage.',
+        'Preserve exact source ids and concrete values. Do not answer for evidence groups you have not seen.',
+        'Prefer returning strict JSON with this schema: {"answerMarkdown":"complete partial answer markdown","coveredSources":["D1"],"done":true}.',
+        'If JSON would be unsafe for this model, return the partial answer text directly.',
+        '',
+        '[ORIGINAL USER REQUEST]',
+        userText
+      ].join('\n')
+    }
+  ];
+}
+
+function fallbackGroupDraft(groupHits, groupIndex, groupCount) {
+  const lines = [`Partial answer ${groupIndex + 1}/${groupCount} fallback evidence draft:`];
+  groupHits.forEach((hit, index) => {
+    lines.push(
+      [
+        `- [G${groupIndex + 1}.${index + 1}] ${String(hit.title || hit.source_uri || '').trim()}`,
+        String(hit.text || hit.retrieval_text || '').trim().slice(0, 1800)
+      ].filter(Boolean).join('\n')
+    );
+  });
+  return lines.join('\n\n');
+}
+
+function extractJsonObjectFromText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced) {
+      try {
+        const parsed = JSON.parse(fenced[1].trim());
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch {
+        // Fall through to brace extraction.
+      }
+    }
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try {
+        const parsed = JSON.parse(raw.slice(start, end + 1));
+        return parsed && typeof parsed === 'object' ? parsed : null;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeGroupDraft(text) {
+  const parsed = extractJsonObjectFromText(text);
+  if (!parsed) return { text: String(text || '').trim(), structured: false };
+  const answer = String(parsed.answerMarkdown || parsed.answer_markdown || parsed.markdown || parsed.answer || '').trim();
+  if (!answer) return { text: String(text || '').trim(), structured: false, error: 'answer_required' };
+  return {
+    text: answer,
+    structured: true,
+    coveredSources: Array.isArray(parsed.coveredSources || parsed.covered_sources)
+      ? (parsed.coveredSources || parsed.covered_sources).map((item) => String(item || '').trim()).filter(Boolean)
+      : []
+  };
+}
+
+function finalSynthesisMessages(originalMessages, userText, partials) {
+  const partialContent = partials.map((partial, index) => [
+    `[PARTIAL ANSWER ${index + 1}/${partials.length}]`,
+    partial
+  ].join('\n')).join('\n\n');
+  const partialMessage = {
+    role: 'system',
+    content: [
+      'You are composing the final answer from verified partial answers generated over disjoint RAG evidence groups.',
+      'The partial answers collectively cover the long context. Do not drop a group.',
+      'Write a complete final answer to the original user request.',
+      'If the user asks for exhaustive coverage, preserve all listed items and exact values.',
+      'If the final answer is long, continue until complete.',
+      '',
+      '[PARTIAL ANSWERS]',
+      partialContent
+    ].join('\n')
+  };
+  return [
+    ...injectAfterFirstSystem(originalMessages, partialMessage),
+    {
+      role: 'user',
+      content: [
+        'Now write the complete final answer for the original request using all partial answers above.',
+        'Preserve exact identifiers and numbers from the partial answers.',
+        'Do not omit any evidence group.',
+        '',
+        '[ORIGINAL USER REQUEST]',
+        userText
+      ].join('\n')
+    }
+  ];
+}
+
+async function completeLongContextRagSynthesis({
+  baseUrl,
+  token,
+  body,
+  docHits,
+  ragConfig,
+  budgets,
+  modelProfile,
+  signal,
+  userText,
+  onAttempt,
+  onContinue,
+  onLog
+}) {
+  const opts = longContextSynthesisOptions(ragConfig, body?.metadata);
+  const originalMessages = Array.isArray(body?.messages) ? body.messages : [];
+  const groups = chunkRows(docHits, opts.groupSize);
+  const partials = [];
+  let continuationCount = 0;
+  let emptyRetryCount = 0;
+
+  for (let index = 0; index < groups.length; index += 1) {
+    const group = groups[index];
+    const contextMessage = groupContextMessage(group, index, groups.length, budgets, ragConfig);
+    let partialText = '';
+    if (contextMessage) {
+      const groupBody = withDefaultMaxTokens({
+        model: body.model,
+        messages: groupSynthesisMessages(originalMessages, contextMessage, userText, index, groups.length),
+        stream: false,
+        ...(body.temperature != null ? { temperature: body.temperature } : {}),
+        ...(body.top_p != null ? { top_p: body.top_p } : {}),
+        ...(body.stop != null ? { stop: body.stop } : {})
+      }, opts.groupMaxTokens);
+      const groupResult = await completeNonStreamWithContinuation({
+        baseUrl,
+        token,
+        upstreamBody: groupBody,
+        modelProfile,
+        signal,
+        onAttempt,
+        onContinue: (count, reason) => onContinue?.(`group-${index + 1}:${count}`, reason)
+      });
+      if (!groupResult.ok) return groupResult;
+      continuationCount += Number(groupResult.continuationCount || 0);
+      emptyRetryCount += Number(groupResult.emptyRetryCount || 0);
+      const rawPartialText = extractAssistantTextFromCompletionPayload(groupResult.payload);
+      const normalized = normalizeGroupDraft(rawPartialText);
+      if (normalized.error) onLog?.(`long_context_group_structured_error group=${index + 1} error=${normalized.error}`);
+      partialText = normalized.text;
+    }
+    if (!partialText.trim()) {
+      onLog?.(`long_context_group_empty group=${index + 1}`);
+      partialText = fallbackGroupDraft(group, index, groups.length);
+    }
+    partials.push(partialText);
+  }
+
+  const finalBody = withDefaultMaxTokens({
+    model: body.model,
+    messages: finalSynthesisMessages(originalMessages, userText, partials),
+    stream: false,
+    ...(body.temperature != null ? { temperature: body.temperature } : {}),
+    ...(body.top_p != null ? { top_p: body.top_p } : {}),
+    ...(body.stop != null ? { stop: body.stop } : {})
+  }, opts.finalMaxTokens);
+  const finalResult = await completeNonStreamWithContinuation({
+    baseUrl,
+    token,
+    upstreamBody: finalBody,
+    modelProfile,
+    signal,
+    onAttempt,
+    onContinue: (count, reason) => onContinue?.(`final:${count}`, reason)
+  });
+  if (!finalResult.ok) return finalResult;
+  return {
+    ...finalResult,
+    continuationCount: continuationCount + Number(finalResult.continuationCount || 0),
+    emptyRetryCount: emptyRetryCount + Number(finalResult.emptyRetryCount || 0),
+    longContextSynthesis: {
+      enabled: true,
+      groupCount: groups.length,
+      groupSize: opts.groupSize,
+      partialCount: partials.length
+    }
+  };
 }
 
 function startRagWorker(workerData, onMessage, onError, onExit) {
@@ -1071,9 +1416,13 @@ function startProviderServer(options) {
       upstreamConfig: {
         baseUrl: String(config?.upstream?.baseUrl || '').trim(),
         model: String(config?.upstream?.model || '').trim(),
+        modelMeta: config?.upstream?.modelMeta || {},
+        modelOverrides: config?.upstream?.modelOverrides || {},
         token: String(runtimeState?.upstreamToken || '').trim(),
         timeoutMs: upstreamTimeoutMs
       },
+      modelOverrides: config?.upstream?.modelOverrides || {},
+      modelMeta: config?.upstream?.modelMeta || {},
       defaultModelId: String(config?.upstream?.model || '').trim()
     };
   }
@@ -1370,6 +1719,7 @@ function startProviderServer(options) {
         ...buildUpstreamBody(body, false),
         messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
       };
+      const modelProfile = resolveOpenAiModelProfile(body.model, live.modelMeta, live.modelOverrides);
       const isStream = Boolean(body.stream);
       onLog(
         `req_id=${reqId} rag=${ragEnabled} pre_rag=${preRagEnabled} agentic=${agenticEnabled} stream=${isStream} wiki_top_k=${safeDocTopK}`
@@ -1410,8 +1760,10 @@ function startProviderServer(options) {
           const result = await runAgenticLoop({
             runtime: {
               ...live.upstreamConfig,
-              model: body.model
+              model: body.model,
+              modelProfile
             },
+            modelProfile,
             dataRoot,
             wikiConfig: live.wikiConfig,
             historyStore,
@@ -1501,11 +1853,56 @@ function startProviderServer(options) {
         try {
           const onAttempt = (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`);
           const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
+          if (
+            preRagEnabled &&
+            shouldUseLongContextSynthesis({
+              isStream,
+              agenticEnabled,
+              docHits,
+              ragTrace,
+              ragConfig: live.ragConfig,
+              metadata: body?.metadata
+            })
+          ) {
+            onLog(`req_id=${reqId} long_context_synthesis_start docs=${docHits.length}`);
+            const completed = await completeLongContextRagSynthesis({
+              baseUrl: live.upstreamBaseUrl,
+              token: live.upstreamToken,
+              body,
+              docHits,
+              ragConfig: live.ragConfig,
+              budgets: live.ragBudgets,
+              modelProfile,
+              signal: controller.signal,
+              userText,
+              onAttempt,
+              onContinue,
+              onLog: (line) => onLog(`req_id=${reqId} ${line}`)
+            });
+            if (!completed.ok) {
+              const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
+              res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify(payload));
+              return;
+            }
+            writeJson(res, completed.status || 200, completed.payload);
+            const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
+            appendCompletedHistoryTurn(assistant, {
+              streamed: false,
+              source: 'upstream_long_context',
+              continuation_count: completed.continuationCount,
+              empty_retry_count: completed.emptyRetryCount,
+              rag_trace: ragTrace,
+              long_context_synthesis: (completed as any).longContextSynthesis
+            });
+            return;
+          }
           if (isStream) {
             const streamed = await relayStreamWithContinuation({
               baseUrl: live.upstreamBaseUrl,
               token: live.upstreamToken,
               upstreamBody,
+              modelProfile,
               signal: controller.signal,
               res,
               onAttempt,
@@ -1526,13 +1923,15 @@ function startProviderServer(options) {
             baseUrl: live.upstreamBaseUrl,
             token: live.upstreamToken,
             upstreamBody,
+            modelProfile,
             signal: controller.signal,
             onAttempt,
             onContinue
           });
           if (!completed.ok) {
+            const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
             res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
-            res.end(completed.text || JSON.stringify(completed.payload || {}));
+            res.end(JSON.stringify(payload));
             return;
           }
           writeJson(res, completed.status || 200, completed.payload);

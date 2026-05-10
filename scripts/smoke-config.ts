@@ -10,7 +10,7 @@ function baseConfig() {
   return {
     provider: { port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
     rag: defaultRagSettings(),
-    upstream: { profileId: 'default' },
+    upstream: { profileId: 'default', modelOverrides: {} },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
       maxRawSourceChars: 40000,
@@ -68,6 +68,24 @@ function main() {
     c.rag.agenticAnalysisMaxSources = 2;
     c.rag.agenticAnalysisParallelReads = 3;
   }, 'rag.agenticAnalysisParallelReads exceeds rag.agenticAnalysisMaxSources');
+  const overrideConfig = baseConfig();
+  overrideConfig.upstream.modelOverrides = {
+    'qwen3-coder': {
+      toolCallStrategy: 'native_then_json_fallback',
+      supportsNativeToolCalls: true,
+      defaultExtraBody: { enable_thinking: false }
+    }
+  };
+  validateRuntimeConfig(overrideConfig);
+  expectInvalid((c) => {
+    c.upstream.modelOverrides = { 'qwen3-coder': { toolCallStrategy: 'bad_strategy' } };
+  }, 'upstream.modelOverrides.toolCallStrategy');
+  expectInvalid((c) => {
+    c.upstream.modelOverrides = { 'qwen3-coder': { baseUrl: 'https://example.invalid' } };
+  }, 'cannot override secrets');
+  expectInvalid((c) => {
+    c.upstream.modelOverrides = { 'qwen3-coder': { defaultExtraBody: { value: 'x'.repeat(4097) } } };
+  }, 'string is too long');
   console.log(JSON.stringify({ ok: true }));
 }
 

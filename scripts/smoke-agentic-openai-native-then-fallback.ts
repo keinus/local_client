@@ -1,0 +1,198 @@
+/* eslint-disable no-console */
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const { startProviderServer } = require('../src/providerServer');
+const { initWiki, createWikiDoc } = require('../src/wikiStore');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function completion(content) {
+  return {
+    id: `chatcmpl-agentic-native-then-fallback-${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'qwen3-coder',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content },
+        finish_reason: 'stop'
+      }
+    ]
+  };
+}
+
+function nativeInvalidToolCompletion() {
+  return {
+    id: `chatcmpl-agentic-native-invalid-${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'qwen3-coder',
+    choices: [
+      {
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            {
+              id: 'bad_native_1',
+              type: 'function',
+              function: {
+                name: 'wiki_search',
+                arguments: '{}'
+              }
+            }
+          ]
+        },
+        finish_reason: 'tool_calls'
+      }
+    ]
+  };
+}
+
+async function startNativeThenFallbackUpstream() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    const callNumber = calls.length;
+    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+
+    if (callNumber === 1) {
+      assert(Array.isArray(body.tools) && body.tools.length > 0, 'first request should use native tools');
+      assert(!messageText.includes('without reliable native tool calling'), 'native request should not include fallback instruction');
+      res.end(JSON.stringify(nativeInvalidToolCompletion()));
+      return;
+    }
+
+    assert(!Array.isArray(body.tools), `fallback request ${callNumber} must not send native tools`);
+    assert(messageText.includes('without reliable native tool calling'), `fallback instruction missing on call ${callNumber}`);
+
+    if (!messageText.includes('Tool result JSON')) {
+      res.end(JSON.stringify(completion(JSON.stringify({
+        tool: 'wiki_search',
+        arguments: { query: 'fallback target', limit: 2 }
+      }))));
+      return;
+    }
+
+    assert(messageText.includes('Fallback Target'), 'tool result should be replayed to fallback model');
+    res.end(JSON.stringify(completion(JSON.stringify({
+      final: 'Native tool failure recovered through JSON fallback.'
+    }))));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+function startProvider({ upstream, dataRoot }) {
+  const providerKey = 'provider-smoke-key';
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 5000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'qwen3-coder'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  return { provider, providerKey };
+}
+
+async function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-native-then-fallback-'));
+  initWiki(dataRoot);
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/fallback-target.md',
+    title: 'Fallback Target',
+    summary: 'Fallback target evidence.',
+    bodyMarkdown: '# Fallback Target\n\nFallback target body.'
+  });
+
+  const upstream = await startNativeThenFallbackUpstream();
+  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+
+  try {
+    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'qwen3-coder',
+        messages: [{ role: 'user', content: 'Use local evidence for fallback target.' }],
+        stream: false,
+        metadata: {
+          rag: { enabled: false },
+          agentic: { enabled: true, max_steps: 4 },
+          thread_id: 'agentic-native-then-fallback-smoke'
+        }
+      })
+    });
+    assert(resp.status === 200, `agentic native-then-fallback status ${resp.status}`);
+    const payload = await resp.json();
+    assert(payload.choices?.[0]?.message?.content.includes('Native tool failure recovered'), 'fallback final answer missing');
+    assert(upstream.calls.length === 3, `native-then-fallback should call upstream three times, got ${upstream.calls.length}`);
+    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

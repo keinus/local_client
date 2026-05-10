@@ -133,7 +133,7 @@ function runSelectionSuite() {
   assert(selected3.explicitDocKb === false, 'explicitDocKb expected false');
 
   const top1 = __test.resolveTopK({ doc_top_k: 999 }, { docTopKDefault: 8 });
-  assert(top1.safeDocTopK === 20, 'doc_top_k should be clamped to 20');
+  assert(top1.safeDocTopK === 100, 'doc_top_k should be clamped to 100');
 
   const top2 = __test.resolveTopK({}, { docTopKDefault: 5 });
   assert(top2.safeDocTopK === 5, 'doc topk default mismatch');

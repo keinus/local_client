@@ -85,7 +85,7 @@ function defaultPlan(userText) {
   ]);
 }
 
-async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature }) {
+async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile }) {
   const userText = latestUserText(messages);
   const system = [
     'You plan long-form local RAG answers.',
@@ -113,6 +113,7 @@ async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBo
     temperature: Number(temperature ?? 0.1),
     maxTokens: 1200,
     extraBody,
+    profile: modelProfile,
     signal,
     fetchImpl
   });
@@ -151,7 +152,7 @@ async function collectSectionEvidence({ registry, section, signal, emit, step })
   return evidence;
 }
 
-async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature }) {
+async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile }) {
   const system = [
     'You write one section of a larger Korean report.',
     'Do not refuse because the overall report is long; this call only writes one bounded section.',
@@ -183,6 +184,7 @@ async function draftSection({ runtime, userText, planTitle, section, sectionInde
     temperature: Number(temperature ?? 0.2),
     maxTokens: 2400,
     extraBody,
+    profile: modelProfile,
     signal,
     fetchImpl
   });
@@ -227,13 +229,14 @@ async function runLongFormPlanner(options: any = {}) {
     emit,
     fetchImpl,
     extraBody,
-    temperature
+    temperature,
+    modelProfile
   } = options;
   const userText = latestUserText(messages);
   emit({ type: 'plan_start', step: 0, message: 'long_form_plan' });
   let plan;
   try {
-    plan = await buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature });
+    plan = await buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile });
   } catch (err) {
     plan = defaultPlan(userText);
     emit({ type: 'plan_ready', step: 0, message: `fallback_plan:${err?.message || err}` });
@@ -265,7 +268,8 @@ async function runLongFormPlanner(options: any = {}) {
       signal,
       fetchImpl,
       extraBody,
-      temperature
+      temperature,
+      modelProfile
     });
     sectionTexts.push(text);
     emit({ type: 'section_finish', step, message: section.heading });

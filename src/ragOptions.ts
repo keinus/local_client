@@ -40,6 +40,11 @@ function defaultRagSettings() {
     contextCompactionTargetChars: 1800,
     contextCompactionMaxDocs: 12,
     contextCompactionTimeoutMs: 20000,
+    longContextSynthesisEnabled: true,
+    longContextSynthesisMinDocs: 24,
+    longContextSynthesisGroupSize: 10,
+    longContextSynthesisGroupMaxTokens: 4096,
+    longContextSynthesisFinalMaxTokens: 8192,
     agenticAnalysisEnabled: true,
     agenticAnalysisMode: 'manual_only',
     agenticAnalysisModel: '',
@@ -84,6 +89,34 @@ function normalizeRagSettings(raw: any = {}) {
       defaults.contextCompactionTimeoutMs,
       1000,
       120000
+    ),
+    longContextSynthesisEnabled: clampBool(
+      merged.longContextSynthesisEnabled,
+      defaults.longContextSynthesisEnabled
+    ),
+    longContextSynthesisMinDocs: clampInt(
+      merged.longContextSynthesisMinDocs,
+      defaults.longContextSynthesisMinDocs,
+      2,
+      100
+    ),
+    longContextSynthesisGroupSize: clampInt(
+      merged.longContextSynthesisGroupSize,
+      defaults.longContextSynthesisGroupSize,
+      2,
+      25
+    ),
+    longContextSynthesisGroupMaxTokens: clampInt(
+      merged.longContextSynthesisGroupMaxTokens,
+      defaults.longContextSynthesisGroupMaxTokens,
+      256,
+      32768
+    ),
+    longContextSynthesisFinalMaxTokens: clampInt(
+      merged.longContextSynthesisFinalMaxTokens,
+      defaults.longContextSynthesisFinalMaxTokens,
+      256,
+      65536
     ),
     agenticAnalysisEnabled: clampBool(merged.agenticAnalysisEnabled, defaults.agenticAnalysisEnabled),
     agenticAnalysisMode: clampString(merged.agenticAnalysisMode, defaults.agenticAnalysisMode),

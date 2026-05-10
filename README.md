@@ -1,7 +1,7 @@
 # Local RAG Electron
 
-- 기준 버전: `local-rag-electron 0.2.8`
-- 문서 기준일: `2026-05-04`
+- 기준 버전: `local-rag-electron 0.4.0`
+- 문서 기준일: `2026-05-09`
 - 기준 소스: `main.ts`, `preload.ts`, `renderer/*`, `src/*`, `scripts/*`, `package.json`
 - 문서 원칙: 계획이 아니라 현재 저장소에 실제로 구현되어 있는 것만 설명한다.
 
@@ -125,9 +125,21 @@ dirname(process.execPath)/data
 - streaming/non-streaming 지원
 - Workspace RAG 설정을 metadata로 반영
 - `metadata.agentic.enabled`가 켜진 요청에서 읽기 전용 tool loop 실행
+- OpenAI 호환 provider 하나만 사용하면서 모델별 capability profile과 request transform 적용
 - 앱 Workspace 채팅은 항상 `metadata.rag.enabled: true`와 `metadata.agentic.enabled: true`로 호출
 - 업스트림 설정이 없으면 mock response fallback
 - `n > 1`, Responses API, Files API, Embeddings API는 미지원
+
+### 모델별 Agentic 처리
+
+Provider는 Anthropic, Gemini, Bedrock 같은 native adapter를 추가하지 않고 OpenAI-compatible API만 사용한다. 대신 `/v1/models` 응답의 `supported_parameters`, `architecture`, `top_provider` metadata와 모델 ID fallback 규칙으로 profile을 만들고, 각 요청에 다음 전략을 적용한다.
+
+- `native`: GPT, Codex, o-series처럼 native `tools`를 우선 사용한다.
+- `native_then_json_fallback`: Qwen, GLM, Kimi, DeepSeek, MiniMax 계열처럼 native tool call을 먼저 시도하고, 400/404/422 또는 invalid tool arguments면 JSON fallback으로 재시도한다.
+- `json_fallback`: Llama, Gemma, Mistral, Phi 계열처럼 native tool call 대신 `{"tool":"...","arguments":{...}}` 또는 `{"final":"..."}` JSON 계약을 사용한다.
+- `disabled`: embedding, rerank, TTS, image 계열처럼 text agentic QA에 맞지 않는 모델은 tool loop를 비활성화한다.
+
+모델 profile은 temperature/top-p/top-k 기본값, output token 상한, GPT-5 계열 `max_tokens` 생략, Kimi/Gemini tool schema sanitizer, Claude/Mistral 계열 message replay 보정도 함께 적용한다. Admin의 모델 목록은 `toolCallStrategy`, native tools, JSON mode, reasoning, warning metadata를 표시한다. 예외가 필요한 모델은 `upstream.modelOverrides`에서 `toolCallStrategy`, `supportsNativeToolCalls`, `supportsJsonMode`, `supportsTemperature`, `maxOutputTokensParam`, `defaultExtraBody`만 override할 수 있으며, secret/baseUrl/header override는 허용하지 않는다.
 
 ## 6. Wiki KB
 

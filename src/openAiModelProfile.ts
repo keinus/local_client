@@ -1,0 +1,253 @@
+const OUTPUT_TOKEN_MAX = 32000;
+
+function asObject(value): any {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function asString(value, fallback = '') {
+  const text = String(value == null ? '' : value).trim();
+  return text || fallback;
+}
+
+function asStringArray(value) {
+  if (!Array.isArray(value)) return [];
+  return value.map((item) => String(item || '').trim()).filter(Boolean);
+}
+
+function asPositiveInt(value, fallback = 0) {
+  const n = Number(value);
+  if (Number.isFinite(n) && n > 0) return Math.floor(n);
+  return fallback;
+}
+
+function lowerId(modelId) {
+  return String(modelId || '').trim().toLowerCase();
+}
+
+function includesAny(text, values) {
+  return values.some((value) => text.includes(value));
+}
+
+function isLingModel(id) {
+  const excludes = ['kling', 'bling', 'spelling', 'multilingual'];
+  return id.includes('ling') && !excludes.some((item) => id.includes(item));
+}
+
+function inferFamily(modelId, meta: any = {}) {
+  const explicit = asString(meta.family || meta.ownedBy || '');
+  const id = lowerId(modelId);
+  if (explicit) return explicit.toLowerCase();
+  if (id.includes('claude') || id.includes('anthropic')) return 'claude';
+  if (id.includes('gpt') || id.includes('openai') || /\bo[134]\b/.test(id) || id.startsWith('o1') || id.startsWith('o3') || id.startsWith('o4')) return 'gpt';
+  if (id.includes('gemini') || id.includes('google')) return 'gemini';
+  if (id.includes('qwen')) return 'qwen';
+  if (id.includes('deepseek')) return 'deepseek';
+  if (id.includes('mistral') || id.includes('mixtral') || id.includes('devstral') || id.includes('ministral')) return 'mistral';
+  if (id.includes('kimi') || id.includes('moonshot')) return 'kimi';
+  if (id.includes('glm') || id.includes('zhipu') || id.includes('z.ai') || id.includes('zai')) return 'glm';
+  if (id.includes('llama')) return 'llama';
+  if (id.includes('gemma')) return 'gemma';
+  if (id.includes('minimax')) return 'minimax';
+  if (id.includes('mimo')) return 'mimo';
+  if (isLingModel(id)) return 'ling';
+  if (id.includes('phi')) return 'phi';
+  return '';
+}
+
+function normalizeModalities(values) {
+  const set = new Set(asStringArray(values).map((item) => item.toLowerCase()));
+  if (!set.size) set.add('text');
+  return {
+    text: set.has('text') || set.size === 0,
+    image: set.has('image'),
+    audio: set.has('audio'),
+    video: set.has('video'),
+    pdf: set.has('pdf')
+  };
+}
+
+function supportedParametersFromMeta(meta: any = {}) {
+  const sources = [
+    meta.supportedParameters,
+    meta.supported_parameters,
+    meta.supportedParams,
+    meta.parameters,
+    meta.raw?.supported_parameters,
+    meta.raw?.supportedParameters
+  ];
+  for (const value of sources) {
+    const rows = asStringArray(value);
+    if (rows.length) return rows.map((item) => item.toLowerCase());
+  }
+  return [];
+}
+
+function boolFromMeta(meta: any, keys, fallback) {
+  for (const key of keys) {
+    if (Object.prototype.hasOwnProperty.call(meta, key)) return Boolean(meta[key]);
+  }
+  return fallback;
+}
+
+function inferToolCallStrategy(id, capabilities) {
+  if (!capabilities.output.text) return 'disabled';
+  if (includesAny(id, ['embedding', 'embed', 'rerank', 'bge-', 'tts', 'whisper', 'image', 'dall-e'])) {
+    return 'disabled';
+  }
+  if (includesAny(id, ['gpt', 'codex']) || id.startsWith('o1') || id.startsWith('o3') || id.startsWith('o4')) return 'native';
+  if (includesAny(id, ['llama', 'gemma', 'mistral', 'mixtral', 'phi'])) return 'json_fallback';
+  if (includesAny(id, ['qwen', 'glm', 'kimi', 'moonshot', 'deepseek', 'minimax', 'mimo']) || isLingModel(id)) {
+    return capabilities.toolcall ? 'native_then_json_fallback' : 'json_fallback';
+  }
+  if (capabilities.toolcall) return 'native_then_json_fallback';
+  return 'json_fallback';
+}
+
+function inferMaxOutputTokensParam(id) {
+  if (id.includes('gpt-5') && !id.includes('gpt-5-chat')) return 'omit';
+  return 'max_tokens';
+}
+
+function inferInterleaved(id, meta: any = {}) {
+  const explicit = meta.interleaved || meta.capabilities?.interleaved;
+  if (explicit && typeof explicit === 'object' && explicit.field) {
+    const field = String(explicit.field || '').trim();
+    if (field === 'reasoning_content' || field === 'reasoning_details') return { field };
+  }
+  if (includesAny(id, ['deepseek', 'glm', 'mimo'])) return { field: 'reasoning_content' };
+  return false;
+}
+
+function buildDefaultExtraBody(id, family) {
+  const out: any = {};
+  if (id.includes('gpt-5') && !id.includes('gpt-5-chat') && !id.includes('gpt-5-pro')) {
+    out.reasoningEffort = 'medium';
+  }
+  if (id.includes('gpt-5.') && !id.includes('codex') && !id.includes('-chat')) {
+    out.textVerbosity = 'low';
+  }
+  if (family === 'glm' || id.includes('zhipu') || id.includes('zai') || id.includes('z.ai')) {
+    out.thinking = { type: 'enabled', clear_thinking: false };
+  }
+  return out;
+}
+
+function mergeOverrides(profile, overrides: any = {}) {
+  const override = asObject(overrides[profile.id]) || asObject(overrides[profile.rawId]) || {};
+  if (!Object.keys(override).length) return profile;
+  const next: any = {
+    ...profile,
+    capabilities: {
+      ...profile.capabilities,
+      input: { ...profile.capabilities.input },
+      output: { ...profile.capabilities.output }
+    },
+    limit: { ...profile.limit },
+    options: { ...profile.options },
+    variants: { ...profile.variants },
+    warnings: [...profile.warnings]
+  };
+  if (override.toolCallStrategy) next.toolCallStrategy = String(override.toolCallStrategy);
+  if (override.maxOutputTokensParam) next.maxOutputTokensParam = String(override.maxOutputTokensParam);
+  if (Object.prototype.hasOwnProperty.call(override, 'supportsNativeToolCalls')) {
+    next.capabilities.toolcall = Boolean(override.supportsNativeToolCalls);
+  }
+  if (Object.prototype.hasOwnProperty.call(override, 'supportsTemperature')) {
+    next.capabilities.temperature = Boolean(override.supportsTemperature);
+  }
+  if (Object.prototype.hasOwnProperty.call(override, 'supportsJsonMode')) {
+    next.capabilities.structuredOutput = Boolean(override.supportsJsonMode);
+  }
+  if (override.defaultExtraBody && typeof override.defaultExtraBody === 'object' && !Array.isArray(override.defaultExtraBody)) {
+    next.options.defaultExtraBody = { ...(next.options.defaultExtraBody || {}), ...override.defaultExtraBody };
+  }
+  next.overrideApplied = true;
+  return next;
+}
+
+function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {}) {
+  const id = lowerId(modelId || meta.id || meta.model);
+  const rawId = asString(modelId || meta.id || meta.model || 'local-mvp-model', 'local-mvp-model');
+  const supportedParameters = supportedParametersFromMeta(meta);
+  const family = inferFamily(rawId, meta);
+  const hasSupportedParams = supportedParameters.length > 0;
+  const inputModalities = asStringArray(meta.inputModalities || meta.input_modalities || meta.raw?.architecture?.input_modalities || meta.modalities?.input);
+  const outputModalities = asStringArray(meta.outputModalities || meta.output_modalities || meta.raw?.architecture?.output_modalities || meta.modalities?.output);
+  const output = normalizeModalities(outputModalities.length ? outputModalities : ['text']);
+  const input = normalizeModalities(inputModalities.length ? inputModalities : ['text']);
+  const toolcall = hasSupportedParams
+    ? supportedParameters.includes('tools') || supportedParameters.includes('tool_calls')
+    : boolFromMeta(meta, ['supportsNativeToolCalls', 'tool_call', 'toolCall'], !includesAny(id, ['llama', 'gemma', 'phi']));
+  const temperature = hasSupportedParams
+    ? supportedParameters.includes('temperature')
+    : boolFromMeta(meta, ['supportsTemperature', 'temperature'], !id.includes('gpt-5'));
+  const reasoning = hasSupportedParams
+    ? supportedParameters.includes('reasoning') || supportedParameters.includes('reasoning_effort')
+    : boolFromMeta(meta, ['reasoning', 'supportsReasoning'], includesAny(id, ['gpt-5', 'deepseek', 'qwen3', 'glm', 'kimi', 'minimax', 'mimo']));
+  const structuredOutput = hasSupportedParams
+    ? supportedParameters.includes('response_format') || supportedParameters.includes('structured_outputs')
+    : boolFromMeta(meta, ['supportsJsonMode', 'structured_output', 'structuredOutput'], true);
+  const maxOutputTokens =
+    asPositiveInt(meta.maxOutputTokens, 0) ||
+    asPositiveInt(meta.max_output_tokens, 0) ||
+    asPositiveInt(meta.max_completion_tokens, 0) ||
+    asPositiveInt(meta.raw?.top_provider?.max_completion_tokens, 0) ||
+    asPositiveInt(meta.raw?.max_completion_tokens, 0) ||
+    OUTPUT_TOKEN_MAX;
+  const capabilities = {
+    temperature,
+    reasoning,
+    toolcall,
+    structuredOutput,
+    input,
+    output,
+    interleaved: inferInterleaved(id, meta)
+  };
+  const profile: any = {
+    id: rawId,
+    rawId,
+    family,
+    supportedParameters,
+    capabilities,
+    limit: {
+      context: asPositiveInt(meta.contextWindow || meta.context_length || meta.raw?.context_length, 0),
+      input: asPositiveInt(meta.maxInputTokens || meta.max_input_tokens, 0) || undefined,
+      output: Math.min(maxOutputTokens, OUTPUT_TOKEN_MAX)
+    },
+    options: {
+      defaultExtraBody: buildDefaultExtraBody(id, family)
+    },
+    variants: asObject(meta.variants),
+    toolCallStrategy: inferToolCallStrategy(id, capabilities),
+    maxOutputTokensParam: inferMaxOutputTokensParam(id),
+    warnings: []
+  };
+  if (!capabilities.output.text) profile.warnings.push('non_text_output_not_recommended_for_agentic');
+  if (!hasSupportedParams) profile.warnings.push('model_capabilities_inferred_from_id');
+  if (profile.toolCallStrategy === 'json_fallback') profile.warnings.push('native_tool_calls_not_assumed');
+  if (profile.maxOutputTokensParam === 'omit') profile.warnings.push('max_tokens_omitted_for_gpt5_compatibility');
+  return mergeOverrides(profile, overrides);
+}
+
+function compactOpenAiModelProfile(profile: any = {}) {
+  return {
+    id: String(profile.id || ''),
+    family: String(profile.family || ''),
+    toolCallStrategy: String(profile.toolCallStrategy || ''),
+    supportsNativeToolCalls: Boolean(profile.capabilities?.toolcall),
+    supportsJsonMode: Boolean(profile.capabilities?.structuredOutput),
+    supportsTemperature: Boolean(profile.capabilities?.temperature),
+    reasoningMode: profile.capabilities?.reasoning ? 'generic' : 'none',
+    maxOutputTokensParam: String(profile.maxOutputTokensParam || ''),
+    maxOutputTokens: Number(profile.limit?.output || 0),
+    recommendedForAgentic: String(profile.toolCallStrategy || '') !== 'disabled',
+    warnings: Array.isArray(profile.warnings) ? profile.warnings : []
+  };
+}
+
+module.exports = {
+  OUTPUT_TOKEN_MAX,
+  compactOpenAiModelProfile,
+  resolveOpenAiModelProfile,
+  isLingModel
+};

@@ -1,3 +1,5 @@
+const { compactOpenAiModelProfile, resolveOpenAiModelProfile } = require('./openAiModelProfile');
+
 function parseJsonSafe(text) {
   try {
     return JSON.parse(text);
@@ -185,8 +187,20 @@ function pickStringArray(sources, keys) {
   return [];
 }
 
+function pickRawArray(sources, keys) {
+  for (const source of sources) {
+    if (!source || typeof source !== 'object') continue;
+    for (const key of keys) {
+      if (Array.isArray(source[key])) return source[key];
+    }
+  }
+  return [];
+}
+
 function extractModelMetadata(row) {
   const sources = [row, row?.info, row?.info?.meta, row?.meta, row?.details, row?.metadata, row?.model_info];
+  const architectureSources = [row?.architecture, row?.info?.architecture, row?.metadata?.architecture];
+  const providerSources = [row?.top_provider, row?.topProvider, row?.provider, row?.info?.top_provider];
   const id = pickString(sources, ['id', 'model', 'name']);
   const label = pickString(sources, ['name', 'label', 'id', 'model']) || id;
   const description = pickString(sources, ['description', 'summary', 'info']);
@@ -212,7 +226,30 @@ function extractModelMetadata(row) {
     'max_tokens',
     'max_completion_tokens',
     'num_predict'
+  ]) || pickNumber(providerSources, [
+    'max_completion_tokens',
+    'max_output_tokens'
   ]);
+  const supportedParameters = pickStringArray(sources, ['supported_parameters', 'supportedParameters', 'parameters']);
+  const inputModalities = pickRawArray(architectureSources, ['input_modalities', 'inputModalities'])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean);
+  const outputModalities = pickRawArray(architectureSources, ['output_modalities', 'outputModalities'])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean);
+  const raw = row && typeof row === 'object' ? row : {};
+  const profile = resolveOpenAiModelProfile(id, {
+    id,
+    family,
+    ownedBy,
+    contextWindow,
+    maxOutputTokens,
+    supportedParameters,
+    inputModalities,
+    outputModalities,
+    raw
+  });
+  const profileSummary = compactOpenAiModelProfile(profile);
 
   return {
     id,
@@ -226,7 +263,19 @@ function extractModelMetadata(row) {
     format,
     tokenizer,
     contextWindow,
-    maxOutputTokens
+    maxOutputTokens,
+    supportedParameters,
+    inputModalities,
+    outputModalities,
+    toolCallStrategy: profileSummary.toolCallStrategy,
+    supportsNativeToolCalls: profileSummary.supportsNativeToolCalls,
+    supportsJsonMode: profileSummary.supportsJsonMode,
+    supportsTemperature: profileSummary.supportsTemperature,
+    reasoningMode: profileSummary.reasoningMode,
+    recommendedForAgentic: profileSummary.recommendedForAgentic,
+    profileWarnings: profileSummary.warnings,
+    profile: profileSummary,
+    raw
   };
 }
 
@@ -265,7 +314,11 @@ function fallbackModelCatalog(defaultModelId) {
       format: '',
       tokenizer: '',
       contextWindow: null,
-      maxOutputTokens: null
+      maxOutputTokens: null,
+      supportedParameters: [],
+      inputModalities: ['text'],
+      outputModalities: ['text'],
+      ...compactOpenAiModelProfile(resolveOpenAiModelProfile(safeId))
     }
   ];
 }
@@ -287,7 +340,23 @@ function modelCatalogPayload(models, defaultModelId) {
       family: row.family || undefined,
       families: Array.isArray(row.families) && row.families.length ? row.families : undefined,
       format: row.format || undefined,
-      tokenizer: row.tokenizer || undefined
+      tokenizer: row.tokenizer || undefined,
+      supported_parameters: Array.isArray(row.supportedParameters) && row.supportedParameters.length ? row.supportedParameters : undefined,
+      architecture: row.inputModalities || row.outputModalities
+        ? {
+            input_modalities: Array.isArray(row.inputModalities) && row.inputModalities.length ? row.inputModalities : ['text'],
+            output_modalities: Array.isArray(row.outputModalities) && row.outputModalities.length ? row.outputModalities : ['text']
+          }
+        : undefined,
+      localrag_profile: row.profile || {
+        toolCallStrategy: row.toolCallStrategy || undefined,
+        supportsNativeToolCalls: row.supportsNativeToolCalls,
+        supportsJsonMode: row.supportsJsonMode,
+        supportsTemperature: row.supportsTemperature,
+        reasoningMode: row.reasoningMode || undefined,
+        recommendedForAgentic: row.recommendedForAgentic,
+        warnings: row.profileWarnings
+      }
     }))
   };
 }

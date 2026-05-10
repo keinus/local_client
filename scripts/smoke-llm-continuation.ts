@@ -162,9 +162,12 @@ async function runLlmClientSuite() {
 }
 
 async function startProviderUpstream() {
-  const calls = { nonStream: 0, stream: 0 };
+  const calls = { nonStream: 0, stream: 0, emptyRetry: 0 };
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const lastUser = [...messages].reverse().find((msg) => msg.role === 'user')?.content || '';
+    const messageText = messages.map((msg) => String(msg?.content || '')).join('\n');
     if (body.stream) {
       calls.stream += 1;
       res.writeHead(200, {
@@ -182,6 +185,17 @@ async function startProviderUpstream() {
       res.write(chunk('', 'stop'));
       res.write('data: [DONE]\n\n');
       res.end();
+      return;
+    }
+
+    if (String(messageText).includes('empty retry')) {
+      calls.emptyRetry += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      if (calls.emptyRetry === 1) {
+        res.end(JSON.stringify(completion('', 'stop')));
+        return;
+      }
+      res.end(JSON.stringify(completion('Recovered empty response', 'stop')));
       return;
     }
 
@@ -267,6 +281,27 @@ async function runProviderSuite() {
       `provider non-stream should combine continuation, got ${JSON.stringify(nonStreamJson.choices?.[0]?.message?.content)} calls=${upstream.calls.nonStream}`
     );
     assert(upstream.calls.nonStream === 2, `provider non-stream should call upstream twice, got ${upstream.calls.nonStream}`);
+
+    const emptyRetryResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'empty retry' }],
+        stream: false,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(emptyRetryResp.status === 200, `provider empty retry status ${emptyRetryResp.status}`);
+    const emptyRetryJson = await emptyRetryResp.json();
+    assert(
+      emptyRetryJson.choices?.[0]?.message?.content === 'Recovered empty response',
+      `provider should retry empty non-stream response, got ${JSON.stringify(emptyRetryJson.choices?.[0]?.message?.content)}`
+    );
+    assert(upstream.calls.emptyRetry === 2, `provider empty retry should call upstream twice, got ${upstream.calls.emptyRetry}`);
 
     const streamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -388,10 +423,86 @@ async function runProviderCancellationSuite() {
   }
 }
 
+async function startPlainErrorUpstream() {
+  const calls = { nonStream: 0 };
+  const server = http.createServer(async (req, res) => {
+    await readJson(req);
+    calls.nonStream += 1;
+    res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('plain upstream failure');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+async function runProviderPlainErrorSuite() {
+  const upstream = await startPlainErrorUpstream();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-plain-error-'));
+  const providerKey = 'provider-smoke-key';
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 5000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'smoke-model'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+
+  try {
+    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'plain error' }],
+        stream: false,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(resp.status === 503, `plain upstream error status ${resp.status}`);
+    const json = await resp.json();
+    assert(json?.error?.code === 'upstream_bad_response', 'plain upstream error should be wrapped as JSON error');
+    assert(String(json?.error?.message || '').includes('plain upstream failure'), 'plain upstream error message missing');
+    assert(upstream.calls.nonStream === 1, `plain upstream error should call upstream once, got ${upstream.calls.nonStream}`);
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
 async function main() {
   await runLlmClientSuite();
   await runProviderSuite();
   await runProviderCancellationSuite();
+  await runProviderPlainErrorSuite();
   console.log(JSON.stringify({ ok: true }));
 }
 

@@ -28,7 +28,8 @@ function defaultConfig() {
       baseUrl: process.env.UPSTREAM_BASE_URL || '',
       token: process.env.UPSTREAM_BEARER_TOKEN || '',
       profileId: process.env.UPSTREAM_PROFILE_ID || 'default',
-      model: process.env.UPSTREAM_MODEL || ''
+      model: process.env.UPSTREAM_MODEL || '',
+      modelOverrides: {}
     },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
@@ -62,6 +63,30 @@ function mergeConfig(defaults, raw) {
     wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
   };
+}
+
+function validatePlainJsonValue(value, pathLabel, depth = 0) {
+  if (depth > 6) throw new Error(`invalid_config: ${pathLabel} is too deeply nested`);
+  if (value == null || typeof value === 'boolean' || typeof value === 'number') return;
+  if (typeof value === 'string') {
+    if (value.length > 4096) throw new Error(`invalid_config: ${pathLabel} string is too long`);
+    return;
+  }
+  if (Array.isArray(value)) {
+    if (value.length > 100) throw new Error(`invalid_config: ${pathLabel} array is too long`);
+    value.forEach((item, index) => validatePlainJsonValue(item, `${pathLabel}[${index}]`, depth + 1));
+    return;
+  }
+  if (typeof value === 'object') {
+    const entries = Object.entries(value);
+    if (entries.length > 100) throw new Error(`invalid_config: ${pathLabel} object has too many keys`);
+    for (const [key, child] of entries) {
+      if (String(key).length > 128) throw new Error(`invalid_config: ${pathLabel} key is too long`);
+      validatePlainJsonValue(child, `${pathLabel}.${key}`, depth + 1);
+    }
+    return;
+  }
+  throw new Error(`invalid_config: ${pathLabel} contains unsupported value`);
 }
 
 function loadJsonConfig(filePath) {
@@ -128,6 +153,10 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.contextCompactionTargetChars, 'rag.contextCompactionTargetChars');
   assertPositiveNumber(config.rag.contextCompactionMaxDocs, 'rag.contextCompactionMaxDocs');
   assertPositiveNumber(config.rag.contextCompactionTimeoutMs, 'rag.contextCompactionTimeoutMs');
+  assertPositiveNumber(config.rag.longContextSynthesisMinDocs, 'rag.longContextSynthesisMinDocs');
+  assertPositiveNumber(config.rag.longContextSynthesisGroupSize, 'rag.longContextSynthesisGroupSize');
+  assertPositiveNumber(config.rag.longContextSynthesisGroupMaxTokens, 'rag.longContextSynthesisGroupMaxTokens');
+  assertPositiveNumber(config.rag.longContextSynthesisFinalMaxTokens, 'rag.longContextSynthesisFinalMaxTokens');
   assertPositiveNumber(config.rag.agenticAnalysisMaxSteps, 'rag.agenticAnalysisMaxSteps');
   assertPositiveNumber(config.rag.agenticAnalysisMaxSources, 'rag.agenticAnalysisMaxSources');
   assertPositiveNumber(config.rag.agenticAnalysisParallelReads, 'rag.agenticAnalysisParallelReads');
@@ -173,6 +202,38 @@ function validateRuntimeConfig(config) {
 
   if (typeof config.upstream.profileId !== 'string' || config.upstream.profileId.trim() === '') {
     throw new Error('invalid_config: upstream.profileId must be a non-empty string');
+  }
+  if (config.upstream.modelOverrides != null) {
+    if (typeof config.upstream.modelOverrides !== 'object' || Array.isArray(config.upstream.modelOverrides)) {
+      throw new Error('invalid_config: upstream.modelOverrides must be an object');
+    }
+    const allowedStrategies = new Set(['native', 'native_then_json_fallback', 'json_fallback', 'disabled']);
+    const allowedTokenParams = new Set(['max_tokens', 'max_completion_tokens', 'omit']);
+    const forbiddenOverrideKeys = new Set(['token', 'apiKey', 'api_key', 'secret', 'baseUrl', 'base_url', 'headers', 'authorization']);
+    for (const [modelId, override] of Object.entries(config.upstream.modelOverrides)) {
+      if (!String(modelId || '').trim()) throw new Error('invalid_config: upstream.modelOverrides model id must be non-empty');
+      if (!override || typeof override !== 'object' || Array.isArray(override)) {
+        throw new Error('invalid_config: upstream.modelOverrides entries must be objects');
+      }
+      const row: any = override;
+      for (const key of Object.keys(row)) {
+        if (forbiddenOverrideKeys.has(key)) {
+          throw new Error('invalid_config: upstream.modelOverrides cannot override secrets, baseUrl, or headers');
+        }
+      }
+      if (row.toolCallStrategy != null && !allowedStrategies.has(String(row.toolCallStrategy))) {
+        throw new Error('invalid_config: upstream.modelOverrides.toolCallStrategy is invalid');
+      }
+      if (row.maxOutputTokensParam != null && !allowedTokenParams.has(String(row.maxOutputTokensParam))) {
+        throw new Error('invalid_config: upstream.modelOverrides.maxOutputTokensParam is invalid');
+      }
+      if (row.defaultExtraBody != null && (typeof row.defaultExtraBody !== 'object' || Array.isArray(row.defaultExtraBody))) {
+        throw new Error('invalid_config: upstream.modelOverrides.defaultExtraBody must be an object');
+      }
+      if (row.defaultExtraBody != null) {
+        validatePlainJsonValue(row.defaultExtraBody, 'upstream.modelOverrides.defaultExtraBody');
+      }
+    }
   }
 }
 

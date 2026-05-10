@@ -94,6 +94,20 @@ function normalizeToolMessages(toolCall, result) {
   };
 }
 
+function normalizeFallbackToolMessages(toolCall, result) {
+  return {
+    role: 'user',
+    content: [
+      'Tool result JSON for the previous requested tool call.',
+      JSON.stringify({
+        tool: toolCall.name,
+        call_id: toolCall.id,
+        ...result
+      })
+    ].join('\n')
+  };
+}
+
 async function executeToolWithTimeout(registry, call, signal, timeoutMs) {
   const timeout = clampInt(timeoutMs, 15000, 1000, 120000);
   const controller = new AbortController();
@@ -138,7 +152,8 @@ async function runPlannedSynthesis(options: any = {}) {
     emit: options.emit,
     fetchImpl: options.fetchImpl,
     extraBody: options.extraBody,
-    temperature: options.temperature
+    temperature: options.temperature,
+    modelProfile: options.modelProfile
   });
   const finalText = String(planned.finalText || '').trim();
   const step = Math.max(1, planned.sections.length);
@@ -175,6 +190,7 @@ async function runAgenticLoop(options: any = {}) {
     maxOutputChars: options.toolOutputMaxChars
   });
   const toolSpecs = registry.toolSpecs();
+  const modelProfile = options.modelProfile || runtime.modelProfile || null;
   const events = [];
   const emit = (event) => {
     const compact = {
@@ -200,6 +216,20 @@ async function runAgenticLoop(options: any = {}) {
   let finalText = '';
   let finishReason = '';
   let usedToolCount = 0;
+  let activeReplayMode = '';
+  if (modelProfile) {
+    emit({
+      type: 'model_profile',
+      step: 0,
+      output: {
+        id: modelProfile.id,
+        family: modelProfile.family,
+        toolCallStrategy: modelProfile.toolCallStrategy,
+        supportsNativeToolCalls: Boolean(modelProfile.capabilities?.toolcall),
+        warnings: Array.isArray(modelProfile.warnings) ? modelProfile.warnings : []
+      }
+    });
+  }
 
   if (shouldUseLongFormPlanning(messages, { longForm: options.longForm })) {
     return await runPlannedSynthesis({
@@ -211,6 +241,7 @@ async function runAgenticLoop(options: any = {}) {
       fetchImpl: options.fetchImpl,
       extraBody: options.extraBody,
       temperature: options.temperature,
+      modelProfile,
       events
     });
   }
@@ -223,13 +254,28 @@ async function runAgenticLoop(options: any = {}) {
       messages,
       tools: toolSpecs,
       toolChoice: 'auto',
-      temperature: Number(options.temperature ?? 0.2),
+      temperature: options.temperature,
       maxTokens: options.maxTokens,
       extraBody: options.extraBody,
+      profile: modelProfile,
+      strategy: activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
       signal,
       fetchImpl: options.fetchImpl
     });
     finishReason = out.finishReason;
+    activeReplayMode = activeReplayMode || out.replayMode || 'native';
+    if (out.profile || out.strategy) {
+      emit({
+        type: 'model_step',
+        step,
+        output: {
+          tool_call_strategy: out.strategy || '',
+          replay_mode: out.replayMode || '',
+          profile: out.profile || null,
+          warnings: out.requestBodyWarnings || []
+        }
+      });
+    }
 
     if (!out.toolCalls.length) {
       finalText = String(out.content || '').trim();
@@ -244,6 +290,7 @@ async function runAgenticLoop(options: any = {}) {
           fetchImpl: options.fetchImpl,
           extraBody: options.extraBody,
           temperature: options.temperature,
+          modelProfile,
           events
         });
       }
@@ -265,11 +312,18 @@ async function runAgenticLoop(options: any = {}) {
       };
     }
 
-    messages.push({
-      role: 'assistant',
-      content: String(out.content || ''),
-      tool_calls: out.toolCalls.map((call) => call.raw)
-    });
+    if (out.replayMode === 'json_fallback') {
+      messages.push({
+        role: 'assistant',
+        content: String(out.rawContent || out.content || '')
+      });
+    } else {
+      messages.push({
+        role: 'assistant',
+        content: String(out.content || ''),
+        tool_calls: out.toolCalls.map((call) => call.raw)
+      });
+    }
 
     for (const call of out.toolCalls) {
       assertNotAborted(signal);
@@ -278,11 +332,15 @@ async function runAgenticLoop(options: any = {}) {
       try {
         const result = await executeToolWithTimeout(registry, call, signal, options.toolTimeoutMs);
         emit({ type: 'tool_result', step, tool: call.name, callId: call.id, output: result });
-        messages.push(normalizeToolMessages(call, { ok: true, result }));
+        messages.push(out.replayMode === 'json_fallback'
+          ? normalizeFallbackToolMessages(call, { ok: true, result })
+          : normalizeToolMessages(call, { ok: true, result }));
       } catch (err) {
         const message = err?.message || String(err || 'tool_failed');
         emit({ type: 'tool_result', step, tool: call.name, callId: call.id, output: { ok: false, error: message } });
-        messages.push(normalizeToolMessages(call, { ok: false, error: message }));
+        messages.push(out.replayMode === 'json_fallback'
+          ? normalizeFallbackToolMessages(call, { ok: false, error: message })
+          : normalizeToolMessages(call, { ok: false, error: message }));
       }
     }
     emit({ type: 'step_finish', step, finishReason: 'tool-calls' });
@@ -298,9 +356,11 @@ async function runAgenticLoop(options: any = {}) {
     messages,
     tools: [],
     toolChoice: 'none',
-    temperature: Number(options.temperature ?? 0.2),
+    temperature: options.temperature,
     maxTokens: options.maxTokens,
     extraBody: options.extraBody,
+    profile: modelProfile,
+    strategy: activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
     signal,
     fetchImpl: options.fetchImpl
   });
