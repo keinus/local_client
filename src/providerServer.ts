@@ -21,6 +21,10 @@ const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
 const MAX_EMPTY_CHAT_RETRIES = 2;
+const RAG_WORKER_IDLE_MS = 5 * 60 * 1000;
+
+let reusableRagWorkerState: any = null;
+let reusableRagRequestSeq = 0;
 
 function jsonError(res, status, message, code, type = 'invalid_request_error') {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1302,6 +1306,24 @@ function startRagWorker(workerData, onMessage, onError, onExit) {
   return worker;
 }
 
+function addProviderWorkerTimings(result, startedAt) {
+  if (result?.ragTrace && typeof result.ragTrace === 'object') {
+    const workerTotalMs = Date.now() - startedAt;
+    const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
+      ? result.ragTrace.timings
+      : {};
+    result.ragTrace = {
+      ...result.ragTrace,
+      timings: {
+        ...timings,
+        provider_worker_total_ms: workerTotalMs,
+        provider_worker_overhead_ms: Math.max(0, workerTotalMs - Number(timings.total_ms || 0))
+      }
+    };
+  }
+  return result;
+}
+
 function runRagWorkerOnce(workerData, signal) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
@@ -1341,21 +1363,7 @@ function runRagWorkerOnce(workerData, signal) {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'result') {
           const result = msg.result || null;
-          if (result?.ragTrace && typeof result.ragTrace === 'object') {
-            const workerTotalMs = Date.now() - startedAt;
-            const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
-              ? result.ragTrace.timings
-              : {};
-            result.ragTrace = {
-              ...result.ragTrace,
-              timings: {
-                ...timings,
-                provider_worker_total_ms: workerTotalMs,
-                provider_worker_overhead_ms: Math.max(0, workerTotalMs - Number(timings.total_ms || 0))
-              }
-            };
-          }
-          settleResolve(result);
+          settleResolve(addProviderWorkerTimings(result, startedAt));
           return;
         }
         if (msg.type === 'error') {
@@ -1372,6 +1380,160 @@ function runRagWorkerOnce(workerData, signal) {
     );
     signal?.addEventListener?.('abort', handleAbort, { once: true });
   });
+}
+
+function clearReusableRagWorkerIdleTimer(state) {
+  if (state?.idleTimer) {
+    clearTimeout(state.idleTimer);
+    state.idleTimer = null;
+  }
+}
+
+function rejectReusableRagWorkerPending(state, err) {
+  const pending = state?.pending;
+  if (!pending) return;
+  state.pending = null;
+  state.busy = false;
+  pending.cleanup?.();
+  pending.reject(err);
+}
+
+function terminateReusableRagWorker() {
+  const state = reusableRagWorkerState;
+  if (!state) return;
+  reusableRagWorkerState = null;
+  clearReusableRagWorkerIdleTimer(state);
+  rejectReusableRagWorkerPending(state, createAbortError('rag_worker_terminated'));
+  void state.worker?.terminate?.();
+}
+
+function scheduleReusableRagWorkerIdle(state) {
+  clearReusableRagWorkerIdleTimer(state);
+  state.idleTimer = setTimeout(() => {
+    if (reusableRagWorkerState !== state || state.busy) return;
+    reusableRagWorkerState = null;
+    void state.worker?.terminate?.();
+  }, RAG_WORKER_IDLE_MS);
+  state.idleTimer.unref?.();
+}
+
+function handleReusableRagWorkerMessage(state, msg) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'ready') return;
+  const pending = state.pending;
+  if (!pending || String(msg.requestId || '') !== pending.requestId) return;
+  pending.cleanup?.();
+  state.pending = null;
+  state.busy = false;
+  scheduleReusableRagWorkerIdle(state);
+  if (msg.type === 'result') {
+    pending.resolve(addProviderWorkerTimings(msg.result || null, pending.startedAt));
+    return;
+  }
+  if (msg.type === 'error') {
+    const e = normalizeError(msg.error, 'rag_worker_failed');
+    pending.reject(new Error(`${e.code}:${e.message}`));
+    return;
+  }
+  pending.reject(new Error('rag_worker_unknown_message'));
+}
+
+function ensureReusableRagWorker() {
+  if (reusableRagWorkerState) return reusableRagWorkerState;
+  const worker = new Worker(path.join(__dirname, 'workers', 'ragWorker.js'), {
+    workerData: { persistent: true }
+  });
+  worker.unref?.();
+  const state: any = {
+    worker,
+    pending: null,
+    busy: false,
+    idleTimer: null
+  };
+  reusableRagWorkerState = state;
+  worker.on('message', (msg) => handleReusableRagWorkerMessage(state, msg));
+  worker.on('error', (err) => {
+    if (reusableRagWorkerState === state) reusableRagWorkerState = null;
+    clearReusableRagWorkerIdleTimer(state);
+    rejectReusableRagWorkerPending(state, new Error(err && err.message ? err.message : 'rag_worker_error'));
+  });
+  worker.on('exit', () => {
+    if (reusableRagWorkerState === state) reusableRagWorkerState = null;
+    clearReusableRagWorkerIdleTimer(state);
+    rejectReusableRagWorkerPending(state, new Error('rag_worker_exited_without_result'));
+  });
+  return state;
+}
+
+function runReusableRagWorker(workerData, signal) {
+  const state = ensureReusableRagWorker();
+  if (state.busy) {
+    return runRagWorkerOnce(workerData, signal);
+  }
+  return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
+    const requestId = `rag_${++reusableRagRequestSeq}`;
+    let settled = false;
+    const cleanup = () => {
+      signal?.removeEventListener?.('abort', handleAbort);
+    };
+    const settleReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const handleAbort = () => {
+      if (settled) return;
+      if (state.pending?.requestId === requestId) {
+        state.pending = null;
+        state.busy = false;
+      }
+      terminateReusableRagWorker();
+      settleReject(createAbortError(signal?.reason || 'rag_worker_aborted'));
+    };
+
+    if (signal?.aborted) {
+      settleReject(createAbortError(signal.reason || 'rag_worker_aborted'));
+      return;
+    }
+
+    clearReusableRagWorkerIdleTimer(state);
+    state.busy = true;
+    state.pending = {
+      requestId,
+      startedAt,
+      cleanup,
+      resolve: (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      },
+      reject: settleReject
+    };
+    signal?.addEventListener?.('abort', handleAbort, { once: true });
+    try {
+      state.worker.postMessage({ type: 'run', requestId, payload: workerData });
+    } catch (err) {
+      if (state.pending?.requestId === requestId) {
+        state.pending = null;
+        state.busy = false;
+      }
+      settleReject(new Error(err && err.message ? err.message : 'rag_worker_post_failed'));
+    }
+  });
+}
+
+async function runRagWorker(workerData, signal) {
+  if (reusableRagWorkerState?.busy) {
+    return runRagWorkerOnce(workerData, signal);
+  }
+  try {
+    return await runReusableRagWorker(workerData, signal);
+  } catch (err) {
+    if (err?.name === 'AbortError' || signal?.aborted) throw err;
+    return runRagWorkerOnce(workerData, signal);
+  }
 }
 
 function normalizeRateLimit(value) {
@@ -1723,7 +1885,7 @@ function startProviderServer(options) {
 
     try {
       const ragResult: any = preRagEnabled
-        ? await runRagWorkerOnce(
+        ? await runRagWorker(
             {
               dataRoot,
               queryForRetrieval,
@@ -2029,6 +2191,10 @@ function startProviderServer(options) {
         res.end();
       }
     }
+  });
+
+  server.on('close', () => {
+    terminateReusableRagWorker();
   });
 
   server.listen(port, host, () => {

@@ -1,4 +1,6 @@
 const { parentPort, workerData } = require('node:worker_threads');
+const fs = require('node:fs');
+const path = require('node:path');
 const { initWiki, searchWikiDocs } = require('../wikiStore');
 const { buildContextPackage, injectAfterFirstSystem } = require('../contextAssembler');
 const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');
@@ -8,6 +10,16 @@ function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function wikiDatabasePath(dataRoot, wikiConfig: any = {}) {
+  const databaseFile = String(wikiConfig.databaseFile || 'llm_wiki.sqlite').trim() || 'llm_wiki.sqlite';
+  return path.join(String(dataRoot || ''), databaseFile);
+}
+
+function shouldInitializeWiki(dataRoot, wikiConfig: any = {}) {
+  if (!dataRoot) return true;
+  return !fs.existsSync(wikiDatabasePath(dataRoot, wikiConfig));
 }
 
 function wikiDocToDocHit(row, index) {
@@ -79,9 +91,9 @@ function estimateBalancedCompactionTarget(hits, budgets, compactionSettings) {
   );
 }
 
-async function main() {
+async function buildRagResult(inputPayload) {
   const startedAt = Date.now();
-  const payload = workerData && typeof workerData === 'object' ? workerData : {};
+  const payload = inputPayload && typeof inputPayload === 'object' ? inputPayload : {};
   const dataRoot = String(payload.dataRoot || '');
   const queryForRetrieval = String(payload.queryForRetrieval || '');
   const safeDocTopK = Number(payload.safeDocTopK || 20);
@@ -97,7 +109,12 @@ async function main() {
   const timings: any = {};
 
   const initStartedAt = Date.now();
-  initWiki(dataRoot, { wiki: wikiConfig });
+  if (shouldInitializeWiki(dataRoot, wikiConfig)) {
+    initWiki(dataRoot, { wiki: wikiConfig });
+    timings.init_mode = 'created';
+  } else {
+    timings.init_mode = 'skipped_existing_db';
+  }
   timings.init_ms = Date.now() - initStartedAt;
   const searchStartedAt = Date.now();
   const searchOutput = queryForRetrieval
@@ -230,17 +247,29 @@ async function main() {
   const injected = injectAfterFirstSystem(messages, contextPackage.message);
   contextPackage.trace.timings.inject_ms = Date.now() - injectStartedAt;
   contextPackage.trace.timings.total_ms = Date.now() - startedAt;
-  parentPort?.postMessage({
-    type: 'result',
-    result: {
-      docHits: contextPackage.packedHits,
-      retrievedDocHits: docHits,
-      messages: injected,
-      ragTrace: contextPackage.trace
-    }
-  });
+  return {
+    docHits: contextPackage.packedHits,
+    retrievedDocHits: docHits,
+    messages: injected,
+    ragTrace: contextPackage.trace
+  };
 }
 
-main().catch((err) => {
-  parentPort?.postMessage({ type: 'error', error: normalizeError(err, 'rag_worker_failed') });
-});
+async function postRagResult(payload, requestId = '') {
+  try {
+    const result = await buildRagResult(payload);
+    parentPort?.postMessage({ type: 'result', requestId, result });
+  } catch (err) {
+    parentPort?.postMessage({ type: 'error', requestId, error: normalizeError(err, 'rag_worker_failed') });
+  }
+}
+
+if (workerData && typeof workerData === 'object' && workerData.persistent === true) {
+  parentPort?.on('message', (msg) => {
+    if (!msg || typeof msg !== 'object' || msg.type !== 'run') return;
+    void postRagResult(msg.payload, String(msg.requestId || ''));
+  });
+  parentPort?.postMessage({ type: 'ready' });
+} else {
+  void postRagResult(workerData);
+}

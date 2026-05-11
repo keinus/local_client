@@ -4,6 +4,13 @@ const crypto = require('node:crypto');
 
 const WIKI_VECTOR_DIMS = 64;
 const WIKI_VECTOR_MODEL_ID = 'local-lexical-wiki-vector-v1';
+const WIKI_VECTOR_SEARCH_CACHE_TTL_MS = 60 * 1000;
+const WIKI_VECTOR_SEARCH_CACHE_MAX = 64;
+
+let cachedLanceModuleResult: any = null;
+const vectorDbCache = new Map();
+const vectorTableCache = new Map();
+const vectorSearchCache = new Map();
 
 function escapeSqlString(value) {
   return String(value || '').replace(/'/g, "''");
@@ -14,6 +21,7 @@ function wikiVectorDir(dataRoot) {
 }
 
 function tryLoadLanceModule() {
+  if (cachedLanceModuleResult) return cachedLanceModuleResult;
   const candidates = ['@lancedb/lancedb', 'vectordb'];
   const errors = [];
   for (const name of candidates) {
@@ -22,14 +30,16 @@ function tryLoadLanceModule() {
       const mod = require(name);
       const connect = mod?.connect || mod?.default?.connect;
       if (typeof connect === 'function') {
-        return { loaded: { name, connect }, errors };
+        cachedLanceModuleResult = { loaded: { name, connect }, errors };
+        return cachedLanceModuleResult;
       }
       errors.push(`${name}: connect export missing`);
     } catch (err) {
       errors.push(`${name}: ${err && err.message ? err.message : String(err)}`);
     }
   }
-  return { loaded: null, errors };
+  cachedLanceModuleResult = { loaded: null, errors };
+  return cachedLanceModuleResult;
 }
 
 function getWikiVectorSupportStatus() {
@@ -82,7 +92,14 @@ async function openWikiVectorDb(dataRoot) {
   }
   const dir = wikiVectorDir(dataRoot);
   fs.mkdirSync(dir, { recursive: true });
-  return result.loaded.connect(dir);
+  const cached = vectorDbCache.get(dir);
+  if (cached) return cached;
+  const connectionPromise = result.loaded.connect(dir).catch((err) => {
+    vectorDbCache.delete(dir);
+    throw err;
+  });
+  vectorDbCache.set(dir, connectionPromise);
+  return connectionPromise;
 }
 
 async function getOrCreateWikiTable(db) {
@@ -111,6 +128,63 @@ async function getOrCreateWikiTable(db) {
   return table;
 }
 
+async function openWikiVectorTable(dataRoot) {
+  const dir = wikiVectorDir(dataRoot);
+  const cached = vectorTableCache.get(dir);
+  if (cached) return cached;
+  const tablePromise = (async () => {
+    const db = await openWikiVectorDb(dataRoot);
+    return getOrCreateWikiTable(db);
+  })().catch((err) => {
+    vectorTableCache.delete(dir);
+    throw err;
+  });
+  vectorTableCache.set(dir, tablePromise);
+  return tablePromise;
+}
+
+function wikiVectorSearchCacheKey(dataRoot, query, limit, cacheVersion = '') {
+  return [
+    wikiVectorDir(dataRoot),
+    String(cacheVersion || ''),
+    Math.max(1, Math.min(100, Number(limit || 20))),
+    String(query || '').trim()
+  ].join('\n');
+}
+
+function cloneVectorRows(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => ({ ...row }));
+}
+
+function getCachedWikiVectorSearch(key) {
+  const cached = vectorSearchCache.get(key);
+  if (!cached) return null;
+  if (Date.now() - Number(cached.createdAt || 0) > WIKI_VECTOR_SEARCH_CACHE_TTL_MS) {
+    vectorSearchCache.delete(key);
+    return null;
+  }
+  return cloneVectorRows(cached.rows);
+}
+
+function setCachedWikiVectorSearch(key, rows) {
+  vectorSearchCache.set(key, {
+    createdAt: Date.now(),
+    rows: cloneVectorRows(rows)
+  });
+  while (vectorSearchCache.size > WIKI_VECTOR_SEARCH_CACHE_MAX) {
+    const firstKey = vectorSearchCache.keys().next().value;
+    if (!firstKey) break;
+    vectorSearchCache.delete(firstKey);
+  }
+}
+
+function clearWikiVectorSearchCache(dataRoot) {
+  const prefix = `${wikiVectorDir(dataRoot)}\n`;
+  for (const key of Array.from(vectorSearchCache.keys())) {
+    if (String(key).startsWith(prefix)) vectorSearchCache.delete(key);
+  }
+}
+
 function rowForDoc(doc) {
   const text = buildWikiVectorText(doc);
   return {
@@ -130,8 +204,7 @@ function rowForDoc(doc) {
 }
 
 async function upsertWikiVectorDoc(dataRoot, doc) {
-  const db = await openWikiVectorDb(dataRoot);
-  const table = await getOrCreateWikiTable(db);
+  const table = await openWikiVectorTable(dataRoot);
   const row = rowForDoc(doc);
   if (typeof table.delete === 'function') {
     await table.delete(`doc_id = '${escapeSqlString(row.doc_id)}'`);
@@ -140,29 +213,32 @@ async function upsertWikiVectorDoc(dataRoot, doc) {
     throw new Error('wiki_lancedb_add_unavailable');
   }
   await table.add([row]);
+  clearWikiVectorSearchCache(dataRoot);
   return { ok: true, doc_id: row.doc_id, vector_hash: row.vector_hash };
 }
 
 async function deleteWikiVectorDoc(dataRoot, docId) {
-  const db = await openWikiVectorDb(dataRoot);
-  const table = await getOrCreateWikiTable(db);
+  const table = await openWikiVectorTable(dataRoot);
   if (typeof table.delete !== 'function') {
     throw new Error('wiki_lancedb_delete_unavailable');
   }
   await table.delete(`doc_id = '${escapeSqlString(docId)}'`);
+  clearWikiVectorSearchCache(dataRoot);
   return { ok: true, doc_id: String(docId || '') };
 }
 
 async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
-  const db = await openWikiVectorDb(dataRoot);
-  const table = await getOrCreateWikiTable(db);
+  const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
+  const cacheKey = wikiVectorSearchCacheKey(dataRoot, query, limit, options.cacheVersion);
+  const cachedRows = getCachedWikiVectorSearch(cacheKey);
+  if (cachedRows) return cachedRows;
+  const table = await openWikiVectorTable(dataRoot);
   if (typeof table.search !== 'function') {
     throw new Error('wiki_lancedb_search_unavailable');
   }
-  const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
   const vector = lexicalVector(query);
   const rows = await table.search(vector).limit(limit).toArray();
-  return rows
+  const out = rows
     .filter((row) => String(row?.doc_id || '') !== '__seed__')
     .map((row, index) => ({
       doc_id: String(row.doc_id || ''),
@@ -174,6 +250,8 @@ async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
       vector_hash: String(row.vector_hash || ''),
       score: Number.isFinite(Number(row._distance)) ? Number(row._distance) : index
     }));
+  setCachedWikiVectorSearch(cacheKey, out);
+  return cloneVectorRows(out);
 }
 
 module.exports = {

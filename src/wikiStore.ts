@@ -3394,14 +3394,24 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
   trigramRows.forEach((doc, index) => addCandidate(doc, 'trigram', index + 1, bm25ScoreToRelevance(doc.score)));
 
   const semanticDebug = [];
+  let semanticCandidateCount = 0;
+  let semanticCandidateLimit = 0;
   let semanticMs = 0;
   if (query && cfg.semanticSearchEnabled !== false && input.semantic !== false) {
     const semanticStartedAt = Date.now();
     try {
-      const semanticCandidateLimit = Math.max(candidateLimit, Number(input.semanticLimit || cfg.semanticLimit || 0));
+      const configuredSemanticLimit = Number(input.semanticLimit || cfg.semanticLimit || 0);
+      semanticCandidateLimit = Math.max(
+        limit,
+        Number.isFinite(configuredSemanticLimit) && configuredSemanticLimit > 0
+          ? configuredSemanticLimit
+          : Math.min(candidateLimit, 40)
+      );
       const semanticRows = await searchWikiVectorDocs(dataRoot, query, {
-        limit: Math.max(1, Math.min(100, semanticCandidateLimit))
+        limit: Math.max(1, Math.min(100, semanticCandidateLimit)),
+        cacheVersion: bm25Detailed?.debug?.indexVersion || ''
       });
+      semanticCandidateCount = semanticRows.length;
       semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => ({
         rank: index + 1,
         doc_id: row.doc_id || '',
@@ -3455,10 +3465,11 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
       debug: {
         ...bm25Detailed.debug,
         candidateLimit,
+        semanticCandidateLimit,
         candidateCounts: {
           bm25: bm25Rows.length,
           trigram: trigramRows.length,
-          semantic: semanticDebug.filter((row) => !row.error).length,
+          semantic: semanticCandidateCount,
           merged: merged.size,
           returned: hits.length
         },
@@ -3501,6 +3512,18 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
     return { rows: [], debug: { ...search, bm25Hits: [], trigramHits: [], timings: { total_ms: Date.now() - startedAt, fts_ms: 0, trigram_ms: 0 } } };
   }
   const layerPredicate = wikiSearchLayerPredicate(input);
+  const indexVersionRow = db.prepare(
+    `SELECT COUNT(*) AS count,
+            COALESCE(MAX(updated_at), '') AS updated_at,
+            COALESCE(MAX(vector_updated_at), '') AS vector_updated_at
+     FROM wiki_docs
+     WHERE status = 'active' AND layer = 'wiki'`
+  ).get();
+  const indexVersion = [
+    Number(indexVersionRow?.count || 0),
+    String(indexVersionRow?.updated_at || ''),
+    String(indexVersionRow?.vector_updated_at || '')
+  ].join(':');
 
   const ftsStartedAt = Date.now();
   const bm25Rows = db.prepare(
@@ -3545,6 +3568,7 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
     trigramRows: trigramDocs,
     debug: {
       ...search,
+      indexVersion,
       timings: {
         total_ms: Date.now() - startedAt,
         fts_ms: ftsMs,
