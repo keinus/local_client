@@ -276,13 +276,17 @@ async function main() {
         ragTrace.included_hits.some((hit) => String(hit.source_uri || '').includes(expected.targetPath)),
       'RAG trace should cite the generated target Wiki document'
     );
+    assert(ragTrace.timings && typeof ragTrace.timings === 'object', 'RAG trace should include timing breakdown');
+    assert(Number(ragTrace.timings.search_ms || 0) >= 0, 'RAG timing should include search_ms');
+    assert(Number(ragTrace.timings.provider_worker_total_ms || 0) >= 0, 'RAG timing should include provider_worker_total_ms');
 
     console.log(JSON.stringify({
       ok: true,
       probeId: expected.probeId,
       targetPath: expected.targetPath,
       upstreamCalls: upstream.calls.length,
-      included: ragTrace.included_count
+      included: ragTrace.included_count,
+      timings: ragTrace.timings
     }));
   } finally {
     provider.close();

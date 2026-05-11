@@ -42,6 +42,23 @@ function renderDocSection(label, body, options: any = {}) {
 function buildDocPackingSections(hit) {
   const preserveLineBreaks = hit.preserve_line_breaks === true || hit.preserveLineBreaks === true;
   const normalizeBody = (value) => preserveLineBreaks ? compactMultiline(value) : compactWhitespace(value);
+  const contextUnit = String(hit.context_unit || hit.contextUnit || '').trim();
+  if (contextUnit === 'document') {
+    const documentBody = normalizeBody(hit.text || hit.retrieval_text || '');
+    if (!documentBody) return [];
+    return [
+      {
+        kind: 'document',
+        label: 'Document body',
+        body: documentBody,
+        source: documentBody,
+        preserveLineBreaks,
+        matchOffsets:
+          hit.match_offsets ||
+          findBestMatchOffsets(documentBody, buildSearchFingerprint(documentBody, { maxTokens: 24 }))
+      }
+    ];
+  }
   const matchedChildSource = normalizeBody(hit.matched_child_text || hit.matched_child_excerpt || hit.text || hit.retrieval_text || '');
   const matchedChildExcerpt = normalizeBody(hit.matched_child_excerpt || hit.matched_child_text || hit.text || hit.retrieval_text || '');
   const siblingBeforeText = normalizeBody(hit.sibling_before_text || '');
@@ -91,7 +108,7 @@ function clipDocSection(section, maxChars) {
   if (availableBodyChars <= 0) return '';
 
   let clippedBody = '';
-  if (section.kind === 'matched_child' || section.kind === 'fallback') {
+  if (section.kind === 'matched_child' || section.kind === 'fallback' || section.kind === 'document') {
     clippedBody = buildCenteredExcerpt(section.source || section.body, section.matchOffsets, availableBodyChars);
   } else {
     clippedBody = clipByChars(section.body, availableBodyChars);
@@ -162,6 +179,7 @@ function normalizeDocHit(hit) {
     sparse_rank: hit.sparse_rank == null ? null : Number(hit.sparse_rank),
     retrieval_rationale: String(hit.retrieval_rationale || ''),
     source_diversity_group: String(hit.source_diversity_group || hit.source_uri || hit.title || ''),
+    context_unit: String(hit.context_unit || hit.contextUnit || ''),
     context_compacted: hit.context_compacted === true || hit.compacted === true,
     compact_mode: String(hit.compact_mode || ''),
     compact_error: String(hit.compact_error || ''),
@@ -189,8 +207,8 @@ function safeRatio(value, fallback) {
 }
 
 function normalizeBudgets(raw: any = {}) {
-  const contextMaxCharsTotal = safePositiveInt(raw.contextMaxCharsTotal, 24000);
-  const contextDocsMaxChars = safePositiveInt(raw.contextDocsMaxChars, 14000);
+  const contextMaxCharsTotal = safePositiveInt(raw.contextMaxCharsTotal, 64000);
+  const contextDocsMaxChars = safePositiveInt(raw.contextDocsMaxChars, 52000);
   return {
     contextMaxCharsTotal,
     contextDocsMaxChars: Math.min(contextDocsMaxChars, contextMaxCharsTotal)
@@ -254,6 +272,7 @@ function estimateDocHitOverhead(item) {
     `title=${item.title || '-'} `,
     item.section_path ? `section=${item.section_path} ` : '',
     item.matched_child_id ? `child=${item.matched_child_id} ` : '',
+    item.context_unit ? `unit=${item.context_unit} ` : '',
     item.start_line && item.end_line ? `lines=${item.start_line}-${item.end_line} ` : '',
     item.context_pack_mode ? `pack=${item.context_pack_mode} ` : '',
     item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
@@ -337,6 +356,7 @@ function renderHit(item, counters) {
     `title=${item.title || '-'}`,
     item.section_path ? `section=${item.section_path}` : '',
     item.matched_child_id ? `child=${item.matched_child_id}` : '',
+    item.context_unit ? `unit=${item.context_unit}` : '',
     item.start_line && item.end_line ? `lines=${item.start_line}-${item.end_line}` : '',
     item.context_pack_mode ? `pack=${item.context_pack_mode}` : '',
     item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
@@ -409,6 +429,7 @@ function traceIncludedHit(item, index) {
     title: String(item.title || ''),
     section_path: String(item.section_path || ''),
     matched_child_id: String(item.matched_child_id || ''),
+    context_unit: String(item.context_unit || ''),
     start_line: Number(item.start_line || 0),
     end_line: Number(item.end_line || 0),
     pack: String(item.context_pack_mode || ''),
@@ -435,6 +456,8 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
       omittedHits: budgeted.omitted,
       trace: {
         requested_top_k: Number(trace.requestedTopK || trace.requested_top_k || 0),
+        search_candidate_limit: Number(trace.searchCandidateLimit || trace.search_candidate_limit || 0),
+        search_candidate_counts: trace.searchCandidateCounts || trace.search_candidate_counts || {},
         retrieved_count: Number(trace.retrievedCount || trace.retrieved_count || (Array.isArray(docHits) ? docHits.length : 0)),
         selected_before_budget_count: selected.orderedHits.length,
         included_count: 0,
@@ -457,6 +480,8 @@ function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {
   const renderedHits = orderForRendering(fitted.packed, ragConfig);
   const contextTrace = {
     requested_top_k: Number(trace.requestedTopK || trace.requested_top_k || 0),
+    search_candidate_limit: Number(trace.searchCandidateLimit || trace.search_candidate_limit || 0),
+    search_candidate_counts: trace.searchCandidateCounts || trace.search_candidate_counts || {},
     retrieved_count: Number(trace.retrievedCount || trace.retrieved_count || (Array.isArray(docHits) ? docHits.length : 0)),
     selected_before_budget_count: selected.orderedHits.length,
     included_count: fitted.packed.length,

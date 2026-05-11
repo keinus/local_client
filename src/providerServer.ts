@@ -89,7 +89,7 @@ function resolveKbSelection(reqHeaders, metadata, defaults) {
 function resolveTopK(ragMetadata, defaults) {
   const docTopKRaw = Number(ragMetadata?.doc_top_k);
   const docTopK =
-    Number.isFinite(docTopKRaw) && docTopKRaw > 0 ? docTopKRaw : Number((defaults && defaults.docTopKDefault) || 8);
+    Number.isFinite(docTopKRaw) && docTopKRaw > 0 ? docTopKRaw : Number((defaults && defaults.docTopKDefault) || 20);
   return {
     safeDocTopK: Math.max(1, Math.min(docTopK, MAX_RAG_DOC_TOP_K))
   };
@@ -137,6 +137,7 @@ function summarizeRagHit(kind, hits) {
 
 function summarizeRagTrace(trace: any = {}) {
   if (!trace || typeof trace !== 'object') return 'rag_trace=-';
+  const timings = trace.timings && typeof trace.timings === 'object' ? trace.timings : {};
   return [
     `retrieved=${Number(trace.retrieved_count || 0)}`,
     `selected=${Number(trace.selected_before_budget_count || 0)}`,
@@ -146,6 +147,12 @@ function summarizeRagTrace(trace: any = {}) {
     `omitted=${Number(trace.omitted_count || 0)}`,
     `chars=${Number(trace.context_chars || 0)}`,
     `docs_budget=${Number(trace.context_docs_budget || 0)}`,
+    `total_ms=${Number(timings.provider_worker_total_ms || timings.total_ms || 0)}`,
+    `search_ms=${Number(timings.search_ms || timings.search_total_ms || 0)}`,
+    `fts_ms=${Number(timings.search_fts_ms || 0)}`,
+    `semantic_ms=${Number(timings.search_semantic_ms || 0)}`,
+    `pack_ms=${Number(timings.context_pack_ms || 0)}`,
+    `compact_ms=${Number(timings.compaction_ms || 0)}`,
     `compact_attempted=${Boolean(trace.compaction_attempted)}`,
     `compact_strategy=${compactLogField(trace.compaction_strategy || '', 32)}`,
     `compact_target=${Number(trace.compaction_target_chars || 0)}`
@@ -165,6 +172,11 @@ function compactRagTraceForHeader(trace: any = {}) {
     context_chars: Number(trace.context_chars || 0),
     context_docs_budget: Number(trace.context_docs_budget || 0),
     context_total_budget: Number(trace.context_total_budget || 0),
+    search_candidate_limit: Number(trace.search_candidate_limit || 0),
+    search_candidate_counts: trace.search_candidate_counts && typeof trace.search_candidate_counts === 'object'
+      ? trace.search_candidate_counts
+      : {},
+    timings: trace.timings && typeof trace.timings === 'object' ? trace.timings : {},
     compaction_attempted: Boolean(trace.compaction_attempted),
     compaction_strategy: String(trace.compaction_strategy || ''),
     balanced_compaction: Boolean(trace.balanced_compaction),
@@ -1003,8 +1015,8 @@ function buildUpstreamBody(body, ragEnabled, opts: any = {}) {
   const contextMessage = buildContextMessage({
     docHits: selectedHits.docHits,
     budgets: {
-      contextMaxCharsTotal: Number(opts.contextMaxCharsTotal || 24000),
-      contextDocsMaxChars: Number(opts.contextDocsMaxChars || 14000)
+      contextMaxCharsTotal: Number(opts.contextMaxCharsTotal || 64000),
+      contextDocsMaxChars: Number(opts.contextDocsMaxChars || 52000)
     }
   });
   forwarded.messages = injectAfterFirstSystem(forwarded.messages, contextMessage);
@@ -1061,8 +1073,8 @@ function groupContextMessage(groupHits, groupIndex, groupCount, budgets, ragConf
   const contextPackage = buildContextPackage({
     docHits: groupHits,
     budgets: {
-      contextMaxCharsTotal: Math.max(4000, Math.floor(Number(budgets.contextMaxCharsTotal || 24000) / Math.max(1, Math.min(groupCount, 3)))),
-      contextDocsMaxChars: Math.max(3000, Math.floor(Number(budgets.contextDocsMaxChars || 14000) / Math.max(1, Math.min(groupCount, 3))))
+      contextMaxCharsTotal: Math.max(4000, Math.floor(Number(budgets.contextMaxCharsTotal || 64000) / Math.max(1, Math.min(groupCount, 3)))),
+      contextDocsMaxChars: Math.max(3000, Math.floor(Number(budgets.contextDocsMaxChars || 52000) / Math.max(1, Math.min(groupCount, 3))))
     },
     ragConfig: groupConfig,
     trace: {
@@ -1292,6 +1304,7 @@ function startRagWorker(workerData, onMessage, onError, onExit) {
 
 function runRagWorkerOnce(workerData, signal) {
   return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
     let settled = false;
     let worker;
     const cleanup = () => {
@@ -1327,7 +1340,22 @@ function runRagWorkerOnce(workerData, signal) {
       (msg) => {
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'result') {
-          settleResolve(msg.result || null);
+          const result = msg.result || null;
+          if (result?.ragTrace && typeof result.ragTrace === 'object') {
+            const workerTotalMs = Date.now() - startedAt;
+            const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
+              ? result.ragTrace.timings
+              : {};
+            result.ragTrace = {
+              ...result.ragTrace,
+              timings: {
+                ...timings,
+                provider_worker_total_ms: workerTotalMs,
+                provider_worker_overhead_ms: Math.max(0, workerTotalMs - Number(timings.total_ms || 0))
+              }
+            };
+          }
+          settleResolve(result);
           return;
         }
         if (msg.type === 'error') {
@@ -1404,11 +1432,11 @@ function startProviderServer(options) {
         ? Boolean(config.rag.enabledDefault)
         : true,
       ragBudgets: {
-        contextMaxCharsTotal: Number(config?.rag?.contextMaxCharsTotal || 24000),
-        contextDocsMaxChars: Number(config?.rag?.contextDocsMaxChars || 14000)
+        contextMaxCharsTotal: Number(config?.rag?.contextMaxCharsTotal || 64000),
+        contextDocsMaxChars: Number(config?.rag?.contextDocsMaxChars || 52000)
       },
       ragDefaults: {
-        docTopKDefault: Number(config?.rag?.docTopKDefault || 8)
+        docTopKDefault: Number(config?.rag?.docTopKDefault || 20)
       },
       ragConfig: config?.rag || {},
       wikiConfig: config?.wiki || {},

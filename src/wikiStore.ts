@@ -3312,35 +3312,95 @@ function combineRelevanceScores(current, next) {
   return 1 - ((1 - a) * (1 - b));
 }
 
+function reciprocalRankScore(rank, weight = 1) {
+  const n = Math.max(1, Number(rank || 1));
+  return Number(weight || 1) / (60 + n);
+}
+
+function normalizedSearchText(value) {
+  return String(value || '').toLowerCase();
+}
+
+function fieldContainsAnyTerm(value, terms) {
+  const haystack = normalizedSearchText(value);
+  if (!haystack) return false;
+  return (Array.isArray(terms) ? terms : []).some((term) => {
+    const needle = normalizedSearchText(term).trim();
+    return needle && haystack.includes(needle);
+  });
+}
+
+function wikiDocSearchBoost(doc, query, terms) {
+  const queryText = normalizedSearchText(query).trim();
+  const title = normalizedSearchText(doc?.title);
+  const pathValue = normalizedSearchText(doc?.path || doc?.source_uri);
+  const tags = normalizedSearchText(doc?.tags_text);
+  const summary = normalizedSearchText(doc?.summary);
+  let boost = 0;
+
+  if (queryText) {
+    if (title && title.includes(queryText)) boost += 0.045;
+    if (pathValue && pathValue.includes(queryText)) boost += 0.025;
+    if (tags && tags.includes(queryText)) boost += 0.03;
+    if (summary && summary.includes(queryText)) boost += 0.018;
+  }
+  if (fieldContainsAnyTerm(doc?.title, terms)) boost += 0.025;
+  if (fieldContainsAnyTerm(doc?.path || doc?.source_uri, terms)) boost += 0.018;
+  if (fieldContainsAnyTerm(doc?.tags_text, terms)) boost += 0.02;
+  if (fieldContainsAnyTerm(doc?.summary, terms)) boost += 0.012;
+
+  return Math.min(0.08, boost);
+}
+
 async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
+  const startedAt = Date.now();
   const cfg = normalizeConfig(config);
   const query = String(input.query || '').trim();
   const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || cfg.bm25Limit || 20)));
+  const candidateLimit = Math.max(limit, Math.min(100, Number(input.candidateLimit || input.retrievalLimit || Math.max(50, limit * 5))));
   const includeRaw = input.includeRaw === true;
   const includeSystem = input.includeSystem === true;
-  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit, includeRaw, includeSystem }, cfg);
-  const bm25Rows = bm25Detailed.rows;
+  const bm25StartedAt = Date.now();
+  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit: candidateLimit, includeRaw, includeSystem }, cfg);
+  const bm25Ms = Date.now() - bm25StartedAt;
+  const bm25Rows = Array.isArray(bm25Detailed.bm25Rows) ? bm25Detailed.bm25Rows : bm25Detailed.rows;
+  const trigramRows = Array.isArray(bm25Detailed.trigramRows) ? bm25Detailed.trigramRows : [];
   const merged = new Map();
-  const addScore = (doc, score, source) => {
+  const addCandidate = (doc, source, rank, rawScore = 0) => {
     if (!doc?.id || doc.status !== 'active') return;
     if (doc.layer === 'raw' && !includeRaw) return;
     if (doc.layer !== 'wiki' && doc.layer !== 'raw' && !includeSystem) return;
     const key = doc.id;
-    const existing = merged.get(key) || { ...doc, search_score: 0, search_sources: [] };
-    existing.search_score = combineRelevanceScores(existing.search_score, score);
+    const existing = merged.get(key) || {
+      ...doc,
+      search_score: 0,
+      search_rrf_score: 0,
+      search_sources: [],
+      search_rank_details: {},
+      search_raw_scores: {}
+    };
+    const sourceWeight = source === 'semantic' ? 0.9 : source === 'trigram' ? 0.7 : 1;
+    const sourceRank = Math.max(1, Number(rank || 1));
+    existing.search_rrf_score += reciprocalRankScore(sourceRank, sourceWeight);
+    existing.search_score = Number(existing.search_rrf_score || 0);
+    existing.search_rank_details[source] = existing.search_rank_details[source]
+      ? Math.min(Number(existing.search_rank_details[source]), sourceRank)
+      : sourceRank;
+    existing.search_raw_scores[source] = Number(rawScore || 0);
     if (!existing.search_sources.includes(source)) existing.search_sources.push(source);
     merged.set(key, existing);
   };
-  bm25Rows.forEach((doc) => {
-    const source = doc.search_match_type === 'trigram' ? 'trigram' : 'bm25';
-    addScore(doc, bm25ScoreToRelevance(doc.score), source);
-  });
+  bm25Rows.forEach((doc, index) => addCandidate(doc, 'bm25', index + 1, bm25ScoreToRelevance(doc.score)));
+  trigramRows.forEach((doc, index) => addCandidate(doc, 'trigram', index + 1, bm25ScoreToRelevance(doc.score)));
 
   const semanticDebug = [];
+  let semanticMs = 0;
   if (query && cfg.semanticSearchEnabled !== false && input.semantic !== false) {
+    const semanticStartedAt = Date.now();
     try {
+      const semanticCandidateLimit = Math.max(candidateLimit, Number(input.semanticLimit || cfg.semanticLimit || 0));
       const semanticRows = await searchWikiVectorDocs(dataRoot, query, {
-        limit: Math.max(1, Math.min(100, Number(input.semanticLimit || cfg.semanticLimit || limit) * 3))
+        limit: Math.max(1, Math.min(100, semanticCandidateLimit))
       });
       semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => ({
         rank: index + 1,
@@ -3355,31 +3415,72 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
         }))
         .filter((row) => row.doc && row.doc.status === 'active')
         .map((row) => ({ ...row, doc: rowToDoc(row.doc) })));
-      docs.forEach(({ doc, semanticRow }) => {
-        addScore(doc, semanticDistanceToRelevance(semanticRow.score ?? semanticRow.distance), 'semantic');
+      docs.forEach(({ doc, semanticRow }, index) => {
+        addCandidate(doc, 'semantic', index + 1, semanticDistanceToRelevance(semanticRow.score ?? semanticRow.distance));
       });
     } catch (err) {
       semanticDebug.push({ error: err.message });
       // Semantic search is optional; BM25 remains authoritative fallback.
+    } finally {
+      semanticMs = Date.now() - semanticStartedAt;
     }
   }
 
+  const terms = Array.isArray(bm25Detailed?.debug?.terms) ? bm25Detailed.debug.terms : [];
+  const mergeStartedAt = Date.now();
   const hits = Array.from(merged.values())
+    .map((doc) => {
+      const boost = wikiDocSearchBoost(doc, query, terms);
+      const multiSourceBoost = Math.min(0.015, Math.max(0, (doc.search_sources.length - 1) * 0.006));
+      const finalScore = Number(doc.search_rrf_score || 0) + boost + multiSourceBoost;
+      return {
+        ...doc,
+        search_score: finalScore,
+        rerank_score: finalScore,
+        search_boost: boost,
+        search_multi_source_boost: multiSourceBoost
+      };
+    })
     .sort((a, b) => b.search_score - a.search_score || String(a.path || '').localeCompare(String(b.path || '')))
     .slice(0, limit);
+  const mergeMs = Date.now() - mergeStartedAt;
+  const totalMs = Date.now() - startedAt;
 
   if (input.debug === true) {
+    const dbTimings = bm25Detailed?.debug?.timings && typeof bm25Detailed.debug.timings === 'object'
+      ? bm25Detailed.debug.timings
+      : {};
     return {
       hits,
       debug: {
         ...bm25Detailed.debug,
+        candidateLimit,
+        candidateCounts: {
+          bm25: bm25Rows.length,
+          trigram: trigramRows.length,
+          semantic: semanticDebug.filter((row) => !row.error).length,
+          merged: merged.size,
+          returned: hits.length
+        },
+        timings: {
+          total_ms: totalMs,
+          bm25_total_ms: bm25Ms,
+          fts_ms: Number(dbTimings.fts_ms || 0),
+          trigram_ms: Number(dbTimings.trigram_ms || 0),
+          semantic_ms: semanticMs,
+          merge_ms: mergeMs,
+          db_total_ms: Number(dbTimings.total_ms || 0)
+        },
         semanticHits: semanticDebug,
         mergedHits: hits.map((row, index) => ({
           rank: index + 1,
           path: row.path,
           title: row.title,
           sources: row.search_sources,
-          score: Number(row.search_score || 0)
+          score: Number(row.search_score || 0),
+          rrfScore: Number(row.search_rrf_score || 0),
+          boost: Number(row.search_boost || 0),
+          ranks: row.search_rank_details || {}
         }))
       }
     };
@@ -3392,38 +3493,30 @@ function searchWikiDocsInDb(db, input: any = {}) {
 }
 
 function searchWikiDocsInDbDetailed(db, input: any = {}) {
+  const startedAt = Date.now();
   const query = String(input.query || '').trim();
   const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || 20)));
   const search = buildWikiFtsSearch(query, { maxTerms: input.maxTerms || 16 });
   if (!query || !search.bm25Query) {
-    return { rows: [], debug: { ...search, bm25Hits: [], trigramHits: [] } };
+    return { rows: [], debug: { ...search, bm25Hits: [], trigramHits: [], timings: { total_ms: Date.now() - startedAt, fts_ms: 0, trigram_ms: 0 } } };
   }
   const layerPredicate = wikiSearchLayerPredicate(input);
 
-  const seen = new Set();
-  const rows = [];
-  const addRows = (items, matchType) => {
-    for (const row of items) {
-      const key = String(row?.id || row?.path || '').trim();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      rows.push(rowToDoc({ ...row, search_match_type: matchType }));
-      if (rows.length >= limit) break;
-    }
-  };
-
+  const ftsStartedAt = Date.now();
   const bm25Rows = db.prepare(
-    `SELECT d.*, bm25(wiki_docs_fts) AS score
+    `SELECT d.*, bm25(wiki_docs_fts, 0.0, 6.0, 3.0, 1.0, 1.0, 4.0) AS score
      FROM wiki_docs_fts
      JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
      WHERE wiki_docs_fts MATCH @query AND d.status = 'active' ${layerPredicate}
      ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
      LIMIT @limit`
   ).all({ query: search.bm25Query, limit });
-  addRows(bm25Rows, 'bm25');
+  const ftsMs = Date.now() - ftsStartedAt;
 
   let trigramRows = [];
-  if (search.trigramQuery && rows.length < limit) {
+  let trigramMs = 0;
+  if (search.trigramQuery) {
+    const trigramStartedAt = Date.now();
     trigramRows = db.prepare(
       `SELECT d.*, bm25(wiki_docs_trigram_fts) AS score
        FROM wiki_docs_trigram_fts
@@ -3432,13 +3525,31 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
        ORDER BY score ASC, CASE WHEN d.layer = 'wiki' THEN 0 WHEN d.layer = 'system' THEN 1 ELSE 2 END
        LIMIT @limit`
     ).all({ query: search.trigramQuery, limit });
-    addRows(trigramRows, 'trigram');
+    trigramMs = Date.now() - trigramStartedAt;
+  }
+  const bm25Docs = bm25Rows.map((row) => rowToDoc({ ...row, search_match_type: 'bm25' }));
+  const trigramDocs = trigramRows.map((row) => rowToDoc({ ...row, search_match_type: 'trigram' }));
+  const seen = new Set();
+  const rows = [];
+  for (const row of [...bm25Docs, ...trigramDocs]) {
+    const key = String(row?.id || row?.path || '').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    rows.push(row);
+    if (rows.length >= limit) break;
   }
 
   return {
     rows,
+    bm25Rows: bm25Docs,
+    trigramRows: trigramDocs,
     debug: {
       ...search,
+      timings: {
+        total_ms: Date.now() - startedAt,
+        fts_ms: ftsMs,
+        trigram_ms: trigramMs
+      },
       bm25Hits: bm25Rows.slice(0, 20).map((row, index) => ({
         rank: index + 1,
         path: row.path,

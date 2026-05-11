@@ -29,10 +29,10 @@ function normalizeBaseUrl(value) {
 function defaultRagSettings() {
   return {
     enabledDefault: true,
-    contextMaxCharsTotal: 24000,
-    contextDocsMaxChars: 14000,
-    docTopKDefault: 8,
-    finalContextChunkCount: 12,
+    contextMaxCharsTotal: 64000,
+    contextDocsMaxChars: 52000,
+    docTopKDefault: 20,
+    finalContextChunkCount: 20,
     reversePacking: true,
     sourceDiversityCap: 2,
     contextCompactionEnabled: true,

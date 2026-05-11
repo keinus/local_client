@@ -1092,12 +1092,14 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
   }
 
   const external = /^(https?:)?\/\//i.test(rawHref);
+  const localHash = rawHref.startsWith('#');
   return (
     <a
       {...rest}
       href={href}
       target={external ? '_blank' : undefined}
       rel={external ? 'noreferrer noopener' : undefined}
+      onClick={localHash ? (event) => event.preventDefault() : rest.onClick}
     >
       {children}
     </a>

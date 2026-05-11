@@ -82,9 +82,15 @@ async function main() {
     'worker should inject full wiki body content into messages'
   );
   assert(
-    JSON.stringify(result.messages || []).includes('Matched chunk:\\n# Wiki RAG Worker'),
-    'worker should preserve wiki markdown body in injected context'
+    JSON.stringify(result.messages || []).includes('Document body:\\nSummary:'),
+    'worker should inject document-level context sections'
   );
+  assert(
+    JSON.stringify(result.messages || []).includes('Body:\\n# Wiki RAG Worker'),
+    'worker should preserve wiki markdown body in injected document context'
+  );
+  assert(result.ragTrace?.timings && typeof result.ragTrace.timings === 'object', 'worker should include RAG timing trace');
+  assert(Number(result.ragTrace.timings.search_ms || 0) >= 0, 'worker timing should include search_ms');
 
   const stixResult = await runWorker({
     dataRoot,
@@ -102,7 +108,7 @@ async function main() {
     'worker should retrieve STIX ID keyword matches'
   );
 
-  console.log(JSON.stringify({ ok: true, docHits: result.docHits.length }));
+  console.log(JSON.stringify({ ok: true, docHits: result.docHits.length, timings: result.ragTrace.timings }));
 }
 
 main().catch((err) => {

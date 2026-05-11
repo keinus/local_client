@@ -487,17 +487,26 @@ function registerIpc({
     const requestBody = { ...body };
     delete requestBody.streamRequestId;
     delete requestBody.clientRequestId;
+    const metadataInput = asObject(requestBody.metadata);
+    const agenticInput = asObject(metadataInput.agentic);
     requestBody.metadata = {
-      ...asObject(requestBody.metadata),
+      ...metadataInput,
       rag: {
-        ...asObject(requestBody.metadata?.rag),
-        enabled: true
-      },
-      agentic: {
-        ...asObject(requestBody.metadata?.agentic),
+        ...asObject(metadataInput.rag),
         enabled: true
       }
     };
+    if (agenticInput.enabled === true) {
+      requestBody.metadata.agentic = {
+        ...agenticInput,
+        enabled: true
+      };
+    } else if (Object.keys(agenticInput).length > 0) {
+      requestBody.metadata.agentic = {
+        ...agenticInput,
+        enabled: false
+      };
+    }
     const controller = new AbortController();
     const requestState = { controller, reader: null };
     activeChatRequestById.set(clientRequestId, requestState);

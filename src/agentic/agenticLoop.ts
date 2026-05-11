@@ -73,6 +73,8 @@ function agenticSystemMessage(toolNames) {
       'Prefer read-only tools before answering factual questions about the local knowledge base.',
       'For long report requests, plan the answer first, gather evidence in multiple focused passes, and then compose the answer in sections.',
       'Do not refuse solely because the requested answer is long; break the work into smaller internal steps.',
+      'Default to complete answers: cover every sub-question and every relevant local-evidence item you found unless the user explicitly asks for a short summary.',
+      'Do not omit concrete identifiers, dates, numbers, or source-specific details just to keep the answer brief.',
       'When you use evidence from tools, cite document paths or titles in the final answer.',
       `Available local tools: ${toolNames.join(', ')}.`
     ].join('\n')
