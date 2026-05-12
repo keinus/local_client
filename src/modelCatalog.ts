@@ -1,4 +1,8 @@
-const { compactOpenAiModelProfile, resolveOpenAiModelProfile } = require('./openAiModelProfile');
+const {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  compactOpenAiModelProfile,
+  resolveOpenAiModelProfile
+} = require('./openAiModelProfile');
 
 function parseJsonSafe(text) {
   try {
@@ -220,7 +224,7 @@ function extractModelMetadata(row) {
     'max_input_tokens',
     'num_ctx',
     'num_context'
-  ]);
+  ]) || DEFAULT_CONTEXT_WINDOW_TOKENS;
   const maxOutputTokens = pickNumber(sources, [
     'max_output_tokens',
     'max_tokens',
@@ -313,7 +317,7 @@ function fallbackModelCatalog(defaultModelId) {
       families: [],
       format: '',
       tokenizer: '',
-      contextWindow: null,
+      contextWindow: DEFAULT_CONTEXT_WINDOW_TOKENS,
       maxOutputTokens: null,
       supportedParameters: [],
       inputModalities: ['text'],

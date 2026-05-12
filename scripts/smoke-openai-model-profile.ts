@@ -10,6 +10,7 @@ function main() {
   const gpt5 = resolveOpenAiModelProfile('gpt-5.1');
   assert(gpt5.toolCallStrategy === 'native', `gpt-5 should use native tools, got ${gpt5.toolCallStrategy}`);
   assert(gpt5.maxOutputTokensParam === 'omit', 'gpt-5 max_tokens should be omitted for compatibility');
+  assert(gpt5.limit.context === 128000, `missing context metadata should default to 128K, got ${gpt5.limit.context}`);
 
   const llama = resolveOpenAiModelProfile('llama-3.1-8b-instruct');
   assert(llama.toolCallStrategy === 'json_fallback', `llama should use json fallback, got ${llama.toolCallStrategy}`);
@@ -39,6 +40,7 @@ function main() {
     ]
   });
   assert(rows.length === 1, 'model row should normalize');
+  assert(rows[0].contextWindow === 100000, 'catalog should preserve explicit context window');
   assert(rows[0].supportsNativeToolCalls === true, 'catalog profile should expose native tool support');
   assert(rows[0].supportsJsonMode === true, 'catalog profile should expose json mode support');
   const payload = modelCatalogPayload(rows, '');

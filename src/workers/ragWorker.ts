@@ -91,6 +91,156 @@ function estimateBalancedCompactionTarget(hits, budgets, compactionSettings) {
   );
 }
 
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
+const DEFAULT_OUTPUT_RESERVE_TOKENS = 8192;
+const MAX_ADAPTIVE_CONTEXT_CHARS = 1000000;
+
+function contentToText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (part == null) return '';
+      if (typeof part === 'string') return part;
+      if (typeof part.text === 'string') return part.text;
+      if (part.text && typeof part.text.value === 'string') return part.text.value;
+      if (typeof part.content === 'string') return part.content;
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function estimateTextTokens(text) {
+  const value = String(text || '');
+  if (!value) return 0;
+  let ascii = 0;
+  let cjk = 0;
+  let other = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0) || 0;
+    if (/\s/.test(char)) {
+      ascii += 0.25;
+    } else if (
+      (code >= 0x1100 && code <= 0x11ff) ||
+      (code >= 0x3130 && code <= 0x318f) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3400 && code <= 0x9fff)
+    ) {
+      cjk += 1;
+    } else if (code < 0x80) {
+      ascii += 1;
+    } else {
+      other += 1;
+    }
+  }
+  return Math.ceil((ascii / 4) + (cjk / 1.7) + (other / 2) + 4);
+}
+
+function estimateMessagesTokens(messages) {
+  const rows = Array.isArray(messages) ? messages : [];
+  return rows.reduce((sum, message) => {
+    const roleTokens = message?.role ? 2 : 0;
+    return sum + roleTokens + estimateTextTokens(contentToText(message?.content));
+  }, 8);
+}
+
+function estimateDocTextStats(docHits) {
+  const rows = Array.isArray(docHits) ? docHits : [];
+  const totalChars = rows.reduce((sum, hit) => sum + String(hit?.text || hit?.retrieval_text || '').length, 0);
+  const totalTokens = rows.reduce((sum, hit) => sum + estimateTextTokens(hit?.text || hit?.retrieval_text || ''), 0);
+  const ratio = totalTokens > 0 ? totalChars / totalTokens : 2.5;
+  return {
+    totalChars,
+    totalTokens,
+    charsPerToken: Math.max(1.6, Math.min(4.2, ratio || 2.5))
+  };
+}
+
+function positiveInt(value, fallback = 0) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+function resolveAdaptiveBudgets({ baseBudgets, messages, docHits, modelProfile, maxOutputTokens }) {
+  const modelContextTokens = positiveInt(
+    modelProfile?.limit?.context ||
+      modelProfile?.contextWindow ||
+      modelProfile?.context_window,
+    DEFAULT_CONTEXT_WINDOW_TOKENS
+  );
+  if (!modelContextTokens) {
+    return {
+      budgets: baseBudgets,
+      trace: {
+        adaptive_context_window: false
+      }
+    };
+  }
+
+  const modelOutputLimit = positiveInt(modelProfile?.limit?.output, DEFAULT_OUTPUT_RESERVE_TOKENS);
+  const requestedOutput = positiveInt(maxOutputTokens, modelOutputLimit || DEFAULT_OUTPUT_RESERVE_TOKENS);
+  const outputReserveTokens = Math.max(512, Math.min(requestedOutput, Math.floor(modelContextTokens * 0.5)));
+  const safetyMarginTokens = Math.max(1024, Math.ceil(modelContextTokens * 0.08));
+  const inputBudgetTokens = Math.max(0, modelContextTokens - outputReserveTokens - safetyMarginTokens);
+  const nonRagPromptTokens = estimateMessagesTokens(messages);
+  const ragIntroTokens = 220;
+  const ragBudgetTokens = Math.max(0, inputBudgetTokens - nonRagPromptTokens - ragIntroTokens);
+  const docStats = estimateDocTextStats(docHits);
+  const estimatedFullRagTokens = docStats.totalTokens + ragIntroTokens + ((Array.isArray(docHits) ? docHits.length : 0) * 40);
+  const estimatedFullInputTokens = nonRagPromptTokens + estimatedFullRagTokens;
+  const fullContextFits = estimatedFullInputTokens <= inputBudgetTokens;
+  const metadataChars = Math.min(50000, 1200 + ((Array.isArray(docHits) ? docHits.length : 0) * 220));
+  let docsBudgetChars = Math.floor(ragBudgetTokens * docStats.charsPerToken);
+  let totalBudgetChars = docsBudgetChars + metadataChars;
+
+  if (fullContextFits) {
+    docsBudgetChars = Math.max(docsBudgetChars, docStats.totalChars + 1);
+    totalBudgetChars = Math.max(totalBudgetChars, docStats.totalChars + metadataChars);
+  }
+
+  docsBudgetChars = clampInt(docsBudgetChars, Number(baseBudgets.contextDocsMaxChars || 52000), 1000, MAX_ADAPTIVE_CONTEXT_CHARS);
+  totalBudgetChars = clampInt(totalBudgetChars, Number(baseBudgets.contextMaxCharsTotal || 64000), 1000, MAX_ADAPTIVE_CONTEXT_CHARS);
+  if (totalBudgetChars < docsBudgetChars) totalBudgetChars = docsBudgetChars;
+
+  return {
+    budgets: {
+      contextMaxCharsTotal: totalBudgetChars,
+      contextDocsMaxChars: docsBudgetChars
+    },
+    trace: {
+      adaptive_context_window: true,
+      model_context_tokens: modelContextTokens,
+      output_reserve_tokens: outputReserveTokens,
+      safety_margin_tokens: safetyMarginTokens,
+      input_budget_tokens: inputBudgetTokens,
+      non_rag_prompt_tokens: nonRagPromptTokens,
+      rag_budget_tokens: ragBudgetTokens,
+      estimated_full_rag_tokens: estimatedFullRagTokens,
+      estimated_full_input_tokens: estimatedFullInputTokens,
+      estimated_doc_chars: docStats.totalChars,
+      estimated_doc_tokens: docStats.totalTokens,
+      estimated_doc_chars_per_token: Number(docStats.charsPerToken.toFixed(3)),
+      full_context_fits_before_budget: fullContextFits,
+      adaptive_context_max_chars_total: totalBudgetChars,
+      adaptive_context_docs_max_chars: docsBudgetChars
+    }
+  };
+}
+
+function finalizeAdaptiveTrace(trace, contextContent, messages) {
+  if (!trace?.adaptive_context_window) return trace || {};
+  const contextTokens = estimateTextTokens(contextContent);
+  const estimatedTotalInputTokens = Number(trace.non_rag_prompt_tokens || 0) + contextTokens;
+  return {
+    ...trace,
+    estimated_rag_context_tokens: contextTokens,
+    estimated_total_input_tokens: estimatedTotalInputTokens,
+    context_window_fit: estimatedTotalInputTokens <= Number(trace.input_budget_tokens || 0)
+  };
+}
+
 async function buildRagResult(inputPayload) {
   const startedAt = Date.now();
   const payload = inputPayload && typeof inputPayload === 'object' ? inputPayload : {};
@@ -102,6 +252,8 @@ async function buildRagResult(inputPayload) {
   const ragConfig = payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {};
   const wikiConfig = payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {};
   const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};
+  const modelProfile = payload.modelProfile && typeof payload.modelProfile === 'object' ? payload.modelProfile : {};
+  const maxOutputTokens = payload.maxOutputTokens;
   const normalizedBudgets = {
     contextMaxCharsTotal: Number(budgets.contextMaxCharsTotal || 64000),
     contextDocsMaxChars: Number(budgets.contextDocsMaxChars || 52000)
@@ -145,6 +297,14 @@ async function buildRagResult(inputPayload) {
   const mapStartedAt = Date.now();
   const docHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   timings.map_docs_ms = Date.now() - mapStartedAt;
+  const adaptiveBudget = resolveAdaptiveBudgets({
+    baseBudgets: normalizedBudgets,
+    messages,
+    docHits,
+    modelProfile,
+    maxOutputTokens
+  });
+  const effectiveBudgets = adaptiveBudget.budgets;
   const traceBase = {
     requestedTopK: safeDocTopK,
     retrievedCount: docHits.length,
@@ -154,7 +314,7 @@ async function buildRagResult(inputPayload) {
   const packStartedAt = Date.now();
   let contextPackage = buildContextPackage({
     docHits,
-    budgets: normalizedBudgets,
+    budgets: effectiveBudgets,
     ragConfig,
     trace: traceBase
   });
@@ -169,7 +329,7 @@ async function buildRagResult(inputPayload) {
     const compactionStartedAt = Date.now();
     const balancedTargetChars = estimateBalancedCompactionTarget(
       contextPackage.selectedHits,
-      normalizedBudgets,
+      effectiveBudgets,
       compactionSettings
     );
     const compactedHits = await compactHitsForContext(contextPackage.selectedHits, {
@@ -183,7 +343,7 @@ async function buildRagResult(inputPayload) {
     const repackStartedAt = Date.now();
     const compactedPackage = buildContextPackage({
       docHits: compactedHits,
-      budgets: normalizedBudgets,
+      budgets: effectiveBudgets,
       ragConfig,
       trace: traceBase
     });
@@ -234,10 +394,12 @@ async function buildRagResult(inputPayload) {
   }
 
   timings.total_ms = Date.now() - startedAt;
+  const adaptiveTrace = finalizeAdaptiveTrace(adaptiveBudget.trace, contextPackage.content, messages);
   contextPackage = {
     ...contextPackage,
     trace: {
       ...contextPackage.trace,
+      ...adaptiveTrace,
       search_candidate_limit: Number(searchDebug?.candidateLimit || 0),
       search_candidate_counts: searchDebug?.candidateCounts || {},
       timings

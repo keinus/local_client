@@ -1,4 +1,5 @@
 const OUTPUT_TOKEN_MAX = 32000;
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -210,7 +211,10 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
     supportedParameters,
     capabilities,
     limit: {
-      context: asPositiveInt(meta.contextWindow || meta.context_length || meta.raw?.context_length, 0),
+      context: asPositiveInt(
+        meta.contextWindow || meta.context_length || meta.raw?.context_length,
+        DEFAULT_CONTEXT_WINDOW_TOKENS
+      ),
       input: asPositiveInt(meta.maxInputTokens || meta.max_input_tokens, 0) || undefined,
       output: Math.min(maxOutputTokens, OUTPUT_TOKEN_MAX)
     },
@@ -246,6 +250,7 @@ function compactOpenAiModelProfile(profile: any = {}) {
 }
 
 module.exports = {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
   OUTPUT_TOKEN_MAX,
   compactOpenAiModelProfile,
   resolveOpenAiModelProfile,

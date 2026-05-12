@@ -122,6 +122,7 @@ async function startRagContextCountingUpstream() {
     calls: [],
     failures: [],
     includedRows: [],
+    directCalls: 0,
     groupCalls: 0,
     finalCalls: 0
   };
@@ -171,7 +172,6 @@ async function startRagContextCountingUpstream() {
         failJson(res, 'missing_rag_context_message', state);
         return;
       }
-      state.groupCalls += 1;
       const rows = parseContextRows(context);
       state.includedRows.push(...rows);
       const siteIds = rows.map((row) => row.siteId);
@@ -181,6 +181,13 @@ async function startRagContextCountingUpstream() {
         const expectedRow = expectedBySite.get(row.siteId);
         return !expectedRow || row.sequence !== expectedRow.sequence || row.value !== expectedRow.value;
       });
+      if (rows.length === DOC_COUNT && !missing.length && !unexpected.length && !mismatched.length) {
+        state.directCalls += 1;
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(completion(answerForRows(rows))));
+        return;
+      }
+      state.groupCalls += 1;
       if (!rows.length || rows.length > 10 || missing.length || unexpected.length || mismatched.length) {
         failJson(
           res,
@@ -310,9 +317,10 @@ async function main() {
     const payload = await resp.json();
     assert(resp.status === 200, `provider status ${resp.status}: ${JSON.stringify(payload).slice(0, 400)}`);
     assert(upstream.state.failures.length === 0, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
-    assert(upstream.state.calls.length === 5, `expected four group calls plus one final call, got ${upstream.state.calls.length}`);
-    assert(upstream.state.groupCalls === 4, `expected four group calls, got ${upstream.state.groupCalls}`);
-    assert(upstream.state.finalCalls === 1, `expected one final call, got ${upstream.state.finalCalls}`);
+    assert(upstream.state.calls.length === 1, `expected one direct upstream call for 128K context window, got ${upstream.state.calls.length}`);
+    assert(upstream.state.directCalls === 1, `expected one direct RAG call, got ${upstream.state.directCalls}`);
+    assert(upstream.state.groupCalls === 0, `expected no group calls when context fits, got ${upstream.state.groupCalls}`);
+    assert(upstream.state.finalCalls === 0, `expected no final synthesis call when context fits, got ${upstream.state.finalCalls}`);
     assert(upstream.state.includedRows.length === DOC_COUNT, `LLM context row count mismatch: ${upstream.state.includedRows.length}`);
 
     const answer = String(payload?.choices?.[0]?.message?.content || '');
@@ -329,6 +337,8 @@ async function main() {
     assert(ragTrace.requested_top_k === DOC_COUNT, `requested_top_k mismatch: ${ragTrace.requested_top_k}`);
     assert(ragTrace.retrieved_count === DOC_COUNT, `retrieved_count mismatch: ${ragTrace.retrieved_count}`);
     assert(ragTrace.included_count === DOC_COUNT, `included_count mismatch: ${ragTrace.included_count}`);
+    assert(ragTrace.adaptive_context_window === true, 'RAG trace should use adaptive context-window budgeting');
+    assert(ragTrace.context_window_fit === true, 'RAG trace should show the prompt fits the model context window');
     assert(
       Array.isArray(ragTrace.included_hits) && ragTrace.included_hits.length > 0,
       'included_hits should expose compact trace rows'
@@ -341,7 +351,8 @@ async function main() {
       retrieved: ragTrace.retrieved_count,
       included: ragTrace.included_count,
       includedTraceRows: ragTrace.included_hits.length,
-      upstreamCalls: upstream.state.calls.length
+      upstreamCalls: upstream.state.calls.length,
+      directCalls: upstream.state.directCalls
     }));
   } finally {
     provider.close();

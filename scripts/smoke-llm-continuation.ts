@@ -161,14 +161,45 @@ async function runLlmClientSuite() {
   }
 }
 
+function continuationSentinelFromMessages(messages) {
+  const text = (Array.isArray(messages) ? messages : []).map((msg) => String(msg?.content || '')).join('\n');
+  const match = text.match(/<<<LOCAL_RAG_CONTINUE:[^>]+>>>/);
+  return match ? match[0] : '';
+}
+
 async function startProviderUpstream() {
-  const calls = { nonStream: 0, stream: 0, emptyRetry: 0 };
+  const calls = { nonStream: 0, stream: 0, emptyRetry: 0, sentinelNonStream: 0, sentinelStream: 0 };
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const lastUser = [...messages].reverse().find((msg) => msg.role === 'user')?.content || '';
     const messageText = messages.map((msg) => String(msg?.content || '')).join('\n');
     if (body.stream) {
+      if (String(messageText).includes('sentinel stream')) {
+        calls.sentinelStream += 1;
+        const sentinel = continuationSentinelFromMessages(messages);
+        assert(sentinel, 'stream request should include continuation sentinel protocol');
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache'
+        });
+        if (calls.sentinelStream === 1) {
+          res.write(chunk('T1\n', null));
+          res.write(chunk(sentinel.slice(0, 12), null));
+          res.write(chunk(sentinel.slice(12), null));
+          res.write(chunk('', 'stop'));
+          res.write('data: [DONE]\n\n');
+          res.end();
+          return;
+        }
+        assert(String(lastUser).includes('Continue exactly'), 'stream continuation prompt should request exact continuation');
+        res.write(chunk('T2', null));
+        res.write(chunk('', 'stop'));
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
       calls.stream += 1;
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
@@ -185,6 +216,20 @@ async function startProviderUpstream() {
       res.write(chunk('', 'stop'));
       res.write('data: [DONE]\n\n');
       res.end();
+      return;
+    }
+
+    if (String(messageText).includes('sentinel non-stream')) {
+      calls.sentinelNonStream += 1;
+      const sentinel = continuationSentinelFromMessages(messages);
+      assert(sentinel, 'non-stream request should include continuation sentinel protocol');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      if (calls.sentinelNonStream === 1) {
+        res.end(JSON.stringify(completion(`A1\n${sentinel}`, 'stop')));
+        return;
+      }
+      assert(String(lastUser).includes('Continue exactly'), 'non-stream continuation prompt should request exact continuation');
+      res.end(JSON.stringify(completion('A2', 'stop')));
       return;
     }
 
@@ -282,6 +327,27 @@ async function runProviderSuite() {
     );
     assert(upstream.calls.nonStream === 2, `provider non-stream should call upstream twice, got ${upstream.calls.nonStream}`);
 
+    const sentinelNonStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'sentinel non-stream' }],
+        stream: false,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(sentinelNonStreamResp.status === 200, `provider sentinel non-stream status ${sentinelNonStreamResp.status}`);
+    const sentinelNonStreamJson = await sentinelNonStreamResp.json();
+    assert(
+      sentinelNonStreamJson.choices?.[0]?.message?.content === 'A1A2',
+      `provider non-stream should strip sentinel and continue, got ${JSON.stringify(sentinelNonStreamJson.choices?.[0]?.message?.content)}`
+    );
+    assert(upstream.calls.sentinelNonStream === 2, `provider sentinel non-stream should call upstream twice, got ${upstream.calls.sentinelNonStream}`);
+
     const emptyRetryResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
@@ -321,6 +387,26 @@ async function runProviderSuite() {
     assert(sse.includes('S1 ') && sse.includes('S2'), 'provider stream should relay both continuation parts');
     assert((sse.match(/data: \[DONE\]/g) || []).length === 1, 'provider stream should emit one final DONE');
     assert(upstream.calls.stream === 2, 'provider stream should call upstream twice');
+
+    const sentinelStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'sentinel stream' }],
+        stream: true,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(sentinelStreamResp.status === 200, `provider sentinel stream status ${sentinelStreamResp.status}`);
+    const sentinelSse = await readText(sentinelStreamResp);
+    assert(sentinelSse.includes('T1') && sentinelSse.includes('T2'), 'provider stream should relay sentinel-triggered continuation parts');
+    assert(!sentinelSse.includes('LOCAL_RAG_CONTINUE'), 'provider stream should not leak continuation sentinel');
+    assert((sentinelSse.match(/data: \[DONE\]/g) || []).length === 1, 'provider sentinel stream should emit one final DONE');
+    assert(upstream.calls.sentinelStream === 2, 'provider sentinel stream should call upstream twice');
   } finally {
     provider.close();
     upstream.server.close();

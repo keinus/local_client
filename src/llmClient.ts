@@ -1,4 +1,5 @@
 const { buildChatCompletionUrls } = require('./modelCatalog');
+const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
 
 function extractJson(text) {
   const raw = String(text || '').trim();
@@ -154,7 +155,7 @@ function buildChatBody({ runtime, messages, temperature = 0.1, responseFormat, s
     temperature,
     ...(responseFormat ? { response_format: responseFormat } : {}),
     ...(extraBody && typeof extraBody === 'object' ? extraBody : {}),
-    messages: Array.isArray(messages) ? messages : []
+    messages: normalizeSystemMessagesAtStart(Array.isArray(messages) ? messages : [])
   };
 }
 
@@ -244,7 +245,23 @@ async function chatJson(options: any = {}) {
   throw new Error(`llm_json_invalid${suffix}`);
 }
 
-function textContinuationMessages(baseMessages, accumulated) {
+function textContinuationMessages(baseMessages, accumulated, options: any = {}) {
+  const sentinel = String(options.sentinel || '').trim();
+  const instruction = [
+    'Continue exactly from the previous output.',
+    'Continue from the exact next sentence, bullet, table row, code line, or paragraph.',
+    'Do not repeat any previous content.',
+    'Do not add a preface, heading, or transition.',
+    'Do not mention continuation, token limits, or this instruction.'
+  ];
+  if (sentinel) {
+    instruction.push(
+      `If the answer is still incomplete near the end, finish with this exact sentinel on its own final line: ${sentinel}`,
+      'If the answer is complete, omit the sentinel.'
+    );
+  } else {
+    instruction.push('Return only the next part.');
+  }
   return [
     ...baseMessages,
     {
@@ -253,11 +270,7 @@ function textContinuationMessages(baseMessages, accumulated) {
     },
     {
       role: 'user',
-      content: [
-        'Continue exactly from the previous output.',
-        'Do not repeat any previous content.',
-        'Return only the next part.'
-      ].join('\n')
+      content: instruction.join('\n')
     }
   ];
 }

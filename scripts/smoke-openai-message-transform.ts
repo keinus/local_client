@@ -7,6 +7,20 @@ function assert(cond, message) {
 }
 
 function main() {
+  const markdownMessages = transformMessagesForModel([
+    { role: 'user', content: '# Heading\n\n- item\n\n```js\nconsole.log("ok");\n```' },
+    { role: 'system', content: 'Late policy.' },
+    { role: 'assistant', content: 'previous answer' },
+    { role: 'system', content: 'Reference notes.' }
+  ], {});
+  assert(markdownMessages.length === 3, 'system messages should be merged into one leading message');
+  assert(markdownMessages[0].role === 'system', 'merged system message should be first');
+  assert(String(markdownMessages[0].content).includes('Late policy.'), 'first system content missing');
+  assert(String(markdownMessages[0].content).includes('Reference notes.'), 'second system content missing');
+  assert(markdownMessages.slice(1).every((message) => message.role !== 'system'), 'system message should not remain after user messages');
+  assert(markdownMessages[1].role === 'user', 'user markdown message should remain after leading system');
+  assert(String(markdownMessages[1].content).includes('```js'), 'markdown content should be preserved');
+
   const claude = resolveOpenAiModelProfile('anthropic/claude-sonnet-4');
   const claudeMessages = transformMessagesForModel([
     { role: 'assistant', content: '', tool_calls: [{ id: 'call.bad/id', type: 'function', function: { name: 'x', arguments: '{}' } }] },

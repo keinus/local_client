@@ -42,6 +42,7 @@ const CHAT_HISTORY_COMPACTION = Object.freeze({
 });
 
 const WORKSPACE_CHAT_MAX_TOKENS = 8192;
+const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const WORKSPACE_ANSWER_POLICY_MESSAGE = Object.freeze({
   role: 'system',
   content: [
@@ -2603,7 +2604,9 @@ function fallbackModelRecord() {
     families: Array.isArray(modelMeta.families) ? modelMeta.families : [],
     format: String(modelMeta.format || '').trim(),
     tokenizer: String(modelMeta.tokenizer || '').trim(),
-    contextWindow: Number.isFinite(Number(modelMeta.contextWindow)) ? Number(modelMeta.contextWindow) : null,
+    contextWindow: Number.isFinite(Number(modelMeta.contextWindow)) && Number(modelMeta.contextWindow) > 0
+      ? Number(modelMeta.contextWindow)
+      : DEFAULT_CONTEXT_WINDOW_TOKENS,
     maxOutputTokens: Number.isFinite(Number(modelMeta.maxOutputTokens)) ? Number(modelMeta.maxOutputTokens) : null,
     supportedParameters: Array.isArray(modelMeta.supportedParameters) ? modelMeta.supportedParameters : [],
     inputModalities: Array.isArray(modelMeta.inputModalities) ? modelMeta.inputModalities : [],
@@ -2639,7 +2642,9 @@ function normalizeStoredModelMeta(row) {
     families: Array.isArray(row.families) ? row.families.map((item) => String(item || '').trim()).filter(Boolean) : [],
     format: String(row.format || '').trim(),
     tokenizer: String(row.tokenizer || '').trim(),
-    contextWindow: Number.isFinite(Number(row.contextWindow)) ? Number(row.contextWindow) : null,
+    contextWindow: Number.isFinite(Number(row.contextWindow)) && Number(row.contextWindow) > 0
+      ? Number(row.contextWindow)
+      : DEFAULT_CONTEXT_WINDOW_TOKENS,
     maxOutputTokens: Number.isFinite(Number(row.maxOutputTokens)) ? Number(row.maxOutputTokens) : null,
     supportedParameters: Array.isArray(row.supportedParameters) ? row.supportedParameters.map((item) => String(item || '').trim()).filter(Boolean) : [],
     inputModalities: Array.isArray(row.inputModalities) ? row.inputModalities.map((item) => String(item || '').trim()).filter(Boolean) : [],

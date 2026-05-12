@@ -108,6 +108,55 @@ async function main() {
     'worker should retrieve STIX ID keyword matches'
   );
 
+  for (let index = 1; index <= 3; index += 1) {
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: `wiki/concepts/adaptive-context-${index}.md`,
+      title: `Adaptive Context ${index}`,
+      summary: `adaptive-window-marker document ${index}.`,
+      bodyMarkdown: [
+        `# Adaptive Context ${index}`,
+        '',
+        ...Array.from({ length: 55 }, (_, block) => [
+          `## Block ${block}`,
+          `adaptive-window-marker appears in document ${index} block ${block}.`,
+          'This body is intentionally long enough to exceed the legacy 3000 character document budget.',
+          `The preserved value is ${index * 1000 + block}.`
+        ].join('\n'))
+      ].join('\n\n'),
+      tags: ['adaptive-window-marker']
+    });
+  }
+
+  const adaptiveResult = await runWorker({
+    dataRoot,
+    queryForRetrieval: 'adaptive-window-marker',
+    safeDocTopK: 3,
+    messages: [{ role: 'user', content: 'List the adaptive-window-marker documents.' }],
+    budgets: {
+      contextMaxCharsTotal: 4000,
+      contextDocsMaxChars: 3000
+    },
+    ragConfig: {
+      finalContextChunkCount: 3,
+      contextCompactionEnabled: true,
+      reversePacking: false
+    },
+    modelProfile: {
+      limit: {
+        context: 128000,
+        output: 8192
+      }
+    },
+    maxOutputTokens: 8192
+  });
+  assert(adaptiveResult.ragTrace?.adaptive_context_window === true, 'worker should use model context window budgeting');
+  assert(adaptiveResult.ragTrace?.context_window_fit === true, 'adaptive context should fit the model window');
+  assert(adaptiveResult.ragTrace?.included_count === 3, `adaptive budget should include all docs, got ${adaptiveResult.ragTrace?.included_count}`);
+  assert(adaptiveResult.ragTrace?.compaction_attempted === false, 'adaptive budget should avoid compaction when the model window can hold the context');
+  assert(Number(adaptiveResult.ragTrace?.context_docs_budget || 0) > 3000, 'adaptive docs budget should exceed the legacy configured char budget');
+
   console.log(JSON.stringify({ ok: true, docHits: result.docHits.length, timings: result.ragTrace.timings }));
 }
 

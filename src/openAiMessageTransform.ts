@@ -89,9 +89,53 @@ function insertMistralToolBridge(messages) {
   return out;
 }
 
+function messageContentToText(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      if (part == null) return '';
+      if (typeof part === 'string') return part;
+      if (typeof part.text === 'string') return part.text;
+      if (part.text && typeof part.text.value === 'string') return part.text.value;
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function normalizeSystemMessagesAtStart(messages) {
+  const rows = Array.isArray(messages) ? messages : [];
+  const systemMessages = [];
+  const otherMessages = [];
+
+  for (const message of rows) {
+    if (message?.role === 'system') {
+      systemMessages.push(message);
+    } else {
+      otherMessages.push(message);
+    }
+  }
+
+  if (!systemMessages.length) return rows;
+  if (systemMessages.length === 1 && rows[0]?.role === 'system') return rows;
+
+  const content = systemMessages
+    .map((message) => messageContentToText(message?.content))
+    .filter((text) => String(text || '').trim())
+    .join('\n\n');
+  return [
+    {
+      ...systemMessages[0],
+      content
+    },
+    ...otherMessages
+  ];
+}
+
 function transformMessagesForModel(messages, profile: any = {}) {
   const text = profileText(profile);
-  let out = clone(Array.isArray(messages) ? messages : []);
+  let out = normalizeSystemMessagesAtStart(clone(Array.isArray(messages) ? messages : []));
   const isClaudeLike = text.includes('claude') || text.includes('anthropic');
   const isMistralLike = text.includes('mistral') || text.includes('mixtral') || text.includes('devstral') || text.includes('ministral');
 
@@ -130,6 +174,7 @@ function hasToolCallHistory(messages) {
 
 module.exports = {
   hasToolCallHistory,
+  normalizeSystemMessagesAtStart,
   transformMessagesForModel,
   scrubClaudeToolId,
   scrubMistralToolId
