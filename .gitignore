@@ -14,5 +14,7 @@ Thumbs.db
 build/
 .omx/
 models/nomic-ai/nomic-embed-text-v1.5/onnx/model_uint8.onnx
+models/transformers/
+resources/models/transformers/
 opencode/
 kilocode/

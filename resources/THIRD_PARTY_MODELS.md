@@ -1,0 +1,40 @@
+# 서드파티 모델 고지
+
+이 앱은 오프라인 사용을 위해 로컬 reranker 모델 파일을 선택적으로 함께 배포할 수 있습니다.
+
+## woxpas-ai/bge-reranker-v2-m3-onnx
+
+- 용도: 로컬 CPU cross-encoder reranking
+- 앱 기본 dtype: `q8`
+- ONNX export 저장소: https://huggingface.co/woxpas-ai/bge-reranker-v2-m3-onnx
+- 원본 모델 저장소: https://huggingface.co/BAAI/bge-reranker-v2-m3
+- ONNX export 모델 카드의 라이선스 메타데이터: MIT
+- 원본 BAAI 모델 카드의 라이선스 메타데이터: Apache-2.0
+- 함께 배포하는 라이선스 원문:
+  - `resources/licenses/MIT.txt`
+  - `resources/licenses/Apache-2.0.txt`
+
+ONNX export 모델 카드는 이 모델이 `BAAI/bge-reranker-v2-m3`의 ONNX export이며,
+라이선스를 MIT로 표시합니다. 원본 BAAI 모델 카드는 Apache-2.0으로 표시합니다.
+두 라이선스 모두 permissive 계열이라 모델 파일을 포함한 배포는 가능한 것으로
+판단됩니다. 다만 라이선스 메타데이터가 서로 다르므로, 모델 파일을 실제 배포물에
+포함할 때는 이 고지, 출처 URL, 원본 attribution/citation 정보, MIT 및 Apache-2.0
+라이선스 원문을 함께 보존하는 방식을 권장합니다.
+
+확인 시점 기준으로 ONNX export 저장소와 원본 BAAI reranker 저장소의 파일 목록에는
+별도 `LICENSE` 파일이 없습니다. 따라서 배포물은 모델 카드의 라이선스 메타데이터와
+이 고지 파일, 표준 라이선스 원문을 함께 포함해 추적 가능성을 유지합니다.
+
+모델 카드의 권장 인용:
+
+```bibtex
+@misc{li2023makinglargelanguagemodels,
+  title  = {Making Large Language Models A Better Foundation For Dense Retrieval},
+  author = {Chaofan Li and Zheng Liu and Shitao Xiao and Yingxia Shao},
+  year   = {2023},
+  eprint = {2312.15503},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url    = {https://arxiv.org/abs/2312.15503}
+}
+```

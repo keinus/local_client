@@ -10,7 +10,9 @@ const {
   isWikiEmbeddingEnabled,
   searchWikiVectorDocs
 } = require('./wikiVectorStore');
+const { rerankWikiDocs, isWikiRerankEnabled, DEFAULT_RERANK_MODEL } = require('./wikiReranker');
 const { chatJson } = require('./llmClient');
+const { auditCitations } = require('./citationAudit');
 
 let Database = null;
 let sqliteLoadError = null;
@@ -38,7 +40,17 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   rawSourceEditMode: 'replace_row',
   writeQueryAnswers: 'manual',
   defaultQueryOutputFormat: 'markdown',
-  vectorSyncMode: 'after_commit'
+  vectorSyncMode: 'after_commit',
+  rerankEnabled: false,
+  rerankProvider: 'local_transformers',
+  rerankModel: DEFAULT_RERANK_MODEL,
+  rerankCandidateLimit: 24,
+  rerankBatchSize: 8,
+  rerankMaxLength: 512,
+  rerankTimeoutMs: 20000,
+  rerankScoreWeight: 0.8,
+  rerankAllowRemoteModels: true,
+  rerankDtype: 'q8'
 });
 
 const WIKI_FTS_TOKENCHARS = '_-.:/@#%+~$';
@@ -3313,8 +3325,10 @@ function searchWikiDocsBm25Detailed(dataRoot, input: any = {}, config = {}) {
 }
 
 function wikiSearchLayerPredicate(input: any = {}) {
-  const includeRaw = input.includeRaw === true;
+  const rawOnly = input.rawOnly === true || String(input.layer || '').trim() === 'raw';
+  const includeRaw = input.includeRaw === true || rawOnly;
   const includeSystem = input.includeSystem === true;
+  if (rawOnly) return "AND d.layer = 'raw'";
   if (includeRaw && includeSystem) return '';
   if (includeRaw) return "AND d.layer IN ('wiki', 'raw')";
   if (includeSystem) return "AND d.layer <> 'raw'";
@@ -3367,17 +3381,134 @@ function wikiDocSearchBoost(doc, query, terms) {
   let boost = 0;
 
   if (queryText) {
-    if (title && title.includes(queryText)) boost += 0.045;
-    if (pathValue && pathValue.includes(queryText)) boost += 0.025;
-    if (tags && tags.includes(queryText)) boost += 0.03;
-    if (summary && summary.includes(queryText)) boost += 0.018;
+    if (title && title.includes(queryText)) boost += 0.0035;
+    if (pathValue && pathValue.includes(queryText)) boost += 0.0018;
+    if (tags && tags.includes(queryText)) boost += 0.0025;
+    if (summary && summary.includes(queryText)) boost += 0.0012;
   }
-  if (fieldContainsAnyTerm(doc?.title, terms)) boost += 0.025;
-  if (fieldContainsAnyTerm(doc?.path || doc?.source_uri, terms)) boost += 0.018;
-  if (fieldContainsAnyTerm(doc?.tags_text, terms)) boost += 0.02;
-  if (fieldContainsAnyTerm(doc?.summary, terms)) boost += 0.012;
+  if (fieldContainsAnyTerm(doc?.title, terms)) boost += 0.0018;
+  if (fieldContainsAnyTerm(doc?.path || doc?.source_uri, terms)) boost += 0.0012;
+  if (fieldContainsAnyTerm(doc?.tags_text, terms)) boost += 0.0015;
+  if (fieldContainsAnyTerm(doc?.summary, terms)) boost += 0.0008;
 
-  return Math.min(0.08, boost);
+  return Math.min(0.006, boost);
+}
+
+function sqlPlaceholders(values) {
+  return (Array.isArray(values) ? values : []).map(() => '?').join(', ');
+}
+
+function wikiGraphLayerPredicate(includeRaw, includeSystem, rawOnly = false) {
+  if (rawOnly) return "d.layer = 'raw'";
+  if (includeRaw) return "d.layer IN ('wiki', 'raw')";
+  if (includeSystem) return "d.layer <> 'raw'";
+  return "d.layer = 'wiki'";
+}
+
+function pushGraphCandidate(candidates, row, reason, fromPath, score) {
+  if (!row?.id || row.status !== 'active') return;
+  const key = String(row.id);
+  const existing = candidates.get(key);
+  const nextScore = Number(score || 0);
+  if (existing && Number(existing.graph_score || 0) >= nextScore) return;
+  candidates.set(key, {
+    ...rowToDoc(row),
+    graph_reason: reason,
+    graph_from_path: fromPath,
+    graph_score: nextScore
+  });
+}
+
+function searchWikiDocsGraphCandidates(dataRoot, seedDocs, input: any = {}, config = {}) {
+  const seeds = (Array.isArray(seedDocs) ? seedDocs : [])
+    .filter((doc) => doc?.id && doc.status === 'active' && doc.layer === 'wiki')
+    .slice(0, 12);
+  if (!seeds.length) return { rows: [], debug: [], ms: 0 };
+  const startedAt = Date.now();
+  const includeSystem = input.includeSystem === true;
+  const rawOnly = input.rawOnly === true || String(input.layer || '').trim() === 'raw';
+  const includeRaw = input.includeRaw === true || rawOnly;
+  const limit = Math.max(1, Math.min(60, Number(input.graphLimit || input.limit || 20)));
+  const seedIds = uniqueTags(seeds.map((doc) => String(doc.id || '')).filter(Boolean));
+  const seedPaths = uniqueTags(seeds.map((doc) => String(doc.path || '')).filter(Boolean));
+  const seedPathById = new Map(seeds.map((doc) => [String(doc.id || ''), String(doc.path || '')]));
+  const candidates = withDb(dataRoot, config, (db) => {
+    const out = new Map();
+    const idMarks = sqlPlaceholders(seedIds);
+    const pathMarks = sqlPlaceholders(seedPaths);
+    const layerPredicate = wikiGraphLayerPredicate(includeRaw, includeSystem, rawOnly);
+
+    if (seedIds.length) {
+      const outgoing = db.prepare(
+        `SELECT d.*, l.from_doc_id AS graph_seed_id, l.target_path AS graph_target_path
+         FROM wiki_links l
+         JOIN wiki_docs d ON d.id = l.to_doc_id OR (l.to_doc_id = '' AND d.path = l.target_path)
+         WHERE l.from_doc_id IN (${idMarks}) AND d.status = 'active' AND ${layerPredicate}
+         LIMIT ?`
+      ).all(...seedIds, limit * 3);
+      for (const row of outgoing) {
+        pushGraphCandidate(out, row, 'outgoing_link', seedPathById.get(String(row.graph_seed_id || '')) || '', 1);
+      }
+
+      const evidence = db.prepare(
+        `SELECT d.*, seed.wiki_doc_id AS graph_seed_id, seed.raw_path AS graph_raw_path
+         FROM wiki_source_links seed
+         JOIN wiki_source_links sl ON sl.raw_path = seed.raw_path AND sl.wiki_doc_id != seed.wiki_doc_id
+         JOIN wiki_docs d ON d.id = sl.wiki_doc_id
+         WHERE seed.wiki_doc_id IN (${idMarks}) AND d.status = 'active' AND ${layerPredicate}
+         LIMIT ?`
+      ).all(...seedIds, limit * 3);
+      for (const row of evidence) {
+        pushGraphCandidate(out, row, 'shared_evidence_source', seedPathById.get(String(row.graph_seed_id || '')) || '', 0.85);
+      }
+    }
+
+    if (seedPaths.length) {
+      const incoming = db.prepare(
+        `SELECT d.*, l.target_path AS graph_target_path
+         FROM wiki_links l
+         JOIN wiki_docs d ON d.id = l.from_doc_id
+         WHERE l.target_path IN (${pathMarks}) AND d.status = 'active' AND ${layerPredicate}
+         LIMIT ?`
+      ).all(...seedPaths, limit * 3);
+      for (const row of incoming) {
+        pushGraphCandidate(out, row, 'incoming_link', String(row.graph_target_path || ''), 0.9);
+      }
+    }
+
+    const seedTags = uniqueTags(seeds.flatMap((doc) => tagsFromRow(doc))).slice(0, 8);
+    if (seedTags.length && seedIds.length) {
+      const tagSql = `SELECT d.* FROM wiki_docs d
+        WHERE d.status = 'active' AND ${layerPredicate}
+          AND d.id NOT IN (${idMarks}) AND lower(d.tags_text) LIKE ?
+        ORDER BY d.updated_at DESC, d.path ASC LIMIT ?`;
+      for (const tag of seedTags) {
+        const tagText = String(tag || '').trim().toLowerCase();
+        if (tagText.length < 2) continue;
+        const tagged = db.prepare(tagSql).all(...seedIds, `%${tagText}%`, Math.max(3, Math.ceil(limit / 2)));
+        for (const row of tagged) {
+          pushGraphCandidate(out, row, 'shared_tag', tagText, 0.55);
+        }
+      }
+    }
+
+    for (const seed of seeds) out.delete(String(seed.id || ''));
+    return Array.from(out.values())
+      .sort((a, b) => Number(b.graph_score || 0) - Number(a.graph_score || 0) || String(a.path || '').localeCompare(String(b.path || '')))
+      .slice(0, limit);
+  });
+  return {
+    rows: candidates,
+    debug: candidates.slice(0, 20).map((row, index) => ({
+      rank: index + 1,
+      path: row.path,
+      title: row.title,
+      reason: row.graph_reason,
+      fromPath: row.graph_from_path,
+      score: Number(row.graph_score || 0)
+    })),
+    ms: Date.now() - startedAt
+  };
 }
 
 async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
@@ -3386,16 +3517,18 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
   const query = String(input.query || '').trim();
   const limit = Math.max(1, Math.min(100, Number(input.limit || input.bm25Limit || cfg.bm25Limit || 20)));
   const candidateLimit = Math.max(limit, Math.min(100, Number(input.candidateLimit || input.retrievalLimit || Math.max(50, limit * 5))));
-  const includeRaw = input.includeRaw === true;
   const includeSystem = input.includeSystem === true;
+  const rawOnly = input.rawOnly === true || String(input.layer || '').trim() === 'raw';
+  const includeRaw = input.includeRaw === true || rawOnly;
   const bm25StartedAt = Date.now();
-  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit: candidateLimit, includeRaw, includeSystem }, cfg);
+  const bm25Detailed = searchWikiDocsBm25Detailed(dataRoot, { ...input, limit: candidateLimit, includeRaw, includeSystem, rawOnly }, cfg);
   const bm25Ms = Date.now() - bm25StartedAt;
   const bm25Rows = Array.isArray(bm25Detailed.bm25Rows) ? bm25Detailed.bm25Rows : bm25Detailed.rows;
   const trigramRows = Array.isArray(bm25Detailed.trigramRows) ? bm25Detailed.trigramRows : [];
   const merged = new Map();
   const addCandidate = (doc, source, rank, rawScore = 0) => {
     if (!doc?.id || doc.status !== 'active') return;
+    if (rawOnly && doc.layer !== 'raw') return;
     if (doc.layer === 'raw' && !includeRaw) return;
     if (doc.layer !== 'wiki' && doc.layer !== 'raw' && !includeSystem) return;
     const key = doc.id;
@@ -3407,7 +3540,7 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
       search_rank_details: {},
       search_raw_scores: {}
     };
-    const sourceWeight = source === 'semantic' ? 0.9 : source === 'trigram' ? 0.7 : 1;
+    const sourceWeight = source === 'semantic' ? 0.9 : source === 'trigram' ? 0.7 : source === 'graph' ? 0.35 : 1;
     const sourceRank = Math.max(1, Number(rank || 1));
     existing.search_rrf_score += reciprocalRankScore(sourceRank, sourceWeight);
     existing.search_score = Number(existing.search_rrf_score || 0);
@@ -3425,7 +3558,7 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
   let semanticCandidateCount = 0;
   let semanticCandidateLimit = 0;
   let semanticMs = 0;
-  if (query && cfg.semanticSearchEnabled !== false && input.semantic !== false && isWikiEmbeddingEnabled(cfg)) {
+  if (query && !rawOnly && cfg.semanticSearchEnabled !== false && input.semantic !== false && isWikiEmbeddingEnabled(cfg)) {
     const semanticStartedAt = Date.now();
     try {
       const configuredSemanticLimit = Number(input.semanticLimit || cfg.semanticLimit || 0);
@@ -3465,23 +3598,74 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
     }
   }
 
+  let graphDebug = [];
+  let graphCandidateCount = 0;
+  let graphMs = 0;
+  if (query && input.graph !== false && merged.size > 0 && !rawOnly) {
+    const graph = searchWikiDocsGraphCandidates(
+      dataRoot,
+      Array.from(merged.values()),
+      { ...input, limit: Math.max(limit, Math.min(40, candidateLimit)) },
+      cfg
+    );
+    graphDebug = graph.debug;
+    graphCandidateCount = graph.rows.length;
+    graphMs = graph.ms;
+    graph.rows.forEach((doc, index) => addCandidate(doc, 'graph', index + 1, Number(doc.graph_score || 0)));
+  }
+
   const terms = Array.isArray(bm25Detailed?.debug?.terms) ? bm25Detailed.debug.terms : [];
+  let rerankDebug: any = { enabled: false };
+  let rerankMs = 0;
   const mergeStartedAt = Date.now();
-  const hits = Array.from(merged.values())
+  const rankedCandidates = Array.from(merged.values())
     .map((doc) => {
       const boost = wikiDocSearchBoost(doc, query, terms);
-      const multiSourceBoost = Math.min(0.015, Math.max(0, (doc.search_sources.length - 1) * 0.006));
+      const multiSourceBoost = Math.min(0.006, Math.max(0, (doc.search_sources.length - 1) * 0.003));
       const finalScore = Number(doc.search_rrf_score || 0) + boost + multiSourceBoost;
       return {
         ...doc,
         search_score: finalScore,
         rerank_score: finalScore,
+        rerank_applied: false,
         search_boost: boost,
         search_multi_source_boost: multiSourceBoost
       };
     })
-    .sort((a, b) => b.search_score - a.search_score || String(a.path || '').localeCompare(String(b.path || '')))
-    .slice(0, limit);
+    .sort((a, b) => b.search_score - a.search_score || String(a.path || '').localeCompare(String(b.path || '')));
+
+  let hits = rankedCandidates;
+  if (query && input.rerank !== false && isWikiRerankEnabled(cfg) && rankedCandidates.length > 1) {
+    const rerankStartedAt = Date.now();
+    try {
+      const rerankCandidateLimit = Math.max(
+        limit,
+        Math.min(candidateLimit, Number(cfg.rerankCandidateLimit || 24))
+      );
+      const rerankInput = rankedCandidates.slice(0, Math.max(1, Math.min(100, rerankCandidateLimit)));
+      const reranked = await rerankWikiDocs(dataRoot, query, rerankInput, { wiki: cfg });
+      rerankDebug = reranked.debug || { enabled: true };
+      const rerankedIds = new Set((Array.isArray(reranked.hits) ? reranked.hits : []).map((row) => String(row.id || '')));
+      hits = [
+        ...(Array.isArray(reranked.hits) ? reranked.hits : []),
+        ...rankedCandidates.filter((row) => !rerankedIds.has(String(row.id || '')))
+      ].sort((a, b) =>
+        Number(b.rerank_score ?? b.search_score ?? 0) - Number(a.rerank_score ?? a.search_score ?? 0) ||
+        Number(b.search_score || 0) - Number(a.search_score || 0) ||
+        String(a.path || '').localeCompare(String(b.path || ''))
+      );
+    } catch (err) {
+      rerankDebug = {
+        enabled: true,
+        error: err.message,
+        fallback: 'search_score'
+      };
+    } finally {
+      rerankMs = Date.now() - rerankStartedAt;
+    }
+  }
+
+  hits = hits.slice(0, limit);
   const mergeMs = Date.now() - mergeStartedAt;
   const totalMs = Date.now() - startedAt;
 
@@ -3499,6 +3683,8 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
           bm25: bm25Rows.length,
           trigram: trigramRows.length,
           semantic: semanticCandidateCount,
+          graph: graphCandidateCount,
+          rerank: Number(rerankDebug?.candidateCount || 0),
           merged: merged.size,
           returned: hits.length
         },
@@ -3508,16 +3694,22 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
           fts_ms: Number(dbTimings.fts_ms || 0),
           trigram_ms: Number(dbTimings.trigram_ms || 0),
           semantic_ms: semanticMs,
+          graph_ms: graphMs,
+          rerank_ms: rerankMs,
           merge_ms: mergeMs,
           db_total_ms: Number(dbTimings.total_ms || 0)
         },
         semanticHits: semanticDebug,
+        graphHits: graphDebug,
+        rerank: rerankDebug,
         mergedHits: hits.map((row, index) => ({
           rank: index + 1,
           path: row.path,
           title: row.title,
           sources: row.search_sources,
           score: Number(row.search_score || 0),
+          rerankScore: row.rerank_score == null ? null : Number(row.rerank_score),
+          rerankModelScore: row.rerank_model_score == null ? null : Number(row.rerank_model_score),
           rrfScore: Number(row.search_rrf_score || 0),
           boost: Number(row.search_boost || 0),
           ranks: row.search_rank_details || {}
@@ -3736,6 +3928,7 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
       'response'
     ]);
     const queryResponse = normalizeQueryResponse(picked.response, question, contextRows, picked.provider);
+    const citationAudit = auditCitations(queryResponse.answer, { citations: queryResponse.citations });
     const contextTrace = [
       'index.md',
       'search:bm25-semantic-merge',
@@ -3754,11 +3947,13 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
     appendEvent(db, 'query', '', `Query: ${question}`, {
       provider: picked.provider,
       contextTrace,
-      citations: queryResponse.citations.map((c) => c.path)
+      citations: queryResponse.citations.map((c) => c.path),
+      citationAudit
     });
     return {
       answer: queryResponse.answer,
       citations: queryResponse.citations,
+      citationAudit,
       indexRead: Boolean(indexSnapshot || index),
       contextTrace,
       provider: picked.provider,

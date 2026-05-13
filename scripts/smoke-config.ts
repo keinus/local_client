@@ -29,7 +29,17 @@ function baseConfig() {
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
-      vectorSyncMode: 'after_commit'
+      vectorSyncMode: 'after_commit',
+      rerankEnabled: false,
+      rerankProvider: 'local_transformers',
+      rerankModel: 'woxpas-ai/bge-reranker-v2-m3-onnx',
+      rerankCandidateLimit: 24,
+      rerankBatchSize: 8,
+      rerankMaxLength: 512,
+      rerankTimeoutMs: 20000,
+      rerankScoreWeight: 0.8,
+      rerankAllowRemoteModels: true,
+      rerankDtype: 'q8'
     },
     logging: { level: 'INFO', rotateMaxBytes: 1024, rotateMaxFiles: 5 }
   };
@@ -68,6 +78,15 @@ function main() {
   expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');
   expectInvalid((c) => { c.wiki.semanticSearchEnabled = 'yes'; }, 'wiki.semanticSearchEnabled');
   expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
+  expectInvalid((c) => { c.wiki.rerankEnabled = 'yes'; }, 'wiki.rerankEnabled');
+  expectInvalid((c) => {
+    c.wiki.rerankEnabled = true;
+    c.wiki.rerankProvider = 'external_api';
+  }, 'wiki.rerankProvider');
+  expectInvalid((c) => {
+    c.wiki.rerankEnabled = true;
+    c.wiki.rerankScoreWeight = 1.5;
+  }, 'wiki.rerankScoreWeight');
   expectInvalid((c) => {
     c.wiki.embeddingProvider = 'openai_compatible';
     c.wiki.embeddingModel = '';

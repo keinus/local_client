@@ -28,6 +28,7 @@ function wikiDocToDocHit(row, index) {
   const summary = String(row?.summary || '').trim();
   const tags = String(row?.tags_text || '').trim();
   const score = Number(row?.search_score || Math.max(1, 100 - index));
+  const rerankScore = row?.rerank_score == null ? score : Number(row.rerank_score);
   const rankDetails = row?.search_rank_details && typeof row.search_rank_details === 'object' ? row.search_rank_details : {};
   const sourceUri = String(row?.source_uri || '').trim();
   const contextText = [
@@ -49,7 +50,7 @@ function wikiDocToDocHit(row, index) {
     matched_child_excerpt: '',
     preserve_line_breaks: true,
     score,
-    rerank_score: score,
+    rerank_score: Number.isFinite(rerankScore) ? rerankScore : score,
     dense_rank: Number.isFinite(Number(rankDetails.semantic)) ? Number(rankDetails.semantic) : null,
     sparse_rank: Number.isFinite(Number(rankDetails.bm25 || rankDetails.trigram)) ? Number(rankDetails.bm25 || rankDetails.trigram) : index + 1,
     retrieval_rationale: `wiki-doc:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}`,

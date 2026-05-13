@@ -65,6 +65,24 @@ async function main() {
       ].join('\n'),
       tags: ['mitre', 'attack-pattern']
     }, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/graph-seed-search.md',
+      title: 'Graph Seed Search',
+      summary: 'Alpha bridge beacon links to a neighbor.',
+      bodyMarkdown: '# Graph Seed Search\n\nAlpha bridge beacon links to [[wiki/concepts/linked-reference-source.md|Linked Reference Source]].',
+      tags: ['seed-smoke']
+    }, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/linked-reference-source.md',
+      title: 'Linked Reference Source',
+      summary: 'A page discovered through Wiki graph expansion.',
+      bodyMarkdown: '# Linked Reference Source\n\nThe linked neighbor contains GRAPH-EXPAND-77 for graph expansion testing.',
+      tags: ['linked-smoke']
+    }, config);
     addRawSource(dataRoot, {
       title: 'Layer Filter Target Raw',
       path: 'raw/layer-filter-target.md',
@@ -134,6 +152,20 @@ async function main() {
     assert(Array.isArray(stixDebug.hits) && stixDebug.hits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'debug search should return STIX hit');
     assert(stixDebug.debug?.terms?.includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose extracted terms');
     assert(String(stixDebug.debug?.bm25Query || '').includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose BM25 query');
+    const graphDebug = await searchWikiDocs(dataRoot, {
+      query: 'alpha bridge beacon',
+      limit: 5,
+      semantic: false,
+      debug: true
+    }, config);
+    assert(
+      graphDebug.debug?.graphHits?.some((row) => row.path === 'wiki/concepts/linked-reference-source.md'),
+      'debug search should expose graph-expanded neighbor hits'
+    );
+    assert(
+      graphDebug.hits.some((row) => row.path === 'wiki/concepts/linked-reference-source.md' && row.search_sources?.includes('graph')),
+      'merged search should include graph-expanded neighbor with graph source'
+    );
 
     const answer = await queryWiki(dataRoot, {
       question: 'What does this wiki say about immutable raw sources?',
@@ -145,6 +177,8 @@ async function main() {
     assert(Array.isArray(answer.citations) && answer.citations.length > 0, 'query should return citations');
     assert(answer.answer.includes('stable evidence layer'), 'answer should come from fixture provider response');
     assert(answer.citations.some((row) => row.path === 'wiki/concepts/immutable-raw-sources.md'), 'answer should cite concept page');
+    assert(answer.citationAudit?.enabled === true, 'query should return citation audit');
+    assert(answer.citationAudit?.missingCitationCount >= 1, 'citation audit should flag uncited factual answer text');
 
     const prepared = await queryWiki(dataRoot, {
       question: 'Prepare a query answer page',

@@ -1712,6 +1712,19 @@ function messageRagTrace(message) {
       : null;
 }
 
+function messageCitationAudit(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : message?.metadata && typeof message.metadata === 'object'
+      ? message.metadata
+      : {};
+  return metadata?.citation_audit && typeof metadata.citation_audit === 'object'
+    ? metadata.citation_audit
+    : message?.citation_audit && typeof message.citation_audit === 'object'
+      ? message.citation_audit
+      : null;
+}
+
 function messageAgenticEvents(message) {
   const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
     ? message.metadata_json
@@ -1754,6 +1767,20 @@ function agenticEventLabel(event) {
 function agenticPrelude(message) {
   const rows = [...new Set(messageAgenticEvents(message).map(agenticEventLabel).filter(Boolean))].slice(0, 6);
   return rows.length ? `> Agentic: ${rows.join(' · ')}\n\n` : '';
+}
+
+function citationAuditPrelude(message) {
+  const audit = messageCitationAudit(message);
+  if (!audit?.enabled || audit.ok) return '';
+  const parts = [];
+  const missing = Number(audit.missingCitationCount || audit.uncitedFactualSentences?.length || 0);
+  if (missing > 0) parts.push(`미인용 문장 ${missing}`);
+  const unsupported = Array.isArray(audit.unsupportedCitationIds) ? audit.unsupportedCitationIds.filter(Boolean) : [];
+  if (unsupported.length) parts.push(`미지원 ID ${unsupported.slice(0, 4).join(', ')}`);
+  const used = Array.isArray(audit.usedCitationIds) ? audit.usedCitationIds.length : 0;
+  const available = Array.isArray(audit.availableCitationIds) ? audit.availableCitationIds.length : 0;
+  if (used || available) parts.push(`사용 ${used}/${available}`);
+  return parts.length ? `> Citation audit: ${parts.join(' · ')}\n\n` : '';
 }
 
 function buildRagCitationMap(trace) {
@@ -3572,6 +3599,42 @@ function renderViews() {
               <span>Timeout(ms)</span>
               <input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" />
             </label>
+            <label class="field checkbox-field two-col">
+              <span>Local rerank</span>
+              <input id="adminWikiRerankEnabled" type="checkbox" />
+            </label>
+            <label class="field two-col">
+              <span>Rerank model</span>
+              <input id="adminWikiRerankModel" placeholder="woxpas-ai/bge-reranker-v2-m3-onnx" />
+            </label>
+            <label class="field">
+              <span>Rerank candidates</span>
+              <input id="adminWikiRerankCandidateLimit" type="number" min="1" max="100" value="24" />
+            </label>
+            <label class="field">
+              <span>Rerank batch</span>
+              <input id="adminWikiRerankBatchSize" type="number" min="1" max="32" value="8" />
+            </label>
+            <label class="field">
+              <span>Rerank max tokens</span>
+              <input id="adminWikiRerankMaxLength" type="number" min="64" max="2048" value="512" />
+            </label>
+            <label class="field">
+              <span>Rerank timeout(ms)</span>
+              <input id="adminWikiRerankTimeoutMs" type="number" min="1000" value="20000" />
+            </label>
+            <label class="field">
+              <span>Rerank weight</span>
+              <input id="adminWikiRerankScoreWeight" type="number" min="0" max="1" step="0.05" value="0.8" />
+            </label>
+            <label class="field checkbox-field">
+              <span>Remote model download</span>
+              <input id="adminWikiRerankAllowRemoteModels" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>Rerank dtype</span>
+              <input id="adminWikiRerankDtype" placeholder="q8" />
+            </label>
           </div>
           <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
           <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
@@ -3966,7 +4029,7 @@ function renderMessages(options = {}) {
         return {
           id: String(msg.message_id || msg.id || `${msg.created_at || 'msg'}-${role}`),
           role,
-          content: role === 'assistant' ? `${agenticPrelude(msg)}${String(msg.content || '')}` : String(msg.content || ''),
+          content: role === 'assistant' ? `${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}` : String(msg.content || ''),
           created_at: msg.created_at,
           streaming: Boolean(msg.streaming),
           citations: role === 'assistant' ? buildRagCitationMap(ragTrace) : {}
@@ -3983,7 +4046,7 @@ function renderMessages(options = {}) {
         return `
           <article class="message ${role}">
             <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(msg.created_at))}</span>${streaming}</span>
-            <div class="message-body">${esc(role === 'assistant' ? `${agenticPrelude(msg)}${String(msg.content || '')}` : msg.content || '')}</div>
+            <div class="message-body">${esc(role === 'assistant' ? `${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}` : msg.content || '')}</div>
           </article>
         `;
       })
@@ -4267,6 +4330,7 @@ function renderAdminOverview() {
   const totalCharsField = document.getElementById('adminContextMaxCharsTotal');
   const logLevelField = document.getElementById('adminLogLevel');
   const analysisModeField = document.getElementById('adminAgenticAnalysisMode');
+  const rerankEnabledField = document.getElementById('adminWikiRerankEnabled');
   const baseUrl = baseUrlField ? String(baseUrlField.value || '').trim() : String(cfg.upstream?.baseUrl || upstream.appliedBaseUrl || '').trim();
   const upstreamReady = Boolean(baseUrl);
   const tokenReady = Boolean(state.tokenMeta?.exists || upstream.appliedTokenConfigured || upstream.storedTokenExists);
@@ -4283,6 +4347,7 @@ function renderAdminOverview() {
   const logLevel = String(logLevelField?.value || cfg.logging?.level || '-').trim() || '-';
   const analysisMode = String(analysisModeField?.value || cfg.rag?.agenticAnalysisMode || 'manual_only').trim() || 'manual_only';
   const timeoutMs = previewPositiveInt(document.getElementById('adminUpstreamTimeoutMs')?.value, cfg.provider?.upstreamTimeoutMs || 60000);
+  const rerankEnabled = rerankEnabledField ? Boolean(rerankEnabledField.checked) : cfg.wiki?.rerankEnabled === true;
 
   el.innerHTML = [
     adminOverviewCardHtml(
@@ -4318,7 +4383,7 @@ function renderAdminOverview() {
       state.status?.wikiVectorSupport?.embeddingEnabled ? 'Enabled' : 'Disabled',
       state.status?.wikiVectorSupport?.reason || state.status?.wikiVectorSupport?.embeddingProvider || 'disabled',
       state.status?.wikiVectorSupport?.embeddingEnabled ? 'good' : '',
-      state.status?.wikiVectorSupport?.lanceOk ? 'lancedb ready' : 'lancedb check'
+      rerankEnabled ? 'rerank on' : (state.status?.wikiVectorSupport?.lanceOk ? 'lancedb ready' : 'lancedb check')
     ),
     adminOverviewCardHtml(
       'KB Analysis',
@@ -6542,6 +6607,15 @@ function syncConfigForm() {
   setValue('adminWikiEmbeddingBaseUrl', cfg.wiki?.embeddingBaseUrl || '');
   setValue('adminWikiEmbeddingTokenEnv', cfg.wiki?.embeddingTokenEnv || 'UPSTREAM_BEARER_TOKEN');
   setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
+  setChecked('adminWikiRerankEnabled', cfg.wiki?.rerankEnabled === true);
+  setValue('adminWikiRerankModel', cfg.wiki?.rerankModel || 'woxpas-ai/bge-reranker-v2-m3-onnx');
+  setValue('adminWikiRerankCandidateLimit', cfg.wiki?.rerankCandidateLimit || 24);
+  setValue('adminWikiRerankBatchSize', cfg.wiki?.rerankBatchSize || 8);
+  setValue('adminWikiRerankMaxLength', cfg.wiki?.rerankMaxLength || 512);
+  setValue('adminWikiRerankTimeoutMs', cfg.wiki?.rerankTimeoutMs || 20000);
+  setValue('adminWikiRerankScoreWeight', cfg.wiki?.rerankScoreWeight ?? 0.8);
+  setChecked('adminWikiRerankAllowRemoteModels', cfg.wiki?.rerankAllowRemoteModels !== false);
+  setValue('adminWikiRerankDtype', cfg.wiki?.rerankDtype || 'q8');
   setChecked('adminAgenticAnalysisEnabled', cfg.rag?.agenticAnalysisEnabled ?? true);
   setValue('adminAgenticAnalysisMode', cfg.rag?.agenticAnalysisMode || 'manual_only');
   setValue('adminAgenticAnalysisModel', cfg.rag?.agenticAnalysisModel || '');
@@ -6594,6 +6668,16 @@ function readConfigForm() {
   cfg.wiki.embeddingBaseUrl = document.getElementById('adminWikiEmbeddingBaseUrl').value.trim();
   cfg.wiki.embeddingTokenEnv = document.getElementById('adminWikiEmbeddingTokenEnv').value.trim();
   cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);
+  cfg.wiki.rerankEnabled = Boolean(document.getElementById('adminWikiRerankEnabled').checked);
+  cfg.wiki.rerankProvider = 'local_transformers';
+  cfg.wiki.rerankModel = document.getElementById('adminWikiRerankModel').value.trim() || 'woxpas-ai/bge-reranker-v2-m3-onnx';
+  cfg.wiki.rerankCandidateLimit = ensurePositiveInt(document.getElementById('adminWikiRerankCandidateLimit').value, 'Rerank Candidates', 24);
+  cfg.wiki.rerankBatchSize = ensurePositiveInt(document.getElementById('adminWikiRerankBatchSize').value, 'Rerank Batch', 8);
+  cfg.wiki.rerankMaxLength = ensurePositiveInt(document.getElementById('adminWikiRerankMaxLength').value, 'Rerank Max Tokens', 512, 64);
+  cfg.wiki.rerankTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiRerankTimeoutMs').value, 'Rerank Timeout', 20000, 1000);
+  cfg.wiki.rerankScoreWeight = Number(document.getElementById('adminWikiRerankScoreWeight').value || 0.8);
+  cfg.wiki.rerankAllowRemoteModels = Boolean(document.getElementById('adminWikiRerankAllowRemoteModels').checked);
+  cfg.wiki.rerankDtype = document.getElementById('adminWikiRerankDtype').value.trim() || 'q8';
   cfg.rag.agenticAnalysisEnabled = Boolean(document.getElementById('adminAgenticAnalysisEnabled').checked);
   cfg.rag.agenticAnalysisMode = document.getElementById('adminAgenticAnalysisMode').value.trim() || 'manual_only';
   cfg.rag.agenticAnalysisModel = document.getElementById('adminAgenticAnalysisModel').value.trim();
@@ -8758,6 +8842,15 @@ function bindEvents() {
     'adminWikiEmbeddingBaseUrl',
     'adminWikiEmbeddingTokenEnv',
     'adminWikiEmbeddingTimeoutMs',
+    'adminWikiRerankEnabled',
+    'adminWikiRerankModel',
+    'adminWikiRerankCandidateLimit',
+    'adminWikiRerankBatchSize',
+    'adminWikiRerankMaxLength',
+    'adminWikiRerankTimeoutMs',
+    'adminWikiRerankScoreWeight',
+    'adminWikiRerankAllowRemoteModels',
+    'adminWikiRerankDtype',
     'adminAgenticAnalysisEnabled',
     'adminAgenticAnalysisMode',
     'adminLogLevel',

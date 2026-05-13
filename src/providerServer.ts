@@ -15,6 +15,7 @@ const {
   updateWikiDoc,
   getWikiDoc
 } = require('./wikiStore');
+const { auditCitations } = require('./citationAudit');
 const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 
@@ -538,11 +539,14 @@ async function runInternalWikiQuery({ server, host, providerKey, live, query, to
     throw err;
   }
   const ragTrace = decodeRagTraceHeader(resp.headers.get('x-rag-trace'));
+  const answer = extractAssistantTextFromCompletionPayload(payload);
+  const citations = citationsFromRagTrace(ragTrace);
   return {
     payload,
-    answer: extractAssistantTextFromCompletionPayload(payload),
+    answer,
     ragTrace,
-    citations: citationsFromRagTrace(ragTrace)
+    citations,
+    citationAudit: auditCitations(answer, { ragTrace, citations })
   };
 }
 
@@ -1987,6 +1991,7 @@ function startProviderServer(options) {
           ok: true,
           answer: result.answer,
           citations: result.citations,
+          citationAudit: result.citationAudit,
           ragTrace: result.ragTrace,
           completionId: String(result.payload?.id || ''),
           model: String(result.payload?.model || live.defaultModelId || ''),
@@ -2068,7 +2073,13 @@ function startProviderServer(options) {
     const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
       const answerText = String(assistantText || '').trim();
       if (!userText || !answerText) return;
-      const metadata = buildHistoryMetadata(extra);
+      const metadata: any = buildHistoryMetadata(extra);
+      if (metadata.rag_trace && !metadata.citation_audit) {
+        metadata.citation_audit = auditCitations(answerText, {
+          ragTrace: metadata.rag_trace,
+          citations: citationsFromRagTrace(metadata.rag_trace)
+        });
+      }
       if (typeof historyStore?.appendTurn === 'function') {
         historyStore.appendTurn({
           threadId,

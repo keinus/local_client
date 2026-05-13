@@ -55,7 +55,17 @@ function defaultConfig() {
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
-      vectorSyncMode: 'after_commit'
+      vectorSyncMode: 'after_commit',
+      rerankEnabled: false,
+      rerankProvider: 'local_transformers',
+      rerankModel: 'woxpas-ai/bge-reranker-v2-m3-onnx',
+      rerankCandidateLimit: 24,
+      rerankBatchSize: 8,
+      rerankMaxLength: 512,
+      rerankTimeoutMs: 20000,
+      rerankScoreWeight: 0.8,
+      rerankAllowRemoteModels: true,
+      rerankDtype: 'q8'
     },
     logging: {
       level: 'INFO',
@@ -216,6 +226,32 @@ function validateRuntimeConfig(config) {
   }
   if (!new Set(['after_commit']).has(String(config.wiki.vectorSyncMode || ''))) {
     throw new Error('invalid_config: wiki.vectorSyncMode must be after_commit');
+  }
+  if (typeof config.wiki.rerankEnabled !== 'boolean') {
+    throw new Error('invalid_config: wiki.rerankEnabled must be boolean');
+  }
+  const rerankProvider = String(config.wiki.rerankProvider || 'local_transformers').trim().toLowerCase().replace(/-/g, '_');
+  if (!new Set(['disabled', 'local_transformers']).has(rerankProvider)) {
+    throw new Error('invalid_config: wiki.rerankProvider must be disabled|local_transformers');
+  }
+  if (config.wiki.rerankEnabled && rerankProvider !== 'disabled') {
+    if (typeof config.wiki.rerankModel !== 'string' || config.wiki.rerankModel.trim() === '') {
+      throw new Error('invalid_config: wiki.rerankModel must be a non-empty string');
+    }
+    assertPositiveInteger(config.wiki.rerankCandidateLimit, 'wiki.rerankCandidateLimit');
+    assertPositiveInteger(config.wiki.rerankBatchSize, 'wiki.rerankBatchSize');
+    assertPositiveInteger(config.wiki.rerankMaxLength, 'wiki.rerankMaxLength');
+    assertPositiveInteger(config.wiki.rerankTimeoutMs, 'wiki.rerankTimeoutMs');
+    if (typeof config.wiki.rerankAllowRemoteModels !== 'boolean') {
+      throw new Error('invalid_config: wiki.rerankAllowRemoteModels must be boolean');
+    }
+    if (typeof config.wiki.rerankDtype !== 'string') {
+      throw new Error('invalid_config: wiki.rerankDtype must be a string');
+    }
+    const rerankScoreWeight = Number(config.wiki.rerankScoreWeight);
+    if (!Number.isFinite(rerankScoreWeight) || rerankScoreWeight < 0 || rerankScoreWeight > 1) {
+      throw new Error('invalid_config: wiki.rerankScoreWeight must be between 0 and 1');
+    }
   }
   assertPositiveNumber(config.logging.rotateMaxBytes, 'logging.rotateMaxBytes');
   assertPositiveNumber(config.logging.rotateMaxFiles, 'logging.rotateMaxFiles');

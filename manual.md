@@ -1,357 +1,557 @@
-# Local RAG Electron Manual
+# Local RAG Electron 사용자 매뉴얼
+
+Local RAG Electron을 처음 실행하는 분도 차근차근 사용할 수 있도록 만든 한국어 매뉴얼입니다. 화면에서 어떤 버튼을 눌러야 하는지, 데이터가 어디에 저장되는지, 검색 결과가 왜 그렇게 나오는지까지 친절하게 안내합니다.
 
 - 기준 버전: `local-rag-electron 0.5.1`
 - 문서 기준일: `2026-05-13`
-- 분석 기준: 현재 저장소의 `main.ts`, `preload.ts`, `renderer/*`, `src/*`, `scripts/*`, `package.json`
-- 문서 원칙: 계획이 아니라 현재 구현되어 있는 화면, 저장소, 검색 루틴만 설명한다.
+- 관련 문서: [README](./README.md), [PRD](./prd.md)
 
-이 앱은 Electron 데스크톱 UI, 로컬 OpenAI 호환 Provider, LLM Wiki 저장소, Workspace RAG를 한 프로세스 묶음으로 제공한다. 현재 사용자 흐름의 지식베이스는 LLM Wiki가 중심이며, raw source는 Wiki page를 만들기 위한 원본 레이어다.
+## 목차
 
-## 1. 핵심 구조
+- [처음 시작하기](#처음-시작하기)
+- [화면 둘러보기](#화면-둘러보기)
+- [Admin 설정하기](#admin-설정하기)
+- [Knowledge에 자료 넣기](#knowledge에-자료-넣기)
+- [Workspace에서 질문하기](#workspace에서-질문하기)
+- [KB 답변 문서 만들기](#kb-답변-문서-만들기)
+- [검색이 동작하는 방식](#검색이-동작하는-방식)
+- [Semantic Vector와 Local Rerank](#semantic-vector와-local-rerank)
+- [로컬 Provider 사용하기](#로컬-provider-사용하기)
+- [Diagnostics 보기](#diagnostics-보기)
+- [문제 해결](#문제-해결)
 
-### 1.1 요청 흐름
+## 처음 시작하기
 
-Workspace에서 질문을 보내면 Renderer가 업스트림 모델을 직접 호출하지 않는다.
+### 1. 설치
 
-1. Renderer가 로컬 Provider의 `POST /v1/chat/completions` 경로를 호출한다.
-2. Provider가 세션의 Wiki Top-K와 RAG 설정을 확인한다.
-3. Workspace 요청은 현재 항상 `metadata.rag.enabled: true`로 전송된다.
-4. Provider가 `ragWorker`를 통해 active Wiki page를 검색한다.
-5. 검색 결과가 context message와 citation trace로 조립되어 기존 메시지 뒤에 삽입된다.
-6. 업스트림 모델이 설정되어 있으면 업스트림으로 전달하고, 없으면 mock 응답을 반환한다.
-7. 응답과 히스토리는 로컬 파일에 저장된다.
+터미널에서 저장소 루트로 이동한 뒤 실행합니다.
 
-현재 Workspace 채팅 UI는 `metadata.agentic.enabled`를 보내지 않는다. Provider-level agentic mode는 외부 클라이언트가 `metadata.agentic.enabled: true`를 명시한 경우에만 실행된다.
-
-### 1.2 데이터 저장 위치
-
-런타임 데이터는 리포지토리 루트가 아니라 아래 기준으로 저장된다.
-
-```text
-dirname(process.execPath)/data
+```bash
+npm install
 ```
 
-`PORTABLE_EXECUTABLE_DIR`을 지정하면 `<PORTABLE_EXECUTABLE_DIR>/data`가 사용된다.
+설치 중 네이티브 모듈 빌드가 함께 수행됩니다. 설치 후 Electron 실행에서 네이티브 모듈 오류가 보이면 아래 명령을 한 번 실행하세요.
 
-대표 파일은 다음과 같다.
+```bash
+npm run rebuild:native
+```
 
-- 설정: `data/app-config.json`
-- 채팅 히스토리: `data/chat-history.json`
-- Agentic 실행 기록: `data/agentic-history.json`
-- 로그: `data/logs/app.log`
-- Provider key: `data/secrets/provider_key.bin`
-- 업스트림 토큰: `data/secrets/openwebui_token_<profile>.bin`
-- 로컬 master key: `data/secrets/local_secret_key.bin`
-- Wiki DB: `data/llm_wiki.sqlite`
-- Wiki assets: `data/wiki_assets/`
-- Wiki vector store: `data/lancedb/wiki_vectors/`
-- 분석 결과: `data/analysis/<jobId>/`
-- KB 생성 결과: `data/bulk_query/<jobId>/`
+### 2. 실행
 
-`npm run start`로 개발 실행할 때는 Electron 바이너리 위치 기준의 `data/`를 볼 수 있으므로, 리포지토리 루트에 데이터가 없다고 해서 저장이 실패한 것은 아니다.
+```bash
+npm run start
+```
 
-### 1.3 메인 메뉴
+실행 명령은 자동으로 빌드를 먼저 수행합니다.
+
+### 3. 첫 실행 후 할 일
+
+처음에는 업스트림 모델 연결이 비어 있을 수 있습니다. 아래 순서를 추천합니다.
+
+1. `Admin`으로 이동합니다.
+2. 업스트림 `Base URL`을 입력합니다.
+3. 필요한 경우 token을 저장합니다.
+4. `모델 동기화`를 누릅니다.
+5. 기본 모델을 선택합니다.
+6. `설정 저장`을 누릅니다.
+7. `Knowledge`에 자료를 넣습니다.
+8. `Workspace`에서 질문합니다.
+
+업스트림 모델을 아직 연결하지 않아도 앱 자체는 열립니다. 다만 실제 LLM 답변은 업스트림 chat completion 서버가 있어야 자연스럽게 나옵니다.
+
+## 화면 둘러보기
 
 현재 사이드바 메뉴는 세 개다.
 
-- `Workspace`: Wiki RAG 채팅과 KB 생성
-- `Knowledge`: Wiki page, folder, raw source, Markdown import 관리
-- `Admin`: 업스트림 연결, 기본 정책 관리, 작업 큐, 히스토리, 런타임 상태, raw diagnostics
+- `Workspace`: 질문하고 답변을 받는 곳입니다.
+- `Knowledge`: Wiki 문서와 raw source를 관리하는 곳입니다.
+- `Admin`: 모델 연결, 검색 설정, 진단 정보를 관리하는 곳입니다.
 
-## 2. 빠른 시작
+각 화면은 역할이 분명합니다. 자료를 넣고 정리할 때는 `Knowledge`, 답변을 받을 때는 `Workspace`, 설정과 상태를 확인할 때는 `Admin`을 사용하면 됩니다.
 
-1. `Admin`에서 업스트림 `Base URL`을 입력한다.
-2. `토큰 저장`으로 Bearer token을 저장한다.
-3. `모델 동기화` 후 기본 모델을 선택하고 `설정 저장`을 누른다.
-4. `Knowledge`의 `Sources`에서 raw source를 추가하거나 `Markdown 가져오기`로 폴더를 가져온다.
-5. raw source를 Wiki page로 직접 만들거나 LLM 정리로 Wiki 초안을 만든다.
-6. `Workspace`에서 프리셋과 Wiki Top-K를 고른 뒤 질문한다.
-7. 답변 citation을 눌러 근거 Wiki 문서를 확인한다.
+## Admin 설정하기
 
-## 3. Workspace
+Admin은 앱의 운영 설정을 관리합니다.
 
-Workspace에는 `대화`와 `KB 생성` 모드가 있다.
+### 1. 업스트림 연결
 
-### 3.1 대화 모드
+`연결` 영역에서 Base URL을 입력합니다.
 
-대화 모드는 Wiki RAG를 붙인 채팅 화면이다.
-
-- 모델 선택은 현재 세션의 다음 요청부터 적용된다.
-- Workspace 대화는 항상 Wiki RAG를 켜고 active Wiki page만 검색한다.
-- `Stream`을 켜면 SSE로 토큰이 순차 표시된다.
-- `Wiki Top-K`는 검색 후보를 몇 개까지 가져올지 정한다.
-- 요청 중에는 전송 버튼이 중지 동작으로 바뀌며 `provider:abort-chat`을 호출한다.
-- payload가 너무 커서 `413`이 발생하면 최근 메시지를 보존하고 이전 대화를 규칙 기반으로 압축한 뒤 재시도한다.
-- 답변 Markdown은 `renderer/chat-markdown-viewer.tsx`에서 구현된 viewer로 렌더링된다.
-- 답변에 `[D1]` 같은 citation이 있으면 해당 Wiki 문서를 열 수 있다.
-
-세션 프리셋은 세 개다.
-
-- `Balanced`: Wiki Top-K `20`
-- `Deep Wiki`: Wiki Top-K `30`
-- `Fast`: Wiki Top-K `8`
-
-프리셋은 현재 세션 상태만 바꾼다. Admin의 기본값을 저장하는 기능은 아니다.
-
-### 3.2 RAG Trace와 Citation
-
-Provider는 RAG가 실행된 요청에 compact RAG trace를 남긴다. Renderer는 assistant message metadata의 `rag_trace`를 읽어 citation map을 만든다.
-
-확인 가능한 정보:
-
-- 요청한 Top-K
-- 검색된 문서 수와 context에 포함된 문서 수
-- 누락, clip, compaction 수
-- context chars와 budget
-- 검색/pack/compaction timing
-- included hit의 Wiki path, title, line 정보
-
-검색 품질을 더 자세히 확인하려면 IPC `wiki:search`에 `debug: true`를 사용한다. 이 응답에는 `terms`, `bm25Query`, `trigramQuery`, `bm25Hits`, `trigramHits`, `semanticHits`, `mergedHits`, `timings`가 포함된다.
-
-### 3.3 KB 생성 모드
-
-KB 생성은 상위 몇 개 hit만 붙이는 일반 RAG와 다르게, 선택한 문서 또는 전체 문서를 순서대로 읽어 질의에 대한 근거를 모은 뒤 하나의 Wiki 답변 문서를 만든다.
-
-현재 옵션:
-
-- 대상 레이어: `Raw + Wiki`, `Raw`, `Wiki`
-- 실행 범위: `선택 문서`, `전체 문서`
-- 생성 결과: 단일 Wiki 답변 문서
-
-선택 문서 실행에서는 문서를 하나 이상 선택해야 한다. 전체 문서 실행은 현재 필터의 대상 레이어 전체를 사용한다.
-
-KB 생성 결과는 `data/bulk_query/<jobId>/` 아래에 plan, trace, units, result JSON/Markdown으로 저장된다. 화면에서는 결과 복사, 문서 저장, 이전 실행 다시 열기를 제공한다.
-
-## 4. Knowledge
-
-Knowledge는 LLM Wiki를 관리하는 화면이다. 현재 탭은 `Wiki`와 `Sources`다.
-
-### 4.1 Wiki 탭
-
-Wiki 탭은 active Wiki page와 `index.md`를 조회하고 편집한다.
-
-가능한 작업:
-
-- Wiki page 검색
-- 제목/태그/본문 기준 검색
-- category, source, tag, sort 기준 필터링
-- folder/tree 기반 탐색
-- Wiki folder 추가/이름 변경/삭제
-- Wiki page 추가/수정/삭제
-- Wiki page 이동과 순서 조정
-- Wiki link 확인
-- category와 sort order 조정
-- Markdown 본문 보기/편집
-
-Wiki page는 Workspace RAG의 기본 검색 대상이다. `schema.md`, `log.md` 같은 시스템 문서는 일반 Knowledge 편집 흐름과 분리되어 Admin의 Wiki System 영역에서 관리한다.
-
-### 4.2 Sources 탭
-
-Sources 탭은 raw source를 관리한다. raw source는 Wiki page를 만들기 위한 원본 재료다.
-
-가능한 작업:
-
-- raw source 추가
-- raw source replace
-- raw source 삭제
-- raw source에서 Wiki page 직접 생성
-- LLM을 사용한 raw source materialize
-- source 본문/요약/태그 확인
-
-raw source는 기본 Workspace RAG context에 직접 들어가지 않는다. 채팅 RAG worker는 `includeRaw: false`로 검색하므로, 원본은 Wiki page로 정리한 뒤 사용하는 흐름이 기본이다.
-
-### 4.3 Markdown 가져오기
-
-Knowledge 상단의 `Markdown 가져오기`는 로컬 폴더의 Markdown 파일을 Wiki page로 가져온다.
-
-설정:
-
-- Markdown 폴더
-- Wiki 위치: 선택한 폴더명 사용 또는 직접 지정
-- 대상 Wiki path
-- 충돌 처리: 기존 문서 유지, 기존 Wiki 덮어쓰기, 새 이름으로 가져오기
-
-가져오기 job은 `wiki_import`로 표시되며 Admin diagnostics와 Knowledge 상태 영역에서 진행률을 확인할 수 있다. 가져오기 중 Markdown 링크는 Wiki path 기준으로 rewrite되고, 완료 후 `index.md`가 재생성된다. Semantic embedding이 설정되어 있으면 vector sync도 예약된다.
-
-## 5. 검색과 Retrieval
-
-현재 Workspace RAG 검색은 단순한 fallback 체인이 아니라 아래 세 축을 병합한다.
-
-1. 주요 키워드 추출
-2. SQLite FTS5 BM25 검색
-3. 특수문자 보강용 trigram 검색
-4. 선택적 embedding vector 검색
-
-### 5.1 키워드 추출
-
-입력 query에서 다음 단서를 추출한다.
-
-- 따옴표/백틱으로 감싼 phrase
-- STIX 형태 ID: `attack-pattern--...`
-- UUID
-- MITRE ATT&CK ID: `T1548`, `T1548.002`
-- CVE ID
-- 특수문자가 포함된 token
-- 일반 영문/숫자/한글 단어
-
-불필요한 stop word는 제거하고, 중복은 대소문자 무시 기준으로 제거한다. 기본 최대 term 수는 `16`이다.
-
-### 5.2 BM25 FTS
-
-`wiki_docs_fts`는 다음 컬럼을 색인한다.
-
-- `title`
-- `summary`
-- `body_text`
-- `body_markdown`
-- `tags_text`
-
-중요한 점은 `body_markdown`도 BM25 검색 대상이라는 점이다. Markdown 원문 안에 있는 STIX ID, 링크, 코드성 식별자, 특수문자 포함 문자열을 plain text 변환 과정에서 잃지 않기 위한 목적이다.
-
-FTS tokenizer는 `unicode61`이며 아래 문자를 token character로 보존한다.
+예:
 
 ```text
-_-.:/@#%+~$
+http://127.0.0.1:11434
+https://openwebui.example.com
 ```
 
-### 5.3 Trigram 보조 검색
+앱은 OpenAI-compatible chat completions endpoint 후보를 내부적으로 구성합니다.
 
-`wiki_docs_trigram_fts`는 `body_markdown`만 trigram tokenizer로 별도 색인한다.
+### 2. Token 저장
 
-이 보조 인덱스는 `unicode61 tokenchars` 목록에 넣기 어려운 특수문자 조합까지 원문 기반으로 찾기 위한 장치다. BM25 검색을 대체하지 않고, 특수문자가 포함된 term이 있을 때 추가 후보를 보강한다.
+Bearer token이 필요한 서버라면 `토큰` 영역에서 Secret을 입력하고 저장합니다.
 
-### 5.4 Vector 검색
+중요한 점:
 
-semantic search가 켜져 있고 embedding provider가 설정되어 있으면 vector 검색도 함께 실행된다. vector 검색은 키워드로 줄인 query가 아니라 사용자가 입력한 원문 query를 그대로 사용한다.
+- token은 `app-config.json`에 저장되지 않습니다.
+- token은 로컬 secret file로 암호화 저장됩니다.
+- token은 Git에 커밋하면 안 됩니다.
 
-현재 vector store는 Wiki 문서 단위로 관리되고, vector sync는 Wiki write 이후 pending 상태에서 동기화된다. 기본값은 disabled이며, 현재 구현 backend는 OpenAI-compatible embeddings API다. LanceDB를 사용할 수 없거나 embedding/vector 검색이 실패해도 BM25/trigram 검색은 계속 동작한다.
+### 3. 모델 동기화
 
-### 5.5 병합과 Context 조립
+`모델 동기화`를 누르면 업스트림 모델 목록을 가져옵니다. 모델을 선택한 뒤 `설정 저장`을 누르면 기본 모델로 저장됩니다.
 
-BM25, trigram, semantic hit은 문서 ID 기준으로 병합된다.
+### 4. 기본 RAG 설정
 
-- Wiki layer에는 점수 보너스가 붙는다.
-- hit source는 `bm25`, `trigram`, `semantic` 형태로 누적된다.
-- 최종 정렬은 병합 점수 기준이다.
-- `contextAssembler`가 source diversity, final context chunk count, reverse packing, 글자 수 예산을 적용한다.
-- `ragWorker`가 모델 context window와 output reserve를 추정해 adaptive context budget을 계산한다.
-- context compaction은 기본 on이며, LLM compaction은 기본 off다.
+Admin의 기본 RAG 값은 외부 Provider 요청과 기본 정책에 가까운 값입니다. Workspace 대화 화면은 현재 Wiki RAG를 기본으로 켠 상태로 동작합니다.
 
-현재 검색 전에 별도 exact SQL 검색을 먼저 실행하지 않는다.
+주요 값:
 
-## 6. Admin
-
-Admin은 연결값과 기본 정책을 저장한다. Workspace에서 바꾸는 세션 값과 Admin 기본값은 다르다.
-
-주요 설정:
-
-- 업스트림 Base URL
-- 업스트림 token
-- 기본 모델
-- 기본 RAG on/off. Workspace 채팅은 현재 RAG on으로 고정되며 이 값은 외부 Provider 요청의 기본 정책에 가깝다.
-- Wiki Top-K 기본값
-- Semantic embedding provider/model/dimensions/base URL
-- Vector 재색인과 vector sync 대기열 재시도
+- Wiki Top-K
 - 총 context budget
 - Wiki context budget
 - final context chunk count
 - reverse packing
 - source diversity cap
-- 지식 분석 설정
-- logging level과 rotate 정책
 
-Token은 `app-config.json`에 저장되지 않고 secret file로 저장된다. Base URL 저장과 token 저장은 별도 액션이다.
+### 5. Semantic Vector
 
-Semantic embedding은 기본 disabled다. 사용할 때는 Admin의 Semantic Vector 영역에서 `wiki.semanticSearchEnabled`, `wiki.embeddingProvider`, `wiki.embeddingModel`, `wiki.embeddingDimensions`, `wiki.embeddingBaseUrl`, `wiki.embeddingTokenEnv`를 저장한 뒤 vector rebuild를 실행한다.
+Semantic embedding은 기본 disabled다.
 
-### 6.1 Wiki System
+사용하려면 다음을 설정합니다.
 
-Admin의 Wiki System 영역에서는 다음 시스템 문서를 관리한다.
+1. `Semantic search` 체크
+2. Provider를 `openai_compatible`로 선택
+3. embedding model 입력
+4. dimensions 입력
+5. embedding Base URL 입력
+6. token env 입력
+7. 설정 저장
+8. `Vector 재색인` 실행
 
-- `schema.md`: Wiki 작성 규칙
+embedding 호출은 내부 검색 색인을 위한 것입니다. 이 앱이 외부 `/v1/embeddings` endpoint를 제공한다는 뜻은 아닙니다.
+
+### 6. Local Rerank
+
+Local rerank는 BM25/trigram/semantic으로 모은 후보를 로컬 CPU 모델로 다시 정렬하는 기능입니다.
+
+기본값은 꺼져 있습니다. 켜려면 `Semantic Vector` 영역의 `Local rerank`를 체크합니다.
+
+추천 시작값:
+
+- Model: `woxpas-ai/bge-reranker-v2-m3-onnx`
+- Candidates: `24`
+- Batch: `8`
+- Max tokens: `512`
+- Timeout: `20000`
+- Weight: `0.8`
+- Dtype: `q8`
+
+처음 켜면 모델 파일을 내려받을 수 있습니다. 완전 오프라인 환경에서는 미리 모델 캐시를 준비하고 `Remote model download`를 끄세요.
+
+실제 기본 모델 다운로드와 추론을 확인하려면 다음 명령을 사용합니다.
+
+```bash
+npm run smoke:wiki-reranker-real
+```
+
+첫 실행은 q8 ONNX 모델을 내려받기 때문에 시간이 걸리고 네트워크가 필요합니다. 이후에는 같은 캐시에서 원격 다운로드를 끈 상태로도 실행되는지 함께 확인합니다.
+
+오프라인 배포판에 모델을 포함하려면 `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/`에 모델 파일을 준비한 뒤 패키징합니다. 앱은 패키지의 `resources/models/transformers`와 `LOCAL_RAG_TRANSFORMERS_MODEL_PATH`를 로컬 모델 위치로 인식합니다. 모델 파일은 약 560MB이므로 일반 배포판에는 포함하지 않는 것을 기본 정책으로 둡니다.
+
+라이선스는 배포 전에 꼭 확인하세요. ONNX export repo는 MIT로 표시되어 있고, 원본 BAAI 모델은 Apache-2.0로 표시되어 있습니다. 둘 다 재배포가 가능한 permissive 라이선스이지만, 배포물에는 [resources/THIRD_PARTY_MODELS.md](./resources/THIRD_PARTY_MODELS.md)의 출처와 고지 내용, [resources/licenses/MIT.txt](./resources/licenses/MIT.txt), [resources/licenses/Apache-2.0.txt](./resources/licenses/Apache-2.0.txt)를 함께 포함하는 것이 안전합니다.
+
+### 7. Wiki System
+
+Admin의 Wiki System 영역에서는 시스템 문서를 다룹니다.
+
+- `schema.md`: Wiki 문서 작성 규칙
 - `log.md`: Wiki 변경/질의/승인 이벤트 로그
 
-`schema.md`는 편집 가능하고, `log.md`는 조회 중심이다.
+`schema.md`는 편집할 수 있고, `log.md`는 조회 중심으로 사용합니다.
 
-### 6.2 Diagnostics
+## Knowledge에 자료 넣기
 
-작업과 진단 기능은 Admin 화면에 통합되어 있다.
+Knowledge는 자료를 정리하는 화면입니다.
 
-제공 기능:
+### Wiki 탭
 
-- job 목록 조회
-- active/failed/completed 필터
-- job ID 기반 취소
-- history snapshot 조회
-- runtime status 조회
-- jobs/config raw diagnostics 확인
+Wiki 탭은 승인된 Wiki page를 관리합니다.
 
-Job 상태는 메모리 기반으로 관리된다. 앱을 재시작하면 진행 중/최근 job 목록은 초기화될 수 있다. KB 생성 결과처럼 별도 파일로 저장되는 산출물은 `data/bulk_query/` 아래에 남는다.
+할 수 있는 일:
 
-## 7. Local Provider와 REST API
+- Wiki page 검색
+- Wiki page 생성
+- Wiki page 수정
+- Wiki page 삭제
+- folder 생성/이름 변경/삭제
+- page 이동과 정렬
+- tag/category/source 관리
+- Wiki link 확인
 
-Provider의 OpenAI 호환 엔드포인트:
+Workspace RAG는 기본적으로 이 Wiki page들을 검색합니다.
 
-- `GET /v1/models`
-- `POST /v1/chat/completions`
+### Sources 탭
 
-두 엔드포인트는 `Authorization: Bearer <providerKey>`가 필요하다.
+Sources 탭은 raw source를 관리합니다.
 
-로컬 전용 Wiki REST API:
+raw source는 원본 자료입니다. 아직 검토된 답변 근거가 아니므로 기본 Workspace RAG에는 직접 들어가지 않습니다.
 
-- `POST /v1/wiki/docs`
-- `POST /v1/wiki/query`
+할 수 있는 일:
 
-Wiki REST API는 loopback 요청만 허용하고 Authorization header를 거부한다. payload에도 token, api key, baseUrl, headers, upstream, model 같은 runtime 연결값을 넣을 수 없다.
+- raw source 추가
+- raw source replace
+- raw source 삭제
+- raw source에서 Wiki page 직접 만들기
+- LLM materialize로 Wiki 초안 만들기
 
-`/v1/wiki/docs`는 `wiki/*.md` 경로의 문서를 `create`, `update`, `upsert`, `skip` 모드로 쓴다. `/v1/wiki/query`는 현재 앱 설정의 모델과 RAG를 사용해 Wiki 질문 답변과 citation을 반환한다.
+### Markdown 폴더 가져오기
 
-## 8. 보안과 제한
+Markdown 자료가 폴더로 있다면 가져오기를 사용할 수 있습니다.
 
-Electron BrowserWindow는 다음 보안 기본값을 유지한다.
+설정할 것:
 
-- `contextIsolation: true`
-- `nodeIntegration: false`
-- `sandbox: true`
-- `webSecurity: true`
+- 가져올 폴더
+- 대상 Wiki path
+- 충돌 정책
 
-추가로 새 창 열기와 임의 navigation을 제한하고, 허용된 외부 origin만 브라우저로 열 수 있다.
+충돌 정책:
 
-현재 제한:
+- 기존 문서 유지
+- 기존 Wiki 덮어쓰기
+- 새 이름으로 가져오기
 
-- Provider는 OpenAI-compatible chat/models 일부만 제공한다.
-- OpenAI Responses API, Files API, Embeddings API는 제공하지 않는다.
-- `n > 1` chat completion은 지원하지 않는다.
-- Workspace RAG는 Wiki KB만 사용한다.
-- raw source는 기본 채팅 RAG에 직접 주입되지 않는다.
-- Workspace 채팅 UI는 Provider-level agentic mode를 자동으로 켜지 않는다.
-- Job queue는 영구 큐가 아니다.
+가져오기가 끝나면 Wiki index가 재생성되고, semantic vector가 설정되어 있다면 vector sync가 예약됩니다.
 
-## 9. 검증 명령
+## Workspace에서 질문하기
 
-전체 검증:
+Workspace의 `대화` 모드는 Wiki RAG 채팅입니다.
+
+### 1. 모델 고르기
+
+상단 모델 선택에서 현재 세션에 사용할 모델을 고릅니다. 모델 목록은 Admin에서 가져온 catalog를 기반으로 합니다.
+
+### 2. 프리셋 고르기
+
+프리셋은 Wiki Top-K를 빠르게 바꿉니다.
+
+- `Balanced`: 일반적인 질문
+- `Deep Wiki`: 근거를 넓게 찾기
+- `Fast`: 빠르게 답변 받기
+
+### 3. 질문 보내기
+
+질문을 입력하고 전송합니다. 앱은 다음 순서로 동작합니다.
+
+1. Wiki에서 관련 문서를 찾습니다.
+2. context budget에 맞게 근거를 조립합니다.
+3. citation ID를 붙입니다.
+4. 업스트림 모델에 보냅니다.
+5. 답변을 렌더링합니다.
+6. trace와 citation metadata를 저장합니다.
+
+### 4. Citation 확인하기
+
+답변에 `[D1]`, `[D2]` 같은 표시가 있으면 해당 근거 문서를 열 수 있습니다. 답변이 이상할 때는 citation이 가리키는 문서를 먼저 확인하세요.
+
+### 5. 응답 중단하기
+
+응답 중에는 전송 버튼이 중단 역할을 합니다. 중단하면 Provider에 abort 요청이 전달됩니다.
+
+## KB 답변 문서 만들기
+
+KB 생성 모드는 선택한 문서 또는 전체 문서를 더 넓게 읽어 하나의 답변 문서를 만드는 기능입니다.
+
+추천 사용 상황:
+
+- 여러 문서를 바탕으로 정리된 보고서가 필요할 때
+- 한 번의 채팅 답변보다 긴 결과가 필요할 때
+- raw source와 Wiki를 함께 훑어야 할 때
+
+사용 순서:
+
+1. Workspace에서 `KB 생성` 모드로 전환합니다.
+2. 대상 레이어를 고릅니다.
+3. 문서를 선택하거나 전체 범위를 선택합니다.
+4. 질의를 입력합니다.
+5. 실행합니다.
+6. 결과 Markdown을 검토합니다.
+7. 필요하면 Wiki 답변 문서로 저장합니다.
+
+결과 파일은 다음 위치에 저장됩니다.
+
+```text
+data/bulk_query/<jobId>/
+```
+
+주요 파일:
+
+- `plan.json`
+- `trace.jsonl`
+- `units.jsonl`
+- `result.json`
+- `result.md`
+
+## 검색이 동작하는 방식
+
+앱은 질문을 받으면 여러 검색 신호를 조합합니다.
+
+### 1. 키워드 추출
+
+질문에서 다음을 뽑습니다.
+
+- 따옴표로 감싼 phrase
+- UUID
+- CVE
+- MITRE ATT&CK ID
+- STIX-like ID
+- 특수문자 포함 token
+- 한글/영문/숫자 단어
+
+### 2. BM25
+
+SQLite FTS5로 Wiki 문서를 검색합니다. `title`, `summary`, `body_text`, `body_markdown`, `tags_text`를 모두 봅니다.
+
+### 3. Trigram
+
+특수문자가 섞인 문자열은 일반 tokenizer가 놓칠 수 있습니다. 그래서 `body_markdown`을 trigram으로도 검색합니다.
+
+### 4. Semantic Vector
+
+설정되어 있으면 embedding vector 검색을 추가합니다. 꺼져 있거나 실패해도 BM25/trigram은 계속 동작합니다.
+
+### 5. Graph Expansion
+
+연결된 Wiki link, backlink, shared evidence, tag 기반으로 가까운 문서를 조금 더 확장할 수 있습니다.
+
+### 6. Local Rerank
+
+켜져 있으면 상위 후보를 로컬 cross-encoder 모델로 다시 정렬합니다.
+
+### 7. Context 조립
+
+마지막으로 context budget, source diversity, final context chunk count를 적용해 모델에게 전달할 근거를 만듭니다.
+
+## Semantic Vector와 Local Rerank
+
+이 두 기능은 검색 품질을 높일 수 있지만, 설정이 필요하고 비용도 있습니다.
+
+### Semantic Vector를 켜면 좋은 경우
+
+- 문서 표현과 질문 표현이 다를 때
+- 정확한 단어는 다르지만 의미가 가까운 문서를 찾고 싶을 때
+- BM25만으로 recall이 부족할 때
+
+주의:
+
+- embedding backend가 필요합니다.
+- vector rebuild가 필요합니다.
+- embedding model/dimensions가 바뀌면 재색인이 필요합니다.
+
+### Local Rerank를 켜면 좋은 경우
+
+- 검색 후보는 잘 잡히지만 순서가 아쉬울 때
+- title/tag/path boost보다 실제 query-document 관련성을 더 보고 싶을 때
+- Top-K가 넓고 최종 순서가 중요한 질문일 때
+
+주의:
+
+- CPU 추론이므로 후보 수가 많으면 느려질 수 있습니다.
+- 첫 실행 시 모델 다운로드가 필요할 수 있습니다.
+- 실패하면 기존 search score로 fallback합니다.
+
+## 로컬 Provider 사용하기
+
+외부 도구에서 이 앱의 Provider를 사용할 수 있습니다.
+
+기본 주소:
+
+```text
+http://127.0.0.1:17373
+```
+
+### 모델 목록
+
+```bash
+curl http://127.0.0.1:17373/v1/models \
+  -H "Authorization: Bearer <providerKey>"
+```
+
+### Chat completions
+
+```bash
+curl http://127.0.0.1:17373/v1/chat/completions \
+  -H "Authorization: Bearer <providerKey>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "local-mvp-model",
+    "messages": [
+      { "role": "user", "content": "Wiki 내용을 바탕으로 요약해줘" }
+    ],
+    "stream": false,
+    "metadata": {
+      "rag": { "enabled": true, "doc_top_k": 20 }
+    }
+  }'
+```
+
+### Agentic mode
+
+외부 클라이언트는 metadata로 agentic mode를 켤 수 있습니다.
+
+```json
+{
+  "metadata": {
+    "agentic": { "enabled": true },
+    "rag": { "enabled": true, "doc_top_k": 20 }
+  }
+}
+```
+
+agentic 도구는 읽기 전용입니다. 파일을 수정하거나 shell을 실행하지 않습니다.
+
+## Diagnostics 보기
+
+Admin diagnostics에서는 앱 상태를 점검할 수 있습니다.
+
+확인 가능한 것:
+
+- active/failed/completed job
+- job progress
+- job 취소
+- history snapshot
+- runtime status
+- raw config diagnostics
+- raw job diagnostics
+
+Job queue는 메모리 기반입니다. 앱을 재시작하면 job 목록은 초기화될 수 있습니다. 다만 KB 생성 결과처럼 파일로 저장되는 산출물은 남습니다.
+
+## 검증 명령
+
+문제가 있을 때는 먼저 관련 smoke를 실행해 보세요.
+
+전체:
 
 ```bash
 npm run smoke:all
 ```
 
-검색과 Wiki 흐름을 따로 확인할 때:
+설정:
 
 ```bash
-npm run smoke:wiki-store
+npm run smoke:config
+```
+
+Wiki 검색:
+
+```bash
 npm run smoke:wiki-query
-npm run smoke:wiki-rag-worker
-npm run smoke:wiki-vector-sync
-npm run smoke:wiki-import-folder
-npm run smoke:wiki-rest-api
-npm run smoke:knowledge-wiki-ui
 ```
 
-IPC와 Provider 계약을 확인할 때:
+Semantic vector:
 
 ```bash
-npm run smoke:ipc-contract
-npm run smoke:provider:validate
+npm run smoke:wiki-vector-sync
 ```
 
-문서만 고친 경우에도, 검색 동작을 설명하는 문서를 바꿨다면 최소한 Wiki 관련 smoke를 같이 보는 것이 안전하다.
+Local rerank 실제 모델:
+
+```bash
+npm run smoke:wiki-reranker-real
+```
+
+Agentic 도구:
+
+```bash
+npm run smoke:agentic-tool-validation
+```
+
+RAG 평가:
+
+```bash
+npm run smoke:rag-eval-suite
+```
+
+문서와 Admin 진단:
+
+```bash
+npm run smoke:admin-diagnostics-ui
+```
+
+## 문제 해결
+
+### 업스트림 모델 목록이 안 보여요
+
+Base URL이 맞는지 확인하세요. 서버가 OpenAI-compatible `/models` 계열 endpoint를 제공해야 합니다. token이 필요한 서버라면 token 저장 상태도 확인하세요.
+
+### 답변이 mock처럼 보여요
+
+업스트림 Base URL이나 token이 비어 있거나, 업스트림 호출이 실패했을 수 있습니다. Admin의 runtime status와 로그를 확인하세요.
+
+### 검색 결과가 부족해요
+
+먼저 Wiki 문서가 active인지 확인하세요. 그다음 Wiki Top-K를 늘리거나 Semantic Vector를 켜고 vector rebuild를 실행해 보세요.
+
+### 특수문자가 포함된 ID가 검색되지 않아요
+
+`npm run smoke:wiki-query`를 실행해 FTS/trigram 색인이 정상인지 확인하세요. 문서 본문이 `body_markdown`에 들어가 있는지도 확인하면 좋습니다.
+
+### Semantic Vector가 동작하지 않아요
+
+다음을 확인하세요.
+
+- Semantic search 체크 여부
+- Provider가 `openai_compatible`인지
+- embedding model 입력 여부
+- dimensions 입력 여부
+- Base URL 입력 여부
+- token env가 실제 환경 변수와 맞는지
+- vector rebuild 실행 여부
+
+### Local Rerank가 너무 느려요
+
+후보 수와 입력 길이를 줄여보세요.
+
+- `Rerank candidates` 낮추기
+- `Rerank max tokens` 낮추기
+- `Rerank dtype`를 `q8`로 설정
+- 필요 없을 때는 Local rerank 끄기
+
+### raw source가 답변 근거로 안 쓰여요
+
+정상입니다. raw source는 미승인 원본 레이어입니다. 기본 Workspace RAG는 approved Wiki page만 검색합니다. raw source를 먼저 Wiki page로 정리한 뒤 질문하세요.
+
+### `README.md` 또는 문서 smoke가 실패해요
+
+문서 smoke는 README, manual, PRD에 현재 제품 구조가 설명되어 있는지 확인합니다. 문서 파일이 삭제되었거나 필수 문구가 사라졌을 수 있습니다.
+
+### 네이티브 모듈 버전 오류가 나요
+
+Electron과 Node의 ABI가 맞지 않을 때 생길 수 있습니다.
+
+```bash
+npm run rebuild:native
+```
+
+### 로그는 어디에 있나요?
+
+일반 로그:
+
+```text
+data/logs/app.log
+```
+
+부팅 중 오류:
+
+```text
+data/logs/bootstrap-error.log
+```
+
+개발 실행에서는 Electron 실행 파일 옆의 `data/` 아래를 확인해야 할 수 있습니다.
+
+## 작은 팁
+
+- 처음에는 BM25/trigram 기본 검색만으로 시작하세요.
+- 검색 recall이 부족할 때 Semantic Vector를 켜세요.
+- 검색 순서가 아쉬울 때 Local Rerank를 켜세요.
+- raw source는 바로 답변에 쓰기보다 Wiki page로 정리하세요.
+- 문서를 많이 넣은 뒤에는 smoke와 RAG eval을 같이 돌려보면 변화가 더 잘 보입니다.

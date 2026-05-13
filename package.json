@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -40,6 +40,7 @@
     "smoke:agentic-rag": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-rag.js",
     "smoke:rag-llm-qa": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-llm-qa.js",
     "smoke:rag-chat-40-docs": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs.js",
+    "smoke:rag-eval-suite": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-eval-suite.js",
     "smoke:rag-chat-40-docs:real": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs-real-llm.js",
     "smoke:rag-chat-40-docs:real-natural": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs-real-llm-natural.js",
     "smoke:agentic-cancel": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-cancel.js",
@@ -61,6 +62,7 @@
     "smoke:wiki-materialize": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-materialize.js",
     "smoke:wiki-management": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-management.js",
     "smoke:wiki-query": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-query.js",
+    "smoke:wiki-reranker-real": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-reranker-real.js",
     "smoke:wiki-rag-worker": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-rag-worker.js",
     "smoke:wiki-vector-sync": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-sync.js",
     "smoke:wiki-export": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-export.js",
@@ -79,6 +81,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
     "@lancedb/lancedb": "^0.26.2",
     "apache-arrow": "18.1.0",
     "better-sqlite3": "^11.8.1",
@@ -108,7 +111,17 @@
     "asarUnpack": [
       "node_modules/**/*.node",
       "node_modules/better-sqlite3/**",
+      "node_modules/onnxruntime-node/bin/**",
       "node_modules/@lancedb/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources",
+        "to": ".",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "beforeBuild": "build/scripts/electron-before-build.js",
     "afterPack": "build/scripts/electron-after-pack.js",
