@@ -62,6 +62,16 @@ function asString(input, key, defaultValue = '', maxLen = 4096) {
   return value;
 }
 
+function streamDeltaParts(parsed) {
+  const delta = parsed?.choices?.[0]?.delta;
+  const content = typeof delta?.content === 'string' ? delta.content : '';
+  const reasoning = typeof delta?.reasoning_content === 'string' ? delta.reasoning_content : '';
+  return {
+    content: reasoning && content === reasoning ? '' : content,
+    reasoning
+  };
+}
+
 function asPositiveInt(input, key, defaultValue, maxValue = 10000) {
   const obj = asObject(input);
   const raw = obj[key];
@@ -581,9 +591,12 @@ function registerIpc({
               if (agentic && streamRequestId) {
                 event.sender.send('provider:chat-stream', { streamRequestId, agentic });
               }
-              const delta = parsed?.choices?.[0]?.delta?.content;
-              if (typeof delta === 'string' && delta) {
-                event.sender.send('provider:chat-stream', { streamRequestId, delta });
+              const deltaParts = streamDeltaParts(parsed);
+              if (deltaParts.reasoning) {
+                event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
+              }
+              if (deltaParts.content) {
+                event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
               }
             } catch {
               event.sender.send('provider:chat-stream', {
@@ -613,9 +626,12 @@ function registerIpc({
             if (agentic && streamRequestId) {
               event.sender.send('provider:chat-stream', { streamRequestId, agentic });
             }
-            const delta = parsed?.choices?.[0]?.delta?.content;
-            if (typeof delta === 'string' && delta) {
-              event.sender.send('provider:chat-stream', { streamRequestId, delta });
+            const deltaParts = streamDeltaParts(parsed);
+            if (deltaParts.reasoning) {
+              event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
+            }
+            if (deltaParts.content) {
+              event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
             }
           } catch {
             event.sender.send('provider:chat-stream', {

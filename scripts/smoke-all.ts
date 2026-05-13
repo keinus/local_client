@@ -28,6 +28,7 @@ const suites = [
   electronScript('smoke-agentic-rag'),
   electronScript('smoke-rag-llm-qa'),
   electronScript('smoke-rag-chat-40-docs'),
+  electronScript('smoke-rag-upstream-error-fallback'),
   electronScript('smoke-agentic-cancel'),
   electronScript('smoke-agentic-long-form'),
   electronScript('smoke-agentic-tool-validation'),

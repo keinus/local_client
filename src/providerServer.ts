@@ -3,6 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { buildContextMessage, buildContextPackage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
+const { compactHitsForContext } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
@@ -75,9 +76,21 @@ function requestPathname(url) {
   }
 }
 
-function extractAssistantTextFromCompletionPayload(payload) {
-  const content = payload?.choices?.[0]?.message?.content;
-  return extractTextContent(content).trim();
+function extractAssistantPartsFromCompletionPayload(payload, options: any = {}) {
+  const message = payload?.choices?.[0]?.message || {};
+  const normalize = (value) => {
+    const text = extractTextContent(value);
+    return options.preserveWhitespace ? text : text.trim();
+  };
+  return {
+    content: normalize(message.content),
+    reasoning: normalize(message.reasoning_content)
+  };
+}
+
+function extractAssistantTextFromCompletionPayload(payload, options: any = {}) {
+  const parts = extractAssistantPartsFromCompletionPayload(payload, options);
+  return parts.content || parts.reasoning;
 }
 
 function resolveKbSelection(reqHeaders, metadata, defaults) {
@@ -162,7 +175,10 @@ function summarizeRagTrace(trace: any = {}) {
     `ctx_fit=${Boolean(trace.context_window_fit)}`,
     `compact_attempted=${Boolean(trace.compaction_attempted)}`,
     `compact_strategy=${compactLogField(trace.compaction_strategy || '', 32)}`,
-    `compact_target=${Number(trace.compaction_target_chars || 0)}`
+    `compact_target=${Number(trace.compaction_target_chars || 0)}`,
+    `err_fallback=${Boolean(trace.rag_error_fallback_attempted)}`,
+    `err_strategy=${compactLogField(trace.rag_error_fallback_strategy || '', 32)}`,
+    `err_ok=${trace.rag_error_fallback_success === true}`
   ].join(' ');
 }
 
@@ -197,6 +213,21 @@ function compactRagTraceForHeader(trace: any = {}) {
     compaction_target_chars: Number(trace.compaction_target_chars || 0),
     compaction_candidate_count: Number(trace.compaction_candidate_count || 0),
     compaction_reduced_included_count: Boolean(trace.compaction_reduced_included_count),
+    rag_error_fallback_attempted: Boolean(trace.rag_error_fallback_attempted),
+    rag_error_fallback_reason: String(trace.rag_error_fallback_reason || ''),
+    rag_error_fallback_status: Number(trace.rag_error_fallback_status || 0),
+    rag_error_fallback_strategy: String(trace.rag_error_fallback_strategy || ''),
+    rag_error_fallback_success: trace.rag_error_fallback_success === true,
+    rag_error_fallback_status_after_retry: Number(trace.rag_error_fallback_status_after_retry || 0),
+    rag_error_fallback_included_count: Number(trace.rag_error_fallback_included_count || 0),
+    rag_error_fallback_context_chars: Number(trace.rag_error_fallback_context_chars || 0),
+    rag_error_fallback_long_context: trace.rag_error_fallback_long_context && typeof trace.rag_error_fallback_long_context === 'object'
+      ? {
+          group_count: Number(trace.rag_error_fallback_long_context.groupCount || trace.rag_error_fallback_long_context.group_count || 0),
+          group_size: Number(trace.rag_error_fallback_long_context.groupSize || trace.rag_error_fallback_long_context.group_size || 0),
+          partial_count: Number(trace.rag_error_fallback_long_context.partialCount || trace.rag_error_fallback_long_context.partial_count || 0)
+        }
+      : null,
     included_hits: Array.isArray(trace.included_hits)
       ? trace.included_hits.slice(0, 20).map((row) => ({
           citation_id: String(row?.citation_id || ''),
@@ -781,6 +812,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
   let doneSeen = false;
   let carry = '';
   let assistantText = '';
+  let reasoningText = '';
   let finishReason = '';
   let sentinelFound = false;
 
@@ -799,7 +831,10 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     const choices = Array.isArray(sourcePayload?.choices) ? [...sourcePayload.choices] : null;
     if (choices?.length) {
       const choice = choices[0] && typeof choices[0] === 'object' ? { ...choices[0] } : {};
-      choice.delta = { content };
+      const sourceDelta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
+      choice.delta = typeof sourceDelta.reasoning_content === 'string'
+        ? { content, reasoning_content: content }
+        : { content };
       choice.finish_reason = null;
       choices[0] = choice;
       writePayload({ ...(sourcePayload || {}), choices });
@@ -816,6 +851,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
   const writeNonContentDelta = (payload, choice, delta) => {
     const rest = { ...(delta || {}) };
     delete rest.content;
+    delete rest.reasoning_content;
     if (!Object.keys(rest).length) return;
     const choices = Array.isArray(payload?.choices) ? [...payload.choices] : [];
     choices[0] = { ...(choice || {}), delta: rest, finish_reason: null };
@@ -858,15 +894,21 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     }
     const choice = parsed?.choices?.[0] || {};
     const delta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
-    const deltaText = delta.content;
+    const contentDelta = typeof delta.content === 'string' ? delta.content : '';
+    const reasoningDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '';
+    const deltaText = visibleDeltaText(delta);
     const reason = String(choice.finish_reason || choice.finishReason || '').trim();
     if (reason) finishReason = reason;
 
     if (!continuationSentinel) {
-      if (typeof deltaText === 'string') {
-        assistantText += deltaText;
-      }
+      if (contentDelta) assistantText += contentDelta;
+      if (reasoningDelta) reasoningText += reasoningDelta;
+      if (!contentDelta && reasoningDelta) assistantText += reasoningDelta;
       if (suppressLengthFinish && isLengthFinishReason(reason) && !deltaText) return;
+      if (typeof deltaText === 'string' && typeof delta.content !== 'string') {
+        writePayload(normalizeVisibleDeltaPayload(parsed, choice, delta, deltaText));
+        return;
+      }
       writeRaw(`${frame}\n\n`);
       return;
     }
@@ -875,7 +917,8 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
       writeNonContentDelta(parsed, choice, delta);
       const filtered = sentinelFilter.push(deltaText);
       sentinelFound = sentinelFound || filtered.found;
-      writeContent(filtered.text, parsed);
+      if (reasoningDelta && filtered.text) reasoningText += filtered.text;
+      writeContent(filtered.text, normalizeVisibleDeltaPayload(parsed, choice, delta, deltaText));
     } else {
       flushSentinelFilter(parsed);
     }
@@ -918,7 +961,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     onStreamEvent('stream_truncated');
   }
   if (options.end !== false) res.end();
-  return { doneSeen, assistantText, finishReason, sentinelFound };
+  return { doneSeen, assistantText, reasoningText, finishReason, sentinelFound };
 }
 
 async function writeMockStream(res, model, answer, onStreamEvent) {
@@ -944,6 +987,25 @@ async function writeMockStream(res, model, answer, onStreamEvent) {
   }
   res.write('data: [DONE]\n\n');
   res.end();
+}
+
+function visibleDeltaText(delta) {
+  if (typeof delta?.content === 'string') return delta.content;
+  if (typeof delta?.reasoning_content === 'string') return delta.reasoning_content;
+  return undefined;
+}
+
+function normalizeVisibleDeltaPayload(payload, choice, delta, content) {
+  const choices = Array.isArray(payload?.choices) ? [...payload.choices] : [];
+  const nextChoice = choice && typeof choice === 'object' ? { ...choice } : {};
+  const nextDelta = delta && typeof delta === 'object' ? { ...delta } : {};
+  nextDelta.content = String(content || '');
+  nextChoice.delta = nextDelta;
+  choices[0] = nextChoice;
+  return {
+    ...(payload || {}),
+    choices
+  };
 }
 
 async function forwardNonStream(upstreamResp, res) {
@@ -1048,6 +1110,7 @@ async function completeNonStreamWithContinuation({
   const baseMessages = withContinuationProtocolMessages(upstreamBody?.messages, continuationSpec);
   let requestBody = { ...upstreamBody, stream: false, messages: baseMessages };
   let accumulated = '';
+  let accumulatedReasoning = '';
   let lastPayload = null;
   let continuationCount = 0;
   let emptyRetryCount = 0;
@@ -1062,7 +1125,9 @@ async function completeNonStreamWithContinuation({
     });
     if (!out.resp.ok) return { ok: false, status: out.resp.status, text: out.text, payload: out.payload, continuationCount };
     lastPayload = out.payload || {};
-    const rawChunk = extractTextContent(lastPayload?.choices?.[0]?.message?.content || '');
+    const parts = extractAssistantPartsFromCompletionPayload(lastPayload, { preserveWhitespace: true });
+    const rawChunk = parts.content || parts.reasoning;
+    if (parts.reasoning) accumulatedReasoning += parts.reasoning;
     const strippedChunk = stripContinuationSentinel(rawChunk, sentinel);
     const chunk = strippedChunk.text;
     accumulated += chunk;
@@ -1092,7 +1157,8 @@ async function completeNonStreamWithContinuation({
           needsContinuation ? (isLengthFinishReason(finishReason) ? finishReason || 'length' : 'length') : 'stop'
         ),
         continuationCount,
-        emptyRetryCount
+        emptyRetryCount,
+        reasoningText: accumulatedReasoning
       };
     }
     continuationCount += 1;
@@ -1109,7 +1175,8 @@ async function completeNonStreamWithContinuation({
     status: 200,
     payload: completionPayloadWithText(lastPayload, accumulated, 'length'),
     continuationCount,
-    emptyRetryCount
+    emptyRetryCount,
+    reasoningText: accumulatedReasoning
   };
 }
 
@@ -1284,6 +1351,170 @@ function shouldUseLongContextSynthesis({ isStream, agenticEnabled, docHits, ragT
   if (!opts.enabled) return false;
   const included = Number(ragTrace?.included_count || (Array.isArray(docHits) ? docHits.length : 0));
   return included >= opts.minDocs;
+}
+
+function completedErrorText(completed) {
+  const payloadMessage = String(completed?.payload?.error?.message || completed?.payload?.message || '').trim();
+  return [payloadMessage, String(completed?.text || '')].filter(Boolean).join('\n');
+}
+
+function isRetriableRagUpstreamStatus(status) {
+  return [500, 502, 503, 504].includes(Number(status));
+}
+
+function looksLikeContextCapacityError(completed) {
+  const text = completedErrorText(completed);
+  return /(context length|maximum context|context window|too many tokens|token limit|prompt is too long|input too large|request too large|out of memory|\boom\b)/i.test(text);
+}
+
+function shouldAttemptRagErrorFallback({ completed, preRagEnabled, isStream, agenticEnabled, docHits, ragTrace }) {
+  if (!preRagEnabled || isStream || agenticEnabled) return false;
+  if (ragTrace?.rag_error_fallback_attempted === true) return false;
+  const included = Number(ragTrace?.included_count || (Array.isArray(docHits) ? docHits.length : 0));
+  if (included <= 0) return false;
+  const status = Number(completed?.status || 0);
+  if (isRetriableRagUpstreamStatus(status)) return true;
+  return [400, 413].includes(status) && looksLikeContextCapacityError(completed);
+}
+
+function shouldUseLongContextSynthesisFallback({ docHits, ragTrace, ragConfig, metadata }) {
+  const opts = longContextSynthesisOptions(ragConfig, metadata);
+  if (!opts.enabled) return false;
+  const ragMeta = metadata?.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
+  const fallbackMinDocs = safeInt(
+    ragMeta.error_fallback_long_context_min_docs ?? ragConfig?.errorFallbackLongContextMinDocs,
+    Math.min(opts.minDocs, 8),
+    2,
+    100
+  );
+  const included = Number(ragTrace?.included_count || (Array.isArray(docHits) ? docHits.length : 0));
+  return included >= fallbackMinDocs;
+}
+
+function annotateRagErrorFallback(trace: any = {}, details: any = {}) {
+  const fallbackTrace = details.fallbackTrace && typeof details.fallbackTrace === 'object' ? details.fallbackTrace : {};
+  return {
+    ...trace,
+    rag_error_fallback_attempted: true,
+    rag_error_fallback_reason: String(details.reason || trace.rag_error_fallback_reason || ''),
+    rag_error_fallback_status: Number(details.status || trace.rag_error_fallback_status || 0),
+    rag_error_fallback_strategy: String(details.strategy || trace.rag_error_fallback_strategy || ''),
+    rag_error_fallback_success: details.success === true,
+    rag_error_fallback_status_after_retry: Number(details.retryStatus || trace.rag_error_fallback_status_after_retry || 0),
+    rag_error_fallback_included_count: Number(
+      details.includedCount ?? fallbackTrace.included_count ?? trace.rag_error_fallback_included_count ?? 0
+    ),
+    rag_error_fallback_context_chars: Number(
+      details.contextChars ?? fallbackTrace.context_chars ?? trace.rag_error_fallback_context_chars ?? 0
+    ),
+    rag_error_fallback_long_context: details.longContextSynthesis || trace.rag_error_fallback_long_context || null
+  };
+}
+
+async function completeCompactRagErrorFallback({
+  baseUrl,
+  token,
+  upstreamBody,
+  originalMessages,
+  docHits,
+  ragTrace,
+  ragConfig,
+  budgets,
+  metadata,
+  modelProfile,
+  signal,
+  userText,
+  onAttempt,
+  onContinue,
+  continuationSpec
+}) {
+  const ragMeta = metadata?.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
+  const targetChars = safeInt(
+    ragMeta.error_fallback_compaction_target_chars ?? ragConfig?.errorFallbackCompactionTargetChars,
+    1400,
+    600,
+    4000
+  );
+  const maxDocs = safeInt(
+    ragMeta.error_fallback_compaction_max_docs ?? ragConfig?.errorFallbackCompactionMaxDocs,
+    Math.min(Array.isArray(docHits) ? docHits.length : 0, 16),
+    1,
+    100
+  );
+  const sourceHits = (Array.isArray(docHits) ? docHits : []).slice(0, maxDocs);
+  const compactedHits = await compactHitsForContext(sourceHits, {
+    query: userText,
+    ragConfig: {
+      ...(ragConfig || {}),
+      contextCompactionEnabled: true,
+      contextCompactionUseLlm: false,
+      contextCompactionTargetChars: targetChars,
+      contextCompactionMaxDocs: maxDocs
+    },
+    targetChars,
+    compactAll: true
+  });
+  const docsBudget = Math.max(
+    3000,
+    Math.min(
+      Number(budgets?.contextDocsMaxChars || 52000),
+      (Math.max(1, compactedHits.length) * (targetChars + 120))
+    )
+  );
+  const totalBudget = Math.max(
+    4000,
+    Math.min(
+      Number(budgets?.contextMaxCharsTotal || 64000),
+      docsBudget + 2500
+    )
+  );
+  const fallbackPackage = buildContextPackage({
+    docHits: compactedHits,
+    budgets: {
+      contextMaxCharsTotal: totalBudget,
+      contextDocsMaxChars: docsBudget
+    },
+    ragConfig: {
+      ...(ragConfig || {}),
+      finalContextChunkCount: compactedHits.length,
+      sourceDiversityCap: compactedHits.length,
+      reversePacking: false,
+      contextCompactionEnabled: false
+    },
+    trace: {
+      requested_top_k: Number(ragTrace?.requested_top_k || compactedHits.length),
+      retrieved_count: Number(ragTrace?.retrieved_count || compactedHits.length),
+      search_candidate_limit: Number(ragTrace?.search_candidate_limit || 0),
+      search_candidate_counts: ragTrace?.search_candidate_counts || {}
+    }
+  });
+  const retryBody = {
+    ...upstreamBody,
+    stream: false,
+    messages: injectAfterFirstSystem(originalMessages, fallbackPackage.message)
+  };
+  const completed = await completeNonStreamWithContinuation({
+    baseUrl,
+    token,
+    upstreamBody: retryBody,
+    modelProfile,
+    signal,
+    onAttempt,
+    onContinue,
+    continuationSpec
+  });
+  return {
+    ...completed,
+    fallbackTrace: {
+      ...fallbackPackage.trace,
+      compaction_attempted: true,
+      compaction_strategy: 'upstream_error_compact_retry',
+      balanced_compaction: true,
+      compaction_target_chars: targetChars,
+      compaction_candidate_count: sourceHits.length,
+      compaction_compacted_hit_count: compactedHits.filter((hit) => hit?.context_compacted === true).length
+    }
+  };
 }
 
 function chunkRows(rows, size) {
@@ -2111,6 +2342,10 @@ function startProviderServer(options) {
         metadata
       });
     };
+    const reasoningMetadata = (text) => {
+      const value = String(text || '').trim();
+      return value ? { reasoning_content: value } : {};
+    };
     if (explicitDocKb) {
       onLog(`req_id=${reqId} legacy_kb_metadata_ignored kb_id=${ignoredLegacyKbId || '-'}`);
     }
@@ -2148,7 +2383,7 @@ function startProviderServer(options) {
           )
         : { docHits: [], messages: body.messages };
       const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
-      const ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
+      let ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
       const ragTraceHeader = ragTraceHeaderValue(ragTrace);
       if (preRagEnabled && ragTraceHeader) {
         res.setHeader('X-Rag-Trace', ragTraceHeader);
@@ -2330,6 +2565,7 @@ function startProviderServer(options) {
               source: 'upstream_long_context',
               continuation_count: completed.continuationCount,
               empty_retry_count: completed.emptyRetryCount,
+              ...reasoningMetadata((completed as any).reasoningText),
               rag_trace: ragTrace,
               long_context_synthesis: (completed as any).longContextSynthesis
             });
@@ -2353,6 +2589,7 @@ function startProviderServer(options) {
               source: 'upstream',
               done_seen: streamed.doneSeen,
               continuation_count: streamed.continuationCount,
+              ...reasoningMetadata((streamed as any).reasoningText),
               rag_trace: ragTrace
             });
             return;
@@ -2369,6 +2606,97 @@ function startProviderServer(options) {
             continuationSpec
           });
           if (!completed.ok) {
+            if (
+              shouldAttemptRagErrorFallback({
+                completed,
+                preRagEnabled,
+                isStream,
+                agenticEnabled,
+                docHits,
+                ragTrace
+              })
+            ) {
+              const useLongContextFallback = shouldUseLongContextSynthesisFallback({
+                docHits,
+                ragTrace,
+                ragConfig: live.ragConfig,
+                metadata: body?.metadata
+              });
+              const strategy = useLongContextFallback
+                ? 'long_context_synthesis_on_upstream_error'
+                : 'compact_retry_on_upstream_error';
+              onLog(`req_id=${reqId} rag_upstream_error_fallback_start status=${completed.status} strategy=${strategy}`);
+              ragTrace = annotateRagErrorFallback(ragTrace, {
+                reason: `upstream_${completed.status || 'error'}`,
+                status: completed.status,
+                strategy,
+                success: false
+              });
+              const fallbackCompleted = useLongContextFallback
+                ? await completeLongContextRagSynthesis({
+                    baseUrl: live.upstreamBaseUrl,
+                    token: live.upstreamToken,
+                    body,
+                    docHits,
+                    ragConfig: live.ragConfig,
+                    budgets: live.ragBudgets,
+                    modelProfile,
+                    signal: controller.signal,
+                    userText,
+                    onAttempt,
+                    onContinue,
+                    onLog: (line) => onLog(`req_id=${reqId} fallback_${line}`),
+                    continuationSpec
+                  })
+                : await completeCompactRagErrorFallback({
+                    baseUrl: live.upstreamBaseUrl,
+                    token: live.upstreamToken,
+                    upstreamBody,
+                    originalMessages: body.messages,
+                    docHits,
+                    ragTrace,
+                    ragConfig: live.ragConfig,
+                    budgets: live.ragBudgets,
+                    metadata: body?.metadata,
+                    modelProfile,
+                    signal: controller.signal,
+                    userText,
+                    onAttempt,
+                    onContinue,
+                    continuationSpec
+                  });
+              ragTrace = annotateRagErrorFallback(ragTrace, {
+                reason: `upstream_${completed.status || 'error'}`,
+                status: completed.status,
+                retryStatus: fallbackCompleted.status,
+                strategy,
+                success: fallbackCompleted.ok === true,
+                fallbackTrace: (fallbackCompleted as any).fallbackTrace,
+                longContextSynthesis: (fallbackCompleted as any).longContextSynthesis
+              });
+              const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
+              if (preRagEnabled && updatedTraceHeader) {
+                res.setHeader('X-Rag-Trace', updatedTraceHeader);
+              }
+              if (fallbackCompleted.ok) {
+                onLog(`req_id=${reqId} rag_upstream_error_fallback_success status=${completed.status} strategy=${strategy}`);
+                writeJson(res, fallbackCompleted.status || 200, fallbackCompleted.payload);
+                const assistant = extractAssistantTextFromCompletionPayload(fallbackCompleted.payload);
+                appendCompletedHistoryTurn(assistant, {
+                  streamed: false,
+                  source: useLongContextFallback ? 'upstream_long_context_fallback' : 'upstream_compact_fallback',
+                  continuation_count: fallbackCompleted.continuationCount,
+                  empty_retry_count: fallbackCompleted.emptyRetryCount,
+                  ...reasoningMetadata((fallbackCompleted as any).reasoningText),
+                  rag_trace: ragTrace,
+                  ...(useLongContextFallback ? { long_context_synthesis: (fallbackCompleted as any).longContextSynthesis } : {})
+                });
+                return;
+              }
+              onLog(
+                `req_id=${reqId} rag_upstream_error_fallback_failed status=${completed.status} retry_status=${fallbackCompleted.status || 0} strategy=${strategy}`
+              );
+            }
             const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
             res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
             res.end(JSON.stringify(payload));
@@ -2380,6 +2708,7 @@ function startProviderServer(options) {
             streamed: false,
             source: 'upstream',
             continuation_count: completed.continuationCount,
+            ...reasoningMetadata((completed as any).reasoningText),
             rag_trace: ragTrace
           });
           return;

@@ -1164,16 +1164,16 @@ function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, clo
   return (
     <details className="message-think-details">
       <summary className="message-think-summary">
-        <span className="message-think-title">Think</span>
+        <span className="message-think-title">Thinking</span>
         <span className="message-think-summary-spacer"></span>
         {!closed && streaming ? <span className="message-think-state">streaming</span> : null}
       </summary>
       <div className="message-think-body">
         <div className="message-think-toolbar">
           <span className="message-think-note">
-            {!closed && streaming ? '스트리밍 중인 think 내용' : '모델이 생성한 think 내용'}
+            {!closed && streaming ? '스트리밍 중인 thinking 내용' : '모델이 생성한 thinking 내용'}
           </span>
-          <CopyButton text={content} label="Copy think" className="message-think-copy" />
+          <CopyButton text={content} label="Copy thinking" className="message-think-copy" />
         </div>
         <div className="message-think-markdown markdown-viewer">
           <MarkdownSection content={content} markdownComponents={markdownComponents} remarkPlugins={remarkPlugins} />
@@ -1187,6 +1187,7 @@ function MessageCard({ message, index, layoutTier }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
   const roleName = role === 'user' ? 'You' : 'Assistant';
   const content = String(message?.content || '');
+  const thinking = String(message?.thinking || message?.reasoning || message?.reasoning_content || '').trim();
   const messageKey = String(message?.id || message?.message_id || `${message?.created_at || 'msg'}-${index}`);
   const citationMap = useMemo(() => normalizeCitationMap(message?.citations), [message?.citations]);
   const remarkPlugins = useMemo(() => createRemarkPlugins(citationMap), [citationMap]);
@@ -1197,6 +1198,12 @@ function MessageCard({ message, index, layoutTier }) {
   const parsedContent = useMemo(
     () => (role === 'assistant' ? parseMessageSections(content) : { sections: [{ type: 'text', content }], visibleContent: content }),
     [content, role]
+  );
+  const sections = useMemo(
+    () => (role === 'assistant' && thinking
+      ? [{ type: 'think', content: thinking, closed: false }, ...parsedContent.sections]
+      : parsedContent.sections),
+    [parsedContent.sections, role, thinking]
   );
   const copyContent = role === 'assistant' ? String(parsedContent.visibleContent || content).trim() || content : content;
 
@@ -1210,7 +1217,7 @@ function MessageCard({ message, index, layoutTier }) {
         <CopyButton text={copyContent} className="message-action" />
       </div>
       <div className="message-body markdown-viewer">
-        {parsedContent.sections.map((section, sectionIndex) =>
+        {sections.map((section, sectionIndex) =>
           section.type === 'think' ? (
             <ThinkBlock
               key={`think-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}

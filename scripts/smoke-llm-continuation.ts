@@ -63,6 +63,12 @@ function completion(content, finishReason = 'stop') {
   };
 }
 
+function reasoningCompletion(content, finishReason = 'stop') {
+  const payload: any = completion('', finishReason);
+  payload.choices[0].message = { role: 'assistant', reasoning_content: content };
+  return payload;
+}
+
 function chunk(content = '', finishReason = null) {
   return `data: ${JSON.stringify({
     id: `chatcmpl-smoke-${Date.now()}`,
@@ -73,6 +79,22 @@ function chunk(content = '', finishReason = null) {
       {
         index: 0,
         delta: content ? { content } : {},
+        finish_reason: finishReason
+      }
+    ]
+  })}\n\n`;
+}
+
+function reasoningChunk(content = '', finishReason = null) {
+  return `data: ${JSON.stringify({
+    id: `chatcmpl-smoke-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model: 'smoke-model',
+    choices: [
+      {
+        index: 0,
+        delta: content ? { reasoning_content: content } : {},
         finish_reason: finishReason
       }
     ]
@@ -168,13 +190,27 @@ function continuationSentinelFromMessages(messages) {
 }
 
 async function startProviderUpstream() {
-  const calls = { nonStream: 0, stream: 0, emptyRetry: 0, sentinelNonStream: 0, sentinelStream: 0 };
+  const calls = { nonStream: 0, stream: 0, emptyRetry: 0, sentinelNonStream: 0, sentinelStream: 0, reasoningNonStream: 0, reasoningStream: 0 };
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const lastUser = [...messages].reverse().find((msg) => msg.role === 'user')?.content || '';
     const messageText = messages.map((msg) => String(msg?.content || '')).join('\n');
     if (body.stream) {
+      if (String(messageText).includes('reasoning stream')) {
+        calls.reasoningStream += 1;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache'
+        });
+        res.write(reasoningChunk('R1 ', null));
+        res.write(reasoningChunk('R2', null));
+        res.write(reasoningChunk('', 'stop'));
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
       if (String(messageText).includes('sentinel stream')) {
         calls.sentinelStream += 1;
         const sentinel = continuationSentinelFromMessages(messages);
@@ -216,6 +252,13 @@ async function startProviderUpstream() {
       res.write(chunk('', 'stop'));
       res.write('data: [DONE]\n\n');
       res.end();
+      return;
+    }
+
+    if (String(messageText).includes('reasoning non-stream')) {
+      calls.reasoningNonStream += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(reasoningCompletion('Reasoning-only final answer', 'stop')));
       return;
     }
 
@@ -369,6 +412,27 @@ async function runProviderSuite() {
     );
     assert(upstream.calls.emptyRetry === 2, `provider empty retry should call upstream twice, got ${upstream.calls.emptyRetry}`);
 
+    const reasoningNonStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'reasoning non-stream' }],
+        stream: false,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(reasoningNonStreamResp.status === 200, `provider reasoning non-stream status ${reasoningNonStreamResp.status}`);
+    const reasoningNonStreamJson = await reasoningNonStreamResp.json();
+    assert(
+      reasoningNonStreamJson.choices?.[0]?.message?.content === 'Reasoning-only final answer',
+      `provider should promote reasoning_content for non-stream, got ${JSON.stringify(reasoningNonStreamJson.choices?.[0]?.message?.content)}`
+    );
+    assert(upstream.calls.reasoningNonStream === 1, `provider reasoning non-stream should call upstream once, got ${upstream.calls.reasoningNonStream}`);
+
     const streamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
@@ -387,6 +451,26 @@ async function runProviderSuite() {
     assert(sse.includes('S1 ') && sse.includes('S2'), 'provider stream should relay both continuation parts');
     assert((sse.match(/data: \[DONE\]/g) || []).length === 1, 'provider stream should emit one final DONE');
     assert(upstream.calls.stream === 2, 'provider stream should call upstream twice');
+
+    const reasoningStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'reasoning stream' }],
+        stream: true,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(reasoningStreamResp.status === 200, `provider reasoning stream status ${reasoningStreamResp.status}`);
+    const reasoningSse = await readText(reasoningStreamResp);
+    assert(reasoningSse.includes('"content":"R1 "') && reasoningSse.includes('"content":"R2"'), 'provider stream should promote reasoning_content chunks to content');
+    assert(reasoningSse.includes('reasoning_content'), 'provider stream should preserve reasoning_content for Workspace thinking UI');
+    assert((reasoningSse.match(/data: \[DONE\]/g) || []).length === 1, 'provider reasoning stream should emit one final DONE');
+    assert(upstream.calls.reasoningStream === 1, `provider reasoning stream should call upstream once, got ${upstream.calls.reasoningStream}`);
 
     const sentinelStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',

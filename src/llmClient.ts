@@ -38,7 +38,10 @@ function textFromContent(content) {
 }
 
 function completionText(payload) {
-  return textFromContent(payload?.choices?.[0]?.message?.content || payload?.output_text || payload?.response || '');
+  const message = payload?.choices?.[0]?.message || {};
+  const content = textFromContent(message.content || payload?.output_text || payload?.response || '');
+  if (content) return content;
+  return textFromContent(message.reasoning_content || '');
 }
 
 function completionFinishReason(payload) {

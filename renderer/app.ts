@@ -1346,7 +1346,8 @@ function syncChatComposerState() {
 }
 
 function parseAssistantFromCompletion(output) {
-  const content = output?.body?.choices?.[0]?.message?.content;
+  const message = output?.body?.choices?.[0]?.message || {};
+  const content = message.content;
   if (typeof content === 'string') return content;
   if (Array.isArray(content)) {
     return content
@@ -1354,6 +1355,7 @@ function parseAssistantFromCompletion(output) {
       .map((part) => part.text)
       .join('\n');
   }
+  if (typeof message.reasoning_content === 'string') return message.reasoning_content;
   return '';
 }
 
@@ -1368,7 +1370,10 @@ function parseAssistantFromSse(sse) {
     if (!payload || payload === '[DONE]') continue;
     try {
       const parsed = JSON.parse(payload);
-      const delta = parsed?.choices?.[0]?.delta?.content;
+      const streamDelta = parsed?.choices?.[0]?.delta;
+      const delta = typeof streamDelta?.content === 'string'
+        ? streamDelta.content
+        : streamDelta?.reasoning_content;
       if (typeof delta === 'string') out += delta;
     } catch {
       // Ignore malformed SSE frames in debug preview.
@@ -1710,6 +1715,29 @@ function messageRagTrace(message) {
     : message?.rag_trace && typeof message.rag_trace === 'object'
       ? message.rag_trace
       : null;
+}
+
+function messageThinkingContent(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : message?.metadata && typeof message.metadata === 'object'
+      ? message.metadata
+      : {};
+  return String(
+    metadata?.reasoning_content ||
+      metadata?.thinking_content ||
+      message?.reasoning_content ||
+      message?.thinking_content ||
+      ''
+  ).trim();
+}
+
+function stripDuplicateThinkingContent(content, thinking) {
+  const text = String(content || '');
+  const thought = String(thinking || '').trim();
+  if (!thought) return text;
+  if (text.trim() === thought) return '';
+  return text;
 }
 
 function messageCitationAudit(message) {
@@ -4026,10 +4054,15 @@ function renderMessages(options = {}) {
       messages: combined.map((msg) => {
         const role = msg.role === 'user' ? 'user' : 'assistant';
         const ragTrace = messageRagTrace(msg);
+        const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
+        const content = role === 'assistant'
+          ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
+          : String(msg.content || '');
         return {
           id: String(msg.message_id || msg.id || `${msg.created_at || 'msg'}-${role}`),
           role,
-          content: role === 'assistant' ? `${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}` : String(msg.content || ''),
+          content,
+          thinking,
           created_at: msg.created_at,
           streaming: Boolean(msg.streaming),
           citations: role === 'assistant' ? buildRagCitationMap(ragTrace) : {}
@@ -4043,10 +4076,17 @@ function renderMessages(options = {}) {
         const role = msg.role === 'user' ? 'user' : 'assistant';
         const roleName = role === 'user' ? 'You' : 'Assistant';
         const streaming = msg.streaming ? '<span class="message-streaming">streaming</span>' : '';
+        const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
+        const content = role === 'assistant'
+          ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
+          : String(msg.content || '');
+        const thinkingHtml = thinking
+          ? `<details class="message-think-details"><summary class="message-think-summary"><span class="message-think-title">Thinking</span></summary><div class="message-think-body"><pre>${esc(thinking)}</pre></div></details>`
+          : '';
         return `
           <article class="message ${role}">
             <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(msg.created_at))}</span>${streaming}</span>
-            <div class="message-body">${esc(role === 'assistant' ? `${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}` : msg.content || '')}</div>
+            <div class="message-body">${thinkingHtml}${esc(content)}</div>
           </article>
         `;
       })
@@ -7198,6 +7238,19 @@ function handleChatStream(event) {
     if (!hadContent) {
       state.ragSearching = false;
       showChatNotice('스트리밍 응답을 수신 중입니다...', 'good');
+      renderStatusSummary();
+    }
+    renderWorkspaceConversation();
+  }
+  if (event.reasoning && pendingAssistant) {
+    pendingAssistant.reasoning_content = `${String(pendingAssistant.reasoning_content || '')}${event.reasoning}`;
+    pendingAssistant.metadata_json = {
+      ...(pendingAssistant.metadata_json || {}),
+      reasoning_content: pendingAssistant.reasoning_content
+    };
+    if (!pendingAssistant.content) {
+      state.ragSearching = false;
+      showChatNotice('thinking을 수신 중입니다...', 'neutral');
       renderStatusSummary();
     }
     renderWorkspaceConversation();
