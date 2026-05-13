@@ -7411,7 +7411,7 @@ select:focus {
 }
 
 .admin-overview-grid {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -7464,6 +7464,14 @@ select:focus {
 .admin-token-card,
 .admin-analysis-card {
   grid-column: 2;
+}
+
+.admin-vector-card {
+  grid-column: 1 / -1;
+}
+
+.admin-vector-status-grid {
+  margin-top: 0;
 }
 
 .admin-panel-head,

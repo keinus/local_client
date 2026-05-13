@@ -18,7 +18,13 @@ function baseConfig() {
       queryMaxPages: 8,
       bm25Limit: 20,
       semanticLimit: 20,
-      semanticSearchEnabled: true,
+      semanticSearchEnabled: false,
+      embeddingProvider: 'disabled',
+      embeddingModel: '',
+      embeddingDimensions: 0,
+      embeddingBaseUrl: '',
+      embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
+      embeddingTimeoutMs: 60000,
       queryRawFallback: true,
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
@@ -60,7 +66,24 @@ function main() {
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
   expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');
   expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');
-  expectInvalid((c) => { c.rag.contextDocsMaxChars = 30000; }, 'budgets exceed total');
+  expectInvalid((c) => { c.wiki.semanticSearchEnabled = 'yes'; }, 'wiki.semanticSearchEnabled');
+  expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
+  expectInvalid((c) => {
+    c.wiki.embeddingProvider = 'openai_compatible';
+    c.wiki.embeddingModel = '';
+    c.wiki.embeddingDimensions = 8;
+    c.wiki.embeddingBaseUrl = 'http://127.0.0.1:1';
+  }, 'wiki.embeddingModel');
+  expectInvalid((c) => {
+    c.wiki.embeddingProvider = 'openai_compatible';
+    c.wiki.embeddingModel = 'embed';
+    c.wiki.embeddingDimensions = 0;
+    c.wiki.embeddingBaseUrl = 'http://127.0.0.1:1';
+  }, 'wiki.embeddingDimensions');
+  expectInvalid((c) => {
+    c.rag.contextMaxCharsTotal = 1000;
+    c.rag.contextDocsMaxChars = 30000;
+  }, 'budgets exceed total');
   expectInvalid((c) => { c.upstream.profileId = ''; }, 'upstream.profileId');
   expectInvalid((c) => { c.rag.agenticAnalysisMode = 'always'; }, 'rag.agenticAnalysisMode');
   expectInvalid((c) => { c.rag.agenticAnalysisWritebackMode = 'inline'; }, 'rag.agenticAnalysisWritebackMode');

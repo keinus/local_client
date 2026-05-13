@@ -2873,7 +2873,71 @@ function renderAdminUi() {
   const logRotateBytesField = document.getElementById('adminLogRotateMaxBytes');
   const logRotateBytes = previewMegabytesToBytes(logRotateBytesField?.value, 20 * BYTES_PER_MB);
   setInfo('adminLogRotateMaxBytesHint', `${formatBytesCompact(logRotateBytes)} 단위`);
+  renderAdminVectorStatus();
   renderAdminWikiSystemPanel();
+}
+
+function embeddingProviderLabel(value) {
+  const provider = String(value || 'disabled').trim();
+  if (provider === 'openai_compatible') return 'OpenAI-compatible';
+  return 'Disabled';
+}
+
+function renderAdminVectorStatus() {
+  const grid = document.getElementById('adminVectorStatusGrid');
+  const notice = document.getElementById('adminVectorNotice');
+  if (!grid || !notice) return;
+  const cfg = currentConfig();
+  const wiki = cfg.wiki || {};
+  const support = state.status?.wikiVectorSupport || state.wikiStats?.vectorSupport || {};
+  const stats = state.wikiStats || {};
+  const enabledField = document.getElementById('adminWikiSemanticSearchEnabled');
+  const providerField = document.getElementById('adminWikiEmbeddingProvider');
+  const modelField = document.getElementById('adminWikiEmbeddingModel');
+  const dimsField = document.getElementById('adminWikiEmbeddingDimensions');
+  const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled === true;
+  const provider = providerField ? String(providerField.value || 'disabled') : String(wiki.embeddingProvider || 'disabled');
+  const model = modelField ? String(modelField.value || '') : String(wiki.embeddingModel || '');
+  const dimensions = previewPositiveInt(dimsField?.value, Number(wiki.embeddingDimensions || 0), 0);
+  const supportEnabled = Boolean(support.embeddingEnabled);
+  const lanceOk = Boolean(support.lanceOk ?? state.status?.lanceEnabled);
+  const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
+  const pending = Number(stats.vectorPending || 0);
+  const failed = Number(stats.vectorFailed || 0);
+  const tableName = String(support.tableName || '').trim();
+  const statusValue = supportEnabled ? 'Enabled' : semanticEnabled && provider !== 'disabled' ? 'Check' : 'Disabled';
+  const statusTone = supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : '';
+  const issueText = (Array.isArray(support.errors) && support.errors.length)
+    ? support.errors[0]
+    : reason || 'ready';
+
+  grid.innerHTML = `
+    <section class="admin-meta-hero compact two-col">
+      <div class="admin-meta-copy">
+        <span class="admin-meta-label">Semantic vector</span>
+        <strong class="admin-meta-title">${esc(statusValue)}</strong>
+        <span class="admin-meta-note">${esc(issueText)}</span>
+      </div>
+      <div class="admin-meta-chip-row">
+        <span class="admin-meta-chip">${esc(embeddingProviderLabel(provider))}</span>
+        <span class="admin-meta-chip">${esc(model || 'model unset')}</span>
+        <span class="admin-meta-chip">${esc(dimensions ? `${formatNumber(dimensions)} dims` : 'dims unset')}</span>
+      </div>
+    </section>
+    ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
+    ${adminMiniStatHtml('Vector', statusValue, supportEnabled ? 'search enabled' : reason || 'disabled', statusTone)}
+    ${adminMiniStatHtml('Queue', formatNumber(pending), `${formatNumber(failed)} failed`, failed ? 'warning' : '')}
+    ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
+  `;
+  setNotice(
+    'adminVectorNotice',
+    supportEnabled
+      ? 'Embedding vector 검색을 사용할 수 있습니다.'
+      : semanticEnabled && provider !== 'disabled'
+        ? `Embedding 설정을 확인하세요: ${issueText}`
+        : 'Semantic vector 검색은 비활성화되어 있습니다.',
+    supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : 'neutral'
+  );
 }
 
 function renderAdminWikiSystemPanel() {
@@ -3463,6 +3527,54 @@ function renderViews() {
               <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
             </label>
           </div>
+        </section>
+
+        <section class="panel admin-section-panel admin-vector-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">EMBEDDING</p>
+              <h2>Semantic Vector</h2>
+            </div>
+            <div class="toolbar wrap">
+              <button type="button" class="secondary" id="adminRetryVectorSyncBtn">대기열 재시도</button>
+              <button type="button" id="adminRebuildVectorIndexBtn">Vector 재색인</button>
+            </div>
+          </div>
+          <div class="field-grid two">
+            <label class="field checkbox-field two-col">
+              <span>Semantic search</span>
+              <input id="adminWikiSemanticSearchEnabled" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>Provider</span>
+              <select id="adminWikiEmbeddingProvider">
+                <option value="disabled">disabled</option>
+                <option value="openai_compatible">openai_compatible</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Model</span>
+              <input id="adminWikiEmbeddingModel" placeholder="text-embedding-3-small" />
+            </label>
+            <label class="field">
+              <span>Dimensions</span>
+              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="0" />
+            </label>
+            <label class="field">
+              <span>Base URL</span>
+              <input id="adminWikiEmbeddingBaseUrl" placeholder="https://api.example.com/v1" />
+            </label>
+            <label class="field">
+              <span>Token env</span>
+              <input id="adminWikiEmbeddingTokenEnv" placeholder="UPSTREAM_BEARER_TOKEN" />
+            </label>
+            <label class="field">
+              <span>Timeout(ms)</span>
+              <input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" />
+            </label>
+          </div>
+          <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
+          <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
         </section>
 
         <section class="panel admin-section-panel admin-analysis-card">
@@ -4202,6 +4314,13 @@ function renderAdminOverview() {
       ragEnabled ? 'enabled' : 'disabled'
     ),
     adminOverviewCardHtml(
+      'Embedding',
+      state.status?.wikiVectorSupport?.embeddingEnabled ? 'Enabled' : 'Disabled',
+      state.status?.wikiVectorSupport?.reason || state.status?.wikiVectorSupport?.embeddingProvider || 'disabled',
+      state.status?.wikiVectorSupport?.embeddingEnabled ? 'good' : '',
+      state.status?.wikiVectorSupport?.lanceOk ? 'lancedb ready' : 'lancedb check'
+    ),
+    adminOverviewCardHtml(
       'KB Analysis',
       analysisMode,
       cfg.rag?.agenticAnalysisEnabled === false ? 'disabled' : `log ${logLevel}`,
@@ -4209,6 +4328,7 @@ function renderAdminOverview() {
       cfg.rag?.agenticAnalysisEnabled === false || analysisMode === 'off' ? 'paused' : 'active'
     )
   ].join('');
+  renderAdminVectorStatus();
 }
 
 function activeBulkQueryNotice() {
@@ -6415,6 +6535,13 @@ function syncConfigForm() {
   setValue('adminFinalContextChunkCount', cfg.rag?.finalContextChunkCount || 20);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setValue('adminSourceDiversityCap', cfg.rag?.sourceDiversityCap || 2);
+  setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled === true);
+  setValue('adminWikiEmbeddingProvider', cfg.wiki?.embeddingProvider || 'disabled');
+  setValue('adminWikiEmbeddingModel', cfg.wiki?.embeddingModel || '');
+  setValue('adminWikiEmbeddingDimensions', cfg.wiki?.embeddingDimensions || 0);
+  setValue('adminWikiEmbeddingBaseUrl', cfg.wiki?.embeddingBaseUrl || '');
+  setValue('adminWikiEmbeddingTokenEnv', cfg.wiki?.embeddingTokenEnv || 'UPSTREAM_BEARER_TOKEN');
+  setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
   setChecked('adminAgenticAnalysisEnabled', cfg.rag?.agenticAnalysisEnabled ?? true);
   setValue('adminAgenticAnalysisMode', cfg.rag?.agenticAnalysisMode || 'manual_only');
   setValue('adminAgenticAnalysisModel', cfg.rag?.agenticAnalysisModel || '');
@@ -6441,6 +6568,7 @@ function readConfigForm() {
   cfg.provider = cfg.provider || {};
   cfg.rag = cfg.rag || {};
   cfg.upstream = cfg.upstream || {};
+  cfg.wiki = cfg.wiki || {};
   cfg.logging = cfg.logging || {};
 
   cfg.upstream.baseUrl = document.getElementById('adminBaseUrl').value.trim();
@@ -6457,6 +6585,15 @@ function readConfigForm() {
   cfg.rag.finalContextChunkCount = ensurePositiveInt(document.getElementById('adminFinalContextChunkCount').value, 'Final Context Chunk Count', 20);
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.rag.sourceDiversityCap = ensurePositiveInt(document.getElementById('adminSourceDiversityCap').value, 'Source Diversity Cap', 2);
+  cfg.wiki.semanticSearchEnabled = Boolean(document.getElementById('adminWikiSemanticSearchEnabled').checked);
+  cfg.wiki.embeddingProvider = document.getElementById('adminWikiEmbeddingProvider').value.trim() || 'disabled';
+  cfg.wiki.embeddingModel = document.getElementById('adminWikiEmbeddingModel').value.trim();
+  cfg.wiki.embeddingDimensions = cfg.wiki.embeddingProvider === 'disabled'
+    ? previewPositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 0, 0)
+    : ensurePositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 'Embedding Dimensions', 0);
+  cfg.wiki.embeddingBaseUrl = document.getElementById('adminWikiEmbeddingBaseUrl').value.trim();
+  cfg.wiki.embeddingTokenEnv = document.getElementById('adminWikiEmbeddingTokenEnv').value.trim();
+  cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);
   cfg.rag.agenticAnalysisEnabled = Boolean(document.getElementById('adminAgenticAnalysisEnabled').checked);
   cfg.rag.agenticAnalysisMode = document.getElementById('adminAgenticAnalysisMode').value.trim() || 'manual_only';
   cfg.rag.agenticAnalysisModel = document.getElementById('adminAgenticAnalysisModel').value.trim();
@@ -6612,6 +6749,7 @@ async function refreshStatus() {
   renderOpsSummary();
   renderStatusSummary();
   renderAdminOverview();
+  renderAdminVectorStatus();
 }
 
 async function refreshAnalysisCatalog() {
@@ -6688,7 +6826,7 @@ async function refreshWikiState() {
   await Promise.all(['index.md', 'schema.md', 'log.md']
     .filter((docPath) => knownWikiPaths.has(docPath))
     .map((docPath) => loadWikiDocDetail(docPath).catch(() => null)));
-
+  renderAdminVectorStatus();
 }
 
 async function refreshActiveBulkQueryResult(preferredJobId = '') {
@@ -7252,6 +7390,56 @@ async function saveAdminConfig() {
     await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
   } catch (err) {
     showAdminNotice(`설정 저장 실패: ${err.message}`, 'danger');
+  }
+}
+
+async function rebuildAdminVectorIndex() {
+  const button = document.getElementById('adminRebuildVectorIndexBtn');
+  if (button) button.disabled = true;
+  showAdminNotice('Wiki vector index를 재색인하는 중입니다.', 'neutral');
+  try {
+    const out = await window.appApi.wikiRebuildVectorIndex({});
+    await Promise.all([refreshWikiState(), refreshStatus()]);
+    renderAdminVectorStatus();
+    const processed = Number(out?.processed || 0);
+    const skipped = Number(out?.skipped || 0);
+    const failed = Number(out?.failed || 0);
+    if (out?.ok === false || failed > 0) {
+      showAdminNotice(`Vector 재색인이 실패했습니다. failed=${formatNumber(failed)}`, 'danger');
+    } else if (out?.reason === 'embedding_disabled') {
+      showAdminNotice(`Semantic embedding이 비활성화되어 ${formatNumber(skipped)}개 Wiki 문서를 skip했습니다.`, 'neutral');
+    } else {
+      showAdminNotice(`Vector 재색인이 완료되었습니다. processed=${formatNumber(processed)}`, 'good');
+    }
+  } catch (err) {
+    showAdminNotice(`Vector 재색인 실패: ${err.message}`, 'danger');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
+async function retryAdminVectorSync() {
+  const button = document.getElementById('adminRetryVectorSyncBtn');
+  if (button) button.disabled = true;
+  showAdminNotice('Wiki vector sync 대기열을 처리하는 중입니다.', 'neutral');
+  try {
+    const out = await window.appApi.wikiRetryVectorSync({ limit: 1000 });
+    await Promise.all([refreshWikiState(), refreshStatus()]);
+    renderAdminVectorStatus();
+    const processed = Number(out?.processed || 0);
+    const skipped = Number(out?.skipped || 0);
+    const failed = Number(out?.failed || 0);
+    if (out?.ok === false || failed > 0) {
+      showAdminNotice(`Vector sync 재시도가 실패했습니다. failed=${formatNumber(failed)}`, 'danger');
+    } else if (out?.reason === 'embedding_disabled') {
+      showAdminNotice(`Semantic embedding이 비활성화되어 ${formatNumber(skipped)}개 대기열 항목을 skip했습니다.`, 'neutral');
+    } else {
+      showAdminNotice(`Vector sync 재시도가 완료되었습니다. processed=${formatNumber(processed)}`, 'good');
+    }
+  } catch (err) {
+    showAdminNotice(`Vector sync 재시도 실패: ${err.message}`, 'danger');
+  } finally {
+    if (button) button.disabled = false;
   }
 }
 
@@ -8524,6 +8712,16 @@ function bindEvents() {
     const saveSchemaButton = event.target.closest('[data-admin-save-wiki-schema]');
     if (saveSchemaButton) {
       void saveAdminWikiSchema();
+      return;
+    }
+    const rebuildVectorButton = event.target.closest('#adminRebuildVectorIndexBtn');
+    if (rebuildVectorButton) {
+      void rebuildAdminVectorIndex();
+      return;
+    }
+    const retryVectorButton = event.target.closest('#adminRetryVectorSyncBtn');
+    if (retryVectorButton) {
+      void retryAdminVectorSync();
     }
   });
   [
@@ -8553,6 +8751,13 @@ function bindEvents() {
     'adminUpstreamTimeoutMs',
     'adminContextMaxCharsTotal',
     'adminContextDocsMaxChars',
+    'adminWikiSemanticSearchEnabled',
+    'adminWikiEmbeddingProvider',
+    'adminWikiEmbeddingModel',
+    'adminWikiEmbeddingDimensions',
+    'adminWikiEmbeddingBaseUrl',
+    'adminWikiEmbeddingTokenEnv',
+    'adminWikiEmbeddingTimeoutMs',
     'adminAgenticAnalysisEnabled',
     'adminAgenticAnalysisMode',
     'adminLogLevel',

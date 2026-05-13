@@ -26,6 +26,10 @@ function main() {
   assert(appText.includes("view === 'operations' ? 'admin'"), 'legacy operations navigation should redirect to Admin');
   assert(appText.includes('admin-command-bar'), 'Admin should use a compact command bar');
   assert(appText.includes('admin-config-grid'), 'Admin should use the reorganized config grid');
+  assert(appText.includes('admin-vector-card'), 'Admin should expose semantic embedding vector settings');
+  assert(appText.includes('adminWikiEmbeddingProvider'), 'Admin should expose embedding provider field');
+  assert(appText.includes('adminRebuildVectorIndexBtn'), 'Admin should expose vector rebuild action');
+  assert(appText.includes('renderAdminVectorStatus'), 'Admin should render vector support status');
   assert(!appText.includes('admin-hero-panel'), 'Admin should not use the old hero layout');
   assert(!appText.includes('운영 제어 센터'), 'Admin should not show verbose hero copy');
   assert(!appText.includes('현재 위치에서 바로 저장'), 'Admin should not keep the verbose sticky action copy');
@@ -64,6 +68,9 @@ function main() {
   assert(readmeText.includes('현재 메인 메뉴는 세 개다.'), 'README should describe three menu items');
   assert(manualText.includes('현재 사이드바 메뉴는 세 개다.'), 'manual should describe three menu items');
   assert(prdText.includes('앱 화면은 `Workspace`, `Knowledge`, `Admin` 세 개다.'), 'PRD should describe three app screens');
+  assert(readmeText.includes('Semantic vector 검색은'), 'README should document semantic embedding vector behavior');
+  assert(manualText.includes('Semantic embedding은 기본 disabled다.'), 'manual should document semantic embedding defaults');
+  assert(prdText.includes('Admin에 embedding backend/model 상태와 rebuild action을 노출한다.'), 'PRD should document Admin embedding operations');
 
   console.log(JSON.stringify({ ok: true }));
 }

@@ -405,7 +405,7 @@ function registerIpc({
     const savedConfig = loadRuntimeConfig(dataRoot);
     const appliedProfileId = getUpstreamProfileId();
     const savedProfileId = String(savedConfig?.upstream?.profileId || appliedProfileId || 'default');
-    const wikiVectorSupport = getWikiVectorSupportStatus();
+    const wikiVectorSupport = getWikiVectorSupportStatus(appliedConfig);
     return {
       providerHost: appliedConfig.provider.listenHost,
       providerPort: appliedConfig.provider.port,
@@ -414,7 +414,7 @@ function registerIpc({
       providerKeyHint: `${providerKey.slice(0, 6)}...`,
       historyStoreMode: historyStore.getStoreMode(),
       historyStorePath: historyStore.getStorePath(),
-      lanceEnabled: wikiVectorSupport.ok,
+      lanceEnabled: wikiVectorSupport.lanceOk,
       lanceStatus: wikiVectorSupport,
       wikiVectorSupport,
       disable_reason: wikiVectorSupport.ok ? '' : String(wikiVectorSupport.errors?.[0] || ''),

@@ -47,7 +47,9 @@ async function main() {
   assert(eventCountAfter === eventCountBefore, 'export should not mutate wiki_events');
 
   const vector = await rebuildVectorIndex(dataRoot);
-  assert(vector.processed >= 1, 'vector rebuild should process active wiki docs');
+  assert(vector.ok, 'vector rebuild should be safe when embedding is disabled');
+  assert(vector.reason === 'embedding_disabled', 'default vector rebuild should report embedding disabled');
+  assert(vector.skipped >= 1, 'vector rebuild should skip active wiki docs when embedding is disabled');
   const stats = wikiStats(dataRoot);
   assert(Number(stats.vectorPending || 0) === 0, 'vector queue should be empty after rebuild');
   console.log(JSON.stringify({ ok: true, fileCount: out.fileCount }));

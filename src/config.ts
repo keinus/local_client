@@ -11,6 +11,12 @@ function stripPersistedSecrets(config) {
   if (cloned.upstream && Object.prototype.hasOwnProperty.call(cloned.upstream, 'token')) {
     delete cloned.upstream.token;
   }
+  if (cloned.wiki && Object.prototype.hasOwnProperty.call(cloned.wiki, 'embeddingApiKey')) {
+    delete cloned.wiki.embeddingApiKey;
+  }
+  if (cloned.wiki?.embedding && Object.prototype.hasOwnProperty.call(cloned.wiki.embedding, 'apiKey')) {
+    delete cloned.wiki.embedding.apiKey;
+  }
   return cloned;
 }
 
@@ -38,7 +44,13 @@ function defaultConfig() {
       queryMaxPages: 8,
       bm25Limit: 20,
       semanticLimit: 20,
-      semanticSearchEnabled: true,
+      semanticSearchEnabled: false,
+      embeddingProvider: 'disabled',
+      embeddingModel: '',
+      embeddingDimensions: 0,
+      embeddingBaseUrl: '',
+      embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
+      embeddingTimeoutMs: 60000,
       queryRawFallback: true,
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
@@ -139,6 +151,12 @@ function assertNonNegativeInteger(value, key) {
   }
 }
 
+function assertPositiveInteger(value, key) {
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`invalid_config: ${key} must be a positive integer`);
+  }
+}
+
 function validateRuntimeConfig(config) {
   assertPositiveNumber(config.provider.port, 'provider.port');
   assertPositiveNumber(config.provider.requestBodyMaxBytes, 'provider.requestBodyMaxBytes');
@@ -167,6 +185,26 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.wiki.queryMaxPages, 'wiki.queryMaxPages');
   assertPositiveNumber(config.wiki.bm25Limit, 'wiki.bm25Limit');
   assertPositiveNumber(config.wiki.semanticLimit, 'wiki.semanticLimit');
+  if (typeof config.wiki.semanticSearchEnabled !== 'boolean') {
+    throw new Error('invalid_config: wiki.semanticSearchEnabled must be boolean');
+  }
+  const embeddingProvider = String(config.wiki.embeddingProvider || 'disabled').trim().toLowerCase().replace(/-/g, '_');
+  if (!new Set(['disabled', 'openai_compatible']).has(embeddingProvider)) {
+    throw new Error('invalid_config: wiki.embeddingProvider must be disabled|openai_compatible');
+  }
+  assertPositiveNumber(config.wiki.embeddingTimeoutMs, 'wiki.embeddingTimeoutMs');
+  if (embeddingProvider !== 'disabled') {
+    if (typeof config.wiki.embeddingModel !== 'string' || config.wiki.embeddingModel.trim() === '') {
+      throw new Error('invalid_config: wiki.embeddingModel must be a non-empty string');
+    }
+    assertPositiveInteger(config.wiki.embeddingDimensions, 'wiki.embeddingDimensions');
+    if (embeddingProvider === 'openai_compatible' && (typeof config.wiki.embeddingBaseUrl !== 'string' || config.wiki.embeddingBaseUrl.trim() === '')) {
+      throw new Error('invalid_config: wiki.embeddingBaseUrl must be a non-empty string');
+    }
+    if (typeof config.wiki.embeddingTokenEnv !== 'string') {
+      throw new Error('invalid_config: wiki.embeddingTokenEnv must be a string');
+    }
+  }
   if (String(config.wiki.rawSourceEditMode || '') !== 'replace_row') {
     throw new Error('invalid_config: wiki.rawSourceEditMode must be replace_row');
   }

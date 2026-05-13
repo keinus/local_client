@@ -9,7 +9,7 @@ const {
   searchWikiDocs,
   queryWiki,
 } = require('../src/wikiStore');
-const { assert, tempDataRoot, sampleRawMarkdown } = require('./wiki-smoke-utils');
+const { assert, tempDataRoot, sampleRawMarkdown, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
 
 function readFixture(name) {
   const filePath = path.join(__dirname, 'fixtures', 'wiki', name);
@@ -17,147 +17,153 @@ function readFixture(name) {
 }
 
 async function main() {
+  const embedding = await startSmokeEmbeddingServer({ dimensions: 8 });
+  const config = embedding.config;
   const dataRoot = tempDataRoot('local-rag-wiki-query');
-  initWiki(dataRoot);
-  const queryFixture = readFixture('query-transformer-response.json');
-  addRawSource(dataRoot, {
-    title: 'Materialize Source',
-    path: 'raw/materialize-source.md',
-    bodyMarkdown: sampleRawMarkdown('Materialize Source')
-  });
-  createWikiDoc(dataRoot, {
-    layer: 'wiki',
-    type: 'source_summary',
-    path: 'wiki/sources/materialize-source.md',
-    title: 'Materialize Source',
-    summary: 'The source says raw sources should remain immutable.',
-    bodyMarkdown: '# Materialize Source\n\nRaw sources remain immutable while derived wiki pages accumulate synthesis and citations.',
-    tags: ['source-summary']
-  });
-  createWikiDoc(dataRoot, {
-    layer: 'wiki',
-    type: 'concept',
-    path: 'wiki/concepts/immutable-raw-sources.md',
-    title: 'Immutable Raw Sources',
-    summary: 'Raw sources are the stable evidence layer for the wiki.',
-    bodyMarkdown: '# Immutable Raw Sources\n\nImmutable raw sources are the stable evidence layer for the wiki.',
-    tags: ['concept']
-  });
-  createWikiDoc(dataRoot, {
-    layer: 'wiki',
-    type: 'concept',
-    path: 'wiki/concepts/abuse-elevation-control-mechanism.md',
-    title: 'Abuse Elevation Control Mechanism',
-    summary: 'MITRE ATT&CK technique T1548.',
-    bodyMarkdown: [
-      '---',
-      'stix_id: "attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b"',
-      'attack_id: "T1548"',
-      '---',
-      '',
-      '# Abuse Elevation Control Mechanism',
-      '',
-      '- STIX ID: `attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b`',
-      '- Technique ID: `T1548`'
-    ].join('\n'),
-    tags: ['mitre', 'attack-pattern']
-  });
-  addRawSource(dataRoot, {
-    title: 'Layer Filter Target Raw',
-    path: 'raw/layer-filter-target.md',
-    bodyMarkdown: '# Layer Filter Target Raw\n\nlayer filter target target target target target'
-  });
-  createWikiDoc(dataRoot, {
-    layer: 'wiki',
-    type: 'concept',
-    path: 'wiki/concepts/layer-filter-target-a.md',
-    title: 'Layer Filter Target A',
-    summary: 'Layer filter target wiki page A.',
-    bodyMarkdown: '# Layer Filter Target A\n\nlayer filter target',
-    tags: ['layer-filter']
-  });
-  createWikiDoc(dataRoot, {
-    layer: 'wiki',
-    type: 'concept',
-    path: 'wiki/concepts/layer-filter-target-b.md',
-    title: 'Layer Filter Target B',
-    summary: 'Layer filter target wiki page B.',
-    bodyMarkdown: '# Layer Filter Target B\n\nlayer filter target',
-    tags: ['layer-filter']
-  });
-  const rebuild = await rebuildVectorIndex(dataRoot);
-  assert(rebuild.ok, 'vector rebuild should prepare semantic query merge');
+  try {
+    initWiki(dataRoot, config);
+    const queryFixture = readFixture('query-transformer-response.json');
+    addRawSource(dataRoot, {
+      title: 'Materialize Source',
+      path: 'raw/materialize-source.md',
+      bodyMarkdown: sampleRawMarkdown('Materialize Source')
+    }, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'source_summary',
+      path: 'wiki/sources/materialize-source.md',
+      title: 'Materialize Source',
+      summary: 'The source says raw sources should remain immutable.',
+      bodyMarkdown: '# Materialize Source\n\nRaw sources remain immutable while derived wiki pages accumulate synthesis and citations.',
+      tags: ['source-summary']
+    }, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/immutable-raw-sources.md',
+      title: 'Immutable Raw Sources',
+      summary: 'Raw sources are the stable evidence layer for the wiki.',
+      bodyMarkdown: '# Immutable Raw Sources\n\nImmutable raw sources are the stable evidence layer for the wiki.',
+      tags: ['concept']
+    }, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/abuse-elevation-control-mechanism.md',
+      title: 'Abuse Elevation Control Mechanism',
+      summary: 'MITRE ATT&CK technique T1548.',
+      bodyMarkdown: [
+        '---',
+        'stix_id: "attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b"',
+        'attack_id: "T1548"',
+        '---',
+        '',
+        '# Abuse Elevation Control Mechanism',
+        '',
+        '- STIX ID: `attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b`',
+        '- Technique ID: `T1548`'
+      ].join('\n'),
+      tags: ['mitre', 'attack-pattern']
+    }, config);
+    addRawSource(dataRoot, {
+      title: 'Layer Filter Target Raw',
+      path: 'raw/layer-filter-target.md',
+      bodyMarkdown: '# Layer Filter Target Raw\n\nlayer filter target target target target target'
+    }, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/layer-filter-target-a.md',
+      title: 'Layer Filter Target A',
+      summary: 'Layer filter target wiki page A.',
+      bodyMarkdown: '# Layer Filter Target A\n\nlayer filter target',
+      tags: ['layer-filter']
+    }, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/layer-filter-target-b.md',
+      title: 'Layer Filter Target B',
+      summary: 'Layer filter target wiki page B.',
+      bodyMarkdown: '# Layer Filter Target B\n\nlayer filter target',
+      tags: ['layer-filter']
+    }, config);
+    const rebuild = await rebuildVectorIndex(dataRoot, {}, config);
+    assert(rebuild.ok, 'vector rebuild should prepare semantic query merge');
 
-  const layerHits = await searchWikiDocs(dataRoot, {
-    query: 'layer filter target',
-    limit: 2,
-    semantic: false,
-    debug: true
-  });
-  assert(layerHits.hits.length === 2, 'wiki search should apply limit after filtering to wiki docs');
-  assert(layerHits.hits.every((row) => row.layer === 'wiki'), 'wiki search should not return raw hits by default');
-  assert(
-    layerHits.hits.some((row) => row.path === 'wiki/concepts/layer-filter-target-a.md') &&
-      layerHits.hits.some((row) => row.path === 'wiki/concepts/layer-filter-target-b.md'),
-    'wiki search should return both wiki matches even when raw sources score highly'
-  );
-  const widerLayerHits = await searchWikiDocs(dataRoot, {
-    query: 'layer filter target',
-    limit: 5,
-    semantic: false
-  });
-  const topWideHit = widerLayerHits.find((row) => row.path === layerHits.hits[0].path);
-  assert(
-    Math.abs(Number(layerHits.hits[0].search_score || 0) - Number(topWideHit?.search_score || 0)) < 0.000001,
-    'BM25 search_score should not depend on requested limit'
-  );
+    const layerHits = await searchWikiDocs(dataRoot, {
+      query: 'layer filter target',
+      limit: 2,
+      semantic: false,
+      debug: true
+    }, config);
+    assert(layerHits.hits.length === 2, 'wiki search should apply limit after filtering to wiki docs');
+    assert(layerHits.hits.every((row) => row.layer === 'wiki'), 'wiki search should not return raw hits by default');
+    assert(
+      layerHits.hits.some((row) => row.path === 'wiki/concepts/layer-filter-target-a.md') &&
+        layerHits.hits.some((row) => row.path === 'wiki/concepts/layer-filter-target-b.md'),
+      'wiki search should return both wiki matches even when raw sources score highly'
+    );
+    const widerLayerHits = await searchWikiDocs(dataRoot, {
+      query: 'layer filter target',
+      limit: 5,
+      semantic: false
+    }, config);
+    const topWideHit = widerLayerHits.find((row) => row.path === layerHits.hits[0].path);
+    assert(
+      Math.abs(Number(layerHits.hits[0].search_score || 0) - Number(topWideHit?.search_score || 0)) < 0.000001,
+      'BM25 search_score should not depend on requested limit'
+    );
 
-  const merged = await searchWikiDocs(dataRoot, { query: 'immutable raw sources', limit: 8 });
-  assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('bm25')), 'search should include BM25 hits');
-  assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('semantic')), 'search should include semantic hits');
-  const stixHits = await searchWikiDocs(dataRoot, {
-    query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
-    limit: 5,
-    semantic: false
-  });
-  assert(stixHits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'BM25 search should rank STIX ID keyword match first');
-  assert(stixHits[0]?.search_sources?.includes('bm25'), 'STIX ID keyword match should be visible as BM25 search source');
-  const stixDebug = await searchWikiDocs(dataRoot, {
-    query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
-    limit: 5,
-    semantic: false,
-    debug: true
-  });
-  assert(Array.isArray(stixDebug.hits) && stixDebug.hits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'debug search should return STIX hit');
-  assert(stixDebug.debug?.terms?.includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose extracted terms');
-  assert(String(stixDebug.debug?.bm25Query || '').includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose BM25 query');
+    const merged = await searchWikiDocs(dataRoot, { query: 'immutable raw sources', limit: 8 }, config);
+    assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('bm25')), 'search should include BM25 hits');
+    assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('semantic')), 'search should include semantic hits');
+    const stixHits = await searchWikiDocs(dataRoot, {
+      query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
+      limit: 5,
+      semantic: false
+    }, config);
+    assert(stixHits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'BM25 search should rank STIX ID keyword match first');
+    assert(stixHits[0]?.search_sources?.includes('bm25'), 'STIX ID keyword match should be visible as BM25 search source');
+    const stixDebug = await searchWikiDocs(dataRoot, {
+      query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
+      limit: 5,
+      semantic: false,
+      debug: true
+    }, config);
+    assert(Array.isArray(stixDebug.hits) && stixDebug.hits[0]?.path === 'wiki/concepts/abuse-elevation-control-mechanism.md', 'debug search should return STIX hit');
+    assert(stixDebug.debug?.terms?.includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose extracted terms');
+    assert(String(stixDebug.debug?.bm25Query || '').includes('attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b'), 'debug search should expose BM25 query');
 
-  const answer = await queryWiki(dataRoot, {
-    question: 'What does this wiki say about immutable raw sources?',
-    fixtureResponse: queryFixture
-  });
-  assert(answer.indexRead === true, 'query should read index first');
-  assert(Array.isArray(answer.contextTrace) && answer.contextTrace[0] === 'index.md', 'query context trace should start with index.md');
-  assert(answer.provider === 'fixture', 'query should use fixture provider in smoke');
-  assert(Array.isArray(answer.citations) && answer.citations.length > 0, 'query should return citations');
-  assert(answer.answer.includes('stable evidence layer'), 'answer should come from fixture provider response');
-  assert(answer.citations.some((row) => row.path === 'wiki/concepts/immutable-raw-sources.md'), 'answer should cite concept page');
+    const answer = await queryWiki(dataRoot, {
+      question: 'What does this wiki say about immutable raw sources?',
+      fixtureResponse: queryFixture
+    }, config);
+    assert(answer.indexRead === true, 'query should read index first');
+    assert(Array.isArray(answer.contextTrace) && answer.contextTrace[0] === 'index.md', 'query context trace should start with index.md');
+    assert(answer.provider === 'fixture', 'query should use fixture provider in smoke');
+    assert(Array.isArray(answer.citations) && answer.citations.length > 0, 'query should return citations');
+    assert(answer.answer.includes('stable evidence layer'), 'answer should come from fixture provider response');
+    assert(answer.citations.some((row) => row.path === 'wiki/concepts/immutable-raw-sources.md'), 'answer should cite concept page');
 
-  const prepared = await queryWiki(dataRoot, {
-    question: 'Prepare a query answer page',
-    fixtureResponse: queryFixture
-  });
-  assert(prepared.provider === 'fixture', 'prepared query should use fixture provider');
-  assert(prepared.queryPage && prepared.queryPage.path.startsWith('wiki/queries/'), 'query page payload target mismatch');
-  assert(prepared.queryPage.bodyMarkdown.includes('stable evidence layer'), 'query page payload should contain answer markdown');
+    const prepared = await queryWiki(dataRoot, {
+      question: 'Prepare a query answer page',
+      fixtureResponse: queryFixture
+    }, config);
+    assert(prepared.provider === 'fixture', 'prepared query should use fixture provider');
+    assert(prepared.queryPage && prepared.queryPage.path.startsWith('wiki/queries/'), 'query page payload target mismatch');
+    assert(prepared.queryPage.bodyMarkdown.includes('stable evidence layer'), 'query page payload should contain answer markdown');
 
-  const koreanPrepared = await queryWiki(dataRoot, {
-    question: '한글 질문 경로',
-    fixtureResponse: queryFixture
-  });
-  assert(koreanPrepared.queryPage.path === 'wiki/queries/한글-질문-경로.md', 'query page path should preserve Hangul question');
+    const koreanPrepared = await queryWiki(dataRoot, {
+      question: '한글 질문 경로',
+      fixtureResponse: queryFixture
+    }, config);
+    assert(koreanPrepared.queryPage.path === 'wiki/queries/한글-질문-경로.md', 'query page path should preserve Hangul question');
 
-  console.log(JSON.stringify({ ok: true, citations: answer.citations.length, queryPage: koreanPrepared.queryPage.path }));
+    console.log(JSON.stringify({ ok: true, citations: answer.citations.length, queryPage: koreanPrepared.queryPage.path }));
+  } finally {
+    await embedding.close();
+  }
 }
 
 main().catch((err) => {
