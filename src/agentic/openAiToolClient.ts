@@ -1,6 +1,7 @@
 const { chatCompletion, completionFinishReason } = require('../llmClient');
 const { resolveOpenAiModelProfile, compactOpenAiModelProfile } = require('../openAiModelProfile');
 const { transformChatBodyForModel } = require('../openAiModelTransform');
+const { formatPrompt } = require('../promptResources');
 
 function parseJsonSafe(text) {
   const raw = String(text || '').trim();
@@ -105,15 +106,12 @@ function fallbackSystemMessage(tools, toolChoice) {
   const noTools = toolChoice === 'none' || rows.length === 0;
   return {
     role: 'system',
-    content: [
-      'You are using an OpenAI-compatible model without reliable native tool calling.',
-      'Return exactly one JSON object. Do not wrap JSON in Markdown.',
-      noTools
+    content: formatPrompt('agentic/json-fallback.system.md', {
+      modeInstruction: noTools
         ? 'Return {"final":"..."} with the final answer. Do not request tools.'
         : 'When local evidence is needed, return {"tool":"tool_name","arguments":{...}}. When ready to answer, return {"final":"..."}',
-      noTools ? '' : `Available tools JSON: ${JSON.stringify(rows)}`,
-      'Only use listed tool names. Keep arguments valid for the listed JSON schema.'
-    ].filter(Boolean).join('\n')
+      availableToolsLine: noTools ? '' : `Available tools JSON: ${JSON.stringify(rows)}`
+    }).replace(/\n{3,}/g, '\n\n').trim()
   };
 }
 

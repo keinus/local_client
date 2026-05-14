@@ -1,6 +1,7 @@
 const { buildSearchFingerprint, unique } = require('./textNormalization');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 const { canUseModelRuntime, modelJsonChat } = require('./analysisModel');
+const { formatPrompt } = require('./promptResources');
 
 function containsKorean(text) {
   return /[가-힣]/.test(String(text || ''));
@@ -75,22 +76,15 @@ function normalizeModelPlan(raw, fallbackQueries) {
 }
 
 async function buildModelPlan(goal, sourceRows, runtime) {
-  const prompt = [
-    'Return strict JSON only.',
-    'Plan retrieval-oriented knowledge analysis queries for a background document analysis job.',
-    'Each subquery should be short and search-oriented.',
-    'JSON schema: {"subqueries":[{"id":"sq-1","text":"...","purpose":"summary|tagging|topics|entities|duplicates","priority":1}]}',
-    `Goal: ${goal}`,
-    `Document count: ${Array.isArray(sourceRows) ? sourceRows.length : 0}`,
-    `Sample titles: ${(Array.isArray(sourceRows) ? sourceRows : []).slice(0, 8).map((row) => row.title || row.source_uri).join(' | ')}`
-  ].join('\n');
-
   return modelJsonChat({
     runtime,
     timeoutCode: 'agentic_analysis_plan_timeout',
-    systemPrompt:
-      'You generate short retrieval subqueries for document analysis. Return JSON only. Keep queries concise and retrieval-oriented.',
-    userPrompt: prompt
+    systemPrompt: formatPrompt('analysis/plan.system.md'),
+    userPrompt: formatPrompt('analysis/plan.user.md', {
+      goal,
+      documentCount: Array.isArray(sourceRows) ? sourceRows.length : 0,
+      sampleTitles: (Array.isArray(sourceRows) ? sourceRows : []).slice(0, 8).map((row) => row.title || row.source_uri).join(' | ')
+    })
   });
 }
 

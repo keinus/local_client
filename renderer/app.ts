@@ -43,15 +43,12 @@ const CHAT_HISTORY_COMPACTION = Object.freeze({
 
 const WORKSPACE_CHAT_MAX_TOKENS = 8192;
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
-const WORKSPACE_ANSWER_POLICY_MESSAGE = Object.freeze({
-  role: 'system',
-  content: [
-    'Answer the user request completely and concretely.',
-    'Cover every sub-question and every relevant item found in the local evidence; do not collapse the answer to a short summary unless the user asks for brevity.',
-    'Use clear sections, lists, and citations or source names when evidence is used.',
-    'If the answer is long, continue until the response is complete within the available output budget.'
-  ].join('\n')
-});
+const WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE = Object.freeze({ role: 'system', content: '' });
+const workspacePromptResources = {
+  historyCompactionSummaryFull: '',
+  historyCompactionSummaryRecent: ''
+};
+let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
 
 const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
 const BYTES_PER_MB = 1024 * 1024;
@@ -122,6 +119,7 @@ const state = {
   workspaceSidebarMode: 'threads',
   workspaceChatPinnedToBottom: true,
   workspaceChatScrollTop: 0,
+  uiBusyCount: 0,
   chatDraft: '',
   knowledgeTab: 'wiki',
   wikiDocs: [],
@@ -216,7 +214,7 @@ async function persistActiveThreadId(threadId) {
     await window.appApi.setActiveHistoryThread({
       threadId: value,
       model: state.model,
-      ragEnabled: true,
+      ragEnabled: Boolean(state.ragEnabled),
       kbId: 'wiki'
     });
     state.historyMeta = {
@@ -417,6 +415,36 @@ function showAdminNotice(text, tone = 'neutral') {
   setNotice('adminNotice', text, tone);
 }
 
+function syncUiBusyState() {
+  const busy = Number(state.uiBusyCount || 0) > 0;
+  document.documentElement.classList.toggle('app-busy', busy);
+  document.body.classList.toggle('app-busy', busy);
+  if (busy) {
+    document.body.setAttribute('aria-busy', 'true');
+  } else {
+    document.body.removeAttribute('aria-busy');
+  }
+}
+
+function beginUiBusy() {
+  state.uiBusyCount = Math.max(0, Number(state.uiBusyCount || 0)) + 1;
+  syncUiBusyState();
+  return () => {
+    state.uiBusyCount = Math.max(0, Number(state.uiBusyCount || 0) - 1);
+    syncUiBusyState();
+  };
+}
+
+async function withUiBusy(fn) {
+  const release = beginUiBusy();
+  await nextPaintFrame();
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
 function workspacePromptElement() {
   return document.getElementById('chatPrompt');
 }
@@ -573,13 +601,25 @@ function renderWorkspaceTuningUi() {
   const presetKey = currentSessionPresetKey();
   const presetLabel = SESSION_PRESET_LABELS[presetKey] || '사용자 설정';
   const modeText = [
-    'Wiki RAG',
+    workspaceRagModeLabel(),
     state.stream ? 'Stream On' : 'Stream Off'
   ].join(' · ');
   const summaryEl = document.getElementById('workspaceChatControlsNotice');
   if (!summaryEl) return;
-  summaryEl.textContent = `${presetLabel} · ${modeText} · Wiki ${formatNumber(docTopK || 0)}`;
-  summaryEl.className = 'pill good workspace-runtime-summary-pill';
+  summaryEl.textContent = `${presetLabel} · ${modeText}${state.ragEnabled ? ` · Wiki ${formatNumber(docTopK || 0)}` : ''}`;
+  summaryEl.className = `pill ${state.ragEnabled ? 'good' : 'warning'} workspace-runtime-summary-pill`;
+}
+
+function workspaceRagModeLabel() {
+  return state.ragEnabled ? 'Wiki RAG' : 'RAG Off';
+}
+
+function workspaceRagTone() {
+  return state.ragEnabled ? 'good' : 'warning';
+}
+
+function workspaceRetrievalLabel() {
+  return state.ragEnabled ? `Wiki RAG · Wiki ${formatNumber(state.docTopK)}` : 'RAG Off';
 }
 
 function currentChatStatusLabel() {
@@ -668,7 +708,7 @@ function emptyConversationHtml() {
   const presetLabel = SESSION_PRESET_LABELS[presetKey] || '사용자 설정';
   const wikiPageCount = wikiStatCount('byLayer', 'wiki');
   const rawSourceCount = wikiStatCount('byLayer', 'raw');
-  const retrievalLabel = `Wiki RAG · Wiki ${formatNumber(state.docTopK)}`;
+  const retrievalLabel = workspaceRetrievalLabel();
   const knowledgeLabel = `${formatNumber(wikiPageCount)} wiki / ${formatNumber(rawSourceCount)} raw`;
   const suggestions = [
     chatSuggestionCardHtml(
@@ -1148,7 +1188,7 @@ function renderStatusSummary() {
         chat: {
           status: currentChatStatusLabel(),
           thread_id: state.threadId,
-          rag_enabled: true,
+          rag_enabled: Boolean(state.ragEnabled),
           agentic_enabled: Boolean(state.agenticEnabled),
           stream: state.stream,
           request_id: state.activeChatRequestId || undefined,
@@ -1159,7 +1199,7 @@ function renderStatusSummary() {
         chat: {
           status: currentChatStatusLabel(),
           thread_id: state.threadId,
-          rag_enabled: true,
+          rag_enabled: Boolean(state.ragEnabled),
           agentic_enabled: Boolean(state.agenticEnabled),
           stream: state.stream,
           request_id: state.activeChatRequestId || undefined,
@@ -1196,7 +1236,7 @@ function renderStatusSummary() {
         workspaceStatusPillHtml('현재 상태', chatStatus, chatTone),
         workspaceStatusPillHtml('모델', modelLabel, ''),
         workspaceStatusPillHtml('프리셋', presetLabel, ''),
-        workspaceStatusPillHtml('모드', 'Wiki RAG', 'good'),
+        workspaceStatusPillHtml('모드', workspaceRagModeLabel(), workspaceRagTone()),
         workspaceStatusPillHtml('스트림', state.stream ? '켜짐' : '꺼짐', state.stream ? 'good' : 'muted')
       ].join('');
   const signalCards = bulkMode
@@ -1224,7 +1264,7 @@ function renderStatusSummary() {
       conversationStatusStrip.innerHTML = [
         workspaceStatusPillHtml('상태', chatStatus, chatTone),
         workspaceStatusPillHtml('모델', modelLabel, ''),
-        workspaceStatusPillHtml('검색 범위', `Wiki RAG · Wiki ${state.docTopK}`, 'good')
+        workspaceStatusPillHtml('검색 범위', workspaceRetrievalLabel(), workspaceRagTone())
       ].join('');
     }
   }
@@ -1453,13 +1493,9 @@ function buildCompactionSummaryMessage(messages, options = {}) {
   const maxChars = Math.max(400, Number(options.maxChars || CHAT_HISTORY_COMPACTION.fullSummaryChars));
   const perMessageChars = Math.max(80, Number(options.perMessageChars || CHAT_HISTORY_COMPACTION.fullPerMessageChars));
   const preserveRecent = Boolean(options.preserveRecent);
-  const intro = [
-    preserveRecent
-      ? 'Compressed summary of earlier turns in the same thread. The newest turns remain as raw messages below.'
-      : 'Compressed summary of the earlier turns in the same thread.',
-    'This summary was generated locally because the raw chat history exceeded the HTTP payload limit.',
-    'Treat it as prior conversation context.'
-  ].join('\n');
+  const intro = preserveRecent
+    ? workspacePromptResources.historyCompactionSummaryRecent
+    : workspacePromptResources.historyCompactionSummaryFull;
 
   let remaining = Math.max(0, maxChars - intro.length - 2);
   const lines = [];
@@ -1477,8 +1513,10 @@ function buildCompactionSummaryMessage(messages, options = {}) {
     remaining -= line.length + 1;
   }
 
-  const content = lines.length ? [intro, '', ...lines].join('\n') : intro;
-  return { role: 'system', content: content.slice(0, maxChars) };
+  const content = lines.length ? [intro, '', ...lines].filter((line) => line !== '').join('\n') : intro;
+  const trimmed = String(content || '').trim();
+  if (!trimmed) return null;
+  return { role: 'system', content: trimmed.slice(0, maxChars) };
 }
 
 function buildChatAttempts(currentText) {
@@ -2243,7 +2281,7 @@ function reconcileBulkQuerySelection() {
 function applyInitialChatDefaults(config) {
   if (!config || state.chatInitialized) return;
   state.model = String(config?.upstream?.model || '').trim() || 'local-mvp-model';
-  state.ragEnabled = true;
+  state.ragEnabled = config?.rag?.enabledDefault ?? true;
   state.agenticEnabled = false;
   state.docTopK = Number(config?.rag?.docTopKDefault || 20);
   state.stream = true;
@@ -2856,7 +2894,6 @@ function setView(view) {
 function applySessionPreset(presetKey) {
   const preset = SESSION_PRESETS[presetKey];
   if (!preset) return;
-  state.ragEnabled = true;
   state.agenticEnabled = false;
   state.docTopK = preset.docTopK;
   syncChatControls();
@@ -3341,7 +3378,10 @@ function renderViews() {
                   </div>
                 </div>
                 <div class="workspace-runtime-inline-controls">
-                  <span class="pill good">일반 RAG 고정</span>
+                  <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
+                    <span>RAG</span>
+                    <input id="sessionRagEnabled" type="checkbox" />
+                  </label>
                   <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
                     <span>Stream</span>
                     <input id="sessionStream" type="checkbox" />
@@ -4190,7 +4230,14 @@ function showChatCitationModal({ citationId, citation, doc }) {
   modal.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') closeChatCitationModal();
   });
-  modal.querySelector('.chat-citation-modal-card')?.focus();
+  const modalCard = modal.querySelector('.chat-citation-modal-card');
+  if (modalCard && typeof modalCard.focus === 'function') {
+    try {
+      modalCard.focus({ preventScroll: true });
+    } catch {
+      modalCard.focus();
+    }
+  }
 }
 
 async function handleChatCitationClick(event) {
@@ -5750,12 +5797,9 @@ function renderWikiDocActionStrip(doc, options = {}) {
         ? `<button type="button" class="secondary" data-wiki-open-linked-wiki="${escAttr(linkedWikiPaths[0])}">Wiki 보기</button>`
         : '';
     return `
-      <section class="knowledge-action-strip">
-        <div>
-          <strong>${esc(wikiSourceDisplayTitle(doc))}</strong>
-          ${wikiLinkCount > 0 ? `<span class="knowledge-record-flag good">${esc(wikiLinkCount === 1 ? 'Wiki 추가됨' : `${wikiLinkCount}개 Wiki`)}</span>` : ''}
-        </div>
+      <section class="knowledge-action-strip wiki-source-command-strip">
         <div class="toolbar wrap knowledge-action-buttons">
+          ${wikiLinkCount > 0 ? `<span class="knowledge-record-flag good">${esc(wikiLinkCount === 1 ? 'Wiki 추가됨' : `${wikiLinkCount}개 Wiki`)}</span>` : ''}
           <button type="button" class="secondary" data-wiki-save-source-body="${escAttr(doc.path)}">원본 저장</button>
           <button type="button" data-wiki-materialize="${escAttr(doc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM 정리 중' : wikiLinkCount > 0 ? 'LLM으로 다시 정리' : 'LLM으로 정리'}</button>
           <button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(doc.path)}">${wikiLinkCount > 0 ? 'Wiki 업데이트' : 'Wiki로 직접 추가'}</button>
@@ -5786,7 +5830,7 @@ function renderWikiDocActionStrip(doc, options = {}) {
 function renderWikiDocBody(doc, options = {}) {
   const editable = Boolean(options.editable);
   const raw = doc?.layer === 'raw';
-  const label = raw && !editable ? wikiSourceDisplayTitle(doc) : raw ? '원본 본문' : 'Markdown 본문';
+  const label = raw ? '원본 본문' : 'Markdown 본문';
   if (editable) {
     return `
       <label class="field knowledge-body-field knowledge-flex-field">
@@ -5922,28 +5966,51 @@ function renderMaterializedDocEditor(materialized, options = {}) {
   `;
 }
 
-function renderWikiDocInspector(doc) {
+function renderWikiSourceReadHeader(doc) {
+  const title = wikiSourceDisplayTitle(doc);
+  return `
+    <header class="wiki-source-read-header">
+      <div>
+        <p class="eyebrow">RAW SOURCE</p>
+        <h2>${esc(title)}</h2>
+        ${doc.summary ? `<p class="panel-copy">${esc(doc.summary)}</p>` : ''}
+      </div>
+      <div class="toolbar wrap wiki-source-read-meta">
+        <span class="pill subtle">${esc(doc.path || '-')}</span>
+        <span class="pill subtle">${esc(`revision ${doc.revision || doc.source_revision || 1}`)}</span>
+        <span class="pill subtle">${esc(safeDateLabel(doc.updated_at))}</span>
+      </div>
+    </header>
+  `;
+}
+
+function renderWikiSourceLinksPanel(doc) {
   const sourceLinks = wikiDocSourceLinks(doc);
+  return `
+    <details class="wiki-source-links-panel" open>
+      <summary>
+        <span>Source Links</span>
+        <span class="pill subtle">${esc(String(sourceLinks.length))}</span>
+      </summary>
+      ${
+        sourceLinks.length
+          ? `<div class="wiki-source-links-list">${sourceLinks.map((link) => `
+              <button type="button" class="wiki-inspector-link" data-wiki-open-source="${escAttr(link.raw_path)}">
+                <strong>${esc(link.title || link.raw_path)}</strong>
+                <span>${esc([link.raw_path, link.raw_revision ? `rev ${link.raw_revision}` : ''].filter(Boolean).join(' · '))}</span>
+              </button>
+            `).join('')}</div>`
+          : '<p class="empty-note compact">연결된 Source 없음</p>'
+      }
+    </details>
+  `;
+}
+
+function renderWikiDocInspector(doc) {
   const outlinks = wikiDocOutlinks(doc);
   const backlinks = wikiDocBacklinks(doc);
   return `
     <aside class="wiki-doc-inspector" aria-label="Wiki inspector">
-      <section class="wiki-inspector-section">
-        <div class="wiki-inspector-head">
-          <span>Source Links</span>
-          <span class="pill subtle">${esc(String(sourceLinks.length))}</span>
-        </div>
-        ${
-          sourceLinks.length
-            ? `<div class="wiki-inspector-list">${sourceLinks.map((link) => `
-                <button type="button" class="wiki-inspector-link" data-wiki-open-source="${escAttr(link.raw_path)}">
-                  <strong>${esc(link.title || link.raw_path)}</strong>
-                  <span>${esc([link.raw_path, link.raw_revision ? `rev ${link.raw_revision}` : ''].filter(Boolean).join(' · '))}</span>
-                </button>
-              `).join('')}</div>`
-            : '<p class="empty-note compact">연결된 Source 없음</p>'
-        }
-      </section>
       <section class="wiki-inspector-section">
         <div class="wiki-inspector-head">
           <span>Backlinks</span>
@@ -6043,6 +6110,7 @@ function renderWikiReadDetail(doc) {
             </div>
             <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
           </section>
+          ${renderWikiSourceLinksPanel(doc)}
         </main>
         ${renderWikiDocInspector(doc)}
       </div>
@@ -6157,7 +6225,10 @@ function renderWikiDocDetail(doc, options = {}) {
         ${renderMaterializedDocEditor(materializedDoc, { materializing })}
       </div>
     `
-    : `${fieldsHtml}${createMode || raw ? '' : renderWikiDocRelations(currentDoc)}`;
+    : `${rawReadMode ? renderWikiSourceReadHeader(currentDoc) : ''}${fieldsHtml}${createMode || raw ? '' : renderWikiDocRelations(currentDoc)}`;
+  const detailBodyHtml = rawReadMode && !sourceSplit
+    ? `<div class="wiki-source-body-content">${bodyContentHtml}</div>`
+    : bodyContentHtml;
   return `
     <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card ${rawReadMode ? 'wiki-raw-detail-card' : ''}">
       <div class="knowledge-detail-frame">
@@ -6190,7 +6261,7 @@ function renderWikiDocDetail(doc, options = {}) {
             </div>
           `}
           ${renderWikiDocActionStrip(currentDoc, { editable, createMode })}
-          ${bodyContentHtml}
+          ${detailBodyHtml}
         </div>
         ${rawReadMode ? '' : `<div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
           ${
@@ -6614,9 +6685,9 @@ function renderJobs() {
 }
 
 function syncChatControls() {
-  state.ragEnabled = true;
   state.agenticEnabled = false;
   setValue('workspaceModelSelect', state.model);
+  setChecked('sessionRagEnabled', state.ragEnabled);
   setChecked('sessionStream', state.stream);
   setValue('sessionDocTopK', state.docTopK);
   setValue('sessionDocTopKRange', state.docTopK);
@@ -6744,14 +6815,17 @@ function readConfigForm() {
 
 function buildPayload(messages, clientRequestId = '') {
   const payloadMessages = Array.isArray(messages) ? messages : [];
+  const policyMessages = String(workspaceAnswerPolicyMessage?.content || '').trim()
+    ? [workspaceAnswerPolicyMessage]
+    : [];
   return {
     model: state.model,
-    messages: [WORKSPACE_ANSWER_POLICY_MESSAGE, ...payloadMessages],
+    messages: [...policyMessages, ...payloadMessages],
     stream: state.stream,
     max_tokens: WORKSPACE_CHAT_MAX_TOKENS,
     metadata: {
       rag: {
-        enabled: true,
+        enabled: Boolean(state.ragEnabled),
         doc_top_k: Number(state.docTopK)
       },
       thread_id: state.threadId,
@@ -7170,11 +7244,50 @@ function clearPendingStream() {
   state.activeStreamRequestId = '';
 }
 
-function beginPendingStream(promptText, streamEnabled) {
+function visiblePendingMessages() {
+  return (Array.isArray(state.pendingMessages) ? state.pendingMessages : [])
+    .map((msg) => ({ ...msg, streaming: false }))
+    .filter((msg) => msg.role !== 'assistant' || String(msg.content || '').trim());
+}
+
+function messageClientRequestId(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : message?.metadata && typeof message.metadata === 'object'
+      ? message.metadata
+      : {};
+  return String(metadata.client_request_id || metadata.clientRequestId || '').trim();
+}
+
+function hasMatchingHistoryMessage(message) {
+  const clientRequestId = messageClientRequestId(message);
+  return (Array.isArray(state.messages) ? state.messages : []).some((row) => {
+    if (String(row?.role || '') !== String(message?.role || '')) return false;
+    const rowClientRequestId = messageClientRequestId(row);
+    if (clientRequestId || rowClientRequestId) return clientRequestId && rowClientRequestId === clientRequestId;
+    return String(row?.content || '').trim() === String(message?.content || '').trim();
+  });
+}
+
+async function refreshHistoryPreservingPending(options = {}) {
+  const fallbackMessages = visiblePendingMessages();
+  try {
+    await refreshHistory(options);
+    state.pendingMessages = fallbackMessages.filter((msg) => !hasMatchingHistoryMessage(msg));
+    state.activeStreamRequestId = '';
+    renderWorkspaceConversation({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
+  } catch {
+    state.pendingMessages = fallbackMessages;
+    renderWorkspaceConversation({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
+  }
+}
+
+function beginPendingStream(promptText, streamEnabled, clientRequestId = '') {
   const now = Date.now();
-  state.pendingMessages = [{ role: 'user', content: promptText, created_at: now }];
+  const metadata = clientRequestId ? { client_request_id: clientRequestId } : {};
+  state.pendingMessages = [{ role: 'user', content: promptText, created_at: now, metadata_json: metadata }];
   if (streamEnabled) {
-    state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true });
+    state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true, metadata_json: metadata });
   }
   renderWorkspaceConversation({ forceScrollToBottom: true });
 }
@@ -7341,14 +7454,17 @@ async function sendChat() {
   state.activeStreamRequestId = streamRequestId;
   state.sending = true;
   state.cancelingChat = false;
-  state.ragEnabled = true;
   state.agenticEnabled = false;
-  state.ragSearching = true;
+  state.ragSearching = Boolean(state.ragEnabled);
+  if (!state.ragEnabled) {
+    state.ragSearchDebug = null;
+    state.ragSearchDebugRequestId = '';
+  }
   promptEl.value = '';
   state.chatDraft = '';
   resizeWorkspacePrompt();
-  beginPendingStream(text, Boolean(streamRequestId));
-  showChatNotice('Wiki RAG 검색 중입니다...', 'warning');
+  beginPendingStream(text, Boolean(streamRequestId), clientRequestId);
+  showChatNotice(state.ragEnabled ? 'Wiki RAG 검색 중입니다...' : 'RAG 없이 요청을 전송합니다.', state.ragEnabled ? 'warning' : 'neutral');
   syncChatComposerState();
 
   try {
@@ -7371,18 +7487,17 @@ async function sendChat() {
       clearPendingStream();
       renderWorkspaceConversation();
     } else {
-      clearPendingStream();
-      renderWorkspaceConversation();
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
       const message = output?.body?.error?.message || `HTTP ${output?.status || 'unknown'}`;
       showChatNotice(`요청 실패: ${message}`, 'danger');
     }
   } catch (err) {
     if (isChatAbortError(err)) {
       finalizeCanceledPendingChat();
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
       showChatNotice('응답 생성을 중단했습니다.', 'warning');
     } else {
-      clearPendingStream();
-      renderWorkspaceConversation();
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
       showChatNotice(`오류: ${err.message}`, 'danger');
     }
   } finally {
@@ -7391,23 +7506,25 @@ async function sendChat() {
 }
 
 async function runWikiAction(fn, successMessage = 'LLM Wiki 작업이 완료되었습니다.') {
-  try {
-    const out = await fn();
-    setInfo('ingestResult', out);
-    const message = typeof successMessage === 'function' ? successMessage(out) : successMessage;
-    if (message) {
-      showIngestNotice(message, 'good');
+  return withUiBusy(async () => {
+    try {
+      const out = await fn();
+      setInfo('ingestResult', out);
+      const message = typeof successMessage === 'function' ? successMessage(out) : successMessage;
+      if (message) {
+        showIngestNotice(message, 'good');
+      }
+      await refreshWikiState();
+      renderKnowledgeSummary();
+      renderKnowledgeWorkbench();
+      renderWorkspaceSidebar();
+      return out;
+    } catch (err) {
+      showIngestNotice(`오류: ${err.message}`, 'danger');
+      setInfo('ingestResult', `오류: ${err.message}`);
+      return null;
     }
-    await refreshWikiState();
-    renderKnowledgeSummary();
-    renderKnowledgeWorkbench();
-    renderWorkspaceSidebar();
-    return out;
-  } catch (err) {
-    showIngestNotice(`오류: ${err.message}`, 'danger');
-    setInfo('ingestResult', `오류: ${err.message}`);
-    return null;
-  }
+  });
 }
 
 function friendlyWikiErrorMessage(err) {
@@ -7699,6 +7816,15 @@ function bindEvents() {
   document.getElementById('workspaceModelSelect').addEventListener('change', (event) => {
     state.model = String(event.target.value || '').trim() || fallbackModelId();
     syncChatControls();
+  });
+  document.getElementById('sessionRagEnabled').addEventListener('change', (event) => {
+    state.ragEnabled = Boolean(event.target.checked);
+    if (!state.ragEnabled) {
+      state.ragSearchDebug = null;
+      state.ragSearchDebugRequestId = '';
+    }
+    syncChatControls();
+    renderStatusSummary();
   });
   document.getElementById('sessionStream').addEventListener('change', (event) => {
     state.stream = Boolean(event.target.checked);
@@ -8412,7 +8538,7 @@ function bindEvents() {
     if (wikiMaterializeButton) {
       const docPath = wikiMaterializeButton.dataset.wikiMaterialize || '';
       if (!docPath || state.wikiMaterializingPath) return;
-      void (async () => {
+      void withUiBusy(async () => {
         resetToRawSourceDetail(docPath);
         state.wikiMaterializingPath = docPath;
         showIngestNotice('LLM으로 정리 중입니다. 완료되면 오른쪽에 편집 가능한 정리본이 표시됩니다.', 'warning');
@@ -8435,7 +8561,7 @@ function bindEvents() {
           renderKnowledgeSummary();
           renderKnowledgeWorkbench();
         }
-      })();
+      });
       return;
     }
 
@@ -8934,10 +9060,33 @@ function bindEvents() {
   document.getElementById('checkUpstreamToken').addEventListener('click', refreshTokenMeta);
 }
 
+async function loadPromptResources() {
+  if (typeof window.appApi.getPromptResource !== 'function') return;
+  try {
+    const [prompt, historyRecent, historyFull] = await Promise.all([
+      window.appApi.getPromptResource({ id: 'workspace/answer-policy.system.md' }),
+      window.appApi.getPromptResource({ id: 'workspace/history-compaction-summary-recent.system.md' }),
+      window.appApi.getPromptResource({ id: 'workspace/history-compaction-summary-full.system.md' })
+    ]);
+    const content = String(prompt?.content || '').trim();
+    if (content) {
+      workspaceAnswerPolicyMessage = Object.freeze({ role: 'system', content });
+    }
+    workspacePromptResources.historyCompactionSummaryRecent = String(historyRecent?.content || '').trim();
+    workspacePromptResources.historyCompactionSummaryFull = String(historyFull?.content || '').trim();
+  } catch {
+    workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
+    workspacePromptResources.historyCompactionSummaryRecent = '';
+    workspacePromptResources.historyCompactionSummaryFull = '';
+  }
+}
+
 async function bootstrap() {
   if (typeof window.appApi.onChatStream === 'function') {
     window.appApi.onChatStream(handleChatStream);
   }
+
+  await loadPromptResources();
 
   try {
     state.configSnapshot = await window.appApi.getRuntimeConfig();

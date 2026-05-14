@@ -62,19 +62,61 @@ function main() {
     kbId: 'k2',
     metadata: { req_id: 'trailing' }
   });
+  store.appendMessage({
+    threadId: 'dedupe',
+    role: 'user',
+    content: 'dedupe prompt',
+    model: 'm',
+    ragEnabled: true,
+    kbId: 'default',
+    metadata: { req_id: 'dedupe-1', client_request_id: 'cid-dedupe' }
+  });
+  store.appendMessage({
+    threadId: 'dedupe',
+    role: 'user',
+    content: 'dedupe prompt',
+    model: 'm',
+    ragEnabled: true,
+    kbId: 'default',
+    metadata: { req_id: 'dedupe-1b', client_request_id: 'cid-dedupe' }
+  });
+  store.appendMessage({
+    threadId: 'dedupe',
+    role: 'assistant',
+    content: 'dedupe answer draft',
+    model: 'm',
+    ragEnabled: true,
+    kbId: 'default',
+    metadata: { req_id: 'dedupe-2', client_request_id: 'cid-dedupe' }
+  });
+  store.appendMessage({
+    threadId: 'dedupe',
+    role: 'assistant',
+    content: 'dedupe answer final',
+    model: 'm',
+    ragEnabled: true,
+    kbId: 'default',
+    metadata: { req_id: 'dedupe-2b', client_request_id: 'cid-dedupe' }
+  });
 
   const all = store.listRecentMessages('', 10);
-  assert(all.length === 4, `expected 4 completed-turn messages got ${all.length}`);
+  assert(all.length === 8, `expected 8 visible messages got ${all.length}`);
   assert(all.some((m) => m.thread_id === 'default'), 'default thread message missing');
   assert(all.some((m) => m.thread_id === 't2'), 't2 thread message missing');
   assert(!all.some((m) => m.thread_id === 'empty-answer'), 'empty assistant thread should be hidden');
-  assert(!all.some((m) => m.thread_id === 'legacy-user-only'), 'legacy user-only thread should be hidden');
-  assert(!all.some((m) => m.content === 'trailing prompt without answer'), 'trailing user-only message should be hidden');
+  assert(all.some((m) => m.thread_id === 'legacy-user-only'), 'user-only thread should remain visible');
+  assert(all.some((m) => m.content === 'trailing prompt without answer'), 'trailing user-only message should remain visible');
 
   const byT2 = store.listRecentMessages('t2', 10);
-  assert(byT2.length === 2, `expected 2 t2 messages got ${byT2.length}`);
+  assert(byT2.length === 3, `expected 3 t2 messages got ${byT2.length}`);
   assert(byT2.some((row) => row.role === 'user'), 't2 user role missing');
   assert(byT2.some((row) => row.role === 'assistant'), 't2 assistant role missing');
+  assert(byT2.some((row) => row.content === 'trailing prompt without answer'), 't2 trailing prompt missing');
+
+  const byDedupe = store.listRecentMessages('dedupe', 10);
+  assert(byDedupe.length === 2, `expected 2 deduped messages got ${byDedupe.length}`);
+  assert(byDedupe.some((row) => row.role === 'user' && row.content === 'dedupe prompt'), 'deduped user missing');
+  assert(byDedupe.some((row) => row.role === 'assistant' && row.content === 'dedupe answer final'), 'deduped assistant should keep latest content');
 
   const activeThreadId = store.setActiveThread({
     threadId: 't3',
@@ -88,9 +130,10 @@ function main() {
   const threads = store.listThreads();
   assert(threads.some((row) => row.thread_id === 'default'), 'default thread missing');
   assert(threads.some((row) => row.thread_id === 't2'), 't2 thread missing');
+  assert(threads.some((row) => row.thread_id === 'dedupe'), 'dedupe thread missing');
   assert(!threads.some((row) => row.thread_id === 't3'), 'empty active thread should not be listed');
   assert(!threads.some((row) => row.thread_id === 'empty-answer'), 'empty assistant thread should not be listed');
-  assert(!threads.some((row) => row.thread_id === 'legacy-user-only'), 'legacy user-only thread should not be listed');
+  assert(threads.some((row) => row.thread_id === 'legacy-user-only'), 'user-only thread should be listed');
 
   const mode = store.getStoreMode();
   const storePath = store.getStorePath();

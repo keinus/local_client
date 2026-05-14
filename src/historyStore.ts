@@ -66,10 +66,11 @@ function createHistoryStore(dataRoot) {
     return row;
   }
 
-  function completedThreadIds(state) {
+  function visibleThreadIds(state) {
     const ids = new Set();
     for (const msg of Array.isArray(state.messages) ? state.messages : []) {
-      if (String(msg?.role || '') === 'assistant' && String(msg?.content || '').trim()) {
+      const role = String(msg?.role || '');
+      if ((role === 'user' || role === 'assistant') && String(msg?.content || '').trim()) {
         ids.add(String(msg.thread_id || 'default'));
       }
     }
@@ -78,27 +79,36 @@ function createHistoryStore(dataRoot) {
 
   function visibleMessageIndexes(state) {
     const rows = Array.isArray(state.messages) ? state.messages : [];
-    const byThread = new Map();
-    rows.forEach((msg, index) => {
-      const threadId = String(msg?.thread_id || 'default');
-      if (!byThread.has(threadId)) byThread.set(threadId, []);
-      byThread.get(threadId).push({ msg, index });
-    });
-
     const indexes = new Set();
-    for (const messages of byThread.values()) {
-      let lastAssistantIndex = -1;
-      for (let index = 0; index < messages.length; index += 1) {
-        const msg = messages[index].msg;
-        if (String(msg?.role || '') === 'assistant' && String(msg?.content || '').trim()) {
-          lastAssistantIndex = index;
-        }
+    rows.forEach((msg, index) => {
+      const role = String(msg?.role || '');
+      if ((role === 'user' || role === 'assistant') && String(msg?.content || '').trim()) {
+        indexes.add(index);
       }
-      for (let index = 0; index <= lastAssistantIndex; index += 1) {
-        indexes.add(messages[index].index);
-      }
-    }
+    });
     return indexes;
+  }
+
+  function messageClientRequestId(metadata) {
+    if (!metadata || typeof metadata !== 'object') return '';
+    return String(metadata.client_request_id || metadata.clientRequestId || '').trim();
+  }
+
+  function normalizedMetadata(metadata) {
+    return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+  }
+
+  function findExistingMessageIndex(state, { threadId, role, metadata }) {
+    const clientRequestId = messageClientRequestId(metadata);
+    if (!clientRequestId) return -1;
+    return (Array.isArray(state.messages) ? state.messages : []).findIndex((msg) => {
+      const msgMetadata = normalizedMetadata(msg?.metadata_json);
+      return (
+        String(msg?.thread_id || 'default') === String(threadId || 'default') &&
+        String(msg?.role || '') === String(role || '') &&
+        messageClientRequestId(msgMetadata) === clientRequestId
+      );
+    });
   }
 
   function normalizeMessageRow({ threadId, role, content, metadata }, createdAt = nowMs()) {
@@ -118,14 +128,35 @@ function createHistoryStore(dataRoot) {
     const thread = ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
     thread.updated_at = nowMs();
 
+    const nextMetadata = normalizedMetadata(metadata);
+    const existingIndex = findExistingMessageIndex(state, {
+      threadId: normalizedThreadId,
+      role,
+      metadata: nextMetadata
+    });
+    if (existingIndex >= 0) {
+      const existing = state.messages[existingIndex] || {};
+      state.messages[existingIndex] = {
+        ...existing,
+        content,
+        metadata_json: {
+          ...normalizedMetadata(existing.metadata_json),
+          ...nextMetadata
+        }
+      };
+      writeState(state);
+      return false;
+    }
+
     state.messages.push(normalizeMessageRow({
       threadId: normalizedThreadId,
       role,
       content,
-      metadata
+      metadata: nextMetadata
     }));
 
     writeState(state);
+    return true;
   }
 
   function appendTurn({ threadId, userContent, assistantContent, model, ragEnabled, kbId, metadata, userMetadata, assistantMetadata }) {
@@ -133,6 +164,33 @@ function createHistoryStore(dataRoot) {
     const userText = String(userContent || '').trim();
     const assistantText = String(assistantContent || '').trim();
     if (!userText || !assistantText) return false;
+    if (messageClientRequestId(metadata)) {
+      appendMessage({
+        threadId: normalizedThreadId,
+        role: 'user',
+        content: userText,
+        model,
+        ragEnabled,
+        kbId,
+        metadata: {
+          ...normalizedMetadata(metadata),
+          ...normalizedMetadata(userMetadata)
+        }
+      });
+      appendMessage({
+        threadId: normalizedThreadId,
+        role: 'assistant',
+        content: assistantText,
+        model,
+        ragEnabled,
+        kbId,
+        metadata: {
+          ...normalizedMetadata(metadata),
+          ...normalizedMetadata(assistantMetadata)
+        }
+      });
+      return true;
+    }
 
     const state = readState();
     const timestamp = nowMs();
@@ -171,14 +229,14 @@ function createHistoryStore(dataRoot) {
 
   function listRecentMessages(threadId, limit = 50) {
     const state = readState();
-    const completeThreadIds = completedThreadIds(state);
+    const shownThreadIds = visibleThreadIds(state);
     const visibleIndexes = visibleMessageIndexes(state);
     return state.messages
       .map((msg, index) => ({ msg, index }))
       .filter(({ msg, index }) => {
         const msgThreadId = String(msg?.thread_id || 'default');
         if (!visibleIndexes.has(index)) return false;
-        if (!completeThreadIds.has(msgThreadId)) return false;
+        if (!shownThreadIds.has(msgThreadId)) return false;
         return threadId ? msgThreadId === threadId : true;
       })
       .map(({ msg }) => msg)
@@ -193,9 +251,9 @@ function createHistoryStore(dataRoot) {
 
   function listThreads() {
     const state = readState();
-    const completeThreadIds = completedThreadIds(state);
+    const shownThreadIds = visibleThreadIds(state);
     return (Object.values(state.threads) as any[])
-      .filter((row) => completeThreadIds.has(String(row?.thread_id || 'default')))
+      .filter((row) => shownThreadIds.has(String(row?.thread_id || 'default')))
       .sort((a, b) => Number(b?.updated_at || 0) - Number(a?.updated_at || 0))
       .map((row) => ({ ...row }));
   }

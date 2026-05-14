@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('appApi', {
   getStatus: () => ipcRenderer.invoke('app:get-status'),
+  getPromptResource: (payload) => ipcRenderer.invoke('prompt:get', payload),
   selectDirectory: (payload) => ipcRenderer.invoke('app:select-directory', payload),
   getRuntimeConfig: () => ipcRenderer.invoke('config:get'),
   saveRuntimeConfig: (payload) => ipcRenderer.invoke('config:save', payload),

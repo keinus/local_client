@@ -19,6 +19,7 @@ const {
 const { auditCitations } = require('./citationAudit');
 const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
+const { formatPrompt } = require('./promptResources');
 
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
@@ -627,17 +628,7 @@ function createContinuationSentinel(reqId) {
 function continuationProtocolMessage(sentinel) {
   return {
     role: 'system',
-    content: [
-      '[Private Continuation Protocol]',
-      'For this request only, the continuation sentinel is:',
-      sentinel,
-      '',
-      'If your answer is complete, do not output the sentinel.',
-      'If your answer is not complete but you can stop at a natural boundary before the output limit, output exactly the sentinel on its own final line.',
-      'Do not mention this protocol, continuation, token limits, or the sentinel.',
-      'When continuing after a prior partial answer, begin with the exact next content.',
-      'Do not write phrases like "continued", "continuing", "here is the rest", or "as mentioned above" unless they are semantically required by the answer itself.'
-    ].join('\n')
+    content: formatPrompt('provider/continuation-protocol.system.md', { sentinel })
   };
 }
 
@@ -1073,11 +1064,7 @@ function emptyResponseRetryMessages(baseMessages) {
     },
     {
       role: 'user',
-      content: [
-        'Your previous response was empty.',
-        'Answer the original request now using the provided context.',
-        'If the answer is long, continue until it is complete rather than returning an empty message.'
-      ].join('\n')
+      content: formatPrompt('provider/empty-response-retry.user.md')
     }
   ];
 }
@@ -1553,11 +1540,11 @@ function groupContextMessage(groupHits, groupIndex, groupCount, budgets, ragConf
   if (!contextPackage.message) return null;
   return {
     ...contextPackage.message,
-    content: [
-      `This is evidence group ${groupIndex + 1} of ${groupCount} for a long-context RAG answer.`,
-      'Use every relevant fact in this group. Preserve exact identifiers, names, dates, numbers, table rows, and source ids.',
-      contextPackage.message.content
-    ].join('\n')
+    content: formatPrompt('provider/group-context-prefix.system.md', {
+      groupNumber: groupIndex + 1,
+      groupCount,
+      contextContent: contextPackage.message.content
+    })
   };
 }
 
@@ -1567,17 +1554,11 @@ function groupSynthesisMessages(originalMessages, contextMessage, userText, grou
     ...withContext,
     {
       role: 'user',
-      content: [
-        `Draft partial answer ${groupIndex + 1}/${groupCount} for the original user request below.`,
-        'Use only this evidence group.',
-        'Include every relevant item from this group; do not collapse long lists if the user asks for complete coverage.',
-        'Preserve exact source ids and concrete values. Do not answer for evidence groups you have not seen.',
-        'Prefer returning strict JSON with this schema: {"answerMarkdown":"complete partial answer markdown","coveredSources":["D1"],"done":true}.',
-        'If JSON would be unsafe for this model, return the partial answer text directly.',
-        '',
-        '[ORIGINAL USER REQUEST]',
+      content: formatPrompt('provider/group-synthesis.user.md', {
+        groupNumber: groupIndex + 1,
+        groupCount,
         userText
-      ].join('\n')
+      })
     }
   ];
 }
@@ -1646,29 +1627,15 @@ function finalSynthesisMessages(originalMessages, userText, partials) {
   ].join('\n')).join('\n\n');
   const partialMessage = {
     role: 'system',
-    content: [
-      'You are composing the final answer from verified partial answers generated over disjoint RAG evidence groups.',
-      'The partial answers collectively cover the long context. Do not drop a group.',
-      'Write a complete final answer to the original user request.',
-      'If the user asks for exhaustive coverage, preserve all listed items and exact values.',
-      'If the final answer is long, continue until complete.',
-      '',
-      '[PARTIAL ANSWERS]',
-      partialContent
-    ].join('\n')
+    content: formatPrompt('provider/final-synthesis.system.md', {
+      partialAnswers: partialContent
+    })
   };
   return [
     ...injectAfterFirstSystem(originalMessages, partialMessage),
     {
       role: 'user',
-      content: [
-        'Now write the complete final answer for the original request using all partial answers above.',
-        'Preserve exact identifiers and numbers from the partial answers.',
-        'Do not omit any evidence group.',
-        '',
-        '[ORIGINAL USER REQUEST]',
-        userText
-      ].join('\n')
+      content: formatPrompt('provider/final-synthesis.user.md', { userText })
     }
   ];
 }
@@ -2301,6 +2268,24 @@ function startProviderServer(options) {
       ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
       ...extra
     });
+    let historyUserRecorded = false;
+    const appendSubmittedHistoryUser = (extra = {}) => {
+      if (!userText || typeof historyStore?.appendMessage !== 'function') return false;
+      historyStore.appendMessage({
+        threadId,
+        role: 'user',
+        content: userText,
+        model: body.model,
+        ragEnabled,
+        kbId: selectedKbId,
+        metadata: buildHistoryMetadata({
+          status: 'submitted',
+          ...extra
+        })
+      });
+      historyUserRecorded = true;
+      return true;
+    };
     const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
       const answerText = String(assistantText || '').trim();
       if (!userText || !answerText) return;
@@ -2310,6 +2295,18 @@ function startProviderServer(options) {
           ragTrace: metadata.rag_trace,
           citations: citationsFromRagTrace(metadata.rag_trace)
         });
+      }
+      if (historyUserRecorded && typeof historyStore?.appendMessage === 'function') {
+        historyStore.appendMessage({
+          threadId,
+          role: 'assistant',
+          content: answerText,
+          model: body.model,
+          ragEnabled,
+          kbId: selectedKbId,
+          metadata
+        });
+        return;
       }
       if (typeof historyStore?.appendTurn === 'function') {
         historyStore.appendTurn({
@@ -2346,6 +2343,7 @@ function startProviderServer(options) {
       const value = String(text || '').trim();
       return value ? { reasoning_content: value } : {};
     };
+    appendSubmittedHistoryUser();
     if (explicitDocKb) {
       onLog(`req_id=${reqId} legacy_kb_metadata_ignored kb_id=${ignoredLegacyKbId || '-'}`);
     }

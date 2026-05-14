@@ -1,6 +1,7 @@
 const { canUseModelRuntime, modelJsonChat } = require('./analysisModel');
 const { runPagedJson } = require('./llmClient');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
+const { formatPrompt } = require('./promptResources');
 
 function compactWhitespace(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
@@ -121,37 +122,27 @@ async function tryModelSynthesis({ plan, evidenceRows, sourceRows, ragConfig, up
   const runtime = resolveAgenticAnalysisRuntime(ragConfig, upstreamConfig);
   if (!canUseModelRuntime(runtime)) throw new Error('bulk_query_synthesis_model_unavailable');
   const coverage = sourceCoverage(sourceRows, evidenceRows);
-  const systemPrompt =
-    'You synthesize one Markdown wiki answer page from evidence gathered across a local knowledge base. Return JSON only.';
+  const systemPrompt = formatPrompt('bulk-query/synthesize.system.md');
   const evidenceText = evidencePromptRows(evidenceRows);
-  const userPrompt = [
-    'Return strict JSON only.',
-    'JSON schema: {"summary":"...","answerMarkdown":"## Answer\\n...\\n\\n## Evidence\\n- [D1] ...","citations":["D1"],"done":true,"nextCursor":""}',
-    'If the answer is too long for one response, return a complete next part in answerMarkdown, set done=false, and set nextCursor to a short cursor.',
-    'Write one cohesive Markdown answer, not a table/list extraction artifact.',
-    'Use citation IDs like [D1] where claims depend on evidence.',
-    `Question: ${String(plan?.query || '')}`,
-    `Coverage: sources=${coverage.used}/${coverage.total}, evidence=${evidenceRows.length}`,
-    'Evidence:',
+  const userPrompt = formatPrompt('bulk-query/synthesize.user.md', {
+    question: String(plan?.query || ''),
+    coverageUsed: String(coverage.used),
+    coverageTotal: String(coverage.total),
+    evidenceCount: String(evidenceRows.length),
     evidenceText
-  ].join('\n');
+  });
   const continuationUserPrompt = ({ cursor, pages }) => {
     const previousTail = pages
       .map((page) => String(page?.answerMarkdown || page?.answer_markdown || page?.markdown || page?.answer || '').trim())
       .filter(Boolean)
       .join('\n\n')
       .slice(-1600);
-    return [
-      'Return strict JSON only.',
-      'Continue the same Markdown wiki answer from the previous part.',
-      'Do not repeat previous Markdown.',
-      'JSON schema: {"summary":"...","answerMarkdown":"next markdown part only","citations":["D1"],"done":true,"nextCursor":""}',
-      `Cursor: ${cursor || pages.length + 1}`,
-      `Previous tail:\n${previousTail}`,
-      `Question: ${String(plan?.query || '')}`,
-      'Evidence:',
+    return formatPrompt('bulk-query/synthesize-continue.user.md', {
+      cursor: cursor || pages.length + 1,
+      previousTail,
+      question: String(plan?.query || ''),
       evidenceText
-    ].join('\n');
+    });
   };
 
   let raw;

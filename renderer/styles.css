@@ -42,6 +42,12 @@ body {
   background: var(--bg);
 }
 
+html.app-busy,
+html.app-busy body,
+html.app-busy * {
+  cursor: progress !important;
+}
+
 button,
 input,
 textarea,
@@ -2360,6 +2366,42 @@ select:focus {
   min-height: 0;
 }
 
+.wiki-source-command-strip {
+  grid-template-columns: 1fr;
+}
+
+.wiki-source-command-strip .knowledge-action-buttons {
+  justify-content: flex-start;
+}
+
+.wiki-source-read-header {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 0 12px;
+  border-bottom: 1px solid #e7ebef;
+}
+
+.wiki-source-read-header h2 {
+  margin: 2px 0 0;
+  font-size: 28px;
+  line-height: 1.16;
+  letter-spacing: 0;
+  overflow-wrap: anywhere;
+}
+
+.wiki-source-read-meta {
+  justify-content: flex-start;
+}
+
+.wiki-source-body-content {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+  min-height: 0;
+}
+
 .knowledge-detail-topbar {
   display: flex;
   align-items: center;
@@ -2408,15 +2450,21 @@ select:focus {
 
 .knowledge-analysis-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
+}
+
+.knowledge-analysis-head > div {
+  min-width: 0;
 }
 
 .knowledge-analysis-head h3 {
   margin: 4px 0 0;
   font-size: 18px;
   letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
 }
 
 .knowledge-analysis-copy {
@@ -3224,9 +3272,15 @@ select:focus {
 .knowledge-section-head,
 .knowledge-editor-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+}
+
+.knowledge-section-head > div,
+.knowledge-editor-head > div {
+  min-width: 0;
 }
 
 .knowledge-editor-head {
@@ -3238,6 +3292,7 @@ select:focus {
 .knowledge-editor-head h2 {
   margin: 0;
   letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
 }
 
 .knowledge-section-head h3 {
@@ -3405,6 +3460,7 @@ select:focus {
 .knowledge-record-title {
   font-size: 15px;
   line-height: 1.4;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -3442,10 +3498,11 @@ select:focus {
 
 .knowledge-record-actions {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: wrap;
   gap: 8px;
-  justify-content: center;
-  align-items: stretch;
+  justify-content: flex-start;
+  align-items: center;
   opacity: 0;
   pointer-events: none;
   transition: opacity 150ms ease;
@@ -3459,7 +3516,7 @@ select:focus {
 
 .knowledge-record-actions button {
   flex: 0 0 auto;
-  min-width: 92px;
+  min-width: 0;
 }
 
 .wiki-structure-list {
@@ -3907,10 +3964,11 @@ select:focus {
 
 .wiki-page-main {
   display: grid;
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  grid-template-rows: auto auto auto minmax(260px, 1fr) auto;
   gap: 14px;
   min-width: 0;
   min-height: 0;
+  overflow: auto;
   padding: 20px;
 }
 
@@ -3953,7 +4011,7 @@ select:focus {
 
 .wiki-page-header {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 1fr;
   align-items: start;
   gap: 14px;
   padding-bottom: 12px;
@@ -3965,10 +4023,11 @@ select:focus {
   font-size: 26px;
   line-height: 1.2;
   letter-spacing: 0;
+  overflow-wrap: anywhere;
 }
 
 .wiki-page-header-badges {
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .wiki-page-markdown-section {
@@ -3980,6 +4039,36 @@ select:focus {
   min-height: 0;
   height: 100%;
   overflow: auto;
+}
+
+.wiki-source-links-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid #e2e7ec;
+  border-radius: 8px;
+  background: #fbfcfd;
+}
+
+.wiki-source-links-panel summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.wiki-source-links-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
 }
 
 .wiki-doc-inspector {
@@ -7186,7 +7275,7 @@ select:focus {
 }
 
 .knowledge-record.has-actions {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: 1fr;
 }
 
 @media (max-width: 1380px) {

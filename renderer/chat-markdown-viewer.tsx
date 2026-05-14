@@ -14,6 +14,8 @@ const CITATION_LINK_PREFIX = 'rag-citation:';
 const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
 const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
 const THINK_TAGS = ['think', 'thinking', 'reasoning'];
+const SCROLL_RESTORE_FRAME_COUNT = 2;
+const SCROLL_RESTORE_EVENTS = ['click', 'keydown'];
 const REHYPE_PLUGINS = [
   rehypeSlug,
   [
@@ -38,6 +40,114 @@ let mermaidSequence = 0;
 
 function clampNumber(value, min, max) {
   return Math.min(Math.max(value, min), max);
+}
+
+function scrollDistanceFromEnd(el, axis = 'y') {
+  if (!el) return 0;
+  if (axis === 'x') {
+    return Math.max(0, Number(el.scrollWidth || 0) - Number(el.scrollLeft || 0) - Number(el.clientWidth || 0));
+  }
+  return Math.max(0, Number(el.scrollHeight || 0) - Number(el.scrollTop || 0) - Number(el.clientHeight || 0));
+}
+
+function canScrollElement(el) {
+  if (!el || typeof window.getComputedStyle !== 'function') return false;
+  const style = window.getComputedStyle(el);
+  const yScrollable = /(auto|scroll|overlay)/.test(style.overflowY || '') && Number(el.scrollHeight || 0) > Number(el.clientHeight || 0) + 1;
+  const xScrollable = /(auto|scroll|overlay)/.test(style.overflowX || '') && Number(el.scrollWidth || 0) > Number(el.clientWidth || 0) + 1;
+  return yScrollable || xScrollable;
+}
+
+function isConnectedScrollElement(el) {
+  if (!el) return false;
+  return el === document.scrollingElement || document.documentElement.contains(el);
+}
+
+function captureScrollTarget(el) {
+  return {
+    el,
+    top: Number(el.scrollTop || 0),
+    left: Number(el.scrollLeft || 0),
+    bottomDistance: scrollDistanceFromEnd(el, 'y'),
+    rightDistance: scrollDistanceFromEnd(el, 'x'),
+    pinnedToBottom: scrollDistanceFromEnd(el, 'y') <= 4,
+    pinnedToRight: scrollDistanceFromEnd(el, 'x') <= 4
+  };
+}
+
+function captureScrollableAncestors(container) {
+  if (!container) return [];
+  const seen = new Set();
+  const targets = [];
+  const addTarget = (el, force = false) => {
+    if (!el || seen.has(el)) return;
+    const scrollable = force
+      ? Number(el.scrollHeight || 0) > Number(el.clientHeight || 0) + 1 || Number(el.scrollWidth || 0) > Number(el.clientWidth || 0) + 1
+      : canScrollElement(el);
+    if (!scrollable) return;
+    seen.add(el);
+    targets.push(captureScrollTarget(el));
+  };
+
+  for (let el = container; el; el = el.parentElement) {
+    addTarget(el);
+  }
+  addTarget(document.scrollingElement || document.documentElement, true);
+  return targets;
+}
+
+function restoreScrollTargets(targets) {
+  (Array.isArray(targets) ? targets : []).forEach((target) => {
+    const el = target?.el;
+    if (!isConnectedScrollElement(el)) return;
+    const maxTop = Math.max(0, Number(el.scrollHeight || 0) - Number(el.clientHeight || 0));
+    const maxLeft = Math.max(0, Number(el.scrollWidth || 0) - Number(el.clientWidth || 0));
+    const nextTop = target.pinnedToBottom ? maxTop - Number(target.bottomDistance || 0) : Number(target.top || 0);
+    const nextLeft = target.pinnedToRight ? maxLeft - Number(target.rightDistance || 0) : Number(target.left || 0);
+    el.scrollTop = clampNumber(nextTop, 0, maxTop);
+    el.scrollLeft = clampNumber(nextLeft, 0, maxLeft);
+  });
+}
+
+function scheduleScrollRestore(targets) {
+  if (!Array.isArray(targets) || !targets.length) return;
+  let remaining = SCROLL_RESTORE_FRAME_COUNT;
+  const restore = () => {
+    restoreScrollTargets(targets);
+    remaining -= 1;
+    if (remaining > 0) window.requestAnimationFrame(restore);
+  };
+  window.requestAnimationFrame(restore);
+}
+
+function preserveScrollDuring(container, callback) {
+  const targets = captureScrollableAncestors(container);
+  try {
+    return callback();
+  } finally {
+    scheduleScrollRestore(targets);
+  }
+}
+
+function shouldRestoreAfterInteraction(event) {
+  if (!event) return true;
+  if (event.type !== 'keydown') return true;
+  return event.key === 'Enter' || event.key === ' ';
+}
+
+function bindInteractionScrollRestore(container) {
+  const restoreAfterInteraction = (event) => {
+    if (!shouldRestoreAfterInteraction(event)) return;
+    scheduleScrollRestore(captureScrollableAncestors(container));
+  };
+  SCROLL_RESTORE_EVENTS.forEach((eventName) => {
+    container.addEventListener(eventName, restoreAfterInteraction, true);
+  });
+  return () => {
+    SCROLL_RESTORE_EVENTS.forEach((eventName) => {
+      container.removeEventListener(eventName, restoreAfterInteraction, true);
+    });
+  };
 }
 
 function pickResponsiveLayout(width) {
@@ -419,10 +529,12 @@ function CopyButton({ text, label = 'Copy', doneLabel = 'Copied', className = ''
     setCopied(false);
   }, [text]);
 
-  async function handleClick() {
+  async function handleClick(event) {
+    const scrollTargets = captureScrollableAncestors(event.currentTarget);
     const ok = await copyText(text);
     if (!ok) return;
     setCopied(true);
+    scheduleScrollRestore(scrollTargets);
     window.setTimeout(() => setCopied(false), 1400);
   }
 
@@ -1075,6 +1187,7 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
         disabled={!citation}
         title={citation ? `Open source ${citationId}` : `Source ${citationId} is unavailable`}
         onClick={(event) => {
+          const scrollTargets = captureScrollableAncestors(event.currentTarget);
           event.preventDefault();
           if (!citation) return;
           window.dispatchEvent(new CustomEvent('chat:citation-click', {
@@ -1084,6 +1197,7 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
               messageKey
             }
           }));
+          scheduleScrollRestore(scrollTargets);
         }}
       >
         {children}
@@ -1306,6 +1420,7 @@ function unmountViewer(container) {
   if (!viewer) return;
   if (viewer.frameId) window.cancelAnimationFrame(viewer.frameId);
   if (viewer.observer) viewer.observer.disconnect();
+  if (viewer.unbindInteractionScrollRestore) viewer.unbindInteractionScrollRestore();
   viewer.root.unmount();
   viewers.delete(container);
 }
@@ -1327,11 +1442,20 @@ function getResponsiveViewer(container, kind, renderElement) {
       layoutTier: initialLayout.name,
       observer: null,
       frameId: 0,
+      unbindInteractionScrollRestore: null,
       renderElement,
-      render() {
-        this.root.render(this.renderElement(this.payload, this.layoutTier));
+      render(options = {}) {
+        const renderNow = () => {
+          this.root.render(this.renderElement(this.payload, this.layoutTier));
+        };
+        if (options.preserveScroll) {
+          preserveScrollDuring(container, renderNow);
+          return;
+        }
+        renderNow();
       }
     };
+    viewer.unbindInteractionScrollRestore = bindInteractionScrollRestore(container);
 
     viewer.observer = new ResizeObserver((entries) => {
       const nextWidth = entries[0]?.contentRect?.width || container.clientWidth || 0;
@@ -1341,7 +1465,7 @@ function getResponsiveViewer(container, kind, renderElement) {
         const nextTier = layout.name;
         if (viewer.layoutTier !== nextTier) {
           viewer.layoutTier = nextTier;
-          viewer.render();
+          viewer.render({ preserveScroll: true });
         }
       });
     });
@@ -1375,7 +1499,7 @@ function renderMarkdown(container, payload = {}) {
     messageKey: payload.messageKey
   };
   applyResponsiveLayout(container);
-  viewer.render();
+  viewer.render({ preserveScroll: true });
 }
 
 function unmountConversation(container) {

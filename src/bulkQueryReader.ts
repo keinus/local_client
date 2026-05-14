@@ -1,6 +1,7 @@
 const { canUseModelRuntime, modelJsonChat } = require('./analysisModel');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 const { compactWhitespace } = require('./textNormalization');
+const { formatPrompt } = require('./promptResources');
 
 function clipText(text, maxChars = 320) {
   const value = compactWhitespace(text);
@@ -68,18 +69,14 @@ async function tryModelRead(unit, plan, runtime) {
   const raw = await modelJsonChat({
     runtime,
     timeoutCode: 'bulk_query_read_timeout',
-    systemPrompt:
-      'You identify evidence from one document unit for answering a knowledge-base question. Return JSON only.',
-    userPrompt: [
-      'Return strict JSON only.',
-      'If the unit is not useful for answering the question, return {"accepted":false,"confidence":0,"evidence":[]}.',
-      'JSON schema: {"accepted":true,"confidence":0.0,"evidence":[{"claim":"...","evidence":"...","citation":"...","relevance":0.0}]}',
-      `User question: ${String(plan?.query || '')}`,
-      `Unit label: ${String(unit?.label || '')}`,
-      `Section path: ${String(unit?.section_path || '')}`,
-      `Line range: ${String(unit?.start_line || 0)}-${String(unit?.end_line || 0)}`,
-      `Content:\n${String(unit?.body_text || '').slice(0, 6000)}`
-    ].join('\n')
+    systemPrompt: formatPrompt('bulk-query/read-unit.system.md'),
+    userPrompt: formatPrompt('bulk-query/read-unit.user.md', {
+      question: String(plan?.query || ''),
+      unitLabel: String(unit?.label || ''),
+      sectionPath: String(unit?.section_path || ''),
+      lineRange: `${String(unit?.start_line || 0)}-${String(unit?.end_line || 0)}`,
+      content: String(unit?.body_text || '').slice(0, 6000)
+    })
   });
 
   const rows = normalizeEvidenceRows(raw?.evidence || raw?.rows || raw?.claims, unit);

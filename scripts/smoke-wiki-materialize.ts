@@ -77,6 +77,56 @@ async function main() {
     'generic materialize path should be replaced with Hangul title path'
   );
 
+  let capturedMaterializeBody: any = null;
+  const llmMaterialized = await materializeRawSourceWithLlm(dataRoot, {
+    path: raw.path
+  }, {}, {
+    baseUrl: 'http://materialize-smoke.local/v1',
+    model: 'materialize-smoke-model',
+    fetchImpl: async (_url, options) => {
+      capturedMaterializeBody = JSON.parse(String(options?.body || '{}'));
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                path: 'wiki/sources/no-rag-materialize.md',
+                title: 'No RAG Materialize',
+                summary: 'Materialize LLM calls should bypass RAG.',
+                tags: ['materialize'],
+                bodyMarkdown: '# No RAG Materialize\n\nMaterialize LLM calls should bypass RAG.',
+                claims: [{
+                  claimId: 'claim-no-rag-materialize',
+                  text: 'Materialize LLM calls should bypass RAG.',
+                  confidence: 0.9
+                }],
+                evidence: [{
+                  claimId: 'claim-no-rag-materialize',
+                  evidenceId: 'ev-no-rag-materialize',
+                  sourcePath: raw.path,
+                  sourceRevision: raw.source_revision,
+                  sourceHash: raw.content_hash,
+                  locator: 'body',
+                  quoteOffset: 0,
+                  quoteLength: 96,
+                  quote: 'This source explains that direct materialize returns an editable Wiki document before user save.',
+                  confidence: 0.9
+                }]
+              })
+            }
+          }]
+        }),
+        text: async () => ''
+      };
+    }
+  });
+  assert(llmMaterialized.provider === 'llm', 'materialize should report llm provider for live calls');
+  assert(capturedMaterializeBody?.metadata?.rag?.enabled === false, 'materialize LLM request must disable RAG metadata');
+  assert(capturedMaterializeBody?.metadata?.source === 'wiki_materialize', 'materialize LLM request should identify the caller');
+
   assert(!tableNames().has('wiki_draft_sets'), 'materialize must not create backend draft table');
   assert(!tableNames().has('wiki_draft_changes'), 'materialize must not create backend draft changes table');
   db.close();

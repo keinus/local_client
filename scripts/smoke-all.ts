@@ -19,6 +19,7 @@ const suites = [
   nodeScript('smoke-history'),
   nodeScript('smoke-config'),
   nodeScript('smoke-logger'),
+  nodeScript('smoke-prompt-resources'),
   nodeScript('smoke-context'),
   nodeScript('smoke-openai-model-profile'),
   nodeScript('smoke-openai-schema-transform'),

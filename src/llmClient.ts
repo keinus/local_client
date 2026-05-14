@@ -1,5 +1,6 @@
 const { buildChatCompletionUrls } = require('./modelCatalog');
 const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
+const { formatPrompt } = require('./promptResources');
 
 function extractJson(text) {
   const raw = String(text || '').trim();
@@ -200,12 +201,9 @@ function jsonContinuationMessages(baseMessages, content, reason) {
     },
     {
       role: 'user',
-      content: [
-        'The previous JSON response was incomplete or truncated.',
-        `Reason: ${String(reason || 'unknown')}`,
-        'Return one complete, valid JSON object for the original task.',
-        'Do not wrap JSON in Markdown. Do not include commentary.'
-      ].join('\n')
+      content: formatPrompt('llm/json-continuation.user.md', {
+        reason: String(reason || 'unknown')
+      })
     }
   ];
 }
@@ -250,21 +248,6 @@ async function chatJson(options: any = {}) {
 
 function textContinuationMessages(baseMessages, accumulated, options: any = {}) {
   const sentinel = String(options.sentinel || '').trim();
-  const instruction = [
-    'Continue exactly from the previous output.',
-    'Continue from the exact next sentence, bullet, table row, code line, or paragraph.',
-    'Do not repeat any previous content.',
-    'Do not add a preface, heading, or transition.',
-    'Do not mention continuation, token limits, or this instruction.'
-  ];
-  if (sentinel) {
-    instruction.push(
-      `If the answer is still incomplete near the end, finish with this exact sentinel on its own final line: ${sentinel}`,
-      'If the answer is complete, omit the sentinel.'
-    );
-  } else {
-    instruction.push('Return only the next part.');
-  }
   return [
     ...baseMessages,
     {
@@ -273,7 +256,9 @@ function textContinuationMessages(baseMessages, accumulated, options: any = {}) 
     },
     {
       role: 'user',
-      content: instruction.join('\n')
+      content: sentinel
+        ? formatPrompt('llm/text-continuation-with-sentinel.user.md', { sentinel })
+        : formatPrompt('llm/text-continuation.user.md')
     }
   ];
 }
@@ -336,13 +321,10 @@ async function runPagedJson(options: any = {}) {
       ? String(options.userPrompt || '')
       : typeof options.continuationUserPrompt === 'function'
         ? String(options.continuationUserPrompt({ cursor, pages }) || '')
-        : [
-            String(options.userPrompt || ''),
-            '',
-            'Continue the paged JSON response.',
-            `Cursor: ${cursor || String(page + 1)}`,
-            'Return only the next JSON page. Do not repeat completed content.'
-          ].join('\n');
+        : formatPrompt('llm/paged-json-continuation.user.md', {
+            originalPrompt: String(options.userPrompt || ''),
+            cursor: cursor || String(page + 1)
+          });
     const parsed = await chatJson({
       runtime,
       systemPrompt: options.systemPrompt,

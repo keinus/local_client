@@ -1,6 +1,7 @@
 const { tokenizeForSearch, compactWhitespace, unique } = require('./textNormalization');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 const { canUseModelRuntime, modelJsonChat } = require('./analysisModel');
+const { formatPrompt } = require('./promptResources');
 
 function clipText(text, maxChars = 1200) {
   const value = compactWhitespace(text);
@@ -122,21 +123,12 @@ async function readSourceGroup({
   let extraction = fallback;
   if (canUseModelRuntime(runtime)) {
     const context = buildSourceReadContext(sourceRow, sourceGroup);
-    const userPrompt = [
-      'Return strict JSON only.',
-      'Analyze one document source for knowledge organization.',
-      'Keep outputs concise and retrieval-oriented.',
-      'JSON schema:',
-      '{"summary":"...","facts":[{"claim":"...","citations":["..."],"confidence":0.0}],"tags":["..."],"topics":["..."],"entities":["..."],"followups":["..."],"confidence":0.0}',
-      `Context:\n${context}`
-    ].join('\n');
     try {
       const raw = await modelJsonChat({
         runtime,
         timeoutCode: 'agentic_analysis_read_timeout',
-        systemPrompt:
-          'You extract concise, source-grounded summaries, tags, topics, entities, and factual claims. Return JSON only.',
-        userPrompt
+        systemPrompt: formatPrompt('analysis/read-source.system.md'),
+        userPrompt: formatPrompt('analysis/read-source.user.md', { context })
       });
       extraction = normalizeExtraction(raw, fallback);
     } catch {

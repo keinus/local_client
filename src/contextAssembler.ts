@@ -1,5 +1,6 @@
 const { normalizeRagSettings } = require('./ragOptions');
 const { buildCenteredExcerpt, findBestMatchOffsets, compactWhitespace, buildSearchFingerprint } = require('./textNormalization');
+const { loadPrompt } = require('./promptResources');
 
 function clipByChars(text, maxChars) {
   if (typeof text !== 'string') return '';
@@ -18,19 +19,7 @@ function compactMultiline(text) {
 }
 
 function contextIntroLines() {
-  return [
-    'You are an assistant. Answer the user directly and naturally.',
-    'Use the reference notes below only as private evidence for factual claims.',
-    'Do not announce, describe, or frame your answer around the notes or retrieval process.',
-    'Answer as if the supported facts are part of your working knowledge.',
-    'Every factual claim that relies on the reference notes must include at least one bracketed source id, such as [D1].',
-    'Place source ids at the end of the relevant sentence or bullet.',
-    'If multiple notes support the same claim, cite multiple ids, such as [D1][D2].',
-    'Do not invent source ids. Use only ids present in the reference notes.',
-    'If the notes are insufficient, say what cannot be confirmed.',
-    '',
-    '[REFERENCE NOTES]'
-  ];
+  return loadPrompt('context/rag-intro.system.md').split('\n');
 }
 
 function renderDocSection(label, body, options: any = {}) {

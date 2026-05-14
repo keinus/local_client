@@ -13,6 +13,7 @@ const {
 const { rerankWikiDocs, isWikiRerankEnabled, DEFAULT_RERANK_MODEL } = require('./wikiReranker');
 const { chatJson } = require('./llmClient');
 const { auditCitations } = require('./citationAudit');
+const { formatPrompt } = require('./promptResources');
 
 let Database = null;
 let sqliteLoadError = null;
@@ -2976,6 +2977,17 @@ function buildChunkedMaterializeResponse(context, fragments) {
   };
 }
 
+function materializeCompletionExtraBody() {
+  return {
+    metadata: {
+      source: 'wiki_materialize',
+      rag: {
+        enabled: false
+      }
+    }
+  };
+}
+
 async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout') {
   try {
     return await chatJson({
@@ -2984,7 +2996,9 @@ async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'ma
       timeoutCode,
       temperature: 0.2,
       maxContinuations: 2,
-      unavailableCode: 'materialize_llm_model_unavailable'
+      unavailableCode: 'materialize_llm_model_unavailable',
+      fetchImpl: runtime.fetchImpl,
+      extraBody: materializeCompletionExtraBody()
     });
   } catch (err) {
     const message = String(err?.message || err || '');
@@ -3032,7 +3046,8 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
     baseUrl: String(upstreamConfig.baseUrl || upstream.baseUrl || '').trim(),
     token: String(upstreamConfig.token || upstream.token || '').trim(),
     model: String(upstreamConfig.model || upstream.model || rag.agenticAnalysisModel || '').trim(),
-    timeoutMs: Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000)
+    timeoutMs: Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000),
+    fetchImpl: upstreamConfig.fetchImpl
   };
 }
 
@@ -3046,29 +3061,13 @@ function buildMaterializeMessages(context) {
   return [
     {
       role: 'system',
-      content: [
-        'You maintain an LLM Wiki from immutable raw sources.',
-        'Return strict JSON only. Do not wrap JSON in Markdown.',
-        'Create exactly one editable wiki document from the raw source.',
-        'Create only one source summary wiki page. Do not create separate concept, entity, synthesis, or index updates.',
-        'Write a richer, more detailed wiki page than the raw source, but do not invent facts.',
-        'Use the same primary language as the raw source unless the source is mixed language.',
-        'Always rewrite "title" as a concise wiki page title; do not merely copy the raw source filename unless it is already the clearest title.',
-        'Make bodyMarkdown start with an H1 that matches the rewritten title.',
-        'If you include claims, every claim must have evidence pointing to the raw source path with sourceRevision, locator, quoteOffset, quoteLength, and quote.',
-        'If title, summary, or tags would otherwise be empty, generate concise values.',
-        'JSON schema: {"path":"wiki/sources/<slug>.md","changeType":"create|update","title":"...","summary":"...","tags":["..."],"bodyMarkdown":"# ...","claims":[{"claimId":"...","text":"...","type":"assertion","confidence":0.8}],"evidence":[{"claimId":"...","evidenceId":"...","sourcePath":"raw/<source>.md","sourceRevision":1,"locator":"body","quoteOffset":0,"quoteLength":120,"quote":"...","confidence":0.8}]}'
-      ].join('\n')
+      content: formatPrompt('wiki/materialize-source.system.md')
     },
     {
       role: 'user',
-      content: [
-        'Return one JSON object for one Wiki page only.',
-        'Use a wiki/sources/<slug>.md path unless the raw source clearly belongs in another existing wiki namespace.',
-        'Use related wiki pages only as context for links and wording; do not output additional pages.',
-        'Context JSON:',
-        JSON.stringify(payload)
-      ].join('\n\n')
+      content: formatPrompt('wiki/materialize-source.user.md', {
+        contextJson: JSON.stringify(payload)
+      })
     }
   ];
 }
@@ -3100,25 +3099,13 @@ function buildMaterializeChunkMessages(context, chunk, totalChunks, previousSumm
   return [
     {
       role: 'system',
-      content: [
-        'You maintain an LLM Wiki from immutable raw sources.',
-        'You are converting one bounded source chunk into a detailed wiki fragment.',
-        'This is not a short summary. Preserve concrete information from the chunk: names, dates, numbers, requirements, definitions, decisions, exceptions, examples, caveats, lists, and table-like data.',
-        'Keep the source order. Use readable wiki headings, bullets, and tables when useful.',
-        'Use the same primary language as the raw source unless the source is mixed language.',
-        'If the chunk starts with overlap from the previous chunk, use it for continuity and avoid duplicating overlap-only material.',
-        'Rewrite "title" as a concise wiki section title for this chunk.',
-        'Do not invent facts. Do not omit details just to be concise.',
-        'Return strict JSON only. Schema: {"title":"...","summary":"...","tags":["..."],"fragmentMarkdown":"### ..."}'
-      ].join('\n')
+      content: formatPrompt('wiki/materialize-chunk.system.md')
     },
     {
       role: 'user',
-      content: [
-        'Transform this source chunk into one detailed wiki fragment.',
-        'Context JSON:',
-        JSON.stringify(payload)
-      ].join('\n\n')
+      content: formatPrompt('wiki/materialize-chunk.user.md', {
+        contextJson: JSON.stringify(payload)
+      })
     }
   ];
 }

@@ -5,6 +5,7 @@ const {
   scoreTextQuery,
   tokenizeForSearch
 } = require('./textNormalization');
+const { formatPrompt } = require('./promptResources');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -105,19 +106,10 @@ function buildCompactPrompts({ hit, query, targetChars }) {
     body_markdown: String(hit?.raw_body_text || hit?.matched_child_text || hit?.text || '').slice(0, 50000)
   };
   return {
-    systemPrompt: [
-      'You compress source body text for retrieval-augmented generation.',
-      'Return strict JSON only. Do not wrap JSON in Markdown.',
-      'Use only facts present in body_markdown. Do not invent, infer, or fill gaps.',
-      'This is not a generic summary. Keep concrete evidence needed to answer the query: identifiers, lists, relationships, constraints, exceptions, names, dates, numbers, tables, and caveats.',
-      'Preserve important source wording when possible. Keep the compact_body within target_chars.',
-      'Schema: {"compact_body":"body-derived query-focused compact text","preserved_facts":["..."],"source_excerpts":[{"text":"short original excerpt","locator":"optional section or line"}],"dropped_reason":"..."}'
-    ].join('\n'),
-    userPrompt: [
-      'Compact this source body for the query.',
-      'Context JSON:',
-      JSON.stringify(payload)
-    ].join('\n\n')
+    systemPrompt: formatPrompt('context/compaction.system.md'),
+    userPrompt: formatPrompt('context/compaction.user.md', {
+      contextJson: JSON.stringify(payload)
+    })
   };
 }
 

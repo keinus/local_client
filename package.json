@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -27,6 +27,7 @@
     "smoke:history": "npm run build && node build/scripts/smoke-history.js",
     "smoke:config": "npm run build && node build/scripts/smoke-config.js",
     "smoke:logger": "npm run build && node build/scripts/smoke-logger.js",
+    "smoke:prompt-resources": "npm run build && node build/scripts/smoke-prompt-resources.js",
     "smoke:bulk-query-law": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-bulk-query-law.js",
     "smoke:bulk-query-use-cases": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-bulk-query-use-cases.js",
     "smoke:admin-ui": "npm run build && node build/scripts/smoke-admin-ui.js --port 9222",

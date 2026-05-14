@@ -116,7 +116,7 @@ async function run() {
   const balancedBudgeted = buildContextPackage({
     docHits: balancedHits,
     budgets: {
-      contextMaxCharsTotal: 2200,
+      contextMaxCharsTotal: 2400,
       contextDocsMaxChars: 1450
     },
     ragConfig: {

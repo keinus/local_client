@@ -1,6 +1,7 @@
 const { buildSearchFingerprint, unique } = require('./textNormalization');
 const { resolveAgenticAnalysisRuntime } = require('./ragOptions');
 const { canUseModelRuntime, modelJsonChat } = require('./analysisModel');
+const { formatPrompt } = require('./promptResources');
 
 function normalizeValues(values, maxItems = 12) {
   return unique((Array.isArray(values) ? values : []).map((value) => String(value || '').trim()).filter(Boolean)).slice(0, maxItems);
@@ -121,15 +122,12 @@ async function buildGlobalSummary(sourceResults, topTopics, topEntities, runtime
     const raw = await modelJsonChat({
       runtime,
       timeoutCode: 'agentic_analysis_global_summary_timeout',
-      systemPrompt:
-        'You synthesize concise global summaries for a document knowledge base analysis. Return JSON only.',
-      userPrompt: [
-        'Return strict JSON only.',
-        'JSON schema: {"global_summary":"..."}',
-        `Top topics: ${topTopics.join(', ')}`,
-        `Top entities: ${topEntities.join(', ')}`,
-        `Sources:\n${compactInput}`
-      ].join('\n')
+      systemPrompt: formatPrompt('analysis/global-summary.system.md'),
+      userPrompt: formatPrompt('analysis/global-summary.user.md', {
+        topTopics: topTopics.join(', '),
+        topEntities: topEntities.join(', '),
+        sources: compactInput
+      })
     });
     const summary = String(raw?.global_summary || '').trim();
     return summary || buildHeuristicGlobalSummary(sourceResults, topTopics, topEntities);

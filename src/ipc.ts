@@ -19,6 +19,7 @@ const {
 const { saveStoredBulkQueryResult } = require('./bulkQueryWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
+const { loadPrompt, normalizePromptId } = require('./promptResources');
 const {
   initWiki,
   createWikiDoc,
@@ -439,6 +440,15 @@ function registerIpc({
         storedTokenExists: hasOpenWebUiToken(dataRoot, savedProfileId),
         tokenFile: tokenFilename(savedProfileId)
       }
+    };
+  });
+
+  ipcMain.handle('prompt:get', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 256).trim();
+    return {
+      id: normalizePromptId(id),
+      content: loadPrompt(id)
     };
   });
 

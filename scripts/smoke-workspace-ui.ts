@@ -105,6 +105,55 @@ function buildDesktopExpression() {
       const citationIds = citationButtons.map((button) => button.dataset.ragCitationId || '');
       const disabledCitationIds = citationButtons.filter((button) => button.disabled).map((button) => button.dataset.ragCitationId || '');
 
+      const markdownProbe = document.createElement('div');
+      markdownProbe.style.cssText = [
+        'position:fixed',
+        'left:-10000px',
+        'top:0',
+        'width:520px',
+        'height:220px',
+        'overflow:auto'
+      ].join(';');
+      document.body.appendChild(markdownProbe);
+      const markdownProbeContent = Array.from({ length: 42 }, (_, index) => (
+        '## Probe Section ' + (index + 1) + '\\n\\n' +
+        '마크다운 렌더러 스크롤 보존 검증 문단입니다. [D1] ' +
+        Array.from({ length: 3 }, () => '긴 본문 줄입니다.').join(' ')
+      )).join('\\n\\n');
+      window.ChatMarkdownViewer.renderMarkdown(markdownProbe, {
+        content: markdownProbeContent,
+        citations: {
+          D1: {
+            citation_id: 'D1',
+            wiki_path: 'smoke/markdown-scroll.md',
+            title: 'Markdown Scroll'
+          }
+        },
+        messageKey: 'markdown-scroll-probe'
+      });
+      await wait(260);
+      if (markdownProbe.scrollHeight <= markdownProbe.clientHeight) throw new Error('markdown_probe_not_scrollable');
+      markdownProbe.scrollTop = Math.max(48, Math.floor((markdownProbe.scrollHeight - markdownProbe.clientHeight) / 2));
+      await wait(60);
+      const markdownProbeBeforeClick = Math.round(markdownProbe.scrollTop || 0);
+      markdownProbe.addEventListener('click', () => {
+        markdownProbe.scrollTop = markdownProbe.scrollHeight;
+      }, { once: true });
+      const markdownClickTarget = markdownProbe.querySelector('.markdown-document p');
+      if (!markdownClickTarget) throw new Error('markdown_probe_click_target_missing');
+      markdownClickTarget.click();
+      await wait(180);
+      const markdownProbeAfterClick = Math.round(markdownProbe.scrollTop || 0);
+      window.ChatMarkdownViewer.renderMarkdown(markdownProbe, {
+        content: markdownProbeContent + '\\n\\n마지막에 추가된 재렌더 검증 문단입니다.',
+        citations: {},
+        messageKey: 'markdown-scroll-probe'
+      });
+      await wait(180);
+      const markdownProbeAfterRender = Math.round(markdownProbe.scrollTop || 0);
+      window.ChatMarkdownViewer.unmountMarkdown(markdownProbe);
+      markdownProbe.remove();
+
       const prompt = document.getElementById('chatPrompt');
       setValue('#chatPrompt', '짧은 입력');
       await wait(80);
@@ -135,6 +184,9 @@ function buildDesktopExpression() {
         scrollBeforeRerender,
         scrollAfterRerender,
         bottomDistanceAfterRerender,
+        markdownProbeBeforeClick,
+        markdownProbeAfterClick,
+        markdownProbeAfterRender,
         citationIds,
         disabledCitationIds,
         chatControlsToggleVisible: !!document.getElementById('toggleWorkspaceChatControlsBtn') && window.getComputedStyle(document.getElementById('toggleWorkspaceChatControlsBtn')).display !== 'none',
@@ -250,6 +302,8 @@ async function main() {
     assert(desktop.docTopKRange === '17', `doc top-k range mismatch ${desktop.docTopKRange}`);
     assert(Math.abs(desktop.scrollAfterRerender - desktop.scrollBeforeRerender) <= 4, `workspace scroll should stay put when not at bottom (${desktop.scrollBeforeRerender} -> ${desktop.scrollAfterRerender})`);
     assert(desktop.bottomDistanceAfterRerender <= 4, `workspace scroll should stay at bottom when already pinned, distance=${desktop.bottomDistanceAfterRerender}`);
+    assert(Math.abs(desktop.markdownProbeAfterClick - desktop.markdownProbeBeforeClick) <= 4, `markdown click should keep scroll position (${desktop.markdownProbeBeforeClick} -> ${desktop.markdownProbeAfterClick})`);
+    assert(Math.abs(desktop.markdownProbeAfterRender - desktop.markdownProbeAfterClick) <= 4, `markdown rerender should keep scroll position (${desktop.markdownProbeAfterClick} -> ${desktop.markdownProbeAfterRender})`);
     assert(['D1', 'D2', 'D3', 'D4'].every((id) => desktop.citationIds.includes(id)), `grouped citation ids should render as links, got ${desktop.citationIds.join(',')}`);
     assert(!desktop.citationIds.includes('D99'), 'missing citation id should not render as a link');
     assert(desktop.disabledCitationIds.length === 0, `citation links should be enabled, disabled=${desktop.disabledCitationIds.join(',')}`);

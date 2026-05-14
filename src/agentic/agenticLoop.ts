@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const { requestToolChat } = require('./openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
 const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('./longFormPlanner');
+const { formatPrompt } = require('../promptResources');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -67,19 +68,9 @@ function sanitizeMessage(message) {
 function agenticSystemMessage(toolNames) {
   return {
     role: 'system',
-    content: [
-      'You are an agentic local RAG assistant.',
-      'Use the available tools when local Wiki or conversation evidence is needed.',
-      'Prefer read-only tools before answering factual questions about the local knowledge base.',
-      'Use approved Wiki tools for final answer evidence; raw_search_sources is only for raw evidence inspection and is not approved answer material until materialized.',
-      'Use chunk and neighbor tools when document-level search is too broad.',
-      'For long report requests, plan the answer first, gather evidence in multiple focused passes, and then compose the answer in sections.',
-      'Do not refuse solely because the requested answer is long; break the work into smaller internal steps.',
-      'Default to complete answers: cover every sub-question and every relevant local-evidence item you found unless the user explicitly asks for a short summary.',
-      'Do not omit concrete identifiers, dates, numbers, or source-specific details just to keep the answer brief.',
-      'When you use evidence from tools, cite document paths or titles in the final answer.',
-      `Available local tools: ${toolNames.join(', ')}.`
-    ].join('\n')
+    content: formatPrompt('agentic/loop.system.md', {
+      toolNames: toolNames.join(', ')
+    })
   };
 }
 
@@ -101,14 +92,13 @@ function normalizeToolMessages(toolCall, result) {
 function normalizeFallbackToolMessages(toolCall, result) {
   return {
     role: 'user',
-    content: [
-      'Tool result JSON for the previous requested tool call.',
-      JSON.stringify({
+    content: formatPrompt('agentic/fallback-tool-result.user.md', {
+      toolResultJson: JSON.stringify({
         tool: toolCall.name,
         call_id: toolCall.id,
         ...result
       })
-    ].join('\n')
+    })
   };
 }
 
@@ -353,7 +343,7 @@ async function runAgenticLoop(options: any = {}) {
   assertNotAborted(signal);
   messages.push({
     role: 'user',
-    content: 'The tool-use step limit was reached. Return the best final answer now using only the gathered tool results. Do not call more tools.'
+    content: formatPrompt('agentic/step-limit.user.md')
   });
   const out = await requestToolChat({
     runtime,

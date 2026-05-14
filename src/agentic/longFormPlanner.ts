@@ -1,5 +1,6 @@
 const { requestToolChat, parseJsonSafe } = require('./openAiToolClient');
 const { compactText } = require('./toolRegistry');
+const { formatPrompt } = require('../promptResources');
 
 function extractTextContent(content) {
   if (typeof content === 'string') return content;
@@ -87,25 +88,13 @@ function defaultPlan(userText) {
 
 async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile }) {
   const userText = latestUserText(messages);
-  const system = [
-    'You plan long-form local RAG answers.',
-    'Return exactly one valid JSON object. Do not use Markdown.',
-    'Break the answer into 5 to 7 focused sections so each section can be researched and drafted separately.',
-    'Use Korean headings when the user asks for Korean.',
-    'Schema: {"title":"...","sections":[{"heading":"...","objective":"...","queries":["search query 1","search query 2"]}]}'
-  ].join('\n');
   const out = await requestToolChat({
     runtime,
     messages: [
-      { role: 'system', content: system },
+      { role: 'system', content: formatPrompt('agentic/long-form-plan.system.md') },
       {
         role: 'user',
-        content: [
-          'Create a research and writing plan for this user request.',
-          'The plan will be executed by read-only local Wiki/RAG tools.',
-          '',
-          userText
-        ].join('\n')
+        content: formatPrompt('agentic/long-form-plan.user.md', { userText })
       }
     ],
     tools: [],
@@ -153,30 +142,21 @@ async function collectSectionEvidence({ registry, section, signal, emit, step })
 }
 
 async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile }) {
-  const system = [
-    'You write one section of a larger Korean report.',
-    'Do not refuse because the overall report is long; this call only writes one bounded section.',
-    'Use the provided local evidence. Cite paths or titles inline where useful.',
-    'If evidence is incomplete, state the limitation briefly and still provide the best section.',
-    'Return Markdown for this section only.'
-  ].join('\n');
   const out = await requestToolChat({
     runtime,
     messages: [
-      { role: 'system', content: system },
+      { role: 'system', content: formatPrompt('agentic/draft-section.system.md') },
       {
         role: 'user',
-        content: [
-          `Report title: ${planTitle}`,
-          `Original request: ${userText}`,
-          `Section ${sectionIndex + 1}/${sectionCount}: ${section.heading}`,
-          `Section objective: ${section.objective}`,
-          '',
-          'Local evidence JSON:',
-          evidenceText(evidence),
-          '',
-          'Write a substantive Korean section in Markdown. Target 1200-1800 Korean characters when possible.'
-        ].join('\n')
+        content: formatPrompt('agentic/draft-section.user.md', {
+          planTitle,
+          userText,
+          sectionNumber: sectionIndex + 1,
+          sectionCount,
+          sectionHeading: section.heading,
+          sectionObjective: section.objective,
+          evidenceJson: evidenceText(evidence)
+        })
       }
     ],
     tools: [],
