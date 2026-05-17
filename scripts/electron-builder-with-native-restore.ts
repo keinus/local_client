@@ -3,12 +3,9 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const rootDir = path.resolve(__dirname, '..', '..');
-const electronBuilderBin = path.join(
-  rootDir,
-  'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder'
-);
+const isWin = process.platform === 'win32';
+const electronBuilderBin = isWin ? process.execPath : path.join(rootDir, 'node_modules', '.bin', 'electron-builder');
+const electronBuilderArgsPrefix = isWin ? [path.join(rootDir, 'node_modules', 'electron-builder', 'cli.js')] : [];
 
 function argsTargetOtherPlatform(args) {
   const values = new Set(args.map((arg) => String(arg || '').trim()));
@@ -34,7 +31,7 @@ function run(cmd, args) {
 
 function main() {
   const args = process.argv.slice(2);
-  const builder = run(electronBuilderBin, args);
+  const builder = run(electronBuilderBin, [...electronBuilderArgsPrefix, ...args]);
   const shouldRestore = argsTargetOtherPlatform(args);
 
   if (shouldRestore) {

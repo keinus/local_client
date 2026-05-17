@@ -2,12 +2,13 @@
 
 Local RAG Electron을 처음 실행하는 분도 차근차근 사용할 수 있도록 만든 한국어 매뉴얼입니다. 화면에서 어떤 버튼을 눌러야 하는지, 데이터가 어디에 저장되는지, 검색 결과가 왜 그렇게 나오는지까지 친절하게 안내합니다.
 
-- 기준 버전: `local-rag-electron 0.5.1`
-- 문서 기준일: `2026-05-13`
+- 기준 버전: `local-rag-electron 0.5.4`
+- 문서 기준일: `2026-05-17`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
 
 ## 목차
 
+- [개발 환경 구축](#개발-환경-구축)
 - [처음 시작하기](#처음-시작하기)
 - [화면 둘러보기](#화면-둘러보기)
 - [Admin 설정하기](#admin-설정하기)
@@ -19,6 +20,71 @@ Local RAG Electron을 처음 실행하는 분도 차근차근 사용할 수 있�
 - [로컬 Provider 사용하기](#로컬-provider-사용하기)
 - [Diagnostics 보기](#diagnostics-보기)
 - [문제 해결](#문제-해결)
+
+## 개발 환경 구축
+
+소스에서 직접 실행하려면 아래 순서로 환경을 준비합니다. Windows에서는 네이티브 모듈을 Electron ABI에 맞춰 다시 준비해야 하므로, 처음 설치할 때 인터넷 연결이 필요할 수 있습니다.
+
+### 1. 필수 도구 확인
+
+- Node.js 20 이상과 npm을 설치합니다. 이 문서는 `node v22.19.0`, `npm 10.9.3` 환경에서 확인했습니다.
+- 네이티브 모듈 prebuild를 내려받지 못하는 환경이라면 Python 3와 Visual Studio Build Tools의 C++ 빌드 도구를 설치합니다.
+- 저장소 루트가 `package.json`이 있는 위치인지 확인합니다.
+
+```bash
+node -v
+npm -v
+```
+
+### 2. 의존성 설치
+
+저장소 루트에서 아래 명령을 실행합니다.
+
+```bash
+npm install
+```
+
+`postinstall` 단계에서 TypeScript 빌드와 `better-sqlite3` 네이티브 모듈 재빌드가 함께 수행됩니다. 설치가 정상 완료되면 `node_modules/`, `build/`, `.npm-cache/`, `.electron-gyp/`가 생성될 수 있습니다. 이들은 로컬 실행을 위한 산출물이며 커밋 대상이 아닙니다.
+
+### 3. 네이티브 모듈 재빌드 확인
+
+설치 후 Electron ABI 오류가 의심되거나 `postinstall`이 중간에 실패했다면 아래 명령을 다시 실행합니다.
+
+```bash
+npm run rebuild:native
+```
+
+정상 상태에서는 다음과 비슷한 메시지가 표시됩니다.
+
+```text
+[native-deps] better-sqlite3 already matches Electron ABI
+```
+
+Python을 찾지 못한다는 오류가 나오면 Python 3 설치 여부와 PATH 등록을 확인하세요. GitHub 다운로드가 막힌 네트워크에서는 `better-sqlite3` prebuild를 받을 수 없어 로컬 빌드 도구가 필요합니다.
+
+### 4. 빌드 검증
+
+실행 전에 전체 빌드를 한 번 확인합니다.
+
+```bash
+npm run build
+```
+
+렌더러 마크다운 뷰어만 수정한 경우에는 아래 명령으로 해당 번들을 갱신할 수 있습니다.
+
+```bash
+npm run build:chat-viewer
+```
+
+### 5. 개발 실행
+
+아래 명령은 먼저 빌드를 수행한 뒤 Electron 앱을 엽니다.
+
+```bash
+npm run start
+```
+
+처음 실행 시 임베딩이나 rerank 모델 파일을 내려받을 수 있습니다. 완전 오프라인 환경에서 사용하려면 모델 캐시를 미리 준비하고 Admin 설정에서 remote download를 끄세요.
 
 ## 처음 시작하기
 

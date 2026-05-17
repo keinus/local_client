@@ -4,11 +4,27 @@ const { spawnSync } = require('node:child_process');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 const binDir = path.join(rootDir, 'node_modules', '.bin');
-const electronBin = path.join(binDir, process.platform === 'win32' ? 'electron.cmd' : 'electron');
+const isWin = process.platform === 'win32';
+const electronBin = isWin
+  ? path.join(rootDir, 'node_modules', 'electron', 'dist', 'electron.exe')
+  : path.join(binDir, 'electron');
 const builderBin = path.join(binDir, process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder');
+const builderCli = path.join(rootDir, 'node_modules', 'electron-builder', 'cli.js');
 const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const npmCacheDir = path.join(rootDir, '.npm-cache');
 const electronGypDir = path.join(rootDir, '.electron-gyp');
+
+function runNpm(args, options) {
+  const npmExecPath = process.env.npm_execpath;
+  if (isWin && npmExecPath && fs.existsSync(npmExecPath)) {
+    return spawnSync(process.execPath, [npmExecPath, ...args], options);
+  }
+
+  return spawnSync(npmBin, args, {
+    ...options,
+    shell: isWin
+  });
+}
 
 function runElectronCheck() {
   const script = `
@@ -40,7 +56,7 @@ function fail(message, code = 1) {
 }
 
 function runNpmRebuild() {
-  return spawnSync(npmBin, ['rebuild', 'better-sqlite3'], {
+  return runNpm(['rebuild', 'better-sqlite3'], {
     cwd: rootDir,
     stdio: 'inherit',
     env: {
@@ -51,7 +67,9 @@ function runNpmRebuild() {
 }
 
 function runElectronRebuild() {
-  return spawnSync(builderBin, ['install-app-deps'], {
+  const command = isWin ? process.execPath : builderBin;
+  const args = isWin ? [builderCli, 'install-app-deps'] : ['install-app-deps'];
+  return spawnSync(command, args, {
     cwd: rootDir,
     stdio: 'inherit',
     env: {
@@ -66,7 +84,7 @@ function main() {
   if (!fs.existsSync(electronBin)) {
     fail('[native-deps] electron binary not found');
   }
-  if (!fs.existsSync(builderBin)) {
+  if (!fs.existsSync(isWin ? builderCli : builderBin)) {
     fail('[native-deps] electron-builder binary not found');
   }
 

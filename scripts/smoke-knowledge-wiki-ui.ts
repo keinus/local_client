@@ -154,7 +154,7 @@ function main() {
   assert(!appText.includes('renderWikiLintPanel'), 'lint panel renderer should be removed');
   assert(appText.includes('adminWikiSystemPanel'), 'schema/log system panel should live in Admin');
   assert(markdownViewerText.includes('renderMarkdown'), 'shared markdown document renderer missing');
-  assert(markdownViewerText.includes('bindInteractionScrollRestore'), 'shared markdown renderer should preserve scroll on click/key activation');
+  assert(!markdownViewerText.includes('bindInteractionScrollRestore'), 'shared markdown renderer should not restore scroll on click/key activation');
   assert(markdownViewerText.includes('preserveScrollDuring(container'), 'shared markdown renderer should preserve scroll on document rerender');
   assert(markdownBundleText.includes('renderMarkdown'), 'shared markdown document renderer bundle is stale');
   assert(appText.includes('data-wiki-markdown-doc'), 'wiki document markdown mount point missing');
@@ -220,7 +220,7 @@ function main() {
   assert(refreshJobsBlock.includes('await syncAnalysisState();'), 'refreshJobs should keep syncing analysis state');
   assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
   assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
-  assert(appText.includes('if (options.renderKnowledge) {\n    renderKnowledgeSummary();\n    renderKnowledgeWorkbench();\n  }'), 'analysis render should require explicit renderKnowledge option');
+  assert(/if \(options\.renderKnowledge\) \{\r?\n    renderKnowledgeSummary\(\);\r?\n    renderKnowledgeWorkbench\(\);\r?\n  \}/.test(appText), 'analysis render should require explicit renderKnowledge option');
   assert(appText.includes("out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'"), 'split-required raw add must not show success copy');
   assert(!appText.includes('knowledgeDocSearch'), 'legacy document search state must not remain in Knowledge UI');
   assert(!appText.includes('knowledgeCodeSearch'), 'legacy code search state must not remain in Knowledge UI');

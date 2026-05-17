@@ -428,8 +428,12 @@ async function runProviderSuite() {
     assert(reasoningNonStreamResp.status === 200, `provider reasoning non-stream status ${reasoningNonStreamResp.status}`);
     const reasoningNonStreamJson = await reasoningNonStreamResp.json();
     assert(
-      reasoningNonStreamJson.choices?.[0]?.message?.content === 'Reasoning-only final answer',
-      `provider should promote reasoning_content for non-stream, got ${JSON.stringify(reasoningNonStreamJson.choices?.[0]?.message?.content)}`
+      reasoningNonStreamJson.choices?.[0]?.message?.content === '',
+      `provider should keep reasoning_content out of non-stream content, got ${JSON.stringify(reasoningNonStreamJson.choices?.[0]?.message?.content)}`
+    );
+    assert(
+      reasoningNonStreamJson.choices?.[0]?.message?.reasoning_content === 'Reasoning-only final answer',
+      'provider should preserve non-stream reasoning_content for Workspace thinking UI'
     );
     assert(upstream.calls.reasoningNonStream === 1, `provider reasoning non-stream should call upstream once, got ${upstream.calls.reasoningNonStream}`);
 
@@ -467,7 +471,7 @@ async function runProviderSuite() {
     });
     assert(reasoningStreamResp.status === 200, `provider reasoning stream status ${reasoningStreamResp.status}`);
     const reasoningSse = await readText(reasoningStreamResp);
-    assert(reasoningSse.includes('"content":"R1 "') && reasoningSse.includes('"content":"R2"'), 'provider stream should promote reasoning_content chunks to content');
+    assert(!reasoningSse.includes('"content":"R1 "') && !reasoningSse.includes('"content":"R2"'), 'provider stream should keep reasoning_content chunks out of content');
     assert(reasoningSse.includes('reasoning_content'), 'provider stream should preserve reasoning_content for Workspace thinking UI');
     assert((reasoningSse.match(/data: \[DONE\]/g) || []).length === 1, 'provider reasoning stream should emit one final DONE');
     assert(upstream.calls.reasoningStream === 1, `provider reasoning stream should call upstream once, got ${upstream.calls.reasoningStream}`);

@@ -129,6 +129,12 @@ const state = {
   workspaceSidebarMode: 'threads',
   workspaceChatPinnedToBottom: true,
   workspaceChatScrollTop: 0,
+  workspaceChatScrollRestoreToken: 0,
+  workspaceChatUserScrollToken: 0,
+  workspaceChatProgrammaticScroll: false,
+  workspaceChatProgrammaticScrollToken: 0,
+  workspaceChatProgrammaticScrollUntil: 0,
+  workspaceChatProgrammaticScrollTargetTop: 0,
   uiBusyCount: 0,
   chatDraft: '',
   knowledgeTab: 'wiki',
@@ -731,6 +737,57 @@ function scrollScrollableToBottom(el, options = {}) {
   }
 }
 
+function scrollMaxTop(el) {
+  if (!el) return 0;
+  return Math.max(0, Number(el.scrollHeight || 0) - Number(el.clientHeight || 0));
+}
+
+function elementHasVerticalScroll(el) {
+  return scrollMaxTop(el) > 1;
+}
+
+function elementAllowsVerticalScroll(el) {
+  if (!el || typeof window.getComputedStyle !== 'function') return false;
+  const style = window.getComputedStyle(el);
+  return /(auto|scroll|overlay)/.test(String(style.overflowY || ''));
+}
+
+function workspaceChatScrollElement(el = null) {
+  const box = el || document.getElementById('chatMessages');
+  if (box && elementHasVerticalScroll(box)) return box;
+
+  const workspaceView = document.getElementById('view-workspace');
+  for (let node = box?.parentElement || null; node; node = node.parentElement) {
+    if (elementHasVerticalScroll(node) && elementAllowsVerticalScroll(node)) return node;
+    if (workspaceView && node === workspaceView) break;
+  }
+  if (workspaceView && elementHasVerticalScroll(workspaceView)) return workspaceView;
+  return box || workspaceView || null;
+}
+
+function markWorkspaceChatProgrammaticScroll(el, targetTop) {
+  const token = state.workspaceChatProgrammaticScrollToken + 1;
+  state.workspaceChatProgrammaticScrollToken = token;
+  state.workspaceChatProgrammaticScroll = true;
+  state.workspaceChatProgrammaticScrollUntil = Number(performance?.now?.() || Date.now()) + 600;
+  state.workspaceChatProgrammaticScrollTargetTop = Math.max(0, Number(targetTop || 0));
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      if (state.workspaceChatProgrammaticScrollToken !== token) return;
+      state.workspaceChatProgrammaticScroll = false;
+      state.workspaceChatProgrammaticScrollUntil = 0;
+      state.workspaceChatProgrammaticScrollTargetTop = 0;
+    });
+  });
+}
+
+function isWorkspaceChatProgrammaticScroll(el) {
+  if (!state.workspaceChatProgrammaticScroll || !el) return false;
+  const now = Number(performance?.now?.() || Date.now());
+  if (now > Number(state.workspaceChatProgrammaticScrollUntil || 0)) return false;
+  return Math.abs(Number(el.scrollTop || 0) - Number(state.workspaceChatProgrammaticScrollTargetTop || 0)) <= 6;
+}
+
 function scrollDistanceFromBottom(el) {
   if (!el) return 0;
   return Math.max(0, Number(el.scrollHeight || 0) - Number(el.scrollTop || 0) - Number(el.clientHeight || 0));
@@ -743,12 +800,16 @@ function shouldKeepScrollAtBottom(el, threshold = 8) {
 
 function restoreScrollablePosition(el, scrollTop) {
   if (!el) return;
-  const maxTop = Math.max(0, Number(el.scrollHeight || 0) - Number(el.clientHeight || 0));
+  const maxTop = scrollMaxTop(el);
   el.scrollTop = Math.max(0, Math.min(Number(scrollTop || 0), maxTop));
 }
 
 function rememberWorkspaceChatScroll(el) {
-  if (!el || String(el.id || '') !== 'chatMessages') return;
+  if (!el) return;
+  if (!isWorkspaceChatProgrammaticScroll(el)) {
+    state.workspaceChatScrollRestoreToken += 1;
+    state.workspaceChatUserScrollToken += 1;
+  }
   state.workspaceChatScrollTop = Number(el.scrollTop || 0);
   state.workspaceChatPinnedToBottom = shouldKeepScrollAtBottom(el, 24);
 }
@@ -761,7 +822,7 @@ function workspaceChatScrollTopBeforeRender(el) {
 }
 
 function syncWorkspaceChatScrollAfterRender(el, pinned) {
-  if (!el || String(el.id || '') !== 'chatMessages') return;
+  if (!el) return;
   state.workspaceChatPinnedToBottom = Boolean(pinned) || shouldKeepScrollAtBottom(el, 24);
   state.workspaceChatScrollTop = Number(el.scrollTop || 0);
 }
@@ -771,22 +832,51 @@ function restoreWorkspaceChatScrollAfterRender(el, options = {}) {
   const forceScrollToBottom = Boolean(options.forceScrollToBottom);
   const shouldStickToBottom = Boolean(options.shouldStickToBottom);
   const previousScrollTop = Number(options.previousScrollTop || 0);
+  const scheduledScrollTop = Number(el.scrollTop || 0);
+  const scheduledUserScrollToken = state.workspaceChatUserScrollToken;
+  const frameCount = Math.max(1, Math.min(12, Number(options.scrollFrameCount || 2)));
+  const restoreToken = state.workspaceChatScrollRestoreToken + 1;
+  state.workspaceChatScrollRestoreToken = restoreToken;
   afterConversationRender(() => {
+    if (state.workspaceChatScrollRestoreToken !== restoreToken) return;
+    const targetEl = workspaceChatScrollElement(document.getElementById('chatMessages')) || el;
     if (forceScrollToBottom || shouldStickToBottom) {
-      scrollScrollableToBottom(el);
-      syncWorkspaceChatScrollAfterRender(el, true);
+      const userMovedAfterSchedule =
+        state.workspaceChatUserScrollToken !== scheduledUserScrollToken ||
+        (
+          Math.abs(Number(targetEl.scrollTop || 0) - scheduledScrollTop) > 6 &&
+          !shouldKeepScrollAtBottom(targetEl, 24)
+        );
+      if (userMovedAfterSchedule) {
+        state.workspaceChatScrollRestoreToken += 1;
+        syncWorkspaceChatScrollAfterRender(targetEl, false);
+        return;
+      }
+      markWorkspaceChatProgrammaticScroll(targetEl, scrollMaxTop(targetEl));
+      scrollScrollableToBottom(targetEl);
+      syncWorkspaceChatScrollAfterRender(targetEl, true);
     } else {
-      restoreScrollablePosition(el, previousScrollTop);
-      syncWorkspaceChatScrollAfterRender(el, false);
+      markWorkspaceChatProgrammaticScroll(targetEl, Math.max(0, Math.min(previousScrollTop, scrollMaxTop(targetEl))));
+      restoreScrollablePosition(targetEl, previousScrollTop);
+      syncWorkspaceChatScrollAfterRender(targetEl, false);
     }
-  });
+  }, frameCount);
 }
 
-function afterConversationRender(callback) {
-  window.requestAnimationFrame(() => {
+function afterConversationRender(callback, frameCount = 2) {
+  let remaining = Math.max(1, Math.min(12, Number(frameCount || 2)));
+  const restore = () => {
     callback();
-    window.requestAnimationFrame(callback);
-  });
+    remaining -= 1;
+    if (remaining > 0) window.requestAnimationFrame(restore);
+  };
+  window.requestAnimationFrame(restore);
+}
+
+function shouldHonorAsyncWorkspaceForceScroll(requested, userScrollToken) {
+  if (!requested || state.workspaceChatUserScrollToken !== userScrollToken) return false;
+  const scrollEl = workspaceChatScrollElement();
+  return !scrollEl || shouldKeepScrollAtBottom(scrollEl, 24);
 }
 
 function bulkOptionMeta(map, value, fallbackLabel = '-') {
@@ -1176,9 +1266,11 @@ function renderBulkQueryConversation(options = {}) {
   const busy = Boolean(bulkJob);
   const composerLabel = document.getElementById('workspaceComposerLabel');
   const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
-  const forceScrollToBottom = Boolean(options.forceScrollToBottom);
-  const shouldStickToBottom = Boolean(state.workspaceChatPinnedToBottom) && shouldKeepScrollAtBottom(box, 24);
-  const previousScrollTop = workspaceChatScrollTopBeforeRender(box);
+  const scrollEl = workspaceChatScrollElement(box);
+  const forceScrollToBottom = Boolean(options.forceScrollToBottom) &&
+    (Boolean(options.forceScrollFromAnyPosition) || shouldKeepScrollAtBottom(scrollEl, 24));
+  const shouldStickToBottom = Boolean(bulkJob);
+  const previousScrollTop = workspaceChatScrollTopBeforeRender(scrollEl);
 
   if (label) {
     if (bulkJob) {
@@ -1286,7 +1378,7 @@ function renderBulkQueryConversation(options = {}) {
       .join('');
   }
 
-  restoreWorkspaceChatScrollAfterRender(box, {
+  restoreWorkspaceChatScrollAfterRender(workspaceChatScrollElement(box), {
     forceScrollToBottom,
     shouldStickToBottom,
     previousScrollTop
@@ -1623,7 +1715,6 @@ function parseAssistantFromCompletion(output) {
       .map((part) => part.text)
       .join('\n');
   }
-  if (typeof message.reasoning_content === 'string') return message.reasoning_content;
   return '';
 }
 
@@ -1639,9 +1730,7 @@ function parseAssistantFromSse(sse) {
     try {
       const parsed = JSON.parse(payload);
       const streamDelta = parsed?.choices?.[0]?.delta;
-      const delta = typeof streamDelta?.content === 'string'
-        ? streamDelta.content
-        : streamDelta?.reasoning_content;
+      const delta = typeof streamDelta?.content === 'string' ? streamDelta.content : '';
       if (typeof delta === 'string') out += delta;
     } catch {
       // Ignore malformed SSE frames in debug preview.
@@ -2017,7 +2106,11 @@ function stripDuplicateThinkingContent(content, thinking) {
   const text = String(content || '');
   const thought = String(thinking || '').trim();
   if (!thought) return text;
-  if (text.trim() === thought) return '';
+  const trimmedText = text.trim();
+  if (trimmedText === thought) return '';
+  if (trimmedText.startsWith(thought)) {
+    return trimmedText.slice(thought.length).replace(/^\s+/, '');
+  }
   return text;
 }
 
@@ -4406,10 +4499,13 @@ function renderMessages(options = {}) {
   const box = document.getElementById('chatMessages');
   if (!box) return;
 
-  const forceScrollToBottom = Boolean(options.forceScrollToBottom);
+  const scrollEl = workspaceChatScrollElement(box);
+  const forceScrollToBottom = Boolean(options.forceScrollToBottom) &&
+    (Boolean(options.forceScrollFromAnyPosition) || shouldKeepScrollAtBottom(scrollEl, 24));
   const combined = [...state.messages, ...state.pendingMessages];
-  const shouldStickToBottom = Boolean(state.workspaceChatPinnedToBottom) && shouldKeepScrollAtBottom(box, 24);
-  const previousScrollTop = workspaceChatScrollTopBeforeRender(box);
+  const hasStreamingMessage = combined.some((msg) => Boolean(msg?.streaming));
+  const shouldStickToBottom = hasStreamingMessage;
+  const previousScrollTop = workspaceChatScrollTopBeforeRender(scrollEl);
 
   if (!combined.length) {
     box.innerHTML = emptyConversationHtml();
@@ -4458,10 +4554,11 @@ function renderMessages(options = {}) {
       .join('');
   }
 
-  restoreWorkspaceChatScrollAfterRender(box, {
+  restoreWorkspaceChatScrollAfterRender(workspaceChatScrollElement(box), {
     forceScrollToBottom,
     shouldStickToBottom,
-    previousScrollTop
+    previousScrollTop,
+    scrollFrameCount: hasStreamingMessage ? 8 : 2
   });
 }
 
@@ -6331,64 +6428,63 @@ function renderWikiSourceLinksPanel(doc) {
   `;
 }
 
+function renderWikiInspectorPanel(title, count, bodyHtml, options = {}) {
+  const openAttr = options.open ? ' open' : '';
+  const countText = count == null ? '' : String(count);
+  return `
+    <details class="wiki-source-links-panel wiki-inspector-panel"${openAttr}>
+      <summary>
+        <span>${esc(title)}</span>
+        ${countText ? `<span class="pill subtle">${esc(countText)}</span>` : ''}
+      </summary>
+      <div class="wiki-inspector-panel-body">
+        ${bodyHtml}
+      </div>
+    </details>
+  `;
+}
+
 function renderWikiDocInspector(doc) {
   const outlinks = wikiDocOutlinks(doc);
   const backlinks = wikiDocBacklinks(doc);
+  const tags = Array.isArray(doc?.tags) ? doc.tags.filter(Boolean) : [];
+  const backlinksHtml = backlinks.length
+    ? `<div class="wiki-inspector-list">${backlinks.map((row) => `
+        <button type="button" class="wiki-inspector-link" data-wiki-select-doc="${escAttr(row.path)}">
+          <strong>${esc(row.title || row.path)}</strong>
+          <span>${esc(row.path)}</span>
+        </button>
+      `).join('')}</div>`
+    : '<p class="empty-note compact">Backlink 없음</p>';
+  const outlinksHtml = outlinks.length
+    ? `<div class="wiki-inspector-list">${outlinks.map((link) => `
+        <button type="button" class="wiki-inspector-link" data-wiki-select-doc="${escAttr(link.target)}">
+          <strong>${esc(link.label || link.target)}</strong>
+          <span>${esc(link.target)}</span>
+        </button>
+      `).join('')}</div>`
+    : '<p class="empty-note compact">Outlink 없음</p>';
+  const tagsHtml = `
+    <div class="toolbar wrap wiki-inspector-tags">
+      ${renderWikiInlineTags(doc.tags, { clickable: true })}
+    </div>
+  `;
+  const metaHtml = `
+    <dl class="wiki-inspector-meta">
+      <dt>Path</dt><dd>${esc(doc.path || '-')}</dd>
+      <dt>Category</dt><dd>${esc(wikiPageCategory(doc))}</dd>
+      <dt>Type</dt><dd>${esc(doc.type || '-')}</dd>
+      <dt>Revision</dt><dd>${esc(String(doc.revision || 1))}</dd>
+      <dt>Updated</dt><dd>${esc(safeDateLabel(doc.updated_at))}</dd>
+    </dl>
+  `;
   return `
-    <aside class="wiki-doc-inspector" aria-label="Wiki inspector">
-      <section class="wiki-inspector-section">
-        <div class="wiki-inspector-head">
-          <span>Backlinks</span>
-          <span class="pill subtle">${esc(String(backlinks.length))}</span>
-        </div>
-        ${
-          backlinks.length
-            ? `<div class="wiki-inspector-list">${backlinks.map((row) => `
-                <button type="button" class="wiki-inspector-link" data-wiki-select-doc="${escAttr(row.path)}">
-                  <strong>${esc(row.title || row.path)}</strong>
-                  <span>${esc(row.path)}</span>
-                </button>
-              `).join('')}</div>`
-            : '<p class="empty-note compact">Backlink 없음</p>'
-        }
-      </section>
-      <section class="wiki-inspector-section">
-        <div class="wiki-inspector-head">
-          <span>Outlinks</span>
-          <span class="pill subtle">${esc(String(outlinks.length))}</span>
-        </div>
-        ${
-          outlinks.length
-            ? `<div class="wiki-inspector-list">${outlinks.map((link) => `
-                <button type="button" class="wiki-inspector-link" data-wiki-select-doc="${escAttr(link.target)}">
-                  <strong>${esc(link.label || link.target)}</strong>
-                  <span>${esc(link.target)}</span>
-                </button>
-              `).join('')}</div>`
-            : '<p class="empty-note compact">Outlink 없음</p>'
-        }
-      </section>
-      <section class="wiki-inspector-section">
-        <div class="wiki-inspector-head">
-          <span>Tags</span>
-        </div>
-        <div class="toolbar wrap wiki-inspector-tags">
-          ${renderWikiInlineTags(doc.tags, { clickable: true })}
-        </div>
-      </section>
-      <section class="wiki-inspector-section">
-        <div class="wiki-inspector-head">
-          <span>Page Meta</span>
-        </div>
-        <dl class="wiki-inspector-meta">
-          <dt>Path</dt><dd>${esc(doc.path || '-')}</dd>
-          <dt>Category</dt><dd>${esc(wikiPageCategory(doc))}</dd>
-          <dt>Type</dt><dd>${esc(doc.type || '-')}</dd>
-          <dt>Revision</dt><dd>${esc(String(doc.revision || 1))}</dd>
-          <dt>Updated</dt><dd>${esc(safeDateLabel(doc.updated_at))}</dd>
-        </dl>
-      </section>
-    </aside>
+    <section class="wiki-doc-inspector" aria-label="Wiki inspector">
+      ${renderWikiInspectorPanel('Backlinks', backlinks.length, backlinksHtml)}
+      ${renderWikiInspectorPanel('Outlinks', outlinks.length, outlinksHtml)}
+      ${renderWikiInspectorPanel('Tags', tags.length, tagsHtml)}
+      ${renderWikiInspectorPanel('Page Meta', null, metaHtml)}
+    </section>
   `;
 }
 
@@ -6436,8 +6532,8 @@ function renderWikiReadDetail(doc) {
             <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
           </section>
           ${renderWikiSourceLinksPanel(doc)}
+          ${renderWikiDocInspector(doc)}
         </main>
-        ${renderWikiDocInspector(doc)}
       </div>
     </article>
   `;
@@ -7522,6 +7618,8 @@ async function refreshTokenMeta() {
 }
 
 async function refreshHistory(options = {}) {
+  const requestedForceScrollToBottom = Boolean(options.forceScrollToBottom);
+  const forceScrollUserToken = state.workspaceChatUserScrollToken;
   const [all, threads, meta] = await Promise.all([
     window.appApi.listHistory({ limit: 300 }),
     typeof window.appApi.listHistoryThreads === 'function' ? window.appApi.listHistoryThreads() : [],
@@ -7539,9 +7637,10 @@ async function refreshHistory(options = {}) {
   await persistActiveThreadId(state.threadId);
   const current = groups.find((row) => row.threadId === state.threadId);
   state.messages = current ? current.messages : [];
+  const forceScrollToBottom = shouldHonorAsyncWorkspaceForceScroll(requestedForceScrollToBottom, forceScrollUserToken);
 
   renderWorkspaceSidebar();
-  renderWorkspaceConversation({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
+  renderWorkspaceConversation({ forceScrollToBottom });
   renderOpsSummary();
   renderStatusSummary();
   renderAdminHistoryReview(all || [], groups, meta);
@@ -7599,14 +7698,17 @@ function hasMatchingHistoryMessage(message) {
 
 async function refreshHistoryPreservingPending(options = {}) {
   const fallbackMessages = visiblePendingMessages();
+  const requestedForceScrollToBottom = Boolean(options.forceScrollToBottom);
+  const forceScrollUserToken = state.workspaceChatUserScrollToken;
+  const shouldForceScrollToBottom = () => shouldHonorAsyncWorkspaceForceScroll(requestedForceScrollToBottom, forceScrollUserToken);
   try {
     await refreshHistory(options);
     state.pendingMessages = fallbackMessages.filter((msg) => !hasMatchingHistoryMessage(msg));
     state.activeStreamRequestId = '';
-    renderWorkspaceConversation({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
+    renderWorkspaceConversation({ forceScrollToBottom: shouldForceScrollToBottom() });
   } catch {
     state.pendingMessages = fallbackMessages;
-    renderWorkspaceConversation({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
+    renderWorkspaceConversation({ forceScrollToBottom: shouldForceScrollToBottom() });
   }
 }
 
@@ -7617,7 +7719,7 @@ function beginPendingStream(promptText, streamEnabled, clientRequestId = '') {
   if (streamEnabled) {
     state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true, metadata_json: metadata });
   }
-  renderWorkspaceConversation({ forceScrollToBottom: true });
+  renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
 }
 
 function releaseActiveChatRequest() {
@@ -7634,7 +7736,7 @@ function finalizeCanceledPendingChat() {
   state.pendingMessages = state.pendingMessages
     .map((msg) => ({ ...msg, streaming: false }))
     .filter((msg) => msg.role !== 'assistant' || String(msg.content || '').trim());
-  renderWorkspaceConversation({ forceScrollToBottom: true });
+  renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
 }
 
 function isChatAbortError(err) {
@@ -7811,9 +7913,7 @@ async function sendChat() {
       } else {
         showChatNotice('스트리밍 응답이 완료되었습니다.', 'good');
       }
-      await refreshHistory({ forceScrollToBottom: true });
-      clearPendingStream();
-      renderWorkspaceConversation();
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
     } else {
       await refreshHistoryPreservingPending({ forceScrollToBottom: true });
       const message = output?.body?.error?.message || `HTTP ${output?.status || 'unknown'}`;
@@ -8096,7 +8196,7 @@ function bindEvents() {
         promptEl.focus();
       }
       renderWorkspaceSidebar();
-      renderWorkspaceConversation({ forceScrollToBottom: true });
+      renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
       showBulkQueryNotice('새 KB 생성 실행을 준비했습니다.', 'neutral');
       return;
     }
@@ -8105,7 +8205,7 @@ function bindEvents() {
     state.chatDraft = '';
     clearPendingStream();
     renderWorkspaceSidebar();
-    renderWorkspaceConversation({ forceScrollToBottom: true });
+    renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
     renderStatusSummary();
     showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
     await persistActiveThreadId(state.threadId);
@@ -8123,12 +8223,14 @@ function bindEvents() {
     }
     const button = event.target.closest('[data-thread-id]');
     if (!button || currentWorkspaceMode() === 'bulk') return;
-    state.threadId = button.dataset.threadId;
+    const nextThreadId = String(button.dataset.threadId || '').trim();
+    if (!nextThreadId || nextThreadId === state.threadId) return;
+    state.threadId = nextThreadId;
     const current = state.threads.find((row) => row.threadId === state.threadId);
     state.messages = current ? current.messages : [];
     clearPendingStream();
     renderWorkspaceSidebar();
-    renderWorkspaceConversation({ forceScrollToBottom: true });
+    renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
     renderStatusSummary();
     await persistActiveThreadId(state.threadId);
   });
@@ -8187,13 +8289,14 @@ function bindEvents() {
   document.querySelectorAll('[data-workspace-mode]').forEach((button) => {
     button.addEventListener('click', () => {
       const nextMode = button.dataset.workspaceMode === 'bulk' ? 'bulk' : 'chat';
+      if (nextMode === currentWorkspaceMode()) return;
       if (nextMode !== 'bulk') {
         state.workspaceControlsExpanded = false;
       }
       state.workspaceMode = nextMode;
       syncWorkspaceSidebarMode();
       renderWorkspaceSidebar();
-      renderWorkspaceConversation({ forceScrollToBottom: true });
+      renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
       renderStatusSummary();
     });
   });
@@ -8242,8 +8345,11 @@ function bindEvents() {
       sendChat();
     }
   });
-  document.getElementById('chatMessages').addEventListener('scroll', (event) => {
-    rememberWorkspaceChatScroll(event.currentTarget);
+  document.getElementById('chatMessages').addEventListener('scroll', () => {
+    rememberWorkspaceChatScroll(workspaceChatScrollElement());
+  }, { passive: true });
+  document.getElementById('view-workspace').addEventListener('scroll', () => {
+    rememberWorkspaceChatScroll(workspaceChatScrollElement());
   }, { passive: true });
   window.addEventListener('resize', () => {
     renderWorkspaceModeUi();

@@ -15,7 +15,6 @@ const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
 const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
 const THINK_TAGS = ['think', 'thinking', 'reasoning'];
 const SCROLL_RESTORE_FRAME_COUNT = 2;
-const SCROLL_RESTORE_EVENTS = ['click', 'keydown'];
 const REHYPE_PLUGINS = [
   rehypeSlug,
   [
@@ -127,27 +126,6 @@ function preserveScrollDuring(container, callback) {
   } finally {
     scheduleScrollRestore(targets);
   }
-}
-
-function shouldRestoreAfterInteraction(event) {
-  if (!event) return true;
-  if (event.type !== 'keydown') return true;
-  return event.key === 'Enter' || event.key === ' ';
-}
-
-function bindInteractionScrollRestore(container) {
-  const restoreAfterInteraction = (event) => {
-    if (!shouldRestoreAfterInteraction(event)) return;
-    scheduleScrollRestore(captureScrollableAncestors(container));
-  };
-  SCROLL_RESTORE_EVENTS.forEach((eventName) => {
-    container.addEventListener(eventName, restoreAfterInteraction, true);
-  });
-  return () => {
-    SCROLL_RESTORE_EVENTS.forEach((eventName) => {
-      container.removeEventListener(eventName, restoreAfterInteraction, true);
-    });
-  };
 }
 
 function pickResponsiveLayout(width) {
@@ -529,12 +507,10 @@ function CopyButton({ text, label = 'Copy', doneLabel = 'Copied', className = ''
     setCopied(false);
   }, [text]);
 
-  async function handleClick(event) {
-    const scrollTargets = captureScrollableAncestors(event.currentTarget);
+  async function handleClick() {
     const ok = await copyText(text);
     if (!ok) return;
     setCopied(true);
-    scheduleScrollRestore(scrollTargets);
     window.setTimeout(() => setCopied(false), 1400);
   }
 
@@ -1187,7 +1163,6 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
         disabled={!citation}
         title={citation ? `Open source ${citationId}` : `Source ${citationId} is unavailable`}
         onClick={(event) => {
-          const scrollTargets = captureScrollableAncestors(event.currentTarget);
           event.preventDefault();
           if (!citation) return;
           window.dispatchEvent(new CustomEvent('chat:citation-click', {
@@ -1197,7 +1172,6 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
               messageKey
             }
           }));
-          scheduleScrollRestore(scrollTargets);
         }}
       >
         {children}
@@ -1420,7 +1394,6 @@ function unmountViewer(container) {
   if (!viewer) return;
   if (viewer.frameId) window.cancelAnimationFrame(viewer.frameId);
   if (viewer.observer) viewer.observer.disconnect();
-  if (viewer.unbindInteractionScrollRestore) viewer.unbindInteractionScrollRestore();
   viewer.root.unmount();
   viewers.delete(container);
 }
@@ -1442,7 +1415,6 @@ function getResponsiveViewer(container, kind, renderElement) {
       layoutTier: initialLayout.name,
       observer: null,
       frameId: 0,
-      unbindInteractionScrollRestore: null,
       renderElement,
       render(options = {}) {
         const renderNow = () => {
@@ -1455,7 +1427,6 @@ function getResponsiveViewer(container, kind, renderElement) {
         renderNow();
       }
     };
-    viewer.unbindInteractionScrollRestore = bindInteractionScrollRestore(container);
 
     viewer.observer = new ResizeObserver((entries) => {
       const nextWidth = entries[0]?.contentRect?.width || container.clientWidth || 0;

@@ -119,7 +119,7 @@ function extractAssistantPartsFromCompletionPayload(payload, options: any = {}) 
 
 function extractAssistantTextFromCompletionPayload(payload, options: any = {}) {
   const parts = extractAssistantPartsFromCompletionPayload(payload, options);
-  return parts.content || parts.reasoning;
+  return parts.content;
 }
 
 function resolveKbSelection(reqHeaders, metadata, defaults) {
@@ -851,9 +851,10 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     if (choices?.length) {
       const choice = choices[0] && typeof choices[0] === 'object' ? { ...choices[0] } : {};
       const sourceDelta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
-      choice.delta = typeof sourceDelta.reasoning_content === 'string'
-        ? { content, reasoning_content: content }
-        : { content };
+      choice.delta = { content };
+      if (typeof sourceDelta.content === 'string' && typeof sourceDelta.reasoning_content === 'string') {
+        choice.delta.reasoning_content = sourceDelta.reasoning_content;
+      }
       choice.finish_reason = null;
       choices[0] = choice;
       writePayload({ ...(sourcePayload || {}), choices });
@@ -922,21 +923,16 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     if (!continuationSentinel) {
       if (contentDelta) assistantText += contentDelta;
       if (reasoningDelta) reasoningText += reasoningDelta;
-      if (!contentDelta && reasoningDelta) assistantText += reasoningDelta;
       if (suppressLengthFinish && isLengthFinishReason(reason) && !deltaText) return;
-      if (typeof deltaText === 'string' && typeof delta.content !== 'string') {
-        writePayload(normalizeVisibleDeltaPayload(parsed, choice, delta, deltaText));
-        return;
-      }
       writeRaw(`${frame}\n\n`);
       return;
     }
 
+    if (reasoningDelta) reasoningText += reasoningDelta;
     if (typeof deltaText === 'string') {
       writeNonContentDelta(parsed, choice, delta);
       const filtered = sentinelFilter.push(deltaText);
       sentinelFound = sentinelFound || filtered.found;
-      if (reasoningDelta && filtered.text) reasoningText += filtered.text;
       writeContent(filtered.text, normalizeVisibleDeltaPayload(parsed, choice, delta, deltaText));
     } else {
       flushSentinelFilter(parsed);
@@ -953,34 +949,48 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     writeFinish(reason, parsed);
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    carry += decoder.decode(value, { stream: true });
-    const shifted = shiftSseFrames(carry);
-    carry = shifted.remaining;
-    for (const frame of shifted.frames) {
+  const attachPartialStreamState = (err) => {
+    if (err && typeof err === 'object') {
+      err.partialAssistantText = String(assistantText || '');
+      err.partialReasoningText = String(reasoningText || '');
+      err.streamDoneSeen = doneSeen;
+      err.streamFinishReason = finishReason;
+    }
+    return err;
+  };
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      carry += decoder.decode(value, { stream: true });
+      const shifted = shiftSseFrames(carry);
+      carry = shifted.remaining;
+      for (const frame of shifted.frames) {
+        handleFrame(frame);
+      }
+    }
+
+    carry += decoder.decode();
+    const flushed = shiftSseFrames(carry);
+    carry = flushed.remaining;
+    for (const frame of flushed.frames) {
       handleFrame(frame);
     }
-  }
+    flushSentinelFilter();
 
-  carry += decoder.decode();
-  const flushed = shiftSseFrames(carry);
-  carry = flushed.remaining;
-  for (const frame of flushed.frames) {
-    handleFrame(frame);
+    const tail = carry.trim();
+    if (tail) {
+      onStreamEvent(`stream_tail=${tail}`);
+    }
+    if (!doneSeen) {
+      onStreamEvent('stream_truncated');
+    }
+    if (options.end !== false) res.end();
+    return { doneSeen, assistantText, reasoningText, finishReason, sentinelFound };
+  } catch (err) {
+    throw attachPartialStreamState(err);
   }
-  flushSentinelFilter();
-
-  const tail = carry.trim();
-  if (tail) {
-    onStreamEvent(`stream_tail=${tail}`);
-  }
-  if (!doneSeen) {
-    onStreamEvent('stream_truncated');
-  }
-  if (options.end !== false) res.end();
-  return { doneSeen, assistantText, reasoningText, finishReason, sentinelFound };
 }
 
 async function writeMockStream(res, model, answer, onStreamEvent) {
@@ -1009,8 +1019,11 @@ async function writeMockStream(res, model, answer, onStreamEvent) {
 }
 
 function visibleDeltaText(delta) {
-  if (typeof delta?.content === 'string') return delta.content;
-  if (typeof delta?.reasoning_content === 'string') return delta.reasoning_content;
+  if (typeof delta?.content === 'string') {
+    return typeof delta?.reasoning_content === 'string' && delta.content === delta.reasoning_content
+      ? undefined
+      : delta.content;
+  }
   return undefined;
 }
 
@@ -1018,6 +1031,9 @@ function normalizeVisibleDeltaPayload(payload, choice, delta, content) {
   const choices = Array.isArray(payload?.choices) ? [...payload.choices] : [];
   const nextChoice = choice && typeof choice === 'object' ? { ...choice } : {};
   const nextDelta = delta && typeof delta === 'object' ? { ...delta } : {};
+  if (typeof nextDelta.reasoning_content === 'string' && typeof delta?.content !== 'string') {
+    delete nextDelta.reasoning_content;
+  }
   nextDelta.content = String(content || '');
   nextChoice.delta = nextDelta;
   choices[0] = nextChoice;
@@ -1141,13 +1157,14 @@ async function completeNonStreamWithContinuation({
     if (!out.resp.ok) return { ok: false, status: out.resp.status, text: out.text, payload: out.payload, continuationCount };
     lastPayload = out.payload || {};
     const parts = extractAssistantPartsFromCompletionPayload(lastPayload, { preserveWhitespace: true });
-    const rawChunk = parts.content || parts.reasoning;
+    const rawChunk = parts.content;
     if (parts.reasoning) accumulatedReasoning += parts.reasoning;
     const strippedChunk = stripContinuationSentinel(rawChunk, sentinel);
     const chunk = strippedChunk.text;
     accumulated += chunk;
     const finishReason = completionFinishReason(lastPayload);
-    const emptyFinal = !String(accumulated || '').trim() && !String(chunk || '').trim() && !isLengthFinishReason(finishReason);
+    const hasReasoningOnlyFinal = !String(parts.content || '').trim() && String(parts.reasoning || '').trim();
+    const emptyFinal = !String(accumulated || '').trim() && !String(chunk || '').trim() && !hasReasoningOnlyFinal && !isLengthFinishReason(finishReason);
     if (emptyFinal && emptyRetryCount < MAX_EMPTY_CHAT_RETRIES) {
       emptyRetryCount += 1;
       onContinue?.(continuationCount, 'empty_response_retry');
@@ -1205,13 +1222,20 @@ async function relayStreamWithContinuation({
   onAttempt,
   onStreamEvent,
   onContinue,
-  continuationSpec = null
+  continuationSpec = null,
+  deferEnd = false
 }) {
   const sentinel = String(continuationSpec?.sentinel || '').trim();
   const baseMessages = withContinuationProtocolMessages(upstreamBody?.messages, continuationSpec);
   let requestBody = { ...upstreamBody, stream: true, messages: baseMessages };
   let accumulated = '';
+  let accumulatedReasoning = '';
   let continuationCount = 0;
+  const writeDone = () => {
+    if (res.destroyed || res.writableEnded) return;
+    res.write('data: [DONE]\n\n');
+    if (!deferEnd) res.end();
+  };
 
   for (let attempt = 0; attempt <= MAX_CHAT_CONTINUATIONS; attempt += 1) {
     const upstreamResult = await fetchUpstreamChatCompletion({
@@ -1233,19 +1257,32 @@ async function relayStreamWithContinuation({
       res.write(raw);
       onStreamEvent(raw);
       onStreamEvent(`continuation_error=${compactLogField(text, 128)}`);
-      res.write('data: [DONE]\n\n');
-      res.end();
-      return { assistantText: accumulated, doneSeen: true, continuationCount };
+      writeDone();
+      return { assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
     }
 
-    const streamed = await relayUpstreamStream(upstreamResp, res, onStreamEvent, {
-      model: String(upstreamBody?.model || 'model'),
-      continuationSentinel: sentinel,
-      suppressDone: true,
-      suppressLengthFinish: true,
-      end: false
-    });
+    let streamed;
+    try {
+      streamed = await relayUpstreamStream(upstreamResp, res, onStreamEvent, {
+        model: String(upstreamBody?.model || 'model'),
+        continuationSentinel: sentinel,
+        suppressDone: true,
+        suppressLengthFinish: true,
+        end: false
+      });
+    } catch (err) {
+      const partialAssistantText = String(err?.partialAssistantText || '');
+      const partialReasoningText = String(err?.partialReasoningText || '');
+      if (partialAssistantText) accumulated += partialAssistantText;
+      if (partialReasoningText) accumulatedReasoning += partialReasoningText;
+      if (err && typeof err === 'object') {
+        err.assistantText = accumulated;
+        err.reasoningText = accumulatedReasoning;
+      }
+      throw err;
+    }
     accumulated += streamed.assistantText;
+    accumulatedReasoning += String(streamed.reasoningText || '');
     const finishReason = streamed.finishReason;
     const needsContinuation = isLengthFinishReason(finishReason) || streamed.sentinelFound;
     if (!needsContinuation || attempt >= MAX_CHAT_CONTINUATIONS) {
@@ -1254,9 +1291,8 @@ async function relayStreamWithContinuation({
         res.write(raw);
         onStreamEvent?.(raw);
       }
-      res.write('data: [DONE]\n\n');
-      res.end();
-      return { ...streamed, assistantText: accumulated, doneSeen: true, continuationCount };
+      writeDone();
+      return { ...streamed, assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
     }
     continuationCount += 1;
     onContinue?.(continuationCount, streamed.sentinelFound ? 'continuation_sentinel' : finishReason);
@@ -1267,9 +1303,8 @@ async function relayStreamWithContinuation({
     };
   }
 
-  res.write('data: [DONE]\n\n');
-  res.end();
-  return { assistantText: accumulated, doneSeen: true, continuationCount };
+  writeDone();
+  return { assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
 }
 
 async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt }) {
@@ -2405,6 +2440,7 @@ function startProviderServer(options) {
       if (!res.writableEnded) abortByClient();
     });
 
+    let ragTrace: any = {};
     try {
       const ragResult: any = preRagEnabled
         ? await runRagWorker(
@@ -2424,7 +2460,7 @@ function startProviderServer(options) {
           )
         : { docHits: [], messages: body.messages };
       const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
-      let ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
+      ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
       const ragTraceHeader = ragTraceHeaderValue(ragTrace);
       if (preRagEnabled && ragTraceHeader) {
         res.setHeader('X-Rag-Trace', ragTraceHeader);
@@ -2623,7 +2659,8 @@ function startProviderServer(options) {
               onAttempt,
               onStreamEvent: (line) => onLog(`req_id=${reqId} stream=${line}`),
               onContinue,
-              continuationSpec
+              continuationSpec,
+              deferEnd: true
             });
             appendCompletedHistoryTurn(streamed.assistantText, {
               streamed: true,
@@ -2633,6 +2670,7 @@ function startProviderServer(options) {
               ...reasoningMetadata((streamed as any).reasoningText),
               rag_trace: ragTrace
             });
+            if (!res.writableEnded) res.end();
             return;
           }
 
@@ -2789,7 +2827,8 @@ function startProviderServer(options) {
       );
       appendCompletedHistoryTurn(answer, { streamed: false, source: 'mock', rag_trace: ragTrace });
     } catch (err) {
-      onLog(`req_id=${reqId} provider_error=${err.message}`);
+      const errorMessage = String(err?.message || err || 'unknown_error');
+      onLog(`req_id=${reqId} provider_error=${errorMessage}`);
       if (err?.name === 'AbortError') {
         const reason = String(err?.cause || '').trim() || String(err?.reason || '').trim() || '';
         const normalized = reason ? reason : (String(err?.message || '').includes('client_disconnected') ? 'client_disconnected' : '');
@@ -2804,6 +2843,16 @@ function startProviderServer(options) {
           res.end();
         }
         return;
+      }
+      const partialAssistantText = String(err?.assistantText || err?.partialAssistantText || '').trim();
+      if (res.headersSent && partialAssistantText) {
+        appendCompletedHistoryTurn(partialAssistantText, {
+          streamed: true,
+          source: 'upstream_partial',
+          stream_error: errorMessage.slice(0, 500),
+          ...reasoningMetadata(err?.reasoningText || err?.partialReasoningText),
+          rag_trace: ragTrace
+        });
       }
       if (!res.headersSent) {
         jsonError(res, 502, 'Upstream error', 'upstream_bad_response', 'api_error');

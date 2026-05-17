@@ -3957,7 +3957,7 @@ select:focus {
 
 .wiki-page-detail-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(250px, 300px);
+  grid-template-columns: minmax(0, 1fr);
   min-height: 0;
   height: 100%;
 }
@@ -4073,14 +4073,15 @@ select:focus {
 
 .wiki-doc-inspector {
   display: grid;
-  align-content: start;
-  gap: 14px;
+  gap: 10px;
   min-width: 0;
-  min-height: 0;
-  overflow: auto;
-  padding: 18px;
-  border-left: 1px solid #e3e8ed;
-  background: #f8fafb;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.wiki-inspector-panel-body {
+  margin-top: 10px;
 }
 
 .wiki-inspector-section {
@@ -5866,11 +5867,6 @@ pre {
 
   .wiki-page-detail-layout {
     grid-template-columns: 1fr;
-  }
-
-  .wiki-doc-inspector {
-    border-left: 0;
-    border-top: 1px solid #e3e8ed;
   }
 
   .wiki-page-header {

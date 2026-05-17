@@ -81,7 +81,7 @@ function buildDesktopExpression() {
       ];
       renderWorkspaceConversation();
       await wait(260);
-      const bottomDistanceAfterRerender = Math.round(
+      const bottomDistanceAfterImplicitRerender = Math.round(
         Math.max(0, messageBox.scrollHeight - messageBox.scrollTop - messageBox.clientHeight)
       );
 
@@ -136,9 +136,6 @@ function buildDesktopExpression() {
       markdownProbe.scrollTop = Math.max(48, Math.floor((markdownProbe.scrollHeight - markdownProbe.clientHeight) / 2));
       await wait(60);
       const markdownProbeBeforeClick = Math.round(markdownProbe.scrollTop || 0);
-      markdownProbe.addEventListener('click', () => {
-        markdownProbe.scrollTop = markdownProbe.scrollHeight;
-      }, { once: true });
       const markdownClickTarget = markdownProbe.querySelector('.markdown-document p');
       if (!markdownClickTarget) throw new Error('markdown_probe_click_target_missing');
       markdownClickTarget.click();
@@ -183,7 +180,7 @@ function buildDesktopExpression() {
         docTopKRange: document.getElementById('sessionDocTopKRange')?.value || '',
         scrollBeforeRerender,
         scrollAfterRerender,
-        bottomDistanceAfterRerender,
+        bottomDistanceAfterImplicitRerender,
         markdownProbeBeforeClick,
         markdownProbeAfterClick,
         markdownProbeAfterRender,
@@ -301,8 +298,8 @@ async function main() {
     assert(desktop.docTopKNumber === '17', `doc top-k number should sync from range, got ${desktop.docTopKNumber}`);
     assert(desktop.docTopKRange === '17', `doc top-k range mismatch ${desktop.docTopKRange}`);
     assert(Math.abs(desktop.scrollAfterRerender - desktop.scrollBeforeRerender) <= 4, `workspace scroll should stay put when not at bottom (${desktop.scrollBeforeRerender} -> ${desktop.scrollAfterRerender})`);
-    assert(desktop.bottomDistanceAfterRerender <= 4, `workspace scroll should stay at bottom when already pinned, distance=${desktop.bottomDistanceAfterRerender}`);
-    assert(Math.abs(desktop.markdownProbeAfterClick - desktop.markdownProbeBeforeClick) <= 4, `markdown click should keep scroll position (${desktop.markdownProbeBeforeClick} -> ${desktop.markdownProbeAfterClick})`);
+    assert(desktop.bottomDistanceAfterImplicitRerender > 4, `workspace rerender should not force bottom without an explicit stream/send request, distance=${desktop.bottomDistanceAfterImplicitRerender}`);
+    assert(Math.abs(desktop.markdownProbeAfterClick - desktop.markdownProbeBeforeClick) <= 4, `markdown click should not force bottom scroll (${desktop.markdownProbeBeforeClick} -> ${desktop.markdownProbeAfterClick})`);
     assert(Math.abs(desktop.markdownProbeAfterRender - desktop.markdownProbeAfterClick) <= 4, `markdown rerender should keep scroll position (${desktop.markdownProbeAfterClick} -> ${desktop.markdownProbeAfterRender})`);
     assert(['D1', 'D2', 'D3', 'D4'].every((id) => desktop.citationIds.includes(id)), `grouped citation ids should render as links, got ${desktop.citationIds.join(',')}`);
     assert(!desktop.citationIds.includes('D99'), 'missing citation id should not render as a link');
