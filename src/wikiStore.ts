@@ -30,7 +30,8 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   queryMaxPages: 8,
   bm25Limit: 20,
   semanticLimit: 20,
-  semanticSearchEnabled: false,
+  semanticSearchEnabled: true,
+  semanticScoreThreshold: 0.7,
   embeddingProvider: 'disabled',
   embeddingModel: '',
   embeddingDimensions: 0,
@@ -3335,6 +3336,40 @@ function semanticDistanceToRelevance(distance) {
   return 1 / (1 + Math.max(0, n));
 }
 
+function normalizeSemanticScoreThreshold(value, fallback = DEFAULT_WIKI_CONFIG.semanticScoreThreshold) {
+  const n = Number(value);
+  const base = Number.isFinite(n) ? n : Number(fallback);
+  if (!Number.isFinite(base)) return DEFAULT_WIKI_CONFIG.semanticScoreThreshold;
+  return Math.max(0, Math.min(1, base));
+}
+
+function semanticScoreThresholdFor(input: any = {}, cfg: any = {}) {
+  const configured = input.semanticScoreThreshold ?? input.semantic_score_threshold ?? input.relevanceThreshold ?? cfg.semanticScoreThreshold;
+  return normalizeSemanticScoreThreshold(configured);
+}
+
+function semanticRowDistance(row) {
+  const raw = row?.distance ?? row?.score;
+  const distance = Number(raw);
+  return Number.isFinite(distance) ? Math.max(0, distance) : Number.POSITIVE_INFINITY;
+}
+
+function semanticRowRelevance(row) {
+  return semanticDistanceToRelevance(semanticRowDistance(row));
+}
+
+function filterSemanticRowsByRelevance(rows, threshold) {
+  const cutoff = normalizeSemanticScoreThreshold(threshold);
+  return (Array.isArray(rows) ? rows : [])
+    .map((row, index) => ({
+      ...row,
+      semantic_rank: index + 1,
+      semantic_distance: semanticRowDistance(row),
+      semantic_relevance: semanticRowRelevance(row)
+    }))
+    .filter((row) => cutoff <= 0 || row.semantic_relevance >= cutoff);
+}
+
 function combineRelevanceScores(current, next) {
   const a = Math.max(0, Math.min(1, Number(current || 0)));
   const b = Math.max(0, Math.min(1, Number(next || 0)));
@@ -3543,7 +3578,10 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
 
   const semanticDebug = [];
   let semanticCandidateCount = 0;
+  let semanticRawCandidateCount = 0;
+  let semanticFilteredCount = 0;
   let semanticCandidateLimit = 0;
+  const semanticScoreThreshold = semanticScoreThresholdFor(input, cfg);
   let semanticMs = 0;
   if (query && !rawOnly && cfg.semanticSearchEnabled !== false && input.semantic !== false && isWikiEmbeddingEnabled(cfg)) {
     const semanticStartedAt = Date.now();
@@ -3560,22 +3598,32 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
         cacheVersion: bm25Detailed?.debug?.indexVersion || '',
         embeddingConfig: cfg
       });
-      semanticCandidateCount = semanticRows.length;
-      semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => ({
-        rank: index + 1,
-        doc_id: row.doc_id || '',
-        path: row.path || '',
-        score: Number(row.score || row.distance || 0)
-      })));
-      const docs = withDb(dataRoot, cfg, (db) => semanticRows
+      semanticRawCandidateCount = semanticRows.length;
+      const filteredSemanticRows = filterSemanticRowsByRelevance(semanticRows, semanticScoreThreshold);
+      semanticCandidateCount = filteredSemanticRows.length;
+      semanticFilteredCount = Math.max(0, semanticRawCandidateCount - semanticCandidateCount);
+      semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => {
+        const distance = semanticRowDistance(row);
+        const relevance = semanticDistanceToRelevance(distance);
+        return {
+          rank: index + 1,
+          doc_id: row.doc_id || '',
+          path: row.path || '',
+          distance,
+          score: relevance,
+          threshold: semanticScoreThreshold,
+          accepted: relevance >= semanticScoreThreshold
+        };
+      }));
+      const docs = withDb(dataRoot, cfg, (db) => filteredSemanticRows
         .map((semanticRow) => ({
           semanticRow,
           doc: semanticRow.doc_id ? getDocById(db, semanticRow.doc_id) : getDocByPath(db, semanticRow.path)
         }))
         .filter((row) => row.doc && row.doc.status === 'active')
         .map((row) => ({ ...row, doc: rowToDoc(row.doc) })));
-      docs.forEach(({ doc, semanticRow }, index) => {
-        addCandidate(doc, 'semantic', index + 1, semanticDistanceToRelevance(semanticRow.score ?? semanticRow.distance));
+      docs.forEach(({ doc, semanticRow }) => {
+        addCandidate(doc, 'semantic', semanticRow.semantic_rank || 1, semanticRow.semantic_relevance);
       });
     } catch (err) {
       semanticDebug.push({ error: err.message });
@@ -3666,6 +3714,9 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
         ...bm25Detailed.debug,
         candidateLimit,
         semanticCandidateLimit,
+        semanticScoreThreshold,
+        semanticRawCandidateCount,
+        semanticFilteredCount,
         candidateCounts: {
           bm25: bm25Rows.length,
           trigram: trigramRows.length,
@@ -3970,7 +4021,8 @@ async function relatedWikiDocs(dataRoot, input: any = {}, config = {}) {
       limit: Number(input.limit || cfg.semanticLimit || 20),
       embeddingConfig: cfg
     });
-    return withDb(dataRoot, cfg, (db) => rows
+    const filteredRows = filterSemanticRowsByRelevance(rows, semanticScoreThresholdFor(input, cfg));
+    return withDb(dataRoot, cfg, (db) => filteredRows
       .map((row) => row.doc_id ? getDocById(db, row.doc_id) : getDocByPath(db, row.path))
       .filter((row) => row && row.status === 'active' && (!idOrPath || row.id !== idOrPath && row.path !== idOrPath))
       .map(rowToDoc));
@@ -4176,6 +4228,9 @@ module.exports = {
   retryVectorSyncQueue,
   rebuildVectorIndex,
   wikiStats,
+  semanticDistanceToRelevance,
+  normalizeSemanticScoreThreshold,
+  filterSemanticRowsByRelevance,
   normalizeBodyText,
   extractLinks,
   extractClaims,

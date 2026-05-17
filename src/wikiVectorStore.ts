@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 
 const WIKI_VECTOR_SCHEMA_VERSION = 'wiki-embedding-v1';
 const WIKI_VECTOR_TEXT_VERSION = 'title-summary-tags-body12000-v1';
+const WIKI_VECTOR_DISTANCE_TYPE = 'cosine';
 const WIKI_VECTOR_SEARCH_CACHE_TTL_MS = 60 * 1000;
 const WIKI_VECTOR_SEARCH_CACHE_MAX = 64;
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 60000;
@@ -38,7 +39,7 @@ function normalizeWikiEmbeddingConfig(config: any = {}) {
   const wiki = Object.prototype.hasOwnProperty.call(root, 'wiki') ? asObject(root.wiki) : root;
   const nested = asObject(wiki.embedding);
   const upstream = asObject(root.upstream);
-  const semanticSearchEnabled = wiki.semanticSearchEnabled === true;
+  const semanticSearchEnabled = wiki.semanticSearchEnabled !== false;
   const provider = semanticSearchEnabled
     ? normalizeEmbeddingProvider(wiki.embeddingProvider ?? wiki.provider ?? nested.provider ?? 'disabled')
     : 'disabled';
@@ -207,6 +208,7 @@ function wikiVectorSearchCacheKey(dataRoot, query, limit, cacheVersion = '', con
   return [
     wikiVectorDir(dataRoot),
     wikiVectorTableName(config),
+    WIKI_VECTOR_DISTANCE_TYPE,
     String(cacheVersion || ''),
     Math.max(1, Math.min(100, Number(limit || 20))),
     String(query || '').trim()
@@ -442,7 +444,11 @@ async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
     throw new Error('wiki_lancedb_search_unavailable');
   }
   const [vector] = await embedTexts([query], config);
-  const rows = await table.search(vector).limit(limit).toArray();
+  const vectorQuery = table.search(vector);
+  const metricQuery = typeof vectorQuery.distanceType === 'function'
+    ? vectorQuery.distanceType(WIKI_VECTOR_DISTANCE_TYPE)
+    : vectorQuery;
+  const rows = await metricQuery.limit(limit).toArray();
   const out = rows.map((row, index) => ({
     doc_id: String(row.doc_id || ''),
     path: String(row.path || ''),
@@ -451,6 +457,8 @@ async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
     title: String(row.title || ''),
     summary: String(row.summary || ''),
     vector_hash: String(row.vector_hash || ''),
+    metric: WIKI_VECTOR_DISTANCE_TYPE,
+    distance: Number.isFinite(Number(row._distance)) ? Number(row._distance) : index,
     score: Number.isFinite(Number(row._distance)) ? Number(row._distance) : index
   }));
   setCachedWikiVectorSearch(cacheKey, out);
@@ -460,6 +468,7 @@ async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
 module.exports = {
   WIKI_VECTOR_SCHEMA_VERSION,
   WIKI_VECTOR_TEXT_VERSION,
+  WIKI_VECTOR_DISTANCE_TYPE,
   wikiVectorDir,
   wikiVectorTableName,
   getWikiVectorSupportStatus,

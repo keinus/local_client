@@ -168,6 +168,7 @@ Admin은 연결, 설정, 운영, 진단을 담당한다.
 - raw diagnostics
 
 Admin에 embedding backend/model 상태와 rebuild action을 노출한다.
+Admin에 semantic score cutoff를 노출해 top-k 결과라도 낮은 relevance score면 제외할 수 있어야 한다.
 
 ## 6. Provider 요구사항
 
@@ -312,10 +313,13 @@ Semantic vector 검색은 optional이다.
 
 요구:
 
-- 기본값 disabled
+- semantic search 토글 기본값 enabled
+- embedding provider 기본값 disabled
 - OpenAI-compatible embeddings API backend
 - LanceDB table 사용
 - provider/model/dimensions/text policy 기반 table/fingerprint 분리
+- cosine distance 기반 검색
+- `semanticScoreThreshold` 미만 vector hit 제거
 - embedding 실패 시 BM25/trigram fallback
 - Admin에서 설정과 rebuild 가능
 - debug에 semantic hit 또는 오류 표시
@@ -544,7 +548,8 @@ data/secrets/
 | database file | `llm_wiki.sqlite` |
 | bm25 limit | `20` |
 | semantic limit | `20` |
-| semantic search | `false` |
+| semantic search | `true` |
+| semantic score threshold | `0.7` |
 | embedding provider | `disabled` |
 | vector sync mode | `after_commit` |
 | query raw fallback | `true` |

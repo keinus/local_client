@@ -136,6 +136,15 @@ async function main() {
     const merged = await searchWikiDocs(dataRoot, { query: 'immutable raw sources', limit: 8 }, config);
     assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('bm25')), 'search should include BM25 hits');
     assert(merged.some((row) => Array.isArray(row.search_sources) && row.search_sources.includes('semantic')), 'search should include semantic hits');
+    const semanticCutoffDebug = await searchWikiDocs(dataRoot, {
+      query: 'immutable raw sources',
+      limit: 8,
+      semanticScoreThreshold: 1,
+      debug: true
+    }, config);
+    assert(semanticCutoffDebug.debug?.semanticRawCandidateCount > 0, 'semantic cutoff smoke should fetch vector candidates');
+    assert(semanticCutoffDebug.debug?.candidateCounts?.semantic === 0, 'semantic cutoff should allow fewer than top-k semantic hits');
+    assert(semanticCutoffDebug.debug?.semanticFilteredCount === semanticCutoffDebug.debug?.semanticRawCandidateCount, 'semantic cutoff should filter all low-score vector hits');
     const stixHits = await searchWikiDocs(dataRoot, {
       query: 'attack-pattern--67720091-eee3-4d2d-ae16-8264567f6f5b',
       limit: 5,

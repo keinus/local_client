@@ -44,7 +44,8 @@ function defaultConfig() {
       queryMaxPages: 8,
       bm25Limit: 20,
       semanticLimit: 20,
-      semanticSearchEnabled: false,
+      semanticSearchEnabled: true,
+      semanticScoreThreshold: 0.7,
       embeddingProvider: 'disabled',
       embeddingModel: '',
       embeddingDimensions: 0,
@@ -197,6 +198,10 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.wiki.semanticLimit, 'wiki.semanticLimit');
   if (typeof config.wiki.semanticSearchEnabled !== 'boolean') {
     throw new Error('invalid_config: wiki.semanticSearchEnabled must be boolean');
+  }
+  const semanticScoreThreshold = Number(config.wiki.semanticScoreThreshold);
+  if (!Number.isFinite(semanticScoreThreshold) || semanticScoreThreshold < 0 || semanticScoreThreshold > 1) {
+    throw new Error('invalid_config: wiki.semanticScoreThreshold must be between 0 and 1');
   }
   const embeddingProvider = String(config.wiki.embeddingProvider || 'disabled').trim().toLowerCase().replace(/-/g, '_');
   if (!new Set(['disabled', 'openai_compatible']).has(embeddingProvider)) {

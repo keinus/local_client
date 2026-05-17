@@ -115,18 +115,21 @@ Admin의 기본 RAG 값은 외부 Provider 요청과 기본 정책에 가까운 
 
 ### 5. Semantic Vector
 
-Semantic embedding은 기본 disabled다.
+Semantic search는 기본 enabled이고, embedding provider는 기본 disabled다. provider가 disabled이면 vector 검색은 실행되지 않는다.
 
 사용하려면 다음을 설정합니다.
 
 1. `Semantic search` 체크
-2. Provider를 `openai_compatible`로 선택
-3. embedding model 입력
-4. dimensions 입력
-5. embedding Base URL 입력
-6. token env 입력
-7. 설정 저장
-8. `Vector 재색인` 실행
+2. `Score cutoff` 확인
+3. Provider를 `openai_compatible`로 선택
+4. embedding model 입력
+5. dimensions 입력
+6. embedding Base URL 입력
+7. token env 입력
+8. 설정 저장
+9. `Vector 재색인` 실행
+
+`Score cutoff` 기본값은 `0.7`입니다. Vector hit의 relevance score가 이 값보다 낮으면 top-k 안에 들어와도 버립니다. `0`으로 설정하면 cutoff를 끕니다.
 
 embedding 호출은 내부 검색 색인을 위한 것입니다. 이 앱이 외부 `/v1/embeddings` endpoint를 제공한다는 뜻은 아닙니다.
 
@@ -346,6 +349,7 @@ SQLite FTS5로 Wiki 문서를 검색합니다. `title`, `summary`, `body_text`, 
 - embedding backend가 필요합니다.
 - vector rebuild가 필요합니다.
 - embedding model/dimensions가 바뀌면 재색인이 필요합니다.
+- `Score cutoff`를 높이면 비연관 자료가 줄지만 결과가 top-k보다 적거나 0개일 수 있습니다.
 
 ### Local Rerank를 켜면 좋은 경우
 
@@ -489,7 +493,7 @@ Base URL이 맞는지 확인하세요. 서버가 OpenAI-compatible `/models` 계
 
 ### 검색 결과가 부족해요
 
-먼저 Wiki 문서가 active인지 확인하세요. 그다음 Wiki Top-K를 늘리거나 Semantic Vector를 켜고 vector rebuild를 실행해 보세요.
+먼저 Wiki 문서가 active인지 확인하세요. 그다음 Wiki Top-K를 늘리거나 Semantic Vector 설정과 vector rebuild 상태를 확인하세요. Vector 검색에서만 부족하면 Admin의 `Score cutoff`를 낮춰보세요.
 
 ### 특수문자가 포함된 ID가 검색되지 않아요
 
@@ -506,6 +510,7 @@ Base URL이 맞는지 확인하세요. 서버가 OpenAI-compatible `/models` 계
 - Base URL 입력 여부
 - token env가 실제 환경 변수와 맞는지
 - vector rebuild 실행 여부
+- `Score cutoff`가 너무 높지 않은지
 
 ### Local Rerank가 너무 느려요
 
@@ -551,7 +556,7 @@ data/logs/bootstrap-error.log
 ## 작은 팁
 
 - 처음에는 BM25/trigram 기본 검색만으로 시작하세요.
-- 검색 recall이 부족할 때 Semantic Vector를 켜세요.
+- 검색 recall이 부족할 때 Semantic Vector provider를 설정하고 vector rebuild를 실행하세요.
 - 검색 순서가 아쉬울 때 Local Rerank를 켜세요.
 - raw source는 바로 답변에 쓰기보다 Wiki page로 정리하세요.
 - 문서를 많이 넣은 뒤에는 smoke와 RAG eval을 같이 돌려보면 변화가 더 잘 보입니다.

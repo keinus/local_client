@@ -273,7 +273,7 @@ function createWorkerState(key) {
   const worker = new Worker(__filename, {
     workerData: { role: 'wiki-reranker' }
   });
-  worker.unref();
+  if (!shouldKeepWorkerAlive()) worker.unref();
   const state: any = {
     key,
     worker,
@@ -322,7 +322,10 @@ function getWorkerState(dataRoot, cfg) {
 }
 
 function shouldKeepWorkerAlive() {
-  return Boolean(process.versions?.electron && (process as any).type === 'browser');
+  return (
+    process.env.LOCAL_RAG_KEEP_RAG_MODULES_ALIVE === '1' ||
+    Boolean(process.versions?.electron && (process as any).type === 'browser')
+  );
 }
 
 function terminateWorkerState(state) {

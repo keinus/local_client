@@ -9,6 +9,15 @@ const MENU = [
   { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
+const ADMIN_SECTIONS = Object.freeze([
+  { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
+  { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
+  { key: 'analysis', label: '지식 정리', detail: '분석 실행 정책' },
+  { key: 'history', label: 'History', detail: '대화 저장소 검토' },
+  { key: 'diagnostics', label: '진단', detail: '작업과 상태' },
+  { key: 'wiki-system', label: 'Wiki System', detail: 'Schema와 log' },
+  { key: 'advanced', label: '고급', detail: '세부 튜닝과 로그' }
+]);
 
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
 const BULK_QUERY_STATUS_LABELS = Object.freeze({
@@ -110,6 +119,7 @@ const state = {
   chatInitialized: false,
   historyInitialized: false,
   adminShowAdvanced: false,
+  adminSection: 'runtime',
   adminTokenVisible: false,
   threadQuery: '',
   jobFilter: 'all',
@@ -370,6 +380,30 @@ function adminOverviewCardHtml(title, value, note, tone = 'neutral', badge = '')
   `;
 }
 
+function adminSectionKeys() {
+  return ADMIN_SECTIONS.map((section) => section.key);
+}
+
+function normalizeAdminSection(value) {
+  const key = String(value || '').trim();
+  return adminSectionKeys().includes(key) ? key : 'runtime';
+}
+
+function adminSubnavHtml() {
+  return `
+    <section class="panel admin-subnav-panel" aria-label="Admin 하위 메뉴">
+      <div class="admin-subnav" role="tablist" aria-label="Admin settings">
+        ${ADMIN_SECTIONS.map((section) => `
+          <button type="button" class="secondary" data-admin-section="${escAttr(section.key)}" role="tab">
+            <span class="admin-subnav-label">${esc(section.label)}</span>
+            <span class="admin-subnav-detail">${esc(section.detail)}</span>
+          </button>
+        `).join('')}
+      </div>
+    </section>
+  `;
+}
+
 function setInfo(id, value) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -378,6 +412,200 @@ function setInfo(id, value) {
     return;
   }
   el.textContent = JSON.stringify(value, null, 2);
+}
+
+function parseStructuredText(value) {
+  if (value && typeof value === 'object') return { ok: true, value };
+  const raw = String(value || '').trim();
+  if (!raw) return { ok: false, value: null };
+  const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = (fenced ? fenced[1] : raw).trim();
+  if (!/^[{[]/.test(candidate)) return { ok: false, value: null };
+  try {
+    const parsed = JSON.parse(candidate);
+    return { ok: true, value: parsed };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
+function compactJsonPreview(value, maxChars = 1200) {
+  let raw = '';
+  try {
+    raw = JSON.stringify(value, null, 2);
+  } catch {
+    raw = String(value || '');
+  }
+  if (raw.length <= maxChars) return raw;
+  return `${raw.slice(0, Math.max(0, maxChars - 20)).trimEnd()}\n... truncated ...`;
+}
+
+function structuredSummary(value) {
+  if (Array.isArray(value)) return `array ${formatNumber(value.length)}`;
+  if (value && typeof value === 'object') return `object ${formatNumber(Object.keys(value).length)} fields`;
+  if (typeof value === 'string') return `text ${formatNumber(value.length)} chars`;
+  if (value == null) return 'null';
+  return typeof value;
+}
+
+function structuredScalarHtml(value) {
+  if (typeof value === 'string') {
+    const text = value.length > 360 ? `${value.slice(0, 357).trimEnd()}...` : value;
+    return `<span class="history-json-scalar">${esc(text)}</span>`;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return `<span class="history-json-scalar">${esc(String(value))}</span>`;
+  }
+  if (value == null) return '<span class="history-json-scalar muted">null</span>';
+  return `<pre class="history-json-compact">${esc(compactJsonPreview(value, 600))}</pre>`;
+}
+
+function structuredValueHtml(value, depth = 0) {
+  if (!value || typeof value !== 'object') return structuredScalarHtml(value);
+  if (depth >= 2) return `<pre class="history-json-compact">${esc(compactJsonPreview(value, 800))}</pre>`;
+  if (Array.isArray(value)) {
+    const rows = value.slice(0, 8);
+    if (!rows.length) return '<p class="empty-note compact">빈 배열</p>';
+    return `
+      <ol class="history-json-list">
+        ${rows.map((item, index) => `
+          <li>
+            <span class="history-json-key">[${esc(index)}]</span>
+            ${item && typeof item === 'object'
+              ? `<details><summary>${esc(structuredSummary(item))}</summary>${structuredValueHtml(item, depth + 1)}</details>`
+              : structuredScalarHtml(item)}
+          </li>
+        `).join('')}
+      </ol>
+      ${value.length > rows.length ? `<p class="history-json-more">+${esc(formatNumber(value.length - rows.length))}개 항목 생략</p>` : ''}
+    `;
+  }
+
+  const entries = Object.entries(value);
+  const rows = entries.slice(0, 12);
+  if (!rows.length) return '<p class="empty-note compact">빈 객체</p>';
+  return `
+    <dl class="history-json-fields">
+      ${rows.map(([key, item]) => `
+        <div>
+          <dt>${esc(key)}</dt>
+          <dd>
+            ${item && typeof item === 'object'
+              ? `<details><summary>${esc(structuredSummary(item))}</summary>${structuredValueHtml(item, depth + 1)}</details>`
+              : structuredScalarHtml(item)}
+          </dd>
+        </div>
+      `).join('')}
+    </dl>
+    ${entries.length > rows.length ? `<p class="history-json-more">+${esc(formatNumber(entries.length - rows.length))}개 필드 생략</p>` : ''}
+  `;
+}
+
+function historyRoleLabel(role) {
+  const value = String(role || '');
+  if (value === 'user') return 'User';
+  if (value === 'assistant') return 'Assistant';
+  if (value === 'system') return 'System';
+  if (value === 'tool') return 'Tool';
+  return value || 'Message';
+}
+
+function historyMessageContentHtml(message) {
+  const content = String(message?.content || '');
+  const parsed = parseStructuredText(content);
+  if (parsed.ok) {
+    return `
+      <div class="history-structured-content">
+        <div class="history-structured-head">
+          <strong>Structured content</strong>
+          <span>${esc(structuredSummary(parsed.value))}</span>
+        </div>
+        ${structuredValueHtml(parsed.value)}
+      </div>
+    `;
+  }
+  const preview = content.length > 1200 ? `${content.slice(0, 1197).trimEnd()}...` : content;
+  return `<p class="history-message-text">${esc(preview || '(empty)')}</p>`;
+}
+
+function historyMetadataHtml(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object' ? message.metadata_json : {};
+  const keys = Object.keys(metadata);
+  if (!keys.length) return '';
+  return `
+    <details class="details-block history-message-details">
+      <summary>Metadata · ${esc(formatNumber(keys.length))} fields</summary>
+      ${structuredValueHtml(metadata)}
+    </details>
+  `;
+}
+
+function historyMessageReviewHtml(message) {
+  const role = String(message?.role || 'message');
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object' ? message.metadata_json : {};
+  const chips = [
+    message?.thread_id ? `thread ${message.thread_id}` : '',
+    message?.message_id ? `id ${String(message.message_id).slice(0, 8)}` : '',
+    metadata.source ? `source ${metadata.source}` : '',
+    metadata.status ? `status ${metadata.status}` : '',
+    metadata.streamed != null ? `streamed ${metadata.streamed ? 'yes' : 'no'}` : ''
+  ].filter(Boolean);
+  return `
+    <article class="history-message-card ${escAttr(role)}">
+      <div class="history-message-head">
+        <div>
+          <strong>${esc(historyRoleLabel(role))}</strong>
+          <span>${esc(formatTime(message?.created_at))}</span>
+        </div>
+        ${chips.length ? `<div class="history-chip-row">${chips.map((chip) => `<span>${esc(chip)}</span>`).join('')}</div>` : ''}
+      </div>
+      ${historyMessageContentHtml(message)}
+      ${historyMetadataHtml(message)}
+    </article>
+  `;
+}
+
+function renderAdminHistoryReview(messages, groups, meta) {
+  const host = document.getElementById('historyReview');
+  if (!host) return;
+  const rows = Array.isArray(messages) ? messages : [];
+  const threadRows = Array.isArray(groups) ? groups : [];
+  const activeThread = threadRows.find((row) => row.threadId === state.threadId);
+  const visibleMessages = rows.slice(0, 80);
+  host.innerHTML = `
+    <div class="model-meta-grid admin-history-summary">
+      ${adminMiniStatHtml('Threads', formatNumber(threadRows.length), activeThread ? threadDisplayTitle(activeThread) : 'active 없음', '')}
+      ${adminMiniStatHtml('Messages', formatNumber(rows.length), rows.length > visibleMessages.length ? `최근 ${formatNumber(visibleMessages.length)}개 표시` : '전체 표시', '')}
+      ${adminMiniStatHtml('Store', meta?.mode || '-', meta?.path || 'path 없음', '')}
+      ${adminMiniStatHtml('Active', state.threadId || '-', formatNumber(activeThread?.messages?.length || 0), '')}
+    </div>
+    <div class="admin-history-layout">
+      <section class="admin-history-column">
+        <div class="admin-subhead">
+          <span>Threads</span>
+          <span class="pill subtle">${esc(formatNumber(threadRows.length))}</span>
+        </div>
+        <div class="history-thread-list">
+          ${threadRows.slice(0, 24).map((row) => `
+            <article class="history-thread-card ${row.threadId === state.threadId ? 'active' : ''}">
+              <strong>${esc(threadDisplayTitle(row))}</strong>
+              <span>${esc(row.threadId)} · ${esc(formatNumber(row.messages?.length || 0))} messages</span>
+              <span>${esc(formatTime(row.updatedAt))}</span>
+            </article>
+          `).join('') || '<p class="empty-note">저장된 thread가 없습니다.</p>'}
+        </div>
+      </section>
+      <section class="admin-history-column wide">
+        <div class="admin-subhead">
+          <span>Recent Messages</span>
+          <span class="pill subtle">${esc(formatNumber(visibleMessages.length))}</span>
+        </div>
+        <div class="history-message-list">
+          ${visibleMessages.map(historyMessageReviewHtml).join('') || '<p class="empty-note">저장된 메시지가 없습니다.</p>'}
+        </div>
+      </section>
+    </div>
+  `;
 }
 
 function setValue(id, value) {
@@ -1596,11 +1824,26 @@ function ensurePositiveInt(raw, label, fallback, min = 1) {
   return value;
 }
 
+function ensureUnitNumber(raw, label, fallback) {
+  if (raw == null || raw === '') return fallback;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`${label} 값이 올바르지 않습니다.`);
+  }
+  return value;
+}
+
 function previewPositiveInt(raw, fallback, min = 1) {
   if (raw == null || raw === '') return fallback;
   const value = Number(raw);
   if (!Number.isFinite(value) || value < min) return fallback;
   return Math.floor(value);
+}
+
+function previewUnitNumber(raw, fallback) {
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 1) return fallback;
+  return value;
 }
 
 function normalizeSessionTuningValue(raw, fallback, min = 1, max = 50) {
@@ -2918,6 +3161,18 @@ function syncAdminRangePair(numberId, rangeId, options = {}) {
 }
 
 function renderAdminUi() {
+  state.adminSection = normalizeAdminSection(state.adminSection);
+  document.querySelectorAll('[data-admin-section]').forEach((button) => {
+    const active = button.dataset.adminSection === state.adminSection;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  });
+  document.querySelectorAll('[data-admin-section-panel]').forEach((panel) => {
+    const active = panel.dataset.adminSectionPanel === state.adminSection;
+    panel.hidden = !active;
+    panel.classList.toggle('hidden', !active);
+  });
+
   const showAdvancedToggle = document.getElementById('adminShowAdvanced');
   if (showAdvancedToggle) {
     showAdvancedToggle.checked = Boolean(state.adminShowAdvanced);
@@ -2987,10 +3242,12 @@ function renderAdminVectorStatus() {
   const providerField = document.getElementById('adminWikiEmbeddingProvider');
   const modelField = document.getElementById('adminWikiEmbeddingModel');
   const dimsField = document.getElementById('adminWikiEmbeddingDimensions');
-  const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled === true;
+  const cutoffField = document.getElementById('adminWikiSemanticScoreThreshold');
+  const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled !== false;
   const provider = providerField ? String(providerField.value || 'disabled') : String(wiki.embeddingProvider || 'disabled');
   const model = modelField ? String(modelField.value || '') : String(wiki.embeddingModel || '');
   const dimensions = previewPositiveInt(dimsField?.value, Number(wiki.embeddingDimensions || 0), 0);
+  const scoreCutoff = previewUnitNumber(cutoffField?.value, Number(wiki.semanticScoreThreshold ?? 0.7));
   const supportEnabled = Boolean(support.embeddingEnabled);
   const lanceOk = Boolean(support.lanceOk ?? state.status?.lanceEnabled);
   const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
@@ -3018,6 +3275,7 @@ function renderAdminVectorStatus() {
     </section>
     ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
     ${adminMiniStatHtml('Vector', statusValue, supportEnabled ? 'search enabled' : reason || 'disabled', statusTone)}
+    ${adminMiniStatHtml('Cutoff', scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'Off', 'semantic score', '')}
     ${adminMiniStatHtml('Queue', formatNumber(pending), `${formatNumber(failed)} failed`, failed ? 'warning' : '')}
     ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
   `;
@@ -3264,6 +3522,257 @@ function renderMenu() {
   });
 }
 
+function adminCommandBarHtml() {
+  return `
+      <section class="panel admin-sticky-actions admin-command-bar">
+        <div class="admin-title-stack">
+          <p class="eyebrow">ADMIN</p>
+          <h2>Admin</h2>
+        </div>
+        <div class="admin-command-side">
+          <span id="adminNotice" class="notice neutral">설정을 불러오는 중입니다.</span>
+          <div class="toolbar wrap">
+            <button type="button" id="loadConfigBtn" class="secondary">다시 읽기</button>
+            <button type="button" id="resetConfigDraftBtn" class="secondary">폼 되돌리기</button>
+            <button type="button" id="saveConfigBtn">설정 저장</button>
+          </div>
+        </div>
+      </section>
+  `;
+}
+
+function adminConnectionSettingsHtml() {
+  return `
+        <section class="panel admin-section-panel admin-connection-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">UPSTREAM</p>
+              <h2>연결</h2>
+            </div>
+            <button type="button" id="refreshAdminModelCatalogBtn" class="secondary">모델 동기화</button>
+          </div>
+          <div class="field-grid two">
+            <label class="field two-col">
+              <span>Base URL</span>
+              <input id="adminBaseUrl" placeholder="https://openwebui.example.com" />
+            </label>
+            <label class="field">
+              <span>기본 모델</span>
+              <select id="adminModelSelect"></select>
+            </label>
+          </div>
+          <span id="adminModelCatalogNotice" class="notice neutral">모델 카탈로그를 준비 중입니다.</span>
+          <div id="adminModelMetaGrid" class="model-meta-grid"></div>
+        </section>
+  `;
+}
+
+function adminTokenSettingsHtml() {
+  return `
+        <section class="panel admin-section-panel admin-token-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">TOKEN</p>
+              <h2>토큰</h2>
+            </div>
+            <div class="toolbar wrap">
+              <button type="button" id="checkUpstreamToken" class="secondary">상태 확인</button>
+              <button type="button" id="saveUpstreamToken">저장</button>
+            </div>
+          </div>
+          <label class="field">
+            <span>Secret</span>
+            <div class="admin-secret-row">
+              <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />
+              <button type="button" class="secondary slim-btn" id="toggleUpstreamTokenVisibility" aria-pressed="false">보기</button>
+            </div>
+          </label>
+          <span id="tokenStoredNotice" class="notice neutral">토큰 저장 상태 확인 대기 중입니다.</span>
+          <div id="tokenMetaGrid" class="token-meta-grid"></div>
+        </section>
+  `;
+}
+
+function adminRagSettingsHtml() {
+  return `
+        <section class="panel admin-section-panel admin-rag-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">RAG</p>
+              <h2>기본 RAG</h2>
+            </div>
+          </div>
+          <div class="field-grid two">
+            <label class="field checkbox-field two-col">
+              <span>기본 RAG 활성화</span>
+              <input id="adminRagEnabledDefault" type="checkbox" />
+            </label>
+            <label class="field admin-range-field">
+              <span>Wiki Top-K</span>
+              <div class="admin-range-control">
+                <input id="adminDocTopKDefault" type="number" min="1" max="50" value="20" />
+                <input id="adminDocTopKDefaultRange" type="range" min="1" max="50" step="1" value="20" />
+              </div>
+              <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
+            </label>
+            <label class="field admin-range-field">
+              <span>총 컨텍스트</span>
+              <div class="admin-range-control">
+                <input id="adminContextMaxCharsTotal" type="number" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" />
+                <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" />
+              </div>
+              <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
+            </label>
+            <label class="field admin-range-field">
+              <span>Wiki 컨텍스트</span>
+              <div class="admin-range-control">
+                <input id="adminContextDocsMaxChars" type="number" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" />
+                <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" />
+              </div>
+              <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
+            </label>
+          </div>
+        </section>
+  `;
+}
+
+function adminVectorSettingsHtml() {
+  return `
+        <section class="panel admin-section-panel admin-vector-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">EMBEDDING</p>
+              <h2>Semantic Vector</h2>
+            </div>
+            <div class="toolbar wrap">
+              <button type="button" class="secondary" id="adminRetryVectorSyncBtn">대기열 재시도</button>
+              <button type="button" id="adminRebuildVectorIndexBtn">Vector 재색인</button>
+            </div>
+          </div>
+          <div class="field-grid two">
+            <label class="field checkbox-field two-col">
+              <span>Semantic search</span>
+              <input id="adminWikiSemanticSearchEnabled" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>Score cutoff</span>
+              <input id="adminWikiSemanticScoreThreshold" type="number" min="0" max="1" step="0.01" value="0.7" />
+            </label>
+            <label class="field">
+              <span>Provider</span>
+              <select id="adminWikiEmbeddingProvider">
+                <option value="disabled">disabled</option>
+                <option value="openai_compatible">openai_compatible</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Model</span>
+              <input id="adminWikiEmbeddingModel" placeholder="text-embedding-3-small" />
+            </label>
+            <label class="field">
+              <span>Dimensions</span>
+              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="0" />
+            </label>
+            <label class="field">
+              <span>Base URL</span>
+              <input id="adminWikiEmbeddingBaseUrl" placeholder="https://api.example.com/v1" />
+            </label>
+            <label class="field">
+              <span>Token env</span>
+              <input id="adminWikiEmbeddingTokenEnv" placeholder="UPSTREAM_BEARER_TOKEN" />
+            </label>
+            <label class="field">
+              <span>Timeout(ms)</span>
+              <input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" />
+            </label>
+            <label class="field checkbox-field two-col">
+              <span>Local rerank</span>
+              <input id="adminWikiRerankEnabled" type="checkbox" />
+            </label>
+            <label class="field two-col">
+              <span>Rerank model</span>
+              <input id="adminWikiRerankModel" placeholder="woxpas-ai/bge-reranker-v2-m3-onnx" />
+            </label>
+            <label class="field">
+              <span>Rerank candidates</span>
+              <input id="adminWikiRerankCandidateLimit" type="number" min="1" max="100" value="24" />
+            </label>
+            <label class="field">
+              <span>Rerank batch</span>
+              <input id="adminWikiRerankBatchSize" type="number" min="1" max="32" value="8" />
+            </label>
+            <label class="field">
+              <span>Rerank max tokens</span>
+              <input id="adminWikiRerankMaxLength" type="number" min="64" max="2048" value="512" />
+            </label>
+            <label class="field">
+              <span>Rerank timeout(ms)</span>
+              <input id="adminWikiRerankTimeoutMs" type="number" min="1000" value="20000" />
+            </label>
+            <label class="field">
+              <span>Rerank weight</span>
+              <input id="adminWikiRerankScoreWeight" type="number" min="0" max="1" step="0.05" value="0.8" />
+            </label>
+            <label class="field checkbox-field">
+              <span>Remote model download</span>
+              <input id="adminWikiRerankAllowRemoteModels" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>Rerank dtype</span>
+              <input id="adminWikiRerankDtype" placeholder="q8" />
+            </label>
+          </div>
+          <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
+          <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
+        </section>
+  `;
+}
+
+function adminAnalysisSettingsHtml() {
+  return `
+        <section class="panel admin-section-panel admin-analysis-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">ANALYSIS</p>
+              <h2>지식 정리</h2>
+            </div>
+          </div>
+          <div class="field-grid two">
+            <label class="field checkbox-field">
+              <span>분석 기능 활성화</span>
+              <input id="adminAgenticAnalysisEnabled" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>실행 모드</span>
+              <select id="adminAgenticAnalysisMode">
+                <option value="off">off</option>
+                <option value="manual_only">manual_only</option>
+                <option value="auto">auto</option>
+              </select>
+            </label>
+          </div>
+        </section>
+  `;
+}
+
+function adminHistoryReviewHtml() {
+  return `
+      <section class="panel admin-section-panel admin-history-panel">
+        <div class="admin-panel-head">
+          <div>
+            <p class="eyebrow">HISTORY</p>
+            <h2>대화 히스토리 검토</h2>
+          </div>
+          <button type="button" id="refreshHistory" class="secondary">갱신</button>
+        </div>
+        <div id="historyReview" class="admin-history-review">
+          <p class="empty-note">히스토리를 불러오는 중입니다.</p>
+        </div>
+        <pre id="historySummary" class="hidden"></pre>
+      </section>
+  `;
+}
+
 function adminDiagnosticsHtml() {
   return `
       <section class="panel admin-section-panel admin-diagnostics-panel">
@@ -3299,23 +3808,13 @@ function adminDiagnosticsHtml() {
           <div id="jobsList" class="jobs-list"></div>
         </div>
 
-        <div class="split-grid admin-diagnostics-grid">
-          <section class="admin-diagnostic-block">
-            <div class="admin-subhead">
-              <span>History</span>
-              <button type="button" id="refreshHistory" class="secondary slim-btn">갱신</button>
-            </div>
-            <pre id="historySummary">로딩 중...</pre>
-          </section>
-
-          <section class="admin-diagnostic-block">
-            <div class="admin-subhead">
-              <span>Status</span>
-              <button type="button" id="refreshStatus" class="secondary slim-btn">갱신</button>
-            </div>
-            <pre id="opsStatusSummary">로딩 중...</pre>
-          </section>
-        </div>
+        <section class="admin-diagnostic-block">
+          <div class="admin-subhead">
+            <span>Status</span>
+            <button type="button" id="refreshStatus" class="secondary slim-btn">갱신</button>
+          </div>
+          <pre id="opsStatusSummary">로딩 중...</pre>
+        </section>
         <details class="details-block">
           <summary>Raw diagnostics</summary>
           <div class="split-grid raw-grid">
@@ -3324,6 +3823,142 @@ function adminDiagnosticsHtml() {
           </div>
         </details>
       </section>
+  `;
+}
+
+function adminAdvancedSettingsHtml() {
+  return `
+      <section class="panel admin-section-panel admin-advanced-control-panel">
+        <div class="admin-panel-head">
+          <div>
+            <p class="eyebrow">ADVANCED</p>
+            <h2>고급 설정</h2>
+          </div>
+          <label class="field checkbox-field admin-show-advanced-field">
+            <span>표시</span>
+            <input id="adminShowAdvanced" type="checkbox" />
+          </label>
+        </div>
+        <span id="adminAdvancedSummary" class="admin-hero-meta">숨김</span>
+      </section>
+
+      <div id="adminAdvancedSections" class="admin-advanced-zone hidden">
+        <section class="panel admin-advanced-panel" data-admin-advanced-block="retrieval">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">ADVANCED</p>
+              <h2>Retrieval 세부 튜닝</h2>
+            </div>
+          </div>
+          <div class="field-grid two">
+            <label class="field">
+              <span>최종 Context Chunk 수</span>
+              <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
+            </label>
+            <label class="field checkbox-field">
+              <span>Reverse Packing</span>
+              <input id="adminReversePacking" type="checkbox" />
+            </label>
+            <label class="field">
+              <span>Source Diversity Cap</span>
+              <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
+            </label>
+          </div>
+        </section>
+
+        <div class="admin-advanced-grid">
+          <section class="panel admin-advanced-panel" data-admin-advanced-block="analysis">
+            <div class="admin-panel-head">
+              <div>
+                <p class="eyebrow">ANALYSIS</p>
+                <h2>지식 정리 세부 옵션</h2>
+              </div>
+            </div>
+            <div class="field-grid two">
+              <label class="field">
+                <span>분석 모델</span>
+                <input id="adminAgenticAnalysisModel" type="text" value="" placeholder="비우면 upstream 기본 모델 사용" />
+              </label>
+              <label class="field">
+                <span>최대 Step</span>
+                <input id="adminAgenticAnalysisMaxSteps" type="number" min="1" value="6" />
+              </label>
+              <label class="field">
+                <span>최대 Source 수</span>
+                <input id="adminAgenticAnalysisMaxSources" type="number" min="1" value="40" />
+              </label>
+              <label class="field">
+                <span>병렬 Read 수</span>
+                <input id="adminAgenticAnalysisParallelReads" type="number" min="1" value="4" />
+              </label>
+              <label class="field">
+                <span>최대 Follow-up 수</span>
+                <input id="adminAgenticAnalysisMaxFollowups" type="number" min="0" value="2" />
+              </label>
+              <label class="field">
+                <span>Writeback Mode</span>
+                <select id="adminAgenticAnalysisWritebackMode">
+                  <option value="metadata">metadata</option>
+                  <option value="derived_doc">derived_doc</option>
+                  <option value="both">both</option>
+                </select>
+              </label>
+              <label class="field checkbox-field">
+                <span>전역 요약 생성</span>
+                <input id="adminAgenticAnalysisEnableGlobalSummary" type="checkbox" />
+              </label>
+              <label class="field checkbox-field">
+                <span>중복 탐지</span>
+                <input id="adminAgenticAnalysisEnableDedup" type="checkbox" />
+              </label>
+              <label class="field checkbox-field">
+                <span>엔티티 추출</span>
+                <input id="adminAgenticAnalysisEnableEntities" type="checkbox" />
+              </label>
+              <label class="field checkbox-field">
+                <span>주제 추출</span>
+                <input id="adminAgenticAnalysisEnableTopics" type="checkbox" />
+              </label>
+            </div>
+          </section>
+
+          <section class="panel admin-advanced-panel" data-admin-advanced-block="runtime">
+            <div class="admin-panel-head">
+              <div>
+                <p class="eyebrow">NETWORK</p>
+                <h2>연결/로그 세부 옵션</h2>
+              </div>
+            </div>
+            <div class="field-grid two">
+              <label class="field">
+                <span>API Timeout(ms)</span>
+                <input id="adminUpstreamTimeoutMs" type="number" min="1" value="60000" />
+              </label>
+              <label class="field">
+                <span>Level</span>
+                <select id="adminLogLevel">
+                  <option value="OFF">OFF</option>
+                  <option value="ERROR">ERROR</option>
+                  <option value="INFO">INFO</option>
+                  <option value="DEBUG">DEBUG</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Rotate Max Size</span>
+                <div class="admin-unit-input">
+                  <input id="adminLogRotateMaxBytes" type="number" min="1" step="1" value="20" />
+                  <span class="admin-unit-pill">MB</span>
+                </div>
+                <span id="adminLogRotateMaxBytesHint" class="admin-field-hint"></span>
+              </label>
+              <label class="field">
+                <span>Rotate Max Files</span>
+                <input id="adminLogRotateMaxFiles" type="number" min="1" value="5" />
+              </label>
+            </div>
+          </section>
+        </div>
+      </div>
   `;
 }
 
@@ -3521,351 +4156,41 @@ function renderViews() {
 
   admin.innerHTML = `
     <div class="admin-shell admin-console">
-      <section class="panel admin-sticky-actions admin-command-bar">
-        <div class="admin-title-stack">
-          <p class="eyebrow">ADMIN</p>
-          <h2>Admin</h2>
-        </div>
-        <div class="admin-command-side">
-          <span id="adminNotice" class="notice neutral">설정을 불러오는 중입니다.</span>
-          <div class="toolbar wrap">
-            <button type="button" id="loadConfigBtn" class="secondary">다시 읽기</button>
-            <button type="button" id="resetConfigDraftBtn" class="secondary">폼 되돌리기</button>
-            <button type="button" id="saveConfigBtn">설정 저장</button>
-          </div>
-        </div>
-      </section>
-
+      ${adminCommandBarHtml()}
       <section class="panel admin-overview-panel">
         <div id="adminOverview" class="admin-overview-grid"></div>
       </section>
-
-      <div class="admin-config-grid">
-        <section class="panel admin-section-panel admin-connection-card">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">UPSTREAM</p>
-              <h2>연결</h2>
-            </div>
-            <button type="button" id="refreshAdminModelCatalogBtn" class="secondary">모델 동기화</button>
-          </div>
-          <div class="field-grid two">
-            <label class="field two-col">
-              <span>Base URL</span>
-              <input id="adminBaseUrl" placeholder="https://openwebui.example.com" />
-            </label>
-            <label class="field">
-              <span>기본 모델</span>
-              <select id="adminModelSelect"></select>
-            </label>
-          </div>
-          <span id="adminModelCatalogNotice" class="notice neutral">모델 카탈로그를 준비 중입니다.</span>
-          <div id="adminModelMetaGrid" class="model-meta-grid"></div>
-        </section>
-
-        <section class="panel admin-section-panel admin-token-card">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">TOKEN</p>
-              <h2>토큰</h2>
-            </div>
-            <div class="toolbar wrap">
-              <button type="button" id="checkUpstreamToken" class="secondary">상태 확인</button>
-              <button type="button" id="saveUpstreamToken">저장</button>
-            </div>
-          </div>
-          <label class="field">
-            <span>Secret</span>
-            <div class="admin-secret-row">
-              <input id="upstreamToken" type="password" autocomplete="off" placeholder="Bearer token 입력" />
-              <button type="button" class="secondary slim-btn" id="toggleUpstreamTokenVisibility" aria-pressed="false">보기</button>
-            </div>
-          </label>
-          <span id="tokenStoredNotice" class="notice neutral">토큰 저장 상태 확인 대기 중입니다.</span>
-          <div id="tokenMetaGrid" class="token-meta-grid"></div>
-        </section>
-
-        <section class="panel admin-section-panel admin-rag-card">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">RAG</p>
-              <h2>기본 RAG</h2>
-            </div>
-          </div>
-          <div class="field-grid two">
-            <label class="field checkbox-field two-col">
-              <span>기본 RAG 활성화</span>
-              <input id="adminRagEnabledDefault" type="checkbox" />
-            </label>
-            <label class="field admin-range-field">
-              <span>Wiki Top-K</span>
-              <div class="admin-range-control">
-                <input id="adminDocTopKDefault" type="number" min="1" max="50" value="20" />
-                <input id="adminDocTopKDefaultRange" type="range" min="1" max="50" step="1" value="20" />
-              </div>
-              <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
-            </label>
-            <label class="field admin-range-field">
-              <span>총 컨텍스트</span>
-              <div class="admin-range-control">
-                <input id="adminContextMaxCharsTotal" type="number" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" />
-                <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" />
-              </div>
-              <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
-            </label>
-            <label class="field admin-range-field">
-              <span>Wiki 컨텍스트</span>
-              <div class="admin-range-control">
-                <input id="adminContextDocsMaxChars" type="number" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" />
-                <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" />
-              </div>
-              <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
-            </label>
+      ${adminSubnavHtml()}
+      <div class="admin-section-host">
+        <section class="admin-subpage" data-admin-section-panel="runtime">
+          <div class="admin-config-grid">
+            ${adminConnectionSettingsHtml()}
+            ${adminTokenSettingsHtml()}
           </div>
         </section>
-
-        <section class="panel admin-section-panel admin-vector-card">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">EMBEDDING</p>
-              <h2>Semantic Vector</h2>
-            </div>
-            <div class="toolbar wrap">
-              <button type="button" class="secondary" id="adminRetryVectorSyncBtn">대기열 재시도</button>
-              <button type="button" id="adminRebuildVectorIndexBtn">Vector 재색인</button>
-            </div>
-          </div>
-          <div class="field-grid two">
-            <label class="field checkbox-field two-col">
-              <span>Semantic search</span>
-              <input id="adminWikiSemanticSearchEnabled" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>Provider</span>
-              <select id="adminWikiEmbeddingProvider">
-                <option value="disabled">disabled</option>
-                <option value="openai_compatible">openai_compatible</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Model</span>
-              <input id="adminWikiEmbeddingModel" placeholder="text-embedding-3-small" />
-            </label>
-            <label class="field">
-              <span>Dimensions</span>
-              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="0" />
-            </label>
-            <label class="field">
-              <span>Base URL</span>
-              <input id="adminWikiEmbeddingBaseUrl" placeholder="https://api.example.com/v1" />
-            </label>
-            <label class="field">
-              <span>Token env</span>
-              <input id="adminWikiEmbeddingTokenEnv" placeholder="UPSTREAM_BEARER_TOKEN" />
-            </label>
-            <label class="field">
-              <span>Timeout(ms)</span>
-              <input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" />
-            </label>
-            <label class="field checkbox-field two-col">
-              <span>Local rerank</span>
-              <input id="adminWikiRerankEnabled" type="checkbox" />
-            </label>
-            <label class="field two-col">
-              <span>Rerank model</span>
-              <input id="adminWikiRerankModel" placeholder="woxpas-ai/bge-reranker-v2-m3-onnx" />
-            </label>
-            <label class="field">
-              <span>Rerank candidates</span>
-              <input id="adminWikiRerankCandidateLimit" type="number" min="1" max="100" value="24" />
-            </label>
-            <label class="field">
-              <span>Rerank batch</span>
-              <input id="adminWikiRerankBatchSize" type="number" min="1" max="32" value="8" />
-            </label>
-            <label class="field">
-              <span>Rerank max tokens</span>
-              <input id="adminWikiRerankMaxLength" type="number" min="64" max="2048" value="512" />
-            </label>
-            <label class="field">
-              <span>Rerank timeout(ms)</span>
-              <input id="adminWikiRerankTimeoutMs" type="number" min="1000" value="20000" />
-            </label>
-            <label class="field">
-              <span>Rerank weight</span>
-              <input id="adminWikiRerankScoreWeight" type="number" min="0" max="1" step="0.05" value="0.8" />
-            </label>
-            <label class="field checkbox-field">
-              <span>Remote model download</span>
-              <input id="adminWikiRerankAllowRemoteModels" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>Rerank dtype</span>
-              <input id="adminWikiRerankDtype" placeholder="q8" />
-            </label>
-          </div>
-          <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
-          <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
-        </section>
-
-        <section class="panel admin-section-panel admin-analysis-card">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">ANALYSIS</p>
-              <h2>지식 정리</h2>
-            </div>
-          </div>
-          <div class="field-grid two">
-            <label class="field checkbox-field">
-              <span>분석 기능 활성화</span>
-              <input id="adminAgenticAnalysisEnabled" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>실행 모드</span>
-              <select id="adminAgenticAnalysisMode">
-                <option value="off">off</option>
-                <option value="manual_only">manual_only</option>
-                <option value="auto">auto</option>
-              </select>
-            </label>
+        <section class="admin-subpage" data-admin-section-panel="retrieval">
+          <div class="admin-config-grid">
+            ${adminRagSettingsHtml()}
+            ${adminVectorSettingsHtml()}
           </div>
         </section>
-      </div>
-
-${adminDiagnosticsHtml()}
-
-      <div id="adminWikiSystemPanel"></div>
-
-      <section class="panel admin-section-panel admin-advanced-control-panel">
-        <div class="admin-panel-head">
-          <div>
-            <p class="eyebrow">ADVANCED</p>
-            <h2>고급 설정</h2>
-          </div>
-          <label class="field checkbox-field admin-show-advanced-field">
-            <span>표시</span>
-            <input id="adminShowAdvanced" type="checkbox" />
-          </label>
-        </div>
-        <span id="adminAdvancedSummary" class="admin-hero-meta">숨김</span>
-      </section>
-
-      <div id="adminAdvancedSections" class="admin-advanced-zone hidden">
-        <section class="panel admin-advanced-panel" data-admin-advanced-block="retrieval">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">ADVANCED</p>
-              <h2>Retrieval 세부 튜닝</h2>
-            </div>
-          </div>
-          <div class="field-grid two">
-            <label class="field">
-              <span>최종 Context Chunk 수</span>
-              <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
-            </label>
-            <label class="field checkbox-field">
-              <span>Reverse Packing</span>
-              <input id="adminReversePacking" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>Source Diversity Cap</span>
-              <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
-            </label>
+        <section class="admin-subpage" data-admin-section-panel="analysis">
+          <div class="admin-config-grid">
+            ${adminAnalysisSettingsHtml()}
           </div>
         </section>
-
-        <div class="admin-advanced-grid">
-          <section class="panel admin-advanced-panel" data-admin-advanced-block="analysis">
-            <div class="admin-panel-head">
-              <div>
-                <p class="eyebrow">ANALYSIS</p>
-                <h2>지식 정리 세부 옵션</h2>
-              </div>
-            </div>
-            <div class="field-grid two">
-              <label class="field">
-                <span>분석 모델</span>
-                <input id="adminAgenticAnalysisModel" type="text" value="" placeholder="비우면 upstream 기본 모델 사용" />
-              </label>
-              <label class="field">
-                <span>최대 Step</span>
-                <input id="adminAgenticAnalysisMaxSteps" type="number" min="1" value="6" />
-              </label>
-              <label class="field">
-                <span>최대 Source 수</span>
-                <input id="adminAgenticAnalysisMaxSources" type="number" min="1" value="40" />
-              </label>
-              <label class="field">
-                <span>병렬 Read 수</span>
-                <input id="adminAgenticAnalysisParallelReads" type="number" min="1" value="4" />
-              </label>
-              <label class="field">
-                <span>최대 Follow-up 수</span>
-                <input id="adminAgenticAnalysisMaxFollowups" type="number" min="0" value="2" />
-              </label>
-              <label class="field">
-                <span>Writeback Mode</span>
-                <select id="adminAgenticAnalysisWritebackMode">
-                  <option value="metadata">metadata</option>
-                  <option value="derived_doc">derived_doc</option>
-                  <option value="both">both</option>
-                </select>
-              </label>
-              <label class="field checkbox-field">
-                <span>전역 요약 생성</span>
-                <input id="adminAgenticAnalysisEnableGlobalSummary" type="checkbox" />
-              </label>
-              <label class="field checkbox-field">
-                <span>중복 탐지</span>
-                <input id="adminAgenticAnalysisEnableDedup" type="checkbox" />
-              </label>
-              <label class="field checkbox-field">
-                <span>엔티티 추출</span>
-                <input id="adminAgenticAnalysisEnableEntities" type="checkbox" />
-              </label>
-              <label class="field checkbox-field">
-                <span>주제 추출</span>
-                <input id="adminAgenticAnalysisEnableTopics" type="checkbox" />
-              </label>
-            </div>
-          </section>
-
-          <section class="panel admin-advanced-panel" data-admin-advanced-block="runtime">
-            <div class="admin-panel-head">
-              <div>
-                <p class="eyebrow">NETWORK</p>
-                <h2>연결/로그 세부 옵션</h2>
-              </div>
-            </div>
-            <div class="field-grid two">
-              <label class="field">
-                <span>API Timeout(ms)</span>
-                <input id="adminUpstreamTimeoutMs" type="number" min="1" value="60000" />
-              </label>
-              <label class="field">
-                <span>Level</span>
-                <select id="adminLogLevel">
-                  <option value="OFF">OFF</option>
-                  <option value="ERROR">ERROR</option>
-                  <option value="INFO">INFO</option>
-                  <option value="DEBUG">DEBUG</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Rotate Max Size</span>
-                <div class="admin-unit-input">
-                  <input id="adminLogRotateMaxBytes" type="number" min="1" step="1" value="20" />
-                  <span class="admin-unit-pill">MB</span>
-                </div>
-                <span id="adminLogRotateMaxBytesHint" class="admin-field-hint"></span>
-              </label>
-              <label class="field">
-                <span>Rotate Max Files</span>
-                <input id="adminLogRotateMaxFiles" type="number" min="1" value="5" />
-              </label>
-            </div>
-          </section>
-        </div>
+        <section class="admin-subpage" data-admin-section-panel="history">
+          ${adminHistoryReviewHtml()}
+        </section>
+        <section class="admin-subpage" data-admin-section-panel="diagnostics">
+          ${adminDiagnosticsHtml()}
+        </section>
+        <section class="admin-subpage" data-admin-section-panel="wiki-system">
+          <div id="adminWikiSystemPanel"></div>
+        </section>
+        <section class="admin-subpage" data-admin-section-panel="advanced">
+          ${adminAdvancedSettingsHtml()}
+        </section>
       </div>
     </div>
   `;
@@ -6711,7 +7036,8 @@ function syncConfigForm() {
   setValue('adminFinalContextChunkCount', cfg.rag?.finalContextChunkCount || 20);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setValue('adminSourceDiversityCap', cfg.rag?.sourceDiversityCap || 2);
-  setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled === true);
+  setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
+  setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
   setValue('adminWikiEmbeddingProvider', cfg.wiki?.embeddingProvider || 'disabled');
   setValue('adminWikiEmbeddingModel', cfg.wiki?.embeddingModel || '');
   setValue('adminWikiEmbeddingDimensions', cfg.wiki?.embeddingDimensions || 0);
@@ -6771,6 +7097,7 @@ function readConfigForm() {
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.rag.sourceDiversityCap = ensurePositiveInt(document.getElementById('adminSourceDiversityCap').value, 'Source Diversity Cap', 2);
   cfg.wiki.semanticSearchEnabled = Boolean(document.getElementById('adminWikiSemanticSearchEnabled').checked);
+  cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
   cfg.wiki.embeddingProvider = document.getElementById('adminWikiEmbeddingProvider').value.trim() || 'disabled';
   cfg.wiki.embeddingModel = document.getElementById('adminWikiEmbeddingModel').value.trim();
   cfg.wiki.embeddingDimensions = cfg.wiki.embeddingProvider === 'disabled'
@@ -7217,6 +7544,7 @@ async function refreshHistory(options = {}) {
   renderWorkspaceConversation({ forceScrollToBottom: Boolean(options.forceScrollToBottom) });
   renderOpsSummary();
   renderStatusSummary();
+  renderAdminHistoryReview(all || [], groups, meta);
   setInfo('historySummary', {
     thread_count: groups.length,
     store: meta,
@@ -8962,6 +9290,12 @@ function bindEvents() {
     renderAdminModelCatalog();
   });
   document.getElementById('view-admin').addEventListener('click', (event) => {
+    const sectionButton = event.target.closest('[data-admin-section]');
+    if (sectionButton) {
+      state.adminSection = normalizeAdminSection(sectionButton.dataset.adminSection);
+      renderAdminUi();
+      return;
+    }
     const refreshSystemButton = event.target.closest('[data-admin-refresh-wiki-system]');
     if (refreshSystemButton) {
       refreshWikiState()

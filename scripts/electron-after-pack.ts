@@ -30,9 +30,49 @@ function pickLanceNativePackage(platform, arch) {
   return null;
 }
 
+function pruneOnnxRuntimeBinaries(appOutDir, platform, arch) {
+  const napiDir = path.join(
+    appOutDir,
+    'resources',
+    'app.asar.unpacked',
+    'node_modules',
+    'onnxruntime-node',
+    'bin',
+    'napi-v3'
+  );
+  if (!fs.existsSync(napiDir)) return;
+
+  for (const platformEntry of fs.readdirSync(napiDir, { withFileTypes: true })) {
+    if (!platformEntry.isDirectory()) continue;
+    const platformDir = path.join(napiDir, platformEntry.name);
+    if (platformEntry.name !== platform) {
+      fs.rmSync(platformDir, { recursive: true, force: true });
+      continue;
+    }
+
+    for (const archEntry of fs.readdirSync(platformDir, { withFileTypes: true })) {
+      if (!archEntry.isDirectory()) continue;
+      if (archEntry.name === arch) continue;
+      fs.rmSync(path.join(platformDir, archEntry.name), { recursive: true, force: true });
+    }
+  }
+
+  const keepDir = path.join(napiDir, platform, arch);
+  if (!fs.existsSync(keepDir)) {
+    throw new Error(`[onnxruntime] required native directory missing in artifact: ${platform}/${arch}`);
+  }
+  const hasNodeBinary = fs.readdirSync(keepDir).some((name) => name.endsWith('.node'));
+  if (!hasNodeBinary) {
+    throw new Error(`[onnxruntime] native binding missing in artifact: ${platform}/${arch}`);
+  }
+  console.log(`[onnxruntime] afterPack kept ${platform}/${arch}`);
+}
+
 module.exports = async function afterPack(context) {
   const platform = normalizePlatform(context.platform, context.electronPlatformName);
   const arch = normalizeArch(context.arch);
+  pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
+
   const keepPkg = pickLanceNativePackage(platform, arch);
   if (!keepPkg) {
     console.log(`[lancedb] afterPack skip: unsupported target ${platform}/${arch}`);

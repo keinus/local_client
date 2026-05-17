@@ -31,6 +31,14 @@ function main() {
 
   const missing = invokes.filter((ch) => !handleSet.has(ch));
   assert(missing.length === 0, `preload invokes missing handlers: ${missing.join(', ')}`);
+  assert(ipcText.includes('STREAM_RETURN_PREVIEW_CHARS'), 'streaming chat IPC should cap returned SSE preview');
+  assert(!ipcText.includes('let sse ='), 'streaming chat IPC must not accumulate unbounded SSE output');
+  assert(ipcText.includes("if (hasPayloadKey(metadataInput, 'rag'))"), 'provider chat IPC should preserve explicit RAG metadata');
+  assert(!ipcText.includes('...asObject(metadataInput.rag),\n        enabled: true'), 'provider chat IPC must not force RAG on');
+  assert(
+    ipcText.includes("ragEnabled: hasPayloadKey(p, 'ragEnabled') ? Boolean(p.ragEnabled) : undefined"),
+    'active thread IPC should preserve RAG enabled false'
+  );
 
   console.log(
     JSON.stringify({

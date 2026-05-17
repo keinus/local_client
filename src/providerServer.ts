@@ -24,10 +24,38 @@ const { formatPrompt } = require('./promptResources');
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
 const MAX_EMPTY_CHAT_RETRIES = 2;
-const RAG_WORKER_IDLE_MS = 5 * 60 * 1000;
+const RAG_WORKER_KEEP_ALIVE = true;
+const RAG_PRELOAD_MODULES = Object.freeze([
+  './contextAssembler',
+  './contextCompactor',
+  './wikiStore',
+  './wikiVectorStore',
+  './wikiReranker',
+  './ragOptions',
+  './bulkQueryRetriever',
+  './agentic/toolRegistry'
+]);
 
 let reusableRagWorkerState: any = null;
 let reusableRagRequestSeq = 0;
+let ragPreloadState: any = null;
+
+function preloadRagModules() {
+  if (ragPreloadState) return ragPreloadState;
+  const loaded = [];
+  const errors = [];
+  for (const moduleId of RAG_PRELOAD_MODULES) {
+    try {
+      // Keep RAG-related CommonJS modules resident in the provider process.
+      require(moduleId);
+      loaded.push(moduleId);
+    } catch (err) {
+      errors.push(`${moduleId}:${err?.message || String(err)}`);
+    }
+  }
+  ragPreloadState = { loaded, errors };
+  return ragPreloadState;
+}
 
 function jsonError(res, status, message, code, type = 'invalid_request_error') {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1842,11 +1870,12 @@ function terminateReusableRagWorker() {
 
 function scheduleReusableRagWorkerIdle(state) {
   clearReusableRagWorkerIdleTimer(state);
+  if (RAG_WORKER_KEEP_ALIVE) return;
   state.idleTimer = setTimeout(() => {
     if (reusableRagWorkerState !== state || state.busy) return;
     reusableRagWorkerState = null;
     void state.worker?.terminate?.();
-  }, RAG_WORKER_IDLE_MS);
+  }, 5 * 60 * 1000);
   state.idleTimer.unref?.();
 }
 
@@ -1859,6 +1888,7 @@ function handleReusableRagWorkerMessage(state, msg) {
   state.pending = null;
   state.busy = false;
   scheduleReusableRagWorkerIdle(state);
+  if (pending.aborted) return;
   if (msg.type === 'result') {
     pending.resolve(addProviderWorkerTimings(msg.result || null, pending.startedAt));
     return;
@@ -1874,9 +1904,13 @@ function handleReusableRagWorkerMessage(state, msg) {
 function ensureReusableRagWorker() {
   if (reusableRagWorkerState) return reusableRagWorkerState;
   const worker = new Worker(path.join(__dirname, 'workers', 'ragWorker.js'), {
-    workerData: { persistent: true }
+    workerData: { persistent: true, keepRagModulesAlive: RAG_WORKER_KEEP_ALIVE },
+    env: {
+      ...process.env,
+      LOCAL_RAG_KEEP_RAG_MODULES_ALIVE: RAG_WORKER_KEEP_ALIVE ? '1' : ''
+    }
   });
-  worker.unref?.();
+  if (!RAG_WORKER_KEEP_ALIVE) worker.unref?.();
   const state: any = {
     worker,
     pending: null,
@@ -1919,10 +1953,13 @@ function runReusableRagWorker(workerData, signal) {
     const handleAbort = () => {
       if (settled) return;
       if (state.pending?.requestId === requestId) {
-        state.pending = null;
-        state.busy = false;
+        state.pending.aborted = true;
+        if (!RAG_WORKER_KEEP_ALIVE) {
+          state.pending = null;
+          state.busy = false;
+        }
       }
-      terminateReusableRagWorker();
+      if (!RAG_WORKER_KEEP_ALIVE) terminateReusableRagWorker();
       settleReject(createAbortError(signal?.reason || 'rag_worker_aborted'));
     };
 
@@ -2012,6 +2049,12 @@ function startProviderServer(options) {
     dataRoot
   } = options;
   const rateLimiter = createRateLimiter();
+  const log = typeof onLog === 'function' ? onLog : () => {};
+  const preload = preloadRagModules();
+  log(`rag_modules_preloaded loaded=${preload.loaded.length} errors=${preload.errors.length}`);
+  if (preload.errors.length) {
+    log(`rag_modules_preload_errors ${preload.errors.join(' | ')}`);
+  }
 
   function getLiveSettings() {
     const runtimeState = getRuntimeState?.() || {};
@@ -2774,6 +2817,15 @@ function startProviderServer(options) {
     terminateReusableRagWorker();
   });
 
+  if (RAG_WORKER_KEEP_ALIVE) {
+    try {
+      ensureReusableRagWorker();
+      log('rag_worker_keepalive_started');
+    } catch (err) {
+      log(`rag_worker_keepalive_start_failed ${err?.message || String(err)}`);
+    }
+  }
+
   server.listen(port, host, () => {
     onLog(`provider_listen ${host}:${port}`);
   });
@@ -2789,6 +2841,8 @@ module.exports = {
     extractTextContent,
     resolveKbSelection,
     resolveTopK,
-    createRateLimiter
+    createRateLimiter,
+    preloadRagModules,
+    isRagWorkerKeepAliveEnabled: () => RAG_WORKER_KEEP_ALIVE
   }
 };

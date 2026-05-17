@@ -18,7 +18,8 @@ function baseConfig() {
       queryMaxPages: 8,
       bm25Limit: 20,
       semanticLimit: 20,
-      semanticSearchEnabled: false,
+      semanticSearchEnabled: true,
+      semanticScoreThreshold: 0.7,
       embeddingProvider: 'disabled',
       embeddingModel: '',
       embeddingDimensions: 0,
@@ -77,6 +78,7 @@ function main() {
   expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');
   expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');
   expectInvalid((c) => { c.wiki.semanticSearchEnabled = 'yes'; }, 'wiki.semanticSearchEnabled');
+  expectInvalid((c) => { c.wiki.semanticScoreThreshold = 1.1; }, 'wiki.semanticScoreThreshold');
   expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
   expectInvalid((c) => { c.wiki.rerankEnabled = 'yes'; }, 'wiki.rerankEnabled');
   expectInvalid((c) => {

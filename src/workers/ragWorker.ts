@@ -1,6 +1,9 @@
 const { parentPort, workerData } = require('node:worker_threads');
 const fs = require('node:fs');
 const path = require('node:path');
+if (workerData?.keepRagModulesAlive === true) {
+  process.env.LOCAL_RAG_KEEP_RAG_MODULES_ALIVE = '1';
+}
 const { initWiki, searchWikiDocs } = require('../wikiStore');
 const { buildContextPackage, injectAfterFirstSystem } = require('../contextAssembler');
 const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');

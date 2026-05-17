@@ -46,6 +46,8 @@ const {
   wikiStats
 } = require('./wikiStore');
 
+const STREAM_RETURN_PREVIEW_CHARS = 32768;
+
 function asObject(input): any {
   return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
 }
@@ -509,13 +511,11 @@ function registerIpc({
     delete requestBody.clientRequestId;
     const metadataInput = asObject(requestBody.metadata);
     const agenticInput = asObject(metadataInput.agentic);
-    requestBody.metadata = {
-      ...metadataInput,
-      rag: {
-        ...asObject(metadataInput.rag),
-        enabled: true
-      }
-    };
+    const ragInput = asObject(metadataInput.rag);
+    requestBody.metadata = { ...metadataInput };
+    if (hasPayloadKey(metadataInput, 'rag')) {
+      requestBody.metadata.rag = { ...ragInput };
+    }
     if (agenticInput.enabled === true) {
       requestBody.metadata.agentic = {
         ...agenticInput,
@@ -572,14 +572,27 @@ function registerIpc({
       const reader = resp.body.getReader();
       requestState.reader = reader;
       const decoder = new TextDecoder();
-      let sse = '';
+      let ssePreview = '';
+      let sseTruncated = false;
+      let streamBytes = 0;
       let carry = '';
       let doneSent = false;
+      const appendStreamPreview = (chunkText) => {
+        if (!chunkText) return;
+        streamBytes += Buffer.byteLength(chunkText, 'utf8');
+        if (ssePreview.length < STREAM_RETURN_PREVIEW_CHARS) {
+          const remaining = STREAM_RETURN_PREVIEW_CHARS - ssePreview.length;
+          ssePreview += chunkText.slice(0, remaining);
+          if (chunkText.length > remaining) sseTruncated = true;
+        } else {
+          sseTruncated = true;
+        }
+      };
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         const chunkText = decoder.decode(value, { stream: true });
-        sse += chunkText;
+        appendStreamPreview(chunkText);
         carry += chunkText;
 
         const shifted = shiftSseFrames(carry);
@@ -617,7 +630,9 @@ function registerIpc({
           }
         }
       }
-      carry += decoder.decode();
+      const flushedText = decoder.decode();
+      appendStreamPreview(flushedText);
+      carry += flushedText;
       const flushed = shiftSseFrames(carry);
       carry = flushed.remaining;
       for (const frame of flushed.frames) {
@@ -654,7 +669,7 @@ function registerIpc({
       if (streamRequestId && !doneSent) {
         event.sender.send('provider:chat-stream', { streamRequestId, done: true });
       }
-      return { status: resp.status, sse, ragTrace };
+      return { status: resp.status, sse: ssePreview, sseTruncated, streamBytes, ragTrace };
     } catch (err) {
       if (controller.signal.aborted || err?.name === 'AbortError') {
         if (streamRequestId) {
@@ -749,7 +764,7 @@ function registerIpc({
       threadId: historyStore.setActiveThread({
         threadId: asString(p, 'threadId', 'default', 256),
         model: asString(p, 'model', 'local-mvp-model', 256),
-        ragEnabled: true,
+        ragEnabled: hasPayloadKey(p, 'ragEnabled') ? Boolean(p.ragEnabled) : undefined,
         kbId: asString(p, 'kbId', '', 128)
       })
     };

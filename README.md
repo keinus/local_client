@@ -253,14 +253,17 @@ _-.:/@#%+~$
 
 ### Semantic vector 검색
 
-Semantic vector 검색은 OpenAI-compatible embeddings API와 LanceDB를 사용합니다. 기본값은 꺼져 있습니다.
+Semantic vector 검색은 OpenAI-compatible embeddings API와 LanceDB를 사용합니다. 검색 토글은 기본으로 켜져 있지만, embedding provider 기본값은 `disabled`라서 backend/model/dimensions/base URL이 준비된 경우에만 실행됩니다.
 
 Semantic vector 검색은 다음 조건이 모두 맞을 때만 실행됩니다.
 
 - `wiki.semanticSearchEnabled: true`
+- `wiki.semanticScoreThreshold: 0.7`
 - `wiki.embeddingProvider: openai_compatible`
 - embedding model, dimensions, base URL 설정 완료
 - LanceDB 사용 가능
+
+LanceDB 검색은 cosine distance로 실행하고, 내부 relevance score는 `1 / (1 + cosine_distance)`로 환산합니다. `semanticScoreThreshold` 미만인 vector hit은 top-k 안에 들어와도 버리며, threshold를 통과한 문서가 top-k보다 적거나 0개여도 그대로 반환합니다. `0`으로 설정하면 cutoff를 끕니다.
 
 Semantic vector 검색은 BM25/trigram을 대체하지 않습니다. 실패하면 debug에 오류를 남기고 lexical 검색은 계속 동작합니다.
 
@@ -529,7 +532,7 @@ Admin에서 Base URL, token, 기본 모델을 확인하세요. 업스트림이 O
 
 ### Semantic vector 검색이 안 돼요
 
-Semantic vector 검색은 기본 disabled입니다. Admin에서 provider, model, dimensions, base URL, token env를 설정하고 vector rebuild를 실행해야 합니다.
+Semantic search 토글은 기본 enabled지만 embedding provider는 기본 `disabled`입니다. Admin에서 provider, model, dimensions, base URL, token env를 설정하고 vector rebuild를 실행해야 합니다. 관련 문서가 너무 적게 나오면 `Score cutoff`를 낮추고, 비연관 문서가 끼면 값을 올리세요.
 
 ### Local rerank를 켰는데 느려요
 
