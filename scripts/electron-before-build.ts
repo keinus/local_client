@@ -32,12 +32,20 @@ function pickLanceNativePackage(platform, arch) {
   return null;
 }
 
+function runNpm(args, options) {
+  if (process.platform === 'win32') {
+    execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm.cmd', ...args], options);
+    return;
+  }
+  execFileSync('npm', args, options);
+}
+
 module.exports = async function beforeBuild(context) {
   const platform = normalizePlatform(context.platform);
   const arch = normalizeArch(context.arch);
   const appDir = context.appDir || process.cwd();
 
-  execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', 'build:renderer'], {
+  runNpm(['run', 'build:renderer'], {
     cwd: appDir,
     stdio: 'inherit'
   });
@@ -61,11 +69,7 @@ module.exports = async function beforeBuild(context) {
 
   console.log(`[lancedb] target=${platform}/${arch} install=${targetPkg}`);
 
-  execFileSync(
-    process.platform === 'win32' ? 'npm.cmd' : 'npm',
-    ['install', '--no-save', '--ignore-scripts', '--force', targetPkg],
-    { cwd: appDir, stdio: 'inherit' }
-  );
+  runNpm(['install', '--no-save', '--ignore-scripts', '--force', targetPkg], { cwd: appDir, stdio: 'inherit' });
 
   return true;
 };

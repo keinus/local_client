@@ -1,636 +1,1383 @@
-# Local RAG Electron PRD
+# Local RAG Electron Specification
 
-이 문서는 Local RAG Electron의 현재 제품 요구사항과 구현 범위를 정리합니다. 새로 참여하는 분이 "이 앱이 무엇을 목표로 하고, 어디까지 구현되어 있으며, 어떤 기준으로 변경을 받아들일 수 있는지"를 빠르게 이해할 수 있도록 작성했습니다.
+이 문서는 `local-rag-electron` `0.5.5` 코드 기준으로 작성한 제품/기능 specification이다.
 
-- 제품명: Local RAG Electron
-- 패키지명: `local-rag-electron`
-- 기준 버전: `0.5.1`
-- 문서 기준일: `2026-05-13`
+- 문서 기준일: `2026-05-17`
+- 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [사용자 매뉴얼](./manual.md)
+- 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
 
 ## 1. 제품 정의
 
-Local RAG Electron은 개인 또는 소규모 팀이 로컬에서 지식을 수집, 정리, 검색, 질문 응답까지 수행할 수 있도록 돕는 Electron 기반 데스크톱 앱이다.
+Local RAG Electron은 로컬 데스크톱에서 원본 자료를 저장하고, 검토된 Wiki 문서로 정리한 뒤, OpenAI 호환 Provider API와 Workspace UI를 통해 Wiki 근거 기반 LLM 답변을 생성하는 Electron 애플리케이션이다.
 
-제품은 크게 네 가지를 하나로 묶는다.
+제품은 다음 하위 시스템으로 구성된다.
 
-1. 로컬 OpenAI 호환 Provider
-2. SQLite 기반 LLM Wiki
-3. Wiki RAG Workspace
-4. Admin 운영/진단 도구
+| 영역 | 주요 파일 | 책임 |
+| --- | --- | --- |
+| Electron shell | `main.ts`, `preload.ts` | 앱 부트스트랩, 보안 설정, preload bridge, Provider/IPC 시작 |
+| Renderer UI | `renderer/app.ts`, `renderer/chat-markdown-viewer.tsx`, `renderer/styles.css` | Workspace, Knowledge, Admin 화면과 Markdown/citation 렌더링 |
+| Provider gateway | `src/providerServer.ts` | OpenAI 호환 `/v1/models`, `/v1/chat/completions`, loopback Wiki REST API |
+| Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/workers/ragWorker.ts` | SQLite Wiki, FTS, semantic vector, rerank, RAG context 조립 |
+| Long-running jobs | `src/jobManager.ts`, `src/workers/*`, `src/bulkQuery*.ts`, `src/knowledgeAnalysis.ts` | KB 생성, Knowledge analysis, Markdown import, cancel 가능한 worker job |
+| Model compatibility | `src/modelCatalog.ts`, `src/openAi*Transform.ts`, `src/llmClient.ts` | upstream endpoint 탐색, 모델 profile 추론, 메시지/tool/body 변환 |
+| Persistence | `src/config.ts`, `src/secretStore.ts`, `src/historyStore.ts`, `src/*Store.ts` | 설정, secret, history, analysis/bulk result 저장 |
 
-사용자는 raw source를 바로 답변에 넣기보다, Wiki page로 정리한 뒤 Workspace에서 신뢰 가능한 근거로 활용한다. 이 구조는 자료 수집 레이어와 답변 근거 레이어를 분리해 RAG 품질과 안전성을 높이는 것을 목표로 한다.
+핵심 제품 원칙은 `raw source`와 `approved Wiki page`를 분리하는 것이다. `raw`는 원본 보관층이며, Workspace RAG와 agentic Wiki 도구는 기본적으로 `wiki` layer의 active 문서만 답변 근거로 사용한다. raw source는 직접 Wiki 문서로 만들거나 LLM materialize를 거쳐야 기본 답변 근거가 된다.
 
-## 2. 문제 정의
+## 2. 목표와 비목표
 
-개인 지식 관리와 로컬 RAG 도구는 보통 다음 문제가 있다.
+### 2.1 목표
 
-- 문서는 많은데 질문에 쓸 근거가 정리되어 있지 않다.
-- 원본 자료와 검토된 지식이 뒤섞인다.
-- 검색 품질을 디버깅하기 어렵다.
-- 외부 LLM 서버 연결 설정이 도구마다 흩어진다.
-- UI, Provider, 지식 저장소, 평가 스크립트가 따로 놀아 재현성이 낮다.
+- 로컬 파일/문서 지식을 raw source와 Wiki page로 관리한다.
+- OpenAI-compatible upstream 서버를 하나의 local Provider endpoint로 감싼다.
+- Workspace 채팅에서 Wiki RAG, citation, trace, history를 제공한다.
+- 긴 문서/다문서 질의는 KB 생성과 long-context synthesis로 처리한다.
+- Knowledge 화면에서 Wiki 문서, raw source, folder, import/export, materialize를 관리한다.
+- Admin 화면에서 upstream, 모델 profile, RAG budget, vector, rerank, job, 진단 정보를 관리한다.
+- 주요 동작은 `scripts/smoke-*.ts` 중심으로 반복 검증한다.
 
-Local RAG Electron은 이 문제를 "로컬 Wiki 중심의 단일 작업 흐름"으로 해결한다.
+### 2.2 비목표
 
-## 3. 제품 목표
-
-### 3.1 핵심 목표
-
-- 사용자가 raw source를 로컬 Wiki로 정리할 수 있어야 한다.
-- Workspace 질문은 기본적으로 승인된 Wiki page만 근거로 사용해야 한다.
-- 로컬 Provider를 통해 UI와 외부 클라이언트가 같은 RAG 경로를 사용할 수 있어야 한다.
-- BM25/trigram/semantic/rerank 검색을 단계적으로 켜고 끌 수 있어야 한다.
-- 답변 근거, trace, citation audit을 통해 결과를 검토할 수 있어야 한다.
-- smoke script로 주요 계약을 반복 검증할 수 있어야 한다.
-
-### 3.2 비목표
-
-현재 제품 범위에 포함하지 않는다.
-
-- 멀티유저 협업
-- 원격 권한/역할 관리
-- OpenAI Responses API
-- Files API 제공
-- 외부 `/v1/embeddings` Provider 제공
-- 영구 Job queue
-- 범용 tool execution 플랫폼
-- 외부 클라이언트의 임의 tool definition 실행
+- 멀티유저 권한 모델
+- 원격 서버형 배포와 외부 인증 서버
+- OpenAI Responses API, Files API
+- 외부 client용 Embeddings endpoint
+- 임의 shell 실행 tool, 임의 파일 수정 tool, 임의 browsing tool
 - raw source를 기본 Workspace RAG context에 직접 주입
-- FTS 전 exact SQL fallback 체인 재도입
+- 앱 재시작 후에도 이어지는 영구 job queue
 
-## 4. 사용자와 페르소나
+## 3. 실행 구조
 
-### 4.1 개인 지식 사용자
+### 3.1 Bootstrap
 
-- 목표: 로컬 Markdown, 메모, 조사 자료를 Wiki로 정리하고 질문에 답하게 한다.
-- 주요 화면: Knowledge, Workspace
-- 성공 기준: citation을 눌러 근거 문서를 확인할 수 있다.
+`main.ts`는 `app.whenReady()`에서 다음 순서로 초기화한다.
 
-### 4.2 RAG 운영 사용자
+1. `resolveDataRoot()`로 `dirname(process.execPath)/data` 또는 portable `PORTABLE_EXECUTABLE_DIR/data`를 결정한다.
+2. `assertInstallDirWritable()`로 data root 쓰기 가능 여부를 확인한다.
+3. `ensureDataLayout()`로 `logs`, `secrets`, `doc_kb`, `wiki_assets`, `wiki_vectors`, `lancedb/wiki_vectors`를 생성한다.
+4. `loadRuntimeConfig()`로 설정을 읽고 기본값을 병합한다.
+5. `loadOrCreateProviderKey()`로 Provider key를 secret store에서 읽거나 생성한다.
+6. `createLogger()`, `createHistoryStore()`, `createRuntimeState()`를 만든다.
+7. `startProviderServer()`로 local Provider를 시작한다.
+8. `registerIpc()`로 renderer-main IPC를 등록한다.
+9. BrowserWindow를 생성하고 `renderer/index.html`을 로드한다.
 
-- 목표: 검색 품질, context budget, embedding/rerank 설정을 조정한다.
-- 주요 화면: Admin, Workspace trace
-- 성공 기준: 설정 변경 후 smoke/eval 결과로 품질 변화를 확인할 수 있다.
+초기화 실패 시 `data/logs/bootstrap-error.log`에 stack을 기록하고, LanceDB load 오류, secret 복호화 오류, 권한 오류는 사용자 친화적 메시지로 분기한다.
 
-### 4.3 개발자/기여자
+### 3.2 Electron 보안 기본값
 
-- 목표: Provider, Wiki, retrieval, UI 기능을 안전하게 확장한다.
-- 주요 도구: `npm run build`, smoke scripts
-- 성공 기준: 변경 범위가 작고 검증 명령이 명확하다.
+BrowserWindow는 다음 값을 유지해야 한다.
 
-### 4.4 외부 Provider 클라이언트 사용자
+- `contextIsolation: true`
+- `sandbox: true`
+- `nodeIntegration: false`
+- `webSecurity: true`
+- renderer는 `preload.ts`가 노출하는 `window.appApi`만 사용한다.
+- `will-navigate`는 항상 차단한다.
+- 새 창/외부 열기는 `ALLOWED_EXTERNAL_ORIGINS` 환경변수에 들어 있는 `http/https` origin만 `shell.openExternal()`로 허용한다.
 
-- 목표: 로컬 OpenAI 호환 endpoint를 통해 Wiki RAG 답변을 받는다.
-- 주요 API: `/v1/models`, `/v1/chat/completions`
-- 성공 기준: Provider key 인증과 metadata 기반 RAG 설정이 동작한다.
+### 3.3 Preload bridge
 
-## 5. 화면 요구사항
+`preload.ts`는 `window.appApi`에 IPC invoke 함수와 streaming listener를 노출한다.
 
-앱 화면은 `Workspace`, `Knowledge`, `Admin` 세 개다.
+주요 group:
+
+- 앱/설정: `getStatus`, `getPromptResource`, `selectDirectory`, `getRuntimeConfig`, `saveRuntimeConfig`
+- Provider: `testChat`, `listProviderModels`, `abortChat`, `onChatStream`
+- History: `listHistory`, `listHistoryThreads`, `setActiveHistoryThread`, `historyMeta`
+- Wiki: `wikiInit`, `wikiStats`, `wikiListDocs`, `wikiGetDoc`, `wikiCreateDoc`, `wikiUpdateDoc`, `wikiMoveDoc`, `wikiReorderDocs`, `wikiDeleteDoc`
+- Folder: `wikiListFolders`, `wikiCreateFolder`, `wikiRenameFolder`, `wikiDeleteFolder`
+- Raw/source: `wikiAddRawSource`, `wikiReplaceRawSource`, `wikiSuggestSplit`, `wikiMaterializeRawSource`
+- Retrieval/query/export/vector: `wikiSearch`, `wikiRelated`, `wikiQuery`, `wikiExportMarkdown`, `wikiRetryVectorSync`, `wikiRebuildVectorIndex`
+- Job: `startKnowledgeAnalysisJob`, `startBulkQueryJob`, `startWikiImportJob`, `getJob`, `listJobs`, `cancelJob`
+- Result: `getAnalysisResult`, `getBulkQueryResult`, `listAnalysisResults`, `listBulkQueryResults`, trace 조회, writeback/save
+
+## 4. 데이터와 설정
+
+### 4.1 Data root
+
+런타임 데이터는 저장소 루트가 아니라 실행 파일 기준 data 폴더에 저장된다.
+
+```text
+dirname(process.execPath)/data
+```
+
+portable 실행에서는:
+
+```text
+%PORTABLE_EXECUTABLE_DIR%/data
+```
+
+주요 위치:
+
+| 항목 | 위치 |
+| --- | --- |
+| 설정 | `data/app-config.json` |
+| Provider key | `data/secrets/provider_key.bin` |
+| upstream token | `data/secrets/openwebui_token_<profile>.bin` |
+| local master key | `data/secrets/local_secret_key.bin` |
+| 로그 | `data/logs/app.log` |
+| 부트스트랩 오류 | `data/logs/bootstrap-error.log` |
+| 채팅 history | `data/chat-history.json` |
+| Agentic history | `data/agentic-history.json` |
+| Wiki DB | `data/llm_wiki.sqlite` |
+| Wiki assets | `data/wiki_assets/` |
+| LanceDB vector store | `data/lancedb/wiki_vectors/` |
+| Transformers cache | `data/models/transformers/` |
+| KB 생성 결과 | `data/bulk_query/<jobId>/` |
+| Knowledge analysis 결과 | `data/analysis/<jobId>/` |
+
+### 4.2 Runtime config
+
+`src/config.ts`의 기본 설정:
+
+| 영역 | 키 | 기본값 |
+| --- | --- | --- |
+| provider | `listenHost` | `127.0.0.1` |
+| provider | `port` | `17373` |
+| provider | `requestBodyMaxBytes` | `1048576` |
+| provider | `upstreamTimeoutMs` | `60000` |
+| provider | `rateLimitRpm` | `0` |
+| upstream | `baseUrl` | `UPSTREAM_BASE_URL` 또는 빈 값 |
+| upstream | `profileId` | `UPSTREAM_PROFILE_ID` 또는 `default` |
+| upstream | `model` | `UPSTREAM_MODEL` 또는 빈 값 |
+| rag | `enabledDefault` | `true` |
+| rag | `contextMaxCharsTotal` | `64000` |
+| rag | `contextDocsMaxChars` | `52000` |
+| rag | `docTopKDefault` | `20` |
+| rag | `finalContextChunkCount` | `20` |
+| rag | `sourceDiversityCap` | `2` |
+| rag | `contextCompactionEnabled` | `true` |
+| rag | `contextCompactionUseLlm` | `false` |
+| rag | `contextCompactionTargetChars` | `1800` |
+| rag | `contextCompactionMaxDocs` | `12` |
+| rag | `longContextSynthesisEnabled` | `true` |
+| rag | `longContextSynthesisMinDocs` | `24` |
+| rag | `longContextSynthesisGroupSize` | `10` |
+| rag | `longContextSynthesisGroupMaxTokens` | `4096` |
+| rag | `longContextSynthesisFinalMaxTokens` | `8192` |
+| wiki | `databaseFile` | `llm_wiki.sqlite` |
+| wiki | `maxRawSourceChars` | `40000` |
+| wiki | `maxWikiPageChars` | `40000` |
+| wiki | `queryMaxPages` | `8` |
+| wiki | `bm25Limit` | `20` |
+| wiki | `semanticLimit` | `20` |
+| wiki | `semanticSearchEnabled` | `true` |
+| wiki | `semanticScoreThreshold` | `0.7` |
+| wiki | `embeddingProvider` | `disabled` |
+| wiki | `vectorSyncMode` | `after_commit` |
+| wiki | `rerankEnabled` | `false` |
+| logging | `level` | `INFO` |
+| logging | `rotateMaxBytes` | `20971520` |
+| logging | `rotateMaxFiles` | `5` |
+
+`saveRuntimeConfig()`는 secret 값을 제거하고 저장한다. `upstream.token`, `wiki.embeddingApiKey`, `wiki.embedding.apiKey`는 config JSON에 persist하지 않는다.
+
+hot reload 대상은 provider의 request limit/timeout/rate limit, RAG 설정, upstream 설정이다. provider listen host/port와 logging 설정은 저장 후 applied config와 saved config가 다르면 restart required로 표시된다.
+
+### 4.3 Secret store
+
+`src/secretStore.ts`는 local AES-256-GCM scheme인 `local_aes_gcm_v1`을 사용한다.
+
+- master key: `data/secrets/local_secret_key.bin`, 32 bytes base64
+- Provider key: `provider_key.bin`, 없으면 24 bytes random hex 생성
+- upstream token: `openwebui_token_<profile>.bin`
+- legacy plain secret은 읽을 때 encrypted scheme으로 migration한다.
+- legacy DPAPI scheme은 `legacy_secret_scheme_dpapi_unsupported` 오류로 처리한다.
+- optional upstream token 복호화 실패는 앱 부트스트랩을 막지 않고 빈 token으로 처리한다.
+
+## 5. UI Specification
 
 ### 5.1 Workspace
 
-Workspace는 사용자가 질문하고 답변을 받는 주 작업 화면이다.
+Workspace는 `renderer/app.ts`의 기본 작업 화면이다.
 
-필수 기능:
+지원 기능:
 
-- 대화 모드
-- KB 생성 모드
-- 모델 선택
-- 모델 목록 새로고침
-- Stream on/off
-- 세션 프리셋
+- thread sidebar와 최근 thread 복원
+- 대화 모드와 KB 생성 모드 전환
+- 모델 선택과 모델 목록 새로고침
+- streaming on/off
+- RAG on/off
 - Wiki Top-K 조정
-- 요청 중단
-- Markdown 답변 렌더링
-- RAG citation 표시
-- citation 클릭 시 Knowledge 문서 열기
-- payload 초과 시 규칙 기반 압축 후 재시도
+- session preset:
+  - `Balanced`: Top-K `20`
+  - `Deep Wiki`: Top-K `30`
+  - `Fast`: Top-K `8`
+- 채팅 전송, streaming delta 표시, reasoning delta 표시
+- renderer cancel: `provider:abort-chat`
+- RAG trace 요약과 debug panel
+- citation click modal
+- citation audit prelude
+- agentic event prelude
+- payload too large 대응을 위한 client-side history compaction attempt
+- KB 생성 source picker, 선택/전체 source 실행, 결과 보기, Wiki 저장
+- drag/drop 및 모바일/좁은 화면용 layout 상태 관리
 
-세션 프리셋:
+채팅 전송 로직:
 
-| 프리셋 | Wiki Top-K | 설명 |
-| --- | ---: | --- |
-| `Balanced` | 20 | 기본값 |
-| `Deep Wiki` | 30 | 더 넓은 검색 |
-| `Fast` | 8 | 빠른 응답 |
-
-현재 Workspace 대화는 일반 Wiki RAG다. `metadata.agentic.enabled`를 기본으로 보내지 않는다.
+1. 현재 thread의 visible message를 payload message로 정규화한다.
+2. Workspace answer policy prompt를 system message로 사용한다.
+3. `metadata.thread_id`, `metadata.client_request_id`, `metadata.rag.enabled`, `metadata.rag.doc_top_k`를 포함한다.
+4. streaming이면 `streamRequestId`를 만들고 `onChatStream`으로 delta/reasoning/ragTrace/agentic/done 이벤트를 받는다.
+5. non-streaming이면 completion payload에서 assistant message를 추출한다.
+6. `request_too_large`류 응답이면 최근 message를 보존하고 오래된 history를 summary system message로 압축해 재시도한다.
 
 ### 5.2 Knowledge
 
-Knowledge는 LLM Wiki와 raw source를 관리한다.
+Knowledge는 Wiki page와 raw source를 관리한다.
 
-필수 기능:
+지원 기능:
 
-- Wiki page 목록
-- Wiki page 상세 조회
-- Wiki page 생성/수정/삭제
-- Wiki page 이동/정렬
-- Wiki folder 생성/이름 변경/삭제
-- category/tag/source/sort 필터
-- raw source 추가/replace/delete
-- raw source에서 Wiki page 직접 생성
-- raw source LLM materialize
-- Markdown 폴더 가져오기
-- Wiki link와 evidence 확인
-- `index.md` 색인 페이지 유지
+- Wiki/source tab
+- 문서 목록, 검색, 상세 보기
+- Wiki page 생성, 수정, 삭제, 이동
+- sort order/category 기반 reorder
+- folder 생성, rename, delete
+- tag/category/source filter
+- raw source 추가, 본문 교체, 삭제
+- raw source split suggestion
+- raw source 직접 Wiki page 생성
+- raw source LLM materialize preview
+- materialize 결과 편집 후 Wiki 저장
+- Markdown folder import
+- Markdown export
+- link, backlink, claim, evidence, source evidence 표시
+- `index.md`, `schema.md`, `log.md` system document 관리
 
-정책:
+규칙:
 
-- active Wiki page가 기본 RAG 검색 대상이다.
-- raw source는 미승인 원본 레이어다.
-- raw source는 기본 Workspace RAG context에 직접 들어가지 않는다.
+- raw source는 immutable 문서로 취급하며 일반 update는 차단한다.
+- raw source 교체는 기존 row 삭제 후 같은 path로 새 revision을 insert한다.
+- raw source 교체 시 source revision/hash가 맞지 않는 evidence를 가진 Wiki 문서는 `stale` 처리한다.
+- system page 중 `index.md`, `schema.md`, `log.md`는 move가 차단된다.
 
 ### 5.3 Admin
 
-Admin은 연결, 설정, 운영, 진단을 담당한다.
+Admin은 설정, 운영, 진단 화면이다.
 
-필수 기능:
+지원 기능:
 
-- 업스트림 Base URL 저장
-- 업스트림 token secret 저장
-- 모델 카탈로그 동기화
-- 기본 모델 저장
-- 기본 RAG 정책 저장
-- context budget 설정
-- Semantic Vector 설정
-- vector sync retry
-- vector rebuild
-- Local rerank 설정
-- 지식 분석 설정
-- logging 설정
-- Wiki System 문서 관리
-- job monitor
-- history snapshot
-- runtime status
-- raw diagnostics
+- upstream Base URL, profile ID, token 저장
+- model catalog fetch와 fallback catalog 표시
+- 기본 model 선택
+- model profile/capability/warning 표시
+- Provider body limit, timeout, rate limit 설정
+- RAG context budget, final chunk count, source diversity, reverse packing 설정
+- context compaction 설정
+- long-context synthesis 설정
+- semantic vector 설정과 support status
+- vector retry, vector rebuild
+- local rerank 설정
+- knowledge analysis 설정
+- history review
+- job monitor, job cancel
+- runtime status, raw config diagnostics, raw job diagnostics
+- logging level/rotation 설정
+- model override 고급 설정
 
-Admin에 embedding backend/model 상태와 rebuild action을 노출한다.
-Admin에 semantic score cutoff를 노출해 top-k 결과라도 낮은 relevance score면 제외할 수 있어야 한다.
+## 6. OpenAI-compatible Provider
 
-## 6. Provider 요구사항
+### 6.1 Endpoint
 
-### 6.1 OpenAI 호환 Provider
+기본 주소:
 
-필수 endpoint:
+```text
+http://127.0.0.1:17373
+```
+
+지원 endpoint:
 
 - `GET /v1/models`
 - `POST /v1/chat/completions`
+- `POST /v1/wiki/docs` loopback 전용
+- `POST /v1/wiki/query` loopback 전용
 
-필수 동작:
+`/v1/models`와 `/v1/chat/completions`는 `Authorization: Bearer <providerKey>`를 요구한다. Wiki REST API는 반대로 Authorization header를 거부하고 loopback remote address만 허용한다.
 
-- Bearer 인증
-- request body size limit
-- rate limit
-- upstream timeout
-- streaming/non-streaming 지원
-- 업스트림 URL 후보 자동 구성
-- 업스트림 미설정 시 mock response fallback
-- RAG metadata 반영
-- compact RAG trace header 반환
-- history metadata 저장
-- continuation protocol
-- long-context synthesis
+### 6.2 Chat request validation
 
-제한:
+`POST /v1/chat/completions`는 다음을 검증한다.
 
-- `n > 1` 미지원
-- Responses API 미지원
-- Files API 미지원
-- Embeddings API Provider endpoint 미지원
-- arbitrary external tools 미지원
+- JSON object body
+- `model` non-empty string
+- `messages` non-empty array
+- role: `system`, `user`, `assistant`, `tool`
+- content: string 또는 text-only content part array
+- `stream`: boolean
+- `n`: positive integer, 단 `n > 1`은 미지원
+- `temperature`: 0 이상 2 이하 number
+- `top_p`: 0 초과 1 이하 number
+- `max_tokens`: positive integer
+- `stop`: string 또는 string array
+- `metadata.rag.doc_top_k`: positive integer, Provider 내부 clamp 최대 `100`
 
-### 6.2 Wiki REST API
+request body는 `provider.requestBodyMaxBytes`를 초과하면 `413 request_too_large`로 거부한다. `rateLimitRpm`이 0보다 크면 remote address와 key hint 기준으로 minute window rate limit을 적용한다.
 
-로컬 전용 endpoint:
+### 6.3 Chat processing flow
 
-- `POST /v1/wiki/docs`
-- `POST /v1/wiki/query`
+Provider의 일반 chat 흐름:
 
-보안 요구:
+1. Provider key 인증
+2. body validation과 rate limit
+3. `thread_id`, `client_request_id`, `metadata.rag`, `metadata.agentic` 추출
+4. user message를 history에 `submitted` 상태로 append
+5. RAG enabled이고 agentic이 아니면 reusable/persistent `ragWorker` 호출
+6. RAG trace를 `X-Rag-Trace` base64 JSON header로 설정
+7. model profile을 resolve하고 upstream request body를 변환
+8. agentic enabled이면 agentic loop 실행
+9. stream이면 upstream SSE를 relay하고 continuation protocol을 적용
+10. non-stream이면 upstream JSON을 받고 continuation/empty retry를 적용
+11. 답변, rag trace, citation audit, reasoning metadata를 history에 저장
+12. upstream 미설정 시 mock 응답을 반환
 
-- loopback request만 허용
-- Authorization header 거부
-- token, api key, baseUrl, headers, upstream, model 같은 runtime 연결값 payload 거부
+client disconnect 또는 renderer cancel은 AbortController로 upstream fetch/RAG worker에 전파한다.
 
-`/v1/wiki/docs` 요구:
+### 6.4 Continuation protocol
 
-- `path`는 `wiki/*.md`만 허용
-- `mode`: `create`, `update`, `upsert`, `skip`
-- Markdown 본문 필수
+tool request, response format, agentic mode가 아닌 일반 text chat에서는 continuation protocol을 사용할 수 있다.
 
-`/v1/wiki/query` 요구:
+- Provider가 request별 sentinel을 system message로 주입한다.
+- finish reason이 `length`, `max_tokens`, `token_limit`, `model_length`이거나 sentinel이 감지되면 최대 `3`회 continuation한다.
+- streaming과 non-streaming 모두 continuation을 지원한다.
+- accumulated assistant text와 reasoning text를 합산한다.
+- sentinel은 사용자 응답에서 제거한다.
 
-- `query` 또는 `question` 필수
-- `topK`, `top_k`, `limit` 지원
-- 내부 Provider self-call로 RAG 답변과 citation 반환
-- citation audit metadata 반환
+### 6.5 Empty response retry
 
-## 7. Agentic 요구사항
+non-stream completion에서 assistant content가 비어 있으면 retry prompt를 붙여 최대 `2`회 재시도한다. 그래도 비어 있으면 upstream payload를 그대로 반환하거나 오류 처리 흐름을 따른다.
 
-Provider-level agentic mode는 외부 요청이 `metadata.agentic.enabled: true`를 명시할 때만 동작한다.
+### 6.6 RAG upstream error fallback
 
-필수 요구:
+RAG가 활성화된 non-stream 요청에서 upstream이 다음 조건으로 실패하면 fallback을 시도한다.
 
-- read-only tool registry 사용
-- streaming 요청에서 `agentic_event` SSE 전달
-- agentic history 저장
-- native tool call과 JSON fallback 전략 지원
-- raw source와 approved Wiki의 trust boundary 유지
+- 500, 502, 503, 504
+- 400 또는 413이면서 context length/token/input too large/OOM 계열 메시지
 
-현재 도구:
+fallback 전략:
 
-- `rag_retrieve`
-- `wiki_search`
-- `wiki_search_docs`
-- `wiki_search_chunks`
-- `wiki_read_chunk`
-- `wiki_read_neighbors`
-- `raw_search_sources`
-- `wiki_get_doc`
-- `conversation_context`
+- included docs가 long-context fallback threshold 이상이면 `long_context_synthesis_on_upstream_error`
+- 아니면 `compact_retry_on_upstream_error`
 
-금지:
+compact retry는 상위 doc hit를 target chars 기준으로 휴리스틱 압축하고, final chunk/source diversity를 압축 docs 수에 맞춘 뒤 다시 호출한다. fallback 결과는 RAG trace의 `rag_error_fallback_*` 필드에 기록한다.
 
-- 파일 수정 tool
-- shell 실행 tool
-- 임의 네트워크 요청 tool
-- raw source를 승인된 답변 근거처럼 표시
+### 6.7 Long-context synthesis
 
-## 8. Retrieval 요구사항
+조건:
 
-### 8.1 검색 입력 처리
+- RAG enabled
+- non-stream
+- agentic disabled
+- adaptive context가 완전히 fit하지 않음
+- included doc count가 `longContextSynthesisMinDocs` 이상
 
-검색어에서 다음 단서를 추출한다.
+처리:
 
-- quoted phrase
-- STIX-like ID
-- UUID
-- MITRE ATT&CK ID
-- CVE ID
-- 특수문자 포함 token
-- 일반 영문/숫자/한글 단어
+1. doc hit를 `longContextSynthesisGroupSize` 단위로 나눈다.
+2. 각 group에 RAG context를 구성하고 `provider/group-synthesis.user.md` prompt로 partial answer를 만든다.
+3. partial answer가 비면 fallback evidence draft를 생성한다.
+4. partial들을 `provider/final-synthesis.system.md`와 `provider/final-synthesis.user.md`로 최종 합성한다.
+5. group/final 호출 모두 continuation protocol을 사용할 수 있다.
 
-기본 최대 term 수는 `16`이다.
+## 7. Wiki REST API
 
-### 8.2 BM25
+### 7.1 공통 보안
 
-`wiki_docs_fts` 요구:
+`/v1/wiki/docs`, `/v1/wiki/query`는 다음 제약을 가진다.
 
-- SQLite FTS5 사용
-- `unicode61` tokenizer 사용
-- `body_markdown` 포함 색인
-- active 문서만 반환
-- term은 phrase로 감싸고 `OR`로 묶기
+- loopback remote address만 허용
+- Authorization header가 있으면 `auth_header_not_supported`
+- payload 어디에든 `token`, `apiKey`, `api_key`, `authorization`, `auth`, `bearer`, `baseUrl`, `base_url`, `headers`, `upstream`, `model` 키가 있으면 `external_runtime_input_not_allowed`
 
-색인 컬럼:
+### 7.2 `POST /v1/wiki/docs`
 
-- `title`
-- `summary`
-- `body_text`
-- `body_markdown`
-- `tags_text`
+입력:
 
-token character:
+- `path`: `wiki/*.md` safe path 필수
+- `bodyMarkdown` 또는 `body_markdown` 또는 `markdown` 필수
+- `mode`: `create`, `update`, `upsert`, `skip`, 기본 `upsert`
+- optional: `type`, `title`, `summary`, `category`, `tags`, `sourceUri`
 
-```text
-_-.:/@#%+~$
-```
+처리:
 
-### 8.3 Trigram
+- 기존 path가 raw 등 wiki layer가 아니면 409
+- `create`인데 있으면 409
+- `update`인데 없으면 404
+- `skip`이고 있으면 action `skipped`
+- 생성/수정 시 Wiki FTS, links, claims/evidence, source links, vector queue를 갱신한다.
+- 문서가 너무 크면 `split_required` 응답을 반환할 수 있다.
 
-`wiki_docs_trigram_fts` 요구:
+### 7.3 `POST /v1/wiki/query`
 
-- `body_markdown`만 색인
-- 특수문자 포함 term 검색 보강
-- BM25 hit과 문서 ID 기준 병합
+입력:
 
-### 8.4 Semantic Vector
+- `query` 또는 `question` 필수, 최대 16000 chars
+- `topK`, `top_k`, `limit` optional positive integer
 
-Semantic vector 검색은 optional이다.
+처리:
 
-요구:
+1. 내부 self-call로 `/v1/chat/completions`를 호출한다.
+2. `metadata.thread_id = wiki-rest-api`, `metadata.rag.enabled = true`, `metadata.rag.doc_top_k = topK`를 사용한다.
+3. completion payload에서 answer를 추출한다.
+4. `X-Rag-Trace` header를 decode한다.
+5. trace에서 citations를 만들고 citation audit를 수행한다.
 
-- semantic search 토글 기본값 enabled
-- embedding provider 기본값 disabled
-- OpenAI-compatible embeddings API backend
-- LanceDB table 사용
-- provider/model/dimensions/text policy 기반 table/fingerprint 분리
-- cosine distance 기반 검색
-- `semanticScoreThreshold` 미만 vector hit 제거
-- embedding 실패 시 BM25/trigram fallback
-- Admin에서 설정과 rebuild 가능
-- debug에 semantic hit 또는 오류 표시
+응답:
 
-Semantic vector 검색은 앱이 외부 `/v1/embeddings` endpoint를 제공한다는 뜻이 아니다.
+- `ok`
+- `answer`
+- `citations`
+- `citationAudit`
+- `ragTrace`
+- `completionId`
+- `model`
+- `usage`
 
-### 8.5 Graph Expansion
+## 8. Model/upstream compatibility
 
-BM25/trigram/semantic 후보가 있을 때 Wiki link, backlink, shared evidence, tag 기반의 lightweight graph 후보를 확장할 수 있다.
+### 8.1 Endpoint discovery
 
-요구:
+`modelCatalog.ts`는 Base URL 형태에 따라 endpoint 후보를 만든다.
 
-- 직접 lexical/semantic match보다 과도하게 높은 점수를 주지 않는다.
-- debug에 `graphHits`를 남긴다.
-- raw-only 검색에서는 graph expansion을 끈다.
+Models 후보:
 
-### 8.6 Local Rerank
+- `/api/v1/models`
+- `/v1/models`
+- Base path가 `/api`, `/api/v1`, `/v1`, `/`인 경우에 맞춘 파생 경로
 
-Local rerank는 optional이다.
+Chat 후보:
 
-요구:
+- `/api/chat/completions`
+- `/api/v1/chat/completions`
+- `/v1/chat/completions`
+- Base path가 completion endpoint 자체면 그대로 사용
 
-- 기본값 disabled
-- provider: `local_transformers`
-- 기본 모델: `woxpas-ai/bge-reranker-v2-m3-onnx`
-- CPU 실행
-- `@huggingface/transformers` 사용
-- 후보 상위 N개에 대해 query-document pair sequence classification
-- 모델 score와 기존 retrieval score를 composite으로 병합
-- 실패 시 기존 `search_score` 정렬로 fallback
-- debug에 rerank model, candidate count, timing, error를 남긴다.
-- timeout 시 rerank worker를 종료해 진행 중인 CPU 추론을 끊는다.
-- 실제 기본 모델 검증은 `npm run smoke:wiki-reranker-real`로 분리한다.
-- 기본 배포판은 모델을 포함하지 않는다. 오프라인 배포판은 `resources/models/transformers`에 q8 모델 파일을 별도로 준비해 포함할 수 있다.
-- 모델 포함 배포 시 `resources/THIRD_PARTY_MODELS.md`의 출처, 라이선스, 인용 정보와 `resources/licenses/MIT.txt`, `resources/licenses/Apache-2.0.txt`를 함께 배포한다.
-- ONNX export repo는 MIT로 표시되고 원본 BAAI 모델은 Apache-2.0로 표시되므로, 배포 판단은 더 보수적인 Apache-2.0 고지 의무까지 만족하는 것을 기준으로 한다.
+404/405는 다음 후보로 fallback한다. 그 외 HTTP 오류는 즉시 반환한다.
 
-### 8.7 Raw-only 검색
+### 8.2 Model catalog normalization
 
-`raw_search_sources` 요구:
+upstream payload의 `data`, `models`, array를 모두 모델 row로 받아들인다. 각 row에서 id, label, description, owner, parameter size, quantization, family, tokenizer, context window, max output tokens, supported parameters, modalities를 추출한다.
 
-- 실제 raw layer만 검색
-- wiki+raw 후보를 가져온 뒤 raw만 필터링하지 않는다.
-- semantic, graph, rerank를 끈다.
-- 결과에 `not_approved_for_answer: true`를 표시한다.
+upstream catalog가 없거나 비면 fallback catalog를 사용한다.
 
-### 8.8 결과 병합
+- fallback model id: saved default model 또는 `local-mvp-model`
+- context window: `128000`
+- text in/out modality
 
-요구:
+### 8.3 Model profile
 
-- 문서 ID 기준으로 후보 병합
-- `search_sources` 누적
-- RRF 계열 점수 사용
-- field boost는 보조 신호로 제한
-- `rerank_score`는 rerank 적용 시 모델 반영 점수로 사용
-- context 조립 단계에서 source diversity와 budget 적용
+`openAiModelProfile.ts`는 model id와 metadata에서 다음을 추론한다.
 
-명시적 비요구:
+- family: gpt, claude, gemini, qwen, deepseek, mistral, kimi, glm, llama, gemma, minimax, mimo, ling, phi 등
+- input/output modality
+- native tool call 가능성
+- JSON mode/structured output 가능성
+- temperature 지원 여부
+- reasoning capability
+- context/output token limit
+- tool call strategy:
+  - `native`
+  - `native_then_json_fallback`
+  - `json_fallback`
+  - `disabled`
+- max output token parameter:
+  - `max_tokens`
+  - `max_completion_tokens`
+  - `omit`
 
-- FTS 전 exact SQL 검색을 먼저 실행하지 않는다.
+`upstream.modelOverrides`는 tool call strategy, max output token parameter, native tool support, temperature, JSON mode, default extra body만 바꿀 수 있다. token/baseUrl/header/authorization 류 override는 validation에서 금지된다.
 
-## 9. Citation과 Audit 요구사항
+### 8.4 Request transform
 
-답변 신뢰성을 높이기 위해 citation 관련 정보를 저장하고 노출한다.
+`openAiModelTransform.ts`는 upstream body를 모델 profile에 맞춰 변환한다.
 
-요구:
+- system message를 앞쪽 하나로 정규화
+- Claude 계열 content part/tool id 정리
+- Mistral 계열 tool id 형식 정리와 tool/user 사이 bridge assistant message 삽입
+- tool schema를 Gemini/Moonshot/Kimi 계열 제약에 맞게 sanitize
+- tool history가 있는데 tools가 비어 있으면 `_noop` tool을 넣고 `tool_choice = none`
+- 모델별 default temperature/top_p/top_k 적용
+- gpt-5 호환처럼 필요한 경우 `max_tokens` 생략
+- default extra body는 명시적으로 요청된 경우에만 병합
 
-- context hit에 citation ID 부여
-- assistant message metadata에 RAG trace 저장
-- 답변에서 사용된 `[D#]` citation 추출
-- 존재하지 않는 citation ID 표시
-- factual sentence 중 citation 없는 문장 수 요약
-- REST query 응답에도 citation audit 포함
-- UI에서 assistant message 상단에 audit 요약 표시
+## 9. Wiki Storage Specification
 
-현재 audit은 기초형이다. claim-level semantic verification은 향후 확장 대상이다.
+### 9.1 SQLite
 
-## 10. KB 생성 요구사항
+`wikiStore.ts`는 `better-sqlite3`를 사용한다.
 
-필수 입력:
+- DB 파일: `data/llm_wiki.sqlite`
+- `journal_mode = WAL`
+- `foreign_keys = ON`
 
-- query
-- source layer: `raw`, `wiki`, `all`
-- scope: `selected_sources`, `all_sources`
-- scan unit: `auto`, `section`, `article`, `heading`, `chunk`
-
-필수 산출물:
-
-- `plan.json`
-- `trace.jsonl`
-- `units.jsonl`
-- `result.json`
-- `result.md`
-
-저장 위치:
-
-```text
-data/bulk_query/<jobId>/
-```
-
-결과는 Wiki 답변 문서로 저장할 수 있어야 한다.
-
-## 11. RAG 평가 요구사항
-
-평가 harness는 smoke script 문화에 맞춰 실행형 스크립트로 제공한다.
-
-현재 요구:
-
-- fixture 기반 deterministic eval
-- expected source recall
-- required identifier recall
-- latency 기록
-- Markdown report 출력
-
-명령:
-
-```bash
-npm run smoke:rag-eval-suite
-```
-
-향후 확장:
-
-- preset별 비교
-- embedding on/off 비교
-- rerank on/off 비교
-- citation coverage
-- trajectory-level metric
-
-## 12. 저장 계약
-
-### 12.1 Config
-
-파일:
-
-```text
-data/app-config.json
-```
-
-포함:
-
-- provider
-- rag
-- upstream
-- wiki
-- logging
-
-비포함:
-
-- upstream token
-
-### 12.2 Secrets
-
-폴더:
-
-```text
-data/secrets/
-```
-
-포함:
-
-- `local_secret_key.bin`
-- `provider_key.bin`
-- `openwebui_token_<profile>.bin`
-
-### 12.3 Wiki
-
-주요 파일/폴더:
-
-- `data/llm_wiki.sqlite`
-- `data/wiki_assets/`
-- `data/lancedb/wiki_vectors/`
-- `data/models/transformers/`
-
-핵심 테이블:
+주요 table:
 
 - `wiki_docs`
-- `wiki_revisions`
-- `wiki_assets`
 - `wiki_links`
 - `wiki_claims`
 - `wiki_evidence`
 - `wiki_source_links`
+- `wiki_assets`
 - `wiki_folders`
 - `wiki_events`
+- `wiki_revisions`
 - `vector_sync_queue`
+
+FTS table:
+
 - `wiki_docs_fts`
 - `wiki_docs_trigram_fts`
 
-### 12.4 History
+### 9.2 Document model
 
-파일:
+`wiki_docs` 주요 필드:
 
-- `data/chat-history.json`
-- `data/agentic-history.json`
+- identity: `id`, `doc_pk`
+- trust/layer: `layer` (`wiki`, `raw`, system성 문서)
+- classification: `type`, `category`, `sort_order`
+- path: unique Markdown-like path
+- content: `title`, `summary`, `body_markdown`, `body_text`, `tags_json`, `tags_text`
+- source: `source_uri`, `source_revision`, `content_hash`
+- state: `status`, `immutable`, `revision`
+- vector: `vector_hash`, `vector_status`, `vector_updated_at`
+- timestamps: `created_at`, `updated_at`
 
-## 13. 기본값
+path 생성 규칙:
 
-### 13.1 Provider
+- raw: `raw/<slug>.md`
+- source summary: `wiki/sources/<slug>.md`
+- concept: `wiki/concepts/<slug>.md`
+- entity: `wiki/entities/<slug>.md`
+- synthesis: `wiki/syntheses/<slug>.md`
+- comparison: `wiki/comparisons/<slug>.md`
+- query: `wiki/queries/<slug>.md`
+- output: `wiki/outputs/<slug>.md`
+- system: `index.md`, `schema.md`, `log.md`
 
-| 항목 | 기본값 |
-| --- | --- |
-| listen host | `127.0.0.1` |
-| port | `17373` |
-| request body max | `1048576` |
-| upstream timeout | `60000` |
-| rate limit rpm | `0` |
+safe path는 absolute path, drive path, `..`, `.` segment를 허용하지 않는다.
 
-### 13.2 RAG
+### 9.3 Create/update/move/delete
 
-| 항목 | 기본값 |
-| --- | ---: |
-| enabled default | `true` |
-| total context chars | `64000` |
-| Wiki context chars | `52000` |
-| Wiki Top-K default | `20` |
-| final context chunk count | `20` |
-| reverse packing | `true` |
-| source diversity cap | `2` |
-| context compaction | `enabled` |
-| LLM compaction | `false` |
+문서 생성:
 
-### 13.3 Wiki
+- body에서 text를 normalize해 `body_text`를 만든다.
+- FTS와 trigram index를 갱신한다.
+- Wiki link, claim, evidence, source link, asset metadata를 rebuild한다.
+- Wiki layer이면 vector sync queue에 upsert를 넣는다.
+- `wiki_events`에 `doc_create`를 기록한다.
 
-| 항목 | 기본값 |
-| --- | --- |
-| database file | `llm_wiki.sqlite` |
-| bm25 limit | `20` |
-| semantic limit | `20` |
-| semantic search | `true` |
-| semantic score threshold | `0.7` |
-| embedding provider | `disabled` |
-| vector sync mode | `after_commit` |
-| query raw fallback | `true` |
-| raw source edit mode | `replace_row` |
-| write query answers | `manual` |
+문서 수정:
 
-### 13.4 Rerank
+- raw layer는 `allowRawUpdate` 없이는 수정 불가
+- revision을 증가시킨다.
+- `wiki_revisions`에 snapshot을 저장한다.
+- FTS, links, claims/evidence, source links, assets를 rebuild한다.
+- Wiki layer이면 vector status를 `pending`으로 설정하고 sync queue에 넣는다.
 
-| 항목 | 기본값 |
-| --- | --- |
-| enabled | `false` |
-| provider | `local_transformers` |
-| model | `woxpas-ai/bge-reranker-v2-m3-onnx` |
-| candidate limit | `24` |
-| batch size | `8` |
-| max length | `512` |
-| timeout ms | `20000` |
-| score weight | `0.8` |
-| allow remote models | `true` |
-| dtype | `q8` |
+문서 이동:
 
-## 14. 보안 요구사항
+- system page move는 차단한다.
+- path/title/type/category/sort order를 갱신한다.
+- revision snapshot을 만든다.
+- target path, evidence source path, source link path를 rewrite한다.
+- 다른 active 문서의 `[[oldPath]]` internal link를 `[[newPath]]`로 rewrite한다.
+
+문서 삭제:
+
+- hard delete 기본
+- links, claims, evidence, source links, assets, FTS를 삭제한다.
+- Wiki layer이면 vector delete queue를 넣는다.
+- `wiki_events`에 `doc_delete`를 기록한다.
+
+### 9.4 System docs
+
+초기화 시 다음 문서를 seed/maintain한다.
+
+- `schema.md`: LLM Wiki role split, path convention, ingest/query workflow
+- `index.md`: active Wiki 문서를 category/sort/path 기준으로 묶은 index
+- `log.md`: import/query/update 등 이벤트 log
+
+Markdown import, folder rename 등 구조 변경 후 `index.md`와 `log.md`를 갱신한다.
+
+### 9.5 Raw source lifecycle
+
+raw source 추가:
+
+- layer `raw`, type `source`, immutable `1`
+- 기본 path `raw/<slug>.md`
+- body length가 `maxRawSourceChars`를 초과하면 저장 대신 `split_required`와 candidate split 정보를 반환한다.
+
+raw source 교체:
+
+- `rawSourceEditMode`는 `replace_row`만 지원한다.
+- 기존 raw row를 삭제하고 같은 path에 source revision+1로 새 row를 insert한다.
+- 기존 evidence가 source revision/hash와 맞지 않으면 참조 Wiki doc을 `stale`로 표시한다.
+
+split suggestion:
+
+- Markdown heading이 있으면 heading 단위 line range 후보를 반환한다.
+- heading이 없으면 12000 chars 단위 part 후보를 반환한다.
+
+### 9.6 Markdown folder import/export
+
+Import:
+
+- 대상 folder를 재귀 탐색하되 symlink는 제외한다.
+- `.md` 파일만 import한다.
+- target mode:
+  - `folder_name`
+  - `custom`
+- conflict policy:
+  - `skip`
+  - `overwrite`
+  - `rename`
+- frontmatter에서 title, summary/description, tags, category, type을 읽는다.
+- 상대 Markdown link가 import 대상 `.md`이면 Wiki internal link `[[path|label]]`로 rewrite한다.
+- import는 worker thread에서 진행하며 cancel 상태를 확인한다.
+
+Export:
+
+- active docs를 path 그대로 target dir 아래에 쓴다.
+- body markdown만 export한다.
+
+## 10. Raw source materialize
+
+`wikiMaterializeRawSource`는 raw source를 읽고 검토 가능한 Wiki document preview를 만든다.
+
+Context 구성:
+
+- raw source 본문
+- `index.md`
+- related Wiki docs, 기본 최대 5개
+
+runtime 요구:
+
+- upstream Base URL 필요
+- model 필요
+- 기본 timeout은 provider upstream timeout
+
+LLM 호출:
+
+- raw body가 `12000` chars를 넘으면 chunked materialize를 먼저 시도한다.
+- chunk target: `7000` chars
+- chunk overlap: `500` chars
+- max chunks: `80`
+- chunked mode는 각 chunk fragment를 만든 뒤 하나의 source summary Wiki 문서로 조립한다.
+- single-pass mode는 `wiki/materialize-source.*.md` prompt로 JSON 또는 Markdown 결과를 받는다.
+
+응답 normalization:
+
+- chat completion wrapper, tool call arguments, output text, fenced JSON, Markdown fallback을 모두 후보로 본다.
+- 여러 change가 오면 `wiki/sources/` path와 body/title이 있는 change를 우선해 하나만 선택한다.
+- target path는 반드시 `wiki/`로 시작해야 한다.
+- `changeType`: `create`, `update`, `delete`
+- delete가 아니면 bodyMarkdown 필수
+- materialize 결과 Wiki page는 materialize 경로에서 `maxWikiPageChars`를 최소 `200000`까지 허용한다.
+- claims가 있으면 evidence가 필요하다. 없는 경우 raw source에 대한 기본 claim/evidence를 생성한다.
+
+Materialize 결과는 바로 저장하지 않고 renderer에서 편집 가능한 preview로 보여준다. 저장 시 일반 Wiki create/update 경로를 사용한다.
+
+## 11. Retrieval Specification
+
+### 11.1 Query term extraction
+
+검색어에서 최대 기본 `16`개 term을 추출한다.
+
+- double/single/backtick quoted phrase
+- UUID
+- STIX-like id
+- MITRE ATT&CK id: `T####`, `T####.###`
+- CVE id
+- 특수문자 포함 token
+- 특수문자를 분해한 identifier part
+- 한글/영문/숫자 word
+
+stop word 예:
+
+- `the`, `and`, `for`, `with`, `from`, `this`, `that`
+- `하는`, `있는`, `그리고`, `에서`, `으로`, `대한`, `무엇`, `어떤`, `관련`, `정리`
+
+### 11.2 BM25 FTS
+
+`wiki_docs_fts`:
+
+- tokenizer: `unicode61`
+- extra token chars: `_-.:/@#%+~$`
+- indexed columns: `title`, `summary`, `body_text`, `body_markdown`, `tags_text`
+- query는 term을 phrase로 감싸고 `OR`로 결합한다.
+- active docs만 검색한다.
+- 기본 layer는 `wiki`만 포함한다.
+
+BM25 SQL weight:
+
+```text
+bm25(wiki_docs_fts, 0.0, 6.0, 3.0, 1.0, 1.0, 4.0)
+```
+
+SQLite FTS의 낮은 score가 좋은 점수이므로 relevance는 sigmoid 형태로 변환한다.
+
+### 11.3 Trigram FTS
+
+`wiki_docs_trigram_fts`:
+
+- tokenizer: `trigram`
+- indexed column: `body_markdown`
+- 특수문자 포함 term만 최대 8개 사용
+- URL, code identifier, ATT&CK/CVE/STIX-like 문자열 보강
+- BM25 hit와 doc id 기준으로 merge한다.
+
+### 11.4 Semantic vector
+
+Semantic vector는 optional이다.
+
+활성 조건:
+
+- `wiki.semanticSearchEnabled !== false`
+- `wiki.embeddingProvider = openai_compatible`
+- embedding model/dimensions/baseUrl이 설정됨
+- LanceDB module load 가능
+
+vector text:
+
+```text
+title
+summary
+tags_text
+body_text/body_markdown first 12000 chars
+```
+
+fingerprint:
+
+- schema: `wiki-embedding-v1`
+- text policy: `title-summary-tags-body12000-v1`
+- provider/model/dimensions
+
+table name은 fingerprint sha256 앞 16자를 사용한다.
+
+embedding:
+
+- OpenAI-compatible `/embeddings` endpoint 후보를 탐색한다.
+- request body: `{ model, input, encoding_format: "float" }`
+- token은 `embeddingTokenEnv` 환경변수에서 읽는다.
+- vector는 normalize한 뒤 저장한다.
+- distance metric은 cosine이다.
+- relevance는 `1 / (1 + distance)`이다.
+- `semanticScoreThreshold` 미만은 필터링한다. `0`이면 cutoff를 사실상 끈다.
+- search cache TTL은 60초, 최대 64개 key다.
+
+vector sync:
+
+- Wiki create/update/delete 후 `vector_sync_queue`에 upsert/delete를 넣는다.
+- embedding disabled면 Wiki docs vector status를 `skipped`로 정리한다.
+- enabled면 retry/rebuild에서 queue를 처리하고 doc별 `synced`, `failed`, `pending` 상태를 갱신한다.
+
+### 11.5 Graph expansion
+
+lexical/semantic seed가 있고 raw-only가 아닐 때 실행한다.
+
+관계:
+
+- outgoing Wiki link
+- incoming backlink
+- shared raw evidence source
+- shared tag
+
+seed docs는 후보에서 제거한다. graph hit에는 reason, fromPath, graph score를 debug trace에 남긴다.
+
+### 11.6 Search merge and scoring
+
+검색 merge는 reciprocal rank fusion을 사용한다.
+
+source weight:
+
+- BM25: `1`
+- trigram: `0.7`
+- semantic: `0.9`
+- graph: `0.35`
+
+추가 boost:
+
+- title/path/tags/summary가 query 전체 또는 term을 포함하면 작은 boost
+- 여러 source에서 나온 hit면 multi-source boost
+
+검색 debug는 candidate count, timing, semantic hits, graph hits, rerank result, merged hits를 포함한다.
+
+### 11.7 Local rerank
+
+Local rerank는 optional이다.
+
+기본값:
+
+- provider: `local_transformers`
+- model: `woxpas-ai/bge-reranker-v2-m3-onnx`
+- candidate limit: `24`
+- batch size: `8`
+- max length: `512`
+- timeout: `20000 ms`
+- score weight: `0.8`
+- dtype: `q8`
+- remote model download 허용: `true`
+
+처리:
+
+1. 상위 후보를 `Title`, `Path`, `Summary`, `Tags`, body 일부로 compact한다.
+2. query-passage pair를 tokenizer에 넣는다.
+3. sequence classification logits를 relevance로 변환한다.
+4. model relevance와 normalized base search score를 `rerankScoreWeight`로 합성한다.
+5. timeout이면 worker를 종료하고 기존 search score fallback을 사용한다.
+
+Transformers cache:
+
+- `data/models/transformers`
+- packaged/bundled model path 후보
+- `LOCAL_RAG_TRANSFORMERS_MODEL_PATH`
+
+## 12. RAG Context Specification
+
+### 12.1 RAG worker
+
+`src/workers/ragWorker.ts`는 Provider에서 호출되며 persistent worker mode를 지원한다.
+
+입력:
+
+- `dataRoot`
+- `queryForRetrieval`
+- `safeDocTopK`
+- `ragConfig`
+- `wikiConfig`
+- `upstreamConfig`
+- `modelProfile`
+- `maxOutputTokens`
+- `messages`
+- `budgets`
+
+처리:
+
+1. Wiki DB가 없으면 init한다.
+2. `searchWikiDocs()`를 debug mode로 호출한다.
+3. Wiki row를 context hit로 변환한다.
+4. model profile 기반 adaptive budget을 계산한다.
+5. `buildContextPackage()`로 context를 조립한다.
+6. omitted/clipped hit가 있고 compaction enabled이면 balanced compaction을 실행한다.
+7. context message를 첫 system message 뒤에 주입한다.
+8. `docHits`, `retrievedDocHits`, transformed `messages`, `ragTrace`를 반환한다.
+
+### 12.2 Adaptive budget
+
+기본 context budget:
+
+- total: `64000` chars
+- docs: `52000` chars
+
+adaptive budget은 다음을 추정한다.
+
+- model context window, 기본 `128000` tokens
+- output reserve, 기본 `8192` tokens 또는 요청 max token
+- safety margin: context window의 8%, 최소 1024 tokens
+- non-RAG prompt tokens
+- RAG intro tokens: 220
+- doc chars/token ratio
+
+전체 RAG가 들어갈 것으로 추정되면 docs budget을 확장한다. 최대 adaptive context chars는 `1000000`이다.
+
+### 12.3 Context selection
+
+`contextAssembler.ts` 선택 규칙:
+
+- relevance 기준 정렬: `rerank_score ?? score`
+- absolute min score 기본 `0.012`
+- relative min score 기본 top score의 `0.45`
+- source diversity cap 기본 `2`
+- final chunk count 기본 `20`
+- body 없는 hit는 제외
+
+packing:
+
+- context unit이 `document`이면 document body 사용
+- chunk 기반 hit이면 matched chunk, previous sibling, next sibling, parent summary 순서로 packing
+- budget 초과 시 match offset 주변 centered excerpt를 사용한다.
+- intro prompt는 `resources/prompts/context/rag-intro.system.md`
+- citation id는 렌더링 순서 기준 `[D1]`, `[D2]`로 부여한다.
+- `reversePacking`이 true면 최종 렌더링 순서를 뒤집는다.
+
+trace:
+
+- requested top-k
+- retrieved count
+- selected before budget
+- included/compacted/clipped/omitted count
+- included hits
+- omitted hits
+- context chars/budget
+- search candidate counts
+- timings
+- adaptive budget fields
+- compaction fields
+
+### 12.4 Context compaction
+
+Compaction은 context package에서 omission 또는 clipping이 발생할 때 실행된다.
+
+설정:
+
+- enabled 기본 true
+- use LLM 기본 false
+- target chars 기본 1800
+- max docs 기본 12
+- timeout 기본 20000 ms
+
+휴리스틱 fallback:
+
+- query/title/section fingerprint로 Markdown block을 scoring한다.
+- heading, metadata block, early block을 보존한다.
+- top scoring block을 원래 순서로 합친다.
+- line boundary를 우선 보존하며 target chars로 자른다.
+
+LLM compaction:
+
+- enabled이고 upstream runtime 사용 가능할 때 JSON 응답을 요구한다.
+- `compact_body`, `source_excerpts`, `preserved_facts`를 정규화한다.
+- 오류/empty body는 휴리스틱 fallback으로 전환한다.
+
+Balanced compaction:
+
+- 현재 selected hit 수와 budget에서 hit당 target chars를 계산한다.
+- 모든 selected hit를 compact한 뒤 context package를 다시 만든다.
+- compaction 결과가 실제로 compacted hit를 만들면 새 package를 채택한다.
+
+## 13. Citation Audit
+
+`citationAudit.ts`는 휴리스틱 기반 audit를 수행한다.
+
+기능:
+
+- answer markdown에서 `[D1]`, `【D1】` 형식 citation id 추출
+- available citation id는 explicit citations 또는 RAG trace included hits에서 가져온다.
+- unsupported citation id 식별
+- code block 제거 후 factual sentence 후보 추출
+- citation 없는 factual sentence 최대 20개 수집
+- citation coverage 계산
+
+factual sentence 후보 조건:
+
+- 길이 기준
+- 숫자 포함
+- API/HTTP/RAG/LLM/BM25/SQLite/LanceDB/Wiki/OpenAI/STIX/MITRE 등 기술 keyword 포함
+- 한글 긴 문장
+
+이 audit는 claim-level semantic verification이 아니다.
+
+## 14. Agentic Specification
+
+Agentic mode는 request metadata에 `metadata.agentic.enabled: true`가 있을 때만 Provider-level에서 동작한다. Workspace 일반 대화는 기본적으로 agentic을 켜지 않는다.
+
+### 14.1 Loop
+
+`agenticLoop.ts` 처리:
+
+1. model runtime과 max step을 검증한다. max steps 기본 5, clamp 1-12.
+2. read-only tool registry를 만든다.
+3. agentic system prompt를 첫 system message 뒤에 삽입한다.
+4. model profile event를 기록한다.
+5. long-form 조건이면 planner path로 진입한다.
+6. 각 step에서 `requestToolChat()`으로 native 또는 JSON fallback tool call을 요청한다.
+7. tool call이 없으면 final text로 종료한다.
+8. tool call이 있으면 timeout과 abort signal이 적용된 tool 실행 결과를 tool message/user fallback message로 되돌린다.
+9. step limit에 도달하면 step-limit user prompt 후 final response를 요청한다.
+10. 긴 답변 refusal이 감지되면 long-form planner fallback으로 전환한다.
+
+Streaming request에서는 `agentic_event` SSE chunk를 보낸 뒤 최종 text를 stream한다.
+
+### 14.2 Tool call strategy
+
+`openAiToolClient.ts`는 모델 profile별 strategy를 적용한다.
+
+- `native`: tools/tool_choice 사용
+- `native_then_json_fallback`: native 실패 또는 invalid tool call만 있으면 JSON fallback
+- `json_fallback`: tool instruction system prompt로 `{"tool": "...", "arguments": {...}}` 또는 `{"final": "..."}`를 요구
+- `disabled`: tools 없이 final JSON fallback
+
+tool call은 spec required argument를 검사하며 unknown tool/missing argument는 invalid로 처리한다.
+
+### 14.3 Tools
+
+현재 tool은 모두 read-only다.
+
+| Tool | 기능 | raw 접근 |
+| --- | --- | --- |
+| `rag_retrieve` | approved Wiki/RAG snippet 검색 | 아니오 |
+| `wiki_search` | Wiki document metadata 검색 | 아니오 |
+| `wiki_search_docs` | document-level evidence 검색 | 아니오 |
+| `wiki_search_chunks` | chunk-level snippet 검색 | 아니오 |
+| `wiki_read_chunk` | path/chunk index로 Wiki chunk 읽기 | 아니오 |
+| `wiki_read_neighbors` | target chunk 주변 chunk, links, backlinks, evidence 읽기 | 아니오 |
+| `raw_search_sources` | raw source 검색 | 예, `not_approved_for_answer` 표시 |
+| `wiki_get_doc` | approved Wiki 문서 읽기 | 아니오 |
+| `conversation_context` | 현재 thread 최근 visible message 읽기 | 아니오 |
+
+path safety:
+
+- Wiki path는 `index.md` 또는 `wiki/*.md`만 허용
+- raw path는 `raw/*.md`만 허용
+- absolute/drive/`..`/`.` segment 차단
+- raw document는 Wiki read tool에서 금지
+
+### 14.4 Long-form planner
+
+긴 보고서/문서/상세 분석 요청은 long-form planner를 사용할 수 있다.
+
+조건:
+
+- brief/short/간단히 계열 요청이면 사용하지 않는다.
+- report/paper/analysis/guide/architecture/design/proposal/전략/기획 등과 long/detailed/full/전체/페이지 등 신호를 본다.
+- 모델이 긴 답변 거부를 반환하면 fallback으로도 실행한다.
+
+처리:
+
+1. plan prompt로 section list를 만든다. 실패하면 기본 plan을 사용한다.
+2. 각 section마다 `rag_retrieve`를 최대 3개 query로 실행한다.
+3. section draft prompt로 section text를 작성한다.
+4. 최종 report를 title, 요청 해석, 목차, section, conclusion으로 조립한다.
+
+## 15. KB 생성 Specification
+
+KB 생성은 `bulkQuery.ts` pipeline으로 실행된다.
+
+입력:
+
+- `kbId`
+- `sourceLayer`: `raw`, `wiki`, `all`
+- `query`
+- `scope`: `selected_sources`, `all_sources`
+- `sourceUris`
+- `scanUnit`: `auto`, `section`, `article`, `heading`, `chunk`
+- `saveMode`: `preview_only`, `derived_doc`
+- optional `threshold`
+
+처리 단계:
+
+1. `listWikiKbSources()`로 source row를 가져온다.
+2. scope가 selected이면 source URI 순서대로 필터링한다.
+3. `buildBulkQueryPlan()`으로 query fingerprint, scan unit, threshold, source count를 정한다.
+4. `buildBulkQueryOutline()`이 Markdown heading/article/chunk 단위 unit을 만든다.
+5. `retrieveBulkUnits()`가 unit score를 계산한다. 현재 plan은 `read_all_units: true`라 모든 unit을 원래 순서로 읽는다.
+6. `readBulkUnit()`이 각 unit에서 evidence rows를 추출한다. 모델 runtime이 없거나 실패하면 sentence 기반 fallback evidence를 사용한다.
+7. `synthesizeBulkQueryAnswer()`가 evidence rows를 Markdown 답변으로 합성한다. 모델 synthesis 실패 시 fallback Markdown을 만든다.
+8. `derived_doc`이면 `saveBulkQueryResult()`가 `wiki/queries/<slug>.md`로 저장한다.
+9. result/trace/units 파일을 저장한다.
+
+scan unit:
+
+- `auto`: query가 조문/article 신호를 가지면 `article`, heading 신호면 `heading`, 아니면 `section`
+- `article`: `제 N 조` 패턴 단위 grouping
+- `heading`/`section`: Markdown heading section grouping
+- `chunk`: row 그대로 chunk 단위
+
+산출물:
+
+```text
+data/bulk_query/<jobId>/plan.json
+data/bulk_query/<jobId>/trace.jsonl
+data/bulk_query/<jobId>/units.jsonl
+data/bulk_query/<jobId>/result.json
+data/bulk_query/<jobId>/result.md
+```
+
+result stats:
+
+- source count
+- unit count
+- read units
+- accepted units
+- evidence count
+- output chars
+- coverage sources
+- continuation count
+
+## 16. Knowledge Analysis Specification
+
+Knowledge analysis는 `knowledgeAnalysis.ts` pipeline으로 실행된다.
+
+입력:
+
+- `kbId`
+- `sourceLayer`: `raw`, `wiki`, `all`
+- `scope`: `all`, `selected`
+- `sourceUris`
+- `goal`
+- `writebackMode`: `metadata`, `derived_doc`, `both`
+
+runtime:
+
+- `agenticAnalysisEnabled`: true
+- mode: `manual_only`
+- max steps: `6`
+- max sources: `40`
+- parallel reads: `4`
+- max followups: `2`
+- schema version: `1`
+
+처리 단계:
+
+1. source rows를 수집하고 selected scope를 적용한다.
+2. `buildAnalysisPlan()`이 subquery list를 만든다. 모델 planning 실패 시 휴리스틱 subquery를 사용한다.
+3. 각 step에서 `retrieveAnalysisCandidates()`가 lexical score 기반 source group을 선택한다.
+4. `readSourceGroup()`이 source summary, facts, tags, topics, entities, followups를 추출한다. 모델 실패 시 heuristic fallback.
+5. `mergeAnalysisEvidence()`가 top tags/topics/entities, duplicate cluster, global summary, follow-up query를 만든다.
+6. follow-up query가 남아 있고 limit 미만이면 다음 step을 실행한다.
+7. 최종 merge 후 `writeAnalysisOutputs()`가 result와 writeback을 처리한다.
+
+Duplicate detection:
+
+- source summary/tags/topics token Jaccard score 사용
+- threshold `0.58`
+- 연결 graph로 cluster 구성
+
+산출물:
+
+```text
+data/analysis/<jobId>/plan.json
+data/analysis/<jobId>/trace.jsonl
+data/analysis/<jobId>/evidence.jsonl
+data/analysis/<jobId>/result.json
+```
+
+Wiki writeback:
+
+- `wiki/analysis/<jobId>-summary.md`
+- `wiki/analysis/<jobId>-duplicates.md`
+
+metadata mode는 현재 result의 source count를 metadata entry count로 요약한다. derived/both mode는 Wiki 문서 2개를 upsert한다.
+
+## 17. Job/Worker Specification
+
+`jobManager.ts`는 메모리 기반 job registry다.
+
+job fields:
+
+- `job_id`
+- `kind`
+- `payload`
+- `status`: `queued`, `running`, `completed`, `failed`, `canceled`
+- `phase`
+- `progress`
+- `stats`
+- `meta`
+- `error`
+- `result`
+- `cancel_requested`
+- timestamps
+- `history`
+
+최대 job 보관 수는 `500`이며, 초과 시 오래된 job부터 제거한다.
+
+Worker job:
+
+- `analysisWorker`
+- `bulkQueryWorker`
+- `wikiImportWorker`
+
+cancel:
+
+- main process가 SharedArrayBuffer의 cancel flag를 `1`로 설정한다.
+- worker에도 `{ type: "cancel" }` message를 보낸다.
+- 750ms 안에 종료되지 않으면 terminate한다.
+- worker 내부 pipeline은 `shouldCancel()`을 단계마다 확인한다.
+
+## 18. History Specification
+
+`historyStore.ts`는 `data/chat-history.json`을 사용한다.
+
+구조:
+
+- `threads`: thread metadata map
+- `messages`: message row array
+- `ui`: last active thread 등
+
+동작:
+
+- visible message는 role이 `user` 또는 `assistant`이고 content가 non-empty인 row다.
+- thread list는 visible message가 있는 thread만 표시한다.
+- `client_request_id`가 있으면 같은 thread/role/request id message를 append 대신 update한다.
+- active thread id는 store와 renderer localStorage에 best-effort로 저장한다.
+- Provider는 submitted user message와 completed assistant message를 기록한다.
+- assistant metadata에는 rag trace, citation audit, source, streaming status, continuation count, reasoning content, agentic trace 등이 들어갈 수 있다.
+
+## 19. Markdown Viewer Specification
+
+원본 파일은 `renderer/chat-markdown-viewer.tsx`다. 생성물 `build/renderer/chat-markdown-viewer.bundle.js`는 직접 수정하지 않는다.
+
+기능:
+
+- React Markdown rendering
+- GFM, line breaks
+- heading slug/autolink
+- code highlight
+- code copy button
+- table/image/blockquote/input rendering
+- inline code styling
+- Mermaid rendering
+- PlantUML/UML/StarUML 일부를 Mermaid compatible syntax로 전처리
+- Mermaid render 실패 시 source fallback
+- `<think>`, `<thinking>`, `<reasoning>` block 분리 표시
+- citation text `[D1]`, `[D1, D2]`, `【D1】`를 citation link로 변환
+- `chat:citation-click` custom event dispatch
+- responsive layout tier
+- scroll position 보존
+
+수정 후:
+
+```bash
+npm run build:chat-viewer
+```
+
+## 20. Logging and Diagnostics
+
+Logger:
+
+- file: `data/logs/app.log`
+- levels: `OFF`, `ERROR`, `INFO`, `DEBUG`
+- default: `INFO`
+- rotate max bytes: `20 MB`
+- rotate max files: `5`
+
+Provider log는 request id, auth/rate/validation error, upstream attempt URL, RAG trace summary, stream status, fallback status, agentic event summary를 기록한다.
+
+Admin diagnostics는 다음을 보여야 한다.
+
+- data root
+- log file
+- provider key hint
+- history store mode/path
+- pending restart
+- upstream applied/saved Base URL/profile/token status
+- LanceDB/vector support status
+- active/completed/failed/canceled jobs
+- raw config snapshot
+- raw job details
+
+## 21. Security Requirements
 
 필수 요구:
 
-- Electron `contextIsolation` 유지
-- Electron `sandbox` 유지
-- `nodeIntegration: false` 유지
-- `webSecurity` 유지
-- Renderer는 preload bridge만 사용
-- token은 config JSON에 저장하지 않기
-- Provider key와 upstream token은 secret file로 저장
-- Wiki REST API는 loopback 전용
-- Wiki REST API는 Authorization header 거부
-- raw source와 approved Wiki의 trust boundary 유지
-- agentic 도구는 읽기 전용 유지
+- Electron 보안 기본값을 약화하지 않는다.
+- renderer는 Node API에 직접 접근하지 않는다.
+- Provider key와 upstream token을 commit하지 않는다.
+- token은 config JSON에 저장하지 않는다.
+- Wiki REST API는 loopback-only이며 Authorization header를 거부한다.
+- Wiki REST API payload로 runtime connection value를 주입할 수 없다.
+- raw source와 approved Wiki page의 trust boundary를 유지한다.
+- agentic tools는 read-only로 유지한다.
+- raw search result는 `not_approved_for_answer`를 표시한다.
+- `modelOverrides`는 secret/baseUrl/header override를 허용하지 않는다.
+- external navigation과 window open을 allowlist 밖에서는 차단한다.
 
-## 15. 수용 기준
+## 22. Build and Verification
 
-문서와 구현이 현재 기준으로 맞다고 판단하기 위한 최소 기준:
+주요 명령:
 
-- README, Manual, PRD가 `0.5.1` 기준 기능을 설명한다.
-- 화면 구성이 `Workspace`, `Knowledge`, `Admin` 세 개로 설명된다.
-- Workspace 채팅이 현재 일반 Wiki RAG라고 설명된다.
-- raw source가 기본 채팅 RAG context에 직접 들어가지 않는다고 설명된다.
-- `raw_search_sources`가 raw-only 검색임을 설명한다.
-- `body_markdown` BM25 색인을 설명한다.
-- trigram 보조 검색을 설명한다.
-- Semantic vector 검색이 optional임을 설명한다.
-- Local CPU rerank가 optional임을 설명한다.
-- citation audit이 기초형으로 들어간 상태임을 설명한다.
-- RAG eval smoke가 설명된다.
-- 보안 기본값을 약화하지 않는다고 설명한다.
+```bash
+npm install
+npm run build
+npm run start
+npm run build:chat-viewer
+```
 
-대표 검증 명령:
+패키징:
+
+```bash
+npm run dist:win
+npm run dist:win:portable
+npm run dist:win:zip
+npm run dist:linux
+```
+
+전체 smoke:
+
+```bash
+npm run smoke:all
+```
+
+핵심 smoke:
 
 ```bash
 npm run smoke:config
+npm run smoke:paths
 npm run smoke:provider:validate
 npm run smoke:ipc-contract
 npm run smoke:electron-security
+npm run smoke:history
+npm run smoke:context
 npm run smoke:wiki-store
 npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
 npm run smoke:wiki-rag-worker
-npm run smoke:wiki-reranker-real
+npm run smoke:wiki-import-folder
+npm run smoke:wiki-rest-api
 npm run smoke:agentic-tool-validation
+npm run smoke:agentic-loop
+npm run smoke:bulk-query-use-cases
+npm run smoke:knowledge-analysis
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui
 ```
 
-## 16. 향후 개선 방향
+실제 모델/네트워크 또는 모델 다운로드가 필요한 smoke:
 
-우선순위가 높은 개선 후보:
+```bash
+npm run smoke:wiki-reranker-real
+npm run smoke:rag-chat-40-docs:real
+npm run smoke:rag-chat-40-docs:real-natural
+npm run smoke:bulk-query-40-doc-llm
+```
 
-- RAG eval fixture 확대
-- preset별 retrieval 품질 비교
-- embedding on/off와 rerank on/off 비교 리포트
-- citation audit 상세 UI
+새 smoke script 규칙:
+
+- 파일명: `scripts/smoke-<area>.ts`
+- 실패 시 `SMOKE FAIL:` 메시지
+- 실패 시 비정상 종료 코드
+
+## 23. Acceptance Criteria
+
+현재 구현 기준으로 specification 충족을 판단하는 기준:
+
+- 앱은 data root를 만들고 Provider, IPC, BrowserWindow를 시작한다.
+- Electron security smoke가 context isolation, sandbox, nodeIntegration false, webSecurity true를 검증한다.
+- Admin에서 upstream Base URL/token/model을 저장하고 모델 목록을 가져오거나 fallback catalog를 보여준다.
+- Provider는 `/v1/models`, `/v1/chat/completions`를 OpenAI-compatible 형식으로 제공한다.
+- Provider chat은 streaming/non-streaming, RAG metadata, cancellation, history append를 지원한다.
+- Wiki REST API는 loopback-only, no Authorization, runtime input rejection을 지킨다.
+- Knowledge는 raw source와 Wiki page를 분리 관리한다.
+- raw source는 기본 Workspace RAG에 직접 들어가지 않는다.
+- Wiki search는 BM25, trigram, optional semantic, graph, optional rerank를 병합한다.
+- RAG worker는 adaptive budget, compaction, context packing, citation trace를 생성한다.
+- 답변에는 citation audit metadata가 저장될 수 있다.
+- Agentic mode는 explicit metadata로만 켜지고 read-only tools만 사용한다.
+- KB 생성 job은 plan/trace/units/result/result.md를 저장한다.
+- Knowledge analysis job은 plan/trace/evidence/result를 저장하고 summary/duplicates 문서를 writeback할 수 있다.
+- Markdown viewer는 citation click과 Mermaid/think block rendering을 지원한다.
+- 생성 산출물은 직접 수정하지 않고 원본 TS/TSX를 수정한다.
+
+## 24. Known Limitations and Future Work
+
+현재 한계:
+
+- job registry는 메모리 기반이다.
+- citation audit는 휴리스틱이며 claim-level semantic 검증이 아니다.
+- semantic vector는 embedding 설정과 LanceDB가 준비되어야 동작한다.
+- rerank는 CPU 기반이며 첫 실행 시 모델 다운로드가 필요할 수 있다.
+- `wikiQuery()` 내부 fallback 구조는 Provider REST query보다 단순하다.
+- Knowledge analysis retrieval은 현재 Wiki source row lexical fallback 중심이다.
+- raw source materialize는 preview를 만들고 저장은 별도 UI action에 의존한다.
+
+개선 후보:
+
+- 영구 job queue
+- citation audit 상세 UI와 semantic claim verification
+- RAG eval fixture 확장과 preset별 품질 리포트
+- embedding/rerank on-off 비교 리포트
 - agentic trace replay
-- trajectory-level 평가
-- `wikiStore.ts`와 `renderer/app.ts`의 점진적 모듈 분리
-
-큰 리팩터링보다 작은 모듈 추가와 smoke 검증을 먼저 선호한다.
+- raw source materialize 검토 workflow 강화
+- `renderer/app.ts`, `wikiStore.ts`의 점진적 모듈 분리
+- 문서 인코딩과 UI 문자열 정리
