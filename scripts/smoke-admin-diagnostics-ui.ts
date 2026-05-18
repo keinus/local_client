@@ -16,9 +16,6 @@ function readRepoFile(...parts) {
 function main() {
   const appText = readRepoFile('renderer', 'app.ts');
   const htmlText = readRepoFile('renderer', 'index.html');
-  const readmeText = readRepoFile('README.md');
-  const manualText = readRepoFile('manual.md');
-  const prdText = readRepoFile('prd.md');
 
   assert(!htmlText.includes('view-operations'), 'top-level Operations view should be removed from index.html');
   assert(!appText.includes("{ key: 'operations'"), 'Operations should not be present in MENU');
@@ -45,36 +42,26 @@ function main() {
   assert(menuBlock.includes("key: 'admin'"), 'Admin menu entry missing');
   assert(!menuBlock.includes('operations'), 'Operations must not be a top-level menu entry');
 
-  const diagnosticsStart = appText.indexOf('function adminDiagnosticsHtml()');
-  const diagnosticsEnd = appText.indexOf('function renderViews()', diagnosticsStart);
-  assert(diagnosticsStart >= 0 && diagnosticsEnd > diagnosticsStart, 'admin diagnostics renderer missing');
-  const diagnosticsBlock = appText.slice(diagnosticsStart, diagnosticsEnd);
-  [
-    'opsSummary',
-    'refreshJobs',
-    'jobFilter',
-    'cancelJobId',
-    'cancelJob',
-    'jobsList',
-    'refreshStatus',
-    'opsStatusSummary',
-    'jobsRaw',
-    'opsRawConfig'
-  ].forEach((id) => {
-    assert(diagnosticsBlock.includes(id), `Admin diagnostics should contain ${id}`);
-  });
-  assert(appText.includes('${adminDiagnosticsHtml()}'), 'Admin view should include diagnostics markup');
+  const sectionsStart = appText.indexOf('const ADMIN_SECTIONS');
+  const sectionsEnd = appText.indexOf(']);', sectionsStart);
+  assert(sectionsStart >= 0 && sectionsEnd > sectionsStart, 'ADMIN_SECTIONS block missing');
+  const sectionsBlock = appText.slice(sectionsStart, sectionsEnd);
+  assert(!sectionsBlock.includes("key: 'analysis'"), 'Admin should not expose analysis section');
+  assert(!sectionsBlock.includes("key: 'diagnostics'"), 'Admin should not expose diagnostics section');
+  assert(!appText.includes('function adminDiagnosticsHtml()'), 'Admin diagnostics renderer should be removed');
+  assert(!appText.includes('${adminDiagnosticsHtml()}'), 'Admin view should not include diagnostics markup');
+  assert(!appText.includes('function adminAnalysisSettingsHtml()'), 'Admin analysis renderer should be removed');
+  assert(!appText.includes('${adminAnalysisSettingsHtml()}'), 'Admin view should not include analysis markup');
+  assert(!appText.includes('adminShowAdvanced'), 'Advanced visibility toggle should be removed');
+  assert(appText.includes('id="adminAdvancedSections" class="admin-advanced-zone"'), 'Advanced settings should always render visible');
   assert(appText.includes('function adminHistoryReviewHtml()'), 'Admin history review renderer missing');
   assert(appText.includes('historyReview'), 'Admin history review host missing');
   assert(appText.includes('renderAdminHistoryReview'), 'Admin history review should render structured history');
+  assert(appText.includes('data-history-thread-id'), 'Admin history thread cards should be clickable');
+  assert(appText.includes('buildHistoryReviewTurns'), 'Admin history should group user and assistant messages into turns');
+  assert(appText.includes('사용자 질의'), 'Admin history should label user queries');
+  assert(appText.includes('LLM 응답'), 'Admin history should label assistant answers');
   assert(appText.includes('${adminHistoryReviewHtml()}'), 'Admin view should include history review markup');
-
-  assert(readmeText.includes('현재 메인 메뉴는 세 개다.'), 'README should describe three menu items');
-  assert(manualText.includes('현재 사이드바 메뉴는 세 개다.'), 'manual should describe three menu items');
-  assert(prdText.includes('앱 화면은 `Workspace`, `Knowledge`, `Admin` 세 개다.'), 'PRD should describe three app screens');
-  assert(readmeText.includes('semanticScoreThreshold'), 'README should document semantic score threshold');
-  assert(manualText.includes('Score cutoff'), 'manual should document semantic score cutoff');
-  assert(prdText.includes('Admin에 embedding backend/model 상태와 rebuild action을 노출한다.'), 'PRD should document Admin embedding operations');
 
   console.log(JSON.stringify({ ok: true }));
 }

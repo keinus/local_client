@@ -1,5 +1,6 @@
 const { buildChatCompletionUrls } = require('./modelCatalog');
 const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
+const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { formatPrompt } = require('./promptResources');
 
 function extractJson(text) {
@@ -70,7 +71,9 @@ function buildRuntime(input: any = {}) {
     baseUrl: String(input.baseUrl || runtimeValue(runtime, 'baseUrl', '') || '').trim(),
     token: String(input.token || runtimeValue(runtime, 'token', '') || '').trim(),
     model: String(input.model || runtimeValue(runtime, 'model', '') || '').trim(),
-    timeoutMs: Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000)
+    timeoutMs: Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000),
+    modelMeta: input.modelMeta || runtimeValue(runtime, 'modelMeta', {}) || {},
+    modelOverrides: input.modelOverrides || runtimeValue(runtime, 'modelOverrides', {}) || {}
   };
 }
 
@@ -114,12 +117,17 @@ async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 600
 
 async function chatCompletion(options: any = {}) {
   const runtime = buildRuntime(options);
-  const urls = buildChatCompletionUrls(runtime.baseUrl);
+  const urls = orderChatCompletionUrls(
+    buildChatCompletionUrls(runtime.baseUrl),
+    runtime.baseUrl,
+    options.endpointPreference
+  );
   if (!urls.length) throw new Error('upstream_chat_url_missing');
 
   const body = options.body && typeof options.body === 'object' ? options.body : {};
   let fallbackResp = null;
   let fallbackUrl = '';
+  let fallbackText = '';
   for (const url of urls) {
     options.onAttempt?.(url);
     const resp = await fetchWithTimeoutAndSignal(
@@ -140,20 +148,68 @@ async function chatCompletion(options: any = {}) {
     );
 
     if (resp.ok) return { resp, url };
-    if (resp.status === 404 || resp.status === 405) {
+    const shouldReadBodyForFallback =
+      resp.status === 404 ||
+      resp.status === 405 ||
+      shouldTryNextChatCompletionUrl(resp.status, url);
+    const detail = shouldReadBodyForFallback ? await resp.text() : null;
+    if (resp.status === 404 || resp.status === 405 || shouldTryNextChatCompletionUrl(resp.status, url, detail)) {
       fallbackResp = resp;
       fallbackUrl = url;
+      fallbackText = String(detail || '');
       continue;
     }
-    return { resp, url };
+    return detail == null ? { resp, url } : { resp, url, text: detail };
   }
 
-  if (fallbackResp) return { resp: fallbackResp, url: fallbackUrl };
+  if (fallbackResp) return { resp: fallbackResp, url: fallbackUrl, text: fallbackText };
   throw new Error('upstream_chat_bad_response');
 }
 
+function pathnameOfUrl(url) {
+  try {
+    return new URL(String(url || '')).pathname.replace(/\/+$/, '') || '/';
+  } catch {
+    return String(url || '').replace(/\/+$/, '') || '/';
+  }
+}
+
+function openAiCompatibleScore(url, baseUrl) {
+  const pathname = pathnameOfUrl(url);
+  const basePath = pathnameOfUrl(baseUrl);
+  const basePrefersApiV1 = basePath === '/api/v1' || basePath.endsWith('/api/v1') || basePath.endsWith('/api/v1/chat/completions');
+  if (basePrefersApiV1 && pathname.endsWith('/api/v1/chat/completions')) return 0;
+  if (!basePrefersApiV1 && pathname === '/v1/chat/completions') return 0;
+  if (!basePrefersApiV1 && pathname.endsWith('/v1/chat/completions') && !pathname.endsWith('/api/v1/chat/completions')) return 1;
+  if (pathname.endsWith('/api/v1/chat/completions')) return 2;
+  if (pathname.endsWith('/api/chat/completions')) return 3;
+  return 4;
+}
+
+function orderChatCompletionUrls(urls, baseUrl, preference = '') {
+  if (String(preference || '') !== 'openai_compatible') return urls;
+  return [...urls]
+    .map((url, index) => ({ url, index, score: openAiCompatibleScore(url, baseUrl) }))
+    .sort((a, b) => a.score - b.score || a.index - b.index)
+    .map((row) => row.url);
+}
+
+function shouldTryNextChatCompletionUrl(status, url, detail = '') {
+  if (![400, 500, 502, 503, 504].includes(Number(status))) return false;
+  let pathname = '';
+  try {
+    pathname = new URL(String(url || '')).pathname;
+  } catch {
+    pathname = String(url || '');
+  }
+  if (!pathname.endsWith('/api/chat/completions')) return false;
+  const text = String(detail || '').toLowerCase();
+  if (!text) return true;
+  return text.includes('server connection error') || text.includes('connection error');
+}
+
 function buildChatBody({ runtime, messages, temperature = 0.1, responseFormat, stream = false, extraBody = {} }: any) {
-  return {
+  const body = {
     model: String(runtime.model || ''),
     stream: Boolean(stream),
     temperature,
@@ -161,19 +217,68 @@ function buildChatBody({ runtime, messages, temperature = 0.1, responseFormat, s
     ...(extraBody && typeof extraBody === 'object' ? extraBody : {}),
     messages: normalizeSystemMessagesAtStart(Array.isArray(messages) ? messages : [])
   };
+  const transformed = transformChatBodyForModel(body, {
+    modelMeta: runtime.modelMeta || {},
+    modelOverrides: runtime.modelOverrides || {},
+    includeDefaultExtraBody: true
+  });
+  if (transformed.body?.response_format && transformed.profile?.capabilities?.structuredOutput === false) {
+    delete transformed.body.response_format;
+  }
+  return transformed.body;
 }
 
-async function requestJsonPayload({ runtime, messages, temperature, timeoutCode, signal, fetchImpl, extraBody }) {
+function createLlmRequestError(code, status, detail, url = '') {
+  const err: any = new Error(`${code}:${status}:${String(detail || '').slice(0, 256)}`);
+  err.status = status;
+  err.detail = String(detail || '');
+  err.url = String(url || '');
+  return err;
+}
+
+function shouldRetryJsonWithoutResponseFormat(status, detail) {
+  if (![400, 422].includes(Number(status))) return false;
+  const text = String(detail || '').toLowerCase();
+  if (!text) return true;
+  if (text.includes('model not found') || text.includes('unknown model') || text.includes('does not exist')) {
+    return false;
+  }
+  return [
+    'response_format',
+    'json_object',
+    'json mode',
+    'structured output',
+    'unsupported',
+    'not supported',
+    'invalid parameter',
+    'invalid request',
+    'bad request',
+    'extra inputs are not permitted'
+  ].some((needle) => text.includes(needle));
+}
+
+async function requestJsonPayload({
+  runtime,
+  messages,
+  temperature,
+  timeoutCode,
+  signal,
+  fetchImpl,
+  extraBody,
+  useResponseFormat = true,
+  endpointPreference = ''
+}) {
   const result = await chatCompletion({
     runtime,
     timeoutCode,
     signal,
     fetchImpl,
+    endpointPreference,
     body: buildChatBody({
       runtime,
       messages,
       temperature,
-      responseFormat: { type: 'json_object' },
+      responseFormat: useResponseFormat ? { type: 'json_object' } : null,
       extraBody
     })
   });
@@ -187,8 +292,8 @@ async function requestJsonPayload({ runtime, messages, temperature, timeoutCode,
       url: result.url
     };
   }
-  const detail = await resp.text();
-  throw new Error(`llm_json_request_failed:${resp.status}:${detail.slice(0, 256)}`);
+  const detail = result.text != null ? String(result.text || '') : await resp.text();
+  throw createLlmRequestError('llm_json_request_failed', resp.status, detail, result.url);
 }
 
 function jsonContinuationMessages(baseMessages, content, reason) {
@@ -222,17 +327,49 @@ async function chatJson(options: any = {}) {
   let messages = baseMessages;
   let lastContent = '';
   let lastReason = '';
+  let useResponseFormat = options.responseFormat !== false;
+  let retriedWithoutResponseFormat = false;
 
   for (let attempt = 0; attempt <= maxContinuations; attempt += 1) {
-    const out = await requestJsonPayload({
-      runtime,
-      messages,
-      temperature: Number(options.temperature ?? 0.1),
-      timeoutCode: options.timeoutCode || 'llm_json_timeout',
-      signal: options.signal,
-      fetchImpl: options.fetchImpl,
-      extraBody: options.extraBody
-    });
+    let out;
+    try {
+      out = await requestJsonPayload({
+        runtime,
+        messages,
+        temperature: Number(options.temperature ?? 0.1),
+        timeoutCode: options.timeoutCode || 'llm_json_timeout',
+        signal: options.signal,
+        fetchImpl: options.fetchImpl,
+        extraBody: options.extraBody,
+        useResponseFormat,
+        endpointPreference: options.endpointPreference
+      });
+    } catch (err) {
+      if (
+        useResponseFormat &&
+        !retriedWithoutResponseFormat &&
+        shouldRetryJsonWithoutResponseFormat(
+          err?.status,
+          Object.prototype.hasOwnProperty.call(Object(err), 'detail') ? err.detail : err?.message
+        )
+      ) {
+        retriedWithoutResponseFormat = true;
+        useResponseFormat = false;
+        out = await requestJsonPayload({
+          runtime,
+          messages,
+          temperature: Number(options.temperature ?? 0.1),
+          timeoutCode: options.timeoutCode || 'llm_json_timeout',
+          signal: options.signal,
+          fetchImpl: options.fetchImpl,
+          extraBody: options.extraBody,
+          useResponseFormat: false,
+          endpointPreference: options.endpointPreference
+        });
+      } else {
+        throw err;
+      }
+    }
     lastContent = out.content;
     lastReason = out.finishReason;
     const parsed = extractJson(out.content);
@@ -284,6 +421,7 @@ async function runPagedText(options: any = {}) {
       timeoutCode: options.timeoutCode || 'llm_text_timeout',
       signal: options.signal,
       fetchImpl: options.fetchImpl,
+      endpointPreference: options.endpointPreference,
       body: buildChatBody({
         runtime,
         messages,
@@ -292,7 +430,7 @@ async function runPagedText(options: any = {}) {
       })
     });
     if (!result.resp.ok) {
-      const detail = await result.resp.text();
+      const detail = result.text != null ? String(result.text || '') : await result.resp.text();
       throw new Error(`llm_text_request_failed:${result.resp.status}:${detail.slice(0, 256)}`);
     }
     const payload = await result.resp.json();
@@ -334,6 +472,7 @@ async function runPagedJson(options: any = {}) {
       maxContinuations: Number(options.maxContinuations ?? 1),
       signal: options.signal,
       fetchImpl: options.fetchImpl,
+      endpointPreference: options.endpointPreference,
       extraBody: options.extraBody
     });
     pages.push(parsed);

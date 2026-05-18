@@ -709,11 +709,6 @@ select:focus {
   gap: 14px;
 }
 
-.admin-show-advanced-field {
-  min-width: 240px;
-  align-self: start;
-}
-
 .admin-shell .field.checkbox-field {
   padding: 12px 14px;
   border: 1px solid rgba(95, 99, 104, 0.12);
@@ -4041,9 +4036,9 @@ select:focus {
   overflow: auto;
 }
 
-.wiki-source-links-panel {
+.wiki-context-panel {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
   padding: 12px;
   border: 1px solid #e2e7ec;
@@ -4051,11 +4046,11 @@ select:focus {
   background: #fbfcfd;
 }
 
-.wiki-source-links-panel summary {
+.wiki-context-panel summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   min-width: 0;
   color: var(--text-soft);
   font-size: 11px;
@@ -4065,40 +4060,47 @@ select:focus {
   cursor: pointer;
 }
 
-.wiki-source-links-list {
-  display: grid;
-  gap: 8px;
-  margin-top: 10px;
+.wiki-context-summary {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
 }
 
-.wiki-doc-inspector {
+.wiki-context-grid {
   display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+  min-width: 0;
+}
+
+.wiki-context-section {
+  display: grid;
+  align-content: start;
   gap: 10px;
   min-width: 0;
-  padding: 0;
-  border: 0;
+  padding-top: 10px;
+  border-top: 1px solid #e7ebef;
   background: transparent;
 }
 
-.wiki-inspector-panel-body {
-  margin-top: 10px;
-}
-
-.wiki-inspector-section {
-  display: grid;
-  gap: 10px;
-}
-
-.wiki-inspector-head {
+.wiki-context-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-width: 0;
   color: var(--text-soft);
   font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+.wiki-context-section-body {
+  min-width: 0;
 }
 
 .wiki-inspector-list {
@@ -7270,6 +7272,67 @@ select:focus {
   justify-content: flex-end;
 }
 
+.knowledge-analysis-run-panel {
+  display: grid;
+  gap: 12px;
+  border-radius: 8px;
+  border-color: rgba(15, 118, 110, 0.16);
+  background: #ffffff;
+}
+
+.knowledge-analysis-actions {
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.knowledge-analysis-actions button {
+  white-space: nowrap;
+}
+
+.knowledge-analysis-status {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--text);
+}
+
+.knowledge-analysis-status.good {
+  border-color: rgba(16, 163, 127, 0.22);
+  background: var(--accent-soft);
+}
+
+.knowledge-analysis-status.warning {
+  border-color: rgba(154, 103, 0, 0.2);
+  background: var(--warning-soft);
+}
+
+.knowledge-analysis-status.danger {
+  border-color: rgba(197, 68, 68, 0.22);
+  background: var(--danger-soft);
+}
+
+.knowledge-analysis-status.muted {
+  color: var(--text-soft);
+}
+
+.knowledge-analysis-status-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.knowledge-analysis-result-actions {
+  justify-content: flex-start;
+  margin-top: 2px;
+}
+
 .knowledge-record.has-actions {
   grid-template-columns: 1fr;
 }
@@ -7547,7 +7610,7 @@ select:focus {
 
 .admin-subnav {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
   gap: 8px;
 }
 
@@ -7601,8 +7664,7 @@ select:focus {
   grid-column: 1;
 }
 
-.admin-token-card,
-.admin-analysis-card {
+.admin-token-card {
   grid-column: 2;
 }
 
@@ -7610,9 +7672,7 @@ select:focus {
   grid-column: 1 / -1;
 }
 
-.admin-subpage[data-admin-section-panel='analysis'] .admin-analysis-card,
 .admin-subpage[data-admin-section-panel='wiki-system'] .admin-section-panel,
-.admin-subpage[data-admin-section-panel='diagnostics'] .admin-section-panel,
 .admin-subpage[data-admin-section-panel='history'] .admin-section-panel {
   grid-column: 1 / -1;
 }
@@ -7725,15 +7785,6 @@ select:focus {
   letter-spacing: 0;
 }
 
-.admin-diagnostics-panel {
-  gap: 12px;
-}
-
-.admin-diagnostics-actions {
-  align-items: center;
-  justify-content: flex-end;
-}
-
 .admin-diagnostic-block {
   display: grid;
   gap: 10px;
@@ -7755,8 +7806,7 @@ select:focus {
   text-transform: uppercase;
 }
 
-.admin-diagnostic-block pre,
-.admin-diagnostics-panel details pre {
+.admin-diagnostic-block pre {
   max-height: 260px;
   overflow: auto;
 }
@@ -7803,6 +7853,11 @@ select:focus {
 .history-thread-card {
   display: grid;
   gap: 4px;
+  width: 100%;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
 }
 
 .history-thread-card.active {
@@ -7826,6 +7881,75 @@ select:focus {
 .history-message-card {
   display: grid;
   gap: 10px;
+}
+
+.history-turn-list {
+  gap: 12px;
+}
+
+.history-turn-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.history-turn-head,
+.history-turn-message-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.history-turn-head {
+  color: var(--text-soft);
+  font-size: 12px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.history-turn-message {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.history-turn-message.user {
+  border-left: 3px solid #4f6bed;
+}
+
+.history-turn-message.assistant {
+  border-left: 3px solid #2b7f6f;
+  background: #fbfdfc;
+}
+
+.history-turn-message.muted {
+  opacity: 0.72;
+}
+
+.history-turn-message-head span {
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.history-turn-message .history-message-text {
+  max-height: 420px;
+  font-size: 13px;
+}
+
+.history-extra-message-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
 }
 
 .history-message-card.assistant {
@@ -7979,10 +8103,6 @@ select:focus {
   align-items: center;
 }
 
-.admin-show-advanced-field {
-  min-width: 180px;
-}
-
 .admin-hero-meta {
   font-size: 12px;
   letter-spacing: 0;
@@ -8006,8 +8126,7 @@ select:focus {
 
   .admin-connection-card,
   .admin-rag-card,
-  .admin-token-card,
-  .admin-analysis-card {
+  .admin-token-card {
     grid-column: auto;
   }
 
@@ -8048,7 +8167,6 @@ select:focus {
   .admin-command-side,
   .admin-command-side .toolbar,
   .admin-panel-head,
-  .admin-diagnostics-actions,
   .admin-advanced-control-panel .admin-panel-head {
     display: grid;
     grid-template-columns: 1fr;

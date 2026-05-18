@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('appApi', {
   selectDirectory: (payload) => ipcRenderer.invoke('app:select-directory', payload),
   getRuntimeConfig: () => ipcRenderer.invoke('config:get'),
   saveRuntimeConfig: (payload) => ipcRenderer.invoke('config:save', payload),
+  prepareRagChat: (payload) => ipcRenderer.invoke('provider:prepare-rag-chat', payload),
   testChat: (payload) => ipcRenderer.invoke('provider:test-chat', payload),
   listProviderModels: (payload) => ipcRenderer.invoke('provider:list-models', payload),
   listHistory: (params) => ipcRenderer.invoke('history:list', params),

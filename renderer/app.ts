@@ -12,11 +12,9 @@ const MENU = [
 const ADMIN_SECTIONS = Object.freeze([
   { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
   { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
-  { key: 'analysis', label: '지식 정리', detail: '분석 실행 정책' },
-  { key: 'history', label: 'History', detail: '대화 저장소 검토' },
-  { key: 'diagnostics', label: '진단', detail: '작업과 상태' },
+  { key: 'history', label: 'History', detail: '질의와 응답 검토' },
   { key: 'wiki-system', label: 'Wiki System', detail: 'Schema와 log' },
-  { key: 'advanced', label: '고급', detail: '세부 튜닝과 로그' }
+  { key: 'advanced', label: '고급', detail: '세부 튜닝' }
 ]);
 
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
@@ -50,6 +48,8 @@ const CHAT_HISTORY_COMPACTION = Object.freeze({
   fullPerMessageChars: 160
 });
 
+const HISTORY_RECENT_LIMIT = 600;
+const HISTORY_ACTIVE_THREAD_LIMIT = 2000;
 const WORKSPACE_CHAT_MAX_TOKENS = 8192;
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE = Object.freeze({ role: 'system', content: '' });
@@ -118,9 +118,9 @@ const state = {
   tokenMeta: null,
   chatInitialized: false,
   historyInitialized: false,
-  adminShowAdvanced: false,
   adminSection: 'runtime',
   adminTokenVisible: false,
+  historyReviewThreadId: '',
   threadQuery: '',
   jobFilter: 'all',
   workspaceMode: 'chat',
@@ -516,7 +516,17 @@ function historyRoleLabel(role) {
   return value || 'Message';
 }
 
-function historyMessageContentHtml(message) {
+function historyContentText(message) {
+  return String(message?.content || '').trim();
+}
+
+function historyContentPreview(message, maxChars = 160) {
+  const text = historyContentText(message).replace(/\s+/g, ' ').trim();
+  if (!text) return '(empty)';
+  return text.length > maxChars ? `${text.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...` : text;
+}
+
+function historyMessageContentHtml(message, options = {}) {
   const content = String(message?.content || '');
   const parsed = parseStructuredText(content);
   if (parsed.ok) {
@@ -530,7 +540,8 @@ function historyMessageContentHtml(message) {
       </div>
     `;
   }
-  const preview = content.length > 1200 ? `${content.slice(0, 1197).trimEnd()}...` : content;
+  const maxChars = Number.isFinite(Number(options.maxChars)) ? Number(options.maxChars) : 6000;
+  const preview = content.length > maxChars ? `${content.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...` : content;
   return `<p class="history-message-text">${esc(preview || '(empty)')}</p>`;
 }
 
@@ -571,19 +582,102 @@ function historyMessageReviewHtml(message) {
   `;
 }
 
+function resolveHistoryReviewThreadId(groups, preferredThreadId = '', fallbackThreadId = '') {
+  const rows = Array.isArray(groups) ? groups : [];
+  const preferredId = String(preferredThreadId || '').trim();
+  if (preferredId && rows.some((row) => row.threadId === preferredId)) return preferredId;
+  const fallbackId = String(fallbackThreadId || '').trim();
+  if (fallbackId && rows.some((row) => row.threadId === fallbackId)) return fallbackId;
+  return rows[0]?.threadId || fallbackId || preferredId || 'default';
+}
+
+function buildHistoryReviewTurns(messages) {
+  const turns = [];
+  let current = null;
+  for (const message of Array.isArray(messages) ? messages : []) {
+    const role = String(message?.role || '');
+    if (role === 'user') {
+      current = { user: message, assistant: null, extras: [] };
+      turns.push(current);
+    } else if (role === 'assistant') {
+      if (!current || current.assistant) {
+        current = { user: null, assistant: message, extras: [] };
+        turns.push(current);
+      } else {
+        current.assistant = message;
+      }
+    } else if (current) {
+      current.extras.push(message);
+    } else {
+      current = { user: null, assistant: null, extras: [message] };
+      turns.push(current);
+    }
+  }
+  return turns.filter((turn) => turn.user || turn.assistant || turn.extras.length);
+}
+
+function historyTurnMessageHtml(message, label, role) {
+  if (!message) {
+    return `
+      <section class="history-turn-message ${escAttr(role)} muted">
+        <div class="history-turn-message-head">
+          <strong>${esc(label)}</strong>
+        </div>
+        <p class="history-message-text">(empty)</p>
+      </section>
+    `;
+  }
+  return `
+    <section class="history-turn-message ${escAttr(role)}">
+      <div class="history-turn-message-head">
+        <strong>${esc(label)}</strong>
+        <span>${esc(formatTime(message.created_at))}</span>
+      </div>
+      ${historyMessageContentHtml(message, { maxChars: 12000 })}
+      ${historyMetadataHtml(message)}
+    </section>
+  `;
+}
+
+function historyTurnReviewHtml(turn, index) {
+  const extras = Array.isArray(turn?.extras) ? turn.extras : [];
+  const extraMessages = extras.length
+    ? `<details class="details-block history-message-details">
+        <summary>기타 메시지 ${esc(formatNumber(extras.length))}개</summary>
+        <div class="history-extra-message-list">
+          ${extras.map(historyMessageReviewHtml).join('')}
+        </div>
+      </details>`
+    : '';
+  return `
+    <article class="history-turn-card">
+      <div class="history-turn-head">
+        <strong>Turn ${esc(formatNumber(index + 1))}</strong>
+        <span>${esc(formatTime(turn?.user?.created_at || turn?.assistant?.created_at || 0))}</span>
+      </div>
+      ${historyTurnMessageHtml(turn?.user, '사용자 질의', 'user')}
+      ${historyTurnMessageHtml(turn?.assistant, 'LLM 응답', 'assistant')}
+      ${extraMessages}
+    </article>
+  `;
+}
+
 function renderAdminHistoryReview(messages, groups, meta) {
   const host = document.getElementById('historyReview');
   if (!host) return;
   const rows = Array.isArray(messages) ? messages : [];
   const threadRows = Array.isArray(groups) ? groups : [];
-  const activeThread = threadRows.find((row) => row.threadId === state.threadId);
-  const visibleMessages = rows.slice(0, 80);
+  const selectedThreadId = resolveHistoryReviewThreadId(threadRows, state.historyReviewThreadId, state.threadId);
+  state.historyReviewThreadId = selectedThreadId;
+  const selectedThread = threadRows.find((row) => row.threadId === selectedThreadId) || null;
+  const selectedMessages = selectedThread ? selectedThread.messages || [] : [];
+  const turns = buildHistoryReviewTurns(selectedMessages);
   host.innerHTML = `
     <div class="model-meta-grid admin-history-summary">
-      ${adminMiniStatHtml('Threads', formatNumber(threadRows.length), activeThread ? threadDisplayTitle(activeThread) : 'active 없음', '')}
-      ${adminMiniStatHtml('Messages', formatNumber(rows.length), rows.length > visibleMessages.length ? `최근 ${formatNumber(visibleMessages.length)}개 표시` : '전체 표시', '')}
+      ${adminMiniStatHtml('Threads', formatNumber(threadRows.length), selectedThread ? threadDisplayTitle(selectedThread) : '선택 없음', '')}
+      ${adminMiniStatHtml('Loaded Messages', formatNumber(rows.length), '최근 + 선택 thread', '')}
+      ${adminMiniStatHtml('Selected Turns', formatNumber(turns.length), `${formatNumber(selectedMessages.length)}개 메시지`, '')}
       ${adminMiniStatHtml('Store', meta?.mode || '-', meta?.path || 'path 없음', '')}
-      ${adminMiniStatHtml('Active', state.threadId || '-', formatNumber(activeThread?.messages?.length || 0), '')}
     </div>
     <div class="admin-history-layout">
       <section class="admin-history-column">
@@ -593,27 +687,26 @@ function renderAdminHistoryReview(messages, groups, meta) {
         </div>
         <div class="history-thread-list">
           ${threadRows.slice(0, 24).map((row) => `
-            <article class="history-thread-card ${row.threadId === state.threadId ? 'active' : ''}">
+            <button type="button" class="history-thread-card ${row.threadId === selectedThreadId ? 'active' : ''}" data-history-thread-id="${escAttr(row.threadId)}">
               <strong>${esc(threadDisplayTitle(row))}</strong>
-              <span>${esc(row.threadId)} · ${esc(formatNumber(row.messages?.length || 0))} messages</span>
-              <span>${esc(formatTime(row.updatedAt))}</span>
-            </article>
+              <span>${esc(historyContentPreview([...(row.messages || [])].reverse().find((msg) => ['user', 'assistant'].includes(String(msg?.role || ''))) || {}, 140))}</span>
+              <span>${esc(row.threadId)} · ${esc(formatNumber(row.messages?.length || 0))} messages · ${esc(formatTime(row.updatedAt))}</span>
+            </button>
           `).join('') || '<p class="empty-note">저장된 thread가 없습니다.</p>'}
         </div>
       </section>
       <section class="admin-history-column wide">
         <div class="admin-subhead">
-          <span>Recent Messages</span>
-          <span class="pill subtle">${esc(formatNumber(visibleMessages.length))}</span>
+          <span>${esc(selectedThread ? threadDisplayTitle(selectedThread) : 'Conversation')}</span>
+          <span class="pill subtle">${esc(formatNumber(turns.length))} turns</span>
         </div>
-        <div class="history-message-list">
-          ${visibleMessages.map(historyMessageReviewHtml).join('') || '<p class="empty-note">저장된 메시지가 없습니다.</p>'}
+        <div class="history-message-list history-turn-list">
+          ${turns.map(historyTurnReviewHtml).join('') || '<p class="empty-note">검토할 사용자 질의와 LLM 응답이 없습니다.</p>'}
         </div>
       </section>
     </div>
   `;
 }
-
 function setValue(id, value) {
   const el = document.getElementById(id);
   if (!el) return;
@@ -1784,7 +1877,10 @@ function normalizePayloadMessage(message) {
 }
 
 function currentThreadPayloadMessages() {
-  return (Array.isArray(state.messages) ? state.messages : [])
+  return [
+    ...(Array.isArray(state.messages) ? state.messages : []),
+    ...visiblePendingMessages()
+  ]
     .map(normalizePayloadMessage)
     .filter(Boolean);
 }
@@ -3266,19 +3362,9 @@ function renderAdminUi() {
     panel.classList.toggle('hidden', !active);
   });
 
-  const showAdvancedToggle = document.getElementById('adminShowAdvanced');
-  if (showAdvancedToggle) {
-    showAdvancedToggle.checked = Boolean(state.adminShowAdvanced);
-  }
-
   const advancedZone = document.getElementById('adminAdvancedSections');
   if (advancedZone) {
-    advancedZone.classList.toggle('hidden', !state.adminShowAdvanced);
-  }
-
-  const advancedSummary = document.getElementById('adminAdvancedSummary');
-  if (advancedSummary) {
-    advancedSummary.textContent = state.adminShowAdvanced ? '표시 중' : '숨김';
+    advancedZone.classList.remove('hidden');
   }
 
   const tokenInput = document.getElementById('upstreamToken');
@@ -3821,33 +3907,6 @@ function adminVectorSettingsHtml() {
   `;
 }
 
-function adminAnalysisSettingsHtml() {
-  return `
-        <section class="panel admin-section-panel admin-analysis-card">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">ANALYSIS</p>
-              <h2>지식 정리</h2>
-            </div>
-          </div>
-          <div class="field-grid two">
-            <label class="field checkbox-field">
-              <span>분석 기능 활성화</span>
-              <input id="adminAgenticAnalysisEnabled" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>실행 모드</span>
-              <select id="adminAgenticAnalysisMode">
-                <option value="off">off</option>
-                <option value="manual_only">manual_only</option>
-                <option value="auto">auto</option>
-              </select>
-            </label>
-          </div>
-        </section>
-  `;
-}
-
 function adminHistoryReviewHtml() {
   return `
       <section class="panel admin-section-panel admin-history-panel">
@@ -3866,59 +3925,6 @@ function adminHistoryReviewHtml() {
   `;
 }
 
-function adminDiagnosticsHtml() {
-  return `
-      <section class="panel admin-section-panel admin-diagnostics-panel">
-        <div class="panel-head">
-          <div>
-            <p class="eyebrow">DIAGNOSTICS</p>
-            <h2>작업과 진단</h2>
-          </div>
-          <div class="toolbar wrap admin-diagnostics-actions">
-            <button type="button" id="refreshJobs" class="secondary">새로고침</button>
-            <label class="field inline-field compact-field">
-              <span>보기</span>
-              <select id="jobFilter">
-                <option value="all">전체</option>
-                <option value="active">진행 중</option>
-                <option value="failed">실패</option>
-                <option value="completed">완료</option>
-              </select>
-            </label>
-            <label class="field inline-field">
-              <span>취소 Job ID</span>
-              <input id="cancelJobId" placeholder="job-uuid" />
-            </label>
-            <button type="button" id="cancelJob" class="danger">취소</button>
-          </div>
-        </div>
-        <div class="summary-grid compact-summary" id="opsSummary"></div>
-        <div class="admin-diagnostic-block">
-          <div class="admin-subhead">
-            <span>Jobs</span>
-            <span id="jobCountPill" class="pill subtle">0건</span>
-          </div>
-          <div id="jobsList" class="jobs-list"></div>
-        </div>
-
-        <section class="admin-diagnostic-block">
-          <div class="admin-subhead">
-            <span>Status</span>
-            <button type="button" id="refreshStatus" class="secondary slim-btn">갱신</button>
-          </div>
-          <pre id="opsStatusSummary">로딩 중...</pre>
-        </section>
-        <details class="details-block">
-          <summary>Raw diagnostics</summary>
-          <div class="split-grid raw-grid">
-            <pre id="jobsRaw"></pre>
-            <pre id="opsRawConfig"></pre>
-          </div>
-        </details>
-      </section>
-  `;
-}
-
 function adminAdvancedSettingsHtml() {
   return `
       <section class="panel admin-section-panel admin-advanced-control-panel">
@@ -3927,90 +3933,31 @@ function adminAdvancedSettingsHtml() {
             <p class="eyebrow">ADVANCED</p>
             <h2>고급 설정</h2>
           </div>
-          <label class="field checkbox-field admin-show-advanced-field">
-            <span>표시</span>
-            <input id="adminShowAdvanced" type="checkbox" />
-          </label>
         </div>
-        <span id="adminAdvancedSummary" class="admin-hero-meta">숨김</span>
+        <p class="panel-copy">검색 조립, 연결 제한, 로그 보관처럼 자주 바꾸지 않는 값을 한 화면에서 바로 조정합니다.</p>
       </section>
 
-      <div id="adminAdvancedSections" class="admin-advanced-zone hidden">
-        <section class="panel admin-advanced-panel" data-admin-advanced-block="retrieval">
-          <div class="admin-panel-head">
-            <div>
-              <p class="eyebrow">ADVANCED</p>
-              <h2>Retrieval 세부 튜닝</h2>
-            </div>
-          </div>
-          <div class="field-grid two">
-            <label class="field">
-              <span>최종 Context Chunk 수</span>
-              <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
-            </label>
-            <label class="field checkbox-field">
-              <span>Reverse Packing</span>
-              <input id="adminReversePacking" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>Source Diversity Cap</span>
-              <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
-            </label>
-          </div>
-        </section>
-
+      <div id="adminAdvancedSections" class="admin-advanced-zone">
         <div class="admin-advanced-grid">
-          <section class="panel admin-advanced-panel" data-admin-advanced-block="analysis">
+          <section class="panel admin-advanced-panel" data-admin-advanced-block="retrieval">
             <div class="admin-panel-head">
               <div>
-                <p class="eyebrow">ANALYSIS</p>
-                <h2>지식 정리 세부 옵션</h2>
+                <p class="eyebrow">RETRIEVAL</p>
+                <h2>검색 조립</h2>
               </div>
             </div>
             <div class="field-grid two">
               <label class="field">
-                <span>분석 모델</span>
-                <input id="adminAgenticAnalysisModel" type="text" value="" placeholder="비우면 upstream 기본 모델 사용" />
-              </label>
-              <label class="field">
-                <span>최대 Step</span>
-                <input id="adminAgenticAnalysisMaxSteps" type="number" min="1" value="6" />
-              </label>
-              <label class="field">
-                <span>최대 Source 수</span>
-                <input id="adminAgenticAnalysisMaxSources" type="number" min="1" value="40" />
-              </label>
-              <label class="field">
-                <span>병렬 Read 수</span>
-                <input id="adminAgenticAnalysisParallelReads" type="number" min="1" value="4" />
-              </label>
-              <label class="field">
-                <span>최대 Follow-up 수</span>
-                <input id="adminAgenticAnalysisMaxFollowups" type="number" min="0" value="2" />
-              </label>
-              <label class="field">
-                <span>Writeback Mode</span>
-                <select id="adminAgenticAnalysisWritebackMode">
-                  <option value="metadata">metadata</option>
-                  <option value="derived_doc">derived_doc</option>
-                  <option value="both">both</option>
-                </select>
+                <span>최종 Context Chunk 수</span>
+                <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
               </label>
               <label class="field checkbox-field">
-                <span>전역 요약 생성</span>
-                <input id="adminAgenticAnalysisEnableGlobalSummary" type="checkbox" />
+                <span>Reverse Packing</span>
+                <input id="adminReversePacking" type="checkbox" />
               </label>
-              <label class="field checkbox-field">
-                <span>중복 탐지</span>
-                <input id="adminAgenticAnalysisEnableDedup" type="checkbox" />
-              </label>
-              <label class="field checkbox-field">
-                <span>엔티티 추출</span>
-                <input id="adminAgenticAnalysisEnableEntities" type="checkbox" />
-              </label>
-              <label class="field checkbox-field">
-                <span>주제 추출</span>
-                <input id="adminAgenticAnalysisEnableTopics" type="checkbox" />
+              <label class="field">
+                <span>Source Diversity Cap</span>
+                <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
               </label>
             </div>
           </section>
@@ -4019,7 +3966,7 @@ function adminAdvancedSettingsHtml() {
             <div class="admin-panel-head">
               <div>
                 <p class="eyebrow">NETWORK</p>
-                <h2>연결/로그 세부 옵션</h2>
+                <h2>연결과 로그</h2>
               </div>
             </div>
             <div class="field-grid two">
@@ -4267,16 +4214,8 @@ function renderViews() {
             ${adminVectorSettingsHtml()}
           </div>
         </section>
-        <section class="admin-subpage" data-admin-section-panel="analysis">
-          <div class="admin-config-grid">
-            ${adminAnalysisSettingsHtml()}
-          </div>
-        </section>
         <section class="admin-subpage" data-admin-section-panel="history">
           ${adminHistoryReviewHtml()}
-        </section>
-        <section class="admin-subpage" data-admin-section-panel="diagnostics">
-          ${adminDiagnosticsHtml()}
         </section>
         <section class="admin-subpage" data-admin-section-panel="wiki-system">
           <div id="adminWikiSystemPanel"></div>
@@ -4341,6 +4280,42 @@ function getThreadGroups(messages, threadRows = []) {
 
   groups.sort((a, b) => b.updatedAt - a.updatedAt);
   return groups;
+}
+
+function historyMessageKey(message) {
+  const messageId = String(message?.message_id || '').trim();
+  if (messageId) return `id:${messageId}`;
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : {};
+  const clientRequestId = String(metadata.client_request_id || metadata.clientRequestId || '').trim();
+  if (clientRequestId) {
+    return [
+      'client',
+      String(message?.thread_id || 'default'),
+      String(message?.role || ''),
+      clientRequestId
+    ].join(':');
+  }
+  return [
+    'fallback',
+    String(message?.thread_id || 'default'),
+    String(message?.role || ''),
+    String(message?.created_at || ''),
+    String(message?.content || '').slice(0, 80)
+  ].join(':');
+}
+
+function mergeHistoryMessages(...lists) {
+  const merged = new Map();
+  for (const list of lists) {
+    for (const message of Array.isArray(list) ? list : []) {
+      const key = historyMessageKey(message);
+      const existing = merged.get(key);
+      merged.set(key, existing ? { ...existing, ...message } : message);
+    }
+  }
+  return Array.from(merged.values());
 }
 
 function resolveActiveThreadId(groups, preferredThreadId = '') {
@@ -4837,8 +4812,6 @@ function renderAdminOverview() {
   const ragEnabledField = document.getElementById('adminRagEnabledDefault');
   const docTopKField = document.getElementById('adminDocTopKDefault');
   const totalCharsField = document.getElementById('adminContextMaxCharsTotal');
-  const logLevelField = document.getElementById('adminLogLevel');
-  const analysisModeField = document.getElementById('adminAgenticAnalysisMode');
   const rerankEnabledField = document.getElementById('adminWikiRerankEnabled');
   const baseUrl = baseUrlField ? String(baseUrlField.value || '').trim() : String(cfg.upstream?.baseUrl || upstream.appliedBaseUrl || '').trim();
   const upstreamReady = Boolean(baseUrl);
@@ -4853,8 +4826,6 @@ function renderAdminOverview() {
   const ragEnabled = ragEnabledField ? Boolean(ragEnabledField.checked) : (cfg.rag?.enabledDefault ?? true);
   const docTopK = previewPositiveInt(docTopKField?.value, cfg.rag?.docTopKDefault || 20);
   const totalChars = previewPositiveInt(totalCharsField?.value, cfg.rag?.contextMaxCharsTotal || 64000, 4000);
-  const logLevel = String(logLevelField?.value || cfg.logging?.level || '-').trim() || '-';
-  const analysisMode = String(analysisModeField?.value || cfg.rag?.agenticAnalysisMode || 'manual_only').trim() || 'manual_only';
   const timeoutMs = previewPositiveInt(document.getElementById('adminUpstreamTimeoutMs')?.value, cfg.provider?.upstreamTimeoutMs || 60000);
   const rerankEnabled = rerankEnabledField ? Boolean(rerankEnabledField.checked) : cfg.wiki?.rerankEnabled === true;
 
@@ -4893,13 +4864,6 @@ function renderAdminOverview() {
       state.status?.wikiVectorSupport?.reason || state.status?.wikiVectorSupport?.embeddingProvider || 'disabled',
       state.status?.wikiVectorSupport?.embeddingEnabled ? 'good' : '',
       rerankEnabled ? 'rerank on' : (state.status?.wikiVectorSupport?.lanceOk ? 'lancedb ready' : 'lancedb check')
-    ),
-    adminOverviewCardHtml(
-      'KB Analysis',
-      analysisMode,
-      cfg.rag?.agenticAnalysisEnabled === false ? 'disabled' : `log ${logLevel}`,
-      cfg.rag?.agenticAnalysisEnabled === false || analysisMode === 'off' ? 'warning' : 'good',
-      cfg.rag?.agenticAnalysisEnabled === false || analysisMode === 'off' ? 'paused' : 'active'
     )
   ].join('');
   renderAdminVectorStatus();
@@ -6406,48 +6370,34 @@ function renderWikiSourceReadHeader(doc) {
   `;
 }
 
-function renderWikiSourceLinksPanel(doc) {
-  const sourceLinks = wikiDocSourceLinks(doc);
-  return `
-    <details class="wiki-source-links-panel" open>
-      <summary>
-        <span>Source Links</span>
-        <span class="pill subtle">${esc(String(sourceLinks.length))}</span>
-      </summary>
-      ${
-        sourceLinks.length
-          ? `<div class="wiki-source-links-list">${sourceLinks.map((link) => `
-              <button type="button" class="wiki-inspector-link" data-wiki-open-source="${escAttr(link.raw_path)}">
-                <strong>${esc(link.title || link.raw_path)}</strong>
-                <span>${esc([link.raw_path, link.raw_revision ? `rev ${link.raw_revision}` : ''].filter(Boolean).join(' · '))}</span>
-              </button>
-            `).join('')}</div>`
-          : '<p class="empty-note compact">연결된 Source 없음</p>'
-      }
-    </details>
-  `;
-}
-
-function renderWikiInspectorPanel(title, count, bodyHtml, options = {}) {
-  const openAttr = options.open ? ' open' : '';
+function renderWikiDocContextSection(title, count, bodyHtml) {
   const countText = count == null ? '' : String(count);
   return `
-    <details class="wiki-source-links-panel wiki-inspector-panel"${openAttr}>
-      <summary>
+    <section class="wiki-context-section">
+      <div class="wiki-context-section-head">
         <span>${esc(title)}</span>
         ${countText ? `<span class="pill subtle">${esc(countText)}</span>` : ''}
-      </summary>
-      <div class="wiki-inspector-panel-body">
+      </div>
+      <div class="wiki-context-section-body">
         ${bodyHtml}
       </div>
-    </details>
+    </section>
   `;
 }
 
-function renderWikiDocInspector(doc) {
+function renderWikiDocContextPanel(doc) {
+  const sourceLinks = wikiDocSourceLinks(doc);
   const outlinks = wikiDocOutlinks(doc);
   const backlinks = wikiDocBacklinks(doc);
   const tags = Array.isArray(doc?.tags) ? doc.tags.filter(Boolean) : [];
+  const sourceLinksHtml = sourceLinks.length
+    ? `<div class="wiki-inspector-list">${sourceLinks.map((link) => `
+        <button type="button" class="wiki-inspector-link" data-wiki-open-source="${escAttr(link.raw_path)}">
+          <strong>${esc(link.title || link.raw_path)}</strong>
+          <span>${esc([link.raw_path, link.raw_revision ? `rev ${link.raw_revision}` : ''].filter(Boolean).join(' / '))}</span>
+        </button>
+      `).join('')}</div>`
+    : '<p class="empty-note compact">No source links</p>';
   const backlinksHtml = backlinks.length
     ? `<div class="wiki-inspector-list">${backlinks.map((row) => `
         <button type="button" class="wiki-inspector-link" data-wiki-select-doc="${escAttr(row.path)}">
@@ -6455,7 +6405,7 @@ function renderWikiDocInspector(doc) {
           <span>${esc(row.path)}</span>
         </button>
       `).join('')}</div>`
-    : '<p class="empty-note compact">Backlink 없음</p>';
+    : '<p class="empty-note compact">No backlinks</p>';
   const outlinksHtml = outlinks.length
     ? `<div class="wiki-inspector-list">${outlinks.map((link) => `
         <button type="button" class="wiki-inspector-link" data-wiki-select-doc="${escAttr(link.target)}">
@@ -6463,7 +6413,7 @@ function renderWikiDocInspector(doc) {
           <span>${esc(link.target)}</span>
         </button>
       `).join('')}</div>`
-    : '<p class="empty-note compact">Outlink 없음</p>';
+    : '<p class="empty-note compact">No outlinks</p>';
   const tagsHtml = `
     <div class="toolbar wrap wiki-inspector-tags">
       ${renderWikiInlineTags(doc.tags, { clickable: true })}
@@ -6478,13 +6428,26 @@ function renderWikiDocInspector(doc) {
       <dt>Updated</dt><dd>${esc(safeDateLabel(doc.updated_at))}</dd>
     </dl>
   `;
+  const summaryPills = [
+    ['Sources', sourceLinks.length],
+    ['Backlinks', backlinks.length],
+    ['Outlinks', outlinks.length],
+    ['Tags', tags.length]
+  ].map(([label, count]) => `<span class="pill subtle">${esc(`${label} ${count}`)}</span>`).join('');
   return `
-    <section class="wiki-doc-inspector" aria-label="Wiki inspector">
-      ${renderWikiInspectorPanel('Backlinks', backlinks.length, backlinksHtml)}
-      ${renderWikiInspectorPanel('Outlinks', outlinks.length, outlinksHtml)}
-      ${renderWikiInspectorPanel('Tags', tags.length, tagsHtml)}
-      ${renderWikiInspectorPanel('Page Meta', null, metaHtml)}
-    </section>
+    <details class="wiki-context-panel">
+      <summary>
+        <span>Wiki Context</span>
+        <span class="wiki-context-summary">${summaryPills}</span>
+      </summary>
+      <div class="wiki-context-grid">
+        ${renderWikiDocContextSection('Source Links', sourceLinks.length, sourceLinksHtml)}
+        ${renderWikiDocContextSection('Backlinks', backlinks.length, backlinksHtml)}
+        ${renderWikiDocContextSection('Outlinks', outlinks.length, outlinksHtml)}
+        ${renderWikiDocContextSection('Tags', tags.length, tagsHtml)}
+        ${renderWikiDocContextSection('Page Meta', null, metaHtml)}
+      </div>
+    </details>
   `;
 }
 
@@ -6531,8 +6494,7 @@ function renderWikiReadDetail(doc) {
             </div>
             <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
           </section>
-          ${renderWikiSourceLinksPanel(doc)}
-          ${renderWikiDocInspector(doc)}
+          ${renderWikiDocContextPanel(doc)}
         </main>
       </div>
     </article>
@@ -6910,6 +6872,154 @@ function renderWikiImportPanel() {
   `;
 }
 
+function knowledgeAnalysisSourceLayerForTab(tab = state.knowledgeTab) {
+  return String(tab || '') === 'wiki' ? 'wiki' : 'raw';
+}
+
+function knowledgeAnalysisTabForLayer(layer = 'raw') {
+  return String(layer || '') === 'wiki' ? 'wiki' : 'raw';
+}
+
+function knowledgeAnalysisLayerLabel(layer = 'raw') {
+  return String(layer || '') === 'wiki' ? 'Wiki' : 'Raw';
+}
+
+function knowledgeAnalysisSourceUri(doc) {
+  const pathValue = String(doc?.path || '').trim();
+  return pathValue ? `wiki:${pathValue}` : '';
+}
+
+function isKnowledgeAnalysisEligibleDoc(doc, layer = '') {
+  if (!doc || String(doc.status || 'active') !== 'active') return false;
+  const layerValue = String(layer || doc.layer || '').trim();
+  const body = String(doc.body_markdown || doc.bodyMarkdown || doc.body_text || '').trim();
+  if (!body) return false;
+  if (layerValue === 'raw') return doc.layer === 'raw';
+  if (layerValue === 'wiki') {
+    return doc.layer === 'wiki' && !isGeneratedWikiPath(doc.path) && !isAdminWikiSystemPath(doc.path);
+  }
+  return false;
+}
+
+function knowledgeAnalysisVisibleRows(layer = knowledgeAnalysisSourceLayerForTab()) {
+  const layerValue = String(layer || 'raw');
+  return layerValue === 'wiki' ? filteredWikiPages() : filteredWikiRawDocs();
+}
+
+function knowledgeAnalysisEligibleRows(layer = knowledgeAnalysisSourceLayerForTab(), rows = null) {
+  const layerValue = String(layer || 'raw');
+  const sourceRows = Array.isArray(rows) ? rows : wikiDocs().filter((row) => row.layer === layerValue);
+  return sourceRows.filter((row) => isKnowledgeAnalysisEligibleDoc(row, layerValue));
+}
+
+function knowledgeAnalysisJobsForLayer(layer = 'raw') {
+  const layerValue = String(layer || 'raw');
+  return analysisJobs().filter((job) => String(job?.payload?.sourceLayer || 'raw') === layerValue);
+}
+
+function currentKnowledgeAnalysisJobForLayer(layer = knowledgeAnalysisSourceLayerForTab()) {
+  const active = activeAnalysisJob();
+  if (active) return active;
+  return knowledgeAnalysisJobsForLayer(layer).find((job) => String(job.status || '') === 'completed') || null;
+}
+
+function analysisWikiResultPath(jobId, kind = 'summary') {
+  const id = String(jobId || '').trim();
+  if (!id) return '';
+  return kind === 'duplicates'
+    ? `wiki/analysis/${id}-duplicates.md`
+    : `wiki/analysis/${id}-summary.md`;
+}
+
+function renderKnowledgeAnalysisStatusHtml(layer = knowledgeAnalysisSourceLayerForTab()) {
+  const job = currentKnowledgeAnalysisJobForLayer(layer);
+  if (!job) {
+    return '<div class="knowledge-analysis-status muted">아직 실행한 지식 정리 작업이 없습니다.</div>';
+  }
+  const status = String(job.status || 'queued');
+  const phase = String(job.phase || '').trim();
+  const progressText = formatJobProgress(job.progress);
+  const statsText = summarizeJobStats(job.stats || job.result?.stats);
+  const currentSource = String(job.meta?.current_source_uri || job.meta?.last_trace?.source_uri || '').trim();
+  const active = !TERMINAL_JOB_STATUSES.has(status);
+  const jobLayer = String(job?.payload?.sourceLayer || 'raw');
+  const resultJobId = String(job.result?.job_id || job.job_id || '').trim();
+  const summaryPath = analysisWikiResultPath(resultJobId, 'summary');
+  const duplicatesPath = analysisWikiResultPath(resultJobId, 'duplicates');
+  return `
+    <div class="knowledge-analysis-status ${escAttr(jobTone(status))}">
+      <div class="knowledge-analysis-status-head">
+        <span class="pill ${escAttr(jobTone(status))}">${esc(status)}</span>
+        <span>${esc(knowledgeAnalysisLayerLabel(jobLayer))}</span>
+        ${phase ? `<span>${esc(phase)}</span>` : ''}
+      </div>
+      ${progressText ? `<div class="job-meta">${esc(progressText)}</div>` : ''}
+      ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
+      ${currentSource ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
+      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
+      ${
+        status === 'completed' && resultJobId
+          ? `<div class="toolbar wrap knowledge-analysis-result-actions">
+              <button type="button" class="secondary" data-wiki-select-doc="${escAttr(summaryPath)}">요약 열기</button>
+              <button type="button" class="secondary" data-wiki-select-doc="${escAttr(duplicatesPath)}">중복 리포트</button>
+            </div>`
+          : ''
+      }
+      ${active ? `<div class="toolbar wrap"><button type="button" class="danger slim-btn" data-job-cancel="${escAttr(job.job_id)}">취소</button></div>` : ''}
+    </div>
+  `;
+}
+
+function renderKnowledgeAnalysisActionsHtml(layer = knowledgeAnalysisSourceLayerForTab(), visibleRows = null, selected = null) {
+  const layerValue = String(layer || 'raw');
+  const active = Boolean(activeAnalysisJob());
+  const visibleEligible = knowledgeAnalysisEligibleRows(layerValue, visibleRows);
+  const totalEligible = knowledgeAnalysisEligibleRows(layerValue);
+  const selectedDoc = selected || selectedWikiDocForTab(knowledgeAnalysisTabForLayer(layerValue));
+  const selectedEligible = isKnowledgeAnalysisEligibleDoc(selectedDoc, layerValue);
+  return `
+    <div class="toolbar wrap knowledge-analysis-actions">
+      <button type="button" data-knowledge-analysis-run="current" data-analysis-layer="${escAttr(layerValue)}" ${active || !selectedEligible ? 'disabled' : ''}>현재 문서</button>
+      <button type="button" class="secondary" data-knowledge-analysis-run="visible" data-analysis-layer="${escAttr(layerValue)}" ${active || visibleEligible.length === 0 ? 'disabled' : ''}>보이는 목록 ${esc(formatNumber(visibleEligible.length))}</button>
+      <button type="button" class="secondary" data-knowledge-analysis-run="all" data-analysis-layer="${escAttr(layerValue)}" ${active || totalEligible.length === 0 ? 'disabled' : ''}>전체 ${esc(formatNumber(totalEligible.length))}</button>
+    </div>
+  `;
+}
+
+function renderKnowledgeAnalysisPanel(layer, visibleRows, selected) {
+  const layerValue = String(layer || 'raw');
+  return `
+    <section class="knowledge-rail-panel knowledge-analysis-run-panel" data-knowledge-analysis-panel data-analysis-layer="${escAttr(layerValue)}">
+      <div class="panel-head compact knowledge-section-head">
+        <div>
+          <p class="eyebrow">ANALYSIS</p>
+          <h3>지식 정리</h3>
+        </div>
+        <span class="pill subtle">${esc(knowledgeAnalysisLayerLabel(layerValue))}</span>
+      </div>
+      <div id="knowledgeAnalysisActionsMount">
+        ${renderKnowledgeAnalysisActionsHtml(layerValue, visibleRows, selected)}
+      </div>
+      <div id="knowledgeAnalysisStatusMount">
+        ${renderKnowledgeAnalysisStatusHtml(layerValue)}
+      </div>
+    </section>
+  `;
+}
+
+function renderKnowledgeAnalysisStatus() {
+  const panel = document.querySelector('[data-knowledge-analysis-panel]');
+  if (!panel) return;
+  const layer = String(panel.dataset.analysisLayer || knowledgeAnalysisSourceLayerForTab());
+  const tab = knowledgeAnalysisTabForLayer(layer);
+  const visibleRows = knowledgeAnalysisVisibleRows(layer);
+  const selected = selectedWikiDocForTab(tab);
+  const actions = document.getElementById('knowledgeAnalysisActionsMount');
+  const status = document.getElementById('knowledgeAnalysisStatusMount');
+  if (actions) actions.innerHTML = renderKnowledgeAnalysisActionsHtml(layer, visibleRows, selected);
+  if (status) status.innerHTML = renderKnowledgeAnalysisStatusHtml(layer);
+}
+
 function renderWikiKnowledgeWorkbench(sidebar, detail) {
   if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) {
     state.knowledgeTab = 'wiki';
@@ -6929,9 +7039,11 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
   if (state.knowledgeTab === 'raw') {
     const rows = filteredWikiRawDocs();
     const selected = state.wikiEditorMode === 'createRaw' ? null : selectedWikiDocForTab('raw');
+    const analysisPanel = renderKnowledgeAnalysisPanel('raw', rows, selected);
     sidebar.innerHTML = `
       <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack ${activeWikiFolderDraft('raw') ? 'has-folder-draft' : ''}">
         ${renderWikiRawToolbar()}
+        ${analysisPanel}
         ${renderWikiFolderDraftPanel('raw')}
         <section class="knowledge-rail-panel knowledge-library-panel">
           <div class="panel-head compact knowledge-section-head">
@@ -6960,6 +7072,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
   } else if (state.knowledgeTab === 'wiki') {
     const rows = filteredWikiPages();
     const selected = selectedWikiDocForTab('wiki');
+    const analysisPanel = renderKnowledgeAnalysisPanel('wiki', rows, selected);
     sidebar.innerHTML = `
       <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${activeWikiFolderDraft('wiki') ? 'has-folder-draft' : ''}">
         <section class="knowledge-rail-panel knowledge-library-panel">
@@ -6983,6 +7096,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
         <section class="knowledge-collection knowledge-list-section">
           <div class="wiki-structure-list">${renderWikiStructureList(rows, { layer: 'wiki' })}</div>
         </section>
+        ${analysisPanel}
         <section class="knowledge-rail-panel wiki-filter-panel">
           ${renderWikiNavigatorFilters(rows)}
         </section>
@@ -7149,18 +7263,6 @@ function syncConfigForm() {
   setValue('adminWikiRerankScoreWeight', cfg.wiki?.rerankScoreWeight ?? 0.8);
   setChecked('adminWikiRerankAllowRemoteModels', cfg.wiki?.rerankAllowRemoteModels !== false);
   setValue('adminWikiRerankDtype', cfg.wiki?.rerankDtype || 'q8');
-  setChecked('adminAgenticAnalysisEnabled', cfg.rag?.agenticAnalysisEnabled ?? true);
-  setValue('adminAgenticAnalysisMode', cfg.rag?.agenticAnalysisMode || 'manual_only');
-  setValue('adminAgenticAnalysisModel', cfg.rag?.agenticAnalysisModel || '');
-  setValue('adminAgenticAnalysisMaxSteps', cfg.rag?.agenticAnalysisMaxSteps || 6);
-  setValue('adminAgenticAnalysisMaxSources', cfg.rag?.agenticAnalysisMaxSources || 40);
-  setValue('adminAgenticAnalysisParallelReads', cfg.rag?.agenticAnalysisParallelReads || 4);
-  setValue('adminAgenticAnalysisMaxFollowups', cfg.rag?.agenticAnalysisMaxFollowups || 2);
-  setValue('adminAgenticAnalysisWritebackMode', cfg.rag?.agenticAnalysisWritebackMode || 'both');
-  setChecked('adminAgenticAnalysisEnableGlobalSummary', cfg.rag?.agenticAnalysisEnableGlobalSummary ?? true);
-  setChecked('adminAgenticAnalysisEnableDedup', cfg.rag?.agenticAnalysisEnableDedup ?? true);
-  setChecked('adminAgenticAnalysisEnableEntities', cfg.rag?.agenticAnalysisEnableEntities ?? true);
-  setChecked('adminAgenticAnalysisEnableTopics', cfg.rag?.agenticAnalysisEnableTopics ?? true);
 
   setValue('adminLogLevel', cfg.logging?.level || 'INFO');
   setValue('adminLogRotateMaxBytes', bytesToAdminMegabytes(cfg.logging?.rotateMaxBytes, 20 * BYTES_PER_MB));
@@ -7212,18 +7314,6 @@ function readConfigForm() {
   cfg.wiki.rerankScoreWeight = Number(document.getElementById('adminWikiRerankScoreWeight').value || 0.8);
   cfg.wiki.rerankAllowRemoteModels = Boolean(document.getElementById('adminWikiRerankAllowRemoteModels').checked);
   cfg.wiki.rerankDtype = document.getElementById('adminWikiRerankDtype').value.trim() || 'q8';
-  cfg.rag.agenticAnalysisEnabled = Boolean(document.getElementById('adminAgenticAnalysisEnabled').checked);
-  cfg.rag.agenticAnalysisMode = document.getElementById('adminAgenticAnalysisMode').value.trim() || 'manual_only';
-  cfg.rag.agenticAnalysisModel = document.getElementById('adminAgenticAnalysisModel').value.trim();
-  cfg.rag.agenticAnalysisMaxSteps = ensurePositiveInt(document.getElementById('adminAgenticAnalysisMaxSteps').value, 'Analysis Max Steps', 6);
-  cfg.rag.agenticAnalysisMaxSources = ensurePositiveInt(document.getElementById('adminAgenticAnalysisMaxSources').value, 'Analysis Max Sources', 40);
-  cfg.rag.agenticAnalysisParallelReads = ensurePositiveInt(document.getElementById('adminAgenticAnalysisParallelReads').value, 'Analysis Parallel Reads', 4);
-  cfg.rag.agenticAnalysisMaxFollowups = ensurePositiveInt(document.getElementById('adminAgenticAnalysisMaxFollowups').value, 'Analysis Max Followups', 2, 0);
-  cfg.rag.agenticAnalysisWritebackMode = document.getElementById('adminAgenticAnalysisWritebackMode').value.trim() || 'both';
-  cfg.rag.agenticAnalysisEnableGlobalSummary = Boolean(document.getElementById('adminAgenticAnalysisEnableGlobalSummary').checked);
-  cfg.rag.agenticAnalysisEnableDedup = Boolean(document.getElementById('adminAgenticAnalysisEnableDedup').checked);
-  cfg.rag.agenticAnalysisEnableEntities = Boolean(document.getElementById('adminAgenticAnalysisEnableEntities').checked);
-  cfg.rag.agenticAnalysisEnableTopics = Boolean(document.getElementById('adminAgenticAnalysisEnableTopics').checked);
 
   cfg.logging.level = document.getElementById('adminLogLevel').value;
   cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);
@@ -7257,6 +7347,43 @@ function buildPayload(messages, clientRequestId = '') {
   };
 }
 
+async function prepareRagPayloadForSend(payload) {
+  const metadata = payload?.metadata && typeof payload.metadata === 'object' ? payload.metadata : {};
+  const rag = metadata.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
+  if (!rag.enabled || rag.applied === true) {
+    return payload;
+  }
+  if (typeof window.appApi.prepareRagChat !== 'function') {
+    return payload;
+  }
+
+  const prepared = await window.appApi.prepareRagChat(payload);
+  if (!prepared || prepared.skipped) {
+    return payload;
+  }
+
+  const ragTrace = prepared.ragTrace && typeof prepared.ragTrace === 'object' ? prepared.ragTrace : {};
+  if (ragTrace && Object.keys(ragTrace).length > 0) {
+    applyRagTraceToDebug(ragTrace);
+  }
+  state.ragSearching = false;
+  renderStatusSummary();
+  showChatNotice('Wiki RAG ready. Sending request...', 'neutral');
+
+  return {
+    ...payload,
+    messages: Array.isArray(prepared.messages) ? prepared.messages : payload.messages,
+    metadata: {
+      ...metadata,
+      rag: {
+        ...rag,
+        applied: true
+      },
+      ...(Object.keys(ragTrace).length > 0 ? { rag_trace: ragTrace } : {})
+    }
+  };
+}
+
 async function submitChatWithCompactionFallback(text, streamRequestId, clientRequestId) {
   const attempts = buildChatAttempts(text);
   let lastOutput = null;
@@ -7271,7 +7398,13 @@ async function submitChatWithCompactionFallback(text, streamRequestId, clientReq
     const payload = buildPayload(attempt.messages, clientRequestId);
     if (streamRequestId) payload.streamRequestId = streamRequestId;
 
-    const output = await window.appApi.testChat(payload);
+    const preparedPayload = await prepareRagPayloadForSend(payload);
+    if (state.cancelingChat) {
+      const abortErr = new Error('chat_aborted:renderer_canceled');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
+    const output = await window.appApi.testChat(preparedPayload);
     lastOutput = output;
     if (!isPayloadTooLargeResponse(output) || index === attempts.length - 1) {
       return output;
@@ -7620,19 +7753,29 @@ async function refreshTokenMeta() {
 async function refreshHistory(options = {}) {
   const requestedForceScrollToBottom = Boolean(options.forceScrollToBottom);
   const forceScrollUserToken = state.workspaceChatUserScrollToken;
-  const [all, threads, meta] = await Promise.all([
-    window.appApi.listHistory({ limit: 300 }),
+  const [recent, threads, meta] = await Promise.all([
+    window.appApi.listHistory({ limit: HISTORY_RECENT_LIMIT }),
     typeof window.appApi.listHistoryThreads === 'function' ? window.appApi.listHistoryThreads() : [],
     window.appApi.historyMeta()
   ]);
   state.historyMeta = meta;
 
+  const workspacePreferredThreadId = state.historyInitialized
+    ? String(options.preferredThreadId || state.threadId || '').trim()
+    : String(options.preferredThreadId || meta?.lastActiveThreadId || createNewThreadId()).trim();
+  const reviewPreferredThreadId = String(options.preferredHistoryThreadId || state.historyReviewThreadId || workspacePreferredThreadId).trim();
+  const threadIdsToLoad = [
+    ...new Set([workspacePreferredThreadId, reviewPreferredThreadId].filter(Boolean))
+  ];
+  const threadMessageLists = await Promise.all(
+    threadIdsToLoad.map((threadId) => window.appApi.listHistory({ threadId, limit: HISTORY_ACTIVE_THREAD_LIMIT }))
+  );
+  const all = mergeHistoryMessages(recent || [], ...threadMessageLists);
   const groups = getThreadGroups(all || [], threads || []);
-  const preferredThreadId = state.historyInitialized
-    ? String(options.preferredThreadId || '').trim()
-    : String(options.preferredThreadId || createNewThreadId()).trim();
+  const preferredThreadId = workspacePreferredThreadId;
   state.threads = groups;
   state.threadId = resolveActiveThreadId(groups, preferredThreadId);
+  state.historyReviewThreadId = resolveHistoryReviewThreadId(groups, reviewPreferredThreadId, state.threadId);
   state.historyInitialized = true;
   await persistActiveThreadId(state.threadId);
   const current = groups.find((row) => row.threadId === state.threadId);
@@ -7661,6 +7804,7 @@ async function refreshJobs() {
   await syncBulkQueryState({ refreshCatalog: true });
   await syncWikiImportState();
   renderWikiImportStatus();
+  renderKnowledgeAnalysisStatus();
   renderJobs();
   renderOpsSummary();
   setInfo('jobsRaw', state.jobs);
@@ -7715,7 +7859,12 @@ async function refreshHistoryPreservingPending(options = {}) {
 function beginPendingStream(promptText, streamEnabled, clientRequestId = '') {
   const now = Date.now();
   const metadata = clientRequestId ? { client_request_id: clientRequestId } : {};
-  state.pendingMessages = [{ role: 'user', content: promptText, created_at: now, metadata_json: metadata }];
+  const existingPending = visiblePendingMessages()
+    .filter((msg) => !clientRequestId || messageClientRequestId(msg) !== clientRequestId);
+  state.pendingMessages = [
+    ...existingPending,
+    { role: 'user', content: promptText, created_at: now, metadata_json: metadata }
+  ];
   if (streamEnabled) {
     state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true, metadata_json: metadata });
   }
@@ -7966,6 +8115,9 @@ function friendlyWikiErrorMessage(err) {
   if (message.includes('materialize_llm_base_url_required')) return 'LLM upstream URL이 설정되어 있지 않습니다.';
   if (message.includes('materialize_llm_model_required')) return 'LLM 정리에 사용할 모델이 설정되어 있지 않습니다.';
   if (message.includes('materialize_llm_model_not_found')) return `LLM 정리에 사용할 모델을 upstream에서 찾지 못했습니다. Admin의 기본 모델을 현재 실행 중인 모델로 다시 선택하고 설정 저장을 눌러주세요. 상세: ${message}`;
+  if (message.includes('Open WebUI: Server Connection Error') || message.includes('Server Connection Error')) {
+    return `Open WebUI가 모델 백엔드에 연결하지 못했습니다. 모델 이름과 실행 상태를 확인한 뒤 다시 시도하세요. 상세: ${message}`;
+  }
   if (message.includes('materialize_llm_request_failed')) return `LLM 요청이 실패했습니다: ${message}`;
   return `오류: ${message}`;
 }
@@ -7982,6 +8134,67 @@ function collectMaterializedDoc(rawPath) {
     tags: parseTags(host.querySelector('.wiki-materialize-tags')?.value || ''),
     bodyMarkdown: bodyEditor?.value || ''
   };
+}
+
+async function startKnowledgeAnalysisFromKnowledge(mode = 'all', sourceLayer = knowledgeAnalysisSourceLayerForTab()) {
+  const layer = String(sourceLayer || 'raw') === 'wiki' ? 'wiki' : 'raw';
+  if (activeAnalysisJob()) {
+    showIngestNotice('이미 지식 정리 작업이 진행 중입니다.', 'warning');
+    return;
+  }
+
+  const runMode = String(mode || 'all');
+  const tab = knowledgeAnalysisTabForLayer(layer);
+  const selected = selectedWikiDocForTab(tab);
+  const visibleRows = knowledgeAnalysisVisibleRows(layer);
+  let scope = 'all';
+  let sourceUris = [];
+
+  if (runMode === 'current') {
+    if (!isKnowledgeAnalysisEligibleDoc(selected, layer)) {
+      showIngestNotice('분석할 수 있는 현재 문서가 없습니다.', 'warning');
+      return;
+    }
+    scope = 'selected';
+    sourceUris = [knowledgeAnalysisSourceUri(selected)];
+  } else if (runMode === 'visible') {
+    sourceUris = knowledgeAnalysisEligibleRows(layer, visibleRows).map(knowledgeAnalysisSourceUri).filter(Boolean);
+    if (!sourceUris.length) {
+      showIngestNotice('보이는 목록에 분석할 수 있는 문서가 없습니다.', 'warning');
+      return;
+    }
+    scope = 'selected';
+  } else if (!knowledgeAnalysisEligibleRows(layer).length) {
+    showIngestNotice('분석할 수 있는 문서가 없습니다.', 'warning');
+    return;
+  }
+
+  const cfg = currentConfig();
+  const layerLabel = knowledgeAnalysisLayerLabel(layer);
+  const targetLabel = runMode === 'current'
+    ? `현재 ${layerLabel} 문서`
+    : runMode === 'visible'
+      ? `보이는 ${layerLabel} 목록`
+      : `전체 ${layerLabel}`;
+
+  try {
+    renderKnowledgeAnalysisStatus();
+    showIngestNotice(`${targetLabel} 지식 정리를 시작합니다.`, 'warning');
+    const out = await window.appApi.startKnowledgeAnalysisJob({
+      kbId: 'default',
+      sourceLayer: layer,
+      scope,
+      sourceUris,
+      goal: `${targetLabel}의 핵심 내용, 주제, 엔티티, 중복 후보를 정리합니다.`,
+      writebackMode: String(cfg.rag?.agenticAnalysisWritebackMode || 'both')
+    });
+    state.activeAnalysisJobId = String(out?.job_id || '').trim();
+    await refreshJobs();
+    renderKnowledgeWorkbench();
+  } catch (err) {
+    showIngestNotice(`지식 정리 시작 실패: ${err.message}`, 'danger');
+    renderKnowledgeAnalysisStatus();
+  }
 }
 
 async function startBulkQuery() {
@@ -8148,10 +8361,15 @@ async function cancelSelectedJob(jobId) {
   if (!jobId) return;
   try {
     const bulkJob = activeBulkQueryJob();
+    const analysisJob = activeAnalysisJob();
     const isBulkJob = String(bulkJob?.job_id || '') === String(jobId || '');
+    const isAnalysisJob = String(analysisJob?.job_id || '') === String(jobId || '');
     await window.appApi.cancelJob({ jobId });
     if (isBulkJob) {
       showBulkQueryNotice('KB 생성 작업 취소를 요청했습니다.', 'warning');
+    }
+    if (isAnalysisJob) {
+      showIngestNotice('지식 정리 작업 취소를 요청했습니다.', 'warning');
     }
     await refreshJobs();
     if (isBulkJob) {
@@ -8160,10 +8378,16 @@ async function cancelSelectedJob(jobId) {
       renderWorkspaceSidebar();
       renderWorkspaceConversation();
     }
+    if (isAnalysisJob) {
+      renderKnowledgeAnalysisStatus();
+    }
   } catch (err) {
     setInfo('jobsRaw', `오류: ${err.message}`);
     if (String(activeBulkQueryJob()?.job_id || '') === String(jobId || '')) {
       showBulkQueryNotice(`취소 실패: ${err.message}`, 'danger');
+    }
+    if (String(activeAnalysisJob()?.job_id || '') === String(jobId || '')) {
+      showIngestNotice(`지식 정리 취소 실패: ${err.message}`, 'danger');
     }
   }
 }
@@ -8516,6 +8740,15 @@ function bindEvents() {
     const wikiJobCancelButton = event.target.closest('[data-job-cancel]');
     if (wikiJobCancelButton) {
       void cancelSelectedJob(wikiJobCancelButton.dataset.jobCancel || '');
+      return;
+    }
+
+    const knowledgeAnalysisRunButton = event.target.closest('[data-knowledge-analysis-run]');
+    if (knowledgeAnalysisRunButton) {
+      void startKnowledgeAnalysisFromKnowledge(
+        knowledgeAnalysisRunButton.dataset.knowledgeAnalysisRun || 'all',
+        knowledgeAnalysisRunButton.dataset.analysisLayer || knowledgeAnalysisSourceLayerForTab()
+      );
       return;
     }
 
@@ -9355,19 +9588,19 @@ function bindEvents() {
     renderKnowledgeWorkbench();
   });
 
-  document.getElementById('refreshJobs').addEventListener('click', refreshJobs);
-  document.getElementById('jobFilter').addEventListener('change', (event) => {
+  document.getElementById('refreshJobs')?.addEventListener('click', refreshJobs);
+  document.getElementById('jobFilter')?.addEventListener('change', (event) => {
     state.jobFilter = event.target.value || 'all';
     renderJobs();
   });
-  document.getElementById('cancelJob').addEventListener('click', () => cancelSelectedJob(document.getElementById('cancelJobId').value.trim()));
-  document.getElementById('jobsList').addEventListener('click', (event) => {
+  document.getElementById('cancelJob')?.addEventListener('click', () => cancelSelectedJob(document.getElementById('cancelJobId')?.value?.trim() || ''));
+  document.getElementById('jobsList')?.addEventListener('click', (event) => {
     const button = event.target.closest('[data-job-cancel]');
     if (!button) return;
     cancelSelectedJob(button.dataset.jobCancel);
   });
 
-  document.getElementById('refreshStatus').addEventListener('click', refreshStatus);
+  document.getElementById('refreshStatus')?.addEventListener('click', refreshStatus);
   document.getElementById('refreshHistory').addEventListener('click', refreshHistory);
   document.getElementById('loadConfigBtn').addEventListener('click', async () => {
     await Promise.all([refreshConfig(), refreshStatus(), refreshTokenMeta()]);
@@ -9384,10 +9617,6 @@ function bindEvents() {
       renderAdminModelCatalog();
     });
   });
-  document.getElementById('adminShowAdvanced').addEventListener('change', (event) => {
-    state.adminShowAdvanced = Boolean(event.target.checked);
-    renderAdminUi();
-  });
   document.getElementById('toggleUpstreamTokenVisibility').addEventListener('click', () => {
     state.adminTokenVisible = !state.adminTokenVisible;
     renderAdminUi();
@@ -9400,6 +9629,14 @@ function bindEvents() {
     if (sectionButton) {
       state.adminSection = normalizeAdminSection(sectionButton.dataset.adminSection);
       renderAdminUi();
+      return;
+    }
+    const historyThreadButton = event.target.closest('[data-history-thread-id]');
+    if (historyThreadButton) {
+      const threadId = String(historyThreadButton.dataset.historyThreadId || '').trim();
+      if (!threadId || threadId === state.historyReviewThreadId) return;
+      state.historyReviewThreadId = threadId;
+      void refreshHistory({ preferredHistoryThreadId: threadId });
       return;
     }
     const refreshSystemButton = event.target.closest('[data-admin-refresh-wiki-system]');
@@ -9470,17 +9707,15 @@ function bindEvents() {
     'adminWikiRerankScoreWeight',
     'adminWikiRerankAllowRemoteModels',
     'adminWikiRerankDtype',
-    'adminAgenticAnalysisEnabled',
-    'adminAgenticAnalysisMode',
     'adminLogLevel',
     'adminLogRotateMaxBytes'
   ].forEach((id) => {
-    document.getElementById(id).addEventListener('input', renderAdminOverview);
-    document.getElementById(id).addEventListener('change', renderAdminOverview);
+    document.getElementById(id)?.addEventListener('input', renderAdminOverview);
+    document.getElementById(id)?.addEventListener('change', renderAdminOverview);
   });
   ['adminLogRotateMaxBytes'].forEach((id) => {
-    document.getElementById(id).addEventListener('input', renderAdminUi);
-    document.getElementById(id).addEventListener('change', renderAdminUi);
+    document.getElementById(id)?.addEventListener('input', renderAdminUi);
+    document.getElementById(id)?.addEventListener('change', renderAdminUi);
   });
 
   document.getElementById('saveUpstreamToken').addEventListener('click', async () => {

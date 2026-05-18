@@ -73,11 +73,14 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
   tokenize = "trigram"
 )`;
 
-const MATERIALIZE_SINGLE_PASS_CHAR_LIMIT = 12000;
-const MATERIALIZE_CHUNK_TARGET_CHARS = 7000;
-const MATERIALIZE_CHUNK_OVERLAP_CHARS = 500;
-const MATERIALIZE_MAX_CHUNKS = 80;
+const MATERIALIZE_SINGLE_PASS_CHAR_LIMIT = 18000;
+const MATERIALIZE_CHUNK_TARGET_CHARS = 11000;
+const MATERIALIZE_CHUNK_OVERLAP_CHARS = 300;
+const MATERIALIZE_MAX_CHUNKS = 40;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
+const MATERIALIZE_INDEX_CONTEXT_CHARS = 1200;
+const MATERIALIZE_RELATED_CONTEXT_CHARS = 900;
+const MATERIALIZE_DEFAULT_RELATED_LIMIT = 3;
 
 function isoNow() {
   return new Date().toISOString();
@@ -2310,13 +2313,13 @@ function buildMaterializeContext(db, raw, cfg, input: any = {}) {
     raw.summary,
     firstSentences(raw.body_markdown, 4)
   ].filter(Boolean).join('\n')).trim();
-  const relatedLimit = Math.max(1, Math.min(12, Number(input.relatedLimit || input.related_limit || cfg.materializeRelatedLimit || 5)));
+  const relatedLimit = Math.max(1, Math.min(12, Number(input.relatedLimit || input.related_limit || cfg.materializeRelatedLimit || MATERIALIZE_DEFAULT_RELATED_LIMIT)));
   const related = relatedWikiRowsInDb(db, relatedQuery, relatedLimit, [raw.path]);
   return {
     trace: ['raw', 'index.md', 'related-wiki'],
     raw: contextDoc(raw, Number(cfg.maxRawSourceChars || DEFAULT_WIKI_CONFIG.maxRawSourceChars)),
-    index: contextDoc(index),
-    related: related.map((row) => contextDoc(row)),
+    index: contextDoc(index, MATERIALIZE_INDEX_CONTEXT_CHARS),
+    related: related.map((row) => contextDoc(row, MATERIALIZE_RELATED_CONTEXT_CHARS)),
     indexRead: Boolean(index),
     relatedPaths: related.map((row) => row.path)
   };
@@ -2996,9 +2999,10 @@ async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'ma
       messages,
       timeoutCode,
       temperature: 0.2,
-      maxContinuations: 2,
+      maxContinuations: 1,
       unavailableCode: 'materialize_llm_model_unavailable',
       fetchImpl: runtime.fetchImpl,
+      endpointPreference: 'openai_compatible',
       extraBody: materializeCompletionExtraBody()
     });
   } catch (err) {
@@ -3006,9 +3010,9 @@ async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'ma
     if (message.includes('model_unavailable')) throw new Error('materialize_llm_model_required');
     if (message.startsWith('llm_json_request_failed:')) {
       const parts = message.split(':');
-      const status = parts[1] || '';
-      const detail = parts.slice(2).join(':');
-      throw materializeLlmRequestError(status, detail, runtime);
+      const status = err?.status || parts[1] || '';
+      const detail = err?.detail || parts.slice(2).join(':');
+      throw materializeLlmRequestError(status, detail, runtime, err?.url || '');
     }
     if (message.startsWith('llm_json_invalid')) {
       throw new Error(`invalid_materialize_llm_json${message.includes(':') ? `:${message.split(':').slice(1).join(':')}` : ''}`);
@@ -3048,7 +3052,9 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
     token: String(upstreamConfig.token || upstream.token || '').trim(),
     model: String(upstreamConfig.model || upstream.model || rag.agenticAnalysisModel || '').trim(),
     timeoutMs: Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000),
-    fetchImpl: upstreamConfig.fetchImpl
+    fetchImpl: upstreamConfig.fetchImpl,
+    modelMeta: upstreamConfig.modelMeta || upstream.modelMeta || {},
+    modelOverrides: upstreamConfig.modelOverrides || upstream.modelOverrides || {}
   };
 }
 

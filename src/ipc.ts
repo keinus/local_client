@@ -7,6 +7,7 @@ const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
+const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
 const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
@@ -47,6 +48,7 @@ const {
 } = require('./wikiStore');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
+const MAX_RAG_DOC_TOP_K = 100;
 
 function asObject(input): any {
   return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
@@ -73,6 +75,21 @@ function streamDeltaParts(parsed) {
     content: reasoning && content === reasoning ? '' : content,
     reasoning
   };
+}
+
+function extractTextContent(content) {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('\n');
+}
+
+function createAbortError(reason) {
+  const err = new Error(String(reason || 'aborted'));
+  err.name = 'AbortError';
+  return err;
 }
 
 function asPositiveInt(input, key, defaultValue, maxValue = 10000) {
@@ -189,6 +206,87 @@ function startWikiImportWorker(jobData, onMessage, onError, onExit) {
   return startWorker('wikiImportWorker.js', jobData, onMessage, onError, onExit);
 }
 
+function startRagWorker(workerData, onMessage, onError, onExit) {
+  const worker = new Worker(path.join(__dirname, 'workers', 'ragWorker.js'), { workerData });
+  worker.on('message', onMessage);
+  worker.on('error', onError);
+  worker.on('exit', onExit);
+  return worker;
+}
+
+function addPrepareRagTimings(result, startedAt) {
+  if (result?.ragTrace && typeof result.ragTrace === 'object') {
+    const totalMs = Date.now() - startedAt;
+    const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
+      ? result.ragTrace.timings
+      : {};
+    result.ragTrace = {
+      ...result.ragTrace,
+      timings: {
+        ...timings,
+        provider_worker_total_ms: totalMs,
+        provider_worker_overhead_ms: Math.max(0, totalMs - Number(timings.total_ms || 0))
+      }
+    };
+  }
+  return result;
+}
+
+function runRagWorkerForPrepare(workerData, signal) {
+  return new Promise((resolve, reject) => {
+    const startedAt = Date.now();
+    let settled = false;
+    let worker;
+    const cleanup = () => {
+      signal?.removeEventListener?.('abort', handleAbort);
+    };
+    const settleResolve = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const settleReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const handleAbort = () => {
+      if (settled) return;
+      if (worker) void worker.terminate();
+      settleReject(createAbortError(signal?.reason || 'rag_prepare_aborted'));
+    };
+
+    if (signal?.aborted) {
+      settleReject(createAbortError(signal.reason || 'rag_prepare_aborted'));
+      return;
+    }
+
+    worker = startRagWorker(
+      workerData,
+      (msg) => {
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'result') {
+          settleResolve(addPrepareRagTimings(msg.result || null, startedAt));
+          return;
+        }
+        if (msg.type === 'error') {
+          const e = normalizeError(msg.error, 'rag_worker_failed');
+          settleReject(new Error(`${e.code}:${e.message}`));
+        }
+      },
+      (err) => {
+        settleReject(new Error(err && err.message ? err.message : 'rag_worker_error'));
+      },
+      () => {
+        settleReject(new Error('rag_worker_exited_without_result'));
+      }
+    );
+    signal?.addEventListener?.('abort', handleAbort, { once: true });
+  });
+}
+
 function isJobCanceledError(err) {
   const normalized = normalizeError(err, 'job_canceled');
   const code = String(normalized.code || '');
@@ -269,9 +367,19 @@ function registerIpc({
     return {
       baseUrl: appliedConfig?.upstream?.baseUrl || '',
       model: appliedConfig?.upstream?.model || '',
+      modelMeta: appliedConfig?.upstream?.modelMeta || {},
+      modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
       token: getUpstreamToken(),
       timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 60000)
     };
+  }
+
+  function resolveSafeDocTopK(ragInput) {
+    const appliedConfig = getAppliedConfig();
+    const raw = Number(asObject(ragInput).doc_top_k);
+    const fallback = Number(appliedConfig?.rag?.docTopKDefault || 20);
+    const value = Number.isFinite(raw) && raw > 0 ? raw : fallback;
+    return Math.max(1, Math.min(MAX_RAG_DOC_TOP_K, Math.floor(value)));
   }
 
   const config: any = new Proxy(
@@ -496,6 +604,81 @@ function registerIpc({
     saveOpenWebUiToken(dataRoot, profileId, token);
     refreshRuntimeTokenState(runtimeState, dataRoot, profileId);
     return { ok: true, ...buildTokenMeta(dataRoot, profileId) };
+  });
+
+  ipcMain.handle('provider:prepare-rag-chat', async (_event, payload) => {
+    const body = asObject(payload);
+    const metadata = asObject(body.metadata);
+    const ragInput = asObject(metadata.rag);
+    const agenticInput = asObject(metadata.agentic);
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    if (!messages.length) {
+      throw new Error('invalid_payload:messages_required');
+    }
+
+    const ragEnabled = hasPayloadKey(ragInput, 'enabled')
+      ? Boolean(ragInput.enabled)
+      : Boolean(getAppliedConfig()?.rag?.enabledDefault ?? true);
+    const agenticEnabled = agenticInput.enabled === true;
+    if (!ragEnabled || agenticEnabled) {
+      return { ok: true, skipped: true, messages, ragTrace: null };
+    }
+
+    const clientRequestId =
+      asString(body, 'clientRequestId', '', 128) ||
+      asString(metadata, 'client_request_id', '', 128) ||
+      `chat-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const lastUserMessage = [...messages].reverse().find((m) => m?.role === 'user');
+    const queryForRetrieval = extractTextContent(lastUserMessage?.content).trim();
+    const appliedConfig = getAppliedConfig();
+    const upstreamConfig = buildRagWorkerUpstreamConfig();
+    const controller = new AbortController();
+    const requestState = { controller, reader: null };
+    activeChatRequestById.set(clientRequestId, requestState);
+
+    try {
+      const result: any = await runRagWorkerForPrepare(
+        {
+          dataRoot,
+          queryForRetrieval,
+          safeDocTopK: resolveSafeDocTopK(ragInput),
+          ragConfig: appliedConfig?.rag || {},
+          wikiConfig: appliedConfig?.wiki || {},
+          upstreamConfig,
+          modelProfile: resolveOpenAiModelProfile(
+            body.model || upstreamConfig.model,
+            upstreamConfig.modelMeta,
+            upstreamConfig.modelOverrides
+          ),
+          maxOutputTokens: body.max_tokens,
+          messages,
+          budgets: {
+            contextMaxCharsTotal: Number(appliedConfig?.rag?.contextMaxCharsTotal || 64000),
+            contextDocsMaxChars: Number(appliedConfig?.rag?.contextDocsMaxChars || 52000)
+          }
+        },
+        controller.signal
+      );
+      return {
+        ok: true,
+        skipped: false,
+        messages: Array.isArray(result?.messages) ? result.messages : messages,
+        ragTrace: result?.ragTrace && typeof result.ragTrace === 'object' ? result.ragTrace : {},
+        docHits: Array.isArray(result?.docHits) ? result.docHits : []
+      };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        const reason = String(controller.signal.reason || err?.message || 'rag_prepare_aborted').trim() || 'rag_prepare_aborted';
+        const abortErr = new Error(`chat_aborted:${reason}`);
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
+      throw err;
+    } finally {
+      if (activeChatRequestById.get(clientRequestId) === requestState) {
+        activeChatRequestById.delete(clientRequestId);
+      }
+    }
   });
 
   ipcMain.handle('provider:test-chat', async (event, payload) => {
@@ -750,7 +933,7 @@ function registerIpc({
   ipcMain.handle('history:list', async (_event, payload) => {
     const p = asObject(payload);
     const threadId = asString(p, 'threadId', '', 256);
-    const limit = asPositiveInt(p, 'limit', 50, 500);
+    const limit = asPositiveInt(p, 'limit', 50, 5000);
     return historyStore.listRecentMessages(threadId, limit);
   });
 
@@ -1052,6 +1235,7 @@ function registerIpc({
     const p = asObject(payload);
     const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
     const scope = asString(p, 'scope', 'all', 32).trim() || 'all';
+    const sourceLayer = asString(p, 'sourceLayer', 'raw', 32).trim() || 'raw';
     const sourceUris = asStringArray(p, 'sourceUris', 500, 4096) || [];
     const goal = asString(p, 'goal', '', 4096).trim();
     const writebackMode = asString(
@@ -1061,12 +1245,14 @@ function registerIpc({
       64
     ).trim();
     if (!new Set(['all', 'selected']).has(scope)) throw new Error(`invalid_payload:scope`);
+    if (!new Set(['raw', 'wiki', 'all']).has(sourceLayer)) throw new Error(`invalid_payload:sourceLayer`);
     if (scope === 'selected' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
 
     return startManagedWorkerJob({
       kind: 'knowledge_analyze',
       payload: {
         kbId,
+        sourceLayer,
         scope,
         sourceUris: sourceUris.length,
         goal,
@@ -1082,6 +1268,7 @@ function registerIpc({
       workerData: (jobId) => ({
         dataRoot,
         kbId,
+        sourceLayer,
         scope,
         sourceUris,
         goal,

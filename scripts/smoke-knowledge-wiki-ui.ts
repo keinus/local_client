@@ -42,7 +42,8 @@ function main() {
     'data-wiki-save-materialized-doc',
     'data-wiki-import-markdown-folder',
     'data-wiki-import-pick-folder',
-    'data-wiki-import-run'
+    'data-wiki-import-run',
+    'data-knowledge-analysis-run'
   ];
   for (const action of actions) {
     assert(appText.includes(action), `missing UI action ${action}`);
@@ -84,7 +85,8 @@ function main() {
     'wikiRenameFolder',
     'wikiDeleteFolder',
     'selectDirectory',
-    'startWikiImportJob'
+    'startWikiImportJob',
+    'startKnowledgeAnalysisJob'
   ];
   for (const method of apiMethods) {
     assert(preloadText.includes(method), `missing preload method ${method}`);
@@ -124,8 +126,8 @@ function main() {
   assert(appText.includes('wikiSortMode'), 'wiki sort mode missing');
   assert(appText.includes('data-wiki-filter-tag'), 'wiki tag filter action missing');
   assert(appText.includes('renderWikiReadDetail'), 'wiki read detail layout missing');
-  assert(appText.includes('renderWikiDocInspector'), 'wiki inspector renderer missing');
-  assert(appText.includes('renderWikiSourceLinksPanel'), 'wiki source links should render as a body-bottom panel');
+  assert(appText.includes('renderWikiDocContextPanel'), 'wiki context renderer missing');
+  assert(appText.includes('renderWikiDocContextSection'), 'wiki context sections missing');
   assert(appText.includes('data-wiki-open-source'), 'wiki detail should navigate back to linked source');
   assert(appText.includes('data-wiki-open-linked-wiki'), 'source detail should navigate to linked wiki page');
   assert(appText.includes('data-wiki-linked-page-select'), 'source detail should provide linked wiki dropdown when multiple wiki pages exist');
@@ -133,18 +135,18 @@ function main() {
   assert(!appText.includes('renderWikiTemplatePicker'), 'direct wiki create flow should be removed');
   assert(!appText.includes('wikiDetailSourcePath'), 'wiki source link selection should not exist outside source flow');
   assert(appText.includes('wiki-page-detail-layout'), 'wiki detail should use reader plus inspector layout');
-  assert(appText.includes('wiki-doc-inspector'), 'wiki detail inspector class missing');
+  assert(appText.includes('wiki-context-panel'), 'wiki detail context class missing');
   const readDetailStart = appText.indexOf('function renderWikiReadDetail');
   const readDetailEnd = appText.indexOf('function renderWikiDocDetail', readDetailStart);
   assert(readDetailStart >= 0 && readDetailEnd > readDetailStart, 'wiki read detail renderer missing');
   const readDetailBlock = appText.slice(readDetailStart, readDetailEnd);
-  assert(readDetailBlock.includes('renderWikiSourceLinksPanel(doc)'), 'wiki source links should sit below the markdown body');
-  const inspectorStart = appText.indexOf('function renderWikiDocInspector');
-  const inspectorEnd = appText.indexOf('function renderWikiReadDetail', inspectorStart);
-  assert(inspectorStart >= 0 && inspectorEnd > inspectorStart, 'wiki inspector block missing');
-  const inspectorBlock = appText.slice(inspectorStart, inspectorEnd);
-  assert(!inspectorBlock.includes('Source Links'), 'source links should not remain in the side inspector');
-  assert(appText.includes('wiki-source-links-panel'), 'source links panel should be foldable');
+  assert(readDetailBlock.includes('renderWikiDocContextPanel(doc)'), 'wiki detail should include the context panel after the markdown body');
+  const contextStart = appText.indexOf('function renderWikiDocContextPanel');
+  const contextEnd = appText.indexOf('function renderWikiReadDetail', contextStart);
+  assert(contextStart >= 0 && contextEnd > contextStart, 'wiki context block missing');
+  const contextBlock = appText.slice(contextStart, contextEnd);
+  assert(contextBlock.includes('Source Links'), 'wiki context should include source links');
+  assert(appText.includes('wiki-context-grid'), 'wiki context panel should expose a responsive grid');
   assert(appText.includes('wikiCategoryFilter'), 'wiki category filter missing');
   assert(appText.includes('wikiDetailCategory'), 'wiki category editor missing');
   assert(appText.includes('wikiDetailSortOrder'), 'wiki sidebar order editor missing');
@@ -219,7 +221,11 @@ function main() {
   const refreshJobsBlock = appText.slice(refreshJobsStart, refreshJobsEnd);
   assert(refreshJobsBlock.includes('await syncAnalysisState();'), 'refreshJobs should keep syncing analysis state');
   assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
+  assert(refreshJobsBlock.includes('renderKnowledgeAnalysisStatus();'), 'job polling should refresh Knowledge analysis progress in-place');
   assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
+  assert(appText.includes('function startKnowledgeAnalysisFromKnowledge'), 'Knowledge UI should start analysis directly');
+  assert(appText.includes('sourceLayer: layer'), 'Knowledge analysis should pass the active source layer to IPC');
+  assert(appText.includes("event.target.closest('[data-knowledge-analysis-run]')"), 'Knowledge analysis buttons should be clickable');
   assert(/if \(options\.renderKnowledge\) \{\r?\n    renderKnowledgeSummary\(\);\r?\n    renderKnowledgeWorkbench\(\);\r?\n  \}/.test(appText), 'analysis render should require explicit renderKnowledge option');
   assert(appText.includes("out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'"), 'split-required raw add must not show success copy');
   assert(!appText.includes('knowledgeDocSearch'), 'legacy document search state must not remain in Knowledge UI');

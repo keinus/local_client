@@ -127,6 +127,138 @@ async function main() {
   assert(capturedMaterializeBody?.metadata?.rag?.enabled === false, 'materialize LLM request must disable RAG metadata');
   assert(capturedMaterializeBody?.metadata?.source === 'wiki_materialize', 'materialize LLM request should identify the caller');
 
+  const directV1Attempts: string[] = [];
+  const directV1Materialized = await materializeRawSourceWithLlm(dataRoot, {
+    path: raw.path
+  }, {}, {
+    baseUrl: 'http://materialize-direct-v1.local',
+    model: 'materialize-direct-v1-model',
+    fetchImpl: async (url) => {
+      const pathname = new URL(String(url)).pathname;
+      directV1Attempts.push(pathname);
+      if (pathname === '/api/chat/completions') {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => 'materialize should not call the Open WebUI API endpoint first',
+          json: async () => ({ detail: 'materialize should not call the Open WebUI API endpoint first' })
+        };
+      }
+      if (pathname === '/v1/chat/completions') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{
+              finish_reason: 'stop',
+              message: {
+                content: JSON.stringify({
+                  path: 'wiki/sources/direct-v1-materialize.md',
+                  title: 'Direct V1 Materialize',
+                  summary: 'Materialize sends raw markdown through the OpenAI-compatible endpoint first.',
+                  tags: ['materialize', 'direct-v1'],
+                  bodyMarkdown: '# Direct V1 Materialize\n\nMaterialize sends raw markdown through the OpenAI-compatible endpoint first.'
+                })
+              }
+            }]
+          }),
+          text: async () => ''
+        };
+      }
+      return {
+        ok: false,
+        status: 500,
+        text: async () => 'unexpected endpoint',
+        json: async () => ({})
+      };
+    }
+  });
+  assert(directV1Materialized.document.targetPath === 'wiki/sources/direct-v1-materialize.md', 'materialize should use /v1 for direct raw source materialize');
+  assert(directV1Attempts[0] === '/v1/chat/completions', 'materialize should try the OpenAI-compatible endpoint first');
+  assert(!directV1Attempts.includes('/api/chat/completions'), 'materialize should not call the Open WebUI API endpoint before /v1');
+
+  const responseFormatBodies: any[] = [];
+  const responseFormatFallback = await materializeRawSourceWithLlm(dataRoot, {
+    path: raw.path
+  }, {}, {
+    baseUrl: 'http://materialize-response-format.local/v1',
+    model: 'gemma4:26b',
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(String(options?.body || '{}'));
+      responseFormatBodies.push(body);
+      if (body.response_format) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => 'response_format json_object is not supported by this model',
+          json: async () => ({ detail: 'response_format json_object is not supported by this model' })
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                path: 'wiki/sources/plain-json-materialize.md',
+                title: 'Plain JSON Materialize',
+                summary: 'Materialize retries without response_format when a local model rejects JSON mode.',
+                tags: ['materialize', 'fallback'],
+                bodyMarkdown: '# Plain JSON Materialize\n\nMaterialize retries without response_format when a local model rejects JSON mode.'
+              })
+            }
+          }]
+        }),
+        text: async () => ''
+      };
+    }
+  });
+  assert(responseFormatFallback.document.targetPath === 'wiki/sources/plain-json-materialize.md', 'materialize should retry without response_format');
+  assert(responseFormatBodies.length === 2, 'materialize should make one response_format retry');
+  assert(responseFormatBodies[0]?.response_format?.type === 'json_object', 'first materialize JSON request should use response_format');
+  assert(!responseFormatBodies[1]?.response_format, 'second materialize JSON request should omit response_format');
+  assert(responseFormatBodies[1]?.metadata?.rag?.enabled === false, 'response_format fallback should preserve RAG bypass metadata');
+
+  const knownUnsupportedBodies: any[] = [];
+  const knownUnsupported = await materializeRawSourceWithLlm(dataRoot, {
+    path: raw.path
+  }, {}, {
+    baseUrl: 'http://materialize-known-unsupported.local/v1',
+    model: 'known-no-json-mode',
+    modelMeta: {
+      id: 'known-no-json-mode',
+      supportedParameters: ['temperature']
+    },
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(String(options?.body || '{}'));
+      knownUnsupportedBodies.push(body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                path: 'wiki/sources/known-plain-json-materialize.md',
+                title: 'Known Plain JSON Materialize',
+                summary: 'Materialize omits response_format when the model catalog says JSON mode is unsupported.',
+                tags: ['materialize', 'compatibility'],
+                bodyMarkdown: '# Known Plain JSON Materialize\n\nMaterialize omits response_format when the model catalog says JSON mode is unsupported.'
+              })
+            }
+          }]
+        }),
+        text: async () => ''
+      };
+    }
+  });
+  assert(knownUnsupported.document.targetPath === 'wiki/sources/known-plain-json-materialize.md', 'known unsupported JSON mode should still materialize');
+  assert(knownUnsupportedBodies.length === 1, 'known unsupported JSON mode should not need a retry');
+  assert(!knownUnsupportedBodies[0]?.response_format, 'known unsupported JSON mode should omit response_format on the first request');
+
   assert(!tableNames().has('wiki_draft_sets'), 'materialize must not create backend draft table');
   assert(!tableNames().has('wiki_draft_changes'), 'materialize must not create backend draft changes table');
   db.close();

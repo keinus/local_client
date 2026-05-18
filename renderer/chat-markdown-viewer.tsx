@@ -1271,13 +1271,19 @@ function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, clo
   );
 }
 
-function MessageCard({ message, index, layoutTier }) {
+function MessageCard({ message, index, layoutTier, inheritedCitations = {} }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
   const roleName = role === 'user' ? 'You' : 'Assistant';
   const content = String(message?.content || '');
   const thinking = String(message?.thinking || message?.reasoning || message?.reasoning_content || '').trim();
   const messageKey = String(message?.id || message?.message_id || `${message?.created_at || 'msg'}-${index}`);
-  const citationMap = useMemo(() => normalizeCitationMap(message?.citations), [message?.citations]);
+  const citationMap = useMemo(() => {
+    if (role !== 'assistant') return {};
+    return {
+      ...normalizeCitationMap(inheritedCitations),
+      ...normalizeCitationMap(message?.citations)
+    };
+  }, [inheritedCitations, message?.citations, role]);
   const remarkPlugins = useMemo(() => createRemarkPlugins(citationMap), [citationMap]);
   const markdownComponents = useMemo(
     () => createMarkdownComponents(layoutTier, citationMap, messageKey),
@@ -1334,14 +1340,31 @@ function ConversationView({ messages, emptyText, layoutTier }) {
     return <p className="empty-note">{emptyText || 'No messages yet.'}</p>;
   }
 
+  const messagesWithCitationCarry = [];
+  let carriedCitations = {};
+  messages.forEach((message) => {
+    const ownCitations = normalizeCitationMap(message?.citations);
+    messagesWithCitationCarry.push({
+      message,
+      inheritedCitations: carriedCitations
+    });
+    if (message?.role === 'assistant' && Object.keys(ownCitations).length) {
+      carriedCitations = {
+        ...carriedCitations,
+        ...ownCitations
+      };
+    }
+  });
+
   return (
     <>
-      {messages.map((message, index) => (
+      {messagesWithCitationCarry.map(({ message, inheritedCitations }, index) => (
         <MessageCard
           key={`${message?.created_at || 'msg'}-${index}`}
           message={message}
           index={index}
           layoutTier={layoutTier}
+          inheritedCitations={inheritedCitations}
         />
       ))}
     </>

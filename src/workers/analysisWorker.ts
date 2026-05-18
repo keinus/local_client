@@ -26,6 +26,7 @@ async function main() {
   const result = await runKnowledgeAnalysisResult({
     dataRoot: String(payload.dataRoot || ''),
     kbId: String(payload.kbId || 'default'),
+    sourceLayer: String(payload.sourceLayer || 'raw'),
     scope: String(payload.scope || 'all'),
     sourceUris: Array.isArray(payload.sourceUris) ? payload.sourceUris : [],
     goal: String(payload.goal || ''),

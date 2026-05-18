@@ -104,6 +104,23 @@ function buildDesktopExpression() {
       const citationButtons = Array.from(document.querySelectorAll('.markdown-citation-btn'));
       const citationIds = citationButtons.map((button) => button.dataset.ragCitationId || '');
       const disabledCitationIds = citationButtons.filter((button) => button.disabled).map((button) => button.dataset.ragCitationId || '');
+      state.messages = [
+        ...state.messages,
+        {
+          role: 'assistant',
+          content: 'Follow-up answer reuses a prior-turn citation [D1] without a fresh retrieval trace.',
+          created_at: Date.now() + 1,
+          metadata_json: {
+            rag_trace: {
+              included_hits: []
+            }
+          }
+        }
+      ];
+      renderWorkspaceConversation({ forceScrollToBottom: true });
+      await wait(260);
+      const carriedCitationButtons = Array.from(document.querySelectorAll('.markdown-citation-btn[data-rag-citation-id="D1"]'));
+      const carriedCitationLinked = carriedCitationButtons.length >= 2 && carriedCitationButtons.every((button) => !button.disabled);
 
       const markdownProbe = document.createElement('div');
       markdownProbe.style.cssText = [
@@ -186,6 +203,7 @@ function buildDesktopExpression() {
         markdownProbeAfterRender,
         citationIds,
         disabledCitationIds,
+        carriedCitationLinked,
         chatControlsToggleVisible: !!document.getElementById('toggleWorkspaceChatControlsBtn') && window.getComputedStyle(document.getElementById('toggleWorkspaceChatControlsBtn')).display !== 'none',
         chatControlCards: document.querySelectorAll('#workspaceChatControlsPanel .workspace-runtime-card').length,
         modeNoticeExists: Boolean(document.getElementById('workspaceModeNotice')),
@@ -304,6 +322,7 @@ async function main() {
     assert(['D1', 'D2', 'D3', 'D4'].every((id) => desktop.citationIds.includes(id)), `grouped citation ids should render as links, got ${desktop.citationIds.join(',')}`);
     assert(!desktop.citationIds.includes('D99'), 'missing citation id should not render as a link');
     assert(desktop.disabledCitationIds.length === 0, `citation links should be enabled, disabled=${desktop.disabledCitationIds.join(',')}`);
+    assert(desktop.carriedCitationLinked === true, 'follow-up citation should link to prior assistant citation metadata when current trace is empty');
     assert(desktop.chatControlCards === 2, `chat controls should render 2 main cards, got ${desktop.chatControlCards}`);
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');

@@ -2322,9 +2322,13 @@ function startProviderServer(options) {
     const threadId = String(body?.metadata?.thread_id || 'default').trim() || 'default';
     const clientRequestId = String(body?.metadata?.client_request_id || '').trim().slice(0, 128);
     const ragEnabled = body?.metadata?.rag?.enabled ?? live.ragEnabledDefault;
+    const ragAlreadyApplied = body?.metadata?.rag?.applied === true;
+    const preparedRagTrace = body?.metadata?.rag_trace && typeof body.metadata.rag_trace === 'object'
+      ? body.metadata.rag_trace
+      : {};
     const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
     const agenticEnabled = agenticMetadata.enabled === true;
-    const preRagEnabled = Boolean(ragEnabled && !agenticEnabled);
+    const preRagEnabled = Boolean(ragEnabled && !agenticEnabled && !ragAlreadyApplied);
     const continuationSpec = shouldUseContinuationProtocol(body, agenticEnabled)
       ? { sentinel: createContinuationSentinel(reqId) }
       : null;
@@ -2458,11 +2462,11 @@ function startProviderServer(options) {
             },
             requestSignal
           )
-        : { docHits: [], messages: body.messages };
+        : { docHits: [], messages: body.messages, ragTrace: preparedRagTrace };
       const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
       ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
       const ragTraceHeader = ragTraceHeaderValue(ragTrace);
-      if (preRagEnabled && ragTraceHeader) {
+      if (ragEnabled && ragTraceHeader) {
         res.setHeader('X-Rag-Trace', ragTraceHeader);
       }
       const upstreamBody = {
@@ -2471,7 +2475,7 @@ function startProviderServer(options) {
       };
       const isStream = Boolean(body.stream);
       onLog(
-        `req_id=${reqId} rag=${ragEnabled} pre_rag=${preRagEnabled} agentic=${agenticEnabled} stream=${isStream} wiki_top_k=${safeDocTopK}`
+        `req_id=${reqId} rag=${ragEnabled} rag_applied=${ragAlreadyApplied} pre_rag=${preRagEnabled} agentic=${agenticEnabled} stream=${isStream} wiki_top_k=${safeDocTopK}`
       );
       if (preRagEnabled) {
         onLog(`req_id=${reqId} rag_result ${summarizeRagHit('wiki', docHits)}`);

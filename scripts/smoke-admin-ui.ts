@@ -46,6 +46,7 @@ function buildExpression() {
       const initial = {
         tokenType: document.getElementById('upstreamToken')?.type || '',
         advancedHidden: document.getElementById('adminAdvancedSections')?.classList.contains('hidden') || false,
+        advancedTogglePresent: Boolean(document.getElementById('adminShowAdvanced')),
         stickyBarVisible: Boolean(document.querySelector('.admin-sticky-actions')),
         saveButtonLabel: document.getElementById('saveConfigBtn')?.textContent?.trim() || '',
         topKNumber: document.getElementById('adminDocTopKDefault')?.value || '',
@@ -61,17 +62,10 @@ function buildExpression() {
       click('#toggleUpstreamTokenVisibility');
       const maskedType = document.getElementById('upstreamToken')?.type || '';
 
-      const advancedToggle = document.getElementById('adminShowAdvanced');
-      if (!advancedToggle) throw new Error('missing_adminShowAdvanced');
-      advancedToggle.click();
-      await waitFor('advanced_shown', () => {
-        const el = document.getElementById('adminAdvancedSections');
-        return el && !el.classList.contains('hidden');
-      });
-
       const advanced = {
         shown: !document.getElementById('adminAdvancedSections')?.classList.contains('hidden'),
-        summaryText: document.getElementById('adminAdvancedSummary')?.textContent?.trim() || ''
+        retrievalPanel: Boolean(document.querySelector('[data-admin-advanced-block="retrieval"]')),
+        runtimePanel: Boolean(document.querySelector('[data-admin-advanced-block="runtime"]'))
       };
 
       inputValue('#adminDocTopKDefaultRange', '12');
@@ -141,8 +135,11 @@ async function main() {
     assert(result.initial.tokenType === 'password', 'token field should be masked by default');
     assert(result.revealedType === 'text', 'token field should reveal as text');
     assert(result.maskedType === 'password', 'token field should re-mask');
-    assert(result.initial.advancedHidden === true, 'advanced sections should be hidden by default');
-    assert(result.advanced.shown === true, 'advanced sections should be visible after toggle');
+    assert(result.initial.advancedHidden === false, 'advanced sections should be visible by default');
+    assert(result.initial.advancedTogglePresent === false, 'advanced visibility toggle should be removed');
+    assert(result.advanced.shown === true, 'advanced sections should remain visible');
+    assert(result.advanced.retrievalPanel === true, 'advanced retrieval panel missing');
+    assert(result.advanced.runtimePanel === true, 'advanced runtime panel missing');
     assert(result.initial.stickyBarVisible === true, 'sticky action bar should exist');
     assert(result.initial.saveButtonLabel === '설정 저장', 'save button label mismatch');
     assert(result.initial.logRotateSizeMb === '20', 'log rotate size input should use MB units');
