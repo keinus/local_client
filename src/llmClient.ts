@@ -2,6 +2,7 @@ const { buildChatCompletionUrls } = require('./modelCatalog');
 const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { formatPrompt } = require('./promptResources');
+const { TextDecoder } = require('node:util');
 
 function extractJson(text) {
   const raw = String(text || '').trim();
@@ -74,6 +75,72 @@ function buildRuntime(input: any = {}) {
     timeoutMs: Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000),
     modelMeta: input.modelMeta || runtimeValue(runtime, 'modelMeta', {}) || {},
     modelOverrides: input.modelOverrides || runtimeValue(runtime, 'modelOverrides', {}) || {}
+  };
+}
+
+async function completionStreamText(resp) {
+  const contentType = String(resp?.headers?.get?.('content-type') || '').toLowerCase();
+  if (contentType && !contentType.includes('event-stream')) {
+    const payload = await resp.json();
+    return {
+      content: completionText(payload),
+      finishReason: completionFinishReason(payload)
+    };
+  }
+  const reader = resp?.body?.getReader?.();
+  if (!reader) {
+    const payload = await resp.json();
+    return {
+      content: completionText(payload),
+      finishReason: completionFinishReason(payload)
+    };
+  }
+
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let content = '';
+  let reasoningContent = '';
+  let finishReason = '';
+
+  const consumeEvent = (eventText) => {
+    const dataLines = String(eventText || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim())
+      .filter(Boolean);
+    for (const data of dataLines) {
+      if (data === '[DONE]') continue;
+      let payload;
+      try {
+        payload = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      const choice = payload?.choices?.[0] || {};
+      const delta = choice.delta || choice.message || {};
+      const deltaContent = textFromContent(delta.content || '');
+      const deltaReasoning = textFromContent(delta.reasoning_content || '');
+      if (deltaContent) content += deltaContent;
+      if (deltaReasoning) reasoningContent += deltaReasoning;
+      finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const events = buffer.split(/\r?\n\r?\n/);
+    buffer = events.pop() || '';
+    events.forEach(consumeEvent);
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) consumeEvent(buffer);
+
+  return {
+    content: content || reasoningContent,
+    finishReason
   };
 }
 
@@ -186,8 +253,32 @@ function openAiCompatibleScore(url, baseUrl) {
   return 4;
 }
 
+function originChatCompletionUrl(baseUrl, pathname) {
+  try {
+    const url = new URL(String(baseUrl || ''));
+    return new URL(pathname, url.origin).toString();
+  } catch {
+    return '';
+  }
+}
+
+function v1FirstChatCompletionUrls(urls, baseUrl) {
+  const directV1 = originChatCompletionUrl(baseUrl, '/v1/chat/completions');
+  const out = [];
+  const seen = new Set();
+  for (const url of [directV1, ...urls]) {
+    const value = String(url || '').trim();
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    out.push(value);
+  }
+  return out;
+}
+
 function orderChatCompletionUrls(urls, baseUrl, preference = '') {
-  if (String(preference || '') !== 'openai_compatible') return urls;
+  const mode = String(preference || '');
+  if (mode === 'v1') return v1FirstChatCompletionUrls(urls, baseUrl);
+  if (mode !== 'openai_compatible') return urls;
   return [...urls]
     .map((url, index) => ({ url, index, score: openAiCompatibleScore(url, baseUrl) }))
     .sort((a, b) => a.score - b.score || a.index - b.index)
@@ -266,6 +357,7 @@ async function requestJsonPayload({
   fetchImpl,
   extraBody,
   useResponseFormat = true,
+  stream = false,
   endpointPreference = ''
 }) {
   const result = await chatCompletion({
@@ -279,11 +371,21 @@ async function requestJsonPayload({
       messages,
       temperature,
       responseFormat: useResponseFormat ? { type: 'json_object' } : null,
+      stream,
       extraBody
     })
   });
   const resp = result.resp;
   if (resp.ok) {
+    if (stream) {
+      const streamed = await completionStreamText(resp);
+      return {
+        payload: null,
+        content: streamed.content,
+        finishReason: streamed.finishReason,
+        url: result.url
+      };
+    }
     const payload = await resp.json();
     return {
       payload,
@@ -342,6 +444,7 @@ async function chatJson(options: any = {}) {
         fetchImpl: options.fetchImpl,
         extraBody: options.extraBody,
         useResponseFormat,
+        stream: Boolean(options.stream),
         endpointPreference: options.endpointPreference
       });
     } catch (err) {
@@ -364,6 +467,7 @@ async function chatJson(options: any = {}) {
           fetchImpl: options.fetchImpl,
           extraBody: options.extraBody,
           useResponseFormat: false,
+          stream: Boolean(options.stream),
           endpointPreference: options.endpointPreference
         });
       } else {

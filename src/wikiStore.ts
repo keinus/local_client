@@ -77,6 +77,7 @@ const MATERIALIZE_SINGLE_PASS_CHAR_LIMIT = 18000;
 const MATERIALIZE_CHUNK_TARGET_CHARS = 11000;
 const MATERIALIZE_CHUNK_OVERLAP_CHARS = 300;
 const MATERIALIZE_MAX_CHUNKS = 40;
+const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
 const MATERIALIZE_INDEX_CONTEXT_CHARS = 1200;
 const MATERIALIZE_RELATED_CONTEXT_CHARS = 900;
@@ -2981,8 +2982,16 @@ function buildChunkedMaterializeResponse(context, fragments) {
   };
 }
 
-function materializeCompletionExtraBody() {
-  return {
+function shouldDisableMaterializeThinking(runtime: any = {}) {
+  const meta = asObject(runtime.modelMeta);
+  const owner = String(meta.ownedBy || meta.owned_by || meta.owner || meta.provider || '').toLowerCase();
+  if (owner.includes('ollama')) return true;
+  const model = String(runtime.model || meta.id || meta.model || '').toLowerCase();
+  return /(^|[/\s])(gemma4|qwen3|deepseek-r1|gpt-oss|magistral)([:\s-]|$)/.test(model);
+}
+
+function materializeCompletionExtraBody(runtime: any = {}) {
+  const body: any = {
     metadata: {
       source: 'wiki_materialize',
       rag: {
@@ -2990,6 +2999,8 @@ function materializeCompletionExtraBody() {
       }
     }
   };
+  if (shouldDisableMaterializeThinking(runtime)) body.think = false;
+  return body;
 }
 
 async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout') {
@@ -3002,8 +3013,9 @@ async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'ma
       maxContinuations: 1,
       unavailableCode: 'materialize_llm_model_unavailable',
       fetchImpl: runtime.fetchImpl,
-      endpointPreference: 'openai_compatible',
-      extraBody: materializeCompletionExtraBody()
+      endpointPreference: 'v1',
+      stream: true,
+      extraBody: materializeCompletionExtraBody(runtime)
     });
   } catch (err) {
     const message = String(err?.message || err || '');
@@ -3051,7 +3063,7 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
     baseUrl: String(upstreamConfig.baseUrl || upstream.baseUrl || '').trim(),
     token: String(upstreamConfig.token || upstream.token || '').trim(),
     model: String(upstreamConfig.model || upstream.model || rag.agenticAnalysisModel || '').trim(),
-    timeoutMs: Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000),
+    timeoutMs: Math.max(MATERIALIZE_MIN_TIMEOUT_MS, Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000)),
     fetchImpl: upstreamConfig.fetchImpl,
     modelMeta: upstreamConfig.modelMeta || upstream.modelMeta || {},
     modelOverrides: upstreamConfig.modelOverrides || upstream.modelOverrides || {}

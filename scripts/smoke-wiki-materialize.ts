@@ -124,6 +124,7 @@ async function main() {
     }
   });
   assert(llmMaterialized.provider === 'llm', 'materialize should report llm provider for live calls');
+  assert(capturedMaterializeBody?.stream === true, 'materialize LLM request should use streaming completions');
   assert(capturedMaterializeBody?.metadata?.rag?.enabled === false, 'materialize LLM request must disable RAG metadata');
   assert(capturedMaterializeBody?.metadata?.source === 'wiki_materialize', 'materialize LLM request should identify the caller');
 
@@ -131,7 +132,7 @@ async function main() {
   const directV1Materialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
-    baseUrl: 'http://materialize-direct-v1.local',
+    baseUrl: 'http://materialize-direct-v1.local/api/v1/chat/completions',
     model: 'materialize-direct-v1-model',
     fetchImpl: async (url) => {
       const pathname = new URL(String(url)).pathname;
@@ -217,8 +218,11 @@ async function main() {
   });
   assert(responseFormatFallback.document.targetPath === 'wiki/sources/plain-json-materialize.md', 'materialize should retry without response_format');
   assert(responseFormatBodies.length === 2, 'materialize should make one response_format retry');
+  assert(responseFormatBodies[0]?.stream === true, 'materialize JSON request should stream Open WebUI responses');
+  assert(responseFormatBodies[0]?.think === false, 'materialize should disable thinking for local thinking model ids');
   assert(responseFormatBodies[0]?.response_format?.type === 'json_object', 'first materialize JSON request should use response_format');
   assert(!responseFormatBodies[1]?.response_format, 'second materialize JSON request should omit response_format');
+  assert(responseFormatBodies[1]?.think === false, 'response_format fallback should preserve thinking disablement');
   assert(responseFormatBodies[1]?.metadata?.rag?.enabled === false, 'response_format fallback should preserve RAG bypass metadata');
 
   const knownUnsupportedBodies: any[] = [];
