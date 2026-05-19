@@ -34,6 +34,30 @@ function isLingModel(id) {
   return id.includes('ling') && !excludes.some((item) => id.includes(item));
 }
 
+function isKnownThinkingModelId(id) {
+  return /(^|[/\s])(gemma4|qwen3|deepseek-r1|gpt-oss|magistral)([:\s-]|$)/.test(lowerId(id));
+}
+
+function localThinkOwner(meta: any = {}) {
+  const owner = lowerId(
+    meta.ownedBy ||
+      meta.owned_by ||
+      meta.owner ||
+      meta.provider ||
+      meta.raw?.owned_by ||
+      meta.raw?.ownedBy ||
+      meta.raw?.owner ||
+      meta.raw?.provider ||
+      ''
+  );
+  if (!owner) return true;
+  return includesAny(owner, ['ollama', 'openwebui', 'open-webui', 'local', 'localrag', 'lm studio', 'llama.cpp']);
+}
+
+function shouldUseThinkParam(modelId, meta: any = {}) {
+  return isKnownThinkingModelId(modelId) && localThinkOwner(meta);
+}
+
 function inferFamily(modelId, meta: any = {}) {
   const explicit = asString(meta.family || meta.ownedBy || '');
   const id = lowerId(modelId);
@@ -119,13 +143,16 @@ function inferInterleaved(id, meta: any = {}) {
   return false;
 }
 
-function buildDefaultExtraBody(id, family) {
+function buildDefaultExtraBody(id, family, meta: any = {}) {
   const out: any = {};
   if (id.includes('gpt-5') && !id.includes('gpt-5-chat') && !id.includes('gpt-5-pro')) {
     out.reasoningEffort = 'medium';
   }
   if (id.includes('gpt-5.') && !id.includes('codex') && !id.includes('-chat')) {
     out.textVerbosity = 'low';
+  }
+  if (shouldUseThinkParam(id, meta)) {
+    out.think = true;
   }
   if (family === 'glm' || id.includes('zhipu') || id.includes('zai') || id.includes('z.ai')) {
     out.thinking = { type: 'enabled', clear_thinking: false };
@@ -182,9 +209,10 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
   const temperature = hasSupportedParams
     ? supportedParameters.includes('temperature')
     : boolFromMeta(meta, ['supportsTemperature', 'temperature'], !id.includes('gpt-5'));
+  const knownReasoningModel = isKnownThinkingModelId(id) || includesAny(id, ['gpt-5', 'deepseek', 'qwen3', 'glm', 'kimi', 'minimax', 'mimo']);
   const reasoning = hasSupportedParams
-    ? supportedParameters.includes('reasoning') || supportedParameters.includes('reasoning_effort')
-    : boolFromMeta(meta, ['reasoning', 'supportsReasoning'], includesAny(id, ['gpt-5', 'deepseek', 'qwen3', 'glm', 'kimi', 'minimax', 'mimo']));
+    ? supportedParameters.includes('reasoning') || supportedParameters.includes('reasoning_effort') || knownReasoningModel
+    : boolFromMeta(meta, ['reasoning', 'supportsReasoning'], knownReasoningModel);
   const structuredOutput = hasSupportedParams
     ? supportedParameters.includes('response_format') || supportedParameters.includes('structured_outputs')
     : boolFromMeta(meta, ['supportsJsonMode', 'structured_output', 'structuredOutput'], true);
@@ -219,7 +247,7 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
       output: Math.min(maxOutputTokens, OUTPUT_TOKEN_MAX)
     },
     options: {
-      defaultExtraBody: buildDefaultExtraBody(id, family)
+      defaultExtraBody: buildDefaultExtraBody(id, family, meta)
     },
     variants: asObject(meta.variants),
     toolCallStrategy: inferToolCallStrategy(id, capabilities),
@@ -253,6 +281,8 @@ module.exports = {
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   OUTPUT_TOKEN_MAX,
   compactOpenAiModelProfile,
+  isKnownThinkingModelId,
   resolveOpenAiModelProfile,
+  shouldUseThinkParam,
   isLingModel
 };

@@ -1,5 +1,6 @@
 const { buildChatCompletionUrls } = require('./modelCatalog');
 const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
+const { shouldUseThinkParam } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { formatPrompt } = require('./promptResources');
 const { TextDecoder } = require('node:util');
@@ -40,11 +41,29 @@ function textFromContent(content) {
     .join('\n');
 }
 
-function completionText(payload) {
+function completionContentText(payload) {
   const message = payload?.choices?.[0]?.message || {};
-  const content = textFromContent(message.content || payload?.output_text || payload?.response || '');
+  return textFromContent(message.content || payload?.output_text || payload?.response || '');
+}
+
+function completionText(payload) {
+  const content = completionContentText(payload);
   if (content) return content;
-  return textFromContent(message.reasoning_content || '');
+  return completionReasoningText(payload);
+}
+
+function completionReasoningText(payload) {
+  const message = payload?.choices?.[0]?.message || payload?.choices?.[0]?.delta || {};
+  return [
+    message.reasoning_content,
+    message.reasoning,
+    message.thinking_content,
+    message.thinking,
+    message.reasoning_details
+  ]
+    .map(textFromContent)
+    .filter(Boolean)
+    .join('\n');
 }
 
 function completionFinishReason(payload) {
@@ -78,12 +97,13 @@ function buildRuntime(input: any = {}) {
   };
 }
 
-async function completionStreamText(resp) {
+async function completionStreamText(resp, options: any = {}) {
   const contentType = String(resp?.headers?.get?.('content-type') || '').toLowerCase();
   if (contentType && !contentType.includes('event-stream')) {
     const payload = await resp.json();
     return {
       content: completionText(payload),
+      reasoningContent: completionReasoningText(payload),
       finishReason: completionFinishReason(payload)
     };
   }
@@ -92,6 +112,7 @@ async function completionStreamText(resp) {
     const payload = await resp.json();
     return {
       content: completionText(payload),
+      reasoningContent: completionReasoningText(payload),
       finishReason: completionFinishReason(payload)
     };
   }
@@ -120,9 +141,15 @@ async function completionStreamText(resp) {
       const choice = payload?.choices?.[0] || {};
       const delta = choice.delta || choice.message || {};
       const deltaContent = textFromContent(delta.content || '');
-      const deltaReasoning = textFromContent(delta.reasoning_content || '');
-      if (deltaContent) content += deltaContent;
-      if (deltaReasoning) reasoningContent += deltaReasoning;
+      const deltaReasoning = completionReasoningText({ choices: [{ delta }] });
+      if (deltaContent) {
+        content += deltaContent;
+        options.onDelta?.({ delta: deltaContent });
+      }
+      if (deltaReasoning) {
+        reasoningContent += deltaReasoning;
+        options.onDelta?.({ reasoning: deltaReasoning });
+      }
       finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
     }
   };
@@ -139,7 +166,8 @@ async function completionStreamText(resp) {
   if (buffer.trim()) consumeEvent(buffer);
 
   return {
-    content: content || reasoningContent,
+    content: content || (options.reasoningAsContent === false ? '' : reasoningContent),
+    reasoningContent,
     finishReason
   };
 }
@@ -319,6 +347,14 @@ function buildChatBody({ runtime, messages, temperature = 0.1, responseFormat, s
   return transformed.body;
 }
 
+function buildJsonExtraBody(runtime: any = {}, extraBody: any = {}) {
+  const out = extraBody && typeof extraBody === 'object' ? { ...extraBody } : {};
+  if (out.think == null && shouldUseThinkParam(runtime.model, runtime.modelMeta)) {
+    out.think = false;
+  }
+  return out;
+}
+
 function createLlmRequestError(code, status, detail, url = '') {
   const err: any = new Error(`${code}:${status}:${String(detail || '').slice(0, 256)}`);
   err.status = status;
@@ -372,7 +408,7 @@ async function requestJsonPayload({
       temperature,
       responseFormat: useResponseFormat ? { type: 'json_object' } : null,
       stream,
-      extraBody
+      extraBody: buildJsonExtraBody(runtime, extraBody)
     })
   });
   const resp = result.resp;
@@ -516,8 +552,10 @@ async function runPagedText(options: any = {}) {
   const maxContinuations = Math.max(0, Math.min(10, Number(options.maxContinuations ?? 3)));
   let messages = baseMessages;
   let text = '';
+  let reasoningText = '';
   let finishReason = '';
   let continuationCount = 0;
+  const reasoningAsContent = options.reasoningAsContent !== false;
 
   for (let attempt = 0; attempt <= maxContinuations; attempt += 1) {
     const result = await chatCompletion({
@@ -530,6 +568,7 @@ async function runPagedText(options: any = {}) {
         runtime,
         messages,
         temperature: Number(options.temperature ?? 0.2),
+        stream: Boolean(options.stream),
         extraBody: options.extraBody
       })
     });
@@ -537,17 +576,32 @@ async function runPagedText(options: any = {}) {
       const detail = result.text != null ? String(result.text || '') : await result.resp.text();
       throw new Error(`llm_text_request_failed:${result.resp.status}:${detail.slice(0, 256)}`);
     }
-    const payload = await result.resp.json();
-    const content = completionText(payload);
-    finishReason = completionFinishReason(payload);
+    let content = '';
+    let reasoningContent = '';
+    if (options.stream) {
+      const completion = await completionStreamText(result.resp, {
+        onDelta: options.onDelta,
+        reasoningAsContent
+      });
+      content = completion.content;
+      reasoningContent = completion.reasoningContent || '';
+      finishReason = completion.finishReason;
+    } else {
+      const payload = await result.resp.json();
+      content = completionContentText(payload);
+      reasoningContent = completionReasoningText(payload);
+      if (!content && reasoningAsContent) content = reasoningContent;
+      finishReason = completionFinishReason(payload);
+    }
     text += content;
+    if (reasoningContent) reasoningText += reasoningContent;
     if (!isLengthFinishReason(finishReason)) break;
     if (attempt >= maxContinuations) break;
     continuationCount += 1;
     messages = textContinuationMessages(baseMessages, text);
   }
 
-  return { text, finishReason, continuationCount };
+  return { text, reasoningText, finishReason, continuationCount };
 }
 
 async function runPagedJson(options: any = {}) {

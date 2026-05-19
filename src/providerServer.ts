@@ -10,6 +10,7 @@ const { completionFinishReason, isLengthFinishReason, textContinuationMessages }
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const {
   initWiki,
   createWikiDoc,
@@ -24,6 +25,8 @@ const { formatPrompt } = require('./promptResources');
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
 const MAX_EMPTY_CHAT_RETRIES = 2;
+const MAX_CHAT_IMAGE_PARTS = 4;
+const MAX_CHAT_IMAGE_DATA_URL_CHARS = 3 * 1024 * 1024;
 const RAG_WORKER_KEEP_ALIVE = true;
 const RAG_PRELOAD_MODULES = Object.freeze([
   './contextAssembler',
@@ -140,6 +143,31 @@ function resolveTopK(ragMetadata, defaults) {
   return {
     safeDocTopK: Math.max(1, Math.min(docTopK, MAX_RAG_DOC_TOP_K))
   };
+}
+
+function isValidChatImageDataUrl(value) {
+  const text = String(value || '').trim();
+  if (!text || text.length > MAX_CHAT_IMAGE_DATA_URL_CHARS) return false;
+  return /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(text);
+}
+
+function validateChatContentPart(part) {
+  if (!part || typeof part !== 'object') return { ok: false, image: false };
+  if (part.type === 'text') {
+    return { ok: typeof part.text === 'string', image: false };
+  }
+  if (part.type === 'image_url') {
+    const imageUrl = part.image_url && typeof part.image_url === 'object' ? part.image_url : {};
+    return { ok: isValidChatImageDataUrl(imageUrl.url), image: true };
+  }
+  return { ok: false, image: false };
+}
+
+function sanitizeChatAttachmentList(value) {
+  return (Array.isArray(value) ? value : [])
+    .slice(0, MAX_CHAT_IMAGE_PARTS)
+    .map((row) => sanitizeChatAttachmentMetadata(row))
+    .filter((row) => row.id || row.path || row.thumbnailDataUrl);
 }
 
 function compactLogField(value, maxChars = 96) {
@@ -292,6 +320,7 @@ function validateRequestBody(body) {
   if (!Array.isArray(body.messages) || body.messages.length === 0) {
     return { ok: false, status: 400, message: 'messages is required', code: 'invalid_messages' };
   }
+  let imagePartCount = 0;
   for (const msg of body.messages) {
     if (!msg || !['system', 'user', 'assistant', 'tool'].includes(msg.role)) {
       return { ok: false, status: 400, message: 'invalid role', code: 'invalid_role' };
@@ -300,10 +329,14 @@ function validateRequestBody(body) {
       return { ok: false, status: 400, message: 'invalid content', code: 'invalid_messages' };
     }
     if (Array.isArray(msg.content)) {
-      const valid = msg.content.every(
-        (part) => part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string'
-      );
-      if (!valid) {
+      for (const part of msg.content) {
+        const valid = validateChatContentPart(part);
+        if (!valid.ok) {
+          return { ok: false, status: 400, message: 'invalid content-part array', code: 'invalid_messages' };
+        }
+        if (valid.image) imagePartCount += 1;
+      }
+      if (imagePartCount > MAX_CHAT_IMAGE_PARTS) {
         return { ok: false, status: 400, message: 'invalid content-part array', code: 'invalid_messages' };
       }
     }
@@ -1150,7 +1183,7 @@ async function completeNonStreamWithContinuation({
     const out = await fetchCompletionPayload({
       baseUrl,
       token,
-      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile }).body,
+      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile, includeDefaultExtraBody: true }).body,
       signal,
       onAttempt
     });
@@ -1241,7 +1274,7 @@ async function relayStreamWithContinuation({
     const upstreamResult = await fetchUpstreamChatCompletion({
       baseUrl,
       token,
-      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile }).body,
+      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile, includeDefaultExtraBody: true }).body,
       signal,
       onAttempt
     });
@@ -2096,7 +2129,7 @@ function startProviderServer(options) {
     const config = runtimeState.appliedConfig || {};
     const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 60000);
     return {
-      maxBodyBytes: Number(config?.provider?.requestBodyMaxBytes || 1048576),
+      maxBodyBytes: Number(config?.provider?.requestBodyMaxBytes || 8 * 1024 * 1024),
       upstreamTimeoutMs,
       rateLimitRpm: Number(config?.provider?.rateLimitRpm || 0),
       upstreamBaseUrl: String(config?.upstream?.baseUrl || '').trim(),
@@ -2321,6 +2354,7 @@ function startProviderServer(options) {
     const { selectedKbId, explicitDocKb, ignoredLegacyKbId } = resolveKbSelection(req.headers, body?.metadata, {});
     const threadId = String(body?.metadata?.thread_id || 'default').trim() || 'default';
     const clientRequestId = String(body?.metadata?.client_request_id || '').trim().slice(0, 128);
+    const requestAttachments = sanitizeChatAttachmentList(body?.metadata?.attachments);
     const ragEnabled = body?.metadata?.rag?.enabled ?? live.ragEnabledDefault;
     const ragAlreadyApplied = body?.metadata?.rag?.applied === true;
     const preparedRagTrace = body?.metadata?.rag_trace && typeof body.metadata.rag_trace === 'object'
@@ -2425,7 +2459,7 @@ function startProviderServer(options) {
       const value = String(text || '').trim();
       return value ? { reasoning_content: value } : {};
     };
-    appendSubmittedHistoryUser();
+    appendSubmittedHistoryUser(requestAttachments.length ? { attachments: requestAttachments } : {});
     if (explicitDocKb) {
       onLog(`req_id=${reqId} legacy_kb_metadata_ignored kb_id=${ignoredLegacyKbId || '-'}`);
     }

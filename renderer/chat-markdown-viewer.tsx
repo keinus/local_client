@@ -36,6 +36,8 @@ const REHYPE_PLUGINS = [
 
 let mermaidInitialized = false;
 let mermaidSequence = 0;
+const mermaidRenderCache = new Map();
+const MERMAID_RENDER_CACHE_LIMIT = 80;
 
 function clampNumber(value, min, max) {
   return Math.min(Math.max(value, min), max);
@@ -208,6 +210,16 @@ function initMermaid() {
     fontFamily: 'Noto Sans KR, Noto Sans CJK KR, Malgun Gothic, Segoe UI, sans-serif'
   });
   mermaidInitialized = true;
+}
+
+function cacheMermaidRender(key, value) {
+  if (!key) return;
+  if (mermaidRenderCache.has(key)) mermaidRenderCache.delete(key);
+  mermaidRenderCache.set(key, value);
+  while (mermaidRenderCache.size > MERMAID_RENDER_CACHE_LIMIT) {
+    const oldestKey = mermaidRenderCache.keys().next().value;
+    mermaidRenderCache.delete(oldestKey);
+  }
 }
 
 function joinClassNames(...parts) {
@@ -997,6 +1009,107 @@ function formatMermaidError(errorText, compatMode) {
   return raw;
 }
 
+function safeFileTimestamp() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+function parseSvgLength(value, fallback = 0) {
+  const text = String(value || '').trim();
+  if (!text || text.endsWith('%')) return fallback;
+  const n = Number.parseFloat(text);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function svgExportSize(svgElement) {
+  const rect = svgElement?.getBoundingClientRect?.();
+  const viewBox = svgElement?.viewBox?.baseVal;
+  const width =
+    Math.ceil(Number(rect?.width || 0)) ||
+    Math.ceil(parseSvgLength(svgElement?.getAttribute?.('width'), 0)) ||
+    Math.ceil(Number(viewBox?.width || 0)) ||
+    1200;
+  const height =
+    Math.ceil(Number(rect?.height || 0)) ||
+    Math.ceil(parseSvgLength(svgElement?.getAttribute?.('height'), 0)) ||
+    Math.ceil(Number(viewBox?.height || 0)) ||
+    800;
+  return {
+    width: clampNumber(width, 1, 10000),
+    height: clampNumber(height, 1, 10000)
+  };
+}
+
+function serializedSvgForExport(svgElement, width, height) {
+  const clone = svgElement.cloneNode(true);
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.setAttribute('width', String(width));
+  clone.setAttribute('height', String(height));
+  if (!clone.getAttribute('viewBox')) {
+    clone.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  }
+  return new XMLSerializer().serializeToString(clone);
+}
+
+function canvasBlob(canvas, mimeType, quality = 0.92) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('canvas_export_failed'));
+    }, mimeType, quality);
+  });
+}
+
+function loadImageFromUrl(url) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('svg_image_load_failed'));
+    image.src = url;
+  });
+}
+
+function svgDataUrl(svgText) {
+  const bytes = new TextEncoder().encode(svgText);
+  let binary = '';
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte);
+  });
+  return `data:image/svg+xml;base64,${window.btoa(binary)}`;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function exportSvgElement(svgElement, format = 'png') {
+  if (!svgElement) throw new Error('mermaid_svg_missing');
+  const normalizedFormat = String(format || 'png').toLowerCase() === 'jpg' ? 'jpeg' : String(format || 'png').toLowerCase();
+  const isJpeg = normalizedFormat === 'jpeg';
+  const mimeType = isJpeg ? 'image/jpeg' : 'image/png';
+  const extension = isJpeg ? 'jpg' : 'png';
+  const { width, height } = svgExportSize(svgElement);
+  const svgText = serializedSvgForExport(svgElement, width, height);
+  const image: any = await loadImageFromUrl(svgDataUrl(svgText));
+  const scale = clampNumber(Number(window.devicePixelRatio || 1), 1, 3);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(width * scale);
+  canvas.height = Math.ceil(height * scale);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('canvas_context_unavailable');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  const blob = await canvasBlob(canvas, mimeType, isJpeg ? 0.92 : undefined);
+  downloadBlob(blob, `mermaid-diagram-${safeFileTimestamp()}.${extension}`);
+}
+
 function MermaidSourceFallback({ source, note = '', languageLabel = 'mermaid' }) {
   return (
     <div className="markdown-code-shell mermaid-shell">
@@ -1013,16 +1126,35 @@ function MermaidSourceFallback({ source, note = '', languageLabel = 'mermaid' })
 }
 
 function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
-  const compat = language === 'mermaid' ? preprocessMermaidSource(source) : preprocessUmlSource(source, language);
+  const compat = useMemo(
+    () => (language === 'mermaid' ? preprocessMermaidSource(source) : preprocessUmlSource(source, language)),
+    [source, language]
+  );
   const languageLabel = UML_LANGUAGES.has(language) ? 'uml' : 'mermaid';
-  const [svg, setSvg] = useState('');
-  const [error, setError] = useState('');
+  const renderCacheKey = useMemo(
+    () => [languageLabel, compat.mode, compat.code].join('\n---\n'),
+    [languageLabel, compat.mode, compat.code]
+  );
+  const initialCachedRender: any = mermaidRenderCache.get(renderCacheKey) || null;
+  const [svg, setSvg] = useState(initialCachedRender?.svg || '');
+  const [error, setError] = useState(initialCachedRender?.error || '');
+  const [exporting, setExporting] = useState('');
   const bindRef = useRef(null);
   const bindFunctionsRef = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
     const graphId = `chat-mermaid-${++mermaidSequence}`;
+    const cached: any = mermaidRenderCache.get(renderCacheKey) || null;
+
+    if (cached) {
+      setSvg(cached.svg || '');
+      setError(cached.error || '');
+      bindFunctionsRef.current = null;
+      return () => {
+        cancelled = true;
+      };
+    }
 
     initMermaid();
     setSvg('');
@@ -1034,11 +1166,14 @@ function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
         const rendered = await mermaid.render(graphId, compat.code || '');
         if (cancelled) return;
         bindFunctionsRef.current = rendered.bindFunctions || null;
-        setSvg(rendered.svg || '');
+        const nextSvg = rendered.svg || '';
+        cacheMermaidRender(renderCacheKey, { svg: nextSvg, error: '' });
+        setSvg(nextSvg);
       } catch (err) {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : String(err || 'mermaid_render_failed');
         console.warn('[ChatMarkdownViewer] Mermaid render failed:', formatMermaidError(message, compat.mode));
+        cacheMermaidRender(renderCacheKey, { svg: '', error: message });
         setError(message);
       }
     })();
@@ -1046,12 +1181,26 @@ function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
     return () => {
       cancelled = true;
     };
-  }, [compat.code, layoutTier]);
+  }, [compat.code, compat.mode, renderCacheKey]);
 
   useEffect(() => {
     if (!svg || !bindRef.current || typeof bindFunctionsRef.current !== 'function') return;
     bindFunctionsRef.current(bindRef.current);
   }, [svg]);
+
+  async function handleExport(format) {
+    if (exporting || !bindRef.current) return;
+    const svgElement = bindRef.current.querySelector('svg');
+    setExporting(format);
+    try {
+      await exportSvgElement(svgElement, format);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err || 'mermaid_export_failed');
+      console.warn('[ChatMarkdownViewer] Mermaid export failed:', message);
+    } finally {
+      setExporting('');
+    }
+  }
 
   return (
     error ? (
@@ -1065,7 +1214,33 @@ function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
         </div>
         <div className="mermaid-stage">
           {svg ? (
-            <div ref={bindRef} className="mermaid-diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+            <>
+              <div className="mermaid-export-toolbar" aria-label="Export Mermaid diagram">
+                <button
+                  type="button"
+                  className="mermaid-export-btn"
+                  title="Export Mermaid diagram as PNG"
+                  aria-label="Export Mermaid diagram as PNG"
+                  disabled={Boolean(exporting)}
+                  onClick={() => handleExport('png')}
+                >
+                  <span className="mermaid-export-icon" aria-hidden="true"></span>
+                  <span className="mermaid-export-format">PNG</span>
+                </button>
+                <button
+                  type="button"
+                  className="mermaid-export-btn"
+                  title="Export Mermaid diagram as JPG"
+                  aria-label="Export Mermaid diagram as JPG"
+                  disabled={Boolean(exporting)}
+                  onClick={() => handleExport('jpg')}
+                >
+                  <span className="mermaid-export-icon" aria-hidden="true"></span>
+                  <span className="mermaid-export-format">JPG</span>
+                </button>
+              </div>
+              <div ref={bindRef} className="mermaid-diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+            </>
           ) : (
             <div className="mermaid-loading">Rendering diagram...</div>
           )}
@@ -1271,11 +1446,38 @@ function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, clo
   );
 }
 
+function MessageAttachments({ attachments = [] }) {
+  const rows = (Array.isArray(attachments) ? attachments : [])
+    .map((attachment) => ({
+      id: String(attachment?.id || attachment?.path || attachment?.name || '').trim(),
+      name: String(attachment?.name || 'attached image').trim(),
+      src: String(attachment?.thumbnailDataUrl || attachment?.dataUrl || '').trim(),
+      width: Number(attachment?.width || 0),
+      height: Number(attachment?.height || 0)
+    }))
+    .filter((attachment) => attachment.src);
+  if (!rows.length) return null;
+  return (
+    <div className="message-attachments">
+      {rows.map((attachment, index) => (
+        <figure className="message-attachment" key={`${attachment.id || 'attachment'}-${index}`}>
+          <img src={attachment.src} alt={attachment.name} loading="lazy" />
+          <figcaption>
+            <span title={attachment.name}>{attachment.name}</span>
+            {attachment.width && attachment.height ? <small>{`${attachment.width}x${attachment.height}`}</small> : null}
+          </figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
 function MessageCard({ message, index, layoutTier, inheritedCitations = {} }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
   const roleName = role === 'user' ? 'You' : 'Assistant';
   const content = String(message?.content || '');
   const thinking = String(message?.thinking || message?.reasoning || message?.reasoning_content || '').trim();
+  const attachments = role === 'user' && Array.isArray(message?.attachments) ? message.attachments : [];
   const messageKey = String(message?.id || message?.message_id || `${message?.created_at || 'msg'}-${index}`);
   const citationMap = useMemo(() => {
     if (role !== 'assistant') return {};
@@ -1311,6 +1513,7 @@ function MessageCard({ message, index, layoutTier, inheritedCitations = {} }) {
         <CopyButton text={copyContent} className="message-action" />
       </div>
       <div className="message-body markdown-viewer">
+        <MessageAttachments attachments={attachments} />
         {sections.map((section, sectionIndex) =>
           section.type === 'think' ? (
             <ThinkBlock

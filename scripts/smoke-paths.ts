@@ -29,7 +29,15 @@ function main() {
 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-paths-'));
   ensureDataLayout(tempRoot);
-  const required = ['logs', 'secrets', 'doc_kb', 'wiki_assets', 'wiki_vectors', path.join('lancedb', 'wiki_vectors')];
+  const required = [
+    'logs',
+    'secrets',
+    path.join('attachments', 'chat'),
+    'doc_kb',
+    'wiki_assets',
+    'wiki_vectors',
+    path.join('lancedb', 'wiki_vectors')
+  ];
   for (const d of required) {
     assert(fs.existsSync(path.join(tempRoot, d)), `missing dir: ${d}`);
   }

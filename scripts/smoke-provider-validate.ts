@@ -17,6 +17,7 @@ function expectOk(body) {
 }
 
 function runValidationSuite() {
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgo=';
   expectError(null, 'invalid_json');
   expectError({}, 'invalid_model');
   expectError({ model: 'm', messages: [] }, 'invalid_messages');
@@ -32,6 +33,25 @@ function runValidationSuite() {
     { model: 'm', messages: [{ role: 'user', content: 'a' }], metadata: { rag: { doc_top_k: 0 } } },
     'invalid_messages'
   );
+  expectError(
+    {
+      model: 'm',
+      messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.com/a.png' } }] }]
+    },
+    'invalid_messages'
+  );
+  expectError(
+    {
+      model: 'm',
+      messages: [
+        {
+          role: 'user',
+          content: Array.from({ length: 5 }, () => ({ type: 'image_url', image_url: { url: tinyPng } }))
+        }
+      ]
+    },
+    'invalid_messages'
+  );
   expectOk({
     model: 'm',
     messages: [{ role: 'user', content: [{ type: 'text', text: 'ok' }] }],
@@ -42,6 +62,18 @@ function runValidationSuite() {
     max_tokens: 128,
     stop: ['\n\n'],
     metadata: { rag: { doc_top_k: 8 } }
+  });
+  expectOk({
+    model: 'm',
+    messages: [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: 'describe this image' },
+          { type: 'image_url', image_url: { url: tinyPng } }
+        ]
+      }
+    ]
   });
 }
 

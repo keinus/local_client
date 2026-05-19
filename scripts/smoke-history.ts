@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { readChatAttachmentDataUrl, saveChatAttachment } = require('../src/attachmentStore');
 const { createHistoryStore } = require('../src/historyStore');
 
 function assert(cond, message) {
@@ -14,6 +15,18 @@ function main() {
   fs.mkdirSync(path.join(dataRoot, 'secrets'), { recursive: true });
 
   const store = createHistoryStore(dataRoot);
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
+  const savedAttachment = saveChatAttachment(dataRoot, {
+    name: 'sample.png',
+    mime: 'image/png',
+    dataUrl: tinyPng,
+    width: 1,
+    height: 1,
+    thumbnailDataUrl: tinyPng
+  });
+  assert(savedAttachment.path.startsWith('attachments/chat/'), 'attachment should be stored under chat attachment path');
+  const reloadedAttachment = readChatAttachmentDataUrl(dataRoot, { path: savedAttachment.path });
+  assert(reloadedAttachment.dataUrl.startsWith('data:image/png;base64,'), 'attachment readback data URL mismatch');
 
   const skippedEmptyAssistant = store.appendTurn({
     threadId: 'empty-answer',
@@ -63,6 +76,30 @@ function main() {
     metadata: { req_id: 'trailing' }
   });
   store.appendMessage({
+    threadId: 'image-only',
+    role: 'user',
+    content: '첨부한 이미지에 대해 답변해줘.',
+    model: 'vision-m',
+    ragEnabled: false,
+    kbId: 'wiki',
+    metadata: {
+      req_id: 'image-1',
+      client_request_id: 'cid-image',
+      attachments: [
+        {
+          id: 'abc123',
+          name: 'sample.jpg',
+          mime: 'image/jpeg',
+          size: 1200,
+          width: 320,
+          height: 240,
+          path: 'attachments/chat/abc123.jpg',
+          thumbnailDataUrl: 'data:image/jpeg;base64,AAAA'
+        }
+      ]
+    }
+  });
+  store.appendMessage({
     threadId: 'dedupe',
     role: 'user',
     content: 'dedupe prompt',
@@ -100,12 +137,15 @@ function main() {
   });
 
   const all = store.listRecentMessages('', 10);
-  assert(all.length === 8, `expected 8 visible messages got ${all.length}`);
+  assert(all.length === 9, `expected 9 visible messages got ${all.length}`);
   assert(all.some((m) => m.thread_id === 'default'), 'default thread message missing');
   assert(all.some((m) => m.thread_id === 't2'), 't2 thread message missing');
   assert(!all.some((m) => m.thread_id === 'empty-answer'), 'empty assistant thread should be hidden');
   assert(all.some((m) => m.thread_id === 'legacy-user-only'), 'user-only thread should remain visible');
   assert(all.some((m) => m.content === 'trailing prompt without answer'), 'trailing user-only message should remain visible');
+  const imageMessage = all.find((m) => m.thread_id === 'image-only');
+  assert(Array.isArray(imageMessage?.metadata_json?.attachments), 'image attachment metadata should be preserved');
+  assert(imageMessage.metadata_json.attachments[0].thumbnailDataUrl.startsWith('data:image/jpeg'), 'image thumbnail should be preserved');
 
   const byT2 = store.listRecentMessages('t2', 10);
   assert(byT2.length === 3, `expected 3 t2 messages got ${byT2.length}`);
@@ -131,6 +171,7 @@ function main() {
   assert(threads.some((row) => row.thread_id === 'default'), 'default thread missing');
   assert(threads.some((row) => row.thread_id === 't2'), 't2 thread missing');
   assert(threads.some((row) => row.thread_id === 'dedupe'), 'dedupe thread missing');
+  assert(threads.some((row) => row.thread_id === 'image-only'), 'image-only thread missing');
   assert(!threads.some((row) => row.thread_id === 't3'), 'empty active thread should not be listed');
   assert(!threads.some((row) => row.thread_id === 'empty-answer'), 'empty assistant thread should not be listed');
   assert(threads.some((row) => row.thread_id === 'legacy-user-only'), 'user-only thread should be listed');

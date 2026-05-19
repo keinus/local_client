@@ -1,8 +1,6 @@
-Return one JSON object for one Wiki page only.
+Refine the raw source in the Context JSON into a single editable Wiki page.
 
-Use a wiki/sources/<slug>.md path unless the raw source clearly belongs in another existing wiki namespace.
-
-Use related wiki pages only as context for links and wording; do not output additional pages.
+Keep the result useful for a human reader: clarify structure, remove noise, preserve important details, and avoid adding facts not present in the source.
 
 Context JSON:
 {{contextJson}}

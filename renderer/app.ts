@@ -61,6 +61,13 @@ let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
 
 const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
 const BYTES_PER_MB = 1024 * 1024;
+const CHAT_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const CHAT_IMAGE_MAX_COUNT = 4;
+const CHAT_IMAGE_MAX_SOURCE_BYTES = 8 * BYTES_PER_MB;
+const CHAT_IMAGE_MAX_OUTPUT_BYTES = 700 * 1024;
+const CHAT_IMAGE_MAX_EDGE = 1536;
+const CHAT_IMAGE_THUMB_MAX_EDGE = 320;
+const CHAT_IMAGE_DEFAULT_PROMPT = '첨부한 이미지에 대해 답변해줘.';
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
 const SESSION_PRESET_LABELS = Object.freeze({
   balanced: 'Balanced',
@@ -137,6 +144,7 @@ const state = {
   workspaceChatProgrammaticScrollTargetTop: 0,
   uiBusyCount: 0,
   chatDraft: '',
+  chatAttachments: [],
   knowledgeTab: 'wiki',
   wikiDocs: [],
   wikiFolders: [],
@@ -154,6 +162,9 @@ const state = {
   wikiEditorMode: 'view',
   wikiEditingPath: '',
   wikiMaterializingPath: '',
+  wikiMaterializeStreamRequestId: '',
+  wikiMaterializeStreamDrafts: {},
+  wikiMaterializeStreamRenderQueued: false,
   wikiMaterializedDocs: {},
   wikiCreateDraft: null,
   wikiFolderDraft: null,
@@ -1752,6 +1763,8 @@ function syncChatComposerState() {
   const metaEl = document.getElementById('workspaceComposerMeta');
   const composerLabel = document.getElementById('workspaceComposerLabel');
 
+  renderChatAttachmentPreview();
+
   if (currentWorkspaceMode() === 'bulk') {
     return;
   }
@@ -1932,9 +1945,9 @@ function buildCompactionSummaryMessage(messages, options = {}) {
   return { role: 'system', content: trimmed.slice(0, maxChars) };
 }
 
-function buildChatAttempts(currentText) {
+function buildChatAttempts(currentText, attachments = []) {
   const text = String(currentText || '').trim();
-  const currentUser = { role: 'user', content: text };
+  const currentUser = { role: 'user', content: buildUserMessageContent(text, attachments) };
   const history = currentThreadPayloadMessages();
   const attempts = [
     {
@@ -2157,6 +2170,247 @@ function escAttr(value) {
   return esc(value).replaceAll('`', '&#96;');
 }
 
+function normalizeChatImageMime(value) {
+  const mime = String(value || '').trim().toLowerCase();
+  if (mime === 'image/jpg') return 'image/jpeg';
+  return CHAT_IMAGE_MIME_TYPES.has(mime) ? mime : '';
+}
+
+function dataUrlByteSize(dataUrl) {
+  const payload = String(dataUrl || '').split(',')[1] || '';
+  if (!payload) return 0;
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  return Math.max(0, Math.floor((payload.length * 3) / 4) - padding);
+}
+
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('이미지를 읽지 못했습니다.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function loadImageFromDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('이미지를 불러오지 못했습니다.'));
+    img.src = dataUrl;
+  });
+}
+
+function scaledImageSize(width, height, maxEdge) {
+  const safeWidth = Math.max(1, Number(width || 0));
+  const safeHeight = Math.max(1, Number(height || 0));
+  const longest = Math.max(safeWidth, safeHeight);
+  const scale = longest > maxEdge ? maxEdge / longest : 1;
+  return {
+    width: Math.max(1, Math.round(safeWidth * scale)),
+    height: Math.max(1, Math.round(safeHeight * scale))
+  };
+}
+
+function drawImageToCanvas(image, maxEdge) {
+  const sourceWidth = Number(image?.naturalWidth || image?.width || 0);
+  const sourceHeight = Number(image?.naturalHeight || image?.height || 0);
+  if (!sourceWidth || !sourceHeight) {
+    throw new Error('이미지 크기를 확인하지 못했습니다.');
+  }
+  const size = scaledImageSize(sourceWidth, sourceHeight, maxEdge);
+  const canvas = document.createElement('canvas');
+  canvas.width = size.width;
+  canvas.height = size.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('이미지 캔버스를 만들지 못했습니다.');
+  }
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, size.width, size.height);
+  ctx.drawImage(image, 0, 0, size.width, size.height);
+  return canvas;
+}
+
+function jpegDataUrlUnderLimit(canvas, maxBytes) {
+  let quality = 0.88;
+  let best = canvas.toDataURL('image/jpeg', quality);
+  while (quality > 0.5 && dataUrlByteSize(best) > maxBytes) {
+    quality -= 0.08;
+    best = canvas.toDataURL('image/jpeg', quality);
+  }
+  return best;
+}
+
+function renderImageDataUrl(image, options = {}) {
+  const maxBytes = Number(options.maxBytes || CHAT_IMAGE_MAX_OUTPUT_BYTES);
+  let maxEdge = Number(options.maxEdge || CHAT_IMAGE_MAX_EDGE);
+  let last = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const canvas = drawImageToCanvas(image, maxEdge);
+    const dataUrl = jpegDataUrlUnderLimit(canvas, maxBytes);
+    last = {
+      dataUrl,
+      mime: 'image/jpeg',
+      width: canvas.width,
+      height: canvas.height,
+      size: dataUrlByteSize(dataUrl)
+    };
+    if (last.size <= maxBytes || maxEdge <= 640) return last;
+    maxEdge = Math.max(640, Math.round(maxEdge * 0.82));
+  }
+  return last;
+}
+
+async function prepareChatImageAttachment(file) {
+  let mime = normalizeChatImageMime(file?.type);
+  if (!mime) {
+    const ext = String(file?.name || '').trim().toLowerCase().split('.').pop();
+    mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : '';
+  }
+  if (!mime) {
+    throw new Error(`${file?.name || 'image'}: PNG, JPG, WEBP 이미지만 첨부할 수 있습니다.`);
+  }
+  if (Number(file?.size || 0) > CHAT_IMAGE_MAX_SOURCE_BYTES) {
+    throw new Error(`${file.name}: ${CHAT_IMAGE_MAX_SOURCE_BYTES / BYTES_PER_MB}MB 이하 이미지만 첨부할 수 있습니다.`);
+  }
+  const sourceDataUrl = await readFileAsDataUrl(file);
+  const image = await loadImageFromDataUrl(sourceDataUrl);
+  const main = renderImageDataUrl(image, {
+    maxEdge: CHAT_IMAGE_MAX_EDGE,
+    maxBytes: CHAT_IMAGE_MAX_OUTPUT_BYTES
+  });
+  const thumb = renderImageDataUrl(image, {
+    maxEdge: CHAT_IMAGE_THUMB_MAX_EDGE,
+    maxBytes: 96 * 1024
+  });
+  return {
+    name: String(file.name || 'image.jpg'),
+    mime: main.mime,
+    width: main.width,
+    height: main.height,
+    size: main.size,
+    dataUrl: main.dataUrl,
+    thumbnailDataUrl: thumb.dataUrl
+  };
+}
+
+function chatAttachmentMetadata(attachment) {
+  return {
+    id: String(attachment?.id || '').trim(),
+    name: String(attachment?.name || '').trim(),
+    mime: String(attachment?.mime || '').trim(),
+    size: Number(attachment?.size || 0),
+    width: Number(attachment?.width || 0),
+    height: Number(attachment?.height || 0),
+    path: String(attachment?.path || '').trim(),
+    thumbnailDataUrl: String(attachment?.thumbnailDataUrl || '').trim()
+  };
+}
+
+function chatAttachmentMetadataList(attachments = []) {
+  return (Array.isArray(attachments) ? attachments : [])
+    .map(chatAttachmentMetadata)
+    .filter((row) => row.id || row.path || row.thumbnailDataUrl);
+}
+
+function buildUserMessageContent(text, attachments = []) {
+  const rows = Array.isArray(attachments) ? attachments : [];
+  if (!rows.length) return text;
+  const parts = [];
+  if (String(text || '').trim()) {
+    parts.push({ type: 'text', text: String(text || '') });
+  }
+  rows.forEach((attachment) => {
+    const dataUrl = String(attachment?.dataUrl || '').trim();
+    if (dataUrl) {
+      parts.push({ type: 'image_url', image_url: { url: dataUrl } });
+    }
+  });
+  return parts.length ? parts : String(text || '');
+}
+
+async function addChatImageFiles(fileList) {
+  if (state.sending) return;
+  if (typeof window.appApi?.saveChatAttachment !== 'function') {
+    showChatNotice('이미지 첨부 저장 기능을 사용할 수 없습니다.', 'danger');
+    return;
+  }
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  const current = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
+  const room = Math.max(0, CHAT_IMAGE_MAX_COUNT - current.length);
+  if (!room) {
+    showChatNotice(`이미지는 최대 ${CHAT_IMAGE_MAX_COUNT}개까지 첨부할 수 있습니다.`, 'warning');
+    return;
+  }
+  let added = 0;
+  for (const file of files.slice(0, room)) {
+    try {
+      const prepared = await prepareChatImageAttachment(file);
+      const saved = await window.appApi.saveChatAttachment(prepared);
+      state.chatAttachments.push({
+        ...chatAttachmentMetadata(saved),
+        dataUrl: prepared.dataUrl,
+        thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
+        clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+      });
+      added += 1;
+      renderChatAttachmentPreview();
+      syncChatComposerState();
+      await nextPaintFrame();
+    } catch (err) {
+      showChatNotice(err.message || '이미지 첨부에 실패했습니다.', 'danger');
+    }
+  }
+  if (files.length > room) {
+    showChatNotice(`최대 ${CHAT_IMAGE_MAX_COUNT}개까지만 첨부했습니다.`, 'warning');
+  } else if (added) {
+    showChatNotice(`이미지 ${added}개를 첨부했습니다.`, 'neutral');
+  }
+}
+
+function removeChatAttachment(clientId) {
+  const id = String(clientId || '').trim();
+  state.chatAttachments = (Array.isArray(state.chatAttachments) ? state.chatAttachments : [])
+    .filter((row) => String(row?.clientId || row?.id || '') !== id);
+  renderChatAttachmentPreview();
+  syncChatComposerState();
+}
+
+function renderChatAttachmentPreview() {
+  const host = document.getElementById('chatAttachmentPreview');
+  const attachBtn = document.getElementById('attachChatImageBtn');
+  const bulkMode = currentWorkspaceMode() === 'bulk';
+  const attachments = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
+  if (attachBtn) {
+    attachBtn.disabled = state.sending || bulkMode || attachments.length >= CHAT_IMAGE_MAX_COUNT;
+    attachBtn.classList.toggle('hidden', bulkMode);
+  }
+  if (!host) return;
+  host.classList.toggle('hidden', bulkMode || !attachments.length);
+  if (bulkMode || !attachments.length) {
+    host.innerHTML = '';
+    return;
+  }
+  host.innerHTML = attachments.map((attachment, index) => {
+    const label = attachment.name || `Image ${index + 1}`;
+    const src = attachment.thumbnailDataUrl || attachment.dataUrl || '';
+    const removeId = attachment.clientId || attachment.id || '';
+    const size = attachment.width && attachment.height ? `${attachment.width}x${attachment.height}` : '';
+    return `
+      <figure class="chat-attachment-chip">
+        <img src="${escAttr(src)}" alt="${escAttr(label)}" />
+        <figcaption>
+          <span class="chat-attachment-name" title="${escAttr(label)}">${esc(label)}</span>
+          <span class="chat-attachment-size">${esc(size || attachment.mime || 'image')}</span>
+        </figcaption>
+        <button type="button" class="chat-attachment-remove" data-chat-attachment-remove="${escAttr(removeId)}" aria-label="Remove image">×</button>
+      </figure>
+    `;
+  }).join('');
+}
+
 function normalizeRagCitationId(value) {
   const match = String(value || '').trim().match(/^D(\d+)$/i);
   return match ? `D${Number(match[1])}` : '';
@@ -2196,6 +2450,15 @@ function messageThinkingContent(message) {
       message?.thinking_content ||
       ''
   ).trim();
+}
+
+function messageAttachments(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : message?.metadata && typeof message.metadata === 'object'
+      ? message.metadata
+      : {};
+  return chatAttachmentMetadataList(metadata?.attachments || message?.attachments);
 }
 
 function stripDuplicateThinkingContent(content, thinking) {
@@ -4133,8 +4396,13 @@ function renderViews() {
         <div class="composer-shell" data-workspace-mode="chat">
           <label class="composer-field">
             <span id="workspaceComposerLabel" class="composer-label">질문</span>
+            <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
             <div class="composer-input-shell">
               <textarea id="chatPrompt" placeholder="메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈"></textarea>
+              <button type="button" id="attachChatImageBtn" class="composer-attach-btn" title="Attach image" aria-label="Attach image">
+                <span aria-hidden="true">+</span>
+              </button>
+              <input id="chatImageInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
               <button type="button" id="sendChatBtn" class="composer-send-btn">보내기</button>
             </div>
           </label>
@@ -4501,6 +4769,7 @@ function renderMessages(options = {}) {
           thinking,
           created_at: msg.created_at,
           streaming: Boolean(msg.streaming),
+          attachments: role === 'user' ? messageAttachments(msg) : [],
           citations: role === 'assistant' ? buildRagCitationMap(ragTrace) : {}
         };
       }),
@@ -4516,13 +4785,21 @@ function renderMessages(options = {}) {
         const content = role === 'assistant'
           ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
           : String(msg.content || '');
+        const attachments = role === 'user' ? messageAttachments(msg) : [];
+        const attachmentHtml = attachments.length
+          ? `<div class="message-attachments">${attachments.map((attachment) => {
+              const src = attachment.thumbnailDataUrl || '';
+              if (!src) return '';
+              return `<figure class="message-attachment"><img src="${escAttr(src)}" alt="${escAttr(attachment.name || 'attached image')}" /></figure>`;
+            }).join('')}</div>`
+          : '';
         const thinkingHtml = thinking
           ? `<details class="message-think-details"><summary class="message-think-summary"><span class="message-think-title">Thinking</span></summary><div class="message-think-body"><pre>${esc(thinking)}</pre></div></details>`
           : '';
         return `
           <article class="message ${role}">
             <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(msg.created_at))}</span>${streaming}</span>
-            <div class="message-body">${thinkingHtml}${esc(content)}</div>
+            <div class="message-body">${attachmentHtml}${thinkingHtml}${esc(content)}</div>
           </article>
         `;
       })
@@ -4787,6 +5064,7 @@ function renderWorkspaceModeUi() {
   if (eyebrow) eyebrow.textContent = bulkMode ? 'KB 생성' : '대화';
   if (title) title.textContent = bulkMode ? 'KB 생성 작업면' : '대화 작업면';
   if (composerLabel) composerLabel.textContent = bulkMode ? '질의' : '질문';
+  renderChatAttachmentPreview();
   renderWorkspaceTuningUi();
   resizeWorkspacePrompt();
 }
@@ -5501,6 +5779,12 @@ function activeMaterializedDocForRaw(rawPath) {
   return state.wikiMaterializedDocs[key] || null;
 }
 
+function activeMaterializeStreamForRaw(rawPath) {
+  const key = String(rawPath || '').trim();
+  if (!key || !state.wikiMaterializeStreamDrafts || typeof state.wikiMaterializeStreamDrafts !== 'object') return null;
+  return state.wikiMaterializeStreamDrafts[key] || null;
+}
+
 function resetToRawSourceDetail(rawPath) {
   const path = String(rawPath || '').trim();
   state.knowledgeTab = 'raw';
@@ -5510,6 +5794,9 @@ function resetToRawSourceDetail(rawPath) {
   state.wikiCreateDraft = null;
   if (path && state.wikiMaterializedDocs && typeof state.wikiMaterializedDocs === 'object') {
     delete state.wikiMaterializedDocs[path];
+  }
+  if (path && state.wikiMaterializeStreamDrafts && typeof state.wikiMaterializeStreamDrafts === 'object') {
+    delete state.wikiMaterializeStreamDrafts[path];
   }
   if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
 }
@@ -6282,8 +6569,33 @@ function setKnowledgeDetailHtml(detail, html) {
 function renderMaterializedDocEditor(materialized, options = {}) {
   const materializing = Boolean(options.materializing);
   if (materializing) {
+    const streamText = String(options.streamText || '');
+    const reasoningText = String(options.reasoningText || '');
+    const hasStreamText = Boolean(streamText.trim());
+    const hasReasoningText = Boolean(reasoningText.trim());
     return `
-      <section class="wiki-materialize-pane" aria-live="polite">
+      <section class="wiki-materialize-pane is-streaming" aria-live="polite">
+        ${hasReasoningText ? `
+          <details class="message-think-details wiki-materialize-think-details" open>
+            <summary class="message-think-summary">
+              <span class="message-think-title">Thinking</span>
+              <span class="message-think-summary-spacer"></span>
+              <span class="message-think-state">streaming</span>
+            </summary>
+            <div class="message-think-body wiki-materialize-thinking-body">
+              <pre>${esc(reasoningText)}</pre>
+            </div>
+          </details>
+        ` : ''}
+        ${hasStreamText ? `
+          <section class="knowledge-markdown-section wiki-materialize-markdown-section" aria-label="Streaming Wiki draft">
+            <div class="knowledge-markdown-head">
+              <span>Live draft</span>
+              <span class="pill subtle">Markdown</span>
+            </div>
+            <textarea class="wiki-materialize-body-editor wiki-materialize-stream-editor" readonly spellcheck="false">${esc(streamText)}</textarea>
+          </section>
+        ` : ''}
         <div class="knowledge-analysis-head">
           <div>
             <p class="eyebrow">LLM 정리</p>
@@ -6538,6 +6850,7 @@ function renderWikiDocDetail(doc, options = {}) {
   const currentPath = String(currentDoc.path || '').trim();
   const materializing = raw && !createMode && Boolean(currentPath) && String(state.wikiMaterializingPath || '') === currentPath;
   const materializedDoc = raw && !createMode ? activeMaterializedDocForRaw(currentDoc.path) : null;
+  const materializeStream = materializing ? activeMaterializeStreamForRaw(currentPath) : null;
   const showDocMetaFields = !raw || editable || createMode;
   const detailEyebrow = createMode ? raw ? '' : 'NEW WIKI' : raw ? '' : currentDoc.path === 'schema.md' ? 'SCHEMA' : 'WIKI';
   const detailTitle = createMode ? raw ? '새 원본' : 'Wiki 문서' : raw ? wikiSourceDisplayTitle(currentDoc) : currentDoc.title || currentDoc.path;
@@ -6605,7 +6918,11 @@ function renderWikiDocDetail(doc, options = {}) {
           </div>
           ${fieldsHtml}
         </section>
-        ${renderMaterializedDocEditor(materializedDoc, { materializing })}
+        ${renderMaterializedDocEditor(materializedDoc, {
+          materializing,
+          streamText: materializeStream?.content || '',
+          reasoningText: materializeStream?.reasoning || ''
+        })}
       </div>
     `
     : `${rawReadMode ? renderWikiSourceReadHeader(currentDoc) : ''}${fieldsHtml}${createMode || raw ? '' : renderWikiDocRelations(currentDoc)}`;
@@ -7326,11 +7643,12 @@ function readConfigForm() {
   return cfg;
 }
 
-function buildPayload(messages, clientRequestId = '') {
+function buildPayload(messages, clientRequestId = '', attachments = []) {
   const payloadMessages = Array.isArray(messages) ? messages : [];
   const policyMessages = String(workspaceAnswerPolicyMessage?.content || '').trim()
     ? [workspaceAnswerPolicyMessage]
     : [];
+  const attachmentMetadata = chatAttachmentMetadataList(attachments);
   return {
     model: state.model,
     messages: [...policyMessages, ...payloadMessages],
@@ -7338,10 +7656,11 @@ function buildPayload(messages, clientRequestId = '') {
     max_tokens: WORKSPACE_CHAT_MAX_TOKENS,
     metadata: {
       rag: {
-        enabled: Boolean(state.ragEnabled),
+        enabled: Boolean(state.ragEnabled && !attachmentMetadata.length),
         doc_top_k: Number(state.docTopK)
       },
       thread_id: state.threadId,
+      ...(attachmentMetadata.length ? { attachments: attachmentMetadata } : {}),
       ...(clientRequestId ? { client_request_id: clientRequestId } : {})
     }
   };
@@ -7384,8 +7703,8 @@ async function prepareRagPayloadForSend(payload) {
   };
 }
 
-async function submitChatWithCompactionFallback(text, streamRequestId, clientRequestId) {
-  const attempts = buildChatAttempts(text);
+async function submitChatWithCompactionFallback(text, streamRequestId, clientRequestId, attachments = []) {
+  const attempts = buildChatAttempts(text, attachments);
   let lastOutput = null;
 
   for (let index = 0; index < attempts.length; index += 1) {
@@ -7395,7 +7714,7 @@ async function submitChatWithCompactionFallback(text, streamRequestId, clientReq
       await nextPaintFrame();
     }
 
-    const payload = buildPayload(attempt.messages, clientRequestId);
+    const payload = buildPayload(attempt.messages, clientRequestId, attachments);
     if (streamRequestId) payload.streamRequestId = streamRequestId;
 
     const preparedPayload = await prepareRagPayloadForSend(payload);
@@ -7856,9 +8175,13 @@ async function refreshHistoryPreservingPending(options = {}) {
   }
 }
 
-function beginPendingStream(promptText, streamEnabled, clientRequestId = '') {
+function beginPendingStream(promptText, streamEnabled, clientRequestId = '', attachments = []) {
   const now = Date.now();
-  const metadata = clientRequestId ? { client_request_id: clientRequestId } : {};
+  const attachmentMetadata = chatAttachmentMetadataList(attachments);
+  const metadata = {
+    ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+    ...(attachmentMetadata.length ? { attachments: attachmentMetadata } : {})
+  };
   const existingPending = visiblePendingMessages()
     .filter((msg) => !clientRequestId || messageClientRequestId(msg) !== clientRequestId);
   state.pendingMessages = [
@@ -7970,6 +8293,52 @@ function handleChatStream(event) {
   }
 }
 
+function queueWikiMaterializeStreamRender() {
+  if (state.wikiMaterializeStreamRenderQueued) return;
+  state.wikiMaterializeStreamRenderQueued = true;
+  const schedule = typeof window.requestAnimationFrame === 'function'
+    ? window.requestAnimationFrame.bind(window)
+    : (callback) => window.setTimeout(callback, 16);
+  schedule(() => {
+    state.wikiMaterializeStreamRenderQueued = false;
+    renderKnowledgeWorkbench();
+    const liveEditor = document.querySelector('.wiki-materialize-stream-editor');
+    if (liveEditor) liveEditor.scrollTop = liveEditor.scrollHeight;
+    const thinkingBody = document.querySelector('.wiki-materialize-thinking-body');
+    if (thinkingBody) thinkingBody.scrollTop = thinkingBody.scrollHeight;
+  });
+}
+
+function handleWikiMaterializeStream(event) {
+  if (!event || event.streamRequestId !== state.wikiMaterializeStreamRequestId) return;
+  const rawPath = String(event.path || state.wikiMaterializingPath || '').trim();
+  if (!rawPath) return;
+  const previous = activeMaterializeStreamForRaw(rawPath) || {
+    streamRequestId: event.streamRequestId,
+    content: '',
+    reasoning: '',
+    startedAt: Date.now()
+  };
+  const next = {
+    ...previous,
+    streamRequestId: event.streamRequestId,
+    content: `${String(previous.content || '')}${String(event.delta || '')}`,
+    reasoning: `${String(previous.reasoning || '')}${String(event.reasoning || '')}`,
+    done: Boolean(event.done),
+    error: String(event.error || previous.error || '')
+  };
+  state.wikiMaterializeStreamDrafts = {
+    ...(state.wikiMaterializeStreamDrafts || {}),
+    [rawPath]: next
+  };
+  if (event.delta || event.reasoning || event.done) {
+    queueWikiMaterializeStreamRender();
+  }
+  if (event.error) {
+    showIngestNotice(`LLM stream error: ${event.error}`, 'warning');
+  }
+}
+
 async function refreshRagSearchDebug(query) {
   const cleanQuery = String(query || '').trim();
   if (!cleanQuery) {
@@ -8021,8 +8390,10 @@ async function sendChat() {
   if (state.sending) return;
   const promptEl = workspacePromptElement();
   if (!promptEl) return;
-  const text = String(state.chatDraft || promptEl.value || '').trim();
-  if (!text) return;
+  const attachmentsForSend = [...(Array.isArray(state.chatAttachments) ? state.chatAttachments : [])];
+  const rawText = String(state.chatDraft || promptEl.value || '').trim();
+  const text = rawText || (attachmentsForSend.length ? CHAT_IMAGE_DEFAULT_PROMPT : '');
+  if (!text && !attachmentsForSend.length) return;
 
   state.model = (document.getElementById('workspaceModelSelect')?.value || state.model).trim() || fallbackModelId();
   renderModelSelect();
@@ -8034,20 +8405,29 @@ async function sendChat() {
   state.sending = true;
   state.cancelingChat = false;
   state.agenticEnabled = false;
-  state.ragSearching = Boolean(state.ragEnabled);
-  if (!state.ragEnabled) {
+  state.ragSearching = Boolean(state.ragEnabled && !attachmentsForSend.length);
+  if (!state.ragSearching) {
     state.ragSearchDebug = null;
     state.ragSearchDebugRequestId = '';
   }
   promptEl.value = '';
   state.chatDraft = '';
+  state.chatAttachments = [];
   resizeWorkspacePrompt();
-  beginPendingStream(text, Boolean(streamRequestId), clientRequestId);
-  showChatNotice(state.ragEnabled ? 'Wiki RAG 검색 중입니다...' : 'RAG 없이 요청을 전송합니다.', state.ragEnabled ? 'warning' : 'neutral');
+  renderChatAttachmentPreview();
+  beginPendingStream(text, Boolean(streamRequestId), clientRequestId, attachmentsForSend);
+  showChatNotice(
+    attachmentsForSend.length
+      ? '이미지를 포함해 멀티모달 요청을 전송합니다.'
+      : state.ragEnabled
+        ? 'Wiki RAG 검색 중입니다...'
+        : 'RAG 없이 요청을 전송합니다.',
+    attachmentsForSend.length ? 'neutral' : state.ragEnabled ? 'warning' : 'neutral'
+  );
   syncChatComposerState();
 
   try {
-    const output = await submitChatWithCompactionFallback(text, streamRequestId, clientRequestId);
+    const output = await submitChatWithCompactionFallback(text, streamRequestId, clientRequestId, attachmentsForSend);
     if (output?.ragTrace) {
       applyRagTraceToDebug(output.ragTrace);
     }
@@ -8427,6 +8807,7 @@ function bindEvents() {
     state.threadId = createNewThreadId();
     state.messages = [];
     state.chatDraft = '';
+    state.chatAttachments = [];
     clearPendingStream();
     renderWorkspaceSidebar();
     renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
@@ -8452,6 +8833,7 @@ function bindEvents() {
     state.threadId = nextThreadId;
     const current = state.threads.find((row) => row.threadId === state.threadId);
     state.messages = current ? current.messages : [];
+    state.chatAttachments = [];
     clearPendingStream();
     renderWorkspaceSidebar();
     renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
@@ -8545,10 +8927,28 @@ function bindEvents() {
     }
     sendChat();
   });
+  document.getElementById('attachChatImageBtn')?.addEventListener('click', () => {
+    if (state.sending || currentWorkspaceMode() === 'bulk') return;
+    document.getElementById('chatImageInput')?.click();
+  });
+  document.getElementById('chatImageInput')?.addEventListener('change', (event) => {
+    const files = event.target?.files;
+    void addChatImageFiles(files);
+    if (event.target) event.target.value = '';
+  });
+  document.getElementById('chatAttachmentPreview')?.addEventListener('click', (event) => {
+    const removeButton = event.target.closest('[data-chat-attachment-remove]');
+    if (!removeButton) return;
+    removeChatAttachment(removeButton.dataset.chatAttachmentRemove);
+  });
   document.getElementById('clearChatPromptBtn').addEventListener('click', () => {
     const promptEl = workspacePromptElement();
     if (!promptEl) return;
     setActiveWorkspacePromptValue('');
+    if (currentWorkspaceMode() === 'chat') {
+      state.chatAttachments = [];
+      renderChatAttachmentPreview();
+    }
     promptEl.value = '';
     resizeWorkspacePrompt();
     promptEl.focus();
@@ -8568,6 +8968,13 @@ function bindEvents() {
       if (state.sending) return;
       sendChat();
     }
+  });
+  document.getElementById('chatPrompt')?.addEventListener('paste', (event) => {
+    if (currentWorkspaceMode() !== 'chat' || state.sending) return;
+    const files = Array.from(event.clipboardData?.files || []).filter((file) => normalizeChatImageMime(file.type));
+    if (!files.length) return;
+    event.preventDefault();
+    void addChatImageFiles(files);
   });
   document.getElementById('chatMessages').addEventListener('scroll', () => {
     rememberWorkspaceChatScroll(workspaceChatScrollElement());
@@ -9207,17 +9614,29 @@ function bindEvents() {
       if (!docPath || state.wikiMaterializingPath) return;
       void withUiBusy(async () => {
         resetToRawSourceDetail(docPath);
+        const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
         state.wikiMaterializingPath = docPath;
+        state.wikiMaterializeStreamRequestId = streamRequestId;
+        state.wikiMaterializeStreamDrafts = {
+          ...(state.wikiMaterializeStreamDrafts || {}),
+          [docPath]: {
+            streamRequestId,
+            content: '',
+            reasoning: '',
+            startedAt: Date.now()
+          }
+        };
         showIngestNotice('LLM으로 정리 중입니다. 완료되면 오른쪽에 편집 가능한 정리본이 표시됩니다.', 'warning');
         renderKnowledgeWorkbench();
         try {
-          const out = await window.appApi.wikiMaterializeRawSource({ path: docPath });
+          const out = await window.appApi.wikiMaterializeRawSource({ path: docPath, streamRequestId });
           setInfo('ingestResult', out);
           if (out?.document) {
             state.wikiMaterializedDocs = {
               ...(state.wikiMaterializedDocs || {}),
               [docPath]: out
             };
+            delete state.wikiMaterializeStreamDrafts?.[docPath];
             showIngestNotice('LLM 정리본을 생성했습니다. 오른쪽에서 수정한 뒤 Wiki로 저장하세요.', 'good');
           }
         } catch (err) {
@@ -9225,6 +9644,9 @@ function bindEvents() {
           setInfo('ingestResult', `오류: ${err.message}`);
         } finally {
           state.wikiMaterializingPath = '';
+          if (state.wikiMaterializeStreamRequestId === streamRequestId) {
+            state.wikiMaterializeStreamRequestId = '';
+          }
           renderKnowledgeSummary();
           renderKnowledgeWorkbench();
         }
@@ -9759,6 +10181,9 @@ async function loadPromptResources() {
 async function bootstrap() {
   if (typeof window.appApi.onChatStream === 'function') {
     window.appApi.onChatStream(handleChatStream);
+  }
+  if (typeof window.appApi.onWikiMaterializeStream === 'function') {
+    window.appApi.onWikiMaterializeStream(handleWikiMaterializeStream);
   }
 
   await loadPromptResources();

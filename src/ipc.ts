@@ -21,6 +21,7 @@ const { saveStoredBulkQueryResult } = require('./bulkQueryWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
+const { readChatAttachmentDataUrl, saveChatAttachment } = require('./attachmentStore');
 const {
   initWiki,
   createWikiDoc,
@@ -575,6 +576,14 @@ function registerIpc({
       return { canceled: true, path: '' };
     }
     return { canceled: false, path: result.filePaths[0] };
+  });
+
+  ipcMain.handle('attachment:save-chat-image', async (_event, payload) => {
+    return saveChatAttachment(dataRoot, asObject(payload));
+  });
+
+  ipcMain.handle('attachment:read-chat-image-data-url', async (_event, payload) => {
+    return readChatAttachmentDataUrl(dataRoot, asObject(payload));
   });
 
   ipcMain.handle('config:get', async () => {
@@ -1170,12 +1179,39 @@ function registerIpc({
     });
   });
 
-  ipcMain.handle('wiki:materialize-raw-source', async (_event, payload) => {
+  ipcMain.handle('wiki:materialize-raw-source', async (event, payload) => {
     const p = asObject(payload);
     const rawDocId = asString(p, 'rawDocId', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
     if (!rawDocId) throw new Error('raw_doc_id_required');
     ensureWikiInitialized();
-    return materializeRawSourceWithLlm(dataRoot, { ...p, rawDocId }, getAppliedConfig(), buildRagWorkerUpstreamConfig());
+    const upstreamConfig = {
+      ...buildRagWorkerUpstreamConfig(),
+      onDelta: streamRequestId
+        ? (delta) => {
+            event.sender.send('wiki:materialize-stream', {
+              streamRequestId,
+              path: rawDocId,
+              ...asObject(delta)
+            });
+          }
+        : undefined
+    };
+    try {
+      const out = await materializeRawSourceWithLlm(dataRoot, { ...p, rawDocId }, getAppliedConfig(), upstreamConfig);
+      if (streamRequestId) event.sender.send('wiki:materialize-stream', { streamRequestId, path: rawDocId, done: true });
+      return out;
+    } catch (err) {
+      if (streamRequestId) {
+        event.sender.send('wiki:materialize-stream', {
+          streamRequestId,
+          path: rawDocId,
+          error: String(err?.message || err || 'materialize_failed'),
+          done: true
+        });
+      }
+      throw err;
+    }
   });
 
   ipcMain.handle('wiki:search', async (_event, payload) => {

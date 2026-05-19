@@ -25,7 +25,7 @@ function defaultConfig() {
     provider: {
       listenHost: '127.0.0.1',
       port: 17373,
-      requestBodyMaxBytes: 1048576,
+      requestBodyMaxBytes: 8 * 1024 * 1024,
       upstreamTimeoutMs: 60000,
       rateLimitRpm: 0
     },

@@ -109,6 +109,31 @@ async function startJsonContinuationUpstream() {
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const lastUser = [...messages].reverse().find((msg) => msg.role === 'user')?.content || '';
 
+    if (body.stream && String(lastUser).includes('reasoning-text-stream')) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      });
+      res.write(reasoningChunk('thinking '));
+      res.write(reasoningChunk('steps'));
+      res.write(chunk('final text', 'stop'));
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    if (body.stream && String(lastUser).includes('text-stream')) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      });
+      res.write(chunk('streamed '));
+      res.write(chunk('text', 'stop'));
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     if (String(lastUser).includes('paged-json') && !String(lastUser).includes('Cursor: p2')) {
       res.end(JSON.stringify(completion(JSON.stringify({ items: ['a'], nextCursor: 'p2', done: false }))));
@@ -124,6 +149,10 @@ async function startJsonContinuationUpstream() {
     }
     if (String(lastUser).includes('Continue exactly')) {
       res.end(JSON.stringify(completion('world', 'stop')));
+      return;
+    }
+    if (String(lastUser).includes('thinking-json')) {
+      res.end(JSON.stringify(completion(JSON.stringify({ value: 'thinking-disabled' }), 'stop')));
       return;
     }
     if (String(lastUser).includes('previous JSON response')) {
@@ -157,6 +186,19 @@ async function runLlmClientSuite() {
     });
     assert(repaired.value === 'continued', 'chatJson should repair truncated JSON through continuation');
 
+    const thinkingJsonCallIndex = upstream.calls.length;
+    const thinkingJson = await chatJson({
+      runtime: {
+        ...runtime,
+        model: 'qwen3:8b',
+        modelMeta: { id: 'qwen3:8b', ownedBy: 'ollama' }
+      },
+      systemPrompt: 'Return JSON.',
+      userPrompt: 'thinking-json'
+    });
+    assert(thinkingJson.value === 'thinking-disabled', 'thinking JSON smoke response mismatch');
+    assert(upstream.calls[thinkingJsonCallIndex]?.think === false, 'chatJson should disable local think by default for structured JSON');
+
     const paged = await runPagedJson({
       runtime,
       systemPrompt: 'Return paged JSON.',
@@ -177,6 +219,33 @@ async function runLlmClientSuite() {
     });
     assert(text.text === 'hello world', `runPagedText mismatch: ${text.text}`);
     assert(text.continuationCount === 1, 'runPagedText continuation count mismatch');
+
+    const streamCallIndex = upstream.calls.length;
+    const streamedText = await runPagedText({
+      runtime,
+      systemPrompt: 'Return streamed text.',
+      userPrompt: 'text-stream',
+      stream: true
+    });
+    assert(streamedText.text === 'streamed text', `runPagedText stream mismatch: ${streamedText.text}`);
+    assert(upstream.calls[streamCallIndex]?.stream === true, 'runPagedText should request streaming when enabled');
+
+    let streamedReasoning = '';
+    let streamedContent = '';
+    const streamedReasoningText = await runPagedText({
+      runtime,
+      systemPrompt: 'Return streamed reasoning and text.',
+      userPrompt: 'reasoning-text-stream',
+      stream: true,
+      onDelta: (event) => {
+        streamedReasoning += String(event?.reasoning || '');
+        streamedContent += String(event?.delta || '');
+      }
+    });
+    assert(streamedReasoningText.text === 'final text', `runPagedText reasoning stream content mismatch: ${streamedReasoningText.text}`);
+    assert(streamedReasoningText.reasoningText === 'thinking steps', `runPagedText reasoning stream mismatch: ${streamedReasoningText.reasoningText}`);
+    assert(streamedReasoning === 'thinking steps', 'runPagedText should forward reasoning stream deltas');
+    assert(streamedContent === 'final text', 'runPagedText should forward content stream deltas');
   } finally {
     upstream.server.close();
     await once(upstream.server, 'close');

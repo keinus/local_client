@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
+const { transformChatBodyForModel } = require('../src/openAiModelTransform');
 const { normalizeModelRows, modelCatalogPayload } = require('../src/modelCatalog');
 
 function assert(cond, message) {
@@ -23,6 +24,25 @@ function main() {
   assert(qwen.capabilities.toolcall === true, 'qwen supported_parameters tools should enable native tool calls');
   assert(qwen.toolCallStrategy === 'native_then_json_fallback', 'qwen should use native_then_json_fallback');
   assert(qwen.limit.output === 32000, 'output limit should be clamped to local cap');
+
+  const localThinking = resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' });
+  assert(localThinking.capabilities.reasoning === true, 'local qwen3 should be recognized as reasoning-capable');
+  assert(localThinking.options.defaultExtraBody.think === true, 'local qwen3 should enable Open WebUI/Ollama think by default');
+  const localThinkingBody = transformChatBodyForModel({
+    model: 'qwen3:8b',
+    messages: [{ role: 'user', content: 'think smoke' }],
+    stream: false
+  }, { profile: localThinking, includeDefaultExtraBody: true }).body;
+  assert(localThinkingBody.think === true, 'default extra body should add think=true when requested');
+
+  const thinkingOverride = resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' }, {
+    'qwen3:8b': { defaultExtraBody: { think: false } }
+  });
+  assert(thinkingOverride.options.defaultExtraBody.think === false, 'model override should be able to disable think');
+
+  const remoteReasoning = resolveOpenAiModelProfile('deepseek/deepseek-r1', { ownedBy: 'openrouter' });
+  assert(remoteReasoning.capabilities.reasoning === true, 'remote deepseek-r1 should still be reasoning-capable');
+  assert(remoteReasoning.options.defaultExtraBody.think == null, 'remote reasoning providers should not get the local think param');
 
   const rows = normalizeModelRows({
     data: [

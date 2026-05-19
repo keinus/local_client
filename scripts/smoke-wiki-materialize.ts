@@ -1,4 +1,6 @@
 /* eslint-disable no-console */
+const { ReadableStream } = require('node:stream/web');
+const { TextEncoder } = require('node:util');
 const {
   initWiki,
   wikiDbPath,
@@ -9,6 +11,43 @@ const {
   materializeRawSourceWithLlm
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
+
+function sseChunk(content = '', finishReason = null) {
+  return `data: ${JSON.stringify({
+    choices: [{
+      delta: content ? { content } : {},
+      finish_reason: finishReason
+    }]
+  })}\n\n`;
+}
+
+function reasoningSseChunk(content = '', finishReason = null) {
+  return `data: ${JSON.stringify({
+    choices: [{
+      delta: content ? { reasoning_content: content } : {},
+      finish_reason: finishReason
+    }]
+  })}\n\n`;
+}
+
+function streamCompletionResponse(chunks) {
+  const encoder = new TextEncoder();
+  return {
+    ok: true,
+    status: 200,
+    headers: {
+      get: (name) => String(name || '').toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : ''
+    },
+    body: new ReadableStream({
+      start(controller) {
+        chunks.forEach((chunk) => controller.enqueue(encoder.encode(chunk)));
+        controller.close();
+      }
+    }),
+    json: async () => ({}),
+    text: async () => ''
+  };
+}
 
 async function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-materialize');
@@ -78,53 +117,33 @@ async function main() {
   );
 
   let capturedMaterializeBody: any = null;
+  let streamedMaterializeText = '';
+  let streamedMaterializeReasoning = '';
   const llmMaterialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
     baseUrl: 'http://materialize-smoke.local/v1',
     model: 'materialize-smoke-model',
+    onDelta: (event) => {
+      streamedMaterializeText += String(event?.delta || '');
+      streamedMaterializeReasoning += String(event?.reasoning || '');
+    },
     fetchImpl: async (_url, options) => {
       capturedMaterializeBody = JSON.parse(String(options?.body || '{}'));
-      return {
-        ok: true,
-        status: 200,
-        json: async () => ({
-          choices: [{
-            finish_reason: 'stop',
-            message: {
-              content: JSON.stringify({
-                path: 'wiki/sources/no-rag-materialize.md',
-                title: 'No RAG Materialize',
-                summary: 'Materialize LLM calls should bypass RAG.',
-                tags: ['materialize'],
-                bodyMarkdown: '# No RAG Materialize\n\nMaterialize LLM calls should bypass RAG.',
-                claims: [{
-                  claimId: 'claim-no-rag-materialize',
-                  text: 'Materialize LLM calls should bypass RAG.',
-                  confidence: 0.9
-                }],
-                evidence: [{
-                  claimId: 'claim-no-rag-materialize',
-                  evidenceId: 'ev-no-rag-materialize',
-                  sourcePath: raw.path,
-                  sourceRevision: raw.source_revision,
-                  sourceHash: raw.content_hash,
-                  locator: 'body',
-                  quoteOffset: 0,
-                  quoteLength: 96,
-                  quote: 'This source explains that direct materialize returns an editable Wiki document before user save.',
-                  confidence: 0.9
-                }]
-              })
-            }
-          }]
-        }),
-        text: async () => ''
-      };
+      return streamCompletionResponse([
+        reasoningSseChunk('thinking about source structure'),
+        sseChunk('# No RAG '),
+        sseChunk('Materialize\n\nMaterialize LLM calls should bypass RAG.', 'stop'),
+        'data: [DONE]\n\n'
+      ]);
     }
   });
   assert(llmMaterialized.provider === 'llm', 'materialize should report llm provider for live calls');
-  assert(capturedMaterializeBody?.stream === true, 'materialize LLM request should use streaming completions');
+  assert(llmMaterialized.contentMode === 'markdown', 'materialize should use markdown refine mode');
+  assert(streamedMaterializeText === '# No RAG Materialize\n\nMaterialize LLM calls should bypass RAG.', 'materialize should stream markdown deltas');
+  assert(streamedMaterializeReasoning === 'thinking about source structure', 'materialize should stream reasoning deltas');
+  assert(capturedMaterializeBody?.stream === true, 'materialize LLM request should use streaming chat completions');
+  assert(!capturedMaterializeBody?.response_format, 'materialize markdown refine should not request JSON mode');
   assert(capturedMaterializeBody?.metadata?.rag?.enabled === false, 'materialize LLM request must disable RAG metadata');
   assert(capturedMaterializeBody?.metadata?.source === 'wiki_materialize', 'materialize LLM request should identify the caller');
 
@@ -153,13 +172,7 @@ async function main() {
             choices: [{
               finish_reason: 'stop',
               message: {
-                content: JSON.stringify({
-                  path: 'wiki/sources/direct-v1-materialize.md',
-                  title: 'Direct V1 Materialize',
-                  summary: 'Materialize sends raw markdown through the OpenAI-compatible endpoint first.',
-                  tags: ['materialize', 'direct-v1'],
-                  bodyMarkdown: '# Direct V1 Materialize\n\nMaterialize sends raw markdown through the OpenAI-compatible endpoint first.'
-                })
+                content: '# Direct V1 Materialize\n\nMaterialize sends raw markdown through the OpenAI-compatible endpoint first.'
               }
             }]
           }),
@@ -178,21 +191,21 @@ async function main() {
   assert(directV1Attempts[0] === '/v1/chat/completions', 'materialize should try the OpenAI-compatible endpoint first');
   assert(!directV1Attempts.includes('/api/chat/completions'), 'materialize should not call the Open WebUI API endpoint before /v1');
 
-  const responseFormatBodies: any[] = [];
-  const responseFormatFallback = await materializeRawSourceWithLlm(dataRoot, {
+  const thinkingBodies: any[] = [];
+  const thinkingMaterialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
-    baseUrl: 'http://materialize-response-format.local/v1',
+    baseUrl: 'http://materialize-thinking.local/v1',
     model: 'gemma4:26b',
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(String(options?.body || '{}'));
-      responseFormatBodies.push(body);
+      thinkingBodies.push(body);
       if (body.response_format) {
         return {
           ok: false,
           status: 400,
-          text: async () => 'response_format json_object is not supported by this model',
-          json: async () => ({ detail: 'response_format json_object is not supported by this model' })
+          text: async () => 'markdown materialize should not request response_format',
+          json: async () => ({ detail: 'markdown materialize should not request response_format' })
         };
       }
       return {
@@ -202,13 +215,7 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
-                path: 'wiki/sources/plain-json-materialize.md',
-                title: 'Plain JSON Materialize',
-                summary: 'Materialize retries without response_format when a local model rejects JSON mode.',
-                tags: ['materialize', 'fallback'],
-                bodyMarkdown: '# Plain JSON Materialize\n\nMaterialize retries without response_format when a local model rejects JSON mode.'
-              })
+              content: '# Thinking Markdown Materialize\n\nMaterialize keeps thinking enabled for thinking model ids.'
             }
           }]
         }),
@@ -216,14 +223,12 @@ async function main() {
       };
     }
   });
-  assert(responseFormatFallback.document.targetPath === 'wiki/sources/plain-json-materialize.md', 'materialize should retry without response_format');
-  assert(responseFormatBodies.length === 2, 'materialize should make one response_format retry');
-  assert(responseFormatBodies[0]?.stream === true, 'materialize JSON request should stream Open WebUI responses');
-  assert(responseFormatBodies[0]?.think === false, 'materialize should disable thinking for local thinking model ids');
-  assert(responseFormatBodies[0]?.response_format?.type === 'json_object', 'first materialize JSON request should use response_format');
-  assert(!responseFormatBodies[1]?.response_format, 'second materialize JSON request should omit response_format');
-  assert(responseFormatBodies[1]?.think === false, 'response_format fallback should preserve thinking disablement');
-  assert(responseFormatBodies[1]?.metadata?.rag?.enabled === false, 'response_format fallback should preserve RAG bypass metadata');
+  assert(thinkingMaterialized.document.targetPath === 'wiki/sources/thinking-markdown-materialize.md', 'thinking markdown materialize path mismatch');
+  assert(thinkingBodies.length === 1, 'materialize should make one markdown refine request');
+  assert(thinkingBodies[0]?.stream === true, 'materialize markdown request should stream');
+  assert(thinkingBodies[0]?.think === true, 'materialize should keep thinking enabled for local thinking model ids');
+  assert(!thinkingBodies[0]?.response_format, 'materialize markdown request should omit response_format');
+  assert(thinkingBodies[0]?.metadata?.rag?.enabled === false, 'markdown materialize should preserve RAG bypass metadata');
 
   const knownUnsupportedBodies: any[] = [];
   const knownUnsupported = await materializeRawSourceWithLlm(dataRoot, {
@@ -245,13 +250,7 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
-                path: 'wiki/sources/known-plain-json-materialize.md',
-                title: 'Known Plain JSON Materialize',
-                summary: 'Materialize omits response_format when the model catalog says JSON mode is unsupported.',
-                tags: ['materialize', 'compatibility'],
-                bodyMarkdown: '# Known Plain JSON Materialize\n\nMaterialize omits response_format when the model catalog says JSON mode is unsupported.'
-              })
+              content: '# Known Plain Markdown Materialize\n\nMaterialize does not depend on JSON mode for known plain-text models.'
             }
           }]
         }),
@@ -259,9 +258,9 @@ async function main() {
       };
     }
   });
-  assert(knownUnsupported.document.targetPath === 'wiki/sources/known-plain-json-materialize.md', 'known unsupported JSON mode should still materialize');
-  assert(knownUnsupportedBodies.length === 1, 'known unsupported JSON mode should not need a retry');
-  assert(!knownUnsupportedBodies[0]?.response_format, 'known unsupported JSON mode should omit response_format on the first request');
+  assert(knownUnsupported.document.targetPath === 'wiki/sources/known-plain-markdown-materialize.md', 'known plain-text model should still materialize');
+  assert(knownUnsupportedBodies.length === 1, 'known plain-text model should not need a JSON retry');
+  assert(!knownUnsupportedBodies[0]?.response_format, 'known plain-text model should omit response_format on the first request');
 
   assert(!tableNames().has('wiki_draft_sets'), 'materialize must not create backend draft table');
   assert(!tableNames().has('wiki_draft_changes'), 'materialize must not create backend draft changes table');

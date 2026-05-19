@@ -11,7 +11,7 @@ const {
   searchWikiVectorDocs
 } = require('./wikiVectorStore');
 const { rerankWikiDocs, isWikiRerankEnabled, DEFAULT_RERANK_MODEL } = require('./wikiReranker');
-const { chatJson } = require('./llmClient');
+const { runPagedText } = require('./llmClient');
 const { auditCitations } = require('./citationAudit');
 const { formatPrompt } = require('./promptResources');
 
@@ -73,15 +73,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
   tokenize = "trigram"
 )`;
 
-const MATERIALIZE_SINGLE_PASS_CHAR_LIMIT = 18000;
-const MATERIALIZE_CHUNK_TARGET_CHARS = 11000;
-const MATERIALIZE_CHUNK_OVERLAP_CHARS = 300;
-const MATERIALIZE_MAX_CHUNKS = 40;
 const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
-const MATERIALIZE_INDEX_CONTEXT_CHARS = 1200;
-const MATERIALIZE_RELATED_CONTEXT_CHARS = 900;
-const MATERIALIZE_DEFAULT_RELATED_LIMIT = 3;
 
 function isoNow() {
   return new Date().toISOString();
@@ -2308,21 +2301,13 @@ function relatedWikiRowsInDb(db, query, limit, excludePaths = []) {
 }
 
 function buildMaterializeContext(db, raw, cfg, input: any = {}) {
-  const index = getDocByPath(db, 'index.md');
-  const relatedQuery = String(input.relatedQuery || input.related_query || [
-    raw.title,
-    raw.summary,
-    firstSentences(raw.body_markdown, 4)
-  ].filter(Boolean).join('\n')).trim();
-  const relatedLimit = Math.max(1, Math.min(12, Number(input.relatedLimit || input.related_limit || cfg.materializeRelatedLimit || MATERIALIZE_DEFAULT_RELATED_LIMIT)));
-  const related = relatedWikiRowsInDb(db, relatedQuery, relatedLimit, [raw.path]);
   return {
-    trace: ['raw', 'index.md', 'related-wiki'],
+    trace: ['raw'],
     raw: contextDoc(raw, Number(cfg.maxRawSourceChars || DEFAULT_WIKI_CONFIG.maxRawSourceChars)),
-    index: contextDoc(index, MATERIALIZE_INDEX_CONTEXT_CHARS),
-    related: related.map((row) => contextDoc(row, MATERIALIZE_RELATED_CONTEXT_CHARS)),
-    indexRead: Boolean(index),
-    relatedPaths: related.map((row) => row.path)
+    index: null,
+    related: [],
+    indexRead: false,
+    relatedPaths: []
   };
 }
 
@@ -2726,10 +2711,13 @@ function isMalformedJsonMaterialize(text) {
 }
 
 function materializeResponseFromMarkdown(text, context, options: any = {}) {
-  const markdown = options.malformedJson ? cleanMalformedJsonLlmOutput(text) : cleanLlmMarkdown(text);
+  let markdown = options.malformedJson ? cleanMalformedJsonLlmOutput(text) : cleanLlmMarkdown(text);
   const raw = asObject(context?.raw);
   const rawPath = String(raw.path || '').trim();
   const rawTitle = String(raw.title || titleFromMarkdown(raw.bodyMarkdown || raw.body_markdown || '', 'Source Summary')).trim();
+  if (markdown && !/^#\s+/m.test(markdown)) {
+    markdown = `# ${rawTitle || 'Source Summary'}\n\n${markdown}`;
+  }
   const title = titleFromMarkdown(markdown, rawTitle || 'Source Summary');
   const summary = firstSentences(markdown, 1) || firstSentences(raw.bodyText || raw.bodyMarkdown || '', 1);
   const slug = slugify(title || rawTitle || rawPath, 'source-summary');
@@ -2796,40 +2784,6 @@ function materializeSplitEnd(text, start, targetEnd, minEnd) {
 function titleFromChunkMarkdown(markdown, fallback) {
   const match = String(markdown || '').match(/^#{1,6}\s+(.+)$/m);
   return String(match?.[1] || fallback || '').replace(/\s+/g, ' ').trim();
-}
-
-function splitMarkdownForMaterialize(markdown, options: any = {}) {
-  const body = String(markdown || '').trim();
-  if (!body) return [];
-  const targetChars = Math.max(2000, Number(options.targetChars || MATERIALIZE_CHUNK_TARGET_CHARS));
-  const overlapChars = Math.max(0, Math.min(Math.floor(targetChars * 0.2), Number(options.overlapChars || MATERIALIZE_CHUNK_OVERLAP_CHARS)));
-  const maxChunks = Math.max(1, Number(options.maxChunks || MATERIALIZE_MAX_CHUNKS));
-  const chunks = [];
-  let start = 0;
-  while (start < body.length) {
-    let end = Math.min(body.length, start + targetChars);
-    if (end < body.length && chunks.length + 1 < maxChunks) {
-      end = materializeSplitEnd(body, start, end, start + Math.floor(targetChars * 0.55));
-    } else if (chunks.length + 1 >= maxChunks) {
-      end = body.length;
-    }
-    if (end <= start) end = Math.min(body.length, start + targetChars);
-    const overlapStart = chunks.length ? Math.max(0, start - overlapChars) : start;
-    const text = body.slice(overlapStart, end).trim();
-    if (text) {
-      chunks.push({
-        index: chunks.length,
-        startOffset: start,
-        endOffset: end,
-        overlapStartOffset: overlapStart,
-        hasLeadingOverlap: overlapStart < start,
-        title: titleFromChunkMarkdown(text, `Part ${chunks.length + 1}`),
-        bodyMarkdown: text
-      });
-    }
-    start = end;
-  }
-  return chunks;
 }
 
 function isChatCompletionWrapper(value) {
@@ -2982,14 +2936,6 @@ function buildChunkedMaterializeResponse(context, fragments) {
   };
 }
 
-function shouldDisableMaterializeThinking(runtime: any = {}) {
-  const meta = asObject(runtime.modelMeta);
-  const owner = String(meta.ownedBy || meta.owned_by || meta.owner || meta.provider || '').toLowerCase();
-  if (owner.includes('ollama')) return true;
-  const model = String(runtime.model || meta.id || meta.model || '').toLowerCase();
-  return /(^|[/\s])(gemma4|qwen3|deepseek-r1|gpt-oss|magistral)([:\s-]|$)/.test(model);
-}
-
 function materializeCompletionExtraBody(runtime: any = {}) {
   const body: any = {
     metadata: {
@@ -2999,35 +2945,33 @@ function materializeCompletionExtraBody(runtime: any = {}) {
       }
     }
   };
-  if (shouldDisableMaterializeThinking(runtime)) body.think = false;
   return body;
 }
 
 async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout') {
   try {
-    return await chatJson({
+    return await runPagedText({
       runtime,
       messages,
       timeoutCode,
       temperature: 0.2,
-      maxContinuations: 1,
+      maxContinuations: 3,
       unavailableCode: 'materialize_llm_model_unavailable',
       fetchImpl: runtime.fetchImpl,
       endpointPreference: 'v1',
       stream: true,
+      onDelta: runtime.onDelta,
+      reasoningAsContent: false,
       extraBody: materializeCompletionExtraBody(runtime)
     });
   } catch (err) {
     const message = String(err?.message || err || '');
     if (message.includes('model_unavailable')) throw new Error('materialize_llm_model_required');
-    if (message.startsWith('llm_json_request_failed:')) {
+    if (message.startsWith('llm_text_request_failed:')) {
       const parts = message.split(':');
       const status = err?.status || parts[1] || '';
       const detail = err?.detail || parts.slice(2).join(':');
       throw materializeLlmRequestError(status, detail, runtime, err?.url || '');
-    }
-    if (message.startsWith('llm_json_invalid')) {
-      throw new Error(`invalid_materialize_llm_json${message.includes(':') ? `:${message.split(':').slice(1).join(':')}` : ''}`);
     }
     throw err;
   }
@@ -3065,6 +3009,7 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
     model: String(upstreamConfig.model || upstream.model || rag.agenticAnalysisModel || '').trim(),
     timeoutMs: Math.max(MATERIALIZE_MIN_TIMEOUT_MS, Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000)),
     fetchImpl: upstreamConfig.fetchImpl,
+    onDelta: typeof upstreamConfig.onDelta === 'function' ? upstreamConfig.onDelta : undefined,
     modelMeta: upstreamConfig.modelMeta || upstream.modelMeta || {},
     modelOverrides: upstreamConfig.modelOverrides || upstream.modelOverrides || {}
   };
@@ -3072,10 +3017,8 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
 
 function buildMaterializeMessages(context) {
   const payload = {
-    task: 'materialize_raw_source_into_single_wiki_document',
-    raw: context.raw,
-    index: context.index,
-    related: context.related
+    task: 'refine_raw_source_into_single_wiki_markdown',
+    raw: context.raw
   };
   return [
     {
@@ -3091,99 +3034,27 @@ function buildMaterializeMessages(context) {
   ];
 }
 
-function buildMaterializeChunkMessages(context, chunk, totalChunks, previousSummary = '') {
-  const payload = {
-    task: 'materialize_raw_source_chunk_to_wiki_fragment',
-    raw: {
-      path: context.raw?.path || '',
-      title: context.raw?.title || '',
-      summary: context.raw?.summary || '',
-      revision: context.raw?.revision || 1,
-      sourceRevision: context.raw?.sourceRevision || 1,
-      contentHash: context.raw?.contentHash || ''
-    },
-    chunk: {
-      index: chunk.index + 1,
-      total: totalChunks,
-      startOffset: chunk.startOffset,
-      endOffset: chunk.endOffset,
-      hasLeadingOverlap: Boolean(chunk.hasLeadingOverlap),
-      title: chunk.title,
-      bodyMarkdown: chunk.bodyMarkdown
-    },
-    previousSummary,
-    index: context.index,
-    related: context.related
-  };
-  return [
-    {
-      role: 'system',
-      content: formatPrompt('wiki/materialize-chunk.system.md')
-    },
-    {
-      role: 'user',
-      content: formatPrompt('wiki/materialize-chunk.user.md', {
-        contextJson: JSON.stringify(payload)
-      })
-    }
-  ];
-}
-
-async function callChunkedMaterializeLlm(context, runtime) {
-  const chunks = splitMarkdownForMaterialize(context?.raw?.bodyMarkdown || '');
-  if (chunks.length <= 1) return null;
-  const fragments = [];
-  for (const chunk of chunks) {
-    const previousSummary = fragments
-      .slice(-3)
-      .map((fragment) => `${fragment.index + 1}. ${fragment.title}: ${fragment.summary}`)
-      .filter(Boolean)
-      .join('\n');
-    const body = await requestMaterializeCompletion(
-      runtime,
-      buildMaterializeChunkMessages(context, chunk, chunks.length, previousSummary),
-      'materialize_llm_timeout'
-    );
-    fragments.push(normalizeChunkMaterializeFragment(body, context, chunk, chunks.length));
-  }
-  return {
-    response: buildChunkedMaterializeResponse(context, fragments),
-    model: runtime.model,
-    contentMode: 'chunked',
-    chunkCount: fragments.length
-  };
-}
-
 async function callMaterializeLlm(context, config: any = {}, upstreamConfig = {}) {
   const runtime = resolveMaterializeRuntime(config, upstreamConfig);
   if (!runtime.baseUrl) throw new Error('materialize_llm_base_url_required');
   if (!runtime.model) throw new Error('materialize_llm_model_required');
 
-  const rawMarkdown = String(context?.raw?.bodyMarkdown || '');
-  if (rawMarkdown.length > MATERIALIZE_SINGLE_PASS_CHAR_LIMIT) {
-    const chunked = await callChunkedMaterializeLlm(context, runtime);
-    if (chunked) return chunked;
-  }
-
-  const body = await requestMaterializeCompletion(runtime, buildMaterializeMessages(context), 'materialize_llm_timeout');
-  const parsed = extractMaterializeLlmResponse(body);
-  if (!parsed) {
-    const markdown = materializeTextCandidates(body).find(isLikelyMarkdownMaterialize);
-    if (markdown) {
-      return { response: materializeResponseFromMarkdown(markdown, context), model: runtime.model, contentMode: 'markdown' };
-    }
-    const malformedJson = materializeTextCandidates(body).find(isMalformedJsonMaterialize);
-    if (malformedJson) {
-      return {
-        response: materializeResponseFromMarkdown(malformedJson, context, { malformedJson: true }),
-        model: runtime.model,
-        contentMode: 'malformed-json'
-      };
-    }
-    const preview = materializeLlmErrorPreview(body);
+  const out = await requestMaterializeCompletion(runtime, buildMaterializeMessages(context), 'materialize_llm_timeout');
+  const markdown = String(out?.text || '').trim();
+  if (!markdown) {
+    const preview = materializeLlmErrorPreview(out);
     throw new Error(`invalid_materialize_llm_json${preview ? `:${preview}` : ''}`);
   }
-  return { response: parsed, model: runtime.model };
+  const parsed = parseMaterializeJsonValue(markdown);
+  if (parsed && typeof parsed === 'object' && materializeResponseChanges(parsed).length) {
+    return { response: parsed, model: runtime.model, contentMode: 'json-text', chunkCount: 0 };
+  }
+  return {
+    response: materializeResponseFromMarkdown(markdown, context),
+    model: runtime.model,
+    contentMode: out?.continuationCount ? 'markdown-continuation' : 'markdown',
+    chunkCount: 0
+  };
 }
 
 function materializedDocumentPayload(db, raw, materialized, provider, meta: any = {}) {

@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -18,6 +18,7 @@
     "dist:win:zip": "npm run build && node build/scripts/electron-builder-with-native-restore.js --win zip",
     "dist:linux": "npm run build && electron-builder --linux",
     "smoke:provider": "npm run build && node build/scripts/smoke-provider.js",
+    "smoke:provider-thinking": "npm run build && node build/scripts/smoke-provider-thinking.js",
     "smoke:openwebui:e2e": "npm run build && node build/scripts/smoke-openwebui-e2e.js",
     "smoke:provider:validate": "npm run build && node build/scripts/smoke-provider-validate.js",
     "smoke:paths": "npm run build && node build/scripts/smoke-paths.js",

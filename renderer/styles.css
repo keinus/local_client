@@ -1457,6 +1457,60 @@ select:focus {
   background: rgba(255, 255, 255, 0.12);
 }
 
+.message-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.message-attachment {
+  width: min(100%, 240px);
+  margin: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid rgba(95, 99, 104, 0.14);
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.message.user .message-attachment {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.message-attachment img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+}
+
+.message-attachment figcaption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 10px;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.message.user .message-attachment figcaption {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.message-attachment figcaption span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.message-attachment figcaption small {
+  flex: 0 0 auto;
+  opacity: 0.78;
+}
+
 .markdown-viewer {
   display: flex;
   flex-direction: column;
@@ -1877,9 +1931,88 @@ select:focus {
 }
 
 .mermaid-stage {
+  position: relative;
   overflow: auto;
-  padding: var(--chat-block-padding);
+  padding: calc(var(--chat-block-padding) + 38px) var(--chat-block-padding) var(--chat-block-padding);
   background: #ffffff;
+}
+
+.mermaid-export-toolbar {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid rgba(95, 99, 104, 0.14);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 8px 20px rgba(17, 24, 39, 0.08);
+  backdrop-filter: blur(8px);
+}
+
+.mermaid-export-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 58px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.mermaid-export-btn:hover {
+  border-color: rgba(15, 124, 99, 0.18);
+  background: rgba(15, 124, 99, 0.08);
+  color: #0f7c63;
+}
+
+.mermaid-export-btn:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.mermaid-export-icon {
+  position: relative;
+  display: inline-block;
+  width: 12px;
+  height: 14px;
+  border-bottom: 2px solid currentColor;
+}
+
+.mermaid-export-icon::before {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 1px;
+  width: 2px;
+  height: 8px;
+  background: currentColor;
+}
+
+.mermaid-export-icon::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 6px;
+  width: 6px;
+  height: 6px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.mermaid-export-format {
+  line-height: 1;
 }
 
 .mermaid-diagram {
@@ -4266,6 +4399,28 @@ select:focus {
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 
+.wiki-materialize-pane.is-streaming {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.wiki-materialize-pane > .knowledge-analysis-head {
+  order: 0;
+}
+
+.wiki-materialize-pane > .wiki-materialize-think-details {
+  order: 1;
+  min-height: 0;
+  margin: 0;
+}
+
+.wiki-materialize-pane > .wiki-materialize-markdown-section {
+  order: 2;
+}
+
+.wiki-materialize-pane > .panel-copy {
+  order: 3;
+}
+
 .wiki-materialize-pane.muted {
   color: var(--text-soft);
 }
@@ -4321,6 +4476,16 @@ select:focus {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
   line-height: 1.65;
   background: #fbfbfc;
+}
+
+.wiki-materialize-thinking-body {
+  max-height: 180px;
+  overflow: auto;
+}
+
+.wiki-materialize-thinking-body pre {
+  margin: 0;
+  white-space: pre-wrap;
 }
 
 .knowledge-markdown-head {
@@ -5009,9 +5174,86 @@ pre {
   display: grid;
 }
 
+.chat-attachment-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-attachment-chip {
+  position: relative;
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  align-items: center;
+  width: min(100%, 220px);
+  min-height: 58px;
+  margin: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff9f2;
+}
+
+.chat-attachment-chip img {
+  width: 54px;
+  height: 58px;
+  object-fit: cover;
+}
+
+.chat-attachment-chip figcaption {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+  padding: 8px 34px 8px 10px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.chat-attachment-name,
+.chat-attachment-size {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-attachment-name {
+  font-weight: 800;
+}
+
+.chat-attachment-size {
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 11px;
+}
+
+.chat-attachment-remove {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(6, 10, 16, 0.38);
+  color: #ffffff;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.chat-attachment-remove:hover {
+  background: rgba(192, 73, 73, 0.72);
+}
+
 .composer-shell textarea {
   min-height: 88px;
   max-height: 280px;
+  padding-left: 68px;
   padding-right: 126px;
   background: transparent;
   color: #fff9f2;
@@ -5033,6 +5275,35 @@ pre {
   border-radius: 16px;
   background: linear-gradient(135deg, rgba(28, 123, 111, 0.98), rgba(18, 91, 118, 0.96));
   box-shadow: 0 12px 24px rgba(18, 91, 118, 0.24);
+}
+
+.composer-attach-btn {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  min-width: 44px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0;
+  border-radius: 16px;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff9f2;
+  font-size: 24px;
+  line-height: 1;
+}
+
+.composer-attach-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.composer-attach-btn:disabled {
+  cursor: default;
+  opacity: 0.42;
 }
 
 .composer-send-btn.danger {

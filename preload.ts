@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld('appApi', {
   getStatus: () => ipcRenderer.invoke('app:get-status'),
   getPromptResource: (payload) => ipcRenderer.invoke('prompt:get', payload),
   selectDirectory: (payload) => ipcRenderer.invoke('app:select-directory', payload),
+  saveChatAttachment: (payload) => ipcRenderer.invoke('attachment:save-chat-image', payload),
+  readChatAttachmentDataUrl: (payload) => ipcRenderer.invoke('attachment:read-chat-image-data-url', payload),
   getRuntimeConfig: () => ipcRenderer.invoke('config:get'),
   saveRuntimeConfig: (payload) => ipcRenderer.invoke('config:save', payload),
   prepareRagChat: (payload) => ipcRenderer.invoke('provider:prepare-rag-chat', payload),
@@ -57,5 +59,10 @@ contextBridge.exposeInMainWorld('appApi', {
     const wrapped = (_event, payload) => listener(payload);
     ipcRenderer.on('provider:chat-stream', wrapped);
     return () => ipcRenderer.removeListener('provider:chat-stream', wrapped);
+  },
+  onWikiMaterializeStream: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on('wiki:materialize-stream', wrapped);
+    return () => ipcRenderer.removeListener('wiki:materialize-stream', wrapped);
   }
 });

@@ -27,6 +27,8 @@ function ensureDataLayout(dataRoot) {
     dataRoot,
     path.join(dataRoot, 'logs'),
     path.join(dataRoot, 'secrets'),
+    path.join(dataRoot, 'attachments'),
+    path.join(dataRoot, 'attachments', 'chat'),
     path.join(dataRoot, 'doc_kb'),
     path.join(dataRoot, 'wiki_assets'),
     path.join(dataRoot, 'wiki_vectors'),
