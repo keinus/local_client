@@ -9,6 +9,13 @@ const MENU = [
   { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
+const WIKI_TAB_DEFS = Object.freeze([
+  { id: 'wiki', label: 'Wiki' },
+  { id: 'raw', label: 'Raw' }
+]);
+const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
+const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'source_summary', 'uncategorized']);
+
 const ADMIN_SECTIONS = Object.freeze([
   { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
   { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
@@ -17,22 +24,6 @@ const ADMIN_SECTIONS = Object.freeze([
 ]);
 
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
-const BULK_QUERY_STATUS_LABELS = Object.freeze({
-  queued: '대기 중',
-  running: '실행 중',
-  planning: '질의 계획',
-  selecting_sources: '대상 선택',
-  building_outline: '구조 생성',
-  retrieving: '후보 정렬',
-  reading: '문서 읽는 중',
-  extracting: '근거 추출',
-  synthesizing: '답변 합성',
-  formatting: '답변 정리',
-  writing: 'Wiki 저장',
-  completed: '완료',
-  failed: '실패',
-  canceled: '취소됨'
-});
 const SESSION_PRESETS = {
   balanced: { docTopK: 20 },
   deep: { docTopK: 30 },
@@ -73,22 +64,6 @@ const SESSION_PRESET_LABELS = Object.freeze({
   deep: 'Deep Wiki',
   fast: 'Fast'
 });
-const BULK_SCOPE_META = Object.freeze({
-  selected_sources: {
-    label: '선택 문서',
-    detail: '체크한 문서만 읽어 빠르게 결과를 만듭니다.'
-  },
-  all_sources: {
-    label: '전체 문서',
-    detail: '문서 전체를 순차 스캔해 폭넓게 정리합니다.'
-  }
-});
-const BULK_SOURCE_LAYER_META = Object.freeze({
-  all: { label: 'Raw + Wiki', detail: '원본과 Wiki 문서를 함께 읽습니다.' },
-  raw: { label: 'Raw', detail: '원본 문서만 읽습니다.' },
-  wiki: { label: 'Wiki', detail: '정리된 Wiki 문서만 읽습니다.' }
-});
-const BULK_UNTAGGED_GROUP_KEY = '__untagged__';
 const state = {
   view: 'workspace',
   threadId: 'default',
@@ -182,24 +157,6 @@ const state = {
   activeAnalysisJobId: '',
   activeAnalysisResult: null,
   lastAppliedAnalysisJobId: '',
-  bulkQueryText: '국가연구개발혁신법의 핵심 내용을 근거와 함께 답변 문서로 만들어줘',
-  bulkQueryScanUnit: 'auto',
-  bulkQueryScope: 'selected_sources',
-  bulkQuerySourceLayer: 'all',
-  bulkQuerySourceSearch: '',
-  bulkRunQuery: '',
-  bulkQuerySourceTypeFilter: 'all',
-  bulkQueryTagFilter: 'all',
-  bulkQuerySelectedSources: [],
-  selectedBulkQueryRunId: '',
-  bulkQueryDragSourceUri: '',
-  bulkQueryDragOverSourceUri: '',
-  bulkQueryResults: [],
-  activeBulkQueryJobId: '',
-  activeBulkQueryResult: null,
-  activeBulkQueryTrace: [],
-  lastSavedBulkQueryJobId: '',
-  bulkQueryPickerOpen: false,
   knowledgeMobilePane: 'list'
 };
 
@@ -207,15 +164,6 @@ let jobsPollTimer = null;
 
 function createNewThreadId() {
   return `thread-${Date.now()}`;
-}
-
-function loadStoredActiveThreadId() {
-  try {
-    const value = window.localStorage?.getItem(LAST_ACTIVE_THREAD_STORAGE_KEY) || '';
-    return String(value).trim();
-  } catch {
-    return '';
-  }
 }
 
 function saveStoredActiveThreadId(threadId) {
@@ -277,6 +225,16 @@ function formatNumber(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return '-';
   return num.toLocaleString('ko-KR');
+}
+
+function wikiStatCount(group, key) {
+  const stats = state.wikiStats && typeof state.wikiStats === 'object' ? state.wikiStats : {};
+  const rows = Array.isArray(stats[group]) ? stats[group] : [];
+  const keyField = group === 'byType' ? 'type' : group === 'byLayer' ? 'layer' : 'key';
+  const target = String(key || '').trim();
+  const row = rows.find((item) => String(item?.[keyField] || '').trim() === target);
+  const count = Number(row?.count || 0);
+  return Number.isFinite(count) ? count : 0;
 }
 
 function formatCharsCompact(value) {
@@ -744,10 +702,6 @@ function showIngestNotice(text, tone = 'neutral') {
   setNotice('ingestResultNotice', text, tone);
 }
 
-function showBulkQueryNotice(text, tone = 'neutral') {
-  setNotice('chatSystemMessage', text, tone);
-}
-
 function showAdminNotice(text, tone = 'neutral') {
   setNotice('adminNotice', text, tone);
 }
@@ -786,17 +740,8 @@ function workspacePromptElement() {
   return document.getElementById('chatPrompt');
 }
 
-function activeWorkspacePromptValue() {
-  return currentWorkspaceMode() === 'bulk' ? state.bulkQueryText : state.chatDraft;
-}
-
 function setActiveWorkspacePromptValue(value) {
-  const text = String(value || '');
-  if (currentWorkspaceMode() === 'bulk') {
-    state.bulkQueryText = text;
-  } else {
-    state.chatDraft = text;
-  }
+  state.chatDraft = String(value || '');
 }
 
 function isCompactWorkspaceViewport() {
@@ -982,23 +927,6 @@ function shouldHonorAsyncWorkspaceForceScroll(requested, userScrollToken) {
   return !scrollEl || shouldKeepScrollAtBottom(scrollEl, 24);
 }
 
-function bulkOptionMeta(map, value, fallbackLabel = '-') {
-  return map[String(value || '').trim()] || { label: fallbackLabel, detail: '' };
-}
-
-function bulkScopeMeta(value) {
-  return bulkOptionMeta(BULK_SCOPE_META, value, String(value || 'selected_sources'));
-}
-
-function normalizeBulkQuerySourceLayer(value) {
-  const layer = String(value || '').trim();
-  return Object.prototype.hasOwnProperty.call(BULK_SOURCE_LAYER_META, layer) ? layer : 'all';
-}
-
-function bulkSourceLayerMeta(value) {
-  return bulkOptionMeta(BULK_SOURCE_LAYER_META, normalizeBulkQuerySourceLayer(value), 'Raw + Wiki');
-}
-
 function syncWorkspaceRangePair(numberId, rangeId, options = {}) {
   const numberEl = document.getElementById(numberId);
   const rangeEl = document.getElementById(rangeId);
@@ -1077,11 +1005,11 @@ function currentThreadTitle() {
 }
 
 function currentWorkspaceMode() {
-  return state.workspaceMode === 'bulk' ? 'bulk' : 'chat';
+  return 'chat';
 }
 
 function syncWorkspaceSidebarMode() {
-  state.workspaceSidebarMode = currentWorkspaceMode() === 'bulk' ? 'bulk_runs' : 'threads';
+  state.workspaceSidebarMode = 'threads';
   return state.workspaceSidebarMode;
 }
 
@@ -1184,308 +1112,12 @@ function bindEmptyConversationActions(container) {
   });
 }
 
-function bulkQuerySuggestionCardHtml(title, copy, prompt) {
-  return `
-    <button type="button" class="chat-empty-action" data-bulk-prompt-suggestion="${escAttr(prompt)}">
-      <span class="chat-empty-action-label">${esc(title)}</span>
-      <span class="chat-empty-action-copy">${esc(copy)}</span>
-    </button>
-  `;
-}
-
-function emptyBulkQueryConversationHtml() {
-  const selectedCount = selectedBulkQueryRows().length;
-  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
-  const recentCount = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults.length : 0;
-  const scopeLabel = currentBulkQueryScopeUsesSelection()
-    ? `선택 문서 ${formatNumber(selectedCount)}개`
-    : `전체 문서 ${formatNumber(allDocCount)}개`;
-  const suggestions = [
-    bulkQuerySuggestionCardHtml(
-      '질문 답변 문서',
-      '선택한 문서를 끝까지 읽고 하나의 Wiki 답변 문서로 저장합니다.',
-      '국가연구개발혁신법의 핵심 내용을 근거와 함께 답변 문서로 만들어줘.'
-    ),
-    bulkQuerySuggestionCardHtml(
-      '선택 문서 기반 답변',
-      '선택한 문서들만 사용해 질의에 대한 근거 중심 답변을 만듭니다.',
-      '선택한 문서들을 기준으로 주요 공통점과 차이를 설명하는 Wiki 문서를 만들어줘.'
-    ),
-    bulkQuerySuggestionCardHtml(
-      '근거 정리',
-      '질문에 답하는 주장과 근거를 모아 재검색 가능한 KB 문서로 남깁니다.',
-      '이 KB에서 정책 판단에 필요한 근거를 정리해서 답변 문서로 저장해줘.'
-    )
-  ].join('');
-
-  return `
-    <section class="chat-empty-state">
-      <div class="chat-empty-copy-block">
-        <span class="chat-empty-eyebrow">KB 생성</span>
-        <h3 class="chat-empty-title">질의를 실행하면 하나의 Wiki 답변 문서가 생성됩니다.</h3>
-        <p class="chat-empty-copy">일반 RAG처럼 일부 조각만 붙이지 않고, 대상 문서를 순서대로 읽어 근거 있는 답변을 저장합니다.</p>
-      </div>
-      <div class="chat-empty-meta">
-        <span class="chat-empty-chip">실행 범위 · ${esc(scopeLabel)}</span>
-        <span class="chat-empty-chip">결과 · 단일 Wiki 문서</span>
-        <span class="chat-empty-chip">최근 실행 · ${esc(`${formatNumber(recentCount)}건`)}</span>
-      </div>
-      <div class="chat-empty-actions">
-        ${suggestions}
-      </div>
-    </section>
-  `;
-}
-
-function bindEmptyBulkQueryActions(container) {
-  container.querySelectorAll('[data-bulk-prompt-suggestion]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const promptEl = workspacePromptElement();
-      if (!promptEl || activeBulkQueryJob()) return;
-      const value = button.dataset.bulkPromptSuggestion || '';
-      state.bulkQueryText = value;
-      promptEl.value = value;
-      resizeWorkspacePrompt();
-      promptEl.focus();
-      promptEl.setSelectionRange(value.length, value.length);
-    });
-  });
-}
-
 function resolveMessageTimestamp(value, fallback = Date.now()) {
   const direct = Number(value);
   if (Number.isFinite(direct) && direct > 0) return direct;
   const parsed = Date.parse(String(value || ''));
   if (Number.isFinite(parsed) && parsed > 0) return parsed;
   return fallback;
-}
-
-function buildBulkQueryConversationMessages() {
-  const activeJob = activeBulkQueryJob();
-  const result = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
-  const selectedRunId = currentBulkRunId();
-  const activeJobId = String(activeJob?.job_id || '').trim();
-
-  if (
-    activeJob &&
-    !TERMINAL_JOB_STATUSES.has(String(activeJob.status || '')) &&
-    (!selectedRunId || selectedRunId === activeJobId)
-  ) {
-    const query = String(activeJob?.payload?.query || state.bulkQueryText || '').trim() || 'KB 생성';
-    const phaseLabel = bulkQueryStatusLabel(activeJob.status, activeJob.phase);
-    const progressText = formatJobProgress(activeJob.progress);
-    const statsText = summarizeJobStats(activeJob.stats);
-    const currentLabel = String(activeJob?.meta?.current_label || '').trim();
-    const currentSource = String(activeJob?.meta?.current_source_uri || '').trim();
-    const lines = [
-      `현재 **${phaseLabel}** 단계입니다.`,
-      progressText ? `- 진행: ${progressText}` : '',
-      statsText ? `- 통계: ${statsText}` : '',
-      currentLabel ? `- 현재 단위: ${currentLabel}` : '',
-      currentSource ? `- 문서: ${currentSource}` : '',
-      '- 선택한 문서를 순서대로 읽으며 답변 근거를 누적하고 있습니다.'
-    ].filter(Boolean);
-    const now = Date.now();
-    return [
-      {
-        role: 'user',
-        content: query,
-        created_at: resolveMessageTimestamp(activeJob.created_at, now - 1000)
-      },
-      {
-        role: 'assistant',
-        content: lines.join('\n'),
-        created_at: now,
-        streaming: true
-      }
-    ];
-  }
-
-  if (result && (!selectedRunId || selectedRunId === String(result.job_id || '').trim())) {
-    const query = String(result.query || '').trim() || String(state.bulkQueryText || '').trim() || 'KB 생성';
-    const headerBits = [
-      `${bulkSourceLayerMeta(result.source_layer).label}`,
-      `${bulkScopeMeta(result.scope).label}`,
-      `문서 ${formatNumber(result?.stats?.source_count || result?.source_uris?.length || 0)}개`,
-      `단위 ${formatNumber(result?.stats?.unit_count || 0)}개`,
-      `근거 ${formatNumber(result?.stats?.evidence_count || result?.stats?.accepted_rows || 0)}개`
-    ];
-    if (result.saved_result_uri) {
-      headerBits.push(`저장 ${result.saved_result_title || result.saved_result_uri}`);
-    }
-    let assistantContent = bulkQueryResultMarkdown(result);
-    if (!assistantContent) {
-      const resultJson = bulkQueryResultJson(result);
-      assistantContent = resultJson ? `\`\`\`json\n${resultJson}\n\`\`\`` : '구조화된 결과가 없습니다.';
-    }
-    if (headerBits.length) {
-      assistantContent = `_${headerBits.join(' · ')}_\n\n${assistantContent}`;
-    }
-    const createdAt = resolveMessageTimestamp(result.created_at, Date.now() - 1000);
-    const completedAt = resolveMessageTimestamp(result.completed_at, Date.now());
-    return [
-      {
-        role: 'user',
-        content: query,
-        created_at: createdAt
-      },
-      {
-        role: 'assistant',
-        content: assistantContent,
-        created_at: completedAt,
-        citations: buildBulkQueryCitationMap(result)
-      }
-    ];
-  }
-
-  return [];
-}
-
-function renderBulkQueryConversation(options = {}) {
-  const box = document.getElementById('chatMessages');
-  const label = document.getElementById('conversationThreadLabel');
-  const statusStrip = document.getElementById('conversationStatusStrip');
-  const textEl = workspacePromptElement();
-  const scopeEl = document.getElementById('bulkQueryScope');
-  const layerEl = document.getElementById('bulkQuerySourceLayer');
-  const metaEl = document.getElementById('workspaceComposerMeta');
-  const sessionMetaEl = document.getElementById('workspaceBulkControlsNotice');
-  const clearBtn = document.getElementById('clearChatPromptBtn');
-  const runBtn = document.getElementById('sendChatBtn');
-  const copyBtn = document.getElementById('workspaceCopyResultBtn');
-  const saveBtn = document.getElementById('workspaceSaveResultBtn');
-  const cancelBtn = document.getElementById('workspaceCancelBtn');
-  if (!box) return;
-
-  const messages = buildBulkQueryConversationMessages();
-  const bulkJob = activeBulkQueryJob();
-  const bulkResult = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
-  const selectedCount = selectedBulkQueryRows().length;
-  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
-  const resultMarkdown = bulkQueryResultMarkdown(bulkResult);
-  const preferredCopyMode = 'markdown';
-  const copyReady = Boolean(resultMarkdown);
-  const activeResultJobId = String(bulkResult?.job_id || '').trim();
-  const busy = Boolean(bulkJob);
-  const composerLabel = document.getElementById('workspaceComposerLabel');
-  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
-  const scrollEl = workspaceChatScrollElement(box);
-  const forceScrollToBottom = Boolean(options.forceScrollToBottom) &&
-    (Boolean(options.forceScrollFromAnyPosition) || shouldKeepScrollAtBottom(scrollEl, 24));
-  const shouldStickToBottom = Boolean(bulkJob);
-  const previousScrollTop = workspaceChatScrollTopBeforeRender(scrollEl);
-
-  if (label) {
-    if (bulkJob) {
-      label.textContent = `${bulkQueryStatusLabel(bulkJob.status, bulkJob.phase)} · ${summarizeBulkQueryTarget(bulkJob)}`;
-    } else if (bulkResult) {
-      label.textContent = `${safeDateLabel(bulkResult.completed_at)} · 근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개 · ${String(bulkResult.query || '').trim() || 'KB 생성'}`;
-    } else {
-      label.textContent = currentBulkQueryScopeUsesSelection()
-        ? `${sourceLayerLabel} 선택 문서 ${formatNumber(selectedCount)}개를 기준으로 질의를 실행합니다.`
-        : `${sourceLayerLabel} 전체 문서 ${formatNumber(allDocCount)}개를 순차 스캔합니다.`;
-    }
-  }
-
-  if (statusStrip) {
-    statusStrip.innerHTML = [
-      stagePillHtml('대상', sourceLayerLabel, 'good'),
-      stagePillHtml('범위', currentBulkQueryScopeUsesSelection() ? `${formatNumber(selectedCount)}개 문서` : `${formatNumber(allDocCount)}개 문서`, currentBulkQueryScopeUsesSelection() && !selectedCount ? 'warning' : 'good'),
-      stagePillHtml('결과', '단일 Wiki 문서', ''),
-      stagePillHtml(
-        '상태',
-        bulkJob ? bulkQueryStatusLabel(bulkJob.status, bulkJob.phase) : bulkResult ? '완료' : '대기 중',
-        bulkJob ? 'warning' : bulkResult ? 'good' : 'muted'
-      )
-    ].join('');
-  }
-
-  if (textEl) {
-    if (textEl.value !== state.bulkQueryText) textEl.value = state.bulkQueryText;
-    textEl.disabled = busy;
-    textEl.readOnly = busy;
-    textEl.placeholder = busy
-      ? 'KB 생성 작업이 실행 중입니다. 취소 버튼으로 현재 실행을 중단할 수 있습니다.'
-      : '예: 국가연구개발혁신법의 핵심 내용을 근거와 함께 답변 문서로 만들어줘';
-  }
-  if (scopeEl) {
-    scopeEl.value = String(state.bulkQueryScope || 'selected_sources');
-    scopeEl.disabled = busy;
-  }
-  if (layerEl) {
-    layerEl.value = normalizeBulkQuerySourceLayer(state.bulkQuerySourceLayer);
-    layerEl.disabled = busy;
-  }
-  if (metaEl) {
-    metaEl.textContent = bulkJob
-      ? `${formatJobProgress(bulkJob.progress) || summarizeJobStats(bulkJob.stats) || '문서를 읽고 근거를 모으는 중입니다.'}`
-      : bulkResult
-        ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개 · 단위 ${formatNumber(bulkResult?.stats?.unit_count || 0)}개 · ${safeDateLabel(bulkResult.completed_at)}`
-        : 'Enter 실행, Shift+Enter 줄바꿈';
-  }
-  if (sessionMetaEl) {
-    sessionMetaEl.textContent = currentBulkQueryScopeUsesSelection()
-      ? `${sourceLayerLabel} · 선택 문서 ${formatNumber(selectedCount)}개 · 최근 실행 ${formatNumber((state.bulkQueryResults || []).length)}건`
-      : `${sourceLayerLabel} · 전체 문서 ${formatNumber(allDocCount)}개 · 최근 실행 ${formatNumber((state.bulkQueryResults || []).length)}건`;
-  }
-  if (clearBtn) clearBtn.disabled = busy;
-  if (runBtn) runBtn.disabled = busy;
-  if (copyBtn) {
-    copyBtn.disabled = !copyReady;
-    copyBtn.dataset.bulkCopyResult = preferredCopyMode;
-    copyBtn.textContent = '문서 복사';
-    copyBtn.classList.toggle('hidden', false);
-  }
-  if (saveBtn) {
-    saveBtn.disabled = !(activeResultJobId && !bulkResult?.saved_result_uri);
-    saveBtn.dataset.bulkSaveResult = activeResultJobId;
-    saveBtn.textContent = bulkResult?.saved_result_uri ? '저장됨' : '문서로 저장';
-    saveBtn.classList.toggle('hidden', false);
-  }
-  if (cancelBtn) {
-    cancelBtn.disabled = !bulkJob;
-    cancelBtn.dataset.bulkCancelJob = String(bulkJob?.job_id || '');
-    cancelBtn.classList.toggle('hidden', false);
-  }
-  if (runBtn) {
-    runBtn.textContent = '생성';
-    runBtn.classList.remove('danger');
-  }
-  if (composerLabel) composerLabel.textContent = '질의';
-  resizeWorkspacePrompt();
-
-  if (!messages.length) {
-    box.innerHTML = emptyBulkQueryConversationHtml();
-    bindEmptyBulkQueryActions(box);
-    return;
-  }
-
-  if (window.ChatMarkdownViewer?.renderConversation) {
-    window.ChatMarkdownViewer.renderConversation(box, {
-      messages,
-      emptyText: 'KB 생성 결과가 아직 없습니다.'
-    });
-  } else {
-    box.innerHTML = messages
-      .map((msg) => {
-        const role = msg.role === 'user' ? 'user' : 'assistant';
-        const roleName = role === 'user' ? '나' : 'KB 생성';
-        const streaming = msg.streaming ? '<span class="message-streaming">실행 중</span>' : '';
-        return `
-          <article class="message ${role}">
-            <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(msg.created_at))}</span>${streaming}</span>
-            <div class="message-body">${esc(msg.content || '')}</div>
-          </article>
-        `;
-      })
-      .join('');
-  }
-
-  restoreWorkspaceChatScrollAfterRender(workspaceChatScrollElement(box), {
-    forceScrollToBottom,
-    shouldStickToBottom,
-    previousScrollTop
-  });
 }
 
 function renderRagSearchDebugDetails() {
@@ -1595,16 +1227,6 @@ function applyRagTraceToDebug(ragTrace) {
 }
 
 function renderStatusSummary() {
-  const bulkMode = currentWorkspaceMode() === 'bulk';
-  const bulkJob = activeBulkQueryJob();
-  const bulkResult = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
-  const bulkRunId = currentBulkRunId();
-  const bulkStatus = bulkJob
-    ? bulkQueryStatusLabel(bulkJob.status, bulkJob.phase)
-    : bulkResult
-      ? '완료'
-      : '대기 중';
-  const bulkTone = bulkJob ? 'warning' : bulkResult ? 'good' : 'neutral';
   const summary = state.status
     ? {
         ...state.status,
@@ -1633,104 +1255,66 @@ function renderStatusSummary() {
   const modelMeta = findModelRecord(state.model);
   const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
   const presetKey = currentSessionPresetKey();
-  const presetLabel = SESSION_PRESET_LABELS[presetKey] || '사용자 설정';
+  const presetLabel = SESSION_PRESET_LABELS[presetKey] || '??? ??';
   const currentThread = currentThreadRecord();
   const messageCount = Array.isArray(currentThread?.messages) ? currentThread.messages.length : Array.isArray(state.messages) ? state.messages.length : 0;
   const upstream = state.status?.upstream || {};
-  const upstreamBaseUrl = String(upstream.appliedBaseUrl || '').trim();
-  const upstreamReady = Boolean(upstreamBaseUrl);
-  const tokenReady = Boolean(upstream.appliedTokenConfigured || upstream.storedTokenExists);
-  const providerHost = state.status ? `${state.status.providerHost}:${state.status.providerPort}` : '연결 준비 중';
+  const upstreamReady = Boolean(String(upstream.appliedBaseUrl || '').trim());
+  const providerHost = state.status ? state.status.providerHost + ':' + state.status.providerPort : '?? ?? ?';
   const wikiPageCount = wikiStatCount('byLayer', 'wiki');
   const rawSourceCount = wikiStatCount('byLayer', 'raw');
   const activeJobs = activeJobCount();
   const chatStatus = currentChatStatusLabel();
   const chatTone = chatStatusTone();
-  const bulkSourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
-  const statusPills = bulkMode
-    ? [
-        workspaceStatusPillHtml('현재 상태', bulkStatus, bulkTone),
-        workspaceStatusPillHtml('대상', bulkSourceLayerLabel, 'good'),
-        workspaceStatusPillHtml('범위', currentBulkQueryScopeUsesSelection() ? '선택 문서' : '전체 문서', currentBulkQueryScopeUsesSelection() ? 'good' : 'muted'),
-        workspaceStatusPillHtml('결과', '단일 Wiki 문서', ''),
-        workspaceStatusPillHtml('저장', '자동 저장', '')
-      ].join('')
-    : [
-        workspaceStatusPillHtml('현재 상태', chatStatus, chatTone),
-        workspaceStatusPillHtml('모델', modelLabel, ''),
-        workspaceStatusPillHtml('프리셋', presetLabel, ''),
-        workspaceStatusPillHtml('모드', workspaceRagModeLabel(), workspaceRagTone()),
-        workspaceStatusPillHtml('스트림', state.stream ? '켜짐' : '꺼짐', state.stream ? 'good' : 'muted')
-      ].join('');
-  const signalCards = bulkMode
-    ? [
-        workspaceSignalCardHtml('연결 상태', upstreamReady ? '연결됨' : '설정 필요', providerHost, upstreamReady ? 'good' : 'warning'),
-        workspaceSignalCardHtml('Wiki 자원', formatNumber(wikiPageCount), `원본 ${formatNumber(rawSourceCount)}개`, ''),
-        workspaceSignalCardHtml('실행', bulkRunId || '-', bulkResult ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개` : bulkJob ? formatJobProgress(bulkJob.progress) || '실행 중' : '선택 없음', bulkResult ? 'good' : bulkJob ? 'warning' : ''),
-        workspaceSignalCardHtml('백그라운드 작업', formatNumber(activeJobs), activeJobs ? '백그라운드 작업 진행 중' : '활성 작업 없음', activeJobs ? 'warning' : 'good')
-      ].join('')
-    : [
-        workspaceSignalCardHtml('연결 상태', upstreamReady ? '연결됨' : '설정 필요', providerHost, upstreamReady ? 'good' : 'warning'),
-        workspaceSignalCardHtml('Wiki 자원', formatNumber(wikiPageCount), `원본 ${formatNumber(rawSourceCount)}개`, ''),
-        workspaceSignalCardHtml('현재 대화', currentThreadTitle(), `${formatNumber(messageCount)}개 메시지`, ''),
-        workspaceSignalCardHtml('백그라운드 작업', formatNumber(activeJobs), activeJobs ? '백그라운드 작업 진행 중' : '활성 작업 없음', activeJobs ? 'warning' : 'good')
-      ].join('');
+  const statusPills = [
+    workspaceStatusPillHtml('?? ??', chatStatus, chatTone),
+    workspaceStatusPillHtml('??', modelLabel, ''),
+    workspaceStatusPillHtml('???', presetLabel, ''),
+    workspaceStatusPillHtml('??', workspaceRagModeLabel(), workspaceRagTone()),
+    workspaceStatusPillHtml('???', state.stream ? '??' : '??', state.stream ? 'good' : 'muted')
+  ].join('');
+  const signalCards = [
+    workspaceSignalCardHtml('?? ??', upstreamReady ? '???' : '?? ??', providerHost, upstreamReady ? 'good' : 'warning'),
+    workspaceSignalCardHtml('Wiki ??', formatNumber(wikiPageCount), '?? ' + formatNumber(rawSourceCount) + '?', ''),
+    workspaceSignalCardHtml('?? ??', currentThreadTitle(), formatNumber(messageCount) + '? ???', ''),
+    workspaceSignalCardHtml('????? ??', formatNumber(activeJobs), activeJobs ? '????? ?? ?? ?' : '?? ?? ??', activeJobs ? 'warning' : 'good')
+  ].join('');
 
-  if (!bulkMode) {
-    const conversationThreadLabel = document.getElementById('conversationThreadLabel');
-    if (conversationThreadLabel) {
-      conversationThreadLabel.textContent = `${currentThreadTitle()} · ${formatNumber(messageCount)}개 메시지`;
-    }
+  const conversationThreadLabel = document.getElementById('conversationThreadLabel');
+  if (conversationThreadLabel) {
+    conversationThreadLabel.textContent = currentThreadTitle() + ' ? ' + formatNumber(messageCount) + '? ???';
+  }
 
-    const conversationStatusStrip = document.getElementById('conversationStatusStrip');
-    if (conversationStatusStrip) {
-      conversationStatusStrip.innerHTML = [
-        workspaceStatusPillHtml('상태', chatStatus, chatTone),
-        workspaceStatusPillHtml('모델', modelLabel, ''),
-        workspaceStatusPillHtml('검색 범위', workspaceRetrievalLabel(), workspaceRagTone())
-      ].join('');
-    }
+  const conversationStatusStrip = document.getElementById('conversationStatusStrip');
+  if (conversationStatusStrip) {
+    conversationStatusStrip.innerHTML = [
+      workspaceStatusPillHtml('??', chatStatus, chatTone),
+      workspaceStatusPillHtml('??', modelLabel, ''),
+      workspaceStatusPillHtml('?? ??', workspaceRetrievalLabel(), workspaceRagTone())
+    ].join('');
   }
 
   const workspaceStatus = document.getElementById('workspaceStatusSummary');
   if (workspaceStatus) {
-    workspaceStatus.innerHTML = `
-      <div class="workspace-status-current ${bulkMode ? bulkTone : chatTone}">
-        <div class="workspace-status-copy">
-          <span class="workspace-status-kicker">현재 상태</span>
-          <strong class="workspace-status-title">${esc(bulkMode ? bulkStatus : chatStatus)}</strong>
-          <p class="workspace-status-detail">${esc(
-            bulkMode
-              ? (bulkJob
-                  ? (formatJobProgress(bulkJob.progress) || '선택한 문서를 읽고 근거를 모으는 중입니다.')
-                  : bulkResult
-                    ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개 · ${safeDateLabel(bulkResult.completed_at)}`
-                    : '문서를 선택하고 질의를 입력하면 같은 작업면에서 KB 답변 문서를 생성합니다.')
-              : chatStatusDetail()
-          )}</p>
-        </div>
-        <span class="pill ${bulkMode ? bulkTone : chatTone}">${esc(upstreamReady ? '연결 준비 완료' : '연결 설정 필요')}</span>
-      </div>
-      <div class="workspace-status-pill-row">
-        ${statusPills}
-      </div>
-      <div class="workspace-signal-grid">
-        ${signalCards}
-      </div>
-      ${bulkMode ? '' : renderRagSearchDebugDetails()}
-      <details class="details-block workspace-status-details">
-        <summary>런타임 상태 원문</summary>
-        <pre class="compact-pre workspace-raw-pre">${esc(text)}</pre>
-      </details>
-    `;
+    workspaceStatus.innerHTML = '\n' +
+      '<div class="workspace-status-current ' + chatTone + '">' +
+        '<div class="workspace-status-copy">' +
+          '<span class="workspace-status-kicker">?? ??</span>' +
+          '<strong class="workspace-status-title">' + esc(chatStatus) + '</strong>' +
+          '<p class="workspace-status-detail">' + esc(chatStatusDetail()) + '</p>' +
+        '</div>' +
+        '<span class="pill ' + (chatTone === 'neutral' ? 'subtle' : chatTone) + '">' + esc(upstreamReady ? '?? ?? ??' : '?? ?? ??') + '</span>' +
+      '</div>' +
+      '<div class="workspace-status-pill-row">' + statusPills + '</div>' +
+      '<div class="workspace-signal-grid">' + signalCards + '</div>' +
+      renderRagSearchDebugDetails() +
+      '<details class="details-block workspace-status-details"><summary>?? ??</summary><pre class="compact-pre workspace-raw-pre">' + esc(text) + '</pre></details>';
   }
 
   const workspaceStatusPill = document.getElementById('workspaceStatusCollapsedPill');
   if (workspaceStatusPill) {
-    const label = bulkMode ? bulkStatus : chatStatus;
-    const tone = bulkMode ? bulkTone : chatTone;
-    workspaceStatusPill.textContent = label;
-    workspaceStatusPill.className = `pill ${tone === 'neutral' ? 'subtle' : tone}`;
+    workspaceStatusPill.textContent = chatStatus;
+    workspaceStatusPill.className = 'pill ' + (chatTone === 'neutral' ? 'subtle' : chatTone);
   }
 
   const opsStatusSummary = document.getElementById('opsStatusSummary');
@@ -1763,10 +1347,6 @@ function syncChatComposerState() {
   const composerLabel = document.getElementById('workspaceComposerLabel');
 
   renderChatAttachmentPreview();
-
-  if (currentWorkspaceMode() === 'bulk') {
-    return;
-  }
 
   if (promptEl) {
     if (promptEl.value !== state.chatDraft) promptEl.value = state.chatDraft;
@@ -1842,10 +1422,6 @@ function parseAssistantFromSse(sse) {
     }
   }
   return out.trim();
-}
-
-function totalKbChunks(rows) {
-  return (Array.isArray(rows) ? rows : []).reduce((sum, row) => sum + Number(row?.chunks || 0), 0);
 }
 
 function parseTags(value) {
@@ -2066,10 +1642,6 @@ function safeDateLabel(value) {
   return formatTime(isoToMs(value));
 }
 
-function summarizeTags(tags) {
-  return normalizeTags(tags).join(', ');
-}
-
 function normalizeTags(tags) {
   return Array.isArray(tags)
     ? tags.map((tag) => String(tag || '').trim()).filter(Boolean)
@@ -2127,34 +1699,6 @@ function renderChipItemsHtml(targetId, values, options = {}) {
       </button>
     `)
     .join('');
-}
-
-function renderChipInputField(options = {}) {
-  const id = String(options.id || '').trim();
-  const label = String(options.label || '').trim();
-  const placeholder = String(options.placeholder || '').trim();
-  const editorPlaceholder = String(options.editorPlaceholder || '입력 후 Enter').trim();
-  const kind = String(options.kind || chipFieldKindForId(id)).trim() || 'tag';
-  const className = String(options.className || '').trim();
-  const values = chipFieldValuesFromId(id, options.value);
-  const disabledAttr = options.disabled ? 'disabled' : '';
-  return `
-    <label class="field knowledge-chip-field ${className}">
-      <span>${esc(label)}</span>
-      <input id="${escAttr(id)}" type="hidden" value="${escAttr(serializeDelimitedValues(values, chipFieldLimitForId(id)))}" />
-      <div class="knowledge-chip-shell" data-chip-field="${escAttr(id)}" data-chip-kind="${escAttr(kind)}">
-        <div class="knowledge-chip-list">${renderChipItemsHtml(id, values, { kind, emptyText: placeholder })}</div>
-        <input
-          type="text"
-          class="knowledge-chip-editor"
-          data-chip-editor-for="${escAttr(id)}"
-          placeholder="${escAttr(editorPlaceholder)}"
-          autocomplete="off"
-          ${disabledAttr}
-        />
-      </div>
-    </label>
-  `;
 }
 
 function renderKnowledgeMobileBackButton() {
@@ -2380,15 +1924,14 @@ function removeChatAttachment(clientId) {
 function renderChatAttachmentPreview() {
   const host = document.getElementById('chatAttachmentPreview');
   const attachBtn = document.getElementById('attachChatImageBtn');
-  const bulkMode = currentWorkspaceMode() === 'bulk';
   const attachments = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
   if (attachBtn) {
-    attachBtn.disabled = state.sending || bulkMode || attachments.length >= CHAT_IMAGE_MAX_COUNT;
-    attachBtn.classList.toggle('hidden', bulkMode);
+    attachBtn.disabled = state.sending || attachments.length >= CHAT_IMAGE_MAX_COUNT;
+    attachBtn.classList.toggle('hidden', false);
   }
   if (!host) return;
-  host.classList.toggle('hidden', bulkMode || !attachments.length);
-  if (bulkMode || !attachments.length) {
+  host.classList.toggle('hidden', !attachments.length);
+  if (!attachments.length) {
     host.innerHTML = '';
     return;
   }
@@ -2571,36 +2114,6 @@ function wikiPathFromSourceUri(sourceUri) {
   return value.endsWith('.md') ? value : '';
 }
 
-function buildBulkQueryCitationMap(result) {
-  const formattedRows = Array.isArray(result?.formatted?.evidence_rows) ? result.formatted.evidence_rows : [];
-  const rawRows = formattedRows.length
-    ? formattedRows
-    : Array.isArray(result?.evidence_rows)
-      ? result.evidence_rows.map((entry, index) => ({ ...(entry?.row || {}), ...entry, id: `D${index + 1}` }))
-      : [];
-  const out = {};
-  rawRows.forEach((row, index) => {
-    const citationId = normalizeRagCitationId(row?.citation_id || row?.id || `D${index + 1}`);
-    if (!citationId) return;
-    const sourceUri = String(row?.source_uri || row?.citation || '').trim();
-    const wikiPath = String(row?.wiki_path || wikiPathFromSourceUri(sourceUri)).trim();
-    if (!wikiPath) return;
-    out[citationId] = {
-      citation_id: citationId,
-      source_uri: sourceUri,
-      title: String(row?.source_title || row?.title || wikiPath).trim(),
-      section_path: String(row?.section_path || '').trim(),
-      matched_child_id: String(row?.unit_id || '').trim(),
-      start_line: Number(row?.start_line || 0),
-      end_line: Number(row?.end_line || row?.start_line || 0),
-      pack: 'kb-generation',
-      score: Number(row?.confidence || row?.relevance || 0),
-      wiki_path: wikiPath
-    };
-  });
-  return out;
-}
-
 function buildMarkdownCitationMap(markdown) {
   const out = {};
   String(markdown || '').split(/\r?\n/).forEach((line) => {
@@ -2632,346 +2145,6 @@ function buildMarkdownCitationMap(markdown) {
   return out;
 }
 
-function docSourceTypeLabel(type) {
-  if (type === 'paste') return '직접 입력';
-  if (type === 'file') return '파일';
-  if (type === 'url') return 'URL';
-  if (type === 'raw_source') return 'Raw';
-  if (type === 'wiki_page') return 'Wiki';
-  return type || '문서';
-}
-
-function knowledgeFileCountLabel(count) {
-  return `${formatNumber(count || 0)}개 파일`;
-}
-
-function knowledgeChunkCountLabel(count) {
-  return `${formatNumber(count || 0)}개 조각`;
-}
-
-function userFacingDocSourceUri(sourceUri) {
-  const value = String(sourceUri || '').trim();
-  if (!value) return '';
-  if (value.startsWith('paste://')) return '';
-  if (value.startsWith('file://')) return value.slice('file://'.length);
-  return value;
-}
-
-function bulkQuerySourceSubLabel(row) {
-  const type = String(row?.source_type || '').trim();
-  if (type === 'paste') return '';
-  return userFacingDocSourceUri(row?.source_uri);
-}
-
-function bulkQuerySourceMetaLabel(row, options = {}) {
-  const parts = [];
-  const type = String(row?.source_type || '').trim();
-  const tags = normalizeTags(row?.tags);
-  const compact = Boolean(options.compact);
-  if (type === 'paste') {
-    parts.push('직접 입력 문서');
-  }
-  if (options.includeTags && tags.length) {
-    parts.push(tags.slice(0, 2).map((tag) => `#${tag}`).join(' '));
-  }
-  if (!compact) {
-    parts.push(`${formatNumber(row?.child_chunks || 0)} chunks`);
-  }
-  const updatedAt = safeDateLabel(row?.updated_at);
-  if (updatedAt) parts.push(updatedAt);
-  return parts.filter(Boolean).join(' · ');
-}
-
-function filteredBulkQueryDocSources() {
-  const query = state.bulkQuerySourceSearch.trim().toLowerCase();
-  const typeFilter = String(state.bulkQuerySourceTypeFilter || 'all').trim();
-  const tagFilter = String(state.bulkQueryTagFilter || 'all').trim();
-  const rows = Array.isArray(state.docSources) ? state.docSources : [];
-  return rows.filter((row) => {
-    if (typeFilter !== 'all' && String(row?.source_type || '').trim() !== typeFilter) {
-      return false;
-    }
-    const tags = Array.isArray(row?.tags) ? row.tags.map((tag) => String(tag || '').trim()).filter(Boolean) : [];
-    if (tagFilter !== 'all' && !tags.includes(tagFilter)) {
-      return false;
-    }
-    if (!query) return true;
-    const haystack = [
-      row.title,
-      row.source_uri,
-      row.preview_text,
-      ...tags
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(query);
-  });
-}
-
-function bulkQuerySourcePath(row) {
-  const raw = String(row?.wiki_path || row?.source_uri || '').trim();
-  const withoutScheme = raw.startsWith('wiki:') ? raw.slice(5) : raw.replace(/^file:\/\//, '');
-  return withoutScheme.replace(/\\/g, '/').replace(/[?#].*$/, '');
-}
-
-function bulkQuerySourceFolder(row) {
-  const pathValue = bulkQuerySourcePath(row);
-  const parts = pathValue.split('/').map((part) => part.trim()).filter(Boolean);
-  if (parts.length <= 1) {
-    const layer = String(row?.layer || '').trim();
-    if (layer === 'raw') return 'raw';
-    if (layer === 'wiki') return 'wiki';
-    return 'root';
-  }
-  parts.pop();
-  return parts.join('/') || 'root';
-}
-
-function bulkQueryGroupLabel(kind, key) {
-  const groupKey = String(key || '').trim();
-  if (kind === 'tag') return groupKey === BULK_UNTAGGED_GROUP_KEY ? '태그 없음' : `#${groupKey}`;
-  return groupKey || 'root';
-}
-
-function bulkQueryRowsForGroup(kind, key) {
-  const groupKind = String(kind || '').trim();
-  const groupKey = String(key || '').trim();
-  const rows = filteredBulkQueryDocSources();
-  if (groupKind === 'tag') {
-    return rows.filter((row) => {
-      const tags = Array.isArray(row?.tags) ? row.tags.map((tag) => String(tag || '').trim()).filter(Boolean) : [];
-      if (groupKey === BULK_UNTAGGED_GROUP_KEY) return tags.length === 0;
-      return tags.includes(groupKey);
-    });
-  }
-  return rows.filter((row) => bulkQuerySourceFolder(row) === groupKey);
-}
-
-function bulkQuerySourceGroups(kind, rows, selectedSet) {
-  const groupKind = String(kind || 'folder').trim();
-  const selected = selectedSet || selectedBulkQuerySourceSet();
-  const groups = new Map();
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const sourceUri = String(row?.source_uri || '').trim();
-    if (!sourceUri) continue;
-    const keys = groupKind === 'tag'
-      ? (() => {
-          const tags = Array.isArray(row?.tags) ? row.tags.map((tag) => String(tag || '').trim()).filter(Boolean) : [];
-          return tags.length ? tags : [BULK_UNTAGGED_GROUP_KEY];
-        })()
-      : [bulkQuerySourceFolder(row)];
-    for (const key of keys) {
-      if (!groups.has(key)) {
-        groups.set(key, {
-          key,
-          label: bulkQueryGroupLabel(groupKind, key),
-          count: 0,
-          selectedCount: 0,
-          sampleTitle: ''
-        });
-      }
-      const group = groups.get(key);
-      group.count += 1;
-      if (selected.has(sourceUri)) group.selectedCount += 1;
-      if (!group.sampleTitle) group.sampleTitle = String(row?.title || row?.source_uri || '').trim();
-    }
-  }
-  return [...groups.values()].sort((a, b) =>
-    Number(b.count || 0) - Number(a.count || 0) ||
-    String(a.label || '').localeCompare(String(b.label || ''), 'ko')
-  );
-}
-
-function renderBulkQueryGroupList(kind, rows, selectedSet, options = {}) {
-  const groups = bulkQuerySourceGroups(kind, rows, selectedSet);
-  const limit = Number.isFinite(Number(options.limit)) ? Math.max(1, Number(options.limit)) : 120;
-  const visible = groups.slice(0, limit);
-  const hiddenCount = Math.max(0, groups.length - visible.length);
-  const kindLabel = kind === 'tag' ? '태그' : '폴더';
-  if (!visible.length) {
-    return `<p class="empty-note compact">${esc(`${kindLabel} 그룹이 없습니다.`)}</p>`;
-  }
-  return `
-    <div class="bulk-picker-group-list" data-bulk-group-kind="${escAttr(kind)}">
-      ${visible.map((group) => {
-        const selectedCount = Number(group.selectedCount || 0);
-        const count = Number(group.count || 0);
-        const allSelected = count > 0 && selectedCount >= count;
-        const someSelected = selectedCount > 0 && selectedCount < count;
-        return `
-          <article class="bulk-picker-group-row ${allSelected ? 'active' : someSelected ? 'partial' : ''}">
-            <button type="button" class="bulk-picker-group-main" data-bulk-select-group="${escAttr(kind)}" data-bulk-group-key="${escAttr(group.key)}">
-              <strong>${esc(group.label)}</strong>
-              <span>${esc(`${formatNumber(selectedCount)} / ${formatNumber(count)}개 선택 · ${group.sampleTitle || kindLabel}`)}</span>
-            </button>
-            <div class="toolbar compact bulk-picker-group-actions">
-              <button type="button" class="secondary slim-btn" data-bulk-select-group="${escAttr(kind)}" data-bulk-group-key="${escAttr(group.key)}">추가</button>
-              <button type="button" class="secondary slim-btn" data-bulk-clear-group="${escAttr(kind)}" data-bulk-group-key="${escAttr(group.key)}" ${selectedCount ? '' : 'disabled'}>제외</button>
-            </div>
-          </article>
-        `;
-      }).join('')}
-      ${hiddenCount ? `<p class="bulk-query-selection-preview-more">${esc(`+${formatNumber(hiddenCount)}개 ${kindLabel} 그룹이 더 있습니다. 검색/필터로 좁혀 선택하세요.`)}</p>` : ''}
-    </div>
-  `;
-}
-
-function renderBulkPickerDocRows(rows, selectedSet) {
-  const list = Array.isArray(rows) ? rows : [];
-  if (!list.length) {
-    return `<p class="empty-note">${state.bulkQuerySourceSearch.trim() ? '검색 결과가 없습니다.' : '선택 가능한 문서가 없습니다.'}</p>`;
-  }
-  return list
-    .map((row) => {
-      const sourceUri = String(row?.source_uri || '').trim();
-      const selected = selectedSet.has(sourceUri);
-      const title = String(row?.title || sourceUri || '제목 없음').trim();
-      const sub = bulkQuerySourceSubLabel(row);
-      const meta = bulkQuerySourceMetaLabel(row, { includeTags: true });
-      const preview = String(row?.preview_text || '').trim();
-      return `
-        <article class="bulk-picker-doc-row ${selected ? 'active' : ''}">
-          <button type="button" class="bulk-picker-doc-toggle" data-bulk-source-uri="${escAttr(sourceUri)}" aria-pressed="${selected ? 'true' : 'false'}">
-            <span class="bulk-picker-doc-check" aria-hidden="true">${selected ? '선택' : ''}</span>
-            <span class="bulk-picker-doc-copy">
-              <span class="bulk-picker-doc-title-line">
-                <strong>${esc(title)}</strong>
-                <span class="bulk-picker-doc-type">${esc(docSourceTypeLabel(row?.source_type))}</span>
-              </span>
-              ${sub ? `<span class="bulk-picker-doc-path">${esc(sub)}</span>` : ''}
-              ${meta ? `<span class="bulk-picker-doc-meta">${esc(meta)}</span>` : ''}
-              ${preview ? `<span class="bulk-picker-doc-preview">${esc(preview)}</span>` : ''}
-            </span>
-          </button>
-        </article>
-      `;
-    })
-    .join('');
-}
-
-function bulkQuerySourceTypeOptions() {
-  const rows = Array.isArray(state.docSources) ? state.docSources : [];
-  const values = [...new Set(
-    rows
-      .map((row) => String(row?.source_type || '').trim())
-      .filter(Boolean)
-  )];
-  return values.sort((left, right) => docSourceTypeLabel(left).localeCompare(docSourceTypeLabel(right), 'ko'));
-}
-
-function bulkQueryTagOptions() {
-  const rows = Array.isArray(state.docSources) ? state.docSources : [];
-  const values = [...new Set(
-    rows.flatMap((row) => (
-      Array.isArray(row?.tags)
-        ? row.tags.map((tag) => String(tag || '').trim()).filter(Boolean)
-        : []
-    ))
-  )];
-  return values.sort((left, right) => left.localeCompare(right, 'ko'));
-}
-
-function selectedBulkQuerySourceSet() {
-  return new Set(
-    (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
-      .map((value) => String(value || '').trim())
-      .filter(Boolean)
-  );
-}
-
-function currentBulkQueryScopeUsesSelection() {
-  return String(state.bulkQueryScope || 'selected_sources') === 'selected_sources';
-}
-
-function moveBulkQuerySelectedSource(sourceUri, targetUri) {
-  const source = String(sourceUri || '').trim();
-  const target = String(targetUri || '').trim();
-  const current = (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
-    .map((value) => String(value || '').trim())
-    .filter(Boolean);
-  if (!source || !target || source === target) return false;
-  const sourceIndex = current.indexOf(source);
-  const targetIndex = current.indexOf(target);
-  if (sourceIndex === -1 || targetIndex === -1) return false;
-  current.splice(sourceIndex, 1);
-  const nextTargetIndex = current.indexOf(target);
-  current.splice(nextTargetIndex, 0, source);
-  state.bulkQuerySelectedSources = current;
-  return true;
-}
-
-function clearBulkQueryDragMarkers(root) {
-  const host = root && typeof root.querySelectorAll === 'function' ? root : document;
-  host.querySelectorAll('.bulk-query-selection-preview-row.dragging').forEach((node) => node.classList.remove('dragging'));
-  host.querySelectorAll('.bulk-query-selection-preview-row.drag-target').forEach((node) => node.classList.remove('drag-target'));
-}
-
-function renderKnowledgeRecordRow(options = {}) {
-  const badges = Array.isArray(options.badges) ? options.badges.filter(Boolean) : [];
-  const kicker = String(options.kicker || '').trim();
-  const preview = String(options.preview || '').trim();
-  const sub = String(options.sub || '').trim();
-  const meta = String(options.meta || '').trim();
-  const attrName = String(options.targetAttrName || '').trim();
-  const attrValue = String(options.targetAttrValue || '').trim();
-  const actionHtml = String(options.actionsHtml || '').trim();
-  const extraClass = actionHtml ? 'has-actions' : 'compact';
-
-  return `
-    <article class="knowledge-record ${options.active ? 'active' : ''} ${extraClass}">
-      <button type="button" class="knowledge-record-main" ${attrName}="${escAttr(attrValue)}">
-        <span class="knowledge-record-indicator ${escAttr(String(options.indicatorTone || '').trim())}" aria-hidden="true"></span>
-        <span class="knowledge-record-copy">
-          ${
-            kicker || badges.length
-              ? `
-                <span class="knowledge-record-topline">
-                  ${kicker ? `<span class="knowledge-record-kicker">${esc(kicker)}</span>` : ''}
-                  ${
-                    badges.length
-                      ? badges
-                          .map((badge) => `<span class="knowledge-record-flag ${escAttr(String(badge?.tone || '').trim())}">${esc(badge?.label || '')}</span>`)
-                          .join('')
-                      : ''
-                  }
-                </span>
-              `
-              : ''
-          }
-          <strong class="knowledge-record-title">${esc(options.title || '')}</strong>
-          ${sub ? `<span class="knowledge-record-sub">${esc(sub)}</span>` : ''}
-          ${meta ? `<span class="knowledge-record-meta">${esc(meta)}</span>` : ''}
-          ${preview ? `<span class="knowledge-record-preview">${esc(preview)}</span>` : ''}
-        </span>
-      </button>
-      ${actionHtml ? `<div class="knowledge-record-actions">${actionHtml}</div>` : ''}
-    </article>
-  `;
-}
-
-function reconcileBulkQuerySelection() {
-  const docs = Array.isArray(state.docSources) ? state.docSources : [];
-  const knownSources = new Set(docs.map((row) => String(row.source_uri || '')).filter(Boolean));
-  const nextBulkSources = (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
-    .map((value) => String(value || '').trim())
-    .filter((value) => knownSources.has(value));
-  state.bulkQuerySelectedSources = [...new Set(nextBulkSources)];
-  const knownTypes = new Set(bulkQuerySourceTypeOptions());
-  const knownTags = new Set(bulkQueryTagOptions());
-  if (state.bulkQuerySourceTypeFilter !== 'all' && !knownTypes.has(String(state.bulkQuerySourceTypeFilter || '').trim())) {
-    state.bulkQuerySourceTypeFilter = 'all';
-  }
-  if (state.bulkQueryTagFilter !== 'all' && !knownTags.has(String(state.bulkQueryTagFilter || '').trim())) {
-    state.bulkQueryTagFilter = 'all';
-  }
-  if (!knownSources.has(String(state.bulkQueryDragSourceUri || '').trim())) {
-    state.bulkQueryDragSourceUri = '';
-  }
-  if (!knownSources.has(String(state.bulkQueryDragOverSourceUri || '').trim())) {
-    state.bulkQueryDragOverSourceUri = '';
-  }
-}
-
 function applyInitialChatDefaults(config) {
   if (!config || state.chatInitialized) return;
   state.model = String(config?.upstream?.model || '').trim() || 'local-mvp-model';
@@ -2996,26 +2169,6 @@ function activeAnalysisJob() {
 
 function latestCompletedAnalysisJob() {
   return analysisJobs().find((job) => String(job.status || '') === 'completed') || null;
-}
-
-function bulkQueryJobs() {
-  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'bulk_query');
-}
-
-function activeBulkQueryJob() {
-  const rows = bulkQueryJobs();
-  const preferredId = String(state.activeBulkQueryJobId || '').trim();
-  if (preferredId) {
-    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
-    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
-      return preferred;
-    }
-  }
-  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
-}
-
-function latestCompletedBulkQueryJob() {
-  return bulkQueryJobs().find((job) => String(job.status || '') === 'completed') || null;
 }
 
 function wikiImportJobs() {
@@ -3044,12 +2197,6 @@ function latestCompletedWikiImportJob() {
 
 function currentWikiImportPanelJob() {
   return activeWikiImportJob() || latestWikiImportJob();
-}
-
-function formatPercent(value) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return '-';
-  return `${Math.round(number)}%`;
 }
 
 function formatJobProgress(progress) {
@@ -3186,10 +2333,6 @@ function wikiImportCompletionMessage(job) {
   return `Markdown 가져오기를 완료했습니다.${statsText ? ` ${statsText}` : ' 정상 종료되었습니다.'}`;
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
 async function copyTextToClipboard(text) {
   const value = String(text || '');
   if (!value) throw new Error('copy_text_empty');
@@ -3208,130 +2351,6 @@ async function copyTextToClipboard(text) {
   document.body.removeChild(area);
   if (!ok) throw new Error('copy_failed');
   return true;
-}
-
-function bulkQueryStatusLabel(status, phase = '') {
-  const phaseKey = String(phase || '').trim().toLowerCase();
-  const statusKey = String(status || 'queued').trim().toLowerCase();
-  if (phaseKey && BULK_QUERY_STATUS_LABELS[phaseKey]) return BULK_QUERY_STATUS_LABELS[phaseKey];
-  return BULK_QUERY_STATUS_LABELS[statusKey] || phaseKey || statusKey || '대기 중';
-}
-
-function summarizeBulkQueryTarget(job) {
-  const payload = job?.payload && typeof job.payload === 'object' ? job.payload : {};
-  const query = String(payload.query || '').trim();
-  if (!query) return 'KB 생성';
-  return query.length <= 88 ? query : `${query.slice(0, 85)}...`;
-}
-
-function formatElapsedShort(startedAt) {
-  const base = Number(startedAt || 0);
-  if (!Number.isFinite(base) || base <= 0) return '-';
-  const seconds = Math.max(0, Math.round((Date.now() - base) / 1000));
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  if (mins <= 0) return `${secs}s`;
-  if (mins < 60) return `${mins}m ${String(secs).padStart(2, '0')}s`;
-  const hours = Math.floor(mins / 60);
-  return `${hours}h ${String(mins % 60).padStart(2, '0')}m`;
-}
-
-function recentJobHistory(job, limit = 6) {
-  const rows = Array.isArray(job?.history) ? job.history : [];
-  const out = [];
-  let lastKey = '';
-  for (const row of rows) {
-    const status = String(row?.status || '').trim();
-    const phase = String(row?.phase || '').trim();
-    const key = `${status}|${phase}`;
-    if (!status || key === lastKey) continue;
-    lastKey = key;
-    out.push(row);
-  }
-  return out.slice(-limit);
-}
-
-function renderBulkQueryActivityCard(job, options = {}) {
-  if (!job) return '';
-  const status = String(job.status || 'queued').trim() || 'queued';
-  const phase = String(job.phase || '').trim();
-  const live = !TERMINAL_JOB_STATUSES.has(status);
-  const tone = live ? 'warning' : jobTone(status);
-  const progressText = formatJobProgress(job.progress);
-  const target = summarizeBulkQueryTarget(job);
-  const history = recentJobHistory(job, options.compact ? 4 : 6);
-  const statsText = summarizeJobStats(job.stats);
-  const result = job?.result && typeof job.result === 'object' ? job.result : null;
-  const resultText =
-    result && Number.isFinite(Number(result?.stats?.evidence_count || result?.stats?.accepted_rows || 0))
-      ? `근거 ${formatNumber(result.stats.evidence_count || result.stats.accepted_rows || 0)}개 · 단위 ${formatNumber(result.stats.unit_count || 0)}개`
-      : '';
-
-  return `
-    <section class="doc-ingest-activity ${tone} ${live ? 'live' : ''}">
-      <div class="doc-ingest-activity-head">
-        <div>
-          <p class="eyebrow">KB 생성</p>
-          <h3>${esc(live ? 'KB 생성 진행 중' : 'KB 생성 결과')}</h3>
-          <p class="panel-copy doc-ingest-copy">${esc(target)}</p>
-        </div>
-        ${
-          live
-            ? `
-              <div class="doc-ingest-live-pill">
-                <span class="doc-ingest-spinner" aria-hidden="true"></span>
-                <span>${esc(bulkQueryStatusLabel(status, phase))}</span>
-              </div>
-            `
-            : `<span class="pill ${tone}">${esc(bulkQueryStatusLabel(status, phase))}</span>`
-        }
-      </div>
-      <div class="knowledge-fact-strip doc-ingest-facts">
-        <article class="knowledge-fact">
-          <span>상태</span>
-          <strong>${esc(bulkQueryStatusLabel(status, phase))}</strong>
-        </article>
-        <article class="knowledge-fact">
-          <span>경과</span>
-          <strong>${esc(formatElapsedShort(job.created_at))}</strong>
-        </article>
-        <article class="knowledge-fact">
-          <span>실행 ID</span>
-          <strong>${esc(String(job.job_id || '-').slice(0, 8) || '-')}</strong>
-        </article>
-      </div>
-      ${
-        progressText
-          ? `<div class="doc-ingest-progress-line">${esc(progressText)}</div>`
-          : '<div class="doc-ingest-progress-line muted">구조 스캔 진행 상황을 기다리는 중입니다.</div>'
-      }
-      <div class="doc-ingest-source">${esc(target)}</div>
-      ${statsText ? `<div class="doc-ingest-result-line">${esc(statsText)}</div>` : ''}
-      ${
-        history.length
-          ? `
-            <div class="doc-ingest-log">
-              ${history
-                .map((row) => `
-                  <div class="doc-ingest-log-row">
-                    <span class="doc-ingest-log-time">${esc(formatTime(row?.at || 0))}</span>
-                    <span class="doc-ingest-log-text">${esc(bulkQueryStatusLabel(row?.status, row?.phase))}</span>
-                  </div>
-                `)
-                .join('')}
-            </div>
-          `
-          : ''
-      }
-      ${resultText ? `<div class="doc-ingest-result-line">${esc(resultText)}</div>` : ''}
-      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
-      ${
-        live && options.showHint !== false
-          ? '<p class="panel-copy doc-ingest-hint">선택된 문서를 순서대로 읽으므로, 문서 수가 많으면 시간이 걸릴 수 있습니다.</p>'
-          : ''
-      }
-    </section>
-  `;
 }
 
 function summarizeJobStats(stats) {
@@ -3358,12 +2377,6 @@ function summarizeJobStats(stats) {
     .filter(([key]) => Number.isFinite(Number(stats[key])))
     .map(([key, label]) => `${label}=${formatNumber(stats[key])}`)
     .join(' · ');
-}
-
-function renderValuePills(values, tone = 'subtle') {
-  const rows = (Array.isArray(values) ? values : []).map((value) => String(value || '').trim()).filter(Boolean);
-  if (!rows.length) return '<span class="empty-note">없음</span>';
-  return rows.map((value) => `<span class="pill ${tone}">${esc(value)}</span>`).join('');
 }
 
 function currentSessionPresetKey() {
@@ -3493,78 +2506,6 @@ function filteredThreads() {
   });
 }
 
-function bulkRunRows() {
-  const activeJob = bulkQueryJobs().find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
-  const resultRows = (Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults : []).map((row) => ({
-    jobId: String(row?.job_id || '').trim(),
-    query: String(row?.query || '').trim(),
-    outputFormat: String(row?.output_format || '').trim(),
-    scanUnit: String(row?.scan_unit || '').trim(),
-    scope: String(row?.scope || '').trim(),
-    sourceCount: Number(row?.source_count || 0),
-    unitCount: Number(row?.unit_count || 0),
-    acceptedRows: Number(row?.evidence_count || row?.accepted_rows || 0),
-    completedAt: String(row?.completed_at || '').trim(),
-    savedResultUri: String(row?.saved_result_uri || '').trim(),
-    savedResultTitle: String(row?.saved_result_title || '').trim(),
-    updatedAt: resolveMessageTimestamp(row?.completed_at, 0),
-    active: false,
-    statusLabel: '완료'
-  })).filter((row) => row.jobId);
-
-  if (activeJob) {
-    const activeJobId = String(activeJob?.job_id || '').trim();
-    if (activeJobId && !resultRows.some((row) => row.jobId === activeJobId)) {
-      resultRows.unshift({
-        jobId: activeJobId,
-        query: String(activeJob?.payload?.query || '').trim(),
-        outputFormat: String(activeJob?.payload?.outputFormat || '').trim(),
-        scanUnit: String(activeJob?.payload?.scanUnit || '').trim(),
-        scope: String(activeJob?.payload?.scope || '').trim(),
-        sourceCount: Number(activeJob?.progress?.total || activeJob?.stats?.source_count || 0),
-        unitCount: Number(activeJob?.stats?.unit_count || 0),
-        acceptedRows: Number(activeJob?.stats?.evidence_count || activeJob?.stats?.accepted_rows || 0),
-        completedAt: '',
-        savedResultUri: '',
-        savedResultTitle: '',
-        updatedAt: resolveMessageTimestamp(activeJob?.updated_at, Date.now()),
-        active: true,
-        statusLabel: bulkQueryStatusLabel(activeJob.status, activeJob.phase)
-      });
-    }
-  }
-
-  resultRows.sort((left, right) => Number(right.updatedAt || 0) - Number(left.updatedAt || 0));
-  return resultRows;
-}
-
-function currentBulkRunId() {
-  const selectedId = String(state.selectedBulkQueryRunId || '').trim();
-  if (selectedId) return selectedId;
-  const resultId = String(state.activeBulkQueryResult?.job_id || '').trim();
-  if (resultId) return resultId;
-  const activeJobId = String(state.activeBulkQueryJobId || '').trim();
-  if (activeJobId) return activeJobId;
-  return String(bulkRunRows()[0]?.jobId || '').trim();
-}
-
-function filteredBulkRuns() {
-  const rows = bulkRunRows();
-  const query = String(state.bulkRunQuery || '').trim().toLowerCase();
-  if (!query) return rows;
-  return rows.filter((row) => {
-    const haystack = [
-      row.query,
-      row.statusLabel,
-      row.scope,
-      row.outputFormat,
-      row.scanUnit,
-      row.savedResultTitle
-    ].join(' ').toLowerCase();
-    return haystack.includes(query);
-  });
-}
-
 function filteredJobs() {
   if (state.jobFilter === 'active') {
     return state.jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || '')));
@@ -3579,7 +2520,7 @@ function filteredJobs() {
 }
 
 function setView(view) {
-  const nextView = view === 'bulkQuery' ? 'workspace' : view === 'operations' ? 'admin' : view;
+  const nextView = view === 'operations' ? 'admin' : view;
   state.view = Object.prototype.hasOwnProperty.call(VIEW_META, nextView) ? nextView : 'workspace';
   document.body.classList.remove('nav-open');
   updateView();
@@ -4245,10 +3186,6 @@ function renderViews() {
             <p class="eyebrow">WIKI RAG</p>
             <h2>Workspace</h2>
           </div>
-          <div class="segmented-control workspace-mode-switch">
-            <button type="button" class="secondary" data-workspace-mode="chat">대화</button>
-            <button type="button" class="secondary" data-workspace-mode="bulk">KB 생성</button>
-          </div>
         </div>
         <div id="workspaceChatControls" class="workspace-mode-panel">
           <div class="workspace-mode-panel-head">
@@ -4305,46 +3242,6 @@ function renderViews() {
             </div>
           </section>
         </div>
-        <div id="workspaceBulkControls" class="workspace-mode-panel hidden">
-          <div class="workspace-mode-panel-head">
-            <div class="workspace-mode-panel-copy">
-              <span class="workspace-runtime-label">KB 생성 설정</span>
-              <h3>KB 생성 설정</h3>
-            </div>
-            <div class="workspace-mode-panel-actions">
-              <span id="workspaceBulkControlsNotice" class="pill subtle workspace-runtime-summary-pill">선택 문서를 확인한 뒤 답변 문서를 생성하세요.</span>
-              <button type="button" class="secondary slim-btn" id="toggleWorkspaceBulkControlsBtn" aria-expanded="false">KB 생성 설정 펼치기</button>
-            </div>
-          </div>
-          <section id="workspaceBulkControlsPanel" class="workspace-runtime-card workspace-bulk-controls" hidden>
-            <div class="workspace-runtime-compact-grid bulk-query-runtime-grid">
-              <section class="workspace-runtime-card workspace-runtime-bulk-form-card">
-                <div class="field-grid two">
-                  <label class="field compact-field">
-                    <span>대상 레이어</span>
-                    <select id="bulkQuerySourceLayer">
-                      <option value="all">Raw + Wiki</option>
-                      <option value="raw">Raw</option>
-                      <option value="wiki">Wiki</option>
-                    </select>
-                  </label>
-                  <label class="field compact-field">
-                    <span>실행 범위</span>
-                    <select id="bulkQueryScope">
-                      <option value="selected_sources">선택 문서</option>
-                      <option value="all_sources">전체 문서</option>
-                    </select>
-                  </label>
-                  <label class="field compact-field">
-                    <span>생성 결과</span>
-                    <input value="단일 Wiki 답변 문서" readonly />
-                  </label>
-                </div>
-              </section>
-            </div>
-            <section id="bulkQuerySelectionPanel" class="workspace-runtime-card bulk-query-selection-card"></section>
-          </section>
-        </div>
       </section>
 
       <section class="panel conversation-panel chat-stage-panel">
@@ -4380,16 +3277,12 @@ function renderViews() {
             </div>
             <div class="toolbar wrap workspace-composer-secondary-actions">
               <button type="button" class="secondary slim-btn" id="clearChatPromptBtn">비우기</button>
-              <button type="button" class="secondary hidden" id="workspaceCopyResultBtn" data-bulk-copy-result="markdown">문서 복사</button>
-              <button type="button" class="secondary hidden" id="workspaceSaveResultBtn" data-bulk-save-result="">문서로 저장</button>
-              <button type="button" class="danger hidden" id="workspaceCancelBtn" data-bulk-cancel-job="">취소</button>
             </div>
           </div>
         </div>
       </section>
 
     </div>
-    <div id="bulkQueryModalHost"></div>
   `;
   syncWorkspaceStatusPanel();
 
@@ -4474,10 +3367,7 @@ function updateView() {
   renderKnowledgeWorkbench();
   renderAdminUi();
   renderAdminOverview();
-  renderBulkQuerySummary();
-  renderBulkQuerySelectionPanel();
   renderWorkspaceConversation();
-  renderBulkQueryPickerModal();
 }
 
 function getThreadGroups(messages, threadRows = []) {
@@ -4612,55 +3502,6 @@ function renderThreadList() {
     .join('');
 }
 
-function renderBulkRunList() {
-  const list = document.getElementById('threadList');
-  const countPill = document.getElementById('threadCountPill');
-  const currentPill = document.getElementById('currentThreadPill');
-  const searchInput = document.getElementById('threadSearch');
-  if (!list || !countPill || !currentPill) return;
-  if (searchInput && searchInput.value !== state.bulkRunQuery) {
-    searchInput.value = state.bulkRunQuery;
-  }
-
-  const allRows = bulkRunRows();
-  const rows = filteredBulkRuns();
-  const activeId = currentBulkRunId();
-
-  countPill.textContent = state.bulkRunQuery.trim() ? `${rows.length}/${allRows.length}` : `${rows.length}개`;
-  currentPill.textContent = activeId || '-';
-  currentPill.title = activeId || '';
-
-  if (!rows.length) {
-    list.innerHTML = `<p class="empty-note">${state.bulkRunQuery.trim() ? '검색 결과가 없습니다.' : 'KB 생성 결과가 아직 없습니다.'}</p>`;
-    return;
-  }
-
-  list.innerHTML = rows
-    .map((row) => {
-      const active = row.jobId === activeId ? 'active' : '';
-      const title = row.query || 'KB 생성';
-      const scopeMeta = bulkScopeMeta(row.scope);
-      const count = row.active ? row.statusLabel : `근거 ${formatNumber(row.acceptedRows || 0)}개`;
-      const preview = [
-        row.scope ? scopeMeta.label : '',
-        Number.isFinite(Number(row.sourceCount)) ? `문서 ${formatNumber(row.sourceCount)}개` : '',
-        row.savedResultUri ? '저장됨' : ''
-      ].filter(Boolean).join(' · ');
-      const when = row.active ? formatTime(row.updatedAt || Date.now()) : formatTime(row.updatedAt || row.completedAt || 0);
-      return `
-        <button type="button" class="thread-item ${active}" data-bulk-job-id="${escAttr(row.jobId)}">
-          <span class="thread-item-title-row">
-            <span class="thread-item-title">${esc(title)}</span>
-            <span class="thread-item-count">${esc(count)}</span>
-          </span>
-          <span class="thread-item-preview">${esc(preview || 'KB 생성')}</span>
-          <span class="thread-item-time">${esc(when || '-')}</span>
-        </button>
-      `;
-    })
-    .join('');
-}
-
 function renderWorkspaceSidebar() {
   syncWorkspaceSidebarMode();
   const workspaceViewActive = state.view === 'workspace';
@@ -4672,33 +3513,16 @@ function renderWorkspaceSidebar() {
   const searchLabel = document.getElementById('workspaceSidebarSearchLabel');
   const currentLabel = document.getElementById('workspaceSidebarCurrentLabel');
   const searchInput = document.getElementById('threadSearch');
-  const bulkMode = currentWorkspaceMode() === 'bulk';
 
   if (navActions) navActions.classList.toggle('hidden', !workspaceViewActive);
   if (navThreadPanel) navThreadPanel.classList.toggle('hidden', !workspaceViewActive);
   if (!workspaceViewActive) return;
-  if (currentRow) currentRow.classList.toggle('hidden', !bulkMode);
-
-  if (newButton) {
-    newButton.textContent = bulkMode ? '+ 새 KB 생성' : '+ 새 대화';
-  }
-  if (sectionLabel) {
-    sectionLabel.textContent = bulkMode ? 'KB ANSWERS' : 'CONVERSATIONS';
-  }
-  if (searchLabel) {
-    searchLabel.textContent = bulkMode ? 'KB 생성 검색' : '대화 검색';
-  }
-  if (currentLabel) {
-    currentLabel.textContent = bulkMode ? '현재 생성' : '현재 스레드';
-  }
-  if (searchInput) {
-    searchInput.placeholder = bulkMode ? 'KB 생성 검색' : '대화 검색';
-  }
-
-  if (bulkMode) {
-    renderBulkRunList();
-    return;
-  }
+  if (currentRow) currentRow.classList.toggle('hidden', false);
+  if (newButton) newButton.textContent = '+ ? ??';
+  if (sectionLabel) sectionLabel.textContent = 'CONVERSATIONS';
+  if (searchLabel) searchLabel.textContent = '?? ??';
+  if (currentLabel) currentLabel.textContent = '?? ???';
+  if (searchInput) searchInput.placeholder = '?? ??';
   renderThreadList();
 }
 
@@ -4907,77 +3731,12 @@ function renderKnowledgeSummary() {
   renderSidebarSummary();
 }
 
-function renderBulkQuerySummary() {
-  const el = document.getElementById('bulkQuerySummary');
-  if (!el) return;
-  const totalDocs = Array.isArray(state.docSources) ? state.docSources.length : 0;
-  const selectedDocs = selectedBulkQueryRows().length;
-  const bulkJob = activeBulkQueryJob();
-  const bulkResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults.length : 0;
-  const latestBulkAt = state.bulkQueryResults?.[0]?.completed_at || '';
-  const activeResult = state.activeBulkQueryResult;
-  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
-
-  el.innerHTML = [
-    metricCardHtml(
-      '실행 범위',
-      currentBulkQueryScopeUsesSelection() ? `${formatNumber(selectedDocs)}개` : `${formatNumber(totalDocs)}개`,
-      currentBulkQueryScopeUsesSelection() ? `${sourceLayerLabel} 선택 문서만 순차 스캔` : `${sourceLayerLabel} 전체 문서를 순차 스캔`,
-      currentBulkQueryScopeUsesSelection() && selectedDocs === 0 ? 'warning' : ''
-    ),
-    metricCardHtml(
-      '생성 방식',
-      '단일 Wiki 문서',
-      '질의 답변 자동 저장',
-      ''
-    ),
-    metricCardHtml(
-      '실행 상태',
-      bulkJob ? bulkQueryStatusLabel(bulkJob.status, bulkJob.phase) : bulkResults ? `${formatNumber(bulkResults)}개` : '대기 중',
-      bulkJob
-        ? formatJobProgress(bulkJob.progress) || summarizeJobStats(bulkJob.stats) || summarizeBulkQueryTarget(bulkJob)
-        : latestBulkAt
-          ? `${safeDateLabel(latestBulkAt)} · 최근 결과 ${formatNumber(bulkResults)}건`
-          : '실행 전',
-      bulkJob ? 'warning' : bulkResults ? 'good' : ''
-    ),
-    metricCardHtml(
-      '최근 결과',
-      activeResult ? `근거 ${formatNumber(activeResult?.stats?.evidence_count || activeResult?.stats?.accepted_rows || 0)}개` : '-',
-      activeResult ? `단위 ${formatNumber(activeResult?.stats?.unit_count || 0)}개 · ${safeDateLabel(activeResult.completed_at)}` : '아직 결과 없음',
-      activeResult ? 'good' : ''
-    )
-  ].join('');
-  renderSidebarSummary();
-}
-
-function renderStageSummary(targetId, summary) {
-  const el = document.getElementById(targetId);
-  if (!el) return;
-  const info = summary || {};
-  el.innerHTML = [
-    stagePillHtml('탭', info.tabLabel || '-', ''),
-    stagePillHtml('선택', info.selectionLabel || '선택 없음', info.hasSelection ? 'good' : 'muted'),
-    stagePillHtml('결과', info.resultLabel || '-', ''),
-    stagePillHtml('작업', info.jobLabel || '0', Number(info.jobCount || 0) > 0 ? 'warning' : 'good')
-  ].join('');
-}
-
-function renderBulkQueryStageSummary(summary) {
-  renderStageSummary('bulkQueryStageSummary', summary);
-}
-
 function renderWorkspaceModeUi() {
-  const mode = currentWorkspaceMode();
-  const bulkMode = mode === 'bulk';
   const compactViewport = isCompactWorkspaceViewport();
   const chatControlsExpanded = workspaceChatControlsExpanded();
   const chatControls = document.getElementById('workspaceChatControls');
   const chatControlsPanel = document.getElementById('workspaceChatControlsPanel');
   const chatToggle = document.getElementById('toggleWorkspaceChatControlsBtn');
-  const bulkControls = document.getElementById('workspaceBulkControls');
-  const bulkControlsPanel = document.getElementById('workspaceBulkControlsPanel');
-  const bulkToggle = document.getElementById('toggleWorkspaceBulkControlsBtn');
   const eyebrow = document.getElementById('workspaceConversationEyebrow');
   const title = document.getElementById('workspaceConversationTitle');
   const composerLabel = document.getElementById('workspaceComposerLabel');
@@ -4985,44 +3744,25 @@ function renderWorkspaceModeUi() {
   const conversationPanel = document.querySelector('.conversation-panel');
   const composerShell = document.querySelector('.composer-shell');
 
-  document.querySelectorAll('[data-workspace-mode]').forEach((button) => {
-    const active = button.dataset.workspaceMode === mode;
-    button.classList.toggle('active', active);
-  });
-
-  if (shell) shell.dataset.workspaceMode = mode;
-  if (conversationPanel) conversationPanel.dataset.workspaceMode = mode;
-  if (composerShell) composerShell.dataset.workspaceMode = mode;
+  if (shell) shell.dataset.workspaceMode = 'chat';
+  if (conversationPanel) conversationPanel.dataset.workspaceMode = 'chat';
+  if (composerShell) composerShell.dataset.workspaceMode = 'chat';
   if (chatControls) {
-    chatControls.classList.toggle('hidden', bulkMode);
-    chatControls.hidden = bulkMode;
+    chatControls.classList.toggle('hidden', false);
+    chatControls.hidden = false;
   }
   if (chatControlsPanel) {
-    const shouldShowChatPanel = !bulkMode && chatControlsExpanded;
-    chatControlsPanel.hidden = !shouldShowChatPanel;
-    chatControlsPanel.classList.toggle('hidden', !shouldShowChatPanel);
+    chatControlsPanel.hidden = !chatControlsExpanded;
+    chatControlsPanel.classList.toggle('hidden', !chatControlsExpanded);
   }
   if (chatToggle) {
-    chatToggle.hidden = bulkMode || !compactViewport;
-    chatToggle.textContent = chatControlsExpanded ? '설정 숨기기' : '설정 보기';
+    chatToggle.hidden = !compactViewport;
+    chatToggle.textContent = chatControlsExpanded ? '?? ???' : '?? ??';
     chatToggle.setAttribute('aria-expanded', String(chatControlsExpanded));
   }
-  if (bulkControls) {
-    bulkControls.classList.toggle('hidden', !bulkMode);
-    bulkControls.hidden = !bulkMode;
-  }
-  if (bulkControlsPanel) {
-    const shouldShowBulkPanel = bulkMode && state.workspaceControlsExpanded;
-    bulkControlsPanel.hidden = !shouldShowBulkPanel;
-    bulkControlsPanel.classList.toggle('hidden', !shouldShowBulkPanel);
-  }
-  if (bulkToggle) {
-    bulkToggle.textContent = state.workspaceControlsExpanded ? 'KB 생성 설정 접기' : 'KB 생성 설정 펼치기';
-    bulkToggle.setAttribute('aria-expanded', String(state.workspaceControlsExpanded));
-  }
-  if (eyebrow) eyebrow.textContent = bulkMode ? 'KB 생성' : '대화';
-  if (title) title.textContent = bulkMode ? 'KB 생성 작업면' : '대화 작업면';
-  if (composerLabel) composerLabel.textContent = bulkMode ? '질의' : '질문';
+  if (eyebrow) eyebrow.textContent = '??';
+  if (title) title.textContent = '?? ???';
+  if (composerLabel) composerLabel.textContent = '??';
   renderChatAttachmentPreview();
   renderWorkspaceTuningUi();
   resizeWorkspacePrompt();
@@ -5030,10 +3770,6 @@ function renderWorkspaceModeUi() {
 
 function renderWorkspaceConversation(options = {}) {
   renderWorkspaceModeUi();
-  if (currentWorkspaceMode() === 'bulk') {
-    renderBulkQueryConversation(options);
-    return;
-  }
   renderMessages(options);
   syncChatControls();
 }
@@ -5104,421 +3840,6 @@ function renderAdminOverview() {
     )
   ].join('');
   renderAdminVectorStatus();
-}
-
-function activeBulkQueryNotice() {
-  const activeJob = activeBulkQueryJob();
-  if (activeJob) {
-    const phase = bulkQueryStatusLabel(activeJob.status, activeJob.phase);
-    const progress = formatJobProgress(activeJob.progress);
-    const traceEvent = String(activeJob.meta?.last_trace?.event || '').trim();
-    return {
-      tone: 'warning',
-      text: [phase, progress, traceEvent ? `event ${traceEvent}` : '']
-        .filter(Boolean)
-        .join(' · ')
-    };
-  }
-  const result = state.activeBulkQueryResult;
-  if (result && typeof result === 'object') {
-    return {
-      tone: 'good',
-      text: [
-        `마지막 실행 ${safeDateLabel(result.completed_at)}`,
-        Number.isFinite(Number(result?.stats?.evidence_count || result?.stats?.accepted_rows)) ? `근거 ${formatNumber(result.stats.evidence_count || result.stats.accepted_rows)}개` : '',
-        Number.isFinite(Number(result?.stats?.unit_count)) ? `단위 ${formatNumber(result.stats.unit_count)}개` : ''
-      ]
-        .filter(Boolean)
-        .join(' · ')
-    };
-  }
-  return {
-    tone: 'neutral',
-    text: 'KB 생성 결과가 아직 없습니다.'
-  };
-}
-
-function selectedBulkQueryRows() {
-  const byUri = new Map(
-    (Array.isArray(state.docSources) ? state.docSources : []).map((row) => [String(row?.source_uri || ''), row])
-  );
-  return (Array.isArray(state.bulkQuerySelectedSources) ? state.bulkQuerySelectedSources : [])
-    .map((uri) => byUri.get(String(uri || '').trim()))
-    .filter(Boolean);
-}
-
-function renderBulkQuerySelectionPreviewList(rows, options = {}) {
-  const list = Array.isArray(rows) ? rows : [];
-  const limit = Number.isFinite(Number(options.limit)) ? Math.max(0, Number(options.limit)) : list.length;
-  const removable = options.removable !== false;
-  const disabledAttr = options.disabled ? 'disabled' : '';
-  const emptyCopy = String(options.emptyCopy || '선택된 문서가 없습니다.').trim();
-  const reorderable = options.reorderable !== false;
-  const visibleRows = Number.isFinite(Number(options.limit)) ? list.slice(0, limit) : list;
-  const hiddenCount = Math.max(0, list.length - visibleRows.length);
-
-  if (!visibleRows.length) {
-    return `<p class="empty-note">${esc(emptyCopy)}</p>`;
-  }
-
-  return `
-    <div class="bulk-query-selection-preview-list">
-      ${visibleRows
-        .map((row) => {
-          const sourceUri = String(row?.source_uri || '').trim();
-          const title = String(row?.title || sourceUri).trim();
-          const sub = bulkQuerySourceSubLabel(row);
-          const meta = bulkQuerySourceMetaLabel(row, { includeTags: true, compact: true });
-          const dragSource = String(state.bulkQueryDragSourceUri || '').trim();
-          const dragOver = String(state.bulkQueryDragOverSourceUri || '').trim();
-          const rowClasses = [
-            'bulk-query-selection-preview-row',
-            reorderable ? 'reorderable' : '',
-            dragSource && dragSource === sourceUri ? 'dragging' : '',
-            dragOver && dragOver === sourceUri && dragSource !== sourceUri ? 'drag-target' : ''
-          ]
-            .filter(Boolean)
-            .join(' ');
-          return `
-            <article class="${rowClasses}" ${reorderable ? `draggable="true" data-bulk-reorder-source="${escAttr(sourceUri)}"` : ''}>
-              <div class="bulk-query-selection-preview-main">
-                <span class="bulk-query-selection-preview-kicker">${esc(docSourceTypeLabel(row?.source_type))}</span>
-                <strong class="bulk-query-selection-preview-title">${esc(title)}</strong>
-                ${sub ? `<span class="bulk-query-selection-preview-sub">${esc(sub)}</span>` : ''}
-                ${meta ? `<span class="bulk-query-selection-preview-meta">${esc(meta)}</span>` : ''}
-              </div>
-              ${
-                removable
-                  ? `<button type="button" class="secondary slim-btn bulk-query-selection-preview-remove" data-bulk-remove-source="${escAttr(sourceUri)}" ${disabledAttr}>제외</button>`
-                  : ''
-              }
-            </article>
-          `;
-        })
-        .join('')}
-      ${hiddenCount ? `<p class="bulk-query-selection-preview-more">+${esc(String(hiddenCount))}개 문서가 더 선택되어 있습니다.</p>` : ''}
-    </div>
-  `;
-}
-
-function renderBulkQuerySelectionPanel() {
-  const host = document.getElementById('bulkQuerySelectionPanel');
-  if (!host) return;
-  const selectedRows = selectedBulkQueryRows();
-  const selectedCount = selectedRows.length;
-  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
-  const usingSelection = currentBulkQueryScopeUsesSelection();
-  const busy = Boolean(activeBulkQueryJob());
-  const disabledAttr = busy ? 'disabled' : '';
-  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
-  const stateTitle = usingSelection
-    ? selectedCount
-      ? `${sourceLayerLabel} ${formatNumber(selectedCount)}개 문서가 이 질의에 포함됩니다.`
-      : `이 질의에 포함될 ${sourceLayerLabel} 문서를 먼저 선택하세요.`
-    : `현재는 ${sourceLayerLabel} 전체 ${formatNumber(allDocCount)}개 문서를 사용합니다.`;
-  const stateCopy = usingSelection
-    ? '선택한 문서는 현재 순서 그대로 읽습니다. 필요한 경우 아래 목록을 드래그해서 읽는 순서를 바꿀 수 있습니다.'
-    : selectedCount
-      ? `선택 문서 모드로 돌아오면 저장된 ${formatNumber(selectedCount)}개 문서를 그대로 다시 씁니다.`
-      : '선택 문서 모드로 전환하면 선택한 문서만 다시 읽도록 범위를 좁힐 수 있습니다.';
-  const summaryText = usingSelection ? stateTitle : stateCopy;
-
-  host.innerHTML = `
-    <div class="bulk-query-selection-head">
-      <div>
-        <span class="workspace-runtime-label">질의 대상</span>
-        <h3>질의 대상 문서</h3>
-        <p class="bulk-query-selection-copy">${esc(summaryText)}</p>
-      </div>
-      <div class="toolbar wrap">
-        <button type="button" data-bulk-open-picker="sources" ${disabledAttr}>문서 고르기</button>
-        <button type="button" class="secondary" data-bulk-clear-selection="all" ${selectedCount ? '' : 'disabled'} ${disabledAttr}>선택 비우기</button>
-      </div>
-    </div>
-    <div class="bulk-query-selection-toolbar ${usingSelection ? (selectedCount ? 'good' : 'warning') : 'neutral'}">
-      <strong class="bulk-query-selection-toolbar-count">${esc(
-        usingSelection ? `${formatNumber(selectedCount)}개 선택됨` : `${formatNumber(allDocCount)}개 문서 사용`
-      )}</strong>
-      <span class="pill subtle">${esc(`저장된 선택 ${formatNumber(selectedCount)}개`)}</span>
-    </div>
-    ${renderBulkQuerySelectionPreviewList(selectedRows, {
-      limit: 4,
-      removable: true,
-      disabled: busy,
-      reorderable: true,
-      emptyCopy: '선택된 문서가 없습니다. `문서 고르기`를 눌러 범위를 지정하세요.'
-    })}
-  `;
-}
-
-function captureBulkQueryPickerScroll() {
-  const modal = document.querySelector('.bulk-picker-modal-card');
-  if (!modal) return null;
-  const groupScroll = {};
-  modal.querySelectorAll('.bulk-picker-group-list').forEach((list) => {
-    const kind = String(list.dataset.bulkGroupKind || '').trim();
-    if (kind) groupScroll[kind] = Number(list.scrollTop || 0);
-  });
-  return {
-    modalBody: Number(modal.querySelector('.bulk-picker-modal-body')?.scrollTop || 0),
-    docList: Number(modal.querySelector('.bulk-picker-doc-list')?.scrollTop || 0),
-    selectedList: Number(modal.querySelector('.bulk-picker-selected-list')?.scrollTop || 0),
-    groupScroll
-  };
-}
-
-function restoreBulkQueryPickerScroll(snapshot) {
-  if (!snapshot) return;
-  const restore = () => {
-    const modal = document.querySelector('.bulk-picker-modal-card');
-    if (!modal) return;
-    const restoreNode = (selector, value) => {
-      const node = modal.querySelector(selector);
-      if (node) restoreScrollablePosition(node, value);
-    };
-    restoreNode('.bulk-picker-modal-body', snapshot.modalBody);
-    restoreNode('.bulk-picker-doc-list', snapshot.docList);
-    restoreNode('.bulk-picker-selected-list', snapshot.selectedList);
-    modal.querySelectorAll('.bulk-picker-group-list').forEach((list) => {
-      const kind = String(list.dataset.bulkGroupKind || '').trim();
-      if (kind && Object.prototype.hasOwnProperty.call(snapshot.groupScroll || {}, kind)) {
-        restoreScrollablePosition(list, snapshot.groupScroll[kind]);
-      }
-    });
-  };
-  window.requestAnimationFrame(() => {
-    restore();
-    window.requestAnimationFrame(restore);
-  });
-}
-
-function renderBulkQueryPickerModal(options = {}) {
-  const host = document.getElementById('bulkQueryModalHost');
-  if (!host) return;
-  if (!state.bulkQueryPickerOpen) {
-    host.innerHTML = '';
-    return;
-  }
-  const scrollSnapshot = options.preserveScroll === false ? null : captureBulkQueryPickerScroll();
-  const docs = filteredBulkQueryDocSources();
-  const selectedSet = selectedBulkQuerySourceSet();
-  const selectedRows = selectedBulkQueryRows();
-  const selectedCount = selectedRows.length;
-  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
-  const typeOptions = bulkQuerySourceTypeOptions();
-  const tagOptions = bulkQueryTagOptions();
-  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
-  const visibleSourceUris = docs.map((row) => String(row?.source_uri || '').trim()).filter(Boolean);
-  const visibleSelectedCount = visibleSourceUris.filter((sourceUri) => selectedSet.has(sourceUri)).length;
-
-  host.innerHTML = `
-    <div class="knowledge-modal-backdrop" data-bulk-picker-close="backdrop">
-      <section class="knowledge-modal-card bulk-picker-modal-card" role="dialog" aria-modal="true" aria-label="KB 생성 문서 선택">
-        <div class="panel-head knowledge-editor-head">
-          <div>
-            <p class="eyebrow">문서 선택</p>
-            <h2>KB 생성 대상 문서 선택</h2>
-            <p class="panel-copy knowledge-editor-copy">${esc(`${sourceLayerLabel} ${formatNumber(allDocCount)}개 중 검색 결과 ${formatNumber(docs.length)}개 · 현재 선택 ${formatNumber(selectedCount)}개`)}</p>
-          </div>
-          <button type="button" class="secondary slim-btn" data-bulk-picker-close="button">닫기</button>
-        </div>
-        <div class="knowledge-modal-body bulk-picker-modal-body">
-          <div class="bulk-picker-command-bar">
-            <label class="field bulk-picker-search-field">
-              <span>문서 검색</span>
-              <input id="bulkQuerySourceSearch" placeholder="제목, 경로, 요약, 태그 검색" value="${escAttr(state.bulkQuerySourceSearch)}" />
-            </label>
-            <div class="field-grid two bulk-picker-filter-grid">
-              <label class="field compact-field">
-                <span>출처 유형</span>
-                <select id="bulkQuerySourceTypeFilter">
-                  <option value="all">전체 유형</option>
-                  ${typeOptions
-                    .map((value) => `<option value="${escAttr(value)}" ${value === state.bulkQuerySourceTypeFilter ? 'selected' : ''}>${esc(docSourceTypeLabel(value))}</option>`)
-                    .join('')}
-                </select>
-              </label>
-              <label class="field compact-field">
-                <span>태그</span>
-                <select id="bulkQueryTagFilter">
-                  <option value="all">전체 태그</option>
-                  ${tagOptions
-                    .map((value) => `<option value="${escAttr(value)}" ${value === state.bulkQueryTagFilter ? 'selected' : ''}>${esc(value)}</option>`)
-                    .join('')}
-                </select>
-              </label>
-            </div>
-            <div class="toolbar wrap bulk-picker-command-actions">
-              <button type="button" data-bulk-select-all="visible" ${visibleSourceUris.length ? '' : 'disabled'}>표시 문서 추가</button>
-              <button type="button" class="secondary" data-bulk-clear-visible="visible" ${visibleSelectedCount ? '' : 'disabled'}>표시 문서 제외</button>
-            </div>
-          </div>
-          <div class="bulk-picker-layout">
-            <section class="bulk-picker-browser-pane">
-              <section class="bulk-picker-quick-panel">
-                <div class="bulk-picker-pane-head compact">
-                  <div>
-                    <span class="workspace-runtime-label">빠른 선택</span>
-                    <h3>폴더 / 태그 묶음</h3>
-                  </div>
-                  <span class="pill subtle">${esc(`${formatNumber(visibleSelectedCount)} / ${formatNumber(docs.length)}개 선택`)}</span>
-                </div>
-                <div class="bulk-picker-group-grid">
-                  <section class="bulk-picker-quick-section">
-                    <div class="bulk-picker-group-card-head">
-                      <strong>폴더</strong>
-                      <span>${esc(`${formatNumber(bulkQuerySourceGroups('folder', docs, selectedSet).length)}개`)}</span>
-                    </div>
-                    ${renderBulkQueryGroupList('folder', docs, selectedSet, { limit: 80 })}
-                  </section>
-                  <section class="bulk-picker-quick-section">
-                    <div class="bulk-picker-group-card-head">
-                      <strong>태그</strong>
-                      <span>${esc(`${formatNumber(bulkQuerySourceGroups('tag', docs, selectedSet).length)}개`)}</span>
-                    </div>
-                    ${renderBulkQueryGroupList('tag', docs, selectedSet, { limit: 60 })}
-                  </section>
-                </div>
-              </section>
-              <section class="bulk-picker-doc-pane">
-                <div class="bulk-picker-pane-head">
-                  <div>
-                    <span class="workspace-runtime-label">선택 가능한 문서</span>
-                    <h3>문서 목록</h3>
-                    <p class="panel-copy">${esc(`검색 결과 ${formatNumber(docs.length)}개 · 이 화면에서 선택됨 ${formatNumber(visibleSelectedCount)}개`)}</p>
-                  </div>
-                </div>
-                <div class="bulk-picker-doc-list" role="list">
-                  ${renderBulkPickerDocRows(docs, selectedSet)}
-                </div>
-              </section>
-            </section>
-            <aside class="bulk-picker-selected-pane ${selectedCount ? '' : 'empty'}">
-              <div class="bulk-picker-pane-head">
-                <div>
-                  <span class="workspace-runtime-label">현재 선택</span>
-                  <h3>${esc(selectedCount ? `${formatNumber(selectedCount)}개 선택됨` : '선택 없음')}</h3>
-                  <p class="panel-copy">${esc(selectedCount ? '드래그해서 읽는 순서를 조정할 수 있습니다.' : '왼쪽 목록에서 필요한 문서를 선택하세요.')}</p>
-                </div>
-              </div>
-              <div class="toolbar wrap bulk-picker-selected-actions">
-                <button type="button" class="secondary slim-btn" data-bulk-clear-selection="all" ${selectedCount ? '' : 'disabled'}>선택 비우기</button>
-                <button type="button" data-bulk-picker-close="done">완료</button>
-              </div>
-              <div class="bulk-picker-selected-list">
-                ${renderBulkQuerySelectionPreviewList(selectedRows, {
-                  limit: 120,
-                  removable: true,
-                  reorderable: true,
-                  emptyCopy: '아직 선택된 문서가 없습니다.'
-                })}
-              </div>
-            </aside>
-          </div>
-        </div>
-      </section>
-    </div>
-  `;
-  restoreBulkQueryPickerScroll(scrollSnapshot);
-}
-
-function bulkQueryResultMarkdown(result) {
-  return String(result?.formatted?.markdown || '').trim();
-}
-
-function bulkQueryResultJson(result) {
-  const value = String(result?.formatted?.json || '').trim();
-  if (value) return value;
-  if (result && typeof result === 'object') {
-    try {
-      return JSON.stringify(result, null, 2);
-    } catch {
-      return '';
-    }
-  }
-  return '';
-}
-
-function renderBulkQueryStageSummaryFromState() {
-  const selectionCount = selectedBulkQueryRows().length;
-  const allDocCount = Array.isArray(state.docSources) ? state.docSources.length : 0;
-  const bulkResult = state.activeBulkQueryResult && typeof state.activeBulkQueryResult === 'object' ? state.activeBulkQueryResult : null;
-  const recentResults = Array.isArray(state.bulkQueryResults) ? state.bulkQueryResults : [];
-  const sourceLayerLabel = bulkSourceLayerMeta(state.bulkQuerySourceLayer).label;
-
-  renderBulkQueryStageSummary({
-    tabLabel: 'KB 생성',
-    selectionLabel: currentBulkQueryScopeUsesSelection()
-      ? `${sourceLayerLabel} ${formatNumber(selectionCount)}개 선택`
-      : `${sourceLayerLabel} 전체 ${formatNumber(allDocCount)}개`,
-    hasSelection: state.bulkQueryScope === 'all_sources' ? allDocCount > 0 : selectionCount > 0,
-    resultLabel: bulkResult ? `근거 ${formatNumber(bulkResult?.stats?.evidence_count || bulkResult?.stats?.accepted_rows || 0)}개` : `최근 실행 ${formatNumber(recentResults.length)}건`,
-    jobLabel: formatNumber(activeJobCount()),
-    jobCount: activeJobCount()
-  });
-}
-
-const WIKI_TAB_DEFS = [
-  { id: 'wiki', label: 'Wiki' },
-  { id: 'raw', label: 'Sources' }
-];
-const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
-const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'guide', 'reference', 'decision', 'research', 'query', 'uncategorized']);
-
-function wikiStatCount(key, value) {
-  const rows = Array.isArray(state.wikiStats?.[key]) ? state.wikiStats[key] : [];
-  const found = rows.find((row) => String(row.layer || row.type || row.status || '') === String(value));
-  return Number(found?.count || 0);
-}
-
-function wikiDocs() {
-  return Array.isArray(state.wikiDocs) ? state.wikiDocs : [];
-}
-
-function wikiFolders(layer = '') {
-  const rows = Array.isArray(state.wikiFolders) ? state.wikiFolders : [];
-  const layerValue = String(layer || '').trim();
-  return layerValue ? rows.filter((row) => row.layer === layerValue) : rows;
-}
-
-function wikiDocToBulkSource(row) {
-  const path = String(row?.path || '').trim();
-  const body = String(row?.body_markdown || row?.bodyMarkdown || row?.body_text || '').trim();
-  return {
-    source_uri: path ? `wiki:${path}` : '',
-    wiki_path: path,
-    layer: String(row?.layer || ''),
-    source_type: String(row?.layer || '') === 'raw' ? 'raw_source' : 'wiki_page',
-    title: String(row?.title || path || '').trim(),
-    preview_text: String(row?.summary || body).replace(/\s+/g, ' ').trim().slice(0, 420),
-    content: body,
-    body_markdown: body,
-    tags: Array.isArray(row?.tags) ? row.tags : [],
-    updated_at: String(row?.updated_at || '')
-  };
-}
-
-function wikiSourcesForBulk(layerValue = state.bulkQuerySourceLayer) {
-  const sourceLayer = normalizeBulkQuerySourceLayer(layerValue);
-  return wikiDocs()
-    .filter((row) => {
-      const layer = String(row?.layer || '').trim();
-      return (sourceLayer === 'all' ? layer === 'raw' || layer === 'wiki' : layer === sourceLayer) &&
-        String(row?.status || 'active') === 'active' &&
-        (layer === 'raw' || (!isGeneratedWikiPath(row?.path) && !isAdminWikiSystemPath(row?.path)));
-    })
-    .map(wikiDocToBulkSource)
-    .filter((row) => row.source_uri && row.content)
-    .sort((a, b) => (
-      String(a.title || '').localeCompare(String(b.title || ''), 'ko') ||
-      String(a.source_uri || '').localeCompare(String(b.source_uri || ''), 'ko')
-    ));
-}
-
-function syncBulkQueryDocSources() {
-  state.bulkQuerySourceLayer = normalizeBulkQuerySourceLayer(state.bulkQuerySourceLayer);
-  state.docSources = wikiSourcesForBulk(state.bulkQuerySourceLayer);
-  reconcileBulkQuerySelection();
 }
 
 function wikiTabCount(tabId) {
@@ -5696,6 +4017,16 @@ function cacheWikiDocDetail(doc) {
   return doc || null;
 }
 
+function wikiDocs() {
+  return Array.isArray(state.wikiDocs) ? state.wikiDocs : [];
+}
+
+function wikiFolders(layer = '') {
+  const rows = Array.isArray(state.wikiFolders) ? state.wikiFolders : [];
+  const layerValue = String(layer || '').trim();
+  return layerValue ? rows.filter((row) => String(row.layer || '') === layerValue) : rows;
+}
+
 function wikiDocByPath(docPath) {
   const pathValue = String(docPath || '').trim();
   if (!pathValue) return null;
@@ -5794,35 +4125,6 @@ function wikiDirectCreateDraftFromSource(raw) {
   };
 }
 
-function wikiDocBadges(row) {
-  if (row?.layer === 'raw') {
-    const count = Number(row?.wiki_link_count || 0);
-    return count > 0
-      ? [{ label: count === 1 ? 'Wiki 추가됨' : `${count}개 Wiki`, tone: 'good' }]
-      : [];
-  }
-  const badges = [];
-  if (row?.layer === 'wiki' && row.path !== 'index.md') badges.push({ label: wikiPageCategory(row), tone: '' });
-  if (row?.layer === 'wiki' && Number(row?.source_link_count || row?.linked_raw_paths?.length || 0) > 0) {
-    badges.push({ label: 'Source', tone: 'good' });
-  }
-  if (row?.status && row.status !== 'active') badges.push({ label: row.status, tone: 'warning' });
-  if (row?.vector_status && row.vector_status !== 'synced') badges.push({ label: row.vector_status, tone: 'warning' });
-  if (row?.immutable) badges.push({ label: 'immutable', tone: 'good' });
-  if (row?.source_revision) badges.push({ label: `rev ${row.source_revision}`, tone: '' });
-  return badges;
-}
-
-function wikiDocMeta(row) {
-  if (row?.layer === 'raw') return '';
-  return [
-    row?.type || row?.layer || '',
-    row?.layer === 'wiki' && row.path !== 'index.md' ? `order ${wikiSortOrder(row)}` : '',
-    safeDateLabel(row?.updated_at),
-    Array.isArray(row?.tags) && row.tags.length ? `#${row.tags.join(' #')}` : ''
-  ].filter(Boolean).join(' · ');
-}
-
 const WIKI_SOURCE_FILE_EXTENSION_RE = /\.(?:md|markdown|txt|pdf|docx?|html?|csv|json|ya?ml|xlsx?|pptx?|hwp|hwpx)$/i;
 
 function wikiPathLeaf(value) {
@@ -5869,10 +4171,6 @@ function wikiSourceDisplayTitle(row) {
     }
   }
   return '원본';
-}
-
-function wikiSourceListTitle(row) {
-  return String(row?.title || '').trim() || wikiSourceDisplayTitle(row);
 }
 
 function wikiMarkdownPreview(row, max = 260) {
@@ -5940,41 +4238,6 @@ function renderWikiInlineTags(tags, options = {}) {
       ? `<button type="button" class="pill subtle wiki-tag-button" data-wiki-filter-tag="${escAttr(text)}">#${esc(text)}</button>`
       : `<span class="pill subtle">#${esc(text)}</span>`;
   }).join('');
-}
-
-function renderWikiDocList(rows, emptyCopy, options = {}) {
-  const list = Array.isArray(rows) ? rows : [];
-  if (!list.length) return `<p class="empty-note">${esc(emptyCopy || '표시할 항목이 없습니다.')}</p>`;
-  return list
-    .map((row) => {
-      const raw = row.layer === 'raw';
-      const linkedWikiPaths = raw && Array.isArray(row.linked_wiki_paths) ? row.linked_wiki_paths.filter(Boolean) : [];
-      const linkedWikiTitle = linkedWikiPaths.length
-        ? linkedWikiPaths
-            .slice(0, 2)
-            .map((wikiPath) => wikiDocByPath(wikiPath)?.title || wikiPath)
-            .join(', ')
-        : '';
-      const canReorder = Boolean(options.reorderable) && row.layer === 'wiki' && row.path !== 'index.md' && !isAdminWikiSystemPath(row.path);
-      const actionsHtml = canReorder
-        ? `<button type="button" class="secondary slim-btn" data-wiki-reorder-doc="${escAttr(row.path || '')}" data-wiki-reorder-dir="-1">위</button>
-           <button type="button" class="secondary slim-btn" data-wiki-reorder-doc="${escAttr(row.path || '')}" data-wiki-reorder-dir="1">아래</button>`
-        : '';
-      return renderKnowledgeRecordRow({
-        active: String(row.path || '') === String(state.wikiSelectedPath || ''),
-        targetAttrName: 'data-wiki-select-doc',
-        targetAttrValue: row.path,
-        kicker: raw ? '' : String(row.type || 'wiki').toUpperCase(),
-        title: raw ? wikiSourceListTitle(row) : row.title || row.path,
-        sub: raw ? linkedWikiTitle ? `Wiki: ${linkedWikiTitle}${linkedWikiPaths.length > 2 ? ` 외 ${linkedWikiPaths.length - 2}` : ''}` : '' : row.path,
-        meta: raw ? '' : wikiDocMeta(row),
-        preview: wikiMarkdownPreview(row),
-        badges: wikiDocBadges(row),
-        indicatorTone: row.status === 'stale' ? 'warning' : '',
-        actionsHtml
-      });
-    })
-    .join('');
 }
 
 function wikiTreePathParts(row) {
@@ -6356,17 +4619,6 @@ function renderWikiNavigatorFilters(rows) {
         </div>
       ` : ''}
     </details>
-  `;
-}
-
-function renderWikiStatsStrip() {
-  const rawCount = wikiStatCount('byLayer', 'raw');
-  const wikiCount = wikiStatCount('byLayer', 'wiki');
-  return `
-    <div class="summary-grid compact-summary">
-      ${metricCardHtml('Sources', `${formatNumber(rawCount)}개`, 'raw', rawCount ? 'good' : 'warning')}
-      ${metricCardHtml('Wiki', `${formatNumber(wikiCount)}개`, 'markdown', wikiCount ? 'good' : '')}
-    </div>
   `;
 }
 
@@ -7774,8 +6026,6 @@ async function refreshConfig() {
 async function refreshStatus() {
   state.status = await window.appApi.getStatus();
   renderKnowledgeSummary();
-  renderBulkQuerySummary();
-  renderBulkQuerySelectionPanel();
   renderWorkspaceSidebar();
   renderWorkspaceConversation();
   renderOpsSummary();
@@ -7821,16 +6071,6 @@ async function refreshActiveAnalysisResult(preferredJobId = '') {
   return state.activeAnalysisResult;
 }
 
-async function refreshBulkQueryCatalog() {
-  if (typeof window.appApi.listBulkQueryResults !== 'function') {
-    state.bulkQueryResults = [];
-    return [];
-  }
-  const rows = await window.appApi.listBulkQueryResults({ kbId: 'default' });
-  state.bulkQueryResults = Array.isArray(rows) ? rows : [];
-  return state.bulkQueryResults;
-}
-
 async function refreshWikiState() {
   if (typeof window.appApi?.wikiInit !== 'function') return;
   await window.appApi.wikiInit();
@@ -7842,7 +6082,6 @@ async function refreshWikiState() {
   state.wikiStats = stats || null;
   state.wikiDocs = Array.isArray(docs) ? docs : [];
   state.wikiFolders = Array.isArray(folders) ? folders : [];
-  syncBulkQueryDocSources();
   if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
     state.wikiCategoryFilter = 'all';
   }
@@ -7859,50 +6098,6 @@ async function refreshWikiState() {
     .filter((docPath) => knownWikiPaths.has(docPath))
     .map((docPath) => loadWikiDocDetail(docPath).catch(() => null)));
   renderAdminVectorStatus();
-}
-
-async function refreshActiveBulkQueryResult(preferredJobId = '') {
-  const latestCompleted = latestCompletedBulkQueryJob();
-  const candidateJobId = String(
-    preferredJobId || state.selectedBulkQueryRunId || latestCompleted?.job_id || state.bulkQueryResults?.[0]?.job_id || state.activeBulkQueryJobId || ''
-  ).trim();
-  if (!candidateJobId) {
-    if (!activeBulkQueryJob()) {
-      state.activeBulkQueryResult = null;
-      state.activeBulkQueryTrace = [];
-    }
-    return state.activeBulkQueryResult;
-  }
-  if (String(state.activeBulkQueryResult?.job_id || '') === candidateJobId) {
-    return state.activeBulkQueryResult;
-  }
-  if (typeof window.appApi.getBulkQueryResult === 'function') {
-    try {
-      state.activeBulkQueryResult = await window.appApi.getBulkQueryResult({ jobId: candidateJobId });
-      return state.activeBulkQueryResult;
-    } catch {
-      // Fall through to in-memory job result below.
-    }
-  }
-  if (latestCompleted?.job_id === candidateJobId && latestCompleted.result && typeof latestCompleted.result === 'object') {
-    state.activeBulkQueryResult = latestCompleted.result;
-  }
-  return state.activeBulkQueryResult;
-}
-
-async function refreshActiveBulkQueryTrace(preferredJobId = '') {
-  const candidateJobId = String(preferredJobId || state.selectedBulkQueryRunId || state.activeBulkQueryResult?.job_id || state.activeBulkQueryJobId || '').trim();
-  if (!candidateJobId || typeof window.appApi.getBulkQueryTrace !== 'function') {
-    state.activeBulkQueryTrace = [];
-    return state.activeBulkQueryTrace;
-  }
-  try {
-    const rows = await window.appApi.getBulkQueryTrace({ jobId: candidateJobId });
-    state.activeBulkQueryTrace = Array.isArray(rows) ? rows : [];
-  } catch {
-    state.activeBulkQueryTrace = [];
-  }
-  return state.activeBulkQueryTrace;
 }
 
 async function syncAnalysisState(options = {}) {
@@ -7930,30 +6125,6 @@ async function syncAnalysisState(options = {}) {
     renderKnowledgeSummary();
     renderKnowledgeWorkbench();
   }
-}
-
-async function syncBulkQueryState(options = {}) {
-  const activeJob = activeBulkQueryJob();
-  const latestCompleted = latestCompletedBulkQueryJob();
-  state.activeBulkQueryJobId = String(
-    activeJob?.job_id || latestCompleted?.job_id || state.activeBulkQueryJobId || state.bulkQueryResults?.[0]?.job_id || ''
-  ).trim();
-  if (options.preferredJobId) {
-    state.selectedBulkQueryRunId = String(options.preferredJobId || '').trim();
-  } else if (!String(state.selectedBulkQueryRunId || '').trim()) {
-    state.selectedBulkQueryRunId = String(state.activeBulkQueryJobId || state.bulkQueryResults?.[0]?.job_id || '').trim();
-  }
-
-  if (options.refreshCatalog) {
-    await refreshBulkQueryCatalog();
-  }
-  await refreshActiveBulkQueryResult(options.preferredJobId || state.selectedBulkQueryRunId || latestCompleted?.job_id || '');
-  await refreshActiveBulkQueryTrace(options.preferredJobId || state.selectedBulkQueryRunId || latestCompleted?.job_id || '');
-  renderBulkQuerySummary();
-  renderBulkQuerySelectionPanel();
-  renderWorkspaceSidebar();
-  renderWorkspaceConversation();
-  renderBulkQueryPickerModal();
 }
 
 async function syncWikiImportState() {
@@ -8007,18 +6178,11 @@ async function refreshKbStats(options = {}) {
   if (!options.skipAnalysisCatalog) {
     tasks.push(refreshAnalysisCatalog());
   }
-  if (!options.skipBulkQueryCatalog) {
-    tasks.push(refreshBulkQueryCatalog());
-  }
   await Promise.all(tasks);
-  syncBulkQueryDocSources();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
-  renderBulkQuerySummary();
-  renderBulkQuerySelectionPanel();
   renderWorkspaceSidebar();
   renderWorkspaceConversation();
-  renderBulkQueryPickerModal();
 }
 
 async function refreshTokenMeta() {
@@ -8078,7 +6242,6 @@ async function refreshJobs() {
   if (cancelEl && active?.job_id) cancelEl.value = active.job_id;
   setValue('jobFilter', state.jobFilter);
   await syncAnalysisState();
-  await syncBulkQueryState({ refreshCatalog: true });
   await syncWikiImportState();
   renderWikiImportStatus();
   renderKnowledgeAnalysisStatus();
@@ -8297,53 +6460,6 @@ function handleWikiMaterializeStream(event) {
   }
 }
 
-async function refreshRagSearchDebug(query) {
-  const cleanQuery = String(query || '').trim();
-  if (!cleanQuery) {
-    state.ragSearchDebug = null;
-    state.ragSearchDebugRequestId = '';
-    renderStatusSummary();
-    return;
-  }
-  const requestId = `rag-search-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  state.ragSearchDebugRequestId = requestId;
-  state.ragSearchDebug = { query: cleanQuery, status: 'searching', hits: [] };
-  renderStatusSummary();
-  try {
-    const hits = await window.appApi.wikiSearch({
-      query: cleanQuery,
-      limit: Number(state.docTopK || 20),
-      semantic: true,
-      debug: true
-    });
-    const resultHits = Array.isArray(hits) ? hits : Array.isArray(hits?.hits) ? hits.hits : [];
-    const resultDebug = hits && typeof hits === 'object' && !Array.isArray(hits) ? hits.debug || {} : {};
-    if (state.ragSearchDebugRequestId !== requestId) return;
-    const existingTrace = state.ragSearchDebug?.ragTrace || null;
-    state.ragSearchDebug = {
-      query: cleanQuery,
-      status: 'done',
-      hits: resultHits,
-      terms: Array.isArray(resultDebug.terms) ? resultDebug.terms : [],
-      bm25Query: String(resultDebug.bm25Query || '').trim(),
-      trigramQuery: String(resultDebug.trigramQuery || '').trim(),
-      ...(existingTrace ? { ragTrace: existingTrace } : {})
-    };
-  } catch (err) {
-    if (state.ragSearchDebugRequestId !== requestId) return;
-    const existingTrace = state.ragSearchDebug?.ragTrace || null;
-    state.ragSearchDebug = {
-      query: cleanQuery,
-      status: 'error',
-      hits: [],
-      error: err.message,
-      ...(existingTrace ? { ragTrace: existingTrace } : {})
-    };
-  } finally {
-    if (state.ragSearchDebugRequestId === requestId) renderStatusSummary();
-  }
-}
-
 async function sendChat() {
   if (state.sending) return;
   const promptEl = workspacePromptElement();
@@ -8535,78 +6651,6 @@ async function startKnowledgeAnalysisFromKnowledge(mode = 'all', sourceLayer = k
   }
 }
 
-async function startBulkQuery() {
-  try {
-    const query = String(state.bulkQueryText || '').trim();
-    const sourceUris = [...selectedBulkQuerySourceSet()];
-    if (!query) {
-      showBulkQueryNotice('KB 생성 질의를 입력하세요.', 'warning');
-      return;
-    }
-    if (currentBulkQueryScopeUsesSelection() && sourceUris.length === 0) {
-      showBulkQueryNotice('KB 생성 대상 문서를 하나 이상 선택하세요.', 'warning');
-      return;
-    }
-    const payload = {
-      kbId: 'default',
-      sourceLayer: normalizeBulkQuerySourceLayer(state.bulkQuerySourceLayer),
-      query,
-      scope: String(state.bulkQueryScope || 'selected_sources'),
-      sourceUris,
-      scanUnit: String(state.bulkQueryScanUnit || 'auto'),
-      saveMode: 'derived_doc'
-    };
-    const out = await window.appApi.startBulkQueryJob(payload);
-    state.activeBulkQueryJobId = String(out?.job_id || '').trim();
-    state.selectedBulkQueryRunId = state.activeBulkQueryJobId;
-    state.activeBulkQueryResult = null;
-    state.activeBulkQueryTrace = [];
-    showBulkQueryNotice(
-      state.activeBulkQueryJobId
-        ? `KB 생성 작업을 시작했습니다. job=${state.activeBulkQueryJobId}`
-        : 'KB 생성 작업을 시작했습니다.',
-      'warning'
-    );
-    await Promise.all([refreshJobs(), refreshBulkQueryCatalog()]);
-    renderKnowledgeSummary();
-    renderBulkQuerySummary();
-    renderWorkspaceSidebar();
-    renderWorkspaceConversation();
-  } catch (err) {
-    showBulkQueryNotice(`오류: ${err.message}`, 'danger');
-  }
-}
-
-async function saveBulkQueryDerivedDoc(jobId) {
-  try {
-    const out = await window.appApi.saveBulkQueryResult({ kbId: 'default', jobId });
-    state.lastSavedBulkQueryJobId = String(jobId || '').trim();
-    state.activeBulkQueryResult = null;
-    showBulkQueryNotice(
-      `KB 답변 문서를 저장했습니다. ${String(out?.title || out?.source_uri || '').trim() || jobId}`,
-      'good'
-    );
-    await Promise.all([refreshBulkQueryCatalog(), syncBulkQueryState({ preferredJobId: jobId }), refreshKbStats()]);
-  } catch (err) {
-    showBulkQueryNotice(`오류: ${err.message}`, 'danger');
-  }
-}
-
-async function copyBulkQueryResult(mode = 'markdown') {
-  try {
-    const result = state.activeBulkQueryResult;
-    const text = mode === 'json' ? bulkQueryResultJson(result) : bulkQueryResultMarkdown(result);
-    if (!text) {
-      showBulkQueryNotice('복사할 문서가 없습니다.', 'warning');
-      return;
-    }
-    await copyTextToClipboard(text);
-    showBulkQueryNotice(`${mode === 'json' ? 'JSON 근거' : 'Markdown 문서'}를 클립보드에 복사했습니다.`, 'good');
-  } catch (err) {
-    showBulkQueryNotice(`오류: ${err.message}`, 'danger');
-  }
-}
-
 async function saveAdminConfig() {
   try {
     const config = readConfigForm();
@@ -8679,34 +6723,20 @@ async function retryAdminVectorSync() {
 async function cancelSelectedJob(jobId) {
   if (!jobId) return;
   try {
-    const bulkJob = activeBulkQueryJob();
     const analysisJob = activeAnalysisJob();
-    const isBulkJob = String(bulkJob?.job_id || '') === String(jobId || '');
     const isAnalysisJob = String(analysisJob?.job_id || '') === String(jobId || '');
     await window.appApi.cancelJob({ jobId });
-    if (isBulkJob) {
-      showBulkQueryNotice('KB 생성 작업 취소를 요청했습니다.', 'warning');
-    }
     if (isAnalysisJob) {
-      showIngestNotice('지식 정리 작업 취소를 요청했습니다.', 'warning');
+      showIngestNotice('?? ?? ?? ??? ??????.', 'warning');
     }
     await refreshJobs();
-    if (isBulkJob) {
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceSidebar();
-      renderWorkspaceConversation();
-    }
     if (isAnalysisJob) {
       renderKnowledgeAnalysisStatus();
     }
   } catch (err) {
-    setInfo('jobsRaw', `오류: ${err.message}`);
-    if (String(activeBulkQueryJob()?.job_id || '') === String(jobId || '')) {
-      showBulkQueryNotice(`취소 실패: ${err.message}`, 'danger');
-    }
+    setInfo('jobsRaw', '??: ' + err.message);
     if (String(activeAnalysisJob()?.job_id || '') === String(jobId || '')) {
-      showIngestNotice(`지식 정리 취소 실패: ${err.message}`, 'danger');
+      showIngestNotice('?? ?? ?? ??: ' + err.message, 'danger');
     }
   }
 }
@@ -8727,22 +6757,6 @@ function bindEvents() {
   });
 
   document.getElementById('newThreadBtn').addEventListener('click', async () => {
-    if (currentWorkspaceMode() === 'bulk') {
-      state.selectedBulkQueryRunId = '';
-      state.activeBulkQueryResult = null;
-      state.activeBulkQueryTrace = [];
-      state.bulkQueryText = '';
-      const promptEl = workspacePromptElement();
-      if (promptEl) {
-        promptEl.value = '';
-        resizeWorkspacePrompt();
-        promptEl.focus();
-      }
-      renderWorkspaceSidebar();
-      renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-      showBulkQueryNotice('새 KB 생성 실행을 준비했습니다.', 'neutral');
-      return;
-    }
     state.threadId = createNewThreadId();
     state.messages = [];
     state.chatDraft = '';
@@ -8756,17 +6770,8 @@ function bindEvents() {
   });
 
   document.getElementById('threadList').addEventListener('click', async (event) => {
-    const bulkButton = event.target.closest('[data-bulk-job-id]');
-    if (bulkButton && currentWorkspaceMode() === 'bulk') {
-      const jobId = String(bulkButton.dataset.bulkJobId || '').trim();
-      if (!jobId) return;
-      state.selectedBulkQueryRunId = jobId;
-      await syncBulkQueryState({ preferredJobId: jobId });
-      renderWorkspaceSidebar();
-      return;
-    }
     const button = event.target.closest('[data-thread-id]');
-    if (!button || currentWorkspaceMode() === 'bulk') return;
+    if (!button) return;
     const nextThreadId = String(button.dataset.threadId || '').trim();
     if (!nextThreadId || nextThreadId === state.threadId) return;
     state.threadId = nextThreadId;
@@ -8780,11 +6785,7 @@ function bindEvents() {
     await persistActiveThreadId(state.threadId);
   });
   document.getElementById('threadSearch').addEventListener('input', (event) => {
-    if (currentWorkspaceMode() === 'bulk') {
-      state.bulkRunQuery = event.target.value || '';
-    } else {
-      state.threadQuery = event.target.value || '';
-    }
+    state.threadQuery = event.target.value || '';
     renderWorkspaceSidebar();
   });
 
@@ -8831,35 +6832,11 @@ function bindEvents() {
       syncWorkspaceStatusPanel();
     });
   }
-  document.querySelectorAll('[data-workspace-mode]').forEach((button) => {
-    button.addEventListener('click', () => {
-      const nextMode = button.dataset.workspaceMode === 'bulk' ? 'bulk' : 'chat';
-      if (nextMode === currentWorkspaceMode()) return;
-      if (nextMode !== 'bulk') {
-        state.workspaceControlsExpanded = false;
-      }
-      state.workspaceMode = nextMode;
-      syncWorkspaceSidebarMode();
-      renderWorkspaceSidebar();
-      renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-      renderStatusSummary();
-    });
-  });
   document.getElementById('toggleWorkspaceChatControlsBtn').addEventListener('click', () => {
     state.workspaceChatControlsExpanded = !workspaceChatControlsExpanded();
     renderWorkspaceModeUi();
   });
-  document.getElementById('toggleWorkspaceBulkControlsBtn').addEventListener('click', () => {
-    state.workspaceControlsExpanded = !state.workspaceControlsExpanded;
-    renderWorkspaceModeUi();
-  });
-
   document.getElementById('sendChatBtn').addEventListener('click', () => {
-    if (currentWorkspaceMode() === 'bulk') {
-      if (activeBulkQueryJob()) return;
-      void startBulkQuery();
-      return;
-    }
     if (state.sending) {
       cancelActiveChat();
       return;
@@ -8867,7 +6844,7 @@ function bindEvents() {
     sendChat();
   });
   document.getElementById('attachChatImageBtn')?.addEventListener('click', () => {
-    if (state.sending || currentWorkspaceMode() === 'bulk') return;
+    if (state.sending) return;
     document.getElementById('chatImageInput')?.click();
   });
   document.getElementById('chatImageInput')?.addEventListener('change', (event) => {
@@ -8884,10 +6861,8 @@ function bindEvents() {
     const promptEl = workspacePromptElement();
     if (!promptEl) return;
     setActiveWorkspacePromptValue('');
-    if (currentWorkspaceMode() === 'chat') {
-      state.chatAttachments = [];
-      renderChatAttachmentPreview();
-    }
+    state.chatAttachments = [];
+    renderChatAttachmentPreview();
     promptEl.value = '';
     resizeWorkspacePrompt();
     promptEl.focus();
@@ -8899,11 +6874,6 @@ function bindEvents() {
   document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      if (currentWorkspaceMode() === 'bulk') {
-        if (activeBulkQueryJob()) return;
-        void startBulkQuery();
-        return;
-      }
       if (state.sending) return;
       sendChat();
     }
@@ -9668,280 +7638,6 @@ function bindEvents() {
     }
 
 
-  });
-
-  const workspaceView = document.getElementById('view-workspace');
-  workspaceView.addEventListener('input', (event) => {
-    if (event.target.id === 'bulkQuerySourceSearch') {
-      const cursor = Number(event.target.selectionStart || 0);
-      state.bulkQuerySourceSearch = event.target.value || '';
-      renderBulkQueryPickerModal({ preserveScroll: false });
-      const input = document.getElementById('bulkQuerySourceSearch');
-      if (input) {
-        input.focus();
-        input.setSelectionRange(cursor, cursor);
-      }
-    }
-  });
-
-  workspaceView.addEventListener('change', (event) => {
-    if (event.target.id === 'bulkQueryScope') {
-      state.bulkQueryScope = event.target.value || 'selected_sources';
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      return;
-    }
-    if (event.target.id === 'bulkQuerySourceLayer') {
-      state.bulkQuerySourceLayer = normalizeBulkQuerySourceLayer(event.target.value);
-      syncBulkQueryDocSources();
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal({ preserveScroll: false });
-      renderSidebarSummary();
-      return;
-    }
-    if (event.target.id === 'bulkQuerySourceTypeFilter') {
-      state.bulkQuerySourceTypeFilter = event.target.value || 'all';
-      renderBulkQueryPickerModal({ preserveScroll: false });
-      return;
-    }
-    if (event.target.id === 'bulkQueryTagFilter') {
-      state.bulkQueryTagFilter = event.target.value || 'all';
-      renderBulkQueryPickerModal({ preserveScroll: false });
-    }
-  });
-
-  workspaceView.addEventListener('click', (event) => {
-    const bulkPromptSuggestion = event.target.closest('[data-bulk-prompt-suggestion]');
-    if (bulkPromptSuggestion) {
-      const value = bulkPromptSuggestion.dataset.bulkPromptSuggestion || '';
-      const input = workspacePromptElement();
-      state.bulkQueryText = value;
-      if (input) {
-        input.value = value;
-        resizeWorkspacePrompt();
-        input.focus();
-        input.setSelectionRange(value.length, value.length);
-      }
-      return;
-    }
-
-    const bulkOpenPickerButton = event.target.closest('[data-bulk-open-picker]');
-    if (bulkOpenPickerButton) {
-      state.bulkQueryPickerOpen = true;
-      renderBulkQueryPickerModal({ preserveScroll: false });
-      const input = document.getElementById('bulkQuerySourceSearch');
-      if (input) input.focus();
-      return;
-    }
-
-    const bulkPickerCloseButton = event.target.closest('[data-bulk-picker-close]');
-    if (bulkPickerCloseButton) {
-      const reason = String(bulkPickerCloseButton.dataset.bulkPickerClose || '').trim();
-      if (!(reason === 'backdrop' && event.target !== bulkPickerCloseButton)) {
-        state.bulkQueryPickerOpen = false;
-        renderBulkQueryPickerModal();
-        return;
-      }
-    }
-
-    const bulkRemoveSourceButton = event.target.closest('[data-bulk-remove-source]');
-    if (bulkRemoveSourceButton) {
-      const sourceUri = String(bulkRemoveSourceButton.dataset.bulkRemoveSource || '').trim();
-      state.bulkQuerySelectedSources = [...selectedBulkQuerySourceSet()].filter((value) => value !== sourceUri);
-      state.bulkQueryDragSourceUri = '';
-      state.bulkQueryDragOverSourceUri = '';
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal();
-      return;
-    }
-
-    const bulkCancelButton = event.target.closest('[data-bulk-cancel-job]');
-    if (bulkCancelButton) {
-      const jobId = bulkCancelButton.dataset.bulkCancelJob || '';
-      if (jobId) {
-        void cancelSelectedJob(jobId);
-      }
-      return;
-    }
-
-    const bulkSelectGroupButton = event.target.closest('[data-bulk-select-group]');
-    if (bulkSelectGroupButton) {
-      const kind = String(bulkSelectGroupButton.dataset.bulkSelectGroup || '').trim();
-      const key = String(bulkSelectGroupButton.dataset.bulkGroupKey || '').trim();
-      const groupRows = bulkQueryRowsForGroup(kind, key);
-      const next = selectedBulkQuerySourceSet();
-      groupRows.forEach((row) => {
-        const sourceUri = String(row?.source_uri || '').trim();
-        if (sourceUri) next.add(sourceUri);
-      });
-      state.bulkQuerySelectedSources = [...next];
-      state.bulkQueryDragSourceUri = '';
-      state.bulkQueryDragOverSourceUri = '';
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal();
-      return;
-    }
-
-    const bulkClearGroupButton = event.target.closest('[data-bulk-clear-group]');
-    if (bulkClearGroupButton) {
-      const kind = String(bulkClearGroupButton.dataset.bulkClearGroup || '').trim();
-      const key = String(bulkClearGroupButton.dataset.bulkGroupKey || '').trim();
-      const removeUris = new Set(
-        bulkQueryRowsForGroup(kind, key)
-          .map((row) => String(row?.source_uri || '').trim())
-          .filter(Boolean)
-      );
-      state.bulkQuerySelectedSources = [...selectedBulkQuerySourceSet()].filter((sourceUri) => !removeUris.has(sourceUri));
-      state.bulkQueryDragSourceUri = '';
-      state.bulkQueryDragOverSourceUri = '';
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal();
-      return;
-    }
-
-    const bulkSourceButton = event.target.closest('[data-bulk-source-uri]');
-    if (bulkSourceButton) {
-      const sourceUri = String(bulkSourceButton.dataset.bulkSourceUri || '').trim();
-      const next = selectedBulkQuerySourceSet();
-      if (next.has(sourceUri)) next.delete(sourceUri);
-      else next.add(sourceUri);
-      state.bulkQuerySelectedSources = [...next];
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal();
-      return;
-    }
-
-    const bulkSelectAllButton = event.target.closest('[data-bulk-select-all]');
-    if (bulkSelectAllButton) {
-      const next = selectedBulkQuerySourceSet();
-      filteredBulkQueryDocSources()
-        .map((row) => String(row?.source_uri || '').trim())
-        .filter(Boolean)
-        .forEach((sourceUri) => next.add(sourceUri));
-      state.bulkQuerySelectedSources = [...next];
-      state.bulkQueryDragSourceUri = '';
-      state.bulkQueryDragOverSourceUri = '';
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal();
-      return;
-    }
-
-    const bulkClearVisibleButton = event.target.closest('[data-bulk-clear-visible]');
-    if (bulkClearVisibleButton) {
-      const removeUris = new Set(
-        filteredBulkQueryDocSources()
-          .map((row) => String(row?.source_uri || '').trim())
-          .filter(Boolean)
-      );
-      state.bulkQuerySelectedSources = [...selectedBulkQuerySourceSet()].filter((sourceUri) => !removeUris.has(sourceUri));
-      state.bulkQueryDragSourceUri = '';
-      state.bulkQueryDragOverSourceUri = '';
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal();
-      return;
-    }
-
-    const bulkClearButton = event.target.closest('[data-bulk-clear-selection]');
-    if (bulkClearButton) {
-      state.bulkQuerySelectedSources = [];
-      state.bulkQueryDragSourceUri = '';
-      state.bulkQueryDragOverSourceUri = '';
-      renderBulkQuerySummary();
-      renderBulkQuerySelectionPanel();
-      renderWorkspaceConversation();
-      renderBulkQueryPickerModal();
-      return;
-    }
-
-    const bulkSaveButton = event.target.closest('[data-bulk-save-result]');
-    if (bulkSaveButton) {
-      const jobId = String(bulkSaveButton.dataset.bulkSaveResult || '').trim();
-      if (!jobId) {
-        showBulkQueryNotice('저장할 KB 생성 결과를 먼저 선택하세요.', 'warning');
-        return;
-      }
-      void saveBulkQueryDerivedDoc(jobId);
-      return;
-    }
-
-    const bulkCopyButton = event.target.closest('[data-bulk-copy-result]');
-    if (bulkCopyButton) {
-      const mode = String(bulkCopyButton.dataset.bulkCopyResult || 'markdown').trim();
-      void copyBulkQueryResult(mode);
-    }
-  });
-
-  workspaceView.addEventListener('dragstart', (event) => {
-    const row = event.target.closest('[data-bulk-reorder-source]');
-    if (!row) return;
-    const sourceUri = String(row.dataset.bulkReorderSource || '').trim();
-    if (!sourceUri) return;
-    state.bulkQueryDragSourceUri = sourceUri;
-    state.bulkQueryDragOverSourceUri = '';
-    clearBulkQueryDragMarkers(workspaceView);
-    row.classList.add('dragging');
-    if (event.dataTransfer) {
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('text/plain', sourceUri);
-    }
-  });
-
-  workspaceView.addEventListener('dragover', (event) => {
-    const row = event.target.closest('[data-bulk-reorder-source]');
-    if (!row) return;
-    const targetUri = String(row.dataset.bulkReorderSource || '').trim();
-    if (!targetUri || !state.bulkQueryDragSourceUri || targetUri === state.bulkQueryDragSourceUri) return;
-    event.preventDefault();
-    if (state.bulkQueryDragOverSourceUri === targetUri) return;
-    state.bulkQueryDragOverSourceUri = targetUri;
-    clearBulkQueryDragMarkers(workspaceView);
-    const dragging = [...workspaceView.querySelectorAll('[data-bulk-reorder-source]')].find(
-      (node) => String(node.dataset.bulkReorderSource || '').trim() === state.bulkQueryDragSourceUri
-    );
-    if (dragging) dragging.classList.add('dragging');
-    row.classList.add('drag-target');
-  });
-
-  workspaceView.addEventListener('drop', (event) => {
-    const row = event.target.closest('[data-bulk-reorder-source]');
-    if (!row) return;
-    const targetUri = String(row.dataset.bulkReorderSource || '').trim();
-    const sourceUri = String(state.bulkQueryDragSourceUri || '').trim();
-    clearBulkQueryDragMarkers(workspaceView);
-    state.bulkQueryDragOverSourceUri = '';
-    if (!sourceUri || !targetUri || sourceUri === targetUri) {
-      state.bulkQueryDragSourceUri = '';
-      return;
-    }
-    event.preventDefault();
-    const moved = moveBulkQuerySelectedSource(sourceUri, targetUri);
-    state.bulkQueryDragSourceUri = '';
-    if (!moved) return;
-    renderBulkQuerySummary();
-    renderBulkQuerySelectionPanel();
-    renderWorkspaceConversation();
-    renderBulkQueryPickerModal();
-  });
-
-  workspaceView.addEventListener('dragend', () => {
-    state.bulkQueryDragSourceUri = '';
-    state.bulkQueryDragOverSourceUri = '';
-    clearBulkQueryDragMarkers(workspaceView);
   });
 
   window.addEventListener('resize', () => {

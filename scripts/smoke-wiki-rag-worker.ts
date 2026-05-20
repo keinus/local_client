@@ -65,7 +65,10 @@ async function main() {
       contextMaxCharsTotal: 4000,
       contextDocsMaxChars: 3000
     },
-    ragConfig: {}
+    ragConfig: {},
+    wikiConfig: {
+      databaseMode: 'memory'
+    }
   });
 
   assert(Array.isArray(result.docHits) && result.docHits.length > 0, 'worker should return wiki doc hits');
@@ -90,6 +93,8 @@ async function main() {
     'worker should preserve wiki markdown body in injected document context'
   );
   assert(result.ragTrace?.timings && typeof result.ragTrace.timings === 'object', 'worker should include RAG timing trace');
+  assert(result.ragTrace.timings.sqlite_db_mode === 'memory', `worker should use memory sqlite db, got ${result.ragTrace.timings.sqlite_db_mode}`);
+  assert(result.ragTrace.timings.sqlite_db_memory === true, 'worker sqlite memory flag should be true');
   assert(Number(result.ragTrace.timings.search_ms || 0) >= 0, 'worker timing should include search_ms');
 
   const stixResult = await runWorker({
@@ -101,7 +106,10 @@ async function main() {
       contextMaxCharsTotal: 4000,
       contextDocsMaxChars: 3000
     },
-    ragConfig: {}
+    ragConfig: {},
+    wikiConfig: {
+      databaseMode: 'memory'
+    }
   });
   assert(
     stixResult.docHits.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/abuse-elevation-control-mechanism.md')),
@@ -142,6 +150,9 @@ async function main() {
       finalContextChunkCount: 3,
       contextCompactionEnabled: true,
       reversePacking: false
+    },
+    wikiConfig: {
+      databaseMode: 'memory'
     },
     modelProfile: {
       limit: {

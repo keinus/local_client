@@ -38,6 +38,7 @@ function buildExpression() {
         return el;
       }
 
+      await waitFor('admin_menu_button', () => document.querySelector('[data-view="admin"]'));
       click('[data-view="admin"]');
       await waitFor('admin_opened', () => document.getElementById('adminOverview'));
       await waitFor('admin_model_select', () => document.getElementById('adminModelSelect'));

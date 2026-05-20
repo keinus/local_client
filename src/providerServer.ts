@@ -12,7 +12,6 @@ const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const {
-  initWiki,
   createWikiDoc,
   updateWikiDoc,
   getWikiDoc
@@ -21,6 +20,7 @@ const { auditCitations } = require('./citationAudit');
 const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { formatPrompt } = require('./promptResources');
+const { buildRagResult } = require('./workers/ragWorker');
 
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
@@ -35,7 +35,6 @@ const RAG_PRELOAD_MODULES = Object.freeze([
   './wikiVectorStore',
   './wikiReranker',
   './ragOptions',
-  './bulkQueryRetriever',
   './agentic/toolRegistry'
 ]);
 
@@ -1835,7 +1834,7 @@ function startRagWorker(workerData, onMessage, onError, onExit) {
   return worker;
 }
 
-function addProviderWorkerTimings(result, startedAt) {
+function addProviderWorkerTimings(result, startedAt, mode = 'worker') {
   if (result?.ragTrace && typeof result.ragTrace === 'object') {
     const workerTotalMs = Date.now() - startedAt;
     const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
@@ -1845,6 +1844,7 @@ function addProviderWorkerTimings(result, startedAt) {
       ...result.ragTrace,
       timings: {
         ...timings,
+        provider_worker_mode: mode,
         provider_worker_total_ms: workerTotalMs,
         provider_worker_overhead_ms: Math.max(0, workerTotalMs - Number(timings.total_ms || 0))
       }
@@ -1934,6 +1934,19 @@ function terminateReusableRagWorker() {
   clearReusableRagWorkerIdleTimer(state);
   rejectReusableRagWorkerPending(state, createAbortError('rag_worker_terminated'));
   void state.worker?.terminate?.();
+}
+
+function isMemoryWikiConfig(wikiConfig: any = {}) {
+  const mode = String(wikiConfig?.databaseMode || wikiConfig?.sqliteMode || wikiConfig?.mode || 'file').trim().toLowerCase();
+  return mode === 'memory' || mode === 'in_memory';
+}
+
+async function runRagInProviderProcess(workerData, signal) {
+  if (signal?.aborted) throw createAbortError(signal.reason || 'rag_worker_aborted');
+  const startedAt = Date.now();
+  const result = await buildRagResult(workerData);
+  if (signal?.aborted) throw createAbortError(signal.reason || 'rag_worker_aborted');
+  return addProviderWorkerTimings(result, startedAt, 'inline_memory');
 }
 
 function scheduleReusableRagWorkerIdle(state) {
@@ -2063,6 +2076,9 @@ function runReusableRagWorker(workerData, signal) {
 }
 
 async function runRagWorker(workerData, signal) {
+  if (isMemoryWikiConfig(workerData?.wikiConfig)) {
+    return runRagInProviderProcess(workerData, signal);
+  }
   if (reusableRagWorkerState?.busy) {
     return runRagWorkerOnce(workerData, signal);
   }
@@ -2220,7 +2236,6 @@ function startProviderServer(options) {
         return;
       }
       try {
-        initWiki(dataRoot, { wiki: live.wikiConfig });
         const existing = getWikiDoc(dataRoot, validation.docPath, { wiki: live.wikiConfig });
         if (existing && existing.layer !== 'wiki') {
           jsonError(res, 409, 'Existing path is not a wiki document', 'wiki_path_conflict');
@@ -2481,21 +2496,23 @@ function startProviderServer(options) {
     let ragTrace: any = {};
     try {
       const ragResult: any = preRagEnabled
-        ? await runRagWorker(
-            {
-              dataRoot,
-              queryForRetrieval,
-              safeDocTopK,
-              ragConfig: live.ragConfig,
-              wikiConfig: live.wikiConfig,
-              upstreamConfig: live.upstreamConfig,
-              modelProfile,
-              maxOutputTokens: body.max_tokens,
-              messages: body.messages,
-              budgets: live.ragBudgets
-            },
-            requestSignal
-          )
+        ? await (async () => {
+            return runRagWorker(
+              {
+                dataRoot,
+                queryForRetrieval,
+                safeDocTopK,
+                ragConfig: live.ragConfig,
+                wikiConfig: live.wikiConfig,
+                upstreamConfig: live.upstreamConfig,
+                modelProfile,
+                maxOutputTokens: body.max_tokens,
+                messages: body.messages,
+                budgets: live.ragBudgets
+              },
+              requestSignal
+            );
+          })()
         : { docHits: [], messages: body.messages, ragTrace: preparedRagTrace };
       const docHits = Array.isArray(ragResult?.docHits) ? ragResult.docHits : [];
       ragTrace = ragResult?.ragTrace && typeof ragResult.ragTrace === 'object' ? ragResult.ragTrace : {};
@@ -2904,7 +2921,7 @@ function startProviderServer(options) {
     terminateReusableRagWorker();
   });
 
-  if (RAG_WORKER_KEEP_ALIVE) {
+  if (RAG_WORKER_KEEP_ALIVE && !isMemoryWikiConfig(getLiveSettings().wikiConfig)) {
     try {
       ensureReusableRagWorker();
       log('rag_worker_keepalive_started');

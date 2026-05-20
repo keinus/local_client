@@ -14,14 +14,7 @@ const { rerankWikiDocs, isWikiRerankEnabled, DEFAULT_RERANK_MODEL } = require('.
 const { runPagedText } = require('./llmClient');
 const { auditCitations } = require('./citationAudit');
 const { formatPrompt } = require('./promptResources');
-
-let Database = null;
-let sqliteLoadError = null;
-try {
-  Database = require('better-sqlite3');
-} catch (err) {
-  sqliteLoadError = err;
-}
+const { appDbPath, getAppDb, registerAppDbInitializer } = require('./sqliteDb');
 
 const DEFAULT_WIKI_CONFIG = Object.freeze({
   databaseFile: 'llm_wiki.sqlite',
@@ -75,7 +68,6 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
 
 const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
-
 function isoNow() {
   return new Date().toISOString();
 }
@@ -104,29 +96,25 @@ function maxWikiPageChars(cfg, options: any = {}) {
 }
 
 function wikiDbPath(dataRoot, config: any = {}) {
-  const cfg = normalizeConfig(config);
-  return path.join(String(dataRoot || ''), cfg.databaseFile || DEFAULT_WIKI_CONFIG.databaseFile);
+  return appDbPath(dataRoot, normalizeConfig(config));
 }
 
 function wikiAssetsDir(dataRoot) {
   return path.join(String(dataRoot || ''), 'wiki_assets');
 }
 
-function assertSqliteAvailable() {
-  if (!Database) {
-    const detail = sqliteLoadError && sqliteLoadError.message ? `:${sqliteLoadError.message}` : '';
-    throw new Error(`wiki_sqlite_unavailable${detail}`);
-  }
-}
-
 function openWikiDb(dataRoot, config: any = {}) {
-  assertSqliteAvailable();
   fs.mkdirSync(String(dataRoot || ''), { recursive: true });
   fs.mkdirSync(wikiAssetsDir(dataRoot), { recursive: true });
-  const db = new Database(wikiDbPath(dataRoot, config));
-  db.pragma('journal_mode = WAL');
-  db.pragma('foreign_keys = ON');
-  return db;
+  return getAppDb(dataRoot, config);
+}
+
+const wikiInitResults = new Map();
+
+function wikiInitKey(dataRoot, config: any = {}) {
+  const cfg = normalizeConfig(config);
+  const mode = String(cfg.databaseMode || cfg.sqliteMode || cfg.mode || 'file').trim().toLowerCase();
+  return `${path.resolve(wikiDbPath(dataRoot, cfg))}::${mode === 'memory' || mode === 'in_memory' ? 'memory' : 'file'}`;
 }
 
 function normalizeBodyText(markdown) {
@@ -604,6 +592,12 @@ function initSchema(db) {
   ).run();
   db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_docs_sidebar ON wiki_docs(layer, category, sort_order, path)');
 }
+
+function initWikiSchema(db) {
+  initSchema(db);
+}
+
+registerAppDbInitializer('wiki', initWikiSchema);
 
 function sqliteTableSql(db, tableName) {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName);
@@ -1909,51 +1903,44 @@ function withVectorRetryLock(dataRoot, config, fn) {
 }
 
 function initWiki(dataRoot, config: any = {}) {
+  const key = wikiInitKey(dataRoot, config);
+  const cached = wikiInitResults.get(key);
+  if (cached) return { ...cached, cached: true };
   const db = openWikiDb(dataRoot, config);
-  let out;
-  try {
-    initSchema(db);
-    const now = isoNow();
-    ensureSeedDoc(db, {
-      layer: 'schema',
-      type: 'schema',
-      path: 'schema.md',
-      title: 'LLM Wiki Schema',
-      summary: 'Operational rules for the LLM Wiki maintainer',
-      body_markdown: schemaSeed()
-    });
-    ensureSeedDoc(db, {
-      layer: 'system',
-      type: 'log',
-      path: 'log.md',
-      title: 'Log',
-      summary: 'Wiki event timeline',
-      body_markdown: `# Log\n\n## [${now.slice(0, 10)}] init | LLM Wiki\n\n- Initialized SQLite LLM Wiki.\n`
-    });
-    rebuildIndexDoc(db);
-    out = {
-      ok: true,
-      databaseFile: wikiDbPath(dataRoot, config),
-      docs: db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n,
-      vectorPending: pendingVectorSyncCount(db)
-    };
-  } finally {
-    db.close();
-  }
+  const now = isoNow();
+  ensureSeedDoc(db, {
+    layer: 'schema',
+    type: 'schema',
+    path: 'schema.md',
+    title: 'LLM Wiki Schema',
+    summary: 'Operational rules for the LLM Wiki maintainer',
+    body_markdown: schemaSeed()
+  });
+  ensureSeedDoc(db, {
+    layer: 'system',
+    type: 'log',
+    path: 'log.md',
+    title: 'Log',
+    summary: 'Wiki event timeline',
+    body_markdown: `# Log\n\n## [${now.slice(0, 10)}] init | LLM Wiki\n\n- Initialized SQLite LLM Wiki.\n`
+  });
+  rebuildIndexDoc(db);
+  const out = {
+    ok: true,
+    databaseFile: wikiDbPath(dataRoot, config),
+    docs: db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n,
+    vectorPending: pendingVectorSyncCount(db)
+  };
   if (Number(out.vectorPending || 0) > 0) {
     scheduleVectorSyncDrain(dataRoot, { limit: 100, delayMs: 25 }, config);
   }
+  wikiInitResults.set(key, out);
   return out;
 }
 
 function withDb(dataRoot, config, fn) {
   const db = openWikiDb(dataRoot, config);
-  try {
-    initSchema(db);
-    return fn(db);
-  } finally {
-    db.close();
-  }
+  return fn(db);
 }
 
 function createWikiDoc(dataRoot, input, config: any = {}) {
@@ -3493,8 +3480,9 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
   let semanticFilteredCount = 0;
   let semanticCandidateLimit = 0;
   const semanticScoreThreshold = semanticScoreThresholdFor(input, cfg);
+  const vectorSyncedCount = Number(bm25Detailed?.debug?.vectorSyncedCount || 0);
   let semanticMs = 0;
-  if (query && !rawOnly && cfg.semanticSearchEnabled !== false && input.semantic !== false && isWikiEmbeddingEnabled(cfg)) {
+  if (query && !rawOnly && vectorSyncedCount > 0 && cfg.semanticSearchEnabled !== false && input.semantic !== false && isWikiEmbeddingEnabled(cfg)) {
     const semanticStartedAt = Date.now();
     try {
       const configuredSemanticLimit = Number(input.semanticLimit || cfg.semanticLimit || 0);
@@ -3685,7 +3673,8 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
   const indexVersionRow = db.prepare(
     `SELECT COUNT(*) AS count,
             COALESCE(MAX(updated_at), '') AS updated_at,
-            COALESCE(MAX(vector_updated_at), '') AS vector_updated_at
+            COALESCE(MAX(vector_updated_at), '') AS vector_updated_at,
+            COALESCE(SUM(CASE WHEN vector_status = 'synced' AND vector_hash != '' THEN 1 ELSE 0 END), 0) AS vector_synced_count
      FROM wiki_docs
      WHERE status = 'active' AND layer = 'wiki'`
   ).get();
@@ -3739,6 +3728,7 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
     debug: {
       ...search,
       indexVersion,
+      vectorSyncedCount: Number(indexVersionRow?.vector_synced_count || 0),
       timings: {
         total_ms: Date.now() - startedAt,
         fts_ms: ftsMs,
@@ -3970,95 +3960,90 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
   const limit = Math.max(1, Math.min(1000, Number(input.limit || 1000)));
   const preferDocId = String(input.preferDocId || input.docId || '').trim();
   const db = openWikiDb(dataRoot, cfg);
-  try {
-    initSchema(db);
-    const preferredRows = preferDocId
-      ? db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id = ? LIMIT 1').all(preferDocId)
-      : [];
-    const rows = [
-      ...preferredRows,
-      ...db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id != ? ORDER BY created_at LIMIT ?')
-        .all(preferDocId, Math.max(0, limit - preferredRows.length))
-    ].slice(0, limit);
-    const support = getWikiVectorSupportStatus(cfg);
-    if (!isWikiEmbeddingEnabled(cfg)) {
-      if (support.reason !== 'embedding_disabled') {
-        return {
-          ok: false,
-          processed: 0,
-          failed: rows.length,
-          support,
-          errors: (support.errors || []).map((error) => ({ id: '', error }))
-        };
+  const preferredRows = preferDocId
+    ? db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id = ? LIMIT 1').all(preferDocId)
+    : [];
+  const rows = [
+    ...preferredRows,
+    ...db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id != ? ORDER BY created_at LIMIT ?')
+      .all(preferDocId, Math.max(0, limit - preferredRows.length))
+  ].slice(0, limit);
+  const support = getWikiVectorSupportStatus(cfg);
+  if (!isWikiEmbeddingEnabled(cfg)) {
+    if (support.reason !== 'embedding_disabled') {
+      return {
+        ok: false,
+        processed: 0,
+        failed: rows.length,
+        support,
+        errors: (support.errors || []).map((error) => ({ id: '', error }))
+      };
+    }
+    for (const row of rows) {
+      const doc = getDocById(db, row.doc_id);
+      if (doc && doc.layer === 'wiki') {
+        db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
+          .run(isoNow(), doc.id);
       }
-      for (const row of rows) {
-        const doc = getDocById(db, row.doc_id);
-        if (doc && doc.layer === 'wiki') {
+      db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
+    }
+    return {
+      ok: true,
+      processed: rows.length,
+      failed: 0,
+      skipped: rows.length,
+      support,
+      reason: 'embedding_disabled',
+      errors: []
+    };
+  }
+  const processed = [];
+  const failed = [];
+  for (const row of rows) {
+    try {
+      const doc = getDocById(db, row.doc_id);
+      if (!doc || doc.status !== 'active' || doc.layer !== 'wiki') {
+        await deleteWikiVectorDoc(dataRoot, row.doc_id, cfg);
+        if (doc) {
           db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
             .run(isoNow(), doc.id);
         }
         db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
+        processed.push(row.id);
+        continue;
       }
-      return {
-        ok: true,
-        processed: rows.length,
-        failed: 0,
-        skipped: rows.length,
-        support,
-        reason: 'embedding_disabled',
-        errors: []
-      };
-    }
-    const processed = [];
-    const failed = [];
-    for (const row of rows) {
-      try {
-        const doc = getDocById(db, row.doc_id);
-        if (!doc || doc.status !== 'active' || doc.layer !== 'wiki') {
-          await deleteWikiVectorDoc(dataRoot, row.doc_id, cfg);
-          if (doc) {
-            db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
-              .run(isoNow(), doc.id);
-          }
-          db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-          processed.push(row.id);
-          continue;
-        }
-        const vectorHash = wikiVectorHash(doc, cfg);
-        if (doc.vector_hash && doc.vector_hash === vectorHash && doc.vector_status === 'synced') {
-          db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-          processed.push(row.id);
-          continue;
-        }
-        const out = await upsertWikiVectorDoc(dataRoot, doc, cfg);
-        db.prepare(
-          "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = ? WHERE id = ?"
-        ).run(isoNow(), out.vector_hash || vectorHash, doc.id);
+      const vectorHash = wikiVectorHash(doc, cfg);
+      if (doc.vector_hash && doc.vector_hash === vectorHash && doc.vector_status === 'synced') {
         db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
         processed.push(row.id);
-      } catch (err) {
-        const message = err && err.message ? err.message : String(err || 'vector_sync_failed');
-        db.prepare(
-          `UPDATE vector_sync_queue
-           SET attempts = attempts + 1, last_error = ?, updated_at = ?
-           WHERE id = ?`
-        ).run(message.slice(0, 1000), isoNow(), row.id);
-        if (row.op !== 'delete') {
-          db.prepare("UPDATE wiki_docs SET vector_status = 'failed', updated_at = ? WHERE id = ?").run(isoNow(), row.doc_id);
-        }
-        failed.push({ id: row.id, error: message });
+        continue;
       }
+      const out = await upsertWikiVectorDoc(dataRoot, doc, cfg);
+      db.prepare(
+        "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = ? WHERE id = ?"
+      ).run(isoNow(), out.vector_hash || vectorHash, doc.id);
+      db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
+      processed.push(row.id);
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err || 'vector_sync_failed');
+      db.prepare(
+        `UPDATE vector_sync_queue
+         SET attempts = attempts + 1, last_error = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(message.slice(0, 1000), isoNow(), row.id);
+      if (row.op !== 'delete') {
+        db.prepare("UPDATE wiki_docs SET vector_status = 'failed', updated_at = ? WHERE id = ?").run(isoNow(), row.doc_id);
+      }
+      failed.push({ id: row.id, error: message });
     }
-    return {
-      ok: failed.length === 0,
-      processed: processed.length,
-      failed: failed.length,
-      support: getWikiVectorSupportStatus(cfg),
-      errors: failed
-    };
-  } finally {
-    db.close();
   }
+  return {
+    ok: failed.length === 0,
+    processed: processed.length,
+    failed: failed.length,
+    support: getWikiVectorSupportStatus(cfg),
+    errors: failed
+  };
 }
 
 async function rebuildVectorIndex(dataRoot, input: any = {}, config = {}) {

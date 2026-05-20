@@ -1,5 +1,4 @@
 const {
-  initWiki,
   searchWikiDocs,
   getWikiDoc
 } = require('../wikiStore');
@@ -175,7 +174,6 @@ function createAgenticToolRegistry(options: any = {}) {
     const ref = parseChunkRef(input);
     if (!isSafeWikiPath(ref.path)) throw new Error('invalid_wiki_path');
     if (!Number.isInteger(ref.chunkIndex) || ref.chunkIndex <= 0) throw new Error('invalid_chunk_index');
-    initWiki(dataRoot, { wiki: wikiConfig });
     const doc = getWikiDoc(dataRoot, ref.path, { wiki: wikiConfig });
     if (!doc) throw new Error(`wiki_doc_not_found:${ref.path}`);
     if (String(doc.layer || '') === 'raw') throw new Error('raw_doc_not_allowed');
@@ -201,7 +199,6 @@ function createAgenticToolRegistry(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.topK || input.limit, 8, 1, 20);
-        initWiki(dataRoot, { wiki: wikiConfig });
         const rows = await searchWikiDocs(dataRoot, {
           query,
           limit,
@@ -231,7 +228,6 @@ function createAgenticToolRegistry(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.limit, 8, 1, 20);
-        initWiki(dataRoot, { wiki: wikiConfig });
         const rows = await searchWikiDocs(dataRoot, {
           query,
           limit,
@@ -261,7 +257,6 @@ function createAgenticToolRegistry(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.limit, 8, 1, 20);
-        initWiki(dataRoot, { wiki: wikiConfig });
         const rows = await searchWikiDocs(dataRoot, {
           query,
           limit,
@@ -291,7 +286,6 @@ function createAgenticToolRegistry(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.limit, 8, 1, 30);
-        initWiki(dataRoot, { wiki: wikiConfig });
         const rows = await searchWikiDocs(dataRoot, {
           query,
           limit: Math.min(40, Math.max(limit * 3, 12)),
@@ -383,7 +377,6 @@ function createAgenticToolRegistry(options: any = {}) {
         const query = String(input.query || '').trim().slice(0, 4000);
         if (!query) throw new Error('query_required');
         const limit = clampInt(input.limit, 5, 1, 20);
-        initWiki(dataRoot, { wiki: wikiConfig });
         const rows = await searchWikiDocs(dataRoot, {
           query,
           limit: Math.min(100, Math.max(limit * 5, 20)),
@@ -416,7 +409,6 @@ function createAgenticToolRegistry(options: any = {}) {
         assertNotAborted(ctx.signal);
         const path = String(input.path || '').trim().replaceAll('\\', '/');
         if (!isSafeWikiPath(path)) throw new Error('invalid_wiki_path');
-        initWiki(dataRoot, { wiki: wikiConfig });
         const doc = getWikiDoc(dataRoot, path, { wiki: wikiConfig });
         if (!doc) throw new Error(`wiki_doc_not_found:${path}`);
         if (String(doc.layer || '') === 'raw') throw new Error('raw_doc_not_allowed');

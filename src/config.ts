@@ -39,6 +39,14 @@ function defaultConfig() {
     },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
+      databaseMode: 'memory',
+      databaseFlushOnClose: true,
+      databaseRevisionKeepLatestPerDoc: 10,
+      databaseEventRetentionDays: 30,
+      databaseEventKeepMin: 1000,
+      databaseHistoryRetentionDays: 180,
+      databaseHistoryKeepThreads: 500,
+      databaseHistoryMessagesPerThread: 500,
       maxRawSourceChars: 40000,
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
@@ -191,6 +199,18 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.agenticAnalysisParallelReads, 'rag.agenticAnalysisParallelReads');
   assertNonNegativeInteger(config.rag.agenticAnalysisMaxFollowups, 'rag.agenticAnalysisMaxFollowups');
   assertPositiveNumber(config.rag.agenticAnalysisSchemaVersion, 'rag.agenticAnalysisSchemaVersion');
+  if (!new Set(['file', 'memory']).has(String(config.wiki.databaseMode || 'file'))) {
+    throw new Error('invalid_config: wiki.databaseMode must be file|memory');
+  }
+  if (typeof config.wiki.databaseFlushOnClose !== 'boolean') {
+    throw new Error('invalid_config: wiki.databaseFlushOnClose must be boolean');
+  }
+  assertPositiveInteger(config.wiki.databaseRevisionKeepLatestPerDoc, 'wiki.databaseRevisionKeepLatestPerDoc');
+  assertPositiveInteger(config.wiki.databaseEventRetentionDays, 'wiki.databaseEventRetentionDays');
+  assertNonNegativeInteger(config.wiki.databaseEventKeepMin, 'wiki.databaseEventKeepMin');
+  assertPositiveInteger(config.wiki.databaseHistoryRetentionDays, 'wiki.databaseHistoryRetentionDays');
+  assertNonNegativeInteger(config.wiki.databaseHistoryKeepThreads, 'wiki.databaseHistoryKeepThreads');
+  assertPositiveInteger(config.wiki.databaseHistoryMessagesPerThread, 'wiki.databaseHistoryMessagesPerThread');
   assertPositiveNumber(config.wiki.maxRawSourceChars, 'wiki.maxRawSourceChars');
   assertPositiveNumber(config.wiki.maxWikiPageChars, 'wiki.maxWikiPageChars');
   assertPositiveNumber(config.wiki.queryMaxPages, 'wiki.queryMaxPages');

@@ -1,6 +1,5 @@
 # Local RAG Electron 사용 매뉴얼
 
-이 문서는 Local RAG Electron `0.5.5`를 설치하고, 자료를 넣고, Wiki RAG로 질문하고, KB 문서를 생성하고, Admin에서 운영 상태를 확인하는 절차를 설명합니다.
 
 - 문서 기준일: `2026-05-17`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
@@ -56,7 +55,6 @@ npm run start
 
 ## 2. 첫 실행 설정
 
-첫 실행 후에는 Admin에서 upstream 모델 서버를 연결하는 것이 좋습니다. upstream이 없어도 일부 화면은 열리지만, 실제 LLM 응답, materialize, KB 생성, analysis 품질은 upstream 모델이 있어야 자연스럽게 동작합니다.
 
 ### 2.1 Admin으로 이동
 
@@ -170,19 +168,17 @@ Citation audit는 다음을 요약합니다.
 
 ### History와 thread
 
-대화는 `data/chat-history.json`에 thread 단위로 저장됩니다.
+대화는 `data/llm_wiki.sqlite`의 SQLite 테이블에 thread 단위로 저장됩니다. 기본 실행 모드는 SQLite 파일을 시작 시 메모리 DB로 올리고, 종료 또는 수동 flush/maintenance 시 디스크에 반영합니다.
 
 - 최근 thread 목록이 Workspace sidebar에 표시됩니다.
 - 마지막 active thread ID는 history store와 `localStorage`에 best-effort로 저장됩니다.
 - Admin의 History section에서 저장된 message와 metadata를 확인할 수 있습니다.
+- DB maintenance는 오래된 `wiki_revisions`, `wiki_events`, history thread/message를 정책에 따라 정리한 뒤 compact 저장할 수 있습니다.
 
-## 3.2 KB 생성 모드
 
-KB 생성은 여러 source를 읽어 하나의 Markdown 답변 문서를 만드는 기능입니다. 일반 채팅보다 더 긴 결과와 근거 표를 만들 때 사용합니다.
 
 ### 실행 절차
 
-1. Workspace에서 `KB 생성` 모드를 선택합니다.
 2. `자료 레이어`를 고릅니다.
 3. 실행 범위를 선택합니다.
 4. source picker에서 문서를 선택합니다.
@@ -220,10 +216,8 @@ UI에서는 기본적으로 `auto`를 사용합니다. 내부적으로 outline�
 
 ### 출력 파일
 
-KB 생성 job 산출물은 아래 위치에 저장됩니다.
 
 ```text
-data/bulk_query/<jobId>/
 ```
 
 주요 파일:
@@ -236,7 +230,7 @@ data/bulk_query/<jobId>/
 
 `saveMode`가 `derived_doc`이면 결과는 `wiki/queries/<slug>.md` 형태의 Wiki page로도 저장됩니다.
 
-## 3.3 Knowledge
+## 3.2 Knowledge
 
 Knowledge는 raw source와 Wiki page를 관리하는 화면입니다.
 
@@ -312,7 +306,7 @@ Conflict policy:
 
 Import job은 worker thread에서 실행되고 job monitor에 표시됩니다. 완료 후 Wiki index와 vector sync queue가 갱신됩니다.
 
-## 3.4 Admin
+## 3.3 Admin
 
 ### 연결 설정
 
@@ -452,7 +446,6 @@ Diagnostics에서 확인할 수 있는 항목:
 - vector support status
 - log file path
 
-Job queue는 메모리 기반입니다. 앱을 재시작하면 job list는 초기화될 수 있지만, analysis와 bulk query의 파일 산출물은 data 폴더에 남습니다.
 
 ## 4. 검색 동작 상세
 
@@ -638,7 +631,7 @@ Portable 실행:
 | --- | --- |
 | 설정 | `data/app-config.json` |
 | Wiki DB | `data/llm_wiki.sqlite` |
-| 채팅 history | `data/chat-history.json` |
+| 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic history | `data/agentic-history.json` |
 | Provider key | `data/secrets/provider_key.bin` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
@@ -649,7 +642,6 @@ Portable 실행:
 | LanceDB | `data/lancedb/wiki_vectors/` |
 | Transformers cache | `data/models/transformers/` |
 | Analysis | `data/analysis/<jobId>/` |
-| Bulk query | `data/bulk_query/<jobId>/` |
 
 ## 7. 빌드와 패키징
 
@@ -741,7 +733,6 @@ UI:
 ```bash
 npm run smoke:workspace-ui
 npm run smoke:workspace-mode-switch
-npm run smoke:workspace-bulk-mode
 npm run smoke:knowledge-wiki-ui
 npm run smoke:admin-ui
 npm run smoke:admin-diagnostics-ui
@@ -753,7 +744,6 @@ npm run smoke:admin-diagnostics-ui
 npm run smoke:wiki-reranker-real
 npm run smoke:rag-chat-40-docs:real
 npm run smoke:rag-chat-40-docs:real-natural
-npm run smoke:bulk-query-40-doc-llm
 ```
 
 ## 9. 문제 해결
@@ -847,7 +837,6 @@ npm run smoke:wiki-reranker-real
 
 ### job이 사라졌습니다
 
-Job manager는 메모리 기반입니다. 앱 재시작 후 job list는 초기화될 수 있습니다. 다만 analysis와 bulk query의 파일 결과는 `data/analysis/<jobId>/`, `data/bulk_query/<jobId>/` 아래에 남습니다.
 
 ## 10. 운영 팁
 
@@ -855,6 +844,5 @@ Job manager는 메모리 기반입니다. 앱 재시작 후 job list는 초기�
 - 검색 recall이 부족할 때 semantic vector를 켭니다.
 - 검색 순서가 어색할 때 local rerank를 켭니다.
 - raw source는 바로 답변에 쓰지 말고 Wiki page로 정리합니다.
-- 긴 답변이 필요하면 일반 채팅보다 KB 생성 모드를 사용합니다.
 - UI 변경 후에는 관련 Playwright/CDP smoke를 우선 실행합니다.
 - 보안 기본값인 Electron sandbox와 context isolation은 약화하지 않습니다.

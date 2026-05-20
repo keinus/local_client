@@ -66,6 +66,13 @@ function main() {
   assert(appText.includes('LLM 응답'), 'Admin history should label assistant answers');
   assert(appText.includes('${adminHistoryReviewHtml()}'), 'Admin view should include history review markup');
 
+  assert(appText.includes('function wikiStatCount('), 'Admin/workspace renderers must define wikiStatCount before using wiki stats');
+  assert(appText.includes('const WIKI_TAB_DEFS'), 'Knowledge renderer must define WIKI_TAB_DEFS before rendering wiki tabs');
+  assert(appText.includes('const WIKI_TABS'), 'Knowledge renderer must define WIKI_TABS before validating selected wiki tab');
+  assert(appText.includes('const WIKI_DEFAULT_CATEGORIES'), 'Knowledge renderer must define default wiki categories');
+  assert(appText.includes('function wikiDocs('), 'Knowledge renderer must define wikiDocs helper before filtering documents');
+  assert(appText.includes('function wikiFolders('), 'Knowledge renderer must define wikiFolders helper before building folder trees');
+
   console.log(JSON.stringify({ ok: true }));
 }
 

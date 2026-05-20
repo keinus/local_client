@@ -1,0 +1,57 @@
+/* eslint-disable no-console */
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.resolve(__dirname, '..', '..');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+function read(relativePath) {
+  return fs.readFileSync(path.join(root, relativePath), 'utf8');
+}
+
+function countMatches(text, pattern) {
+  return (text.match(pattern) || []).length;
+}
+
+function assertNoRuntimeCall(relativePath, callName, allowed = []) {
+  const text = read(relativePath);
+  const lines = text.split(/\r?\n/);
+  const bad = [];
+  lines.forEach((line, index) => {
+    if (!line.includes(`${callName}(`)) return;
+    if (allowed.some((snippet) => line.includes(snippet))) return;
+    bad.push(`${relativePath}:${index + 1}:${line.trim()}`);
+  });
+  assert(bad.length === 0, `${callName} should not run outside app lifecycle:\n${bad.join('\n')}`);
+}
+
+function main() {
+  const mainText = read('main.ts');
+  assert(countMatches(mainText, /\binitializeAppDb\(/g) === 1, 'main should initialize sqlite once');
+  assert(countMatches(mainText, /\binitWiki\(/g) === 1, 'main should initialize wiki once');
+  assert(countMatches(mainText, /\bcloseAllAppDbs\(/g) === 1, 'main should close/flush sqlite once');
+  assert(mainText.indexOf('initializeAppDb(') < mainText.indexOf('initWiki('), 'wiki init should run after sqlite init');
+
+  for (const file of [
+    'src/ipc.ts',
+    'src/providerServer.ts',
+    'src/agentic/toolRegistry.ts',
+    'src/workers/ragWorker.ts'
+  ]) {
+    assertNoRuntimeCall(file, 'flushAppDb');
+    assertNoRuntimeCall(file, 'closeAppDb');
+    assertNoRuntimeCall(file, 'initWiki');
+  }
+
+  console.log(JSON.stringify({ ok: true }));
+}
+
+try {
+  main();
+} catch (err) {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+}

@@ -1,172 +1,223 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { appDbPath, getAppDb, registerAppDbInitializer } = require('./sqliteDb');
 
 function nowMs() {
   return Date.now();
 }
 
-function historyPath(dataRoot) {
+function legacyHistoryPath(dataRoot) {
   return path.join(dataRoot, 'chat-history.json');
 }
 
-function createHistoryStore(dataRoot) {
-  const filePath = historyPath(dataRoot);
+function normalizedThreadId(threadId) {
+  return String(threadId || 'default').trim() || 'default';
+}
 
-  function normalizeState(raw) {
-    const parsed = raw && typeof raw === 'object' ? raw : {};
-    const threads = parsed.threads && typeof parsed.threads === 'object' && !Array.isArray(parsed.threads) ? parsed.threads : {};
-    const ui = parsed.ui && typeof parsed.ui === 'object' && !Array.isArray(parsed.ui) ? parsed.ui : {};
-    return {
-      threads,
-      messages: Array.isArray(parsed.messages) ? parsed.messages : [],
-      ui
-    };
-  }
+function normalizedMetadata(metadata) {
+  return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+}
 
-  function readState() {
-    if (!fs.existsSync(filePath)) {
-      return normalizeState(null);
-    }
-    try {
-      return normalizeState(JSON.parse(fs.readFileSync(filePath, 'utf8')));
-    } catch {
-      return normalizeState(null);
-    }
-  }
+function messageClientRequestId(metadata) {
+  const row = normalizedMetadata(metadata);
+  return String(row.client_request_id || row.clientRequestId || '').trim();
+}
 
-  function writeState(state) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-    fs.renameSync(tmp, filePath);
+function metadataJson(metadata) {
+  try {
+    return JSON.stringify(normalizedMetadata(metadata));
+  } catch {
+    return '{}';
   }
+}
 
-  function applyThreadMetadata(row, model, ragEnabled, kbId = '') {
-    if (model) row.model_id = model;
-    if (ragEnabled != null) row.rag_enabled = Boolean(ragEnabled);
-    if (kbId) row.kb_id = kbId;
-    return row;
+function parseMetadataJson(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  try {
+    const parsed = JSON.parse(String(value || '{}'));
+    return normalizedMetadata(parsed);
+  } catch {
+    return {};
   }
+}
 
-  function ensureThread(state, threadId, model, ragEnabled, kbId = '') {
-    if (state.threads[threadId]) {
-      return applyThreadMetadata(state.threads[threadId], model, ragEnabled, kbId);
-    }
-    const row = {
-      thread_id: threadId,
-      title: '',
-      model_id: model,
-      kb_id: kbId,
-      rag_enabled: Boolean(ragEnabled),
-      created_at: nowMs(),
-      updated_at: nowMs()
-    };
-    state.threads[threadId] = applyThreadMetadata(row, model, ragEnabled, kbId);
-    return row;
-  }
+function rowToThread(row) {
+  return {
+    ...row,
+    rag_enabled: Boolean(row?.rag_enabled)
+  };
+}
 
-  function visibleThreadIds(state) {
-    const ids = new Set();
-    for (const msg of Array.isArray(state.messages) ? state.messages : []) {
-      const role = String(msg?.role || '');
-      if ((role === 'user' || role === 'assistant') && String(msg?.content || '').trim()) {
-        ids.add(String(msg.thread_id || 'default'));
-      }
-    }
-    return ids;
-  }
+function rowToMessage(row) {
+  return {
+    ...row,
+    metadata_json: parseMetadataJson(row?.metadata_json)
+  };
+}
 
-  function visibleMessageIndexes(state) {
-    const rows = Array.isArray(state.messages) ? state.messages : [];
-    const indexes = new Set();
-    rows.forEach((msg, index) => {
-      const role = String(msg?.role || '');
-      if ((role === 'user' || role === 'assistant') && String(msg?.content || '').trim()) {
-        indexes.add(index);
-      }
-    });
-    return indexes;
-  }
+function initHistorySchema(db) {
+  db.exec(`
+CREATE TABLE IF NOT EXISTS history_threads (
+  thread_id TEXT PRIMARY KEY,
+  title TEXT NOT NULL DEFAULT '',
+  model_id TEXT NOT NULL DEFAULT '',
+  kb_id TEXT NOT NULL DEFAULT '',
+  rag_enabled INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS history_messages (
+  message_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  content TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  metadata_json TEXT NOT NULL DEFAULT '{}',
+  client_request_id TEXT NOT NULL DEFAULT '',
+  FOREIGN KEY(thread_id) REFERENCES history_threads(thread_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS history_ui (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_history_messages_thread_created
+  ON history_messages(thread_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_history_messages_created
+  ON history_messages(created_at);
+CREATE INDEX IF NOT EXISTS idx_history_threads_updated
+  ON history_threads(updated_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_history_messages_client_request
+  ON history_messages(thread_id, role, client_request_id)
+  WHERE client_request_id <> '';
+`);
+}
 
-  function messageClientRequestId(metadata) {
-    if (!metadata || typeof metadata !== 'object') return '';
-    return String(metadata.client_request_id || metadata.clientRequestId || '').trim();
-  }
+registerAppDbInitializer('history', initHistorySchema);
 
-  function normalizedMetadata(metadata) {
-    return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
-  }
+function applyThreadMetadata(db, threadId, model, ragEnabled, kbId = '') {
+  const patch: any = {};
+  if (model) patch.model_id = String(model);
+  if (ragEnabled != null) patch.rag_enabled = Boolean(ragEnabled) ? 1 : 0;
+  if (kbId) patch.kb_id = String(kbId);
+  const keys = Object.keys(patch);
+  if (!keys.length) return;
+  const setSql = keys.map((key) => `${key} = @${key}`).join(', ');
+  db.prepare(`UPDATE history_threads SET ${setSql} WHERE thread_id = @thread_id`).run({
+    ...patch,
+    thread_id: threadId
+  });
+}
 
-  function findExistingMessageIndex(state, { threadId, role, metadata }) {
-    const clientRequestId = messageClientRequestId(metadata);
-    if (!clientRequestId) return -1;
-    return (Array.isArray(state.messages) ? state.messages : []).findIndex((msg) => {
-      const msgMetadata = normalizedMetadata(msg?.metadata_json);
-      return (
-        String(msg?.thread_id || 'default') === String(threadId || 'default') &&
-        String(msg?.role || '') === String(role || '') &&
-        messageClientRequestId(msgMetadata) === clientRequestId
-      );
-    });
+function ensureThread(db, threadId, model, ragEnabled, kbId = '') {
+  const id = normalizedThreadId(threadId);
+  const existing = db.prepare('SELECT * FROM history_threads WHERE thread_id = ?').get(id);
+  if (existing) {
+    applyThreadMetadata(db, id, model, ragEnabled, kbId);
+    return rowToThread({ ...existing, model_id: model || existing.model_id, kb_id: kbId || existing.kb_id });
   }
+  const timestamp = nowMs();
+  const row = {
+    thread_id: id,
+    title: '',
+    model_id: String(model || 'local-mvp-model'),
+    kb_id: String(kbId || ''),
+    rag_enabled: Boolean(ragEnabled) ? 1 : 0,
+    created_at: timestamp,
+    updated_at: timestamp
+  };
+  db.prepare(
+    `INSERT INTO history_threads(thread_id, title, model_id, kb_id, rag_enabled, created_at, updated_at)
+     VALUES (@thread_id, @title, @model_id, @kb_id, @rag_enabled, @created_at, @updated_at)`
+  ).run(row);
+  return rowToThread(row);
+}
 
-  function normalizeMessageRow({ threadId, role, content, metadata }, createdAt = nowMs()) {
-    return {
-      message_id: crypto.randomUUID(),
-      thread_id: threadId || 'default',
-      role,
-      content,
-      created_at: createdAt,
-      metadata_json: metadata || {}
-    };
-  }
+function touchThread(db, threadId, updatedAt = nowMs()) {
+  db.prepare('UPDATE history_threads SET updated_at = ? WHERE thread_id = ?').run(updatedAt, threadId);
+}
+
+function findExistingMessage(db, { threadId, role, metadata }) {
+  const clientRequestId = messageClientRequestId(metadata);
+  if (!clientRequestId) return null;
+  return db.prepare(
+    `SELECT *
+     FROM history_messages
+     WHERE thread_id = ? AND role = ? AND client_request_id = ?
+     LIMIT 1`
+  ).get(threadId, String(role || ''), clientRequestId);
+}
+
+function insertMessage(db, { threadId, role, content, metadata }, createdAt = nowMs()) {
+  const row = {
+    message_id: crypto.randomUUID(),
+    thread_id: normalizedThreadId(threadId),
+    role: String(role || ''),
+    content: String(content || ''),
+    created_at: createdAt,
+    metadata_json: metadataJson(metadata),
+    client_request_id: messageClientRequestId(metadata)
+  };
+  db.prepare(
+    `INSERT INTO history_messages(message_id, thread_id, role, content, created_at, metadata_json, client_request_id)
+     VALUES (@message_id, @thread_id, @role, @content, @created_at, @metadata_json, @client_request_id)`
+  ).run(row);
+  return row;
+}
+
+function deleteLegacyHistoryFile(dataRoot) {
+  fs.rmSync(legacyHistoryPath(dataRoot), { force: true });
+}
+
+function createHistoryStore(dataRoot, config: any = {}) {
+  deleteLegacyHistoryFile(dataRoot);
+  const db = getAppDb(dataRoot, config);
 
   function appendMessage({ threadId, role, content, model, ragEnabled, kbId, metadata }) {
-    const normalizedThreadId = threadId || 'default';
-    const state = readState();
-    const thread = ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
-    thread.updated_at = nowMs();
-
+    const id = normalizedThreadId(threadId);
     const nextMetadata = normalizedMetadata(metadata);
-    const existingIndex = findExistingMessageIndex(state, {
-      threadId: normalizedThreadId,
+    ensureThread(db, id, model || 'local-mvp-model', ragEnabled, kbId);
+    touchThread(db, id);
+
+    const existing = findExistingMessage(db, {
+      threadId: id,
       role,
       metadata: nextMetadata
     });
-    if (existingIndex >= 0) {
-      const existing = state.messages[existingIndex] || {};
-      state.messages[existingIndex] = {
-        ...existing,
-        content,
-        metadata_json: {
-          ...normalizedMetadata(existing.metadata_json),
+    if (existing) {
+      db.prepare(
+        `UPDATE history_messages
+         SET content = @content,
+             metadata_json = @metadata_json
+         WHERE message_id = @message_id`
+      ).run({
+        message_id: existing.message_id,
+        content: String(content || ''),
+        metadata_json: metadataJson({
+          ...parseMetadataJson(existing.metadata_json),
           ...nextMetadata
-        }
-      };
-      writeState(state);
+        })
+      });
       return false;
     }
 
-    state.messages.push(normalizeMessageRow({
-      threadId: normalizedThreadId,
+    insertMessage(db, {
+      threadId: id,
       role,
       content,
       metadata: nextMetadata
-    }));
-
-    writeState(state);
+    });
     return true;
   }
 
   function appendTurn({ threadId, userContent, assistantContent, model, ragEnabled, kbId, metadata, userMetadata, assistantMetadata }) {
-    const normalizedThreadId = String(threadId || 'default').trim() || 'default';
+    const id = normalizedThreadId(threadId);
     const userText = String(userContent || '').trim();
     const assistantText = String(assistantContent || '').trim();
     if (!userText || !assistantText) return false;
     if (messageClientRequestId(metadata)) {
       appendMessage({
-        threadId: normalizedThreadId,
+        threadId: id,
         role: 'user',
         content: userText,
         model,
@@ -178,7 +229,7 @@ function createHistoryStore(dataRoot) {
         }
       });
       appendMessage({
-        threadId: normalizedThreadId,
+        threadId: id,
         role: 'assistant',
         content: assistantText,
         model,
@@ -192,83 +243,91 @@ function createHistoryStore(dataRoot) {
       return true;
     }
 
-    const state = readState();
     const timestamp = nowMs();
-    const thread = ensureThread(state, normalizedThreadId, model || 'local-mvp-model', ragEnabled, kbId);
-    thread.updated_at = timestamp;
-
-    state.messages.push(
-      normalizeMessageRow({
-        threadId: normalizedThreadId,
+    const tx = db.transaction(() => {
+      ensureThread(db, id, model || 'local-mvp-model', ragEnabled, kbId);
+      touchThread(db, id, timestamp);
+      insertMessage(db, {
+        threadId: id,
         role: 'user',
         content: userText,
         metadata: userMetadata || metadata || {}
-      }, timestamp),
-      normalizeMessageRow({
-        threadId: normalizedThreadId,
+      }, timestamp);
+      insertMessage(db, {
+        threadId: id,
         role: 'assistant',
         content: assistantText,
         metadata: assistantMetadata || metadata || {}
-      }, timestamp + 1)
-    );
-
-    writeState(state);
+      }, timestamp + 1);
+    });
+    tx();
     return true;
   }
 
   function setActiveThread({ threadId, model, ragEnabled, kbId }) {
-    const normalizedThreadId = String(threadId || 'default').trim() || 'default';
-    const state = readState();
-    if (state.threads[normalizedThreadId]) {
-      applyThreadMetadata(state.threads[normalizedThreadId], model || 'local-mvp-model', ragEnabled, kbId);
+    const id = normalizedThreadId(threadId);
+    const existing = db.prepare('SELECT thread_id FROM history_threads WHERE thread_id = ?').get(id);
+    if (existing) {
+      applyThreadMetadata(db, id, model || 'local-mvp-model', ragEnabled, kbId);
     }
-    state.ui.last_active_thread_id = normalizedThreadId;
-    writeState(state);
-    return normalizedThreadId;
+    db.prepare(
+      `INSERT INTO history_ui(key, value)
+       VALUES ('last_active_thread_id', ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+    ).run(id);
+    return id;
   }
 
   function listRecentMessages(threadId, limit = 50) {
-    const state = readState();
-    const shownThreadIds = visibleThreadIds(state);
-    const visibleIndexes = visibleMessageIndexes(state);
-    return state.messages
-      .map((msg, index) => ({ msg, index }))
-      .filter(({ msg, index }) => {
-        const msgThreadId = String(msg?.thread_id || 'default');
-        if (!visibleIndexes.has(index)) return false;
-        if (!shownThreadIds.has(msgThreadId)) return false;
-        return threadId ? msgThreadId === threadId : true;
-      })
-      .map(({ msg }) => msg)
-      .sort((a, b) => b.created_at - a.created_at)
-      .slice(0, limit)
-      .map((msg) => ({
-        ...msg,
-        metadata_json:
-          msg && typeof msg.metadata_json === 'object' && msg.metadata_json != null ? msg.metadata_json : {}
-      }));
+    const id = String(threadId || '').trim();
+    const maxRows = Math.max(1, Math.min(500, Number(limit || 50)));
+    const rows = id
+      ? db.prepare(
+        `SELECT *
+         FROM history_messages
+         WHERE thread_id = ?
+           AND role IN ('user', 'assistant')
+           AND trim(content) <> ''
+         ORDER BY created_at DESC
+         LIMIT ?`
+      ).all(id, maxRows)
+      : db.prepare(
+        `SELECT *
+         FROM history_messages
+         WHERE role IN ('user', 'assistant')
+           AND trim(content) <> ''
+         ORDER BY created_at DESC
+         LIMIT ?`
+      ).all(maxRows);
+    return rows.map(rowToMessage);
   }
 
   function listThreads() {
-    const state = readState();
-    const shownThreadIds = visibleThreadIds(state);
-    return (Object.values(state.threads) as any[])
-      .filter((row) => shownThreadIds.has(String(row?.thread_id || 'default')))
-      .sort((a, b) => Number(b?.updated_at || 0) - Number(a?.updated_at || 0))
-      .map((row) => ({ ...row }));
+    return db.prepare(
+      `SELECT *
+       FROM history_threads ht
+       WHERE EXISTS (
+         SELECT 1
+         FROM history_messages hm
+         WHERE hm.thread_id = ht.thread_id
+           AND hm.role IN ('user', 'assistant')
+           AND trim(hm.content) <> ''
+       )
+       ORDER BY updated_at DESC`
+    ).all().map(rowToThread);
   }
 
   function getLastActiveThreadId() {
-    const state = readState();
-    return String(state.ui?.last_active_thread_id || '').trim();
+    const row = db.prepare("SELECT value FROM history_ui WHERE key = 'last_active_thread_id'").get();
+    return String(row?.value || '').trim();
   }
 
   function getStorePath() {
-    return filePath;
+    return appDbPath(dataRoot, config);
   }
 
   function getStoreMode() {
-    return 'json';
+    return 'sqlite';
   }
 
   return {
@@ -284,5 +343,6 @@ function createHistoryStore(dataRoot) {
 }
 
 module.exports = {
-  createHistoryStore
+  createHistoryStore,
+  initHistorySchema
 };

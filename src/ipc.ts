@@ -10,20 +10,15 @@ const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
+const { buildRagResult } = require('./workers/ragWorker');
 const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
 const { applyStoredAnalysisWriteback } = require('./analysisWriter');
-const {
-  readResult: readBulkQueryResult,
-  readTrace: readBulkQueryTrace,
-  listResults: listBulkQueryResults
-} = require('./bulkQueryStore');
-const { saveStoredBulkQueryResult } = require('./bulkQueryWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, saveChatAttachment } = require('./attachmentStore');
+const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
 const {
-  initWiki,
   createWikiDoc,
   updateWikiDoc,
   moveWikiDoc,
@@ -43,6 +38,7 @@ const {
   queryWiki,
   relatedWikiDocs,
   exportMarkdown,
+  importMarkdownFolder,
   retryVectorSyncQueue,
   rebuildVectorIndex,
   wikiStats
@@ -57,6 +53,22 @@ function asObject(input): any {
 
 function hasPayloadKey(input, key) {
   return Object.prototype.hasOwnProperty.call(asObject(input), key);
+}
+
+function fileModeConfig(config) {
+  const cfg = asObject(config);
+  return {
+    ...cfg,
+    wiki: {
+      ...asObject(cfg.wiki),
+      databaseMode: 'file'
+    }
+  };
+}
+
+function isMemoryWikiConfig(wikiConfig: any = {}) {
+  const mode = String(wikiConfig?.databaseMode || wikiConfig?.sqliteMode || wikiConfig?.mode || 'file').trim().toLowerCase();
+  return mode === 'memory' || mode === 'in_memory';
 }
 
 function asString(input, key, defaultValue = '', maxLen = 4096) {
@@ -199,10 +211,6 @@ function startAnalysisWorker(jobData, onMessage, onError, onExit) {
   return startWorker('analysisWorker.js', jobData, onMessage, onError, onExit);
 }
 
-function startBulkQueryWorker(jobData, onMessage, onError, onExit) {
-  return startWorker('bulkQueryWorker.js', jobData, onMessage, onError, onExit);
-}
-
 function startWikiImportWorker(jobData, onMessage, onError, onExit) {
   return startWorker('wikiImportWorker.js', jobData, onMessage, onError, onExit);
 }
@@ -215,7 +223,7 @@ function startRagWorker(workerData, onMessage, onError, onExit) {
   return worker;
 }
 
-function addPrepareRagTimings(result, startedAt) {
+function addPrepareRagTimings(result, startedAt, mode = 'worker') {
   if (result?.ragTrace && typeof result.ragTrace === 'object') {
     const totalMs = Date.now() - startedAt;
     const timings = result.ragTrace.timings && typeof result.ragTrace.timings === 'object'
@@ -225,6 +233,7 @@ function addPrepareRagTimings(result, startedAt) {
       ...result.ragTrace,
       timings: {
         ...timings,
+        provider_worker_mode: mode,
         provider_worker_total_ms: totalMs,
         provider_worker_overhead_ms: Math.max(0, totalMs - Number(timings.total_ms || 0))
       }
@@ -234,6 +243,15 @@ function addPrepareRagTimings(result, startedAt) {
 }
 
 function runRagWorkerForPrepare(workerData, signal) {
+  if (isMemoryWikiConfig(workerData?.wikiConfig)) {
+    return (async () => {
+      if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
+      const startedAt = Date.now();
+      const result = await buildRagResult(workerData);
+      if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
+      return addPrepareRagTimings(result, startedAt, 'inline_memory');
+    })();
+  }
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     let settled = false;
@@ -561,6 +579,36 @@ function registerIpc({
       id: normalizePromptId(id),
       content: loadPrompt(id)
     };
+  });
+
+  ipcMain.handle('database:meta', async () => {
+    return estimateAppDbMemory(dataRoot, getAppliedConfig());
+  });
+
+  ipcMain.handle('database:flush', async (_event, payload) => {
+    const p = asObject(payload);
+    return {
+      ok: true,
+      skipped: 'app_lifecycle_only',
+      forceRequested: Boolean(p.force),
+      estimate: estimateAppDbMemory(dataRoot, getAppliedConfig())
+    };
+  });
+
+  ipcMain.handle('database:maintenance', async (_event, payload) => {
+    const p = asObject(payload);
+    const out = runAppDbMaintenance(dataRoot, getAppliedConfig(), {
+      revisionKeepLatestPerDoc: Number(p.revisionKeepLatestPerDoc || 0) || undefined,
+      eventRetentionDays: Number(p.eventRetentionDays || 0) || undefined,
+      eventKeepMin: Number.isFinite(Number(p.eventKeepMin)) ? Number(p.eventKeepMin) : undefined,
+      historyRetentionDays: Number(p.historyRetentionDays || 0) || undefined,
+      historyKeepThreads: Number.isFinite(Number(p.historyKeepThreads)) ? Number(p.historyKeepThreads) : undefined,
+      historyMessagesPerThread: Number(p.historyMessagesPerThread || 0) || undefined,
+      vacuum: p.vacuum !== false,
+      optimizeFts: p.optimizeFts !== false
+    });
+    const flushed = { ok: true, skipped: 'app_lifecycle_only', bytes: 0 };
+    return { ...out, flushed };
   });
 
   ipcMain.handle('app:select-directory', async (event, payload) => {
@@ -971,7 +1019,7 @@ function registerIpc({
   });
 
   function ensureWikiInitialized() {
-    return initWiki(dataRoot, getAppliedConfig());
+    return { ok: true, initialized: true, lifecycle: 'app_startup' };
   }
 
   ipcMain.handle('wiki:init', async () => {
@@ -1332,84 +1380,6 @@ function registerIpc({
     });
   });
 
-  ipcMain.handle('job:start-bulk-query', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const sourceLayer = asString(p, 'sourceLayer', 'raw', 64).trim() || 'raw';
-    const query = asString(p, 'query', '', 16000).trim();
-    const scope = asString(p, 'scope', 'selected_sources', 64).trim() || 'selected_sources';
-    const sourceUris = asStringArray(p, 'sourceUris', 1000, 4096) || [];
-    const outputFormat = 'markdown';
-    const scanUnit = asString(p, 'scanUnit', 'auto', 64).trim() || 'auto';
-    const saveMode = asString(p, 'saveMode', 'derived_doc', 64).trim() || 'derived_doc';
-    const rawThreshold = p.threshold;
-    const threshold =
-      rawThreshold == null || rawThreshold === '' ? undefined : Math.max(0, Math.min(1, Number(rawThreshold) || 0));
-
-    if (!query) throw new Error('query_required');
-    if (!new Set(['raw', 'wiki', 'all']).has(sourceLayer)) throw new Error('invalid_payload:sourceLayer');
-    if (!new Set(['selected_sources', 'all_sources']).has(scope)) throw new Error('invalid_payload:scope');
-    if (scope === 'selected_sources' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
-    if (!new Set(['auto', 'section', 'article', 'heading', 'chunk']).has(scanUnit)) {
-      throw new Error('invalid_payload:scanUnit');
-    }
-    if (!new Set(['preview_only', 'derived_doc']).has(saveMode)) {
-      throw new Error('invalid_payload:saveMode');
-    }
-
-    return startManagedWorkerJob({
-      kind: 'bulk_query',
-      payload: {
-        kbId,
-        sourceLayer,
-        scope,
-        sourceUris: sourceUris.length,
-        outputFormat,
-        scanUnit,
-        saveMode,
-        query: query.slice(0, 160)
-      },
-      initialStatus: 'running',
-      initialExtras: {
-        phase: 'planning',
-        progress: { current: 0, total: 0, unit: 'sources' },
-        stats: { source_count: 0, unit_count: 0, read_units: 0, evidence_count: 0, accepted_rows: 0 }
-      },
-      startWorker: startBulkQueryWorker,
-      workerData: (jobId) => ({
-        dataRoot,
-        kbId,
-        sourceLayer,
-        query,
-        scope,
-        sourceUris,
-        outputFormat,
-        scanUnit,
-        saveMode,
-        threshold,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig(),
-        jobId
-      }),
-      errorCode: 'bulk_query_worker_failed',
-      workerErrorFallback: 'bulk_query_worker_error',
-      exitFallback: 'bulk_query_worker_exited_without_result',
-      onStatus: applyDetailedWorkerStatus,
-      onTrace: applyWorkerTrace,
-      completedExtras: (result) => ({
-        phase: 'completed',
-        progress: {
-          current: Number(result?.stats?.read_units || 0),
-          total: Number(result?.stats?.unit_count || 0),
-          unit: 'units'
-        },
-        stats: result?.stats || null
-      }),
-      canceledExtras: { phase: 'canceled' },
-      failedExtras: { phase: 'failed' }
-    });
-  });
-
   ipcMain.handle('job:start-wiki-import', async (_event, payload) => {
     const p = asObject(payload);
     const folderPath = asString(p, 'folderPath', '', 4096).trim() || asString(p, 'folder_path', '', 4096).trim();
@@ -1423,6 +1393,57 @@ function registerIpc({
       throw new Error('invalid_payload:conflictPolicy');
     }
     ensureWikiInitialized();
+    const initialExtras = {
+      phase: 'queued',
+      progress: { current: 0, total: 0, unit: 'files' },
+      stats: { scanned: 0, imported: 0, created: 0, updated: 0, skipped: 0, renamed: 0 }
+    };
+    const completedExtras = (result) => ({
+      phase: 'completed',
+      progress: {
+        current: Number(result?.stats?.scanned || result?.stats?.imported || 0),
+        total: Number(result?.stats?.scanned || 0),
+        unit: 'files'
+      },
+      stats: result?.stats || null,
+      meta: {
+        base_wiki_path: String(result?.baseWikiPath || ''),
+        imported_paths: Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 20) : []
+      }
+    });
+
+    if (isMemoryWikiConfig(getAppliedConfig()?.wiki)) {
+      const payload = { folderPath, targetMode, targetPath, conflictPolicy };
+      const jobId = jobs.startJob('wiki_import', payload);
+      jobs.setStatus(jobId, 'running', '', initialExtras);
+      setImmediate(() => {
+        try {
+          const result = importMarkdownFolder(dataRoot, {
+            folderPath,
+            targetMode,
+            targetPath,
+            conflictPolicy,
+            onStatus: (row) => applyDetailedWorkerStatus(jobId, { type: 'status', ...row }),
+            shouldCancel: () => jobs.isCancelRequested(jobId)
+          }, getAppliedConfig());
+          jobs.setResult(jobId, result);
+          jobs.setStatus(
+            jobId,
+            jobs.isCancelRequested(jobId) ? 'canceled' : 'completed',
+            '',
+            jobs.isCancelRequested(jobId) ? { phase: 'canceled' } : completedExtras(result)
+          );
+        } catch (err) {
+          if (isJobCanceledError(err) || jobs.isCancelRequested(jobId)) {
+            jobs.setStatus(jobId, 'canceled', '', { phase: 'canceled' });
+            return;
+          }
+          const e = normalizeError(err, 'wiki_import_worker_failed');
+          jobs.setStatus(jobId, 'failed', `${e.code}:${e.message}`, { phase: 'failed' });
+        }
+      });
+      return { job_id: jobId };
+    }
 
     return startManagedWorkerJob({
       kind: 'wiki_import',
@@ -1433,11 +1454,7 @@ function registerIpc({
         conflictPolicy
       },
       initialStatus: 'running',
-      initialExtras: {
-        phase: 'queued',
-        progress: { current: 0, total: 0, unit: 'files' },
-        stats: { scanned: 0, imported: 0, created: 0, updated: 0, skipped: 0, renamed: 0 }
-      },
+      initialExtras,
       startWorker: startWikiImportWorker,
       workerData: () => ({
         dataRoot,
@@ -1445,25 +1462,13 @@ function registerIpc({
         targetMode,
         targetPath,
         conflictPolicy,
-        wikiConfig: getAppliedConfig()
+        wikiConfig: fileModeConfig(getAppliedConfig())
       }),
       errorCode: 'wiki_import_worker_failed',
       workerErrorFallback: 'wiki_import_worker_error',
       exitFallback: 'wiki_import_worker_exited_without_result',
       onStatus: applyDetailedWorkerStatus,
-      completedExtras: (result) => ({
-        phase: 'completed',
-        progress: {
-          current: Number(result?.stats?.scanned || result?.stats?.imported || 0),
-          total: Number(result?.stats?.scanned || 0),
-          unit: 'files'
-        },
-        stats: result?.stats || null,
-        meta: {
-          base_wiki_path: String(result?.baseWikiPath || ''),
-          imported_paths: Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 20) : []
-        }
-      }),
+      completedExtras,
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }
     });
@@ -1474,13 +1479,6 @@ function registerIpc({
     const jobId = asString(p, 'jobId', '', 128).trim();
     if (!jobId) throw new Error('job_id_required');
     return readAnalysisResult(dataRoot, jobId);
-  });
-
-  ipcMain.handle('job:get-bulk-query-result', async (_event, payload) => {
-    const p = asObject(payload);
-    const jobId = asString(p, 'jobId', '', 128).trim();
-    if (!jobId) throw new Error('job_id_required');
-    return readBulkQueryResult(dataRoot, jobId);
   });
 
   ipcMain.handle('knowledge:list-analysis-results', async (_event, payload) => {
@@ -1494,19 +1492,6 @@ function registerIpc({
     const jobId = asString(p, 'jobId', '', 128).trim();
     if (!jobId) throw new Error('job_id_required');
     return readAnalysisTrace(dataRoot, jobId);
-  });
-
-  ipcMain.handle('knowledge:list-bulk-query-results', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    return listBulkQueryResults(dataRoot, kbId);
-  });
-
-  ipcMain.handle('knowledge:get-bulk-query-trace', async (_event, payload) => {
-    const p = asObject(payload);
-    const jobId = asString(p, 'jobId', '', 128).trim();
-    if (!jobId) throw new Error('job_id_required');
-    return readBulkQueryTrace(dataRoot, jobId);
   });
 
   ipcMain.handle('knowledge:apply-analysis-writeback', async (_event, payload) => {
@@ -1525,18 +1510,6 @@ function registerIpc({
       kbId,
       jobId,
       writebackMode
-    });
-  });
-
-  ipcMain.handle('knowledge:save-bulk-query-result', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const jobId = asString(p, 'jobId', '', 128).trim();
-    if (!jobId) throw new Error('job_id_required');
-    return saveStoredBulkQueryResult({
-      dataRoot,
-      kbId,
-      jobId
     });
   });
 

@@ -1,8 +1,8 @@
 # Local RAG Electron Specification
 
-이 문서는 `local-rag-electron` `0.5.5` 코드 기준으로 작성한 제품/기능 specification이다.
+이 문서는 `local-rag-electron` `0.5.7` 코드 기준으로 작성한 제품/기능 specification이다.
 
-- 문서 기준일: `2026-05-17`
+- 문서 기준일: `2026-05-20`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -19,9 +19,7 @@ Local RAG Electron은 로컬 데스크톱에서 원본 자료를 저장하고, �
 | Renderer UI | `renderer/app.ts`, `renderer/chat-markdown-viewer.tsx`, `renderer/styles.css` | Workspace, Knowledge, Admin 화면과 Markdown/citation 렌더링 |
 | Provider gateway | `src/providerServer.ts` | OpenAI 호환 `/v1/models`, `/v1/chat/completions`, loopback Wiki REST API |
 | Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/workers/ragWorker.ts` | SQLite Wiki, FTS, semantic vector, rerank, RAG context 조립 |
-| Long-running jobs | `src/jobManager.ts`, `src/workers/*`, `src/bulkQuery*.ts`, `src/knowledgeAnalysis.ts` | KB 생성, Knowledge analysis, Markdown import, cancel 가능한 worker job |
 | Model compatibility | `src/modelCatalog.ts`, `src/openAi*Transform.ts`, `src/llmClient.ts` | upstream endpoint 탐색, 모델 profile 추론, 메시지/tool/body 변환 |
-| Persistence | `src/config.ts`, `src/secretStore.ts`, `src/historyStore.ts`, `src/*Store.ts` | 설정, secret, history, analysis/bulk result 저장 |
 
 핵심 제품 원칙은 `raw source`와 `approved Wiki page`를 분리하는 것이다. `raw`는 원본 보관층이며, Workspace RAG와 agentic Wiki 도구는 기본적으로 `wiki` layer의 active 문서만 답변 근거로 사용한다. raw source는 직접 Wiki 문서로 만들거나 LLM materialize를 거쳐야 기본 답변 근거가 된다.
 
@@ -32,9 +30,8 @@ Local RAG Electron은 로컬 데스크톱에서 원본 자료를 저장하고, �
 - 로컬 파일/문서 지식을 raw source와 Wiki page로 관리한다.
 - OpenAI-compatible upstream 서버를 하나의 local Provider endpoint로 감싼다.
 - Workspace 채팅에서 Wiki RAG, citation, trace, history를 제공한다.
-- 긴 문서/다문서 질의는 KB 생성과 long-context synthesis로 처리한다.
 - Knowledge 화면에서 Wiki 문서, raw source, folder, import/export, materialize를 관리한다.
-- Admin 화면에서 upstream, 모델 profile, RAG budget, vector, rerank, job, 진단 정보를 관리한다.
+- Admin 화면에서 upstream 연결, token, 기본 모델, RAG budget, vector, rerank, history review, 고급 연결/로그 설정을 관리한다.
 - 주요 동작은 `scripts/smoke-*.ts` 중심으로 반복 검증한다.
 
 ### 2.2 비목표
@@ -90,8 +87,6 @@ BrowserWindow는 다음 값을 유지해야 한다.
 - Folder: `wikiListFolders`, `wikiCreateFolder`, `wikiRenameFolder`, `wikiDeleteFolder`
 - Raw/source: `wikiAddRawSource`, `wikiReplaceRawSource`, `wikiSuggestSplit`, `wikiMaterializeRawSource`
 - Retrieval/query/export/vector: `wikiSearch`, `wikiRelated`, `wikiQuery`, `wikiExportMarkdown`, `wikiRetryVectorSync`, `wikiRebuildVectorIndex`
-- Job: `startKnowledgeAnalysisJob`, `startBulkQueryJob`, `startWikiImportJob`, `getJob`, `listJobs`, `cancelJob`
-- Result: `getAnalysisResult`, `getBulkQueryResult`, `listAnalysisResults`, `listBulkQueryResults`, trace 조회, writeback/save
 
 ## 4. 데이터와 설정
 
@@ -119,13 +114,12 @@ portable 실행에서는:
 | local master key | `data/secrets/local_secret_key.bin` |
 | 로그 | `data/logs/app.log` |
 | 부트스트랩 오류 | `data/logs/bootstrap-error.log` |
-| 채팅 history | `data/chat-history.json` |
+| 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic history | `data/agentic-history.json` |
 | Wiki DB | `data/llm_wiki.sqlite` |
 | Wiki assets | `data/wiki_assets/` |
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
 | Transformers cache | `data/models/transformers/` |
-| KB 생성 결과 | `data/bulk_query/<jobId>/` |
 | Knowledge analysis 결과 | `data/analysis/<jobId>/` |
 
 ### 4.2 Runtime config
@@ -158,6 +152,14 @@ portable 실행에서는:
 | rag | `longContextSynthesisGroupMaxTokens` | `4096` |
 | rag | `longContextSynthesisFinalMaxTokens` | `8192` |
 | wiki | `databaseFile` | `llm_wiki.sqlite` |
+| wiki | `databaseMode` | `memory` |
+| wiki | `databaseFlushOnClose` | `true` |
+| wiki | `databaseRevisionKeepLatestPerDoc` | `10` |
+| wiki | `databaseEventRetentionDays` | `30` |
+| wiki | `databaseEventKeepMin` | `1000` |
+| wiki | `databaseHistoryRetentionDays` | `180` |
+| wiki | `databaseHistoryKeepThreads` | `500` |
+| wiki | `databaseHistoryMessagesPerThread` | `500` |
 | wiki | `maxRawSourceChars` | `40000` |
 | wiki | `maxWikiPageChars` | `40000` |
 | wiki | `queryMaxPages` | `8` |
@@ -196,7 +198,6 @@ Workspace는 `renderer/app.ts`의 기본 작업 화면이다.
 지원 기능:
 
 - thread sidebar와 최근 thread 복원
-- 대화 모드와 KB 생성 모드 전환
 - 모델 선택과 모델 목록 새로고침
 - streaming on/off
 - RAG on/off
@@ -212,7 +213,6 @@ Workspace는 `renderer/app.ts`의 기본 작업 화면이다.
 - citation audit prelude
 - agentic event prelude
 - payload too large 대응을 위한 client-side history compaction attempt
-- KB 생성 source picker, 선택/전체 source 실행, 결과 보기, Wiki 저장
 - drag/drop 및 모바일/좁은 화면용 layout 상태 관리
 
 채팅 전송 로직:
@@ -252,30 +252,36 @@ Knowledge는 Wiki page와 raw source를 관리한다.
 - raw source 교체는 기존 row 삭제 후 같은 path로 새 revision을 insert한다.
 - raw source 교체 시 source revision/hash가 맞지 않는 evidence를 가진 Wiki 문서는 `stale` 처리한다.
 - system page 중 `index.md`, `schema.md`, `log.md`는 move가 차단된다.
+- folder 삭제는 선택 folder path 하위의 active raw/wiki 문서와 persisted child folder row를 함께 삭제한다.
+- root folder인 `wiki`, `raw` 삭제는 차단한다.
 
 ### 5.3 Admin
 
-Admin은 설정, 운영, 진단 화면이다.
+Admin은 runtime 연결과 검색 기본 정책을 관리하는 compact console이다.
 
 지원 기능:
 
-- upstream Base URL, profile ID, token 저장
+- upstream Base URL, token 저장
 - model catalog fetch와 fallback catalog 표시
 - 기본 model 선택
 - model profile/capability/warning 표시
-- Provider body limit, timeout, rate limit 설정
-- RAG context budget, final chunk count, source diversity, reverse packing 설정
-- context compaction 설정
-- long-context synthesis 설정
+- 기본 RAG 활성화, Wiki Top-K, 총/Wiki context budget 설정
+- 검색 조립 고급값: final context document count, source diversity, reverse packing 설정
 - semantic vector 설정과 support status
 - vector retry, vector rebuild
 - local rerank 설정
-- knowledge analysis 설정
 - history review
-- job monitor, job cancel
-- runtime status, raw config diagnostics, raw job diagnostics
+- API timeout 설정
 - logging level/rotation 설정
-- model override 고급 설정
+
+Admin에서 노출하지 않는 항목:
+
+- Wiki `schema.md`/`log.md` 직접 편집 패널
+- provider listen host/port, body limit, rate limit
+- context compaction/long-context synthesis 세부값
+- job monitor/raw diagnostics/model override 편집
+
+`schema.md`, `log.md`는 저장소 system doc으로 유지하되 현재 Admin UI의 조작 대상은 아니다.
 
 ## 6. OpenAI-compatible Provider
 
@@ -505,11 +511,17 @@ upstream catalog가 없거나 비면 fallback catalog를 사용한다.
 
 ### 9.1 SQLite
 
-`wikiStore.ts`는 `better-sqlite3`를 사용한다.
+`wikiStore.ts`와 `historyStore.ts`는 `sqliteDb.ts`의 공용 `better-sqlite3` 연결을 사용한다.
 
 - DB 파일: `data/llm_wiki.sqlite`
-- `journal_mode = WAL`
+- 기본 모드: `databaseMode = memory`
+- 파일 모드: `journal_mode = WAL`
 - `foreign_keys = ON`
+- 메모리 모드는 시작 시 WAL checkpoint 후 DB 파일 이미지를 deserialize해 열고, flush 시 `VACUUM INTO`로 임시 파일에 compact 저장한 뒤 원자 교체한다.
+- RAG worker도 `databaseMode = memory`를 기본으로 사용한다. worker는 파일 이미지를 자기 worker-local 메모리 DB로 올리고, trace timings에 `sqlite_db_mode`와 `sqlite_db_memory`를 기록한다.
+- RAG worker 실행 전 메인 메모리 DB가 dirty면 먼저 flush하고 기존 reusable worker를 종료해 worker가 최신 메모리 이미지를 다시 로드하도록 한다.
+- Wiki import worker처럼 DB를 쓰는 worker는 파일 모드로 실행하고, 완료 후 메인 메모리 연결을 다시 열도록 닫는다.
+- maintenance는 문서별 최신 revision 보존, 오래된 event 보존 기간, history thread/message 상한을 적용하고 FTS optimize/VACUUM을 수행한다.
 
 주요 table:
 
@@ -586,9 +598,17 @@ safe path는 absolute path, drive path, `..`, `.` segment를 허용하지 않는
 문서 삭제:
 
 - hard delete 기본
-- links, claims, evidence, source links, assets, FTS를 삭제한다.
+- links, claims, evidence, source links, assets, revisions, vector sync queue row, FTS를 삭제한다.
 - Wiki layer이면 vector delete queue를 넣는다.
 - `wiki_events`에 `doc_delete`를 기록한다.
+
+folder 삭제:
+
+- `wiki` 또는 `raw` root 삭제는 차단한다.
+- `path LIKE "<folderPath>/%"`인 descendant 문서를 모두 hard delete한다.
+- persisted folder row는 선택 folder와 descendant folder 모두 삭제한다.
+- 삭제 대상에 Wiki layer 문서가 있으면 `index.md`를 rebuild한다.
+- `wiki_events`에 `folder_delete`와 삭제된 문서/folder 수를 기록한다.
 
 ### 9.4 System docs
 
@@ -1040,9 +1060,7 @@ path safety:
 3. section draft prompt로 section text를 작성한다.
 4. 최종 report를 title, 요청 해석, 목차, section, conclusion으로 조립한다.
 
-## 15. KB 생성 Specification
 
-KB 생성은 `bulkQuery.ts` pipeline으로 실행된다.
 
 입력:
 
@@ -1059,12 +1077,8 @@ KB 생성은 `bulkQuery.ts` pipeline으로 실행된다.
 
 1. `listWikiKbSources()`로 source row를 가져온다.
 2. scope가 selected이면 source URI 순서대로 필터링한다.
-3. `buildBulkQueryPlan()`으로 query fingerprint, scan unit, threshold, source count를 정한다.
-4. `buildBulkQueryOutline()`이 Markdown heading/article/chunk 단위 unit을 만든다.
 5. `retrieveBulkUnits()`가 unit score를 계산한다. 현재 plan은 `read_all_units: true`라 모든 unit을 원래 순서로 읽는다.
 6. `readBulkUnit()`이 각 unit에서 evidence rows를 추출한다. 모델 runtime이 없거나 실패하면 sentence 기반 fallback evidence를 사용한다.
-7. `synthesizeBulkQueryAnswer()`가 evidence rows를 Markdown 답변으로 합성한다. 모델 synthesis 실패 시 fallback Markdown을 만든다.
-8. `derived_doc`이면 `saveBulkQueryResult()`가 `wiki/queries/<slug>.md`로 저장한다.
 9. result/trace/units 파일을 저장한다.
 
 scan unit:
@@ -1077,11 +1091,6 @@ scan unit:
 산출물:
 
 ```text
-data/bulk_query/<jobId>/plan.json
-data/bulk_query/<jobId>/trace.jsonl
-data/bulk_query/<jobId>/units.jsonl
-data/bulk_query/<jobId>/result.json
-data/bulk_query/<jobId>/result.md
 ```
 
 result stats:
@@ -1095,7 +1104,7 @@ result stats:
 - coverage sources
 - continuation count
 
-## 16. Knowledge Analysis Specification
+## 15. Knowledge Analysis Specification
 
 Knowledge analysis는 `knowledgeAnalysis.ts` pipeline으로 실행된다.
 
@@ -1175,7 +1184,6 @@ job fields:
 Worker job:
 
 - `analysisWorker`
-- `bulkQueryWorker`
 - `wikiImportWorker`
 
 cancel:
@@ -1187,13 +1195,13 @@ cancel:
 
 ## 18. History Specification
 
-`historyStore.ts`는 `data/chat-history.json`을 사용한다.
+`historyStore.ts`는 공용 SQLite 연결을 통해 `data/llm_wiki.sqlite`를 사용한다.
 
 구조:
 
-- `threads`: thread metadata map
-- `messages`: message row array
-- `ui`: last active thread 등
+- `history_threads`: thread metadata
+- `history_messages`: message rows
+- `history_ui`: last active thread 등
 
 동작:
 
@@ -1219,12 +1227,19 @@ cancel:
 - inline code styling
 - Mermaid rendering
 - PlantUML/UML/StarUML 일부를 Mermaid compatible syntax로 전처리
-- Mermaid render 실패 시 source fallback
+- Mermaid/UML render 실패 시 같은 diagram stage 안에 오류 메시지 표시
 - `<think>`, `<thinking>`, `<reasoning>` block 분리 표시
 - citation text `[D1]`, `[D1, D2]`, `【D1】`를 citation link로 변환
 - `chat:citation-click` custom event dispatch
 - responsive layout tier
 - scroll position 보존
+
+Citation modal:
+
+- citation link click은 상위 click handler로 bubble되지 않는다.
+- citation modal은 `닫기` 버튼으로만 닫는다.
+- 본문 click, drag/select, backdrop click, `Escape` key는 modal을 닫지 않는다.
+- `Knowledge에서 열기`는 modal을 닫고 Knowledge detail로 이동한다.
 
 수정 후:
 
@@ -1244,7 +1259,7 @@ Logger:
 
 Provider log는 request id, auth/rate/validation error, upstream attempt URL, RAG trace summary, stream status, fallback status, agentic event summary를 기록한다.
 
-Admin diagnostics는 다음을 보여야 한다.
+Admin overview/status는 다음을 보여야 한다.
 
 - data root
 - log file
@@ -1253,9 +1268,8 @@ Admin diagnostics는 다음을 보여야 한다.
 - pending restart
 - upstream applied/saved Base URL/profile/token status
 - LanceDB/vector support status
-- active/completed/failed/canceled jobs
-- raw config snapshot
-- raw job details
+
+현재 renderer Admin UI는 raw config snapshot, raw job details, 별도 diagnostics page를 노출하지 않는다. 운영 상태 확인은 overview card, model meta, vector status, history review로 제한한다.
 
 ## 21. Security Requirements
 
@@ -1317,7 +1331,6 @@ npm run smoke:wiki-import-folder
 npm run smoke:wiki-rest-api
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
-npm run smoke:bulk-query-use-cases
 npm run smoke:knowledge-analysis
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui
@@ -1329,7 +1342,6 @@ npm run smoke:admin-diagnostics-ui
 npm run smoke:wiki-reranker-real
 npm run smoke:rag-chat-40-docs:real
 npm run smoke:rag-chat-40-docs:real-natural
-npm run smoke:bulk-query-40-doc-llm
 ```
 
 새 smoke script 규칙:
@@ -1354,9 +1366,9 @@ npm run smoke:bulk-query-40-doc-llm
 - RAG worker는 adaptive budget, compaction, context packing, citation trace를 생성한다.
 - 답변에는 citation audit metadata가 저장될 수 있다.
 - Agentic mode는 explicit metadata로만 켜지고 read-only tools만 사용한다.
-- KB 생성 job은 plan/trace/units/result/result.md를 저장한다.
 - Knowledge analysis job은 plan/trace/evidence/result를 저장하고 summary/duplicates 문서를 writeback할 수 있다.
 - Markdown viewer는 citation click과 Mermaid/think block rendering을 지원한다.
+- Citation modal은 닫기 버튼 외 interaction으로 닫히지 않아 본문 drag/copy가 가능해야 한다.
 - 생성 산출물은 직접 수정하지 않고 원본 TS/TSX를 수정한다.
 
 ## 24. Known Limitations and Future Work
@@ -1370,6 +1382,56 @@ npm run smoke:bulk-query-40-doc-llm
 - `wikiQuery()` 내부 fallback 구조는 Provider REST query보다 단순하다.
 - Knowledge analysis retrieval은 현재 Wiki source row lexical fallback 중심이다.
 - raw source materialize는 preview를 만들고 저장은 별도 UI action에 의존한다.
+
+## 25. Code Cleanup and Refactoring Policy
+
+현재 정리 방향은 큰 파일을 무조건 분할하기보다, unused code와 기능 중복을 먼저 줄인 뒤 자연스러운 경계만 모듈화하는 것이다.
+
+삭제 우선순위:
+
+1. repo 전체 참조가 정의 1회뿐인 renderer/helper 함수
+2. 제거된 legacy UI flow의 renderer helper와 smoke assertion 잔재
+3. 사용하지 않는 package dependency
+4. 더 이상 호출되지 않는 fallback/parser/materialize helper
+
+삭제 전 확인:
+
+- `rg`로 repo 전체 참조를 확인한다.
+- HTML string, `data-*` selector, IPC channel, worker entry, exported module API처럼 정적 호출이 아닌 사용 가능성을 확인한다.
+- 생성물인 `build/`는 직접 수정하지 않고 원본 수정 후 build로 갱신한다.
+
+중복 정리 후보:
+
+- citation ID normalize, citation map 생성, Wiki path 추론
+- `window.ChatMarkdownViewer.renderMarkdown` mount/unmount wrapper
+- `index.md`, `schema.md`, `log.md` system path 판정과 move/delete/source-pick 정책
+- job status label/tone/progress formatting
+
+모듈화 기준:
+
+- 같은 helper가 두 개 이상 화면/엔진에서 공유될 때만 새 모듈을 만든다.
+- DOM을 직접 만지는 renderer helper와 순수 formatting/helper는 분리한다.
+- store 계층에서는 DB transaction boundary를 유지하고, 문서 CRUD/folder/search/query/vector처럼 책임 단위가 분명할 때만 분리한다.
+- smoke test가 존재하지 않는 영역은 삭제/모듈화 전에 최소 정적 smoke 또는 store smoke를 추가한다.
+
+리팩토링 검증 묶음:
+
+- renderer 정리: `npm run build`, `npm run smoke:knowledge-ui`, `npm run smoke:admin-diagnostics-ui`
+- Wiki store 정리: `npm run smoke:wiki-store`, `npm run smoke:wiki-management`, 필요 시 `npm run smoke:wiki-query`
+- Markdown viewer 정리: `npm run build:chat-viewer`와 citation/Mermaid interaction probe
+- dependency 정리: `npm ls`, `npm run build`, 관련 smoke
+
+## 26. Cleanup Candidates
+
+현재 코드 분석 기준의 1차 후보:
+
+- renderer 남은 검토 후보: `renderRagSearchDebugDetails`/`applyRagTraceToDebug` 흐름은 현재 별도 검색 debug state 생성 진입점이 없어 다음 패스에서 유지/삭제 또는 최근 RAG trace 표시 기능으로 복구 여부를 결정한다.
+- Wiki store 검토 후보: `simpleDiff`, `relatedWikiRowsInDb`, `extractMaterializeLlmResponse`, `isMalformedJsonMaterialize`, `normalizeChunkMaterializeFragment`, `buildChunkedMaterializeResponse`, `combineRelevanceScores`
+- 이번 dependency 정리에서 직접 의존성 제거: `remark-mermaid-plugin`, `rehype-raw`, `rehype-sanitize`, `apache-arrow`. `apache-arrow`는 `@lancedb/lancedb`의 transitive dependency로만 남긴다.
+
+후보는 바로 삭제하지 않고 참조/간접 사용/기능 smoke를 확인한 뒤 낮은 위험도부터 처리한다.
+
+## 27. Future Work
 
 개선 후보:
 

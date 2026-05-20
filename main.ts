@@ -9,6 +9,8 @@ const { registerIpc } = require('./src/ipc');
 const { startProviderServer } = require('./src/providerServer');
 const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
+const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
+const { initWiki } = require('./src/wikiStore');
 
 let providerServer;
 const ALLOWED_EXTERNAL_ORIGINS = new Set(
@@ -99,7 +101,9 @@ app.whenReady().then(() => {
     const config = loadRuntimeConfig(dataRoot);
     const providerKey = loadOrCreateProviderKey(dataRoot);
     const logger = createLogger(dataRoot, config.logging);
-    const historyStore = createHistoryStore(dataRoot);
+    initializeAppDb(dataRoot, config);
+    initWiki(dataRoot, config);
+    const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
 
     providerServer = startProviderServer({
@@ -140,4 +144,5 @@ app.on('before-quit', () => {
   if (providerServer) {
     providerServer.close();
   }
+  closeAllAppDbs();
 });

@@ -1,10 +1,9 @@
-const { parentPort, workerData } = require('node:worker_threads');
-const fs = require('node:fs');
-const path = require('node:path');
+const { isMainThread, parentPort, workerData } = require('node:worker_threads');
 if (workerData?.keepRagModulesAlive === true) {
   process.env.LOCAL_RAG_KEEP_RAG_MODULES_ALIVE = '1';
 }
-const { initWiki, searchWikiDocs } = require('../wikiStore');
+const { searchWikiDocs } = require('../wikiStore');
+const { estimateAppDbMemory } = require('../sqliteDb');
 const { buildContextPackage, injectAfterFirstSystem } = require('../contextAssembler');
 const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');
 const { normalizeError } = require('../errors');
@@ -13,16 +12,6 @@ function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
-}
-
-function wikiDatabasePath(dataRoot, wikiConfig: any = {}) {
-  const databaseFile = String(wikiConfig.databaseFile || 'llm_wiki.sqlite').trim() || 'llm_wiki.sqlite';
-  return path.join(String(dataRoot || ''), databaseFile);
-}
-
-function shouldInitializeWiki(dataRoot, wikiConfig: any = {}) {
-  if (!dataRoot) return true;
-  return !fs.existsSync(wikiDatabasePath(dataRoot, wikiConfig));
 }
 
 function wikiDocToDocHit(row, index) {
@@ -254,7 +243,10 @@ async function buildRagResult(inputPayload) {
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   const budgets = payload.budgets && typeof payload.budgets === 'object' ? payload.budgets : {};
   const ragConfig = payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {};
-  const wikiConfig = payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {};
+  const wikiConfig = {
+    databaseMode: 'memory',
+    ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {})
+  };
   const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};
   const modelProfile = payload.modelProfile && typeof payload.modelProfile === 'object' ? payload.modelProfile : {};
   const maxOutputTokens = payload.maxOutputTokens;
@@ -265,12 +257,7 @@ async function buildRagResult(inputPayload) {
   const timings: any = {};
 
   const initStartedAt = Date.now();
-  if (shouldInitializeWiki(dataRoot, wikiConfig)) {
-    initWiki(dataRoot, { wiki: wikiConfig });
-    timings.init_mode = 'created';
-  } else {
-    timings.init_mode = 'skipped_existing_db';
-  }
+  timings.init_mode = 'app_lifecycle';
   timings.init_ms = Date.now() - initStartedAt;
   const searchStartedAt = Date.now();
   const searchOutput = queryForRetrieval
@@ -292,12 +279,17 @@ async function buildRagResult(inputPayload) {
     ? searchOutput.debug || {}
     : {};
   const searchTimings = searchDebug?.timings && typeof searchDebug.timings === 'object' ? searchDebug.timings : {};
+  const dbEstimate = estimateAppDbMemory(dataRoot, { wiki: wikiConfig });
   timings.search_total_ms = Number(searchTimings.total_ms || timings.search_ms);
   timings.search_fts_ms = Number(searchTimings.fts_ms || 0);
   timings.search_trigram_ms = Number(searchTimings.trigram_ms || 0);
   timings.search_semantic_ms = Number(searchTimings.semantic_ms || 0);
   timings.search_merge_ms = Number(searchTimings.merge_ms || 0);
   timings.search_db_total_ms = Number(searchTimings.db_total_ms || 0);
+  timings.sqlite_db_mode = String(dbEstimate.mode || '');
+  timings.sqlite_db_memory = dbEstimate.mode === 'memory';
+  timings.sqlite_db_loaded_bytes = Number(dbEstimate.loadedBytes || 0);
+  timings.sqlite_db_estimated_resident_bytes = Number(dbEstimate.estimatedResidentBytes || 0);
   const mapStartedAt = Date.now();
   const docHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   timings.map_docs_ms = Date.now() - mapStartedAt;
@@ -430,12 +422,18 @@ async function postRagResult(payload, requestId = '') {
   }
 }
 
-if (workerData && typeof workerData === 'object' && workerData.persistent === true) {
-  parentPort?.on('message', (msg) => {
-    if (!msg || typeof msg !== 'object' || msg.type !== 'run') return;
-    void postRagResult(msg.payload, String(msg.requestId || ''));
-  });
-  parentPort?.postMessage({ type: 'ready' });
-} else {
-  void postRagResult(workerData);
+module.exports = {
+  buildRagResult
+};
+
+if (!isMainThread) {
+  if (workerData && typeof workerData === 'object' && workerData.persistent === true) {
+    parentPort?.on('message', (msg) => {
+      if (!msg || typeof msg !== 'object' || msg.type !== 'run') return;
+      void postRagResult(msg.payload, String(msg.requestId || ''));
+    });
+    parentPort?.postMessage({ type: 'ready' });
+  } else {
+    void postRagResult(workerData);
+  }
 }

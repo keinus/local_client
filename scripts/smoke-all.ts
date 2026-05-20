@@ -16,7 +16,10 @@ const suites = [
   nodeScript('smoke-job-manager'),
   nodeScript('smoke-ipc-contract'),
   nodeScript('smoke-electron-security'),
-  nodeScript('smoke-history'),
+  electronScript('smoke-history'),
+  electronScript('smoke-sqlite-memory'),
+  electronScript('smoke-sqlite-init'),
+  nodeScript('smoke-sqlite-lifecycle'),
   nodeScript('smoke-config'),
   nodeScript('smoke-logger'),
   nodeScript('smoke-prompt-resources'),
@@ -31,6 +34,7 @@ const suites = [
   electronScript('smoke-rag-llm-qa'),
   electronScript('smoke-rag-chat-40-docs'),
   electronScript('smoke-rag-upstream-error-fallback'),
+  electronScript('smoke-rag-memory-no-preflush'),
   electronScript('smoke-agentic-cancel'),
   electronScript('smoke-agentic-long-form'),
   electronScript('smoke-agentic-tool-validation'),
@@ -38,7 +42,6 @@ const suites = [
   electronScript('smoke-agentic-openai-native-then-fallback'),
   nodeScript('smoke-upstream-adapters'),
   electronScript('smoke-knowledge-analysis'),
-  electronScript('smoke-bulk-query-40-doc-llm'),
   nodeScript('smoke-wiki-replacement-plan'),
   electronScript('smoke-wiki-store'),
   electronScript('smoke-wiki-assets'),
@@ -51,8 +54,7 @@ const suites = [
   electronScript('smoke-wiki-rest-api'),
   nodeScript('smoke-knowledge-wiki-ui'),
   nodeScript('smoke-admin-diagnostics-ui'),
-  electronScript('smoke-worker-cancel'),
-  electronScript('smoke-bulk-query-use-cases')
+  electronScript('smoke-worker-cancel')
 ];
 
 function runOne(cmd, args) {

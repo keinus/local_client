@@ -13,6 +13,14 @@ function baseConfig() {
     upstream: { profileId: 'default', modelOverrides: {} },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
+      databaseMode: 'memory',
+      databaseFlushOnClose: true,
+      databaseRevisionKeepLatestPerDoc: 10,
+      databaseEventRetentionDays: 30,
+      databaseEventKeepMin: 1000,
+      databaseHistoryRetentionDays: 180,
+      databaseHistoryKeepThreads: 500,
+      databaseHistoryMessagesPerThread: 500,
       maxRawSourceChars: 40000,
       maxWikiPageChars: 40000,
       queryMaxPages: 8,
@@ -75,6 +83,8 @@ function main() {
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
+  expectInvalid((c) => { c.wiki.databaseMode = 'disk'; }, 'wiki.databaseMode');
+  expectInvalid((c) => { c.wiki.databaseFlushOnClose = 'yes'; }, 'wiki.databaseFlushOnClose');
   expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');
   expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');
   expectInvalid((c) => { c.wiki.semanticSearchEnabled = 'yes'; }, 'wiki.semanticSearchEnabled');

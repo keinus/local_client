@@ -1,6 +1,5 @@
 # Local RAG Electron
 
-Local RAG Electron은 개인 또는 소규모 팀이 로컬 데스크톱에서 지식 자료를 수집, 정리, 검색하고 LLM 질문 답변에 활용할 수 있게 만든 Electron 기반 RAG 작업 공간입니다. 앱 안에는 OpenAI 호환 Provider 서버, SQLite 기반 LLM Wiki, Workspace 채팅, KB 문서 생성, Knowledge 관리 화면, Admin 운영 도구가 함께 들어 있습니다.
 
 - 패키지: `local-rag-electron`
 - 현재 버전: `0.5.5`
@@ -36,7 +35,6 @@ Local RAG Electron은 개인 또는 소규모 팀이 로컬 데스크톱에서 �
 - Transformers.js 기반 local CPU rerank
 - context budget, adaptive context window, context compaction, long-context synthesis
 - Provider-level read-only agentic tool loop
-- KB 생성 모드로 여러 source를 읽고 하나의 Markdown 답변 문서 생성
 - Knowledge analysis job으로 중복, 요약, entity/topic 분석 및 Wiki writeback
 - Admin diagnostics, job monitor, history review, runtime status, vector status
 - smoke script 중심 검증 체계
@@ -95,11 +93,9 @@ Workspace의 `대화` 모드에서 질문을 입력합니다. 기본 설정은 `
 Workspace는 실제 작업 화면입니다.
 
 - `대화`: Wiki RAG 기반 채팅
-- `KB 생성`: 선택 또는 전체 문서를 읽고 하나의 답변 Markdown 생성
 - 모델 선택, 모델 새로고침, stream on/off
 - RAG on/off, Wiki Top-K 조정
 - `Balanced`, `Deep Wiki`, `Fast` preset
-- thread 목록과 bulk run 목록
 - RAG trace와 citation 확인
 - 실행 중 채팅 또는 job 취소
 
@@ -124,7 +120,6 @@ Knowledge는 LLM Wiki와 원본 자료를 관리합니다.
 - LLM materialize로 raw source를 Wiki 문서로 변환
 - Markdown folder import
 - Wiki link, backlink, claim, evidence 확인
-- KB 생성 source picker와 연동
 
 ### Admin
 
@@ -162,7 +157,8 @@ Admin은 운영과 진단 화면입니다.
 │  ├─ ipc.ts                       # renderer-main IPC 계약과 worker job orchestration
 │  ├─ config.ts                    # runtime config 기본값, merge, validation
 │  ├─ secretStore.ts               # provider key와 upstream token 암호화 저장
-│  ├─ historyStore.ts              # JSON 기반 chat thread 저장
+│  ├─ sqliteDb.ts                  # 공용 SQLite 연결, memory DB flush/maintenance
+│  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
 │  ├─ wikiStore.ts                 # SQLite Wiki, FTS, import/export, materialize
 │  ├─ wikiVectorStore.ts           # embedding 호출과 LanceDB vector index
 │  ├─ wikiReranker.ts              # Transformers.js local rerank
@@ -172,8 +168,6 @@ Admin은 운영과 진단 화면입니다.
 │  ├─ modelCatalog.ts              # upstream 모델 목록 정규화
 │  ├─ openAi*Transform.ts          # 모델별 메시지, token, tool schema 변환
 │  ├─ agentic/                     # read-only agentic loop
-│  ├─ workers/                     # RAG, bulk query, analysis, import worker
-│  └─ *Store.ts                    # analysis, bulk query, doc analysis 저장소
 ├─ resources/
 │  ├─ prompts/                     # runtime prompt templates
 │  ├─ THIRD_PARTY_MODELS.md
@@ -302,7 +296,7 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | Provider key | `data/secrets/provider_key.bin` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | local master key | `data/secrets/local_secret_key.bin` |
-| 채팅 history | `data/chat-history.json` |
+| 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic history | `data/agentic-history.json` |
 | 로그 | `data/logs/app.log` |
 | 부트스트랩 오류 로그 | `data/logs/bootstrap-error.log` |
@@ -311,7 +305,6 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
 | Transformers model cache | `data/models/transformers/` |
 | Knowledge analysis 결과 | `data/analysis/<jobId>/` |
-| KB 생성 결과 | `data/bulk_query/<jobId>/` |
 | RAG 평가 결과 | `output/rag_eval/` |
 
 upstream token과 provider key는 config JSON에 저장하지 않고 local AES-GCM secret file로 저장합니다.
@@ -388,7 +381,6 @@ npm run smoke:wiki-import-folder
 npm run smoke:wiki-rest-api
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
-npm run smoke:bulk-query-use-cases
 npm run smoke:knowledge-analysis
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui

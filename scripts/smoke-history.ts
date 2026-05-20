@@ -13,6 +13,8 @@ function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-history-'));
   fs.mkdirSync(path.join(dataRoot, 'logs'), { recursive: true });
   fs.mkdirSync(path.join(dataRoot, 'secrets'), { recursive: true });
+  const legacyHistoryPath = path.join(dataRoot, 'chat-history.json');
+  fs.writeFileSync(legacyHistoryPath, JSON.stringify({ threads: {}, messages: [], ui: {} }), 'utf8');
 
   const store = createHistoryStore(dataRoot);
   const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=';
@@ -178,8 +180,9 @@ function main() {
 
   const mode = store.getStoreMode();
   const storePath = store.getStorePath();
-  assert(mode === 'json', `unexpected mode ${mode}`);
-  assert(typeof storePath === 'string' && storePath.length > 0, 'store path missing');
+  assert(mode === 'sqlite', `unexpected mode ${mode}`);
+  assert(path.basename(storePath) === 'llm_wiki.sqlite', `history should reuse wiki sqlite db, got ${storePath}`);
+  assert(!fs.existsSync(legacyHistoryPath), 'legacy chat-history.json should be deleted');
 
   console.log(JSON.stringify({ ok: true, mode, storePath, threadCount: threads.length }));
 }
