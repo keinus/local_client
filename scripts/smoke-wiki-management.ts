@@ -4,6 +4,9 @@ const {
   listWikiDocs,
   createWikiDoc,
   getWikiDoc,
+  listWikiFolders,
+  createWikiFolder,
+  deleteWikiFolder,
   moveWikiDoc,
   reorderWikiDocs
 } = require('../src/wikiStore');
@@ -68,7 +71,30 @@ function main() {
   assert(Number(docByPath(rows, 'wiki/guides/alpha.md').sort_order) === 20, 'alpha sort order should be persisted');
   assert(docByPath(rows, 'wiki/guides/alpha.md').category === 'guides', 'category should survive reorder');
 
-  console.log(JSON.stringify({ ok: true, moved: moved.path, reordered: reordered.length }));
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/guides/nested', name: 'nested' });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'guide',
+    category: 'guides',
+    sortOrder: 40,
+    path: 'wiki/guides/nested/gamma.md',
+    title: 'Gamma',
+    summary: 'Nested guide',
+    tags: ['gamma'],
+    bodyMarkdown: '# Gamma\n'
+  });
+  const deleted = deleteWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/guides' });
+  assert(deleted.ok === true, 'folder delete should succeed');
+  assert(deleted.deletedDocs === 3, `folder delete should delete child docs, got ${deleted.deletedDocs}`);
+  const afterDeleteRows = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
+  assert(!docByPath(afterDeleteRows, 'wiki/guides/alpha.md'), 'folder delete should remove direct child docs');
+  assert(!docByPath(afterDeleteRows, 'wiki/guides/beta-renamed.md'), 'folder delete should remove renamed child docs');
+  assert(!docByPath(afterDeleteRows, 'wiki/guides/nested/gamma.md'), 'folder delete should remove nested child docs');
+  const afterFolders = listWikiFolders(dataRoot, { layer: 'wiki' });
+  assert(!afterFolders.some((row) => String(row.path || '').startsWith('wiki/guides')), 'folder delete should remove nested folder rows');
+  assert(!getWikiDoc(dataRoot, 'index.md').body_markdown.includes('Alpha'), 'folder delete should rebuild the wiki index');
+
+  console.log(JSON.stringify({ ok: true, moved: moved.path, reordered: reordered.length, deletedDocs: deleted.deletedDocs }));
 }
 
 try {

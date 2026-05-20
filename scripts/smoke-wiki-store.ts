@@ -122,14 +122,18 @@ function main() {
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/projects', name: 'projects' });
   const renamedFolder = renameWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/projects', newPath: 'wiki/domains', name: 'domains' });
   assert(renamedFolder.path === 'wiki/domains', 'wiki folder should rename');
-  let nonEmptyFolderOk = false;
-  try {
-    deleteWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/concepts' });
-  } catch (err) {
-    const message = String(err.message || '');
-    nonEmptyFolderOk = message.includes('wiki_folder_not_empty:wiki/concepts') && message.includes('docs=');
-  }
-  assert(nonEmptyFolderOk, 'non-empty folder delete should explain hidden descendants');
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/delete-me/nested', name: 'nested' });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/delete-me/nested/child.md',
+    title: 'Delete Child',
+    bodyMarkdown: '# Delete Child\n'
+  });
+  const deletedFolder = deleteWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/delete-me' });
+  assert(deletedFolder.deletedDocs === 1, 'folder delete should cascade to descendant docs');
+  assert(!listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 }).some((row) => row.path === 'wiki/delete-me/nested/child.md'), 'folder delete should remove descendant docs');
+  assert(!listWikiFolders(dataRoot, { layer: 'wiki' }).some((row) => String(row.path || '').startsWith('wiki/delete-me')), 'folder delete should remove descendant folder rows');
   const emptyFolder = createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/empty', name: 'empty' });
   deleteWikiFolder(dataRoot, { layer: 'wiki', path: emptyFolder.path });
   assert(!listWikiFolders(dataRoot, { layer: 'wiki' }).some((row) => row.path === 'wiki/empty' && row.persisted), 'empty folder should delete');

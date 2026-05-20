@@ -1110,21 +1110,6 @@ async function exportSvgElement(svgElement, format = 'png') {
   downloadBlob(blob, `mermaid-diagram-${safeFileTimestamp()}.${extension}`);
 }
 
-function MermaidSourceFallback({ source, note = '', languageLabel = 'mermaid' }) {
-  return (
-    <div className="markdown-code-shell mermaid-shell">
-      <div className="markdown-code-toolbar">
-        <span className="markdown-code-language">{languageLabel}</span>
-        {note ? <span className="markdown-code-note">{note}</span> : <span className="markdown-code-note"></span>}
-        <CopyButton text={source} />
-      </div>
-      <pre className="markdown-pre">
-        <code>{source}</code>
-      </pre>
-    </div>
-  );
-}
-
 function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
   const compat = useMemo(
     () => (language === 'mermaid' ? preprocessMermaidSource(source) : preprocessUmlSource(source, language)),
@@ -1203,50 +1188,51 @@ function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
   }
 
   return (
-    error ? (
-      <MermaidSourceFallback source={source} note={compat.note} languageLabel={languageLabel} />
-    ) : (
-      <div className="markdown-code-shell mermaid-shell">
-        <div className="markdown-code-toolbar">
-          <span className="markdown-code-language">{languageLabel}</span>
-          {compat.note ? <span className="markdown-code-note">{compat.note}</span> : <span className="markdown-code-note"></span>}
-          <CopyButton text={source} />
-        </div>
-        <div className="mermaid-stage">
-          {svg ? (
-            <>
-              <div className="mermaid-export-toolbar" aria-label="Export Mermaid diagram">
-                <button
-                  type="button"
-                  className="mermaid-export-btn"
-                  title="Export Mermaid diagram as PNG"
-                  aria-label="Export Mermaid diagram as PNG"
-                  disabled={Boolean(exporting)}
-                  onClick={() => handleExport('png')}
-                >
-                  <span className="mermaid-export-icon" aria-hidden="true"></span>
-                  <span className="mermaid-export-format">PNG</span>
-                </button>
-                <button
-                  type="button"
-                  className="mermaid-export-btn"
-                  title="Export Mermaid diagram as JPG"
-                  aria-label="Export Mermaid diagram as JPG"
-                  disabled={Boolean(exporting)}
-                  onClick={() => handleExport('jpg')}
-                >
-                  <span className="mermaid-export-icon" aria-hidden="true"></span>
-                  <span className="mermaid-export-format">JPG</span>
-                </button>
-              </div>
-              <div ref={bindRef} className="mermaid-diagram" dangerouslySetInnerHTML={{ __html: svg }} />
-            </>
-          ) : (
-            <div className="mermaid-loading">Rendering diagram...</div>
-          )}
-        </div>
+    <div className="markdown-code-shell mermaid-shell">
+      <div className="markdown-code-toolbar">
+        <span className="markdown-code-language">{languageLabel}</span>
+        {compat.note ? <span className="markdown-code-note">{compat.note}</span> : <span className="markdown-code-note"></span>}
+        <CopyButton text={source} />
       </div>
-    )
+      <div className="mermaid-stage">
+        {error ? (
+          <div className="mermaid-error" role="alert">
+            <strong>Diagram render failed</strong>
+            <p>{formatMermaidError(error, compat.mode)}</p>
+          </div>
+        ) : svg ? (
+          <>
+            <div className="mermaid-export-toolbar" aria-label="Export Mermaid diagram">
+              <button
+                type="button"
+                className="mermaid-export-btn"
+                title="Export Mermaid diagram as PNG"
+                aria-label="Export Mermaid diagram as PNG"
+                disabled={Boolean(exporting)}
+                onClick={() => handleExport('png')}
+              >
+                <span className="mermaid-export-icon" aria-hidden="true"></span>
+                <span className="mermaid-export-format">PNG</span>
+              </button>
+              <button
+                type="button"
+                className="mermaid-export-btn"
+                title="Export Mermaid diagram as JPG"
+                aria-label="Export Mermaid diagram as JPG"
+                disabled={Boolean(exporting)}
+                onClick={() => handleExport('jpg')}
+              >
+                <span className="mermaid-export-icon" aria-hidden="true"></span>
+                <span className="mermaid-export-format">JPG</span>
+              </button>
+            </div>
+            <div ref={bindRef} className="mermaid-diagram" dangerouslySetInnerHTML={{ __html: svg }} />
+          </>
+        ) : (
+          <div className="mermaid-loading">Rendering diagram...</div>
+        )}
+      </div>
+    </div>
   );
 }
 
@@ -1339,6 +1325,7 @@ function MarkdownLink({ href, children, citationMap = {}, messageKey = '', ...re
         title={citation ? `Open source ${citationId}` : `Source ${citationId} is unavailable`}
         onClick={(event) => {
           event.preventDefault();
+          event.stopPropagation();
           if (!citation) return;
           window.dispatchEvent(new CustomEvent('chat:citation-click', {
             detail: {

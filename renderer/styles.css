@@ -2043,6 +2043,16 @@ select:focus {
   color: var(--text-soft);
 }
 
+.mermaid-error {
+  min-height: 120px;
+  padding: 18px;
+  border: 1px solid rgba(176, 0, 32, 0.18);
+  border-radius: 8px;
+  background: rgba(176, 0, 32, 0.06);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .markdown-plain-fallback {
   white-space: pre-wrap;
   word-break: break-word;
@@ -2056,10 +2066,6 @@ select:focus {
 
 .mermaid-error p {
   margin: 0 0 12px;
-}
-
-.mermaid-source-fallback {
-  white-space: pre-wrap;
 }
 
 .hljs {

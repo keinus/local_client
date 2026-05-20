@@ -13,7 +13,6 @@ const ADMIN_SECTIONS = Object.freeze([
   { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
   { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
   { key: 'history', label: 'History', detail: '질의와 응답 검토' },
-  { key: 'wiki-system', label: 'Wiki System', detail: 'Schema와 log' },
   { key: 'advanced', label: '고급', detail: '세부 튜닝' }
 ]);
 
@@ -3663,7 +3662,6 @@ function renderAdminUi() {
   const logRotateBytes = previewMegabytesToBytes(logRotateBytesField?.value, 20 * BYTES_PER_MB);
   setInfo('adminLogRotateMaxBytesHint', `${formatBytesCompact(logRotateBytes)} 단위`);
   renderAdminVectorStatus();
-  renderAdminWikiSystemPanel();
 }
 
 function embeddingProviderLabel(value) {
@@ -3730,37 +3728,6 @@ function renderAdminVectorStatus() {
         : 'Semantic vector 검색은 비활성화되어 있습니다.',
     supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : 'neutral'
   );
-}
-
-function renderAdminWikiSystemPanel() {
-  const host = document.getElementById('adminWikiSystemPanel');
-  if (!host) return;
-  const schemaDoc = wikiDocByPath('schema.md');
-  const logDoc = wikiDocByPath('log.md');
-  host.innerHTML = `
-    <section class="panel admin-section-panel admin-wiki-system-card">
-      <div class="admin-panel-head">
-        <div>
-          <p class="eyebrow">WIKI SYSTEM</p>
-          <h2>Schema / Log</h2>
-        </div>
-        <div class="toolbar wrap">
-          <button type="button" class="secondary" data-admin-refresh-wiki-system="1">다시 읽기</button>
-          <button type="button" data-admin-save-wiki-schema="1" ${schemaDoc ? '' : 'disabled'}>Schema 저장</button>
-        </div>
-      </div>
-      <div class="field-grid two admin-wiki-system-grid">
-        <label class="field knowledge-body-field">
-          <span>Schema</span>
-          <textarea id="adminWikiSchemaBody">${esc(schemaDoc?.body_markdown || '')}</textarea>
-        </label>
-        <label class="field knowledge-body-field">
-          <span>Log</span>
-          <textarea id="adminWikiLogBody" readonly>${esc(logDoc?.body_markdown || '')}</textarea>
-        </label>
-      </div>
-    </section>
-  `;
 }
 
 function renderSessionPresetButtons() {
@@ -4211,7 +4178,7 @@ function adminAdvancedSettingsHtml() {
             </div>
             <div class="field-grid two">
               <label class="field">
-                <span>최종 Context Chunk 수</span>
+                <span>최종 Context 문서 수</span>
                 <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
               </label>
               <label class="field checkbox-field">
@@ -4484,9 +4451,6 @@ function renderViews() {
         </section>
         <section class="admin-subpage" data-admin-section-panel="history">
           ${adminHistoryReviewHtml()}
-        </section>
-        <section class="admin-subpage" data-admin-section-panel="wiki-system">
-          <div id="adminWikiSystemPanel"></div>
         </section>
         <section class="admin-subpage" data-admin-section-panel="advanced">
           ${adminAdvancedSettingsHtml()}
@@ -4846,7 +4810,6 @@ function showChatCitationModal({ citationId, citation, doc }) {
   const modal = document.createElement('div');
   modal.id = 'chatCitationModal';
   modal.className = 'knowledge-modal-backdrop chat-citation-backdrop';
-  modal.dataset.chatCitationClose = 'backdrop';
   modal.innerHTML = `
     <section class="knowledge-modal-card chat-citation-modal-card" role="dialog" aria-modal="true" aria-label="${escAttr(`${citationId} 근거 문서`)}" tabindex="-1">
       <div class="chat-citation-modal-head">
@@ -4881,8 +4844,7 @@ function showChatCitationModal({ citationId, citation, doc }) {
 
   modal.addEventListener('click', (event) => {
     const closeTarget = event.target.closest('[data-chat-citation-close]');
-    const backdropTarget = event.target === modal && modal.dataset.chatCitationClose === 'backdrop';
-    if (closeTarget || backdropTarget) {
+    if (closeTarget) {
       closeChatCitationModal();
       return;
     }
@@ -4900,9 +4862,6 @@ function showChatCitationModal({ citationId, citation, doc }) {
         .catch(() => null)
         .then(() => renderKnowledgeWorkbench());
     }
-  });
-  modal.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeChatCitationModal();
   });
   const modalCard = modal.querySelector('.chat-citation-modal-card');
   if (modalCard && typeof modalCard.focus === 'function') {
@@ -8055,7 +8014,6 @@ async function refreshKbStats(options = {}) {
   syncBulkQueryDocSources();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
-  renderAdminWikiSystemPanel();
   renderBulkQuerySummary();
   renderBulkQuerySelectionPanel();
   renderWorkspaceSidebar();
@@ -8718,25 +8676,6 @@ async function retryAdminVectorSync() {
   }
 }
 
-async function saveAdminWikiSchema() {
-  try {
-    const bodyMarkdown = document.getElementById('adminWikiSchemaBody')?.value || '';
-    await window.appApi.wikiUpdateDoc({
-      path: 'schema.md',
-      title: 'LLM Wiki Schema',
-      summary: 'Operational rules for the LLM Wiki maintainer',
-      tags: ['schema', 'system'],
-      bodyMarkdown,
-      status: 'active'
-    });
-    await refreshWikiState();
-    renderAdminUi();
-    showAdminNotice('Wiki Schema를 저장했습니다.', 'good');
-  } catch (err) {
-    showAdminNotice(`Wiki Schema 저장 실패: ${err.message}`, 'danger');
-  }
-}
-
 async function cancelSelectedJob(jobId) {
   if (!jobId) return;
   try {
@@ -9325,7 +9264,7 @@ function bindEvents() {
       const pathValue = wikiDeleteFolderButton.dataset.wikiDeleteFolder || '';
       const layer = wikiDeleteFolderButton.dataset.wikiFolderLayer || (pathValue.startsWith('raw/') ? 'raw' : 'wiki');
       if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
-      if (!window.confirm('빈 폴더만 삭제할 수 있습니다. 삭제할까요?')) return;
+      if (!window.confirm('폴더와 하위 문서/하위 폴더를 모두 삭제할까요?')) return;
       void runWikiAction(
         () => window.appApi.wikiDeleteFolder({ layer, path: pathValue }),
         '폴더를 삭제했습니다.'
@@ -10059,21 +9998,6 @@ function bindEvents() {
       if (!threadId || threadId === state.historyReviewThreadId) return;
       state.historyReviewThreadId = threadId;
       void refreshHistory({ preferredHistoryThreadId: threadId });
-      return;
-    }
-    const refreshSystemButton = event.target.closest('[data-admin-refresh-wiki-system]');
-    if (refreshSystemButton) {
-      refreshWikiState()
-        .then(() => {
-          renderAdminUi();
-          showAdminNotice('Wiki 시스템 문서를 다시 읽었습니다.', 'neutral');
-        })
-        .catch((err) => showAdminNotice(`Wiki 시스템 문서 조회 실패: ${err.message}`, 'danger'));
-      return;
-    }
-    const saveSchemaButton = event.target.closest('[data-admin-save-wiki-schema]');
-    if (saveSchemaButton) {
-      void saveAdminWikiSchema();
       return;
     }
     const rebuildVectorButton = event.target.closest('#adminRebuildVectorIndexBtn');

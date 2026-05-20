@@ -1059,6 +1059,8 @@ function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
   db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?').run(existing.id);
   db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ? OR raw_path = ?').run(existing.id, existing.path);
   db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?').run(existing.id);
+  db.prepare('DELETE FROM wiki_revisions WHERE doc_id = ?').run(existing.id);
+  db.prepare('DELETE FROM vector_sync_queue WHERE doc_id = ?').run(existing.id);
   db.prepare('DELETE FROM wiki_docs WHERE id = ?').run(existing.id);
   deleteFts(db, existing.id);
   if (existing.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, existing.id, 'delete');
@@ -1262,20 +1264,40 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
 }
 
 function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
-  return withDb(dataRoot, config, (db) => {
-    const folderPath = normalizeFolderPath(input.path, input.layer || 'wiki');
-    if (folderPath === 'wiki' || folderPath === 'raw') throw new Error(`wiki_folder_root_delete_blocked:${folderPath}`);
-    const childDocs = db.prepare('SELECT path, title, layer, status FROM wiki_docs WHERE path LIKE ? ORDER BY path LIMIT 20').all(`${folderPath}/%`);
-    const childFolders = db.prepare('SELECT path, name, layer FROM wiki_folders WHERE path LIKE ? ORDER BY path LIMIT 20').all(`${folderPath}/%`);
-    if (childDocs.length > 0 || childFolders.length > 0) {
-      const sample = [...childFolders.map((row) => row.path), ...childDocs.map((row) => row.path)].slice(0, 8).join(', ');
-      const detail = sample ? `:${sample}` : '';
-      throw new Error(`wiki_folder_not_empty:${folderPath}:docs=${childDocs.length}:folders=${childFolders.length}${detail}`);
-    }
-    db.prepare('DELETE FROM wiki_folders WHERE path = ?').run(folderPath);
-    appendEvent(db, 'folder_delete', '', `Deleted folder ${folderPath}`, { path: folderPath });
-    return { ok: true, path: folderPath };
+  const cfg = normalizeConfig(config);
+  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const out = withDb(dataRoot, cfg, (db) => {
+    const tx = db.transaction(() => {
+      const folderPath = normalizeFolderPath(input.path, input.layer || 'wiki');
+      if (folderPath === 'wiki' || folderPath === 'raw') throw new Error(`wiki_folder_root_delete_blocked:${folderPath}`);
+      const childDocs = db.prepare(
+        'SELECT id, path, layer, status FROM wiki_docs WHERE path LIKE ? ORDER BY length(path) DESC, path DESC'
+      ).all(`${folderPath}/%`);
+      let deletedWikiDocs = 0;
+      for (const doc of childDocs) {
+        if (doc.layer === 'wiki') deletedWikiDocs += 1;
+        deleteDocRow(db, doc.id, true, { vectorSyncEnabled });
+      }
+      const folderDelete = db.prepare('DELETE FROM wiki_folders WHERE path = ? OR path LIKE ?').run(folderPath, `${folderPath}/%`);
+      if (deletedWikiDocs > 0) rebuildIndexDoc(db);
+      appendEvent(db, 'folder_delete', '', `Deleted folder ${folderPath}`, {
+        path: folderPath,
+        deleted_docs: childDocs.length,
+        deleted_folders: Number(folderDelete.changes || 0)
+      });
+      return {
+        ok: true,
+        path: folderPath,
+        deletedDocs: childDocs.length,
+        deletedFolders: Number(folderDelete.changes || 0)
+      };
+    });
+    return tx();
   });
+  if (vectorSyncEnabled && Number(out?.deletedDocs || 0) > 0) {
+    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.deletedDocs || 0) + 1), delayMs: 25 }, cfg);
+  }
+  return out;
 }
 
 function wikiImportCanceled() {

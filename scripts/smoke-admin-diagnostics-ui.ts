@@ -48,10 +48,13 @@ function main() {
   const sectionsBlock = appText.slice(sectionsStart, sectionsEnd);
   assert(!sectionsBlock.includes("key: 'analysis'"), 'Admin should not expose analysis section');
   assert(!sectionsBlock.includes("key: 'diagnostics'"), 'Admin should not expose diagnostics section');
+  assert(!sectionsBlock.includes("key: 'wiki-system'"), 'Admin should not expose unused Wiki schema section');
   assert(!appText.includes('function adminDiagnosticsHtml()'), 'Admin diagnostics renderer should be removed');
   assert(!appText.includes('${adminDiagnosticsHtml()}'), 'Admin view should not include diagnostics markup');
   assert(!appText.includes('function adminAnalysisSettingsHtml()'), 'Admin analysis renderer should be removed');
   assert(!appText.includes('${adminAnalysisSettingsHtml()}'), 'Admin view should not include analysis markup');
+  assert(!appText.includes('adminWikiSystemPanel'), 'Admin should not render the unused Wiki schema panel');
+  assert(!appText.includes('adminWikiSchemaBody'), 'Admin should not expose Wiki schema editing fields');
   assert(!appText.includes('adminShowAdvanced'), 'Advanced visibility toggle should be removed');
   assert(appText.includes('id="adminAdvancedSections" class="admin-advanced-zone"'), 'Advanced settings should always render visible');
   assert(appText.includes('function adminHistoryReviewHtml()'), 'Admin history review renderer missing');
