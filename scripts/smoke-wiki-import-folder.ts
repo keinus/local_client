@@ -93,6 +93,7 @@ function main() {
   assert(!intro.body_markdown.includes('title: Intro Page'), 'frontmatter should be stripped from body');
 
   const api = getWikiDoc(dataRoot, `${baseWikiPath}/nested/api.md`);
+  assert(api.title === 'API Guide', 'first-line markdown H1 should become the imported title');
   assert(api.body_markdown.includes(`[[${baseWikiPath}/intro.md|Intro]]`), 'relative markdown links should become wiki links');
 
   const large = getWikiDoc(dataRoot, `${baseWikiPath}/large.md`);
@@ -142,6 +143,42 @@ function main() {
   });
   assert(renamed.stats.renamed === 3, 'rename policy should allocate alternate paths on conflict');
   assert(getWikiDoc(dataRoot, 'wiki/custom-import/intro-2.md'), 'renamed import should create suffixed path');
+
+  const bomRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-bom-folder-'));
+  const bomBaseWikiPath = `wiki/${path.basename(bomRoot)}`;
+  writeText(path.join(bomRoot, 'bom-title.md'), [
+    '\uFEFF# BOM First Line Title',
+    '',
+    'Files saved with a UTF-8 BOM should still use the first markdown H1 as the Wiki title.'
+  ].join('\n'));
+  writeText(path.join(bomRoot, 'later-heading.md'), [
+    'Intro before heading.',
+    '',
+    '# Later Heading',
+    '',
+    'The first real markdown H1 should become the imported title even when it is not the first line.'
+  ].join('\n'));
+  writeText(path.join(bomRoot, 'fenced-heading.md'), [
+    '```md',
+    '# Fenced Heading Is Not Title',
+    '```',
+    '',
+    '# Real Heading After Fence',
+    '',
+    'Headings inside fenced code blocks should not become imported titles.'
+  ].join('\n'));
+  const bomImport = importMarkdownFolder(dataRoot, {
+    folderPath: bomRoot,
+    targetMode: 'folder_name',
+    conflictPolicy: 'skip'
+  });
+  assert(bomImport.stats.imported === 3, 'BOM title fixture should import markdown files');
+  const bomDoc = getWikiDoc(dataRoot, `${bomBaseWikiPath}/bom-title.md`);
+  assert(bomDoc.title === 'BOM First Line Title', 'UTF-8 BOM before first-line markdown H1 should not hide the imported title');
+  const laterHeadingDoc = getWikiDoc(dataRoot, `${bomBaseWikiPath}/later-heading.md`);
+  assert(laterHeadingDoc.title === 'Later Heading', 'markdown import should use the first real H1 as the implicit title');
+  const fencedHeadingDoc = getWikiDoc(dataRoot, `${bomBaseWikiPath}/fenced-heading.md`);
+  assert(fencedHeadingDoc.title === 'Real Heading After Fence', 'markdown import should ignore fenced H1 text when choosing the title');
 
   console.log(JSON.stringify({ ok: true, imported: first.stats.imported, renamed: renamed.stats.renamed }));
 }

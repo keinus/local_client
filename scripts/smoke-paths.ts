@@ -35,12 +35,12 @@ function main() {
     path.join('attachments', 'chat'),
     'doc_kb',
     'wiki_assets',
-    'wiki_vectors',
-    path.join('lancedb', 'wiki_vectors')
+    'wiki_vectors'
   ];
   for (const d of required) {
     assert(fs.existsSync(path.join(tempRoot, d)), `missing dir: ${d}`);
   }
+  assert(!fs.existsSync(path.join(tempRoot, 'lancedb')), 'LanceDB directory should be lazy-created only when vectors are written');
   assertInstallDirWritable(path.join(tempRoot, 'writable-check'));
 
   console.log(JSON.stringify({ ok: true, dataRoot: actual, portableDataRoot: portableActual }));

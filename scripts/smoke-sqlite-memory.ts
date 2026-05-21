@@ -34,6 +34,10 @@ function main() {
   assert(db.prepare('SELECT value FROM sample WHERE id = ?').get('before').value === 'disk', 'memory db should load existing file data');
   db.prepare('INSERT INTO sample(id, value) VALUES (?, ?)').run('after', 'memory');
 
+  const dirtyEstimate = estimateAppDbMemory(dataRoot, config);
+  assert(dirtyEstimate.dirty === true, 'memory db estimate should expose dirty state after writes');
+  assert(Number(dirtyEstimate.generation || 0) > 0, 'memory db generation should increase after writes');
+
   const beforeFlush = new Database(dbPath, { readonly: true });
   const beforeRows = beforeFlush.prepare('SELECT COUNT(*) AS n FROM sample').get().n;
   beforeFlush.close();
@@ -47,6 +51,8 @@ function main() {
 
   const flushed = flushAppDb(dataRoot, config, { force: true });
   assert(flushed.ok === true && flushed.bytes > 0, 'flush should write a sqlite image');
+  const cleanFlush = flushAppDb(dataRoot, config);
+  assert(cleanFlush.skipped === 'clean', `clean memory flush should be skipped, got ${cleanFlush.skipped || 'none'}`);
   const afterFlush = new Database(dbPath, { readonly: true });
   const afterRows = afterFlush.prepare('SELECT COUNT(*) AS n FROM sample').get().n;
   afterFlush.close();
@@ -143,6 +149,19 @@ CREATE TABLE history_messages (
   assert(db.prepare('SELECT COUNT(*) AS n FROM wiki_events').get().n === 2, 'event retention should keep newest minimum rows');
   assert(db.prepare('SELECT COUNT(*) AS n FROM history_threads').get().n === 1, 'history retention should prune old threads');
   assert(db.prepare('SELECT COUNT(*) AS n FROM history_messages WHERE thread_id = ?').get('new-thread').n === 2, 'history message cap should keep latest rows');
+
+  const skipMaintenance = runAppDbMaintenance(dataRoot, config, {
+    revisionKeepLatestPerDoc: 3,
+    eventRetentionDays: 30,
+    eventKeepMin: 2,
+    historyRetentionDays: 30,
+    historyKeepThreads: 1,
+    historyMessagesPerThread: 2,
+    vacuum: false,
+    optimizeFts: false
+  });
+  assert(skipMaintenance.vacuumSkipped === true, 'maintenance should report skipped vacuum when requested');
+  assert(skipMaintenance.optimizedFtsTables === 0, 'maintenance should skip FTS optimize when requested');
 
   closeAppDb(dataRoot, config);
   console.log(JSON.stringify({ ok: true, mode: estimate.mode, flushedBytes: flushed.bytes, maintenance }));

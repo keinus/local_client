@@ -41,6 +41,25 @@ function main() {
   });
   assert(skippedEmptyAssistant === false, 'empty assistant turn should not be stored');
 
+  store.appendMessage({
+    threadId: 'reasoning-only',
+    role: 'user',
+    content: 'why',
+    model: 'm',
+    ragEnabled: false,
+    kbId: 'wiki',
+    metadata: { req_id: 'reasoning-user' }
+  });
+  store.appendMessage({
+    threadId: 'reasoning-only',
+    role: 'assistant',
+    content: '',
+    model: 'm',
+    ragEnabled: false,
+    kbId: 'wiki',
+    metadata: { req_id: 'reasoning-assistant', reasoning_content: 'hidden thinking only' }
+  });
+
   store.appendTurn({
     threadId: '',
     userContent: 'hello',
@@ -138,11 +157,17 @@ function main() {
     metadata: { req_id: 'dedupe-2b', client_request_id: 'cid-dedupe' }
   });
 
-  const all = store.listRecentMessages('', 10);
-  assert(all.length === 9, `expected 9 visible messages got ${all.length}`);
+  const all = store.listRecentMessages('', 20);
+  assert(all.length === 11, `expected 11 visible messages got ${all.length}`);
   assert(all.some((m) => m.thread_id === 'default'), 'default thread message missing');
   assert(all.some((m) => m.thread_id === 't2'), 't2 thread message missing');
   assert(!all.some((m) => m.thread_id === 'empty-answer'), 'empty assistant thread should be hidden');
+  const reasoningAssistant = all.find((m) => m.thread_id === 'reasoning-only' && m.role === 'assistant');
+  assert(reasoningAssistant, 'reasoning-only assistant message should remain visible');
+  assert(
+    reasoningAssistant.metadata_json?.reasoning_content === 'hidden thinking only',
+    'reasoning-only assistant metadata should be preserved'
+  );
   assert(all.some((m) => m.thread_id === 'legacy-user-only'), 'user-only thread should remain visible');
   assert(all.some((m) => m.content === 'trailing prompt without answer'), 'trailing user-only message should remain visible');
   const imageMessage = all.find((m) => m.thread_id === 'image-only');
@@ -173,6 +198,7 @@ function main() {
   assert(threads.some((row) => row.thread_id === 'default'), 'default thread missing');
   assert(threads.some((row) => row.thread_id === 't2'), 't2 thread missing');
   assert(threads.some((row) => row.thread_id === 'dedupe'), 'dedupe thread missing');
+  assert(threads.some((row) => row.thread_id === 'reasoning-only'), 'reasoning-only thread missing');
   assert(threads.some((row) => row.thread_id === 'image-only'), 'image-only thread missing');
   assert(!threads.some((row) => row.thread_id === 't3'), 'empty active thread should not be listed');
   assert(!threads.some((row) => row.thread_id === 'empty-answer'), 'empty assistant thread should not be listed');

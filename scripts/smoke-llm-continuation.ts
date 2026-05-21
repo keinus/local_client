@@ -47,6 +47,29 @@ function readJson(req) {
   });
 }
 
+function createMemoryHistoryStore() {
+  const messages = [];
+  return {
+    appendMessage(message) {
+      messages.push({
+        thread_id: String(message.threadId || 'default'),
+        role: String(message.role || ''),
+        content: String(message.content || ''),
+        metadata_json: message.metadata && typeof message.metadata === 'object' ? message.metadata : {}
+      });
+      return true;
+    },
+    appendTurn({ threadId, userContent, assistantContent, metadata }) {
+      this.appendMessage({ threadId, role: 'user', content: userContent, metadata });
+      this.appendMessage({ threadId, role: 'assistant', content: assistantContent, metadata });
+      return true;
+    },
+    listRecentMessages(threadId, _limit) {
+      return messages.filter((row) => !threadId || row.thread_id === threadId);
+    }
+  };
+}
+
 function completion(content, finishReason = 'stop') {
   return {
     id: `chatcmpl-smoke-${Date.now()}`,
@@ -389,11 +412,13 @@ async function runProviderSuite() {
   const upstream = await startProviderUpstream();
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-continuation-'));
   const providerKey = 'provider-smoke-key';
+  const historyStore = createMemoryHistoryStore();
   const provider = startProviderServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
     dataRoot,
+    historyStore,
     onLog: () => {},
     getRuntimeState: () => ({
       upstreamToken: '',
@@ -491,7 +516,7 @@ async function runProviderSuite() {
         model: 'smoke-model',
         messages: [{ role: 'user', content: 'reasoning non-stream' }],
         stream: false,
-        metadata: { rag: { enabled: false } }
+        metadata: { rag: { enabled: false }, thread_id: 'reasoning-non-stream-thread', client_request_id: 'reasoning-non-stream-cid' }
       })
     });
     assert(reasoningNonStreamResp.status === 200, `provider reasoning non-stream status ${reasoningNonStreamResp.status}`);
@@ -503,6 +528,11 @@ async function runProviderSuite() {
     assert(
       reasoningNonStreamJson.choices?.[0]?.message?.reasoning_content === 'Reasoning-only final answer',
       'provider should preserve non-stream reasoning_content for Workspace thinking UI'
+    );
+    const reasoningNonStreamHistory = historyStore.listRecentMessages('reasoning-non-stream-thread', 10);
+    assert(
+      reasoningNonStreamHistory.some((row) => row.role === 'assistant' && row.metadata_json?.reasoning_content === 'Reasoning-only final answer'),
+      'provider should persist reasoning-only non-stream assistant history for Workspace thinking UI'
     );
     assert(upstream.calls.reasoningNonStream === 1, `provider reasoning non-stream should call upstream once, got ${upstream.calls.reasoningNonStream}`);
 
@@ -535,7 +565,7 @@ async function runProviderSuite() {
         model: 'smoke-model',
         messages: [{ role: 'user', content: 'reasoning stream' }],
         stream: true,
-        metadata: { rag: { enabled: false } }
+        metadata: { rag: { enabled: false }, thread_id: 'reasoning-stream-thread', client_request_id: 'reasoning-stream-cid' }
       })
     });
     assert(reasoningStreamResp.status === 200, `provider reasoning stream status ${reasoningStreamResp.status}`);
@@ -543,6 +573,11 @@ async function runProviderSuite() {
     assert(!reasoningSse.includes('"content":"R1 "') && !reasoningSse.includes('"content":"R2"'), 'provider stream should keep reasoning_content chunks out of content');
     assert(reasoningSse.includes('reasoning_content'), 'provider stream should preserve reasoning_content for Workspace thinking UI');
     assert((reasoningSse.match(/data: \[DONE\]/g) || []).length === 1, 'provider reasoning stream should emit one final DONE');
+    const reasoningStreamHistory = historyStore.listRecentMessages('reasoning-stream-thread', 10);
+    assert(
+      reasoningStreamHistory.some((row) => row.role === 'assistant' && row.metadata_json?.reasoning_content === 'R1 R2'),
+      'provider should persist reasoning-only streaming assistant history for Workspace thinking UI'
+    );
     assert(upstream.calls.reasoningStream === 1, `provider reasoning stream should call upstream once, got ${upstream.calls.reasoningStream}`);
 
     const sentinelStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {

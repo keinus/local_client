@@ -4,8 +4,8 @@ const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const {
   wikiVectorHash,
-  upsertWikiVectorDoc,
-  deleteWikiVectorDoc,
+  upsertWikiVectorDocs,
+  deleteWikiVectorDocs,
   getWikiVectorSupportStatus,
   isWikiEmbeddingEnabled,
   searchWikiVectorDocs
@@ -65,6 +65,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
   body_markdown,
   tokenize = "trigram"
 )`;
+const FTS_REBUILD_BATCH_SIZE = 500;
 
 const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
@@ -131,9 +132,37 @@ function normalizeBodyText(markdown) {
     .trim();
 }
 
+function cleanMarkdownHeadingTitle(value) {
+  return String(value || '').replace(/[ \t]+#+[ \t]*$/, '').trim();
+}
+
 function titleFromMarkdown(markdown, fallback = 'Untitled') {
-  const m = String(markdown || '').match(/^#\s+(.+)$/m);
-  return (m ? m[1] : fallback).trim() || fallback;
+  const lines = String(markdown || '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  let fenceChar = '';
+  let fenceLength = 0;
+  for (const rawLine of lines) {
+    const line = String(rawLine || '');
+    const fence = line.match(/^[ \t]{0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      const marker = fence[1];
+      if (!fenceChar) {
+        fenceChar = marker[0];
+        fenceLength = marker.length;
+        continue;
+      }
+      if (marker[0] === fenceChar && marker.length >= fenceLength) {
+        fenceChar = '';
+        fenceLength = 0;
+        continue;
+      }
+    }
+    if (fenceChar) continue;
+    const heading = line.match(/^[ \t]{0,3}#(?!#)[ \t]+(.+)$/);
+    if (!heading) continue;
+    const title = cleanMarkdownHeadingTitle(heading[1]);
+    if (title) return title;
+  }
+  return String(fallback || 'Untitled').trim() || 'Untitled';
 }
 
 function slugify(value, fallback = 'untitled') {
@@ -653,27 +682,68 @@ function getDocById(db, id) {
   return db.prepare('SELECT * FROM wiki_docs WHERE id = ? OR path = ?').get(id, id);
 }
 
-function insertFts(db, doc) {
-  db.prepare('DELETE FROM wiki_docs_fts WHERE doc_id = ?').run(doc.id);
-  db.prepare(
-    'INSERT INTO wiki_docs_fts(doc_id, title, summary, body_text, body_markdown, tags_text) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(doc.id, doc.title, doc.summary, doc.body_text, doc.body_markdown, doc.tags_text);
-  db.prepare('DELETE FROM wiki_docs_trigram_fts WHERE doc_id = ?').run(doc.id);
-  db.prepare(
-    'INSERT INTO wiki_docs_trigram_fts(doc_id, body_markdown) VALUES (?, ?)'
-  ).run(doc.id, doc.body_markdown);
+function createFtsStatements(db) {
+  return {
+    deleteFts: db.prepare('DELETE FROM wiki_docs_fts WHERE doc_id = ?'),
+    insertFts: db.prepare(
+      'INSERT INTO wiki_docs_fts(doc_id, title, summary, body_text, body_markdown, tags_text) VALUES (?, ?, ?, ?, ?, ?)'
+    ),
+    deleteTrigramFts: db.prepare('DELETE FROM wiki_docs_trigram_fts WHERE doc_id = ?'),
+    insertTrigramFts: db.prepare(
+      'INSERT INTO wiki_docs_trigram_fts(doc_id, body_markdown) VALUES (?, ?)'
+    )
+  };
 }
 
-function deleteFts(db, docId) {
-  db.prepare('DELETE FROM wiki_docs_fts WHERE doc_id = ?').run(docId);
-  db.prepare('DELETE FROM wiki_docs_trigram_fts WHERE doc_id = ?').run(docId);
+function insertFts(db, doc, statements: any = null) {
+  const ftsStatements = statements || createFtsStatements(db);
+  ftsStatements.deleteFts.run(doc.id);
+  ftsStatements.insertFts.run(doc.id, doc.title, doc.summary, doc.body_text, doc.body_markdown, doc.tags_text);
+  ftsStatements.deleteTrigramFts.run(doc.id);
+  ftsStatements.insertTrigramFts.run(doc.id, doc.body_markdown);
 }
 
-function rebuildSearchIndexes(db) {
+function deleteFts(db, docId, statements: any = null) {
+  const ftsStatements = statements || createFtsStatements(db);
+  ftsStatements.deleteFts.run(docId);
+  ftsStatements.deleteTrigramFts.run(docId);
+}
+
+function rebuildSearchIndexes(db, options: any = {}) {
   db.prepare('DELETE FROM wiki_docs_fts').run();
   db.prepare('DELETE FROM wiki_docs_trigram_fts').run();
-  const docs = db.prepare('SELECT * FROM wiki_docs').all();
-  for (const doc of docs) insertFts(db, doc);
+  const batchSize = Math.max(1, Math.min(5000, Number(options.batchSize || FTS_REBUILD_BATCH_SIZE) || FTS_REBUILD_BATCH_SIZE));
+  const totalDocs = Number(db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n || 0);
+  const selectBatch = db.prepare(
+    `SELECT *
+     FROM wiki_docs
+     WHERE doc_pk > @afterDocPk
+     ORDER BY doc_pk ASC
+     LIMIT @limit`
+  );
+  const ftsStatements = createFtsStatements(db);
+  let afterDocPk = 0;
+  let indexed = 0;
+  let batchIndex = 0;
+  appendEvent(db, 'fts_rebuild_start', '', 'Rebuilding wiki search indexes', { total_docs: totalDocs, batch_size: batchSize });
+  while (true) {
+    const docs = selectBatch.all({ afterDocPk, limit: batchSize });
+    if (!docs.length) break;
+    batchIndex += 1;
+    for (const doc of docs) {
+      insertFts(db, doc, ftsStatements);
+      afterDocPk = Math.max(afterDocPk, Number(doc.doc_pk || 0));
+      indexed += 1;
+    }
+    if (batchIndex === 1 || indexed >= totalDocs || batchIndex % 10 === 0) {
+      appendEvent(db, 'fts_rebuild_progress', '', 'Rebuilding wiki search indexes', {
+        indexed_docs: indexed,
+        total_docs: totalDocs,
+        batch: batchIndex
+      });
+    }
+  }
+  appendEvent(db, 'fts_rebuild_done', '', 'Rebuilt wiki search indexes', { indexed_docs: indexed, total_docs: totalDocs });
 }
 
 function appendEvent(db, eventType, docId, message, meta: any = {}) {
@@ -1039,6 +1109,20 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
   return getDocById(db, row.id);
 }
 
+function createDocDeleteStatements(db) {
+  return {
+    ...createFtsStatements(db),
+    deleteLinks: db.prepare('DELETE FROM wiki_links WHERE from_doc_id = ?'),
+    deleteClaims: db.prepare('DELETE FROM wiki_claims WHERE doc_id = ?'),
+    deleteEvidence: db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?'),
+    deleteSourceLinks: db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ? OR raw_path = ?'),
+    deleteAssets: db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?'),
+    deleteRevisions: db.prepare('DELETE FROM wiki_revisions WHERE doc_id = ?'),
+    deleteVectorQueue: db.prepare('DELETE FROM vector_sync_queue WHERE doc_id = ?'),
+    deleteDoc: db.prepare('DELETE FROM wiki_docs WHERE id = ?')
+  };
+}
+
 function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
   const existing = getDocById(db, idOrPath);
   if (!existing) throw new Error(`wiki_doc_not_found:${idOrPath}`);
@@ -1048,15 +1132,16 @@ function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
       vectorSyncEnabled: options.vectorSyncEnabled
     });
   }
-  db.prepare('DELETE FROM wiki_links WHERE from_doc_id = ?').run(existing.id);
-  db.prepare('DELETE FROM wiki_claims WHERE doc_id = ?').run(existing.id);
-  db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?').run(existing.id);
-  db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ? OR raw_path = ?').run(existing.id, existing.path);
-  db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?').run(existing.id);
-  db.prepare('DELETE FROM wiki_revisions WHERE doc_id = ?').run(existing.id);
-  db.prepare('DELETE FROM vector_sync_queue WHERE doc_id = ?').run(existing.id);
-  db.prepare('DELETE FROM wiki_docs WHERE id = ?').run(existing.id);
-  deleteFts(db, existing.id);
+  const deleteStatements = options.deleteStatements || createDocDeleteStatements(db);
+  deleteStatements.deleteLinks.run(existing.id);
+  deleteStatements.deleteClaims.run(existing.id);
+  deleteStatements.deleteEvidence.run(existing.id);
+  deleteStatements.deleteSourceLinks.run(existing.id, existing.path);
+  deleteStatements.deleteAssets.run(existing.id);
+  deleteStatements.deleteRevisions.run(existing.id);
+  deleteStatements.deleteVectorQueue.run(existing.id);
+  deleteStatements.deleteDoc.run(existing.id);
+  deleteFts(db, existing.id, deleteStatements);
   if (existing.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, existing.id, 'delete');
   appendEvent(db, 'doc_delete', existing.id, `Deleted ${existing.path}`, { path: existing.path });
   return { ok: true, id: existing.id, path: existing.path };
@@ -1268,9 +1353,10 @@ function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
         'SELECT id, path, layer, status FROM wiki_docs WHERE path LIKE ? ORDER BY length(path) DESC, path DESC'
       ).all(`${folderPath}/%`);
       let deletedWikiDocs = 0;
+      const deleteStatements = createDocDeleteStatements(db);
       for (const doc of childDocs) {
         if (doc.layer === 'wiki') deletedWikiDocs += 1;
-        deleteDocRow(db, doc.id, true, { vectorSyncEnabled });
+        deleteDocRow(db, doc.id, true, { vectorSyncEnabled, deleteStatements });
       }
       const folderDelete = db.prepare('DELETE FROM wiki_folders WHERE path = ? OR path LIKE ?').run(folderPath, `${folderPath}/%`);
       if (deletedWikiDocs > 0) rebuildIndexDoc(db);
@@ -1416,7 +1502,7 @@ function parseFrontmatterValue(value) {
 }
 
 function parseMarkdownFrontmatter(markdown) {
-  const text = String(markdown || '');
+  const text = String(markdown || '').replace(/^\uFEFF/, '');
   const lines = text.split(/\r?\n/);
   if (String(lines[0] || '').trim() !== '---') {
     return { metadata: {}, bodyMarkdown: text };
@@ -3955,6 +4041,72 @@ async function retryVectorSyncQueue(dataRoot, input: any = {}, config = {}) {
   return withVectorRetryLock(dataRoot, cfg, () => retryVectorSyncQueueUnlocked(dataRoot, input, cfg));
 }
 
+function markVectorSyncProcessed(db, row, processed) {
+  db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
+  processed.push(row.id);
+}
+
+function markVectorSyncFailed(db, row, err, failed) {
+  const message = err && err.message ? err.message : String(err || 'vector_sync_failed');
+  db.prepare(
+    `UPDATE vector_sync_queue
+     SET attempts = attempts + 1, last_error = ?, updated_at = ?
+     WHERE id = ?`
+  ).run(message.slice(0, 1000), isoNow(), row.id);
+  if (row.op !== 'delete') {
+    db.prepare("UPDATE wiki_docs SET vector_status = 'failed', updated_at = ? WHERE id = ?").run(isoNow(), row.doc_id);
+  }
+  failed.push({ id: row.id, error: message });
+}
+
+function markDocVectorSkipped(db, doc) {
+  if (doc && doc.layer === 'wiki') {
+    db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
+      .run(isoNow(), doc.id);
+  }
+}
+
+async function retryVectorDeleteBatch(dataRoot, cfg, db, items, processed, failed) {
+  if (!items.length) return;
+  try {
+    await deleteWikiVectorDocs(dataRoot, items.map((item) => item.row.doc_id), cfg);
+    for (const item of items) {
+      markDocVectorSkipped(db, item.doc);
+      markVectorSyncProcessed(db, item.row, processed);
+    }
+  } catch (err) {
+    if (items.length <= 1) {
+      markVectorSyncFailed(db, items[0].row, err, failed);
+      return;
+    }
+    const midpoint = Math.ceil(items.length / 2);
+    await retryVectorDeleteBatch(dataRoot, cfg, db, items.slice(0, midpoint), processed, failed);
+    await retryVectorDeleteBatch(dataRoot, cfg, db, items.slice(midpoint), processed, failed);
+  }
+}
+
+async function retryVectorUpsertBatch(dataRoot, cfg, db, items, processed, failed) {
+  if (!items.length) return;
+  try {
+    const out = await upsertWikiVectorDocs(dataRoot, items.map((item) => item.doc), cfg);
+    const vectorHashes = out.vector_hashes || {};
+    for (const item of items) {
+      db.prepare(
+        "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = ? WHERE id = ?"
+      ).run(isoNow(), vectorHashes[item.doc.id] || item.vectorHash, item.doc.id);
+      markVectorSyncProcessed(db, item.row, processed);
+    }
+  } catch (err) {
+    if (items.length <= 1) {
+      markVectorSyncFailed(db, items[0].row, err, failed);
+      return;
+    }
+    const midpoint = Math.ceil(items.length / 2);
+    await retryVectorUpsertBatch(dataRoot, cfg, db, items.slice(0, midpoint), processed, failed);
+    await retryVectorUpsertBatch(dataRoot, cfg, db, items.slice(midpoint), processed, failed);
+  }
+}
+
 async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const limit = Math.max(1, Math.min(1000, Number(input.limit || 1000)));
@@ -3999,44 +4151,27 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
   }
   const processed = [];
   const failed = [];
+  const deleteItems = [];
+  const upsertItems = [];
   for (const row of rows) {
     try {
       const doc = getDocById(db, row.doc_id);
-      if (!doc || doc.status !== 'active' || doc.layer !== 'wiki') {
-        await deleteWikiVectorDoc(dataRoot, row.doc_id, cfg);
-        if (doc) {
-          db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
-            .run(isoNow(), doc.id);
-        }
-        db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-        processed.push(row.id);
+      if (row.op === 'delete' || !doc || doc.status !== 'active' || doc.layer !== 'wiki') {
+        deleteItems.push({ row, doc });
         continue;
       }
       const vectorHash = wikiVectorHash(doc, cfg);
       if (doc.vector_hash && doc.vector_hash === vectorHash && doc.vector_status === 'synced') {
-        db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-        processed.push(row.id);
+        markVectorSyncProcessed(db, row, processed);
         continue;
       }
-      const out = await upsertWikiVectorDoc(dataRoot, doc, cfg);
-      db.prepare(
-        "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = ? WHERE id = ?"
-      ).run(isoNow(), out.vector_hash || vectorHash, doc.id);
-      db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-      processed.push(row.id);
+      upsertItems.push({ row, doc, vectorHash });
     } catch (err) {
-      const message = err && err.message ? err.message : String(err || 'vector_sync_failed');
-      db.prepare(
-        `UPDATE vector_sync_queue
-         SET attempts = attempts + 1, last_error = ?, updated_at = ?
-         WHERE id = ?`
-      ).run(message.slice(0, 1000), isoNow(), row.id);
-      if (row.op !== 'delete') {
-        db.prepare("UPDATE wiki_docs SET vector_status = 'failed', updated_at = ? WHERE id = ?").run(isoNow(), row.doc_id);
-      }
-      failed.push({ id: row.id, error: message });
+      markVectorSyncFailed(db, row, err, failed);
     }
   }
+  await retryVectorDeleteBatch(dataRoot, cfg, db, deleteItems, processed, failed);
+  await retryVectorUpsertBatch(dataRoot, cfg, db, upsertItems, processed, failed);
   return {
     ok: failed.length === 0,
     processed: processed.length,

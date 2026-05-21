@@ -11,8 +11,10 @@ const { createHistoryStore } = require('./src/historyStore');
 const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
 const { initWiki } = require('./src/wikiStore');
+const { closeWikiVectorDbs } = require('./src/wikiVectorStore');
 
 let providerServer;
+let closingApp = false;
 const ALLOWED_EXTERNAL_ORIGINS = new Set(
   String(process.env.ALLOWED_EXTERNAL_ORIGINS || '')
     .split(',')
@@ -140,9 +142,17 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if (closingApp) return;
+  closingApp = true;
+  event.preventDefault();
   if (providerServer) {
     providerServer.close();
   }
-  closeAllAppDbs();
+  Promise.resolve()
+    .then(() => closeWikiVectorDbs())
+    .finally(() => {
+      closeAllAppDbs();
+      app.quit();
+    });
 });

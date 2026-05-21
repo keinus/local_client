@@ -73,6 +73,40 @@ function buildDesktopExpression() {
       const modelNotice = document.getElementById('workspaceModelNotice')?.textContent?.trim() || '';
       const controlsPanel = document.getElementById('workspaceChatControlsPanel');
       const toggle = document.getElementById('toggleWorkspaceChatControlsBtn');
+      const modelCard = document.querySelector('.workspace-runtime-model-card');
+      const tuningCard = document.querySelector('.workspace-runtime-tuning-card');
+      const tuningHead = document.querySelector('.workspace-runtime-tuning-head');
+      const tuningControls = document.querySelector('.workspace-runtime-tuning-controls');
+      const runtimeControls = document.querySelector('.workspace-runtime-inline-controls');
+      const topKField = document.querySelector('.workspace-range-field');
+      const modelCardHeight = Math.round(modelCard?.getBoundingClientRect().height || 0);
+      const tuningCardHeight = Math.round(tuningCard?.getBoundingClientRect().height || 0);
+      const tuningCardGridTracks = (window.getComputedStyle(tuningCard).gridTemplateColumns || '').trim().split(/\\s+/).filter(Boolean).length;
+      const tuningHeadRect = tuningHead?.getBoundingClientRect();
+      const tuningControlsRect = tuningControls?.getBoundingClientRect();
+      const runtimeControlsRect = runtimeControls?.getBoundingClientRect();
+      const topKRect = topKField?.getBoundingClientRect();
+      const topKLabel = topKField?.querySelector('span');
+      const topKNumber = document.getElementById('sessionDocTopK');
+      const topKRange = document.getElementById('sessionDocTopKRange');
+      const topKLabelRect = topKLabel?.getBoundingClientRect();
+      const topKNumberRect = topKNumber?.getBoundingClientRect();
+      const topKRangeRect = topKRange?.getBoundingClientRect();
+
+      if (window.ChatMarkdownViewer?.renderConversation) {
+        window.ChatMarkdownViewer.renderConversation(document.getElementById('chatMessages'), {
+          messages: [{
+            role: 'assistant',
+            content: '# Workspace markdown\\n\\nCompact body text for checking the Workspace renderer scale.',
+            created_at: Date.now()
+          }]
+        });
+        await wait(180);
+      }
+      const markdownBody = document.querySelector('#chatMessages .message.assistant .markdown-viewer');
+      const markdownHeading = document.querySelector('#chatMessages .message.assistant .markdown-viewer h1');
+      const markdownStyle = markdownBody ? window.getComputedStyle(markdownBody) : null;
+      const markdownHeadingStyle = markdownHeading ? window.getComputedStyle(markdownHeading) : null;
 
       return {
         ok: true,
@@ -88,6 +122,25 @@ function buildDesktopExpression() {
         modelNotice,
         chatControlsToggleVisible: !!toggle && window.getComputedStyle(toggle).display !== 'none',
         chatControlCards: document.querySelectorAll('#workspaceChatControlsPanel .workspace-runtime-card').length,
+        runtimeSummaryExists: Boolean(document.getElementById('workspaceChatControlsNotice')),
+        modelCardHeight,
+        tuningCardHeight,
+        tuningCardGridTracks,
+        tuningHeadBottom: Math.round(tuningHeadRect?.bottom || 0),
+        tuningControlsTop: Math.round(tuningControlsRect?.top || 0),
+        runtimeControlsTop: Math.round(runtimeControlsRect?.top || 0),
+        topKTop: Math.round(topKRect?.top || 0),
+        topKHeight: Math.round(topKRect?.height || 0),
+        topKLabelTop: Math.round(topKLabelRect?.top || 0),
+        topKNumberTop: Math.round(topKNumberRect?.top || 0),
+        topKRangeTop: Math.round(topKRangeRect?.top || 0),
+        topKLabelCenter: Math.round((topKLabelRect?.top || 0) + ((topKLabelRect?.height || 0) / 2)),
+        topKNumberCenter: Math.round((topKNumberRect?.top || 0) + ((topKNumberRect?.height || 0) / 2)),
+        topKRangeCenter: Math.round((topKRangeRect?.top || 0) + ((topKRangeRect?.height || 0) / 2)),
+        markdownFontSize: parseFloat(markdownStyle?.fontSize || '0'),
+        markdownFontFamily: markdownStyle?.fontFamily || '',
+        markdownHeadingSize: parseFloat(markdownHeadingStyle?.fontSize || '0'),
+        tuningRows: document.querySelectorAll('.workspace-runtime-tuning-row').length,
         chatControlsHidden: Boolean(controlsPanel?.hidden),
         modeNoticeExists: Boolean(document.getElementById('workspaceModeNotice')),
         statusPanelExists: Boolean(document.getElementById('workspaceStatusPanel')),
@@ -164,6 +217,19 @@ async function main() {
     assert(desktop.modelOptions > 0, 'workspace model selector should contain models');
     assert(String(desktop.modelValue || '').trim().length > 0, 'workspace model selector should have a value');
     assert(desktop.chatControlCards === 2, `chat controls should render 2 main cards, got ${desktop.chatControlCards}`);
+    assert(desktop.runtimeSummaryExists === false, 'workspace should not render duplicate top runtime summary');
+    assert(desktop.tuningRows === 2, `wiki RAG settings should render 2 layout rows, got ${desktop.tuningRows}`);
+    assert(desktop.tuningCardGridTracks === 1, `wiki RAG settings should use one stacked grid column, got ${desktop.tuningCardGridTracks}`);
+    assert(desktop.tuningControlsTop >= desktop.tuningHeadBottom - 1, `wiki RAG controls should sit below the preset row (${desktop.tuningControlsTop} vs ${desktop.tuningHeadBottom})`);
+    assert(Math.abs(desktop.runtimeControlsTop - desktop.topKTop) <= 8, `RAG toggles and Top-K should align (${desktop.runtimeControlsTop} vs ${desktop.topKTop})`);
+    assert(desktop.tuningCardHeight <= 118, `Wiki RAG settings card should stay compact, got height ${desktop.tuningCardHeight}`);
+    assert(desktop.topKHeight <= 34, `Wiki Top-K should render as one compact row, got height ${desktop.topKHeight}`);
+    assert(Math.abs(desktop.topKLabelCenter - desktop.topKNumberCenter) <= 4, `Wiki Top-K label and number should align on one row (${desktop.topKLabelCenter} vs ${desktop.topKNumberCenter})`);
+    assert(Math.abs(desktop.topKNumberCenter - desktop.topKRangeCenter) <= 4, `Wiki Top-K number and range should align on one row (${desktop.topKNumberCenter} vs ${desktop.topKRangeCenter})`);
+    assert(Math.abs(desktop.modelCardHeight - desktop.tuningCardHeight) <= 24, `model and Wiki RAG cards should align (${desktop.modelCardHeight} vs ${desktop.tuningCardHeight})`);
+    assert(desktop.markdownFontSize > 0 && desktop.markdownFontSize <= 14.5, `workspace markdown body should stay compact, got ${desktop.markdownFontSize}`);
+    assert(desktop.markdownHeadingSize > 0 && desktop.markdownHeadingSize <= 22.5, `workspace markdown heading should stay compact, got ${desktop.markdownHeadingSize}`);
+    assert(/Noto Sans KR|Malgun Gothic|Apple SD Gothic Neo/.test(String(desktop.markdownFontFamily || '')), `workspace markdown should use the app Korean font stack, got ${desktop.markdownFontFamily}`);
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
     assert(desktop.chatControlsToggleVisible === false, 'chat controls toggle should stay hidden on wide layout');

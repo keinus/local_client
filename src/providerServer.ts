@@ -2419,9 +2419,10 @@ function startProviderServer(options) {
     };
     const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
       const answerText = String(assistantText || '').trim();
-      if (!userText || !answerText) return;
       const metadata: any = buildHistoryMetadata(extra);
-      if (metadata.rag_trace && !metadata.citation_audit) {
+      const hasReasoning = Boolean(String(metadata.reasoning_content || metadata.thinking_content || '').trim());
+      if (!userText || (!answerText && !hasReasoning)) return;
+      if (answerText && metadata.rag_trace && !metadata.citation_audit) {
         metadata.citation_audit = auditCitations(answerText, {
           ragTrace: metadata.rag_trace,
           citations: citationsFromRagTrace(metadata.rag_trace)

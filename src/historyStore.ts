@@ -42,6 +42,29 @@ function parseMetadataJson(value) {
   }
 }
 
+function hasThinkingMetadata(metadata) {
+  const row = normalizedMetadata(metadata);
+  return Boolean(
+    String(row.reasoning_content || row.thinking_content || row.reasoning || row.thinking || '').trim()
+  );
+}
+
+function visibleMessageSql(alias = '') {
+  const prefix = alias ? `${alias}.` : '';
+  return `(
+    trim(${prefix}content) <> ''
+    OR (
+      ${prefix}role = 'assistant'
+      AND (
+        ${prefix}metadata_json LIKE '%"reasoning_content"%'
+        OR ${prefix}metadata_json LIKE '%"thinking_content"%'
+        OR ${prefix}metadata_json LIKE '%"reasoning"%'
+        OR ${prefix}metadata_json LIKE '%"thinking"%'
+      )
+    )
+  )`;
+}
+
 function rowToThread(row) {
   return {
     ...row,
@@ -214,7 +237,8 @@ function createHistoryStore(dataRoot, config: any = {}) {
     const id = normalizedThreadId(threadId);
     const userText = String(userContent || '').trim();
     const assistantText = String(assistantContent || '').trim();
-    if (!userText || !assistantText) return false;
+    const assistantHasThinking = hasThinkingMetadata(assistantMetadata || metadata);
+    if (!userText || (!assistantText && !assistantHasThinking)) return false;
     if (messageClientRequestId(metadata)) {
       appendMessage({
         threadId: id,
@@ -281,13 +305,14 @@ function createHistoryStore(dataRoot, config: any = {}) {
   function listRecentMessages(threadId, limit = 50) {
     const id = String(threadId || '').trim();
     const maxRows = Math.max(1, Math.min(500, Number(limit || 50)));
+    const visibleWhere = visibleMessageSql();
     const rows = id
       ? db.prepare(
         `SELECT *
          FROM history_messages
          WHERE thread_id = ?
            AND role IN ('user', 'assistant')
-           AND trim(content) <> ''
+           AND ${visibleWhere}
          ORDER BY created_at DESC
          LIMIT ?`
       ).all(id, maxRows)
@@ -295,7 +320,7 @@ function createHistoryStore(dataRoot, config: any = {}) {
         `SELECT *
          FROM history_messages
          WHERE role IN ('user', 'assistant')
-           AND trim(content) <> ''
+           AND ${visibleWhere}
          ORDER BY created_at DESC
          LIMIT ?`
       ).all(maxRows);
@@ -311,7 +336,7 @@ function createHistoryStore(dataRoot, config: any = {}) {
          FROM history_messages hm
          WHERE hm.thread_id = ht.thread_id
            AND hm.role IN ('user', 'assistant')
-           AND trim(hm.content) <> ''
+           AND ${visibleMessageSql('hm')}
        )
        ORDER BY updated_at DESC`
     ).all().map(rowToThread);

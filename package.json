@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -69,6 +69,7 @@
     "smoke:rag-memory-no-preflush": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-memory-no-preflush.js",
     "smoke:wiki-vector-sync": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-sync.js",
     "smoke:wiki-vector-skip-unsynced-io": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-skip-unsynced-io.js",
+    "smoke:wiki-vector-file-access": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-file-access.js",
     "smoke:wiki-export": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-export.js",
     "smoke:wiki-import-folder": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-import-folder.js",
     "smoke:wiki-rest-api": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-rest-api.js",

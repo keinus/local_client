@@ -259,6 +259,7 @@ function estimateAppDbMemory(dataRoot, config: any = {}) {
     filePath,
     open: Boolean(existing?.open),
     dirty: Boolean(existing?.dirty),
+    generation: Number(existing?.generation || 0),
     loadedBytes: Number(existing?.loadedBytes || 0),
     ...stats,
     estimatedResidentBytes,
@@ -408,6 +409,7 @@ function deleteOldHistory(db, nowMs, retentionDays, keepThreads, messagesPerThre
 }
 
 function optimizeFts(db) {
+  // optimizeFts is only called from explicit maintenance, never from ordinary write paths.
   let optimized = 0;
   for (const tableName of ['wiki_docs_fts', 'wiki_docs_trigram_fts']) {
     if (!tableExists(db, tableName)) continue;
@@ -439,9 +441,11 @@ function runAppDbMaintenance(dataRoot, config: any = {}, options: any = {}) {
   });
   const out = tx();
   const optimizedFtsTables = options.optimizeFts === false ? 0 : optimizeFts(db);
+  let vacuumed = false;
   if (options.vacuum !== false) {
     try {
       db.exec('VACUUM');
+      vacuumed = true;
     } catch {
       // VACUUM can fail when a caller holds a statement open; cleanup still succeeded.
     }
@@ -450,6 +454,8 @@ function runAppDbMaintenance(dataRoot, config: any = {}, options: any = {}) {
     ok: true,
     ...out,
     optimizedFtsTables,
+    vacuumed,
+    vacuumSkipped: options.vacuum === false,
     estimate: estimateAppDbMemory(dataRoot, config)
   };
 }

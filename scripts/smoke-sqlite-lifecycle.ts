@@ -30,10 +30,20 @@ function assertNoRuntimeCall(relativePath, callName, allowed = []) {
 
 function main() {
   const mainText = read('main.ts');
+  const wikiStoreText = read('src/wikiStore.ts');
+  const sqliteText = read('src/sqliteDb.ts');
   assert(countMatches(mainText, /\binitializeAppDb\(/g) === 1, 'main should initialize sqlite once');
   assert(countMatches(mainText, /\binitWiki\(/g) === 1, 'main should initialize wiki once');
   assert(countMatches(mainText, /\bcloseAllAppDbs\(/g) === 1, 'main should close/flush sqlite once');
+  assert(countMatches(mainText, /\bcloseWikiVectorDbs\(/g) === 1, 'main should close LanceDB handles once');
   assert(mainText.indexOf('initializeAppDb(') < mainText.indexOf('initWiki('), 'wiki init should run after sqlite init');
+  assert(mainText.indexOf('closeWikiVectorDbs(') < mainText.indexOf('closeAllAppDbs('), 'LanceDB handles should close before sqlite handles');
+
+  assert(wikiStoreText.includes('FTS_REBUILD_BATCH_SIZE'), 'wiki FTS rebuild should use a named batch size');
+  assert(!wikiStoreText.includes("const docs = db.prepare('SELECT * FROM wiki_docs').all();"), 'wiki FTS rebuild should not load every doc at once');
+  assert(wikiStoreText.includes('createDocDeleteStatements'), 'bulk wiki deletes should reuse prepared statements');
+  assert(wikiStoreText.includes('deleteStatements'), 'deleteDocRow should accept reusable delete statements');
+  assert(sqliteText.includes('optimizeFts is only called from explicit maintenance'), 'FTS optimize policy should be documented near maintenance');
 
   for (const file of [
     'src/ipc.ts',

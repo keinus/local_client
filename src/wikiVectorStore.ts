@@ -7,13 +7,16 @@ const WIKI_VECTOR_TEXT_VERSION = 'title-summary-tags-body12000-v1';
 const WIKI_VECTOR_DISTANCE_TYPE = 'cosine';
 const WIKI_VECTOR_SEARCH_CACHE_TTL_MS = 60 * 1000;
 const WIKI_VECTOR_SEARCH_CACHE_MAX = 64;
+const WIKI_VECTOR_TABLE_EXISTS_TTL_MS = 30 * 1000;
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 60000;
 const SUPPORTED_EMBEDDING_PROVIDERS = new Set(['disabled', 'openai_compatible']);
 
 let cachedLanceModuleResult: any = null;
 const vectorDbCache = new Map();
 const vectorTableCache = new Map();
+const vectorTableExistsCache = new Map();
 const vectorSearchCache = new Map();
+const vectorConfigFingerprintByDir = new Map();
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -25,6 +28,18 @@ function escapeSqlString(value) {
 
 function wikiVectorDir(dataRoot) {
   return path.join(String(dataRoot || ''), 'lancedb', 'wiki_vectors');
+}
+
+function wikiVectorDirKey(dataRoot) {
+  return path.resolve(wikiVectorDir(dataRoot));
+}
+
+function wikiVectorDirExists(dataRoot) {
+  try {
+    return fs.existsSync(wikiVectorDir(dataRoot));
+  } catch {
+    return false;
+  }
 }
 
 function normalizeEmbeddingProvider(value) {
@@ -157,56 +172,144 @@ function wikiVectorHash(doc, config: any = {}) {
     .digest('hex');
 }
 
-async function openWikiVectorDb(dataRoot) {
+function vectorTableCacheKey(dataRoot, config: any = {}) {
+  return `${wikiVectorDirKey(dataRoot)}\n${wikiVectorTableName(config)}`;
+}
+
+function getCachedTableExists(cacheKey) {
+  const cached = vectorTableExistsCache.get(cacheKey);
+  if (!cached) return null;
+  if (Date.now() - Number(cached.createdAt || 0) > WIKI_VECTOR_TABLE_EXISTS_TTL_MS) {
+    vectorTableExistsCache.delete(cacheKey);
+    return null;
+  }
+  return cached.exists === true;
+}
+
+function setCachedTableExists(cacheKey, exists) {
+  vectorTableExistsCache.set(cacheKey, {
+    exists: exists === true,
+    createdAt: Date.now()
+  });
+}
+
+function clearWikiVectorTableExistsCache(dataRoot = null) {
+  if (!dataRoot) {
+    vectorTableExistsCache.clear();
+    return;
+  }
+  const prefix = `${wikiVectorDirKey(dataRoot)}\n`;
+  for (const key of Array.from(vectorTableExistsCache.keys())) {
+    if (String(key).startsWith(prefix)) vectorTableExistsCache.delete(key);
+  }
+}
+
+async function ensureWikiVectorConfigCache(dataRoot, config: any = {}) {
+  const dirKey = wikiVectorDirKey(dataRoot);
+  const fingerprint = wikiEmbeddingFingerprint(config);
+  const previous = vectorConfigFingerprintByDir.get(dirKey);
+  if (previous && previous !== fingerprint) {
+    await closeWikiVectorDbs(dataRoot);
+  }
+  vectorConfigFingerprintByDir.set(dirKey, fingerprint);
+}
+
+async function openWikiVectorDb(dataRoot, options: any = {}) {
+  const dirKey = wikiVectorDirKey(dataRoot);
+  const cached = vectorDbCache.get(dirKey);
+  if (cached) return cached;
+  if (!options.create && !wikiVectorDirExists(dataRoot)) return null;
   const result = tryLoadLanceModule();
   if (!result.loaded) {
     const detail = result.errors.slice(0, 3).join(' | ');
     throw new Error(detail ? `wiki_lancedb_unavailable:${detail}` : 'wiki_lancedb_unavailable');
   }
   const dir = wikiVectorDir(dataRoot);
-  fs.mkdirSync(dir, { recursive: true });
-  const cached = vectorDbCache.get(dir);
-  if (cached) return cached;
+  if (options.create) {
+    fs.mkdirSync(dir, { recursive: true });
+  } else if (!wikiVectorDirExists(dataRoot)) {
+    return null;
+  }
   const connectionPromise = result.loaded.connect(dir).catch((err) => {
-    vectorDbCache.delete(dir);
+    vectorDbCache.delete(dirKey);
     throw err;
   });
-  vectorDbCache.set(dir, connectionPromise);
+  vectorDbCache.set(dirKey, connectionPromise);
   return connectionPromise;
 }
 
-async function openWikiVectorTable(dataRoot, config: any = {}, createRows: any = null) {
-  const dir = wikiVectorDir(dataRoot);
+function normalizeOpenTableOptions(options: any = {}) {
+  if (Array.isArray(options)) return { createRows: options };
+  if (!options) return { createRows: [] };
+  return {
+    createRows: Array.isArray(options.createRows) ? options.createRows : [],
+    create: options.create === true
+  };
+}
+
+async function openWikiVectorTableWithState(dataRoot, config: any = {}, options: any = {}) {
+  await ensureWikiVectorConfigCache(dataRoot, config);
   const tableName = wikiVectorTableName(config);
-  const cacheKey = `${dir}\n${tableName}`;
+  const cacheKey = vectorTableCacheKey(dataRoot, config);
   const cached = vectorTableCache.get(cacheKey);
-  if (cached) return cached;
-  const tablePromise = (async () => {
-    const db = await openWikiVectorDb(dataRoot);
+  if (cached) return { table: await cached, created: false };
+  const normalized = normalizeOpenTableOptions(options);
+  const createRows = normalized.createRows;
+  const create = normalized.create || createRows.length > 0;
+  if (!create && getCachedTableExists(cacheKey) === false) {
+    return { table: null, created: false };
+  }
+  const statePromise = (async () => {
+    const db = await openWikiVectorDb(dataRoot, { create });
+    if (!db) {
+      setCachedTableExists(cacheKey, false);
+      return { table: null, created: false };
+    }
     const names = (await db.tableNames()) || [];
-    if (names.includes(tableName)) return db.openTable(tableName);
-    if (!Array.isArray(createRows) || createRows.length === 0) return null;
+    if (names.includes(tableName)) {
+      setCachedTableExists(cacheKey, true);
+      return { table: await db.openTable(tableName), created: false };
+    }
+    if (!Array.isArray(createRows) || createRows.length === 0) {
+      setCachedTableExists(cacheKey, false);
+      return { table: null, created: false };
+    }
     try {
-      return await db.createTable(tableName, createRows);
+      const table = await db.createTable(tableName, createRows);
+      setCachedTableExists(cacheKey, true);
+      return { table, created: true };
     } catch (err) {
       const refreshed = (await db.tableNames()) || [];
-      if (refreshed.includes(tableName)) return db.openTable(tableName);
+      if (refreshed.includes(tableName)) {
+        setCachedTableExists(cacheKey, true);
+        return { table: await db.openTable(tableName), created: false };
+      }
       throw err;
     }
-  })().then((table) => {
-    if (!table) vectorTableCache.delete(cacheKey);
-    return table;
+  })().then((state) => {
+    if (!state.table) vectorTableCache.delete(cacheKey);
+    return state;
   }).catch((err) => {
     vectorTableCache.delete(cacheKey);
+    vectorTableExistsCache.delete(cacheKey);
     throw err;
   });
-  vectorTableCache.set(cacheKey, tablePromise);
-  return tablePromise;
+  vectorTableCache.set(cacheKey, statePromise.then((state) => state.table));
+  return statePromise;
+}
+
+async function openWikiVectorTable(dataRoot, config: any = {}, options: any = {}) {
+  return openWikiVectorTableWithState(dataRoot, config, options).then((state) => {
+    const table = state.table;
+    const cacheKey = vectorTableCacheKey(dataRoot, config);
+    if (!table) vectorTableCache.delete(cacheKey);
+    return table;
+  });
 }
 
 function wikiVectorSearchCacheKey(dataRoot, query, limit, cacheVersion = '', config: any = {}) {
   return [
-    wikiVectorDir(dataRoot),
+    wikiVectorDirKey(dataRoot),
     wikiVectorTableName(config),
     WIKI_VECTOR_DISTANCE_TYPE,
     String(cacheVersion || ''),
@@ -242,7 +345,7 @@ function setCachedWikiVectorSearch(key, rows) {
 }
 
 function clearWikiVectorSearchCache(dataRoot) {
-  const prefix = `${wikiVectorDir(dataRoot)}\n`;
+  const prefix = `${wikiVectorDirKey(dataRoot)}\n`;
   for (const key of Array.from(vectorSearchCache.keys())) {
     if (String(key).startsWith(prefix)) vectorSearchCache.delete(key);
   }
@@ -369,11 +472,13 @@ async function embedTexts(texts, config: any = {}) {
   throw new Error(`embedding_provider_unsupported:${cfg.provider}`);
 }
 
-async function rowForDoc(doc, config: any = {}) {
+async function rowsForDocs(docs, config: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
-  const text = buildWikiVectorText(doc);
-  const [vector] = await embedTexts([text], cfg);
-  return {
+  const cleanDocs = (Array.isArray(docs) ? docs : [docs]).filter((doc) => doc && String(doc.id || '').trim());
+  if (!cleanDocs.length) return [];
+  const texts = cleanDocs.map((doc) => buildWikiVectorText(doc));
+  const vectors = await embedTexts(texts, cfg);
+  return cleanDocs.map((doc, index) => ({
     doc_id: String(doc.id || ''),
     path: String(doc.path || ''),
     layer: String(doc.layer || ''),
@@ -381,59 +486,92 @@ async function rowForDoc(doc, config: any = {}) {
     output_format: String(doc.output_format || 'markdown'),
     title: String(doc.title || ''),
     summary: String(doc.summary || ''),
-    text,
+    text: texts[index],
     content_hash: String(doc.content_hash || ''),
     vector_hash: wikiVectorHash(doc, cfg),
     embedding_provider: cfg.provider,
     embedding_model: cfg.model,
     embedding_dimensions: cfg.dimensions,
     updated_at: String(doc.updated_at || ''),
-    vector
-  };
+    vector: vectors[index]
+  }));
+}
+
+async function rowForDoc(doc, config: any = {}) {
+  const [row] = await rowsForDocs([doc], config);
+  return row;
+}
+
+function docIdDeleteFilter(docIds) {
+  const ids = (Array.isArray(docIds) ? docIds : [docIds]).map((id) => String(id || '').trim()).filter(Boolean);
+  if (!ids.length) return '';
+  return ids.map((id) => `doc_id = '${escapeSqlString(id)}'`).join(' OR ');
 }
 
 async function upsertWikiVectorDoc(dataRoot, doc, config: any = {}) {
+  const out = await upsertWikiVectorDocs(dataRoot, [doc], config);
+  const docId = String(doc?.id || '');
+  return { ok: true, doc_id: docId, vector_hash: out.vector_hashes?.[docId] || '' };
+}
+
+async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
-  const row = await rowForDoc(doc, cfg);
-  const existingTable = await openWikiVectorTable(dataRoot, cfg, null);
-  if (!existingTable) {
-    await openWikiVectorTable(dataRoot, cfg, [row]);
-    clearWikiVectorSearchCache(dataRoot);
-    return { ok: true, doc_id: row.doc_id, vector_hash: row.vector_hash };
+  const rows = await rowsForDocs(docs, cfg);
+  if (!rows.length) return { ok: true, count: 0, doc_ids: [], vector_hashes: {} };
+  const state = await openWikiVectorTableWithState(dataRoot, cfg, { createRows: rows });
+  const table = state.table;
+  if (!table) throw new Error('wiki_lancedb_table_unavailable');
+  if (!state.created && typeof table.delete === 'function') {
+    await table.delete(docIdDeleteFilter(rows.map((row) => row.doc_id)));
   }
-  if (typeof existingTable.delete === 'function') {
-    await existingTable.delete(`doc_id = '${escapeSqlString(row.doc_id)}'`);
-  }
-  if (typeof existingTable.add !== 'function') {
+  if (!state.created && typeof table.add !== 'function') {
     throw new Error('wiki_lancedb_add_unavailable');
   }
-  await existingTable.add([row]);
+  if (!state.created) await table.add(rows);
   clearWikiVectorSearchCache(dataRoot);
-  return { ok: true, doc_id: row.doc_id, vector_hash: row.vector_hash };
+  clearWikiVectorTableExistsCache(dataRoot);
+  return {
+    ok: true,
+    count: rows.length,
+    doc_ids: rows.map((row) => row.doc_id),
+    vector_hashes: Object.fromEntries(rows.map((row) => [row.doc_id, row.vector_hash]))
+  };
 }
 
 async function deleteWikiVectorDoc(dataRoot, docId, config: any = {}) {
+  const out = await deleteWikiVectorDocs(dataRoot, [docId], config);
+  return { ok: true, skipped: out.skipped, doc_id: String(docId || '') };
+}
+
+async function deleteWikiVectorDocs(dataRoot, docIds, config: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
+  const ids = (Array.isArray(docIds) ? docIds : [docIds]).map((id) => String(id || '').trim()).filter(Boolean);
+  if (!ids.length) return { ok: true, count: 0, skipped: true };
   if (!isWikiEmbeddingEnabled(cfg)) {
     clearWikiVectorSearchCache(dataRoot);
-    return { ok: true, skipped: true, doc_id: String(docId || '') };
+    return { ok: true, count: ids.length, skipped: true };
+  }
+  if (!wikiVectorDirExists(dataRoot)) {
+    clearWikiVectorSearchCache(dataRoot);
+    return { ok: true, count: ids.length, skipped: true };
   }
   const table = await openWikiVectorTable(dataRoot, cfg, null);
   if (!table) {
     clearWikiVectorSearchCache(dataRoot);
-    return { ok: true, doc_id: String(docId || '') };
+    return { ok: true, count: ids.length, skipped: true };
   }
   if (typeof table.delete !== 'function') {
     throw new Error('wiki_lancedb_delete_unavailable');
   }
-  await table.delete(`doc_id = '${escapeSqlString(docId)}'`);
+  await table.delete(docIdDeleteFilter(ids));
   clearWikiVectorSearchCache(dataRoot);
-  return { ok: true, doc_id: String(docId || '') };
+  return { ok: true, count: ids.length, skipped: false };
 }
 
 async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
   const config = options.embeddingConfig || options.config || options.wikiConfig || options;
   if (!isWikiEmbeddingEnabled(config)) return [];
+  if (!wikiVectorDirExists(dataRoot)) return [];
   const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
   const cacheKey = wikiVectorSearchCacheKey(dataRoot, query, limit, options.cacheVersion, config);
   const cachedRows = getCachedWikiVectorSearch(cacheKey);
@@ -465,6 +603,67 @@ async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
   return cloneVectorRows(out);
 }
 
+function cacheKeyMatchesDataRoot(cacheKey, dataRoot) {
+  if (!dataRoot) return true;
+  return String(cacheKey || '').startsWith(`${wikiVectorDirKey(dataRoot)}\n`) || String(cacheKey || '') === wikiVectorDirKey(dataRoot);
+}
+
+async function closeResolvedHandle(handle, closeErrors) {
+  try {
+    const resolved = await handle;
+    if (resolved && typeof resolved.close === 'function') {
+      await resolved.close();
+      return true;
+    }
+  } catch (err) {
+    closeErrors.push(err && err.message ? err.message : String(err || 'close_failed'));
+  }
+  return false;
+}
+
+async function closeWikiVectorDbs(dataRoot = null) {
+  const closeErrors = [];
+  const closedTables = new Set();
+  const closedDbs = new Set();
+  for (const [key, tablePromise] of Array.from(vectorTableCache.entries())) {
+    if (!cacheKeyMatchesDataRoot(key, dataRoot)) continue;
+    vectorTableCache.delete(key);
+    const table = await Promise.resolve(tablePromise).catch((err) => {
+      closeErrors.push(err && err.message ? err.message : String(err || 'table_close_failed'));
+      return null;
+    });
+    if (!table || closedTables.has(table)) continue;
+    closedTables.add(table);
+    await closeResolvedHandle(Promise.resolve(table), closeErrors);
+  }
+  for (const [key, dbPromise] of Array.from(vectorDbCache.entries())) {
+    if (!cacheKeyMatchesDataRoot(key, dataRoot)) continue;
+    vectorDbCache.delete(key);
+    const db = await Promise.resolve(dbPromise).catch((err) => {
+      closeErrors.push(err && err.message ? err.message : String(err || 'db_close_failed'));
+      return null;
+    });
+    if (!db || closedDbs.has(db)) continue;
+    closedDbs.add(db);
+    await closeResolvedHandle(Promise.resolve(db), closeErrors);
+  }
+  if (dataRoot) {
+    clearWikiVectorSearchCache(dataRoot);
+    clearWikiVectorTableExistsCache(dataRoot);
+    vectorConfigFingerprintByDir.delete(wikiVectorDirKey(dataRoot));
+  } else {
+    vectorSearchCache.clear();
+    vectorTableExistsCache.clear();
+    vectorConfigFingerprintByDir.clear();
+  }
+  return {
+    ok: closeErrors.length === 0,
+    closedTables: closedTables.size,
+    closedDbs: closedDbs.size,
+    errors: closeErrors
+  };
+}
+
 module.exports = {
   WIKI_VECTOR_SCHEMA_VERSION,
   WIKI_VECTOR_TEXT_VERSION,
@@ -478,7 +677,10 @@ module.exports = {
   buildWikiVectorText,
   wikiEmbeddingFingerprint,
   wikiVectorHash,
+  upsertWikiVectorDocs,
   upsertWikiVectorDoc,
+  deleteWikiVectorDocs,
   deleteWikiVectorDoc,
-  searchWikiVectorDocs
+  searchWikiVectorDocs,
+  closeWikiVectorDbs
 };
