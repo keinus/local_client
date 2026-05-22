@@ -190,8 +190,22 @@ function tryLoadLanceModule() {
 }
 
 function getWikiVectorSupportStatus(config: any = {}) {
-  const lance = tryLoadLanceModule();
   const embedding = getWikiEmbeddingRuntimeStatus(config);
+  if (!embedding.enabled) {
+    return {
+      ok: false,
+      lanceOk: false,
+      loadedName: null,
+      embeddingEnabled: false,
+      embeddingProvider: embedding.provider,
+      embeddingModel: embedding.model,
+      embeddingDimensions: embedding.dimensions,
+      tableName: '',
+      reason: embedding.reason,
+      errors: embedding.errors || []
+    };
+  }
+  const lance = tryLoadLanceModule();
   const lanceErrors = lance.loaded ? [] : lance.errors;
   return {
     ok: Boolean(lance.loaded && embedding.enabled),
@@ -580,7 +594,7 @@ async function loadLocalEmbeddingPipeline(config) {
 }
 
 function rowsFromLocalEmbeddingTensor(output, count, expectedDimensions) {
-  const data = Array.from(output?.data || []).map(Number);
+  const data = output?.data || [];
   const dims = Array.isArray(output?.dims) ? output.dims.map(Number) : [];
   if (!data.length) throw new Error('local_transformers_embedding_empty');
   if (dims.length === 1 && count === 1) {
@@ -593,7 +607,10 @@ function rowsFromLocalEmbeddingTensor(output, count, expectedDimensions) {
   const rows = [];
   for (let index = 0; index < count; index += 1) {
     const start = index * dimensions;
-    rows.push(normalizeEmbeddingVector(data.slice(start, start + dimensions), expectedDimensions));
+    const row = ArrayBuffer.isView(data) && typeof (data as any).subarray === 'function'
+      ? (data as any).subarray(start, start + dimensions)
+      : Array.prototype.slice.call(data, start, start + dimensions);
+    rows.push(normalizeEmbeddingVector(row, expectedDimensions));
   }
   return rows;
 }
@@ -721,6 +738,41 @@ async function deleteWikiVectorDocs(dataRoot, docIds, config: any = {}) {
   return { ok: true, count: ids.length, skipped: false };
 }
 
+async function resetWikiVectorIndex(dataRoot, config: any = {}) {
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  const support = getWikiVectorSupportStatus(cfg);
+  if (!support.ok) {
+    throw new Error(vectorUnavailableError(support));
+  }
+  await closeWikiVectorDbs(dataRoot);
+  if (!wikiVectorDirExists(dataRoot)) {
+    clearWikiVectorSearchCache(dataRoot);
+    clearWikiVectorTableExistsCache(dataRoot);
+    return { ok: true, dropped: false, tableName: wikiVectorTableName(cfg) };
+  }
+  const db = await openWikiVectorDb(dataRoot, { create: false });
+  if (!db) {
+    clearWikiVectorSearchCache(dataRoot);
+    clearWikiVectorTableExistsCache(dataRoot);
+    return { ok: true, dropped: false, tableName: wikiVectorTableName(cfg) };
+  }
+  const tableName = wikiVectorTableName(cfg);
+  const names = (await db.tableNames()) || [];
+  if (!names.includes(tableName)) {
+    clearWikiVectorSearchCache(dataRoot);
+    clearWikiVectorTableExistsCache(dataRoot);
+    return { ok: true, dropped: false, tableName };
+  }
+  if (typeof db.dropTable !== 'function') {
+    throw new Error('wiki_lancedb_drop_table_unavailable');
+  }
+  await db.dropTable(tableName);
+  await closeWikiVectorDbs(dataRoot);
+  clearWikiVectorSearchCache(dataRoot);
+  clearWikiVectorTableExistsCache(dataRoot);
+  return { ok: true, dropped: true, tableName };
+}
+
 async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
   const config = options.embeddingConfig || options.config || options.wikiConfig || options;
   if (!isWikiVectorSupportAvailable(config)) return [];
@@ -836,6 +888,7 @@ module.exports = {
   upsertWikiVectorDoc,
   deleteWikiVectorDocs,
   deleteWikiVectorDoc,
+  resetWikiVectorIndex,
   searchWikiVectorDocs,
   closeWikiVectorDbs
 };

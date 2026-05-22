@@ -96,6 +96,12 @@ async function main() {
   assert(result.ragTrace.timings.sqlite_db_mode === 'memory', `worker should use memory sqlite db, got ${result.ragTrace.timings.sqlite_db_mode}`);
   assert(result.ragTrace.timings.sqlite_db_memory === true, 'worker sqlite memory flag should be true');
   assert(Number(result.ragTrace.timings.search_ms || 0) >= 0, 'worker timing should include search_ms');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_bm25_ms'), 'worker timing should include BM25 search timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_semantic_ms'), 'worker timing should include semantic search timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_rerank_ms'), 'worker timing should include rerank timing');
+  assert(Number(result.ragTrace.timings.search_bm25_ms) >= 0, 'worker BM25 search timing should be numeric');
+  assert(Number(result.ragTrace.timings.search_semantic_ms) >= 0, 'worker semantic search timing should be numeric');
+  assert(Number(result.ragTrace.timings.search_rerank_ms) >= 0, 'worker rerank timing should be numeric');
 
   const stixResult = await runWorker({
     dataRoot,
@@ -169,6 +175,7 @@ async function main() {
   assert(Number(adaptiveResult.ragTrace?.context_docs_budget || 0) > 3000, 'adaptive docs budget should exceed the legacy configured char budget');
 
   console.log(JSON.stringify({ ok: true, docHits: result.docHits.length, timings: result.ragTrace.timings }));
+  process.exit(0);
 }
 
 main().catch((err) => {

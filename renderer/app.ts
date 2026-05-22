@@ -151,6 +151,8 @@ const state = {
   wikiImportTargetPath: '',
   wikiImportConflictPolicy: 'skip',
   wikiImportJobId: '',
+  wikiVectorRebuildJobId: '',
+  lastAppliedWikiVectorRebuildJobId: '',
   lastAppliedWikiImportJobId: '',
   lastNotifiedWikiImportJobId: '',
   analysisResults: [],
@@ -2070,9 +2072,26 @@ function agenticPrelude(message) {
   return rows.length ? `> Agentic: ${rows.join(' · ')}\n\n` : '';
 }
 
+function citationAuditTimingParts(audit) {
+  const timings = audit?.ragSearchTimings && typeof audit.ragSearchTimings === 'object'
+    ? audit.ragSearchTimings
+    : {};
+  const parts = [];
+  const timingPart = (key, label) => {
+    if (!Object.prototype.hasOwnProperty.call(timings, key)) return;
+    const value = Number(timings[key]);
+    if (Number.isFinite(value) && value >= 0) parts.push(`${label} ${formatNumber(value)}ms`);
+  };
+  timingPart('bm25Ms', 'BM25');
+  timingPart('semanticMs', 'Semantic');
+  timingPart('rerankMs', 'Rerank');
+  return parts;
+}
+
 function citationAuditPrelude(message) {
   const audit = messageCitationAudit(message);
-  if (!audit?.enabled || audit.ok) return '';
+  const timingParts = citationAuditTimingParts(audit);
+  if (!audit?.enabled || (audit.ok && !timingParts.length)) return '';
   const parts = [];
   const missing = Number(audit.missingCitationCount || audit.uncitedFactualSentences?.length || 0);
   if (missing > 0) parts.push(`미인용 문장 ${missing}`);
@@ -2081,6 +2100,7 @@ function citationAuditPrelude(message) {
   const used = Array.isArray(audit.usedCitationIds) ? audit.usedCitationIds.length : 0;
   const available = Array.isArray(audit.availableCitationIds) ? audit.availableCitationIds.length : 0;
   if (used || available) parts.push(`사용 ${used}/${available}`);
+  parts.push(...timingParts);
   return parts.length ? `> Citation audit: ${parts.join(' · ')}\n\n` : '';
 }
 
@@ -2171,6 +2191,30 @@ function latestCompletedAnalysisJob() {
 
 function wikiImportJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_import');
+}
+
+function vectorRebuildJobs() {
+  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_vector_rebuild');
+}
+
+function latestVectorRebuildJob() {
+  return vectorRebuildJobs()[0] || null;
+}
+
+function activeVectorRebuildJob() {
+  const rows = vectorRebuildJobs();
+  const preferredId = String(state.wikiVectorRebuildJobId || '').trim();
+  if (preferredId) {
+    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
+    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
+      return preferred;
+    }
+  }
+  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function currentVectorRebuildJob() {
+  return activeVectorRebuildJob() || latestVectorRebuildJob();
 }
 
 function latestWikiImportJob() {
@@ -2668,6 +2712,47 @@ function renderAdminVectorStatus() {
         : 'Semantic vector 검색은 비활성화되어 있습니다.',
     supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : 'neutral'
   );
+  renderAdminVectorRebuildProgress();
+}
+
+function renderAdminVectorRebuildProgress() {
+  const mount = document.getElementById('adminVectorProgress');
+  const rebuildButton = document.getElementById('adminRebuildVectorIndexBtn');
+  const retryButton = document.getElementById('adminRetryVectorSyncBtn');
+  const job = currentVectorRebuildJob();
+  const active = Boolean(job && !TERMINAL_JOB_STATUSES.has(String(job.status || '')));
+  if (rebuildButton) rebuildButton.disabled = active;
+  if (retryButton) retryButton.disabled = active;
+  if (!mount) return;
+  if (!job) {
+    mount.hidden = true;
+    mount.innerHTML = '';
+    return;
+  }
+  const status = String(job.status || 'queued');
+  const phase = String(job.phase || '').trim();
+  const progressText = formatJobProgress(job.progress);
+  const stats = job.stats && typeof job.stats === 'object' ? job.stats : {};
+  const failed = Number(stats.failed || job.result?.failed || 0);
+  const remaining = Number(stats.remaining || job.result?.remaining || 0);
+  const processed = Number(stats.processed || job.result?.processed || 0);
+  const details = [
+    progressText,
+    processed ? `processed=${formatNumber(processed)}` : '',
+    remaining ? `remaining=${formatNumber(remaining)}` : '',
+    failed ? `failed=${formatNumber(failed)}` : ''
+  ].filter(Boolean).join(' · ');
+  mount.hidden = false;
+  mount.className = `knowledge-analysis-status ${escAttr(jobTone(status))}`;
+  mount.innerHTML = `
+    <div class="knowledge-analysis-status-head">
+      <span class="pill ${escAttr(jobTone(status))}">${esc(status)}</span>
+      <span>Vector 재색인</span>
+      ${phase ? `<span>${esc(phase)}</span>` : ''}
+    </div>
+    ${details ? `<div class="job-meta">${esc(details)}</div>` : ''}
+    ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
+  `;
 }
 
 function renderSessionPresetButtons() {
@@ -3072,6 +3157,7 @@ function adminVectorSettingsHtml() {
             </label>
           </div>
           <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
+          <div id="adminVectorProgress" class="knowledge-analysis-status muted" hidden></div>
           <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
         </section>
   `;
@@ -6197,6 +6283,19 @@ async function syncWikiImportState() {
   renderWorkspaceSidebar();
 }
 
+async function syncVectorRebuildState() {
+  const activeJob = activeVectorRebuildJob();
+  const latestJob = latestVectorRebuildJob();
+  state.wikiVectorRebuildJobId = String(activeJob?.job_id || latestJob?.job_id || state.wikiVectorRebuildJobId || '').trim();
+  const latestStatus = String(latestJob?.status || '').trim();
+  const latestJobId = String(latestJob?.job_id || '').trim();
+  if (latestStatus !== 'completed' || !latestJobId || latestJobId === String(state.lastAppliedWikiVectorRebuildJobId || '').trim()) {
+    return;
+  }
+  state.lastAppliedWikiVectorRebuildJobId = latestJobId;
+  await Promise.all([refreshWikiState(), refreshStatus()]);
+}
+
 async function refreshKbStats(options = {}) {
   const tasks = [
     refreshWikiState()
@@ -6269,7 +6368,9 @@ async function refreshJobs() {
   setValue('jobFilter', state.jobFilter);
   await syncAnalysisState();
   await syncWikiImportState();
+  await syncVectorRebuildState();
   renderWikiImportStatus();
+  renderAdminVectorRebuildProgress();
   renderKnowledgeAnalysisStatus();
   renderJobs();
   renderOpsSummary();
@@ -6699,25 +6800,17 @@ async function saveAdminConfig() {
 async function rebuildAdminVectorIndex() {
   const button = document.getElementById('adminRebuildVectorIndexBtn');
   if (button) button.disabled = true;
-  showAdminNotice('Wiki vector index를 재색인하는 중입니다.', 'neutral');
+  showAdminNotice('Wiki vector index 재색인을 백그라운드에서 시작합니다.', 'neutral');
   try {
-    const out = await window.appApi.wikiRebuildVectorIndex({});
-    await Promise.all([refreshWikiState(), refreshStatus()]);
-    renderAdminVectorStatus();
-    const processed = Number(out?.processed || 0);
-    const skipped = Number(out?.skipped || 0);
-    const failed = Number(out?.failed || 0);
-    if (out?.ok === false || failed > 0) {
-      showAdminNotice(`Vector 재색인이 실패했습니다. failed=${formatNumber(failed)}`, 'danger');
-    } else if (out?.reason === 'embedding_disabled') {
-      showAdminNotice(`Semantic embedding이 비활성화되어 ${formatNumber(skipped)}개 Wiki 문서를 skip했습니다.`, 'neutral');
-    } else {
-      showAdminNotice(`Vector 재색인이 완료되었습니다. processed=${formatNumber(processed)}`, 'good');
-    }
+    const out = await window.appApi.startWikiVectorRebuildJob({});
+    state.wikiVectorRebuildJobId = String(out?.job_id || '').trim();
+    await refreshJobs();
+    renderAdminVectorRebuildProgress();
+    showAdminNotice('Vector 재색인 작업을 시작했습니다. 진행률은 Semantic Vector 카드에서 확인할 수 있습니다.', 'neutral');
   } catch (err) {
     showAdminNotice(`Vector 재색인 실패: ${err.message}`, 'danger');
   } finally {
-    if (button) button.disabled = false;
+    renderAdminVectorRebuildProgress();
   }
 }
 

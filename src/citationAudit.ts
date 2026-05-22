@@ -89,6 +89,34 @@ function availableCitationIds(options: any = {}) {
   return unique(citationIdsFromRagTrace(options.ragTrace));
 }
 
+function timingValue(timings, keys) {
+  if (!timings || typeof timings !== 'object') return null;
+  for (const key of keys) {
+    if (!Object.prototype.hasOwnProperty.call(timings, key)) continue;
+    const value = Number(timings[key]);
+    if (Number.isFinite(value) && value >= 0) return value;
+  }
+  return null;
+}
+
+function ragSearchTimingSummary(options: any = {}) {
+  const traceTimings = options.ragTrace?.timings && typeof options.ragTrace.timings === 'object'
+    ? options.ragTrace.timings
+    : {};
+  const directTimings = options.ragTimings && typeof options.ragTimings === 'object'
+    ? options.ragTimings
+    : {};
+  const timings = { ...traceTimings, ...directTimings };
+  const out: any = {};
+  const bm25Ms = timingValue(timings, ['search_bm25_ms', 'bm25_total_ms', 'search_fts_ms', 'fts_ms']);
+  const semanticMs = timingValue(timings, ['search_semantic_ms', 'semantic_ms']);
+  const rerankMs = timingValue(timings, ['search_rerank_ms', 'rerank_ms']);
+  if (bm25Ms !== null) out.bm25Ms = bm25Ms;
+  if (semanticMs !== null) out.semanticMs = semanticMs;
+  if (rerankMs !== null) out.rerankMs = rerankMs;
+  return Object.keys(out).length ? out : null;
+}
+
 function auditCitations(answerMarkdown, options: any = {}) {
   const answer = String(answerMarkdown || '');
   const availableIds = availableCitationIds(options);
@@ -104,6 +132,7 @@ function auditCitations(answerMarkdown, options: any = {}) {
   const citedFactualSentenceCount = Math.max(0, factualSentenceCount - uncitedFactualSentences.length);
   const citationCoverage = factualSentenceCount > 0 ? citedFactualSentenceCount / factualSentenceCount : 1;
   const enabled = availableIds.length > 0 || usedIds.length > 0;
+  const searchTimings = ragSearchTimingSummary(options);
 
   return {
     enabled,
@@ -117,6 +146,7 @@ function auditCitations(answerMarkdown, options: any = {}) {
     uncitedFactualSentences,
     missingCitationCount: uncitedFactualSentences.length,
     citationCoverage,
+    ragSearchTimings: searchTimings,
     warningCount: unsupportedIds.length + uncitedFactualSentences.length
   };
 }
@@ -125,5 +155,6 @@ module.exports = {
   auditCitations,
   extractBracketCitationIds,
   splitLikelyFactualSentences,
-  normalizeCitationId
+  normalizeCitationId,
+  ragSearchTimingSummary
 };

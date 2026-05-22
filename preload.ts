@@ -45,6 +45,7 @@ contextBridge.exposeInMainWorld('appApi', {
   saveUpstreamToken: (payload) => ipcRenderer.invoke('upstream:save-token', payload),
   startKnowledgeAnalysisJob: (payload) => ipcRenderer.invoke('job:start-knowledge-analysis', payload),
   startWikiImportJob: (payload) => ipcRenderer.invoke('job:start-wiki-import', payload),
+  startWikiVectorRebuildJob: (payload) => ipcRenderer.invoke('job:start-wiki-vector-rebuild', payload),
   getJob: (payload) => ipcRenderer.invoke('job:get', payload),
   getAnalysisResult: (payload) => ipcRenderer.invoke('job:get-analysis-result', payload),
   listJobs: (payload) => ipcRenderer.invoke('job:list', payload),

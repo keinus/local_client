@@ -539,6 +539,35 @@ function registerIpc({
     return { job_id: jobId };
   }
 
+  function startManagedInlineJob({
+    kind,
+    payload,
+    initialExtras = null,
+    run,
+    completedExtras = null,
+    canceledExtras = null,
+    failedExtras = null,
+    errorCode = 'job_failed'
+  }) {
+    const jobId = jobs.startJob(kind, payload);
+    jobs.setStatus(jobId, 'running', '', initialExtras || { phase: 'queued' });
+    Promise.resolve()
+      .then(() => run(jobId))
+      .then((result) => {
+        jobs.setResult(jobId, result || null);
+        jobs.setStatus(jobId, 'completed', '', workerExtras(completedExtras, result, { result }));
+      })
+      .catch((err) => {
+        if (isJobCanceledError(err) || jobs.isCancelRequested(jobId)) {
+          jobs.setStatus(jobId, 'canceled', '', workerExtras(canceledExtras, null, { error: err }));
+          return;
+        }
+        const e = normalizeError(err, errorCode);
+        jobs.setStatus(jobId, 'failed', `${e.code}:${e.message}`, workerExtras(failedExtras, null, { error: err }));
+      });
+    return { job_id: jobId };
+  }
+
   ipcMain.handle('app:get-status', async () => {
     const appliedConfig = getAppliedConfig();
     const configSnapshot = buildConfigSnapshot(dataRoot, appliedConfig);
@@ -1313,6 +1342,68 @@ function registerIpc({
   ipcMain.handle('wiki:rebuild-vector-index', async (_event, payload) => {
     ensureWikiInitialized();
     return rebuildVectorIndex(dataRoot, asObject(payload), getAppliedConfig());
+  });
+
+  ipcMain.handle('job:start-wiki-vector-rebuild', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
+      ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 64, 256)
+      : 0;
+    const jobPayload: any = {
+      kind: 'wiki_vector_rebuild',
+      batchSize: batchSize || undefined
+    };
+    return startManagedInlineJob({
+      kind: 'wiki_vector_rebuild',
+      payload: jobPayload,
+      initialExtras: {
+        phase: 'queued',
+        progress: { current: 0, total: 0, unit: 'docs' },
+        stats: { processed: 0, failed: 0, skipped: 0, remaining: 0 }
+      },
+      run: async (jobId) => {
+        const result = await rebuildVectorIndex(dataRoot, {
+          ...(batchSize ? { batchSize } : {}),
+          onProgress: (progress) => {
+            const currentProgress = progress && typeof progress === 'object' ? progress : {};
+            jobs.updateJob(jobId, {
+              status: 'running',
+              phase: String(currentProgress.phase || 'syncing'),
+              progress: currentProgress,
+              stats: {
+                processed: Number(currentProgress.processed || 0),
+                failed: Number(currentProgress.failed || 0),
+                skipped: Number(currentProgress.skipped || 0),
+                remaining: Number(currentProgress.remaining || 0)
+              }
+            });
+          },
+          shouldCancel: () => jobs.isCancelRequested(jobId)
+        }, getAppliedConfig());
+        return { ...result, job_id: jobId };
+      },
+      completedExtras: (result) => ({
+        phase: 'completed',
+        progress: result?.progress || null,
+        stats: {
+          processed: Number(result?.processed || 0),
+          failed: Number(result?.failed || 0),
+          skipped: Number(result?.skipped || 0),
+          remaining: Number(result?.remaining || 0)
+        }
+      }),
+      canceledExtras: () => ({
+        phase: 'canceled'
+      }),
+      failedExtras: (_result, msg) => ({
+        phase: 'failed',
+        meta: {
+          error: msg?.error && msg.error.message ? msg.error.message : String(msg?.error || '')
+        }
+      }),
+      errorCode: 'wiki_vector_rebuild_failed'
+    });
   });
 
   ipcMain.handle('job:start-knowledge-analysis', async (_event, payload) => {

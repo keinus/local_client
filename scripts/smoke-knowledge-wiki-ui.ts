@@ -86,6 +86,7 @@ function main() {
     'wikiDeleteFolder',
     'selectDirectory',
     'startWikiImportJob',
+    'startWikiVectorRebuildJob',
     'startKnowledgeAnalysisJob'
   ];
   for (const method of apiMethods) {
@@ -217,6 +218,15 @@ function main() {
   assert(!markdownViewerText.includes('bindInteractionScrollRestore'), 'shared markdown renderer should not restore scroll on click/key activation');
   assert(markdownViewerText.includes('preserveScrollDuring(container'), 'shared markdown renderer should preserve scroll on document rerender');
   assert(markdownViewerText.includes('event.stopPropagation();'), 'citation clicks should not bubble into modal close handlers');
+  const citationAuditPreludeStart = appText.indexOf('function citationAuditTimingParts');
+  const citationAuditPreludeEnd = appText.indexOf('function buildRagCitationMap', citationAuditPreludeStart);
+  assert(citationAuditPreludeStart >= 0 && citationAuditPreludeEnd > citationAuditPreludeStart, 'citation audit timing renderer missing');
+  const citationAuditPreludeBlock = appText.slice(citationAuditPreludeStart, citationAuditPreludeEnd);
+  assert(citationAuditPreludeBlock.includes('ragSearchTimings'), 'citation audit prelude should read RAG search timings');
+  assert(citationAuditPreludeBlock.includes('function citationAuditPrelude'), 'citation audit prelude renderer missing');
+  assert(citationAuditPreludeBlock.includes('BM25'), 'citation audit prelude should display BM25 timing');
+  assert(citationAuditPreludeBlock.includes('Semantic'), 'citation audit prelude should display semantic search timing');
+  assert(citationAuditPreludeBlock.includes('Rerank'), 'citation audit prelude should display rerank timing');
   assert(markdownViewerText.includes('className="mermaid-error"'), 'Mermaid errors should render in the diagram stage');
   assert(markdownBundleText.includes('renderMarkdown'), 'shared markdown document renderer bundle is stale');
   assert(appText.includes('data-wiki-markdown-doc'), 'wiki document markdown mount point missing');
@@ -302,8 +312,12 @@ function main() {
   const refreshJobsBlock = appText.slice(refreshJobsStart, refreshJobsEnd);
   assert(refreshJobsBlock.includes('await syncAnalysisState();'), 'refreshJobs should keep syncing analysis state');
   assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
+  assert(refreshJobsBlock.includes('renderAdminVectorRebuildProgress();'), 'job polling should refresh vector rebuild progress in-place');
   assert(refreshJobsBlock.includes('renderKnowledgeAnalysisStatus();'), 'job polling should refresh Knowledge analysis progress in-place');
   assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
+  assert(appText.includes('function vectorRebuildJobs'), 'renderer should track vector rebuild jobs');
+  assert(appText.includes('function renderAdminVectorRebuildProgress'), 'Admin should render vector rebuild job progress');
+  assert(appText.includes('.startWikiVectorRebuildJob'), 'Vector rebuild should start through the background job API');
   assert(appText.includes('function startKnowledgeAnalysisFromKnowledge'), 'Knowledge UI should start analysis directly');
   assert(appText.includes('sourceLayer: layer'), 'Knowledge analysis should pass the active source layer to IPC');
   assert(appText.includes("event.target.closest('[data-knowledge-analysis-run]')"), 'Knowledge analysis buttons should be clickable');

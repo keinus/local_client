@@ -281,9 +281,11 @@ async function buildRagResult(inputPayload) {
   const searchTimings = searchDebug?.timings && typeof searchDebug.timings === 'object' ? searchDebug.timings : {};
   const dbEstimate = estimateAppDbMemory(dataRoot, { wiki: wikiConfig });
   timings.search_total_ms = Number(searchTimings.total_ms || timings.search_ms);
+  timings.search_bm25_ms = Number(searchTimings.bm25_total_ms ?? searchTimings.fts_ms ?? 0);
   timings.search_fts_ms = Number(searchTimings.fts_ms || 0);
   timings.search_trigram_ms = Number(searchTimings.trigram_ms || 0);
   timings.search_semantic_ms = Number(searchTimings.semantic_ms || 0);
+  timings.search_rerank_ms = Number(searchTimings.rerank_ms || 0);
   timings.search_merge_ms = Number(searchTimings.merge_ms || 0);
   timings.search_db_total_ms = Number(searchTimings.db_total_ms || 0);
   timings.sqlite_db_mode = String(dbEstimate.mode || '');
