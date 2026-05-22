@@ -26,7 +26,12 @@ function main() {
   assert(appText.includes('admin-config-grid'), 'Admin should use the reorganized config grid');
   assert(appText.includes('admin-vector-card'), 'Admin should expose semantic embedding vector settings');
   assert(appText.includes('adminWikiEmbeddingProvider'), 'Admin should expose embedding provider field');
+  assert(appText.includes('Built-in BGE-M3'), 'Admin should present built-in BGE-M3 as the semantic embedding engine');
+  assert(appText.includes('<option value="local_transformers">local_transformers</option>'), 'Admin embedding provider should offer local_transformers');
+  assert(!appText.includes('<option value="disabled">disabled</option>'), 'Admin should not present disabled as the primary semantic embedding provider');
   assert(appText.includes('adminWikiSemanticScoreThreshold'), 'Admin should expose semantic score cutoff field');
+  assert(appText.includes('support.ok ?? (support.embeddingEnabled && lanceOk)'), 'Admin vector status should require LanceDB before reporting search enabled');
+  assert(appText.includes("state.status?.wikiVectorSupport?.ok ? 'Enabled' : 'Disabled'"), 'Admin overview should report vector enabled from full vector support status');
   assert(appText.includes('adminRebuildVectorIndexBtn'), 'Admin should expose vector rebuild action');
   assert(appText.includes('renderAdminVectorStatus'), 'Admin should render vector support status');
   assert(!appText.includes('admin-hero-panel'), 'Admin should not use the old hero layout');

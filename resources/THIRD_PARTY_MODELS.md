@@ -38,3 +38,34 @@ ONNX export 모델 카드는 이 모델이 `BAAI/bge-reranker-v2-m3`의 ONNX exp
   url    = {https://arxiv.org/abs/2312.15503}
 }
 ```
+
+## BAAI/bge-m3 via Xenova/bge-m3
+
+- 용도: Local CPU semantic embedding for Wiki vector search
+- Runtime repository: https://huggingface.co/Xenova/bge-m3
+- Upstream model repository: https://huggingface.co/BAAI/bge-m3
+- Packaged runtime model id: `Xenova/bge-m3`
+- Product model name: `BAAI/bge-m3`
+- Vector dimensions: `1024`
+- Runtime: `@huggingface/transformers` feature extraction, CPU, q8 ONNX
+- License: MIT as declared by both the Xenova ONNX export repository and the upstream BAAI model card
+- Bundled files:
+  - `resources/models/transformers/Xenova/bge-m3/config.json`
+  - `resources/models/transformers/Xenova/bge-m3/tokenizer.json`
+  - `resources/models/transformers/Xenova/bge-m3/tokenizer_config.json`
+  - `resources/models/transformers/Xenova/bge-m3/special_tokens_map.json`
+  - `resources/models/transformers/Xenova/bge-m3/onnx/model_quantized.onnx`
+
+Recommended citation:
+
+```bibtex
+@misc{chen2024bgem3embeddingmultilingualmultifunctionality,
+  title         = {BGE M3-Embedding: Multi-Lingual, Multi-Functionality, Multi-Granularity Text Embeddings Through Self-Knowledge Distillation},
+  author        = {Jianlv Chen and Shitao Xiao and Peitian Zhang and Kun Luo and Defu Lian and Zheng Liu},
+  year          = {2024},
+  eprint        = {2402.03216},
+  archivePrefix = {arXiv},
+  primaryClass  = {cs.CL},
+  url           = {https://arxiv.org/abs/2402.03216}
+}
+```

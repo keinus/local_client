@@ -1,5 +1,8 @@
 /* eslint-disable no-console */
-const { validateRuntimeConfig } = require('../src/config');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { defaultConfig, loadRuntimeConfig, validateRuntimeConfig } = require('../src/config');
 const { MAX_CONTEXT_BUDGET_CHARS, defaultRagSettings, normalizeRagSettings } = require('../src/ragOptions');
 
 function assert(cond, message) {
@@ -28,9 +31,9 @@ function baseConfig() {
       semanticLimit: 20,
       semanticSearchEnabled: true,
       semanticScoreThreshold: 0.7,
-      embeddingProvider: 'disabled',
-      embeddingModel: '',
-      embeddingDimensions: 0,
+      embeddingProvider: 'local_transformers',
+      embeddingModel: 'BAAI/bge-m3',
+      embeddingDimensions: 1024,
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
       embeddingTimeoutMs: 60000,
@@ -67,6 +70,31 @@ function expectInvalid(mutator, expectedText) {
 }
 
 function main() {
+  const defaults = defaultConfig();
+  assert(defaults.wiki.semanticSearchEnabled === true, 'semantic vector search should be enabled by default');
+  assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
+  assert(defaults.wiki.embeddingModel === 'BAAI/bge-m3', 'default embedding model should be BAAI/bge-m3');
+  assert(defaults.wiki.embeddingDimensions === 1024, 'default embedding dimensions should be 1024 for BGE-M3');
+  const migratedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-migrate-'));
+  const persisted = defaultConfig();
+  persisted.wiki.embeddingProvider = 'disabled';
+  persisted.wiki.semanticSearchEnabled = false;
+  persisted.wiki.embeddingModel = '';
+  persisted.wiki.embeddingDimensions = 0;
+  fs.writeFileSync(path.join(migratedRoot, 'app-config.json'), JSON.stringify(persisted, null, 2), 'utf8');
+  const migrated = loadRuntimeConfig(migratedRoot);
+  assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
+  assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
+  assert(migrated.wiki.embeddingModel === 'BAAI/bge-m3', 'persisted disabled embedding model should migrate to BAAI/BGE-M3');
+  assert(migrated.wiki.embeddingDimensions === 1024, 'persisted disabled embedding dimensions should migrate to 1024');
+  const legacyRuntimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-runtime-model-migrate-'));
+  const legacyRuntimeModel = defaultConfig();
+  legacyRuntimeModel.wiki.embeddingProvider = 'local_transformers';
+  legacyRuntimeModel.wiki.embeddingModel = 'Xenova/bge-m3';
+  legacyRuntimeModel.wiki.embeddingDimensions = 1024;
+  fs.writeFileSync(path.join(legacyRuntimeRoot, 'app-config.json'), JSON.stringify(legacyRuntimeModel, null, 2), 'utf8');
+  const migratedRuntimeModel = loadRuntimeConfig(legacyRuntimeRoot);
+  assert(migratedRuntimeModel.wiki.embeddingModel === 'BAAI/bge-m3', 'legacy runtime model id should migrate to product BAAI/BGE-M3 id');
   validateRuntimeConfig(baseConfig());
   const maxContext = normalizeRagSettings({
     contextMaxCharsTotal: MAX_CONTEXT_BUDGET_CHARS,
@@ -90,6 +118,12 @@ function main() {
   expectInvalid((c) => { c.wiki.semanticSearchEnabled = 'yes'; }, 'wiki.semanticSearchEnabled');
   expectInvalid((c) => { c.wiki.semanticScoreThreshold = 1.1; }, 'wiki.semanticScoreThreshold');
   expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
+  const localEmbeddingConfig = baseConfig();
+  localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
+  localEmbeddingConfig.wiki.embeddingModel = 'BAAI/bge-m3';
+  localEmbeddingConfig.wiki.embeddingDimensions = 1024;
+  localEmbeddingConfig.wiki.embeddingBaseUrl = '';
+  validateRuntimeConfig(localEmbeddingConfig);
   expectInvalid((c) => { c.wiki.rerankEnabled = 'yes'; }, 'wiki.rerankEnabled');
   expectInvalid((c) => {
     c.wiki.rerankEnabled = true;

@@ -68,10 +68,58 @@ function pruneOnnxRuntimeBinaries(appOutDir, platform, arch) {
   console.log(`[onnxruntime] afterPack kept ${platform}/${arch}`);
 }
 
+function verifyBgeM3EmbeddingModel(appOutDir) {
+  const modelDir = path.join(
+    appOutDir,
+    'resources',
+    'models',
+    'transformers',
+    'Xenova',
+    'bge-m3'
+  );
+  const required = [
+    path.join(modelDir, 'config.json'),
+    path.join(modelDir, 'tokenizer.json'),
+    path.join(modelDir, 'tokenizer_config.json'),
+    path.join(modelDir, 'onnx', 'model_quantized.onnx')
+  ];
+  const missing = required.filter((filePath) => !fs.existsSync(filePath));
+  if (missing.length) {
+    throw new Error(`[bge-m3] required embedding model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
+  }
+  console.log('[bge-m3] afterPack verified bundled embedding model');
+}
+
+function verifyAsarRuntimeFile(appOutDir, packagePath) {
+  const archivePath = path.join(appOutDir, 'resources', 'app.asar');
+  if (!fs.existsSync(archivePath)) return;
+  let asar;
+  try {
+    // eslint-disable-next-line global-require, import/no-extraneous-dependencies
+    asar = require('@electron/asar');
+  } catch {
+    return;
+  }
+  const files = new Set(asar.listPackage(archivePath).map((entry) => String(entry || '').replace(/\\/g, '/')));
+  const normalized = `/${String(packagePath || '').replace(/\\/g, '/')}`;
+  if (!files.has(normalized)) {
+    throw new Error(`[packaging] required runtime file missing in app.asar: ${packagePath}`);
+  }
+}
+
+function verifyLanceDbRuntimeDeps(appOutDir) {
+  verifyAsarRuntimeFile(appOutDir, 'node_modules/@lancedb/lancedb/dist/arrow.js');
+  verifyAsarRuntimeFile(appOutDir, 'node_modules/apache-arrow/Arrow.node.js');
+  verifyAsarRuntimeFile(appOutDir, 'node_modules/flatbuffers/js/flatbuffers.js');
+  console.log('[lancedb] afterPack verified apache-arrow runtime deps');
+}
+
 module.exports = async function afterPack(context) {
   const platform = normalizePlatform(context.platform, context.electronPlatformName);
   const arch = normalizeArch(context.arch);
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
+  verifyBgeM3EmbeddingModel(context.appOutDir);
+  verifyLanceDbRuntimeDeps(context.appOutDir);
 
   const keepPkg = pickLanceNativePackage(platform, arch);
   if (!keepPkg) {

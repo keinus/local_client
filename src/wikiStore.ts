@@ -25,9 +25,9 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   semanticLimit: 20,
   semanticSearchEnabled: true,
   semanticScoreThreshold: 0.7,
-  embeddingProvider: 'disabled',
-  embeddingModel: '',
-  embeddingDimensions: 0,
+  embeddingProvider: 'local_transformers',
+  embeddingModel: 'BAAI/bge-m3',
+  embeddingDimensions: 1024,
   embeddingBaseUrl: '',
   embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
   embeddingTimeoutMs: 60000,
@@ -1915,7 +1915,8 @@ function pendingVectorSyncCount(db) {
 function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   if (cfg.vectorSyncMode !== 'after_commit') return { scheduled: false, reason: 'vector_sync_disabled' };
-  if (!isWikiEmbeddingEnabled(cfg)) return { scheduled: false, reason: 'embedding_disabled' };
+  const support = getWikiVectorSupportStatus(cfg);
+  if (!support.ok) return { scheduled: false, reason: support.reason || 'wiki_vector_unavailable', support };
   const key = vectorDrainKey(dataRoot, cfg);
   const state = vectorDrainStates.get(key) || {
     running: false,
@@ -3999,7 +4000,7 @@ async function relatedWikiDocs(dataRoot, input: any = {}, config = {}) {
       })
     : String(input.query || '').trim();
   if (!queryText) return [];
-  if (!isWikiEmbeddingEnabled(cfg)) {
+  if (!getWikiVectorSupportStatus(cfg).ok) {
     return searchWikiDocsBm25(dataRoot, { query: queryText, limit: Number(input.limit || cfg.bm25Limit || 20) }, cfg)
       .filter((row) => !idOrPath || (row.id !== idOrPath && row.path !== idOrPath));
   }
@@ -4121,12 +4122,13 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
       .all(preferDocId, Math.max(0, limit - preferredRows.length))
   ].slice(0, limit);
   const support = getWikiVectorSupportStatus(cfg);
-  if (!isWikiEmbeddingEnabled(cfg)) {
+  if (!support.ok) {
     if (support.reason !== 'embedding_disabled') {
       return {
         ok: false,
         processed: 0,
-        failed: rows.length,
+        failed: 0,
+        reason: support.reason || 'wiki_vector_unavailable',
         support,
         errors: (support.errors || []).map((error) => ({ id: '', error }))
       };
@@ -4185,12 +4187,13 @@ async function rebuildVectorIndex(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   return withVectorRetryLock(dataRoot, cfg, async () => {
     const support = getWikiVectorSupportStatus(cfg);
-    if (!isWikiEmbeddingEnabled(cfg)) {
+    if (!support.ok) {
       if (support.reason !== 'embedding_disabled') {
         return {
           ok: false,
           processed: 0,
           failed: 0,
+          reason: support.reason || 'wiki_vector_unavailable',
           support,
           errors: (support.errors || []).map((error) => ({ id: '', error }))
         };

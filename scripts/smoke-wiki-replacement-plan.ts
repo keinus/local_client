@@ -13,6 +13,7 @@ function main() {
   const vectorText = fs.readFileSync(path.join(root, 'src', 'wikiVectorStore.ts'), 'utf8');
   const appText = fs.readFileSync(path.join(root, 'renderer', 'app.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(root, 'preload.ts'), 'utf8');
+  const afterPackText = fs.readFileSync(path.join(root, 'scripts', 'electron-after-pack.ts'), 'utf8');
 
   [
     'wiki:init',
@@ -71,6 +72,20 @@ function main() {
   });
   assert(vectorText.includes('doc_id'), 'wiki vector rows should be doc-level');
   assert(!vectorText.includes('chunk_id'), 'wiki vector store should not be chunk-level');
+  assert(vectorText.includes('local_transformers'), 'wiki vector store should support local transformer embeddings');
+  assert(vectorText.includes('BAAI/bge-m3'), 'wiki vector store should default to the BAAI/BGE-M3 product model');
+  assert(vectorText.includes('Xenova/bge-m3'), 'wiki vector store should map BAAI/BGE-M3 to the Transformers.js runtime model');
+  assert(vectorText.includes('model_quantized.onnx'), 'wiki vector store should check the quantized BGE-M3 ONNX artifact');
+  assert(afterPackText.includes('verifyBgeM3EmbeddingModel'), 'afterPack should verify bundled BGE-M3 model files');
+  [
+    ['config.json'],
+    ['tokenizer.json'],
+    ['tokenizer_config.json'],
+    ['onnx', 'model_quantized.onnx']
+  ].forEach((parts) => {
+    const filePath = path.join(root, 'resources', 'models', 'transformers', 'Xenova', 'bge-m3', ...parts);
+    assert(fs.existsSync(filePath), `missing bundled BGE-M3 resource ${filePath}`);
+  });
 
   ['wiki', 'raw'].forEach((tab) => {
     assert(appText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI missing wiki tab ${tab}`);

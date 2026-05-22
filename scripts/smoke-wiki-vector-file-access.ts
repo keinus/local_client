@@ -11,6 +11,8 @@ let openTableCalls = 0;
 let createTableCalls = 0;
 let tableCloseCalls = 0;
 let dbCloseCalls = 0;
+let transformerPipelineCalls = 0;
+let transformerExtractorCalls = 0;
 let tableExists = false;
 let rows = [];
 
@@ -21,6 +23,8 @@ function resetFakeLanceState() {
   createTableCalls = 0;
   tableCloseCalls = 0;
   dbCloseCalls = 0;
+  transformerPipelineCalls = 0;
+  transformerExtractorCalls = 0;
   tableExists = false;
   rows = [];
 }
@@ -81,6 +85,32 @@ Module._load = function patchedLoad(request, parent, isMain) {
       }
     };
   }
+  if (request === '@huggingface/transformers') {
+    return {
+      env: {},
+      pipeline: async (task, model, options) => {
+        transformerPipelineCalls += 1;
+        assert(task === 'feature-extraction', `expected feature-extraction task, got ${task}`);
+        assert(model === 'Xenova/bge-m3', `expected Transformers.js runtime model Xenova/bge-m3, got ${model}`);
+        assert(options?.device === 'cpu', 'local embedding should run on CPU');
+        assert(options?.dtype === 'q8', 'local embedding should request q8 dtype');
+        return async (texts, callOptions) => {
+          transformerExtractorCalls += 1;
+          assert(callOptions?.pooling === 'mean', 'local embedding should use mean pooling');
+          assert(callOptions?.normalize === true, 'local embedding should request normalized output');
+          const input = Array.isArray(texts) ? texts : [texts];
+          const dimensions = 1024;
+          const data = [];
+          for (let i = 0; i < input.length; i += 1) {
+            for (let j = 0; j < dimensions; j += 1) {
+              data.push(j === (i % dimensions) ? 2 : 0);
+            }
+          }
+          return { data: Float32Array.from(data), dims: [input.length, dimensions] };
+        };
+      }
+    };
+  }
   return originalLoad.apply(this, [request, parent, isMain]);
 };
 
@@ -89,7 +119,9 @@ const {
   upsertWikiVectorDocs,
   deleteWikiVectorDoc,
   searchWikiVectorDocs,
-  closeWikiVectorDbs
+  closeWikiVectorDbs,
+  getWikiVectorSupportStatus,
+  embedTexts
 } = require('../src/wikiVectorStore');
 
 function vectorConfig(embedding) {
@@ -104,6 +136,31 @@ function vectorConfig(embedding) {
       embeddingTimeoutMs: 10000
     }
   };
+}
+
+function localVectorConfig() {
+  return {
+    wiki: {
+      semanticSearchEnabled: true,
+      embeddingProvider: 'local_transformers',
+      embeddingModel: 'BAAI/bge-m3',
+      embeddingDimensions: 1024,
+      embeddingBaseUrl: '',
+      embeddingTokenEnv: '',
+      embeddingTimeoutMs: 10000
+    }
+  };
+}
+
+function createFakeLocalModelRoot() {
+  const root = tempDataRoot('local-rag-transformers-models');
+  const modelDir = path.join(root, 'Xenova', 'bge-m3');
+  fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
+  fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'tokenizer_config.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx'), 'fake', 'utf8');
+  return root;
 }
 
 function sampleDoc(id, pathValue) {
@@ -126,6 +183,26 @@ function sampleDoc(id, pathValue) {
 async function main() {
   assert(typeof closeWikiVectorDbs === 'function', 'wiki vector store should export closeWikiVectorDbs');
   assert(typeof upsertWikiVectorDocs === 'function', 'wiki vector store should support batch upsert');
+  assert(typeof embedTexts === 'function', 'wiki vector store should export embedTexts for embedding smoke coverage');
+
+  const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
+  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = tempDataRoot('local-rag-empty-transformers-models');
+  const missingLocalSupport = getWikiVectorSupportStatus(localVectorConfig());
+  assert(missingLocalSupport.reason === 'local_transformers_model_missing', `missing local model should report local_transformers_model_missing, got ${missingLocalSupport.reason}`);
+
+  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeLocalModelRoot();
+  const localConfig = localVectorConfig();
+  const localSupport = getWikiVectorSupportStatus(localConfig);
+  assert(localSupport.embeddingEnabled === true, 'local BGE-M3 embedding should be enabled when bundled model files exist');
+  assert(localSupport.embeddingProvider === 'local_transformers', 'local support should report local_transformers provider');
+  assert(localSupport.embeddingModel === 'BAAI/bge-m3', 'local support should expose BAAI/bge-m3 as the configured model');
+  assert(localSupport.embeddingDimensions === 1024, 'local support should report 1024 dimensions');
+  const localVectors = await embedTexts(['alpha', 'beta'], localConfig);
+  assert(localVectors.length === 2, `local embedding should return two vectors, got ${localVectors.length}`);
+  assert(localVectors.every((vector) => vector.length === 1024), 'local embedding should return 1024-dimensional vectors');
+  const norm = Math.sqrt(localVectors[0].reduce((sum, value) => sum + value * value, 0));
+  assert(Math.abs(norm - 1) < 0.0001, `local embedding vector should be normalized, got norm ${norm}`);
+  assert(transformerPipelineCalls === 1, `local embedding pipeline should be cached, got ${transformerPipelineCalls}`);
 
   const disabledRoot = tempDataRoot('local-rag-vector-disabled');
   const disabledConfig = { wiki: { semanticSearchEnabled: false, embeddingProvider: 'disabled' } };
@@ -165,10 +242,15 @@ async function main() {
     assert(dbCloseCalls === 1, `closeWikiVectorDbs should close db once, got ${dbCloseCalls}`);
   } finally {
     await embedding.close();
+    if (previousModelPath == null) {
+      delete process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
+    } else {
+      process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = previousModelPath;
+    }
     Module._load = originalLoad;
   }
 
-  console.log(JSON.stringify({ ok: true, connectCalls, tableNamesCalls, createTableCalls, tableCloseCalls, dbCloseCalls }));
+  console.log(JSON.stringify({ ok: true, connectCalls, tableNamesCalls, createTableCalls, tableCloseCalls, dbCloseCalls, transformerExtractorCalls }));
 }
 
 main().catch((err) => {

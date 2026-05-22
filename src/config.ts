@@ -2,6 +2,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { defaultRagSettings, normalizeRagSettings } = require('./ragOptions');
 
+const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
+const DEFAULT_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
+const LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL = 'Xenova/bge-m3';
+const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 1024;
+
 function configPath(dataRoot) {
   return path.join(dataRoot, 'app-config.json');
 }
@@ -54,9 +59,9 @@ function defaultConfig() {
       semanticLimit: 20,
       semanticSearchEnabled: true,
       semanticScoreThreshold: 0.7,
-      embeddingProvider: 'disabled',
-      embeddingModel: '',
-      embeddingDimensions: 0,
+      embeddingProvider: DEFAULT_LOCAL_EMBEDDING_PROVIDER,
+      embeddingModel: DEFAULT_LOCAL_EMBEDDING_MODEL,
+      embeddingDimensions: DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
       embeddingTimeoutMs: 60000,
@@ -85,7 +90,7 @@ function defaultConfig() {
 }
 
 function mergeConfig(defaults, raw) {
-  return {
+  const merged = {
     ...defaults,
     ...(raw || {}),
     provider: { ...defaults.provider, ...((raw && raw.provider) || {}) },
@@ -94,6 +99,33 @@ function mergeConfig(defaults, raw) {
     wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
   };
+  migrateAlwaysOnLocalEmbedding(merged);
+  return merged;
+}
+
+function migrateAlwaysOnLocalEmbedding(config) {
+  const wiki = config?.wiki;
+  if (!wiki || typeof wiki !== 'object') return config;
+  const provider = String(wiki.embeddingProvider || '').trim().toLowerCase().replace(/-/g, '_');
+  if (!provider || provider === 'disabled' || wiki.semanticSearchEnabled === false) {
+    wiki.semanticSearchEnabled = true;
+    wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
+    wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
+    wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+    wiki.embeddingBaseUrl = '';
+    return config;
+  }
+  if (provider === DEFAULT_LOCAL_EMBEDDING_PROVIDER) {
+    wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
+    const embeddingModel = String(wiki.embeddingModel || '').trim();
+    if (!embeddingModel || embeddingModel === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL) {
+      wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
+    }
+    if (!Number.isInteger(wiki.embeddingDimensions) || wiki.embeddingDimensions <= 0) {
+      wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+    }
+  }
+  return config;
 }
 
 function validatePlainJsonValue(value, pathLabel, depth = 0) {
@@ -136,6 +168,7 @@ function loadRuntimeConfig(dataRoot) {
   if (raw == null) {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, JSON.stringify(stripPersistedSecrets(defaults), null, 2), 'utf8');
+    migrateAlwaysOnLocalEmbedding(defaults);
     validateRuntimeConfig(defaults);
     return defaults;
   }
@@ -224,8 +257,8 @@ function validateRuntimeConfig(config) {
     throw new Error('invalid_config: wiki.semanticScoreThreshold must be between 0 and 1');
   }
   const embeddingProvider = String(config.wiki.embeddingProvider || 'disabled').trim().toLowerCase().replace(/-/g, '_');
-  if (!new Set(['disabled', 'openai_compatible']).has(embeddingProvider)) {
-    throw new Error('invalid_config: wiki.embeddingProvider must be disabled|openai_compatible');
+  if (!new Set(['disabled', 'openai_compatible', 'local_transformers']).has(embeddingProvider)) {
+    throw new Error('invalid_config: wiki.embeddingProvider must be disabled|openai_compatible|local_transformers');
   }
   assertPositiveNumber(config.wiki.embeddingTimeoutMs, 'wiki.embeddingTimeoutMs');
   if (embeddingProvider !== 'disabled') {

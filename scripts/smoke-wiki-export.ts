@@ -46,12 +46,23 @@ async function main() {
   dbAfter.close();
   assert(eventCountAfter === eventCountBefore, 'export should not mutate wiki_events');
 
-  const vector = await rebuildVectorIndex(dataRoot);
-  assert(vector.ok, 'vector rebuild should be safe when embedding is disabled');
-  assert(vector.reason === 'embedding_disabled', 'default vector rebuild should report embedding disabled');
-  assert(vector.skipped >= 1, 'vector rebuild should skip active wiki docs when embedding is disabled');
+  const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
+  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = tempDataRoot('local-rag-empty-transformers-models');
+  let vector;
+  try {
+    vector = await rebuildVectorIndex(dataRoot);
+    assert(!vector.ok, 'default vector rebuild should fail loudly when bundled local embedding model files are missing');
+    assert(vector.support?.reason === 'local_transformers_model_missing', `default vector rebuild should report missing local model, got ${vector.support?.reason}`);
+    assert((vector.support?.errors || []).some((error) => String(error).includes('BAAI/bge-m3')), 'missing local model error should name BGE-M3');
+  } finally {
+    if (previousModelPath == null) {
+      delete process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
+    } else {
+      process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = previousModelPath;
+    }
+  }
   const stats = wikiStats(dataRoot);
-  assert(Number(stats.vectorPending || 0) === 0, 'vector queue should be empty after rebuild');
+  assert(Number(stats.vectorPending || 0) > 0, 'missing local model should keep vector queue retryable');
   console.log(JSON.stringify({ ok: true, fileCount: out.fileCount }));
 }
 

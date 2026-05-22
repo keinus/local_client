@@ -22,7 +22,7 @@ The existing semantic vector store remains centered in `src/wikiVectorStore.ts`.
 
 Model resolution should reuse the existing local model discovery pattern from `src/wikiReranker.ts`: environment override first, then packaged resources, then development `resources/models/transformers`, then the data-root cache. This keeps reranking and embedding consistent and makes offline packaging explicit.
 
-The app config defaults should move from `embeddingProvider: 'disabled'` to `embeddingProvider: 'local_transformers'`, with `embeddingModel: 'Xenova/bge-m3'` and `embeddingDimensions: 1024`. Validation should accept `local_transformers` as a supported embedding provider.
+The app config defaults should move from `embeddingProvider: 'disabled'` to `embeddingProvider: 'local_transformers'`, with user-visible `embeddingModel: 'BAAI/bge-m3'` and `embeddingDimensions: 1024`. The local Transformers runtime maps that product model to the packaged ONNX artifact id `Xenova/bge-m3`. Validation should accept `local_transformers` as a supported embedding provider.
 
 ## Data Flow
 

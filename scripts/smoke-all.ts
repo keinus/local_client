@@ -49,6 +49,7 @@ const suites = [
   electronScript('smoke-wiki-materialize'),
   electronScript('smoke-wiki-query'),
   electronScript('smoke-wiki-vector-sync'),
+  electronScript('smoke-wiki-vector-lancedb-missing'),
   electronScript('smoke-wiki-vector-file-access'),
   electronScript('smoke-wiki-export'),
   electronScript('smoke-wiki-import-folder'),

@@ -2604,7 +2604,8 @@ function renderAdminUi() {
 }
 
 function embeddingProviderLabel(value) {
-  const provider = String(value || 'disabled').trim();
+  const provider = String(value || 'local_transformers').trim();
+  if (provider === 'local_transformers') return 'Built-in BGE-M3';
   if (provider === 'openai_compatible') return 'OpenAI-compatible';
   return 'Disabled';
 }
@@ -2627,8 +2628,8 @@ function renderAdminVectorStatus() {
   const model = modelField ? String(modelField.value || '') : String(wiki.embeddingModel || '');
   const dimensions = previewPositiveInt(dimsField?.value, Number(wiki.embeddingDimensions || 0), 0);
   const scoreCutoff = previewUnitNumber(cutoffField?.value, Number(wiki.semanticScoreThreshold ?? 0.7));
-  const supportEnabled = Boolean(support.embeddingEnabled);
   const lanceOk = Boolean(support.lanceOk ?? state.status?.lanceEnabled);
+  const supportEnabled = Boolean(support.ok ?? (support.embeddingEnabled && lanceOk));
   const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
   const pending = Number(stats.vectorPending || 0);
   const failed = Number(stats.vectorFailed || 0);
@@ -3000,7 +3001,7 @@ function adminVectorSettingsHtml() {
           <div class="field-grid two">
             <label class="field checkbox-field two-col">
               <span>Semantic search</span>
-              <input id="adminWikiSemanticSearchEnabled" type="checkbox" />
+              <input id="adminWikiSemanticSearchEnabled" type="checkbox" disabled />
             </label>
             <label class="field">
               <span>Score cutoff</span>
@@ -3009,17 +3010,17 @@ function adminVectorSettingsHtml() {
             <label class="field">
               <span>Provider</span>
               <select id="adminWikiEmbeddingProvider">
-                <option value="disabled">disabled</option>
+                <option value="local_transformers">local_transformers</option>
                 <option value="openai_compatible">openai_compatible</option>
               </select>
             </label>
             <label class="field">
               <span>Model</span>
-              <input id="adminWikiEmbeddingModel" placeholder="text-embedding-3-small" />
+              <input id="adminWikiEmbeddingModel" placeholder="BAAI/bge-m3" />
             </label>
             <label class="field">
               <span>Dimensions</span>
-              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="0" />
+              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="1024" />
             </label>
             <label class="field">
               <span>Base URL</span>
@@ -3828,9 +3829,9 @@ function renderAdminOverview() {
     ),
     adminOverviewCardHtml(
       'Embedding',
-      state.status?.wikiVectorSupport?.embeddingEnabled ? 'Enabled' : 'Disabled',
+      state.status?.wikiVectorSupport?.ok ? 'Enabled' : 'Disabled',
       state.status?.wikiVectorSupport?.reason || state.status?.wikiVectorSupport?.embeddingProvider || 'disabled',
-      state.status?.wikiVectorSupport?.embeddingEnabled ? 'good' : '',
+      state.status?.wikiVectorSupport?.ok ? 'good' : '',
       rerankEnabled ? 'rerank on' : (state.status?.wikiVectorSupport?.lanceOk ? 'lancedb ready' : 'lancedb check')
     )
   ].join('');
@@ -5802,9 +5803,10 @@ function syncConfigForm() {
   setValue('adminSourceDiversityCap', cfg.rag?.sourceDiversityCap || 2);
   setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
-  setValue('adminWikiEmbeddingProvider', cfg.wiki?.embeddingProvider || 'disabled');
-  setValue('adminWikiEmbeddingModel', cfg.wiki?.embeddingModel || '');
-  setValue('adminWikiEmbeddingDimensions', cfg.wiki?.embeddingDimensions || 0);
+  const embeddingProvider = cfg.wiki?.embeddingProvider === 'openai_compatible' ? 'openai_compatible' : 'local_transformers';
+  setValue('adminWikiEmbeddingProvider', embeddingProvider);
+  setValue('adminWikiEmbeddingModel', cfg.wiki?.embeddingModel || (embeddingProvider === 'local_transformers' ? 'BAAI/bge-m3' : ''));
+  setValue('adminWikiEmbeddingDimensions', cfg.wiki?.embeddingDimensions || (embeddingProvider === 'local_transformers' ? 1024 : 0));
   setValue('adminWikiEmbeddingBaseUrl', cfg.wiki?.embeddingBaseUrl || '');
   setValue('adminWikiEmbeddingTokenEnv', cfg.wiki?.embeddingTokenEnv || 'UPSTREAM_BEARER_TOKEN');
   setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
@@ -5848,13 +5850,11 @@ function readConfigForm() {
   cfg.rag.finalContextChunkCount = ensurePositiveInt(document.getElementById('adminFinalContextChunkCount').value, 'Final Context Chunk Count', 20);
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.rag.sourceDiversityCap = ensurePositiveInt(document.getElementById('adminSourceDiversityCap').value, 'Source Diversity Cap', 2);
-  cfg.wiki.semanticSearchEnabled = Boolean(document.getElementById('adminWikiSemanticSearchEnabled').checked);
+  cfg.wiki.semanticSearchEnabled = true;
   cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
-  cfg.wiki.embeddingProvider = document.getElementById('adminWikiEmbeddingProvider').value.trim() || 'disabled';
-  cfg.wiki.embeddingModel = document.getElementById('adminWikiEmbeddingModel').value.trim();
-  cfg.wiki.embeddingDimensions = cfg.wiki.embeddingProvider === 'disabled'
-    ? previewPositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 0, 0)
-    : ensurePositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 'Embedding Dimensions', 0);
+  cfg.wiki.embeddingProvider = document.getElementById('adminWikiEmbeddingProvider').value.trim() || 'local_transformers';
+  cfg.wiki.embeddingModel = document.getElementById('adminWikiEmbeddingModel').value.trim() || (cfg.wiki.embeddingProvider === 'local_transformers' ? 'BAAI/bge-m3' : '');
+  cfg.wiki.embeddingDimensions = ensurePositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 'Embedding Dimensions', 1024);
   cfg.wiki.embeddingBaseUrl = document.getElementById('adminWikiEmbeddingBaseUrl').value.trim();
   cfg.wiki.embeddingTokenEnv = document.getElementById('adminWikiEmbeddingTokenEnv').value.trim();
   cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);

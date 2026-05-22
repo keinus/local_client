@@ -31,7 +31,7 @@
 - 대화 thread 저장과 최근 thread 복원
 - `[D1]` 형식 citation, citation modal, citation audit 요약
 - BM25, trigram, graph expansion, optional semantic vector 검색
-- OpenAI-compatible embeddings API와 LanceDB 기반 vector index
+- Bundled BGE-M3 CPU embeddings와 LanceDB 기반 vector index
 - Transformers.js 기반 local CPU rerank
 - context budget, adaptive context window, context compaction, long-context synthesis
 - Provider-level read-only agentic tool loop
@@ -236,7 +236,7 @@ curl http://127.0.0.1:17373/v1/chat/completions \
   }'
 ```
 
-Provider는 OpenAI-compatible `/models`와 `/chat/completions` 흐름을 제공합니다. Responses API, Files API, Embeddings API의 외부 Provider endpoint는 현재 제공하지 않습니다. Embeddings는 Wiki semantic vector index 내부 기능으로 upstream embedding API를 호출합니다.
+Provider는 OpenAI-compatible `/models`와 `/chat/completions` 흐름을 제공합니다. Responses API, Files API, Embeddings API의 외부 Provider endpoint는 현재 제공하지 않습니다. Wiki semantic vector index는 기본적으로 bundled `BAAI/bge-m3` CPU embedding을 사용합니다.
 
 ## 검색과 RAG
 
@@ -245,12 +245,12 @@ Wiki 검색은 여러 신호를 합쳐 문서를 정렬합니다.
 1. 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출합니다.
 2. SQLite FTS5 BM25로 `title`, `summary`, `body_text`, `body_markdown`, `tags_text`를 검색합니다.
 3. trigram FTS로 특수문자와 식별자 검색을 보강합니다.
-4. 설정되어 있으면 OpenAI-compatible embeddings와 LanceDB semantic search를 추가합니다.
+4. Bundled BGE-M3 CPU embeddings와 LanceDB semantic search를 추가합니다.
 5. link, backlink, shared evidence, tag 기반 graph expansion을 추가합니다.
 6. 설정되어 있으면 local cross-encoder rerank를 적용합니다.
 7. context budget, source diversity, final chunk count를 적용해 `[D#]` citation context로 조립합니다.
 
-Semantic vector는 optional입니다. `wiki.semanticSearchEnabled`는 기본 true이지만, `wiki.embeddingProvider` 기본값이 `disabled`이므로 embedding model, dimensions, Base URL, token env를 설정하고 vector rebuild를 실행해야 실제 vector 검색이 동작합니다.
+Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, bundled `BAAI/bge-m3` (`Xenova/bge-m3`, 1024 dims, CPU q8 ONNX)로 embedding을 생성합니다. 모델 파일이 없으면 Admin에서 missing model로 표시되고 BM25/trigram fallback은 계속 동작합니다.
 
 Local rerank도 optional입니다. 기본 모델은 `woxpas-ai/bge-reranker-v2-m3-onnx`이며, `@huggingface/transformers`로 CPU에서 실행됩니다. 처음 켤 때 모델 다운로드가 필요할 수 있습니다.
 
@@ -441,11 +441,11 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### Wiki 검색 결과가 부족합니다
 
-먼저 Wiki page가 active 상태인지 확인하고 `npm run smoke:wiki-query`를 실행합니다. semantic vector를 켰다면 embedding 설정과 vector rebuild 상태도 확인합니다.
+먼저 Wiki page가 active 상태인지 확인하고 `npm run smoke:wiki-query`를 실행합니다. semantic vector는 기본 ON이므로 bundled BGE-M3 모델 파일과 vector rebuild 상태도 확인합니다.
 
 ### Semantic vector가 동작하지 않습니다
 
-`wiki.embeddingProvider` 기본값은 `disabled`입니다. Admin에서 provider, model, dimensions, embedding Base URL, token env를 설정하고 vector rebuild를 실행해야 합니다.
+`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled BGE-M3 모델 파일, LanceDB native module, vector rebuild 상태를 확인하세요.
 
 ### Local rerank가 느립니다
 

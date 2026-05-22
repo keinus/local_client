@@ -15,6 +15,9 @@ build/
 .omx/
 models/nomic-ai/nomic-embed-text-v1.5/onnx/model_uint8.onnx
 models/transformers/
-resources/models/transformers/
+resources/models/transformers/*
+!resources/models/transformers/Xenova/
+!resources/models/transformers/Xenova/bge-m3/
+!resources/models/transformers/Xenova/bge-m3/**
 opencode/
 kilocode/

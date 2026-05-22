@@ -363,15 +363,14 @@ LLM compaction을 켜려면 upstream model runtime이 필요합니다. 꺼져 �
 
 ### Semantic vector
 
-Semantic vector를 사용하려면 다음 값이 필요합니다.
+Semantic vector는 기본 ON이며 bundled BGE-M3 CPU embedding을 사용합니다.
 
 1. Semantic search enabled
-2. embedding provider: `openai_compatible`
-3. embedding model
-4. embedding dimensions
-5. embedding Base URL
-6. token env
-7. vector rebuild
+2. embedding provider: `local_transformers`
+3. embedding model: `BAAI/bge-m3`
+4. embedding dimensions: `1024`
+5. bundled model files under `resources/models/transformers/Xenova/bge-m3/`
+6. vector rebuild
 
 기본값:
 
@@ -379,7 +378,9 @@ Semantic vector를 사용하려면 다음 값이 필요합니다.
 | --- | --- |
 | semantic search | `true` |
 | semantic score threshold | `0.7` |
-| embedding provider | `disabled` |
+| embedding provider | `local_transformers` |
+| embedding model | `BAAI/bge-m3` |
+| embedding dimensions | `1024` |
 | semantic limit | `20` |
 | vector sync mode | `after_commit` |
 
@@ -489,9 +490,9 @@ _-.:/@#%+~$
 
 ### 4.4 Semantic vector
 
-Semantic vector는 optional입니다.
+Semantic vector는 기본 ON입니다.
 
-- OpenAI-compatible embeddings API를 호출합니다.
+- Bundled BGE-M3 CPU embedding을 호출합니다.
 - embedding text는 title, summary, tags, body 일부를 합친 값입니다.
 - model, dimensions, text policy fingerprint로 LanceDB table을 분리합니다.
 - 검색 cache TTL은 60초입니다.
@@ -809,9 +810,10 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 
 확인할 것:
 
-- embedding provider가 `openai_compatible`인지
+- embedding provider가 `local_transformers`인지
+- bundled BGE-M3 모델 파일이 있는지
 - embedding model과 dimensions가 입력되었는지
-- embedding Base URL이 `/embeddings` 계열 endpoint로 연결되는지
+- LanceDB native module이 로드되는지
 - token env에 실제 token이 들어 있는지
 - vector rebuild 또는 retry를 실행했는지
 
@@ -841,7 +843,7 @@ npm run smoke:wiki-reranker-real
 ## 10. 운영 팁
 
 - 처음에는 BM25와 trigram 기본 검색만으로 시작합니다.
-- 검색 recall이 부족할 때 semantic vector를 켭니다.
+- semantic vector는 기본 ON 상태로 유지합니다.
 - 검색 순서가 어색할 때 local rerank를 켭니다.
 - raw source는 바로 답변에 쓰지 말고 Wiki page로 정리합니다.
 - UI 변경 후에는 관련 Playwright/CDP smoke를 우선 실행합니다.
