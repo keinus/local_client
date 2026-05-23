@@ -1987,9 +1987,13 @@ function messageThinkingContent(message) {
       : {};
   return String(
     metadata?.reasoning_content ||
+      metadata?.reasoning ||
       metadata?.thinking_content ||
+      metadata?.thinking ||
       message?.reasoning_content ||
+      message?.reasoning ||
       message?.thinking_content ||
+      message?.thinking ||
       ''
   ).trim();
 }

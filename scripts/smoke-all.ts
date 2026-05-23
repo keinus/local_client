@@ -25,6 +25,7 @@ const suites = [
   nodeScript('smoke-prompt-resources'),
   nodeScript('smoke-context'),
   nodeScript('smoke-citation-audit'),
+  nodeScript('smoke-thinking-content'),
   nodeScript('smoke-openai-model-profile'),
   nodeScript('smoke-provider-thinking'),
   nodeScript('smoke-openai-schema-transform'),

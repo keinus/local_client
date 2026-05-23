@@ -11,6 +11,7 @@ const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
 const { buildRagResult } = require('./workers/ragWorker');
+const { messageReasoningText } = require('./thinkingContent');
 const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
 const { applyStoredAnalysisWriteback } = require('./analysisWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
@@ -83,7 +84,7 @@ function asString(input, key, defaultValue = '', maxLen = 4096) {
 function streamDeltaParts(parsed) {
   const delta = parsed?.choices?.[0]?.delta;
   const content = typeof delta?.content === 'string' ? delta.content : '';
-  const reasoning = typeof delta?.reasoning_content === 'string' ? delta.reasoning_content : '';
+  const reasoning = messageReasoningText(delta, { preserveWhitespace: true });
   return {
     content: reasoning && content === reasoning ? '' : content,
     reasoning

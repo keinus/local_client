@@ -8,12 +8,12 @@ import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 import rehypeHighlight from 'rehype-highlight';
 import mermaid from 'mermaid';
 
+const { parseThinkTaggedContent } = require('../src/thinkingContent');
 const viewers = new WeakMap();
 const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
 const CITATION_LINK_PREFIX = 'rag-citation:';
 const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
 const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
-const THINK_TAGS = ['think', 'thinking', 'reasoning'];
 const SCROLL_RESTORE_FRAME_COUNT = 2;
 const REHYPE_PLUGINS = [
   rehypeSlug,
@@ -397,80 +397,8 @@ function markdownUrlTransform(url) {
   return defaultUrlTransform(value);
 }
 
-function trimBlockWhitespace(value) {
-  return String(value || '')
-    .replace(/\r\n?/g, '\n')
-    .replace(/^(?:[ \t]*\n)+/, '')
-    .replace(/(?:\n[ \t]*)+$/, '');
-}
-
-function pushMessageSection(sections, nextSection) {
-  if (!nextSection || !nextSection.content) return;
-  const prevSection = sections[sections.length - 1];
-  if (prevSection?.type === 'text' && nextSection.type === 'text') {
-    prevSection.content += nextSection.content;
-    return;
-  }
-  sections.push(nextSection);
-}
-
 function parseMessageSections(content) {
-  const source = String(content || '').replace(/\r\n?/g, '\n');
-  const sections = [];
-  const thinkTagPattern = THINK_TAGS.join('|');
-  const openPattern = new RegExp(`(^|\\n)([ \\t]*)<(${thinkTagPattern})(?:\\s[^>]*)?>`, 'ig');
-  let cursor = 0;
-  let match;
-
-  while ((match = openPattern.exec(source))) {
-    const leadingBoundary = String(match[1] || '');
-    const leadingIndent = String(match[2] || '');
-    const tagName = String(match[3] || 'think').toLowerCase();
-    const blockStart = match.index + leadingBoundary.length + leadingIndent.length;
-    const blockOpenEnd = openPattern.lastIndex;
-
-    if (blockStart > cursor) {
-      pushMessageSection(sections, {
-        type: 'text',
-        content: source.slice(cursor, blockStart)
-      });
-    }
-
-    const closePattern = new RegExp(`</${tagName}\\s*>`, 'ig');
-    closePattern.lastIndex = blockOpenEnd;
-    const closeMatch = closePattern.exec(source);
-    const thinkContent = closeMatch ? source.slice(blockOpenEnd, closeMatch.index) : source.slice(blockOpenEnd);
-    const normalizedThinkContent = trimBlockWhitespace(thinkContent);
-
-    if (normalizedThinkContent.trim()) {
-      pushMessageSection(sections, {
-        type: 'think',
-        content: normalizedThinkContent,
-        tagName,
-        closed: Boolean(closeMatch)
-      });
-    }
-
-    cursor = closeMatch ? closePattern.lastIndex : source.length;
-    openPattern.lastIndex = cursor;
-  }
-
-  if (cursor < source.length) {
-    pushMessageSection(sections, {
-      type: 'text',
-      content: source.slice(cursor)
-    });
-  }
-
-  const filteredSections = sections.filter((section) => section.type === 'think' || section.content.trim());
-  return {
-    sections: filteredSections,
-    thinkCount: filteredSections.filter((section) => section.type === 'think').length,
-    visibleContent: filteredSections
-      .filter((section) => section.type === 'text')
-      .map((section) => section.content)
-      .join('')
-  };
+  return parseThinkTaggedContent(content);
 }
 
 async function copyText(text) {
@@ -1463,7 +1391,7 @@ function MessageCard({ message, index, layoutTier, inheritedCitations = {} }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
   const roleName = role === 'user' ? 'You' : 'Assistant';
   const content = String(message?.content || '');
-  const thinking = String(message?.thinking || message?.reasoning || message?.reasoning_content || '').trim();
+  const thinking = String(message?.thinking || message?.reasoning || message?.reasoning_content || message?.thinking_content || '').trim();
   const attachments = role === 'user' && Array.isArray(message?.attachments) ? message.attachments : [];
   const messageKey = String(message?.id || message?.message_id || `${message?.created_at || 'msg'}-${index}`);
   const citationMap = useMemo(() => {

@@ -11,6 +11,7 @@ const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
+const { assistantPartsFromMessage, messageReasoningText } = require('./thinkingContent');
 const {
   createWikiDoc,
   updateWikiDoc,
@@ -109,19 +110,16 @@ function requestPathname(url) {
 
 function extractAssistantPartsFromCompletionPayload(payload, options: any = {}) {
   const message = payload?.choices?.[0]?.message || {};
-  const normalize = (value) => {
-    const text = extractTextContent(value);
-    return options.preserveWhitespace ? text : text.trim();
-  };
-  return {
-    content: normalize(message.content),
-    reasoning: normalize(message.reasoning_content)
-  };
+  return assistantPartsFromMessage(message, options);
 }
 
 function extractAssistantTextFromCompletionPayload(payload, options: any = {}) {
   const parts = extractAssistantPartsFromCompletionPayload(payload, options);
   return parts.content;
+}
+
+function reasoningTextFromDelta(delta) {
+  return messageReasoningText(delta, { preserveWhitespace: true });
 }
 
 function resolveKbSelection(reqHeaders, metadata, defaults) {
@@ -886,8 +884,9 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
       const choice = choices[0] && typeof choices[0] === 'object' ? { ...choices[0] } : {};
       const sourceDelta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
       choice.delta = { content };
-      if (typeof sourceDelta.content === 'string' && typeof sourceDelta.reasoning_content === 'string') {
-        choice.delta.reasoning_content = sourceDelta.reasoning_content;
+      const sourceReasoning = reasoningTextFromDelta(sourceDelta);
+      if (typeof sourceDelta.content === 'string' && sourceReasoning) {
+        choice.delta.reasoning_content = sourceReasoning;
       }
       choice.finish_reason = null;
       choices[0] = choice;
@@ -949,7 +948,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     const choice = parsed?.choices?.[0] || {};
     const delta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
     const contentDelta = typeof delta.content === 'string' ? delta.content : '';
-    const reasoningDelta = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : '';
+    const reasoningDelta = reasoningTextFromDelta(delta);
     const deltaText = visibleDeltaText(delta);
     const reason = String(choice.finish_reason || choice.finishReason || '').trim();
     if (reason) finishReason = reason;
@@ -1054,7 +1053,8 @@ async function writeMockStream(res, model, answer, onStreamEvent) {
 
 function visibleDeltaText(delta) {
   if (typeof delta?.content === 'string') {
-    return typeof delta?.reasoning_content === 'string' && delta.content === delta.reasoning_content
+    const reasoning = reasoningTextFromDelta(delta);
+    return reasoning && delta.content === reasoning
       ? undefined
       : delta.content;
   }

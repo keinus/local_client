@@ -3,6 +3,7 @@ const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
 const { shouldUseThinkParam } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { formatPrompt } = require('./promptResources');
+const { assistantPartsFromMessage } = require('./thinkingContent');
 const { TextDecoder } = require('node:util');
 
 function extractJson(text) {
@@ -43,7 +44,8 @@ function textFromContent(content) {
 
 function completionContentText(payload) {
   const message = payload?.choices?.[0]?.message || {};
-  return textFromContent(message.content || payload?.output_text || payload?.response || '');
+  const parts = assistantPartsFromMessage(message, { preserveWhitespace: true });
+  return parts.content || textFromContent(payload?.output_text || payload?.response || '');
 }
 
 function completionText(payload) {
@@ -54,16 +56,7 @@ function completionText(payload) {
 
 function completionReasoningText(payload) {
   const message = payload?.choices?.[0]?.message || payload?.choices?.[0]?.delta || {};
-  return [
-    message.reasoning_content,
-    message.reasoning,
-    message.thinking_content,
-    message.thinking,
-    message.reasoning_details
-  ]
-    .map(textFromContent)
-    .filter(Boolean)
-    .join('\n');
+  return assistantPartsFromMessage(message, { preserveWhitespace: true }).reasoning;
 }
 
 function completionFinishReason(payload) {
@@ -165,9 +158,10 @@ async function completionStreamText(resp, options: any = {}) {
   buffer += decoder.decode();
   if (buffer.trim()) consumeEvent(buffer);
 
+  const parts = assistantPartsFromMessage({ content, reasoning_content: reasoningContent }, { preserveWhitespace: true });
   return {
-    content: content || (options.reasoningAsContent === false ? '' : reasoningContent),
-    reasoningContent,
+    content: parts.content || (options.reasoningAsContent === false ? '' : parts.reasoning),
+    reasoningContent: parts.reasoning,
     finishReason
   };
 }

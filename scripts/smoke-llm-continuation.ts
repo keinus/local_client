@@ -92,6 +92,12 @@ function reasoningCompletion(content, finishReason = 'stop') {
   return payload;
 }
 
+function reasoningFieldCompletion(content, finishReason = 'stop') {
+  const payload: any = completion('', finishReason);
+  payload.choices[0].message = { role: 'assistant', reasoning: content };
+  return payload;
+}
+
 function chunk(content = '', finishReason = null) {
   return `data: ${JSON.stringify({
     id: `chatcmpl-smoke-${Date.now()}`,
@@ -124,6 +130,22 @@ function reasoningChunk(content = '', finishReason = null) {
   })}\n\n`;
 }
 
+function reasoningFieldChunk(content = '', finishReason = null) {
+  return `data: ${JSON.stringify({
+    id: `chatcmpl-smoke-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model: 'smoke-model',
+    choices: [
+      {
+        index: 0,
+        delta: content ? { reasoning: content } : {},
+        finish_reason: finishReason
+      }
+    ]
+  })}\n\n`;
+}
+
 async function startJsonContinuationUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
@@ -140,6 +162,20 @@ async function startJsonContinuationUpstream() {
       res.write(reasoningChunk('thinking '));
       res.write(reasoningChunk('steps'));
       res.write(chunk('final text', 'stop'));
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+
+    if (body.stream && String(lastUser).includes('qwen-think-tags-stream')) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache'
+      });
+      res.write(chunk('<think>\n'));
+      res.write(chunk('tagged stream reasoning'));
+      res.write(chunk('\n</think>\n\n'));
+      res.write(chunk('tagged stream final', 'stop'));
       res.write('data: [DONE]\n\n');
       res.end();
       return;
@@ -176,6 +212,10 @@ async function startJsonContinuationUpstream() {
     }
     if (String(lastUser).includes('thinking-json')) {
       res.end(JSON.stringify(completion(JSON.stringify({ value: 'thinking-disabled' }), 'stop')));
+      return;
+    }
+    if (String(lastUser).includes('qwen-think-tags')) {
+      res.end(JSON.stringify(completion('<think>\ntagged reasoning\n</think>\n\ntagged final', 'stop')));
       return;
     }
     if (String(lastUser).includes('previous JSON response')) {
@@ -269,6 +309,25 @@ async function runLlmClientSuite() {
     assert(streamedReasoningText.reasoningText === 'thinking steps', `runPagedText reasoning stream mismatch: ${streamedReasoningText.reasoningText}`);
     assert(streamedReasoning === 'thinking steps', 'runPagedText should forward reasoning stream deltas');
     assert(streamedContent === 'final text', 'runPagedText should forward content stream deltas');
+
+    const qwenTaggedText = await runPagedText({
+      runtime,
+      systemPrompt: 'Return qwen tags.',
+      userPrompt: 'qwen-think-tags',
+      reasoningAsContent: false
+    });
+    assert(qwenTaggedText.text === 'tagged final', `runPagedText qwen tagged content mismatch: ${JSON.stringify(qwenTaggedText.text)}`);
+    assert(qwenTaggedText.reasoningText === 'tagged reasoning', `runPagedText qwen tagged reasoning mismatch: ${JSON.stringify(qwenTaggedText.reasoningText)}`);
+
+    const qwenTaggedStreamText = await runPagedText({
+      runtime,
+      systemPrompt: 'Return qwen stream tags.',
+      userPrompt: 'qwen-think-tags-stream',
+      stream: true,
+      reasoningAsContent: false
+    });
+    assert(qwenTaggedStreamText.text === 'tagged stream final', `runPagedText qwen tagged stream content mismatch: ${JSON.stringify(qwenTaggedStreamText.text)}`);
+    assert(qwenTaggedStreamText.reasoningText === 'tagged stream reasoning', `runPagedText qwen tagged stream reasoning mismatch: ${JSON.stringify(qwenTaggedStreamText.reasoningText)}`);
   } finally {
     upstream.server.close();
     await once(upstream.server, 'close');
@@ -282,13 +341,27 @@ function continuationSentinelFromMessages(messages) {
 }
 
 async function startProviderUpstream() {
-  const calls = { nonStream: 0, stream: 0, emptyRetry: 0, sentinelNonStream: 0, sentinelStream: 0, reasoningNonStream: 0, reasoningStream: 0 };
+  const calls = { nonStream: 0, stream: 0, emptyRetry: 0, sentinelNonStream: 0, sentinelStream: 0, reasoningNonStream: 0, reasoningStream: 0, ollamaReasoningNonStream: 0, ollamaReasoningStream: 0 };
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const lastUser = [...messages].reverse().find((msg) => msg.role === 'user')?.content || '';
     const messageText = messages.map((msg) => String(msg?.content || '')).join('\n');
     if (body.stream) {
+      if (String(messageText).includes('ollama reasoning stream')) {
+        calls.ollamaReasoningStream += 1;
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache'
+        });
+        res.write(reasoningFieldChunk('OR1 ', null));
+        res.write(reasoningFieldChunk('OR2', null));
+        res.write(chunk('Ollama final', 'stop'));
+        res.write('data: [DONE]\n\n');
+        res.end();
+        return;
+      }
+
       if (String(messageText).includes('reasoning stream')) {
         calls.reasoningStream += 1;
         res.writeHead(200, {
@@ -344,6 +417,13 @@ async function startProviderUpstream() {
       res.write(chunk('', 'stop'));
       res.write('data: [DONE]\n\n');
       res.end();
+      return;
+    }
+
+    if (String(messageText).includes('ollama reasoning non-stream')) {
+      calls.ollamaReasoningNonStream += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(reasoningFieldCompletion('Ollama reasoning-only final answer', 'stop')));
       return;
     }
 
@@ -536,6 +616,36 @@ async function runProviderSuite() {
     );
     assert(upstream.calls.reasoningNonStream === 1, `provider reasoning non-stream should call upstream once, got ${upstream.calls.reasoningNonStream}`);
 
+    const ollamaReasoningNonStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'ollama reasoning non-stream' }],
+        stream: false,
+        metadata: { rag: { enabled: false }, thread_id: 'ollama-reasoning-non-stream-thread', client_request_id: 'ollama-reasoning-non-stream-cid' }
+      })
+    });
+    assert(ollamaReasoningNonStreamResp.status === 200, `provider ollama reasoning non-stream status ${ollamaReasoningNonStreamResp.status}`);
+    const ollamaReasoningNonStreamJson = await ollamaReasoningNonStreamResp.json();
+    assert(
+      ollamaReasoningNonStreamJson.choices?.[0]?.message?.content === '',
+      `provider should keep reasoning field out of non-stream content, got ${JSON.stringify(ollamaReasoningNonStreamJson.choices?.[0]?.message?.content)}`
+    );
+    assert(
+      (ollamaReasoningNonStreamJson.choices?.[0]?.message?.reasoning_content || ollamaReasoningNonStreamJson.choices?.[0]?.message?.reasoning) === 'Ollama reasoning-only final answer',
+      'provider should preserve non-stream reasoning field for Workspace thinking UI'
+    );
+    const ollamaReasoningNonStreamHistory = historyStore.listRecentMessages('ollama-reasoning-non-stream-thread', 10);
+    assert(
+      ollamaReasoningNonStreamHistory.some((row) => row.role === 'assistant' && row.metadata_json?.reasoning_content === 'Ollama reasoning-only final answer'),
+      'provider should persist non-stream reasoning field as reasoning_content metadata'
+    );
+    assert(upstream.calls.ollamaReasoningNonStream === 1, `provider ollama reasoning non-stream should call upstream once, got ${upstream.calls.ollamaReasoningNonStream}`);
+
     const streamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
@@ -579,6 +689,31 @@ async function runProviderSuite() {
       'provider should persist reasoning-only streaming assistant history for Workspace thinking UI'
     );
     assert(upstream.calls.reasoningStream === 1, `provider reasoning stream should call upstream once, got ${upstream.calls.reasoningStream}`);
+
+    const ollamaReasoningStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'ollama reasoning stream' }],
+        stream: true,
+        metadata: { rag: { enabled: false }, thread_id: 'ollama-reasoning-stream-thread', client_request_id: 'ollama-reasoning-stream-cid' }
+      })
+    });
+    assert(ollamaReasoningStreamResp.status === 200, `provider ollama reasoning stream status ${ollamaReasoningStreamResp.status}`);
+    const ollamaReasoningSse = await readText(ollamaReasoningStreamResp);
+    assert(!ollamaReasoningSse.includes('"content":"OR1 "') && !ollamaReasoningSse.includes('"content":"OR2"'), 'provider stream should keep reasoning chunks out of content');
+    assert(ollamaReasoningSse.includes('reasoning'), 'provider stream should preserve reasoning field for Workspace thinking UI');
+    assert(ollamaReasoningSse.includes('Ollama final'), 'provider stream should preserve final content after reasoning');
+    const ollamaReasoningStreamHistory = historyStore.listRecentMessages('ollama-reasoning-stream-thread', 10);
+    assert(
+      ollamaReasoningStreamHistory.some((row) => row.role === 'assistant' && row.content === 'Ollama final' && row.metadata_json?.reasoning_content === 'OR1 OR2'),
+      'provider should persist streaming reasoning field as reasoning_content metadata'
+    );
+    assert(upstream.calls.ollamaReasoningStream === 1, `provider ollama reasoning stream should call upstream once, got ${upstream.calls.ollamaReasoningStream}`);
 
     const sentinelStreamResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
