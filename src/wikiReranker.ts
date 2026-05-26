@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
+const { resolveTransformersModelRoot } = require('./paths');
 
 const DEFAULT_RERANK_MODEL = 'woxpas-ai/bge-reranker-v2-m3-onnx';
 const DEFAULT_RERANK_CONFIG = Object.freeze({
@@ -66,30 +67,6 @@ function cacheKey(dataRoot, cfg) {
   ].join('|');
 }
 
-function existingDir(value) {
-  const dir = String(value || '').trim();
-  if (!dir) return '';
-  try {
-    const fs = require('node:fs');
-    return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : '';
-  } catch {
-    return '';
-  }
-}
-
-function bundledTransformersModelPath() {
-  const resourcesPath = String((process as any).resourcesPath || '');
-  const candidates = [
-    process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH,
-    resourcesPath ? path.join(resourcesPath, 'models', 'transformers') : '',
-    resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked', 'models', 'transformers') : '',
-    path.join(path.dirname(process.execPath || ''), 'models', 'transformers'),
-    path.join(process.cwd(), 'resources', 'models', 'transformers'),
-    path.join(process.cwd(), 'models', 'transformers')
-  ];
-  return candidates.map(existingDir).find(Boolean) || '';
-}
-
 async function loadTransformersReranker(dataRoot, cfg) {
   const key = cacheKey(dataRoot, cfg);
   if (!modelCache.has(key)) {
@@ -101,7 +78,7 @@ async function loadTransformersReranker(dataRoot, cfg) {
       }
       env.cacheDir = path.join(String(dataRoot || process.cwd()), 'models', 'transformers');
       env.allowRemoteModels = cfg.allowRemoteModels;
-      const bundledModelPath = bundledTransformersModelPath();
+      const bundledModelPath = resolveTransformersModelRoot();
       if (bundledModelPath) {
         env.allowLocalModels = true;
         env.localModelPath = bundledModelPath;

@@ -7,6 +7,7 @@ const { estimateAppDbMemory } = require('../sqliteDb');
 const { buildContextPackage, injectAfterFirstSystem } = require('../contextAssembler');
 const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');
 const { normalizeError } = require('../errors');
+const { textFromContentValue: contentToText } = require('../thinkingContent');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -87,22 +88,6 @@ function estimateBalancedCompactionTarget(hits, budgets, compactionSettings) {
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const DEFAULT_OUTPUT_RESERVE_TOKENS = 8192;
 const MAX_ADAPTIVE_CONTEXT_CHARS = 1000000;
-
-function contentToText(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (part == null) return '';
-      if (typeof part === 'string') return part;
-      if (typeof part.text === 'string') return part.text;
-      if (part.text && typeof part.text.value === 'string') return part.text.value;
-      if (typeof part.content === 'string') return part.content;
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
 
 function estimateTextTokens(text) {
   const value = String(text || '');

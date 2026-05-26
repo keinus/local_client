@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
-const { assert, tempDataRoot } = require('./wiki-smoke-utils');
+const { assert, tempDataRoot, wikiVectorDir } = require('./wiki-smoke-utils');
 
 const originalLoad = Module._load;
 let transformerPipelineCalls = 0;
@@ -65,7 +65,7 @@ const {
   wikiStats,
   getWikiDoc
 } = require('../src/wikiStore');
-const { getWikiVectorSupportStatus, searchWikiVectorDocs, wikiVectorDir } = require('../src/wikiVectorStore');
+const { getWikiVectorSupportStatus, searchWikiVectorDocs } = require('../src/wikiVectorStore');
 
 async function main() {
   const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;

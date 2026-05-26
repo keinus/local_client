@@ -1,6 +1,5 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
-const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');

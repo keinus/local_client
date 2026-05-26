@@ -7,10 +7,6 @@ const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 
-function assert(cond, message) {
-  if (!cond) throw new Error(message);
-}
-
 function readJson(req) {
   return new Promise((resolve, reject) => {
     let raw = '';

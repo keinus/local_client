@@ -3,44 +3,9 @@ const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
 const { shouldUseThinkParam } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { formatPrompt } = require('./promptResources');
-const { assistantPartsFromMessage } = require('./thinkingContent');
+const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
+const { extractJsonFromText: extractJson } = require('./jsonParsing');
 const { TextDecoder } = require('node:util');
-
-function extractJson(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try {
-        return JSON.parse(raw.slice(start, end + 1));
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
-function textFromContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (part == null) return '';
-      if (typeof part === 'string') return part;
-      if (typeof part.text === 'string') return part.text;
-      if (part.text && typeof part.text.value === 'string') return part.text.value;
-      if (typeof part.content === 'string') return part.content;
-      if (typeof part.output_text === 'string') return part.output_text;
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
 
 function completionContentText(payload) {
   const message = payload?.choices?.[0]?.message || {};

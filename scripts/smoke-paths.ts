@@ -2,7 +2,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { resolveDataRoot, ensureDataLayout, assertInstallDirWritable } = require('../src/paths');
+const { resolveDataRoot, ensureDataLayout, assertInstallDirWritable, resolveTransformersModelRoot } = require('../src/paths');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -42,6 +42,18 @@ function main() {
   }
   assert(!fs.existsSync(path.join(tempRoot, 'lancedb')), 'LanceDB directory should be lazy-created only when vectors are written');
   assertInstallDirWritable(path.join(tempRoot, 'writable-check'));
+
+  const modelRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-transformers-root-'));
+  const resolvedModelRoot = resolveTransformersModelRoot({
+    env: {
+      ...process.env,
+      LOCAL_RAG_TRANSFORMERS_MODEL_PATH: modelRoot
+    },
+    resourcesPath: path.join(os.tmpdir(), 'missing-resources'),
+    execPath: path.join(os.tmpdir(), 'missing-exec', 'LocalRag.exe'),
+    cwd: path.join(os.tmpdir(), 'missing-cwd')
+  });
+  assert(resolvedModelRoot === modelRoot, `transformers model root mismatch: ${resolvedModelRoot} !== ${modelRoot}`);
 
   console.log(JSON.stringify({ ok: true, dataRoot: actual, portableDataRoot: portableActual }));
 }

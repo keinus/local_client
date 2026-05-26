@@ -1,7 +1,6 @@
 const {
   canUseModelRuntime,
-  chatJson,
-  extractJson
+  chatJson
 } = require('./llmClient');
 
 async function modelJsonChat({ runtime, systemPrompt, userPrompt, timeoutCode = 'agentic_analysis_timeout' }) {
@@ -28,7 +27,6 @@ async function modelJsonChat({ runtime, systemPrompt, userPrompt, timeoutCode = 
 }
 
 module.exports = {
-  extractJson,
   canUseModelRuntime,
   modelJsonChat
 };

@@ -1,3 +1,5 @@
+const { textFromContentValue: messageContentToText } = require('./thinkingContent');
+
 function clone(value) {
   return JSON.parse(JSON.stringify(value == null ? [] : value));
 }
@@ -87,21 +89,6 @@ function insertMistralToolBridge(messages) {
     }
   }
   return out;
-}
-
-function messageContentToText(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (part == null) return '';
-      if (typeof part === 'string') return part;
-      if (typeof part.text === 'string') return part.text;
-      if (part.text && typeof part.text.value === 'string') return part.text.value;
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
 }
 
 function normalizeSystemMessagesAtStart(messages) {

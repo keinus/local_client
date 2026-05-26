@@ -11,7 +11,7 @@ const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
-const { assistantPartsFromMessage, messageReasoningText } = require('./thinkingContent');
+const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const {
   createWikiDoc,
   updateWikiDoc,
@@ -22,6 +22,8 @@ const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
+const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
+const { parseJsonSafe, extractJsonObjectFromText } = require('./jsonParsing');
 
 const MAX_CHAT_CONTINUATIONS = 3;
 const MAX_RAG_DOC_TOP_K = 100;
@@ -78,22 +80,7 @@ function requestId() {
   return crypto.randomUUID();
 }
 
-function extractTextContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
-    .map((part) => part.text)
-    .join('\n');
-}
-
-function parseJsonSafe(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
+const extractTextContent = textFromTextPartsOnly;
 
 function writeJson(res, status, payload) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -1673,36 +1660,6 @@ function fallbackGroupDraft(groupHits, groupIndex, groupCount) {
   return lines.join('\n\n');
 }
 
-function extractJsonObjectFromText(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenced) {
-      try {
-        const parsed = JSON.parse(fenced[1].trim());
-        return parsed && typeof parsed === 'object' ? parsed : null;
-      } catch {
-        // Fall through to brace extraction.
-      }
-    }
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try {
-        const parsed = JSON.parse(raw.slice(start, end + 1));
-        return parsed && typeof parsed === 'object' ? parsed : null;
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
 function normalizeGroupDraft(text) {
   const parsed = extractJsonObjectFromText(text);
   if (!parsed) return { text: String(text || '').trim(), structured: false };
@@ -1828,14 +1785,6 @@ async function completeLongContextRagSynthesis({
   };
 }
 
-function startRagWorker(workerData, onMessage, onError, onExit) {
-  const worker = new Worker(path.join(__dirname, 'workers', 'ragWorker.js'), { workerData });
-  worker.on('message', onMessage);
-  worker.on('error', onError);
-  worker.on('exit', onExit);
-  return worker;
-}
-
 function addProviderWorkerTimings(result, startedAt, mode = 'worker') {
   if (result?.ragTrace && typeof result.ragTrace === 'object') {
     const workerTotalMs = Date.now() - startedAt;
@@ -1856,60 +1805,11 @@ function addProviderWorkerTimings(result, startedAt, mode = 'worker') {
 }
 
 function runRagWorkerOnce(workerData, signal) {
-  return new Promise((resolve, reject) => {
-    const startedAt = Date.now();
-    let settled = false;
-    let worker;
-    const cleanup = () => {
-      signal?.removeEventListener?.('abort', handleAbort);
-    };
-    const settleResolve = (value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-    const settleReject = (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-    const handleAbort = () => {
-      if (settled) return;
-      if (worker) {
-        void worker.terminate();
-      }
-      settleReject(createAbortError(signal?.reason || 'rag_worker_aborted'));
-    };
-
-    if (signal?.aborted) {
-      settleReject(createAbortError(signal.reason || 'rag_worker_aborted'));
-      return;
-    }
-
-    worker = startRagWorker(
-      workerData,
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'result') {
-          const result = msg.result || null;
-          settleResolve(addProviderWorkerTimings(result, startedAt));
-          return;
-        }
-        if (msg.type === 'error') {
-          const e = normalizeError(msg.error, 'rag_worker_failed');
-          settleReject(new Error(`${e.code}:${e.message}`));
-        }
-      },
-      (err) => {
-        settleReject(new Error(err && err.message ? err.message : 'rag_worker_error'));
-      },
-      () => {
-        settleReject(new Error('rag_worker_exited_without_result'));
-      }
-    );
-    signal?.addEventListener?.('abort', handleAbort, { once: true });
+  return runRagWorkerOnceBase({
+    workerData,
+    signal,
+    abortReason: 'rag_worker_aborted',
+    applyTimings: addProviderWorkerTimings
   });
 }
 

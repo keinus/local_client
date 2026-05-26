@@ -3,6 +3,7 @@ const { requestToolChat } = require('./openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
 const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('./longFormPlanner');
 const { formatPrompt } = require('../promptResources');
+const { textFromTextPartsOnly } = require('../thinkingContent');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -10,18 +11,7 @@ function clampInt(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
-function asObject(value): any {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-}
-
-function extractTextContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
-    .map((part) => part.text)
-    .join('\n');
-}
+const extractTextContent = textFromTextPartsOnly;
 
 function assertNotAborted(signal) {
   if (signal?.aborted) {

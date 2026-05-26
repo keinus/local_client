@@ -3,28 +3,8 @@ const {
   compactOpenAiModelProfile,
   resolveOpenAiModelProfile
 } = require('./openAiModelProfile');
-
-function parseJsonSafe(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-
-function normalizeBaseUrl(baseUrl) {
-  const raw = String(baseUrl || '').trim();
-  if (!raw) return '';
-  try {
-    const url = new URL(raw);
-    url.hash = '';
-    url.search = '';
-    url.pathname = url.pathname.replace(/\/+$/, '') || '/';
-    return url.toString().replace(/\/$/, url.pathname === '/' ? '' : '/');
-  } catch {
-    return '';
-  }
-}
+const { parseJsonSafe } = require('./jsonParsing');
+const { normalizeBaseUrl } = require('./urlUtils');
 
 function buildModelCatalogUrls(baseUrl) {
   const normalized = normalizeBaseUrl(baseUrl);

@@ -2385,28 +2385,6 @@ function replaceRawSource(dataRoot, input: any = {}, config = {}) {
   return out;
 }
 
-function simpleDiff(oldText, newText) {
-  if (String(oldText || '') === String(newText || '')) return 'No changes.';
-  const oldLines = String(oldText || '').split('\n');
-  const newLines = String(newText || '').split('\n');
-  const out = ['```diff'];
-  const max = Math.max(oldLines.length, newLines.length);
-  for (let i = 0; i < max; i += 1) {
-    if (oldLines[i] === newLines[i]) {
-      if (oldLines[i] != null) out.push(` ${oldLines[i]}`);
-    } else {
-      if (oldLines[i] != null) out.push(`-${oldLines[i]}`);
-      if (newLines[i] != null) out.push(`+${newLines[i]}`);
-    }
-    if (out.length > 240) {
-      out.push('... diff truncated ...');
-      break;
-    }
-  }
-  out.push('```');
-  return out.join('\n');
-}
-
 function firstSentences(text, max = 2) {
   const sentences = normalizeBodyText(text).split(/(?<=[.!?。！？])\s+/).filter(Boolean);
   return sentences.slice(0, max).join(' ').slice(0, 700) || normalizeBodyText(text).slice(0, 700);
@@ -2427,22 +2405,6 @@ function contextDoc(row, maxChars = 2400) {
     bodyMarkdown: String(row.body_markdown || '').slice(0, maxChars),
     bodyText: String(row.body_text || normalizeBodyText(row.body_markdown || '')).slice(0, maxChars)
   };
-}
-
-function relatedWikiRowsInDb(db, query, limit, excludePaths = []) {
-  const excluded = new Set(excludePaths.map(String));
-  const rows = searchWikiDocsInDb(db, { query, limit: Math.max(limit * 2, limit + 4) })
-    .filter((row) => row.layer === 'wiki' && row.status === 'active' && !excluded.has(row.path))
-    .slice(0, limit);
-  if (rows.length) return rows;
-  return db.prepare(
-    `SELECT * FROM wiki_docs
-     WHERE layer = 'wiki' AND status = 'active'
-     ORDER BY updated_at DESC, path ASC
-     LIMIT ?`
-  ).all(Math.max(limit * 2, limit + 4))
-    .filter((row) => !excluded.has(row.path))
-    .slice(0, limit);
 }
 
 function buildMaterializeContext(db, raw, cfg, input: any = {}) {
@@ -2797,14 +2759,6 @@ function materializeCandidateValues(payload) {
   return candidates;
 }
 
-function extractMaterializeLlmResponse(payload) {
-  for (const candidate of materializeCandidateValues(payload)) {
-    const parsed = parseMaterializeJsonValue(candidate);
-    if (parsed && typeof parsed === 'object' && materializeResponseChanges(parsed).length) return parsed;
-  }
-  return null;
-}
-
 function materializeTextCandidates(payload) {
   const out = [];
   const push = (value) => {
@@ -2841,18 +2795,6 @@ function cleanMalformedJsonLlmOutput(text) {
   const raw = String(text || '').trim();
   const fenced = raw.match(/^```json\s*([\s\S]*?)(?:\s*```)?$/i);
   return (fenced ? fenced[1] : raw).trim();
-}
-
-function isLikelyMarkdownMaterialize(text) {
-  const markdown = cleanLlmMarkdown(text);
-  if (!markdown) return false;
-  if (/^\s*[{[]/.test(markdown) || /```json/i.test(text)) return false;
-  return /^#\s+/m.test(markdown) || /^#{2,6}\s+/m.test(markdown) || markdown.length >= 120;
-}
-
-function isMalformedJsonMaterialize(text) {
-  const raw = String(text || '').trim();
-  return /^```json/i.test(raw) && (/"changes"\s*:/.test(raw) || /"bodyMarkdown"\s*:/.test(raw) || /"markdown"\s*:/.test(raw));
 }
 
 function materializeResponseFromMarkdown(text, context, options: any = {}) {
@@ -2908,177 +2850,6 @@ function materializeLlmErrorPreview(payload) {
   } catch {
     return '';
   }
-}
-
-function materializeSplitEnd(text, start, targetEnd, minEnd) {
-  const slice = String(text || '').slice(start, targetEnd);
-  const minRel = Math.max(0, minEnd - start);
-  const headingNeedles = ['\n# ', '\n## ', '\n### ', '\n#### ', '\n##### ', '\n###### '];
-  for (const needle of headingNeedles) {
-    const idx = slice.lastIndexOf(needle);
-    if (idx > minRel) return start + idx;
-  }
-  const boundaryNeedles = ['\n\n', '\n- ', '\n* ', '\n1. ', '\n', '. ', '。', '！', '？', '다. ', ' '];
-  for (const needle of boundaryNeedles) {
-    const idx = slice.lastIndexOf(needle);
-    if (idx > minRel) return start + idx + needle.length;
-  }
-  return targetEnd;
-}
-
-function titleFromChunkMarkdown(markdown, fallback) {
-  const match = String(markdown || '').match(/^#{1,6}\s+(.+)$/m);
-  return String(match?.[1] || fallback || '').replace(/\s+/g, ' ').trim();
-}
-
-function isChatCompletionWrapper(value) {
-  const obj = asObject(value);
-  return Boolean(Array.isArray(obj.choices) || Array.isArray(obj.output) || String(obj.object || '').includes('chat.completion'));
-}
-
-function extractGenericMaterializeJsonResponse(payload) {
-  for (const candidate of materializeCandidateValues(payload)) {
-    if (candidate === payload) continue;
-    const parsed = parseMaterializeJsonValue(candidate);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && !isChatCompletionWrapper(parsed)) return parsed;
-  }
-  return null;
-}
-
-function fragmentMarkdownFromStructuredValue(value) {
-  const obj = asObject(value);
-  const direct = String(
-    valueByAliases(obj, ['fragmentMarkdown', 'fragment_markdown', 'bodyMarkdown', 'body_markdown', 'markdown']) || ''
-  ).trim();
-  if (direct) return direct;
-  if (Array.isArray(obj.sections)) {
-    return obj.sections.map((section) => {
-      if (typeof section === 'string') return section.trim();
-      const row = asObject(section);
-      const title = String(valueByAliases(row, ['title', 'heading']) || '').trim();
-      const body = String(valueByAliases(row, ['bodyMarkdown', 'body_markdown', 'body', 'markdown', 'content']) || '').trim();
-      return [title ? `### ${title}` : '', body].filter(Boolean).join('\n\n');
-    }).filter(Boolean).join('\n\n');
-  }
-  if (Array.isArray(obj.facts)) {
-    const facts = obj.facts.map((fact) => `- ${String(fact || '').trim()}`).filter((line) => line.length > 2);
-    if (facts.length) return ['### Details', ...facts].join('\n');
-  }
-  return '';
-}
-
-function normalizeChunkMaterializeFragment(payload, context, chunk, totalChunks) {
-  const parsed = extractGenericMaterializeJsonResponse(payload);
-  const markdownFallback = materializeTextCandidates(payload).find(isLikelyMarkdownMaterialize);
-  const fragmentMarkdown = cleanLlmMarkdown(
-    (parsed ? fragmentMarkdownFromStructuredValue(parsed) : '') || (markdownFallback ? cleanLlmMarkdown(markdownFallback) : '')
-  );
-  if (!fragmentMarkdown) {
-    const preview = materializeLlmErrorPreview(payload);
-    throw new Error(`invalid_materialize_llm_json${preview ? `:${preview}` : ''}`);
-  }
-  const title = String(
-    (parsed && valueByAliases(parsed, ['title', 'heading', 'titleHint', 'title_hint'])) ||
-    titleFromChunkMarkdown(fragmentMarkdown, chunk.title || `Part ${chunk.index + 1}`)
-  ).replace(/\s+/g, ' ').trim();
-  const summary = String((parsed && valueByAliases(parsed, ['summary'])) || firstSentences(fragmentMarkdown, 1)).trim();
-  const tags = parsed ? uniqueTags(valueByAliases(parsed, ['tags', 'tagList', 'tag_list', 'tags_text', 'tagsText'])) : [];
-  return {
-    index: chunk.index,
-    title: title || `Part ${chunk.index + 1}`,
-    summary,
-    tags,
-    bodyMarkdown: fragmentMarkdown,
-    startOffset: chunk.startOffset,
-    endOffset: chunk.endOffset,
-    hasLeadingOverlap: Boolean(chunk.hasLeadingOverlap),
-    totalChunks,
-    rawPath: context?.raw?.path || ''
-  };
-}
-
-function demoteMarkdownHeadings(markdown, by = 2) {
-  return String(markdown || '').replace(/^(#{1,6})\s+/gm, (match, hashes) => {
-    return `${'#'.repeat(Math.min(6, hashes.length + by))} `;
-  }).trim();
-}
-
-function materializeMarkdownLine(value, fallback = '') {
-  return String(value || fallback || '').replace(/\s+/g, ' ').trim();
-}
-
-function buildChunkedMaterializeResponse(context, fragments) {
-  const raw = asObject(context?.raw);
-  const rawPath = String(raw.path || '').trim();
-  const rawTitle = materializeMarkdownLine(raw.title || titleFromMarkdown(raw.bodyMarkdown || '', 'Source Summary'), 'Source Summary');
-  const fragmentTitle = materializeMarkdownLine(fragments.find((fragment) => String(fragment.title || '').trim())?.title, '');
-  const title = fragmentTitle || rawTitle;
-  const targetPath = assertSafeWikiPath(`wiki/sources/${slugify(title || rawPath, 'source-summary')}.md`);
-  const summaryParts = fragments.map((fragment) => fragment.summary).filter(Boolean);
-  const summary = summaryParts.slice(0, 6).join(' ') || firstSentences(raw.bodyText || raw.bodyMarkdown || '', 2) || `Materialize ${title}`;
-  const tags = uniqueTags([
-    'source-summary',
-    fragments.length > 1 ? 'long-document' : '',
-    ...fragments.flatMap((fragment) => fragment.tags || [])
-  ], 12);
-  const lines = [
-    `# ${title}`,
-    '',
-    '## Summary',
-    '',
-    summary,
-    '',
-    '## Source',
-    '',
-    rawPath ? `- Source: [[${rawPath}|${rawTitle}]]` : `- Source: ${rawTitle}`,
-    `- Revision: ${Number(raw.sourceRevision || raw.source_revision || 1)}`,
-    `- Coverage: ${fragments.length} source section${fragments.length === 1 ? '' : 's'} kept in source order.`,
-    '',
-    '## Structure Map',
-    '',
-    ...fragments.map((fragment) =>
-      `- ${fragment.index + 1}. ${materializeMarkdownLine(fragment.title, `Part ${fragment.index + 1}`)} (${fragment.startOffset}-${fragment.endOffset})`
-    )
-  ];
-  for (const fragment of fragments) {
-    lines.push(
-      '',
-      `## ${materializeMarkdownLine(fragment.title, `Part ${fragment.index + 1}`)}`,
-      '',
-      `> Source coverage: characters ${fragment.startOffset}-${fragment.endOffset}${fragment.hasLeadingOverlap ? '; leading overlap used only for continuity' : ''}.`,
-      '',
-      demoteMarkdownHeadings(fragment.bodyMarkdown)
-    );
-  }
-  const quote = String(raw.bodyText || raw.bodyMarkdown || '').slice(0, 240);
-  const claimId = `claim-${slugify(title, 'source-summary')}-coverage`;
-  return {
-    path: targetPath,
-    changeType: 'create',
-    title,
-    summary,
-    tags,
-    bodyMarkdown: lines.join('\n').replace(/\n{4,}/g, '\n\n\n').trim() + '\n',
-    claims: [{
-      claimId,
-      text: `This wiki page is a structured materialization of ${rawPath || rawTitle}.`,
-      type: 'summary',
-      confidence: 0.8
-    }],
-    evidence: rawPath ? [{
-      claimId,
-      evidenceId: `ev-${slugify(title, 'source-summary')}-coverage`,
-      sourcePath: rawPath,
-      sourceRevision: Number(raw.sourceRevision || raw.source_revision || 1),
-      sourceHash: String(raw.contentHash || raw.content_hash || ''),
-      locator: 'body',
-      quoteOffset: 0,
-      quoteLength: quote.length,
-      quote,
-      usageType: 'evidence',
-      confidence: 0.8
-    }] : []
-  };
 }
 
 function materializeCompletionExtraBody(runtime: any = {}) {
@@ -3402,12 +3173,6 @@ function filterSemanticRowsByRelevance(rows, threshold) {
       semantic_relevance: semanticRowRelevance(row)
     }))
     .filter((row) => cutoff <= 0 || row.semantic_relevance >= cutoff);
-}
-
-function combineRelevanceScores(current, next) {
-  const a = Math.max(0, Math.min(1, Number(current || 0)));
-  const b = Math.max(0, Math.min(1, Number(next || 0)));
-  return 1 - ((1 - a) * (1 - b));
 }
 
 function reciprocalRankScore(rank, weight = 1) {
@@ -4460,13 +4225,6 @@ module.exports = {
   retryVectorSyncQueue,
   rebuildVectorIndex,
   wikiStats,
-  semanticDistanceToRelevance,
-  normalizeSemanticScoreThreshold,
-  filterSemanticRowsByRelevance,
-  normalizeBodyText,
-  extractLinks,
-  extractClaims,
-  extractEvidence,
   slugify,
   sha256
 };

@@ -1,4 +1,4 @@
-const { parseThinkTaggedContent, messageReasoningText } = require('../src/thinkingContent');
+const { parseThinkTaggedContent, messageReasoningText, textFromContentValue, textFromTextPartsOnly } = require('../src/thinkingContent');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -27,6 +27,15 @@ function main() {
   assert(messageReasoningText({ reasoning: 'B' }) === 'B', 'reasoning should be extracted');
   assert(messageReasoningText({ thinking_content: 'C' }) === 'C', 'thinking_content should be extracted');
   assert(messageReasoningText({ thinking: 'D' }) === 'D', 'thinking should be extracted');
+
+  const mixedContent = [
+    { type: 'text', text: 'visible' },
+    { type: 'image_url', image_url: { url: 'data:image/png;base64,abc' } },
+    { text: { value: 'nested' } },
+    { output_text: 'output' }
+  ];
+  assert(textFromContentValue(mixedContent) === 'visible\nnested\noutput', 'generic content text should include supported text forms');
+  assert(textFromTextPartsOnly(mixedContent) === 'visible', 'text-only content extraction should ignore non-text parts');
 
   console.log(JSON.stringify({ ok: true }));
 }

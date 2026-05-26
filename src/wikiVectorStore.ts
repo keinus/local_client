@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { resolveTransformersModelRoot } = require('./paths');
 
 const WIKI_VECTOR_SCHEMA_VERSION = 'wiki-embedding-v1';
 const WIKI_VECTOR_TEXT_VERSION = 'title-summary-tags-body12000-v1';
@@ -67,16 +68,7 @@ function localTransformersRuntimeModel(model) {
 }
 
 function localTransformersModelRoot() {
-  const resourcesPath = String((process as any).resourcesPath || '');
-  const candidates = [
-    process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH,
-    resourcesPath ? path.join(resourcesPath, 'models', 'transformers') : '',
-    resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked', 'models', 'transformers') : '',
-    path.join(path.dirname(process.execPath || ''), 'models', 'transformers'),
-    path.join(process.cwd(), 'resources', 'models', 'transformers'),
-    path.join(process.cwd(), 'models', 'transformers')
-  ];
-  return candidates.map(existingDir).find(Boolean) || '';
+  return resolveTransformersModelRoot();
 }
 
 function localTransformersModelDir(model) {
@@ -663,21 +655,10 @@ async function rowsForDocs(docs, config: any = {}) {
   }));
 }
 
-async function rowForDoc(doc, config: any = {}) {
-  const [row] = await rowsForDocs([doc], config);
-  return row;
-}
-
 function docIdDeleteFilter(docIds) {
   const ids = (Array.isArray(docIds) ? docIds : [docIds]).map((id) => String(id || '').trim()).filter(Boolean);
   if (!ids.length) return '';
   return ids.map((id) => `doc_id = '${escapeSqlString(id)}'`).join(' OR ');
-}
-
-async function upsertWikiVectorDoc(dataRoot, doc, config: any = {}) {
-  const out = await upsertWikiVectorDocs(dataRoot, [doc], config);
-  const docId = String(doc?.id || '');
-  return { ok: true, doc_id: docId, vector_hash: out.vector_hashes?.[docId] || '' };
 }
 
 async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}) {
@@ -870,22 +851,11 @@ async function closeWikiVectorDbs(dataRoot = null) {
 }
 
 module.exports = {
-  WIKI_VECTOR_SCHEMA_VERSION,
-  WIKI_VECTOR_TEXT_VERSION,
-  WIKI_VECTOR_DISTANCE_TYPE,
-  wikiVectorDir,
-  wikiVectorTableName,
   getWikiVectorSupportStatus,
-  getWikiEmbeddingRuntimeStatus,
-  isWikiVectorSupportAvailable,
   isWikiEmbeddingEnabled,
-  normalizeWikiEmbeddingConfig,
-  buildWikiVectorText,
-  wikiEmbeddingFingerprint,
   wikiVectorHash,
   embedTexts,
   upsertWikiVectorDocs,
-  upsertWikiVectorDoc,
   deleteWikiVectorDocs,
   deleteWikiVectorDoc,
   resetWikiVectorIndex,

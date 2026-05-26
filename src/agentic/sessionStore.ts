@@ -104,7 +104,5 @@ function createAgenticSessionStore(dataRoot) {
 }
 
 module.exports = {
-  createAgenticSessionStore,
-  agenticHistoryPath,
-  projectAgenticMessagesForOpenAi
+  createAgenticSessionStore
 };

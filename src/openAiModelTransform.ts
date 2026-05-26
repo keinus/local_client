@@ -10,10 +10,6 @@ function lowerProfileId(profile: any = {}) {
   return String(`${profile.id || ''} ${profile.family || ''}`).toLowerCase();
 }
 
-function includesAny(text, values) {
-  return values.some((value) => text.includes(value));
-}
-
 function isLing(text) {
   const excludes = ['kling', 'bling', 'spelling', 'multilingual'];
   return text.includes('ling') && !excludes.some((item) => text.includes(item));

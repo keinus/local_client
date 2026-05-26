@@ -1,19 +1,9 @@
 const { requestToolChat, parseJsonSafe } = require('./openAiToolClient');
 const { compactText } = require('./toolRegistry');
 const { formatPrompt } = require('../promptResources');
+const { textFromContentValue } = require('../thinkingContent');
 
-function extractTextContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (typeof part === 'string') return part;
-      if (part && typeof part.text === 'string') return part.text;
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
+const extractTextContent = textFromContentValue;
 
 function latestUserText(messages) {
   const rows = Array.isArray(messages) ? messages : [];
@@ -266,6 +256,5 @@ async function runLongFormPlanner(options: any = {}) {
 module.exports = {
   shouldUseLongFormPlanning,
   isLongFormRefusalText,
-  runLongFormPlanner,
-  latestUserText
+  runLongFormPlanner
 };

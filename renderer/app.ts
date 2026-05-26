@@ -1032,15 +1032,6 @@ function workspaceSignalCardHtml(title, value, detail, tone = '') {
   `;
 }
 
-function stagePillHtml(label, value, tone = '') {
-  return `
-    <article class="workspace-status-pill ${tone}">
-      <span class="workspace-status-pill-label">${esc(label)}</span>
-      <strong class="workspace-status-pill-value">${esc(value)}</strong>
-    </article>
-  `;
-}
-
 function chatSuggestionCardHtml(title, copy, prompt) {
   return `
     <button type="button" class="chat-empty-action" data-prompt-suggestion="${escAttr(prompt)}">
@@ -1110,14 +1101,6 @@ function bindEmptyConversationActions(container) {
       promptEl.setSelectionRange(promptEl.value.length, promptEl.value.length);
     });
   });
-}
-
-function resolveMessageTimestamp(value, fallback = Date.now()) {
-  const direct = Number(value);
-  if (Number.isFinite(direct) && direct > 0) return direct;
-  const parsed = Date.parse(String(value || ''));
-  if (Number.isFinite(parsed) && parsed > 0) return parsed;
-  return fallback;
 }
 
 function renderRagSearchDebugDetails() {
@@ -1642,12 +1625,6 @@ function safeDateLabel(value) {
   return formatTime(isoToMs(value));
 }
 
-function normalizeTags(tags) {
-  return Array.isArray(tags)
-    ? tags.map((tag) => String(tag || '').trim()).filter(Boolean)
-    : [];
-}
-
 function isKnowledgeStackMode() {
   try {
     return Boolean(window.matchMedia && window.matchMedia('(max-width: 980px)').matches);
@@ -2130,12 +2107,6 @@ function buildRagCitationMap(trace) {
   return out;
 }
 
-function wikiPathFromSourceUri(sourceUri) {
-  const value = String(sourceUri || '').trim().split('#')[0];
-  if (value.startsWith('wiki:')) return value.slice(5);
-  return value.endsWith('.md') ? value : '';
-}
-
 function buildMarkdownCitationMap(markdown) {
   const out = {};
   String(markdown || '').split(/\r?\n/).forEach((line) => {
@@ -2377,26 +2348,6 @@ function wikiImportCompletionMessage(job) {
   const stats = result?.stats || job?.stats || null;
   const statsText = summarizeWikiImportStats(stats);
   return `Markdown 가져오기를 완료했습니다.${statsText ? ` ${statsText}` : ' 정상 종료되었습니다.'}`;
-}
-
-async function copyTextToClipboard(text) {
-  const value = String(text || '');
-  if (!value) throw new Error('copy_text_empty');
-  if (navigator?.clipboard?.writeText) {
-    await navigator.clipboard.writeText(value);
-    return true;
-  }
-  const area = document.createElement('textarea');
-  area.value = value;
-  area.setAttribute('readonly', 'readonly');
-  area.style.position = 'fixed';
-  area.style.opacity = '0';
-  document.body.appendChild(area);
-  area.select();
-  const ok = document.execCommand('copy');
-  document.body.removeChild(area);
-  if (!ok) throw new Error('copy_failed');
-  return true;
 }
 
 function summarizeJobStats(stats) {
@@ -4439,12 +4390,6 @@ function compareWikiTreePages(a, b) {
   return String(a.title || a.path || '').localeCompare(String(b.title || b.path || ''), 'ko');
 }
 
-function wikiTreeDisplayPath(row) {
-  const parts = wikiTreePathParts(row);
-  if (row?.path === 'index.md') return 'Home';
-  return parts.length > 1 ? parts.slice(0, -1).join(' / ') : wikiPageCategory(row);
-}
-
 function wikiDocFolderPath(doc) {
   const parts = String(doc?.path || '').split('/').filter(Boolean);
   if (parts.length <= 1) return doc?.layer === 'raw' ? 'raw' : 'wiki';
@@ -4753,6 +4698,32 @@ function renderWikiRawToolbar() {
   `;
 }
 
+function wikiEditButtonHtml(doc, options = {}) {
+  if (!doc || (options.requirePermission !== false && !canEditWikiDoc(doc))) return '';
+  const classAttr = options.className ? ` class="${escAttr(options.className)}"` : '';
+  return `<button type="button"${classAttr} data-wiki-edit-doc="${escAttr(doc.path)}">수정</button>`;
+}
+
+function wikiDeleteButtonHtml(doc) {
+  if (!canDeleteWikiDoc(doc)) return '';
+  return `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>`;
+}
+
+function wikiSaveCancelButtonsHtml(doc, options = {}) {
+  const createMode = Boolean(options.createMode);
+  const raw = Boolean(options.raw);
+  const saveButton = createMode
+    ? raw
+      ? '<button type="button" data-wiki-create-raw="1">원본 저장</button>'
+      : ''
+    : `<button type="button" data-wiki-save-doc="${escAttr(doc.path)}">저장</button>`;
+  return `
+    ${saveButton}
+    <button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>
+    ${!createMode ? wikiDeleteButtonHtml(doc) : ''}
+  `;
+}
+
 function renderWikiDocActionStrip(doc, options = {}) {
   if (!doc) return '';
   const raw = doc.layer === 'raw';
@@ -4767,15 +4738,7 @@ function renderWikiDocActionStrip(doc, options = {}) {
           <strong>${esc(actionLabel)}</strong>
         </div>
         <div class="toolbar wrap knowledge-action-buttons">
-          ${
-            createMode
-              ? raw
-                ? '<button type="button" data-wiki-create-raw="1">원본 저장</button>'
-                : ''
-              : `<button type="button" data-wiki-save-doc="${escAttr(doc.path)}">저장</button>`
-          }
-          <button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>
-          ${!createMode && canDeleteWikiDoc(doc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''}
+          ${wikiSaveCancelButtonsHtml(doc, { createMode, raw })}
         </div>
       </section>
     `;
@@ -4803,8 +4766,8 @@ function renderWikiDocActionStrip(doc, options = {}) {
           <button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(doc.path)}">${wikiLinkCount > 0 ? 'Wiki 업데이트' : 'Wiki로 직접 추가'}</button>
           ${renderWikiMoveControl(doc)}
           ${linkedWikiActions}
-          <button type="button" class="secondary" data-wiki-edit-doc="${escAttr(doc.path)}">수정</button>
-          ${canDeleteWikiDoc(doc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''}
+          ${wikiEditButtonHtml(doc, { className: 'secondary', requirePermission: false })}
+          ${wikiDeleteButtonHtml(doc)}
         </div>
       </section>
     `;
@@ -4817,9 +4780,9 @@ function renderWikiDocActionStrip(doc, options = {}) {
         <strong>페이지 관리</strong>
       </div>
       <div class="toolbar wrap knowledge-action-buttons">
-        ${canEditWikiDoc(doc) ? `<button type="button" data-wiki-edit-doc="${escAttr(doc.path)}">수정</button>` : ''}
+        ${wikiEditButtonHtml(doc)}
         ${renderWikiMoveControl(doc)}
-        ${canDeleteWikiDoc(doc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''}
+        ${wikiDeleteButtonHtml(doc)}
       </div>
     </section>
   `;

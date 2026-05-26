@@ -467,7 +467,5 @@ function createAgenticToolRegistry(options: any = {}) {
 
 module.exports = {
   createAgenticToolRegistry,
-  compactText,
-  isSafeWikiPath,
-  isSafeRawPath
+  compactText
 };

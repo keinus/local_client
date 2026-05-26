@@ -16,6 +16,10 @@ function tempExportDir(name) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `${name}-export-`));
 }
 
+function wikiVectorDir(dataRoot) {
+  return path.join(String(dataRoot || ''), 'lancedb', 'wiki_vectors');
+}
+
 function sampleRawMarkdown(title = 'Sample Source') {
   return `# ${title}
 
@@ -113,6 +117,7 @@ module.exports = {
   assert,
   tempDataRoot,
   tempExportDir,
+  wikiVectorDir,
   sampleRawMarkdown,
   smokeEmbeddingVector,
   startSmokeEmbeddingServer

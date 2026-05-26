@@ -35,6 +35,15 @@ function textFromContentValue(value) {
   return '';
 }
 
+function textFromTextPartsOnly(value) {
+  if (typeof value === 'string') return value;
+  if (!Array.isArray(value)) return '';
+  return value
+    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text)
+    .join('\n');
+}
+
 function pushMessageSection(sections, nextSection) {
   if (!nextSection || !nextSection.content) return;
   const prevSection = sections[sections.length - 1];
@@ -147,5 +156,6 @@ module.exports = {
   parseThinkTaggedContent,
   messageReasoningText,
   assistantPartsFromMessage,
-  textFromContentValue
+  textFromContentValue,
+  textFromTextPartsOnly
 };

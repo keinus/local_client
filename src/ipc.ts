@@ -11,7 +11,8 @@ const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
 const { buildRagResult } = require('./workers/ragWorker');
-const { messageReasoningText } = require('./thinkingContent');
+const { runRagWorkerOnce } = require('./ragWorkerRunner');
+const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
 const { applyStoredAnalysisWriteback } = require('./analysisWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
@@ -91,14 +92,7 @@ function streamDeltaParts(parsed) {
   };
 }
 
-function extractTextContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
-    .map((part) => part.text)
-    .join('\n');
-}
+const extractTextContent = textFromTextPartsOnly;
 
 function createAbortError(reason) {
   const err = new Error(String(reason || 'aborted'));
@@ -216,14 +210,6 @@ function startWikiImportWorker(jobData, onMessage, onError, onExit) {
   return startWorker('wikiImportWorker.js', jobData, onMessage, onError, onExit);
 }
 
-function startRagWorker(workerData, onMessage, onError, onExit) {
-  const worker = new Worker(path.join(__dirname, 'workers', 'ragWorker.js'), { workerData });
-  worker.on('message', onMessage);
-  worker.on('error', onError);
-  worker.on('exit', onExit);
-  return worker;
-}
-
 function addPrepareRagTimings(result, startedAt, mode = 'worker') {
   if (result?.ragTrace && typeof result.ragTrace === 'object') {
     const totalMs = Date.now() - startedAt;
@@ -253,57 +239,11 @@ function runRagWorkerForPrepare(workerData, signal) {
       return addPrepareRagTimings(result, startedAt, 'inline_memory');
     })();
   }
-  return new Promise((resolve, reject) => {
-    const startedAt = Date.now();
-    let settled = false;
-    let worker;
-    const cleanup = () => {
-      signal?.removeEventListener?.('abort', handleAbort);
-    };
-    const settleResolve = (value) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(value);
-    };
-    const settleReject = (err) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-    const handleAbort = () => {
-      if (settled) return;
-      if (worker) void worker.terminate();
-      settleReject(createAbortError(signal?.reason || 'rag_prepare_aborted'));
-    };
-
-    if (signal?.aborted) {
-      settleReject(createAbortError(signal.reason || 'rag_prepare_aborted'));
-      return;
-    }
-
-    worker = startRagWorker(
-      workerData,
-      (msg) => {
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'result') {
-          settleResolve(addPrepareRagTimings(msg.result || null, startedAt));
-          return;
-        }
-        if (msg.type === 'error') {
-          const e = normalizeError(msg.error, 'rag_worker_failed');
-          settleReject(new Error(`${e.code}:${e.message}`));
-        }
-      },
-      (err) => {
-        settleReject(new Error(err && err.message ? err.message : 'rag_worker_error'));
-      },
-      () => {
-        settleReject(new Error('rag_worker_exited_without_result'));
-      }
-    );
-    signal?.addEventListener?.('abort', handleAbort, { once: true });
+  return runRagWorkerOnce({
+    workerData,
+    signal,
+    abortReason: 'rag_prepare_aborted',
+    applyTimings: addPrepareRagTimings
   });
 }
 

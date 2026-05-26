@@ -1,3 +1,5 @@
+const { normalizeBaseUrl } = require('./urlUtils');
+
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
@@ -12,18 +14,6 @@ function clampBool(value, fallback) {
 function clampString(value, fallback) {
   const text = String(value == null ? '' : value).trim();
   return text || fallback;
-}
-
-function normalizeBaseUrl(value) {
-  const raw = String(value || '').trim();
-  if (!raw) return '';
-  try {
-    const url = new URL(raw);
-    url.hash = '';
-    return url.toString().replace(/\/$/, '');
-  } catch {
-    return '';
-  }
 }
 
 function defaultRagSettings() {

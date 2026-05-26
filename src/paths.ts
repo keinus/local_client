@@ -39,8 +39,39 @@ function ensureDataLayout(dataRoot) {
   }
 }
 
+function existingDirectory(value) {
+  const dir = String(value || '').trim();
+  if (!dir) return '';
+  try {
+    return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : '';
+  } catch {
+    return '';
+  }
+}
+
+function resolveTransformersModelRoot(options: any = {}) {
+  const env = options.env && typeof options.env === 'object' ? options.env : process.env;
+  const resourcesPath = String(
+    options.resourcesPath != null
+      ? options.resourcesPath
+      : ((process as any).resourcesPath || '')
+  );
+  const execPath = String(options.execPath || process.execPath || '');
+  const cwd = String(options.cwd || process.cwd());
+  const candidates = [
+    env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH,
+    resourcesPath ? path.join(resourcesPath, 'models', 'transformers') : '',
+    resourcesPath ? path.join(resourcesPath, 'app.asar.unpacked', 'models', 'transformers') : '',
+    path.join(path.dirname(execPath), 'models', 'transformers'),
+    path.join(cwd, 'resources', 'models', 'transformers'),
+    path.join(cwd, 'models', 'transformers')
+  ];
+  return candidates.map(existingDirectory).find(Boolean) || '';
+}
+
 module.exports = {
   resolveDataRoot,
   assertInstallDirWritable,
-  ensureDataLayout
+  ensureDataLayout,
+  resolveTransformersModelRoot
 };

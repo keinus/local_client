@@ -73,10 +73,6 @@ function expectedRows() {
   });
 }
 
-function expectedSiteIds() {
-  return expectedRows().map((row) => row.siteId);
-}
-
 function parseContextRows(context) {
   const rows = [];
   const text = String(context || '');

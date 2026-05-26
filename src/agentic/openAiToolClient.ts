@@ -1,40 +1,8 @@
-const { chatCompletion, completionFinishReason } = require('../llmClient');
+const { chatCompletion, completionFinishReason, extractJson: parseJsonSafe } = require('../llmClient');
 const { resolveOpenAiModelProfile, compactOpenAiModelProfile } = require('../openAiModelProfile');
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
-
-function parseJsonSafe(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start >= 0 && end > start) {
-      try {
-        return JSON.parse(raw.slice(start, end + 1));
-      } catch {
-        return null;
-      }
-    }
-  }
-  return null;
-}
-
-function extractTextContent(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((part) => {
-      if (typeof part === 'string') return part;
-      if (part && typeof part.text === 'string') return part.text;
-      if (part?.text && typeof part.text.value === 'string') return part.text.value;
-      return '';
-    })
-    .filter(Boolean)
-    .join('\n');
-}
+const { textFromContentValue: extractTextContent } = require('../thinkingContent');
 
 function normalizeToolArguments(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
@@ -196,10 +164,6 @@ function buildToolRequest(options: any = {}) {
   };
 }
 
-function buildToolRequestBody(options: any = {}) {
-  return buildToolRequest(options).body;
-}
-
 async function requestToolChatOnce(options: any = {}) {
   const built = buildToolRequest(options);
   const result = await chatCompletion({
@@ -272,8 +236,6 @@ async function requestToolChat(options: any = {}) {
 }
 
 module.exports = {
-  buildToolRequestBody,
   requestToolChat,
-  parseJsonSafe,
-  normalizeToolCall
+  parseJsonSafe
 };

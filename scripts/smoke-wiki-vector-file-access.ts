@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const Module = require('node:module');
 const path = require('node:path');
-const { assert, tempDataRoot, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
+const { assert, tempDataRoot, wikiVectorDir, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
 
 const originalLoad = Module._load;
 let connectCalls = 0;
@@ -115,7 +115,6 @@ Module._load = function patchedLoad(request, parent, isMain) {
 };
 
 const {
-  wikiVectorDir,
   upsertWikiVectorDocs,
   deleteWikiVectorDoc,
   searchWikiVectorDocs,

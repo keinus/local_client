@@ -1,23 +1,9 @@
 const { parentPort, workerData } = require('node:worker_threads');
 const { runKnowledgeAnalysisResult, jobCanceled } = require('../knowledgeAnalysis');
 const { normalizeError } = require('../errors');
+const { createWorkerCancelTracker } = require('./workerCancel');
 
-const cancelState =
-  workerData?.cancelBuffer instanceof SharedArrayBuffer ? new Int32Array(workerData.cancelBuffer) : null;
-let cancelRequested = false;
-parentPort?.on('message', (msg) => {
-  if (msg && typeof msg === 'object' && msg.type === 'cancel') {
-    cancelRequested = true;
-    if (cancelState) {
-      Atomics.store(cancelState, 0, 1);
-    }
-  }
-});
-parentPort?.unref?.();
-
-function shouldCancel() {
-  return cancelRequested || Boolean(cancelState && Atomics.load(cancelState, 0) === 1);
-}
+const shouldCancel = createWorkerCancelTracker(parentPort, workerData);
 
 async function main() {
   const payload = workerData && typeof workerData === 'object' ? workerData : {};
