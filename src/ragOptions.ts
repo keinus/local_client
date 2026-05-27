@@ -166,7 +166,7 @@ function resolveAgenticAnalysisRuntime(ragConfig: any = {}, upstreamConfig: any 
     schemaVersion: cfg.agenticAnalysisSchemaVersion,
     baseUrl: normalizeBaseUrl(upstreamConfig.baseUrl),
     token: String(upstreamConfig.token || process.env.RAG_AGENTIC_ANALYSIS_TOKEN || '').trim(),
-    timeoutMs: clampInt(upstreamConfig.timeoutMs, 60000, 1000, 300000)
+    timeoutMs: clampInt(upstreamConfig.timeoutMs, 600000, 1000, 600000)
   };
 }
 

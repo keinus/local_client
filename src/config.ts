@@ -31,7 +31,7 @@ function defaultConfig() {
       listenHost: '127.0.0.1',
       port: 17373,
       requestBodyMaxBytes: 8 * 1024 * 1024,
-      upstreamTimeoutMs: 60000,
+      upstreamTimeoutMs: 600000,
       rateLimitRpm: 0
     },
     rag: defaultRagSettings(),

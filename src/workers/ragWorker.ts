@@ -245,6 +245,7 @@ async function buildRagResult(inputPayload) {
   timings.init_mode = 'app_lifecycle';
   timings.init_ms = Date.now() - initStartedAt;
   const searchStartedAt = Date.now();
+  timings.pre_search_ms = Math.max(0, searchStartedAt - startedAt);
   const searchOutput = queryForRetrieval
     ? await searchWikiDocs(dataRoot, {
         query: queryForRetrieval,
@@ -255,6 +256,7 @@ async function buildRagResult(inputPayload) {
       }, { wiki: wikiConfig })
     : [];
   timings.search_ms = Date.now() - searchStartedAt;
+  const postSearchStartedAt = Date.now();
   const wikiRows = Array.isArray(searchOutput)
     ? searchOutput
     : Array.isArray(searchOutput?.hits)
@@ -280,6 +282,7 @@ async function buildRagResult(inputPayload) {
   const mapStartedAt = Date.now();
   const docHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
   timings.map_docs_ms = Date.now() - mapStartedAt;
+  const adaptiveStartedAt = Date.now();
   const adaptiveBudget = resolveAdaptiveBudgets({
     baseBudgets: normalizedBudgets,
     messages,
@@ -287,6 +290,7 @@ async function buildRagResult(inputPayload) {
     modelProfile,
     maxOutputTokens
   });
+  timings.adaptive_budget_ms = Date.now() - adaptiveStartedAt;
   const effectiveBudgets = adaptiveBudget.budgets;
   const traceBase = {
     requestedTopK: safeDocTopK,
@@ -377,6 +381,7 @@ async function buildRagResult(inputPayload) {
   }
 
   timings.total_ms = Date.now() - startedAt;
+  const traceFinalizeStartedAt = Date.now();
   const adaptiveTrace = finalizeAdaptiveTrace(adaptiveBudget.trace, contextPackage.content, messages);
   contextPackage = {
     ...contextPackage,
@@ -388,9 +393,11 @@ async function buildRagResult(inputPayload) {
       timings
     }
   };
+  contextPackage.trace.timings.trace_finalize_ms = Date.now() - traceFinalizeStartedAt;
   const injectStartedAt = Date.now();
   const injected = injectAfterFirstSystem(messages, contextPackage.message);
   contextPackage.trace.timings.inject_ms = Date.now() - injectStartedAt;
+  contextPackage.trace.timings.post_search_ms = Date.now() - postSearchStartedAt;
   contextPackage.trace.timings.total_ms = Date.now() - startedAt;
   return {
     docHits: contextPackage.packedHits,

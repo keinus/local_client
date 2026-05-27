@@ -95,13 +95,23 @@ async function main() {
   assert(result.ragTrace?.timings && typeof result.ragTrace.timings === 'object', 'worker should include RAG timing trace');
   assert(result.ragTrace.timings.sqlite_db_mode === 'memory', `worker should use memory sqlite db, got ${result.ragTrace.timings.sqlite_db_mode}`);
   assert(result.ragTrace.timings.sqlite_db_memory === true, 'worker sqlite memory flag should be true');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'pre_search_ms'), 'worker timing should include pre_search_ms');
   assert(Number(result.ragTrace.timings.search_ms || 0) >= 0, 'worker timing should include search_ms');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'post_search_ms'), 'worker timing should include post_search_ms');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_bm25_ms'), 'worker timing should include BM25 search timing');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_semantic_ms'), 'worker timing should include semantic search timing');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'search_rerank_ms'), 'worker timing should include rerank timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'adaptive_budget_ms'), 'worker timing should include adaptive budget timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'trace_finalize_ms'), 'worker timing should include trace finalize timing');
+  assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'inject_ms'), 'worker timing should include inject timing');
+  assert(Number(result.ragTrace.timings.pre_search_ms) >= 0, 'worker pre-search timing should be numeric');
+  assert(Number(result.ragTrace.timings.post_search_ms) >= 0, 'worker post-search timing should be numeric');
   assert(Number(result.ragTrace.timings.search_bm25_ms) >= 0, 'worker BM25 search timing should be numeric');
   assert(Number(result.ragTrace.timings.search_semantic_ms) >= 0, 'worker semantic search timing should be numeric');
   assert(Number(result.ragTrace.timings.search_rerank_ms) >= 0, 'worker rerank timing should be numeric');
+  assert(Number(result.ragTrace.timings.adaptive_budget_ms) >= 0, 'worker adaptive budget timing should be numeric');
+  assert(Number(result.ragTrace.timings.trace_finalize_ms) >= 0, 'worker trace finalize timing should be numeric');
+  assert(Number(result.ragTrace.timings.inject_ms) >= 0, 'worker inject timing should be numeric');
 
   const stixResult = await runWorker({
     dataRoot,

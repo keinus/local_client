@@ -330,7 +330,7 @@ function registerIpc({
       modelMeta: appliedConfig?.upstream?.modelMeta || {},
       modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
       token: getUpstreamToken(),
-      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 60000)
+      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 600000)
     };
   }
 

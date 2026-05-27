@@ -277,8 +277,18 @@ async function main() {
       'RAG trace should cite the generated target Wiki document'
     );
     assert(ragTrace.timings && typeof ragTrace.timings === 'object', 'RAG trace should include timing breakdown');
+    assert(Object.prototype.hasOwnProperty.call(ragTrace.timings, 'pre_search_ms'), 'RAG timing should include pre_search_ms');
     assert(Number(ragTrace.timings.search_ms || 0) >= 0, 'RAG timing should include search_ms');
+    assert(Object.prototype.hasOwnProperty.call(ragTrace.timings, 'post_search_ms'), 'RAG timing should include post_search_ms');
+    assert(Object.prototype.hasOwnProperty.call(ragTrace.timings, 'adaptive_budget_ms'), 'RAG timing should include adaptive_budget_ms');
+    assert(Object.prototype.hasOwnProperty.call(ragTrace.timings, 'trace_finalize_ms'), 'RAG timing should include trace_finalize_ms');
+    assert(Object.prototype.hasOwnProperty.call(ragTrace.timings, 'inject_ms'), 'RAG timing should include inject_ms');
     assert(Number(ragTrace.timings.provider_worker_total_ms || 0) >= 0, 'RAG timing should include provider_worker_total_ms');
+    assert(Number(ragTrace.timings.pre_search_ms) >= 0, 'RAG pre-search timing should be numeric');
+    assert(Number(ragTrace.timings.post_search_ms) >= 0, 'RAG post-search timing should be numeric');
+    assert(Number(ragTrace.timings.adaptive_budget_ms) >= 0, 'RAG adaptive budget timing should be numeric');
+    assert(Number(ragTrace.timings.trace_finalize_ms) >= 0, 'RAG trace finalize timing should be numeric');
+    assert(Number(ragTrace.timings.inject_ms) >= 0, 'RAG inject timing should be numeric');
 
     console.log(JSON.stringify({
       ok: true,

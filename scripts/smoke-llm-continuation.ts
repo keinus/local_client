@@ -911,11 +911,101 @@ async function runProviderPlainErrorSuite() {
   }
 }
 
+async function startActiveReasoningTimeoutUpstream() {
+  const calls = { stream: 0 };
+  const server = http.createServer(async (req, res) => {
+    await readJson(req);
+    calls.stream += 1;
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache'
+    });
+    for (let i = 1; i <= 6; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 70));
+      res.write(reasoningChunk(`slow${i} `, null));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    res.write(chunk('active final', 'stop'));
+    res.write('data: [DONE]\n\n');
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+async function runProviderActiveStreamTimeoutSuite() {
+  const upstream = await startActiveReasoningTimeoutUpstream();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-active-stream-timeout-'));
+  const providerKey = 'provider-smoke-key';
+  const logs = [];
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: (line) => logs.push(String(line || '')),
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 120,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'smoke-model'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+
+  try {
+    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'active reasoning stream timeout' }],
+        stream: true,
+        metadata: { rag: { enabled: false } }
+      })
+    });
+    assert(resp.status === 200, `active stream timeout status ${resp.status}`);
+    const sse = await readText(resp);
+    assert(sse.includes('slow6 '), 'active reasoning stream should not time out while chunks keep arriving');
+    assert(sse.includes('active final'), 'active reasoning stream should preserve final content');
+    assert(sse.includes('data: [DONE]'), 'active reasoning stream should finish with DONE');
+    assert(!logs.some((line) => line.includes('provider_error=')), `active reasoning stream should not log provider error: ${logs.join(' || ')}`);
+    assert(upstream.calls.stream === 1, `active reasoning stream should call upstream once, got ${upstream.calls.stream}`);
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   await runLlmClientSuite();
   await runProviderSuite();
   await runProviderCancellationSuite();
   await runProviderPlainErrorSuite();
+  await runProviderActiveStreamTimeoutSuite();
   console.log(JSON.stringify({ ok: true }));
 }
 

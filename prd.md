@@ -131,7 +131,7 @@ portable 실행에서는:
 | provider | `listenHost` | `127.0.0.1` |
 | provider | `port` | `17373` |
 | provider | `requestBodyMaxBytes` | `1048576` |
-| provider | `upstreamTimeoutMs` | `60000` |
+| provider | `upstreamTimeoutMs` | `600000` |
 | provider | `rateLimitRpm` | `0` |
 | upstream | `baseUrl` | `UPSTREAM_BASE_URL` 또는 빈 값 |
 | upstream | `profileId` | `UPSTREAM_PROFILE_ID` 또는 `default` |

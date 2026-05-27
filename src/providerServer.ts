@@ -207,13 +207,21 @@ function summarizeRagTrace(trace: any = {}) {
     `chars=${Number(trace.context_chars || 0)}`,
     `docs_budget=${Number(trace.context_docs_budget || 0)}`,
     `total_ms=${Number(timings.provider_worker_total_ms || timings.total_ms || 0)}`,
+    `pre_search_ms=${Number(timings.pre_search_ms || 0)}`,
     `search_ms=${Number(timings.search_ms || timings.search_total_ms || 0)}`,
+    `post_search_ms=${Number(timings.post_search_ms || 0)}`,
     `bm25_ms=${Number(timings.search_bm25_ms || timings.search_fts_ms || 0)}`,
     `fts_ms=${Number(timings.search_fts_ms || 0)}`,
     `semantic_ms=${Number(timings.search_semantic_ms || 0)}`,
     `rerank_ms=${Number(timings.search_rerank_ms || 0)}`,
+    `map_ms=${Number(timings.map_docs_ms || 0)}`,
+    `budget_ms=${Number(timings.adaptive_budget_ms || 0)}`,
     `pack_ms=${Number(timings.context_pack_ms || 0)}`,
     `compact_ms=${Number(timings.compaction_ms || 0)}`,
+    `repack_ms=${Number(timings.context_repack_ms || 0)}`,
+    `trace_ms=${Number(timings.trace_finalize_ms || 0)}`,
+    `inject_ms=${Number(timings.inject_ms || 0)}`,
+    `worker_overhead_ms=${Number(timings.provider_worker_overhead_ms || 0)}`,
     `ctx_window=${Number(trace.model_context_tokens || 0)}`,
     `ctx_fit=${Boolean(trace.context_window_fit)}`,
     `compact_attempted=${Boolean(trace.compaction_attempted)}`,
@@ -839,6 +847,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
   if (!upstreamResp.body) {
     throw new Error('upstream_stream_missing_body');
   }
+  const onActivity = typeof options.onActivity === 'function' ? options.onActivity : null;
   const suppressDone = Boolean(options.suppressDone);
   const suppressLengthFinish = Boolean(options.suppressLengthFinish);
   const continuationSentinel = String(options.continuationSentinel || '').trim();
@@ -983,6 +992,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      onActivity?.();
       carry += decoder.decode(value, { stream: true });
       const shifted = shiftSseFrames(carry);
       carry = shifted.remaining;
@@ -1243,6 +1253,7 @@ async function relayStreamWithContinuation({
   onAttempt,
   onStreamEvent,
   onContinue,
+  onStreamActivity,
   continuationSpec = null,
   deferEnd = false
 }) {
@@ -1289,6 +1300,7 @@ async function relayStreamWithContinuation({
         continuationSentinel: sentinel,
         suppressDone: true,
         suppressLengthFinish: true,
+        onActivity: onStreamActivity,
         end: false
       });
     } catch (err) {
@@ -2045,7 +2057,7 @@ function startProviderServer(options) {
   function getLiveSettings() {
     const runtimeState = getRuntimeState?.() || {};
     const config = runtimeState.appliedConfig || {};
-    const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 60000);
+    const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 600000);
     return {
       maxBodyBytes: Number(config?.provider?.requestBodyMaxBytes || 8 * 1024 * 1024),
       upstreamTimeoutMs,
@@ -2543,7 +2555,12 @@ function startProviderServer(options) {
 
       if (live.upstreamBaseUrl) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
+        let timer: any = null;
+        const armUpstreamTimeout = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
+        };
+        armUpstreamTimeout();
         const abortByRequest = () => {
           const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
           if (!controller.signal.aborted) {
@@ -2617,6 +2634,7 @@ function startProviderServer(options) {
               onAttempt,
               onStreamEvent: (line) => onLog(`req_id=${reqId} stream=${line}`),
               onContinue,
+              onStreamActivity: armUpstreamTimeout,
               continuationSpec,
               deferEnd: true
             });

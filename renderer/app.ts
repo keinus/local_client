@@ -1162,22 +1162,53 @@ function renderRagTraceSummary(trace) {
   const targetChars = Number(trace.compaction_target_chars || 0);
   const omittedHits = Array.isArray(trace.omitted_hits) ? trace.omitted_hits : [];
   const timings = trace.timings && typeof trace.timings === 'object' ? trace.timings : {};
-  const totalMs = Number(timings.provider_worker_total_ms || timings.total_ms || 0);
-  const searchMs = Number(timings.search_ms || timings.search_total_ms || 0);
-  const ftsMs = Number(timings.search_fts_ms || 0);
-  const semanticMs = Number(timings.search_semantic_ms || 0);
-  const packMs = Number(timings.context_pack_ms || 0);
-  const compactMs = Number(timings.compaction_ms || 0);
+  const hasTiming = (key) => Object.prototype.hasOwnProperty.call(timings, key);
+  const firstTiming = (...keys) => {
+    for (const key of keys) {
+      if (hasTiming(key)) {
+        const value = Number(timings[key]);
+        return { found: true, value: Number.isFinite(value) ? value : 0 };
+      }
+    }
+    return { found: false, value: 0 };
+  };
+  const timingLabel = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
+  const totalMs = firstTiming('provider_worker_total_ms', 'total_ms');
+  const preSearchMs = firstTiming('pre_search_ms');
+  const searchMs = firstTiming('search_ms', 'search_total_ms');
+  const postSearchMs = firstTiming('post_search_ms');
+  const bm25Ms = firstTiming('search_bm25_ms');
+  const ftsMs = firstTiming('search_fts_ms');
+  const semanticMs = firstTiming('search_semantic_ms');
+  const rerankMs = firstTiming('search_rerank_ms');
+  const mapMs = firstTiming('map_docs_ms');
+  const budgetMs = firstTiming('adaptive_budget_ms');
+  const packMs = firstTiming('context_pack_ms');
+  const compactMs = firstTiming('compaction_ms');
+  const repackMs = firstTiming('context_repack_ms');
+  const traceMs = firstTiming('trace_finalize_ms');
+  const injectMs = firstTiming('inject_ms');
+  const workerOverheadMs = firstTiming('provider_worker_overhead_ms');
   const summary = [
     requested ? `Wiki 검색 ${formatNumber(requested)} 요청` : 'Wiki 검색',
     `검색 ${formatNumber(retrieved)}`,
     `포함 ${formatNumber(included)}`,
-    totalMs ? `전체 ${formatNumber(totalMs)}ms` : '',
-    searchMs ? `검색 ${formatNumber(searchMs)}ms` : '',
-    ftsMs ? `FTS ${formatNumber(ftsMs)}ms` : '',
-    semanticMs ? `Vector ${formatNumber(semanticMs)}ms` : '',
-    packMs ? `Pack ${formatNumber(packMs)}ms` : '',
-    compactMs ? `Compact ${formatNumber(compactMs)}ms` : '',
+    timingLabel('전체', totalMs),
+    timingLabel('검색전', preSearchMs),
+    timingLabel('검색', searchMs),
+    timingLabel('검색후', postSearchMs),
+    timingLabel('BM25', bm25Ms),
+    timingLabel('FTS', ftsMs),
+    timingLabel('Vector', semanticMs),
+    timingLabel('Rerank', rerankMs),
+    timingLabel('Map', mapMs),
+    timingLabel('Budget', budgetMs),
+    timingLabel('Pack', packMs),
+    timingLabel('Compact', compactMs),
+    timingLabel('Repack', repackMs),
+    timingLabel('Trace', traceMs),
+    timingLabel('Inject', injectMs),
+    timingLabel('Worker', workerOverheadMs),
     compacted ? `compact ${formatNumber(compacted)}${strategy === 'balanced_all' ? ' 균등' : ''}${targetChars ? ` ${formatNumber(targetChars)}자` : ''}` : '',
     clipped ? `clip ${formatNumber(clipped)}` : '',
     omitted ? `누락 ${formatNumber(omitted)}` : '',
@@ -3183,7 +3214,7 @@ function adminAdvancedSettingsHtml() {
             <div class="field-grid two">
               <label class="field">
                 <span>API Timeout(ms)</span>
-                <input id="adminUpstreamTimeoutMs" type="number" min="1" value="60000" />
+                <input id="adminUpstreamTimeoutMs" type="number" min="1" value="600000" />
               </label>
               <label class="field">
                 <span>Level</span>
@@ -3836,7 +3867,7 @@ function renderAdminOverview() {
   const ragEnabled = ragEnabledField ? Boolean(ragEnabledField.checked) : (cfg.rag?.enabledDefault ?? true);
   const docTopK = previewPositiveInt(docTopKField?.value, cfg.rag?.docTopKDefault || 20);
   const totalChars = previewPositiveInt(totalCharsField?.value, cfg.rag?.contextMaxCharsTotal || 64000, 4000);
-  const timeoutMs = previewPositiveInt(document.getElementById('adminUpstreamTimeoutMs')?.value, cfg.provider?.upstreamTimeoutMs || 60000);
+  const timeoutMs = previewPositiveInt(document.getElementById('adminUpstreamTimeoutMs')?.value, cfg.provider?.upstreamTimeoutMs || 600000);
   const rerankEnabled = rerankEnabledField ? Boolean(rerankEnabledField.checked) : cfg.wiki?.rerankEnabled === true;
 
   el.innerHTML = [
@@ -5845,7 +5876,7 @@ function syncConfigForm() {
   if (!cfg.provider) return;
 
   setValue('adminBaseUrl', cfg.upstream?.baseUrl || '');
-  setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 60000);
+  setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 600000);
 
   setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
   setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
@@ -5894,7 +5925,7 @@ function readConfigForm() {
   cfg.upstream.model = document.getElementById('adminModelSelect').value.trim();
   cfg.upstream.modelMeta = normalizeStoredModelMeta(findAdminModelRecord(cfg.upstream.model));
 
-  cfg.provider.upstreamTimeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 60000);
+  cfg.provider.upstreamTimeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 600000);
 
   cfg.rag.enabledDefault = Boolean(document.getElementById('adminRagEnabledDefault').checked);
   cfg.rag.docTopKDefault = ensurePositiveInt(document.getElementById('adminDocTopKDefault').value, 'Wiki Top-K', 20);
