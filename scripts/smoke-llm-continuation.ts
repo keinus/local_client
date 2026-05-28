@@ -836,6 +836,131 @@ async function runProviderCancellationSuite() {
   }
 }
 
+async function startStreamCancellationUpstream() {
+  const calls = { stream: 0 };
+  const streamClosed = deferred();
+  const server = http.createServer(async (req, res) => {
+    await readJson(req);
+    calls.stream += 1;
+    const closeStream = () => streamClosed.resolve(true);
+    req.on('close', closeStream);
+    res.on('close', closeStream);
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache'
+    });
+    res.write(chunk('partial ', null));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    res.write(chunk('answer', null));
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    if (!res.destroyed && !res.writableEnded) {
+      res.write(chunk(' should not finish', 'stop'));
+      res.write('data: [DONE]\n\n');
+      res.end();
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    streamClosed: streamClosed.promise,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+  };
+}
+
+async function waitForAssistantHistory(historyStore, threadId, predicate) {
+  const started = Date.now();
+  while (Date.now() - started < 2000) {
+    const rows = historyStore.listRecentMessages(threadId, 10);
+    const match = rows.find((row) => row.role === 'assistant' && predicate(row));
+    if (match) return match;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return null;
+}
+
+async function runProviderStreamCancellationHistorySuite() {
+  const upstream = await startStreamCancellationUpstream();
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-llm-stream-cancel-history-'));
+  const providerKey = 'provider-smoke-key';
+  const historyStore = createMemoryHistoryStore();
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    historyStore,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 5000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'smoke-model'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+  const controller = new AbortController();
+
+  try {
+    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'stream cancel should persist partial history' }],
+        stream: true,
+        metadata: {
+          rag: { enabled: false },
+          thread_id: 'stream-cancel-history-thread',
+          client_request_id: 'stream-cancel-history-cid'
+        }
+      })
+    });
+    assert(resp.status === 200, `provider stream cancel status ${resp.status}`);
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let seen = '';
+    while (!seen.includes('partial ') || !seen.includes('answer')) {
+      const { done, value } = await withTimeout(reader.read(), 2000, 'stream cancel chunk');
+      assert(!done, 'provider stream should emit partial content before cancellation');
+      seen += decoder.decode(value, { stream: true });
+    }
+    controller.abort();
+    await reader.read().catch(() => null);
+    await withTimeout(upstream.streamClosed, 2000, 'stream cancellation close');
+    const assistant = await waitForAssistantHistory(
+      historyStore,
+      'stream-cancel-history-thread',
+      (row) => row.content === 'partial answer' && row.metadata_json?.canceled === true
+    );
+    assert(assistant, 'provider should persist partial assistant history when stream is canceled');
+    assert(upstream.calls.stream === 1, `stream cancel should call upstream once, got ${upstream.calls.stream}`);
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+    fs.rmSync(dataRoot, { recursive: true, force: true });
+  }
+}
+
 async function startPlainErrorUpstream() {
   const calls = { nonStream: 0 };
   const server = http.createServer(async (req, res) => {
@@ -1004,6 +1129,7 @@ async function main() {
   await runLlmClientSuite();
   await runProviderSuite();
   await runProviderCancellationSuite();
+  await runProviderStreamCancellationHistorySuite();
   await runProviderPlainErrorSuite();
   await runProviderActiveStreamTimeoutSuite();
   console.log(JSON.stringify({ ok: true }));

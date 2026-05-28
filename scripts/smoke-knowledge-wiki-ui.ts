@@ -218,6 +218,17 @@ function main() {
   assert(!markdownViewerText.includes('bindInteractionScrollRestore'), 'shared markdown renderer should not restore scroll on click/key activation');
   assert(markdownViewerText.includes('preserveScrollDuring(container'), 'shared markdown renderer should preserve scroll on document rerender');
   assert(markdownViewerText.includes('event.stopPropagation();'), 'citation clicks should not bubble into modal close handlers');
+  const ragTracePreludeStart = appText.indexOf('function ragTraceTimingParts');
+  const ragTracePreludeEnd = appText.indexOf('function citationAuditTimingParts', ragTracePreludeStart);
+  assert(ragTracePreludeStart >= 0 && ragTracePreludeEnd > ragTracePreludeStart, 'RAG trace timing prelude renderer missing');
+  const ragTracePreludeBlock = appText.slice(ragTracePreludeStart, ragTracePreludeEnd);
+  for (const label of ['검색전', '검색후', 'Map', 'Budget', 'Pack', 'Compact', 'Repack', 'Trace', 'Inject', 'Worker']) {
+    assert(ragTracePreludeBlock.includes(label), `RAG trace prelude should display ${label} timing`);
+  }
+  const renderMessagesStart = appText.indexOf('function renderMessages');
+  const renderMessagesEnd = appText.indexOf('function bindEmptyConversationActions', renderMessagesStart);
+  const renderMessagesBlock = appText.slice(renderMessagesStart, renderMessagesEnd);
+  assert(renderMessagesBlock.includes('${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}'), 'message renderer should include RAG trace prelude before citation audit');
   const citationAuditPreludeStart = appText.indexOf('function citationAuditTimingParts');
   const citationAuditPreludeEnd = appText.indexOf('function buildRagCitationMap', citationAuditPreludeStart);
   assert(citationAuditPreludeStart >= 0 && citationAuditPreludeEnd > citationAuditPreludeStart, 'citation audit timing renderer missing');

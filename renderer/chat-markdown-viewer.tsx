@@ -3,6 +3,8 @@ import { createRoot } from 'react-dom/client';
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
+import rehypeRaw from 'rehype-raw';
+import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import rehypeSlug from 'rehype-slug';
 import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 import rehypeHighlight from 'rehype-highlight';
@@ -15,7 +17,13 @@ const CITATION_LINK_PREFIX = 'rag-citation:';
 const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
 const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
 const SCROLL_RESTORE_FRAME_COUNT = 2;
+const MARKDOWN_HTML_SANITIZE_SCHEMA = {
+  ...defaultSchema,
+  tagNames: [...(defaultSchema.tagNames || []), 'mark']
+};
 const REHYPE_PLUGINS = [
+  rehypeRaw,
+  [rehypeSanitize, MARKDOWN_HTML_SANITIZE_SCHEMA],
   rehypeSlug,
   [
     rehypeAutolinkHeadings,

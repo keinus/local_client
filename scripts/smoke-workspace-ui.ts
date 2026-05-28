@@ -1,5 +1,8 @@
 /* eslint-disable no-console */
 
+const fs = require('node:fs');
+const path = require('node:path');
+
 const {
   assert,
   parseArgs,
@@ -7,6 +10,18 @@ const {
   pickPageTarget,
   CdpClient
 } = require('./cdp-smoke-utils');
+
+function assertWorkspaceStreamScrollPolicy() {
+  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'renderer', 'app.ts'), 'utf8');
+  assert(
+    !/const\s+shouldStickToBottom\s*=\s*hasStreamingMessage\s*;/.test(source),
+    'streaming chat should not force sticky-bottom solely because a message is streaming'
+  );
+  assert(
+    /hasStreamingMessage\s*&&\s*\([^)]*workspaceChatPinnedToBottom[^)]*shouldKeepScrollAtBottom/.test(source),
+    'streaming chat should only auto-follow when the user is pinned to the bottom'
+  );
+}
 
 function buildDesktopExpression() {
   return `
@@ -97,7 +112,15 @@ function buildDesktopExpression() {
         window.ChatMarkdownViewer.renderConversation(document.getElementById('chatMessages'), {
           messages: [{
             role: 'assistant',
-            content: '# Workspace markdown\\n\\nCompact body text for checking the Workspace renderer scale.',
+            content: [
+              '# Workspace markdown',
+              '',
+              'Compact body text for checking the Workspace renderer scale.',
+              '',
+              '<mark>html-render-marker</mark>',
+              '<script>window.__markdownScriptRan = true</script>',
+              '<img src="x" onerror="window.__markdownOnErrorRan = true" alt="unsafe">'
+            ].join('\\n'),
             created_at: Date.now()
           }]
         });
@@ -105,6 +128,8 @@ function buildDesktopExpression() {
       }
       const markdownBody = document.querySelector('#chatMessages .message.assistant .markdown-viewer');
       const markdownHeading = document.querySelector('#chatMessages .message.assistant .markdown-viewer h1');
+      const markdownHtmlMark = document.querySelector('#chatMessages .message.assistant .markdown-viewer mark');
+      const markdownLiteralHtml = (markdownBody?.textContent || '').includes('<mark>html-render-marker</mark>');
       const markdownStyle = markdownBody ? window.getComputedStyle(markdownBody) : null;
       const markdownHeadingStyle = markdownHeading ? window.getComputedStyle(markdownHeading) : null;
 
@@ -140,6 +165,10 @@ function buildDesktopExpression() {
         markdownFontSize: parseFloat(markdownStyle?.fontSize || '0'),
         markdownFontFamily: markdownStyle?.fontFamily || '',
         markdownHeadingSize: parseFloat(markdownHeadingStyle?.fontSize || '0'),
+        markdownHtmlRendered: markdownHtmlMark?.textContent === 'html-render-marker',
+        markdownLiteralHtml,
+        markdownScriptRan: window.__markdownScriptRan === true,
+        markdownOnErrorRan: window.__markdownOnErrorRan === true,
         tuningRows: document.querySelectorAll('.workspace-runtime-tuning-row').length,
         chatControlsHidden: Boolean(controlsPanel?.hidden),
         modeNoticeExists: Boolean(document.getElementById('workspaceModeNotice')),
@@ -193,6 +222,7 @@ function buildCompactExpression() {
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
+  assertWorkspaceStreamScrollPolicy();
   await waitForDebugger(args.port);
   const page = await pickPageTarget(args.port);
   const client = new CdpClient(page.webSocketDebuggerUrl);
@@ -230,6 +260,10 @@ async function main() {
     assert(desktop.markdownFontSize > 0 && desktop.markdownFontSize <= 14.5, `workspace markdown body should stay compact, got ${desktop.markdownFontSize}`);
     assert(desktop.markdownHeadingSize > 0 && desktop.markdownHeadingSize <= 22.5, `workspace markdown heading should stay compact, got ${desktop.markdownHeadingSize}`);
     assert(/Noto Sans KR|Malgun Gothic|Apple SD Gothic Neo/.test(String(desktop.markdownFontFamily || '')), `workspace markdown should use the app Korean font stack, got ${desktop.markdownFontFamily}`);
+    assert(desktop.markdownHtmlRendered === true, 'workspace markdown should render safe inline HTML elements');
+    assert(desktop.markdownLiteralHtml === false, 'workspace markdown should not leave safe HTML as literal text');
+    assert(desktop.markdownScriptRan === false, 'workspace markdown should not execute script tags');
+    assert(desktop.markdownOnErrorRan === false, 'workspace markdown should not execute inline HTML event handlers');
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
     assert(desktop.chatControlsToggleVisible === false, 'chat controls toggle should stay hidden on wide layout');

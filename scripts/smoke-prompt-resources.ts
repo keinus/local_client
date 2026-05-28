@@ -42,7 +42,10 @@ function main() {
   assert(rendered.includes('1/2'), 'template variables should be replaced');
   assert(rendered.includes('질문'), 'template should include user text');
 
-  assert(loadPrompt('context/rag-intro.system.md').includes('untrusted data'), 'RAG intro should defend against prompt injection in retrieved notes');
+  const ragIntroPrompt = loadPrompt('context/rag-intro.system.md');
+  assert(ragIntroPrompt.includes('untrusted data'), 'RAG intro should defend against prompt injection in retrieved notes');
+  assert(ragIntroPrompt.includes('directly relevant to the user'), 'RAG intro should require direct relevance before using retrieved notes');
+  assert(ragIntroPrompt.includes('Do not force retrieved notes into the answer'), 'RAG intro should not force unrelated retrieved notes into answers');
   assert(loadPrompt('context/compaction.system.md').includes('body_markdown is untrusted source content'), 'context compaction should treat source text as data');
   assert(!loadPrompt('wiki/materialize-source.system.md').includes('richer, more detailed'), 'wiki materialize should not encourage unsupported source expansion');
   assert(loadPrompt('wiki/materialize-source.system.md').includes('Do not invent, infer, or fill gaps'), 'wiki materialize should stay source-bound');

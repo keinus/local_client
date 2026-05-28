@@ -2389,6 +2389,31 @@ function startProviderServer(options) {
       const value = String(text || '').trim();
       return value ? { reasoning_content: value } : {};
     };
+    const streamHistoryPartial = { assistantText: '', reasoningText: '' };
+    const rememberStreamHistoryPartial = (raw) => {
+      if (!body?.stream) return;
+      const frames = String(raw || '')
+        .split(/\n\n+/)
+        .map((frame) => frame.trim())
+        .filter(Boolean);
+      for (const frame of frames) {
+        const dataLines = extractSseDataLines(frame);
+        if (!dataLines.length) continue;
+        const data = dataLines.join('\n');
+        if (data === '[DONE]') continue;
+        const parsed = parseJsonSafe(data);
+        const delta = parsed?.choices?.[0]?.delta;
+        if (!delta || typeof delta !== 'object') continue;
+        const visible = visibleDeltaText(delta);
+        if (typeof visible === 'string') {
+          streamHistoryPartial.assistantText += visible;
+        }
+        const reasoning = reasoningTextFromDelta(delta);
+        if (reasoning) {
+          streamHistoryPartial.reasoningText += reasoning;
+        }
+      }
+    };
     appendSubmittedHistoryUser(requestAttachments.length ? { attachments: requestAttachments } : {});
     if (explicitDocKb) {
       onLog(`req_id=${reqId} legacy_kb_metadata_ignored kb_id=${ignoredLegacyKbId || '-'}`);
@@ -2632,7 +2657,10 @@ function startProviderServer(options) {
               signal: controller.signal,
               res,
               onAttempt,
-              onStreamEvent: (line) => onLog(`req_id=${reqId} stream=${line}`),
+              onStreamEvent: (line) => {
+                rememberStreamHistoryPartial(line);
+                onLog(`req_id=${reqId} stream=${line}`);
+              },
               onContinue,
               onStreamActivity: armUpstreamTimeout,
               continuationSpec,
@@ -2805,10 +2833,32 @@ function startProviderServer(options) {
     } catch (err) {
       const errorMessage = String(err?.message || err || 'unknown_error');
       onLog(`req_id=${reqId} provider_error=${errorMessage}`);
-      if (err?.name === 'AbortError') {
+      const partialAssistantText = String(err?.assistantText || err?.partialAssistantText || streamHistoryPartial.assistantText || '').trim();
+      const partialReasoningText = String(err?.reasoningText || err?.partialReasoningText || streamHistoryPartial.reasoningText || '').trim();
+      const persistPartialStreamHistory = (extra = {}) => {
+        if (!body?.stream || (!partialAssistantText && !partialReasoningText)) return;
+        appendCompletedHistoryTurn(partialAssistantText, {
+          streamed: true,
+          source: 'upstream_partial',
+          stream_error: errorMessage.slice(0, 500),
+          done_seen: err?.streamDoneSeen === true,
+          ...reasoningMetadata(partialReasoningText),
+          rag_trace: ragTrace,
+          ...extra
+        });
+      };
+      const isAbortLike = err?.name === 'AbortError' || requestSignal.aborted || String(err?.message || '').includes('client_disconnected');
+      if (isAbortLike) {
         const reason = String(err?.cause || '').trim() || String(err?.reason || '').trim() || '';
         const normalized = reason ? reason : (String(err?.message || '').includes('client_disconnected') ? 'client_disconnected' : '');
         const finalReason = abortReason || normalized;
+        const streamFinishReason = String(err?.streamFinishReason || '').trim();
+        persistPartialStreamHistory({
+          source: finalReason === 'client_disconnected' ? 'upstream_canceled' : 'upstream_partial',
+          canceled: true,
+          abort_reason: finalReason || 'aborted',
+          ...(streamFinishReason ? { stream_finish_reason: streamFinishReason } : {})
+        });
         if (finalReason === 'client_disconnected') {
           onLog(`req_id=${reqId} client_disconnected`);
           return;
@@ -2820,15 +2870,8 @@ function startProviderServer(options) {
         }
         return;
       }
-      const partialAssistantText = String(err?.assistantText || err?.partialAssistantText || '').trim();
-      if (res.headersSent && partialAssistantText) {
-        appendCompletedHistoryTurn(partialAssistantText, {
-          streamed: true,
-          source: 'upstream_partial',
-          stream_error: errorMessage.slice(0, 500),
-          ...reasoningMetadata(err?.reasoningText || err?.partialReasoningText),
-          rag_trace: ragTrace
-        });
+      if (res.headersSent && (partialAssistantText || partialReasoningText)) {
+        persistPartialStreamHistory();
       }
       if (!res.headersSent) {
         jsonError(res, 502, 'Upstream error', 'upstream_bad_response', 'api_error');

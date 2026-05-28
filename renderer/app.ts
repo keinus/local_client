@@ -2084,6 +2084,56 @@ function agenticPrelude(message) {
   return rows.length ? `> Agentic: ${rows.join(' · ')}\n\n` : '';
 }
 
+function ragTraceTimingParts(trace) {
+  const timings = trace?.timings && typeof trace.timings === 'object' ? trace.timings : {};
+  const hasTiming = (key) => Object.prototype.hasOwnProperty.call(timings, key);
+  const firstTiming = (...keys) => {
+    for (const key of keys) {
+      if (hasTiming(key)) {
+        const value = Number(timings[key]);
+        return { found: true, value: Number.isFinite(value) ? value : 0 };
+      }
+    }
+    return { found: false, value: 0 };
+  };
+  const timingPart = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
+  return [
+    timingPart('전체', firstTiming('provider_worker_total_ms', 'total_ms')),
+    timingPart('검색전', firstTiming('pre_search_ms')),
+    timingPart('검색', firstTiming('search_ms', 'search_total_ms')),
+    timingPart('검색후', firstTiming('post_search_ms')),
+    timingPart('BM25', firstTiming('search_bm25_ms')),
+    timingPart('FTS', firstTiming('search_fts_ms')),
+    timingPart('Vector', firstTiming('search_semantic_ms')),
+    timingPart('Rerank', firstTiming('search_rerank_ms')),
+    timingPart('Map', firstTiming('map_docs_ms')),
+    timingPart('Budget', firstTiming('adaptive_budget_ms')),
+    timingPart('Pack', firstTiming('context_pack_ms')),
+    timingPart('Compact', firstTiming('compaction_ms')),
+    timingPart('Repack', firstTiming('context_repack_ms')),
+    timingPart('Trace', firstTiming('trace_finalize_ms')),
+    timingPart('Inject', firstTiming('inject_ms')),
+    timingPart('Worker', firstTiming('provider_worker_overhead_ms'))
+  ].filter(Boolean);
+}
+
+function ragTracePrelude(message) {
+  const trace = messageRagTrace(message);
+  if (!trace || typeof trace !== 'object') return '';
+  const requested = Number(trace.requested_top_k || 0);
+  const retrieved = Number(trace.retrieved_count || 0);
+  const included = Number(trace.included_count || 0);
+  const timingParts = ragTraceTimingParts(trace);
+  if (!requested && !retrieved && !included && !timingParts.length) return '';
+  const parts = [
+    requested ? `Wiki ${formatNumber(requested)} 요청` : 'Wiki',
+    `검색 ${formatNumber(retrieved)}`,
+    `포함 ${formatNumber(included)}`,
+    ...timingParts
+  ].filter(Boolean);
+  return `> RAG 검색: ${parts.join(' · ')}\n\n`;
+}
+
 function citationAuditTimingParts(audit) {
   const timings = audit?.ragSearchTimings && typeof audit.ragSearchTimings === 'object'
     ? audit.ragSearchTimings
@@ -3603,7 +3653,8 @@ function renderMessages(options = {}) {
     (Boolean(options.forceScrollFromAnyPosition) || shouldKeepScrollAtBottom(scrollEl, 24));
   const combined = [...state.messages, ...state.pendingMessages];
   const hasStreamingMessage = combined.some((msg) => Boolean(msg?.streaming));
-  const shouldStickToBottom = hasStreamingMessage;
+  const shouldStickToBottom = hasStreamingMessage &&
+    (state.workspaceChatPinnedToBottom || shouldKeepScrollAtBottom(scrollEl, 24));
   const previousScrollTop = workspaceChatScrollTopBeforeRender(scrollEl);
 
   if (!combined.length) {
@@ -3616,7 +3667,7 @@ function renderMessages(options = {}) {
         const ragTrace = messageRagTrace(msg);
         const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
         const content = role === 'assistant'
-          ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
+          ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
           : String(msg.content || '');
         return {
           id: String(msg.message_id || msg.id || `${msg.created_at || 'msg'}-${role}`),
@@ -3639,7 +3690,7 @@ function renderMessages(options = {}) {
         const streaming = msg.streaming ? '<span class="message-streaming">streaming</span>' : '';
         const thinking = role === 'assistant' ? messageThinkingContent(msg) : '';
         const content = role === 'assistant'
-          ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
+          ? stripDuplicateThinkingContent(`${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}${String(msg.content || '')}`, thinking)
           : String(msg.content || '');
         const attachments = role === 'user' ? messageAttachments(msg) : [];
         const attachmentHtml = attachments.length
