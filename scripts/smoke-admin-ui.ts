@@ -52,6 +52,8 @@ function buildExpression() {
         saveButtonLabel: document.getElementById('saveConfigBtn')?.textContent?.trim() || '',
         topKNumber: document.getElementById('adminDocTopKDefault')?.value || '',
         topKRange: document.getElementById('adminDocTopKDefaultRange')?.value || '',
+        contextTotal: document.getElementById('adminContextMaxCharsTotal')?.value || '',
+        contextDocs: document.getElementById('adminContextDocsMaxChars')?.value || '',
         logRotateSizeMb: document.getElementById('adminLogRotateMaxBytes')?.value || '',
         timeoutInAdvanced: Boolean(document.getElementById('adminUpstreamTimeoutMs')?.closest('[data-admin-advanced-block=\"runtime\"]')),
         redirectFieldPresent: Boolean(document.getElementById('adminRedirectLimit')),
@@ -83,6 +85,14 @@ function buildExpression() {
         hint: document.getElementById('adminContextMaxCharsTotalHint')?.textContent?.trim() || ''
       };
 
+      inputValue('#adminContextDocsMaxChars', '900000');
+      inputValue('#adminContextMaxCharsTotal', '128000');
+      const contextAfterClamp = {
+        totalNumber: document.getElementById('adminContextMaxCharsTotal')?.value || '',
+        docsNumber: document.getElementById('adminContextDocsMaxChars')?.value || '',
+        docsRange: document.getElementById('adminContextDocsMaxCharsRange')?.value || ''
+      };
+
       inputValue('#adminLogRotateMaxBytes', '48');
       const sizeHints = {
         log: document.getElementById('adminLogRotateMaxBytesHint')?.textContent?.trim() || ''
@@ -100,6 +110,9 @@ function buildExpression() {
       };
 
       inputValue('#adminLogRotateMaxBytes', initial.logRotateSizeMb || '20');
+      inputValue('#adminDocTopKDefault', initial.topKNumber || '20');
+      inputValue('#adminContextMaxCharsTotal', initial.contextTotal || '64000');
+      inputValue('#adminContextDocsMaxChars', initial.contextDocs || '52000');
       click('#saveConfigBtn');
       await waitFor('admin_restored', () => {
         const text = document.getElementById('adminNotice')?.textContent?.trim() || '';
@@ -114,6 +127,7 @@ function buildExpression() {
         advanced,
         topKAfterRange,
         contextAfterNumber,
+        contextAfterClamp,
         sizeHints,
         persistedAfterSave
       };
@@ -153,6 +167,9 @@ async function main() {
     assert(result.contextAfterNumber.number === '900000', 'context number should keep high entered value');
     assert(result.contextAfterNumber.range === '900000', 'context range should sync high value from number');
     assert(result.contextAfterNumber.hint.toLowerCase().includes('900'), 'context hint should update high value');
+    assert(result.contextAfterClamp.totalNumber === '128000', 'total context should keep lowered entered value');
+    assert(result.contextAfterClamp.docsNumber === '128000', 'docs context should clamp when total is lowered');
+    assert(result.contextAfterClamp.docsRange === '128000', 'docs context range should sync clamped value');
     assert(result.sizeHints.log.includes('48 MB'), 'log rotate hint should use MB units');
     assert(result.persistedAfterSave.logRotateMaxBytes === 48 * 1024 * 1024, 'log rotate size should persist as bytes');
 

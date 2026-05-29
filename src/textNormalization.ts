@@ -153,21 +153,31 @@ function findBestMatchOffsets(text, queryFingerprint) {
 
 function buildCenteredExcerpt(text, matchOffsets, maxChars = 240) {
   const source = compactWhitespace(text);
+  const safeMax = Math.max(1, Math.floor(Number(maxChars || 0) || 240));
   if (!source) return '';
-  if (source.length <= maxChars) return source;
+  if (source.length <= safeMax) return source;
   const start = Math.max(0, Number(matchOffsets?.start || 0));
   const end = Math.max(start + 1, Number(matchOffsets?.end || start + 1));
   const matchCenter = Math.floor((start + end) / 2);
-  const half = Math.max(40, Math.floor(maxChars / 2));
+  const half = Math.max(40, Math.floor(safeMax / 2));
   let sliceStart = Math.max(0, matchCenter - half);
-  let sliceEnd = Math.min(source.length, sliceStart + maxChars);
-  if (sliceEnd - sliceStart < maxChars) {
-    sliceStart = Math.max(0, sliceEnd - maxChars);
+  let sliceEnd = Math.min(source.length, sliceStart + safeMax);
+  if (sliceEnd - sliceStart < safeMax) {
+    sliceStart = Math.max(0, sliceEnd - safeMax);
   }
-  let excerpt = source.slice(sliceStart, sliceEnd).trim();
-  if (sliceStart > 0) excerpt = `... ${excerpt}`;
-  if (sliceEnd < source.length) excerpt = `${excerpt} ...`;
-  return excerpt;
+  let prefix = sliceStart > 0 ? '... ' : '';
+  let suffix = sliceEnd < source.length ? ' ...' : '';
+  let bodyMax = Math.max(1, safeMax - prefix.length - suffix.length);
+  sliceEnd = Math.min(source.length, sliceStart + bodyMax);
+  if (sliceEnd - sliceStart < bodyMax) {
+    sliceStart = Math.max(0, sliceEnd - bodyMax);
+  }
+  prefix = sliceStart > 0 ? '... ' : '';
+  suffix = sliceEnd < source.length ? ' ...' : '';
+  bodyMax = Math.max(1, safeMax - prefix.length - suffix.length);
+  const excerpt = source.slice(sliceStart, Math.min(source.length, sliceStart + bodyMax)).trim();
+  const output = `${prefix}${excerpt}${suffix}`.trim();
+  return output.length <= safeMax ? output : output.slice(0, safeMax).trimEnd();
 }
 
 module.exports = {

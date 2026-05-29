@@ -1852,9 +1852,10 @@ select:focus {
 }
 
 .markdown-table-wrap {
+  margin: 4px 0 var(--chat-block-gap);
   overflow-x: auto;
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 8px;
   background: rgba(255, 255, 255, 0.88);
 }
 
@@ -1865,12 +1866,18 @@ select:focus {
   border-collapse: collapse;
 }
 
-.markdown-viewer th
+.markdown-viewer th,
 .markdown-viewer td {
   padding: 11px 12px;
   border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
   text-align: left;
   vertical-align: top;
+}
+
+.markdown-viewer th:last-child,
+.markdown-viewer td:last-child {
+  border-right: 0;
 }
 
 .markdown-viewer th {
@@ -1882,7 +1889,7 @@ select:focus {
   border-bottom: 0;
 }
 
-.message.user .markdown-table-wrap
+.message.user .markdown-table-wrap,
 .message.user .markdown-viewer th {
   background: #ffffff;
 }

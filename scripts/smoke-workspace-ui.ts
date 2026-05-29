@@ -119,9 +119,24 @@ function buildDesktopExpression() {
               '',
               '<mark>html-render-marker</mark>',
               '<script>window.__markdownScriptRan = true</script>',
-              '<img src="x" onerror="window.__markdownOnErrorRan = true" alt="unsafe">'
+              '<img src="x" onerror="window.__markdownOnErrorRan = true" alt="unsafe">',
+              '',
+              '| Column A | Column B |',
+              '| --- | --- |',
+              '| A1 | B1 |',
+              '| A2 | B2 |',
+              '',
+              'Citation check [D1].'
             ].join('\\n'),
-            created_at: Date.now()
+            created_at: Date.now(),
+            citations: {
+              D1: {
+                citation_id: 'D1',
+                source_uri: 'wiki:index.md',
+                title: 'Home',
+                wiki_path: 'index.md'
+              }
+            }
           }]
         });
         await wait(180);
@@ -129,9 +144,22 @@ function buildDesktopExpression() {
       const markdownBody = document.querySelector('#chatMessages .message.assistant .markdown-viewer');
       const markdownHeading = document.querySelector('#chatMessages .message.assistant .markdown-viewer h1');
       const markdownHtmlMark = document.querySelector('#chatMessages .message.assistant .markdown-viewer mark');
+      const markdownTableWrap = document.querySelector('#chatMessages .message.assistant .markdown-table-wrap');
+      const markdownTableCell = document.querySelector('#chatMessages .message.assistant .markdown-viewer td');
+      const markdownTableHeader = document.querySelector('#chatMessages .message.assistant .markdown-viewer th');
+      const citationButton = document.querySelector('#chatMessages .message.assistant .markdown-citation-btn[data-rag-citation-id="D1"]');
+      let citationClicked = false;
+      window.addEventListener('chat:citation-click', (event) => {
+        citationClicked = event?.detail?.citationId === 'D1';
+      }, { once: true });
+      citationButton?.click();
+      await wait(80);
       const markdownLiteralHtml = (markdownBody?.textContent || '').includes('<mark>html-render-marker</mark>');
       const markdownStyle = markdownBody ? window.getComputedStyle(markdownBody) : null;
       const markdownHeadingStyle = markdownHeading ? window.getComputedStyle(markdownHeading) : null;
+      const tableWrapStyle = markdownTableWrap ? window.getComputedStyle(markdownTableWrap) : null;
+      const tableCellStyle = markdownTableCell ? window.getComputedStyle(markdownTableCell) : null;
+      const tableHeaderStyle = markdownTableHeader ? window.getComputedStyle(markdownTableHeader) : null;
 
       return {
         ok: true,
@@ -169,6 +197,13 @@ function buildDesktopExpression() {
         markdownLiteralHtml,
         markdownScriptRan: window.__markdownScriptRan === true,
         markdownOnErrorRan: window.__markdownOnErrorRan === true,
+        markdownTableWrapMarginBottom: parseFloat(tableWrapStyle?.marginBottom || '0'),
+        markdownTableCellBorderBottom: tableCellStyle?.borderBottomStyle || '',
+        markdownTableCellBorderRightWidth: parseFloat(tableCellStyle?.borderRightWidth || '0'),
+        markdownTableHeaderBorderRightWidth: parseFloat(tableHeaderStyle?.borderRightWidth || '0'),
+        citationButtonExists: Boolean(citationButton),
+        citationButtonDisabled: Boolean(citationButton?.disabled),
+        citationClicked,
         tuningRows: document.querySelectorAll('.workspace-runtime-tuning-row').length,
         chatControlsHidden: Boolean(controlsPanel?.hidden),
         modeNoticeExists: Boolean(document.getElementById('workspaceModeNotice')),
@@ -264,6 +299,13 @@ async function main() {
     assert(desktop.markdownLiteralHtml === false, 'workspace markdown should not leave safe HTML as literal text');
     assert(desktop.markdownScriptRan === false, 'workspace markdown should not execute script tags');
     assert(desktop.markdownOnErrorRan === false, 'workspace markdown should not execute inline HTML event handlers');
+    assert(desktop.markdownTableWrapMarginBottom > 0, 'workspace markdown tables should have surrounding margin');
+    assert(desktop.markdownTableCellBorderBottom === 'solid', `workspace markdown table rows should be separated, got ${desktop.markdownTableCellBorderBottom}`);
+    assert(desktop.markdownTableCellBorderRightWidth > 0, `workspace markdown table columns should be separated, got ${desktop.markdownTableCellBorderRightWidth}`);
+    assert(desktop.markdownTableHeaderBorderRightWidth > 0, `workspace markdown table headers should be column-separated, got ${desktop.markdownTableHeaderBorderRightWidth}`);
+    assert(desktop.citationButtonExists === true, 'workspace markdown citation should render as a clickable button');
+    assert(desktop.citationButtonDisabled === false, 'workspace markdown citation button should be enabled when citation metadata exists');
+    assert(desktop.citationClicked === true, 'workspace markdown citation click should dispatch citation detail');
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
     assert(desktop.chatControlsToggleVisible === false, 'chat controls toggle should stay hidden on wide layout');

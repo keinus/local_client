@@ -108,6 +108,12 @@ function main() {
   });
   assert(overMaxContext.contextMaxCharsTotal === MAX_CONTEXT_BUDGET_CHARS, 'rag context total should clamp above 1M');
   assert(overMaxContext.contextDocsMaxChars === MAX_CONTEXT_BUDGET_CHARS, 'rag docs context should clamp above 1M');
+  const docsOverTotalContext = normalizeRagSettings({
+    contextMaxCharsTotal: 128000,
+    contextDocsMaxChars: 900000
+  });
+  assert(docsOverTotalContext.contextMaxCharsTotal === 128000, 'rag context total should keep entered value');
+  assert(docsOverTotalContext.contextDocsMaxChars === 128000, 'rag docs context should clamp to total context budget');
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');

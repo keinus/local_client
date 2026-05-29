@@ -19,7 +19,11 @@ const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES])
 const SCROLL_RESTORE_FRAME_COUNT = 2;
 const MARKDOWN_HTML_SANITIZE_SCHEMA = {
   ...defaultSchema,
-  tagNames: [...(defaultSchema.tagNames || []), 'mark']
+  tagNames: [...(defaultSchema.tagNames || []), 'mark'],
+  protocols: {
+    ...(defaultSchema.protocols || {}),
+    href: [...(defaultSchema.protocols?.href || []), 'rag-citation']
+  }
 };
 const REHYPE_PLUGINS = [
   rehypeRaw,

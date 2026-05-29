@@ -429,11 +429,7 @@ function traceIncludedHit(item, index) {
 function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {} }: any) {
   const selected = selectContextHits({ docHits, relevance, ragConfig });
   const normalizedBudgets = normalizeBudgets(budgets);
-  const headerReserve = contextIntroLines().join('\n').length + 2;
-  const budgeted = applyBudgets(selected.orderedHits, {
-    ...normalizedBudgets,
-    contextMaxCharsTotal: Math.max(0, normalizedBudgets.contextMaxCharsTotal - headerReserve)
-  });
+  const budgeted = applyBudgets(selected.orderedHits, normalizedBudgets);
   const packed = budgeted.packed;
 
   if (packed.length === 0) {

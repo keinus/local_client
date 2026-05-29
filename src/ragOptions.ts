@@ -56,11 +56,21 @@ const MAX_CONTEXT_BUDGET_CHARS = 1000000;
 function normalizeRagSettings(raw: any = {}) {
   const defaults = defaultRagSettings();
   const merged = { ...defaults, ...((raw && typeof raw === 'object') ? raw : {}) };
+  const contextMaxCharsTotal = clampInt(
+    merged.contextMaxCharsTotal,
+    defaults.contextMaxCharsTotal,
+    1000,
+    MAX_CONTEXT_BUDGET_CHARS
+  );
+  const contextDocsMaxChars = Math.min(
+    clampInt(merged.contextDocsMaxChars, defaults.contextDocsMaxChars, 1000, MAX_CONTEXT_BUDGET_CHARS),
+    contextMaxCharsTotal
+  );
 
   return {
     enabledDefault: clampBool(merged.enabledDefault, defaults.enabledDefault),
-    contextMaxCharsTotal: clampInt(merged.contextMaxCharsTotal, defaults.contextMaxCharsTotal, 1000, MAX_CONTEXT_BUDGET_CHARS),
-    contextDocsMaxChars: clampInt(merged.contextDocsMaxChars, defaults.contextDocsMaxChars, 1000, MAX_CONTEXT_BUDGET_CHARS),
+    contextMaxCharsTotal,
+    contextDocsMaxChars,
     docTopKDefault: clampInt(merged.docTopKDefault, defaults.docTopKDefault, 1, 100),
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
     reversePacking: clampBool(merged.reversePacking, defaults.reversePacking),

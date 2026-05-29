@@ -263,6 +263,11 @@ function compactRagTraceForHeader(trace: any = {}) {
     balanced_compaction: Boolean(trace.balanced_compaction),
     compaction_target_chars: Number(trace.compaction_target_chars || 0),
     compaction_candidate_count: Number(trace.compaction_candidate_count || 0),
+    compaction_compacted_hit_count: Number(trace.compaction_compacted_hit_count || 0),
+    compaction_doc_limit: Number(trace.compaction_doc_limit || 0),
+    compaction_requested_tokens: Number(trace.compaction_requested_tokens || 0),
+    compaction_available_context_tokens: Number(trace.compaction_available_context_tokens || 0),
+    compaction_estimated_input_tokens: Number(trace.compaction_estimated_input_tokens || 0),
     compaction_reduced_included_count: Boolean(trace.compaction_reduced_included_count),
     rag_error_fallback_attempted: Boolean(trace.rag_error_fallback_attempted),
     rag_error_fallback_reason: String(trace.rag_error_fallback_reason || ''),
@@ -1415,6 +1420,49 @@ function safeInt(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
+function estimateTextTokens(text) {
+  const value = String(text || '');
+  if (!value) return 0;
+  let ascii = 0;
+  let cjk = 0;
+  let other = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0) || 0;
+    if (/\s/.test(char)) {
+      ascii += 0.25;
+    } else if (
+      (code >= 0x1100 && code <= 0x11ff) ||
+      (code >= 0x3130 && code <= 0x318f) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3400 && code <= 0x9fff)
+    ) {
+      cjk += 1;
+    } else if (code < 0x80) {
+      ascii += 1;
+    } else {
+      other += 1;
+    }
+  }
+  return Math.ceil((ascii / 4) + (cjk / 1.7) + (other / 2) + 4);
+}
+
+function estimateMessagesTokens(messages) {
+  const rows = Array.isArray(messages) ? messages : [];
+  return rows.reduce((sum, message) => {
+    const roleTokens = message?.role ? 2 : 0;
+    return sum + roleTokens + estimateTextTokens(extractTextContent(message?.content));
+  }, 8);
+}
+
+function estimateDocCharsPerToken(docHits) {
+  const rows = Array.isArray(docHits) ? docHits : [];
+  const totalChars = rows.reduce((sum, hit) => sum + String(hit?.text || hit?.retrieval_text || '').length, 0);
+  const totalTokens = rows.reduce((sum, hit) => sum + estimateTextTokens(hit?.text || hit?.retrieval_text || ''), 0);
+  const ratio = totalTokens > 0 ? totalChars / totalTokens : 2.5;
+  return Math.max(1.6, Math.min(4.2, ratio || 2.5));
+}
+
 function longContextSynthesisOptions(ragConfig: any = {}, metadata: any = {}) {
   const ragMeta = metadata?.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
   const enabled = ragMeta.long_context_synthesis_enabled ?? ragConfig.longContextSynthesisEnabled;
@@ -1441,13 +1489,29 @@ function completedErrorText(completed) {
   return [payloadMessage, String(completed?.text || '')].filter(Boolean).join('\n');
 }
 
-function isRetriableRagUpstreamStatus(status) {
-  return [500, 502, 503, 504].includes(Number(status));
+function parseContextCapacityTokens(text) {
+  const message = String(text || '');
+  if (!message) return null;
+  const requestedMatch = message.match(/request\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i);
+  const availableMatch =
+    message.match(/available\s+context\s+size\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i) ||
+    message.match(/(?:context\s+(?:size|window|length)|token\s+limit)[^0-9]{0,40}([0-9][0-9,]*)\s*tokens?/i);
+  const requestedTokens = requestedMatch ? Number(requestedMatch[1].replace(/,/g, '')) : 0;
+  const availableContextTokens = availableMatch ? Number(availableMatch[1].replace(/,/g, '')) : 0;
+  if (!Number.isFinite(requestedTokens) && !Number.isFinite(availableContextTokens)) return null;
+  return {
+    requestedTokens: Number.isFinite(requestedTokens) && requestedTokens > 0 ? Math.floor(requestedTokens) : 0,
+    availableContextTokens: Number.isFinite(availableContextTokens) && availableContextTokens > 0 ? Math.floor(availableContextTokens) : 0
+  };
+}
+
+function contextCapacityFromCompleted(completed) {
+  return parseContextCapacityTokens(completedErrorText(completed));
 }
 
 function looksLikeContextCapacityError(completed) {
   const text = completedErrorText(completed);
-  return /(context length|maximum context|context window|too many tokens|token limit|prompt is too long|input too large|request too large|out of memory|\boom\b)/i.test(text);
+  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d+\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token))/i.test(text);
 }
 
 function shouldAttemptRagErrorFallback({ completed, preRagEnabled, isStream, agenticEnabled, docHits, ragTrace }) {
@@ -1456,22 +1520,7 @@ function shouldAttemptRagErrorFallback({ completed, preRagEnabled, isStream, age
   const included = Number(ragTrace?.included_count || (Array.isArray(docHits) ? docHits.length : 0));
   if (included <= 0) return false;
   const status = Number(completed?.status || 0);
-  if (isRetriableRagUpstreamStatus(status)) return true;
   return [400, 413].includes(status) && looksLikeContextCapacityError(completed);
-}
-
-function shouldUseLongContextSynthesisFallback({ docHits, ragTrace, ragConfig, metadata }) {
-  const opts = longContextSynthesisOptions(ragConfig, metadata);
-  if (!opts.enabled) return false;
-  const ragMeta = metadata?.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
-  const fallbackMinDocs = safeInt(
-    ragMeta.error_fallback_long_context_min_docs ?? ragConfig?.errorFallbackLongContextMinDocs,
-    Math.min(opts.minDocs, 8),
-    2,
-    100
-  );
-  const included = Number(ragTrace?.included_count || (Array.isArray(docHits) ? docHits.length : 0));
-  return included >= fallbackMinDocs;
 }
 
 function annotateRagErrorFallback(trace: any = {}, details: any = {}) {
@@ -1489,6 +1538,22 @@ function annotateRagErrorFallback(trace: any = {}, details: any = {}) {
     ),
     rag_error_fallback_context_chars: Number(
       details.contextChars ?? fallbackTrace.context_chars ?? trace.rag_error_fallback_context_chars ?? 0
+    ),
+    compaction_attempted: fallbackTrace.compaction_attempted ?? trace.compaction_attempted,
+    compaction_strategy: String(fallbackTrace.compaction_strategy || trace.compaction_strategy || ''),
+    balanced_compaction: fallbackTrace.balanced_compaction ?? trace.balanced_compaction,
+    compaction_target_chars: Number(fallbackTrace.compaction_target_chars || trace.compaction_target_chars || 0),
+    compaction_candidate_count: Number(fallbackTrace.compaction_candidate_count || trace.compaction_candidate_count || 0),
+    compaction_compacted_hit_count: Number(
+      fallbackTrace.compaction_compacted_hit_count || trace.compaction_compacted_hit_count || 0
+    ),
+    compaction_doc_limit: Number(fallbackTrace.compaction_doc_limit || trace.compaction_doc_limit || 0),
+    compaction_requested_tokens: Number(fallbackTrace.compaction_requested_tokens || trace.compaction_requested_tokens || 0),
+    compaction_available_context_tokens: Number(
+      fallbackTrace.compaction_available_context_tokens || trace.compaction_available_context_tokens || 0
+    ),
+    compaction_estimated_input_tokens: Number(
+      fallbackTrace.compaction_estimated_input_tokens || trace.compaction_estimated_input_tokens || 0
     ),
     rag_error_fallback_long_context: details.longContextSynthesis || trace.rag_error_fallback_long_context || null
   };
@@ -1509,77 +1574,141 @@ async function completeCompactRagErrorFallback({
   userText,
   onAttempt,
   onContinue,
-  continuationSpec
+  continuationSpec,
+  contextCapacity
 }) {
   const ragMeta = metadata?.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
-  const targetChars = safeInt(
+  const configuredTargetChars = safeInt(
     ragMeta.error_fallback_compaction_target_chars ?? ragConfig?.errorFallbackCompactionTargetChars,
     1400,
     600,
     4000
   );
-  const maxDocs = safeInt(
+  const configuredMaxDocs = safeInt(
     ragMeta.error_fallback_compaction_max_docs ?? ragConfig?.errorFallbackCompactionMaxDocs,
     Math.min(Array.isArray(docHits) ? docHits.length : 0, 16),
     1,
     100
   );
-  const sourceHits = (Array.isArray(docHits) ? docHits : []).slice(0, maxDocs);
-  const compactedHits = await compactHitsForContext(sourceHits, {
-    query: userText,
-    ragConfig: {
-      ...(ragConfig || {}),
-      contextCompactionEnabled: true,
-      contextCompactionUseLlm: false,
-      contextCompactionTargetChars: targetChars,
-      contextCompactionMaxDocs: maxDocs
-    },
-    targetChars,
-    compactAll: true
-  });
-  const docsBudget = Math.max(
-    3000,
-    Math.min(
-      Number(budgets?.contextDocsMaxChars || 52000),
-      (Math.max(1, compactedHits.length) * (targetChars + 120))
-    )
+  const requestedTokens = safeInt(contextCapacity?.requestedTokens, 0, 0, Number.MAX_SAFE_INTEGER);
+  const availableContextTokens = safeInt(contextCapacity?.availableContextTokens, 0, 0, Number.MAX_SAFE_INTEGER);
+  const rows = Array.isArray(docHits) ? docHits : [];
+  let docLimit = Math.min(rows.length, configuredMaxDocs);
+  const charsPerToken = estimateDocCharsPerToken(rows);
+  const basePromptTokens = estimateMessagesTokens(originalMessages);
+  const availableForRagTokens = availableContextTokens
+    ? Math.max(128, Math.floor((availableContextTokens - basePromptTokens - 260) * 0.88))
+    : 0;
+  const dynamicTargetChars = availableForRagTokens
+    ? Math.floor((availableForRagTokens * charsPerToken) / Math.max(1, docLimit)) - 120
+    : configuredTargetChars;
+  let targetChars = safeInt(
+    dynamicTargetChars,
+    Math.min(configuredTargetChars, 1400),
+    600,
+    Math.min(4000, configuredTargetChars)
   );
-  const totalBudget = Math.max(
-    4000,
-    Math.min(
-      Number(budgets?.contextMaxCharsTotal || 64000),
-      docsBudget + 2500
-    )
-  );
-  const fallbackPackage = buildContextPackage({
-    docHits: compactedHits,
-    budgets: {
-      contextMaxCharsTotal: totalBudget,
-      contextDocsMaxChars: docsBudget
-    },
-    ragConfig: {
-      ...(ragConfig || {}),
-      finalContextChunkCount: compactedHits.length,
-      sourceDiversityCap: compactedHits.length,
-      reversePacking: false,
-      contextCompactionEnabled: false
-    },
-    trace: {
-      requested_top_k: Number(ragTrace?.requested_top_k || compactedHits.length),
-      retrieved_count: Number(ragTrace?.retrieved_count || compactedHits.length),
-      search_candidate_limit: Number(ragTrace?.search_candidate_limit || 0),
-      search_candidate_counts: ragTrace?.search_candidate_counts || {}
+  let bestCandidate: any = null;
+  let bestEstimatedInputTokens = Number.MAX_SAFE_INTEGER;
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const sourceHits = rows.slice(0, docLimit);
+    const compactedHits = await compactHitsForContext(sourceHits, {
+      query: userText,
+      ragConfig: {
+        ...(ragConfig || {}),
+        contextCompactionEnabled: true,
+        contextCompactionUseLlm: false,
+        contextCompactionTargetChars: targetChars,
+        contextCompactionMaxDocs: docLimit
+      },
+      targetChars,
+      compactAll: true
+    });
+    const docsBudget = Math.max(
+      3000,
+      Math.min(
+        Number(budgets?.contextDocsMaxChars || 52000),
+        (Math.max(1, compactedHits.length) * (targetChars + 120))
+      )
+    );
+    const totalBudget = Math.max(
+      4000,
+      Math.min(
+        Number(budgets?.contextMaxCharsTotal || 64000),
+        docsBudget + 2500
+      )
+    );
+    const fallbackPackage = buildContextPackage({
+      docHits: compactedHits,
+      budgets: {
+        contextMaxCharsTotal: totalBudget,
+        contextDocsMaxChars: docsBudget
+      },
+      ragConfig: {
+        ...(ragConfig || {}),
+        finalContextChunkCount: compactedHits.length,
+        sourceDiversityCap: compactedHits.length,
+        reversePacking: false,
+        contextCompactionEnabled: false
+      },
+      trace: {
+        requested_top_k: Number(ragTrace?.requested_top_k || compactedHits.length),
+        retrieved_count: Number(ragTrace?.retrieved_count || compactedHits.length),
+        search_candidate_limit: Number(ragTrace?.search_candidate_limit || 0),
+        search_candidate_counts: ragTrace?.search_candidate_counts || {}
+      }
+    });
+    const retryBody = {
+      ...upstreamBody,
+      stream: false,
+      messages: injectAfterFirstSystem(originalMessages, fallbackPackage.message)
+    };
+    const estimatedInputTokens = estimateMessagesTokens(retryBody.messages);
+    const candidate = {
+      sourceHits,
+      compactedHits,
+      fallbackPackage,
+      retryBody,
+      targetChars,
+      docLimit,
+      estimatedInputTokens
+    };
+    if (estimatedInputTokens < bestEstimatedInputTokens) {
+      bestEstimatedInputTokens = estimatedInputTokens;
+      bestCandidate = candidate;
     }
-  });
-  const retryBody = {
-    ...upstreamBody,
-    stream: false,
-    messages: injectAfterFirstSystem(originalMessages, fallbackPackage.message)
+    if (!availableContextTokens || estimatedInputTokens < availableContextTokens) {
+      bestCandidate = candidate;
+      break;
+    }
+    if (targetChars > 600) {
+      targetChars = Math.max(600, Math.floor(targetChars * 0.68));
+    } else if (docLimit > 1) {
+      docLimit = Math.max(1, Math.floor(docLimit / 2));
+    } else {
+      break;
+    }
+  }
+
+  const selectedCandidate = bestCandidate || {
+    sourceHits: [],
+    compactedHits: [],
+    fallbackPackage: buildContextPackage({
+      docHits: [],
+      budgets,
+      ragConfig,
+      trace: {}
+    }),
+    retryBody: { ...upstreamBody, stream: false, messages: originalMessages },
+    targetChars,
+    docLimit,
+    estimatedInputTokens: estimateMessagesTokens(originalMessages)
   };
   const completed = await completeNonStreamWithContinuation({
     baseUrl,
     token,
-    upstreamBody: retryBody,
+    upstreamBody: selectedCandidate.retryBody,
     modelProfile,
     signal,
     onAttempt,
@@ -1589,13 +1718,17 @@ async function completeCompactRagErrorFallback({
   return {
     ...completed,
     fallbackTrace: {
-      ...fallbackPackage.trace,
+      ...selectedCandidate.fallbackPackage.trace,
       compaction_attempted: true,
       compaction_strategy: 'upstream_error_compact_retry',
       balanced_compaction: true,
-      compaction_target_chars: targetChars,
-      compaction_candidate_count: sourceHits.length,
-      compaction_compacted_hit_count: compactedHits.filter((hit) => hit?.context_compacted === true).length
+      compaction_target_chars: selectedCandidate.targetChars,
+      compaction_candidate_count: rows.length,
+      compaction_compacted_hit_count: selectedCandidate.compactedHits.filter((hit) => hit?.context_compacted === true).length,
+      compaction_doc_limit: selectedCandidate.docLimit,
+      compaction_requested_tokens: requestedTokens,
+      compaction_available_context_tokens: availableContextTokens,
+      compaction_estimated_input_tokens: selectedCandidate.estimatedInputTokens
     }
   };
 }
@@ -2699,15 +2832,8 @@ function startProviderServer(options) {
                 ragTrace
               })
             ) {
-              const useLongContextFallback = shouldUseLongContextSynthesisFallback({
-                docHits,
-                ragTrace,
-                ragConfig: live.ragConfig,
-                metadata: body?.metadata
-              });
-              const strategy = useLongContextFallback
-                ? 'long_context_synthesis_on_upstream_error'
-                : 'compact_retry_on_upstream_error';
+              const strategy = 'compact_retry_on_upstream_error';
+              const contextCapacity = contextCapacityFromCompleted(completed);
               onLog(`req_id=${reqId} rag_upstream_error_fallback_start status=${completed.status} strategy=${strategy}`);
               ragTrace = annotateRagErrorFallback(ragTrace, {
                 reason: `upstream_${completed.status || 'error'}`,
@@ -2715,39 +2841,24 @@ function startProviderServer(options) {
                 strategy,
                 success: false
               });
-              const fallbackCompleted = useLongContextFallback
-                ? await completeLongContextRagSynthesis({
-                    baseUrl: live.upstreamBaseUrl,
-                    token: live.upstreamToken,
-                    body,
-                    docHits,
-                    ragConfig: live.ragConfig,
-                    budgets: live.ragBudgets,
-                    modelProfile,
-                    signal: controller.signal,
-                    userText,
-                    onAttempt,
-                    onContinue,
-                    onLog: (line) => onLog(`req_id=${reqId} fallback_${line}`),
-                    continuationSpec
-                  })
-                : await completeCompactRagErrorFallback({
-                    baseUrl: live.upstreamBaseUrl,
-                    token: live.upstreamToken,
-                    upstreamBody,
-                    originalMessages: body.messages,
-                    docHits,
-                    ragTrace,
-                    ragConfig: live.ragConfig,
-                    budgets: live.ragBudgets,
-                    metadata: body?.metadata,
-                    modelProfile,
-                    signal: controller.signal,
-                    userText,
-                    onAttempt,
-                    onContinue,
-                    continuationSpec
-                  });
+              const fallbackCompleted = await completeCompactRagErrorFallback({
+                baseUrl: live.upstreamBaseUrl,
+                token: live.upstreamToken,
+                upstreamBody,
+                originalMessages: body.messages,
+                docHits,
+                ragTrace,
+                ragConfig: live.ragConfig,
+                budgets: live.ragBudgets,
+                metadata: body?.metadata,
+                modelProfile,
+                signal: controller.signal,
+                userText,
+                onAttempt,
+                onContinue,
+                continuationSpec,
+                contextCapacity
+              });
               ragTrace = annotateRagErrorFallback(ragTrace, {
                 reason: `upstream_${completed.status || 'error'}`,
                 status: completed.status,
@@ -2767,12 +2878,11 @@ function startProviderServer(options) {
                 const assistant = extractAssistantTextFromCompletionPayload(fallbackCompleted.payload);
                 appendCompletedHistoryTurn(assistant, {
                   streamed: false,
-                  source: useLongContextFallback ? 'upstream_long_context_fallback' : 'upstream_compact_fallback',
+                  source: 'upstream_compact_fallback',
                   continuation_count: fallbackCompleted.continuationCount,
                   empty_retry_count: fallbackCompleted.emptyRetryCount,
                   ...reasoningMetadata((fallbackCompleted as any).reasoningText),
-                  rag_trace: ragTrace,
-                  ...(useLongContextFallback ? { long_context_synthesis: (fallbackCompleted as any).longContextSynthesis } : {})
+                  rag_trace: ragTrace
                 });
                 return;
               }

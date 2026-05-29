@@ -123,7 +123,7 @@ function assertKnownRows(rows, expected, label) {
   assert(!mismatched.length, `${label} mismatched rows: ${JSON.stringify(mismatched.slice(0, 5))}`);
 }
 
-async function startFallbackUpstream({ prefix, count, model }) {
+async function startFallbackUpstream({ prefix, count, model, failStatus = 413, failMessage = '' }) {
   const expected = expectedRows(prefix, count);
   const state = {
     calls: [],
@@ -162,10 +162,19 @@ async function startFallbackUpstream({ prefix, count, model }) {
       const isGroup = context.includes('This is evidence group');
       const isCompactRetry = context.includes('pack=compacted');
       const rows = parseRows(context, prefix);
+      if (!state.failedDirectOnce && isCompactRetry) {
+        failJson(res, 'pre-request RAG compaction should not run before an upstream 413', state);
+        return;
+      }
       if (!isGroup && !isCompactRetry && !state.failedDirectOnce) {
         state.failedDirectOnce = true;
-        res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: { message: 'Ollama server error: context pressure', code: 'mock_ollama_502' } }));
+        res.writeHead(failStatus, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          error: {
+            message: failMessage || `mock upstream failure ${failStatus}`,
+            code: failStatus === 413 ? 'context_length_exceeded' : `mock_${failStatus}`
+          }
+        }));
         return;
       }
 
@@ -204,7 +213,7 @@ async function startFallbackUpstream({ prefix, count, model }) {
   };
 }
 
-function createDocs(dataRoot, prefix, count) {
+function createDocs(dataRoot, prefix, count, bodyRepeats = 0) {
   for (const row of expectedRows(prefix, count)) {
     createWikiDoc(dataRoot, {
       layer: 'wiki',
@@ -218,14 +227,27 @@ function createDocs(dataRoot, prefix, count) {
         'rag upstream error fallback marker',
         `- Fallback Site ID: ${row.siteId}`,
         `- Fallback Sequence: ${row.sequence}`,
-        `- Fallback Value: ${row.value}`
+        `- Fallback Value: ${row.value}`,
+        ...Array.from({ length: bodyRepeats }, (_, index) =>
+          `- Fallback Padding ${index}: ${row.siteId} keeps enough text to exceed tight pre-request budgets.`
+        )
       ].join('\n'),
       tags: ['rag-error-fallback', row.siteId]
     });
   }
 }
 
-function startProvider({ upstream, dataRoot, count, model }) {
+function startProvider({
+  upstream,
+  dataRoot,
+  count,
+  model,
+  contextMaxCharsTotal = 120000,
+  contextDocsMaxChars = 100000,
+  contextCompactionEnabled = false,
+  modelContextWindow = 128000,
+  modelMaxOutputTokens = 8192
+}) {
   const providerKey = `rag-error-fallback-key-${model}`;
   const logs = [];
   const provider = startProviderServer({
@@ -244,17 +266,22 @@ function startProvider({ upstream, dataRoot, count, model }) {
         },
         upstream: {
           baseUrl: upstream.baseUrl,
-          model
+          model,
+          modelMeta: {
+            id: model,
+            contextWindow: modelContextWindow,
+            maxOutputTokens: modelMaxOutputTokens
+          }
         },
         rag: {
           enabledDefault: true,
           docTopKDefault: count,
-          contextMaxCharsTotal: 120000,
-          contextDocsMaxChars: 100000,
+          contextMaxCharsTotal,
+          contextDocsMaxChars,
           finalContextChunkCount: count,
           sourceDiversityCap: count,
           reversePacking: false,
-          contextCompactionEnabled: false,
+          contextCompactionEnabled,
           longContextSynthesisMinDocs: 24,
           longContextSynthesisGroupSize: 10
         },
@@ -270,14 +297,39 @@ function decodeRagTrace(headerValue) {
   return JSON.parse(Buffer.from(String(headerValue), 'base64').toString('utf8'));
 }
 
-async function runCase({ prefix, count, expectedStrategy }) {
+async function runCase({
+  prefix,
+  count,
+  failStatus,
+  failMessage,
+  expectedStatus,
+  expectedFallbackAttempted,
+  expectedStrategy = '',
+  expectedAvailableTokens = 0,
+  contextMaxCharsTotal = 120000,
+  contextDocsMaxChars = 100000,
+  contextCompactionEnabled = false,
+  modelContextWindow = 128000,
+  modelMaxOutputTokens = 8192,
+  bodyRepeats = 0
+}) {
   const model = `rag-error-fallback-${prefix.toLowerCase()}-model`;
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), `local-rag-error-fallback-${prefix.toLowerCase()}-`));
   initWiki(dataRoot);
-  createDocs(dataRoot, prefix, count);
+  createDocs(dataRoot, prefix, count, bodyRepeats);
 
-  const upstream = await startFallbackUpstream({ prefix, count, model });
-  const { provider, providerKey, logs } = startProvider({ upstream, dataRoot, count, model });
+  const upstream = await startFallbackUpstream({ prefix, count, model, failStatus, failMessage });
+  const { provider, providerKey, logs } = startProvider({
+    upstream,
+    dataRoot,
+    count,
+    model,
+    contextMaxCharsTotal,
+    contextDocsMaxChars,
+    contextCompactionEnabled,
+    modelContextWindow,
+    modelMaxOutputTokens
+  });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
@@ -305,7 +357,7 @@ async function runCase({ prefix, count, expectedStrategy }) {
     });
     const payload = await resp.json();
     assert(
-      resp.status === 200,
+      resp.status === expectedStatus,
       [
         `provider status ${resp.status}: ${JSON.stringify(payload).slice(0, 256)}`,
         `upstream_failures=${upstream.state.failures.join(' | ')}`,
@@ -314,20 +366,46 @@ async function runCase({ prefix, count, expectedStrategy }) {
     );
     assert(!upstream.state.failures.length, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
 
-    const answer = String(payload?.choices?.[0]?.message?.content || '');
-    const expected = expectedRows(prefix, count);
-    assertExpectedRows(parseAnswerRows(answer, prefix), expected, 'final answer');
-
-    const ragTrace = decodeRagTrace(resp.headers.get('x-rag-trace'));
-    assert(ragTrace.rag_error_fallback_attempted === true, 'RAG error fallback should be attempted');
-    assert(ragTrace.rag_error_fallback_success === true, 'RAG error fallback should succeed');
-    assert(ragTrace.rag_error_fallback_status === 502, `fallback status mismatch: ${ragTrace.rag_error_fallback_status}`);
-    assert(
-      ragTrace.rag_error_fallback_strategy === expectedStrategy,
-      `fallback strategy mismatch: ${ragTrace.rag_error_fallback_strategy}`
-    );
+    const ragTraceHeader = resp.headers.get('x-rag-trace');
+    const ragTrace = ragTraceHeader ? decodeRagTrace(ragTraceHeader) : {};
+    if (expectedFallbackAttempted) {
+      const answer = String(payload?.choices?.[0]?.message?.content || '');
+      const expected = expectedRows(prefix, count);
+      assertExpectedRows(parseAnswerRows(answer, prefix), expected, 'final answer');
+      assert(ragTrace.rag_error_fallback_attempted === true, 'RAG error fallback should be attempted');
+      assert(ragTrace.rag_error_fallback_success === true, 'RAG error fallback should succeed');
+      assert(
+        ragTrace.rag_error_fallback_status === failStatus,
+        `fallback status mismatch: ${ragTrace.rag_error_fallback_status}`
+      );
+      assert(
+        ragTrace.rag_error_fallback_strategy === expectedStrategy,
+        `fallback strategy mismatch: ${ragTrace.rag_error_fallback_strategy}`
+      );
+      if (expectedAvailableTokens > 0) {
+        assert(
+          ragTrace.compaction_available_context_tokens === expectedAvailableTokens,
+          `fallback should parse available context tokens: ${ragTrace.compaction_available_context_tokens}`
+        );
+        assert(
+          Number(ragTrace.compaction_estimated_input_tokens || 0) > 0,
+          'fallback should report estimated retry input tokens'
+        );
+        assert(
+          Number(ragTrace.compaction_estimated_input_tokens || 0) < expectedAvailableTokens,
+          `fallback retry should fit below available context tokens: ${ragTrace.compaction_estimated_input_tokens} >= ${expectedAvailableTokens}`
+        );
+      }
+    } else {
+      assert(
+        ragTrace.rag_error_fallback_attempted !== true,
+        'RAG error fallback should not run without HTTP 413 context-capacity failure'
+      );
+      assert(upstream.state.calls.length === 1, `upstream should not receive a fallback retry, got ${upstream.state.calls.length}`);
+    }
 
     return {
+      status: resp.status,
       calls: upstream.state.calls.length,
       groupCalls: upstream.state.groupCalls,
       finalCalls: upstream.state.finalCalls,
@@ -342,22 +420,47 @@ async function runCase({ prefix, count, expectedStrategy }) {
 }
 
 async function main() {
-  const longContext = await runCase({
-    prefix: 'FB',
-    count: 12,
-    expectedStrategy: 'long_context_synthesis_on_upstream_error'
-  });
-  assert(longContext.groupCalls === 2, `expected two long-context group calls, got ${longContext.groupCalls}`);
-  assert(longContext.finalCalls === 1, `expected one final synthesis call, got ${longContext.finalCalls}`);
-
-  const compact = await runCase({
-    prefix: 'CP',
+  const noFallbackOn502 = await runCase({
+    prefix: 'NF',
     count: 3,
-    expectedStrategy: 'compact_retry_on_upstream_error'
+    failStatus: 502,
+    failMessage: 'Ollama server error: context pressure',
+    expectedStatus: 502,
+    expectedFallbackAttempted: false
   });
-  assert(compact.compactRetryCalls === 1, `expected one compact retry call, got ${compact.compactRetryCalls}`);
+  assert(noFallbackOn502.compactRetryCalls === 0, `502 should not compact retry, got ${noFallbackOn502.compactRetryCalls}`);
 
-  console.log(JSON.stringify({ ok: true, longContext, compact }));
+  const compactOn400 = await runCase({
+    prefix: 'NC',
+    count: 3,
+    failStatus: 400,
+    failMessage: 'request (61018 tokens) exceeds the available context size (8192 tokens), try increasing it',
+    expectedStatus: 200,
+    expectedFallbackAttempted: true,
+    expectedStrategy: 'compact_retry_on_upstream_error',
+    expectedAvailableTokens: 8192
+  });
+  assert(compactOn400.compactRetryCalls === 1, `expected one compact retry on 400, got ${compactOn400.compactRetryCalls}`);
+
+  const compactOn413 = await runCase({
+    prefix: 'CP',
+    count: 1,
+    failStatus: 413,
+    failMessage: 'request (61018 tokens) exceeds the available context size (8192 tokens), try increasing it',
+    expectedStatus: 200,
+    expectedFallbackAttempted: true,
+    expectedStrategy: 'compact_retry_on_upstream_error',
+    expectedAvailableTokens: 8192,
+    contextMaxCharsTotal: 4000,
+    contextDocsMaxChars: 3000,
+    contextCompactionEnabled: true,
+    modelContextWindow: 4096,
+    modelMaxOutputTokens: 1024,
+    bodyRepeats: 80
+  });
+  assert(compactOn413.compactRetryCalls === 1, `expected one compact retry call, got ${compactOn413.compactRetryCalls}`);
+
+  console.log(JSON.stringify({ ok: true, noFallbackOn502, compactOn400, compactOn413 }));
 }
 
 main().catch((err) => {

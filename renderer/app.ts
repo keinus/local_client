@@ -1584,16 +1584,47 @@ function buildChatAttempts(currentText, attachments = []) {
 
 function isPayloadTooLargeResponse(output) {
   const status = Number(output?.status || 0);
-  if (status === 413) return true;
+  if (![400, 413].includes(status)) return false;
   const code = String(output?.body?.error?.code || '').trim().toLowerCase();
   const message = String(output?.body?.error?.message || '').trim().toLowerCase();
+  const contextTooLarge =
+    message.includes('available context size') ||
+    message.includes('context length') ||
+    message.includes('context window') ||
+    message.includes('context size') ||
+    message.includes('too many tokens') ||
+    message.includes('token limit') ||
+    message.includes('prompt is too long') ||
+    (message.includes('request') && message.includes('tokens') && message.includes('exceeds'));
   return (
     code === 'request_too_large' ||
     code.includes('too_large') ||
+    code.includes('context') ||
+    code.includes('token') ||
+    contextTooLarge ||
     message.includes('request entity too large') ||
     message.includes('payload too large') ||
     (message.includes('payload') && message.includes('large'))
   );
+}
+
+function parseContextCapacityError(output) {
+  const status = Number(output?.status || 0);
+  if (![400, 413].includes(status)) return null;
+  const message = String(output?.body?.error?.message || output?.body?.message || '').trim();
+  if (!message) return null;
+  const requestedMatch = message.match(/request\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i);
+  const availableMatch =
+    message.match(/available\s+context\s+size\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i) ||
+    message.match(/(?:context\s+(?:size|window|length)|token\s+limit)[^0-9]{0,40}([0-9][0-9,]*)\s*tokens?/i);
+  const requestedTokens = requestedMatch ? Number(requestedMatch[1].replace(/,/g, '')) : 0;
+  const availableTokens = availableMatch ? Number(availableMatch[1].replace(/,/g, '')) : 0;
+  return {
+    status,
+    message,
+    requested_tokens: Number.isFinite(requestedTokens) ? requestedTokens : 0,
+    available_context_tokens: Number.isFinite(availableTokens) ? availableTokens : 0
+  };
 }
 
 function nextPaintFrame() {
@@ -2666,12 +2697,17 @@ function renderAdminUi() {
     step: 1000,
     fallback: 64000
   });
-  const docChars = syncAdminRangePair('adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange', {
+  let docChars = syncAdminRangePair('adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange', {
     min: 2000,
     max: MAX_CONTEXT_BUDGET_CHARS,
     step: 1000,
     fallback: 52000
   });
+  if (Number.isFinite(totalChars) && Number.isFinite(docChars) && docChars > totalChars) {
+    docChars = totalChars;
+    setValue('adminContextDocsMaxChars', docChars);
+    setValue('adminContextDocsMaxCharsRange', docChars);
+  }
 
   setInfo('adminDocTopKDefaultHint', `Wiki 후보 ${formatNumber(docTopK || 0)}개`);
   setInfo('adminContextMaxCharsTotalHint', `총 ${formatCharsCompact(totalChars)}`);
@@ -4220,7 +4256,8 @@ function slugifyClient(text, fallback = 'source') {
 }
 
 function wikiDirectCreateDraftFromSource(raw) {
-  const title = wikiSourceDisplayTitle(raw) || String(raw?.title || 'Source Wiki').trim() || 'Source Wiki';
+  const explicitTitle = String(raw?.title || '').trim();
+  const title = explicitTitle || wikiSourceDisplayTitle(raw) || 'Source Wiki';
   const slug = slugifyClient(title || raw?.path || 'source');
   const rawPath = String(raw?.path || '').trim();
   const body = String(raw?.body_markdown || raw?.bodyMarkdown || '').trim();
@@ -4300,7 +4337,7 @@ function wikiPageDisplayTitle(row) {
 
 function wikiSourceDisplayTitle(row) {
   const title = String(row?.title || '').trim();
-  if (title && !wikiRawTitleLooksLikeFileName(row)) return title;
+  if (title) return title;
   const headingMatch = String(row?.body_markdown || '').match(/^#{1,3}\s+(.+)$/m);
   const headingTitle = headingMatch ? headingMatch[1].trim() : '';
   const summaryTitle = String(row?.summary || '').trim();
@@ -5982,6 +6019,9 @@ function readConfigForm() {
   cfg.rag.docTopKDefault = ensurePositiveInt(document.getElementById('adminDocTopKDefault').value, 'Wiki Top-K', 20);
   cfg.rag.contextMaxCharsTotal = ensurePositiveInt(document.getElementById('adminContextMaxCharsTotal').value, '총 컨텍스트 예산', 64000);
   cfg.rag.contextDocsMaxChars = ensurePositiveInt(document.getElementById('adminContextDocsMaxChars').value, '문서 컨텍스트 예산', 52000);
+  if (cfg.rag.contextDocsMaxChars > cfg.rag.contextMaxCharsTotal) {
+    cfg.rag.contextDocsMaxChars = cfg.rag.contextMaxCharsTotal;
+  }
   cfg.rag.finalContextChunkCount = ensurePositiveInt(document.getElementById('adminFinalContextChunkCount').value, 'Final Context Chunk Count', 20);
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.rag.sourceDiversityCap = ensurePositiveInt(document.getElementById('adminSourceDiversityCap').value, 'Source Diversity Cap', 2);
@@ -6078,6 +6118,8 @@ async function prepareRagPayloadForSend(payload) {
 async function submitChatWithCompactionFallback(text, streamRequestId, clientRequestId, attachments = []) {
   const attempts = buildChatAttempts(text, attachments);
   let lastOutput = null;
+  let contextCapacityError = null;
+  let ragContextErrorRetryAdded = false;
 
   for (let index = 0; index < attempts.length; index += 1) {
     const attempt = attempts[index];
@@ -6087,6 +6129,13 @@ async function submitChatWithCompactionFallback(text, streamRequestId, clientReq
     }
 
     const payload = buildPayload(attempt.messages, clientRequestId, attachments);
+    if (contextCapacityError && payload.metadata?.rag?.enabled) {
+      payload.metadata.rag = {
+        ...(payload.metadata.rag || {}),
+        compact_on_context_error: true,
+        context_error: contextCapacityError
+      };
+    }
     if (streamRequestId) payload.streamRequestId = streamRequestId;
 
     const preparedPayload = await prepareRagPayloadForSend(payload);
@@ -6097,7 +6146,25 @@ async function submitChatWithCompactionFallback(text, streamRequestId, clientReq
     }
     const output = await window.appApi.testChat(preparedPayload);
     lastOutput = output;
-    if (!isPayloadTooLargeResponse(output) || index === attempts.length - 1) {
+    if (!isPayloadTooLargeResponse(output)) {
+      return output;
+    }
+    contextCapacityError = parseContextCapacityError(output);
+    if (
+      index === attempts.length - 1 &&
+      !ragContextErrorRetryAdded &&
+      contextCapacityError?.available_context_tokens &&
+      payload.metadata?.rag?.enabled
+    ) {
+      ragContextErrorRetryAdded = true;
+      attempts.push({
+        key: 'compact-rag',
+        notice: 'context token 한도 초과로 Wiki RAG 문서를 압축해 다시 요청합니다.',
+        messages: attempt.messages
+      });
+      continue;
+    }
+    if (index === attempts.length - 1) {
       return output;
     }
   }

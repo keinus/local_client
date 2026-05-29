@@ -342,6 +342,20 @@ function registerIpc({
     return Math.max(1, Math.min(MAX_RAG_DOC_TOP_K, Math.floor(value)));
   }
 
+  function normalizeRagContextError(ragInput) {
+    const row = asObject(asObject(ragInput).context_error || asObject(ragInput).contextError);
+    const status = Number(row.status || 0);
+    const requestedTokens = Number(row.requested_tokens ?? row.requestedTokens ?? 0);
+    const availableTokens = Number(row.available_context_tokens ?? row.availableContextTokens ?? 0);
+    if (![400, 413].includes(status) || !Number.isFinite(availableTokens) || availableTokens <= 0) return null;
+    return {
+      status,
+      requestedTokens: Number.isFinite(requestedTokens) && requestedTokens > 0 ? Math.floor(requestedTokens) : 0,
+      availableContextTokens: Math.floor(availableTokens),
+      message: String(row.message || '').slice(0, 500)
+    };
+  }
+
   const config: any = new Proxy(
     {},
     {
@@ -672,6 +686,7 @@ function registerIpc({
           ragConfig: appliedConfig?.rag || {},
           wikiConfig: appliedConfig?.wiki || {},
           upstreamConfig,
+          contextError: normalizeRagContextError(ragInput),
           modelProfile: resolveOpenAiModelProfile(
             body.model || upstreamConfig.model,
             upstreamConfig.modelMeta,

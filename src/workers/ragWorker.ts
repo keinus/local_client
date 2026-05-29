@@ -54,37 +54,6 @@ function wikiDocToDocHit(row, index) {
   };
 }
 
-function estimateCompactedHitOverhead(hit, index) {
-  const ref = `[D${index + 1}] `;
-  const meta = [
-    `source=${hit.source_uri || ''}`,
-    `title=${hit.title || '-'}`,
-    hit.section_path ? `section=${hit.section_path}` : '',
-    hit.matched_child_id ? `child=${hit.matched_child_id}` : '',
-    hit.start_line && hit.end_line ? `lines=${hit.start_line}-${hit.end_line}` : '',
-    'pack=compacted',
-    hit.retrieval_rationale ? `why=${hit.retrieval_rationale}` : ''
-  ].filter(Boolean).join(' ');
-  return ref.length + meta.length + 8;
-}
-
-function estimateBalancedCompactionTarget(hits, budgets, compactionSettings) {
-  const rows = Array.isArray(hits) ? hits : [];
-  if (rows.length === 0) return compactionSettings.targetChars;
-  const contextTotal = Math.max(0, Number(budgets.contextMaxCharsTotal || 64000));
-  const contextDocs = Math.max(0, Number(budgets.contextDocsMaxChars || 52000));
-  const introReserve = 96;
-  const usableBudget = Math.max(0, Math.min(contextDocs, contextTotal - introReserve));
-  const overhead = rows.reduce((sum, hit, index) => sum + estimateCompactedHitOverhead(hit, index), 0);
-  const evenTarget = Math.floor(Math.max(0, usableBudget - overhead) / rows.length);
-  return clampInt(
-    evenTarget,
-    compactionSettings.targetChars,
-    600,
-    Math.min(3000, compactionSettings.targetChars)
-  );
-}
-
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const DEFAULT_OUTPUT_RESERVE_TOKENS = 8192;
 const MAX_ADAPTIVE_CONTEXT_CHARS = 1000000;
@@ -139,6 +108,32 @@ function estimateDocTextStats(docHits) {
 function positiveInt(value, fallback = 0) {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+function normalizeContextError(value) {
+  const row = value && typeof value === 'object' ? value : {};
+  const status = Number(row.status || 0);
+  const availableContextTokens = positiveInt(row.availableContextTokens || row.available_context_tokens, 0);
+  if (![400, 413].includes(status) || !availableContextTokens) return null;
+  return {
+    status,
+    requestedTokens: positiveInt(row.requestedTokens || row.requested_tokens, 0),
+    availableContextTokens,
+    message: String(row.message || '').slice(0, 500)
+  };
+}
+
+function modelProfileWithContextLimit(modelProfile, contextTokens) {
+  const context = positiveInt(contextTokens, 0);
+  if (!context) return modelProfile;
+  return {
+    ...(modelProfile || {}),
+    limit: {
+      ...((modelProfile && modelProfile.limit) || {}),
+      context
+    },
+    contextWindow: context
+  };
 }
 
 function resolveAdaptiveBudgets({ baseBudgets, messages, docHits, modelProfile, maxOutputTokens }) {
@@ -219,6 +214,117 @@ function finalizeAdaptiveTrace(trace, contextContent, messages) {
   };
 }
 
+function estimateInjectedTokens(messages, contextMessage) {
+  return estimateMessagesTokens(contextMessage ? injectAfterFirstSystem(messages, contextMessage) : messages);
+}
+
+async function buildContextErrorCompactedPackage({
+  selectedHits,
+  effectiveBudgets,
+  ragConfig,
+  traceBase,
+  messages,
+  queryForRetrieval,
+  contextError
+}) {
+  const rows = Array.isArray(selectedHits) ? selectedHits : [];
+  const availableTokens = positiveInt(contextError?.availableContextTokens, 0);
+  if (!rows.length || !availableTokens) return null;
+
+  const compactionSettings = normalizeCompactionSettings({
+    ...(ragConfig || {}),
+    contextCompactionEnabled: true,
+    contextCompactionUseLlm: false
+  });
+  const basePromptTokens = estimateMessagesTokens(messages);
+  const docStats = estimateDocTextStats(rows);
+  const maxDocs = Math.min(rows.length, Math.max(1, compactionSettings.maxDocs || rows.length));
+  const availableForRagTokens = Math.max(128, Math.floor((availableTokens - basePromptTokens - 260) * 0.88));
+  const baseTargetChars = Math.floor((availableForRagTokens * docStats.charsPerToken) / Math.max(1, maxDocs)) - 120;
+  let targetChars = clampInt(
+    baseTargetChars,
+    Math.min(compactionSettings.targetChars, 1400),
+    600,
+    Math.min(4000, compactionSettings.targetChars)
+  );
+  let docLimit = maxDocs;
+  let bestPackage = null;
+  let bestTokens = Number.MAX_SAFE_INTEGER;
+  let compactedHits = [];
+
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const sourceHits = rows.slice(0, docLimit);
+    compactedHits = await compactHitsForContext(sourceHits, {
+      query: queryForRetrieval,
+      ragConfig: {
+        ...(ragConfig || {}),
+        contextCompactionEnabled: true,
+        contextCompactionUseLlm: false,
+        contextCompactionTargetChars: targetChars,
+        contextCompactionMaxDocs: docLimit
+      },
+      targetChars,
+      compactAll: true
+    });
+    const docsBudget = Math.max(800, Math.min(
+      Number(effectiveBudgets.contextDocsMaxChars || 52000),
+      compactedHits.length * (targetChars + 160)
+    ));
+    const totalBudget = Math.max(1200, Math.min(
+      Number(effectiveBudgets.contextMaxCharsTotal || 64000),
+      docsBudget + 1800
+    ));
+    const candidatePackage = buildContextPackage({
+      docHits: compactedHits,
+      budgets: {
+        contextMaxCharsTotal: totalBudget,
+        contextDocsMaxChars: docsBudget
+      },
+      ragConfig: {
+        ...(ragConfig || {}),
+        finalContextChunkCount: compactedHits.length,
+        sourceDiversityCap: compactedHits.length,
+        reversePacking: false,
+        contextCompactionEnabled: false
+      },
+      trace: traceBase
+    });
+    const estimatedInputTokens = estimateInjectedTokens(messages, candidatePackage.message);
+    if (estimatedInputTokens < bestTokens) {
+      bestPackage = candidatePackage;
+      bestTokens = estimatedInputTokens;
+    }
+    if (estimatedInputTokens < availableTokens) {
+      return {
+        package: candidatePackage,
+        targetChars,
+        candidateCount: rows.length,
+        docLimit,
+        compactedCount: compactedHits.filter((hit) => hit?.context_compacted === true).length,
+        estimatedInputTokens
+      };
+    }
+    if (targetChars > 600) {
+      targetChars = Math.max(600, Math.floor(targetChars * 0.68));
+    } else if (docLimit > 1) {
+      docLimit = Math.max(1, Math.floor(docLimit / 2));
+    } else {
+      break;
+    }
+  }
+
+  return bestPackage
+    ? {
+        package: bestPackage,
+        targetChars,
+        candidateCount: rows.length,
+        docLimit,
+        compactedCount: compactedHits.filter((hit) => hit?.context_compacted === true).length,
+        estimatedInputTokens: bestTokens
+      }
+    : null;
+}
+
 async function buildRagResult(inputPayload) {
   const startedAt = Date.now();
   const payload = inputPayload && typeof inputPayload === 'object' ? inputPayload : {};
@@ -232,9 +338,12 @@ async function buildRagResult(inputPayload) {
     databaseMode: 'memory',
     ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {})
   };
-  const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};
   const modelProfile = payload.modelProfile && typeof payload.modelProfile === 'object' ? payload.modelProfile : {};
   const maxOutputTokens = payload.maxOutputTokens;
+  const contextError = normalizeContextError(payload.contextError);
+  const budgetModelProfile = contextError
+    ? modelProfileWithContextLimit(modelProfile, contextError.availableContextTokens)
+    : modelProfile;
   const normalizedBudgets = {
     contextMaxCharsTotal: Number(budgets.contextMaxCharsTotal || 64000),
     contextDocsMaxChars: Number(budgets.contextDocsMaxChars || 52000)
@@ -287,7 +396,7 @@ async function buildRagResult(inputPayload) {
     baseBudgets: normalizedBudgets,
     messages,
     docHits,
-    modelProfile,
+    modelProfile: budgetModelProfile,
     maxOutputTokens
   });
   timings.adaptive_budget_ms = Date.now() - adaptiveStartedAt;
@@ -306,50 +415,36 @@ async function buildRagResult(inputPayload) {
     trace: traceBase
   });
   timings.context_pack_ms = Date.now() - packStartedAt;
-  const compactionSettings = normalizeCompactionSettings(ragConfig);
-  const shouldCompact =
-    compactionSettings.enabled &&
-    contextPackage.selectedHits.length > 0 &&
-    (Number(contextPackage.trace.omitted_count || 0) > 0 || Number(contextPackage.trace.clipped_count || 0) > 0);
-
-  if (shouldCompact) {
+  timings.compaction_ms = 0;
+  timings.context_repack_ms = 0;
+  if (contextError && contextPackage.selectedHits.length > 0) {
     const compactionStartedAt = Date.now();
-    const balancedTargetChars = estimateBalancedCompactionTarget(
-      contextPackage.selectedHits,
+    const compactedPackage = await buildContextErrorCompactedPackage({
+      selectedHits: contextPackage.selectedHits,
       effectiveBudgets,
-      compactionSettings
-    );
-    const compactedHits = await compactHitsForContext(contextPackage.selectedHits, {
-      query: queryForRetrieval,
       ragConfig,
-      upstreamConfig,
-      targetChars: balancedTargetChars,
-      compactAll: true
+      traceBase,
+      messages,
+      queryForRetrieval,
+      contextError
     });
     timings.compaction_ms = Date.now() - compactionStartedAt;
-    const repackStartedAt = Date.now();
-    const compactedPackage = buildContextPackage({
-      docHits: compactedHits,
-      budgets: effectiveBudgets,
-      ragConfig,
-      trace: traceBase
-    });
-    timings.context_repack_ms = Date.now() - repackStartedAt;
-    const initialIncluded = Number(contextPackage.trace.included_count || 0);
-    const compactedIncluded = Number(compactedPackage.trace.included_count || 0);
-    const compactedCount = Number(compactedPackage.trace.compacted_count || 0);
-    if (compactedCount > 0) {
+    if (compactedPackage?.package) {
       contextPackage = {
-        ...compactedPackage,
+        ...compactedPackage.package,
         trace: {
-          ...compactedPackage.trace,
+          ...compactedPackage.package.trace,
           compaction_attempted: true,
-          compaction_strategy: 'balanced_all',
+          compaction_strategy: 'context_error_retry',
           balanced_compaction: true,
-          compaction_target_chars: balancedTargetChars,
-          compaction_candidate_count: contextPackage.selectedHits.length,
-          compaction_compacted_hit_count: compactedHits.filter((hit) => hit.context_compacted === true).length,
-          compaction_reduced_included_count: compactedIncluded < initialIncluded
+          compaction_error_status: contextError.status,
+          compaction_requested_tokens: contextError.requestedTokens,
+          compaction_available_context_tokens: contextError.availableContextTokens,
+          compaction_estimated_input_tokens: compactedPackage.estimatedInputTokens,
+          compaction_target_chars: compactedPackage.targetChars,
+          compaction_candidate_count: compactedPackage.candidateCount,
+          compaction_doc_limit: compactedPackage.docLimit,
+          compaction_compacted_hit_count: compactedPackage.compactedCount
         }
       };
     } else {
@@ -357,19 +452,12 @@ async function buildRagResult(inputPayload) {
         ...contextPackage,
         trace: {
           ...contextPackage.trace,
-          compaction_attempted: true,
-          compaction_discarded: true,
-          compaction_strategy: 'balanced_all',
-          balanced_compaction: true,
-          compaction_target_chars: balancedTargetChars,
-          compaction_candidate_count: contextPackage.selectedHits.length,
-          compaction_compacted_hit_count: compactedHits.filter((hit) => hit.context_compacted === true).length
+          compaction_attempted: false,
+          compaction_candidate_count: 0
         }
       };
     }
   } else {
-    timings.compaction_ms = 0;
-    timings.context_repack_ms = 0;
     contextPackage = {
       ...contextPackage,
       trace: {
