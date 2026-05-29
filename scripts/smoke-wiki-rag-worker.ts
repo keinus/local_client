@@ -1,30 +1,20 @@
 /* eslint-disable no-console */
-const path = require('node:path');
-const { Worker } = require('node:worker_threads');
 const {
   initWiki,
   createWikiDoc,
   addRawSource
 } = require('../src/wikiStore');
+const { buildRagResult } = require('../src/workers/ragWorker');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
 function runWorker(workerData): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(path.join(__dirname, '..', 'src', 'workers', 'ragWorker.js'), { workerData });
-    worker.on('message', (msg) => {
-      if (msg?.type === 'result') resolve(msg.result || {});
-      if (msg?.type === 'error') reject(new Error(msg.error?.message || 'worker_error'));
-    });
-    worker.on('error', reject);
-    worker.on('exit', (code) => {
-      if (code) reject(new Error(`worker_exit:${code}`));
-    });
-  });
+  return buildRagResult(workerData);
 }
 
 async function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-rag-worker');
-  initWiki(dataRoot);
+  const storeConfig = { wiki: { databaseMode: 'memory' } };
+  initWiki(dataRoot, storeConfig);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -33,7 +23,7 @@ async function main() {
     summary: 'Short retrieval summary.',
     bodyMarkdown: '# Wiki RAG Worker\n\nWorkspace retrieval reads approved Wiki pages.\n\nFull body evidence marker: approved wiki page contents reach the LLM.',
     tags: ['wiki', 'rag']
-  });
+  }, storeConfig);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: 'concept',
@@ -47,14 +37,14 @@ async function main() {
       '- Technique ID: `T1548`'
     ].join('\n'),
     tags: ['mitre', 'attack-pattern']
-  });
+  }, storeConfig);
   addRawSource(dataRoot, {
     title: 'Raw RAG Worker Source',
     path: 'raw/wiki-rag-worker-source.md',
     summary: 'Raw sources should not be default RAG hits.',
     bodyMarkdown: '# Raw RAG Worker Source\n\nThis raw source mentions approved Wiki pages, but it should not enter default chat context.',
     tags: ['wiki', 'rag', 'raw']
-  });
+  }, storeConfig);
 
   const result = await runWorker({
     dataRoot,
@@ -150,7 +140,7 @@ async function main() {
         ].join('\n'))
       ].join('\n\n'),
       tags: ['adaptive-window-marker']
-    });
+    }, storeConfig);
   }
 
   const adaptiveResult = await runWorker({
@@ -180,9 +170,42 @@ async function main() {
   });
   assert(adaptiveResult.ragTrace?.adaptive_context_window === true, 'worker should use model context window budgeting');
   assert(adaptiveResult.ragTrace?.context_window_fit === true, 'adaptive context should fit the model window');
-  assert(adaptiveResult.ragTrace?.included_count === 3, `adaptive budget should include all docs, got ${adaptiveResult.ragTrace?.included_count}`);
+  assert(
+    adaptiveResult.ragTrace?.included_count === 3,
+    `adaptive budget should include all docs, got ${adaptiveResult.ragTrace?.included_count}: ${JSON.stringify(adaptiveResult.ragTrace || {})}`
+  );
   assert(adaptiveResult.ragTrace?.compaction_attempted === false, 'adaptive budget should avoid compaction when the model window can hold the context');
   assert(Number(adaptiveResult.ragTrace?.context_docs_budget || 0) > 3000, 'adaptive docs budget should exceed the legacy configured char budget');
+
+  const topKContextResult = await runWorker({
+    dataRoot,
+    queryForRetrieval: 'adaptive-window-marker',
+    safeDocTopK: 3,
+    messages: [{ role: 'user', content: 'List the adaptive-window-marker documents.' }],
+    budgets: {
+      contextMaxCharsTotal: 4000,
+      contextDocsMaxChars: 3000
+    },
+    ragConfig: {
+      finalContextChunkCount: 1,
+      contextCompactionEnabled: true,
+      reversePacking: false
+    },
+    wikiConfig: {
+      databaseMode: 'memory'
+    },
+    modelProfile: {
+      limit: {
+        context: 128000,
+        output: 8192
+      }
+    },
+    maxOutputTokens: 8192
+  });
+  assert(
+    topKContextResult.ragTrace?.included_count === 3,
+    `top-k should control final context count, got ${topKContextResult.ragTrace?.included_count}`
+  );
 
   console.log(JSON.stringify({ ok: true, docHits: result.docHits.length, timings: result.ragTrace.timings }));
   process.exit(0);

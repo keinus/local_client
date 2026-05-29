@@ -4,7 +4,6 @@ const { resolveTransformersModelRoot } = require('./paths');
 
 const DEFAULT_RERANK_MODEL = 'woxpas-ai/bge-reranker-v2-m3-onnx';
 const DEFAULT_RERANK_CONFIG = Object.freeze({
-  rerankEnabled: false,
   rerankProvider: 'local_transformers',
   rerankModel: DEFAULT_RERANK_MODEL,
   rerankCandidateLimit: 24,
@@ -28,8 +27,8 @@ function asObject(value): any {
 function normalizeWikiRerankConfig(config: any = {}) {
   const wiki = asObject(config.wiki || config);
   const cfg = { ...DEFAULT_RERANK_CONFIG, ...wiki };
-  const provider = String(cfg.rerankProvider || 'local_transformers').trim().toLowerCase().replace(/-/g, '_');
-  const enabled = cfg.rerankEnabled === true && provider !== 'disabled';
+  const rawProvider = String(cfg.rerankProvider || 'local_transformers').trim().toLowerCase().replace(/-/g, '_');
+  const provider = rawProvider === 'disabled' ? 'local_transformers' : rawProvider;
   const candidateLimit = Math.max(1, Math.min(100, Number(cfg.rerankCandidateLimit || DEFAULT_RERANK_CONFIG.rerankCandidateLimit)));
   const batchSize = Math.max(1, Math.min(32, Number(cfg.rerankBatchSize || DEFAULT_RERANK_CONFIG.rerankBatchSize)));
   const maxLength = Math.max(64, Math.min(2048, Number(cfg.rerankMaxLength || DEFAULT_RERANK_CONFIG.rerankMaxLength)));
@@ -40,7 +39,7 @@ function normalizeWikiRerankConfig(config: any = {}) {
     : DEFAULT_RERANK_CONFIG.rerankScoreWeight;
 
   return {
-    enabled,
+    enabled: true,
     provider,
     model: String(cfg.rerankModel || DEFAULT_RERANK_MODEL).trim() || DEFAULT_RERANK_MODEL,
     candidateLimit,
@@ -55,6 +54,10 @@ function normalizeWikiRerankConfig(config: any = {}) {
 
 function isWikiRerankEnabled(config: any = {}) {
   return normalizeWikiRerankConfig(config).enabled;
+}
+
+function isNestedRagWorkerContext() {
+  return !isMainThread && workerData?.role !== 'wiki-reranker';
 }
 
 function cacheKey(dataRoot, cfg) {
@@ -178,7 +181,7 @@ async function rerankWikiDocsInProcess(dataRoot, query, docs, config: any = {}) 
   const cfg = normalizeWikiRerankConfig(config);
   const startedAt = Date.now();
   const rows = (Array.isArray(docs) ? docs : []).filter((doc) => doc?.id);
-  if (!cfg.enabled || !String(query || '').trim() || rows.length <= 1) {
+  if (!String(query || '').trim() || rows.length <= 1) {
     return {
       hits: rows,
       debug: {
@@ -366,10 +369,13 @@ function runWorkerJob(dataRoot, query, docs, config, cfg) {
 async function rerankWikiDocs(dataRoot, query, docs, config: any = {}) {
   const cfg = normalizeWikiRerankConfig(config);
   const rows = (Array.isArray(docs) ? docs : []).filter((doc) => doc?.id);
-  if (!cfg.enabled || !String(query || '').trim() || rows.length <= 1) {
+  if (!String(query || '').trim() || rows.length <= 1) {
     return rerankWikiDocsInProcess(dataRoot, query, docs, config);
   }
-  if (!isMainThread || !Worker) {
+  if (isNestedRagWorkerContext()) {
+    throw new Error('wiki_rerank_nested_worker_unsupported');
+  }
+  if (isMainThread || !Worker) {
     return withTimeout(rerankWikiDocsInProcess(dataRoot, query, docs, config), cfg.timeoutMs);
   }
   return runWorkerJob(dataRoot, query, docs, config, cfg);

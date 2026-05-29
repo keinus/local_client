@@ -75,8 +75,7 @@ async function run() {
     },
     ragConfig: {
       reversePacking: true,
-      finalContextChunkCount: 12,
-      sourceDiversityCap: 2
+      finalContextChunkCount: 12
     }
   });
   assert(scoreBudgeted.message.content.includes('source=high.txt'), 'highest score hit should survive budget pressure');
@@ -97,6 +96,24 @@ async function run() {
   });
   assert(compacted.trace.compacted_count === 1, 'trace should count compacted context hits');
   assert(compacted.message.content.includes('pack=compacted'), 'rendered context should mark compacted hit');
+
+  const sameSourceHits = buildContextPackage({
+    docHits: [
+      { source_uri: 'same.txt', title: 'One', text: 'first from same source', score: 1, source_diversity_group: 'same-source' },
+      { source_uri: 'same.txt', title: 'Two', text: 'second from same source', score: 0.99, source_diversity_group: 'same-source' },
+      { source_uri: 'same.txt', title: 'Three', text: 'third from same source', score: 0.98, source_diversity_group: 'same-source' }
+    ],
+    budgets,
+    ragConfig: {
+      reversePacking: false,
+      finalContextChunkCount: 3,
+      sourceDiversityCap: 1
+    }
+  });
+  assert(sameSourceHits.trace.included_count === 3, 'source diversity cap should no longer remove same-source hits');
+  assert(sameSourceHits.message.content.includes('title=One'), 'first same-source hit should be included');
+  assert(sameSourceHits.message.content.includes('title=Two'), 'second same-source hit should be included');
+  assert(sameSourceHits.message.content.includes('title=Three'), 'third same-source hit should be included');
 
   const balancedHits = await compactHitsForContext([
     { source_uri: 'balanced-high.txt', title: 'Balanced High', text: `high ${'A'.repeat(1200)}`, score: 1 },
@@ -121,8 +138,7 @@ async function run() {
     },
     ragConfig: {
       reversePacking: true,
-      finalContextChunkCount: 12,
-      sourceDiversityCap: 2
+      finalContextChunkCount: 12
     }
   });
   assert(balancedBudgeted.message.content.includes('source=balanced-high.txt'), 'balanced compact should keep highest score hit first');

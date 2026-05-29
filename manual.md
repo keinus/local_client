@@ -328,9 +328,7 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 | `enabledDefault` | `true` | Provider request metadata가 없을 때 RAG 기본 on/off |
 | `contextMaxCharsTotal` | `64000` | 전체 context 문자 budget |
 | `contextDocsMaxChars` | `52000` | 문서 context 문자 budget |
-| `docTopKDefault` | `20` | 기본 Wiki Top-K |
-| `finalContextChunkCount` | `20` | 최종 context chunk 수 |
-| `sourceDiversityCap` | `2` | 같은 source group에서 가져올 최대 chunk |
+| `docTopKDefault` | `20` | 기본 Wiki Top-K이자 최종 context chunk 수 |
 | `reversePacking` | `true` | 최종 rendering 순서 |
 
 ### Context compaction
@@ -388,13 +386,12 @@ Vector relevance는 cosine distance를 `1 / (1 + distance)`로 변환합니다. 
 
 ### Local rerank
 
-Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-encoder로 다시 정렬합니다.
+Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-encoder로 다시 정렬합니다. 항상 적용되며 별도 on/off 설정은 없습니다.
 
 기본값:
 
 | 설정 | 기본값 |
 | --- | --- |
-| enabled | `false` |
 | provider | `local_transformers` |
 | model | `woxpas-ai/bge-reranker-v2-m3-onnx` |
 | candidate limit | `24` |
@@ -520,8 +517,7 @@ Timeout이 발생하면 해당 worker를 종료하고 기존 search score 정렬
 검색 후보는 `contextAssembler`에서 처리됩니다.
 
 - score와 relative threshold로 후보 필터링
-- source diversity cap 적용
-- final context chunk count 적용
+- 요청 Top-K를 최종 context chunk count로 적용
 - context budget 안에서 body clipping
 - reverse packing 적용
 - `[D#]` citation ID 부여
@@ -793,7 +789,6 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 - `contextMaxCharsTotal`
 - `contextDocsMaxChars`
 - `Wiki Top-K`
-- `finalContextChunkCount`
 - `contextCompactionEnabled`
 
 ### 검색 결과가 적습니다

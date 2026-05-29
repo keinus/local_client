@@ -38,7 +38,6 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   defaultQueryOutputFormat: 'markdown',
   vectorSyncMode: 'after_commit',
   vectorSyncBatchSize: 64,
-  rerankEnabled: false,
   rerankProvider: 'local_transformers',
   rerankModel: DEFAULT_RERANK_MODEL,
   rerankCandidateLimit: 24,
@@ -3470,7 +3469,7 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
     .sort((a, b) => b.search_score - a.search_score || String(a.path || '').localeCompare(String(b.path || '')));
 
   let hits = rankedCandidates;
-  if (query && input.rerank !== false && isWikiRerankEnabled(cfg) && rankedCandidates.length > 1) {
+  if (query && isWikiRerankEnabled(cfg) && rankedCandidates.length > 1) {
     const rerankStartedAt = Date.now();
     try {
       const rerankCandidateLimit = Math.max(

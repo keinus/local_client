@@ -279,7 +279,6 @@ function startProvider({
           contextMaxCharsTotal,
           contextDocsMaxChars,
           finalContextChunkCount: count,
-          sourceDiversityCap: count,
           reversePacking: false,
           contextCompactionEnabled,
           longContextSynthesisMinDocs: 24,

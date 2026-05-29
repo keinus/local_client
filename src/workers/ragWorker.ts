@@ -283,7 +283,6 @@ async function buildContextErrorCompactedPackage({
       ragConfig: {
         ...(ragConfig || {}),
         finalContextChunkCount: compactedHits.length,
-        sourceDiversityCap: compactedHits.length,
         reversePacking: false,
         contextCompactionEnabled: false
       },
@@ -334,6 +333,10 @@ async function buildRagResult(inputPayload) {
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   const budgets = payload.budgets && typeof payload.budgets === 'object' ? payload.budgets : {};
   const ragConfig = payload.ragConfig && typeof payload.ragConfig === 'object' ? payload.ragConfig : {};
+  const contextRagConfig = {
+    ...ragConfig,
+    finalContextChunkCount: Math.max(1, Math.min(100, Math.floor(safeDocTopK || 20)))
+  };
   const wikiConfig = {
     databaseMode: 'memory',
     ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {})
@@ -411,7 +414,7 @@ async function buildRagResult(inputPayload) {
   let contextPackage = buildContextPackage({
     docHits,
     budgets: effectiveBudgets,
-    ragConfig,
+    ragConfig: contextRagConfig,
     trace: traceBase
   });
   timings.context_pack_ms = Date.now() - packStartedAt;
@@ -422,7 +425,7 @@ async function buildRagResult(inputPayload) {
     const compactedPackage = await buildContextErrorCompactedPackage({
       selectedHits: contextPackage.selectedHits,
       effectiveBudgets,
-      ragConfig,
+      ragConfig: contextRagConfig,
       traceBase,
       messages,
       queryForRetrieval,

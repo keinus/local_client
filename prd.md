@@ -140,8 +140,6 @@ portable 실행에서는:
 | rag | `contextMaxCharsTotal` | `64000` |
 | rag | `contextDocsMaxChars` | `52000` |
 | rag | `docTopKDefault` | `20` |
-| rag | `finalContextChunkCount` | `20` |
-| rag | `sourceDiversityCap` | `2` |
 | rag | `contextCompactionEnabled` | `true` |
 | rag | `contextCompactionUseLlm` | `false` |
 | rag | `contextCompactionTargetChars` | `1800` |
@@ -169,7 +167,6 @@ portable 실행에서는:
 | wiki | `semanticScoreThreshold` | `0.7` |
 | wiki | `embeddingProvider` | `disabled` |
 | wiki | `vectorSyncMode` | `after_commit` |
-| wiki | `rerankEnabled` | `false` |
 | logging | `level` | `INFO` |
 | logging | `rotateMaxBytes` | `20971520` |
 | logging | `rotateMaxFiles` | `5` |
@@ -266,7 +263,7 @@ Admin은 runtime 연결과 검색 기본 정책을 관리하는 compact console�
 - 기본 model 선택
 - model profile/capability/warning 표시
 - 기본 RAG 활성화, Wiki Top-K, 총/Wiki context budget 설정
-- 검색 조립 고급값: final context document count, source diversity, reverse packing 설정
+- 검색 조립 고급값: reverse packing 설정
 - semantic vector 설정과 support status
 - vector retry, vector rebuild
 - local rerank 설정
@@ -366,7 +363,7 @@ fallback 전략:
 - included docs가 long-context fallback threshold 이상이면 `long_context_synthesis_on_upstream_error`
 - 아니면 `compact_retry_on_upstream_error`
 
-compact retry는 상위 doc hit를 target chars 기준으로 휴리스틱 압축하고, final chunk/source diversity를 압축 docs 수에 맞춘 뒤 다시 호출한다. fallback 결과는 RAG trace의 `rag_error_fallback_*` 필드에 기록한다.
+compact retry는 상위 doc hit를 target chars 기준으로 휴리스틱 압축하고, final chunk count를 압축 docs 수에 맞춘 뒤 다시 호출한다. fallback 결과는 RAG trace의 `rag_error_fallback_*` 필드에 기록한다.
 
 ### 6.7 Long-context synthesis
 
@@ -825,7 +822,7 @@ source weight:
 
 ### 11.7 Local rerank
 
-Local rerank는 optional이다.
+Local rerank는 항상 적용된다.
 
 기본값:
 
@@ -908,8 +905,7 @@ adaptive budget은 다음을 추정한다.
 - relevance 기준 정렬: `rerank_score ?? score`
 - absolute min score 기본 `0.012`
 - relative min score 기본 top score의 `0.45`
-- source diversity cap 기본 `2`
-- final chunk count 기본 `20`
+- final chunk count는 요청 Top-K와 동일
 - body 없는 hit는 제외
 
 packing:

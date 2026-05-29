@@ -57,6 +57,9 @@ function buildExpression() {
         logRotateSizeMb: document.getElementById('adminLogRotateMaxBytes')?.value || '',
         timeoutInAdvanced: Boolean(document.getElementById('adminUpstreamTimeoutMs')?.closest('[data-admin-advanced-block=\"runtime\"]')),
         redirectFieldPresent: Boolean(document.getElementById('adminRedirectLimit')),
+        finalContextChunkCountPresent: Boolean(document.getElementById('adminFinalContextChunkCount')),
+        sourceDiversityCapPresent: Boolean(document.getElementById('adminSourceDiversityCap')),
+        rerankEnabledPresent: Boolean(document.getElementById('adminWikiRerankEnabled')),
         modelMiniStats: document.querySelectorAll('#adminModelMetaGrid .admin-mini-stat').length
       };
 
@@ -160,6 +163,9 @@ async function main() {
     assert(result.initial.logRotateSizeMb === '20', 'log rotate size input should use MB units');
     assert(result.initial.timeoutInAdvanced === true, 'API timeout should be placed in advanced network block');
     assert(result.initial.redirectFieldPresent === false, 'legacy redirect limit field should be removed');
+    assert(result.initial.finalContextChunkCountPresent === false, 'final context count field should be removed because Top-K controls it');
+    assert(result.initial.sourceDiversityCapPresent === false, 'source diversity cap field should be removed');
+    assert(result.initial.rerankEnabledPresent === false, 'rerank enabled toggle should be removed');
     assert(result.initial.modelMiniStats >= 4, 'model meta should render compact mini stats');
     assert(result.topKAfterRange.number === '12', 'Top-K number should sync from range');
     assert(result.topKAfterRange.range === '12', 'Top-K range value mismatch');

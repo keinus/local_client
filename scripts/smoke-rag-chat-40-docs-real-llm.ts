@@ -72,7 +72,6 @@ function startProvider({ dataRoot, baseUrl, model, apiKey }) {
           contextMaxCharsTotal: 120000,
           contextDocsMaxChars: 100000,
           finalContextChunkCount: DOC_COUNT,
-          sourceDiversityCap: DOC_COUNT,
           reversePacking: false,
           contextCompactionEnabled: false
         },

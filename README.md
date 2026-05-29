@@ -128,7 +128,7 @@ Admin은 운영과 진단 화면입니다.
 - upstream Base URL, token profile, 기본 모델 설정
 - 모델 catalog 동기화와 모델 profile 확인
 - Provider request limit, timeout, rate limit 설정
-- RAG context budget, final chunk count, source diversity 설정
+- RAG context budget, Wiki Top-K 설정
 - context compaction, long-context synthesis 설정
 - semantic vector와 embedding backend 설정
 - vector retry, vector rebuild
@@ -247,12 +247,12 @@ Wiki 검색은 여러 신호를 합쳐 문서를 정렬합니다.
 3. trigram FTS로 특수문자와 식별자 검색을 보강합니다.
 4. Bundled BGE-M3 CPU embeddings와 LanceDB semantic search를 추가합니다.
 5. link, backlink, shared evidence, tag 기반 graph expansion을 추가합니다.
-6. 설정되어 있으면 local cross-encoder rerank를 적용합니다.
-7. context budget, source diversity, final chunk count를 적용해 `[D#]` citation context로 조립합니다.
+6. local cross-encoder rerank를 적용합니다.
+7. context budget과 요청 Top-K를 적용해 `[D#]` citation context로 조립합니다.
 
 Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, bundled `BAAI/bge-m3` (`Xenova/bge-m3`, 1024 dims, CPU q8 ONNX)로 embedding을 생성합니다. 모델 파일이 없으면 Admin에서 missing model로 표시되고 BM25/trigram fallback은 계속 동작합니다.
 
-Local rerank도 optional입니다. 기본 모델은 `woxpas-ai/bge-reranker-v2-m3-onnx`이며, `@huggingface/transformers`로 CPU에서 실행됩니다. 처음 켤 때 모델 다운로드가 필요할 수 있습니다.
+Local rerank는 항상 적용됩니다. 기본 모델은 `woxpas-ai/bge-reranker-v2-m3-onnx`이며, `@huggingface/transformers`로 CPU에서 실행됩니다. 처음 실행할 때 모델 다운로드가 필요할 수 있습니다.
 
 ## Agentic 도구
 
@@ -449,7 +449,7 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### Local rerank가 느립니다
 
-rerank는 CPU에서 query-document pair를 다시 scoring합니다. `rerankCandidateLimit`, `rerankBatchSize`, `rerankMaxLength`를 줄이거나 필요할 때만 켭니다.
+rerank는 CPU에서 query-document pair를 다시 scoring합니다. 느리면 `rerankCandidateLimit`, `rerankBatchSize`, `rerankMaxLength`를 줄이세요.
 
 ### raw source가 채팅 근거로 바로 쓰이지 않습니다
 

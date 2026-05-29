@@ -3191,10 +3191,6 @@ function adminVectorSettingsHtml() {
               <span>Timeout(ms)</span>
               <input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" />
             </label>
-            <label class="field checkbox-field two-col">
-              <span>Local rerank</span>
-              <input id="adminWikiRerankEnabled" type="checkbox" />
-            </label>
             <label class="field two-col">
               <span>Rerank model</span>
               <input id="adminWikiRerankModel" placeholder="woxpas-ai/bge-reranker-v2-m3-onnx" />
@@ -3275,17 +3271,9 @@ function adminAdvancedSettingsHtml() {
               </div>
             </div>
             <div class="field-grid two">
-              <label class="field">
-                <span>최종 Context 문서 수</span>
-                <input id="adminFinalContextChunkCount" type="number" min="1" value="12" />
-              </label>
               <label class="field checkbox-field">
                 <span>Reverse Packing</span>
                 <input id="adminReversePacking" type="checkbox" />
-              </label>
-              <label class="field">
-                <span>Source Diversity Cap</span>
-                <input id="adminSourceDiversityCap" type="number" min="1" value="2" />
               </label>
             </div>
           </section>
@@ -3940,7 +3928,6 @@ function renderAdminOverview() {
   const ragEnabledField = document.getElementById('adminRagEnabledDefault');
   const docTopKField = document.getElementById('adminDocTopKDefault');
   const totalCharsField = document.getElementById('adminContextMaxCharsTotal');
-  const rerankEnabledField = document.getElementById('adminWikiRerankEnabled');
   const baseUrl = baseUrlField ? String(baseUrlField.value || '').trim() : String(cfg.upstream?.baseUrl || upstream.appliedBaseUrl || '').trim();
   const upstreamReady = Boolean(baseUrl);
   const tokenReady = Boolean(state.tokenMeta?.exists || upstream.appliedTokenConfigured || upstream.storedTokenExists);
@@ -3955,7 +3942,6 @@ function renderAdminOverview() {
   const docTopK = previewPositiveInt(docTopKField?.value, cfg.rag?.docTopKDefault || 20);
   const totalChars = previewPositiveInt(totalCharsField?.value, cfg.rag?.contextMaxCharsTotal || 64000, 4000);
   const timeoutMs = previewPositiveInt(document.getElementById('adminUpstreamTimeoutMs')?.value, cfg.provider?.upstreamTimeoutMs || 600000);
-  const rerankEnabled = rerankEnabledField ? Boolean(rerankEnabledField.checked) : cfg.wiki?.rerankEnabled === true;
 
   el.innerHTML = [
     adminOverviewCardHtml(
@@ -3991,7 +3977,7 @@ function renderAdminOverview() {
       state.status?.wikiVectorSupport?.ok ? 'Enabled' : 'Disabled',
       state.status?.wikiVectorSupport?.reason || state.status?.wikiVectorSupport?.embeddingProvider || 'disabled',
       state.status?.wikiVectorSupport?.ok ? 'good' : '',
-      rerankEnabled ? 'rerank on' : (state.status?.wikiVectorSupport?.lanceOk ? 'lancedb ready' : 'lancedb check')
+      'rerank on'
     )
   ].join('');
   renderAdminVectorStatus();
@@ -5970,9 +5956,7 @@ function syncConfigForm() {
   setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 64000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
-  setValue('adminFinalContextChunkCount', cfg.rag?.finalContextChunkCount || 20);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
-  setValue('adminSourceDiversityCap', cfg.rag?.sourceDiversityCap || 2);
   setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
   const embeddingProvider = cfg.wiki?.embeddingProvider === 'openai_compatible' ? 'openai_compatible' : 'local_transformers';
@@ -5982,7 +5966,6 @@ function syncConfigForm() {
   setValue('adminWikiEmbeddingBaseUrl', cfg.wiki?.embeddingBaseUrl || '');
   setValue('adminWikiEmbeddingTokenEnv', cfg.wiki?.embeddingTokenEnv || 'UPSTREAM_BEARER_TOKEN');
   setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
-  setChecked('adminWikiRerankEnabled', cfg.wiki?.rerankEnabled === true);
   setValue('adminWikiRerankModel', cfg.wiki?.rerankModel || 'woxpas-ai/bge-reranker-v2-m3-onnx');
   setValue('adminWikiRerankCandidateLimit', cfg.wiki?.rerankCandidateLimit || 24);
   setValue('adminWikiRerankBatchSize', cfg.wiki?.rerankBatchSize || 8);
@@ -6022,9 +6005,7 @@ function readConfigForm() {
   if (cfg.rag.contextDocsMaxChars > cfg.rag.contextMaxCharsTotal) {
     cfg.rag.contextDocsMaxChars = cfg.rag.contextMaxCharsTotal;
   }
-  cfg.rag.finalContextChunkCount = ensurePositiveInt(document.getElementById('adminFinalContextChunkCount').value, 'Final Context Chunk Count', 20);
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
-  cfg.rag.sourceDiversityCap = ensurePositiveInt(document.getElementById('adminSourceDiversityCap').value, 'Source Diversity Cap', 2);
   cfg.wiki.semanticSearchEnabled = true;
   cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
   cfg.wiki.embeddingProvider = document.getElementById('adminWikiEmbeddingProvider').value.trim() || 'local_transformers';
@@ -6033,7 +6014,6 @@ function readConfigForm() {
   cfg.wiki.embeddingBaseUrl = document.getElementById('adminWikiEmbeddingBaseUrl').value.trim();
   cfg.wiki.embeddingTokenEnv = document.getElementById('adminWikiEmbeddingTokenEnv').value.trim();
   cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);
-  cfg.wiki.rerankEnabled = Boolean(document.getElementById('adminWikiRerankEnabled').checked);
   cfg.wiki.rerankProvider = 'local_transformers';
   cfg.wiki.rerankModel = document.getElementById('adminWikiRerankModel').value.trim() || 'woxpas-ai/bge-reranker-v2-m3-onnx';
   cfg.wiki.rerankCandidateLimit = ensurePositiveInt(document.getElementById('adminWikiRerankCandidateLimit').value, 'Rerank Candidates', 24);
@@ -7987,7 +7967,6 @@ function bindEvents() {
     'adminWikiEmbeddingBaseUrl',
     'adminWikiEmbeddingTokenEnv',
     'adminWikiEmbeddingTimeoutMs',
-    'adminWikiRerankEnabled',
     'adminWikiRerankModel',
     'adminWikiRerankCandidateLimit',
     'adminWikiRerankBatchSize',

@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { defaultConfig, loadRuntimeConfig, validateRuntimeConfig } = require('../src/config');
 const { MAX_CONTEXT_BUDGET_CHARS, defaultRagSettings, normalizeRagSettings } = require('../src/ragOptions');
+const { isWikiRerankEnabled, normalizeWikiRerankConfig } = require('../src/wikiReranker');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -42,7 +43,6 @@ function baseConfig() {
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
       vectorSyncMode: 'after_commit',
-      rerankEnabled: false,
       rerankProvider: 'local_transformers',
       rerankModel: 'woxpas-ai/bge-reranker-v2-m3-onnx',
       rerankCandidateLimit: 24,
@@ -75,18 +75,26 @@ function main() {
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
   assert(defaults.wiki.embeddingModel === 'BAAI/bge-m3', 'default embedding model should be BAAI/bge-m3');
   assert(defaults.wiki.embeddingDimensions === 1024, 'default embedding dimensions should be 1024 for BGE-M3');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'rerankEnabled'), 'rerank enabled flag should not exist in default config');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'sourceDiversityCap'), 'source diversity cap should not exist in default RAG config');
+  assert(isWikiRerankEnabled({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }) === true, 'rerank should remain enabled even for stale disabled settings');
+  assert(normalizeWikiRerankConfig({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }).provider === 'local_transformers', 'stale disabled rerank provider should normalize to local_transformers');
   const migratedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-migrate-'));
   const persisted = defaultConfig();
   persisted.wiki.embeddingProvider = 'disabled';
   persisted.wiki.semanticSearchEnabled = false;
   persisted.wiki.embeddingModel = '';
   persisted.wiki.embeddingDimensions = 0;
+  persisted.wiki.rerankEnabled = false;
+  persisted.rag.sourceDiversityCap = 1;
   fs.writeFileSync(path.join(migratedRoot, 'app-config.json'), JSON.stringify(persisted, null, 2), 'utf8');
   const migrated = loadRuntimeConfig(migratedRoot);
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
   assert(migrated.wiki.embeddingModel === 'BAAI/bge-m3', 'persisted disabled embedding model should migrate to BAAI/BGE-M3');
   assert(migrated.wiki.embeddingDimensions === 1024, 'persisted disabled embedding dimensions should migrate to 1024');
+  assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'rerankEnabled'), 'persisted rerank enabled flag should be removed while loading');
+  assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'sourceDiversityCap'), 'persisted source diversity cap should be removed while loading');
   const legacyRuntimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-runtime-model-migrate-'));
   const legacyRuntimeModel = defaultConfig();
   legacyRuntimeModel.wiki.embeddingProvider = 'local_transformers';
@@ -130,13 +138,10 @@ function main() {
   localEmbeddingConfig.wiki.embeddingDimensions = 1024;
   localEmbeddingConfig.wiki.embeddingBaseUrl = '';
   validateRuntimeConfig(localEmbeddingConfig);
-  expectInvalid((c) => { c.wiki.rerankEnabled = 'yes'; }, 'wiki.rerankEnabled');
   expectInvalid((c) => {
-    c.wiki.rerankEnabled = true;
     c.wiki.rerankProvider = 'external_api';
   }, 'wiki.rerankProvider');
   expectInvalid((c) => {
-    c.wiki.rerankEnabled = true;
     c.wiki.rerankScoreWeight = 1.5;
   }, 'wiki.rerankScoreWeight');
   expectInvalid((c) => {

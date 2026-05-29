@@ -24,7 +24,6 @@ function defaultRagSettings() {
     docTopKDefault: 20,
     finalContextChunkCount: 20,
     reversePacking: true,
-    sourceDiversityCap: 2,
     contextCompactionEnabled: true,
     contextCompactionUseLlm: false,
     contextCompactionTargetChars: 1800,
@@ -74,7 +73,6 @@ function normalizeRagSettings(raw: any = {}) {
     docTopKDefault: clampInt(merged.docTopKDefault, defaults.docTopKDefault, 1, 100),
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
     reversePacking: clampBool(merged.reversePacking, defaults.reversePacking),
-    sourceDiversityCap: clampInt(merged.sourceDiversityCap, defaults.sourceDiversityCap, 1, 20),
     contextCompactionEnabled: clampBool(merged.contextCompactionEnabled, defaults.contextCompactionEnabled),
     contextCompactionUseLlm: clampBool(merged.contextCompactionUseLlm, defaults.contextCompactionUseLlm),
     contextCompactionTargetChars: clampInt(

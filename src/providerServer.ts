@@ -1648,7 +1648,6 @@ async function completeCompactRagErrorFallback({
       ragConfig: {
         ...(ragConfig || {}),
         finalContextChunkCount: compactedHits.length,
-        sourceDiversityCap: compactedHits.length,
         reversePacking: false,
         contextCompactionEnabled: false
       },
@@ -1750,7 +1749,6 @@ function groupContextMessage(groupHits, groupIndex, groupCount, budgets, ragConf
   const groupConfig = {
     ...(ragConfig || {}),
     finalContextChunkCount: groupHits.length,
-    sourceDiversityCap: groupHits.length,
     reversePacking: false,
     contextCompactionEnabled: false
   };
@@ -2123,18 +2121,7 @@ function runReusableRagWorker(workerData, signal) {
 }
 
 async function runRagWorker(workerData, signal) {
-  if (isMemoryWikiConfig(workerData?.wikiConfig)) {
-    return runRagInProviderProcess(workerData, signal);
-  }
-  if (reusableRagWorkerState?.busy) {
-    return runRagWorkerOnce(workerData, signal);
-  }
-  try {
-    return await runReusableRagWorker(workerData, signal);
-  } catch (err) {
-    if (err?.name === 'AbortError' || signal?.aborted) throw err;
-    return runRagWorkerOnce(workerData, signal);
-  }
+  return runRagInProviderProcess(workerData, signal);
 }
 
 function normalizeRateLimit(value) {

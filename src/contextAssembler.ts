@@ -229,19 +229,10 @@ function selectContextHits({ docHits, relevance, ragConfig }) {
   const docs = filterHitsByScore(normalized, r.docMinScore, r.docRelativeMin);
   const selectedKeys = new Set(docs.map((item) => `${item.source_uri}\n${item.matched_child_id}\n${item.title}`));
   const cfg = normalizeRagSettings(ragConfig || {});
-  const diversityCounts = new Map();
   const selected = [];
-  const diversityOmitted = [];
 
   for (const item of docs) {
-    const key = String(item.source_diversity_group || '');
-    const count = Number(diversityCounts.get(key) || 0);
-    if (count >= cfg.sourceDiversityCap) {
-      diversityOmitted.push({ ...item, omission_reason: 'source_diversity_cap' });
-      continue;
-    }
     selected.push(item);
-    diversityCounts.set(key, count + 1);
     if (selected.length >= cfg.finalContextChunkCount) break;
   }
 
@@ -249,7 +240,6 @@ function selectContextHits({ docHits, relevance, ragConfig }) {
     docHits: selected,
     orderedHits: selected,
     filteredOutHits: normalized.filter((item) => !selectedKeys.has(`${item.source_uri}\n${item.matched_child_id}\n${item.title}`)),
-    diversityOmittedHits: diversityOmitted,
     finalContextChunkCount: cfg.finalContextChunkCount
   };
 }

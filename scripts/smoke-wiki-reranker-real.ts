@@ -41,7 +41,6 @@ async function runCase(dataRoot, allowRemoteModels) {
   const startedAt = Date.now();
   const result = await rerankWikiDocs(dataRoot, 'What is the capital of France?', docs(), {
     wiki: {
-      rerankEnabled: true,
       rerankProvider: 'local_transformers',
       rerankModel: DEFAULT_RERANK_MODEL,
       rerankCandidateLimit: 3,

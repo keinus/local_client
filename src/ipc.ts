@@ -230,21 +230,13 @@ function addPrepareRagTimings(result, startedAt, mode = 'worker') {
 }
 
 function runRagWorkerForPrepare(workerData, signal) {
-  if (isMemoryWikiConfig(workerData?.wikiConfig)) {
-    return (async () => {
-      if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
-      const startedAt = Date.now();
-      const result = await buildRagResult(workerData);
-      if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
-      return addPrepareRagTimings(result, startedAt, 'inline_memory');
-    })();
-  }
-  return runRagWorkerOnce({
-    workerData,
-    signal,
-    abortReason: 'rag_prepare_aborted',
-    applyTimings: addPrepareRagTimings
-  });
+  return (async () => {
+    if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
+    const startedAt = Date.now();
+    const result = await buildRagResult(workerData);
+    if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
+    return addPrepareRagTimings(result, startedAt, 'inline_rerank');
+  })();
 }
 
 function isJobCanceledError(err) {
