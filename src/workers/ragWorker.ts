@@ -23,13 +23,11 @@ function wikiDocToDocHit(row, index) {
   const score = Number(row?.search_score || Math.max(1, 100 - index));
   const rerankScore = row?.rerank_score == null ? score : Number(row.rerank_score);
   const rankDetails = row?.search_rank_details && typeof row.search_rank_details === 'object' ? row.search_rank_details : {};
-  const sourceUri = String(row?.source_uri || '').trim();
   const contextText = [
     summary ? `Summary:\n${summary}` : '',
     tags ? `Tags:\n${tags}` : '',
     body ? `Body:\n${body}` : ''
   ].filter(Boolean).join('\n\n');
-  const sourceGroup = sourceUri || path || String(row?.id || '');
   return {
     source_uri: path ? `wiki:${path}` : 'wiki',
     title: String(row?.title || path || 'Wiki').trim(),
@@ -47,7 +45,6 @@ function wikiDocToDocHit(row, index) {
     dense_rank: Number.isFinite(Number(rankDetails.semantic)) ? Number(rankDetails.semantic) : null,
     sparse_rank: Number.isFinite(Number(rankDetails.bm25 || rankDetails.trigram)) ? Number(rankDetails.bm25 || rankDetails.trigram) : index + 1,
     retrieval_rationale: `wiki-doc:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}`,
-    source_diversity_group: sourceGroup,
     context_unit: 'document',
     start_line: 1,
     end_line: Math.max(1, body.split(/\r?\n/).length)
@@ -222,6 +219,7 @@ async function buildContextErrorCompactedPackage({
   selectedHits,
   effectiveBudgets,
   ragConfig,
+  upstreamConfig,
   traceBase,
   messages,
   queryForRetrieval,
@@ -231,23 +229,21 @@ async function buildContextErrorCompactedPackage({
   const availableTokens = positiveInt(contextError?.availableContextTokens, 0);
   if (!rows.length || !availableTokens) return null;
 
-  const compactionSettings = normalizeCompactionSettings({
-    ...(ragConfig || {}),
-    contextCompactionEnabled: true,
-    contextCompactionUseLlm: false
-  });
+  const compactionSettings = normalizeCompactionSettings(ragConfig || {});
+  if (!compactionSettings.enabled) return null;
   const basePromptTokens = estimateMessagesTokens(messages);
   const docStats = estimateDocTextStats(rows);
-  const maxDocs = Math.min(rows.length, Math.max(1, compactionSettings.maxDocs || rows.length));
+  const docLimit = rows.length;
   const availableForRagTokens = Math.max(128, Math.floor((availableTokens - basePromptTokens - 260) * 0.88));
-  const baseTargetChars = Math.floor((availableForRagTokens * docStats.charsPerToken) / Math.max(1, maxDocs)) - 120;
+  const averageDocChars = Math.floor(Math.max(1, docStats.totalChars) / Math.max(1, docLimit));
+  const maxTargetChars = Math.max(160, Math.min(8000, averageDocChars || 8000));
+  const baseTargetChars = Math.floor((availableForRagTokens * docStats.charsPerToken) / Math.max(1, docLimit)) - 120;
   let targetChars = clampInt(
     baseTargetChars,
-    Math.min(compactionSettings.targetChars, 1400),
-    600,
-    Math.min(4000, compactionSettings.targetChars)
+    maxTargetChars,
+    160,
+    maxTargetChars
   );
-  let docLimit = maxDocs;
   let bestPackage = null;
   let bestTokens = Number.MAX_SAFE_INTEGER;
   let compactedHits = [];
@@ -258,11 +254,9 @@ async function buildContextErrorCompactedPackage({
       query: queryForRetrieval,
       ragConfig: {
         ...(ragConfig || {}),
-        contextCompactionEnabled: true,
-        contextCompactionUseLlm: false,
-        contextCompactionTargetChars: targetChars,
-        contextCompactionMaxDocs: docLimit
+        contextCompactionEnabled: compactionSettings.enabled
       },
+      upstreamConfig,
       targetChars,
       compactAll: true
     });
@@ -303,10 +297,8 @@ async function buildContextErrorCompactedPackage({
         estimatedInputTokens
       };
     }
-    if (targetChars > 600) {
-      targetChars = Math.max(600, Math.floor(targetChars * 0.68));
-    } else if (docLimit > 1) {
-      docLimit = Math.max(1, Math.floor(docLimit / 2));
+    if (targetChars > 160) {
+      targetChars = Math.max(160, Math.floor(targetChars * 0.68));
     } else {
       break;
     }
@@ -341,6 +333,7 @@ async function buildRagResult(inputPayload) {
     databaseMode: 'memory',
     ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {})
   };
+  const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};
   const modelProfile = payload.modelProfile && typeof payload.modelProfile === 'object' ? payload.modelProfile : {};
   const maxOutputTokens = payload.maxOutputTokens;
   const contextError = normalizeContextError(payload.contextError);
@@ -426,6 +419,7 @@ async function buildRagResult(inputPayload) {
       selectedHits: contextPackage.selectedHits,
       effectiveBudgets,
       ragConfig: contextRagConfig,
+      upstreamConfig,
       traceBase,
       messages,
       queryForRetrieval,

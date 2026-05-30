@@ -14,7 +14,7 @@ function baseConfig() {
   return {
     provider: { port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
     rag: defaultRagSettings(),
-    upstream: { profileId: 'default', modelOverrides: {} },
+    upstream: { baseUrl: '', profileId: 'default', modelOverrides: {} },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
       databaseMode: 'memory',
@@ -71,12 +71,15 @@ function expectInvalid(mutator, expectedText) {
 
 function main() {
   const defaults = defaultConfig();
+  assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionMaxDocs'), 'context compaction max docs option should not exist');
   assert(defaults.wiki.semanticSearchEnabled === true, 'semantic vector search should be enabled by default');
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
   assert(defaults.wiki.embeddingModel === 'BAAI/bge-m3', 'default embedding model should be BAAI/bge-m3');
   assert(defaults.wiki.embeddingDimensions === 1024, 'default embedding dimensions should be 1024 for BGE-M3');
   assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'rerankEnabled'), 'rerank enabled flag should not exist in default config');
-  assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'sourceDiversityCap'), 'source diversity cap should not exist in default RAG config');
   assert(isWikiRerankEnabled({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }) === true, 'rerank should remain enabled even for stale disabled settings');
   assert(normalizeWikiRerankConfig({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }).provider === 'local_transformers', 'stale disabled rerank provider should normalize to local_transformers');
   const migratedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-migrate-'));
@@ -86,7 +89,10 @@ function main() {
   persisted.wiki.embeddingModel = '';
   persisted.wiki.embeddingDimensions = 0;
   persisted.wiki.rerankEnabled = false;
-  persisted.rag.sourceDiversityCap = 1;
+  persisted.rag.contextCompactionEnabled = false;
+  persisted.rag.contextCompactionUseLlm = false;
+  persisted.rag.contextCompactionTargetChars = 1800;
+  persisted.rag.contextCompactionMaxDocs = 12;
   fs.writeFileSync(path.join(migratedRoot, 'app-config.json'), JSON.stringify(persisted, null, 2), 'utf8');
   const migrated = loadRuntimeConfig(migratedRoot);
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
@@ -94,7 +100,10 @@ function main() {
   assert(migrated.wiki.embeddingModel === 'BAAI/bge-m3', 'persisted disabled embedding model should migrate to BAAI/BGE-M3');
   assert(migrated.wiki.embeddingDimensions === 1024, 'persisted disabled embedding dimensions should migrate to 1024');
   assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'rerankEnabled'), 'persisted rerank enabled flag should be removed while loading');
-  assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'sourceDiversityCap'), 'persisted source diversity cap should be removed while loading');
+  assert(migrated.rag.contextCompactionEnabled === false, 'context compaction enabled flag should remain user-configurable');
+  assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionUseLlm'), 'persisted compaction useLlm should be removed while loading');
+  assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionTargetChars'), 'persisted compaction target chars should be removed while loading');
+  assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionMaxDocs'), 'persisted compaction max docs should be removed while loading');
   const legacyRuntimeRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-runtime-model-migrate-'));
   const legacyRuntimeModel = defaultConfig();
   legacyRuntimeModel.wiki.embeddingProvider = 'local_transformers';
@@ -161,6 +170,13 @@ function main() {
     c.rag.contextDocsMaxChars = 30000;
   }, 'budgets exceed total');
   expectInvalid((c) => { c.upstream.profileId = ''; }, 'upstream.profileId');
+  const upstreamV1Config = baseConfig();
+  upstreamV1Config.upstream.baseUrl = 'http://192.168.50.23:8080/v1';
+  validateRuntimeConfig(upstreamV1Config);
+  const upstreamApiConfig = baseConfig();
+  upstreamApiConfig.upstream.baseUrl = 'http://192.168.50.23:8080/api';
+  validateRuntimeConfig(upstreamApiConfig);
+  expectInvalid((c) => { c.upstream.baseUrl = 'http://192.168.50.23:8080'; }, 'upstream.baseUrl');
   expectInvalid((c) => { c.rag.agenticAnalysisMode = 'always'; }, 'rag.agenticAnalysisMode');
   expectInvalid((c) => { c.rag.agenticAnalysisWritebackMode = 'inline'; }, 'rag.agenticAnalysisWritebackMode');
   expectInvalid((c) => {

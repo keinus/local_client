@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { buildContextMessage, buildContextPackage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
-const { compactHitsForContext } = require('./contextCompactor');
+const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
@@ -1351,38 +1351,18 @@ async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signa
     throw new Error('upstream_chat_url_missing');
   }
 
-  let fallbackResp = null;
-  let fallbackUrl = '';
-  for (const url of urls) {
-    onAttempt?.(url);
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {})
-      },
-      body: JSON.stringify(upstreamBody),
-      signal
-    });
-
-    if (resp.ok) {
-      return { resp, url };
-    }
-
-    if (resp.status === 404 || resp.status === 405) {
-      fallbackResp = resp;
-      fallbackUrl = url;
-      continue;
-    }
-
-    return { resp, url };
-  }
-
-  if (fallbackResp) {
-    return { resp: fallbackResp, url: fallbackUrl };
-  }
-
-  throw new Error('upstream_chat_bad_response');
+  const url = urls[0];
+  onAttempt?.(url);
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    },
+    body: JSON.stringify(upstreamBody),
+    signal
+  });
+  return { resp, url };
 }
 
 function buildUpstreamBody(body, ragEnabled, opts: any = {}) {
@@ -1514,8 +1494,9 @@ function looksLikeContextCapacityError(completed) {
   return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d+\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token))/i.test(text);
 }
 
-function shouldAttemptRagErrorFallback({ completed, preRagEnabled, isStream, agenticEnabled, docHits, ragTrace }) {
+function shouldAttemptRagErrorFallback({ completed, preRagEnabled, isStream, agenticEnabled, docHits, ragTrace, ragConfig }) {
   if (!preRagEnabled || isStream || agenticEnabled) return false;
+  if (normalizeCompactionSettings(ragConfig || {}).enabled === false) return false;
   if (ragTrace?.rag_error_fallback_attempted === true) return false;
   const included = Number(ragTrace?.included_count || (Array.isArray(docHits) ? docHits.length : 0));
   if (included <= 0) return false;
@@ -1577,36 +1558,28 @@ async function completeCompactRagErrorFallback({
   continuationSpec,
   contextCapacity
 }) {
-  const ragMeta = metadata?.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
-  const configuredTargetChars = safeInt(
-    ragMeta.error_fallback_compaction_target_chars ?? ragConfig?.errorFallbackCompactionTargetChars,
-    1400,
-    600,
-    4000
-  );
-  const configuredMaxDocs = safeInt(
-    ragMeta.error_fallback_compaction_max_docs ?? ragConfig?.errorFallbackCompactionMaxDocs,
-    Math.min(Array.isArray(docHits) ? docHits.length : 0, 16),
-    1,
-    100
-  );
+  const compactionSettings = normalizeCompactionSettings(ragConfig || {});
+  if (!compactionSettings.enabled) return null;
   const requestedTokens = safeInt(contextCapacity?.requestedTokens, 0, 0, Number.MAX_SAFE_INTEGER);
   const availableContextTokens = safeInt(contextCapacity?.availableContextTokens, 0, 0, Number.MAX_SAFE_INTEGER);
   const rows = Array.isArray(docHits) ? docHits : [];
-  let docLimit = Math.min(rows.length, configuredMaxDocs);
+  const docLimit = rows.length;
   const charsPerToken = estimateDocCharsPerToken(rows);
   const basePromptTokens = estimateMessagesTokens(originalMessages);
   const availableForRagTokens = availableContextTokens
     ? Math.max(128, Math.floor((availableContextTokens - basePromptTokens - 260) * 0.88))
     : 0;
+  const totalDocChars = rows.reduce((sum, hit) => sum + String(hit?.text || '').length, 0);
+  const averageDocChars = Math.floor(Math.max(1, totalDocChars) / Math.max(1, docLimit));
+  const maxTargetChars = Math.max(160, Math.min(8000, averageDocChars || 8000));
   const dynamicTargetChars = availableForRagTokens
     ? Math.floor((availableForRagTokens * charsPerToken) / Math.max(1, docLimit)) - 120
-    : configuredTargetChars;
+    : maxTargetChars;
   let targetChars = safeInt(
     dynamicTargetChars,
-    Math.min(configuredTargetChars, 1400),
-    600,
-    Math.min(4000, configuredTargetChars)
+    maxTargetChars,
+    160,
+    maxTargetChars
   );
   let bestCandidate: any = null;
   let bestEstimatedInputTokens = Number.MAX_SAFE_INTEGER;
@@ -1617,10 +1590,13 @@ async function completeCompactRagErrorFallback({
       query: userText,
       ragConfig: {
         ...(ragConfig || {}),
-        contextCompactionEnabled: true,
-        contextCompactionUseLlm: false,
-        contextCompactionTargetChars: targetChars,
-        contextCompactionMaxDocs: docLimit
+        contextCompactionEnabled: compactionSettings.enabled
+      },
+      upstreamConfig: {
+        baseUrl,
+        token,
+        model: upstreamBody?.model || '',
+        timeoutMs: Number(ragConfig?.contextCompactionTimeoutMs || 20000)
       },
       targetChars,
       compactAll: true
@@ -1681,10 +1657,8 @@ async function completeCompactRagErrorFallback({
       bestCandidate = candidate;
       break;
     }
-    if (targetChars > 600) {
-      targetChars = Math.max(600, Math.floor(targetChars * 0.68));
-    } else if (docLimit > 1) {
-      docLimit = Math.max(1, Math.floor(docLimit / 2));
+    if (targetChars > 160) {
+      targetChars = Math.max(160, Math.floor(targetChars * 0.68));
     } else {
       break;
     }
@@ -2816,7 +2790,8 @@ function startProviderServer(options) {
                 isStream,
                 agenticEnabled,
                 docHits,
-                ragTrace
+                ragTrace,
+                ragConfig: live.ragConfig
               })
             ) {
               const strategy = 'compact_retry_on_upstream_error';

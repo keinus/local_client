@@ -1,9 +1,46 @@
 /* eslint-disable no-console */
+const http = require('node:http');
 const { buildContextMessage, buildContextPackage } = require('../src/contextAssembler');
 const { compactHitsForContext } = require('../src/contextCompactor');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
+}
+
+function startCompactServer() {
+  const requests = [];
+  const server = http.createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    requests.push({ url: req.url, body });
+    const payload = {
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              compact_body: `LLM compact body ${requests.length}`,
+              preserved_facts: [`fact ${requests.length}`],
+              source_excerpts: []
+            })
+          },
+          finish_reason: 'stop'
+        }
+      ]
+    };
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(payload));
+  });
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      resolve({
+        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        requests,
+        close: () => new Promise((done) => server.close(done))
+      });
+    });
+  });
 }
 
 async function run() {
@@ -97,25 +134,7 @@ async function run() {
   assert(compacted.trace.compacted_count === 1, 'trace should count compacted context hits');
   assert(compacted.message.content.includes('pack=compacted'), 'rendered context should mark compacted hit');
 
-  const sameSourceHits = buildContextPackage({
-    docHits: [
-      { source_uri: 'same.txt', title: 'One', text: 'first from same source', score: 1, source_diversity_group: 'same-source' },
-      { source_uri: 'same.txt', title: 'Two', text: 'second from same source', score: 0.99, source_diversity_group: 'same-source' },
-      { source_uri: 'same.txt', title: 'Three', text: 'third from same source', score: 0.98, source_diversity_group: 'same-source' }
-    ],
-    budgets,
-    ragConfig: {
-      reversePacking: false,
-      finalContextChunkCount: 3,
-      sourceDiversityCap: 1
-    }
-  });
-  assert(sameSourceHits.trace.included_count === 3, 'source diversity cap should no longer remove same-source hits');
-  assert(sameSourceHits.message.content.includes('title=One'), 'first same-source hit should be included');
-  assert(sameSourceHits.message.content.includes('title=Two'), 'second same-source hit should be included');
-  assert(sameSourceHits.message.content.includes('title=Three'), 'third same-source hit should be included');
-
-  const balancedHits = await compactHitsForContext([
+  const staleNonLlmHits = await compactHitsForContext([
     { source_uri: 'balanced-high.txt', title: 'Balanced High', text: `high ${'A'.repeat(1200)}`, score: 1 },
     { source_uri: 'balanced-mid.txt', title: 'Balanced Mid', text: `mid ${'B'.repeat(1200)}`, score: 0.95 },
     { source_uri: 'balanced-low.txt', title: 'Balanced Low', text: `low ${'C'.repeat(1200)}`, score: 0.9 }
@@ -128,7 +147,32 @@ async function run() {
     targetChars: 600,
     compactAll: true
   });
+  assert(staleNonLlmHits.every((hit) => hit.context_compacted !== true), 'stale non-LLM settings should not trigger heuristic compaction');
+  assert(staleNonLlmHits.every((hit) => String(hit.text || '').length > 600), 'without an LLM runtime, compaction should leave source text intact');
+
+  const llmServer: any = await startCompactServer();
+  const balancedHits = await compactHitsForContext([
+    { source_uri: 'balanced-high.txt', title: 'Balanced High', text: `high ${'A'.repeat(1200)}`, score: 1 },
+    { source_uri: 'balanced-mid.txt', title: 'Balanced Mid', text: `mid ${'B'.repeat(1200)}`, score: 0.95 },
+    { source_uri: 'balanced-low.txt', title: 'Balanced Low', text: `low ${'C'.repeat(1200)}`, score: 0.9 }
+  ], {
+    query: 'balanced attack context',
+    upstreamConfig: {
+      baseUrl: llmServer.baseUrl,
+      model: 'compact-smoke-model',
+      timeoutMs: 5000
+    },
+    ragConfig: {
+      contextCompactionUseLlm: false,
+      contextCompactionMaxDocs: 1
+    },
+    targetChars: 600,
+    compactAll: true
+  });
+  await llmServer.close();
   assert(balancedHits.every((hit) => hit.context_compacted === true), 'balanced compaction should mark every selected hit compacted');
+  assert(balancedHits.every((hit) => hit.compact_mode === 'llm'), 'balanced compaction should use LLM for every selected hit');
+  assert(llmServer.requests.length === 3, `LLM compaction should process all top-k hits, got ${llmServer.requests.length}`);
   assert(balancedHits.every((hit) => String(hit.text || '').length <= 600), 'balanced compaction should fit every hit target');
   const balancedBudgeted = buildContextPackage({
     docHits: balancedHits,
@@ -143,7 +187,7 @@ async function run() {
   });
   assert(balancedBudgeted.message.content.includes('source=balanced-high.txt'), 'balanced compact should keep highest score hit first');
   assert(balancedBudgeted.message.content.includes('source=balanced-mid.txt'), 'balanced compact should keep second score hit first');
-  assert(!balancedBudgeted.message.content.includes('source=balanced-low.txt'), 'balanced compact should omit lowest score hit first');
+  assert(balancedBudgeted.message.content.includes('source=balanced-low.txt'), 'balanced compact should preserve the full top-k set when it fits');
   assert(
     balancedBudgeted.trace.compacted_count === balancedBudgeted.trace.included_count,
     'balanced compact should not mix full and compacted included hits'

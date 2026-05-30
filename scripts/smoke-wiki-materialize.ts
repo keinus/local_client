@@ -151,7 +151,7 @@ async function main() {
   const directV1Materialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
-    baseUrl: 'http://materialize-direct-v1.local/api/v1/chat/completions',
+    baseUrl: 'http://materialize-direct-v1.local/v1',
     model: 'materialize-direct-v1-model',
     fetchImpl: async (url) => {
       const pathname = new URL(String(url)).pathname;
@@ -172,7 +172,7 @@ async function main() {
             choices: [{
               finish_reason: 'stop',
               message: {
-                content: '# Direct V1 Materialize\n\nMaterialize sends raw markdown through the OpenAI-compatible endpoint first.'
+                content: '# Direct V1 Materialize\n\nMaterialize sends raw markdown through the configured OpenAI-compatible endpoint.'
               }
             }]
           }),
@@ -188,8 +188,8 @@ async function main() {
     }
   });
   assert(directV1Materialized.document.targetPath === 'wiki/sources/direct-v1-materialize.md', 'materialize should use /v1 for direct raw source materialize');
-  assert(directV1Attempts[0] === '/v1/chat/completions', 'materialize should try the OpenAI-compatible endpoint first');
-  assert(!directV1Attempts.includes('/api/chat/completions'), 'materialize should not call the Open WebUI API endpoint before /v1');
+  assert(directV1Attempts.length === 1, 'materialize should call only the configured chat completions endpoint');
+  assert(directV1Attempts[0] === '/v1/chat/completions', 'materialize should use the configured /v1 chat completions endpoint');
 
   const thinkingBodies: any[] = [];
   const thinkingMaterialized = await materializeRawSourceWithLlm(dataRoot, {

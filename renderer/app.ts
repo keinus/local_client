@@ -3060,7 +3060,7 @@ function adminConnectionSettingsHtml() {
           <div class="field-grid two">
             <label class="field two-col">
               <span>Base URL</span>
-              <input id="adminBaseUrl" placeholder="https://openwebui.example.com" />
+              <input id="adminBaseUrl" placeholder="http://192.168.50.23:8080/v1 or http://192.168.50.23:8080/api" />
             </label>
             <label class="field">
               <span>기본 모델</span>

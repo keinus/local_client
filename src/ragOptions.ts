@@ -25,9 +25,6 @@ function defaultRagSettings() {
     finalContextChunkCount: 20,
     reversePacking: true,
     contextCompactionEnabled: true,
-    contextCompactionUseLlm: false,
-    contextCompactionTargetChars: 1800,
-    contextCompactionMaxDocs: 12,
     contextCompactionTimeoutMs: 20000,
     longContextSynthesisEnabled: true,
     longContextSynthesisMinDocs: 24,
@@ -74,14 +71,6 @@ function normalizeRagSettings(raw: any = {}) {
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
     reversePacking: clampBool(merged.reversePacking, defaults.reversePacking),
     contextCompactionEnabled: clampBool(merged.contextCompactionEnabled, defaults.contextCompactionEnabled),
-    contextCompactionUseLlm: clampBool(merged.contextCompactionUseLlm, defaults.contextCompactionUseLlm),
-    contextCompactionTargetChars: clampInt(
-      merged.contextCompactionTargetChars,
-      defaults.contextCompactionTargetChars,
-      600,
-      8000
-    ),
-    contextCompactionMaxDocs: clampInt(merged.contextCompactionMaxDocs, defaults.contextCompactionMaxDocs, 1, 20),
     contextCompactionTimeoutMs: clampInt(
       merged.contextCompactionTimeoutMs,
       defaults.contextCompactionTimeoutMs,

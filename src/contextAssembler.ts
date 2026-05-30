@@ -167,7 +167,6 @@ function normalizeDocHit(hit) {
     dense_rank: hit.dense_rank == null ? null : Number(hit.dense_rank),
     sparse_rank: hit.sparse_rank == null ? null : Number(hit.sparse_rank),
     retrieval_rationale: String(hit.retrieval_rationale || ''),
-    source_diversity_group: String(hit.source_diversity_group || hit.source_uri || hit.title || ''),
     context_unit: String(hit.context_unit || hit.contextUnit || ''),
     context_compacted: hit.context_compacted === true || hit.compacted === true,
     compact_mode: String(hit.compact_mode || ''),

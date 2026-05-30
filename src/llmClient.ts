@@ -169,121 +169,31 @@ async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 600
   }
 }
 
-async function chatCompletion(options: any = {}) {
+async function chatCompletion(options: any = {}): Promise<any> {
   const runtime = buildRuntime(options);
-  const urls = orderChatCompletionUrls(
-    buildChatCompletionUrls(runtime.baseUrl),
-    runtime.baseUrl,
-    options.endpointPreference
-  );
+  const urls = buildChatCompletionUrls(runtime.baseUrl);
   if (!urls.length) throw new Error('upstream_chat_url_missing');
 
   const body = options.body && typeof options.body === 'object' ? options.body : {};
-  let fallbackResp = null;
-  let fallbackUrl = '';
-  let fallbackText = '';
-  for (const url of urls) {
-    options.onAttempt?.(url);
-    const resp = await fetchWithTimeoutAndSignal(
-      url,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {}),
-          ...(options.headers && typeof options.headers === 'object' ? options.headers : {})
-        },
-        body: JSON.stringify(body)
+  const url = urls[0];
+  options.onAttempt?.(url);
+  const resp = await fetchWithTimeoutAndSignal(
+    url,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {}),
+        ...(options.headers && typeof options.headers === 'object' ? options.headers : {})
       },
-      runtime.timeoutMs,
-      options.timeoutCode || 'llm_request_timeout',
-      options.signal,
-      options.fetchImpl || fetch
-    );
-
-    if (resp.ok) return { resp, url };
-    const shouldReadBodyForFallback =
-      resp.status === 404 ||
-      resp.status === 405 ||
-      shouldTryNextChatCompletionUrl(resp.status, url);
-    const detail = shouldReadBodyForFallback ? await resp.text() : null;
-    if (resp.status === 404 || resp.status === 405 || shouldTryNextChatCompletionUrl(resp.status, url, detail)) {
-      fallbackResp = resp;
-      fallbackUrl = url;
-      fallbackText = String(detail || '');
-      continue;
-    }
-    return detail == null ? { resp, url } : { resp, url, text: detail };
-  }
-
-  if (fallbackResp) return { resp: fallbackResp, url: fallbackUrl, text: fallbackText };
-  throw new Error('upstream_chat_bad_response');
-}
-
-function pathnameOfUrl(url) {
-  try {
-    return new URL(String(url || '')).pathname.replace(/\/+$/, '') || '/';
-  } catch {
-    return String(url || '').replace(/\/+$/, '') || '/';
-  }
-}
-
-function openAiCompatibleScore(url, baseUrl) {
-  const pathname = pathnameOfUrl(url);
-  const basePath = pathnameOfUrl(baseUrl);
-  const basePrefersApiV1 = basePath === '/api/v1' || basePath.endsWith('/api/v1') || basePath.endsWith('/api/v1/chat/completions');
-  if (basePrefersApiV1 && pathname.endsWith('/api/v1/chat/completions')) return 0;
-  if (!basePrefersApiV1 && pathname === '/v1/chat/completions') return 0;
-  if (!basePrefersApiV1 && pathname.endsWith('/v1/chat/completions') && !pathname.endsWith('/api/v1/chat/completions')) return 1;
-  if (pathname.endsWith('/api/v1/chat/completions')) return 2;
-  if (pathname.endsWith('/api/chat/completions')) return 3;
-  return 4;
-}
-
-function originChatCompletionUrl(baseUrl, pathname) {
-  try {
-    const url = new URL(String(baseUrl || ''));
-    return new URL(pathname, url.origin).toString();
-  } catch {
-    return '';
-  }
-}
-
-function v1FirstChatCompletionUrls(urls, baseUrl) {
-  const directV1 = originChatCompletionUrl(baseUrl, '/v1/chat/completions');
-  const out = [];
-  const seen = new Set();
-  for (const url of [directV1, ...urls]) {
-    const value = String(url || '').trim();
-    if (!value || seen.has(value)) continue;
-    seen.add(value);
-    out.push(value);
-  }
-  return out;
-}
-
-function orderChatCompletionUrls(urls, baseUrl, preference = '') {
-  const mode = String(preference || '');
-  if (mode === 'v1') return v1FirstChatCompletionUrls(urls, baseUrl);
-  if (mode !== 'openai_compatible') return urls;
-  return [...urls]
-    .map((url, index) => ({ url, index, score: openAiCompatibleScore(url, baseUrl) }))
-    .sort((a, b) => a.score - b.score || a.index - b.index)
-    .map((row) => row.url);
-}
-
-function shouldTryNextChatCompletionUrl(status, url, detail = '') {
-  if (![400, 500, 502, 503, 504].includes(Number(status))) return false;
-  let pathname = '';
-  try {
-    pathname = new URL(String(url || '')).pathname;
-  } catch {
-    pathname = String(url || '');
-  }
-  if (!pathname.endsWith('/api/chat/completions')) return false;
-  const text = String(detail || '').toLowerCase();
-  if (!text) return true;
-  return text.includes('server connection error') || text.includes('connection error');
+      body: JSON.stringify(body)
+    },
+    runtime.timeoutMs,
+    options.timeoutCode || 'llm_request_timeout',
+    options.signal,
+    options.fetchImpl || fetch
+  );
+  return { resp, url };
 }
 
 function buildChatBody({ runtime, messages, temperature = 0.1, responseFormat, stream = false, extraBody = {} }: any) {
@@ -352,15 +262,13 @@ async function requestJsonPayload({
   fetchImpl,
   extraBody,
   useResponseFormat = true,
-  stream = false,
-  endpointPreference = ''
+  stream = false
 }) {
   const result = await chatCompletion({
     runtime,
     timeoutCode,
     signal,
     fetchImpl,
-    endpointPreference,
     body: buildChatBody({
       runtime,
       messages,
@@ -439,8 +347,7 @@ async function chatJson(options: any = {}) {
         fetchImpl: options.fetchImpl,
         extraBody: options.extraBody,
         useResponseFormat,
-        stream: Boolean(options.stream),
-        endpointPreference: options.endpointPreference
+        stream: Boolean(options.stream)
       });
     } catch (err) {
       if (
@@ -462,8 +369,7 @@ async function chatJson(options: any = {}) {
           fetchImpl: options.fetchImpl,
           extraBody: options.extraBody,
           useResponseFormat: false,
-          stream: Boolean(options.stream),
-          endpointPreference: options.endpointPreference
+          stream: Boolean(options.stream)
         });
       } else {
         throw err;
@@ -522,7 +428,6 @@ async function runPagedText(options: any = {}) {
       timeoutCode: options.timeoutCode || 'llm_text_timeout',
       signal: options.signal,
       fetchImpl: options.fetchImpl,
-      endpointPreference: options.endpointPreference,
       body: buildChatBody({
         runtime,
         messages,
@@ -589,7 +494,6 @@ async function runPagedJson(options: any = {}) {
       maxContinuations: Number(options.maxContinuations ?? 1),
       signal: options.signal,
       fetchImpl: options.fetchImpl,
-      endpointPreference: options.endpointPreference,
       extraBody: options.extraBody
     });
     pages.push(parsed);

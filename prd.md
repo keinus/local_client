@@ -1,8 +1,8 @@
 # Local RAG Electron Specification
 
-이 문서는 `local-rag-electron` `0.5.7` 코드 기준으로 작성한 제품/기능 specification이다.
+이 문서는 `local-rag-electron` `0.5.18` 코드 기준으로 작성한 제품/기능 specification이다.
 
-- 문서 기준일: `2026-05-20`
+- 문서 기준일: `2026-05-30`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -130,7 +130,7 @@ portable 실행에서는:
 | --- | --- | --- |
 | provider | `listenHost` | `127.0.0.1` |
 | provider | `port` | `17373` |
-| provider | `requestBodyMaxBytes` | `1048576` |
+| provider | `requestBodyMaxBytes` | `8388608` |
 | provider | `upstreamTimeoutMs` | `600000` |
 | provider | `rateLimitRpm` | `0` |
 | upstream | `baseUrl` | `UPSTREAM_BASE_URL` 또는 빈 값 |
@@ -141,9 +141,7 @@ portable 실행에서는:
 | rag | `contextDocsMaxChars` | `52000` |
 | rag | `docTopKDefault` | `20` |
 | rag | `contextCompactionEnabled` | `true` |
-| rag | `contextCompactionUseLlm` | `false` |
-| rag | `contextCompactionTargetChars` | `1800` |
-| rag | `contextCompactionMaxDocs` | `12` |
+| rag | `contextCompactionTimeoutMs` | `20000` |
 | rag | `longContextSynthesisEnabled` | `true` |
 | rag | `longContextSynthesisMinDocs` | `24` |
 | rag | `longContextSynthesisGroupSize` | `10` |
@@ -165,7 +163,12 @@ portable 실행에서는:
 | wiki | `semanticLimit` | `20` |
 | wiki | `semanticSearchEnabled` | `true` |
 | wiki | `semanticScoreThreshold` | `0.7` |
-| wiki | `embeddingProvider` | `disabled` |
+| wiki | `embeddingProvider` | `local_transformers` |
+| wiki | `embeddingModel` | `BAAI/bge-m3` |
+| wiki | `embeddingDimensions` | `1024` |
+| wiki | `embeddingBaseUrl` | 빈 값 |
+| wiki | `embeddingTokenEnv` | `UPSTREAM_BEARER_TOKEN` |
+| wiki | `embeddingTimeoutMs` | `60000` |
 | wiki | `vectorSyncMode` | `after_commit` |
 | logging | `level` | `INFO` |
 | logging | `rotateMaxBytes` | `20971520` |
@@ -173,7 +176,7 @@ portable 실행에서는:
 
 `saveRuntimeConfig()`는 secret 값을 제거하고 저장한다. `upstream.token`, `wiki.embeddingApiKey`, `wiki.embedding.apiKey`는 config JSON에 persist하지 않는다.
 
-hot reload 대상은 provider의 request limit/timeout/rate limit, RAG 설정, upstream 설정이다. provider listen host/port와 logging 설정은 저장 후 applied config와 saved config가 다르면 restart required로 표시된다.
+hot reload 대상은 provider timeout, RAG 설정, upstream 설정, vector/rerank 설정이다. provider listen host/port, body limit, rate limit처럼 현재 Admin UI가 노출하지 않는 값은 설정 파일을 직접 바꾸더라도 프로세스 재시작이 필요할 수 있다.
 
 ### 4.3 Secret store
 
@@ -264,21 +267,21 @@ Admin은 runtime 연결과 검색 기본 정책을 관리하는 compact console�
 - model profile/capability/warning 표시
 - 기본 RAG 활성화, Wiki Top-K, 총/Wiki context budget 설정
 - 검색 조립 고급값: reverse packing 설정
-- semantic vector 설정과 support status
+- semantic vector provider/model/dimensions/base URL/token env/timeout, score cutoff, support status
 - vector retry, vector rebuild
-- local rerank 설정
+- local rerank model, candidate limit, batch size, max token, timeout, weight, remote download, dtype 설정
 - history review
 - API timeout 설정
 - logging level/rotation 설정
 
 Admin에서 노출하지 않는 항목:
 
-- Wiki `schema.md`/`log.md` 직접 편집 패널
 - provider listen host/port, body limit, rate limit
 - context compaction/long-context synthesis 세부값
-- job monitor/raw diagnostics/model override 편집
+- model override 편집
+- raw config snapshot, raw job details, 별도 diagnostics page
 
-`schema.md`, `log.md`는 저장소 system doc으로 유지하되 현재 Admin UI의 조작 대상은 아니다.
+`schema.md`, `log.md`는 저장소 system doc으로 유지하되 현재 Admin UI의 조작 대상은 아니다. Knowledge 화면은 system document를 로드하고 문서별 편집 가능 여부를 별도 정책으로 제한한다.
 
 ## 6. OpenAI-compatible Provider
 
@@ -363,7 +366,7 @@ fallback 전략:
 - included docs가 long-context fallback threshold 이상이면 `long_context_synthesis_on_upstream_error`
 - 아니면 `compact_retry_on_upstream_error`
 
-compact retry는 상위 doc hit를 target chars 기준으로 휴리스틱 압축하고, final chunk count를 압축 docs 수에 맞춘 뒤 다시 호출한다. fallback 결과는 RAG trace의 `rag_error_fallback_*` 필드에 기록한다.
+compact retry는 상위 Top-K doc hit 전체를 upstream LLM으로 압축하고, 사용 가능 context token 수에서 per-doc target chars를 동적 계산한 뒤 다시 호출한다. 별도 max docs cap이나 휴리스틱 압축 fallback은 없다. fallback 결과는 RAG trace의 `rag_error_fallback_*`와 `compaction_*` 필드에 기록한다.
 
 ### 6.7 Long-context synthesis
 
@@ -439,24 +442,23 @@ compact retry는 상위 doc hit를 target chars 기준으로 휴리스틱 압축
 
 ## 8. Model/upstream compatibility
 
-### 8.1 Endpoint discovery
+### 8.1 Endpoint mapping
 
-`modelCatalog.ts`는 Base URL 형태에 따라 endpoint 후보를 만든다.
+`modelCatalog.ts`는 Base URL 형태에 따라 단일 endpoint를 만든다. 런타임 설정 검증은 `upstream.baseUrl`이 `/v1`, `/api`, `/api/v1` 중 하나로 끝나도록 요구하며, 루트 URL은 endpoint를 암시하지 않는다.
 
-Models 후보:
+Models endpoint:
 
-- `/api/v1/models`
-- `/v1/models`
-- Base path가 `/api`, `/api/v1`, `/v1`, `/`인 경우에 맞춘 파생 경로
+- `/v1` -> `/v1/models`
+- `/api` -> `/api/v1/models`
+- `/api/v1` -> `/api/v1/models`
 
-Chat 후보:
+Chat endpoint:
 
-- `/api/chat/completions`
-- `/api/v1/chat/completions`
-- `/v1/chat/completions`
-- Base path가 completion endpoint 자체면 그대로 사용
+- `/v1` -> `/v1/chat/completions`
+- `/api` -> `/api/chat/completions`
+- `/api/v1` -> `/api/v1/chat/completions`
 
-404/405는 다음 후보로 fallback한다. 그 외 HTTP 오류는 즉시 반환한다.
+채팅 요청과 모델 목록 조회는 endpoint fallback을 하지 않는다. 설정된 endpoint가 404/405를 반환해도 다음 후보를 시도하지 않고 그대로 반환한다. 하위 helper는 완성된 `/v1/models`, `/api/v1/models`, `/v1/chat/completions`, `/api/chat/completions`, `/api/v1/chat/completions` 경로도 단일 endpoint로 정규화할 수 있지만, Admin 입력값은 endpoint 계열 URL을 기본 형태로 사용한다.
 
 ### 8.2 Model catalog normalization
 
@@ -746,13 +748,13 @@ SQLite FTS의 낮은 score가 좋은 점수이므로 relevance는 sigmoid 형태
 
 ### 11.4 Semantic vector
 
-Semantic vector는 optional이다.
+Semantic vector는 기본 ON이며 local Transformers embedding을 우선 사용한다. 모델 파일이나 LanceDB native module이 준비되지 않으면 vector path는 disabled 상태로 보고하고 BM25/trigram 검색은 계속 동작한다.
 
 활성 조건:
 
 - `wiki.semanticSearchEnabled !== false`
-- `wiki.embeddingProvider = openai_compatible`
-- embedding model/dimensions/baseUrl이 설정됨
+- `wiki.embeddingProvider = local_transformers`이면 bundled `BAAI/bge-m3` 모델 파일과 dimensions가 설정됨
+- `wiki.embeddingProvider = openai_compatible`이면 embedding model/dimensions/baseUrl이 설정됨
 - LanceDB module load 가능
 
 vector text:
@@ -774,7 +776,8 @@ table name은 fingerprint sha256 앞 16자를 사용한다.
 
 embedding:
 
-- OpenAI-compatible `/embeddings` endpoint 후보를 탐색한다.
+- `local_transformers`는 bundled Transformers.js 모델로 CPU embedding을 생성한다.
+- `openai_compatible`은 `/embeddings` endpoint 후보를 탐색한다.
 - request body: `{ model, input, encoding_format: "float" }`
 - token은 `embeddingTokenEnv` 환경변수에서 읽는다.
 - vector는 normalize한 뒤 저장한다.
@@ -786,7 +789,7 @@ embedding:
 vector sync:
 
 - Wiki create/update/delete 후 `vector_sync_queue`에 upsert/delete를 넣는다.
-- embedding disabled면 Wiki docs vector status를 `skipped`로 정리한다.
+- embedding runtime이 disabled 또는 unavailable이면 Wiki docs vector status를 `skipped` 또는 `failed` 상태로 정리한다.
 - enabled면 retry/rebuild에서 queue를 처리하고 doc별 `synced`, `failed`, `pending` 상태를 갱신한다.
 
 ### 11.5 Graph expansion
@@ -876,7 +879,7 @@ Transformers cache:
 3. Wiki row를 context hit로 변환한다.
 4. model profile 기반 adaptive budget을 계산한다.
 5. `buildContextPackage()`로 context를 조립한다.
-6. omitted/clipped hit가 있고 compaction enabled이면 balanced compaction을 실행한다.
+6. context capacity error retry 요청이면 compaction enabled와 upstream runtime을 확인한 뒤 selected Top-K hit 전체를 LLM compaction으로 repack한다.
 7. context message를 첫 system message 뒤에 주입한다.
 8. `docHits`, `retrievedDocHits`, transformed `messages`, `ragTrace`를 반환한다.
 
@@ -933,34 +936,31 @@ trace:
 
 ### 12.4 Context compaction
 
-Compaction은 context package에서 omission 또는 clipping이 발생할 때 실행된다.
+Compaction은 context capacity error retry 또는 upstream 400/413 context capacity fallback에서 실행된다. 일반 context package 조립은 omission/clipping을 trace에 기록하지만, 그 자체로 compaction을 시작하지 않는다.
 
 설정:
 
 - enabled 기본 true
-- use LLM 기본 false
-- target chars 기본 1800
-- max docs 기본 12
+- `contextCompactionEnabled=false`로 비활성화 가능
 - timeout 기본 20000 ms
-
-휴리스틱 fallback:
-
-- query/title/section fingerprint로 Markdown block을 scoring한다.
-- heading, metadata block, early block을 보존한다.
-- top scoring block을 원래 순서로 합친다.
-- line boundary를 우선 보존하며 target chars로 자른다.
+- LLM 사용은 고정이며 `useLlm`, `targetChars`, `maxDocs` 설정은 없다.
 
 LLM compaction:
 
 - enabled이고 upstream runtime 사용 가능할 때 JSON 응답을 요구한다.
 - `compact_body`, `source_excerpts`, `preserved_facts`를 정규화한다.
-- 오류/empty body는 휴리스틱 fallback으로 전환한다.
+- 오류, empty body, runtime unavailable 상태에서는 휴리스틱 fallback을 실행하지 않고 해당 hit를 uncompacted 상태로 유지하며 `compact_error`를 기록한다.
 
-Balanced compaction:
+동적 target:
 
-- 현재 selected hit 수와 budget에서 hit당 target chars를 계산한다.
-- 모든 selected hit를 compact한 뒤 context package를 다시 만든다.
-- compaction 결과가 실제로 compacted hit를 만들면 새 package를 채택한다.
+- `available_context_tokens`, non-RAG prompt token, source chars/token 추정치, selected Top-K hit 수로 per-doc target chars를 계산한다.
+- retry payload가 여전히 크면 target chars를 단계적으로 줄인다.
+
+문서 수:
+
+- compaction 대상 수는 selected Top-K hit 수와 같다.
+- 별도 max docs 설정이나 12개 cap은 없다.
+- trace 호환성을 위해 기존 `balanced_compaction` 필드는 유지될 수 있다.
 
 ## 13. Citation Audit
 
@@ -1257,15 +1257,13 @@ Provider log는 request id, auth/rate/validation error, upstream attempt URL, RA
 
 Admin overview/status는 다음을 보여야 한다.
 
-- data root
-- log file
-- provider key hint
-- history store mode/path
-- pending restart
-- upstream applied/saved Base URL/profile/token status
-- LanceDB/vector support status
+- upstream readiness와 Base URL
+- token 저장 상태
+- 기본 model/profile/timeout
+- RAG 기본 활성화 여부와 Wiki Top-K/context budget
+- embedding/vector support status
 
-현재 renderer Admin UI는 raw config snapshot, raw job details, 별도 diagnostics page를 노출하지 않는다. 운영 상태 확인은 overview card, model meta, vector status, history review로 제한한다.
+현재 renderer Admin UI는 raw config snapshot, raw job details, 별도 diagnostics page를 노출하지 않는다. 운영 상태 확인은 overview card, model meta, vector status, vector job progress, history review로 제한한다.
 
 ## 21. Security Requirements
 
@@ -1352,14 +1350,14 @@ npm run smoke:rag-chat-40-docs:real-natural
 
 - 앱은 data root를 만들고 Provider, IPC, BrowserWindow를 시작한다.
 - Electron security smoke가 context isolation, sandbox, nodeIntegration false, webSecurity true를 검증한다.
-- Admin에서 upstream Base URL/token/model을 저장하고 모델 목록을 가져오거나 fallback catalog를 보여준다.
+- Admin에서 `/v1`, `/api`, `/api/v1` 계열 upstream Base URL/token/model을 저장하고 모델 목록을 가져오거나 fallback catalog를 보여준다.
 - Provider는 `/v1/models`, `/v1/chat/completions`를 OpenAI-compatible 형식으로 제공한다.
 - Provider chat은 streaming/non-streaming, RAG metadata, cancellation, history append를 지원한다.
 - Wiki REST API는 loopback-only, no Authorization, runtime input rejection을 지킨다.
 - Knowledge는 raw source와 Wiki page를 분리 관리한다.
 - raw source는 기본 Workspace RAG에 직접 들어가지 않는다.
 - Wiki search는 BM25, trigram, optional semantic, graph, optional rerank를 병합한다.
-- RAG worker는 adaptive budget, compaction, context packing, citation trace를 생성한다.
+- RAG worker는 adaptive budget, context capacity retry compaction, context packing, citation trace를 생성한다.
 - 답변에는 citation audit metadata가 저장될 수 있다.
 - Agentic mode는 explicit metadata로만 켜지고 read-only tools만 사용한다.
 - Knowledge analysis job은 plan/trace/evidence/result를 저장하고 summary/duplicates 문서를 writeback할 수 있다.

@@ -13,50 +13,15 @@ function buildModelCatalogUrls(baseUrl) {
   const url = new URL(normalized);
   const origin = url.origin;
   const basePath = url.pathname.replace(/\/+$/, '') || '/';
-  const out = [];
-  const seen = new Set();
-
-  function add(pathname) {
-    const next = new URL(pathname, origin).toString();
-    if (seen.has(next)) return;
-    seen.add(next);
-    out.push(next);
+  let endpointPath = '';
+  if (basePath.endsWith('/api/v1/models') || basePath.endsWith('/v1/models')) {
+    endpointPath = basePath;
+  } else if (basePath.endsWith('/api/v1') || basePath.endsWith('/v1')) {
+    endpointPath = `${basePath}/models`;
+  } else if (basePath.endsWith('/api')) {
+    endpointPath = `${basePath}/v1/models`;
   }
-
-  if (basePath === '/api/v1/models' || basePath === '/v1/models') {
-    add(basePath);
-    return out;
-  }
-
-  if (basePath === '/api/v1') {
-    add('/api/v1/models');
-    add('/v1/models');
-    return out;
-  }
-
-  if (basePath === '/api') {
-    add('/api/v1/models');
-    add('/v1/models');
-    return out;
-  }
-
-  if (basePath === '/v1') {
-    add('/v1/models');
-    add('/api/v1/models');
-    return out;
-  }
-
-  if (basePath === '/') {
-    add('/api/v1/models');
-    add('/v1/models');
-    return out;
-  }
-
-  add(`${basePath}/api/v1/models`);
-  add(`${basePath}/v1/models`);
-  add('/api/v1/models');
-  add('/v1/models');
-  return out;
+  return endpointPath ? [new URL(endpointPath, origin).toString()] : [];
 }
 
 function buildChatCompletionUrls(baseUrl) {
@@ -66,60 +31,17 @@ function buildChatCompletionUrls(baseUrl) {
   const url = new URL(normalized);
   const origin = url.origin;
   const basePath = url.pathname.replace(/\/+$/, '') || '/';
-  const out = [];
-  const seen = new Set();
-
-  function add(pathname) {
-    const next = new URL(pathname, origin).toString();
-    if (seen.has(next)) return;
-    seen.add(next);
-    out.push(next);
-  }
-
+  let endpointPath = '';
   if (
-    basePath === '/api/chat/completions' ||
-    basePath === '/v1/chat/completions' ||
-    basePath === '/api/v1/chat/completions'
+    basePath.endsWith('/api/chat/completions') ||
+    basePath.endsWith('/v1/chat/completions') ||
+    basePath.endsWith('/api/v1/chat/completions')
   ) {
-    add(basePath);
-    return out;
+    endpointPath = basePath;
+  } else if (basePath.endsWith('/api') || basePath.endsWith('/api/v1') || basePath.endsWith('/v1')) {
+    endpointPath = `${basePath}/chat/completions`;
   }
-
-  if (basePath === '/api/v1') {
-    add('/api/chat/completions');
-    add('/api/v1/chat/completions');
-    add('/v1/chat/completions');
-    return out;
-  }
-
-  if (basePath === '/api') {
-    add('/api/chat/completions');
-    add('/api/v1/chat/completions');
-    add('/v1/chat/completions');
-    return out;
-  }
-
-  if (basePath === '/v1') {
-    add('/v1/chat/completions');
-    add('/api/chat/completions');
-    add('/api/v1/chat/completions');
-    return out;
-  }
-
-  if (basePath === '/') {
-    add('/api/chat/completions');
-    add('/v1/chat/completions');
-    add('/api/v1/chat/completions');
-    return out;
-  }
-
-  add(`${basePath}/api/chat/completions`);
-  add(`${basePath}/v1/chat/completions`);
-  add(`${basePath}/api/v1/chat/completions`);
-  add('/api/chat/completions');
-  add('/v1/chat/completions');
-  add('/api/v1/chat/completions');
-  return out;
+  return endpointPath ? [new URL(endpointPath, origin).toString()] : [];
 }
 
 function asTrimmedString(value) {
@@ -348,7 +270,7 @@ function modelCatalogPayload(models, defaultModelId) {
 async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl = fetch }) {
   const urls = buildModelCatalogUrls(baseUrl);
   if (!urls.length) {
-    return { models: [], sourceUrl: '' };
+    throw new Error('upstream_model_catalog_url_missing');
   }
 
   let lastError = null;

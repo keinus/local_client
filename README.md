@@ -2,8 +2,8 @@
 
 
 - 패키지: `local-rag-electron`
-- 현재 버전: `0.5.5`
-- 문서 기준일: `2026-05-17`
+- 현재 버전: `0.5.18`
+- 문서 기준일: `2026-05-30`
 - 주요 기술: Electron, TypeScript, SQLite FTS5, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md)
 
@@ -33,10 +33,10 @@
 - BM25, trigram, graph expansion, optional semantic vector 검색
 - Bundled BGE-M3 CPU embeddings와 LanceDB 기반 vector index
 - Transformers.js 기반 local CPU rerank
-- context budget, adaptive context window, context compaction, long-context synthesis
+- context budget, adaptive context window, LLM-only context compaction, long-context synthesis
 - Provider-level read-only agentic tool loop
 - Knowledge analysis job으로 중복, 요약, entity/topic 분석 및 Wiki writeback
-- Admin diagnostics, job monitor, history review, runtime status, vector status
+- Admin 연결/RAG/History/고급 설정, runtime status, vector status
 - smoke script 중심 검증 체계
 
 ## 빠른 시작
@@ -70,7 +70,7 @@ npm run start
 3. `모델 동기화`로 모델 목록을 가져옵니다.
 4. 기본 모델을 선택하고 설정을 저장합니다.
 
-Base URL은 OpenAI 호환 chat completions endpoint 계열을 자동 탐색합니다. 예를 들어 `/api/chat/completions`, `/api/v1/chat/completions`, `/v1/chat/completions`를 순서에 맞게 시도합니다.
+Base URL은 endpoint 계열을 명시해서 입력합니다. OpenAI 호환 서버는 `http://host:port/v1`, Open WebUI API 서버는 `http://host:port/api`처럼 저장하며, `/api/v1`도 지원합니다. 루트 URL은 설정 검증에서 거부되고, 채팅 요청은 설정된 계열의 단일 endpoint로만 전송합니다.
 
 ### 4. Knowledge에 자료 추가
 
@@ -123,22 +123,20 @@ Knowledge는 LLM Wiki와 원본 자료를 관리합니다.
 
 ### Admin
 
-Admin은 운영과 진단 화면입니다.
+Admin은 런타임 연결과 기본 정책을 관리하는 화면입니다.
 
-- upstream Base URL, token profile, 기본 모델 설정
+- upstream Base URL, token, 기본 모델 설정
 - 모델 catalog 동기화와 모델 profile 확인
-- Provider request limit, timeout, rate limit 설정
+- Provider API timeout 설정
 - RAG context budget, Wiki Top-K 설정
-- context compaction, long-context synthesis 설정
 - semantic vector와 embedding backend 설정
 - vector retry, vector rebuild
-- local rerank 설정
-- knowledge analysis 설정
+- local rerank model과 재정렬 튜닝 설정
 - history review
-- diagnostics, job monitor, runtime status
-- raw config, raw job diagnostics
-- Wiki system 문서 `schema.md`, `log.md` 확인과 편집
-- logging level, rotate 정책, model override 고급 설정
+- runtime status와 vector status 요약
+- logging level, rotate 정책, reverse packing 고급 설정
+
+Context compaction은 기본적으로 켜져 있으며 `contextCompactionEnabled=false`로 끌 수 있습니다. 현재 Admin UI에는 compaction 세부 조정 필드가 없고, 설정 파일/런타임 설정 값으로만 제어합니다. 압축은 upstream LLM 런타임을 사용하는 방식만 지원하고, 별도 `targetChars`나 `maxDocs` 설정은 없습니다. 압축 대상 문서 수는 selected Top-K hit 수와 같고, per-doc target chars는 context capacity error에서 확인한 사용 가능 token 예산으로 동적 계산됩니다.
 
 ## 프로젝트 구조
 
@@ -433,7 +431,7 @@ npm run rebuild:native
 
 ### 모델 목록이 비어 있습니다
 
-Admin에서 Base URL, token profile, token 저장 상태를 확인합니다. upstream 서버가 OpenAI-compatible `/models` 계열 endpoint를 제공해야 합니다.
+Admin에서 Base URL, token, token 저장 상태를 확인합니다. Base URL은 `/v1`, `/api`, `/api/v1` 중 하나로 끝나야 하며, upstream 서버가 해당 계열의 models endpoint를 제공해야 합니다.
 
 ### 답변이 mock처럼 보입니다
 

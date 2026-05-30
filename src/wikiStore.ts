@@ -2873,7 +2873,6 @@ async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'ma
       maxContinuations: 3,
       unavailableCode: 'materialize_llm_model_unavailable',
       fetchImpl: runtime.fetchImpl,
-      endpointPreference: 'v1',
       stream: true,
       onDelta: runtime.onDelta,
       reasoningAsContent: false,

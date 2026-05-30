@@ -1,7 +1,7 @@
 # Local RAG Electron 사용 매뉴얼
 
 
-- 문서 기준일: `2026-05-17`
+- 문서 기준일: `2026-05-30`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
 
 ## 1. 준비와 설치
@@ -64,11 +64,8 @@ Admin은 여러 section으로 나뉩니다.
 
 - `연결`: Base URL, token, 모델 목록
 - `RAG`: retrieval, context, semantic vector, rerank
-- `지식 정리`: knowledge analysis 설정
 - `History`: 대화 저장소 검토
-- `진단`: job, runtime, raw diagnostics
-- `Wiki System`: `schema.md`, `log.md`
-- `고급`: logging, request limit, model override
+- `고급`: API timeout, logging, reverse packing
 
 ### 2.2 Base URL 입력
 
@@ -77,14 +74,16 @@ upstream 서버 주소를 입력합니다.
 예:
 
 ```text
-http://127.0.0.1:11434
-https://openwebui.example.com
+http://127.0.0.1:11434/v1
+http://192.168.50.23:8080/api
+http://192.168.50.23:8080/api/v1
 ```
 
-앱은 OpenAI 호환 endpoint를 자동 탐색합니다.
+앱은 Base URL의 endpoint 계열을 그대로 사용하며 자동 fallback 탐색을 하지 않습니다. 설정 저장 시 Base URL은 `/v1`, `/api`, `/api/v1` 중 하나로 끝나야 합니다.
 
-- 모델 목록: `/api/v1/models`, `/v1/models`
-- 채팅: `/api/chat/completions`, `/api/v1/chat/completions`, `/v1/chat/completions`
+- `/v1`: 모델 목록 `/v1/models`, 채팅 `/v1/chat/completions`
+- `/api`: 모델 목록 `/api/v1/models`, 채팅 `/api/chat/completions`
+- `/api/v1`: 모델 목록 `/api/v1/models`, 채팅 `/api/v1/chat/completions`
 
 ### 2.3 Token 저장
 
@@ -304,7 +303,7 @@ Conflict policy:
 - `overwrite`: 기존 Wiki 문서 덮어쓰기
 - `rename`: 새 이름으로 가져오기
 
-Import job은 worker thread에서 실행되고 job monitor에 표시됩니다. 완료 후 Wiki index와 vector sync queue가 갱신됩니다.
+Import job은 worker thread에서 실행되고 가져오기 상태 패널에 표시됩니다. 완료 후 Wiki index와 vector sync queue가 갱신됩니다.
 
 ## 3.3 Admin
 
@@ -333,17 +332,14 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 
 ### Context compaction
 
-문서가 budget을 초과하면 context compaction이 동작할 수 있습니다.
+Context compaction은 일반 budget 초과만으로 바로 실행되지 않고, context capacity error retry 또는 upstream 400/413 context capacity fallback에서 동작할 수 있습니다.
 
 기본값:
 
 - enabled: true
-- LLM compaction: false
-- target chars: 1800
-- max docs: 12
 - timeout: 20000 ms
 
-LLM compaction을 켜려면 upstream model runtime이 필요합니다. 꺼져 있으면 휴리스틱 fallback compaction을 사용합니다.
+`contextCompactionEnabled=false`로 끌 수 있습니다. 현재 Admin UI에는 compaction 세부 조정 필드가 없습니다. Compaction은 upstream LLM runtime을 사용하는 방식만 지원합니다. 별도 target chars 또는 max docs 설정은 없으며, 대상 문서 수는 selected Top-K hit 수와 같습니다. 사용 가능 context token 수가 확인되면 per-doc target chars를 동적으로 계산합니다. LLM runtime이 없거나 실패하면 휴리스틱 fallback 없이 해당 hit는 압축하지 않습니다.
 
 ### Long-context synthesis
 
@@ -430,19 +426,19 @@ Knowledge analysis는 source를 읽고 지식 정리 결과를 생성하는 job�
 
 `derived_doc` 또는 `both` writeback에서는 `wiki/analysis/<jobId>-summary.md`, `wiki/analysis/<jobId>-duplicates.md` 계열 문서를 생성합니다.
 
-### Diagnostics
+### 운영 상태
 
-Diagnostics에서 확인할 수 있는 항목:
+Admin에서 확인할 수 있는 운영 항목:
 
-- active, completed, failed, canceled job
-- job progress, phase, stats, history
-- job cancel
-- runtime status
-- config snapshot
-- raw job diagnostics
-- history summary
-- vector support status
-- log file path
+- upstream 적용 상태와 token 저장 상태
+- model catalog와 선택 모델 profile
+- RAG 기본값과 context budget
+- semantic vector support status, queue, table 상태
+- vector retry/rebuild job 진행 상태
+- history summary와 저장된 message metadata
+- API timeout, logging level, log rotate 설정
+
+별도 diagnostics page, raw config snapshot, raw job details, model override 편집 화면은 현재 Admin UI에 노출하지 않습니다.
 
 
 ## 4. 검색 동작 상세
@@ -729,7 +725,6 @@ UI:
 
 ```bash
 npm run smoke:workspace-ui
-npm run smoke:workspace-mode-switch
 npm run smoke:knowledge-wiki-ui
 npm run smoke:admin-ui
 npm run smoke:admin-diagnostics-ui
@@ -765,10 +760,10 @@ npm run rebuild:native
 
 확인할 것:
 
-- Base URL이 맞는지
+- Base URL이 `/v1`, `/api`, `/api/v1` 중 하나로 끝나는지
 - token이 필요한 서버인지
 - token profile이 맞는지
-- upstream이 `/models` 계열 endpoint를 제공하는지
+- upstream이 설정 계열에 맞는 models endpoint를 제공하는지
 - Admin model catalog 오류 메시지
 
 ### 응답이 비어 있거나 잘립니다

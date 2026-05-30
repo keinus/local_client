@@ -131,13 +131,39 @@ async function startFallbackUpstream({ prefix, count, model, failStatus = 413, f
     failedDirectOnce: false,
     groupCalls: 0,
     finalCalls: 0,
-    compactRetryCalls: 0
+    compactRetryCalls: 0,
+    compactionLlmCalls: 0
   };
   const server = http.createServer(async (req, res) => {
     try {
       const body: any = await readJson(req);
       state.calls.push(body);
       const messages = Array.isArray(body.messages) ? body.messages : [];
+      const compactionPrompt = messages.find((msg) =>
+        msg?.role === 'system' && String(msg.content || '').includes('compress source body text for retrieval-augmented generation')
+      );
+      if (compactionPrompt) {
+        state.compactionLlmCalls += 1;
+        const promptText = messages.map((msg) => String(msg?.content || '')).join('\n');
+        const rows = parseRows(promptText, prefix);
+        const row = rows[0];
+        if (!row) {
+          failJson(res, 'missing source row in compaction prompt', state);
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(completion(model, JSON.stringify({
+          compact_body: [
+            `# ${row.siteId}`,
+            `- Fallback Sequence: ${row.sequence}`,
+            `- Fallback Value: ${row.value}`
+          ].join('\n'),
+          preserved_facts: [],
+          source_excerpts: []
+        }))));
+        return;
+      }
+
       const partialMessage = messages.find((msg) =>
         msg?.role === 'system' && String(msg.content || '').includes('[PARTIAL ANSWERS]')
       );
@@ -193,7 +219,7 @@ async function startFallbackUpstream({ prefix, count, model, failStatus = 413, f
 
       if (isCompactRetry) {
         state.compactRetryCalls += 1;
-        assertExpectedRows(rows, expected, 'compact retry');
+        assertExpectedRows(rows, expected, `compact retry rows=${JSON.stringify(rows)}`);
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify(completion(model, answerForRows(rows))));
         return;
@@ -244,7 +270,7 @@ function startProvider({
   model,
   contextMaxCharsTotal = 120000,
   contextDocsMaxChars = 100000,
-  contextCompactionEnabled = false,
+  contextCompactionEnabled = true,
   modelContextWindow = 128000,
   modelMaxOutputTokens = 8192
 }) {
@@ -307,7 +333,7 @@ async function runCase({
   expectedAvailableTokens = 0,
   contextMaxCharsTotal = 120000,
   contextDocsMaxChars = 100000,
-  contextCompactionEnabled = false,
+  contextCompactionEnabled = true,
   modelContextWindow = 128000,
   modelMaxOutputTokens = 8192,
   bodyRepeats = 0
@@ -409,6 +435,7 @@ async function runCase({
       groupCalls: upstream.state.groupCalls,
       finalCalls: upstream.state.finalCalls,
       compactRetryCalls: upstream.state.compactRetryCalls,
+      compactionLlmCalls: upstream.state.compactionLlmCalls,
       strategy: ragTrace.rag_error_fallback_strategy
     };
   } finally {
@@ -429,6 +456,18 @@ async function main() {
   });
   assert(noFallbackOn502.compactRetryCalls === 0, `502 should not compact retry, got ${noFallbackOn502.compactRetryCalls}`);
 
+  const disabledOn400 = await runCase({
+    prefix: 'DC',
+    count: 3,
+    failStatus: 400,
+    failMessage: 'request (61018 tokens) exceeds the available context size (8192 tokens), try increasing it',
+    expectedStatus: 400,
+    expectedFallbackAttempted: false,
+    contextCompactionEnabled: false
+  });
+  assert(disabledOn400.compactRetryCalls === 0, `disabled compaction should not compact retry, got ${disabledOn400.compactRetryCalls}`);
+  assert(disabledOn400.compactionLlmCalls === 0, `disabled compaction should not call LLM compaction, got ${disabledOn400.compactionLlmCalls}`);
+
   const compactOn400 = await runCase({
     prefix: 'NC',
     count: 3,
@@ -440,6 +479,7 @@ async function main() {
     expectedAvailableTokens: 8192
   });
   assert(compactOn400.compactRetryCalls === 1, `expected one compact retry on 400, got ${compactOn400.compactRetryCalls}`);
+  assert(compactOn400.compactionLlmCalls === 3, `expected LLM compaction for all top-k docs on 400, got ${compactOn400.compactionLlmCalls}`);
 
   const compactOn413 = await runCase({
     prefix: 'CP',
@@ -458,8 +498,9 @@ async function main() {
     bodyRepeats: 80
   });
   assert(compactOn413.compactRetryCalls === 1, `expected one compact retry call, got ${compactOn413.compactRetryCalls}`);
+  assert(compactOn413.compactionLlmCalls === 1, `expected LLM compaction for the top-k doc on 413, got ${compactOn413.compactionLlmCalls}`);
 
-  console.log(JSON.stringify({ ok: true, noFallbackOn502, compactOn400, compactOn413 }));
+  console.log(JSON.stringify({ ok: true, noFallbackOn502, disabledOn400, compactOn400, compactOn413 }));
 }
 
 main().catch((err) => {
