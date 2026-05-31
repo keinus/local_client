@@ -235,7 +235,7 @@ async function startFallbackUpstream({ prefix, count, model, failStatus = 413, f
   return {
     server,
     state,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 

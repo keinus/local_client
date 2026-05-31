@@ -67,6 +67,8 @@ Admin은 여러 section으로 나뉩니다.
 - `History`: 대화 저장소 검토
 - `고급`: API timeout, logging, reverse packing
 
+`연결` section에는 `API Paths` 카드도 있습니다. 여기에서 로컬 Provider route와 upstream 모델 catalog 매핑 경로를 한곳에서 바꿀 수 있습니다.
+
 ### 2.2 Base URL 입력
 
 upstream 서버 주소를 입력합니다.
@@ -74,16 +76,14 @@ upstream 서버 주소를 입력합니다.
 예:
 
 ```text
-http://127.0.0.1:11434/v1
-http://192.168.50.23:8080/api
-http://192.168.50.23:8080/api/v1
+http://127.0.0.1:11434
+http://192.168.50.23:8080
+http://192.168.50.23:8080/proxy
 ```
 
-앱은 Base URL의 endpoint 계열을 그대로 사용하며 자동 fallback 탐색을 하지 않습니다. 설정 저장 시 Base URL은 `/v1`, `/api`, `/api/v1` 중 하나로 끝나야 합니다.
+앱은 Base URL을 endpoint를 제외한 서버 기준 URL로 취급합니다. Workspace나 Wiki materialize 등은 이 값 뒤에 `apiPaths.upstreamChatCompletionsPath`를 붙이고, 모델 목록은 `apiPaths.upstreamModelCatalogPath`를 붙여 조회합니다. 설정 저장이나 앱 시작은 잘못된 Base URL 때문에 차단하지 않습니다.
 
-- `/v1`: 모델 목록 `/v1/models`, 채팅 `/v1/chat/completions`
-- `/api`: 모델 목록 `/api/v1/models`, 채팅 `/api/chat/completions`
-- `/api/v1`: 모델 목록 `/api/v1/models`, 채팅 `/api/v1/chat/completions`
+모델 목록 조회에 쓰는 endpoint 매핑은 Admin `API Paths`의 `Upstream chat`, `Upstream models`, `Open WebUI chat`, `Open WebUI models` 값으로 결정됩니다.
 
 ### 2.3 Token 저장
 
@@ -315,8 +315,23 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 - upstream profile ID
 - upstream token
 - 기본 모델
+- Provider/API endpoint path
 
 설정 저장 후 일부 값은 즉시 반영됩니다. Provider listen host와 port처럼 프로세스 시작 시 필요한 값은 재시작이 필요할 수 있습니다.
+
+기본 endpoint path:
+
+| 설정 | 기본값 | 용도 |
+| --- | --- | --- |
+| `apiPaths.providerModelsPath` | `/v1/models` | 로컬 Provider 모델 목록 |
+| `apiPaths.providerChatCompletionsPath` | `/v1/chat/completions` | 로컬 Provider chat completions |
+| `apiPaths.providerWikiDocsPath` | `/v1/wiki/docs` | loopback Wiki 문서 저장 REST |
+| `apiPaths.providerWikiQueryPath` | `/v1/wiki/query` | loopback Wiki query REST |
+| `apiPaths.upstreamModelCatalogPath` | `/v1/models` | OpenAI 호환 upstream 모델 목록 |
+| `apiPaths.upstreamChatCompletionsPath` | `/v1/chat/completions` | OpenAI 호환 upstream chat endpoint 매핑 |
+| `apiPaths.upstreamOpenWebUiModelCatalogPath` | `/api/v1/models` | Open WebUI 모델 목록 |
+| `apiPaths.upstreamOpenWebUiChatCompletionsPath` | `/api/chat/completions` | Open WebUI chat endpoint 매핑 |
+| `apiPaths.upstreamOpenWebUiV1ChatCompletionsPath` | `/api/v1/chat/completions` | Open WebUI v1 chat endpoint 매핑 |
 
 ### RAG 기본값
 
@@ -760,7 +775,7 @@ npm run rebuild:native
 
 확인할 것:
 
-- Base URL이 `/v1`, `/api`, `/api/v1` 중 하나로 끝나는지
+- Admin의 Base URL이 endpoint를 제외한 서버 기준 URL인지
 - token이 필요한 서버인지
 - token profile이 맞는지
 - upstream이 설정 계열에 맞는 models endpoint를 제공하는지

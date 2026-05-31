@@ -70,7 +70,9 @@ npm run start
 3. `모델 동기화`로 모델 목록을 가져옵니다.
 4. 기본 모델을 선택하고 설정을 저장합니다.
 
-Base URL은 endpoint 계열을 명시해서 입력합니다. OpenAI 호환 서버는 `http://host:port/v1`, Open WebUI API 서버는 `http://host:port/api`처럼 저장하며, `/api/v1`도 지원합니다. 루트 URL은 설정 검증에서 거부되고, 채팅 요청은 설정된 계열의 단일 endpoint로만 전송합니다.
+Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니다. 예를 들어 `http://host:port` 또는 reverse proxy prefix가 있다면 `http://host:port/proxy`처럼 저장합니다. Workspace, Wiki materialize, agentic 분석, 모델 동기화는 이 Base URL 뒤에 Admin `API Paths`의 경로를 붙여 호출합니다.
+
+Admin의 `API Paths`에서 Provider 내부 route와 upstream 모델 목록 매핑 경로를 조정할 수 있습니다. 기본값은 OpenAI 호환 `GET /v1/models`, `POST /v1/chat/completions`, loopback Wiki REST `POST /v1/wiki/docs`, `POST /v1/wiki/query`입니다.
 
 ### 4. Knowledge에 자료 추가
 
@@ -126,6 +128,7 @@ Knowledge는 LLM Wiki와 원본 자료를 관리합니다.
 Admin은 런타임 연결과 기본 정책을 관리하는 화면입니다.
 
 - upstream Base URL, token, 기본 모델 설정
+- Provider와 upstream model catalog endpoint 경로 설정
 - 모델 catalog 동기화와 모델 profile 확인
 - Provider API timeout 설정
 - RAG context budget, Wiki Top-K 설정
@@ -154,6 +157,7 @@ Context compaction은 기본적으로 켜져 있으며 `contextCompactionEnabled
 │  ├─ providerServer.ts            # OpenAI 호환 Provider와 Wiki REST API
 │  ├─ ipc.ts                       # renderer-main IPC 계약과 worker job orchestration
 │  ├─ config.ts                    # runtime config 기본값, merge, validation
+│  ├─ apiPaths.ts                  # Provider/upstream endpoint path 기본값과 검증
 │  ├─ secretStore.ts               # provider key와 upstream token 암호화 저장
 │  ├─ sqliteDb.ts                  # 공용 SQLite 연결, memory DB flush/maintenance
 │  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
@@ -208,6 +212,8 @@ npm run read:provider-key
 - `POST /v1/chat/completions`
 - `POST /v1/wiki/docs` - local loopback 전용
 - `POST /v1/wiki/query` - local loopback 전용
+
+위 경로는 기본값이며 `data/app-config.json`의 `apiPaths` 또는 Admin `API Paths`에서 바꿀 수 있습니다. Base URL은 불변 기준 URL로 저장하고, 모델 catalog 조회는 `upstreamModelCatalogPath`, chat 호출은 `upstreamChatCompletionsPath`를 붙여 사용합니다.
 
 모델 목록:
 
@@ -431,7 +437,7 @@ npm run rebuild:native
 
 ### 모델 목록이 비어 있습니다
 
-Admin에서 Base URL, token, token 저장 상태를 확인합니다. Base URL은 `/v1`, `/api`, `/api/v1` 중 하나로 끝나야 하며, upstream 서버가 해당 계열의 models endpoint를 제공해야 합니다.
+Admin에서 Base URL, token, token 저장 상태를 확인합니다. Base URL에는 endpoint를 제외한 서버 기준 URL을 입력하고, `API Paths`의 upstream models/chat 경로가 실제 서버 규약과 맞는지 확인합니다.
 
 ### 답변이 mock처럼 보입니다
 

@@ -1,6 +1,6 @@
 const { listWikiDocs } = require('./wikiStore');
 
-const KB_SOURCE_SYSTEM_PATHS = new Set(['index.md', 'schema.md', 'log.md']);
+const KB_SOURCE_SYSTEM_PATHS = new Set(['schema.md', 'log.md']);
 
 function compactWhitespace(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();

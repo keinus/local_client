@@ -180,8 +180,8 @@ async function main() {
       question: 'What does this wiki say about immutable raw sources?',
       fixtureResponse: queryFixture
     }, config);
-    assert(answer.indexRead === true, 'query should read index first');
-    assert(Array.isArray(answer.contextTrace) && answer.contextTrace[0] === 'index.md', 'query context trace should start with index.md');
+    assert(answer.indexRead !== true, 'query should not depend on index catalog');
+    assert(Array.isArray(answer.contextTrace) && !answer.contextTrace.includes('index.md'), 'query context trace should not include index.md');
     assert(answer.provider === 'fixture', 'query should use fixture provider in smoke');
     assert(Array.isArray(answer.citations) && answer.citations.length > 0, 'query should return citations');
     assert(answer.answer.includes('stable evidence layer'), 'answer should come from fixture provider response');

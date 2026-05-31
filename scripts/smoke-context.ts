@@ -35,7 +35,7 @@ function startCompactServer() {
     server.listen(0, '127.0.0.1', () => {
       const address = server.address();
       resolve({
-        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        baseUrl: `http://127.0.0.1:${address.port}/v1/chat/completions`,
         requests,
         close: () => new Promise((done) => server.close(done))
       });

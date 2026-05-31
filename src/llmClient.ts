@@ -51,7 +51,8 @@ function buildRuntime(input: any = {}) {
     model: String(input.model || runtimeValue(runtime, 'model', '') || '').trim(),
     timeoutMs: Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000),
     modelMeta: input.modelMeta || runtimeValue(runtime, 'modelMeta', {}) || {},
-    modelOverrides: input.modelOverrides || runtimeValue(runtime, 'modelOverrides', {}) || {}
+    modelOverrides: input.modelOverrides || runtimeValue(runtime, 'modelOverrides', {}) || {},
+    apiPaths: input.apiPaths || runtimeValue(runtime, 'apiPaths', null)
   };
 }
 
@@ -171,7 +172,7 @@ async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 600
 
 async function chatCompletion(options: any = {}): Promise<any> {
   const runtime = buildRuntime(options);
-  const urls = buildChatCompletionUrls(runtime.baseUrl);
+  const urls = buildChatCompletionUrls(runtime.baseUrl, runtime.apiPaths);
   if (!urls.length) throw new Error('upstream_chat_url_missing');
 
   const body = options.body && typeof options.body === 'object' ? options.body : {};

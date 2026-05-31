@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { DEFAULT_API_PATHS, normalizeApiPaths, validateApiPaths } = require('./apiPaths');
 const { defaultRagSettings, normalizeRagSettings } = require('./ragOptions');
-const { normalizeBaseUrl } = require('./urlUtils');
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
 const DEFAULT_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
@@ -38,6 +38,7 @@ function defaultConfig() {
       upstreamTimeoutMs: 600000,
       rateLimitRpm: 0
     },
+    apiPaths: { ...DEFAULT_API_PATHS },
     rag: defaultRagSettings(),
     upstream: {
       baseUrl: process.env.UPSTREAM_BASE_URL || '',
@@ -97,6 +98,7 @@ function mergeConfig(defaults, raw) {
     ...defaults,
     ...(raw || {}),
     provider: { ...defaults.provider, ...((raw && raw.provider) || {}) },
+    apiPaths: normalizeApiPaths({ ...defaults.apiPaths, ...((raw && raw.apiPaths) || {}) }),
     rag: normalizeRagSettings({ ...defaults.rag, ...((raw && raw.rag) || {}) }),
     upstream: { ...defaults.upstream, ...((raw && raw.upstream) || {}) },
     wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
@@ -227,24 +229,12 @@ function assertPositiveInteger(value, key) {
   }
 }
 
-function validateUpstreamBaseUrl(value) {
-  const raw = String(value || '').trim();
-  if (!raw) return;
-  const normalized = normalizeBaseUrl(raw);
-  if (!normalized) {
-    throw new Error('invalid_config: upstream.baseUrl must be a valid URL ending with /v1, /api, or /api/v1');
-  }
-  const pathname = new URL(normalized).pathname.replace(/\/+$/, '') || '/';
-  if (!pathname.endsWith('/v1') && !pathname.endsWith('/api') && !pathname.endsWith('/api/v1')) {
-    throw new Error('invalid_config: upstream.baseUrl must end with /v1, /api, or /api/v1');
-  }
-}
-
 function validateRuntimeConfig(config) {
   assertPositiveNumber(config.provider.port, 'provider.port');
   assertPositiveNumber(config.provider.requestBodyMaxBytes, 'provider.requestBodyMaxBytes');
   assertPositiveNumber(config.provider.upstreamTimeoutMs, 'provider.upstreamTimeoutMs');
   assertNonNegativeInteger(config.provider.rateLimitRpm, 'provider.rateLimitRpm');
+  validateApiPaths(config.apiPaths);
 
   assertPositiveNumber(config.rag.contextMaxCharsTotal, 'rag.contextMaxCharsTotal');
   assertPositiveNumber(config.rag.contextDocsMaxChars, 'rag.contextDocsMaxChars');
@@ -358,7 +348,6 @@ function validateRuntimeConfig(config) {
   if (typeof config.upstream.profileId !== 'string' || config.upstream.profileId.trim() === '') {
     throw new Error('invalid_config: upstream.profileId must be a non-empty string');
   }
-  validateUpstreamBaseUrl(config.upstream.baseUrl);
   if (config.upstream.modelOverrides != null) {
     if (typeof config.upstream.modelOverrides !== 'object' || Array.isArray(config.upstream.modelOverrides)) {
       throw new Error('invalid_config: upstream.modelOverrides must be an object');

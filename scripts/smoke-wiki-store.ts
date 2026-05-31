@@ -15,7 +15,27 @@ const {
   wikiStats,
   slugify
 } = require('../src/wikiStore');
+const { closeAppDb } = require('../src/sqliteDb');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
+
+function assertLegacyIndexCleanup() {
+  const legacyRoot = tempDataRoot('local-rag-wiki-store-legacy-index');
+  initWiki(legacyRoot);
+  createWikiDoc(legacyRoot, {
+    layer: 'system',
+    type: 'index',
+    path: 'index.md',
+    title: 'Index',
+    summary: 'Legacy catalog',
+    bodyMarkdown: '# Index\n\n- [[wiki/concepts/legacy.md]]'
+  });
+  assert(getWikiDoc(legacyRoot, 'index.md'), 'legacy setup should contain index catalog before cleanup');
+  closeAppDb(legacyRoot);
+  delete require.cache[require.resolve('../src/wikiStore')];
+  const freshWikiStore = require('../src/wikiStore');
+  freshWikiStore.initWiki(legacyRoot);
+  assert(!freshWikiStore.getWikiDoc(legacyRoot, 'index.md'), 'wiki init should remove legacy index catalog');
+}
 
 function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-store');
@@ -50,9 +70,11 @@ function main() {
   assert(paths.has('schema.md'), 'schema seed missing');
   assert(paths.has('log.md'), 'log seed missing');
   assert(!paths.has('wiki/overview.md'), 'overview seed should be removed');
-  assert(paths.has('index.md'), 'index seed missing');
+  assert(!paths.has('index.md'), 'index catalog seed should be removed');
   assert(slugify('한글 테스트', 'fallback') === '한글-테스트', 'slugify should preserve Hangul syllables');
   assert(slugify('Café 한글', 'fallback') === 'cafe-한글', 'slugify should preserve Hangul and strip Latin accents');
+
+  assertLegacyIndexCleanup();
 
   const page = createWikiDoc(dataRoot, {
     layer: 'wiki',
@@ -69,6 +91,7 @@ function main() {
     tags: ['schema', 'evidence']
   });
   assert(page.path === 'wiki/concepts/evidence.md', 'created wiki page path mismatch');
+  assert(!getWikiDoc(dataRoot, 'index.md'), 'creating wiki pages should not recreate index catalog');
 
   const koreanAutoPath = createWikiDoc(dataRoot, {
     layer: 'wiki',

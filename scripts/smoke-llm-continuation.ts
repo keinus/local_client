@@ -229,7 +229,7 @@ async function startJsonContinuationUpstream() {
   return {
     server,
     calls,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 
@@ -472,7 +472,7 @@ async function startProviderUpstream() {
   return {
     server,
     calls,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 
@@ -771,7 +771,7 @@ async function startCancellationUpstream() {
     calls,
     secondStarted: secondStarted.promise,
     secondClosed: secondClosed.promise,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 
@@ -865,7 +865,7 @@ async function startStreamCancellationUpstream() {
     server,
     calls,
     streamClosed: streamClosed.promise,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 
@@ -974,7 +974,7 @@ async function startPlainErrorUpstream() {
   return {
     server,
     calls,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 
@@ -1059,7 +1059,7 @@ async function startActiveReasoningTimeoutUpstream() {
   return {
     server,
     calls,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 

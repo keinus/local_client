@@ -42,6 +42,7 @@ function mergeHotReloadableConfig(appliedConfig, savedConfig) {
       upstreamTimeoutMs: saved?.provider?.upstreamTimeoutMs,
       rateLimitRpm: saved?.provider?.rateLimitRpm
     },
+    apiPaths: saved.apiPaths || current.apiPaths,
     rag: saved.rag,
     upstream: saved.upstream,
     logging: current.logging

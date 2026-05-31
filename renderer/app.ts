@@ -123,7 +123,7 @@ const state = {
   wikiDocs: [],
   wikiFolders: [],
   wikiStats: null,
-  wikiSelectedPath: 'index.md',
+  wikiSelectedPath: '',
   wikiDocSearch: '',
   wikiSearchScope: 'all',
   wikiCategoryFilter: 'all',
@@ -1674,6 +1674,19 @@ function currentConfig() {
   return deepClone(state.configSnapshot?.saved || state.configSnapshot?.applied || {});
 }
 
+function adminApiPathDefaults() {
+  return state.configSnapshot?.defaults?.apiPaths || state.configSnapshot?.applied?.apiPaths || state.configSnapshot?.saved?.apiPaths || {};
+}
+
+function adminApiPaths(config) {
+  return { ...adminApiPathDefaults(), ...((config && config.apiPaths) || {}) };
+}
+
+function readAdminApiPath(id, key) {
+  const el = document.getElementById(id);
+  return (el ? el.value.trim() : '') || adminApiPathDefaults()[key] || '';
+}
+
 function currentProfileId() {
   return String(state.configSnapshot?.saved?.upstream?.profileId || state.configSnapshot?.applied?.upstream?.profileId || 'default');
 }
@@ -3057,10 +3070,10 @@ function adminConnectionSettingsHtml() {
             </div>
             <button type="button" id="refreshAdminModelCatalogBtn" class="secondary">모델 동기화</button>
           </div>
-          <div class="field-grid two">
-            <label class="field two-col">
+          <div class="field-grid admin-connection-fields">
+            <label class="field">
               <span>Base URL</span>
-              <input id="adminBaseUrl" placeholder="http://192.168.50.23:8080/v1 or http://192.168.50.23:8080/api" />
+              <input id="adminBaseUrl" placeholder="http://192.168.50.23:8080" />
             </label>
             <label class="field">
               <span>기본 모델</span>
@@ -3069,6 +3082,57 @@ function adminConnectionSettingsHtml() {
           </div>
           <span id="adminModelCatalogNotice" class="notice neutral">모델 카탈로그를 준비 중입니다.</span>
           <div id="adminModelMetaGrid" class="model-meta-grid"></div>
+        </section>
+  `;
+}
+
+function adminEndpointSettingsHtml() {
+  return `
+        <section class="panel admin-section-panel admin-endpoint-card">
+          <div class="admin-panel-head">
+            <div>
+              <p class="eyebrow">ENDPOINTS</p>
+              <h2>API Paths</h2>
+            </div>
+          </div>
+          <div class="field-grid admin-path-grid">
+            <label class="field">
+              <span>Local Provider models</span>
+              <input id="adminProviderModelsPath" placeholder="/v1/models" />
+            </label>
+            <label class="field">
+              <span>Local Provider chat</span>
+              <input id="adminProviderChatCompletionsPath" placeholder="/v1/chat/completions" />
+            </label>
+            <label class="field">
+              <span>Provider Wiki docs</span>
+              <input id="adminProviderWikiDocsPath" placeholder="/v1/wiki/docs" />
+            </label>
+            <label class="field">
+              <span>Provider Wiki query</span>
+              <input id="adminProviderWikiQueryPath" placeholder="/v1/wiki/query" />
+            </label>
+            <label class="field">
+              <span>Upstream models</span>
+              <input id="adminUpstreamModelCatalogPath" placeholder="/v1/models" />
+            </label>
+            <label class="field">
+              <span>Upstream chat</span>
+              <input id="adminUpstreamChatCompletionsPath" placeholder="/v1/chat/completions" />
+            </label>
+            <label class="field">
+              <span>Open WebUI models</span>
+              <input id="adminUpstreamOpenWebUiModelCatalogPath" placeholder="/api/v1/models" />
+            </label>
+            <label class="field">
+              <span>Open WebUI chat</span>
+              <input id="adminUpstreamOpenWebUiChatCompletionsPath" placeholder="/api/chat/completions" />
+            </label>
+            <label class="field">
+              <span>Open WebUI v1 chat</span>
+              <input id="adminUpstreamOpenWebUiV1ChatCompletionsPath" placeholder="/api/v1/chat/completions" />
+            </label>
+          </div>
         </section>
   `;
 }
@@ -3473,8 +3537,9 @@ function renderViews() {
       ${adminSubnavHtml()}
       <div class="admin-section-host">
         <section class="admin-subpage" data-admin-section-panel="runtime">
-          <div class="admin-config-grid">
+          <div class="admin-config-grid admin-runtime-grid">
             ${adminConnectionSettingsHtml()}
+            ${adminEndpointSettingsHtml()}
             ${adminTokenSettingsHtml()}
           </div>
         </section>
@@ -4031,8 +4096,6 @@ function wikiPagePathDepth(pathValue) {
 }
 
 function compareWikiSidebarRows(a, b) {
-  if (a.path === 'index.md') return -1;
-  if (b.path === 'index.md') return 1;
   const categoryCompare = wikiPageCategory(a).localeCompare(wikiPageCategory(b), 'ko');
   if (categoryCompare) return categoryCompare;
   const orderCompare = wikiSortOrder(a) - wikiSortOrder(b);
@@ -4045,7 +4108,7 @@ function compareWikiSidebarRows(a, b) {
 function wikiAvailableCategories() {
   const categories = new Set(WIKI_DEFAULT_CATEGORIES);
   wikiDocs()
-    .filter((row) => row.layer === 'wiki' && row.path !== 'index.md' && !isAdminWikiSystemPath(row.path))
+    .filter((row) => row.layer === 'wiki' && !isAdminWikiSystemPath(row.path))
     .forEach((row) => categories.add(wikiPageCategory(row)));
   return [...categories].filter(Boolean).sort((a, b) => a.localeCompare(b, 'ko'));
 }
@@ -4061,7 +4124,7 @@ function renderWikiCategoryOptions(selectedValue = 'all', options = {}) {
 function nextWikiSortOrderForCategory(categoryValue) {
   const category = String(categoryValue || '').trim() || 'uncategorized';
   const maxOrder = wikiDocs()
-    .filter((row) => row.layer === 'wiki' && row.path !== 'index.md' && !isAdminWikiSystemPath(row.path))
+    .filter((row) => row.layer === 'wiki' && !isAdminWikiSystemPath(row.path))
     .filter((row) => wikiPageCategory(row) === category)
     .reduce((max, row) => Math.max(max, wikiSortOrder(row)), 0);
   return maxOrder + 10;
@@ -4070,7 +4133,7 @@ function nextWikiSortOrderForCategory(categoryValue) {
 function wikiSortablePagesForCategory(categoryValue) {
   const category = String(categoryValue || '').trim() || 'uncategorized';
   return wikiDocs()
-    .filter((row) => row.layer === 'wiki' && row.path !== 'index.md' && !isAdminWikiSystemPath(row.path))
+    .filter((row) => row.layer === 'wiki' && !isAdminWikiSystemPath(row.path))
     .filter((row) => wikiPageCategory(row) === category)
     .sort(compareWikiSidebarRows);
 }
@@ -4091,18 +4154,18 @@ function filteredWikiPages() {
   const query = String(state.wikiDocSearch || '').trim().toLowerCase();
   const rows = wikiDocs()
     .filter((row) => !isAdminWikiSystemPath(row.path))
-    .filter((row) => row.layer === 'wiki' || row.path === 'index.md')
+    .filter((row) => row.layer === 'wiki')
     .filter((row) => {
       if (!query) return true;
       if (searchScope === 'title') return String(row.title || '').toLowerCase().includes(query);
       if (searchScope === 'tag') return Array.isArray(row.tags) && row.tags.some((tag) => String(tag || '').toLowerCase().includes(query));
       return wikiSearchMatches(row, query);
     })
-    .filter((row) => categoryFilter === 'all' || (row.path !== 'index.md' && wikiPageCategory(row) === categoryFilter))
+    .filter((row) => categoryFilter === 'all' || wikiPageCategory(row) === categoryFilter)
     .filter((row) => !tagFilter || (Array.isArray(row.tags) && row.tags.some((tag) => String(tag || '') === tagFilter)))
     .filter((row) => {
       if (sourceFilter === 'linked') return Number(row.source_link_count || row.linked_raw_paths?.length || 0) > 0;
-      if (sourceFilter === 'unlinked') return row.path !== 'index.md' && Number(row.source_link_count || row.linked_raw_paths?.length || 0) === 0;
+      if (sourceFilter === 'unlinked') return Number(row.source_link_count || row.linked_raw_paths?.length || 0) === 0;
       return true;
     });
   if (sortMode === 'title') {
@@ -4122,7 +4185,7 @@ function isAdminWikiSystemPath(pathValue) {
 }
 
 function isGeneratedWikiPath(pathValue) {
-  return ['index.md', 'log.md'].includes(String(pathValue || '').trim());
+  return ['log.md'].includes(String(pathValue || '').trim());
 }
 
 function canEditWikiDoc(doc) {
@@ -4189,7 +4252,7 @@ async function refreshSelectedWikiDocDetail() {
 
 function firstWikiDocForTab(tab) {
   if (tab === 'raw') return filteredWikiRawDocs()[0] || null;
-  if (tab === 'wiki') return filteredWikiPages()[0] || wikiDocByPath('index.md');
+  if (tab === 'wiki') return filteredWikiPages()[0] || null;
   return null;
 }
 
@@ -4305,7 +4368,6 @@ function wikiTitleLooksLikeFileName(row, value) {
 function wikiPageDisplayTitle(row) {
   const title = String(row?.title || '').trim();
   if (title) return title;
-  if (String(row?.path || '').trim() === 'index.md') return 'Home';
   const headingMatch = String(row?.body_markdown || '').match(/^#{1,3}\s+(.+)$/m);
   const headingTitle = headingMatch ? headingMatch[1].trim() : '';
   const summaryTitle = String(row?.summary || '').trim();
@@ -4412,7 +4474,7 @@ function renderWikiInlineTags(tags, options = {}) {
 
 function wikiTreePathParts(row) {
   const pathValue = String(row?.path || '').trim();
-  if (!pathValue || pathValue === 'index.md') return ['wiki', 'index'];
+  if (!pathValue) return [];
   const normalized = pathValue.startsWith('wiki/') || pathValue.startsWith('raw/')
     ? pathValue
     : `${row?.layer === 'raw' ? 'raw' : 'wiki'}/${pathValue}`;
@@ -4488,8 +4550,6 @@ function wikiTreePageCount(node) {
 }
 
 function compareWikiTreePages(a, b) {
-  if (a.path === 'index.md') return -1;
-  if (b.path === 'index.md') return 1;
   const orderCompare = wikiSortOrder(a) - wikiSortOrder(b);
   if (orderCompare) return orderCompare;
   return String(a.title || a.path || '').localeCompare(String(b.title || b.path || ''), 'ko');
@@ -5438,7 +5498,6 @@ function wikiTypeFromPath(pathValue) {
   if (pathText.startsWith('wiki/references/')) return 'reference';
   if (pathText.startsWith('wiki/decisions/')) return 'decision';
   if (pathText.startsWith('wiki/research/')) return 'research';
-  if (pathText === 'index.md') return 'index';
   return 'source_summary';
 }
 
@@ -5948,8 +6007,18 @@ function syncChatControls() {
 function syncConfigForm() {
   const cfg = currentConfig();
   if (!cfg.provider) return;
+  const apiPaths = adminApiPaths(cfg);
 
   setValue('adminBaseUrl', cfg.upstream?.baseUrl || '');
+  setValue('adminProviderModelsPath', apiPaths.providerModelsPath);
+  setValue('adminProviderChatCompletionsPath', apiPaths.providerChatCompletionsPath);
+  setValue('adminProviderWikiDocsPath', apiPaths.providerWikiDocsPath);
+  setValue('adminProviderWikiQueryPath', apiPaths.providerWikiQueryPath);
+  setValue('adminUpstreamModelCatalogPath', apiPaths.upstreamModelCatalogPath);
+  setValue('adminUpstreamChatCompletionsPath', apiPaths.upstreamChatCompletionsPath);
+  setValue('adminUpstreamOpenWebUiModelCatalogPath', apiPaths.upstreamOpenWebUiModelCatalogPath);
+  setValue('adminUpstreamOpenWebUiChatCompletionsPath', apiPaths.upstreamOpenWebUiChatCompletionsPath);
+  setValue('adminUpstreamOpenWebUiV1ChatCompletionsPath', apiPaths.upstreamOpenWebUiV1ChatCompletionsPath);
   setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 600000);
 
   setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
@@ -5988,10 +6057,20 @@ function readConfigForm() {
   cfg.provider = cfg.provider || {};
   cfg.rag = cfg.rag || {};
   cfg.upstream = cfg.upstream || {};
+  cfg.apiPaths = cfg.apiPaths || {};
   cfg.wiki = cfg.wiki || {};
   cfg.logging = cfg.logging || {};
 
   cfg.upstream.baseUrl = document.getElementById('adminBaseUrl').value.trim();
+  cfg.apiPaths.providerModelsPath = readAdminApiPath('adminProviderModelsPath', 'providerModelsPath');
+  cfg.apiPaths.providerChatCompletionsPath = readAdminApiPath('adminProviderChatCompletionsPath', 'providerChatCompletionsPath');
+  cfg.apiPaths.providerWikiDocsPath = readAdminApiPath('adminProviderWikiDocsPath', 'providerWikiDocsPath');
+  cfg.apiPaths.providerWikiQueryPath = readAdminApiPath('adminProviderWikiQueryPath', 'providerWikiQueryPath');
+  cfg.apiPaths.upstreamModelCatalogPath = readAdminApiPath('adminUpstreamModelCatalogPath', 'upstreamModelCatalogPath');
+  cfg.apiPaths.upstreamChatCompletionsPath = readAdminApiPath('adminUpstreamChatCompletionsPath', 'upstreamChatCompletionsPath');
+  cfg.apiPaths.upstreamOpenWebUiModelCatalogPath = readAdminApiPath('adminUpstreamOpenWebUiModelCatalogPath', 'upstreamOpenWebUiModelCatalogPath');
+  cfg.apiPaths.upstreamOpenWebUiChatCompletionsPath = readAdminApiPath('adminUpstreamOpenWebUiChatCompletionsPath', 'upstreamOpenWebUiChatCompletionsPath');
+  cfg.apiPaths.upstreamOpenWebUiV1ChatCompletionsPath = readAdminApiPath('adminUpstreamOpenWebUiV1ChatCompletionsPath', 'upstreamOpenWebUiV1ChatCompletionsPath');
   cfg.upstream.profileId = String(cfg.upstream.profileId || 'default').trim() || 'default';
   cfg.upstream.model = document.getElementById('adminModelSelect').value.trim();
   cfg.upstream.modelMeta = normalizeStoredModelMeta(findAdminModelRecord(cfg.upstream.model));
@@ -6193,7 +6272,7 @@ async function refreshAdminModelCatalog(payload) {
   if (payload?.strict && !String(payload.baseUrl || '').trim()) {
     state.adminModelOptions = [fallbackModelRecord()];
     state.adminModelOptionsLoading = false;
-    state.adminModelOptionsError = '백엔드 Base URL을 입력하세요.';
+    state.adminModelOptionsError = '백엔드 URL을 입력하세요.';
     renderAdminModelCatalog();
     return;
   }
@@ -6299,10 +6378,10 @@ async function refreshWikiState() {
   );
 
   if (!wikiDocByPath(state.wikiSelectedPath)) {
-    state.wikiSelectedPath = wikiDocByPath('index.md')?.path || state.wikiDocs[0]?.path || '';
+    state.wikiSelectedPath = state.wikiDocs[0]?.path || '';
   }
   await refreshSelectedWikiDocDetail();
-  await Promise.all(['index.md', 'schema.md', 'log.md']
+  await Promise.all(['schema.md', 'log.md']
     .filter((docPath) => knownWikiPaths.has(docPath))
     .map((docPath) => loadWikiDocDetail(docPath).catch(() => null)));
   renderAdminVectorStatus();

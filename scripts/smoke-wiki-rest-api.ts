@@ -34,12 +34,31 @@ async function postJson(baseUrl, path, body, headers: any = {}) {
   return { resp, json };
 }
 
+async function getJson(baseUrl, path, headers: any = {}) {
+  const resp = await fetch(`${baseUrl}${path}`, {
+    method: 'GET',
+    headers
+  });
+  const text = await resp.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    json = { raw: text };
+  }
+  return { resp, json };
+}
+
 async function main() {
   const dataRoot = tempDataRoot('local-rag-wiki-rest-api');
   const config = defaultConfig();
   config.provider.listenHost = '127.0.0.1';
   config.provider.port = 0;
   config.provider.rateLimitRpm = 0;
+  config.apiPaths.providerModelsPath = '/local/v9/models';
+  config.apiPaths.providerChatCompletionsPath = '/local/v9/chat/completions';
+  config.apiPaths.providerWikiDocsPath = '/local/wiki/docs';
+  config.apiPaths.providerWikiQueryPath = '/local/wiki/query';
   config.upstream.baseUrl = '';
   config.upstream.model = 'local-mvp-model';
   config.wiki.semanticSearchEnabled = false;
@@ -63,22 +82,26 @@ async function main() {
     await waitForListening(server);
     const address = server.address();
     const baseUrl = `http://127.0.0.1:${address.port}`;
+    const legacyModels = await getJson(baseUrl, '/v1/models', { Authorization: `Bearer ${providerKey}` });
+    assert(legacyModels.resp.status === 404, 'legacy provider model route should be disabled when apiPaths override it');
+    const customModels = await getJson(baseUrl, config.apiPaths.providerModelsPath, { Authorization: `Bearer ${providerKey}` });
+    assert(customModels.resp.status === 200, `custom provider model route expected 200 got ${customModels.resp.status}`);
 
-    const rejectedAuth = await postJson(baseUrl, '/v1/wiki/docs', {
+    const rejectedAuth = await postJson(baseUrl, config.apiPaths.providerWikiDocsPath, {
       path: 'wiki/rest/auth.md',
       bodyMarkdown: '# Auth'
     }, { Authorization: 'Bearer external-token' });
     assert(rejectedAuth.resp.status === 400, 'wiki docs should reject external auth header');
     assert(rejectedAuth.json?.error?.code === 'auth_header_not_supported', 'auth header rejection code mismatch');
 
-    const rejectedRuntime = await postJson(baseUrl, '/v1/wiki/query', {
+    const rejectedRuntime = await postJson(baseUrl, config.apiPaths.providerWikiQueryPath, {
       query: 'token test',
       model: 'external-model'
     });
     assert(rejectedRuntime.resp.status === 400, 'wiki query should reject external runtime input');
     assert(rejectedRuntime.json?.error?.code === 'external_runtime_input_not_allowed', 'runtime input rejection code mismatch');
 
-    const created = await postJson(baseUrl, '/v1/wiki/docs', {
+    const created = await postJson(baseUrl, config.apiPaths.providerWikiDocsPath, {
       mode: 'upsert',
       path: 'wiki/rest/alpha.md',
       title: 'Alpha REST Document',
@@ -90,7 +113,7 @@ async function main() {
     assert(created.json?.ok === true, 'wiki doc create should return ok');
     assert(created.json?.doc?.path === 'wiki/rest/alpha.md', 'created wiki path mismatch');
 
-    const updated = await postJson(baseUrl, '/v1/wiki/docs', {
+    const updated = await postJson(baseUrl, config.apiPaths.providerWikiDocsPath, {
       mode: 'upsert',
       path: 'wiki/rest/alpha.md',
       title: 'Alpha REST Document Updated',
@@ -99,14 +122,14 @@ async function main() {
     assert(updated.resp.status === 200, `wiki doc upsert expected 200 got ${updated.resp.status}`);
     assert(updated.json?.action === 'updated', 'upsert should update existing doc');
 
-    const invalidPath = await postJson(baseUrl, '/v1/wiki/docs', {
+    const invalidPath = await postJson(baseUrl, config.apiPaths.providerWikiDocsPath, {
       path: 'raw/rest/not-allowed.md',
       bodyMarkdown: '# Invalid'
     });
     assert(invalidPath.resp.status === 400, 'wiki docs should reject non-wiki path');
     assert(invalidPath.json?.error?.code === 'invalid_wiki_path', 'invalid path code mismatch');
 
-    const query = await postJson(baseUrl, '/v1/wiki/query', {
+    const query = await postJson(baseUrl, config.apiPaths.providerWikiQueryPath, {
       query: 'Alpha REST integration',
       topK: 5
     });

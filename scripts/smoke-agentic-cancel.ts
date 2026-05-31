@@ -72,7 +72,7 @@ async function startSlowUpstream() {
     server,
     calls,
     upstreamClosed,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
   };
 }
 

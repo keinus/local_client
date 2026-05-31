@@ -5,43 +5,35 @@ const {
 } = require('./openAiModelProfile');
 const { parseJsonSafe } = require('./jsonParsing');
 const { normalizeBaseUrl } = require('./urlUtils');
+const { joinBaseUrlAndApiPath, normalizeApiPaths, replacePathSuffix } = require('./apiPaths');
 
-function buildModelCatalogUrls(baseUrl) {
+function buildModelCatalogUrls(baseUrl, apiPaths) {
   const normalized = normalizeBaseUrl(baseUrl);
   if (!normalized) return [];
 
   const url = new URL(normalized);
   const origin = url.origin;
   const basePath = url.pathname.replace(/\/+$/, '') || '/';
-  let endpointPath = '';
-  if (basePath.endsWith('/api/v1/models') || basePath.endsWith('/v1/models')) {
-    endpointPath = basePath;
-  } else if (basePath.endsWith('/api/v1') || basePath.endsWith('/v1')) {
-    endpointPath = `${basePath}/models`;
-  } else if (basePath.endsWith('/api')) {
-    endpointPath = `${basePath}/v1/models`;
+  const paths = normalizeApiPaths(apiPaths);
+  const legacyMappings = [
+    [paths.upstreamModelCatalogPath, paths.upstreamModelCatalogPath],
+    [paths.upstreamOpenWebUiModelCatalogPath, paths.upstreamOpenWebUiModelCatalogPath],
+    [paths.upstreamChatCompletionsPath, paths.upstreamModelCatalogPath],
+    [paths.upstreamOpenWebUiChatCompletionsPath, paths.upstreamOpenWebUiModelCatalogPath],
+    [paths.upstreamOpenWebUiV1ChatCompletionsPath, paths.upstreamOpenWebUiModelCatalogPath]
+  ];
+  for (const [sourcePath, targetPath] of legacyMappings) {
+    const endpointPath = replacePathSuffix(basePath, sourcePath, targetPath);
+    if (endpointPath) return [new URL(endpointPath, origin).toString()];
   }
-  return endpointPath ? [new URL(endpointPath, origin).toString()] : [];
+  const catalogUrl = joinBaseUrlAndApiPath(baseUrl, paths.upstreamModelCatalogPath, paths);
+  return catalogUrl ? [catalogUrl] : [];
 }
 
-function buildChatCompletionUrls(baseUrl) {
-  const normalized = normalizeBaseUrl(baseUrl);
-  if (!normalized) return [];
-
-  const url = new URL(normalized);
-  const origin = url.origin;
-  const basePath = url.pathname.replace(/\/+$/, '') || '/';
-  let endpointPath = '';
-  if (
-    basePath.endsWith('/api/chat/completions') ||
-    basePath.endsWith('/v1/chat/completions') ||
-    basePath.endsWith('/api/v1/chat/completions')
-  ) {
-    endpointPath = basePath;
-  } else if (basePath.endsWith('/api') || basePath.endsWith('/api/v1') || basePath.endsWith('/v1')) {
-    endpointPath = `${basePath}/chat/completions`;
-  }
-  return endpointPath ? [new URL(endpointPath, origin).toString()] : [];
+function buildChatCompletionUrls(baseUrl, apiPaths) {
+  const paths = normalizeApiPaths(apiPaths);
+  const chatUrl = joinBaseUrlAndApiPath(baseUrl, paths.upstreamChatCompletionsPath, paths);
+  return chatUrl ? [chatUrl] : [];
 }
 
 function asTrimmedString(value) {
@@ -267,8 +259,8 @@ function modelCatalogPayload(models, defaultModelId) {
   };
 }
 
-async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl = fetch }) {
-  const urls = buildModelCatalogUrls(baseUrl);
+async function fetchModelCatalog({ baseUrl, token, timeoutMs = 60000, fetchImpl = fetch, apiPaths = null }) {
+  const urls = buildModelCatalogUrls(baseUrl, apiPaths);
   if (!urls.length) {
     throw new Error('upstream_model_catalog_url_missing');
   }

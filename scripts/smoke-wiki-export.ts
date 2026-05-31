@@ -38,8 +38,8 @@ async function main() {
 
   const out = exportMarkdown(dataRoot, { targetDir });
   assert(out.ok, 'export should succeed');
-  assert(out.fileCount >= 5, 'export should include active wiki files');
-  assert(fs.existsSync(path.join(targetDir, 'index.md')), 'index markdown export missing');
+  assert(out.fileCount >= 4, 'export should include active wiki files');
+  assert(!fs.existsSync(path.join(targetDir, 'index.md')), 'index markdown export should be removed');
   assert(fs.existsSync(path.join(targetDir, 'raw/export-source.md')), 'raw markdown export missing');
   const dbAfter = new Database(wikiDbPath(dataRoot));
   const eventCountAfter = dbAfter.prepare('SELECT COUNT(*) AS n FROM wiki_events').get().n;

@@ -13,20 +13,32 @@ function assert(cond, message) {
 }
 
 async function runModelCatalogSuite() {
-  const catalogUrls = buildModelCatalogUrls('https://example.test/api');
+  const customApiPaths = {
+    upstreamModelCatalogPath: '/llm/models',
+    upstreamChatCompletionsPath: '/llm/chat',
+    upstreamOpenWebUiModelCatalogPath: '/owui/v1/models',
+    upstreamOpenWebUiChatCompletionsPath: '/owui/chat',
+    upstreamOpenWebUiV1ChatCompletionsPath: '/owui/v1/chat'
+  };
+  const catalogUrls = buildModelCatalogUrls('https://example.test');
   assert(catalogUrls.length === 1, 'model catalog should use a single configured endpoint');
-  assert(catalogUrls[0] === 'https://example.test/api/v1/models', 'model catalog primary URL mismatch');
-  const v1CatalogUrls = buildModelCatalogUrls('https://example.test/v1');
-  assert(v1CatalogUrls.length === 1, 'OpenAI-compatible model catalog should not add fallback endpoints');
-  assert(v1CatalogUrls[0] === 'https://example.test/v1/models', 'model catalog /v1 URL mismatch');
+  assert(catalogUrls[0] === 'https://example.test/v1/models', 'model catalog primary URL mismatch');
+  const v1CatalogUrls = buildModelCatalogUrls('https://example.test/v1/chat/completions');
+  assert(v1CatalogUrls.length === 1, 'legacy full chat endpoint should normalize to a single model endpoint');
+  assert(v1CatalogUrls[0] === 'https://example.test/v1/models', 'legacy full chat endpoint should map through configured model path');
+  const customCatalogUrls = buildModelCatalogUrls('https://example.test/proxy', customApiPaths);
+  assert(customCatalogUrls.length === 1, 'custom model catalog should use configured path mapping');
+  assert(customCatalogUrls[0] === 'https://example.test/proxy/llm/models', 'custom model catalog URL mismatch');
 
-  const chatUrls = buildChatCompletionUrls('https://example.test/v1');
+  const chatUrls = buildChatCompletionUrls('https://example.test');
   assert(chatUrls.length === 1, 'chat completion should use a single configured endpoint');
-  assert(chatUrls[0] === 'https://example.test/v1/chat/completions', 'chat completion /v1 URL mismatch');
-  const openWebUiChatUrls = buildChatCompletionUrls('https://example.test/api');
-  assert(openWebUiChatUrls.length === 1, 'Open WebUI chat completion should not add fallback endpoints');
-  assert(openWebUiChatUrls[0] === 'https://example.test/api/chat/completions', 'chat completion /api URL mismatch');
-  assert(buildChatCompletionUrls('https://example.test').length === 0, 'root upstream URL should not imply a chat endpoint');
+  assert(chatUrls[0] === 'https://example.test/v1/chat/completions', 'chat completion should append the configured path');
+  const customChatUrls = buildChatCompletionUrls('https://example.test/proxy', customApiPaths);
+  assert(customChatUrls[0] === 'https://example.test/proxy/llm/chat', 'custom chat completion URL mismatch');
+  assert(
+    buildChatCompletionUrls('https://example.test/v1/chat/completions')[0] === 'https://example.test/v1/chat/completions',
+    'legacy full chat endpoint should not duplicate the configured path'
+  );
 
   const rows = normalizeModelRows({
     data: [
@@ -52,9 +64,10 @@ async function runModelCatalogSuite() {
 
   let requestedUrl = '';
   const fetched = await fetchModelCatalog({
-    baseUrl: 'https://example.test/api',
+    baseUrl: 'https://example.test/proxy',
     token: 'token',
     timeoutMs: 1000,
+    apiPaths: customApiPaths,
     fetchImpl: async (url, options) => {
       requestedUrl = url;
       assert(options.headers.Authorization === 'Bearer token', 'authorization header missing');
@@ -65,7 +78,7 @@ async function runModelCatalogSuite() {
       };
     }
   });
-  assert(requestedUrl === 'https://example.test/api/v1/models', 'fetch should use normalized model URL');
+  assert(requestedUrl === 'https://example.test/proxy/llm/models', 'fetch should use configured model URL');
   assert(fetched.models[0].id === 'served-model', 'fetched model id mismatch');
 
   const payload = modelCatalogPayload(fetched.models, 'fallback-model');
@@ -75,7 +88,7 @@ async function runModelCatalogSuite() {
   let missingCatalogUrl = false;
   try {
     await fetchModelCatalog({
-      baseUrl: 'https://example.test',
+      baseUrl: 'not-a-url',
       token: '',
       timeoutMs: 1000,
       fetchImpl: async () => {
@@ -85,7 +98,7 @@ async function runModelCatalogSuite() {
   } catch (err) {
     missingCatalogUrl = String(err?.message || '').includes('upstream_model_catalog_url_missing');
   }
-  assert(missingCatalogUrl, 'unsupported model catalog base URL should fail before fetch');
+  assert(missingCatalogUrl, 'invalid model catalog base URL should fail before fetch');
 }
 
 function runSseSuite() {

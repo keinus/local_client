@@ -7,6 +7,7 @@ const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
+const { normalizeApiPaths } = require('./apiPaths');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
@@ -321,6 +322,7 @@ function registerIpc({
       model: appliedConfig?.upstream?.model || '',
       modelMeta: appliedConfig?.upstream?.modelMeta || {},
       modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
+      apiPaths: appliedConfig?.apiPaths || {},
       token: getUpstreamToken(),
       timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 600000)
     };
@@ -749,7 +751,8 @@ function registerIpc({
     activeChatRequestById.set(clientRequestId, requestState);
 
     try {
-      const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}/v1/chat/completions`, {
+      const apiPaths = normalizeApiPaths(config?.apiPaths);
+      const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}${apiPaths.providerChatCompletionsPath}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -935,7 +938,12 @@ function registerIpc({
     const fallbackModels = fallbackModelCatalog(config?.upstream?.model);
 
     if (!baseUrl) {
-      return { models: fallbackModels, sourceUrl: '' };
+      return {
+        models: fallbackModels,
+        sourceUrl: '',
+        fallbackReason: 'missing',
+        error: ''
+      };
     }
 
     const token = hasExplicitPayload
@@ -945,7 +953,8 @@ function registerIpc({
       const result = await fetchModelCatalog({
         baseUrl,
         token,
-        timeoutMs: config.provider.upstreamTimeoutMs
+        timeoutMs: config.provider.upstreamTimeoutMs,
+        apiPaths: config?.apiPaths
       });
 
       return {

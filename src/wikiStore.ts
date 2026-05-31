@@ -191,7 +191,6 @@ function normalizePath(value, title, layer = 'wiki', type = 'concept') {
   if (type === 'query') return assertSafeWikiPath(`wiki/queries/${slug}.md`);
   if (type === 'output') return assertSafeWikiPath(`wiki/outputs/${slug}.md`);
   if (type === 'schema') return assertSafeWikiPath('schema.md');
-  if (type === 'index') return assertSafeWikiPath('index.md');
   if (type === 'log') return assertSafeWikiPath('log.md');
   return assertSafeWikiPath(`wiki/concepts/${slug}.md`);
 }
@@ -612,6 +611,8 @@ function initSchema(db) {
   ensureWikiSearchTables(db);
   const overview = getDocByPath(db, 'wiki/overview.md');
   if (overview) deleteDocRow(db, overview.id, true, { vectorSyncEnabled: false });
+  const indexDoc = getDocByPath(db, 'index.md');
+  if (indexDoc) deleteDocRow(db, indexDoc.id, true, { vectorSyncEnabled: false });
   db.prepare(
     `UPDATE wiki_docs
      SET type = CASE WHEN path LIKE 'wiki/sources/%' THEN 'source_summary' ELSE 'concept' END,
@@ -1172,7 +1173,7 @@ function rewritePathPrefix(value, oldPrefix, nextPrefix) {
 function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
   const existing = getDocById(db, idOrPath);
   if (!existing) throw new Error(`wiki_doc_not_found:${idOrPath}`);
-  if (existing.layer === 'wiki' && ['index.md', 'schema.md', 'log.md'].includes(existing.path)) {
+  if (existing.layer === 'wiki' && ['schema.md', 'log.md'].includes(existing.path)) {
     throw new Error(`wiki_system_page_move_blocked:${existing.path}`);
   }
   const title = String(input.title || existing.title || '').trim() || existing.title;
@@ -1334,7 +1335,6 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
       for (const doc of docs) {
         moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) }, { vectorSyncEnabled });
       }
-      rebuildIndexDoc(db);
       appendEvent(db, 'folder_rename', existing?.id || '', `Renamed folder ${oldPath} to ${newPath}`, { old_path: oldPath, path: newPath });
       return db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(newPath);
     });
@@ -1354,14 +1354,11 @@ function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
       const childDocs = db.prepare(
         'SELECT id, path, layer, status FROM wiki_docs WHERE path LIKE ? ORDER BY length(path) DESC, path DESC'
       ).all(`${folderPath}/%`);
-      let deletedWikiDocs = 0;
       const deleteStatements = createDocDeleteStatements(db);
       for (const doc of childDocs) {
-        if (doc.layer === 'wiki') deletedWikiDocs += 1;
         deleteDocRow(db, doc.id, true, { vectorSyncEnabled, deleteStatements });
       }
       const folderDelete = db.prepare('DELETE FROM wiki_folders WHERE path = ? OR path LIKE ?').run(folderPath, `${folderPath}/%`);
-      if (deletedWikiDocs > 0) rebuildIndexDoc(db);
       appendEvent(db, 'folder_delete', '', `Deleted folder ${folderPath}`, {
         path: folderPath,
         deleted_docs: childDocs.length,
@@ -1776,7 +1773,6 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
           meta: { current_source_path: item.sourcePath, current_wiki_path: row.path }
         });
       }
-      rebuildIndexDoc(db);
       appendLog(db, 'markdown_import', baseWikiPath, [
         `Imported ${stats.imported} Markdown files into ${baseWikiPath}.`,
         `Created ${stats.created}, updated ${stats.updated}, skipped ${stats.skipped}.`
@@ -1809,7 +1805,7 @@ function schemaSeed() {
 ## Role split
 
 - Human curates raw sources, asks questions, and saves reviewed wiki pages.
-- LLM maintains source-based wiki pages, links, summaries, claims, evidence, index, and log.
+- LLM maintains source-based wiki pages, links, summaries, claims, evidence, and log.
 - LLM never rewrites immutable raw sources.
 
 ## Page conventions
@@ -1828,50 +1824,15 @@ function schemaSeed() {
 3. Generate one editable wiki document for the source.
 4. Let the user review and edit the generated document before saving.
 5. Add claim IDs and evidence IDs through Key Claims and Evidence sections.
-6. Update index.md and append log.md when the user saves.
+6. Append log.md when the user saves.
 
 ## Query workflow
 
-1. Read index.md first.
-2. Search wiki pages before raw sources.
-3. Cite wiki pages and raw sources.
-4. Offer to save valuable answers as wiki/queries/<slug>.md.
+1. Search wiki pages before raw sources.
+2. Cite wiki pages and raw sources.
+3. Offer to save valuable answers as wiki/queries/<slug>.md.
 
 `;
-}
-
-function rebuildIndexDoc(db) {
-  const rows = db.prepare(
-    `SELECT path, title, type, category, sort_order, summary, updated_at FROM wiki_docs
-     WHERE status = 'active' AND layer = 'wiki' AND path NOT IN ('index.md', 'schema.md', 'log.md')
-     ORDER BY category, sort_order, path`
-  ).all();
-  const groups = new Map();
-  for (const row of rows) {
-    const key = row.category || row.type || 'uncategorized';
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(row);
-  }
-  const lines = ['# Index', ''];
-  for (const [type, items] of groups.entries()) {
-    lines.push(`## ${type}`, '');
-    for (const item of items) {
-      lines.push(`- [[${item.path}]] - ${item.summary || item.title}. type=${item.type} order=${item.sort_order || 0} updated=${item.updated_at}`);
-    }
-    lines.push('');
-  }
-  const existing = getDocByPath(db, 'index.md');
-  if (existing) {
-    return updateDocRow(db, existing.id, { body_markdown: lines.join('\n'), summary: 'Wiki catalog' }, { changeSummary: 'rebuild index' });
-  }
-  return insertDocRow(db, {
-    layer: 'system',
-    type: 'index',
-    path: 'index.md',
-    title: 'Index',
-    summary: 'Wiki catalog',
-    body_markdown: lines.join('\n')
-  });
 }
 
 function appendLog(db, eventType, title, bullets = []) {
@@ -2059,7 +2020,6 @@ function initWiki(dataRoot, config: any = {}) {
     summary: 'Wiki event timeline',
     body_markdown: `# Log\n\n## [${now.slice(0, 10)}] init | LLM Wiki\n\n- Initialized SQLite LLM Wiki.\n`
   });
-  rebuildIndexDoc(db);
   const out = {
     ok: true,
     databaseFile: wikiDbPath(dataRoot, config),
@@ -2089,7 +2049,6 @@ function createWikiDoc(dataRoot, input, config: any = {}) {
   const out = withDb(dataRoot, config, (db) => {
     const tx = db.transaction(() => {
       const row = insertDocRow(db, input, { vectorSyncEnabled });
-      rebuildIndexDoc(db);
       return row;
     });
     return tx();
@@ -2115,7 +2074,6 @@ function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
     }
     const tx = db.transaction(() => {
       const row = updateDocRow(db, id, patch, { vectorSyncEnabled });
-      rebuildIndexDoc(db);
       return row;
     });
     return tx();
@@ -2130,7 +2088,6 @@ function moveWikiDoc(dataRoot, id, input: any = {}, config = {}) {
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const row = moveDocRow(db, id, input, { vectorSyncEnabled });
-      rebuildIndexDoc(db);
       return row;
     });
     return tx();
@@ -2169,7 +2126,6 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
         });
         updated.push(getDocById(db, existing.id));
       }
-      rebuildIndexDoc(db);
       return updated;
     });
     return tx();
@@ -2182,7 +2138,6 @@ function deleteWikiDoc(dataRoot, id, config: any = {}) {
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const out = deleteDocRow(db, id, true, { vectorSyncEnabled });
-      rebuildIndexDoc(db);
       return out;
     });
     return tx();
@@ -2375,7 +2330,6 @@ function replaceRawSource(dataRoot, input: any = {}, config = {}) {
         source_revision: nextRevision,
         stale_docs: staleEvidence.length
       });
-      rebuildIndexDoc(db);
       return { ...row, stale_docs: staleEvidence.length };
     });
     return tx();
@@ -2410,9 +2364,7 @@ function buildMaterializeContext(db, raw, cfg, input: any = {}) {
   return {
     trace: ['raw'],
     raw: contextDoc(raw, Number(cfg.maxRawSourceChars || DEFAULT_WIKI_CONFIG.maxRawSourceChars)),
-    index: null,
     related: [],
-    indexRead: false,
     relatedPaths: []
   };
 }
@@ -2420,7 +2372,6 @@ function buildMaterializeContext(db, raw, cfg, input: any = {}) {
 function contextMeta(context) {
   return {
     trace: Array.isArray(context?.trace) ? context.trace : [],
-    indexRead: Boolean(context?.indexRead),
     relatedPaths: Array.isArray(context?.relatedPaths) ? context.relatedPaths : []
   };
 }
@@ -3746,13 +3697,11 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const question = String(input.question || input.query || '').trim();
   if (!question) throw new Error('question_required');
-  const indexSnapshot = withDb(dataRoot, cfg, (db) => contextDoc(getDocByPath(db, 'index.md')));
   const hits = await searchWikiDocs(dataRoot, {
     query: question,
     limit: Number(input.limit || cfg.queryMaxPages || 8)
   }, cfg);
   return withDb(dataRoot, cfg, (db) => {
-    const index = getDocByPath(db, 'index.md');
     const { contextRows, rawFallbackUsed } = buildQueryRowsInDb(db, hits, cfg);
     const picked = pickStructuredResponse(input, 'query_response', [
       'fixtureResponse',
@@ -3768,7 +3717,6 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
     const queryResponse = normalizeQueryResponse(picked.response, question, contextRows, picked.provider);
     const citationAudit = auditCitations(queryResponse.answer, { citations: queryResponse.citations });
     const contextTrace = [
-      'index.md',
       'search:bm25-semantic-merge',
       'context:wiki-first',
       rawFallbackUsed ? 'context:raw-fallback' : 'context:wiki-only',
@@ -3792,7 +3740,6 @@ async function queryWiki(dataRoot, input: any = {}, config = {}) {
       answer: queryResponse.answer,
       citations: queryResponse.citations,
       citationAudit,
-      indexRead: Boolean(indexSnapshot || index),
       contextTrace,
       provider: picked.provider,
       rawFallbackUsed,

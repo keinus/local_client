@@ -18,6 +18,7 @@ Local RAG Electron은 로컬 데스크톱에서 원본 자료를 저장하고, �
 | Electron shell | `main.ts`, `preload.ts` | 앱 부트스트랩, 보안 설정, preload bridge, Provider/IPC 시작 |
 | Renderer UI | `renderer/app.ts`, `renderer/chat-markdown-viewer.tsx`, `renderer/styles.css` | Workspace, Knowledge, Admin 화면과 Markdown/citation 렌더링 |
 | Provider gateway | `src/providerServer.ts` | OpenAI 호환 `/v1/models`, `/v1/chat/completions`, loopback Wiki REST API |
+| API path config | `src/apiPaths.ts` | Provider route와 upstream endpoint 매핑 기본값, 검증, suffix 치환 |
 | Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/workers/ragWorker.ts` | SQLite Wiki, FTS, semantic vector, rerank, RAG context 조립 |
 | Model compatibility | `src/modelCatalog.ts`, `src/openAi*Transform.ts`, `src/llmClient.ts` | upstream endpoint 탐색, 모델 profile 추론, 메시지/tool/body 변환 |
 
@@ -244,14 +245,14 @@ Knowledge는 Wiki page와 raw source를 관리한다.
 - Markdown folder import
 - Markdown export
 - link, backlink, claim, evidence, source evidence 표시
-- `index.md`, `schema.md`, `log.md` system document 관리
+- `schema.md`, `log.md` system document 관리
 
 규칙:
 
 - raw source는 immutable 문서로 취급하며 일반 update는 차단한다.
 - raw source 교체는 기존 row 삭제 후 같은 path로 새 revision을 insert한다.
 - raw source 교체 시 source revision/hash가 맞지 않는 evidence를 가진 Wiki 문서는 `stale` 처리한다.
-- system page 중 `index.md`, `schema.md`, `log.md`는 move가 차단된다.
+- system page 중 `schema.md`, `log.md`는 move가 차단된다.
 - folder 삭제는 선택 folder path 하위의 active raw/wiki 문서와 persisted child folder row를 함께 삭제한다.
 - root folder인 `wiki`, `raw` 삭제는 차단한다.
 
@@ -299,6 +300,8 @@ http://127.0.0.1:17373
 - `POST /v1/chat/completions`
 - `POST /v1/wiki/docs` loopback 전용
 - `POST /v1/wiki/query` loopback 전용
+
+위 endpoint는 기본값이다. 실제 route는 `apiPaths.providerModelsPath`, `apiPaths.providerChatCompletionsPath`, `apiPaths.providerWikiDocsPath`, `apiPaths.providerWikiQueryPath` 설정으로 매개변수화되며 Admin `API Paths`에서 편집할 수 있다.
 
 `/v1/models`와 `/v1/chat/completions`는 `Authorization: Bearer <providerKey>`를 요구한다. Wiki REST API는 반대로 Authorization header를 거부하고 loopback remote address만 허용한다.
 
@@ -423,7 +426,7 @@ compact retry는 상위 Top-K doc hit 전체를 upstream LLM으로 압축하고,
 
 처리:
 
-1. 내부 self-call로 `/v1/chat/completions`를 호출한다.
+1. 내부 self-call로 `apiPaths.providerChatCompletionsPath`를 호출한다.
 2. `metadata.thread_id = wiki-rest-api`, `metadata.rag.enabled = true`, `metadata.rag.doc_top_k = topK`를 사용한다.
 3. completion payload에서 answer를 추출한다.
 4. `X-Rag-Trace` header를 decode한다.
@@ -444,21 +447,16 @@ compact retry는 상위 Top-K doc hit 전체를 upstream LLM으로 압축하고,
 
 ### 8.1 Endpoint mapping
 
-`modelCatalog.ts`는 Base URL 형태에 따라 단일 endpoint를 만든다. 런타임 설정 검증은 `upstream.baseUrl`이 `/v1`, `/api`, `/api/v1` 중 하나로 끝나도록 요구하며, 루트 URL은 endpoint를 암시하지 않는다.
+`modelCatalog.ts`와 `llmClient.ts`는 `upstream.baseUrl`을 endpoint를 제외한 서버 기준 URL로 취급한다. 앱 시작과 설정 저장은 URL suffix 때문에 차단하지 않으며, Workspace, Wiki materialize, agentic 분석 등 LLM 호출은 이 Base URL 뒤에 `apiPaths.upstreamChatCompletionsPath`를 붙인다. 모델 카탈로그 조회는 Base URL 뒤에 `apiPaths.upstreamModelCatalogPath`를 붙인다. 기존 설정 호환을 위해 Base URL이 알려진 chat/model endpoint suffix로 끝나면 suffix를 제거한 뒤 설정 path를 붙인다.
 
-Models endpoint:
+기본 endpoint:
 
-- `/v1` -> `/v1/models`
-- `/api` -> `/api/v1/models`
-- `/api/v1` -> `/api/v1/models`
+- Base URL `http://host:port` + `apiPaths.upstreamModelCatalogPath=/v1/models` -> `http://host:port/v1/models`
+- Base URL `http://host:port` + `apiPaths.upstreamChatCompletionsPath=/v1/chat/completions` -> `http://host:port/v1/chat/completions`
 
-Chat endpoint:
+위 매핑의 source/target path는 `apiPaths.upstreamChatCompletionsPath`, `apiPaths.upstreamModelCatalogPath`, `apiPaths.upstreamOpenWebUiChatCompletionsPath`, `apiPaths.upstreamOpenWebUiV1ChatCompletionsPath`, `apiPaths.upstreamOpenWebUiModelCatalogPath`로 설정한다.
 
-- `/v1` -> `/v1/chat/completions`
-- `/api` -> `/api/chat/completions`
-- `/api/v1` -> `/api/v1/chat/completions`
-
-채팅 요청과 모델 목록 조회는 endpoint fallback을 하지 않는다. 설정된 endpoint가 404/405를 반환해도 다음 후보를 시도하지 않고 그대로 반환한다. 하위 helper는 완성된 `/v1/models`, `/api/v1/models`, `/v1/chat/completions`, `/api/chat/completions`, `/api/v1/chat/completions` 경로도 단일 endpoint로 정규화할 수 있지만, Admin 입력값은 endpoint 계열 URL을 기본 형태로 사용한다.
+채팅 요청과 모델 목록 조회는 endpoint fallback을 하지 않는다. 모델 목록 조회가 catalog endpoint를 만들 수 없거나 upstream이 404/405를 반환하면 fallback catalog를 반환한다.
 
 ### 8.2 Model catalog normalization
 
@@ -564,7 +562,7 @@ path 생성 규칙:
 - comparison: `wiki/comparisons/<slug>.md`
 - query: `wiki/queries/<slug>.md`
 - output: `wiki/outputs/<slug>.md`
-- system: `index.md`, `schema.md`, `log.md`
+- system: `schema.md`, `log.md`
 
 safe path는 absolute path, drive path, `..`, `.` segment를 허용하지 않는다.
 
@@ -606,7 +604,6 @@ folder 삭제:
 - `wiki` 또는 `raw` root 삭제는 차단한다.
 - `path LIKE "<folderPath>/%"`인 descendant 문서를 모두 hard delete한다.
 - persisted folder row는 선택 folder와 descendant folder 모두 삭제한다.
-- 삭제 대상에 Wiki layer 문서가 있으면 `index.md`를 rebuild한다.
 - `wiki_events`에 `folder_delete`와 삭제된 문서/folder 수를 기록한다.
 
 ### 9.4 System docs
@@ -614,10 +611,9 @@ folder 삭제:
 초기화 시 다음 문서를 seed/maintain한다.
 
 - `schema.md`: LLM Wiki role split, path convention, ingest/query workflow
-- `index.md`: active Wiki 문서를 category/sort/path 기준으로 묶은 index
 - `log.md`: import/query/update 등 이벤트 log
 
-Markdown import, folder rename 등 구조 변경 후 `index.md`와 `log.md`를 갱신한다.
+Markdown import 등 구조 변경 후 `log.md`를 갱신한다.
 
 ### 9.5 Raw source lifecycle
 
@@ -667,7 +663,6 @@ Export:
 Context 구성:
 
 - raw source 본문
-- `index.md`
 - related Wiki docs, 기본 최대 5개
 
 runtime 요구:
@@ -1034,7 +1029,7 @@ tool call은 spec required argument를 검사하며 unknown tool/missing argumen
 
 path safety:
 
-- Wiki path는 `index.md` 또는 `wiki/*.md`만 허용
+- Wiki path는 `wiki/*.md`만 허용
 - raw path는 `raw/*.md`만 허용
 - absolute/drive/`..`/`.` segment 차단
 - raw document는 Wiki read tool에서 금지
@@ -1350,8 +1345,8 @@ npm run smoke:rag-chat-40-docs:real-natural
 
 - 앱은 data root를 만들고 Provider, IPC, BrowserWindow를 시작한다.
 - Electron security smoke가 context isolation, sandbox, nodeIntegration false, webSecurity true를 검증한다.
-- Admin에서 `/v1`, `/api`, `/api/v1` 계열 upstream Base URL/token/model을 저장하고 모델 목록을 가져오거나 fallback catalog를 보여준다.
-- Provider는 `/v1/models`, `/v1/chat/completions`를 OpenAI-compatible 형식으로 제공한다.
+- Admin에서 upstream Base URL/token/model과 `apiPaths` endpoint 매핑을 저장하고 모델 목록을 가져오거나 fallback catalog를 보여준다.
+- Provider는 기본적으로 `/v1/models`, `/v1/chat/completions`를 OpenAI-compatible 형식으로 제공하며, `apiPaths`로 route를 바꿀 수 있다.
 - Provider chat은 streaming/non-streaming, RAG metadata, cancellation, history append를 지원한다.
 - Wiki REST API는 loopback-only, no Authorization, runtime input rejection을 지킨다.
 - Knowledge는 raw source와 Wiki page를 분리 관리한다.
@@ -1398,7 +1393,7 @@ npm run smoke:rag-chat-40-docs:real-natural
 
 - citation ID normalize, citation map 생성, Wiki path 추론
 - `window.ChatMarkdownViewer.renderMarkdown` mount/unmount wrapper
-- `index.md`, `schema.md`, `log.md` system path 판정과 move/delete/source-pick 정책
+- `schema.md`, `log.md` system path 판정과 move/delete/source-pick 정책
 - job status label/tone/progress formatting
 
 모듈화 기준:

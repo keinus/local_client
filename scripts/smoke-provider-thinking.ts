@@ -51,7 +51,7 @@ async function startUpstream() {
   return {
     server,
     calls,
-    baseUrl: `http://127.0.0.1:${(server.address() as any).port}/v1`
+    baseUrl: `http://127.0.0.1:${(server.address() as any).port}/v1/chat/completions`
   };
 }
 

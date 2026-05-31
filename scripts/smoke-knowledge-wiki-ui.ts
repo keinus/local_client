@@ -168,7 +168,7 @@ function main() {
   assert(treeNodeBlock.includes('data-wiki-delete-folder'), 'folder tree should expose folder delete buttons');
   assert(!appText.includes('window.prompt'), 'wiki folder actions should not depend on browser prompt dialogs');
   assert(appText.includes('renderWikiFolderDraftPanel'), 'wiki folder actions should render an inline draft panel');
-  assert(appText.includes("return ['wiki', 'index'];"), 'index should live under the wiki tree root');
+  assert(!appText.includes("return ['wiki', 'index'];"), 'wiki tree should not reserve a generated index page');
   assert(!appText.includes(".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
   assert(appText.includes('wikiSourceFilter'), 'wiki source-linked filter missing');
   assert(appText.includes('wikiSearchScope'), 'wiki title/tag search scope missing');

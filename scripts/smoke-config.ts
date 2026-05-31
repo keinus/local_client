@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { defaultConfig, loadRuntimeConfig, validateRuntimeConfig } = require('../src/config');
+const { mergeHotReloadableConfig } = require('../src/runtimeState');
 const { MAX_CONTEXT_BUDGET_CHARS, defaultRagSettings, normalizeRagSettings } = require('../src/ragOptions');
 const { isWikiRerankEnabled, normalizeWikiRerankConfig } = require('../src/wikiReranker');
 
@@ -13,6 +14,17 @@ function assert(cond, message) {
 function baseConfig() {
   return {
     provider: { port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
+    apiPaths: {
+      providerModelsPath: '/v1/models',
+      providerChatCompletionsPath: '/v1/chat/completions',
+      providerWikiDocsPath: '/v1/wiki/docs',
+      providerWikiQueryPath: '/v1/wiki/query',
+      upstreamModelCatalogPath: '/v1/models',
+      upstreamChatCompletionsPath: '/v1/chat/completions',
+      upstreamOpenWebUiModelCatalogPath: '/api/v1/models',
+      upstreamOpenWebUiChatCompletionsPath: '/api/chat/completions',
+      upstreamOpenWebUiV1ChatCompletionsPath: '/api/v1/chat/completions'
+    },
     rag: defaultRagSettings(),
     upstream: { baseUrl: '', profileId: 'default', modelOverrides: {} },
     wiki: {
@@ -79,6 +91,10 @@ function main() {
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
   assert(defaults.wiki.embeddingModel === 'BAAI/bge-m3', 'default embedding model should be BAAI/bge-m3');
   assert(defaults.wiki.embeddingDimensions === 1024, 'default embedding dimensions should be 1024 for BGE-M3');
+  assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
+  assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
+  assert(defaults.apiPaths.upstreamOpenWebUiChatCompletionsPath === '/api/chat/completions', 'Open WebUI chat path default mismatch');
+  assert(defaults.apiPaths.upstreamOpenWebUiModelCatalogPath === '/api/v1/models', 'Open WebUI model catalog path default mismatch');
   assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'rerankEnabled'), 'rerank enabled flag should not exist in default config');
   assert(isWikiRerankEnabled({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }) === true, 'rerank should remain enabled even for stale disabled settings');
   assert(normalizeWikiRerankConfig({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }).provider === 'local_transformers', 'stale disabled rerank provider should normalize to local_transformers');
@@ -112,6 +128,17 @@ function main() {
   fs.writeFileSync(path.join(legacyRuntimeRoot, 'app-config.json'), JSON.stringify(legacyRuntimeModel, null, 2), 'utf8');
   const migratedRuntimeModel = loadRuntimeConfig(legacyRuntimeRoot);
   assert(migratedRuntimeModel.wiki.embeddingModel === 'BAAI/bge-m3', 'legacy runtime model id should migrate to product BAAI/BGE-M3 id');
+  const legacyApiPathsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-api-paths-migrate-'));
+  const legacyApiPathsConfig = defaultConfig();
+  delete legacyApiPathsConfig.apiPaths;
+  fs.writeFileSync(path.join(legacyApiPathsRoot, 'app-config.json'), JSON.stringify(legacyApiPathsConfig, null, 2), 'utf8');
+  const migratedApiPaths = loadRuntimeConfig(legacyApiPathsRoot);
+  assert(migratedApiPaths.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'missing apiPaths should migrate to defaults');
+  const hotCurrent = defaultConfig();
+  const hotSaved = defaultConfig();
+  hotSaved.apiPaths.providerChatCompletionsPath = '/local/hot/chat';
+  const hotMerged = mergeHotReloadableConfig(hotCurrent, hotSaved);
+  assert(hotMerged.apiPaths.providerChatCompletionsPath === '/local/hot/chat', 'apiPaths should hot reload from saved config');
   validateRuntimeConfig(baseConfig());
   const maxContext = normalizeRagSettings({
     contextMaxCharsTotal: MAX_CONTEXT_BUDGET_CHARS,
@@ -133,6 +160,10 @@ function main() {
   assert(docsOverTotalContext.contextDocsMaxChars === 128000, 'rag docs context should clamp to total context budget');
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
+  expectInvalid((c) => { c.apiPaths.providerChatCompletionsPath = 'v1/chat/completions'; }, 'apiPaths.providerChatCompletionsPath');
+  expectInvalid((c) => { c.apiPaths.upstreamModelCatalogPath = 'https://example.test/v1/models'; }, 'apiPaths.upstreamModelCatalogPath');
+  expectInvalid((c) => { c.apiPaths.providerWikiDocsPath = '/v1/wiki/docs?mode=upsert'; }, 'apiPaths.providerWikiDocsPath');
+  expectInvalid((c) => { c.apiPaths.providerWikiDocsPath = c.apiPaths.providerChatCompletionsPath; }, 'apiPaths provider route paths must be unique');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
   expectInvalid((c) => { c.wiki.databaseMode = 'disk'; }, 'wiki.databaseMode');
   expectInvalid((c) => { c.wiki.databaseFlushOnClose = 'yes'; }, 'wiki.databaseFlushOnClose');
@@ -176,7 +207,16 @@ function main() {
   const upstreamApiConfig = baseConfig();
   upstreamApiConfig.upstream.baseUrl = 'http://192.168.50.23:8080/api';
   validateRuntimeConfig(upstreamApiConfig);
-  expectInvalid((c) => { c.upstream.baseUrl = 'http://192.168.50.23:8080'; }, 'upstream.baseUrl');
+  const upstreamApiV1Config = baseConfig();
+  upstreamApiV1Config.upstream.baseUrl = 'http://192.168.50.23:8080/api/v1';
+  validateRuntimeConfig(upstreamApiV1Config);
+  const upstreamRootConfig = baseConfig();
+  upstreamRootConfig.upstream.baseUrl = 'http://192.168.50.23:8080';
+  validateRuntimeConfig(upstreamRootConfig);
+  const invalidUpstreamRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-upstream-url-'));
+  fs.writeFileSync(path.join(invalidUpstreamRoot, 'app-config.json'), JSON.stringify(upstreamRootConfig, null, 2), 'utf8');
+  const loadedInvalidUpstream = loadRuntimeConfig(invalidUpstreamRoot);
+  assert(loadedInvalidUpstream.upstream.baseUrl === 'http://192.168.50.23:8080', 'configured upstream URL should load without endpoint suffix checks');
   expectInvalid((c) => { c.rag.agenticAnalysisMode = 'always'; }, 'rag.agenticAnalysisMode');
   expectInvalid((c) => { c.rag.agenticAnalysisWritebackMode = 'inline'; }, 'rag.agenticAnalysisWritebackMode');
   expectInvalid((c) => {

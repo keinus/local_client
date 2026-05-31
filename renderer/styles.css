@@ -8137,6 +8137,36 @@ select:focus {
   align-items: start;
 }
 
+.admin-runtime-grid {
+  grid-template-columns: minmax(0, 1.25fr) minmax(320px, 0.75fr);
+  align-items: stretch;
+}
+
+.admin-runtime-grid .admin-connection-card {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.admin-runtime-grid .admin-token-card {
+  grid-column: 2;
+  grid-row: 1;
+  min-height: 100%;
+}
+
+.admin-runtime-grid .admin-endpoint-card {
+  grid-column: 1 / -1;
+}
+
+.admin-connection-fields {
+  grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+  align-items: end;
+}
+
+.admin-path-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: end;
+}
+
 .admin-subnav-panel {
   padding: 10px;
 }
@@ -8653,11 +8683,27 @@ select:focus {
     grid-template-columns: 1fr;
   }
 
+  .admin-runtime-grid .admin-connection-card,
+  .admin-runtime-grid .admin-token-card,
+  .admin-runtime-grid .admin-endpoint-card {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .admin-connection-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-path-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .admin-subnav {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 
   .admin-connection-card,
+  .admin-endpoint-card,
   .admin-rag-card,
   .admin-token-card {
     grid-column: auto;
@@ -8680,7 +8726,8 @@ select:focus {
   .wiki-import-grid,
   .wiki-import-head,
   .wiki-import-actions,
-  .inline-field-row {
+  .inline-field-row,
+  .admin-path-grid {
     grid-template-columns: 1fr;
   }
 

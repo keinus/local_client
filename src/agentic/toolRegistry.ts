@@ -21,7 +21,7 @@ function isSafeWikiPath(value) {
   if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) return false;
   if (path.includes('/../') || path.includes('/./') || path === '..' || path.startsWith('../')) return false;
   if (path.startsWith('raw/')) return false;
-  return path === 'index.md' || (path.startsWith('wiki/') && path.endsWith('.md'));
+  return path.startsWith('wiki/') && path.endsWith('.md');
 }
 
 function isSafeRawPath(value) {
@@ -400,7 +400,7 @@ function createAgenticToolRegistry(options: any = {}) {
       spec: toolSpec('wiki_get_doc', 'Read one local Wiki document by path.', {
         type: 'object',
         properties: {
-          path: { type: 'string', description: 'Wiki path, for example index.md or wiki/concepts/example.md.' }
+          path: { type: 'string', description: 'Wiki path, for example wiki/concepts/example.md.' }
         },
         required: ['path'],
         additionalProperties: false

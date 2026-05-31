@@ -122,7 +122,7 @@ async function main() {
   const llmMaterialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
-    baseUrl: 'http://materialize-smoke.local/v1',
+    baseUrl: 'http://materialize-smoke.local/v1/chat/completions',
     model: 'materialize-smoke-model',
     onDelta: (event) => {
       streamedMaterializeText += String(event?.delta || '');
@@ -151,7 +151,7 @@ async function main() {
   const directV1Materialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
-    baseUrl: 'http://materialize-direct-v1.local/v1',
+    baseUrl: 'http://materialize-direct-v1.local/v1/chat/completions',
     model: 'materialize-direct-v1-model',
     fetchImpl: async (url) => {
       const pathname = new URL(String(url)).pathname;
@@ -195,7 +195,7 @@ async function main() {
   const thinkingMaterialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
-    baseUrl: 'http://materialize-thinking.local/v1',
+    baseUrl: 'http://materialize-thinking.local/v1/chat/completions',
     model: 'gemma4:26b',
     fetchImpl: async (_url, options) => {
       const body = JSON.parse(String(options?.body || '{}'));
@@ -234,7 +234,7 @@ async function main() {
   const knownUnsupported = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path
   }, {}, {
-    baseUrl: 'http://materialize-known-unsupported.local/v1',
+    baseUrl: 'http://materialize-known-unsupported.local/v1/chat/completions',
     model: 'known-no-json-mode',
     modelMeta: {
       id: 'known-no-json-mode',

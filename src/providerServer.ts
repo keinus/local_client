@@ -6,6 +6,7 @@ const { buildContextMessage, buildContextPackage, injectAfterFirstSystem, select
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
+const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
@@ -599,7 +600,7 @@ function selfCallHostForProvider(host) {
 async function runInternalWikiQuery({ server, host, providerKey, live, query, topK, signal }) {
   const address = server.address();
   const effectivePort = address && typeof address === 'object' ? address.port : live.port;
-  const url = `http://${selfCallHostForProvider(host)}:${effectivePort}/v1/chat/completions`;
+  const url = `http://${selfCallHostForProvider(host)}:${effectivePort}${live.apiPaths.providerChatCompletionsPath}`;
   const body = {
     model: live.defaultModelId || 'local-mvp-model',
     messages: [{ role: 'user', content: query }],
@@ -1149,13 +1150,14 @@ function emptyResponseRetryMessages(baseMessages) {
   ];
 }
 
-async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, onAttempt }) {
+async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null }) {
   const upstreamResult = await fetchUpstreamChatCompletion({
     baseUrl,
     token,
     upstreamBody,
     signal,
-    onAttempt
+    onAttempt,
+    apiPaths
   });
   const resp = upstreamResult.resp;
   const text = await resp.text();
@@ -1171,7 +1173,8 @@ async function completeNonStreamWithContinuation({
   signal,
   onAttempt,
   onContinue,
-  continuationSpec = null
+  continuationSpec = null,
+  apiPaths = null
 }) {
   const sentinel = String(continuationSpec?.sentinel || '').trim();
   const baseMessages = withContinuationProtocolMessages(upstreamBody?.messages, continuationSpec);
@@ -1188,7 +1191,8 @@ async function completeNonStreamWithContinuation({
       token,
       upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile, includeDefaultExtraBody: true }).body,
       signal,
-      onAttempt
+      onAttempt,
+      apiPaths
     });
     if (!out.resp.ok) return { ok: false, status: out.resp.status, text: out.text, payload: out.payload, continuationCount };
     lastPayload = out.payload || {};
@@ -1260,7 +1264,8 @@ async function relayStreamWithContinuation({
   onContinue,
   onStreamActivity,
   continuationSpec = null,
-  deferEnd = false
+  deferEnd = false,
+  apiPaths = null
 }) {
   const sentinel = String(continuationSpec?.sentinel || '').trim();
   const baseMessages = withContinuationProtocolMessages(upstreamBody?.messages, continuationSpec);
@@ -1280,7 +1285,8 @@ async function relayStreamWithContinuation({
       token,
       upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile, includeDefaultExtraBody: true }).body,
       signal,
-      onAttempt
+      onAttempt,
+      apiPaths
     });
     const upstreamResp = upstreamResult.resp;
     if (!upstreamResp.ok) {
@@ -1345,8 +1351,8 @@ async function relayStreamWithContinuation({
   return { assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
 }
 
-async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt }) {
-  const urls = buildChatCompletionUrls(baseUrl);
+async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null }) {
+  const urls = buildChatCompletionUrls(baseUrl, apiPaths);
   if (!urls.length) {
     throw new Error('upstream_chat_url_missing');
   }
@@ -1556,7 +1562,8 @@ async function completeCompactRagErrorFallback({
   onAttempt,
   onContinue,
   continuationSpec,
-  contextCapacity
+  contextCapacity,
+  apiPaths = null
 }) {
   const compactionSettings = normalizeCompactionSettings(ragConfig || {});
   if (!compactionSettings.enabled) return null;
@@ -1686,7 +1693,8 @@ async function completeCompactRagErrorFallback({
     signal,
     onAttempt,
     onContinue,
-    continuationSpec
+    continuationSpec,
+    apiPaths
   });
   return {
     ...completed,
@@ -1824,7 +1832,8 @@ async function completeLongContextRagSynthesis({
   onAttempt,
   onContinue,
   onLog,
-  continuationSpec
+  continuationSpec,
+  apiPaths = null
 }) {
   const opts = longContextSynthesisOptions(ragConfig, body?.metadata);
   const originalMessages = Array.isArray(body?.messages) ? body.messages : [];
@@ -1853,7 +1862,8 @@ async function completeLongContextRagSynthesis({
         modelProfile,
         signal,
         onAttempt,
-        onContinue: (count, reason) => onContinue?.(`group-${index + 1}:${count}`, reason)
+        onContinue: (count, reason) => onContinue?.(`group-${index + 1}:${count}`, reason),
+        apiPaths
       });
       if (!groupResult.ok) return groupResult;
       continuationCount += Number(groupResult.continuationCount || 0);
@@ -1886,7 +1896,8 @@ async function completeLongContextRagSynthesis({
     signal,
     onAttempt,
     onContinue: (count, reason) => onContinue?.(`final:${count}`, reason),
-    continuationSpec
+    continuationSpec,
+    apiPaths
   });
   if (!finalResult.ok) return finalResult;
   return {
@@ -2152,6 +2163,7 @@ function startProviderServer(options) {
     const runtimeState = getRuntimeState?.() || {};
     const config = runtimeState.appliedConfig || {};
     const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 600000);
+    const apiPaths = normalizeApiPaths(config?.apiPaths);
     return {
       maxBodyBytes: Number(config?.provider?.requestBodyMaxBytes || 8 * 1024 * 1024),
       upstreamTimeoutMs,
@@ -2170,12 +2182,14 @@ function startProviderServer(options) {
       },
       ragConfig: config?.rag || {},
       wikiConfig: config?.wiki || {},
+      apiPaths,
       port,
       upstreamConfig: {
         baseUrl: String(config?.upstream?.baseUrl || '').trim(),
         model: String(config?.upstream?.model || '').trim(),
         modelMeta: config?.upstream?.modelMeta || {},
         modelOverrides: config?.upstream?.modelOverrides || {},
+        apiPaths,
         token: String(runtimeState?.upstreamToken || '').trim(),
         timeoutMs: upstreamTimeoutMs
       },
@@ -2191,7 +2205,7 @@ function startProviderServer(options) {
     const pathname = requestPathname(req.url);
     res.setHeader('X-Request-Id', reqId);
 
-    if (req.method === 'GET' && pathname === '/v1/models') {
+    if (req.method === 'GET' && sameApiPath(pathname, live.apiPaths.providerModelsPath)) {
       const auth = req.headers.authorization || '';
       if (auth !== `Bearer ${providerKey}`) {
         onLog(`req_id=${reqId} auth_failed`);
@@ -2208,7 +2222,8 @@ function startProviderServer(options) {
         const result = await fetchModelCatalog({
           baseUrl: live.upstreamBaseUrl,
           token: live.upstreamToken,
-          timeoutMs: live.upstreamTimeoutMs
+          timeoutMs: live.upstreamTimeoutMs,
+          apiPaths: live.apiPaths
         });
         writeJson(res, 200, modelCatalogPayload(result.models, live.defaultModelId));
       } catch (err) {
@@ -2222,7 +2237,7 @@ function startProviderServer(options) {
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/v1/wiki/docs') {
+    if (req.method === 'POST' && sameApiPath(pathname, live.apiPaths.providerWikiDocsPath)) {
       const local = assertLocalRestRequest(req);
       if (!local.ok) {
         onLog(`req_id=${reqId} wiki_rest_rejected code=${local.code}`);
@@ -2280,7 +2295,7 @@ function startProviderServer(options) {
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/v1/wiki/query') {
+    if (req.method === 'POST' && sameApiPath(pathname, live.apiPaths.providerWikiQueryPath)) {
       const local = assertLocalRestRequest(req);
       if (!local.ok) {
         onLog(`req_id=${reqId} wiki_rest_rejected code=${local.code}`);
@@ -2339,7 +2354,7 @@ function startProviderServer(options) {
       return;
     }
 
-    if (req.method !== 'POST' || pathname !== '/v1/chat/completions') {
+    if (req.method !== 'POST' || !sameApiPath(pathname, live.apiPaths.providerChatCompletionsPath)) {
       jsonError(res, 404, 'Not found', 'not_found');
       return;
     }
@@ -2721,7 +2736,8 @@ function startProviderServer(options) {
               onAttempt,
               onContinue,
               onLog: (line) => onLog(`req_id=${reqId} ${line}`),
-              continuationSpec
+              continuationSpec,
+              apiPaths: live.apiPaths
             });
             if (!completed.ok) {
               const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
@@ -2758,7 +2774,8 @@ function startProviderServer(options) {
               onContinue,
               onStreamActivity: armUpstreamTimeout,
               continuationSpec,
-              deferEnd: true
+              deferEnd: true,
+              apiPaths: live.apiPaths
             });
             appendCompletedHistoryTurn(streamed.assistantText, {
               streamed: true,
@@ -2780,7 +2797,8 @@ function startProviderServer(options) {
             signal: controller.signal,
             onAttempt,
             onContinue,
-            continuationSpec
+            continuationSpec,
+            apiPaths: live.apiPaths
           });
           if (!completed.ok) {
             if (
@@ -2819,7 +2837,8 @@ function startProviderServer(options) {
                 onAttempt,
                 onContinue,
                 continuationSpec,
-                contextCapacity
+                contextCapacity,
+                apiPaths: live.apiPaths
               });
               ragTrace = annotateRagErrorFallback(ragTrace, {
                 reason: `upstream_${completed.status || 'error'}`,

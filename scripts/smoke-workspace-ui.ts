@@ -132,9 +132,9 @@ function buildDesktopExpression() {
             citations: {
               D1: {
                 citation_id: 'D1',
-                source_uri: 'wiki:index.md',
-                title: 'Home',
-                wiki_path: 'index.md'
+                source_uri: 'wiki:wiki/concepts/example.md',
+                title: 'Example',
+                wiki_path: 'wiki/concepts/example.md'
               }
             }
           }]
