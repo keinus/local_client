@@ -5097,6 +5097,14 @@ function renderMaterializedDocEditor(materialized, options = {}) {
             <input class="wiki-materialize-title" value="${escAttr(doc.title || '')}" />
           </label>
           <label class="field">
+            <span>Type</span>
+            <input class="wiki-materialize-type" value="${escAttr(doc.type || wikiTypeFromPath(doc.targetPath || ''))}" />
+          </label>
+          <label class="field">
+            <span>Category</span>
+            <input class="wiki-materialize-category" value="${escAttr(doc.category || doc.type || wikiTypeFromPath(doc.targetPath || ''))}" list="wikiCategoryOptionsList" />
+          </label>
+          <label class="field">
             <span>태그</span>
             <input class="wiki-materialize-tags" value="${escAttr(Array.isArray(doc.tags) ? doc.tags.join(', ') : '')}" />
           </label>
@@ -6886,6 +6894,8 @@ function collectMaterializedDoc(rawPath) {
   return {
     targetPath: host.querySelector('.wiki-materialize-target')?.value?.trim() || '',
     title: host.querySelector('.wiki-materialize-title')?.value?.trim() || '',
+    type: host.querySelector('.wiki-materialize-type')?.value?.trim() || '',
+    category: host.querySelector('.wiki-materialize-category')?.value?.trim() || '',
     summary: host.querySelector('.wiki-materialize-summary')?.value || '',
     tags: parseTags(host.querySelector('.wiki-materialize-tags')?.value || ''),
     bodyMarkdown: bodyEditor?.value || ''
@@ -7883,8 +7893,8 @@ function bindEvents() {
         const payload = {
           path: doc.targetPath,
           title: doc.title,
-          type: wikiTypeFromPath(doc.targetPath),
-          category: wikiTypeFromPath(doc.targetPath),
+          type: doc.type || wikiTypeFromPath(doc.targetPath),
+          category: doc.category || doc.type || wikiTypeFromPath(doc.targetPath),
           summary: doc.summary,
           tags: doc.tags,
           bodyMarkdown: doc.bodyMarkdown,

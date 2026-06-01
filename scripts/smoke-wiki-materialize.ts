@@ -191,6 +191,67 @@ async function main() {
   assert(directV1Attempts.length === 1, 'materialize should call only the configured chat completions endpoint');
   assert(directV1Attempts[0] === '/v1/chat/completions', 'materialize should use the configured /v1 chat completions endpoint');
 
+  const frontmatterRaw = addRawSource(dataRoot, {
+    title: 'Frontmatter Source',
+    path: 'raw/frontmatter-source.md',
+    summary: 'Raw source for materialize frontmatter metadata.',
+    bodyMarkdown: '# Frontmatter Source\n\nThis source checks that metadata is generated with the wiki body.\n',
+    tags: ['metadata']
+  });
+  const frontmatterMaterialized = await materializeRawSourceWithLlm(dataRoot, {
+    path: frontmatterRaw.path
+  }, {}, {
+    baseUrl: 'http://materialize-frontmatter.local/v1/chat/completions',
+    model: 'materialize-frontmatter-model',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [{
+          finish_reason: 'stop',
+          message: {
+            content: [
+              '---',
+              'title: Frontmatter Metadata Title',
+              'summary: LLM generated summary for wiki registration.',
+              'type: guide',
+              'category: guides',
+              'tags: [frontmatter, llm-meta, registration]',
+              '---',
+              '# Frontmatter Metadata Title',
+              '',
+              'This page body is generated in the same LLM materialize request.'
+            ].join('\n')
+          }
+        }]
+      }),
+      text: async () => ''
+    })
+  });
+  assert(frontmatterMaterialized.document.title === 'Frontmatter Metadata Title', 'frontmatter title should populate materialized title');
+  assert(frontmatterMaterialized.document.summary === 'LLM generated summary for wiki registration.', 'frontmatter summary should populate materialized summary');
+  assert(frontmatterMaterialized.document.type === 'guide', 'frontmatter type should populate materialized type');
+  assert(frontmatterMaterialized.document.category === 'guides', 'frontmatter category should populate materialized category');
+  assert(frontmatterMaterialized.document.tags.includes('frontmatter'), 'frontmatter tags should populate materialized tags');
+  assert(!frontmatterMaterialized.document.bodyMarkdown.startsWith('---'), 'frontmatter should be stripped from materialized body');
+  const frontmatterSaved = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: frontmatterMaterialized.document.type,
+    category: frontmatterMaterialized.document.category,
+    path: frontmatterMaterialized.document.targetPath,
+    title: frontmatterMaterialized.document.title,
+    summary: frontmatterMaterialized.document.summary,
+    tags: frontmatterMaterialized.document.tags,
+    bodyMarkdown: frontmatterMaterialized.document.bodyMarkdown,
+    claims: frontmatterMaterialized.document.claims,
+    evidence: frontmatterMaterialized.document.evidence
+  });
+  const frontmatterLoaded = getWikiDoc(dataRoot, frontmatterSaved.path);
+  assert(frontmatterLoaded.type === 'guide', 'saved frontmatter type should persist');
+  assert(frontmatterLoaded.category === 'guides', 'saved frontmatter category should persist');
+  assert(frontmatterLoaded.summary === 'LLM generated summary for wiki registration.', 'saved frontmatter summary should persist');
+  assert(frontmatterLoaded.tags.includes('llm-meta'), 'saved frontmatter tags should persist');
+
   const thinkingBodies: any[] = [];
   const thinkingMaterialized = await materializeRawSourceWithLlm(dataRoot, {
     path: raw.path

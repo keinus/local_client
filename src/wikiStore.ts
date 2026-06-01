@@ -2605,9 +2605,13 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
     }
     const claims = normalizeWikiClaims(valueByAliases(change, ['claims', 'wikiClaims', 'wiki_claims']), bodyMarkdown);
     const evidence = normalizeWikiEvidence(valueByAliases(change, ['evidence', 'wikiEvidence', 'wiki_evidence']), raw, bodyMarkdown);
+    const type = String(valueByAliases(change, ['type', 'docType', 'doc_type']) || '').trim();
+    const category = String(valueByAliases(change, ['category']) || '').trim();
     let normalized = {
       path: targetPath,
       changeType: changeType || undefined,
+      type: type || (targetPath.startsWith('wiki/sources/') ? 'source_summary' : ''),
+      category: category || type || (targetPath.startsWith('wiki/sources/') ? 'source_summary' : ''),
       title: String(valueByAliases(change, ['title']) || titleFromMarkdown(bodyMarkdown, targetPath)),
       summary: String(valueByAliases(change, ['summary']) || firstSentences(bodyMarkdown, 1)),
       bodyMarkdown,
@@ -2749,14 +2753,21 @@ function cleanMalformedJsonLlmOutput(text) {
 
 function materializeResponseFromMarkdown(text, context, options: any = {}) {
   let markdown = options.malformedJson ? cleanMalformedJsonLlmOutput(text) : cleanLlmMarkdown(text);
+  const parsedFrontmatter = parseMarkdownFrontmatter(markdown);
+  const metadata: any = parsedFrontmatter.metadata || {};
+  markdown = String(parsedFrontmatter.bodyMarkdown || '').trim();
   const raw = asObject(context?.raw);
   const rawPath = String(raw.path || '').trim();
   const rawTitle = String(raw.title || titleFromMarkdown(raw.bodyMarkdown || raw.body_markdown || '', 'Source Summary')).trim();
   if (markdown && !/^#\s+/m.test(markdown)) {
-    markdown = `# ${rawTitle || 'Source Summary'}\n\n${markdown}`;
+    markdown = `# ${String(metadata.title || rawTitle || 'Source Summary').trim()}\n\n${markdown}`;
   }
-  const title = titleFromMarkdown(markdown, rawTitle || 'Source Summary');
-  const summary = firstSentences(markdown, 1) || firstSentences(raw.bodyText || raw.bodyMarkdown || '', 1);
+  const title = String(metadata.title || titleFromMarkdown(markdown, rawTitle || 'Source Summary')).trim();
+  const summary = String(metadata.summary || metadata.description || '').trim()
+    || firstSentences(markdown, 1)
+    || firstSentences(raw.bodyText || raw.bodyMarkdown || '', 1);
+  const type = String(metadata.type || 'source_summary').trim() || 'source_summary';
+  const category = String(metadata.category || type).trim() || type;
   const slug = slugify(title || rawTitle || rawPath, 'source-summary');
   const quote = String(raw.bodyText || raw.bodyMarkdown || '').slice(0, 240);
   const claimId = `claim-${slug}-llm`;
@@ -2765,9 +2776,11 @@ function materializeResponseFromMarkdown(text, context, options: any = {}) {
     changes: [{
       path: `wiki/sources/${slug}.md`,
       changeType: 'create',
+      type,
+      category,
       title,
       summary,
-      tags: uniqueTags([...(Array.isArray(raw.tags) ? raw.tags : []), 'source-summary']),
+      tags: uniqueTags([...(Array.isArray(raw.tags) ? raw.tags : []), ...splitTags(metadata.tags || metadata.tag || []), type]),
       bodyMarkdown: markdown,
       claims: [{
         claimId,
@@ -2936,6 +2949,8 @@ function materializedDocumentPayload(db, raw, materialized, provider, meta: any 
       targetPath: change.path,
       changeType: existing ? 'update' : 'create',
       title: change.title,
+      type: change.type || '',
+      category: change.category || change.type || '',
       summary: change.summary,
       tags: uniqueTags(change.tags || []),
       bodyMarkdown: change.bodyMarkdown,
