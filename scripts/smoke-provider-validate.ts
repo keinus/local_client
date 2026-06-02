@@ -1,4 +1,5 @@
 /* eslint-disable no-console */
+const { Readable } = require('node:stream');
 const { __test } = require('../src/providerServer');
 
 function assert(cond, message) {
@@ -186,18 +187,30 @@ function runRagKeepAliveSuite() {
   assert(Array.isArray(preload.errors) && preload.errors.length === 0, `RAG module preload errors: ${preload.errors.join(' | ')}`);
 }
 
-function main() {
+async function runReadBodySuite() {
+  const parsed = await __test.readBody(Readable.from([Buffer.from('{"ok":'), Buffer.from('true}')]), 1024);
+  assert(parsed.ok === true, 'readBody should parse valid JSON');
+
+  try {
+    await __test.readBody(Readable.from([Buffer.from('{"oversized":"'), Buffer.alloc(64, 65), Buffer.from('"}')]), 16);
+    throw new Error('expected request_too_large');
+  } catch (err) {
+    assert(err.status === 413, `expected 413 got ${err.status}`);
+    assert(err.code === 'request_too_large', `expected request_too_large got ${err.code}`);
+  }
+}
+
+async function main() {
   runValidationSuite();
   runForwardSuite();
   runSelectionSuite();
   runRateLimitSuite();
   runRagKeepAliveSuite();
+  await runReadBodySuite();
   console.log(JSON.stringify({ ok: true }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err.message}`);
   process.exit(1);
-}
+});

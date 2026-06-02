@@ -76,11 +76,16 @@ async function copyPromptResources(rootDir) {
   await copyDir(path.join(rootDir, 'resources', 'prompts'), path.join(rootDir, 'build', 'resources', 'prompts'));
 }
 
+async function copySkillResources(rootDir) {
+  await copyDir(path.join(rootDir, 'resources', 'skills'), path.join(rootDir, 'build', 'resources', 'skills'));
+}
+
 async function build() {
   const rootDir = await findRepoRoot(__dirname);
   await copyRendererStatic(rootDir);
   await copyScriptFixtures(rootDir);
   await copyPromptResources(rootDir);
+  await copySkillResources(rootDir);
   await buildRendererApp(rootDir);
   await buildChatMarkdown({ rootDir });
 }

@@ -392,19 +392,23 @@ function validateRequestBody(body) {
 function readBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let rejected = false;
     const chunks = [];
 
     req.on('data', (chunk) => {
+      if (rejected) return;
       size += chunk.length;
       if (size > maxBytes) {
+        rejected = true;
+        chunks.length = 0;
         reject({ status: 413, message: 'Request entity too large', code: 'request_too_large' });
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
 
     req.on('end', () => {
+      if (rejected) return;
       try {
         const raw = Buffer.concat(chunks).toString('utf8');
         resolve(JSON.parse(raw));
@@ -413,7 +417,10 @@ function readBody(req, maxBytes) {
       }
     });
 
-    req.on('error', (err) => reject({ status: 500, message: err.message, code: 'internal_error' }));
+    req.on('error', (err) => {
+      if (rejected) return;
+      reject({ status: 500, message: err.message, code: 'internal_error' });
+    });
   });
 }
 
@@ -2182,6 +2189,7 @@ function startProviderServer(options) {
         docTopKDefault: Number(config?.rag?.docTopKDefault || 20)
       },
       ragConfig: config?.rag || {},
+      agenticConfig: config?.agentic || {},
       wikiConfig: config?.wiki || {},
       apiPaths,
       port,
@@ -2427,12 +2435,17 @@ function startProviderServer(options) {
       ? { sentinel: createContinuationSentinel(reqId) }
       : null;
     const agenticMaxSteps = clampAgenticInt(agenticMetadata.max_steps || agenticMetadata.maxSteps, 5, 1, 12);
-    const agenticToolTimeoutMs = clampAgenticInt(agenticMetadata.tool_timeout_ms || agenticMetadata.toolTimeoutMs, 15000, 1000, 120000);
+    const agenticToolTimeoutMs = clampAgenticInt(
+      agenticMetadata.tool_timeout_ms || agenticMetadata.toolTimeoutMs,
+      live.agenticConfig?.terminal?.defaultTimeoutMs || 15000,
+      1000,
+      1800000
+    );
     const agenticToolOutputMaxChars = clampAgenticInt(
       agenticMetadata.tool_output_max_chars || agenticMetadata.toolOutputMaxChars,
-      12000,
+      live.agenticConfig?.toolOutput?.maxBytes || 12000,
       1000,
-      60000
+      10 * 1024 * 1024
     );
     const { safeDocTopK } = resolveTopK(body?.metadata?.rag, live.ragDefaults);
     const lastUserMessage = [...body.messages].reverse().find((m) => m.role === 'user');
@@ -2650,6 +2663,7 @@ function startProviderServer(options) {
             maxSteps: agenticMaxSteps,
             toolTimeoutMs: agenticToolTimeoutMs,
             toolOutputMaxChars: agenticToolOutputMaxChars,
+            agenticConfig: live.agenticConfig,
             temperature: body.temperature,
             maxTokens: body.max_tokens,
             extraBody: {
@@ -3024,6 +3038,7 @@ module.exports = {
   startProviderServer,
   __test: {
     validateRequestBody,
+    readBody,
     buildUpstreamBody,
     extractTextContent,
     resolveKbSelection,

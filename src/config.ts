@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DEFAULT_API_PATHS, normalizeApiPaths, validateApiPaths } = require('./apiPaths');
 const { defaultRagSettings, normalizeRagSettings } = require('./ragOptions');
+const { defaultAgenticSettings, normalizeAgenticSettings, validateAgenticSettings } = require('./agentic/agenticConfig');
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
 const DEFAULT_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
@@ -40,6 +41,7 @@ function defaultConfig() {
     },
     apiPaths: { ...DEFAULT_API_PATHS },
     rag: defaultRagSettings(),
+    agentic: defaultAgenticSettings(),
     upstream: {
       baseUrl: process.env.UPSTREAM_BASE_URL || '',
       token: process.env.UPSTREAM_BEARER_TOKEN || '',
@@ -100,6 +102,7 @@ function mergeConfig(defaults, raw) {
     provider: { ...defaults.provider, ...((raw && raw.provider) || {}) },
     apiPaths: normalizeApiPaths({ ...defaults.apiPaths, ...((raw && raw.apiPaths) || {}) }),
     rag: normalizeRagSettings({ ...defaults.rag, ...((raw && raw.rag) || {}) }),
+    agentic: normalizeAgenticSettings({ ...defaults.agentic, ...((raw && raw.agentic) || {}) }),
     upstream: { ...defaults.upstream, ...((raw && raw.upstream) || {}) },
     wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
@@ -250,6 +253,7 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.agenticAnalysisParallelReads, 'rag.agenticAnalysisParallelReads');
   assertNonNegativeInteger(config.rag.agenticAnalysisMaxFollowups, 'rag.agenticAnalysisMaxFollowups');
   assertPositiveNumber(config.rag.agenticAnalysisSchemaVersion, 'rag.agenticAnalysisSchemaVersion');
+  validateAgenticSettings(config.agentic);
   if (!new Set(['file', 'memory']).has(String(config.wiki.databaseMode || 'file'))) {
     throw new Error('invalid_config: wiki.databaseMode must be file|memory');
   }

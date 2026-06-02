@@ -91,6 +91,14 @@ function ensureWorkspacePolicy(workspaceRoot) {
   return policy;
 }
 
+function saveWorkspacePolicy(workspaceRoot, policy) {
+  const filePath = workspacePolicyPath(workspaceRoot);
+  const normalized = normalizeWorkspacePolicy(policy);
+  writeJsonFile(filePath, normalized);
+  ensureWorkspaceAgenticGitignore(workspaceRoot);
+  return normalized;
+}
+
 function loadWorkspacePolicy(workspaceRoot) {
   const filePath = workspacePolicyPath(workspaceRoot);
   return normalizeWorkspacePolicy(readJsonFile(filePath));
@@ -198,6 +206,7 @@ module.exports = {
   normalizeWorkspacePolicy,
   loadWorkspacePolicy,
   ensureWorkspacePolicy,
+  saveWorkspacePolicy,
   isPathAllowedByPolicy,
   workspacePolicyHash
 };

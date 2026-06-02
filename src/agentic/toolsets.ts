@@ -39,7 +39,7 @@ const TOOLSETS = {
   skills: {
     name: 'skills',
     description: 'Local skill discovery and progressive disclosure tools.',
-    tools: ['skills_list', 'skill_view']
+    tools: ['skills_list', 'skill_view', 'skill_manage']
   },
   clarify: {
     name: 'clarify',

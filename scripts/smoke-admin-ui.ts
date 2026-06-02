@@ -43,6 +43,18 @@ function buildExpression() {
       await waitFor('admin_opened', () => document.getElementById('adminOverview'));
       await waitFor('admin_model_select', () => document.getElementById('adminModelSelect'));
       await waitFor('admin_model_meta', () => document.querySelectorAll('#adminModelMetaGrid .admin-mini-stat').length >= 4);
+      const skillsTabPresent = Boolean(document.querySelector('[data-admin-section="skills"]'));
+      click('[data-admin-section="skills"]');
+      await waitFor('admin_skills_opened', () => document.getElementById('adminSkillList'));
+      await waitFor('admin_skills_rows', () => document.querySelectorAll('.admin-skill-row').length > 0);
+      const skillsUi = {
+        tabPresent: skillsTabPresent,
+        rowCount: document.querySelectorAll('.admin-skill-row').length,
+        newButton: Boolean(document.querySelector('[data-admin-skill-action="new"]')),
+        importButton: Boolean(document.querySelector('[data-admin-skill-action="import"]')),
+        mcpVisible: Array.from(document.querySelectorAll('.admin-skill-row')).some((row) => row.textContent.toLowerCase().includes('mcp'))
+      };
+      click('[data-admin-section="runtime"]');
 
       const initial = {
         tokenType: document.getElementById('upstreamToken')?.type || '',
@@ -131,7 +143,8 @@ function buildExpression() {
         contextAfterNumber,
         contextAfterClamp,
         sizeHints,
-        persistedAfterSave
+        persistedAfterSave,
+        skillsUi
       };
     })();
   `;
@@ -165,6 +178,11 @@ async function main() {
     assert(result.initial.finalContextChunkCountPresent === false, 'final context count field should be removed because Top-K controls it');
     assert(result.initial.rerankEnabledPresent === false, 'rerank enabled toggle should be removed');
     assert(result.initial.modelMiniStats >= 4, 'model meta should render compact mini stats');
+    assert(result.skillsUi.tabPresent === true, 'Admin Skills tab should exist');
+    assert(result.skillsUi.rowCount > 0, 'Admin Skills tab should render skills');
+    assert(result.skillsUi.newButton === true, 'Admin Skills tab should expose new skill action');
+    assert(result.skillsUi.importButton === true, 'Admin Skills tab should expose import action');
+    assert(result.skillsUi.mcpVisible === false, 'Admin Skills tab should not expose MCP skills');
     assert(result.topKAfterRange.number === '12', 'Top-K number should sync from range');
     assert(result.topKAfterRange.range === '12', 'Top-K range value mismatch');
     assert(result.topKAfterRange.hint.includes('12'), 'Top-K hint should reflect synced value');

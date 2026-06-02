@@ -34,6 +34,29 @@ const {
   decideApproval
 } = require('./agentic/approvalStore');
 const {
+  listManageableSkills,
+  readSkillContent,
+  validateSkillContent,
+  saveUserSkill,
+  importSkillFolder,
+  deleteUserSkill,
+  setBuiltinSkillEnabled,
+  setSkillPinned,
+  listSkillFiles,
+  writeSkillSupportingFile,
+  removeSkillSupportingFile,
+  loadSkillUsage
+} = require('./agentic/skillStore');
+const { saveWorkspacePolicy } = require('./agentic/workspacePolicy');
+const {
+  listProcesses,
+  getProcess,
+  processLogs,
+  processNotifications,
+  killProcess
+} = require('./agentic/tools/processRegistry');
+const { resolvePython } = require('./agentic/tools/codeExecutionTool');
+const {
   createWikiDoc,
   updateWikiDoc,
   moveWikiDoc,
@@ -643,6 +666,43 @@ function registerIpc({
     };
   });
 
+  ipcMain.handle('agentic:save-workspace-policy', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (!workspaceId) throw new Error('workspace_required');
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (!workspace) throw new Error('workspace_unknown');
+    const policy = saveWorkspacePolicy(workspace.root, asObject(p.policy));
+    touchAgenticWorkspace(dataRoot, workspaceId);
+    return {
+      ok: true,
+      workspace: publicAgenticWorkspace({
+        ...workspace,
+        policy
+      })
+    };
+  });
+
+  ipcMain.handle('agentic:get-tool-config', async () => {
+    const cfg = getAppliedConfig();
+    const agentic = cfg?.agentic || defaultConfig().agentic;
+    const python = resolvePython(agentic?.codeExecution?.pythonPath || '');
+    return {
+      ok: true,
+      agentic,
+      diagnostics: {
+        python: {
+          available: Boolean(python),
+          executable: python || '',
+          configuredPath: String(agentic?.codeExecution?.pythonPath || '')
+        },
+        terminal: {
+          backend: String(agentic?.terminal?.backend || 'local')
+        }
+      }
+    };
+  });
+
   ipcMain.handle('agentic:list-approvals', async (_event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
@@ -834,6 +894,195 @@ function registerIpc({
       runId,
       status: 'cancelled',
       canceledAt
+    };
+  });
+
+  ipcMain.handle('agentic:list-processes', async (_event, payload) => {
+    const p = asObject(payload);
+    return {
+      ok: true,
+      processes: listProcesses(dataRoot, asString(p, 'workspaceId', '', 160).trim())
+    };
+  });
+
+  ipcMain.handle('agentic:get-process', async (_event, payload) => {
+    const p = asObject(payload);
+    const processId = asString(p, 'processId', '', 200).trim();
+    if (!processId) throw new Error('process_id_required');
+    return {
+      ok: true,
+      process: getProcess(dataRoot, processId),
+      logs: processLogs(dataRoot, processId, p.limit),
+      notifications: processNotifications(dataRoot, processId, p.limit)
+    };
+  });
+
+  ipcMain.handle('agentic:kill-process', async (_event, payload) => {
+    const p = asObject(payload);
+    const processId = asString(p, 'processId', '', 200).trim();
+    if (!processId) throw new Error('process_id_required');
+    return killProcess(dataRoot, processId);
+  });
+
+  ipcMain.handle('agentic:list-skills', async () => {
+    const usage = loadSkillUsage(dataRoot);
+    return {
+      skills: listManageableSkills(dataRoot).map((skill) => ({
+        id: skill.id,
+        name: skill.name,
+        title: skill.title,
+        description: skill.description,
+        origin: skill.origin,
+        enabled: skill.enabled,
+        editable: skill.editable,
+        deletable: skill.deletable,
+        hasReferences: skill.hasReferences,
+        usage: usage[skill.name] || null,
+        pinned: usage[skill.name]?.pinned === true,
+        relativeDir: skill.relativeDir
+      }))
+    };
+  });
+
+  ipcMain.handle('agentic:validate-skill', async (_event, payload) => {
+    const p = asObject(payload);
+    const cfg = getAppliedConfig();
+    return validateSkillContent(asString(p, 'content', '', 500000), cfg?.agentic?.skills || {});
+  });
+
+  ipcMain.handle('agentic:get-skill', async (_event, payload) => {
+    const p = asObject(payload);
+    const skill = readSkillContent({
+      dataRoot,
+      name: asString(p, 'name', '', 128),
+      origin: asString(p, 'origin', '', 32),
+      relativePath: asString(p, 'relativePath', '', 512),
+      includeExternal: false,
+      includeDisabled: true
+    });
+    return {
+      skill: {
+        id: skill.id,
+        name: skill.name,
+        title: skill.title,
+        description: skill.description,
+        origin: skill.origin,
+        enabled: skill.enabled,
+        editable: skill.editable,
+        deletable: skill.deletable,
+        hasReferences: skill.hasReferences,
+        relativePath: skill.relativePath,
+        content: skill.content
+      }
+    };
+  });
+
+  ipcMain.handle('agentic:save-skill', async (_event, payload) => {
+    const p = asObject(payload);
+    const cfg = getAppliedConfig();
+    const skill = saveUserSkill(dataRoot, {
+      name: asString(p, 'name', '', 128),
+      content: asString(p, 'content', '', 500000),
+      overwrite: p.overwrite === true,
+      validation: cfg?.agentic?.skills || {}
+    });
+    return {
+      ok: true,
+      skill: {
+        id: skill.id,
+        name: skill.name,
+        title: skill.title,
+        description: skill.description,
+        origin: skill.origin,
+        enabled: skill.enabled,
+        editable: skill.editable,
+        deletable: skill.deletable,
+        hasReferences: skill.hasReferences,
+        content: skill.content
+      }
+    };
+  });
+
+  ipcMain.handle('agentic:import-skill-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    const skill = importSkillFolder(dataRoot, {
+      sourceDir: asString(p, 'sourceDir', '', 8192),
+      name: asString(p, 'name', '', 128),
+      overwrite: p.overwrite === true
+    });
+    return {
+      ok: true,
+      skill: {
+        id: skill.id,
+        name: skill.name,
+        title: skill.title,
+        description: skill.description,
+        origin: skill.origin,
+        enabled: skill.enabled,
+        editable: skill.editable,
+        deletable: skill.deletable,
+        hasReferences: skill.hasReferences
+      }
+    };
+  });
+
+  ipcMain.handle('agentic:delete-skill', async (_event, payload) => {
+    const p = asObject(payload);
+    return deleteUserSkill(dataRoot, asString(p, 'name', '', 128));
+  });
+
+  ipcMain.handle('agentic:set-skill-pinned', async (_event, payload) => {
+    const p = asObject(payload);
+    const usage = setSkillPinned(dataRoot, asString(p, 'name', '', 128), p.pinned === true);
+    return { ok: true, usage };
+  });
+
+  ipcMain.handle('agentic:list-skill-files', async (_event, payload) => {
+    const p = asObject(payload);
+    return {
+      ok: true,
+      files: listSkillFiles(dataRoot, asString(p, 'name', '', 128))
+    };
+  });
+
+  ipcMain.handle('agentic:write-skill-file', async (_event, payload) => {
+    const p = asObject(payload);
+    const cfg = getAppliedConfig();
+    return writeSkillSupportingFile(dataRoot, {
+      name: asString(p, 'name', '', 128),
+      filePath: asString(p, 'filePath', '', 512),
+      fileContent: asString(p, 'fileContent', '', 500000),
+      allowedSubdirs: cfg?.agentic?.skills?.allowedSubdirs || undefined,
+      maxSkillBytes: cfg?.agentic?.skills?.maxSkillBytes || undefined
+    });
+  });
+
+  ipcMain.handle('agentic:remove-skill-file', async (_event, payload) => {
+    const p = asObject(payload);
+    const cfg = getAppliedConfig();
+    return removeSkillSupportingFile(dataRoot, {
+      name: asString(p, 'name', '', 128),
+      filePath: asString(p, 'filePath', '', 512),
+      allowedSubdirs: cfg?.agentic?.skills?.allowedSubdirs || undefined
+    });
+  });
+
+  ipcMain.handle('agentic:set-builtin-skill-enabled', async (_event, payload) => {
+    const p = asObject(payload);
+    const skill = setBuiltinSkillEnabled(dataRoot, asString(p, 'name', '', 128), p.enabled === true);
+    return {
+      ok: true,
+      skill: {
+        id: skill.id,
+        name: skill.name,
+        title: skill.title,
+        description: skill.description,
+        origin: skill.origin,
+        enabled: skill.enabled,
+        editable: skill.editable,
+        deletable: skill.deletable,
+        hasReferences: skill.hasReferences
+      }
     };
   });
 
@@ -1137,7 +1386,26 @@ function registerIpc({
         abortErr.name = 'AbortError';
         throw abortErr;
       }
-      throw err;
+      const message = String(err?.message || err || 'provider_fetch_failed').trim() || 'provider_fetch_failed';
+      if (streamRequestId) {
+        event.sender.send('provider:chat-stream', {
+          streamRequestId,
+          error: message,
+          done: true
+        });
+      }
+      return {
+        status: 0,
+        body: {
+          error: {
+            message: `Provider fetch failed: ${message}`,
+            type: 'api_error',
+            param: null,
+            code: 'provider_fetch_failed'
+          }
+        },
+        ragTrace: null
+      };
     } finally {
       activeChatRequestById.delete(clientRequestId);
     }

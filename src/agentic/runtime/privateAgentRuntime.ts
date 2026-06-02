@@ -267,7 +267,9 @@ class PrivateAgentRuntime {
   async executeToolCalls(toolCalls, step, replayMode) {
     const batch = await executeToolCallBatch(this.registry, toolCalls, {
       signal: this.options.signal,
-      timeoutMs: this.options.toolTimeoutMs
+      timeoutMs: this.options.toolTimeoutMs,
+      dataRoot: this.options.dataRoot,
+      toolOutput: this.options.agenticConfig?.toolOutput || {}
     });
     if (batch.parallel) {
       this.emit({

@@ -55,6 +55,10 @@ function main() {
   const buildPromptDir = path.join(repoRoot, 'build', 'resources', 'prompts');
   assert(fs.existsSync(buildPromptDir), 'prompt resources should be copied into build/resources/prompts');
   assert(fs.existsSync(path.join(buildPromptDir, 'wiki', 'materialize-source.system.md')), 'built prompt resource missing');
+  const buildSkillDir = path.join(repoRoot, 'build', 'resources', 'skills');
+  assert(fs.existsSync(buildSkillDir), 'skill resources should be copied into build/resources/skills');
+  assert(fs.existsSync(path.join(buildSkillDir, 'bundled', 'software-development', 'systematic-debugging', 'SKILL.md')), 'built skill resource missing');
+  assert(!fs.existsSync(path.join(buildSkillDir, 'bundled', 'mcp')), 'MCP bundled skill resources should be excluded');
 
   const sourceText = [
     readRepoText(repoRoot, 'renderer/app.ts'),

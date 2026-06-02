@@ -50,15 +50,38 @@ function updateProcess(dataRoot, processId, patch) {
 function startBackgroundProcess(dataRoot, input: any = {}) {
   const id = String(input.id || `process_${crypto.randomUUID()}`);
   const startedAt = new Date().toISOString();
+  const watchPatterns = Array.isArray(input.watchPatterns || input.watch_patterns)
+    ? (input.watchPatterns || input.watch_patterns).map((item) => String(item || '')).filter(Boolean).slice(0, 20)
+    : [];
+  const notifyOnComplete = input.notifyOnComplete === true || input.notify_on_complete === true;
   const child = spawn(String(input.command || ''), Array.isArray(input.args) ? input.args.map(String) : [], {
     cwd: String(input.cwd || ''),
     shell: false,
     windowsHide: true
   });
   const logs = [];
+  const notifications = [];
+  let lastWatchNotifyAt = 0;
   const append = (stream, chunk) => {
-    logs.push({ stream, text: String(chunk || ''), at: new Date().toISOString() });
+    const text = String(chunk || '');
+    const at = new Date().toISOString();
+    logs.push({ stream, text, at });
     if (logs.length > 200) logs.shift();
+    if (watchPatterns.length) {
+      const matched = watchPatterns.find((pattern) => pattern && text.includes(pattern));
+      const now = Date.now();
+      if (matched && now - lastWatchNotifyAt >= 15000) {
+        lastWatchNotifyAt = now;
+        notifications.push({
+          type: 'watch_pattern',
+          pattern: matched,
+          stream,
+          text: text.slice(0, 1000),
+          at
+        });
+        if (notifications.length > 100) notifications.shift();
+      }
+    }
   };
   child.stdout?.on('data', (chunk) => append('stdout', chunk));
   child.stderr?.on('data', (chunk) => append('stderr', chunk));
@@ -71,19 +94,31 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
     cwd: String(input.cwd || ''),
     pid: child.pid,
     status: 'running',
+    notifyOnComplete,
+    watchPatterns,
+    notifications: [],
     exitCode: null,
     signal: '',
     startedAt,
     updatedAt: startedAt,
     logs: []
   });
-  activeProcesses.set(id, { child, logs });
+  activeProcesses.set(id, { child, logs, notifications });
   child.on('exit', (code, signal) => {
+    if (notifyOnComplete) {
+      notifications.push({
+        type: 'complete',
+        exitCode: code,
+        signal: signal || '',
+        at: new Date().toISOString()
+      });
+    }
     updateProcess(dataRoot, id, {
       status: 'exited',
       exitCode: code,
       signal: signal || '',
-      logs: logs.slice(-200)
+      logs: logs.slice(-200),
+      notifications: notifications.slice(-100)
     });
     activeProcesses.delete(id);
   });
@@ -91,7 +126,8 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
     updateProcess(dataRoot, id, {
       status: 'error',
       error: err?.message || String(err),
-      logs: logs.slice(-200)
+      logs: logs.slice(-200),
+      notifications: notifications.slice(-100)
     });
     activeProcesses.delete(id);
   });
@@ -104,7 +140,7 @@ function listProcesses(dataRoot, workspaceId = '') {
     .filter((row) => !id || row.workspaceId === id)
     .map((row) => {
       const active = activeProcesses.get(row.id);
-      return active ? { ...row, status: 'running', logs: active.logs.slice(-50) } : row;
+      return active ? { ...row, status: 'running', logs: active.logs.slice(-50), notifications: active.notifications.slice(-50) } : row;
     });
 }
 
@@ -119,6 +155,15 @@ function processLogs(dataRoot, processId, limit = 100) {
   return {
     processId,
     logs: logs.slice(-Math.max(1, Math.min(500, Number(limit || 100))))
+  };
+}
+
+function processNotifications(dataRoot, processId, limit = 100) {
+  const row = getProcess(dataRoot, processId);
+  const notifications = Array.isArray(row?.notifications) ? row.notifications : [];
+  return {
+    processId,
+    notifications: notifications.slice(-Math.max(1, Math.min(500, Number(limit || 100))))
   };
 }
 
@@ -164,5 +209,6 @@ module.exports = {
   processLogs,
   writeProcessStdin,
   waitProcess,
-  killProcess
+  killProcess,
+  processNotifications
 };

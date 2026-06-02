@@ -8,6 +8,7 @@ const { buildAgenticSystemPrompt } = require('../src/agentic/promptBuilder');
 const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
 const { resolveToolsetNames, resolveAllowedToolNames } = require('../src/agentic/toolsets');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { listSkills } = require('../src/agentic/skillStore');
 const { initWiki } = require('../src/wikiStore');
 
 function assert(condition, message) {
@@ -37,6 +38,10 @@ function testCanonicalToolsetsAndRegistry() {
   assert(names.includes('memory'), 'memory tool should use private-agent canonical name');
   assert(names.includes('delegate_task'), 'delegation tool should use delegate_task');
   assert(names.includes('skills_list') && names.includes('skill_view'), 'skills tools should be registered');
+  assert(
+    listSkills({ dataRoot, includeExternal: false }).some((skill) => skill.name === 'systematic-debugging' && skill.origin === 'builtin'),
+    'resources builtin skills should be visible to skill tools'
+  );
   assert(names.includes('execute_code'), 'code_execution tool should be registered');
   assert(names.includes('cronjob'), 'cronjob tool should be registered');
   assert(names.includes('kanban_show'), 'kanban tools should be registered');

@@ -222,17 +222,29 @@ function orderByRelevance(items) {
   return [...items].sort((a, b) => finalScore(b) - finalScore(a));
 }
 
-function selectContextHits({ docHits, relevance, ragConfig }) {
+function selectContextHits({ docHits, relevance, ragConfig, allowScoreBackfill = false }) {
   const r = normalizeRelevance(relevance);
   const normalized = orderByRelevance((Array.isArray(docHits) ? docHits : []).map(normalizeDocHit));
   const docs = filterHitsByScore(normalized, r.docMinScore, r.docRelativeMin);
-  const selectedKeys = new Set(docs.map((item) => `${item.source_uri}\n${item.matched_child_id}\n${item.title}`));
   const cfg = normalizeRagSettings(ragConfig || {});
   const selected = [];
+  const selectedKeys = new Set();
+  const pushSelected = (item) => {
+    if (!String(item.text || '').trim()) return false;
+    const key = `${item.source_uri}\n${item.matched_child_id}\n${item.title}`;
+    if (selectedKeys.has(key)) return false;
+    selectedKeys.add(key);
+    selected.push(item);
+    return selected.length >= cfg.finalContextChunkCount;
+  };
 
   for (const item of docs) {
-    selected.push(item);
-    if (selected.length >= cfg.finalContextChunkCount) break;
+    if (pushSelected(item)) break;
+  }
+  if (allowScoreBackfill && selected.length < cfg.finalContextChunkCount) {
+    for (const item of normalized) {
+      if (pushSelected(item)) break;
+    }
   }
 
   return {
@@ -416,7 +428,14 @@ function traceIncludedHit(item, index) {
 }
 
 function buildContextPackage({ docHits, budgets, relevance, ragConfig, trace = {} }: any) {
-  const selected = selectContextHits({ docHits, relevance, ragConfig });
+  const cfg = normalizeRagSettings(ragConfig || {});
+  const requestedTopK = Number(trace.requestedTopK || trace.requested_top_k || 0);
+  const selected = selectContextHits({
+    docHits,
+    relevance,
+    ragConfig,
+    allowScoreBackfill: requestedTopK > 20 && cfg.finalContextChunkCount >= requestedTopK
+  });
   const normalizedBudgets = normalizeBudgets(budgets);
   const budgeted = applyBudgets(selected.orderedHits, normalizedBudgets);
   const packed = budgeted.packed;

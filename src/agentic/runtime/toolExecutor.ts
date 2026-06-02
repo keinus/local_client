@@ -1,3 +1,5 @@
+const { maybePersistToolResult } = require('../toolOutput');
+
 function anySignal(signals) {
   const controller = new AbortController();
   const abort = (reason) => {
@@ -69,7 +71,8 @@ function shouldParallelizeToolBatch(registry, calls) {
 async function executeOne(registry, call, options: any = {}) {
   const normalized = normalizeCall(call);
   try {
-    const output = await executeToolWithTimeout(registry, normalized, options);
+    const rawOutput = await executeToolWithTimeout(registry, normalized, options);
+    const output = maybePersistToolResult(options.dataRoot, normalized.name, rawOutput, options.toolOutput || {});
     return {
       callId: normalized.id,
       name: normalized.name,

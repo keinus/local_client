@@ -30,7 +30,7 @@ async function main() {
   const workspaceRoot = path.join(tempRoot, 'repo');
   fs.mkdirSync(path.join(workspaceRoot, 'src'), { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'note.txt'), 'alpha file tool target\nsecond line context\nthird line context\n', 'utf8');
-  fs.writeFileSync(path.join(workspaceRoot, 'src', 'large.txt'), '0123456789'.repeat(100), 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'large.txt'), Array.from({ length: 40 }, (_row, index) => `line-${index + 1}`).join('\n') + '\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, '.env'), 'TOKEN=secret\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'binary.bin'), Buffer.from([0, 1, 2, 0, 255]));
   initWiki(dataRoot);
@@ -53,8 +53,8 @@ async function main() {
   const read = await registry.execute('read_file', { path: 'src/note.txt' });
   assert(read.content.includes('alpha file tool target'), 'read_file should read workspace file');
   const paged = await registry.execute('read_file', { path: 'src/large.txt', offset: 10, limit: 15 });
-  assert(paged.content === '012345678901234', 'read_file offset/limit pagination mismatch');
-  assert(paged.truncated === true && paged.nextOffset === 25, 'read_file should report next offset when truncated');
+  assert(paged.content.includes('10|line-10') && paged.content.includes('24|line-24'), 'read_file line offset/limit pagination mismatch');
+  assert(paged.truncated === true && paged.nextOffset === 25, 'read_file should report next line offset when truncated');
   const search = await registry.execute('search_files', { query: 'file tool', glob: 'src/*.txt', contextLines: 1, limit: 5 });
   assert(search.results.some((row) => row.path === 'src/note.txt'), 'search_files should find workspace file');
   assert(search.results[0].line >= 1, 'search_files should include line numbers');

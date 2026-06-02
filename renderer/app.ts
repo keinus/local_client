@@ -19,6 +19,8 @@ const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
 const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'source_summary', 'uncategorized']);
 
 const ADMIN_SECTIONS = Object.freeze([
+  { key: 'skills', label: 'Skills', detail: 'Built-in and user skills' },
+  { key: 'tools', label: 'Agentic Tools', detail: 'Tool policies and processes' },
   { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
   { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
   { key: 'history', label: 'History', detail: '질의와 응답 검토' },
@@ -53,6 +55,8 @@ let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
 
 const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
 const BYTES_PER_MB = 1024 * 1024;
+const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
+const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
 const CHAT_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const CHAT_IMAGE_MAX_COUNT = 4;
 const CHAT_IMAGE_MAX_SOURCE_BYTES = 8 * BYTES_PER_MB;
@@ -103,6 +107,19 @@ const state = {
   historyInitialized: false,
   adminSection: 'runtime',
   adminTokenVisible: false,
+  adminSkills: [],
+  adminSkillsLoading: false,
+  adminSkillsError: '',
+  adminSkillFilter: 'all',
+  adminSkillQuery: '',
+  adminSelectedSkillKey: '',
+  adminSkillEditor: null,
+  adminAgenticToolConfig: null,
+  adminAgenticToolDiagnostics: null,
+  adminAgenticToolLoading: false,
+  adminAgenticToolError: '',
+  adminAgenticProcesses: [],
+  adminAgenticProcessError: '',
   historyReviewThreadId: '',
   threadQuery: '',
   jobFilter: 'all',
@@ -2742,6 +2759,7 @@ function renderAdminUi() {
   const logRotateBytes = previewMegabytesToBytes(logRotateBytesField?.value, 20 * BYTES_PER_MB);
   setInfo('adminLogRotateMaxBytesHint', `${formatBytesCompact(logRotateBytes)} 단위`);
   renderAdminVectorStatus();
+  renderAdminSkills();
 }
 
 function embeddingProviderLabel(value) {
@@ -3325,6 +3343,267 @@ function adminHistoryReviewHtml() {
   `;
 }
 
+function adminSkillKey(skill) {
+  return `${skill?.origin || ''}:${skill?.name || ''}`;
+}
+
+function adminSkillByKey(key) {
+  const wanted = String(key || '').trim();
+  return (Array.isArray(state.adminSkills) ? state.adminSkills : []).find((skill) => adminSkillKey(skill) === wanted) || null;
+}
+
+function filteredAdminSkills() {
+  const query = String(state.adminSkillQuery || '').trim().toLowerCase();
+  const filter = String(state.adminSkillFilter || 'all');
+  return (Array.isArray(state.adminSkills) ? state.adminSkills : []).filter((skill) => {
+    if (filter === 'builtin' && skill.origin !== 'builtin') return false;
+    if (filter === 'user' && skill.origin !== 'user') return false;
+    if (filter === 'disabled' && skill.enabled !== false) return false;
+    if (!query) return true;
+    return `${skill.name} ${skill.title} ${skill.description}`.toLowerCase().includes(query);
+  });
+}
+
+function adminSkillRowHtml(skill) {
+  const key = adminSkillKey(skill);
+  const selected = key === state.adminSelectedSkillKey ? 'active' : '';
+  const originClass = skill.origin === 'builtin' ? 'builtin' : 'user';
+  const enabledLabel = skill.enabled === false ? 'Disabled' : 'Enabled';
+  const usage = skill.usage || {};
+  return `
+    <article class="admin-skill-row ${selected}" data-admin-skill-key="${escAttr(key)}">
+      <div class="admin-skill-main">
+        <strong>${esc(skill.title || skill.name)}</strong>
+        <span>${esc(skill.description || 'No description')}</span>
+        <div class="admin-skill-meta">
+          <span class="pill subtle ${escAttr(originClass)}">${esc(skill.origin || 'unknown')}</span>
+          <span class="pill subtle">${esc(enabledLabel)}</span>
+          ${skill.pinned ? '<span class="pill subtle">pinned</span>' : ''}
+          ${skill.hasReferences ? '<span class="pill subtle">files</span>' : ''}
+          ${usage.patchCount ? `<span class="pill subtle">patches ${esc(usage.patchCount)}</span>` : ''}
+        </div>
+      </div>
+      <div class="toolbar wrap admin-skill-actions">
+        <button type="button" class="secondary slim-btn" data-admin-skill-action="view" data-admin-skill-key="${escAttr(key)}">View</button>
+        ${skill.editable ? `<button type="button" class="secondary slim-btn" data-admin-skill-action="edit" data-admin-skill-key="${escAttr(key)}">Edit</button>` : ''}
+        ${skill.origin === 'user' ? `<button type="button" class="secondary slim-btn" data-admin-skill-action="pin" data-admin-skill-key="${escAttr(key)}">${skill.pinned ? 'Unpin' : 'Pin'}</button>` : ''}
+        ${skill.deletable ? `<button type="button" class="secondary danger slim-btn" data-admin-skill-action="delete" data-admin-skill-key="${escAttr(key)}">Delete</button>` : ''}
+        ${skill.origin === 'builtin' ? `<button type="button" class="secondary slim-btn" data-admin-skill-action="toggle" data-admin-skill-key="${escAttr(key)}">${skill.enabled === false ? 'Enable' : 'Disable'}</button>` : ''}
+      </div>
+    </article>
+  `;
+}
+
+function defaultSkillTemplate() {
+  return [
+    '---',
+    'description: Describe when this skill should be used.',
+    '---',
+    '',
+    '# Skill Title',
+    '',
+    'Use this skill when the task requires a specific repeatable workflow.',
+    '',
+    '## Workflow',
+    '',
+    '1. Inspect the current context.',
+    '2. Apply the workflow steps.',
+    '3. Verify the result.'
+  ].join('\n');
+}
+
+function adminSkillEditorHtml() {
+  const editor = state.adminSkillEditor;
+  if (!editor) {
+    return `
+      <div class="admin-skill-editor-empty">
+        <p class="empty-note">Select a skill to view it, or create/import a user skill.</p>
+      </div>
+    `;
+  }
+  const editable = editor.mode === 'create' || editor.mode === 'edit';
+  const title = editor.mode === 'create'
+    ? 'New user skill'
+    : `${editor.origin || 'skill'}:${editor.name || ''}`;
+  return `
+    <div class="admin-skill-editor-head">
+      <div>
+        <p class="eyebrow">SKILL DOCUMENT</p>
+        <h3>${esc(title)}</h3>
+      </div>
+      <div class="toolbar wrap">
+        ${editor.origin === 'user' && editor.mode !== 'edit' ? '<button type="button" class="secondary" data-admin-skill-action="edit-selected">Edit</button>' : ''}
+        ${editable ? '<button type="button" class="secondary" data-admin-skill-action="cancel-edit">Cancel</button><button type="button" data-admin-skill-action="save">Save</button>' : ''}
+      </div>
+    </div>
+    <label class="field">
+      <span>Skill name</span>
+      <input id="adminSkillNameInput" value="${escAttr(editor.name || '')}" ${editor.mode === 'create' ? '' : 'disabled'} placeholder="skill-name" />
+    </label>
+    ${editor.mode === 'create' ? `
+      <label class="field checkbox-field">
+        <span>Overwrite existing user skill</span>
+        <input id="adminSkillOverwriteInput" type="checkbox" />
+      </label>
+    ` : ''}
+    <label class="field admin-skill-content-field">
+      <span>SKILL.md</span>
+      <textarea id="adminSkillContentInput" ${editable ? '' : 'readonly'} spellcheck="false">${esc(editor.content || '')}</textarea>
+    </label>
+  `;
+}
+
+function adminSkillsHtml() {
+  return `
+    <section class="panel admin-section-panel admin-skills-panel">
+      <div class="admin-panel-head">
+        <div>
+          <p class="eyebrow">AGENTIC SKILLS</p>
+          <h2>Skills</h2>
+        </div>
+        <div class="toolbar wrap">
+          <button type="button" class="secondary" data-admin-skill-action="refresh">Refresh</button>
+          <button type="button" class="secondary" data-admin-skill-action="import">Import folder</button>
+          <button type="button" data-admin-skill-action="new">New skill</button>
+        </div>
+      </div>
+      <div class="admin-skill-controls">
+        <label class="field compact-field">
+          <span>Search</span>
+          <input id="adminSkillQuery" value="${escAttr(state.adminSkillQuery || '')}" placeholder="Search skills" />
+        </label>
+        <label class="field compact-field">
+          <span>Filter</span>
+          <select id="adminSkillFilter">
+            ${['all', 'builtin', 'user', 'disabled'].map((value) => `<option value="${value}" ${state.adminSkillFilter === value ? 'selected' : ''}>${value}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <span id="adminSkillsNotice" class="notice ${state.adminSkillsError ? 'danger' : state.adminSkillsLoading ? 'warning' : 'neutral'}">${esc(state.adminSkillsError || (state.adminSkillsLoading ? 'Loading skills...' : `${formatNumber((state.adminSkills || []).length)} skills loaded`))}</span>
+      <div class="admin-skills-layout">
+        <div id="adminSkillList" class="admin-skill-list"></div>
+        <div id="adminSkillEditor" class="admin-skill-editor"></div>
+      </div>
+    </section>
+  `;
+}
+
+function renderAdminSkills() {
+  const list = document.getElementById('adminSkillList');
+  const editor = document.getElementById('adminSkillEditor');
+  const notice = document.getElementById('adminSkillsNotice');
+  const query = document.getElementById('adminSkillQuery');
+  const filter = document.getElementById('adminSkillFilter');
+  if (query && query.value !== state.adminSkillQuery) query.value = state.adminSkillQuery || '';
+  if (filter && filter.value !== state.adminSkillFilter) filter.value = state.adminSkillFilter || 'all';
+  if (notice) {
+    notice.className = `notice ${state.adminSkillsError ? 'danger' : state.adminSkillsLoading ? 'warning' : 'neutral'}`;
+    notice.textContent = state.adminSkillsError || (state.adminSkillsLoading ? 'Loading skills...' : `${formatNumber((state.adminSkills || []).length)} skills loaded`);
+  }
+  if (list) {
+    const rows = filteredAdminSkills();
+    list.innerHTML = rows.length
+      ? rows.map(adminSkillRowHtml).join('')
+      : '<p class="empty-note">No skills match the current filter.</p>';
+  }
+  if (editor) editor.innerHTML = adminSkillEditorHtml();
+}
+
+function adminAgenticToolsHtml() {
+  const cfg = currentConfig()?.agentic || {};
+  const diag = state.adminAgenticToolDiagnostics || {};
+  const python = diag.python || {};
+  const processes = Array.isArray(state.adminAgenticProcesses) ? state.adminAgenticProcesses : [];
+  return `
+      <section class="panel admin-section-panel admin-agentic-tools-panel">
+        <div class="admin-panel-head">
+          <div>
+            <p class="eyebrow">AGENTIC TOOLS</p>
+            <h2>Tool Policy</h2>
+          </div>
+          <div class="toolbar wrap">
+            <button type="button" class="secondary" data-admin-agentic-tool-action="refresh">Refresh</button>
+          </div>
+        </div>
+        <span id="adminAgenticToolsNotice" class="notice ${state.adminAgenticToolError ? 'danger' : state.adminAgenticToolLoading ? 'warning' : 'neutral'}">${esc(state.adminAgenticToolError || (state.adminAgenticToolLoading ? 'Loading agentic tools...' : 'Agentic tool settings ready'))}</span>
+        <div class="field-grid two">
+          <label class="field">
+            <span>Tool output max bytes</span>
+            <input id="adminAgenticToolOutputMaxBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.maxBytes || 100000)}" />
+          </label>
+          <label class="field">
+            <span>Persist result over bytes</span>
+            <input id="adminAgenticToolPersistOverBytes" type="number" min="1000" value="${escAttr(cfg.toolOutput?.persistOverBytes || 60000)}" />
+          </label>
+          <label class="field">
+            <span>Approval mode</span>
+            <select id="adminAgenticApprovalMode">
+              ${['manual', 'smart', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.approvals?.mode || 'manual') === mode ? 'selected' : ''}>${mode}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field">
+            <span>Approval timeout(ms)</span>
+            <input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 60000)}" />
+          </label>
+          <label class="field">
+            <span>Terminal backend</span>
+            <select id="adminAgenticTerminalBackend">
+              ${['local', 'docker', 'singularity'].map((mode) => `<option value="${mode}" ${String(cfg.terminal?.backend || 'local') === mode ? 'selected' : ''}>${mode}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field">
+            <span>Terminal timeout(ms)</span>
+            <input id="adminAgenticTerminalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.terminal?.defaultTimeoutMs || 60000)}" />
+          </label>
+          <label class="field">
+            <span>Python executable</span>
+            <input id="adminAgenticPythonPath" value="${escAttr(cfg.codeExecution?.pythonPath || '')}" placeholder="auto" />
+            <span class="admin-field-hint">${esc(python.available ? `Detected: ${python.executable}` : 'Python 3 not detected')}</span>
+          </label>
+          <label class="field">
+            <span>Code execution mode</span>
+            <select id="adminAgenticCodeMode">
+              ${['project', 'strict'].map((mode) => `<option value="${mode}" ${String(cfg.codeExecution?.mode || 'project') === mode ? 'selected' : ''}>${mode}</option>`).join('')}
+            </select>
+          </label>
+          <label class="field checkbox-field">
+            <span>skill_manage enabled</span>
+            <input id="adminAgenticSkillManageEnabled" type="checkbox" ${(cfg.skills?.skillManageEnabled !== false) ? 'checked' : ''} />
+          </label>
+          <label class="field">
+            <span>Skill guard</span>
+            <select id="adminAgenticSkillGuardMode">
+              ${['strict', 'trusted', 'off'].map((mode) => `<option value="${mode}" ${String(cfg.skills?.guardMode || 'strict') === mode ? 'selected' : ''}>${mode}</option>`).join('')}
+            </select>
+          </label>
+        </div>
+      </section>
+      <section class="panel admin-section-panel admin-agentic-process-panel">
+        <div class="admin-panel-head">
+          <div>
+            <p class="eyebrow">BACKGROUND</p>
+            <h2>Processes</h2>
+          </div>
+          <button type="button" class="secondary" data-admin-agentic-tool-action="processes">Reload</button>
+        </div>
+        <div class="admin-skill-list">
+          ${processes.length ? processes.map((proc) => `
+            <article class="admin-skill-row">
+              <div class="admin-skill-row-main">
+                <strong>${esc(proc.id || '')}</strong>
+                <span>${esc(proc.status || '')} · pid ${esc(proc.pid || '-')}</span>
+                <small>${esc(proc.command || '')}</small>
+              </div>
+              <div class="admin-skill-actions">
+                <button type="button" class="secondary danger" data-admin-process-kill="${escAttr(proc.id || '')}" ${proc.status === 'running' ? '' : 'disabled'}>Kill</button>
+              </div>
+            </article>
+          `).join('') : '<p class="empty-note">No background processes.</p>'}
+        </div>
+      </section>
+  `;
+}
+
 function adminAdvancedSettingsHtml() {
   return `
       <section class="panel admin-section-panel admin-advanced-control-panel">
@@ -3691,6 +3970,12 @@ function renderViews() {
             ${adminRagSettingsHtml()}
             ${adminVectorSettingsHtml()}
           </div>
+        </section>
+        <section class="admin-subpage" data-admin-section-panel="skills">
+          ${adminSkillsHtml()}
+        </section>
+        <section class="admin-subpage" data-admin-section-panel="tools">
+          ${adminAgenticToolsHtml()}
         </section>
         <section class="admin-subpage" data-admin-section-panel="history">
           ${adminHistoryReviewHtml()}
@@ -6199,6 +6484,16 @@ function syncConfigForm() {
   setValue('adminLogLevel', cfg.logging?.level || 'INFO');
   setValue('adminLogRotateMaxBytes', bytesToAdminMegabytes(cfg.logging?.rotateMaxBytes, 20 * BYTES_PER_MB));
   setValue('adminLogRotateMaxFiles', cfg.logging?.rotateMaxFiles || 5);
+  setValue('adminAgenticToolOutputMaxBytes', cfg.agentic?.toolOutput?.maxBytes || 100000);
+  setValue('adminAgenticToolPersistOverBytes', cfg.agentic?.toolOutput?.persistOverBytes || 60000);
+  setValue('adminAgenticApprovalMode', cfg.agentic?.approvals?.mode || 'manual');
+  setValue('adminAgenticApprovalTimeoutMs', cfg.agentic?.approvals?.timeoutMs || 60000);
+  setValue('adminAgenticTerminalBackend', cfg.agentic?.terminal?.backend || 'local');
+  setValue('adminAgenticTerminalTimeoutMs', cfg.agentic?.terminal?.defaultTimeoutMs || 60000);
+  setValue('adminAgenticPythonPath', cfg.agentic?.codeExecution?.pythonPath || '');
+  setValue('adminAgenticCodeMode', cfg.agentic?.codeExecution?.mode || 'project');
+  setChecked('adminAgenticSkillManageEnabled', cfg.agentic?.skills?.skillManageEnabled !== false);
+  setValue('adminAgenticSkillGuardMode', cfg.agentic?.skills?.guardMode || 'strict');
   renderAdminUi();
   renderAdminModelCatalog();
   renderAdminOverview();
@@ -6212,6 +6507,12 @@ function readConfigForm() {
   cfg.apiPaths = cfg.apiPaths || {};
   cfg.wiki = cfg.wiki || {};
   cfg.logging = cfg.logging || {};
+  cfg.agentic = cfg.agentic || {};
+  cfg.agentic.toolOutput = cfg.agentic.toolOutput || {};
+  cfg.agentic.approvals = cfg.agentic.approvals || {};
+  cfg.agentic.terminal = cfg.agentic.terminal || {};
+  cfg.agentic.codeExecution = cfg.agentic.codeExecution || {};
+  cfg.agentic.skills = cfg.agentic.skills || {};
 
   cfg.upstream.baseUrl = document.getElementById('adminBaseUrl').value.trim();
   cfg.apiPaths.providerModelsPath = readAdminApiPath('adminProviderModelsPath', 'providerModelsPath');
@@ -6258,6 +6559,19 @@ function readConfigForm() {
   cfg.logging.level = document.getElementById('adminLogLevel').value;
   cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);
   cfg.logging.rotateMaxFiles = ensurePositiveInt(document.getElementById('adminLogRotateMaxFiles').value, 'Rotate Max Files', 5);
+  if (document.getElementById('adminAgenticToolOutputMaxBytes')) {
+    cfg.agentic.toolOutput.maxBytes = ensurePositiveInt(document.getElementById('adminAgenticToolOutputMaxBytes').value, 'Tool output max bytes', 100000, 1000);
+    cfg.agentic.toolOutput.persistOverBytes = ensurePositiveInt(document.getElementById('adminAgenticToolPersistOverBytes').value, 'Persist result over bytes', 60000, 1000);
+    cfg.agentic.approvals.mode = document.getElementById('adminAgenticApprovalMode').value || 'manual';
+    cfg.agentic.approvals.timeoutMs = ensurePositiveInt(document.getElementById('adminAgenticApprovalTimeoutMs').value, 'Approval timeout', 60000, 1000);
+    cfg.agentic.terminal.backend = document.getElementById('adminAgenticTerminalBackend').value || 'local';
+    cfg.agentic.terminal.defaultTimeoutMs = ensurePositiveInt(document.getElementById('adminAgenticTerminalTimeoutMs').value, 'Terminal timeout', 60000, 1000);
+    cfg.agentic.codeExecution.runtime = 'python';
+    cfg.agentic.codeExecution.pythonPath = document.getElementById('adminAgenticPythonPath').value.trim();
+    cfg.agentic.codeExecution.mode = document.getElementById('adminAgenticCodeMode').value || 'project';
+    cfg.agentic.skills.skillManageEnabled = Boolean(document.getElementById('adminAgenticSkillManageEnabled').checked);
+    cfg.agentic.skills.guardMode = document.getElementById('adminAgenticSkillGuardMode').value || 'strict';
+  }
 
   if (Object.prototype.hasOwnProperty.call(cfg.upstream, 'token')) {
     delete cfg.upstream.token;
@@ -6289,6 +6603,18 @@ function buildPayload(messages, clientRequestId = '', attachments = []) {
   };
 }
 
+function estimateJsonPayloadBytes(value) {
+  try {
+    const json = JSON.stringify(value);
+    if (typeof TextEncoder === 'function') {
+      return new TextEncoder().encode(json).length;
+    }
+    return json.length;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
 async function prepareRagPayloadForSend(payload) {
   const metadata = payload?.metadata && typeof payload.metadata === 'object' ? payload.metadata : {};
   const rag = metadata.rag && typeof metadata.rag === 'object' ? metadata.rag : {};
@@ -6296,6 +6622,10 @@ async function prepareRagPayloadForSend(payload) {
     return payload;
   }
   if (typeof window.appApi.prepareRagChat !== 'function') {
+    return payload;
+  }
+  const docTopK = Number(rag.doc_top_k || 0);
+  if (Number.isFinite(docTopK) && docTopK > PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT) {
     return payload;
   }
 
@@ -6308,11 +6638,8 @@ async function prepareRagPayloadForSend(payload) {
   if (ragTrace && Object.keys(ragTrace).length > 0) {
     applyRagTraceToDebug(ragTrace);
   }
-  state.ragSearching = false;
-  renderStatusSummary();
-  showChatNotice('Wiki RAG ready. Sending request...', 'neutral');
 
-  return {
+  const preparedPayload = {
     ...payload,
     messages: Array.isArray(prepared.messages) ? prepared.messages : payload.messages,
     metadata: {
@@ -6324,6 +6651,26 @@ async function prepareRagPayloadForSend(payload) {
       ...(Object.keys(ragTrace).length > 0 ? { rag_trace: ragTrace } : {})
     }
   };
+  if (estimateJsonPayloadBytes(preparedPayload) > PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES) {
+    showChatNotice('Prepared Wiki RAG payload is large. Sending through provider-side RAG assembly...', 'warning');
+    return {
+      ...payload,
+      metadata: {
+        ...metadata,
+        rag: {
+          ...rag,
+          prepare_skipped: true,
+          prepare_skip_reason: 'prepared_payload_too_large'
+        }
+      }
+    };
+  }
+
+  state.ragSearching = false;
+  renderStatusSummary();
+  showChatNotice('Wiki RAG ready. Sending request...', 'neutral');
+
+  return preparedPayload;
 }
 
 async function submitChatWithCompactionFallback(text, streamRequestId, clientRequestId, attachments = []) {
@@ -6442,6 +6789,185 @@ async function refreshAdminModelCatalog(payload) {
   } finally {
     state.adminModelOptionsLoading = false;
     renderAdminModelCatalog();
+  }
+}
+
+async function refreshAdminSkills(options = {}) {
+  if (typeof window.appApi.listAgenticSkills !== 'function') return;
+  state.adminSkillsLoading = true;
+  state.adminSkillsError = '';
+  renderAdminSkills();
+  try {
+    const out = await window.appApi.listAgenticSkills();
+    state.adminSkills = Array.isArray(out?.skills) ? out.skills : [];
+    if (options.selectKey) {
+      state.adminSelectedSkillKey = String(options.selectKey || '');
+    }
+    if (state.adminSelectedSkillKey && !adminSkillByKey(state.adminSelectedSkillKey)) {
+      state.adminSelectedSkillKey = '';
+      state.adminSkillEditor = null;
+    }
+  } catch (err) {
+    state.adminSkillsError = err?.message || String(err || 'skills_load_failed');
+  } finally {
+    state.adminSkillsLoading = false;
+    renderAdminSkills();
+  }
+}
+
+async function refreshAdminAgenticTools() {
+  state.adminAgenticToolLoading = true;
+  state.adminAgenticToolError = '';
+  try {
+    if (typeof window.appApi.getAgenticToolConfig === 'function') {
+      const out = await window.appApi.getAgenticToolConfig();
+      state.adminAgenticToolConfig = out?.agentic || null;
+      state.adminAgenticToolDiagnostics = out?.diagnostics || null;
+    }
+    if (typeof window.appApi.listAgenticProcesses === 'function') {
+      const out = await window.appApi.listAgenticProcesses({
+        workspaceId: state.agenticWorkspaceId || ''
+      });
+      state.adminAgenticProcesses = Array.isArray(out?.processes) ? out.processes : [];
+    }
+  } catch (err) {
+    state.adminAgenticToolError = err?.message || String(err || 'agentic_tools_load_failed');
+  } finally {
+    state.adminAgenticToolLoading = false;
+    renderAdminUi();
+  }
+}
+
+async function killAdminAgenticProcess(processId) {
+  const id = String(processId || '').trim();
+  if (!id || typeof window.appApi.killAgenticProcess !== 'function') return;
+  try {
+    await window.appApi.killAgenticProcess({ processId: id });
+    await refreshAdminAgenticTools();
+    showAdminNotice('Process kill requested.', 'good');
+  } catch (err) {
+    showAdminNotice(`Process kill failed: ${err.message}`, 'danger');
+  }
+}
+
+async function openAdminSkill(skillKey, mode = 'view') {
+  const skill = adminSkillByKey(skillKey);
+  if (!skill || typeof window.appApi.getAgenticSkill !== 'function') return;
+  state.adminSelectedSkillKey = skillKey;
+  try {
+    const out = await window.appApi.getAgenticSkill({
+      name: skill.name,
+      origin: skill.origin
+    });
+    const full = out?.skill || {};
+    state.adminSkillEditor = {
+      key: skillKey,
+      mode: mode === 'edit' && full.editable ? 'edit' : 'view',
+      name: full.name || skill.name,
+      origin: full.origin || skill.origin,
+      content: String(full.content || '')
+    };
+    renderAdminSkills();
+  } catch (err) {
+    showAdminNotice(`Skill load failed: ${err.message}`, 'danger');
+  }
+}
+
+function beginNewAdminSkill() {
+  state.adminSelectedSkillKey = '';
+  state.adminSkillEditor = {
+    key: '',
+    mode: 'create',
+    name: '',
+    origin: 'user',
+    content: defaultSkillTemplate()
+  };
+  renderAdminSkills();
+}
+
+async function saveAdminSkillEditor() {
+  if (typeof window.appApi.saveAgenticSkill !== 'function') return;
+  const editor = state.adminSkillEditor || {};
+  const name = String(document.getElementById('adminSkillNameInput')?.value || editor.name || '').trim();
+  const content = String(document.getElementById('adminSkillContentInput')?.value || editor.content || '');
+  const overwrite = editor.mode === 'edit' || Boolean(document.getElementById('adminSkillOverwriteInput')?.checked);
+  try {
+    const out = await window.appApi.saveAgenticSkill({ name, content, overwrite });
+    const key = `user:${out?.skill?.name || name}`;
+    state.adminSelectedSkillKey = key;
+    state.adminSkillEditor = null;
+    await refreshAdminSkills({ selectKey: key });
+    await openAdminSkill(key, 'view');
+    showAdminNotice('Skill saved.', 'good');
+  } catch (err) {
+    showAdminNotice(`Skill save failed: ${err.message}`, 'danger');
+  }
+}
+
+async function importAdminSkillFolder() {
+  if (typeof window.appApi.selectDirectory !== 'function' || typeof window.appApi.importAgenticSkillFolder !== 'function') {
+    showAdminNotice('Skill import API is unavailable.', 'danger');
+    return;
+  }
+  try {
+    const out = await window.appApi.selectDirectory({
+      title: 'Select skill folder',
+      buttonLabel: 'Import skill'
+    });
+    if (out?.canceled || !out?.path) return;
+    const overwrite = window.confirm('Overwrite an existing user skill with the same folder name?');
+    const imported = await window.appApi.importAgenticSkillFolder({
+      sourceDir: out.path,
+      overwrite
+    });
+    const key = `user:${imported?.skill?.name || ''}`;
+    await refreshAdminSkills({ selectKey: key });
+    if (key !== 'user:') await openAdminSkill(key, 'view');
+    showAdminNotice('Skill imported.', 'good');
+  } catch (err) {
+    showAdminNotice(`Skill import failed: ${err.message}`, 'danger');
+  }
+}
+
+async function deleteAdminSkill(skillKey) {
+  const skill = adminSkillByKey(skillKey);
+  if (!skill || skill.origin !== 'user' || typeof window.appApi.deleteAgenticSkill !== 'function') return;
+  if (!window.confirm(`Delete user skill "${skill.name}"?`)) return;
+  try {
+    await window.appApi.deleteAgenticSkill({ name: skill.name });
+    if (state.adminSelectedSkillKey === skillKey) {
+      state.adminSelectedSkillKey = '';
+      state.adminSkillEditor = null;
+    }
+    await refreshAdminSkills();
+    showAdminNotice('Skill deleted.', 'good');
+  } catch (err) {
+    showAdminNotice(`Skill delete failed: ${err.message}`, 'danger');
+  }
+}
+
+async function toggleAdminSkillPinned(skillKey) {
+  const skill = adminSkillByKey(skillKey);
+  if (!skill || skill.origin !== 'user' || typeof window.appApi.setAgenticSkillPinned !== 'function') return;
+  try {
+    await window.appApi.setAgenticSkillPinned({ name: skill.name, pinned: skill.pinned !== true });
+    await refreshAdminSkills({ selectKey: skillKey });
+    showAdminNotice(skill.pinned ? 'Skill unpinned.' : 'Skill pinned.', 'good');
+  } catch (err) {
+    showAdminNotice(`Skill pin failed: ${err.message}`, 'danger');
+  }
+}
+
+async function toggleBuiltinAdminSkill(skillKey) {
+  const skill = adminSkillByKey(skillKey);
+  if (!skill || skill.origin !== 'builtin' || typeof window.appApi.setBuiltinAgenticSkillEnabled !== 'function') return;
+  try {
+    const enabled = skill.enabled === false;
+    await window.appApi.setBuiltinAgenticSkillEnabled({ name: skill.name, enabled });
+    await refreshAdminSkills({ selectKey: skillKey });
+    showAdminNotice(enabled ? 'Built-in skill enabled.' : 'Built-in skill disabled.', 'good');
+  } catch (err) {
+    showAdminNotice(`Skill toggle failed: ${err.message}`, 'danger');
   }
 }
 
@@ -8304,6 +8830,55 @@ function bindEvents() {
     if (sectionButton) {
       state.adminSection = normalizeAdminSection(sectionButton.dataset.adminSection);
       renderAdminUi();
+      if (state.adminSection === 'tools') void refreshAdminAgenticTools();
+      return;
+    }
+    const agenticToolButton = event.target.closest('[data-admin-agentic-tool-action]');
+    if (agenticToolButton) {
+      const action = agenticToolButton.dataset.adminAgenticToolAction || '';
+      if (action === 'refresh' || action === 'processes') void refreshAdminAgenticTools();
+      return;
+    }
+    const processKillButton = event.target.closest('[data-admin-process-kill]');
+    if (processKillButton) {
+      void killAdminAgenticProcess(processKillButton.dataset.adminProcessKill || '');
+      return;
+    }
+    const skillActionButton = event.target.closest('[data-admin-skill-action]');
+    if (skillActionButton) {
+      const action = skillActionButton.dataset.adminSkillAction || '';
+      const skillKey = skillActionButton.dataset.adminSkillKey || state.adminSelectedSkillKey;
+      if (action === 'refresh') void refreshAdminSkills();
+      if (action === 'new') beginNewAdminSkill();
+      if (action === 'import') void importAdminSkillFolder();
+      if (action === 'view') void openAdminSkill(skillKey, 'view');
+      if (action === 'edit') void openAdminSkill(skillKey, 'edit');
+      if (action === 'edit-selected') {
+        const editor = state.adminSkillEditor || {};
+        if (editor.origin === 'user') {
+          state.adminSkillEditor = { ...editor, mode: 'edit' };
+          renderAdminSkills();
+        }
+      }
+      if (action === 'cancel-edit') {
+        const editor = state.adminSkillEditor || {};
+        if (editor.mode === 'create') {
+          state.adminSkillEditor = null;
+          renderAdminSkills();
+        } else if (editor.key) {
+          void openAdminSkill(editor.key, 'view');
+        }
+      }
+      if (action === 'save') void saveAdminSkillEditor();
+      if (action === 'delete') void deleteAdminSkill(skillKey);
+      if (action === 'pin') void toggleAdminSkillPinned(skillKey);
+      if (action === 'toggle') void toggleBuiltinAdminSkill(skillKey);
+      return;
+    }
+    const skillRow = event.target.closest('[data-admin-skill-key]');
+    if (skillRow) {
+      const skillKey = skillRow.dataset.adminSkillKey || '';
+      if (skillKey && skillKey !== state.adminSelectedSkillKey) void openAdminSkill(skillKey, 'view');
       return;
     }
     const historyThreadButton = event.target.closest('[data-history-thread-id]');
@@ -8322,6 +8897,25 @@ function bindEvents() {
     const retryVectorButton = event.target.closest('#adminRetryVectorSyncBtn');
     if (retryVectorButton) {
       void retryAdminVectorSync();
+    }
+  });
+  document.getElementById('view-admin').addEventListener('input', (event) => {
+    if (event.target?.id === 'adminSkillQuery') {
+      state.adminSkillQuery = String(event.target.value || '');
+      renderAdminSkills();
+      return;
+    }
+    if (event.target?.id === 'adminSkillContentInput' && state.adminSkillEditor) {
+      state.adminSkillEditor = {
+        ...state.adminSkillEditor,
+        content: String(event.target.value || '')
+      };
+    }
+  });
+  document.getElementById('view-admin').addEventListener('change', (event) => {
+    if (event.target?.id === 'adminSkillFilter') {
+      state.adminSkillFilter = String(event.target.value || 'all');
+      renderAdminSkills();
     }
   });
   [
@@ -8446,7 +9040,9 @@ async function bootstrap() {
     refreshJobs(),
     refreshTokenMeta(),
     refreshRuntimeModels(),
-    refreshAdminModelCatalog(buildModelCatalogRequestFromForm())
+    refreshAdminModelCatalog(buildModelCatalogRequestFromForm()),
+    refreshAdminSkills(),
+    refreshAdminAgenticTools()
   ]);
 
   if (jobsPollTimer) clearInterval(jobsPollTimer);

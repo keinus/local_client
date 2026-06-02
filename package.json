@@ -48,6 +48,7 @@
     "smoke:agentic-workspace-required": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-workspace-required.js",
     "smoke:agentic-project-context": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-project-context.js",
     "smoke:agentic-tool-registry": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-tool-registry.js",
+    "smoke:agentic-skills": "npm run build && node build/scripts/smoke-agentic-skills.js",
     "smoke:agentic-memory": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-memory.js",
     "smoke:agentic-session-search": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-session-search.js",
     "smoke:agentic-file-tools": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-file-tools.js",

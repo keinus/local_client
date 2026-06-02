@@ -24,6 +24,11 @@ function main() {
   assert(appText.includes('admin-command-bar'), 'Admin should use a compact command bar');
   assert(appText.includes('admin-subnav'), 'Admin should expose a sub menu');
   assert(appText.includes('admin-config-grid'), 'Admin should use the reorganized config grid');
+  assert(appText.includes("key: 'skills'"), 'Admin should expose Skills section');
+  assert(appText.includes('function adminSkillsHtml()'), 'Admin should render Skills section');
+  assert(appText.includes('data-admin-skill-action="import"'), 'Admin should expose skill folder import action');
+  assert(appText.includes('data-admin-skill-action="new"'), 'Admin should expose new skill action');
+  assert(appText.includes('listAgenticSkills'), 'Admin should call skill list API');
   assert(appText.includes('admin-runtime-grid'), 'Admin runtime tab should use a dedicated aligned grid');
   assert(appText.includes('admin-connection-fields'), 'Admin connection fields should use aligned connection columns');
   assert(appText.includes('admin-path-grid'), 'Admin API path fields should use an aligned path grid');

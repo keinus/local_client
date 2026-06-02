@@ -60,8 +60,11 @@ function ensureAgenticHome(dataRoot) {
     tracesDir: assertInsideAgenticHome(dataRoot, path.join(root, 'traces')),
     approvalsPath: assertInsideAgenticHome(dataRoot, path.join(root, 'approvals.json')),
     processesDir: assertInsideAgenticHome(dataRoot, path.join(root, 'processes')),
+    toolResultsDir: assertInsideAgenticHome(dataRoot, path.join(root, 'tool-results')),
     kanbanDir: assertInsideAgenticHome(dataRoot, path.join(root, 'kanban')),
     cronDir: assertInsideAgenticHome(dataRoot, path.join(root, 'cron')),
+    skillsDir: assertInsideAgenticHome(dataRoot, path.join(root, 'skills')),
+    skillsStatePath: assertInsideAgenticHome(dataRoot, path.join(root, 'skills-state.json')),
     cacheDir: assertInsideAgenticHome(dataRoot, path.join(root, 'cache'))
   };
   for (const dir of [
@@ -70,8 +73,10 @@ function ensureAgenticHome(dataRoot) {
     paths.workspaceMemoriesDir,
     paths.tracesDir,
     paths.processesDir,
+    paths.toolResultsDir,
     paths.kanbanDir,
     paths.cronDir,
+    paths.skillsDir,
     paths.cacheDir
   ]) {
     fs.mkdirSync(dir, { recursive: true });
@@ -86,6 +91,7 @@ function ensureAgenticHome(dataRoot) {
 
 module.exports = {
   resolveAgenticHome,
+  assertInsideAgenticHome,
   ensureAgenticHome,
   agenticStateDbPath,
   agenticMemoriesDir,

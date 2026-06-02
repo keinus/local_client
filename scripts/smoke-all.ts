@@ -39,6 +39,7 @@ const suites = [
   electronScript('smoke-agentic-workspace-required'),
   electronScript('smoke-agentic-project-context'),
   electronScript('smoke-agentic-tool-registry'),
+  nodeScript('smoke-agentic-skills'),
   electronScript('smoke-agentic-loop'),
   electronScript('smoke-agentic-rag'),
   electronScript('smoke-rag-llm-qa'),

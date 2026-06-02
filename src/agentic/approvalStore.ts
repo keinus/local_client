@@ -7,6 +7,7 @@ const { getAgenticWorkspace } = require('./workspaceRegistry');
 const { assertPathAllowed } = require('./toolGuards');
 const { appendAgenticToolEvent, openAgenticSessionDb } = require('./sessionDb');
 const { startBackgroundProcess } = require('./tools/processRegistry');
+const { applyPatches } = require('./patchApply');
 
 function approvalsPath(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).root, 'approvals.json');
@@ -58,19 +59,7 @@ function normalizeReplay(row) {
 }
 
 function applyPatchInput(original, input: any = {}) {
-  const patches = Array.isArray(input.patches) && input.patches.length
-    ? input.patches
-    : [{ find: input.find, replace: input.replace }];
-  let next = original;
-  let replacements = 0;
-  for (const patch of patches) {
-    const find = String(patch?.find || '');
-    if (!find) throw new Error('patch_find_required');
-    if (!next.includes(find)) throw new Error('patch_find_not_found');
-    next = next.replace(find, String(patch?.replace || ''));
-    replacements += 1;
-  }
-  return { next, replacements };
+  return applyPatches(original, input);
 }
 
 function runForeground(command, args, cwd, timeoutMs) {
@@ -97,7 +86,7 @@ function runForeground(command, args, cwd, timeoutMs) {
       clearTimeout(timer);
       reject(err);
     });
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -110,6 +99,20 @@ function runForeground(command, args, cwd, timeoutMs) {
       });
     });
   });
+}
+
+function shellCommandArgs(command) {
+  const text = String(command || '');
+  if (process.platform === 'win32') {
+    return {
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', text]
+    };
+  }
+  return {
+    command: '/bin/sh',
+    args: ['-lc', text]
+  };
 }
 
 async function executeApprovalReplay(dataRoot, row) {
@@ -161,15 +164,21 @@ async function executeApprovalReplay(dataRoot, row) {
   if (replay.operation === 'terminal') {
     const command = String(input.command || '').trim();
     if (!command) throw new Error('command_required');
-    const args = Array.isArray(input.args) ? input.args.map(String) : [];
+    const shell = Array.isArray(input.args) && input.args.length
+      ? { command, args: input.args.map(String) }
+      : shellCommandArgs(command);
     const cwd = assertPathAllowed(workspaceRoot, input.workdir || input.cwd || '.', allowPolicy, 'execute').absolutePath;
     if (input.background === true) {
       const process = startBackgroundProcess(dataRoot, {
         workspaceId: row.workspaceId,
         sessionId: row.sessionId,
-        command,
-        args,
-        cwd
+        command: shell.command,
+        args: shell.args,
+        cwd,
+        notifyOnComplete: input.notifyOnComplete === true || input.notify_on_complete === true,
+        watchPatterns: Array.isArray(input.watchPatterns || input.watch_patterns)
+          ? (input.watchPatterns || input.watch_patterns).map(String)
+          : []
       });
       return {
         ok: true,
@@ -180,7 +189,7 @@ async function executeApprovalReplay(dataRoot, row) {
       };
     }
     const timeoutMs = Math.max(100, Math.min(120000, Number(input.timeoutMs || 15000)));
-    const result: any = await runForeground(command, args, cwd, timeoutMs);
+    const result: any = await runForeground(shell.command, shell.args, cwd, timeoutMs);
     return {
       operation: replay.operation,
       ...result

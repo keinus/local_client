@@ -1,11 +1,14 @@
 const { spawn } = require('node:child_process');
 const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
+const { detectDangerousCommand, isCommandAllowlisted, normalizeCommand } = require('../dangerousCommand');
+const { limitText } = require('../toolOutput');
 const {
   startBackgroundProcess,
   listProcesses,
   getProcess,
   processLogs,
+  processNotifications,
   writeProcessStdin,
   waitProcess,
   killProcess
@@ -37,27 +40,39 @@ function approvalRequired(dataRoot, workspaceId, sessionId, operation, request) 
   };
 }
 
-function isDangerousCommand(command, args) {
-  const text = [command, ...(Array.isArray(args) ? args : [])].map((item) => String(item || '')).join(' ').toLowerCase();
-  const normalized = text.replace(/\s+/g, ' ').trim();
-  if (!normalized) return false;
-  return [
-    /\brm\s+(-[a-z]*r|-[a-z]*f|-[a-z]*rf|-[a-z]*fr)\b/,
-    /\bdel\s+\/[sq]\b/,
-    /\brmdir\s+\/s\b/,
-    /\bformat\b/,
-    /\bshutdown\b/,
-    /\breboot\b/,
-    /\bmkfs\b/,
-    /\bdiskpart\b/,
-    /:\s*>/,
-    />\s*\/dev\/sd/
-  ].some((pattern) => pattern.test(normalized));
+function shellCommandArgs(command) {
+  const text = String(command || '');
+  if (process.platform === 'win32') {
+    return {
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', text]
+    };
+  }
+  return {
+    command: '/bin/sh',
+    args: ['-lc', text]
+  };
 }
 
-function runForeground(command, args, cwd, timeoutMs) {
+function quoteArg(arg) {
+  const text = String(arg || '');
+  if (process.platform === 'win32') return `"${text.replace(/"/g, '\\"')}"`;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+function commandTextFromInput(input: any = {}) {
+  const command = String(input.command || '').trim();
+  if (!command) throw new Error('command_required');
+  const args = Array.isArray(input.args) ? input.args.map(String) : [];
+  if (!args.length) return command;
+  if (process.platform === 'win32') return `& ${quoteArg(command)} ${args.map(quoteArg).join(' ')}`;
+  return [quoteArg(command), ...args.map(quoteArg)].join(' ');
+}
+
+function runForeground(commandText, cwd, timeoutMs, limits) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, shell: false, windowsHide: true });
+    const shell = shellCommandArgs(commandText);
+    const child = spawn(shell.command, shell.args, { cwd, shell: false, windowsHide: true });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -79,7 +94,7 @@ function runForeground(command, args, cwd, timeoutMs) {
       clearTimeout(timer);
       reject(err);
     });
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -87,11 +102,18 @@ function runForeground(command, args, cwd, timeoutMs) {
         ok: code === 0,
         exitCode: code,
         signal: signal || '',
-        stdout: stdout.slice(-60000),
-        stderr: stderr.slice(-60000)
+        stdout: limitText(stdout, limits),
+        stderr: limitText(stderr, limits)
       });
     });
   });
+}
+
+function normalizeWatchPatterns(input: any = {}) {
+  const rows = Array.isArray(input.watch_patterns) ? input.watch_patterns
+    : Array.isArray(input.watchPatterns) ? input.watchPatterns
+      : [];
+  return rows.map((item) => String(item || '')).filter(Boolean).slice(0, 20);
 }
 
 function createTerminalTools(options: any = {}) {
@@ -100,6 +122,10 @@ function createTerminalTools(options: any = {}) {
   const workspaceId = String(options.workspaceId || '').trim();
   const sessionId = String(options.sessionId || '').trim();
   const policy = options.policy && typeof options.policy === 'object' ? options.policy : {};
+  const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
+  const terminalConfig = agenticConfig.terminal || {};
+  const approvalConfig = agenticConfig.approvals || {};
+  const outputLimits = agenticConfig.toolOutput || {};
 
   function resolveCwd(input: any = {}) {
     if (!workspaceRoot || !workspaceId) throw new Error('workspace_required');
@@ -107,73 +133,123 @@ function createTerminalTools(options: any = {}) {
     return assertPathAllowed(workspaceRoot, workdir, policy, 'execute').absolutePath;
   }
 
+  function assertBackendAvailable() {
+    const backend = String(terminalConfig.backend || 'local').trim().toLowerCase();
+    if (backend === 'local') return backend;
+    throw new Error(`terminal_backend_unavailable:${backend}`);
+  }
+
+  function approvalDecision(input, commandText, cwd) {
+    const args = Array.isArray(input.args) ? input.args.map(String) : [];
+    const dangerous = detectDangerousCommand(commandText, args);
+    const allowlisted = isCommandAllowlisted(commandText, [], approvalConfig.commandAllowlist || []);
+    if (policy.executeMode === 'deny') throw new Error('terminal_execution_denied');
+    if (dangerous.dangerous && !allowlisted && String(approvalConfig.mode || 'manual') !== 'off') {
+      return {
+        required: true,
+        dangerous,
+        reason: dangerous.description
+      };
+    }
+    if (policy.executeMode !== 'allow') {
+      return {
+        required: true,
+        dangerous,
+        reason: 'workspace_execute_policy_requires_approval'
+      };
+    }
+    return { required: false, dangerous };
+  }
+
   return {
     terminal: {
       toolset: 'terminal',
       interactive: true,
       mutates: true,
-      spec: toolSpec('terminal', 'Run a foreground or background command in the current workspace. Requires approval unless policy executeMode is allow.', {
+      spec: toolSpec('terminal', 'Run a foreground or background shell command in the current workspace. Supports approval gating, notify_on_complete, and watch_patterns.', {
         type: 'object',
         properties: {
           command: { type: 'string' },
-          args: { type: 'array', items: { type: 'string' } },
+          args: { type: 'array', items: { type: 'string' }, description: 'Legacy compatibility. Prefer a complete command string.' },
           workdir: { type: 'string' },
           background: { type: 'boolean' },
-          timeoutMs: { type: 'integer', minimum: 100, maximum: 120000 }
+          timeout: { type: 'integer', minimum: 1, maximum: 1800000 },
+          timeoutMs: { type: 'integer', minimum: 100, maximum: 1800000 },
+          notify_on_complete: { type: 'boolean' },
+          notifyOnComplete: { type: 'boolean' },
+          watch_patterns: { type: 'array', items: { type: 'string' } },
+          watchPatterns: { type: 'array', items: { type: 'string' } }
         },
         required: ['command'],
         additionalProperties: false
       }),
       async execute(input: any = {}) {
-        const command = String(input.command || '').trim();
-        if (!command) throw new Error('command_required');
-        const args = Array.isArray(input.args) ? input.args.map(String) : [];
+        assertBackendAvailable();
+        const commandText = commandTextFromInput(input);
         const cwd = resolveCwd(input);
-        const dangerous = isDangerousCommand(command, args);
-        if (dangerous && policy.executeMode === 'allow') {
-          throw new Error('dangerous_command_blocked');
-        }
-        if (policy.executeMode !== 'allow') {
+        const decision = approvalDecision(input, commandText, cwd);
+        const background = input.background === true;
+        const notifyOnComplete = input.notify_on_complete === true || input.notifyOnComplete === true;
+        const watchPatterns = normalizeWatchPatterns(input);
+        if (decision.required) {
           return approvalRequired(dataRoot, workspaceId, sessionId, 'terminal', {
-            command,
-            args,
+            command: commandText,
             cwd,
             workdir: input.workdir || input.cwd || '.',
-            background: input.background === true,
-            dangerous,
+            background,
+            notifyOnComplete,
+            watchPatterns,
+            dangerous: decision.dangerous,
+            reason: decision.reason,
             replay: {
               operation: 'terminal',
               input: {
-                command,
-                args,
+                command: commandText,
                 workdir: input.workdir || input.cwd || '.',
-                background: input.background === true,
-                timeoutMs: input.timeoutMs
+                background,
+                timeoutMs: input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : undefined),
+                notifyOnComplete,
+                watchPatterns
               }
             }
           });
         }
-        if (input.background === true) {
+        if (background) {
           const row = startBackgroundProcess(dataRoot, {
             workspaceId,
             sessionId,
-            command,
-            args,
-            cwd
+            command: shellCommandArgs(commandText).command,
+            args: shellCommandArgs(commandText).args,
+            cwd,
+            notifyOnComplete,
+            watchPatterns
           });
-          return { ok: true, background: true, processId: row.id, pid: row.pid };
+          return {
+            ok: true,
+            background: true,
+            processId: row.id,
+            pid: row.pid,
+            notifyOnComplete,
+            watchPatterns
+          };
         }
-        const timeoutMs = Math.max(100, Math.min(120000, Number(input.timeoutMs || 15000)));
-        return await runForeground(command, args, cwd, timeoutMs);
+        const timeoutMs = Math.max(
+          100,
+          Math.min(
+            Number(terminalConfig.foregroundMaxTimeoutMs || 120000),
+            Number(input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : terminalConfig.defaultTimeoutMs || 60000))
+          )
+        );
+        return await runForeground(commandText, cwd, timeoutMs, outputLimits);
       }
     },
     process: {
       toolset: 'terminal',
       readOnly: false,
-      spec: toolSpec('process', 'List, inspect, wait, write stdin, read logs, or kill background agentic processes.', {
+      spec: toolSpec('process', 'List, inspect, wait, write stdin, read logs/notifications, or kill background agentic processes.', {
         type: 'object',
         properties: {
-          operation: { type: 'string', enum: ['list', 'get', 'logs', 'stdin', 'wait', 'kill'] },
+          operation: { type: 'string', enum: ['list', 'get', 'logs', 'notifications', 'stdin', 'wait', 'kill'] },
           processId: { type: 'string' },
           input: { type: 'string' },
           timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
@@ -187,6 +263,7 @@ function createTerminalTools(options: any = {}) {
         if (operation === 'list') return { processes: listProcesses(dataRoot, workspaceId) };
         if (operation === 'get') return { process: getProcess(dataRoot, String(input.processId || '')) };
         if (operation === 'logs') return processLogs(dataRoot, String(input.processId || ''), input.limit);
+        if (operation === 'notifications') return processNotifications(dataRoot, String(input.processId || ''), input.limit);
         if (operation === 'stdin') return writeProcessStdin(String(input.processId || ''), String(input.input || ''));
         if (operation === 'wait') return await waitProcess(dataRoot, String(input.processId || ''), input.timeoutMs);
         if (operation === 'kill') return killProcess(dataRoot, String(input.processId || ''));

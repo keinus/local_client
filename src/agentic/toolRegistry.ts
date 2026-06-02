@@ -177,6 +177,7 @@ function createAgenticToolRegistry(options: any = {}) {
   const historyStore = options.historyStore || null;
   const threadId = String(options.threadId || 'default').trim() || 'default';
   const maxOutputChars = clampInt(options.maxOutputChars, 12000, 1000, 60000);
+  const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
   const workspaceContext = options.workspaceContext && typeof options.workspaceContext === 'object' ? options.workspaceContext : {};
   const workspaceId = String(workspaceContext.workspaceId || workspaceContext.workspace_id || options.workspaceId || '').trim();
 
@@ -476,14 +477,16 @@ function createAgenticToolRegistry(options: any = {}) {
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
     policy: workspaceContext.policy || {},
     sessionId: options.sessionId || threadId,
-    maxOutputChars
+    maxOutputChars,
+    agenticConfig
   }));
   Object.assign(tools, createTerminalTools({
     dataRoot,
     workspaceId,
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
     policy: workspaceContext.policy || {},
-    sessionId: options.sessionId || threadId
+    sessionId: options.sessionId || threadId,
+    agenticConfig
   }));
   Object.assign(tools, createDelegateTools({
     dataRoot,
@@ -503,14 +506,17 @@ function createAgenticToolRegistry(options: any = {}) {
   Object.assign(tools, createTodoTools({ sessionId: options.sessionId || threadId }));
   Object.assign(tools, createSkillsTools({
     dataRoot,
-    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || ''
+    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    agenticConfig
   }));
   Object.assign(tools, createClarifyTools());
   Object.assign(tools, createCodeExecutionTools({
     dataRoot,
     workspaceId,
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
-    policy: workspaceContext.policy || {}
+    policy: workspaceContext.policy || {},
+    sessionId: options.sessionId || threadId,
+    agenticConfig
   }));
   Object.assign(tools, createExtensionStubTools());
   Object.assign(tools, createCronjobTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));

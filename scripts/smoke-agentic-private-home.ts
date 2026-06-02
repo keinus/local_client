@@ -43,6 +43,7 @@ function main() {
     paths.processesDir,
     paths.kanbanDir,
     paths.cronDir,
+    paths.skillsDir,
     paths.cacheDir
   ]) {
     assert(fs.existsSync(dir), `expected directory ${dir}`);
