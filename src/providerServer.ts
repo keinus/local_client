@@ -21,6 +21,7 @@ const {
 const { auditCitations } = require('./citationAudit');
 const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
+const { getAgenticWorkspace } = require('./agentic/workspaceRegistry');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
@@ -2400,6 +2401,27 @@ function startProviderServer(options) {
       : {};
     const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
     const agenticEnabled = agenticMetadata.enabled === true;
+    let agenticWorkspaceContext = null;
+    if (agenticEnabled) {
+      const workspaceId = String(agenticMetadata.workspace_id || agenticMetadata.workspaceId || '').trim();
+      if (!workspaceId) {
+        jsonError(res, 400, 'Agentic workspace required', 'agentic_workspace_required');
+        return;
+      }
+      const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+      if (!workspace) {
+        jsonError(res, 400, 'Agentic workspace not found', 'agentic_workspace_not_found');
+        return;
+      }
+      agenticWorkspaceContext = {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        rootLabel: workspace.rootLabel,
+        displayName: workspace.displayName,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      };
+    }
     const preRagEnabled = Boolean(ragEnabled && !agenticEnabled && !ragAlreadyApplied);
     const continuationSpec = shouldUseContinuationProtocol(body, agenticEnabled)
       ? { sentinel: createContinuationSentinel(reqId) }
@@ -2621,7 +2643,10 @@ function startProviderServer(options) {
             wikiConfig: live.wikiConfig,
             historyStore,
             threadId,
+            sessionId: runId,
+            runId,
             messages: upstreamBody.messages,
+            workspaceContext: agenticWorkspaceContext,
             maxSteps: agenticMaxSteps,
             toolTimeoutMs: agenticToolTimeoutMs,
             toolOutputMaxChars: agenticToolOutputMaxChars,
@@ -2640,6 +2665,7 @@ function startProviderServer(options) {
             createAgenticSessionStore(dataRoot).appendRun({
               runId,
               threadId,
+              workspaceId: agenticWorkspaceContext?.workspaceId || '',
               requestId: reqId,
               model: body.model,
               createdAt: runStartedAt,
@@ -2647,6 +2673,8 @@ function startProviderServer(options) {
               finalText,
               events: streamEvents,
               messages: result.messages,
+              sessionId: result.sessionId || runId,
+              persistedIncrementally: result.persistedIncrementally === true,
               stats
             });
           } catch (storeErr) {

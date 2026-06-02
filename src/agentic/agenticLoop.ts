@@ -2,6 +2,7 @@ const crypto = require('node:crypto');
 const { requestToolChat } = require('./openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
 const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('./longFormPlanner');
+const { buildAgenticSystemPrompt } = require('./promptBuilder');
 const { formatPrompt } = require('../promptResources');
 const { textFromTextPartsOnly } = require('../thinkingContent');
 
@@ -55,7 +56,33 @@ function sanitizeMessage(message) {
   return out;
 }
 
-function agenticSystemMessage(toolNames) {
+function agenticSystemMessage(toolNames, options: any = {}) {
+  if (options.workspaceContext?.workspaceId) {
+    try {
+      const built = buildAgenticSystemPrompt({
+        dataRoot: options.dataRoot,
+        workspaceContext: options.workspaceContext,
+        toolNames,
+        sessionId: options.sessionId || options.threadId || '',
+        model: options.runtime?.model || ''
+      });
+      return {
+        role: 'system',
+        content: built.systemPrompt,
+        promptSnapshotHash: built.snapshotHash
+      };
+    } catch {
+      return {
+        role: 'system',
+        content: [
+          formatPrompt('agentic/loop.system.md', { toolNames: toolNames.join(', ') }),
+          '',
+          `Workspace id: ${options.workspaceContext.workspaceId}`,
+          `Workspace root: ${options.workspaceContext.workspaceRoot || ''}`
+        ].join('\n')
+      };
+    }
+  }
   return {
     role: 'system',
     content: formatPrompt('agentic/loop.system.md', {
@@ -161,6 +188,11 @@ async function runPlannedSynthesis(options: any = {}) {
 }
 
 async function runAgenticLoop(options: any = {}) {
+  if (options.workspaceContext?.workspaceId && !options.__privateRuntime) {
+    const { PrivateAgentRuntime } = require('./runtime/privateAgentRuntime');
+    return await new PrivateAgentRuntime(options).runConversation(options);
+  }
+
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
   if (!runtime.baseUrl || !runtime.model) throw new Error('agentic_runtime_required');
 
@@ -171,6 +203,13 @@ async function runAgenticLoop(options: any = {}) {
     wikiConfig: options.wikiConfig,
     historyStore: options.historyStore,
     threadId: options.threadId,
+    sessionId: options.sessionId,
+    workspaceContext: options.workspaceContext,
+    runtime,
+    modelProfile: options.modelProfile || runtime.modelProfile || null,
+    fetchImpl: options.fetchImpl,
+    signal: options.signal,
+    toolTimeoutMs: options.toolTimeoutMs,
     maxOutputChars: options.toolOutputMaxChars
   });
   const toolSpecs = registry.toolSpecs();
@@ -195,7 +234,8 @@ async function runAgenticLoop(options: any = {}) {
   let messages = (Array.isArray(options.messages) ? options.messages : [])
     .map(sanitizeMessage)
     .filter(Boolean);
-  messages = appendAfterFirstSystem(messages, agenticSystemMessage(registry.names()));
+  const systemMessage = agenticSystemMessage(registry.names(), options);
+  messages = appendAfterFirstSystem(messages, systemMessage);
 
   let finalText = '';
   let finishReason = '';
@@ -211,6 +251,26 @@ async function runAgenticLoop(options: any = {}) {
         toolCallStrategy: modelProfile.toolCallStrategy,
         supportsNativeToolCalls: Boolean(modelProfile.capabilities?.toolcall),
         warnings: Array.isArray(modelProfile.warnings) ? modelProfile.warnings : []
+      }
+    });
+  }
+  if (systemMessage.promptSnapshotHash) {
+    emit({
+      type: 'prompt_snapshot',
+      step: 0,
+      output: {
+        hash: systemMessage.promptSnapshotHash
+      }
+    });
+  }
+  if (options.workspaceContext?.workspaceId) {
+    emit({
+      type: 'workspace_context',
+      step: 0,
+      output: {
+        workspace_id: options.workspaceContext.workspaceId,
+        root_label: options.workspaceContext.rootLabel || '',
+        policy_hash: options.workspaceContext.policyHash || ''
       }
     });
   }

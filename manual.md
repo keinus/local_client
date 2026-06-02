@@ -585,7 +585,33 @@ curl http://127.0.0.1:17373/v1/chat/completions \
 
 응답 header `X-Rag-Trace`에는 compact trace가 base64 JSON으로 들어갈 수 있습니다.
 
-### 5.5 Agentic mode
+### 5.5 Agentic workspace mode
+
+Agentic은 Chat 안에서 켜는 모드가 아니라 왼쪽 메뉴의 `Agentic` 화면에서 실행합니다.
+
+1. `Agentic` 화면으로 이동합니다.
+2. `workspace 선택` 버튼으로 agent가 작업할 프로젝트 폴더를 선택합니다.
+3. 선택된 폴더 아래 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 자동 생성됩니다.
+4. 화면의 scope panel에서 read roots, write mode, execute mode, deny paths를 확인합니다.
+5. task prompt를 입력하고 `Run`을 누릅니다.
+6. runtime event, tool activity, approval 대기, process 상태를 Agentic 화면에서 확인합니다.
+
+Agentic workspace 폴더는 실행 기준 cwd입니다. session history, prompt snapshot, memory, approval, process registry는 기본적으로 앱 data의 `data/agentic` 아래에 저장됩니다. Workspace 폴더 안에는 portable identity와 policy만 저장합니다.
+
+```text
+data/agentic/state.sqlite
+data/agentic/memories/USER.md
+data/agentic/memories/MEMORY.md
+data/agentic/memories/workspaces/<workspace-id>/MEMORY.md
+<workspace>/.agentic/workspace.json
+<workspace>/.agentic/policy.json
+```
+
+Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: true`와 함께 `metadata.agentic.workspace_id`를 전달해야 합니다. workspace id가 없으면 `agentic_workspace_required`, registry에 없는 id면 `agentic_workspace_not_found`가 반환됩니다.
+
+기본 policy는 쓰기와 명령 실행을 즉시 수행하지 않고 approval 요청으로 남깁니다. `.env`, `.git`, `node_modules`, `dist`, `build`와 workspace 밖 symlink는 기본 차단됩니다.
+
+### 5.6 Agentic provider metadata
 
 ```json
 {

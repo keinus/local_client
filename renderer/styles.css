@@ -429,6 +429,96 @@ select:focus {
   align-items: start;
 }
 
+.agentic-shell {
+  display: grid;
+  gap: 16px;
+}
+
+.agentic-hero-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 360px);
+  gap: 16px;
+  align-items: stretch;
+  padding: 18px;
+}
+
+.agentic-runtime-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.65fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.agentic-workspace-card,
+.agentic-task-panel,
+.agentic-timeline-panel,
+.agentic-approval-panel,
+.agentic-memory-panel,
+.agentic-process-panel {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+}
+
+.agentic-workspace-head,
+.agentic-panel-head,
+.agentic-run-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agentic-workspace-root,
+.agentic-event,
+.agentic-placeholder,
+.agentic-scope-list,
+.agentic-memory-list {
+  color: var(--muted);
+}
+
+.agentic-workspace-root {
+  word-break: break-all;
+}
+
+.agentic-task-panel textarea {
+  min-height: 128px;
+  resize: vertical;
+}
+
+.agentic-timeline {
+  display: grid;
+  gap: 10px;
+}
+
+.agentic-event {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface-muted);
+}
+
+.agentic-event strong {
+  color: var(--text);
+}
+
+.agentic-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.agentic-approval-actions button {
+  min-height: 32px;
+}
+
+.agentic-event-meta {
+  font-size: 12px;
+}
+
 .summary-grid
 .knowledge-grid,
 .admin-grid,

@@ -1,16 +1,13 @@
-const fs = require('node:fs');
-const path = require('node:path');
-
-function agenticHistoryPath(dataRoot) {
-  return path.join(String(dataRoot || ''), 'agentic-history.json');
-}
-
-function normalizeState(raw) {
-  const parsed = raw && typeof raw === 'object' ? raw : {};
-  return {
-    runs: Array.isArray(parsed.runs) ? parsed.runs : []
-  };
-}
+const {
+  createAgenticSession,
+  appendAgenticMessage,
+  appendAgenticToolEvent,
+  completeAgenticSession,
+  recordAgenticRun,
+  listAgenticRuns,
+  listAgenticSessionMessages
+} = require('./sessionDb');
+const { agenticStateDbPath } = require('./privateHome');
 
 function normalizeMessageForStore(message: any = {}) {
   const role = String(message.role || '').trim();
@@ -34,57 +31,76 @@ function projectAgenticMessagesForOpenAi(messages) {
 }
 
 function createAgenticSessionStore(dataRoot) {
-  const filePath = agenticHistoryPath(dataRoot);
-
-  function readState() {
-    if (!fs.existsSync(filePath)) return normalizeState(null);
-    try {
-      return normalizeState(JSON.parse(fs.readFileSync(filePath, 'utf8')));
-    } catch {
-      return normalizeState(null);
-    }
-  }
-
-  function writeState(state) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-    fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
-    fs.renameSync(tmp, filePath);
-  }
-
   function appendRun(run: any = {}) {
-    const state = readState();
-    state.runs.push({
-      run_id: String(run.runId || run.run_id || `agentic-${Date.now()}`),
-      thread_id: String(run.threadId || run.thread_id || 'default'),
-      request_id: String(run.requestId || run.request_id || ''),
-      model: String(run.model || ''),
-      created_at: Number(run.createdAt || Date.now()),
-      completed_at: Number(run.completedAt || Date.now()),
-      final_text: String(run.finalText || run.final_text || '').slice(0, 120000),
-      events: Array.isArray(run.events) ? run.events.slice(0, 200) : [],
-      messages: projectAgenticMessagesForOpenAi(run.messages).slice(-200),
+    const runId = String(run.runId || run.run_id || `agentic-${Date.now()}`);
+    const sessionId = String(run.sessionId || run.session_id || runId);
+    const messages = projectAgenticMessagesForOpenAi(run.messages);
+    const firstSystem = messages.find((message) => message.role === 'system');
+    createAgenticSession(dataRoot, {
+      id: sessionId,
+      source: 'agentic',
+      workspaceId: run.workspaceId || run.workspace_id || '',
+      threadId: run.threadId || run.thread_id || 'default',
+      model: run.model || '',
+      systemPrompt: firstSystem?.content || '',
+      startedAt: run.createdAt || run.created_at || Date.now()
+    });
+    if (run.persistedIncrementally !== true) {
+      for (const message of messages) {
+        appendAgenticMessage(dataRoot, sessionId, message);
+      }
+      for (const event of Array.isArray(run.events) ? run.events.slice(0, 400) : []) {
+        appendAgenticToolEvent(dataRoot, {
+          sessionId,
+          runId,
+          type: event.type || '',
+          tool: event.tool || '',
+          callId: event.callId || event.call_id || '',
+          input: event.input,
+          output: event.output,
+          error: event.error || ''
+        });
+      }
+    }
+    recordAgenticRun(dataRoot, {
+      runId,
+      sessionId,
+      workspaceId: run.workspaceId || run.workspace_id || '',
+      threadId: run.threadId || run.thread_id || 'default',
+      requestId: run.requestId || run.request_id || '',
+      model: run.model || '',
+      status: run.status || 'completed',
+      createdAt: run.createdAt || run.created_at || Date.now(),
+      completedAt: run.completedAt || run.completed_at || Date.now(),
+      finalText: run.finalText || run.final_text || '',
+      events: Array.isArray(run.events) ? run.events.slice(0, 400) : [],
       stats: run.stats && typeof run.stats === 'object' ? run.stats : {}
     });
-    state.runs = state.runs.slice(-200);
-    writeState(state);
+    completeAgenticSession(dataRoot, sessionId, {
+      status: run.status || 'completed',
+      endedAt: run.completedAt || run.completed_at || Date.now(),
+      endReason: run.endReason || run.end_reason || 'completed'
+    });
   }
 
   function listRuns(threadId = '', limit = 20) {
-    const normalizedThreadId = String(threadId || '').trim();
-    return readState().runs
-      .filter((row) => !normalizedThreadId || row.thread_id === normalizedThreadId)
-      .sort((a, b) => Number(b.completed_at || 0) - Number(a.completed_at || 0))
-      .slice(0, Math.max(1, Math.min(100, Number(limit || 20))));
+    return listAgenticRuns(dataRoot, threadId, limit).map((run) => ({
+      ...run,
+      messages: run.session_id ? listAgenticSessionMessages(dataRoot, run.session_id, 1000) : []
+    }));
   }
 
   function listMessages(threadId = '', limit = 200) {
     const runs = listRuns(threadId, 100).reverse();
     const rows = [];
     for (const run of runs) {
-      for (const message of projectAgenticMessagesForOpenAi(run.messages)) {
+      for (const message of listAgenticSessionMessages(dataRoot, run.session_id, 1000)) {
         rows.push({
-          ...message,
+          role: message.role,
+          content: message.content,
+          name: message.name,
+          tool_call_id: message.tool_call_id,
+          tool_calls: message.tool_calls,
           run_id: run.run_id,
           thread_id: run.thread_id
         });
@@ -98,11 +114,12 @@ function createAgenticSessionStore(dataRoot) {
     listRuns,
     listMessages,
     getStorePath() {
-      return filePath;
+      return agenticStateDbPath(dataRoot);
     }
   };
 }
 
 module.exports = {
-  createAgenticSessionStore
+  createAgenticSessionStore,
+  projectAgenticMessagesForOpenAi
 };

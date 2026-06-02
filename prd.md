@@ -981,6 +981,42 @@ factual sentence 후보 조건:
 
 ## 14. Agentic Specification
 
+Agentic은 Chat의 옵션 토글이 아니라 별도 `Agentic` 화면에서 실행되는 workspace-scoped runtime이다. 기존 Workspace 화면의 사용자 표시명은 `Chat`으로 전환하고, 내부 compatibility key는 필요 시 `workspace`로 유지할 수 있다.
+
+Agentic 실행 계약:
+
+- `Agentic` 화면에서 사용자가 workspace 폴더를 선택해야 실행할 수 있다.
+- 선택된 workspace 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir` 역할을 한다.
+- renderer와 provider 요청은 절대 workspace path 대신 `workspace_id`를 전달한다.
+- `metadata.agentic.enabled: true`인데 `workspace_id`가 없으면 provider는 `agentic_workspace_required`로 거부한다.
+- registry에 없는 `workspace_id`는 `agentic_workspace_not_found`로 거부한다.
+- 일반 Chat 요청은 file/terminal/process/delegation tool surface를 열지 않는다.
+
+Agentic state root:
+
+```text
+data/agentic/
+  state.sqlite
+  workspaces.json
+  approvals.json
+  memories/
+  processes/
+  traces/
+  cache/
+```
+
+Workspace portable files:
+
+```text
+<workspace>/.agentic/workspace.json
+<workspace>/.agentic/policy.json
+<workspace>/.agentic/.gitignore
+```
+
+`state.sqlite`는 sessions, messages, FTS, tool_events, prompt_snapshots, runs, processes, approvals를 저장한다. Prompt는 stable/context/volatile part로 구성하고, workspace project context와 memory snapshot, toolset hash, policy hash를 snapshot hash에 반영한다.
+
+기본 workspace policy는 `readRoots: ['.']`, `writeMode: 'ask'`, `executeMode: 'ask'`, deny paths `.env`, `.git`, `node_modules`, `dist`, `build`, symlink root escape 차단을 포함한다. File write/patch와 terminal/process 실행은 approval-gated로 시작한다.
+
 Agentic mode는 request metadata에 `metadata.agentic.enabled: true`가 있을 때만 Provider-level에서 동작한다. Workspace 일반 대화는 기본적으로 agentic을 켜지 않는다.
 
 ### 14.1 Loop

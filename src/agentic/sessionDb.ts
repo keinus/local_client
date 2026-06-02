@@ -1,0 +1,518 @@
+const crypto = require('node:crypto');
+const { ensureAgenticHome, agenticStateDbPath } = require('./privateHome');
+
+let Database = null;
+let sqliteLoadError = null;
+try {
+  Database = require('better-sqlite3');
+} catch (err) {
+  sqliteLoadError = err;
+}
+
+function assertSqliteAvailable() {
+  if (!Database) {
+    const detail = sqliteLoadError?.message ? `:${sqliteLoadError.message}` : '';
+    throw new Error(`agentic_sqlite_unavailable${detail}`);
+  }
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function createId(prefix) {
+  return `${prefix}_${crypto.randomUUID()}`;
+}
+
+function asJson(value) {
+  return JSON.stringify(value == null ? null : value);
+}
+
+function parseJson(value, fallback) {
+  try {
+    return value ? JSON.parse(String(value)) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function initializeAgenticSessionSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS agentic_workspaces (
+      id TEXT PRIMARY KEY,
+      root TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      policy_hash TEXT NOT NULL DEFAULT '',
+      last_active_at TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL DEFAULT 'agentic',
+      workspace_id TEXT NOT NULL DEFAULT '',
+      thread_id TEXT NOT NULL DEFAULT '',
+      parent_session_id TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      config_json TEXT NOT NULL DEFAULT '{}',
+      system_prompt TEXT NOT NULL DEFAULT '',
+      system_prompt_hash TEXT NOT NULL DEFAULT '',
+      prompt_snapshot_hash TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'running',
+      started_at TEXT NOT NULL,
+      ended_at TEXT NOT NULL DEFAULT '',
+      end_reason TEXT NOT NULL DEFAULT '',
+      input_tokens INTEGER NOT NULL DEFAULT 0,
+      output_tokens INTEGER NOT NULL DEFAULT 0,
+      total_cost REAL NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS messages (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      role TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL DEFAULT '',
+      tool_call_id TEXT NOT NULL DEFAULT '',
+      tool_calls_json TEXT NOT NULL DEFAULT '',
+      reasoning TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq);
+
+    CREATE TABLE IF NOT EXISTS tool_events (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL DEFAULT '',
+      run_id TEXT NOT NULL DEFAULT '',
+      type TEXT NOT NULL,
+      tool TEXT NOT NULL DEFAULT '',
+      call_id TEXT NOT NULL DEFAULT '',
+      input_json TEXT NOT NULL DEFAULT '',
+      output_json TEXT NOT NULL DEFAULT '',
+      error TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS prompt_snapshots (
+      hash TEXT PRIMARY KEY,
+      system_prompt TEXT NOT NULL,
+      stable_json TEXT NOT NULL DEFAULT '{}',
+      context_json TEXT NOT NULL DEFAULT '{}',
+      volatile_json TEXT NOT NULL DEFAULT '{}',
+      source_hash TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS runs (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL DEFAULT '',
+      workspace_id TEXT NOT NULL DEFAULT '',
+      thread_id TEXT NOT NULL DEFAULT '',
+      request_id TEXT NOT NULL DEFAULT '',
+      model TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'completed',
+      final_text TEXT NOT NULL DEFAULT '',
+      events_json TEXT NOT NULL DEFAULT '[]',
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      started_at TEXT NOT NULL,
+      completed_at TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS processes (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL DEFAULT '',
+      workspace_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT '',
+      command TEXT NOT NULL DEFAULT '',
+      cwd TEXT NOT NULL DEFAULT '',
+      started_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS approvals (
+      id TEXT PRIMARY KEY,
+      session_id TEXT NOT NULL DEFAULT '',
+      workspace_id TEXT NOT NULL DEFAULT '',
+      operation TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      request_json TEXT NOT NULL DEFAULT '{}',
+      decision_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      decided_at TEXT NOT NULL DEFAULT ''
+    );
+  `);
+
+  db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(id UNINDEXED, session_id UNINDEXED, role, content)');
+  try {
+    db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts_trigram USING fts5(id UNINDEXED, session_id UNINDEXED, content, tokenize='trigram')");
+  } catch {
+    db.exec('CREATE TABLE IF NOT EXISTS messages_fts_trigram (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL)');
+  }
+}
+
+function openAgenticSessionDb(dataRoot) {
+  assertSqliteAvailable();
+  ensureAgenticHome(dataRoot);
+  const db = new Database(agenticStateDbPath(dataRoot));
+  db.pragma('journal_mode = WAL');
+  db.pragma('foreign_keys = ON');
+  db.pragma('busy_timeout = 5000');
+  db.pragma('synchronous = NORMAL');
+  initializeAgenticSessionSchema(db);
+  return db;
+}
+
+function upsertAgenticWorkspaceInSessionDb(dataRoot, workspace) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const now = nowIso();
+    db.prepare(`
+      INSERT INTO agentic_workspaces (id, root, display_name, policy_hash, last_active_at, created_at, updated_at)
+      VALUES (@id, @root, @displayName, @policyHash, @lastActiveAt, @createdAt, @updatedAt)
+      ON CONFLICT(id) DO UPDATE SET
+        root = excluded.root,
+        display_name = excluded.display_name,
+        policy_hash = excluded.policy_hash,
+        last_active_at = excluded.last_active_at,
+        updated_at = excluded.updated_at
+    `).run({
+      id: String(workspace?.id || ''),
+      root: String(workspace?.root || ''),
+      displayName: String(workspace?.displayName || workspace?.display_name || ''),
+      policyHash: String(workspace?.policyHash || workspace?.policy_hash || ''),
+      lastActiveAt: String(workspace?.lastActiveAt || workspace?.last_active_at || now),
+      createdAt: String(workspace?.createdAt || workspace?.created_at || now),
+      updatedAt: String(workspace?.updatedAt || workspace?.updated_at || now)
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function createAgenticSession(dataRoot, input: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const id = String(input.id || input.sessionId || '').trim() || createId('session');
+    const startedAt = String(input.startedAt || input.started_at || nowIso());
+    const systemPrompt = String(input.systemPrompt || input.system_prompt || '');
+    const systemPromptHash = systemPrompt
+      ? crypto.createHash('sha256').update(systemPrompt).digest('hex')
+      : '';
+    db.prepare(`
+      INSERT OR IGNORE INTO sessions (
+        id, source, workspace_id, thread_id, parent_session_id, model, config_json,
+        system_prompt, system_prompt_hash, prompt_snapshot_hash, status, started_at
+      )
+      VALUES (
+        @id, @source, @workspaceId, @threadId, @parentSessionId, @model, @configJson,
+        @systemPrompt, @systemPromptHash, @promptSnapshotHash, @status, @startedAt
+      )
+    `).run({
+      id,
+      source: String(input.source || 'agentic'),
+      workspaceId: String(input.workspaceId || input.workspace_id || ''),
+      threadId: String(input.threadId || input.thread_id || ''),
+      parentSessionId: String(input.parentSessionId || input.parent_session_id || ''),
+      model: String(input.model || ''),
+      configJson: asJson(input.config || {}),
+      systemPrompt,
+      systemPromptHash,
+      promptSnapshotHash: String(input.promptSnapshotHash || input.prompt_snapshot_hash || ''),
+      status: String(input.status || 'running'),
+      startedAt
+    });
+    return id;
+  } finally {
+    db.close();
+  }
+}
+
+function normalizeMessage(message: any = {}) {
+  return {
+    role: String(message.role || '').trim(),
+    content: typeof message.content === 'string' ? message.content.slice(0, 120000) : '',
+    name: String(message.name || '').trim().slice(0, 128),
+    toolCallId: String(message.tool_call_id || message.toolCallId || '').trim().slice(0, 256),
+    toolCallsJson: Array.isArray(message.tool_calls || message.toolCalls) ? asJson(message.tool_calls || message.toolCalls) : '',
+    reasoning: String(message.reasoning || message.reasoning_content || '').slice(0, 120000)
+  };
+}
+
+function appendAgenticMessage(dataRoot, sessionId, message: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const msg = normalizeMessage(message);
+    if (!['system', 'user', 'assistant', 'tool'].includes(msg.role)) throw new Error('invalid_message_role');
+    const id = String(message.id || '').trim() || createId('msg');
+    const row = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq FROM messages WHERE session_id = ?').get(sessionId);
+    const seq = Number(row?.next_seq || 1);
+    const createdAt = String(message.createdAt || message.created_at || nowIso());
+    db.prepare(`
+      INSERT INTO messages (id, session_id, seq, role, content, name, tool_call_id, tool_calls_json, reasoning, created_at)
+      VALUES (@id, @sessionId, @seq, @role, @content, @name, @toolCallId, @toolCallsJson, @reasoning, @createdAt)
+    `).run({
+      id,
+      sessionId,
+      seq,
+      role: msg.role,
+      content: msg.content,
+      name: msg.name,
+      toolCallId: msg.toolCallId,
+      toolCallsJson: msg.toolCallsJson,
+      reasoning: msg.reasoning,
+      createdAt
+    });
+    db.prepare('INSERT INTO messages_fts (id, session_id, role, content) VALUES (?, ?, ?, ?)').run(id, sessionId, msg.role, msg.content);
+    db.prepare('INSERT INTO messages_fts_trigram (id, session_id, content) VALUES (?, ?, ?)').run(id, sessionId, msg.content);
+    return id;
+  } finally {
+    db.close();
+  }
+}
+
+function appendAgenticToolEvent(dataRoot, event: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const id = String(event.id || '').trim() || createId('tool_event');
+    db.prepare(`
+      INSERT INTO tool_events (id, session_id, run_id, type, tool, call_id, input_json, output_json, error, created_at)
+      VALUES (@id, @sessionId, @runId, @type, @tool, @callId, @inputJson, @outputJson, @error, @createdAt)
+    `).run({
+      id,
+      sessionId: String(event.sessionId || event.session_id || ''),
+      runId: String(event.runId || event.run_id || ''),
+      type: String(event.type || ''),
+      tool: String(event.tool || ''),
+      callId: String(event.callId || event.call_id || ''),
+      inputJson: event.input == null ? '' : asJson(event.input),
+      outputJson: event.output == null ? '' : asJson(event.output),
+      error: String(event.error || ''),
+      createdAt: String(event.createdAt || event.created_at || nowIso())
+    });
+    return id;
+  } finally {
+    db.close();
+  }
+}
+
+function completeAgenticSession(dataRoot, sessionId, input: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    db.prepare(`
+      UPDATE sessions
+      SET status = @status, ended_at = @endedAt, end_reason = @endReason,
+          input_tokens = @inputTokens, output_tokens = @outputTokens, total_cost = @totalCost
+      WHERE id = @sessionId
+    `).run({
+      sessionId,
+      status: String(input.status || 'completed'),
+      endedAt: String(input.endedAt || input.ended_at || nowIso()),
+      endReason: String(input.endReason || input.end_reason || 'completed'),
+      inputTokens: Number(input.inputTokens || input.input_tokens || 0),
+      outputTokens: Number(input.outputTokens || input.output_tokens || 0),
+      totalCost: Number(input.totalCost || input.total_cost || 0)
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function recordAgenticRun(dataRoot, run: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const id = String(run.runId || run.run_id || run.id || '').trim() || createId('run');
+    db.prepare(`
+      INSERT OR REPLACE INTO runs (
+        id, session_id, workspace_id, thread_id, request_id, model, status,
+        final_text, events_json, stats_json, started_at, completed_at
+      )
+      VALUES (
+        @id, @sessionId, @workspaceId, @threadId, @requestId, @model, @status,
+        @finalText, @eventsJson, @statsJson, @startedAt, @completedAt
+      )
+    `).run({
+      id,
+      sessionId: String(run.sessionId || run.session_id || ''),
+      workspaceId: String(run.workspaceId || run.workspace_id || ''),
+      threadId: String(run.threadId || run.thread_id || ''),
+      requestId: String(run.requestId || run.request_id || ''),
+      model: String(run.model || ''),
+      status: String(run.status || 'completed'),
+      finalText: String(run.finalText || run.final_text || '').slice(0, 120000),
+      eventsJson: asJson(Array.isArray(run.events) ? run.events.slice(0, 400) : []),
+      statsJson: asJson(run.stats && typeof run.stats === 'object' ? run.stats : {}),
+      startedAt: String(run.startedAt || run.started_at || run.createdAt || run.created_at || nowIso()),
+      completedAt: String(run.completedAt || run.completed_at || nowIso())
+    });
+    return id;
+  } finally {
+    db.close();
+  }
+}
+
+function listAgenticRuns(dataRoot, threadId = '', limit = 20) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const normalizedThreadId = String(threadId || '').trim();
+    const safeLimit = Math.max(1, Math.min(100, Number(limit || 20)));
+    const rows = normalizedThreadId
+      ? db.prepare('SELECT * FROM runs WHERE thread_id = ? ORDER BY completed_at DESC LIMIT ?').all(normalizedThreadId, safeLimit)
+      : db.prepare('SELECT * FROM runs ORDER BY completed_at DESC LIMIT ?').all(safeLimit);
+    return rows.map((row) => ({
+      run_id: row.id,
+      session_id: row.session_id,
+      workspace_id: row.workspace_id,
+      thread_id: row.thread_id,
+      request_id: row.request_id,
+      model: row.model,
+      status: row.status,
+      created_at: Date.parse(row.started_at) || 0,
+      completed_at: Date.parse(row.completed_at) || 0,
+      final_text: row.final_text,
+      events: parseJson(row.events_json, []),
+      stats: parseJson(row.stats_json, {})
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+function listAgenticSessionMessages(dataRoot, sessionId, limit = 200) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const rows = db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?')
+      .all(String(sessionId || ''), Math.max(1, Math.min(1000, Number(limit || 200))));
+    return rows.map((row) => ({
+      id: row.id,
+      session_id: row.session_id,
+      seq: row.seq,
+      role: row.role,
+      content: row.content,
+      name: row.name,
+      tool_call_id: row.tool_call_id,
+      tool_calls: parseJson(row.tool_calls_json, undefined),
+      reasoning: row.reasoning,
+      created_at: row.created_at
+    }));
+  } finally {
+    db.close();
+  }
+}
+
+function listAgenticSessionLineage(dataRoot, sessionId) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const rootId = String(sessionId || '').trim();
+    if (!rootId) return [];
+    const rows = db.prepare('SELECT id, parent_session_id FROM sessions').all();
+    const parents = new Map(rows.map((row) => [row.id, row.parent_session_id]));
+    const children = new Map();
+    for (const row of rows) {
+      const parent = String(row.parent_session_id || '').trim();
+      if (!parent) continue;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(row.id);
+    }
+    const out = new Set([rootId]);
+    let current: string = String(parents.get(rootId) || '');
+    while (current && !out.has(current)) {
+      out.add(current);
+      current = String(parents.get(current) || '');
+    }
+    const queue = [rootId];
+    while (queue.length) {
+      const id = queue.shift();
+      for (const child of children.get(id) || []) {
+        if (out.has(child)) continue;
+        out.add(child);
+        queue.push(child);
+      }
+    }
+    return [...out];
+  } finally {
+    db.close();
+  }
+}
+
+function searchAgenticMessages(dataRoot, query, options: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const q = String(query || '').trim();
+    if (!q) return [];
+    const safeLimit = Math.max(1, Math.min(100, Number(options.limit || 20)));
+    const overfetchLimit = Math.max(safeLimit, Math.min(500, safeLimit * 5));
+    const workspaceId = String(options.workspaceId || options.workspace_id || '').trim();
+    const excluded = new Set((Array.isArray(options.excludeSessionIds || options.exclude_session_ids)
+      ? options.excludeSessionIds || options.exclude_session_ids
+      : []).map((value) => String(value || '').trim()).filter(Boolean));
+    const roleFilter = String(options.roleFilter || options.role_filter || '').trim();
+    const filterRows = (rows) => rows
+      .filter((row) => !excluded.has(String(row.session_id || '')))
+      .filter((row) => !roleFilter || String(row.role || '') === roleFilter)
+      .slice(0, safeLimit);
+    const ftsQuery = `"${q.replace(/"/g, '""')}"`;
+    try {
+      const rows = workspaceId
+        ? db.prepare(`
+            SELECT m.*, s.workspace_id
+            FROM messages_fts f
+            JOIN messages m ON m.id = f.id
+            JOIN sessions s ON s.id = m.session_id
+            WHERE messages_fts MATCH ? AND s.workspace_id = ?
+            ORDER BY rank
+            LIMIT ?
+          `).all(ftsQuery, workspaceId, overfetchLimit)
+        : db.prepare(`
+            SELECT m.*, s.workspace_id
+            FROM messages_fts f
+            JOIN messages m ON m.id = f.id
+            JOIN sessions s ON s.id = m.session_id
+            WHERE messages_fts MATCH ?
+            ORDER BY rank
+            LIMIT ?
+          `).all(ftsQuery, overfetchLimit);
+      return filterRows(rows);
+    } catch {
+      const like = `%${q.replace(/[%_]/g, '\\$&')}%`;
+      const rows = workspaceId
+        ? db.prepare(`
+            SELECT m.*, s.workspace_id
+            FROM messages m
+            JOIN sessions s ON s.id = m.session_id
+            WHERE m.content LIKE ? ESCAPE '\\' AND s.workspace_id = ?
+            ORDER BY m.created_at DESC
+            LIMIT ?
+          `).all(like, workspaceId, overfetchLimit)
+        : db.prepare(`
+            SELECT m.*, s.workspace_id
+            FROM messages m
+            JOIN sessions s ON s.id = m.session_id
+            WHERE m.content LIKE ? ESCAPE '\\'
+            ORDER BY m.created_at DESC
+            LIMIT ?
+          `).all(like, overfetchLimit);
+      return filterRows(rows);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+module.exports = {
+  openAgenticSessionDb,
+  initializeAgenticSessionSchema,
+  upsertAgenticWorkspaceInSessionDb,
+  createAgenticSession,
+  appendAgenticMessage,
+  appendAgenticToolEvent,
+  completeAgenticSession,
+  recordAgenticRun,
+  listAgenticRuns,
+  listAgenticSessionMessages,
+  listAgenticSessionLineage,
+  searchAgenticMessages
+};

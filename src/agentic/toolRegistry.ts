@@ -2,6 +2,22 @@ const {
   searchWikiDocs,
   getWikiDoc
 } = require('../wikiStore');
+const {
+  resolveAllowedToolNames,
+  getAvailableToolsets
+} = require('./toolsets');
+const { createMemoryTools } = require('./tools/memoryTool');
+const { createSessionSearchTools } = require('./tools/sessionSearchTool');
+const { createFileTools } = require('./tools/fileTools');
+const { createTerminalTools } = require('./tools/terminalTool');
+const { createExtensionStubTools } = require('./tools/extensionStubs');
+const { createDelegateTools } = require('./tools/delegateTool');
+const { createTodoTools } = require('./tools/todoTool');
+const { createSkillsTools } = require('./tools/skillsTool');
+const { createClarifyTools } = require('./tools/clarifyTool');
+const { createCodeExecutionTools } = require('./tools/codeExecutionTool');
+const { createCronjobTools } = require('./tools/cronjobTool');
+const { createKanbanTools } = require('./tools/kanbanTools');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -161,6 +177,8 @@ function createAgenticToolRegistry(options: any = {}) {
   const historyStore = options.historyStore || null;
   const threadId = String(options.threadId || 'default').trim() || 'default';
   const maxOutputChars = clampInt(options.maxOutputChars, 12000, 1000, 60000);
+  const workspaceContext = options.workspaceContext && typeof options.workspaceContext === 'object' ? options.workspaceContext : {};
+  const workspaceId = String(workspaceContext.workspaceId || workspaceContext.workspace_id || options.workspaceId || '').trim();
 
   function assertNotAborted(signal) {
     if (signal?.aborted) {
@@ -450,22 +468,275 @@ function createAgenticToolRegistry(options: any = {}) {
     }
   };
 
+  Object.assign(tools, createMemoryTools({ dataRoot, workspaceId }));
+  Object.assign(tools, createSessionSearchTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
+  Object.assign(tools, createFileTools({
+    dataRoot,
+    workspaceId,
+    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    policy: workspaceContext.policy || {},
+    sessionId: options.sessionId || threadId,
+    maxOutputChars
+  }));
+  Object.assign(tools, createTerminalTools({
+    dataRoot,
+    workspaceId,
+    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    policy: workspaceContext.policy || {},
+    sessionId: options.sessionId || threadId
+  }));
+  Object.assign(tools, createDelegateTools({
+    dataRoot,
+    wikiConfig,
+    historyStore,
+    threadId,
+    sessionId: options.sessionId || threadId,
+    workspaceContext,
+    runtime: options.runtime,
+    modelProfile: options.modelProfile,
+    fetchImpl: options.fetchImpl,
+    signal: options.signal,
+    toolTimeoutMs: options.toolTimeoutMs,
+    toolOutputMaxChars: options.maxOutputChars,
+    onEvent: options.onEvent
+  }));
+  Object.assign(tools, createTodoTools({ sessionId: options.sessionId || threadId }));
+  Object.assign(tools, createSkillsTools({
+    dataRoot,
+    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || ''
+  }));
+  Object.assign(tools, createClarifyTools());
+  Object.assign(tools, createCodeExecutionTools({
+    dataRoot,
+    workspaceId,
+    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    policy: workspaceContext.policy || {}
+  }));
+  Object.assign(tools, createExtensionStubTools());
+  Object.assign(tools, createCronjobTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
+  Object.assign(tools, createKanbanTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
+
+  const defaultToolsets = options.toolsets || options.toolset || 'default';
+  const registry = createToolRegistry();
+  const legacyToolNames = new Set([
+    'memory_read',
+    'memory_write',
+    'patch_file',
+    'delegate',
+    'cron_list',
+    'cron_create',
+    'cron_update',
+    'kanban_update'
+  ]);
+  for (const [name, tool] of Object.entries(tools)) {
+    const item: any = tool || {};
+    const canonicalToolset = item.toolset || (
+      name.startsWith('wiki_') || name === 'rag_retrieve' || name === 'raw_search_sources' ? 'rag'
+        : name === 'conversation_context' ? 'conversation'
+          : name === 'memory' || name.startsWith('memory_') ? 'memory'
+            : name === 'session_search' ? 'session_search'
+              : ['read_file', 'search_files', 'write_file', 'patch', 'patch_file'].includes(name) ? 'file'
+                : ['terminal', 'process'].includes(name) ? 'terminal'
+                  : name === 'todo' ? 'todo'
+                    : name.startsWith('skills_') ? 'skills'
+                      : name === 'clarify' ? 'clarify'
+                        : name === 'execute_code' ? 'code_execution'
+                          : ['delegate_task', 'delegate'].includes(name) ? 'delegation'
+                            : name.startsWith('cron') ? 'cronjob'
+                              : name.startsWith('kanban_') ? 'kanban'
+                                : 'misc'
+    );
+    registry.register({
+      name,
+      toolset: canonicalToolset,
+      schema: item.spec,
+      handler: item.execute,
+      checkFn: item.checkFn,
+      dynamicSchemaOverrides: item.dynamicSchemaOverrides,
+      readOnly: item.readOnly === true,
+      interactive: item.interactive === true,
+      mutates: item.mutates === true,
+      pathArg: item.pathArg || 'path'
+    });
+  }
+  const availableToolNames = () => registry.getAllToolNames().filter((name) => !legacyToolNames.has(name));
+  const selectedToolNames = (selection = defaultToolsets) => resolveAllowedToolNames(selection, availableToolNames());
+
   return {
-    toolSpecs() {
-      return Object.values(tools).map((tool: any) => tool.spec);
+    toolSpecs(filterOptions: any = {}) {
+      const allowed = new Set(selectedToolNames(filterOptions.toolsets || filterOptions.toolset || defaultToolsets));
+      return registry.getDefinitions(allowed, filterOptions);
     },
     async execute(name, input, ctx: any = {}) {
-      const tool = tools[String(name || '')];
-      if (!tool) throw new Error(`unknown_tool:${name}`);
-      return await tool.execute(input, ctx);
+      return await registry.execute(name, input, ctx);
     },
-    names() {
-      return Object.keys(tools);
+    names(filterOptions: any = {}) {
+      return selectedToolNames(filterOptions.toolsets || filterOptions.toolset || defaultToolsets);
+    },
+    getAvailableToolsets() {
+      return getAvailableToolsets(availableToolNames());
+    },
+    getEntry(name) {
+      return registry.getEntry(name);
+    },
+    getDefinitions(toolNames, filterOptions: any = {}) {
+      return registry.getDefinitions(toolNames, filterOptions);
+    },
+    registry
+  };
+}
+
+const CHECK_FN_TTL_MS = 30000;
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value == null ? null : value));
+}
+
+function normalizeSchema(name, schema: any = {}) {
+  const fn = schema.function && typeof schema.function === 'object' ? schema.function : schema;
+  return {
+    name: String(fn.name || name || '').trim(),
+    description: String(fn.description || ''),
+    parameters: fn.parameters && typeof fn.parameters === 'object'
+      ? fn.parameters
+      : { type: 'object', properties: {}, additionalProperties: false }
+  };
+}
+
+function mergeSchema(base, overrides) {
+  if (!overrides || typeof overrides !== 'object') return base;
+  return {
+    ...base,
+    ...overrides,
+    parameters: overrides.parameters && typeof overrides.parameters === 'object'
+      ? overrides.parameters
+      : base.parameters
+  };
+}
+
+function createToolRegistry() {
+  const entries = new Map();
+  const checkCache = new Map();
+  let generation = 0;
+
+  function checkAvailable(entry) {
+    if (typeof entry.checkFn !== 'function') return true;
+    const now = Date.now();
+    const cached = checkCache.get(entry.checkFn);
+    if (cached && now - cached.at < CHECK_FN_TTL_MS) return cached.value;
+    let value = false;
+    try {
+      value = Boolean(entry.checkFn());
+    } catch {
+      value = false;
+    }
+    checkCache.set(entry.checkFn, { at: now, value });
+    return value;
+  }
+
+  return {
+    register(entry: any = {}) {
+      const name = String(entry.name || '').trim();
+      if (!name) throw new Error('tool_name_required');
+      const schema = normalizeSchema(name, entry.schema || entry.spec || {});
+      entries.set(name, {
+        name,
+        toolset: String(entry.toolset || 'misc'),
+        schema,
+        handler: entry.handler || entry.execute,
+        checkFn: entry.checkFn || entry.check_fn || null,
+        isAsync: entry.isAsync !== false,
+        description: String(entry.description || schema.description || ''),
+        emoji: String(entry.emoji || ''),
+        maxResultSizeChars: entry.maxResultSizeChars || entry.max_result_size_chars || null,
+        dynamicSchemaOverrides: entry.dynamicSchemaOverrides || entry.dynamic_schema_overrides || null,
+        readOnly: entry.readOnly === true,
+        interactive: entry.interactive === true,
+        mutates: entry.mutates === true,
+        pathArg: String(entry.pathArg || 'path')
+      });
+      generation += 1;
+    },
+    deregister(name) {
+      if (entries.delete(String(name || ''))) generation += 1;
+    },
+    invalidateCheckCache() {
+      checkCache.clear();
+    },
+    get generation() {
+      return generation;
+    },
+    getEntry(name) {
+      return entries.get(String(name || '').trim()) || null;
+    },
+    getAllToolNames() {
+      return [...entries.keys()].sort();
+    },
+    getToolsetForTool(name) {
+      return this.getEntry(name)?.toolset || '';
+    },
+    getDefinitions(toolNames, options: any = {}) {
+      const requested = toolNames instanceof Set
+        ? [...toolNames]
+        : Array.isArray(toolNames) ? toolNames : this.getAllToolNames();
+      const out = [];
+      for (const name of requested.map((value) => String(value || '').trim()).filter(Boolean).sort()) {
+        const entry = this.getEntry(name);
+        if (!entry) continue;
+        if (!checkAvailable(entry)) continue;
+        let schema = cloneJson(entry.schema);
+        if (typeof entry.dynamicSchemaOverrides === 'function') {
+          try {
+            schema = mergeSchema(schema, entry.dynamicSchemaOverrides(options));
+          } catch {
+            schema = cloneJson(entry.schema);
+          }
+        }
+        out.push({ type: 'function', function: { ...schema, name: entry.name } });
+      }
+      return out;
+    },
+    getAvailableToolsets() {
+      const grouped = {};
+      for (const entry of entries.values()) {
+        const toolset = entry.toolset;
+        if (!grouped[toolset]) grouped[toolset] = { name: toolset, available: true, tools: [], requirements: [] };
+        const available = checkAvailable(entry);
+        grouped[toolset].available = grouped[toolset].available && available;
+        if (available) grouped[toolset].tools.push(entry.name);
+      }
+      return Object.values(grouped).sort((a: any, b: any) => a.name.localeCompare(b.name));
+    },
+    async execute(name, input, ctx: any = {}) {
+      const entry = this.getEntry(name);
+      if (!entry) throw new Error(`unknown_tool:${name}`);
+      if (!checkAvailable(entry)) throw new Error(`tool_unavailable:${name}`);
+      if (typeof entry.handler !== 'function') throw new Error(`tool_handler_missing:${name}`);
+      return await entry.handler(input || {}, ctx || {});
     }
   };
 }
 
+function registerToolMap(registry, tools, toolset, metadata: any = {}) {
+  for (const [name, tool] of Object.entries(tools || {})) {
+    const item: any = tool || {};
+    registry.register({
+      name,
+      toolset: item.toolset || toolset,
+      schema: item.spec,
+      handler: item.execute,
+      checkFn: item.checkFn,
+      dynamicSchemaOverrides: item.dynamicSchemaOverrides,
+      readOnly: item.readOnly ?? metadata.readOnly,
+      interactive: item.interactive ?? metadata.interactive,
+      mutates: item.mutates ?? metadata.mutates,
+      pathArg: item.pathArg || metadata.pathArg
+    });
+  }
+}
+
 module.exports = {
+  createToolRegistry,
   createAgenticToolRegistry,
   compactText
 };

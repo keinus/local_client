@@ -90,10 +90,12 @@ function main() {
   assert(intro.summary === 'Imported intro summary', 'frontmatter summary should be imported');
   assert(intro.category === 'manuals', 'frontmatter category should be imported');
   assert(intro.tags.includes('intro') && intro.tags.includes('import'), 'frontmatter tags should be imported');
+  assert(intro.tags.includes(baseName), 'imported docs should include the selected folder name tag');
   assert(!intro.body_markdown.includes('title: Intro Page'), 'frontmatter should be stripped from body');
 
   const api = getWikiDoc(dataRoot, `${baseWikiPath}/nested/api.md`);
   assert(api.title === 'API Guide', 'first-line markdown H1 should become the imported title');
+  assert(api.tags.includes(baseName), 'docs without frontmatter tags should still include the selected folder name tag');
   assert(api.body_markdown.includes(`[[${baseWikiPath}/intro.md|Intro]]`), 'relative markdown links should become wiki links');
 
   const large = getWikiDoc(dataRoot, `${baseWikiPath}/large.md`);
@@ -135,6 +137,9 @@ function main() {
     conflictPolicy: 'rename'
   });
   assert(custom.baseWikiPath === 'wiki/custom-import', 'custom target path should be honored');
+  const customIntro = getWikiDoc(dataRoot, 'wiki/custom-import/intro.md');
+  assert(customIntro.tags.includes(baseName), 'custom imports should keep the selected folder name tag');
+  assert(customIntro.tags.includes('custom-import'), 'custom imports should include the target folder name tag');
   const renamed = importMarkdownFolder(dataRoot, {
     folderPath: sourceRoot,
     targetMode: 'custom',

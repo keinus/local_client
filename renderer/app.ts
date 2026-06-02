@@ -1,11 +1,13 @@
 const VIEW_META = {
-  workspace: { title: 'Workspace', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
+  workspace: { title: 'Chat', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
+  agentic: { title: 'Agentic', desc: 'workspace 폴더를 지정해 Private Agent 방식 작업을 실행합니다.' },
   knowledge: { title: 'Knowledge', desc: 'LLM Wiki 조회, 원본, 검토를 관리합니다.' },
   admin: { title: 'Admin', desc: '런타임 연결과 기본 정책을 관리합니다.' }
 };
 
 const MENU = [
-  { key: 'workspace', label: 'Workspace', detail: '대화와 세션' },
+  { key: 'workspace', label: 'Chat', detail: '대화와 세션' },
+  { key: 'agentic', label: 'Agentic', detail: 'workspace 기반 자동 작업' },
   { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
@@ -116,6 +118,16 @@ const state = {
   workspaceChatProgrammaticScrollToken: 0,
   workspaceChatProgrammaticScrollUntil: 0,
   workspaceChatProgrammaticScrollTargetTop: 0,
+  agenticWorkspaceId: '',
+  agenticWorkspaceRootLabel: '',
+  agenticWorkspaceDisplayName: '',
+  agenticWorkspacePolicy: null,
+  agenticTaskDraft: '',
+  agenticRuns: [],
+  agenticRunEvents: [],
+  agenticApprovals: [],
+  agenticRunning: false,
+  agenticRunId: '',
   uiBusyCount: 0,
   chatDraft: '',
   chatAttachments: [],
@@ -3382,8 +3394,135 @@ function adminAdvancedSettingsHtml() {
   `;
 }
 
+function renderAgenticView() {
+  const host = document.getElementById('view-agentic');
+  if (!host) return;
+  const hasWorkspace = Boolean(state.agenticWorkspaceId);
+  const workspaceTitle = state.agenticWorkspaceDisplayName || 'workspace 미선택';
+  const workspaceRoot = state.agenticWorkspaceRootLabel || 'Agentic 실행 전에 프로젝트 폴더를 선택하세요.';
+  const runButtonLabel = state.agenticRunning ? '실행 중' : 'Run';
+  const events = Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : [];
+  const approvals = Array.isArray(state.agenticApprovals) ? state.agenticApprovals : [];
+  const policy = state.agenticWorkspacePolicy && typeof state.agenticWorkspacePolicy === 'object' ? state.agenticWorkspacePolicy : {};
+  const readRoots = Array.isArray(policy.readRoots) ? policy.readRoots.join(', ') : '.';
+  const denyPatterns = Array.isArray(policy.denyPatterns) ? policy.denyPatterns.join(', ') : '.env, .git, node_modules, dist, build';
+  const writeMode = policy.writeMode || 'ask';
+  const executeMode = policy.executeMode || 'ask';
+
+  host.innerHTML = `
+    <div class="agentic-shell">
+      <section class="panel agentic-hero-panel">
+        <div class="agentic-hero-copy">
+          <p class="eyebrow">PRIVATE AGENT RUNTIME</p>
+          <h2>Agentic</h2>
+          <p>workspace 폴더를 지정한 뒤 파일, 터미널, 메모리, 세션 회상을 같은 실행 범위로 묶습니다.</p>
+        </div>
+        <div class="agentic-workspace-card ${hasWorkspace ? 'ready' : 'empty'}">
+          <span class="agentic-card-label">Workspace</span>
+          <strong>${esc(workspaceTitle)}</strong>
+          <span>${esc(workspaceRoot)}</span>
+          <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
+        </div>
+      </section>
+
+      <section class="agentic-runtime-grid">
+        <section class="panel agentic-composer-panel">
+          <div class="agentic-section-head">
+            <div>
+              <p class="eyebrow">TASK</p>
+              <h3>작업 지시</h3>
+            </div>
+            <span class="pill ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? '준비됨' : 'workspace 필요'}</span>
+          </div>
+          <label class="composer-field">
+            <span class="composer-label">Agentic prompt</span>
+            <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="workspace를 선택한 뒤 작업을 입력하세요.">${esc(state.agenticTaskDraft || '')}</textarea>
+          </label>
+          <div class="composer-footer">
+            <span class="notice ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? '선택된 workspace 기준으로 실행합니다.' : 'workspace 폴더를 먼저 선택해야 합니다.'}</span>
+            <div class="toolbar wrap">
+              <button type="button" id="startAgenticRunBtn" ${!state.agenticWorkspaceId || state.agenticRunning ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
+              <button type="button" class="secondary danger" id="cancelAgenticRunBtn" ${state.agenticRunning ? '' : 'disabled'}>Cancel</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel agentic-scope-panel">
+          <div class="agentic-section-head">
+            <div>
+              <p class="eyebrow">SCOPE</p>
+              <h3>도구 범위</h3>
+            </div>
+          </div>
+          <div class="agentic-scope-list">
+            <span>read roots: ${esc(readRoots || '.')}</span>
+            <span>write mode: ${esc(writeMode)}</span>
+            <span>execute mode: ${esc(executeMode)}</span>
+            <span>deny paths: ${esc(denyPatterns)}</span>
+            <span>memory: profile + workspace</span>
+            <span>session_search: current workspace 기본</span>
+          </div>
+        </section>
+      </section>
+
+      <section class="agentic-runtime-grid">
+        <section class="panel agentic-timeline-panel">
+          <div class="agentic-section-head">
+            <div>
+              <p class="eyebrow">TIMELINE</p>
+              <h3>실행 이벤트</h3>
+            </div>
+            <span class="pill subtle">${events.length} events</span>
+          </div>
+          <div id="agenticRunTimeline" class="agentic-timeline">
+            ${events.length
+              ? events.map((event) => `<article class="agentic-event"><strong>${esc(event.type || 'event')}</strong><span>${esc(event.tool || event.message || event.step || '')}</span></article>`).join('')
+              : '<p class="empty-note">아직 실행 이벤트가 없습니다.</p>'}
+          </div>
+        </section>
+
+        <section class="panel agentic-approval-panel">
+          <div class="agentic-section-head">
+            <div>
+              <p class="eyebrow">APPROVAL</p>
+              <h3>승인 대기</h3>
+            </div>
+            <span class="pill subtle">${approvals.length} pending</span>
+          </div>
+          <div id="agenticApprovalPanel" class="agentic-approval-list">
+            ${approvals.length
+              ? approvals.map((approval) => `<article class="agentic-event agentic-approval-item"><strong>${esc(approval.operation || approval.kind || 'approval')}</strong><span>${esc(approval.summary || '')}</span><div class="agentic-approval-actions"><button type="button" data-agentic-approval="${esc(approval.id || '')}" data-agentic-decision="approve">Approve</button><button type="button" class="secondary danger" data-agentic-approval="${esc(approval.id || '')}" data-agentic-decision="reject">Reject</button></div></article>`).join('')
+              : '<p class="empty-note">승인 대기 중인 작업이 없습니다.</p>'}
+          </div>
+        </section>
+
+        <section class="panel agentic-memory-panel">
+          <div class="agentic-section-head">
+            <div>
+              <p class="eyebrow">MEMORY</p>
+              <h3>메모리</h3>
+            </div>
+          </div>
+          <p class="empty-note">USER.md, MEMORY.md, workspace MEMORY.md가 이 영역에 표시됩니다.</p>
+        </section>
+
+        <section class="panel agentic-process-panel">
+          <div class="agentic-section-head">
+            <div>
+              <p class="eyebrow">PROCESS</p>
+              <h3>프로세스</h3>
+            </div>
+          </div>
+          <p class="empty-note">background process 상태와 kill action이 이 영역에 표시됩니다.</p>
+        </section>
+      </section>
+    </div>
+  `;
+}
+
 function renderViews() {
   const workspace = document.getElementById('view-workspace');
+  const agentic = document.getElementById('view-agentic');
   const knowledge = document.getElementById('view-knowledge');
   const admin = document.getElementById('view-admin');
 
@@ -3495,6 +3634,10 @@ function renderViews() {
     </div>
   `;
   syncWorkspaceStatusPanel();
+  if (agentic) {
+    agentic.innerHTML = '';
+    renderAgenticView();
+  }
 
   knowledge.innerHTML = `
     <section class="panel knowledge-shell-panel">
@@ -3570,6 +3713,7 @@ function updateView() {
   renderMenu();
   renderWorkspaceSidebar();
   renderWorkspaceModeUi();
+  renderAgenticView();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
   renderAdminUi();
@@ -6846,6 +6990,136 @@ async function sendChat() {
   }
 }
 
+async function selectAgenticWorkspace() {
+  if (typeof window.appApi?.selectAgenticWorkspace !== 'function') return;
+  try {
+    const out = await window.appApi.selectAgenticWorkspace({
+      title: 'Agentic workspace 선택',
+      buttonLabel: 'workspace 선택'
+    });
+    if (out?.canceled) return;
+    const workspace = out?.workspace && typeof out.workspace === 'object' ? out.workspace : {};
+    state.agenticWorkspaceId = String(workspace.id || workspace.workspaceId || '').trim();
+    state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
+    state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
+    state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
+    state.agenticRunEvents = [{ type: 'workspace_selected', message: state.agenticWorkspaceDisplayName }];
+    await refreshAgenticApprovals();
+    renderAgenticView();
+  } catch (err) {
+    state.agenticRunEvents = [{
+      type: 'workspace_error',
+      message: err?.message || String(err || 'workspace_select_failed')
+    }];
+    renderAgenticView();
+  }
+}
+
+async function refreshAgenticApprovals() {
+  if (!state.agenticWorkspaceId || typeof window.appApi?.listAgenticApprovals !== 'function') {
+    state.agenticApprovals = [];
+    return;
+  }
+  try {
+    const out = await window.appApi.listAgenticApprovals({ workspaceId: state.agenticWorkspaceId });
+    state.agenticApprovals = Array.isArray(out?.approvals) ? out.approvals : [];
+  } catch {
+    state.agenticApprovals = [];
+  }
+}
+
+async function decideAgenticApproval(approvalId, approved) {
+  const id = String(approvalId || '').trim();
+  if (!id || typeof window.appApi?.decideAgenticApproval !== 'function') return;
+  try {
+    const out = await window.appApi.decideAgenticApproval({
+      approvalId: id,
+      approved: approved === true,
+      threadId: state.threadId
+    });
+    await refreshAgenticApprovals();
+    const continuation = out?.continuation;
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      { type: approved ? 'approval_approved' : 'approval_rejected', message: id },
+      ...(continuation
+        ? [{
+            type: continuation.ok ? 'approval_continuation' : 'approval_continuation_error',
+            message: continuation.finalText || continuation.error || continuation.runId || ''
+          }]
+        : [])
+    ];
+  } catch (err) {
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      { type: 'approval_error', message: err?.message || String(err || 'approval_failed') }
+    ];
+  }
+  renderAgenticView();
+}
+
+async function startAgenticRun() {
+  if (state.agenticRunning || typeof window.appApi?.startAgenticRun !== 'function') return;
+  const promptEl = document.getElementById('agenticTaskPrompt');
+  const prompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
+  if (!state.agenticWorkspaceId || !prompt) return;
+  state.agenticRunning = true;
+  state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic run requested' }];
+  renderAgenticView();
+  try {
+    const out = await window.appApi.startAgenticRun({
+      workspaceId: state.agenticWorkspaceId,
+      prompt,
+      threadId: state.threadId
+    });
+    state.agenticRunId = String(out?.runId || out?.run_id || '');
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      { type: out?.ok ? 'run_completed' : 'run_failed', message: out?.finalText || out?.body?.error?.message || state.agenticRunId || 'completed' }
+    ];
+    state.agenticRuns = [
+      {
+        runId: state.agenticRunId,
+        status: out?.status || (out?.ok ? 'completed' : 'failed'),
+        finalText: out?.finalText || '',
+        completedAt: out?.completedAt || new Date().toISOString()
+      },
+      ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+    ].slice(0, 20);
+  } catch (err) {
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      { type: 'run_error', message: err?.message || String(err || 'agentic_run_failed') }
+    ];
+  } finally {
+    state.agenticRunning = false;
+    await refreshAgenticApprovals();
+    renderAgenticView();
+  }
+}
+
+async function cancelAgenticRun() {
+  if (typeof window.appApi?.cancelAgenticRun !== 'function') return;
+  try {
+    const out = await window.appApi.cancelAgenticRun({
+      runId: state.agenticRunId,
+      reason: 'renderer_canceled'
+    });
+    state.agenticRunning = false;
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      { type: 'run_cancel', message: out?.ok ? 'cancel requested' : 'no active run' }
+    ];
+    renderAgenticView();
+  } catch (err) {
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      { type: 'run_cancel_error', message: err?.message || String(err || 'cancel_failed') }
+    ];
+    renderAgenticView();
+  }
+}
+
 async function runWikiAction(fn, successMessage = 'LLM Wiki 작업이 완료되었습니다.') {
   return withUiBusy(async () => {
     try {
@@ -7058,6 +7332,34 @@ function bindEvents() {
 
   document.querySelectorAll('[data-quick-view]').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.quickView));
+  });
+
+  document.getElementById('view-agentic')?.addEventListener('click', (event) => {
+    const target = event.target;
+    const approvalButton = target?.closest?.('[data-agentic-approval]');
+    if (approvalButton) {
+      decideAgenticApproval(
+        approvalButton.getAttribute('data-agentic-approval'),
+        approvalButton.getAttribute('data-agentic-decision') === 'approve'
+      );
+      return;
+    }
+    if (target?.closest?.('#agenticWorkspacePickerBtn')) {
+      selectAgenticWorkspace();
+      return;
+    }
+    if (target?.closest?.('#startAgenticRunBtn')) {
+      startAgenticRun();
+      return;
+    }
+    if (target?.closest?.('#cancelAgenticRunBtn')) {
+      cancelAgenticRun();
+    }
+  });
+  document.getElementById('view-agentic')?.addEventListener('input', (event) => {
+    if (event.target?.id === 'agenticTaskPrompt') {
+      state.agenticTaskDraft = String(event.target.value || '');
+    }
   });
 
   document.getElementById('newThreadBtn').addEventListener('click', async () => {

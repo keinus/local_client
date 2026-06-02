@@ -1,0 +1,146 @@
+/* eslint-disable no-console */
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const { startProviderServer } = require('../src/providerServer');
+const { initWiki } = require('../src/wikiStore');
+const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function startUpstream() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({
+      id: `chatcmpl-agentic-runtime-${Date.now()}`,
+      object: 'chat.completion',
+      created: Math.floor(Date.now() / 1000),
+      model: 'smoke-model',
+      choices: [
+        {
+          index: 0,
+          message: { role: 'assistant', content: 'private runtime final' },
+          finish_reason: 'stop'
+        }
+      ]
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
+function startProvider({ upstream, dataRoot }) {
+  const providerKey = 'provider-smoke-key';
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 5000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'smoke-model'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  return { provider, providerKey };
+}
+
+async function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-runtime-loop-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  fs.writeFileSync(path.join(workspaceRoot, 'AGENTS.md'), 'Runtime smoke project context.\n', 'utf8');
+  initWiki(dataRoot);
+  const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  const upstream = await startUpstream();
+  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  await once(provider, 'listening');
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+
+  try {
+    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: 'Run private runtime smoke.' }],
+        stream: false,
+        metadata: {
+          rag: { enabled: false },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 2 },
+          thread_id: 'agentic-runtime-loop-smoke'
+        }
+      })
+    });
+    assert(resp.status === 200, `runtime status ${resp.status}`);
+    const payload = await resp.json();
+    assert(payload.choices?.[0]?.message?.content.includes('private runtime final'), 'final text missing');
+    const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-runtime-loop-smoke', 1);
+    assert(runs.length === 1, 'stored run missing');
+    assert(runs[0].messages.length > 0, 'incremental session messages missing');
+    assert(runs[0].messages.length <= 4, 'agentic runtime should not duplicate stored messages');
+    const events = runs[0].events;
+    assert(events.some((event) => event.type === 'private_runtime_start'), 'private runtime start event missing');
+    assert(events.some((event) => event.type === 'prompt_snapshot'), 'prompt snapshot event missing');
+    assert(events.some((event) => event.type === 'workspace_context'), 'workspace context event missing');
+
+    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, events: events.length }));
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

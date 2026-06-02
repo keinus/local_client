@@ -1,0 +1,54 @@
+/* eslint-disable no-console */
+const fs = require('node:fs');
+const path = require('node:path');
+
+const rootDir = path.resolve(__dirname, '..', '..');
+
+function read(relPath) {
+  return fs.readFileSync(path.join(rootDir, relPath), 'utf8');
+}
+
+function assert(condition, message) {
+  if (!condition) {
+    console.error(`SMOKE FAIL: ${message}`);
+    process.exit(1);
+  }
+}
+
+function main() {
+  const renderer = read('renderer/app.ts');
+  const preload = read('preload.ts');
+  const ipc = read('src/ipc.ts');
+  const html = read('renderer/index.html');
+
+  assert(/workspace:\s*\{\s*title:\s*'Chat'/.test(renderer), 'workspace view title should be Chat');
+  assert(/\{\s*key:\s*'workspace',\s*label:\s*'Chat'/.test(renderer), 'workspace menu label should be Chat');
+  assert(/\{\s*key:\s*'agentic',\s*label:\s*'Agentic'/.test(renderer), 'menu should include Agentic view');
+  assert(/view:\s*'workspace'/.test(renderer), 'default internal view key should remain workspace for compatibility');
+  assert(/agenticWorkspaceId:\s*''/.test(renderer), 'renderer state should include agenticWorkspaceId');
+  assert(/agenticWorkspaceRootLabel:\s*''/.test(renderer), 'renderer state should include agenticWorkspaceRootLabel');
+  assert(/agenticRuns:\s*\[\]/.test(renderer), 'renderer state should include agenticRuns');
+  assert(/agenticRunEvents:\s*\[\]/.test(renderer), 'renderer state should include agenticRunEvents');
+  assert(/agenticApprovals:\s*\[\]/.test(renderer), 'renderer state should include agenticApprovals');
+  assert(/function\s+renderAgenticView\s*\(/.test(renderer), 'renderer should define renderAgenticView');
+  assert(/id="agenticWorkspacePickerBtn"/.test(renderer), 'Agentic view should include workspace picker button');
+  assert(/id="agenticTaskPrompt"/.test(renderer), 'Agentic view should include task textarea');
+  assert(/id="startAgenticRunBtn"/.test(renderer), 'Agentic view should include run button');
+  assert(/!state\.agenticWorkspaceId\s*\|\|\s*state\.agenticRunning\s*\?\s*'disabled'/.test(renderer), 'Agentic run button should be disabled without workspace');
+
+  assert(/id="view-agentic"/.test(html), 'index.html should include Agentic view host');
+
+  for (const api of ['selectAgenticWorkspace', 'listAgenticWorkspaces', 'startAgenticRun', 'cancelAgenticRun']) {
+    assert(preload.includes(api), `preload should expose ${api}`);
+  }
+
+  for (const channel of ['agentic:select-workspace', 'agentic:list-workspaces', 'agentic:start-run', 'agentic:cancel-run']) {
+    assert(ipc.includes(channel), `ipc should handle ${channel}`);
+  }
+
+  assert(/workspace_required/.test(ipc), 'agentic start-run should reject missing workspace');
+
+  console.log(JSON.stringify({ ok: true, checks: 22 }));
+}
+
+main();

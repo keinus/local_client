@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { BrowserWindow, dialog, ipcMain } = require('electron');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
@@ -21,6 +22,17 @@ const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, saveChatAttachment } = require('./attachmentStore');
 const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
+const {
+  ensureAgenticWorkspace,
+  listAgenticWorkspaces,
+  getAgenticWorkspace,
+  touchAgenticWorkspace,
+  publicAgenticWorkspace
+} = require('./agentic/workspaceRegistry');
+const {
+  listPendingApprovals,
+  decideApproval
+} = require('./agentic/approvalStore');
 const {
   createWikiDoc,
   updateWikiDoc,
@@ -361,6 +373,7 @@ function registerIpc({
   const jobs = createJobManager();
   const activeWorkerByJobId = new Map();
   const activeChatRequestById = new Map();
+  const activeAgenticRuns = new Map();
   const workerExtras = (value, result, msg) => {
     return typeof value === 'function' ? value(result, msg) : value || null;
   };
@@ -602,6 +615,226 @@ function registerIpc({
       return { canceled: true, path: '' };
     }
     return { canceled: false, path: result.filePaths[0] };
+  });
+
+  ipcMain.handle('agentic:select-workspace', async (event, payload) => {
+    const p = asObject(payload);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      title: asString(p, 'title', 'Select Agentic workspace', 128).trim() || 'Select Agentic workspace',
+      buttonLabel: asString(p, 'buttonLabel', 'Select', 64).trim() || 'Select',
+      properties: ['openDirectory']
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths?.[0]) {
+      return { canceled: true, workspace: null };
+    }
+    const workspace = ensureAgenticWorkspace(dataRoot, result.filePaths[0]);
+    return {
+      canceled: false,
+      workspace: publicAgenticWorkspace(workspace)
+    };
+  });
+
+  ipcMain.handle('agentic:list-workspaces', async () => {
+    return {
+      ok: true,
+      workspaces: listAgenticWorkspaces(dataRoot).map(publicAgenticWorkspace)
+    };
+  });
+
+  ipcMain.handle('agentic:list-approvals', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    return {
+      ok: true,
+      approvals: listPendingApprovals(dataRoot, workspaceId).map((approval) => ({
+        id: approval.id,
+        workspaceId: approval.workspaceId,
+        sessionId: approval.sessionId,
+        operation: approval.operation,
+        status: approval.status,
+        request: approval.request,
+        createdAt: approval.createdAt,
+        summary: `${approval.operation}: ${JSON.stringify(approval.request || {}).slice(0, 240)}`
+      }))
+    };
+  });
+
+  ipcMain.handle('agentic:decide-approval', async (_event, payload) => {
+    const p = asObject(payload);
+    const approvalId = asString(p, 'approvalId', '', 200).trim();
+    if (!approvalId) throw new Error('approval_id_required');
+    const approval = await decideApproval(dataRoot, approvalId, {
+      approved: p.approved === true,
+      reason: asString(p, 'reason', '', 500).trim(),
+      decidedBy: 'renderer'
+    });
+    let continuation = null;
+    if (p.approved === true && p.continue !== false && approval?.decision?.execution?.ok === true) {
+      try {
+        const workspaceId = String(approval.workspaceId || '').trim();
+        const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
+        const appliedConfig = getAppliedConfig();
+        const apiPaths = normalizeApiPaths(config?.apiPaths);
+        const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
+        if (workspace && model) {
+          const runId = `agentic_approval_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+          const prompt = [
+            'An approval-gated agentic operation has completed.',
+            '',
+            `approval_id: ${approval.id}`,
+            `operation: ${approval.operation}`,
+            `execution_result: ${JSON.stringify(approval.decision.execution)}`,
+            '',
+            'Continue the prior task from this execution result. Do not repeat the approved operation unless a new approval is needed.'
+          ].join('\n');
+          const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}${apiPaths.providerChatCompletionsPath}`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${providerKey}`
+            },
+            body: JSON.stringify({
+              model,
+              messages: [{ role: 'user', content: prompt }],
+              stream: false,
+              metadata: {
+                rag: { enabled: false },
+                agentic: {
+                  enabled: true,
+                  workspace_id: workspace.id,
+                  max_steps: asPositiveInt(p, 'maxSteps', 3, 8)
+                },
+                thread_id: asString(p, 'threadId', approval.sessionId || 'agentic', 256).trim() || approval.sessionId || 'agentic',
+                client_request_id: runId
+              }
+            })
+          });
+          const responseBody = await resp.json();
+          continuation = {
+            ok: resp.ok,
+            runId,
+            httpStatus: resp.status,
+            finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
+            body: responseBody
+          };
+        }
+      } catch (err) {
+        continuation = {
+          ok: false,
+          error: err?.message || String(err || 'approval_continuation_failed')
+        };
+      }
+    }
+    return {
+      ok: true,
+      approval,
+      continuation
+    };
+  });
+
+  ipcMain.handle('agentic:start-run', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    const prompt = asString(p, 'prompt', '', 20000).trim();
+    if (!workspaceId) throw new Error('workspace_required');
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (!workspace) throw new Error('workspace_unknown');
+    if (!prompt) throw new Error('prompt_required');
+    touchAgenticWorkspace(dataRoot, workspaceId);
+    const runId = `agentic_run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const startedAt = new Date().toISOString();
+    const controller = new AbortController();
+    const run = {
+      ok: true,
+      runId,
+      workspaceId,
+      workspace: publicAgenticWorkspace(workspace),
+      status: 'running',
+      accepted: true,
+      startedAt,
+      controller
+    };
+    activeAgenticRuns.set(runId, run);
+    try {
+      const appliedConfig = getAppliedConfig();
+      const apiPaths = normalizeApiPaths(config?.apiPaths);
+      const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
+      const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
+      const body = {
+        model,
+        messages: [{ role: 'user', content: prompt }],
+        stream: false,
+        metadata: {
+          rag: { enabled: false },
+          agentic: {
+            enabled: true,
+            workspace_id: workspaceId,
+            max_steps: asPositiveInt(p, 'maxSteps', 6, 20)
+          },
+          thread_id: threadId,
+          client_request_id: runId
+        }
+      };
+      const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}${apiPaths.providerChatCompletionsPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${providerKey}`
+        },
+        body: JSON.stringify(body),
+        signal: controller.signal
+      });
+      const responseBody = await resp.json();
+      const finalText = String(responseBody?.choices?.[0]?.message?.content || '').trim();
+      return {
+        ok: resp.ok,
+        runId,
+        workspaceId,
+        workspace: publicAgenticWorkspace(workspace),
+        status: resp.ok ? 'completed' : 'failed',
+        httpStatus: resp.status,
+        finalText,
+        body: responseBody,
+        startedAt,
+        completedAt: new Date().toISOString()
+      };
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') {
+        return {
+          ok: false,
+          runId,
+          workspaceId,
+          status: 'cancelled',
+          error: 'agentic_run_cancelled',
+          startedAt,
+          completedAt: new Date().toISOString()
+        };
+      }
+      throw err;
+    } finally {
+      activeAgenticRuns.delete(runId);
+    }
+  });
+
+  ipcMain.handle('agentic:cancel-run', async (_event, payload) => {
+    const p = asObject(payload);
+    const runId = asString(p, 'runId', '', 160).trim();
+    if (!runId) return { ok: false, reason: 'run_id_required' };
+    const run = activeAgenticRuns.get(runId);
+    if (!run) return { ok: false, runId, reason: 'no_active_run' };
+    const canceledAt = new Date().toISOString();
+    run.controller?.abort?.('agentic_run_cancelled');
+    run.status = 'cancelled';
+    run.canceledAt = canceledAt;
+    activeAgenticRuns.delete(runId);
+    return {
+      ok: true,
+      runId,
+      status: 'cancelled',
+      canceledAt
+    };
   });
 
   ipcMain.handle('attachment:save-chat-image', async (_event, payload) => {

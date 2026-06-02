@@ -1558,8 +1558,18 @@ function importedMarkdownTitle(bodyMarkdown, metadata: any = {}, fallbackPath = 
   return titleFromMarkdown(bodyMarkdown, fallback).slice(0, 512);
 }
 
-function importedMarkdownTags(metadata: any = {}) {
-  return uniqueTags(metadata.tags || metadata.tag || [], 32);
+function markdownImportFolderTags(root, baseWikiPath) {
+  return uniqueTags([
+    path.basename(String(root || '')),
+    folderNameFromPath(baseWikiPath)
+  ], 8);
+}
+
+function importedMarkdownTags(metadata: any = {}, importTags = []) {
+  return uniqueTags([
+    ...splitTags(importTags),
+    ...splitTags(metadata.tags || metadata.tag || [])
+  ], 32);
 }
 
 function isExternalMarkdownHref(href) {
@@ -1690,6 +1700,7 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
   if (files.length === 0) {
     throw markdownImportError('markdown_import_no_markdown_files', root);
   }
+  const importTags = markdownImportFolderTags(root, baseWikiPath);
   const sourceToWikiPath = new Map();
   const importedPaths = [];
   const skipped = [];
@@ -1749,7 +1760,7 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
           category: String(metadata.category || docType).trim() || docType,
           title: importedMarkdownTitle(bodyMarkdown, metadata, item.relativePath),
           summary: String(metadata.summary || metadata.description || '').trim(),
-          tags: importedMarkdownTags(metadata),
+          tags: importedMarkdownTags(metadata, importTags),
           sourceUri: pathToFileURL(item.sourcePath).href,
           bodyMarkdown
         };

@@ -1,0 +1,611 @@
+const { requestToolChat } = require('../openAiToolClient');
+const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
+const { buildAgenticSystemPrompt } = require('../promptBuilder');
+const {
+  appendAgenticMessage,
+  appendAgenticToolEvent,
+  completeAgenticSession,
+  createAgenticSession
+} = require('../sessionDb');
+const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('../longFormPlanner');
+const { compactMessagesForContinuation, createCompressedContinuationSession } = require('./contextCompressor');
+const { executeToolCalls: executeToolCallBatch } = require('./toolExecutor');
+const { classifyAgenticResponseFailure, recoveryInstruction } = require('./responseRecovery');
+const { formatPrompt } = require('../../promptResources');
+const { textFromTextPartsOnly } = require('../../thinkingContent');
+
+function clampInt(value, fallback, min, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function extractTextContent(value) {
+  return textFromTextPartsOnly(value ?? '');
+}
+
+function sanitizeMessage(message) {
+  if (!message || typeof message !== 'object') return null;
+  const role = String(message.role || '').trim();
+  if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
+  const out: any = {
+    role,
+    content: extractTextContent(message.content ?? '')
+  };
+  if (role === 'tool') {
+    out.tool_call_id = String(message.tool_call_id || message.toolCallId || '').trim();
+    if (message.name) out.name = String(message.name || '').trim();
+  }
+  if (role === 'assistant' && Array.isArray(message.tool_calls)) {
+    out.tool_calls = message.tool_calls;
+  }
+  return out;
+}
+
+function appendAfterFirstSystem(messages, next) {
+  const rows = Array.isArray(messages) ? messages : [];
+  if (rows[0]?.role === 'system') return [rows[0], next, ...rows.slice(1)];
+  return [next, ...rows];
+}
+
+function normalizeToolMessage(toolCall, result, replayMode) {
+  if (replayMode === 'json_fallback') {
+    return {
+      role: 'user',
+      content: formatPrompt('agentic/fallback-tool-result.user.md', {
+        toolResultJson: JSON.stringify({
+          tool: toolCall.name,
+          call_id: toolCall.id,
+          ...result
+        })
+      })
+    };
+  }
+  return {
+    role: 'tool',
+    tool_call_id: toolCall.id,
+    name: toolCall.name,
+    content: JSON.stringify(result)
+  };
+}
+
+function emitTextDeltas(emit, step, text) {
+  const value = String(text || '');
+  for (let index = 0; index < value.length; index += 500) {
+    emit({ type: 'text_delta', step, text: value.slice(index, index + 500) });
+  }
+}
+
+class PrivateAgentRuntime {
+  static runtimeName = 'AIAgent';
+  options: any;
+  registry: any;
+  toolSpecs: any[];
+  toolNames: string[];
+  messages: any[];
+  events: any[];
+  activeReplayMode: string;
+  sessionId: string;
+  persistedIncrementally: boolean;
+  compressedOnce: boolean;
+
+  constructor(options: any = {}) {
+    this.options = options;
+    this.registry = null;
+    this.toolSpecs = [];
+    this.toolNames = [];
+    this.messages = [];
+    this.events = [];
+    this.activeReplayMode = '';
+    this.sessionId = String(options.sessionId || '').trim();
+    this.persistedIncrementally = false;
+    this.compressedOnce = false;
+  }
+
+  emit(event) {
+    const compact = {
+      ...event,
+      output: event?.output && typeof event.output === 'object'
+        ? {
+            ...event.output,
+            bodyMarkdown: event.output.bodyMarkdown ? compactText(event.output.bodyMarkdown, 1200) : undefined,
+            results: Array.isArray(event.output.results) ? event.output.results.slice(0, 3) : event.output.results,
+            messages: Array.isArray(event.output.messages) ? event.output.messages.slice(0, 5) : event.output.messages
+          }
+        : event?.output
+    };
+    this.events.push(compact);
+    this.persistEvent(compact);
+    this.options.onEvent?.(compact);
+  }
+
+  persistEvent(event) {
+    if (!this.sessionId || !this.options.dataRoot || event?.type === 'text_delta' || event?.type === 'done') return;
+    try {
+      appendAgenticToolEvent(this.options.dataRoot, {
+        sessionId: this.sessionId,
+        runId: this.options.runId || this.options.requestId || '',
+        type: event.type || '',
+        tool: event.tool || '',
+        callId: event.callId || event.call_id || '',
+        input: event.input,
+        output: event.output,
+        error: event.error || ''
+      });
+    } catch {
+      // Event persistence must not interrupt the agent loop.
+    }
+  }
+
+  startSession(input: any = {}, systemMessage: any = {}) {
+    if (!input.dataRoot || !input.workspaceContext?.workspaceId) return;
+    if (!this.sessionId) {
+      this.sessionId = String(input.sessionId || input.runId || '').trim()
+        || `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+    try {
+      createAgenticSession(input.dataRoot, {
+        id: this.sessionId,
+        source: 'agentic',
+        workspaceId: input.workspaceContext.workspaceId,
+        threadId: input.threadId || '',
+        parentSessionId: input.parentSessionId || input.parent_session_id || '',
+        model: input.runtime?.model || '',
+        config: {
+          toolsets: input.toolsets || input.toolset || 'private_agent',
+          maxSteps: input.maxSteps
+        },
+        systemPrompt: systemMessage.content || '',
+        promptSnapshotHash: systemMessage.promptSnapshotHash || ''
+      });
+      this.persistedIncrementally = true;
+    } catch {
+      this.persistedIncrementally = false;
+    }
+  }
+
+  pushMessage(message) {
+    this.messages.push(message);
+    this.persistMessage(message);
+  }
+
+  persistMessage(message) {
+    if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
+    try {
+      appendAgenticMessage(this.options.dataRoot, this.sessionId, message);
+    } catch {
+      // Message persistence must not interrupt the agent loop.
+    }
+  }
+
+  completeSession(status, reason) {
+    if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
+    try {
+      completeAgenticSession(this.options.dataRoot, this.sessionId, {
+        status,
+        endReason: reason
+      });
+    } catch {
+      // Session completion is best-effort.
+    }
+  }
+
+  assertNotAborted() {
+    const signal = this.options.signal;
+    if (signal?.aborted) {
+      const err: any = new Error(String(signal.reason || 'agentic_loop_aborted'));
+      err.name = 'AbortError';
+      throw err;
+    }
+  }
+
+  buildRegistry(input: any = {}) {
+    this.registry = createAgenticToolRegistry({
+      dataRoot: input.dataRoot,
+      wikiConfig: input.wikiConfig,
+      historyStore: input.historyStore,
+      threadId: input.threadId,
+      sessionId: input.sessionId,
+      workspaceContext: input.workspaceContext,
+      runtime: input.runtime,
+      modelProfile: input.modelProfile,
+      fetchImpl: input.fetchImpl,
+      signal: input.signal,
+      toolTimeoutMs: input.toolTimeoutMs,
+      maxOutputChars: input.toolOutputMaxChars,
+      toolsets: input.toolsets || input.toolset || 'private_agent',
+      onEvent: input.onEvent
+    });
+    this.toolNames = this.registry.names({ toolsets: input.toolsets || input.toolset || 'private_agent' });
+    this.toolSpecs = this.registry.toolSpecs({ toolsets: input.toolsets || input.toolset || 'private_agent' });
+    return this.registry;
+  }
+
+  buildInitialMessages(input: any = {}) {
+    if (!this.registry) this.buildRegistry(input);
+    let messages = (Array.isArray(input.messages) ? input.messages : [])
+      .map(sanitizeMessage)
+      .filter(Boolean);
+    const built = input.workspaceContext?.workspaceId
+      ? buildAgenticSystemPrompt({
+          dataRoot: input.dataRoot,
+          workspaceContext: input.workspaceContext,
+          toolNames: this.toolNames,
+          sessionId: input.sessionId || input.threadId || '',
+          model: input.runtime?.model || ''
+        })
+      : null;
+    const systemMessage = built
+      ? { role: 'system', content: built.systemPrompt, promptSnapshotHash: built.snapshotHash }
+      : {
+          role: 'system',
+          content: formatPrompt('agentic/loop.system.md', {
+            toolNames: this.toolNames.join(', ')
+          })
+        };
+    messages = appendAfterFirstSystem(messages, systemMessage);
+    this.messages = messages;
+    this.startSession(input, systemMessage);
+    for (const message of messages) this.persistMessage(message);
+    if (built?.snapshotHash) {
+      this.emit({ type: 'prompt_snapshot', step: 0, output: { hash: built.snapshotHash } });
+    }
+    if (input.workspaceContext?.workspaceId) {
+      this.emit({
+        type: 'workspace_context',
+        step: 0,
+        output: {
+          workspace_id: input.workspaceContext.workspaceId,
+          root_label: input.workspaceContext.rootLabel || '',
+          policy_hash: input.workspaceContext.policyHash || ''
+        }
+      });
+    }
+    return messages;
+  }
+
+  async executeToolCalls(toolCalls, step, replayMode) {
+    const batch = await executeToolCallBatch(this.registry, toolCalls, {
+      signal: this.options.signal,
+      timeoutMs: this.options.toolTimeoutMs
+    });
+    if (batch.parallel) {
+      this.emit({
+        type: 'tool_batch_start',
+        step,
+        output: { mode: 'parallel', count: batch.results.length }
+      });
+    }
+    for (const result of batch.results) {
+      const call = toolCalls.find((row) => row.id === result.callId) || { id: result.callId, name: result.name };
+      this.emit({
+        type: 'tool_result',
+        step,
+        tool: result.name,
+        callId: result.callId,
+        output: result.ok ? result.output : { ok: false, error: result.error }
+      });
+      this.pushMessage(normalizeToolMessage(call, result.ok
+        ? { ok: true, result: result.output }
+        : { ok: false, error: result.error }, replayMode));
+    }
+    return batch;
+  }
+
+  async recover(reason, step) {
+    const instruction = recoveryInstruction(reason);
+    this.emit({ type: 'recovery', step, output: { reason, instruction } });
+    this.pushMessage({ role: 'user', content: instruction });
+  }
+
+  maybeCompressContext(options: any = {}, step = 0) {
+    if (this.compressedOnce || !this.sessionId || !options.dataRoot || !options.workspaceContext?.workspaceId) return;
+    const threshold = Number(options.contextCompressionMaxChars || options.maxContextChars || 0);
+    if (!threshold || threshold < 1000) return;
+    const totalChars = this.messages.reduce((sum, message) => sum + String(message.content || '').length, 0);
+    if (totalChars <= threshold) return;
+    const compacted = compactMessagesForContinuation(this.messages, {
+      maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75)))
+    });
+    const childSessionId = `${this.sessionId}-continuation-${Date.now()}`;
+    const parentSessionId = this.sessionId;
+    createCompressedContinuationSession(options.dataRoot, {
+      parentSessionId,
+      childSessionId,
+      workspaceId: options.workspaceContext.workspaceId,
+      threadId: options.threadId || '',
+      model: options.runtime?.model || '',
+      workspaceRoot: options.workspaceContext.workspaceRoot || options.workspaceContext.root || '',
+      policySummary: options.workspaceContext.policy || {},
+      summary: compacted.summary
+    });
+    const system = this.messages.find((message) => message.role === 'system') || { role: 'system', content: '' };
+    this.sessionId = childSessionId;
+    this.messages = [
+      system,
+      {
+        role: 'user',
+        content: `Context compression summary from parent session ${parentSessionId}:\n\n${compacted.summary}`
+      }
+    ];
+    this.persistedIncrementally = true;
+    this.compressedOnce = true;
+    this.emit({
+      type: 'context_compression',
+      step,
+      output: {
+        parentSessionId,
+        childSessionId,
+        sourceMessageCount: compacted.sourceMessageCount,
+        summaryChars: compacted.summaryChars
+      }
+    });
+  }
+
+  async runPlannedSynthesis(options: any = {}) {
+    const planned = await runLongFormPlanner({
+      runtime: options.runtime,
+      messages: this.messages,
+      registry: this.registry,
+      signal: options.signal,
+      emit: (event) => this.emit(event),
+      fetchImpl: options.fetchImpl,
+      extraBody: options.extraBody,
+      temperature: options.temperature,
+      modelProfile: options.modelProfile
+    });
+    const finalText = String(planned.finalText || '').trim();
+    const step = Math.max(1, planned.sections.length);
+    this.pushMessage({ role: 'assistant', content: finalText });
+    emitTextDeltas((event) => this.emit(event), step, finalText);
+    this.emit({ type: 'final_text', step, text: finalText, finishReason: 'stop' });
+    this.emit({ type: 'done', step });
+    this.emit({
+      type: 'private_runtime_done',
+      step,
+      output: {
+        finishReason: 'stop',
+        toolCalls: this.events.filter((event) => event.type === 'tool_start').length
+      }
+    });
+    this.completeSession('completed', 'stop');
+    return {
+      finalText,
+      finishReason: 'stop',
+      steps: step,
+      toolCalls: this.events.filter((event) => event.type === 'tool_start').length,
+      events: this.events,
+      messages: this.messages,
+      sessionId: this.sessionId,
+      persistedIncrementally: this.persistedIncrementally
+    };
+  }
+
+  async requestToolChatWithFallback(params: any = {}, step = 0) {
+    const primary = params.runtime && typeof params.runtime === 'object' ? params.runtime : {};
+    const fallbacks = Array.isArray(primary.fallbacks)
+      ? primary.fallbacks
+      : Array.isArray(primary.fallbackProviders) ? primary.fallbackProviders : [];
+    const runtimes = [primary, ...fallbacks.filter((item) => item && typeof item === 'object')];
+    let lastError = null;
+    for (let index = 0; index < runtimes.length; index += 1) {
+      const candidate = {
+        ...primary,
+        ...runtimes[index],
+        model: runtimes[index].model || primary.model
+      };
+      try {
+        return await requestToolChat({
+          ...params,
+          runtime: candidate
+        });
+      } catch (err) {
+        lastError = err;
+        if (index >= runtimes.length - 1) break;
+        this.emit({
+          type: 'provider_fallback',
+          step,
+          output: {
+            from: primary.model || '',
+            to: runtimes[index + 1].model || primary.model || '',
+            reason: err?.message || String(err || 'provider_failed')
+          }
+        });
+      }
+    }
+    throw lastError;
+  }
+
+  async runConversation(input: any = {}) {
+    const options = {
+      ...this.options,
+      ...input
+    };
+    this.options = options;
+    const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
+    if (!runtime.baseUrl || !runtime.model) throw new Error('agentic_runtime_required');
+
+    this.events = [];
+    this.sessionId = String(options.sessionId || options.runId || this.sessionId || '').trim();
+    this.persistedIncrementally = false;
+    this.emit({
+      type: 'private_runtime_start',
+      step: 0,
+      output: {
+        runtime: PrivateAgentRuntime.runtimeName,
+        workspace_id: options.workspaceContext?.workspaceId || '',
+        toolsets: options.toolsets || options.toolset || 'private_agent'
+      }
+    });
+    this.buildRegistry(options);
+    this.buildInitialMessages(options);
+
+    if (shouldUseLongFormPlanning(this.messages, { longForm: options.longForm })) {
+      return await this.runPlannedSynthesis({
+        runtime,
+        signal: options.signal,
+        fetchImpl: options.fetchImpl,
+        extraBody: options.extraBody,
+        temperature: options.temperature,
+        modelProfile: options.modelProfile || runtime.modelProfile || null
+      });
+    }
+
+    const maxSteps = clampInt(options.maxSteps, 5, 1, 20);
+    let finalText = '';
+    let finishReason = '';
+    let usedToolCount = 0;
+    const modelProfile = options.modelProfile || runtime.modelProfile || null;
+    if (modelProfile) {
+      this.emit({
+        type: 'model_profile',
+        step: 0,
+        output: {
+          id: modelProfile.id,
+          family: modelProfile.family,
+          toolCallStrategy: modelProfile.toolCallStrategy,
+          supportsNativeToolCalls: Boolean(modelProfile.capabilities?.toolcall),
+          warnings: Array.isArray(modelProfile.warnings) ? modelProfile.warnings : []
+        }
+      });
+    }
+
+    for (let step = 1; step <= maxSteps; step += 1) {
+      this.assertNotAborted();
+      this.maybeCompressContext(options, step);
+      this.emit({ type: 'step_start', step });
+      const out = await this.requestToolChatWithFallback({
+        runtime,
+        messages: this.messages,
+        tools: this.toolSpecs,
+        toolChoice: 'auto',
+        temperature: options.temperature,
+        maxTokens: options.maxTokens,
+        extraBody: options.extraBody,
+        profile: modelProfile,
+        strategy: this.activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
+        signal: options.signal,
+        fetchImpl: options.fetchImpl
+      }, step);
+      finishReason = out.finishReason;
+      this.activeReplayMode = this.activeReplayMode || out.replayMode || 'native';
+      this.emit({
+        type: 'model_step',
+        step,
+        output: {
+          tool_call_strategy: out.strategy || '',
+          replay_mode: out.replayMode || '',
+          profile: out.profile || null,
+          warnings: out.requestBodyWarnings || []
+        }
+      });
+
+      if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length && !out.toolCalls.length) {
+        await this.recover('invalid_tool', step);
+        this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
+        continue;
+      }
+
+      if (!out.toolCalls.length) {
+        finalText = String(out.content || '').trim();
+        if (isLongFormRefusalText(finalText)) {
+          return await this.runPlannedSynthesis({
+            runtime,
+            signal: options.signal,
+            fetchImpl: options.fetchImpl,
+            extraBody: options.extraBody,
+            temperature: options.temperature,
+            modelProfile
+          });
+        }
+        const failure = classifyAgenticResponseFailure({
+          finishReason,
+          content: finalText,
+          toolCalls: out.toolCalls
+        });
+        if (failure.recoverable && step < maxSteps) {
+          await this.recover(failure.reason, step);
+          this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
+          continue;
+        }
+        this.pushMessage({ role: 'assistant', content: finalText });
+        emitTextDeltas((event) => this.emit(event), step, finalText);
+        this.emit({ type: 'final_text', step, text: finalText, finishReason });
+        this.emit({ type: 'step_finish', step, finishReason: finishReason || 'stop' });
+        this.emit({ type: 'done', step });
+        this.emit({
+          type: 'private_runtime_done',
+          step,
+          output: { finishReason: finishReason || 'stop', toolCalls: usedToolCount }
+        });
+        this.completeSession('completed', finishReason || 'stop');
+        return {
+          finalText,
+          finishReason: finishReason || 'stop',
+          steps: step,
+          toolCalls: usedToolCount,
+          events: this.events,
+          messages: this.messages,
+          sessionId: this.sessionId,
+          persistedIncrementally: this.persistedIncrementally
+        };
+      }
+
+      this.pushMessage(out.replayMode === 'json_fallback'
+        ? { role: 'assistant', content: String(out.rawContent || out.content || '') }
+        : {
+            role: 'assistant',
+            content: String(out.content || ''),
+            tool_calls: out.toolCalls.map((call) => call.raw)
+          });
+      for (const call of out.toolCalls) {
+        this.emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: call.arguments });
+      }
+      usedToolCount += out.toolCalls.length;
+      await this.executeToolCalls(out.toolCalls, step, out.replayMode);
+      this.emit({ type: 'step_finish', step, finishReason: 'tool-calls' });
+    }
+
+    this.assertNotAborted();
+    this.pushMessage({ role: 'user', content: formatPrompt('agentic/step-limit.user.md') });
+    const out = await this.requestToolChatWithFallback({
+      runtime,
+      messages: this.messages,
+      tools: [],
+      toolChoice: 'none',
+      temperature: options.temperature,
+      maxTokens: options.maxTokens,
+      extraBody: options.extraBody,
+      profile: modelProfile,
+      strategy: this.activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
+      signal: options.signal,
+      fetchImpl: options.fetchImpl
+    }, maxSteps + 1);
+    finalText = String(out.content || '').trim();
+    finishReason = out.finishReason || 'stop';
+    this.pushMessage({ role: 'assistant', content: finalText });
+    emitTextDeltas((event) => this.emit(event), maxSteps + 1, finalText);
+    this.emit({ type: 'final_text', step: maxSteps + 1, text: finalText, finishReason });
+    this.emit({ type: 'done', step: maxSteps + 1 });
+    this.emit({
+      type: 'private_runtime_done',
+      step: maxSteps + 1,
+      output: { finishReason, toolCalls: usedToolCount }
+    });
+    this.completeSession('completed', finishReason || 'stop');
+    return {
+      finalText,
+      finishReason,
+      steps: maxSteps + 1,
+      toolCalls: usedToolCount,
+      events: this.events,
+      messages: this.messages,
+      sessionId: this.sessionId,
+      persistedIncrementally: this.persistedIncrementally
+    };
+  }
+}
+
+module.exports = {
+  PrivateAgentRuntime
+};

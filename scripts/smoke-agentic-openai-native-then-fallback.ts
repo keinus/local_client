@@ -6,6 +6,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
+const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -147,6 +148,9 @@ function startProvider({ upstream, dataRoot }) {
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-native-then-fallback-'));
+  const workspaceRoot = path.join(dataRoot, 'agentic-workspace');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
   initWiki(dataRoot);
   createWikiDoc(dataRoot, {
     layer: 'wiki',
@@ -175,7 +179,7 @@ async function main() {
         stream: false,
         metadata: {
           rag: { enabled: false },
-          agentic: { enabled: true, max_steps: 4 },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 4 },
           thread_id: 'agentic-native-then-fallback-smoke'
         }
       })

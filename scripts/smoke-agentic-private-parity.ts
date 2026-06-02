@@ -1,0 +1,159 @@
+/* eslint-disable no-console */
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { createAgenticToolRegistry, createToolRegistry } = require('../src/agentic/toolRegistry');
+const { buildAgenticSystemPrompt } = require('../src/agentic/promptBuilder');
+const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
+const { resolveToolsetNames, resolveAllowedToolNames } = require('../src/agentic/toolsets');
+const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { initWiki } = require('../src/wikiStore');
+
+function assert(condition, message) {
+  if (!condition) {
+    console.error(`SMOKE FAIL: ${message}`);
+    process.exit(1);
+  }
+}
+
+async function testRuntimeOwnsKernel() {
+  assert(typeof PrivateAgentRuntime === 'function', 'PrivateAgentRuntime export missing');
+  assert(PrivateAgentRuntime.runtimeName === 'AIAgent', 'PrivateAgentRuntime should expose AIAgent runtimeName');
+  assert(typeof PrivateAgentRuntime.prototype.buildInitialMessages === 'function', 'AIAgent prompt/session initializer missing');
+  assert(typeof PrivateAgentRuntime.prototype.executeToolCalls === 'function', 'AIAgent tool executor entry missing');
+}
+
+function testCanonicalToolsetsAndRegistry() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-private-parity-registry-'));
+  initWiki(dataRoot);
+  const registry = createAgenticToolRegistry({
+    dataRoot,
+    toolsets: ['private-cli']
+  });
+  const names = registry.names();
+  assert(names.includes('patch'), 'private file tool should be named patch');
+  assert(names.includes('todo'), 'todo agent-local tool should be registered');
+  assert(names.includes('memory'), 'memory tool should use private-agent canonical name');
+  assert(names.includes('delegate_task'), 'delegation tool should use delegate_task');
+  assert(names.includes('skills_list') && names.includes('skill_view'), 'skills tools should be registered');
+  assert(names.includes('execute_code'), 'code_execution tool should be registered');
+  assert(names.includes('cronjob'), 'cronjob tool should be registered');
+  assert(names.includes('kanban_show'), 'kanban tools should be registered');
+  assert(resolveToolsetNames(['private-cli']).includes('file'), 'private-cli should include file toolset');
+  const allowed = resolveAllowedToolNames(['private_agent'], names);
+  assert(allowed.includes('terminal') && allowed.includes('process'), 'private_agent alias should include terminal tools');
+  const specs = registry.toolSpecs({ toolsets: ['private_agent'] });
+  const readFile = specs.find((row) => row.function?.name === 'read_file')?.function;
+  assert(readFile?.parameters?.properties?.offset, 'read_file should support offset pagination');
+  assert(readFile?.parameters?.properties?.limit, 'read_file should support limit pagination');
+  const memory = specs.find((row) => row.function?.name === 'memory')?.function;
+  assert(memory?.parameters?.properties?.action?.enum?.includes('add'), 'memory should support add action');
+  assert(memory?.parameters?.properties?.action?.enum?.includes('replace'), 'memory should support replace action');
+  assert(memory?.parameters?.properties?.action?.enum?.includes('remove'), 'memory should support remove action');
+  const delegate = specs.find((row) => row.function?.name === 'delegate_task')?.function;
+  assert(delegate?.parameters?.properties?.goal, 'delegate_task should support goal input');
+  assert(delegate?.parameters?.properties?.tasks, 'delegate_task should support batch tasks');
+  assert(delegate?.parameters?.properties?.role, 'delegate_task should support role input');
+
+  const custom = createToolRegistry();
+  let checks = 0;
+  custom.register({
+    name: 'dynamic_tool',
+    toolset: 'dynamic',
+    schema: {
+      name: 'dynamic_tool',
+      description: 'base',
+      parameters: { type: 'object', properties: {}, additionalProperties: false }
+    },
+    handler: async () => ({ ok: true }),
+    checkFn: () => {
+      checks += 1;
+      return true;
+    },
+    dynamicSchemaOverrides: () => ({ description: 'dynamic description' })
+  });
+  const first = custom.getDefinitions(new Set(['dynamic_tool']));
+  const second = custom.getDefinitions(new Set(['dynamic_tool']));
+  assert(first[0]?.function?.description === 'dynamic description', 'dynamic schema override should apply');
+  assert(second.length === 1 && checks === 1, 'checkFn should be cached across definition reads');
+}
+
+function testPromptBuilderPrivateContext() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-private-parity-prompt-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(path.join(workspaceRoot, '.cursor', 'rules'), { recursive: true });
+  fs.writeFileSync(path.join(workspaceRoot, 'AGENTS.md'), 'Use repo agents instructions.\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, 'PRIVATE.md'), 'Private root instruction.\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, 'CLAUDE.md'), 'Claude instruction.\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, '.cursorrules'), 'Cursor root rules.\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, '.cursor', 'rules', 'local.mdc'), 'Cursor local rule.\n', 'utf8');
+  const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  const built = buildAgenticSystemPrompt({
+    dataRoot,
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    toolNames: ['memory', 'session_search', 'skills_list', 'kanban_show', 'terminal'],
+    sessionId: 'prompt-parity',
+    model: 'smoke-model'
+  });
+  assert(built.systemPrompt.includes('Private root instruction.'), 'PRIVATE.md should be loaded');
+  assert(built.systemPrompt.includes('Use repo agents instructions.'), 'AGENTS.md should be loaded');
+  assert(built.systemPrompt.includes('Claude instruction.'), 'CLAUDE.md should be loaded');
+  assert(built.systemPrompt.includes('Cursor root rules.'), '.cursorrules should be loaded');
+  assert(built.systemPrompt.includes('Cursor local rule.'), '.cursor/rules/*.mdc should be loaded');
+  assert(built.systemPrompt.includes('persistent memory'), 'memory guidance should be injected');
+  assert(built.systemPrompt.includes('session_search'), 'session search guidance should be injected');
+  assert(built.systemPrompt.includes('skill_view'), 'skills guidance should be injected');
+  assert(built.systemPrompt.includes('Kanban'), 'kanban guidance should be injected');
+}
+
+async function testToolExecutorParallelPolicy() {
+  const calls = [];
+  const registry = {
+    getEntry(name) {
+      return {
+        name,
+        readOnly: name === 'read_file',
+        interactive: false,
+        async execute(input) {
+          calls.push(`${name}:${input.path}`);
+          await new Promise((resolve) => setTimeout(resolve, input.delayMs || 0));
+          return { ok: true, name, path: input.path };
+        }
+      };
+    },
+    async execute(name, input) {
+      return await this.getEntry(name).execute(input);
+    }
+  };
+  const parallel = await executeToolCalls(registry, [
+    { id: 'a', name: 'read_file', arguments: { path: 'a.txt', delayMs: 30 } },
+    { id: 'b', name: 'read_file', arguments: { path: 'b.txt', delayMs: 1 } }
+  ], { timeoutMs: 5000 });
+  assert(parallel.results.map((row) => row.callId).join(',') === 'a,b', 'parallel results should preserve original order');
+  assert(parallel.parallel === true, 'independent read_file calls should run concurrently');
+
+  const sequential = await executeToolCalls(registry, [
+    { id: 'c', name: 'write_file', arguments: { path: 'same.txt' } },
+    { id: 'd', name: 'patch', arguments: { path: 'same.txt' } }
+  ], { timeoutMs: 5000 });
+  assert(sequential.parallel === false, 'conflicting file writes should not run concurrently');
+}
+
+async function main() {
+  await testRuntimeOwnsKernel();
+  testCanonicalToolsetsAndRegistry();
+  testPromptBuilderPrivateContext();
+  await testToolExecutorParallelPolicy();
+  console.log(JSON.stringify({ ok: true }));
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

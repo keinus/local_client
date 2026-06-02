@@ -186,6 +186,43 @@ Context compaction은 기본적으로 켜져 있으며 `contextCompactionEnabled
 npm run build:chat-viewer
 ```
 
+## Agentic workspace runtime
+
+Agentic 기능은 일반 Chat 화면의 토글이 아니라 별도 `Agentic` 화면에서 실행합니다. 기존 `Workspace` 표시는 사용자 화면에서 `Chat`으로 바뀌며, Chat은 Wiki RAG 기반 대화와 history를 담당합니다.
+
+Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer와 provider 요청은 절대 경로 대신 `workspace_id`를 사용합니다. Provider는 `metadata.agentic.enabled: true` 요청에서 `metadata.agentic.workspace_id`가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`로 거부합니다.
+
+Agentic 상태는 workspace 폴더가 아니라 앱 data 아래 중앙 home에 저장됩니다.
+
+```text
+data/
+  agentic/
+    state.sqlite
+    workspaces.json
+    approvals.json
+    memories/
+      USER.md
+      MEMORY.md
+      workspaces/<workspace-id>/MEMORY.md
+    processes/
+    traces/
+    cache/
+```
+
+Workspace 폴더에는 portable identity와 policy만 둡니다.
+
+```text
+<workspace>/
+  .agentic/
+    workspace.json
+    policy.json
+    .gitignore
+```
+
+기본 policy는 `readRoots: ['.']`, `writeMode: 'ask'`, `executeMode: 'ask'`이며 `.env`, `.git`, `node_modules`, `dist`, `build` 같은 경로와 workspace 밖 symlink escape를 차단합니다. File write, patch, terminal/process 실행은 기본적으로 approval 요청으로 남고, policy가 `allow`일 때만 즉시 실행됩니다.
+
+현재 Agentic runtime은 Private Agent 방식에 맞춰 workspace context, prompt snapshot, memory, session_search, file tools, terminal/process tools, approval store, 중앙 session DB를 사용합니다.
+
 ## Provider API
 
 기본 Provider 주소:

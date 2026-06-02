@@ -6,6 +6,7 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
+const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 
 function readJson(req) {
   return new Promise((resolve, reject) => {
@@ -108,6 +109,9 @@ function startProvider({ upstream, dataRoot }) {
 
 async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-cancel-'));
+  const workspaceRoot = path.join(dataRoot, 'agentic-workspace');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
   initWiki(dataRoot);
   const upstream = await startSlowUpstream();
   const { provider, providerKey } = startProvider({ upstream, dataRoot });
@@ -128,7 +132,7 @@ async function main() {
         stream: false,
         metadata: {
           rag: { enabled: false },
-          agentic: { enabled: true, max_steps: 5 },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 5 },
           thread_id: 'agentic-cancel-smoke'
         }
       }),
