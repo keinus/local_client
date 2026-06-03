@@ -114,6 +114,11 @@ function testPromptBuilderPrivateContext() {
   assert(built.systemPrompt.includes('persistent memory'), 'memory guidance should be injected');
   assert(built.systemPrompt.includes('session_search'), 'session search guidance should be injected');
   assert(built.systemPrompt.includes('skill_view'), 'skills guidance should be injected');
+  assert(built.systemPrompt.includes('## Skills (mandatory)'), 'skills index should be injected into system prompt');
+  assert(built.systemPrompt.includes('systematic-debugging'), 'available skills should be listed in system prompt');
+  assert(built.systemPrompt.includes('## Private Agent Tool Loop'), 'private-agent loop guidance should be injected');
+  assert(built.systemPrompt.includes('ALWAYS use tools for file contents'), 'mandatory file tool-use guidance should be injected');
+  assert(built.systemPrompt.includes('todo'), 'todo-first workflow guidance should be injected');
   assert(built.systemPrompt.includes('Kanban'), 'kanban guidance should be injected');
 }
 

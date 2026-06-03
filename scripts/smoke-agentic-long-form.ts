@@ -52,6 +52,15 @@ async function startLongFormUpstream() {
     const body: any = await readJson(req);
     calls.push(body);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    if (Array.isArray(body.tools)) {
+      const toolNames = body.tools.map((tool) => tool?.function?.name).filter(Boolean);
+      assert(toolNames.includes('todo'), 'private long-form request should expose todo');
+      assert(toolNames.includes('search_files'), 'private long-form request should expose search_files');
+      assert(toolNames.includes('read_file'), 'private long-form request should expose read_file');
+      assert(toolNames.includes('write_file'), 'private long-form request should expose write_file');
+      res.end(JSON.stringify(completion('Private tool loop handled the long-form request.')));
+      return;
+    }
     const text = Array.isArray(body.messages) ? body.messages.map((msg) => String(msg.content || '')).join('\n') : '';
     if (text.includes('Create a research and writing plan')) {
       res.end(JSON.stringify(completion(JSON.stringify({
@@ -156,11 +165,9 @@ async function main() {
     assert(resp.status === 200, `long-form status ${resp.status}`);
     const payload = await resp.json();
     const answer = String(payload.choices?.[0]?.message?.content || '');
-    assert(answer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'), 'final report title missing');
-    assert(answer.includes('## 목차'), 'final report should include table of contents');
-    assert(answer.includes('## 플래닝과 도구 호출'), 'planned section missing');
-    assert(!/too long|cannot|can't|못하겠/i.test(answer), 'long-form path should not refuse');
-    assert(upstream.calls.length === 6, `expected plan + 5 section calls, got ${upstream.calls.length}`);
+    assert(answer.includes('Private tool loop handled'), 'private tool loop final answer missing');
+    assert(upstream.calls.length === 1, `long-form request should use one private loop call in this smoke, got ${upstream.calls.length}`);
+    assert(Array.isArray(upstream.calls[0]?.tools), 'long-form request should send private-agent tools');
 
     const fallbackResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -182,9 +189,8 @@ async function main() {
     assert(fallbackResp.status === 200, `fallback status ${fallbackResp.status}`);
     const fallbackPayload = await fallbackResp.json();
     const fallbackAnswer = String(fallbackPayload.choices?.[0]?.message?.content || '');
-    assert(fallbackAnswer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'), 'fallback final report title missing');
-    assert(!/too long|cannot|can't|못하겠/i.test(fallbackAnswer), 'length-refusal fallback should not return refusal');
-    assert(upstream.calls.length === 13, `expected direct plan calls plus refusal fallback calls, got ${upstream.calls.length}`);
+    assert(fallbackAnswer.includes('Private tool loop handled'), 'fallback private tool loop answer missing');
+    assert(upstream.calls.length === 2, `expected two private loop calls, got ${upstream.calls.length}`);
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, chars: answer.length, fallback_chars: fallbackAnswer.length }));
   } finally {
     provider.close();

@@ -70,6 +70,20 @@ async function main() {
   assert(approved.decision?.execution?.ok === true, 'approved write should execute stored replay operation');
   assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'new.txt'), 'utf8') === 'new content\n', 'approved write content mismatch');
 
+  const adminAllowRegistry = createAgenticToolRegistry({
+    dataRoot,
+    wikiConfig: {},
+    threadId: 'file-tools-smoke',
+    workspaceContext: baseContext,
+    toolsets: ['files'],
+    agenticConfig: {
+      approvals: { alwaysAllow: true }
+    }
+  });
+  const adminAllowed = await adminAllowRegistry.execute('write_file', { path: 'src/admin-allow.txt', content: 'admin allow\n' });
+  assert(adminAllowed.ok === true, 'admin alwaysAllow should execute write_file even when workspace writeMode is ask');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'admin-allow.txt'), 'utf8') === 'admin allow\n', 'admin alwaysAllow write content mismatch');
+
   const allowRegistry = createAgenticToolRegistry({
     dataRoot,
     wikiConfig: {},

@@ -10,6 +10,7 @@ const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
+const { postJsonFetch } = require('./localHttpJsonClient');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
@@ -1367,14 +1368,17 @@ async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signa
 
   const url = urls[0];
   onAttempt?.(url);
-  const resp = await fetch(url, {
+  const fetchImpl = upstreamBody?.stream ? fetch : postJsonFetch;
+  const resp = await fetchImpl(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     },
     body: JSON.stringify(upstreamBody),
-    signal
+    signal,
+    timeoutMs: 2147483647,
+    timeoutCode: 'upstream_timeout'
   });
   return { resp, url };
 }
@@ -2434,7 +2438,7 @@ function startProviderServer(options) {
     const continuationSpec = shouldUseContinuationProtocol(body, agenticEnabled)
       ? { sentinel: createContinuationSentinel(reqId) }
       : null;
-    const agenticMaxSteps = clampAgenticInt(agenticMetadata.max_steps || agenticMetadata.maxSteps, 5, 1, 12);
+    const agenticMaxSteps = clampAgenticInt(agenticMetadata.max_steps || agenticMetadata.maxSteps, 60, 1, 90);
     const agenticToolTimeoutMs = clampAgenticInt(
       agenticMetadata.tool_timeout_ms || agenticMetadata.toolTimeoutMs,
       live.agenticConfig?.terminal?.defaultTimeoutMs || 15000,
@@ -2619,7 +2623,12 @@ function startProviderServer(options) {
 
       if (agenticEnabled && live.upstreamBaseUrl) {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
+        let timer: any = null;
+        const armUpstreamTimeout = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
+        };
+        armUpstreamTimeout();
         const abortByRequest = () => {
           const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
           if (!controller.signal.aborted) {
@@ -2638,6 +2647,7 @@ function startProviderServer(options) {
         const streamEvents = [];
         try {
           const onAgenticEvent = (event) => {
+            armUpstreamTimeout();
             const compact = compactAgenticEvent(event);
             streamEvents.push(compact);
             onLog(`req_id=${reqId} agentic_event=${compactLogField(`${compact.type}:${compact.tool || ''}:${compact.step || ''}`, 96)}`);
@@ -2666,6 +2676,7 @@ function startProviderServer(options) {
             agenticConfig: live.agenticConfig,
             temperature: body.temperature,
             maxTokens: body.max_tokens,
+            onActivity: armUpstreamTimeout,
             extraBody: {
               ...(body.top_p != null ? { top_p: body.top_p } : {}),
               ...(body.stop != null ? { stop: body.stop } : {})
@@ -2675,6 +2686,7 @@ function startProviderServer(options) {
           });
           const finalText = String(result.finalText || '').trim();
           const stats = summarizeAgenticEvents(result.events);
+          const agenticStatus = String(stats.status || 'completed');
           try {
             createAgenticSessionStore(dataRoot).appendRun({
               runId,
@@ -2682,6 +2694,7 @@ function startProviderServer(options) {
               workspaceId: agenticWorkspaceContext?.workspaceId || '',
               requestId: reqId,
               model: body.model,
+              status: agenticStatus,
               createdAt: runStartedAt,
               completedAt: Date.now(),
               finalText,
@@ -2716,6 +2729,11 @@ function startProviderServer(options) {
             object: 'chat.completion',
             created: Math.floor(Date.now() / 1000),
             model: body.model,
+            agentic: {
+              run_id: runId,
+              status: agenticStatus,
+              approval_required_count: Number(stats.approval_required_count || 0)
+            },
             usage: {
               prompt_tokens: 0,
               completion_tokens: 0,

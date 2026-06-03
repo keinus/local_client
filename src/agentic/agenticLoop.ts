@@ -164,7 +164,8 @@ async function runPlannedSynthesis(options: any = {}) {
     fetchImpl: options.fetchImpl,
     extraBody: options.extraBody,
     temperature: options.temperature,
-    modelProfile: options.modelProfile
+    modelProfile: options.modelProfile,
+    onActivity: options.onActivity
   });
   const finalText = String(planned.finalText || '').trim();
   const step = Math.max(1, planned.sections.length);
@@ -197,7 +198,7 @@ async function runAgenticLoop(options: any = {}) {
   if (!runtime.baseUrl || !runtime.model) throw new Error('agentic_runtime_required');
 
   const signal = options.signal;
-  const maxSteps = clampInt(options.maxSteps, 5, 1, 12);
+  const maxSteps = clampInt(options.maxSteps, 60, 1, 90);
   const registry = createAgenticToolRegistry({
     dataRoot: options.dataRoot,
     wikiConfig: options.wikiConfig,
@@ -286,7 +287,8 @@ async function runAgenticLoop(options: any = {}) {
       extraBody: options.extraBody,
       temperature: options.temperature,
       modelProfile,
-      events
+      events,
+      onActivity: options.onActivity
     });
   }
 
@@ -335,7 +337,8 @@ async function runAgenticLoop(options: any = {}) {
           extraBody: options.extraBody,
           temperature: options.temperature,
           modelProfile,
-          events
+          events,
+          onActivity: options.onActivity
         });
       }
       messages.push({
@@ -421,7 +424,8 @@ async function runAgenticLoop(options: any = {}) {
       fetchImpl: options.fetchImpl,
       extraBody: options.extraBody,
       temperature: options.temperature,
-      events
+      events,
+      onActivity: options.onActivity
     });
   }
   finishReason = out.finishReason || 'stop';
@@ -448,9 +452,15 @@ function createAgenticRunId() {
 
 function summarizeAgenticEvents(events) {
   const rows = Array.isArray(events) ? events : [];
+  const approvalRequired = rows.filter((event) => {
+    const output = event && typeof event.output === 'object' ? event.output : {};
+    return event.type === 'tool_result' && output.approval_required === true;
+  });
   return {
     step_count: rows.filter((event) => event.type === 'step_start').length,
     tool_call_count: rows.filter((event) => event.type === 'tool_start').length,
+    approval_required_count: approvalRequired.length,
+    status: approvalRequired.length ? 'waiting_approval' : 'completed',
     plan_section_count: rows.filter((event) => event.type === 'section_start').length,
     tools: [...new Set(rows.filter((event) => event.type === 'tool_start').map((event) => String(event.tool || '')).filter(Boolean))]
   };

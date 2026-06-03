@@ -37,9 +37,34 @@ function readJson(req) {
 
 async function startUpstream() {
   const calls = [];
+  const contextFailures = {
+    manual: 0,
+    auto: 0
+  };
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
+    const requestChars = (Array.isArray(body.messages) ? body.messages : [])
+      .reduce((sum, message) => sum + String(message?.content || '').length, 0);
+    const isManualCompressionProbe = (Array.isArray(body.messages) ? body.messages : [])
+      .some((message) => String(message?.content || '').includes('compress me'));
+    const isAutoCompressionProbe = (Array.isArray(body.messages) ? body.messages : [])
+      .some((message) => String(message?.content || '').includes('auto compress me'));
+    const probe = isAutoCompressionProbe ? 'auto' : isManualCompressionProbe ? 'manual' : '';
+    if (probe && requestChars > (probe === 'auto' ? 30000 : 4000) && contextFailures[probe] < 1) {
+      contextFailures[probe] += 1;
+      res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        error: {
+          code: 400,
+          message: 'request (20000 tokens) exceeds the available context size (8192 tokens), try increasing it',
+          type: 'exceed_context_size_error',
+          n_prompt_tokens: 20000,
+          n_ctx: 8192
+        }
+      }));
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       id: `chatcmpl-agentic-compression-${Date.now()}`,
@@ -142,6 +167,45 @@ async function main() {
     } finally {
       db.close();
     }
+
+    const autoEvents = [];
+    const beforeAutoCallCount = upstream.calls.length;
+    const autoRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      modelProfile: {
+        id: 'smoke-model',
+        limit: {
+          context: 8192,
+          output: 2048
+        }
+      },
+      sessionId: 'runtime-auto-compression-session',
+      threadId: 'runtime-auto-compression-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: `auto compress me ${'z'.repeat(50000)}` }],
+      maxSteps: 1,
+      toolsets: ['conversation'],
+      onEvent: (event) => autoEvents.push(event)
+    });
+    await autoRuntime.runConversation();
+    assert(autoEvents.some((event) => event.type === 'context_compression'), 'runtime should compress after context error');
+    const autoCalls = upstream.calls.slice(beforeAutoCallCount);
+    assert(autoCalls.length >= 2, `context-error retry should call upstream at least twice, got ${autoCalls.length}`);
+    const firstAutoRequestChars = (Array.isArray(autoCalls[0]?.messages) ? autoCalls[0].messages : [])
+      .reduce((sum, message) => sum + String(message?.content || '').length, 0);
+    const retryAutoRequestChars = (Array.isArray(autoCalls[autoCalls.length - 1]?.messages) ? autoCalls[autoCalls.length - 1].messages : [])
+      .reduce((sum, message) => sum + String(message?.content || '').length, 0);
+    assert(firstAutoRequestChars > 30000, `first request should try full context before compression, got ${firstAutoRequestChars}`);
+    assert(retryAutoRequestChars < 30000, `compressed retry should fit 8k context chars, got ${retryAutoRequestChars}`);
   } finally {
     upstream.server.close();
     await once(upstream.server, 'close');

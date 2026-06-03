@@ -54,6 +54,8 @@ const workspacePromptResources = {
 let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
 
 const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
+const LAST_AGENTIC_WORKSPACE_STORAGE_KEY = 'local-rag:last-agentic-workspace-id';
+const LAST_AGENTIC_THREAD_STORAGE_KEY = 'local-rag:last-agentic-thread-id';
 const BYTES_PER_MB = 1024 * 1024;
 const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
 const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
@@ -139,12 +141,16 @@ const state = {
   agenticWorkspaceRootLabel: '',
   agenticWorkspaceDisplayName: '',
   agenticWorkspacePolicy: null,
+  agenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId(),
   agenticTaskDraft: '',
   agenticRuns: [],
   agenticRunEvents: [],
   agenticApprovals: [],
+  agenticApprovalBusyIds: [],
   agenticRunning: false,
   agenticRunId: '',
+  agenticSelectedRunId: '',
+  agenticStreamRequestId: '',
   uiBusyCount: 0,
   chatDraft: '',
   chatAttachments: [],
@@ -197,6 +203,10 @@ function createNewThreadId() {
   return `thread-${Date.now()}`;
 }
 
+function createNewAgenticThreadId() {
+  return `agentic-${Date.now()}`;
+}
+
 function saveStoredActiveThreadId(threadId) {
   try {
     if (!window.localStorage) return;
@@ -208,6 +218,52 @@ function saveStoredActiveThreadId(threadId) {
     window.localStorage.removeItem(LAST_ACTIVE_THREAD_STORAGE_KEY);
   } catch {
     // Best-effort UI preference only.
+  }
+}
+
+function saveStoredAgenticThreadId(threadId) {
+  try {
+    if (!window.localStorage) return;
+    const value = String(threadId || '').trim();
+    if (value) {
+      window.localStorage.setItem(LAST_AGENTIC_THREAD_STORAGE_KEY, value);
+      return;
+    }
+    window.localStorage.removeItem(LAST_AGENTIC_THREAD_STORAGE_KEY);
+  } catch {
+    // Best-effort UI preference only.
+  }
+}
+
+function saveStoredAgenticWorkspaceId(workspaceId) {
+  try {
+    if (!window.localStorage) return;
+    const value = String(workspaceId || '').trim();
+    if (value) {
+      window.localStorage.setItem(LAST_AGENTIC_WORKSPACE_STORAGE_KEY, value);
+      return;
+    }
+    window.localStorage.removeItem(LAST_AGENTIC_WORKSPACE_STORAGE_KEY);
+  } catch {
+    // Best-effort UI preference only.
+  }
+}
+
+function loadStoredAgenticThreadId() {
+  try {
+    if (!window.localStorage) return '';
+    return String(window.localStorage.getItem(LAST_AGENTIC_THREAD_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+function loadStoredAgenticWorkspaceId() {
+  try {
+    if (!window.localStorage) return '';
+    return String(window.localStorage.getItem(LAST_AGENTIC_WORKSPACE_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
   }
 }
 
@@ -1716,6 +1772,17 @@ function readAdminApiPath(id, key) {
   return (el ? el.value.trim() : '') || adminApiPathDefaults()[key] || '';
 }
 
+function buildAdminApiPathsFromForm() {
+  return {
+    providerModelsPath: readAdminApiPath('adminProviderModelsPath', 'providerModelsPath'),
+    providerChatCompletionsPath: readAdminApiPath('adminProviderChatCompletionsPath', 'providerChatCompletionsPath'),
+    providerWikiDocsPath: readAdminApiPath('adminProviderWikiDocsPath', 'providerWikiDocsPath'),
+    providerWikiQueryPath: readAdminApiPath('adminProviderWikiQueryPath', 'providerWikiQueryPath'),
+    upstreamModelCatalogPath: readAdminApiPath('adminUpstreamModelCatalogPath', 'upstreamModelCatalogPath'),
+    upstreamChatCompletionsPath: readAdminApiPath('adminUpstreamChatCompletionsPath', 'upstreamChatCompletionsPath')
+  };
+}
+
 function currentProfileId() {
   return String(state.configSnapshot?.saved?.upstream?.profileId || state.configSnapshot?.applied?.upstream?.profileId || 'default');
 }
@@ -3150,18 +3217,6 @@ function adminEndpointSettingsHtml() {
               <span>Upstream chat</span>
               <input id="adminUpstreamChatCompletionsPath" placeholder="/v1/chat/completions" />
             </label>
-            <label class="field">
-              <span>Open WebUI models</span>
-              <input id="adminUpstreamOpenWebUiModelCatalogPath" placeholder="/api/v1/models" />
-            </label>
-            <label class="field">
-              <span>Open WebUI chat</span>
-              <input id="adminUpstreamOpenWebUiChatCompletionsPath" placeholder="/api/chat/completions" />
-            </label>
-            <label class="field">
-              <span>Open WebUI v1 chat</span>
-              <input id="adminUpstreamOpenWebUiV1ChatCompletionsPath" placeholder="/api/v1/chat/completions" />
-            </label>
           </div>
         </section>
   `;
@@ -3545,6 +3600,10 @@ function adminAgenticToolsHtml() {
             <span>Approval timeout(ms)</span>
             <input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 60000)}" />
           </label>
+          <label class="field checkbox-field">
+            <span>Always allow approvals</span>
+            <input id="adminAgenticAlwaysAllow" type="checkbox" ${cfg.approvals?.alwaysAllow === true ? 'checked' : ''} />
+          </label>
           <label class="field">
             <span>Terminal backend</span>
             <select id="adminAgenticTerminalBackend">
@@ -3673,130 +3732,425 @@ function adminAdvancedSettingsHtml() {
   `;
 }
 
+function agenticStatusTone(status) {
+  const value = String(status || '').toLowerCase();
+  if (value === 'completed' || value === 'succeeded' || value === 'success') return 'good';
+  if (value === 'running' || value === 'queued' || value === 'pending') return 'info';
+  if (value === 'waiting_approval') return 'warning';
+  if (value === 'failed' || value === 'error') return 'danger';
+  if (value === 'canceled' || value === 'cancelled') return 'warning';
+  return 'subtle';
+}
+
+function agenticRunTitle(run) {
+  if (!run || typeof run !== 'object') return 'Untitled run';
+  const prompt = String(run.prompt || run.task || '').trim();
+  if (prompt) return clipConversationText(prompt.replace(/\s+/g, ' '), 86);
+  const answer = String(run.finalText || run.summary || '').trim();
+  if (answer) return clipConversationText(answer.replace(/\s+/g, ' '), 86);
+  return run.runId ? `Run ${String(run.runId).slice(0, 8)}` : 'Untitled run';
+}
+
+function agenticRunTimeLabel(value) {
+  if (!value) return '';
+  const date = typeof value === 'number' ? new Date(value) : new Date(String(value));
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+}
+
+function selectedAgenticRun() {
+  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  if (!runs.length) return null;
+  const selectedId = String(state.agenticSelectedRunId || state.agenticRunId || '');
+  return runs.find((run) => String(run?.runId || '') === selectedId) || runs[0] || null;
+}
+
+function updateAgenticRun(runId, patch) {
+  const id = String(runId || '').trim();
+  if (!id) return;
+  state.agenticRuns = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).map((run) => (
+    String(run?.runId || '') === id ? { ...run, ...(patch || {}) } : run
+  ));
+}
+
+function appendAgenticRunOutput(runId, text) {
+  const id = String(runId || '').trim();
+  const chunk = String(text || '');
+  if (!id || !chunk) return;
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => String(row?.runId || '') === id);
+  const previous = String(run?.liveOutput || '');
+  updateAgenticRun(id, {
+    liveOutput: `${previous}${chunk}`.slice(-120000),
+    updatedAt: new Date().toISOString()
+  });
+}
+
+function agenticEventLabel(event) {
+  const type = String(event?.type || event?.event || 'event');
+  return type.replace(/_/g, ' ');
+}
+
+function agenticEventSummary(event) {
+  if (!event || typeof event !== 'object') return '';
+  const raw = event.message || event.tool || event.step || event.name || event.status || '';
+  return clipConversationText(String(raw || '').replace(/\s+/g, ' ').trim(), 220);
+}
+
+function agenticEventRequiresApproval(event) {
+  const output = event && typeof event.output === 'object' ? event.output : {};
+  return String(event?.type || '') === 'tool_result' && output.approval_required === true;
+}
+
+function currentAgenticRunIdForApproval() {
+  const selected = selectedAgenticRun();
+  return String(selected?.runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
+}
+
+function renderAgenticRunList() {
+  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  if (!runs.length) {
+    return '<p class="empty-note">No agentic runs yet.</p>';
+  }
+  const selected = selectedAgenticRun();
+  return `
+    <div class="agentic-run-list">
+      ${runs.map((run) => {
+        const runId = String(run?.runId || '');
+        const status = String(run?.status || 'completed');
+        const active = selected && String(selected.runId || '') === runId;
+        const time = agenticRunTimeLabel(run?.completedAt || run?.startedAt || run?.createdAt);
+        return `
+          <button type="button" class="agentic-run-item ${active ? 'active' : ''}" data-agentic-run-id="${escAttr(runId)}">
+            <span class="agentic-run-item-main">
+              <strong>${esc(agenticRunTitle(run))}</strong>
+              <span>${esc(runId || 'pending')}</span>
+            </span>
+            <span class="agentic-run-item-meta">
+              <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
+              ${time ? `<span>${esc(time)}</span>` : ''}
+            </span>
+          </button>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderAgenticApprovalList(approvals) {
+  if (!approvals.length) {
+    return '<p class="empty-note">No approvals waiting.</p>';
+  }
+  return approvals.map((approval) => {
+    const id = String(approval?.id || '');
+    const busy = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).includes(id);
+    return `
+      <article class="agentic-event agentic-approval-item">
+        <strong>${esc(approval?.operation || approval?.kind || 'approval')}</strong>
+        <span>${esc(approval?.summary || approval?.path || id)}</span>
+        <small>${busy ? 'deciding approval...' : 'approval_required · Approve to continue the pending Agentic job.'}</small>
+        <div class="agentic-approval-actions">
+          <button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-decision="approve" ${busy ? 'disabled' : ''}>Approve</button>
+          <button type="button" class="secondary danger" data-agentic-approval="${escAttr(id)}" data-agentic-decision="reject" ${busy ? 'disabled' : ''}>Reject</button>
+        </div>
+      </article>
+    `;
+  }).join('');
+}
+
+function renderAgenticOutputApprovalPanel(run, approvals) {
+  const status = String(run?.status || '').trim().toLowerCase();
+  const rows = Array.isArray(approvals) ? approvals : [];
+  if (status !== 'waiting_approval' && !rows.length) return '';
+  return `
+    <div class="agentic-output-approval-panel" data-agentic-output-approval-panel>
+      <div class="agentic-section-head">
+        <div>
+          <p class="eyebrow">APPROVAL</p>
+          <h3>Pending approval</h3>
+        </div>
+        <span class="pill warning">${rows.length ? esc(rows.length) : 'Waiting'}</span>
+      </div>
+      <div class="agentic-output-approval-list">
+        ${rows.length
+          ? renderAgenticApprovalList(rows)
+          : '<p class="empty-note">Approval details are loading. The pending request will appear here when it is available.</p>'}
+      </div>
+    </div>
+  `;
+}
+
+function renderAgenticWorkspaceScopeSummary() {
+  const policy = state.agenticWorkspacePolicy && typeof state.agenticWorkspacePolicy === 'object' ? state.agenticWorkspacePolicy : {};
+  const readRoots = Array.isArray(policy.readRoots) && policy.readRoots.length ? policy.readRoots.join(', ') : '.';
+  const writeMode = String(policy.writeMode || 'ask');
+  const executeMode = String(policy.executeMode || 'ask');
+  return `
+    <div class="agentic-workspace-meta" data-agentic-workspace-scope>
+      <span title="${escAttr(readRoots)}">read roots: ${esc(readRoots)}</span>
+      <span>write: ${esc(writeMode)}</span>
+      <span>execute: ${esc(executeMode)}</span>
+    </div>
+  `;
+}
+
+function agenticRunAnswerText(run) {
+  if (!run) return '';
+  const status = String(run.status || 'completed');
+  const answer = String(run.finalText || run.answer || run.result || '').trim();
+  const liveOutput = String(run.liveOutput || '').trim();
+  const error = String(run.error || '').trim();
+  if (status === 'waiting_approval') {
+    return liveOutput || answer || 'Approval required. Review the pending approval in the sidebar to continue this Agentic job.';
+  }
+  return answer || liveOutput || error || (status === 'running' ? 'Agent is running. Intermediate output will appear here.' : 'No LLM answer was returned for this run.');
+}
+
+function isAgenticRunLive(run) {
+  return String(run?.status || '').trim().toLowerCase() === 'running';
+}
+
+function agenticConversationMessages(run) {
+  if (!run) return [];
+  const runId = String(run.runId || 'pending');
+  const status = String(run.status || 'completed');
+  const prompt = String(run.prompt || run.task || '').trim();
+  const content = agenticRunAnswerText(run);
+  const messages = [];
+  if (prompt) {
+    messages.push({
+      id: `${runId}-prompt`,
+      role: 'user',
+      content: prompt,
+      created_at: run.startedAt || run.createdAt
+    });
+  }
+  messages.push({
+    id: `${runId}-answer`,
+    role: 'assistant',
+    content,
+    created_at: run.completedAt || run.updatedAt || run.startedAt || run.createdAt,
+    streaming: status === 'running'
+  });
+  return messages;
+}
+
+function renderAgenticLiveMessages(box, run) {
+  const runId = String(run?.runId || 'pending');
+  const prompt = String(run?.prompt || run?.task || '').trim();
+  const content = String(run?.liveOutput || '');
+  const time = run?.startedAt || run?.createdAt;
+  box.innerHTML = `
+    ${prompt ? `
+      <article class="message user">
+        <span class="message-meta"><span class="message-role">You</span><span>${esc(formatTime(time))}</span></span>
+        <div class="message-body">${esc(prompt)}</div>
+      </article>
+    ` : ''}
+    <article class="message assistant" data-agentic-live-run-id="${escAttr(runId)}">
+      <span class="message-meta">
+        <span class="message-role">Assistant</span>
+        <span>${esc(formatTime(run?.updatedAt || time))}</span>
+        <span class="message-streaming">streaming</span>
+      </span>
+      <div class="message-body">
+        ${content.length ? '' : '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>Waiting for output...</p>'}
+        <div class="agentic-live-output markdown-viewer" data-agentic-live-output>${esc(content)}</div>
+      </div>
+    </article>
+  `;
+}
+
+function unmountAgenticMessages() {
+  const box = document.getElementById('agenticMessages');
+  if (!box || typeof window.ChatMarkdownViewer?.unmountConversation !== 'function') return;
+  window.ChatMarkdownViewer.unmountConversation(box);
+}
+
+function renderAgenticMessages() {
+  const box = document.getElementById('agenticMessages');
+  if (!box) return;
+  const run = selectedAgenticRun();
+  const messages = agenticConversationMessages(run);
+  if (isAgenticRunLive(run)) {
+    if (typeof window.ChatMarkdownViewer?.unmountConversation === 'function') {
+      window.ChatMarkdownViewer.unmountConversation(box);
+    }
+    renderAgenticLiveMessages(box, run);
+  } else if (window.ChatMarkdownViewer?.renderConversation) {
+    window.ChatMarkdownViewer.renderConversation(box, {
+      messages,
+      emptyText: 'Select a workspace, enter a task, and run the agent.'
+    });
+  } else {
+    box.innerHTML = messages.length
+      ? messages.map((message) => {
+          const role = message.role === 'user' ? 'user' : 'assistant';
+          const roleName = role === 'user' ? 'You' : 'Assistant';
+          const streaming = message.streaming ? '<span class="message-streaming">streaming</span>' : '';
+          return `
+            <article class="message ${role}">
+              <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(message.created_at))}</span>${streaming}</span>
+              <div class="message-body">${esc(message.content || '')}</div>
+            </article>
+          `;
+        }).join('')
+      : '<p class="empty-note">Select a workspace, enter a task, and run the agent.</p>';
+  }
+  const scrollEl = box.closest('.chat-scroll-wrap') || box;
+  afterConversationRender(() => scrollScrollableToBottom(scrollEl), messages.some((message) => message.streaming) ? 8 : 2);
+}
+
+function appendAgenticLiveOutput(runId, text) {
+  const id = String(runId || '').trim();
+  const chunk = String(text || '');
+  if (!id || !chunk) return false;
+  const run = selectedAgenticRun();
+  if (!run || String(run.runId || '') !== id) return false;
+  const box = document.getElementById('agenticMessages');
+  if (!box) return false;
+  let output = box.querySelector('[data-agentic-live-output]');
+  let renderedFromState = false;
+  if (!output) {
+    renderAgenticMessages();
+    output = box.querySelector('[data-agentic-live-output]');
+    renderedFromState = true;
+  }
+  if (!output) return false;
+  const placeholder = box.querySelector('[data-agentic-live-placeholder]');
+  if (placeholder) placeholder.remove();
+  if (!renderedFromState) {
+    output.textContent = `${output.textContent || ''}${chunk}`;
+  }
+  const scrollEl = box.closest('.chat-scroll-wrap') || box;
+  scrollScrollableToBottom(scrollEl);
+  afterConversationRender(() => scrollScrollableToBottom(scrollEl), 2);
+  return true;
+}
+
+function renderAgenticAnswerViewer() {
+  const run = selectedAgenticRun();
+  if (!run) {
+    return `
+      <section class="agentic-answer-viewer">
+        <div class="agentic-section-head">
+          <div>
+            <p class="eyebrow">ANSWER</p>
+            <h3>LLM output</h3>
+          </div>
+        </div>
+        <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
+          <div id="agenticMessages" class="messages chat-messages agentic-messages"></div>
+        </div>
+      </section>
+    `;
+  }
+
+  const status = String(run.status || 'completed');
+  const finishedAt = agenticRunTimeLabel(run.completedAt || run.updatedAt || run.startedAt);
+
+  return `
+    <section class="agentic-answer-viewer">
+      <div class="agentic-section-head">
+        <div>
+          <p class="eyebrow">ANSWER</p>
+          <h3>LLM output</h3>
+        </div>
+        <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
+      </div>
+      <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
+        <div id="agenticMessages" class="messages chat-messages agentic-messages"></div>
+      </div>
+      ${renderAgenticOutputApprovalPanel(run, state.agenticApprovals)}
+      <div class="agentic-answer-meta">
+        <span>${esc(run.runId || 'pending')}</span>
+        ${finishedAt ? `<span>${esc(finishedAt)}</span>` : ''}
+      </div>
+    </section>
+  `;
+}
+
 function renderAgenticView() {
   const host = document.getElementById('view-agentic');
   if (!host) return;
   const hasWorkspace = Boolean(state.agenticWorkspaceId);
-  const workspaceTitle = state.agenticWorkspaceDisplayName || 'workspace 미선택';
-  const workspaceRoot = state.agenticWorkspaceRootLabel || 'Agentic 실행 전에 프로젝트 폴더를 선택하세요.';
-  const runButtonLabel = state.agenticRunning ? '실행 중' : 'Run';
-  const events = Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : [];
+  const workspaceTitle = state.agenticWorkspaceDisplayName || 'No workspace selected';
+  const workspaceRoot = state.agenticWorkspaceRootLabel || 'Pick a project folder before running the private agent.';
+  const runButtonLabel = state.agenticRunning ? 'Running' : 'Run';
   const approvals = Array.isArray(state.agenticApprovals) ? state.agenticApprovals : [];
-  const policy = state.agenticWorkspacePolicy && typeof state.agenticWorkspacePolicy === 'object' ? state.agenticWorkspacePolicy : {};
-  const readRoots = Array.isArray(policy.readRoots) ? policy.readRoots.join(', ') : '.';
-  const denyPatterns = Array.isArray(policy.denyPatterns) ? policy.denyPatterns.join(', ') : '.env, .git, node_modules, dist, build';
-  const writeMode = policy.writeMode || 'ask';
-  const executeMode = policy.executeMode || 'ask';
+  const conversationId = String(state.agenticThreadId || '').trim() || 'agentic';
 
+  unmountAgenticMessages();
   host.innerHTML = `
-    <div class="agentic-shell">
-      <section class="panel agentic-hero-panel">
-        <div class="agentic-hero-copy">
-          <p class="eyebrow">PRIVATE AGENT RUNTIME</p>
-          <h2>Agentic</h2>
-          <p>workspace 폴더를 지정한 뒤 파일, 터미널, 메모리, 세션 회상을 같은 실행 범위로 묶습니다.</p>
-        </div>
-        <div class="agentic-workspace-card ${hasWorkspace ? 'ready' : 'empty'}">
-          <span class="agentic-card-label">Workspace</span>
-          <strong>${esc(workspaceTitle)}</strong>
-          <span>${esc(workspaceRoot)}</span>
-          <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
-        </div>
-      </section>
-
-      <section class="agentic-runtime-grid">
-        <section class="panel agentic-composer-panel">
+    <div class="agentic-shell agentic-layout">
+      <aside class="panel agentic-sidebar">
+        <section class="agentic-workspace-card ${hasWorkspace ? 'ready' : 'empty'}">
           <div class="agentic-section-head">
             <div>
-              <p class="eyebrow">TASK</p>
-              <h3>작업 지시</h3>
+              <p class="eyebrow">WORKSPACE</p>
+              <h3>${esc(workspaceTitle)}</h3>
             </div>
-            <span class="pill ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? '준비됨' : 'workspace 필요'}</span>
+            <span class="pill ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? 'Ready' : 'Required'}</span>
           </div>
-          <label class="composer-field">
-            <span class="composer-label">Agentic prompt</span>
-            <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="workspace를 선택한 뒤 작업을 입력하세요.">${esc(state.agenticTaskDraft || '')}</textarea>
-          </label>
-          <div class="composer-footer">
-            <span class="notice ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? '선택된 workspace 기준으로 실행합니다.' : 'workspace 폴더를 먼저 선택해야 합니다.'}</span>
-            <div class="toolbar wrap">
-              <button type="button" id="startAgenticRunBtn" ${!state.agenticWorkspaceId || state.agenticRunning ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
-              <button type="button" class="secondary danger" id="cancelAgenticRunBtn" ${state.agenticRunning ? '' : 'disabled'}>Cancel</button>
-            </div>
-          </div>
+          <p class="agentic-workspace-root">${esc(workspaceRoot)}</p>
+          ${renderAgenticWorkspaceScopeSummary()}
+          <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'Change workspace' : 'Select workspace'}</button>
         </section>
 
-        <section class="panel agentic-scope-panel">
+        <section class="agentic-run-panel">
           <div class="agentic-section-head">
             <div>
-              <p class="eyebrow">SCOPE</p>
-              <h3>도구 범위</h3>
+              <p class="eyebrow">CONVERSATION</p>
+              <h3>Runs</h3>
             </div>
+            <button type="button" class="secondary slim-btn" id="newAgenticConversationBtn" ${state.agenticRunning ? 'disabled' : ''}>New chat</button>
           </div>
-          <div class="agentic-scope-list">
-            <span>read roots: ${esc(readRoots || '.')}</span>
-            <span>write mode: ${esc(writeMode)}</span>
-            <span>execute mode: ${esc(executeMode)}</span>
-            <span>deny paths: ${esc(denyPatterns)}</span>
-            <span>memory: profile + workspace</span>
-            <span>session_search: current workspace 기본</span>
-          </div>
-        </section>
-      </section>
-
-      <section class="agentic-runtime-grid">
-        <section class="panel agentic-timeline-panel">
-          <div class="agentic-section-head">
-            <div>
-              <p class="eyebrow">TIMELINE</p>
-              <h3>실행 이벤트</h3>
-            </div>
-            <span class="pill subtle">${events.length} events</span>
-          </div>
-          <div id="agenticRunTimeline" class="agentic-timeline">
-            ${events.length
-              ? events.map((event) => `<article class="agentic-event"><strong>${esc(event.type || 'event')}</strong><span>${esc(event.tool || event.message || event.step || '')}</span></article>`).join('')
-              : '<p class="empty-note">아직 실행 이벤트가 없습니다.</p>'}
-          </div>
+          <p class="agentic-conversation-meta">${esc(conversationId)}</p>
+          ${renderAgenticRunList()}
         </section>
 
-        <section class="panel agentic-approval-panel">
+        <section class="agentic-approval-panel">
           <div class="agentic-section-head">
             <div>
               <p class="eyebrow">APPROVAL</p>
-              <h3>승인 대기</h3>
+              <h3>Pending</h3>
             </div>
-            <span class="pill subtle">${approvals.length} pending</span>
+            <span class="pill subtle">${approvals.length}</span>
           </div>
           <div id="agenticApprovalPanel" class="agentic-approval-list">
-            ${approvals.length
-              ? approvals.map((approval) => `<article class="agentic-event agentic-approval-item"><strong>${esc(approval.operation || approval.kind || 'approval')}</strong><span>${esc(approval.summary || '')}</span><div class="agentic-approval-actions"><button type="button" data-agentic-approval="${esc(approval.id || '')}" data-agentic-decision="approve">Approve</button><button type="button" class="secondary danger" data-agentic-approval="${esc(approval.id || '')}" data-agentic-decision="reject">Reject</button></div></article>`).join('')
-              : '<p class="empty-note">승인 대기 중인 작업이 없습니다.</p>'}
+            ${renderAgenticApprovalList(approvals)}
           </div>
         </section>
+      </aside>
 
-        <section class="panel agentic-memory-panel">
-          <div class="agentic-section-head">
-            <div>
-              <p class="eyebrow">MEMORY</p>
-              <h3>메모리</h3>
+      <main class="panel agentic-main">
+        ${renderAgenticAnswerViewer()}
+
+        <div class="composer-shell agentic-composer-panel" data-agentic-composer="true">
+          <label class="composer-field">
+            <span class="composer-label">TASK</span>
+            <div class="composer-input-shell">
+              <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="Describe the task for this workspace.">${esc(state.agenticTaskDraft || '')}</textarea>
+              <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || state.agenticRunning ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
+            </div>
+          </label>
+          <div class="composer-footer">
+            <div class="composer-meta">
+              <span class="notice ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? 'Selected workspace scope will be used.' : 'Select a workspace before running.'}</span>
+            </div>
+            <div class="toolbar wrap workspace-composer-secondary-actions">
+              <button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn" ${state.agenticRunning ? '' : 'disabled'}>Cancel</button>
             </div>
           </div>
-          <p class="empty-note">USER.md, MEMORY.md, workspace MEMORY.md가 이 영역에 표시됩니다.</p>
-        </section>
-
-        <section class="panel agentic-process-panel">
-          <div class="agentic-section-head">
-            <div>
-              <p class="eyebrow">PROCESS</p>
-              <h3>프로세스</h3>
-            </div>
-          </div>
-          <p class="empty-note">background process 상태와 kill action이 이 영역에 표시됩니다.</p>
-        </section>
-      </section>
+        </div>
+      </main>
     </div>
   `;
+  renderAgenticMessages();
 }
 
 function renderViews() {
@@ -6453,9 +6807,6 @@ function syncConfigForm() {
   setValue('adminProviderWikiQueryPath', apiPaths.providerWikiQueryPath);
   setValue('adminUpstreamModelCatalogPath', apiPaths.upstreamModelCatalogPath);
   setValue('adminUpstreamChatCompletionsPath', apiPaths.upstreamChatCompletionsPath);
-  setValue('adminUpstreamOpenWebUiModelCatalogPath', apiPaths.upstreamOpenWebUiModelCatalogPath);
-  setValue('adminUpstreamOpenWebUiChatCompletionsPath', apiPaths.upstreamOpenWebUiChatCompletionsPath);
-  setValue('adminUpstreamOpenWebUiV1ChatCompletionsPath', apiPaths.upstreamOpenWebUiV1ChatCompletionsPath);
   setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 600000);
 
   setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
@@ -6488,6 +6839,7 @@ function syncConfigForm() {
   setValue('adminAgenticToolPersistOverBytes', cfg.agentic?.toolOutput?.persistOverBytes || 60000);
   setValue('adminAgenticApprovalMode', cfg.agentic?.approvals?.mode || 'manual');
   setValue('adminAgenticApprovalTimeoutMs', cfg.agentic?.approvals?.timeoutMs || 60000);
+  setChecked('adminAgenticAlwaysAllow', cfg.agentic?.approvals?.alwaysAllow === true);
   setValue('adminAgenticTerminalBackend', cfg.agentic?.terminal?.backend || 'local');
   setValue('adminAgenticTerminalTimeoutMs', cfg.agentic?.terminal?.defaultTimeoutMs || 60000);
   setValue('adminAgenticPythonPath', cfg.agentic?.codeExecution?.pythonPath || '');
@@ -6521,9 +6873,6 @@ function readConfigForm() {
   cfg.apiPaths.providerWikiQueryPath = readAdminApiPath('adminProviderWikiQueryPath', 'providerWikiQueryPath');
   cfg.apiPaths.upstreamModelCatalogPath = readAdminApiPath('adminUpstreamModelCatalogPath', 'upstreamModelCatalogPath');
   cfg.apiPaths.upstreamChatCompletionsPath = readAdminApiPath('adminUpstreamChatCompletionsPath', 'upstreamChatCompletionsPath');
-  cfg.apiPaths.upstreamOpenWebUiModelCatalogPath = readAdminApiPath('adminUpstreamOpenWebUiModelCatalogPath', 'upstreamOpenWebUiModelCatalogPath');
-  cfg.apiPaths.upstreamOpenWebUiChatCompletionsPath = readAdminApiPath('adminUpstreamOpenWebUiChatCompletionsPath', 'upstreamOpenWebUiChatCompletionsPath');
-  cfg.apiPaths.upstreamOpenWebUiV1ChatCompletionsPath = readAdminApiPath('adminUpstreamOpenWebUiV1ChatCompletionsPath', 'upstreamOpenWebUiV1ChatCompletionsPath');
   cfg.upstream.profileId = String(cfg.upstream.profileId || 'default').trim() || 'default';
   cfg.upstream.model = document.getElementById('adminModelSelect').value.trim();
   cfg.upstream.modelMeta = normalizeStoredModelMeta(findAdminModelRecord(cfg.upstream.model));
@@ -6564,6 +6913,7 @@ function readConfigForm() {
     cfg.agentic.toolOutput.persistOverBytes = ensurePositiveInt(document.getElementById('adminAgenticToolPersistOverBytes').value, 'Persist result over bytes', 60000, 1000);
     cfg.agentic.approvals.mode = document.getElementById('adminAgenticApprovalMode').value || 'manual';
     cfg.agentic.approvals.timeoutMs = ensurePositiveInt(document.getElementById('adminAgenticApprovalTimeoutMs').value, 'Approval timeout', 60000, 1000);
+    cfg.agentic.approvals.alwaysAllow = Boolean(document.getElementById('adminAgenticAlwaysAllow')?.checked);
     cfg.agentic.terminal.backend = document.getElementById('adminAgenticTerminalBackend').value || 'local';
     cfg.agentic.terminal.defaultTimeoutMs = ensurePositiveInt(document.getElementById('adminAgenticTerminalTimeoutMs').value, 'Terminal timeout', 60000, 1000);
     cfg.agentic.codeExecution.runtime = 'python';
@@ -6737,6 +7087,7 @@ function buildModelCatalogRequestFromForm(options = {}) {
     baseUrl,
     token,
     profileId: currentProfileId(),
+    apiPaths: buildAdminApiPathsFromForm(),
     strict: Boolean(options.strict)
   };
 }
@@ -7312,6 +7663,35 @@ function finalizeCanceledPendingChat() {
   renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
 }
 
+function applyAgenticWorkspaceSelection(workspace, options = {}) {
+  workspace = workspace && typeof workspace === 'object' ? workspace : {};
+  const workspaceId = String(workspace.id || workspace.workspaceId || '').trim();
+  if (!workspaceId) return false;
+  state.agenticWorkspaceId = workspaceId;
+  state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
+  state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
+  state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
+  saveStoredAgenticWorkspaceId(workspaceId);
+  if (options.event !== false) {
+    state.agenticRunEvents = [{ type: 'workspace_selected', message: state.agenticWorkspaceDisplayName }];
+  }
+  return true;
+}
+
+function startNewAgenticConversation() {
+  if (state.agenticRunning) return;
+  const threadId = createNewAgenticThreadId();
+  state.agenticThreadId = threadId;
+  state.agenticTaskDraft = '';
+  state.agenticRuns = [];
+  state.agenticRunEvents = [{ type: 'conversation_new', message: threadId }];
+  state.agenticRunId = '';
+  state.agenticSelectedRunId = '';
+  state.agenticStreamRequestId = '';
+  saveStoredAgenticThreadId(threadId);
+  renderAgenticView();
+}
+
 function isChatAbortError(err) {
   const message = String(err?.message || '');
   return err?.name === 'AbortError' || message.includes('chat_aborted:');
@@ -7335,6 +7715,10 @@ async function cancelActiveChat() {
 }
 
 function handleChatStream(event) {
+  if (state.agenticStreamRequestId && event?.streamRequestId === state.agenticStreamRequestId) {
+    handleAgenticStream(event);
+    return;
+  }
   if (!event || event.streamRequestId !== state.activeStreamRequestId) return;
   const pendingAssistant = state.pendingMessages.find((msg) => msg.role === 'assistant');
   if (event.ragTrace) {
@@ -7391,6 +7775,64 @@ function handleChatStream(event) {
   }
   if (event.error) {
     showChatNotice(`스트림 파싱 경고: ${event.error}`, 'warning');
+  }
+}
+
+function handleAgenticStream(event) {
+  if (!event || event.streamRequestId !== state.agenticStreamRequestId) return;
+  const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
+  if (!runId) return;
+  if (event.agentic) {
+    const agentic = event.agentic;
+    state.agenticRunEvents = [
+      ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+      agentic
+    ].slice(-120);
+    const type = String(agentic.type || '');
+    if (type === 'section_start') {
+      const heading = String(agentic.message || agentic.output?.heading || '').trim();
+      const chunk = `${String(selectedAgenticRun()?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
+      appendAgenticRunOutput(runId, chunk);
+      appendAgenticLiveOutput(runId, chunk);
+    } else if (type === 'section_delta') {
+      const chunk = agentic.text || agentic.delta || '';
+      appendAgenticRunOutput(runId, chunk);
+      appendAgenticLiveOutput(runId, chunk);
+    } else if (type === 'context_compression') {
+      const chunk = `\n\n[context compression retry]\n\n`;
+      appendAgenticRunOutput(runId, chunk);
+      appendAgenticLiveOutput(runId, chunk);
+    } else if (agenticEventRequiresApproval(agentic)) {
+      const chunk = `\n\n[approval required] Review the pending approval to continue.\n\n`;
+      appendAgenticRunOutput(runId, chunk);
+      appendAgenticLiveOutput(runId, chunk);
+      updateAgenticRun(runId, { status: 'waiting_approval' });
+      void refreshAgenticApprovals();
+    }
+    if (!agenticEventRequiresApproval(agentic)) {
+      updateAgenticRun(runId, { status: state.agenticRunning ? 'running' : selectedAgenticRun()?.status || 'running' });
+    }
+  }
+  if (event.delta) {
+    appendAgenticRunOutput(runId, event.delta);
+    appendAgenticLiveOutput(runId, event.delta);
+  }
+  if (event.reasoning) {
+    appendAgenticRunOutput(runId, event.reasoning);
+    appendAgenticLiveOutput(runId, event.reasoning);
+  }
+  if (event.error) {
+    state.agenticRunEvents = [
+      ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+      { type: 'stream_error', message: event.error }
+    ].slice(-120);
+    const chunk = `\n\n[stream error] ${String(event.error || '')}\n\n`;
+    appendAgenticRunOutput(runId, chunk);
+    appendAgenticLiveOutput(runId, chunk);
+    updateAgenticRun(runId, { error: String(event.error || ''), status: 'failed' });
+  }
+  if (event.done) {
+    state.agenticStreamRequestId = '';
   }
 }
 
@@ -7525,11 +7967,7 @@ async function selectAgenticWorkspace() {
     });
     if (out?.canceled) return;
     const workspace = out?.workspace && typeof out.workspace === 'object' ? out.workspace : {};
-    state.agenticWorkspaceId = String(workspace.id || workspace.workspaceId || '').trim();
-    state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
-    state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
-    state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
-    state.agenticRunEvents = [{ type: 'workspace_selected', message: state.agenticWorkspaceDisplayName }];
+    applyAgenticWorkspaceSelection(workspace);
     await refreshAgenticApprovals();
     renderAgenticView();
   } catch (err) {
@@ -7538,6 +7976,26 @@ async function selectAgenticWorkspace() {
       message: err?.message || String(err || 'workspace_select_failed')
     }];
     renderAgenticView();
+  }
+}
+
+async function restoreAgenticWorkspaceSelection() {
+  if (state.agenticWorkspaceId || typeof window.appApi?.listAgenticWorkspaces !== 'function') return;
+  try {
+    const out = await window.appApi.listAgenticWorkspaces();
+    const workspaces = Array.isArray(out?.workspaces) ? out.workspaces : [];
+    const storedId = loadStoredAgenticWorkspaceId();
+    const workspace = workspaces.find((row) => String(row?.id || row?.workspaceId || '').trim() === storedId) || workspaces[0];
+    if (!workspace) {
+      saveStoredAgenticWorkspaceId('');
+      return;
+    }
+    if (applyAgenticWorkspaceSelection(workspace, { event: false })) {
+      await refreshAgenticApprovals();
+      renderAgenticView();
+    }
+  } catch {
+    // Best-effort restore only; manual selection remains available.
   }
 }
 
@@ -7557,14 +8015,61 @@ async function refreshAgenticApprovals() {
 async function decideAgenticApproval(approvalId, approved) {
   const id = String(approvalId || '').trim();
   if (!id || typeof window.appApi?.decideAgenticApproval !== 'function') return;
+  if ((Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).includes(id)) return;
+  const targetRunId = currentAgenticRunIdForApproval();
+  state.agenticThreadId = String(state.agenticThreadId || '').trim() || createNewAgenticThreadId();
+  saveStoredAgenticThreadId(state.agenticThreadId);
+  const approvalStreamRequestId = approved === true
+    ? `agentic-approval-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`
+    : '';
+  if (approved === true && targetRunId) {
+    state.agenticRunning = true;
+    state.agenticRunId = targetRunId;
+    state.agenticSelectedRunId = targetRunId;
+    state.agenticStreamRequestId = approvalStreamRequestId;
+    const marker = '\n\n[approval approved] Continuing the Agentic job...\n\n';
+    appendAgenticRunOutput(targetRunId, marker);
+  }
+  state.agenticApprovalBusyIds = [...new Set([...(Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []), id])];
+  state.agenticRunEvents = [
+    ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+    { type: approved ? 'approval_approving' : 'approval_rejecting', message: id }
+  ].slice(-120);
+  renderAgenticView();
   try {
     const out = await window.appApi.decideAgenticApproval({
       approvalId: id,
       approved: approved === true,
-      threadId: state.threadId
+      threadId: state.agenticThreadId,
+      stream: approved === true,
+      streamRequestId: approvalStreamRequestId
     });
     await refreshAgenticApprovals();
     const continuation = out?.continuation;
+    if (targetRunId) {
+      if (approved === true && continuation) {
+        const continuationText = String(continuation.finalText || continuation.error || '').trim();
+        const continuationStatus = continuation.status || (continuation.ok ? 'completed' : 'failed');
+        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => String(run?.runId || '') === targetRunId);
+        updateAgenticRun(targetRunId, {
+          status: continuationStatus,
+          finalText: continuationText || currentRun?.liveOutput || currentRun?.finalText || '',
+          liveOutput: currentRun?.liveOutput || continuationText || currentRun?.finalText || '',
+          completedAt: new Date().toISOString()
+        });
+      } else if (approved === true) {
+        updateAgenticRun(targetRunId, {
+          status: 'failed',
+          error: 'approval_continuation_missing',
+          completedAt: new Date().toISOString()
+        });
+      } else if (approved !== true) {
+        updateAgenticRun(targetRunId, {
+          status: 'rejected',
+          completedAt: new Date().toISOString()
+        });
+      }
+    }
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
       { type: approved ? 'approval_approved' : 'approval_rejected', message: id },
@@ -7580,8 +8085,22 @@ async function decideAgenticApproval(approvalId, approved) {
       ...state.agenticRunEvents,
       { type: 'approval_error', message: err?.message || String(err || 'approval_failed') }
     ];
+  } finally {
+    state.agenticApprovalBusyIds = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).filter((row) => row !== id);
+    if (approved === true) {
+      state.agenticRunning = false;
+      state.agenticStreamRequestId = '';
+    }
   }
   renderAgenticView();
+}
+
+function handleAgenticApprovalClick(button) {
+  if (!button) return false;
+  const approvalId = button.getAttribute('data-agentic-approval');
+  const approved = button.getAttribute('data-agentic-decision') === 'approve';
+  void decideAgenticApproval(approvalId, approved);
+  return true;
 }
 
 async function startAgenticRun() {
@@ -7589,36 +8108,82 @@ async function startAgenticRun() {
   const promptEl = document.getElementById('agenticTaskPrompt');
   const prompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
   if (!state.agenticWorkspaceId || !prompt) return;
+  const startedAt = new Date().toISOString();
+  const pendingRunId = `agentic_run_client_${Date.now()}`;
+  state.agenticStreamRequestId = `agentic-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  state.agenticThreadId = String(state.agenticThreadId || '').trim() || createNewAgenticThreadId();
+  saveStoredAgenticThreadId(state.agenticThreadId);
+  const existingRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  const pendingRun = {
+    runId: pendingRunId,
+    status: 'running',
+    prompt,
+    finalText: '',
+    liveOutput: '',
+    startedAt
+  };
   state.agenticRunning = true;
+  state.agenticRunId = pendingRunId;
+  state.agenticSelectedRunId = pendingRunId;
+  state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 20);
   state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic run requested' }];
   renderAgenticView();
   try {
     const out = await window.appApi.startAgenticRun({
       workspaceId: state.agenticWorkspaceId,
       prompt,
-      threadId: state.threadId
+      runId: pendingRunId,
+      stream: true,
+      streamRequestId: state.agenticStreamRequestId,
+      threadId: state.agenticThreadId
     });
-    state.agenticRunId = String(out?.runId || out?.run_id || '');
+    const runId = String(out?.runId || out?.run_id || pendingRunId);
+    const status = out?.status || (out?.ok ? 'completed' : 'failed');
+    const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => String(run?.runId || '') === pendingRunId);
+    const finalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || currentRun?.liveOutput || '');
+    const completedAt = out?.completedAt || new Date().toISOString();
+    state.agenticRunId = runId;
+    state.agenticSelectedRunId = runId;
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
-      { type: out?.ok ? 'run_completed' : 'run_failed', message: out?.finalText || out?.body?.error?.message || state.agenticRunId || 'completed' }
+      { type: status === 'waiting_approval' ? 'run_waiting_approval' : out?.ok ? 'run_completed' : 'run_failed', message: out?.body?.error?.message || runId || status }
     ];
     state.agenticRuns = [
       {
-        runId: state.agenticRunId,
-        status: out?.status || (out?.ok ? 'completed' : 'failed'),
-        finalText: out?.finalText || '',
-        completedAt: out?.completedAt || new Date().toISOString()
+        runId,
+        status,
+        prompt,
+        finalText,
+        liveOutput: currentRun?.liveOutput || finalText,
+        startedAt,
+        completedAt
       },
-      ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+      ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => {
+        const id = String(run?.runId || '');
+        return id !== pendingRunId && id !== runId;
+      })
     ].slice(0, 20);
   } catch (err) {
+    const message = err?.message || String(err || 'agentic_run_failed');
+    state.agenticRunId = pendingRunId;
+    state.agenticSelectedRunId = pendingRunId;
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
-      { type: 'run_error', message: err?.message || String(err || 'agentic_run_failed') }
+      { type: 'run_error', message }
     ];
+    state.agenticRuns = [
+      {
+        ...pendingRun,
+        status: 'failed',
+        finalText: '',
+        error: message,
+        completedAt: new Date().toISOString()
+      },
+      ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => String(run?.runId || '') !== pendingRunId)
+    ].slice(0, 20);
   } finally {
     state.agenticRunning = false;
+    state.agenticStreamRequestId = '';
     await refreshAgenticApprovals();
     renderAgenticView();
   }
@@ -7864,14 +8429,23 @@ function bindEvents() {
     const target = event.target;
     const approvalButton = target?.closest?.('[data-agentic-approval]');
     if (approvalButton) {
-      decideAgenticApproval(
-        approvalButton.getAttribute('data-agentic-approval'),
-        approvalButton.getAttribute('data-agentic-decision') === 'approve'
-      );
+      event.preventDefault();
+      event.stopPropagation();
+      handleAgenticApprovalClick(approvalButton);
+      return;
+    }
+    const runButton = target?.closest?.('[data-agentic-run-id]');
+    if (runButton) {
+      state.agenticSelectedRunId = String(runButton.getAttribute('data-agentic-run-id') || '');
+      renderAgenticView();
       return;
     }
     if (target?.closest?.('#agenticWorkspacePickerBtn')) {
       selectAgenticWorkspace();
+      return;
+    }
+    if (target?.closest?.('#newAgenticConversationBtn')) {
+      startNewAgenticConversation();
       return;
     }
     if (target?.closest?.('#startAgenticRunBtn')) {
@@ -9042,7 +9616,8 @@ async function bootstrap() {
     refreshRuntimeModels(),
     refreshAdminModelCatalog(buildModelCatalogRequestFromForm()),
     refreshAdminSkills(),
-    refreshAdminAgenticTools()
+    refreshAdminAgenticTools(),
+    restoreAgenticWorkspaceSelection()
   ]);
 
   if (jobsPollTimer) clearInterval(jobsPollTimer);

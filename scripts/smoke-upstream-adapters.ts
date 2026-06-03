@@ -15,10 +15,7 @@ function assert(cond, message) {
 async function runModelCatalogSuite() {
   const customApiPaths = {
     upstreamModelCatalogPath: '/llm/models',
-    upstreamChatCompletionsPath: '/llm/chat',
-    upstreamOpenWebUiModelCatalogPath: '/owui/v1/models',
-    upstreamOpenWebUiChatCompletionsPath: '/owui/chat',
-    upstreamOpenWebUiV1ChatCompletionsPath: '/owui/v1/chat'
+    upstreamChatCompletionsPath: '/llm/chat'
   };
   const catalogUrls = buildModelCatalogUrls('https://example.test');
   assert(catalogUrls.length === 1, 'model catalog should use a single configured endpoint');
@@ -38,6 +35,46 @@ async function runModelCatalogSuite() {
   assert(
     buildChatCompletionUrls('https://example.test/v1/chat/completions')[0] === 'https://example.test/v1/chat/completions',
     'legacy full chat endpoint should not duplicate the configured path'
+  );
+  const openWebUiApiPaths = {
+    upstreamModelCatalogPath: '/api/v1/models',
+    upstreamChatCompletionsPath: '/api/chat/completions'
+  };
+  assert(
+    buildModelCatalogUrls('https://example.test/api/v1/models', openWebUiApiPaths)[0] === 'https://example.test/api/v1/models',
+    'Open WebUI model endpoint should be represented by the active upstream model path'
+  );
+  assert(
+    buildChatCompletionUrls('https://example.test/api/v1/models', openWebUiApiPaths)[0] === 'https://example.test/api/chat/completions',
+    'Open WebUI chat endpoint should be represented by the active upstream chat path'
+  );
+  let openWebUiRequestedUrl = '';
+  const openWebUiFetched = await fetchModelCatalog({
+    baseUrl: 'https://example.test',
+    token: '',
+    timeoutMs: 1000,
+    apiPaths: openWebUiApiPaths,
+    fetchImpl: async (url) => {
+      openWebUiRequestedUrl = String(url);
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ data: [{ id: 'openwebui-model' }] })
+      };
+    }
+  });
+  assert(openWebUiRequestedUrl === 'https://example.test/api/v1/models', 'Open WebUI active model path should be used for catalog fetch');
+  assert(openWebUiFetched.models[0].id === 'openwebui-model', 'Open WebUI catalog fetch should return served models');
+  const staleOpenWebUiApiPaths = {
+    upstreamModelCatalogPath: '/api/v1/models',
+    upstreamChatCompletionsPath: '/api/chat/completions',
+    upstreamOpenWebUiModelCatalogPath: '/legacy/openwebui/models',
+    upstreamOpenWebUiChatCompletionsPath: '/legacy/openwebui/chat',
+    upstreamOpenWebUiV1ChatCompletionsPath: '/legacy/openwebui/v1/chat'
+  };
+  assert(
+    buildModelCatalogUrls('https://example.test/legacy/openwebui/chat', staleOpenWebUiApiPaths)[0] === 'https://example.test/legacy/openwebui/chat/api/v1/models',
+    'removed Open WebUI path keys should not participate in catalog URL compatibility mapping'
   );
 
   const rows = normalizeModelRows({

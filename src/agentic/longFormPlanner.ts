@@ -5,6 +5,15 @@ const { textFromContentValue } = require('../thinkingContent');
 
 const extractTextContent = textFromContentValue;
 
+function streamDeltaText(value) {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return '';
+  if (typeof value.delta === 'string') return value.delta;
+  if (typeof value.content === 'string') return value.content;
+  if (typeof value.text === 'string') return value.text;
+  return '';
+}
+
 function latestUserText(messages) {
   const rows = Array.isArray(messages) ? messages : [];
   for (let index = rows.length - 1; index >= 0; index -= 1) {
@@ -33,6 +42,25 @@ function isLongFormRefusalText(value) {
   const lengthReason = /too long|lengthy|long response|long answer|response length|answer length|한\s*번에|너무\s*길|긴\s*응답|긴\s*답변|분량이?\s*너무|길어서|장문/.test(text);
   const refusal = /cannot|can't|can not|unable|not able|won't|refuse|제공할 수 없|작성할 수 없|답변할 수 없|처리할 수 없|못하겠|어렵습니다|불가능/.test(text);
   return lengthReason && refusal;
+}
+
+function isContextCapacityError(err) {
+  const text = String(err?.message || err || '');
+  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
+}
+
+function parseContextCapacityTokens(err) {
+  const message = String(err?.message || err || '');
+  const requestedMatch = message.match(/request\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i);
+  const availableMatch =
+    message.match(/available\s+context\s+size\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i) ||
+    message.match(/"n_ctx"\s*:\s*([0-9][0-9,]*)/i);
+  const requestedTokens = requestedMatch ? Number(requestedMatch[1].replace(/,/g, '')) : 0;
+  const availableContextTokens = availableMatch ? Number(availableMatch[1].replace(/,/g, '')) : 0;
+  return {
+    requestedTokens: Number.isFinite(requestedTokens) ? requestedTokens : 0,
+    availableContextTokens: Number.isFinite(availableContextTokens) ? availableContextTokens : 0
+  };
 }
 
 function normalizePlan(raw, userText, fallbackSections) {
@@ -76,7 +104,7 @@ function defaultPlan(userText) {
   ]);
 }
 
-async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile }) {
+async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity }) {
   const userText = latestUserText(messages);
   const out = await requestToolChat({
     runtime,
@@ -94,13 +122,18 @@ async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBo
     extraBody,
     profile: modelProfile,
     signal,
-    fetchImpl
+    fetchImpl,
+    stream: true,
+    onDelta: (delta) => onActivity?.({ phase: 'plan', delta: streamDeltaText(delta) || delta })
   });
   const parsed = parseJsonSafe(out.content);
   return normalizePlan(parsed, userText, defaultPlan(userText).sections.map((row) => row.heading));
 }
 
-function evidenceText(evidence) {
+function evidenceText(evidence, options: any = {}) {
+  const rowLimit = Math.max(1, Math.min(12, Number(options.rowLimit || 12)));
+  const summaryLimit = Math.max(80, Math.min(500, Number(options.summaryLimit || 500)));
+  const bodyLimit = Math.max(120, Math.min(1800, Number(options.bodyLimit || 1800)));
   const rows = [];
   for (const item of Array.isArray(evidence) ? evidence : []) {
     const results = Array.isArray(item?.result?.results) ? item.result.results : [];
@@ -108,12 +141,12 @@ function evidenceText(evidence) {
       rows.push({
         path: String(row.path || ''),
         title: String(row.title || ''),
-        summary: compactText(row.summary || '', 500),
-        body: compactText(row.body || row.bodyMarkdown || '', 1800)
+        summary: compactText(row.summary || '', summaryLimit),
+        body: compactText(row.body || row.bodyMarkdown || '', bodyLimit)
       });
     }
   }
-  return JSON.stringify(rows.slice(0, 12), null, 2);
+  return JSON.stringify(rows.slice(0, rowLimit), null, 2);
 }
 
 async function collectSectionEvidence({ registry, section, signal, emit, step }) {
@@ -131,8 +164,8 @@ async function collectSectionEvidence({ registry, section, signal, emit, step })
   return evidence;
 }
 
-async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile }) {
-  const out = await requestToolChat({
+async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity, emit }) {
+  const requestDraft = async (evidenceJson) => await requestToolChat({
     runtime,
     messages: [
       { role: 'system', content: formatPrompt('agentic/draft-section.system.md') },
@@ -145,7 +178,7 @@ async function draftSection({ runtime, userText, planTitle, section, sectionInde
           sectionCount,
           sectionHeading: section.heading,
           sectionObjective: section.objective,
-          evidenceJson: evidenceText(evidence)
+          evidenceJson
         })
       }
     ],
@@ -156,8 +189,36 @@ async function draftSection({ runtime, userText, planTitle, section, sectionInde
     extraBody,
     profile: modelProfile,
     signal,
-    fetchImpl
+    fetchImpl,
+    stream: true,
+    onDelta: (delta) => {
+      const text = streamDeltaText(delta);
+      onActivity?.({ phase: 'section', sectionIndex, delta: text || delta });
+      if (text) emit?.({ type: 'section_delta', step: sectionIndex + 1, text });
+    }
   });
+  let out;
+  try {
+    out = await requestDraft(evidenceText(evidence));
+  } catch (err) {
+    if (!isContextCapacityError(err)) throw err;
+    const contextCapacity = parseContextCapacityTokens(err);
+    emit?.({
+      type: 'context_compression',
+      step: sectionIndex + 1,
+      message: 'long_form_section_context_retry',
+      output: {
+        reason: 'context_capacity_error',
+        requestedTokens: Number(contextCapacity.requestedTokens || 0),
+        availableContextTokens: Number(contextCapacity.availableContextTokens || 0)
+      }
+    });
+    out = await requestDraft(evidenceText(evidence, {
+      rowLimit: 6,
+      summaryLimit: 180,
+      bodyLimit: 320
+    }));
+  }
   return String(out.content || '').trim();
 }
 
@@ -200,13 +261,14 @@ async function runLongFormPlanner(options: any = {}) {
     fetchImpl,
     extraBody,
     temperature,
-    modelProfile
+    modelProfile,
+    onActivity
   } = options;
   const userText = latestUserText(messages);
   emit({ type: 'plan_start', step: 0, message: 'long_form_plan' });
   let plan;
   try {
-    plan = await buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile });
+    plan = await buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity });
   } catch (err) {
     plan = defaultPlan(userText);
     emit({ type: 'plan_ready', step: 0, message: `fallback_plan:${err?.message || err}` });
@@ -239,7 +301,9 @@ async function runLongFormPlanner(options: any = {}) {
       fetchImpl,
       extraBody,
       temperature,
-      modelProfile
+      modelProfile,
+      onActivity,
+      emit
     });
     sectionTexts.push(text);
     emit({ type: 'section_finish', step, message: section.heading });

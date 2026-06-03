@@ -103,6 +103,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
+    const prompt = '이 프로젝트에 대한 전체 코드 분석 내용을 explain.md 파일로 작성해';
     const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
@@ -111,7 +112,7 @@ async function main() {
       },
       body: JSON.stringify({
         model: 'smoke-model',
-        messages: [{ role: 'user', content: 'Run private runtime smoke.' }],
+        messages: [{ role: 'user', content: prompt }],
         stream: false,
         metadata: {
           rag: { enabled: false },
@@ -123,6 +124,16 @@ async function main() {
     assert(resp.status === 200, `runtime status ${resp.status}`);
     const payload = await resp.json();
     assert(payload.choices?.[0]?.message?.content.includes('private runtime final'), 'final text missing');
+    assert(upstream.calls.length === 1, `private loop should make one direct model call, got ${upstream.calls.length}`);
+    const firstCall = upstream.calls[0] || {};
+    const toolNames = Array.isArray(firstCall.tools)
+      ? firstCall.tools.map((tool) => tool?.function?.name).filter(Boolean)
+      : [];
+    assert(toolNames.includes('todo'), 'private loop request should expose todo');
+    assert(toolNames.includes('search_files'), 'private loop request should expose search_files');
+    assert(toolNames.includes('read_file'), 'private loop request should expose read_file');
+    assert(toolNames.includes('write_file'), 'private loop request should expose write_file');
+    assert(!firstCall.messages?.some((msg) => String(msg?.content || '').includes('long-form-plan')), 'private loop should not enter long-form planner');
     const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-runtime-loop-smoke', 1);
     assert(runs.length === 1, 'stored run missing');
     assert(runs[0].messages.length > 0, 'incremental session messages missing');

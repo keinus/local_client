@@ -1,0 +1,289 @@
+/* eslint-disable no-console */
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const Module = require('node:module');
+const { once } = require('node:events');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function readJson(req): Promise<any> {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+async function startDelayedProvider() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push({
+      method: req.method,
+      url: req.url,
+      auth: req.headers.authorization || '',
+      body
+    });
+    if (body.stream === true) {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive'
+      });
+      res.write(`data: ${JSON.stringify({
+        choices: [{ index: 0, delta: { agentic_event: { type: 'section_delta', step: 1, text: 'stream section draft' } }, finish_reason: null }],
+        agentic_event: { type: 'section_delta', step: 1, text: 'stream section draft' }
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        choices: [{ index: 0, delta: { content: 'stream final answer' }, finish_reason: null }]
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+      })}\n\n`);
+      res.write('data: [DONE]\n\n');
+      res.end();
+      return;
+    }
+    setTimeout(() => {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        id: `chatcmpl-agentic-ipc-${Date.now()}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: body.model || 'smoke-model',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'ipc delayed provider ok' },
+            finish_reason: 'stop'
+          }
+        ]
+      }));
+    }, 150);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, calls, port: server.address().port };
+}
+
+function installElectronMock() {
+  const handlers = new Map();
+  const originalLoad = Module._load;
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        BrowserWindow: {
+          fromWebContents: () => null
+        },
+        dialog: {
+          showOpenDialog: async () => ({ canceled: true, filePaths: [] })
+        },
+        ipcMain: {
+          handle: (channel, handler) => handlers.set(channel, handler)
+        }
+      };
+    }
+    return originalLoad.apply(this, [request, parent, isMain]);
+  };
+  return {
+    handlers,
+    restore: () => {
+      Module._load = originalLoad;
+    }
+  };
+}
+
+async function main() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-ipc-local-provider-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+
+  const electronMock = installElectronMock();
+  let provider: any = null;
+  try {
+    const { registerIpc } = require('../src/ipc');
+    const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+    const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+    const { requestApproval } = require('../src/agentic/approvalStore');
+    provider = await startDelayedProvider();
+    const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+    createAgenticSessionStore(dataRoot).appendRun({
+      runId: 'agentic_run_prior_smoke',
+      sessionId: 'agentic_session_prior_smoke',
+      workspaceId: workspace.id,
+      threadId: 'agentic-ipc-local-provider-smoke',
+      model: 'smoke-model',
+      status: 'completed',
+      messages: [{ role: 'user', content: 'Analyze the current project first.' }],
+      finalText: 'Prior analysis found the project has an Electron renderer and IPC layer.',
+      createdAt: Date.now() - 2000,
+      completedAt: Date.now() - 1000
+    });
+    registerIpc({
+      runtimeState: {
+        appliedConfig: {
+          provider: {
+            listenHost: '127.0.0.1',
+            port: provider.port,
+            upstreamTimeoutMs: 1000
+          },
+          upstream: {
+            model: 'smoke-model'
+          },
+          apiPaths: {},
+          rag: {},
+          wiki: {},
+          agentic: {}
+        },
+        upstreamProfileId: 'default',
+        upstreamToken: '',
+        upstreamTokenConfigured: false,
+        upstreamTokenFromSecret: false
+      },
+      providerKey: 'provider-smoke-key',
+      dataRoot,
+      logFile: path.join(dataRoot, 'logs', 'smoke.log'),
+      historyStore: {
+        getStoreMode: () => 'memory',
+        getStorePath: () => '',
+        appendMessage: () => {},
+        appendTurn: () => {}
+      }
+    });
+
+    const handler = electronMock.handlers.get('agentic:start-run');
+    assert(typeof handler === 'function', 'agentic:start-run handler missing');
+    const requestedRunId = 'agentic_run_client_smoke';
+    const sentStreamEvents = [];
+    const out = await handler({
+      sender: {
+        send: (channel, payload) => sentStreamEvents.push({ channel, payload })
+      }
+    }, {
+      workspaceId: workspace.id,
+      prompt: 'Run the IPC delayed provider smoke.',
+      runId: requestedRunId,
+      stream: true,
+      streamRequestId: 'agentic-stream-smoke',
+      threadId: 'agentic-ipc-local-provider-smoke'
+    });
+
+    assert(out.ok === true, 'agentic IPC run should complete');
+    assert(out.runId === requestedRunId, 'agentic IPC should preserve renderer run id');
+    assert(out.status === 'completed', `agentic IPC status ${out.status}`);
+    assert(out.finalText === 'stream final answer', 'final text mismatch');
+    assert(provider.calls.length === 1, `expected one provider call, got ${provider.calls.length}`);
+    assert(provider.calls[0].auth === 'Bearer provider-smoke-key', 'provider auth header mismatch');
+    assert(provider.calls[0].body?.stream === true, 'agentic IPC should request provider stream');
+    const providerMessages = provider.calls[0].body?.messages || [];
+    assert(providerMessages.length === 3, `expected continued conversation messages, got ${providerMessages.length}`);
+    assert(providerMessages[0]?.role === 'user' && providerMessages[0]?.content === 'Analyze the current project first.', 'prior user message not forwarded');
+    assert(providerMessages[1]?.role === 'assistant' && providerMessages[1]?.content === 'Prior analysis found the project has an Electron renderer and IPC layer.', 'prior assistant final answer not forwarded');
+    assert(providerMessages[2]?.role === 'user' && providerMessages[2]?.content === 'Run the IPC delayed provider smoke.', 'current user prompt not appended last');
+    assert(provider.calls[0].body?.metadata?.agentic?.workspace_id === workspace.id, 'workspace id not forwarded');
+    assert(provider.calls[0].body?.metadata?.client_request_id === requestedRunId, 'client request id not forwarded');
+    assert(sentStreamEvents.some((event) => event.channel === 'provider:chat-stream' && event.payload?.agentic?.type === 'section_delta'), 'agentic stream event not forwarded');
+    assert(sentStreamEvents.some((event) => event.payload?.delta === 'stream final answer'), 'agentic stream delta not forwarded');
+    assert(sentStreamEvents.some((event) => event.payload?.done === true), 'agentic stream done not forwarded');
+
+    const approval = requestApproval(dataRoot, {
+      workspaceId: workspace.id,
+      sessionId: 'agentic_session_approval_smoke',
+      operation: 'write_file',
+      request: {
+        replay: {
+          operation: 'write_file',
+          input: {
+            path: 'approved.txt',
+            content: 'approved content'
+          }
+        }
+      }
+    });
+    const approvalHandler = electronMock.handlers.get('agentic:decide-approval');
+    assert(typeof approvalHandler === 'function', 'agentic:decide-approval handler missing');
+    const approvalStreamEvents = [];
+    const approved = await approvalHandler({
+      sender: {
+        send: (channel, payload) => approvalStreamEvents.push({ channel, payload })
+      }
+    }, {
+      approvalId: approval.id,
+      approved: true,
+      stream: true,
+      streamRequestId: 'agentic-approval-stream-smoke',
+      threadId: 'agentic-ipc-local-provider-smoke'
+    });
+
+    assert(approved.ok === true, 'approval decision should complete');
+    assert(approved.continuation?.ok === true, 'approved operation should start continuation');
+    assert(approved.continuation?.finalText === 'stream final answer', 'approval continuation final text mismatch');
+    assert(provider.calls.length === 2, `expected approval continuation provider call, got ${provider.calls.length}`);
+    assert(provider.calls[1].body?.stream === true, 'approval continuation should request provider stream');
+    assert(provider.calls[1].body?.metadata?.agentic?.workspace_id === workspace.id, 'approval continuation workspace id not forwarded');
+    assert(provider.calls[1].body?.metadata?.thread_id === 'agentic-ipc-local-provider-smoke', 'approval continuation thread id not forwarded');
+    assert(fs.readFileSync(path.join(workspaceRoot, 'approved.txt'), 'utf8') === 'approved content', 'approved replay did not execute write_file');
+    assert(approvalStreamEvents.some((event) => event.channel === 'provider:chat-stream' && event.payload?.streamRequestId === 'agentic-approval-stream-smoke' && event.payload?.delta === 'stream final answer'), 'approval continuation stream delta not forwarded');
+    assert(approvalStreamEvents.some((event) => event.payload?.streamRequestId === 'agentic-approval-stream-smoke' && event.payload?.done === true), 'approval continuation stream done not forwarded');
+
+    const failingApproval = requestApproval(dataRoot, {
+      workspaceId: workspace.id,
+      sessionId: 'agentic_session_approval_failure_smoke',
+      operation: 'terminal',
+      request: {
+        replay: {
+          operation: 'terminal',
+          input: {
+            command: 'node -e "process.exit(7)"',
+            workdir: '.',
+            timeoutMs: 5000
+          }
+        }
+      }
+    });
+    const failedExecutionContinuation = await approvalHandler({
+      sender: {
+        send: () => {}
+      }
+    }, {
+      approvalId: failingApproval.id,
+      approved: true,
+      stream: false,
+      threadId: 'agentic-ipc-local-provider-smoke'
+    });
+    assert(failedExecutionContinuation.ok === true, 'failed approved execution should still complete approval decision');
+    assert(failedExecutionContinuation.approval?.decision?.execution?.ok === false, 'terminal replay should capture failed execution');
+    assert(failedExecutionContinuation.continuation?.ok === true, 'failed approved execution should still start continuation');
+    assert(provider.calls.length === 3, `expected failed execution continuation provider call, got ${provider.calls.length}`);
+    assert(provider.calls[2].body?.stream === false, 'non-stream approval continuation should preserve stream=false');
+    const failedExecutionPrompt = String((provider.calls[2].body?.messages || []).at(-1)?.content || '');
+    assert(failedExecutionPrompt.includes('execution_result:') && failedExecutionPrompt.includes('"ok":false'), 'failed execution result should be forwarded to continuation prompt');
+
+    console.log(JSON.stringify({ ok: true, calls: provider.calls.length, runId: out.runId, streamEvents: sentStreamEvents.length, approvalStreamEvents: approvalStreamEvents.length }));
+  } finally {
+    electronMock.restore();
+    if (provider?.server) {
+      provider.server.close();
+      await once(provider.server, 'close');
+    }
+  }
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

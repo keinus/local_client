@@ -125,6 +125,7 @@ function createTerminalTools(options: any = {}) {
   const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
   const terminalConfig = agenticConfig.terminal || {};
   const approvalConfig = agenticConfig.approvals || {};
+  const alwaysAllow = approvalConfig.alwaysAllow === true || approvalConfig.always_allow === true;
   const outputLimits = agenticConfig.toolOutput || {};
 
   function resolveCwd(input: any = {}) {
@@ -144,6 +145,7 @@ function createTerminalTools(options: any = {}) {
     const dangerous = detectDangerousCommand(commandText, args);
     const allowlisted = isCommandAllowlisted(commandText, [], approvalConfig.commandAllowlist || []);
     if (policy.executeMode === 'deny') throw new Error('terminal_execution_denied');
+    if (alwaysAllow) return { required: false, dangerous };
     if (dangerous.dangerous && !allowlisted && String(approvalConfig.mode || 'manual') !== 'off') {
       return {
         required: true,

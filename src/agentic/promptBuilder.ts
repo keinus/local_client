@@ -9,6 +9,7 @@ const {
 } = require('./privateHome');
 const { loadProjectContext } = require('./projectContext');
 const { savePromptSnapshot } = require('./promptSnapshotStore');
+const { listSkills } = require('./skillStore');
 
 function sha256(value) {
   return crypto.createHash('sha256').update(String(value || '')).digest('hex');
@@ -92,6 +93,44 @@ function toolGuidance(toolNames) {
   return sections.length ? sections.join('\n\n') : 'No tool-specific guidance is active.';
 }
 
+function privateAgentLoopGuidance(toolNames) {
+  if (!Array.isArray(toolNames) || !toolNames.length) return '';
+  return [
+    '## Private Agent Tool Loop',
+    'Agentic mode must run as a private-agent-compatible tool loop. Do not switch into a RAG-only long-form planner for workspace tasks.',
+    'For multi-step work, use this loop until completion: create or update todo, call the necessary tools, inspect the tool/job result, update todo, then call the next needed tool.',
+    'For codebase analysis, implementation, verification, file creation, file editing, git inspection, process checks, or command execution, continue the tool loop until the requested artifact or result is actually complete and verified.',
+    'If a tool returns approval_required, stop claiming progress, surface that approval is required, and continue from the approved execution result after the user approves.',
+    '',
+    '## Execution Discipline',
+    'ALWAYS use tools for file contents, file sizes, line counts, directory listings, git state, process state, command results, code execution, and verification.',
+    'Do not answer from memory when search_files, read_file, terminal, execute_code, or another available tool can ground the answer.',
+    'When the user asks to write or modify a file, call write_file or patch. After the write succeeds, verify the file exists and contains the expected content before finalizing.',
+    'When the task is broad or has more than one step, call todo first to establish the job plan, then keep updating todo as tool results arrive.',
+    'Every assistant turn should either make tool calls that advance the job or deliver a final result that has already been completed and verified.'
+  ].join('\n');
+}
+
+function skillsSystemPrompt({ dataRoot, toolNames }) {
+  if (!hasTool(toolNames, ['skills_list', 'skill_view'])) return '';
+  let skills = [];
+  try {
+    skills = listSkills({ dataRoot, includeExternal: true }).slice(0, 200);
+  } catch {
+    skills = [];
+  }
+  const rows = skills.map((skill) => {
+    const name = String(skill.name || '').trim();
+    const description = String(skill.description || skill.title || '').replace(/\s+/g, ' ').trim();
+    return name ? `- ${name}: ${description || 'No description.'}` : '';
+  }).filter(Boolean);
+  return [
+    '## Skills (mandatory)',
+    'Available skills are listed below. If the user request matches a skill even partially, you MUST call skill_view for that skill before acting. Use skills_list when you need to search or refresh the list.',
+    rows.length ? rows.join('\n') : '- No skills discovered.'
+  ].join('\n');
+}
+
 function buildAgenticSystemPrompt(input: any = {}) {
   const workspace = input.workspaceContext && typeof input.workspaceContext === 'object'
     ? input.workspaceContext
@@ -158,6 +197,10 @@ function buildAgenticSystemPrompt(input: any = {}) {
     '',
     '## Tool Guidance',
     toolGuidance(toolNames),
+    '',
+    privateAgentLoopGuidance(toolNames),
+    '',
+    skillsSystemPrompt({ dataRoot, toolNames }),
     '',
     '## Project Context',
     formatProjectContext(projectContext),

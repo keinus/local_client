@@ -83,7 +83,7 @@ http://192.168.50.23:8080/proxy
 
 앱은 Base URL을 endpoint를 제외한 서버 기준 URL로 취급합니다. Workspace나 Wiki materialize 등은 이 값 뒤에 `apiPaths.upstreamChatCompletionsPath`를 붙이고, 모델 목록은 `apiPaths.upstreamModelCatalogPath`를 붙여 조회합니다. 설정 저장이나 앱 시작은 잘못된 Base URL 때문에 차단하지 않습니다.
 
-모델 목록 조회에 쓰는 endpoint 매핑은 Admin `API Paths`의 `Upstream chat`, `Upstream models`, `Open WebUI chat`, `Open WebUI models` 값으로 결정됩니다.
+모델 목록 조회에 쓰는 endpoint 매핑은 Admin `API Paths`의 `Upstream chat`, `Upstream models` 값으로 결정됩니다. Open WebUI를 사용할 때는 이 두 값을 `/api/chat/completions`, `/api/v1/models`로 직접 설정합니다.
 
 ### 2.3 Token 저장
 
@@ -329,9 +329,6 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 | `apiPaths.providerWikiQueryPath` | `/v1/wiki/query` | loopback Wiki query REST |
 | `apiPaths.upstreamModelCatalogPath` | `/v1/models` | OpenAI 호환 upstream 모델 목록 |
 | `apiPaths.upstreamChatCompletionsPath` | `/v1/chat/completions` | OpenAI 호환 upstream chat endpoint 매핑 |
-| `apiPaths.upstreamOpenWebUiModelCatalogPath` | `/api/v1/models` | Open WebUI 모델 목록 |
-| `apiPaths.upstreamOpenWebUiChatCompletionsPath` | `/api/chat/completions` | Open WebUI chat endpoint 매핑 |
-| `apiPaths.upstreamOpenWebUiV1ChatCompletionsPath` | `/api/v1/chat/completions` | Open WebUI v1 chat endpoint 매핑 |
 
 ### RAG 기본값
 

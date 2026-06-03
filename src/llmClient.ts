@@ -5,6 +5,7 @@ const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { formatPrompt } = require('./promptResources');
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { extractJsonFromText: extractJson } = require('./jsonParsing');
+const { postJsonFetch } = require('./localHttpJsonClient');
 const { TextDecoder } = require('node:util');
 
 function completionContentText(payload) {
@@ -154,7 +155,9 @@ async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 600
   try {
     return await fetchImpl(url, {
       ...options,
-      signal: controller.signal
+      signal: controller.signal,
+      timeoutMs,
+      timeoutCode
     });
   } catch (err) {
     if (controller.signal.aborted) {
@@ -177,6 +180,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
 
   const body = options.body && typeof options.body === 'object' ? options.body : {};
   const url = urls[0];
+  const fetchImpl = options.fetchImpl || (body.stream ? fetch : postJsonFetch);
   options.onAttempt?.(url);
   const resp = await fetchWithTimeoutAndSignal(
     url,
@@ -192,7 +196,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
     runtime.timeoutMs,
     options.timeoutCode || 'llm_request_timeout',
     options.signal,
-    options.fetchImpl || fetch
+    fetchImpl
   );
   return { resp, url };
 }
@@ -516,6 +520,7 @@ module.exports = {
   chatCompletion,
   chatJson,
   completionFinishReason,
+  completionStreamText,
   completionText,
   extractJson,
   isLengthFinishReason,

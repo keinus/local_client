@@ -454,7 +454,7 @@ compact retry는 상위 Top-K doc hit 전체를 upstream LLM으로 압축하고,
 - Base URL `http://host:port` + `apiPaths.upstreamModelCatalogPath=/v1/models` -> `http://host:port/v1/models`
 - Base URL `http://host:port` + `apiPaths.upstreamChatCompletionsPath=/v1/chat/completions` -> `http://host:port/v1/chat/completions`
 
-위 매핑의 source/target path는 `apiPaths.upstreamChatCompletionsPath`, `apiPaths.upstreamModelCatalogPath`, `apiPaths.upstreamOpenWebUiChatCompletionsPath`, `apiPaths.upstreamOpenWebUiV1ChatCompletionsPath`, `apiPaths.upstreamOpenWebUiModelCatalogPath`로 설정한다.
+위 매핑의 source/target path는 `apiPaths.upstreamChatCompletionsPath`, `apiPaths.upstreamModelCatalogPath`로 설정한다. Open WebUI endpoint를 사용할 때는 별도 Open WebUI 전용 키가 아니라 active upstream path 값을 Open WebUI 경로로 바꾼다.
 
 채팅 요청과 모델 목록 조회는 endpoint fallback을 하지 않는다. 모델 목록 조회가 catalog endpoint를 만들 수 없거나 upstream이 404/405를 반환하면 fallback catalog를 반환한다.
 

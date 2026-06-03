@@ -6,10 +6,7 @@ const DEFAULT_API_PATHS = Object.freeze({
   providerWikiDocsPath: '/v1/wiki/docs',
   providerWikiQueryPath: '/v1/wiki/query',
   upstreamModelCatalogPath: '/v1/models',
-  upstreamChatCompletionsPath: '/v1/chat/completions',
-  upstreamOpenWebUiModelCatalogPath: '/api/v1/models',
-  upstreamOpenWebUiChatCompletionsPath: '/api/chat/completions',
-  upstreamOpenWebUiV1ChatCompletionsPath: '/api/v1/chat/completions'
+  upstreamChatCompletionsPath: '/v1/chat/completions'
 });
 
 const API_PATH_KEYS = Object.keys(DEFAULT_API_PATHS);

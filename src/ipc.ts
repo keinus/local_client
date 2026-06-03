@@ -9,6 +9,7 @@ const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./confi
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { normalizeApiPaths } = require('./apiPaths');
+const { postJson } = require('./localHttpJsonClient');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
@@ -33,6 +34,7 @@ const {
   listPendingApprovals,
   decideApproval
 } = require('./agentic/approvalStore');
+const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const {
   listManageableSkills,
   readSkillContent,
@@ -136,6 +138,23 @@ function createAbortError(reason) {
   return err;
 }
 
+function localProviderRequestHost(host) {
+  const value = String(host || '').trim();
+  if (!value || value === '0.0.0.0' || value === '::') return '127.0.0.1';
+  if (value.includes(':') && !value.startsWith('[')) return `[${value}]`;
+  return value;
+}
+
+function localProviderChatUrl(config, apiPaths) {
+  return `http://${localProviderRequestHost(config?.provider?.listenHost)}:${config?.provider?.port}${apiPaths.providerChatCompletionsPath}`;
+}
+
+function localProviderRequestTimeoutMs(config) {
+  const raw = Number(config?.provider?.upstreamTimeoutMs || 600000);
+  const upstreamTimeoutMs = Number.isFinite(raw) && raw > 0 ? raw : 600000;
+  return Math.max(30000, upstreamTimeoutMs + 60000);
+}
+
 function asPositiveInt(input, key, defaultValue, maxValue = 10000) {
   const obj = asObject(input);
   const raw = obj[key];
@@ -163,6 +182,57 @@ function asStringArray(input, key, maxItems = 64, maxLen = 256) {
     .slice(0, maxItems)
     .map((v) => String(v || ''))
     .map((v) => v.slice(0, maxLen));
+}
+
+function compactAgenticConversationText(value, maxChars = 12000) {
+  const text = String(value || '').trim();
+  const limit = Math.max(1000, Math.min(60000, Number(maxChars || 12000)));
+  if (text.length <= limit) return text;
+  const head = Math.floor(limit * 0.55);
+  const tail = Math.max(1000, limit - head - 80);
+  return [
+    text.slice(0, head).trimEnd(),
+    '',
+    '[...agentic conversation content truncated...]',
+    '',
+    text.slice(-tail).trimStart()
+  ].join('\n');
+}
+
+function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: any = {}) {
+  const currentPrompt = String(prompt || '').trim();
+  const normalizedThreadId = String(threadId || '').trim() || 'agentic';
+  const maxRuns = Math.max(1, Math.min(20, Number(options.maxRuns || 12)));
+  const maxMessages = Math.max(1, Math.min(40, Number(options.maxMessages || 24)));
+  const messages: any[] = [];
+  try {
+    const runs = createAgenticSessionStore(dataRoot).listRuns(normalizedThreadId, maxRuns).reverse();
+    for (const run of runs) {
+      const runMessages = Array.isArray(run?.messages) ? run.messages : [];
+      const priorUser = runMessages
+        .filter((message) => String(message?.role || '') === 'user' && String(message?.content || '').trim())
+        .pop();
+      const priorAssistant = String(run?.final_text || run?.finalText || '').trim();
+      if (priorUser?.content) {
+        messages.push({
+          role: 'user',
+          content: compactAgenticConversationText(priorUser.content, options.userMaxChars || 8000)
+        });
+      }
+      if (priorAssistant) {
+        messages.push({
+          role: 'assistant',
+          content: compactAgenticConversationText(priorAssistant, options.assistantMaxChars || 12000)
+        });
+      }
+    }
+  } catch {
+    // Conversation history is best-effort; a corrupt local store should not block a new task.
+  }
+  if (currentPrompt) {
+    messages.push({ role: 'user', content: currentPrompt });
+  }
+  return messages.slice(-maxMessages);
 }
 
 function decodeRagTraceHeader(value) {
@@ -721,7 +791,7 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('agentic:decide-approval', async (_event, payload) => {
+  ipcMain.handle('agentic:decide-approval', async (event, payload) => {
     const p = asObject(payload);
     const approvalId = asString(p, 'approvalId', '', 200).trim();
     if (!approvalId) throw new Error('approval_id_required');
@@ -731,7 +801,7 @@ function registerIpc({
       decidedBy: 'renderer'
     });
     let continuation = null;
-    if (p.approved === true && p.continue !== false && approval?.decision?.execution?.ok === true) {
+    if (p.approved === true && p.continue !== false && approval?.decision?.execution) {
       try {
         const workspaceId = String(approval.workspaceId || '').trim();
         const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
@@ -740,6 +810,9 @@ function registerIpc({
         const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
         if (workspace && model) {
           const runId = `agentic_approval_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+          const threadId = asString(p, 'threadId', approval.sessionId || 'agentic', 256).trim() || approval.sessionId || 'agentic';
+          const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
+          const stream = p.stream === true || Boolean(streamRequestId);
           const prompt = [
             'An approval-gated agentic operation has completed.',
             '',
@@ -749,36 +822,125 @@ function registerIpc({
             '',
             'Continue the prior task from this execution result. Do not repeat the approved operation unless a new approval is needed.'
           ].join('\n');
-          const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}${apiPaths.providerChatCompletionsPath}`, {
-            method: 'POST',
+          const body = {
+            model,
+            messages: buildAgenticConversationMessages(dataRoot, threadId, prompt),
+            stream,
+            metadata: {
+              rag: { enabled: false },
+              agentic: {
+                enabled: true,
+                workspace_id: workspace.id,
+                max_steps: asPositiveInt(p, 'maxSteps', 30, 90)
+              },
+              thread_id: threadId,
+              client_request_id: runId
+            }
+          };
+          if (stream) {
+            const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${providerKey}`
+              },
+              body: JSON.stringify(body)
+            });
+            if (!resp.ok || !resp.body) {
+              const text = await resp.text();
+              let parsed;
+              try {
+                parsed = JSON.parse(text);
+              } catch {
+                parsed = { error: { message: text || 'stream_error' } };
+              }
+              continuation = {
+                ok: false,
+                runId,
+                status: 'failed',
+                httpStatus: resp.status,
+                finalText: '',
+                body: parsed
+              };
+            } else {
+              const reader = resp.body.getReader();
+              const decoder = new TextDecoder();
+              let carry = '';
+              let doneSent = false;
+              let finalText = '';
+              let approvalRequired = false;
+              const handleFrameLine = (line) => {
+                if (!streamRequestId || !line) return;
+                if (line === '[DONE]') {
+                  doneSent = true;
+                  event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+                  return;
+                }
+                try {
+                  const parsed = JSON.parse(line);
+                  const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
+                  if (agentic) {
+                    if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
+                      approvalRequired = true;
+                    }
+                    event.sender.send('provider:chat-stream', { streamRequestId, agentic });
+                  }
+                  const deltaParts = streamDeltaParts(parsed);
+                  if (deltaParts.reasoning) {
+                    event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
+                  }
+                  if (deltaParts.content) {
+                    finalText += deltaParts.content;
+                    event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
+                  }
+                } catch {
+                  event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
+                }
+              };
+              const consumeFrames = (chunkText) => {
+                carry += chunkText;
+                const shifted = shiftSseFrames(carry);
+                carry = shifted.remaining;
+                for (const frame of shifted.frames) {
+                  const lines = extractSseDataLines(frame).map((line) => line.trim());
+                  for (const line of lines) handleFrameLine(line);
+                }
+              };
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                consumeFrames(decoder.decode(value, { stream: true }));
+              }
+              consumeFrames(decoder.decode());
+              if (streamRequestId && !doneSent) {
+                event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+              }
+              continuation = {
+                ok: resp.ok,
+                runId,
+                status: resp.ok ? (approvalRequired ? 'waiting_approval' : 'completed') : 'failed',
+                httpStatus: resp.status,
+                finalText: finalText.trim()
+              };
+            }
+          } else {
+            const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
             headers: {
-              'Content-Type': 'application/json',
               Authorization: `Bearer ${providerKey}`
             },
-            body: JSON.stringify({
-              model,
-              messages: [{ role: 'user', content: prompt }],
-              stream: false,
-              metadata: {
-                rag: { enabled: false },
-                agentic: {
-                  enabled: true,
-                  workspace_id: workspace.id,
-                  max_steps: asPositiveInt(p, 'maxSteps', 3, 8)
-                },
-                thread_id: asString(p, 'threadId', approval.sessionId || 'agentic', 256).trim() || approval.sessionId || 'agentic',
-                client_request_id: runId
-              }
-            })
+            body,
+            timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
           });
-          const responseBody = await resp.json();
-          continuation = {
-            ok: resp.ok,
-            runId,
-            httpStatus: resp.status,
-            finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
-            body: responseBody
-          };
+            const responseBody = await resp.json();
+            continuation = {
+              ok: resp.ok,
+              runId,
+              status: resp.ok ? (String(responseBody?.agentic?.status || '').trim() || 'completed') : 'failed',
+              httpStatus: resp.status,
+              finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
+              body: responseBody
+            };
+          }
         }
       } catch (err) {
         continuation = {
@@ -794,7 +956,7 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('agentic:start-run', async (_event, payload) => {
+  ipcMain.handle('agentic:start-run', async (event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     const prompt = asString(p, 'prompt', '', 20000).trim();
@@ -803,10 +965,13 @@ function registerIpc({
     if (!workspace) throw new Error('workspace_unknown');
     if (!prompt) throw new Error('prompt_required');
     touchAgenticWorkspace(dataRoot, workspaceId);
-    const runId = `agentic_run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const requestedRunId = asString(p, 'runId', '', 160).trim();
+    const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
+      ? requestedRunId
+      : `agentic_run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const startedAt = new Date().toISOString();
     const controller = new AbortController();
-    const run = {
+    const run: any = {
       ok: true,
       runId,
       workspaceId,
@@ -822,38 +987,136 @@ function registerIpc({
       const apiPaths = normalizeApiPaths(config?.apiPaths);
       const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
       const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
+      const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
+      const stream = p.stream === true || Boolean(streamRequestId);
+      const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt);
       const body = {
         model,
-        messages: [{ role: 'user', content: prompt }],
-        stream: false,
+        messages,
+        stream,
         metadata: {
           rag: { enabled: false },
           agentic: {
             enabled: true,
             workspace_id: workspaceId,
-            max_steps: asPositiveInt(p, 'maxSteps', 6, 20)
+            max_steps: asPositiveInt(p, 'maxSteps', 60, 90)
           },
           thread_id: threadId,
           client_request_id: runId
         }
       };
-      const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}${apiPaths.providerChatCompletionsPath}`, {
-        method: 'POST',
+      if (stream) {
+        const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${providerKey}`
+          },
+          body: JSON.stringify(body),
+          signal: controller.signal
+        });
+        if (!resp.ok || !resp.body) {
+          const text = await resp.text();
+          let parsed;
+          try {
+            parsed = JSON.parse(text);
+          } catch {
+            parsed = { error: { message: text || 'stream_error' } };
+          }
+          return {
+            ok: false,
+            runId,
+            workspaceId,
+            workspace: publicAgenticWorkspace(workspace),
+            status: 'failed',
+            httpStatus: resp.status,
+            body: parsed,
+            startedAt,
+            completedAt: new Date().toISOString()
+          };
+        }
+        const reader = resp.body.getReader();
+        run.reader = reader;
+        const decoder = new TextDecoder();
+        let carry = '';
+        let doneSent = false;
+        let finalText = '';
+        let approvalRequired = false;
+        const handleFrameLine = (line) => {
+          if (!streamRequestId || !line) return;
+          if (line === '[DONE]') {
+            doneSent = true;
+            event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+            return;
+          }
+          try {
+            const parsed = JSON.parse(line);
+            const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
+            if (agentic) {
+              if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
+                approvalRequired = true;
+              }
+              event.sender.send('provider:chat-stream', { streamRequestId, agentic });
+            }
+            const deltaParts = streamDeltaParts(parsed);
+            if (deltaParts.reasoning) {
+              event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
+            }
+            if (deltaParts.content) {
+              finalText += deltaParts.content;
+              event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
+            }
+          } catch {
+            event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
+          }
+        };
+        const consumeFrames = (chunkText) => {
+          carry += chunkText;
+          const shifted = shiftSseFrames(carry);
+          carry = shifted.remaining;
+          for (const frame of shifted.frames) {
+            const lines = extractSseDataLines(frame).map((line) => line.trim());
+            for (const line of lines) handleFrameLine(line);
+          }
+        };
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          consumeFrames(decoder.decode(value, { stream: true }));
+        }
+        consumeFrames(decoder.decode());
+        if (streamRequestId && !doneSent) {
+          event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+        }
+        return {
+          ok: resp.ok,
+          runId,
+          workspaceId,
+          workspace: publicAgenticWorkspace(workspace),
+          status: resp.ok ? (approvalRequired ? 'waiting_approval' : 'completed') : 'failed',
+          httpStatus: resp.status,
+          finalText: finalText.trim(),
+          startedAt,
+          completedAt: new Date().toISOString()
+        };
+      }
+      const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
         headers: {
-          'Content-Type': 'application/json',
           Authorization: `Bearer ${providerKey}`
         },
-        body: JSON.stringify(body),
-        signal: controller.signal
+        body,
+        signal: controller.signal,
+        timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
       });
       const responseBody = await resp.json();
       const finalText = String(responseBody?.choices?.[0]?.message?.content || '').trim();
+      const agenticStatus = String(responseBody?.agentic?.status || '').trim();
       return {
         ok: resp.ok,
         runId,
         workspaceId,
         workspace: publicAgenticWorkspace(workspace),
-        status: resp.ok ? 'completed' : 'failed',
+        status: resp.ok ? (agenticStatus || 'completed') : 'failed',
         httpStatus: resp.status,
         finalText,
         body: responseBody,
@@ -886,6 +1149,13 @@ function registerIpc({
     if (!run) return { ok: false, runId, reason: 'no_active_run' };
     const canceledAt = new Date().toISOString();
     run.controller?.abort?.('agentic_run_cancelled');
+    if (run.reader && typeof run.reader.cancel === 'function') {
+      try {
+        await run.reader.cancel('agentic_run_cancelled');
+      } catch {
+        // Reader cancellation is best-effort after abort.
+      }
+    }
     run.status = 'cancelled';
     run.canceledAt = canceledAt;
     activeAgenticRuns.delete(runId);
@@ -1233,8 +1503,26 @@ function registerIpc({
     activeChatRequestById.set(clientRequestId, requestState);
 
     try {
+      const appliedConfig = getAppliedConfig();
       const apiPaths = normalizeApiPaths(config?.apiPaths);
-      const resp = await fetch(`http://${config.provider.listenHost}:${config.provider.port}${apiPaths.providerChatCompletionsPath}`, {
+      const requestUrl = localProviderChatUrl(appliedConfig, apiPaths);
+      if (!requestBody.stream) {
+        const resp = await postJson(requestUrl, {
+          headers: {
+            Authorization: `Bearer ${providerKey}`
+          },
+          body: requestBody,
+          signal: controller.signal,
+          timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
+        });
+        return {
+          status: resp.status,
+          body: await resp.json(),
+          ragTrace: decodeRagTraceHeader(resp.headers.get('x-rag-trace'))
+        };
+      }
+
+      const resp = await fetch(requestUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1436,6 +1724,8 @@ function registerIpc({
     const profileId = asString(p, 'profileId', getUpstreamProfileId(), 128).trim() || 'default';
     const baseUrl = asString(p, 'baseUrl', config?.upstream?.baseUrl || '', 8192).trim();
     const explicitToken = asString(p, 'token', '', 32768).trim();
+    const explicitApiPaths = asObject(p.apiPaths);
+    const apiPaths = Object.keys(explicitApiPaths).length ? explicitApiPaths : config?.apiPaths;
     const fallbackModels = fallbackModelCatalog(config?.upstream?.model);
 
     if (!baseUrl) {
@@ -1455,7 +1745,7 @@ function registerIpc({
         baseUrl,
         token,
         timeoutMs: config.provider.upstreamTimeoutMs,
-        apiPaths: config?.apiPaths
+        apiPaths
       });
 
       return {

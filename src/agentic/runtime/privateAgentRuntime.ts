@@ -76,6 +76,44 @@ function emitTextDeltas(emit, step, text) {
   }
 }
 
+function contextCapacityErrorText(err) {
+  return String(err?.message || err || '');
+}
+
+function parseContextCapacityTokens(text) {
+  const message = String(text || '');
+  const requestedMatch = message.match(/request\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i);
+  const availableMatch =
+    message.match(/available\s+context\s+size\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i) ||
+    message.match(/(?:context\s+(?:size|window|length)|token\s+limit)[^0-9]{0,40}([0-9][0-9,]*)\s*tokens?/i) ||
+    message.match(/"n_ctx"\s*:\s*([0-9][0-9,]*)/i);
+  const requestedTokens = requestedMatch ? Number(requestedMatch[1].replace(/,/g, '')) : 0;
+  const availableContextTokens = availableMatch ? Number(availableMatch[1].replace(/,/g, '')) : 0;
+  return {
+    requestedTokens: Number.isFinite(requestedTokens) && requestedTokens > 0 ? Math.floor(requestedTokens) : 0,
+    availableContextTokens: Number.isFinite(availableContextTokens) && availableContextTokens > 0 ? Math.floor(availableContextTokens) : 0
+  };
+}
+
+function isContextCapacityError(err) {
+  const text = contextCapacityErrorText(err);
+  if (!text) return false;
+  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
+}
+
+function contextCompressionRetryMaxChars(err, messages) {
+  const rows = Array.isArray(messages) ? messages : [];
+  const totalChars = rows.reduce((sum, message) => sum + String(message?.content || '').length, 0);
+  const capacity = parseContextCapacityTokens(contextCapacityErrorText(err));
+  if (capacity.requestedTokens > 0 && capacity.availableContextTokens > 0 && totalChars > 0) {
+    return Math.max(1000, Math.min(60000, Math.floor(totalChars * (capacity.availableContextTokens / capacity.requestedTokens) * 0.72)));
+  }
+  if (capacity.availableContextTokens > 0) {
+    return Math.max(1000, Math.min(60000, Math.floor(capacity.availableContextTokens * 2.2)));
+  }
+  return Math.max(1000, Math.min(60000, Math.floor(Math.max(totalChars, 12000) * 0.5)));
+}
+
 class PrivateAgentRuntime {
   static runtimeName = 'AIAgent';
   options: any;
@@ -300,12 +338,15 @@ class PrivateAgentRuntime {
     this.pushMessage({ role: 'user', content: instruction });
   }
 
-  maybeCompressContext(options: any = {}, step = 0) {
+  maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
     if (this.compressedOnce || !this.sessionId || !options.dataRoot || !options.workspaceContext?.workspaceId) return;
-    const threshold = Number(options.contextCompressionMaxChars || options.maxContextChars || 0);
+    const threshold = Number(retryOptions.maxChars || options.contextCompressionMaxChars || options.maxContextChars || 0);
     if (!threshold || threshold < 1000) return;
     const totalChars = this.messages.reduce((sum, message) => sum + String(message.content || '').length, 0);
-    if (totalChars <= threshold) return;
+    if (!retryOptions.force && totalChars <= threshold) return;
+    const contextCapacity = retryOptions.contextCapacity && typeof retryOptions.contextCapacity === 'object'
+      ? retryOptions.contextCapacity
+      : {};
     const compacted = compactMessagesForContinuation(this.messages, {
       maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75)))
     });
@@ -339,9 +380,13 @@ class PrivateAgentRuntime {
         parentSessionId,
         childSessionId,
         sourceMessageCount: compacted.sourceMessageCount,
-        summaryChars: compacted.summaryChars
+        summaryChars: compacted.summaryChars,
+        reason: retryOptions.reason || 'threshold',
+        requestedTokens: Number(contextCapacity.requestedTokens || 0),
+        availableContextTokens: Number(contextCapacity.availableContextTokens || 0)
       }
     });
+    return true;
   }
 
   async runPlannedSynthesis(options: any = {}) {
@@ -354,7 +399,8 @@ class PrivateAgentRuntime {
       fetchImpl: options.fetchImpl,
       extraBody: options.extraBody,
       temperature: options.temperature,
-      modelProfile: options.modelProfile
+      modelProfile: options.modelProfile,
+      onActivity: options.onActivity
     });
     const finalText = String(planned.finalText || '').trim();
     const step = Math.max(1, planned.sections.length);
@@ -403,6 +449,29 @@ class PrivateAgentRuntime {
         });
       } catch (err) {
         lastError = err;
+        if (isContextCapacityError(err) && !this.compressedOnce) {
+          const contextCapacity = parseContextCapacityTokens(contextCapacityErrorText(err));
+          const compressed = this.maybeCompressContext(this.options, step, {
+            force: true,
+            maxChars: contextCompressionRetryMaxChars(err, this.messages),
+            reason: 'context_capacity_error',
+            contextCapacity
+          });
+          if (compressed) {
+            params = {
+              ...params,
+              messages: this.messages
+            };
+            try {
+              return await requestToolChat({
+                ...params,
+                runtime: candidate
+              });
+            } catch (retryErr) {
+              lastError = retryErr;
+            }
+          }
+        }
         if (index >= runtimes.length - 1) break;
         this.emit({
           type: 'provider_fallback',
@@ -442,18 +511,7 @@ class PrivateAgentRuntime {
     this.buildRegistry(options);
     this.buildInitialMessages(options);
 
-    if (shouldUseLongFormPlanning(this.messages, { longForm: options.longForm })) {
-      return await this.runPlannedSynthesis({
-        runtime,
-        signal: options.signal,
-        fetchImpl: options.fetchImpl,
-        extraBody: options.extraBody,
-        temperature: options.temperature,
-        modelProfile: options.modelProfile || runtime.modelProfile || null
-      });
-    }
-
-    const maxSteps = clampInt(options.maxSteps, 5, 1, 20);
+    const maxSteps = clampInt(options.maxSteps, 60, 1, 90);
     let finalText = '';
     let finishReason = '';
     let usedToolCount = 0;
@@ -474,7 +532,6 @@ class PrivateAgentRuntime {
 
     for (let step = 1; step <= maxSteps; step += 1) {
       this.assertNotAborted();
-      this.maybeCompressContext(options, step);
       this.emit({ type: 'step_start', step });
       const out = await this.requestToolChatWithFallback({
         runtime,
@@ -510,16 +567,6 @@ class PrivateAgentRuntime {
 
       if (!out.toolCalls.length) {
         finalText = String(out.content || '').trim();
-        if (isLongFormRefusalText(finalText)) {
-          return await this.runPlannedSynthesis({
-            runtime,
-            signal: options.signal,
-            fetchImpl: options.fetchImpl,
-            extraBody: options.extraBody,
-            temperature: options.temperature,
-            modelProfile
-          });
-        }
         const failure = classifyAgenticResponseFailure({
           finishReason,
           content: finalText,

@@ -1,4 +1,4 @@
-const { chatCompletion, completionFinishReason, extractJson: parseJsonSafe } = require('../llmClient');
+const { chatCompletion, completionFinishReason, completionStreamText, extractJson: parseJsonSafe } = require('../llmClient');
 const { resolveOpenAiModelProfile, compactOpenAiModelProfile } = require('../openAiModelProfile');
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
@@ -58,6 +58,11 @@ function finalTextFromFallbackContent(content) {
   const parsed = parseJsonSafe(content);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
   return String(parsed.final || parsed.answer || parsed.content || '').trim();
+}
+
+function isContextCapacityRequestError(message) {
+  const text = String(message || '');
+  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
 }
 
 function summarizeToolForPrompt(tool) {
@@ -133,9 +138,10 @@ function buildToolRequest(options: any = {}) {
   );
   const strategy = String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
   const fallbackMode = strategy === 'json_fallback' || strategy === 'disabled' || options.forceJsonFallback === true;
+  const hasTools = Array.isArray(options.tools) && options.tools.length > 0 && options.toolChoice !== 'none';
   const body: any = {
     model: String(options.model || runtime.model || ''),
-    stream: false,
+    stream: Boolean(options.stream === true && !hasTools),
     messages: fallbackMode
       ? prependFallbackInstruction(options.messages, options.tools, options.toolChoice)
       : (Array.isArray(options.messages) ? options.messages : [])
@@ -174,18 +180,34 @@ async function requestToolChatOnce(options: any = {}) {
     body: built.body
   });
   const resp = result.resp;
-  const text = await resp.text();
-  let payload = parseJsonSafe(text);
   if (!resp.ok) {
+    const text = await resp.text();
     throw new Error(`agentic_llm_request_failed:${resp.status}:${text.slice(0, 256)}`);
   }
-  if (!payload || typeof payload !== 'object') {
-    throw new Error(`agentic_llm_invalid_json:${text.slice(0, 256)}`);
+
+  let payload = null;
+  let content = '';
+  let finishReason = '';
+  if (built.body.stream) {
+    const streamed = await completionStreamText(resp, {
+      onDelta: options.onDelta,
+      reasoningAsContent: true
+    });
+    content = String(streamed.content || '').trim();
+    finishReason = streamed.finishReason;
+  } else {
+    const text = await resp.text();
+    payload = parseJsonSafe(text);
+    if (!payload || typeof payload !== 'object') {
+      throw new Error(`agentic_llm_invalid_json:${text.slice(0, 256)}`);
+    }
+    const message = payload?.choices?.[0]?.message || {};
+    content = extractTextContent(message.content || payload.output_text || payload.response || '');
+    finishReason = completionFinishReason(payload);
   }
 
   const message = payload?.choices?.[0]?.message || {};
-  const content = extractTextContent(message.content || payload.output_text || payload.response || '');
-  const nativeCalls = Array.isArray(message.tool_calls)
+  const nativeCalls = !built.body.stream && Array.isArray(message.tool_calls)
     ? message.tool_calls.map(normalizeToolCall).filter(Boolean)
     : [];
   const fallbackCalls = fallbackToolCallFromContent(content);
@@ -198,7 +220,7 @@ async function requestToolChatOnce(options: any = {}) {
     rawContent: content,
     toolCalls: validated.valid,
     invalidToolCallErrors: validated.errors,
-    finishReason: completionFinishReason(payload),
+    finishReason,
     url: result.url,
     strategy: built.strategy,
     replayMode: built.strategy === 'json_fallback' || fallbackCalls.length ? 'json_fallback' : 'native',
@@ -229,7 +251,9 @@ async function requestToolChat(options: any = {}) {
     return out;
   } catch (err) {
     const message = String(err?.message || err || '');
-    const canFallback = strategy === 'native_then_json_fallback' && /agentic_llm_request_failed:(400|404|422)/.test(message);
+    const canFallback = strategy === 'native_then_json_fallback'
+      && /agentic_llm_request_failed:(400|404|422)/.test(message)
+      && !isContextCapacityRequestError(message);
     if (!canFallback) throw err;
     return await requestToolChatOnce({ ...options, profile, strategy: 'json_fallback', forceJsonFallback: true });
   }

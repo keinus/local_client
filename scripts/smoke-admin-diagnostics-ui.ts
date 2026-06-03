@@ -16,6 +16,7 @@ function readRepoFile(...parts) {
 function main() {
   const appText = readRepoFile('renderer', 'app.ts');
   const htmlText = readRepoFile('renderer', 'index.html');
+  const ipcText = readRepoFile('src', 'ipc.ts');
 
   assert(!htmlText.includes('view-operations'), 'top-level Operations view should be removed from index.html');
   assert(!appText.includes("{ key: 'operations'"), 'Operations should not be present in MENU');
@@ -41,7 +42,14 @@ function main() {
   assert(appText.includes('adminProviderWikiDocsPath'), 'Admin should expose provider Wiki docs route setting');
   assert(appText.includes('adminProviderWikiQueryPath'), 'Admin should expose provider Wiki query route setting');
   assert(appText.includes('adminUpstreamModelCatalogPath'), 'Admin should expose upstream model catalog path setting');
-  assert(appText.includes('adminUpstreamOpenWebUiModelCatalogPath'), 'Admin should expose Open WebUI model catalog path setting');
+  assert(appText.includes('function buildAdminApiPathsFromForm()'), 'Admin should build model sync apiPaths from the current form draft');
+  assert(appText.includes('apiPaths: buildAdminApiPathsFromForm()'), 'Admin model sync should send current API Paths form values');
+  assert(ipcText.includes('p.apiPaths'), 'model catalog IPC should accept explicit API Paths from Admin model sync');
+  assert(!appText.includes('adminUpstreamOpenWebUiModelCatalogPath'), 'Admin should not expose Open WebUI model catalog path setting');
+  assert(!appText.includes('adminUpstreamOpenWebUiChatCompletionsPath'), 'Admin should not expose Open WebUI chat path setting');
+  assert(!appText.includes('adminUpstreamOpenWebUiV1ChatCompletionsPath'), 'Admin should not expose Open WebUI v1 chat path setting');
+  assert(!appText.includes('Open WebUI models'), 'Admin should not render Open WebUI model path label');
+  assert(!appText.includes('Open WebUI chat'), 'Admin should not render Open WebUI chat path label');
   assert(appText.includes('cfg.apiPaths'), 'Admin config form should read and write apiPaths');
   assert(appText.includes('placeholder="http://192.168.50.23:8080"'), 'Admin Base URL should be the immutable upstream base URL, not a full endpoint');
   assert(appText.includes('admin-vector-card'), 'Admin should expose semantic embedding vector settings');

@@ -194,6 +194,8 @@ function createFileTools(options: any = {}) {
   const workspaceId = String(options.workspaceId || '').trim();
   const sessionId = String(options.sessionId || '').trim();
   const policy = options.policy && typeof options.policy === 'object' ? options.policy : {};
+  const approvalConfig = options.agenticConfig?.approvals || {};
+  const alwaysAllow = approvalConfig.alwaysAllow === true || approvalConfig.always_allow === true;
   const outputLimits = options.agenticConfig?.toolOutput || {};
 
   function requireWorkspace() {
@@ -211,6 +213,10 @@ function createFileTools(options: any = {}) {
     }
     if (!fs.statSync(target.absolutePath).isFile()) throw new Error('not_a_file');
     return { target, missing: false, similarFiles: [] };
+  }
+
+  function requiresWriteApproval() {
+    return policy.writeMode !== 'allow' && alwaysAllow !== true;
   }
 
   const patchTool = {
@@ -250,7 +256,7 @@ function createFileTools(options: any = {}) {
       assertTextFile(target.absolutePath);
       const original = fs.readFileSync(target.absolutePath, 'utf8');
       const patched = applyPatches(original, input);
-      if (policy.writeMode !== 'allow') {
+      if (requiresWriteApproval()) {
         return createApprovalRequired(dataRoot, workspaceId, sessionId, 'patch', {
           path: target.relativePath,
           oldPreview: compactText(normalizePatchList(input).map((patch) => patch.oldString).join('\n---\n'), 800),
@@ -436,7 +442,7 @@ function createFileTools(options: any = {}) {
       async execute(input: any = {}) {
         requireWorkspace();
         const target = assertPathAllowed(workspaceRoot, input.path, policy, 'write');
-        if (policy.writeMode !== 'allow') {
+        if (requiresWriteApproval()) {
           const expectedHash = hashFile(target.absolutePath);
           return createApprovalRequired(dataRoot, workspaceId, sessionId, 'write_file', {
             path: target.relativePath,

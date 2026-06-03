@@ -38,6 +38,7 @@ function defaultAgenticSettings() {
     },
     approvals: {
       mode: 'manual',
+      alwaysAllow: false,
       timeoutMs: 60000,
       cronMode: 'deny',
       commandAllowlist: []
@@ -90,6 +91,7 @@ function normalizeAgenticSettings(input: any = {}) {
     },
     approvals: {
       mode: normalizeMode(approvals.mode, ['manual', 'smart', 'off'], defaults.approvals.mode),
+      alwaysAllow: approvals.alwaysAllow === true || approvals.always_allow === true,
       timeoutMs: clampNumber(approvals.timeoutMs || approvals.timeout_ms || approvals.timeout, defaults.approvals.timeoutMs, 1000, 600000),
       cronMode: normalizeMode(approvals.cronMode || approvals.cron_mode, ['deny', 'approve'], defaults.approvals.cronMode),
       commandAllowlist: normalizeStringArray(approvals.commandAllowlist || approvals.command_allowlist, defaults.approvals.commandAllowlist, 200)

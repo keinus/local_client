@@ -20,10 +20,7 @@ function baseConfig() {
       providerWikiDocsPath: '/v1/wiki/docs',
       providerWikiQueryPath: '/v1/wiki/query',
       upstreamModelCatalogPath: '/v1/models',
-      upstreamChatCompletionsPath: '/v1/chat/completions',
-      upstreamOpenWebUiModelCatalogPath: '/api/v1/models',
-      upstreamOpenWebUiChatCompletionsPath: '/api/chat/completions',
-      upstreamOpenWebUiV1ChatCompletionsPath: '/api/v1/chat/completions'
+      upstreamChatCompletionsPath: '/v1/chat/completions'
     },
     rag: defaultRagSettings(),
     upstream: { baseUrl: '', profileId: 'default', modelOverrides: {} },
@@ -93,8 +90,9 @@ function main() {
   assert(defaults.wiki.embeddingDimensions === 1024, 'default embedding dimensions should be 1024 for BGE-M3');
   assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
   assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
-  assert(defaults.apiPaths.upstreamOpenWebUiChatCompletionsPath === '/api/chat/completions', 'Open WebUI chat path default mismatch');
-  assert(defaults.apiPaths.upstreamOpenWebUiModelCatalogPath === '/api/v1/models', 'Open WebUI model catalog path default mismatch');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiModelCatalogPath'), 'Open WebUI model catalog path should not exist in default apiPaths');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiChatCompletionsPath'), 'Open WebUI chat path should not exist in default apiPaths');
+  assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiV1ChatCompletionsPath'), 'Open WebUI v1 chat path should not exist in default apiPaths');
   assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'rerankEnabled'), 'rerank enabled flag should not exist in default config');
   assert(isWikiRerankEnabled({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }) === true, 'rerank should remain enabled even for stale disabled settings');
   assert(normalizeWikiRerankConfig({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }).provider === 'local_transformers', 'stale disabled rerank provider should normalize to local_transformers');
@@ -134,6 +132,20 @@ function main() {
   fs.writeFileSync(path.join(legacyApiPathsRoot, 'app-config.json'), JSON.stringify(legacyApiPathsConfig, null, 2), 'utf8');
   const migratedApiPaths = loadRuntimeConfig(legacyApiPathsRoot);
   assert(migratedApiPaths.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'missing apiPaths should migrate to defaults');
+  const staleOpenWebUiApiPathsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-api-paths-stale-openwebui-'));
+  const staleOpenWebUiApiPathsConfig = defaultConfig();
+  staleOpenWebUiApiPathsConfig.apiPaths.upstreamModelCatalogPath = '/api/v1/models';
+  staleOpenWebUiApiPathsConfig.apiPaths.upstreamChatCompletionsPath = '/api/chat/completions';
+  staleOpenWebUiApiPathsConfig.apiPaths.upstreamOpenWebUiModelCatalogPath = '/legacy/openwebui/models';
+  staleOpenWebUiApiPathsConfig.apiPaths.upstreamOpenWebUiChatCompletionsPath = '/legacy/openwebui/chat';
+  staleOpenWebUiApiPathsConfig.apiPaths.upstreamOpenWebUiV1ChatCompletionsPath = '/legacy/openwebui/v1/chat';
+  fs.writeFileSync(path.join(staleOpenWebUiApiPathsRoot, 'app-config.json'), JSON.stringify(staleOpenWebUiApiPathsConfig, null, 2), 'utf8');
+  const migratedStaleOpenWebUiApiPaths = loadRuntimeConfig(staleOpenWebUiApiPathsRoot);
+  assert(migratedStaleOpenWebUiApiPaths.apiPaths.upstreamModelCatalogPath === '/api/v1/models', 'active upstream model path should keep Open WebUI value');
+  assert(migratedStaleOpenWebUiApiPaths.apiPaths.upstreamChatCompletionsPath === '/api/chat/completions', 'active upstream chat path should keep Open WebUI value');
+  assert(!Object.prototype.hasOwnProperty.call(migratedStaleOpenWebUiApiPaths.apiPaths, 'upstreamOpenWebUiModelCatalogPath'), 'stale Open WebUI model path should be dropped while loading');
+  assert(!Object.prototype.hasOwnProperty.call(migratedStaleOpenWebUiApiPaths.apiPaths, 'upstreamOpenWebUiChatCompletionsPath'), 'stale Open WebUI chat path should be dropped while loading');
+  assert(!Object.prototype.hasOwnProperty.call(migratedStaleOpenWebUiApiPaths.apiPaths, 'upstreamOpenWebUiV1ChatCompletionsPath'), 'stale Open WebUI v1 chat path should be dropped while loading');
   const hotCurrent = defaultConfig();
   const hotSaved = defaultConfig();
   hotSaved.apiPaths.providerChatCompletionsPath = '/local/hot/chat';
