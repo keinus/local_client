@@ -84,6 +84,15 @@ function toolGuidance(toolNames) {
       'Kanban tools are the durable multi-agent coordination surface. Use kanban_show to orient, heartbeat during long work, block on genuine ambiguity, and complete with a structured handoff.'
     ].join('\n'));
   }
+  if (hasTool(toolNames, ['terminal', 'process'])) {
+    sections.push([
+      '### Terminal Guidance',
+      'This project targets Windows. When you request console commands through terminal or code_execution helpers, write direct console commands in Windows PowerShell syntax.',
+      'Do not use bash/sh-only syntax such as export, rm -rf, grep pipelines, or POSIX heredocs for direct terminal commands.',
+      "Use PowerShell conventions such as $env:NAME='value', Get-Content, Select-String, Copy-Item, Move-Item, Remove-Item, and Start-Process.",
+      'npm scripts are separate from direct terminal commands: keep package.json scripts shell-neutral where practical, or explicitly invoke powershell.exe -NoProfile -ExecutionPolicy Bypass when a script must be PowerShell-specific.'
+    ].join('\n'));
+  }
   if (toolNames.length) {
     sections.push([
       '### Tool Use Enforcement',

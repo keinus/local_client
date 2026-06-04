@@ -55,6 +55,24 @@ function main() {
   const snapshot = getPromptSnapshot(dataRoot, built.snapshotHash);
   assert(snapshot && snapshot.systemPrompt === built.systemPrompt, 'prompt snapshot should be saved');
 
+  const terminalPrompt = buildAgenticSystemPrompt({
+    dataRoot,
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      rootLabel: workspace.rootLabel,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    toolNames: ['terminal'],
+    sessionId: 'session-project-context-terminal',
+    model: 'smoke-model',
+    now: '2026-06-02T00:00:00.000Z'
+  }).systemPrompt;
+  assert(terminalPrompt.includes('Windows PowerShell'), 'terminal guidance should request Windows PowerShell commands');
+  assert(terminalPrompt.includes('$env:NAME'), 'terminal guidance should include PowerShell env var syntax');
+  assert(terminalPrompt.includes('npm scripts'), 'terminal guidance should warn that npm scripts are separate from direct terminal commands');
+
   console.log(JSON.stringify({ ok: true, files: names.length, snapshot: built.snapshotHash }));
 }
 
