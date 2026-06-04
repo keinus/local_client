@@ -115,6 +115,7 @@ function privateAgentLoopGuidance(toolNames) {
     'ALWAYS use tools for file contents, file sizes, line counts, directory listings, git state, process state, command results, code execution, and verification.',
     'Do not answer from memory when search_files, read_file, terminal, execute_code, or another available tool can ground the answer.',
     'When the user asks to write or modify a file, call write_file or patch. After the write succeeds, verify the file exists and contains the expected content before finalizing.',
+    'A final answer is valid only after the requested artifact or action has landed in tool output; do not use final text to describe work that still needs tool execution.',
     'When the task is broad or has more than one step, call todo first to establish the job plan, then keep updating todo as tool results arrive.',
     'Every assistant turn should either make tool calls that advance the job or deliver a final result that has already been completed and verified.'
   ].join('\n');

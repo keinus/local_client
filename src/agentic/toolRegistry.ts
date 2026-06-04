@@ -1,6 +1,7 @@
 const {
   searchWikiDocs,
-  getWikiDoc
+  getWikiDoc,
+  listWikiDocs
 } = require('../wikiStore');
 const {
   resolveAllowedToolNames,
@@ -142,6 +143,34 @@ function scoreChunk(chunk, query) {
   }, 0);
 }
 
+function augmentExactWikiMatches(dataRoot, rows, query, limit, wikiConfig) {
+  const out = Array.isArray(rows) ? [...rows] : [];
+  const terms = chunkTokenize(query).filter((term) => term.length >= 3);
+  if (!terms.length) return out.slice(0, limit);
+  const seen = new Set(out.map((row) => String(row?.path || '')));
+  try {
+    const exact = listWikiDocs(dataRoot, {
+      layer: 'wiki',
+      query,
+      limit: Math.max(limit, 20)
+    }, { wiki: wikiConfig })
+      .filter((row) => {
+        const haystack = `${row?.title || ''} ${row?.path || ''} ${row?.summary || ''}`.toLowerCase();
+        return terms.every((term) => haystack.includes(term));
+      })
+      .filter((row) => {
+        const path = String(row?.path || '');
+        if (!path || seen.has(path)) return false;
+        seen.add(path);
+        return true;
+      });
+    out.push(...exact);
+  } catch {
+    // FTS result remains authoritative if the fallback scan is unavailable.
+  }
+  return out.slice(0, limit);
+}
+
 function parseChunkRef(input: any = {}) {
   const chunkId = String(input.chunkId || input.chunk_id || '').trim();
   if (chunkId) {
@@ -253,10 +282,10 @@ function createAgenticToolRegistry(options: any = {}) {
           includeRaw: false
         }, { wiki: wikiConfig });
         assertNotAborted(ctx.signal);
+        const hits = augmentExactWikiMatches(dataRoot, Array.isArray(rows?.hits) ? rows.hits : rows, query, limit, wikiConfig);
         return {
           query,
-          results: (Array.isArray(rows?.hits) ? rows.hits : rows)
-            .slice(0, limit)
+          results: hits
             .map((row) => compactDoc(row, { bodyLimit: Math.min(600, maxOutputChars) }))
         };
       }
@@ -644,6 +673,9 @@ function createToolRegistry() {
     register(entry: any = {}) {
       const name = String(entry.name || '').trim();
       if (!name) throw new Error('tool_name_required');
+      if (entries.has(name) && entry.allowOverride !== true && entry.allow_override !== true) {
+        throw new Error(`tool_name_shadowed:${name}`);
+      }
       const schema = normalizeSchema(name, entry.schema || entry.spec || {});
       entries.set(name, {
         name,

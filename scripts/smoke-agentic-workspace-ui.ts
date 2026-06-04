@@ -48,6 +48,16 @@ function main() {
   const viewSource = viewStart >= 0 && viewEnd > viewStart
     ? app.slice(viewStart, viewEnd)
     : '';
+  const startRunStart = app.indexOf('async function startAgenticRun');
+  const startRunEnd = app.indexOf('async function cancelAgenticRun', startRunStart);
+  const startRunSource = startRunStart >= 0 && startRunEnd > startRunStart
+    ? app.slice(startRunStart, startRunEnd)
+    : '';
+  const bindEventsStart = app.indexOf('function bindEvents');
+  const bindEventsEnd = app.indexOf('function boot', bindEventsStart);
+  const bindEventsSource = bindEventsStart >= 0 && bindEventsEnd > bindEventsStart
+    ? app.slice(bindEventsStart, bindEventsEnd)
+    : '';
   const answerPosition = viewSource.indexOf('${renderAgenticAnswerViewer()}');
   const composerPosition = viewSource.indexOf('agentic-composer-panel');
   const sidebarStyleStart = css.indexOf('.agentic-sidebar {');
@@ -89,6 +99,14 @@ function main() {
   assert(/function\s+agenticConversationMessages/.test(app), 'agentic conversation message mapper missing');
   assert(/function\s+renderAgenticMessages/.test(app), 'agentic markdown conversation renderer missing');
   assert(/function\s+unmountAgenticMessages/.test(app), 'agentic conversation unmount helper missing');
+  assert(/function\s+agenticConversationRuns/.test(app), 'Agentic output should derive messages from the current conversation runs');
+  assert(/function\s+agenticRunMessages/.test(app), 'Agentic output should map each run into conversation messages');
+  assert(/agenticConversationRuns\(\)\.flatMap\(agenticRunMessages\)/.test(app), 'Agentic output should show every run in the current conversation until New chat');
+  assert(/function\s+agenticEventOutputText/.test(app), 'Agentic progress events should be convertible to visible output text');
+  assert(/agenticEventOutputText\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should surface user-visible progress in LLM output');
+  assert(/agentic-approval-banner/.test(app), 'Agentic approval should render as a compact inline banner');
+  assert(/agentic-approval-content/.test(app), 'Agentic approval rows should use compact content layout');
+  assert(!/>APPROVAL</.test(viewSource), 'Agentic view should not show oversized APPROVAL eyebrow copy');
   assert(/agentic-layout/.test(app), 'Codex-style Agentic layout missing');
   assert(/agentic-sidebar/.test(app), 'Agentic sidebar missing');
   assert(/agentic-main/.test(app), 'Agentic main column missing');
@@ -96,6 +114,7 @@ function main() {
   assert(answerPosition >= 0, 'Agentic output renderer should be placed in main column');
   assert(composerPosition >= 0, 'Agentic composer should be placed in main column');
   assert(answerPosition < composerPosition, 'Agentic output should render above the bottom chat composer');
+  assert(/placeholder="작업 내용을 입력하세요\. Enter 전송, Shift\+Enter 줄바꿈"/.test(viewSource), 'Agentic composer should explain Enter versus Shift+Enter behavior');
   assert(/composer-shell agentic-composer-panel/.test(viewSource), 'Agentic composer should reuse workspace composer shell structure');
   assert(/id="agenticMessages"/.test(answerViewerSource), 'Agentic output should have a dedicated message host');
   assert(/data-agentic-output-approval-panel/.test(app), 'Agentic output should include approval pending panel');
@@ -113,6 +132,11 @@ function main() {
   assert(/threadId:\s*state\.agenticThreadId/.test(app), 'agentic start should use Agentic conversation thread id');
   assert(!/threadId:\s*state\.threadId/.test(viewSource), 'Agentic view should not use Workspace chat thread id');
   assert(/stream:\s*true/.test(app), 'agentic start should use provider stream mode');
+  assert(/state\.agenticTaskDraft\s*=\s*''/.test(startRunSource), 'Agentic start should clear the task draft after accepting a command');
+  assert(/promptEl\.value\s*=\s*''/.test(startRunSource), 'Agentic start should clear the visible task textarea after accepting a command');
+  assert(/agenticTaskPrompt[\s\S]*keydown/.test(bindEventsSource), 'Agentic composer should listen for keyboard submission');
+  assert(/event\.key\s*===\s*'Enter'\s*&&\s*!event\.shiftKey/.test(bindEventsSource), 'Agentic Enter should submit without Shift');
+  assert(/event\.preventDefault\(\)[\s\S]*startAgenticRun\(\)/.test(bindEventsSource), 'Agentic Enter submit should prevent newline and start the run');
   assert(/event\.streamRequestId\s*!==\s*state\.agenticStreamRequestId/.test(app), 'agentic stream id guard missing');
   assert(/liveOutput/.test(app), 'agentic live output state missing');
   assert(/agenticApprovalPanel/.test(app), 'approval panel host missing');
@@ -121,9 +145,11 @@ function main() {
   assert(/data-agentic-decision/.test(app), 'approval buttons should carry decision hook');
   assert(/function\s+handleAgenticApprovalClick/.test(app), 'approval click handler helper missing');
   assert(/handleAgenticApprovalClick\(approvalButton\)/.test(app), 'approval click handler should be wired in Agentic view');
-  assert(/approvalStreamRequestId/.test(decideApprovalSource), 'approval continuation should allocate a stream request id');
-  assert(/stream:\s*approved\s*===\s*true/.test(decideApprovalSource), 'approval continuation should request streaming when approved');
-  assert(/streamRequestId:\s*approvalStreamRequestId/.test(decideApprovalSource), 'approval continuation should pass stream request id to IPC');
+  assert(/approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should allocate a stream request id');
+  assert(/continue:\s*false/.test(decideApprovalSource), 'approval decision should not use legacy inline continuation by default');
+  assert(/resumeAgenticRun/.test(decideApprovalSource), 'approval approval should call the resume IPC bridge');
+  assert(/stream:\s*true/.test(decideApprovalSource), 'approval resume should request streaming when approved');
+  assert(/streamRequestId:\s*approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should pass stream request id to IPC');
   assert(/state\.agenticRunning\s*=\s*true/.test(decideApprovalSource), 'approved Agentic run should return to running state while continuing');
   assert(/Continuing the Agentic job/.test(decideApprovalSource), 'approved continuation should mark output with a continuation message');
   assert(/adminAgenticAlwaysAllow/.test(app), 'Admin always allow approval option missing');
@@ -132,15 +158,19 @@ function main() {
   assert(/approval_required/.test(app), 'Agentic approval required event handling missing');
   assert(/agentic-layout/.test(css), 'Agentic layout style missing');
   assert(/\.agentic-main\s*\{[\s\S]*grid-template-rows:\s*minmax\(0,\s*1fr\)\s+auto;/.test(css), 'Agentic main should reserve the bottom row for the chat composer');
+  assert(/#view-agentic \.agentic-answer-viewer\s*\{[\s\S]*height:\s*100%;/.test(css), 'Agentic LLM output should fill the available main area above the composer');
+  assert(/#view-agentic \.agentic-message-stage\s*\{[\s\S]*height:\s*100%;/.test(css), 'Agentic LLM output scroll stage should keep a stable full-height viewport');
   assert(/overflow:\s*auto;/.test(sidebarStyleSource), 'Agentic sidebar should scroll instead of clipping lower panels');
   assert(/\.agentic-section-head/.test(css), 'Agentic section headers should have stable spacing');
   assert(/agentic-message-stage/.test(css), 'Agentic message stage style missing');
   assert(/agentic-output-approval-panel/.test(css), 'Agentic output approval panel style missing');
+  assert(/agentic-approval-banner/.test(css), 'Agentic compact approval banner style missing');
+  assert(/agentic-approval-content/.test(css), 'Agentic compact approval row style missing');
   assert(/agentic-messages/.test(css), 'Agentic message list style missing');
   assert(/agentic-run-list/.test(css), 'Agentic run list style missing');
   assert(/agentic-workspace-meta/.test(css), 'Agentic compact workspace meta style missing');
   assert(!/\.agentic-inspector/.test(css), 'Agentic inspector styles should be removed');
-  console.log(JSON.stringify({ ok: true, checks: 74 }));
+  console.log(JSON.stringify({ ok: true, checks: 82 }));
 }
 
 main();

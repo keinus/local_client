@@ -13,6 +13,17 @@ const { executeToolCalls: executeToolCallBatch } = require('./toolExecutor');
 const { classifyAgenticResponseFailure, recoveryInstruction } = require('./responseRecovery');
 const { formatPrompt } = require('../../promptResources');
 const { textFromTextPartsOnly } = require('../../thinkingContent');
+const {
+  fileMutationApprovalRequired,
+  fileMutationResultLanded,
+  fileMutationTargetPath,
+  pathKey
+} = require('../toolResultClassification');
+const {
+  artifactRecoveryInstruction,
+  extractRequestedArtifactPathsFromMessages,
+  isApprovalStatusFinal
+} = require('../artifactCompletion');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -95,6 +106,12 @@ function parseContextCapacityTokens(text) {
   };
 }
 
+function toolNamesFromSpecs(specs) {
+  return (Array.isArray(specs) ? specs : [])
+    .map((tool) => String(tool?.function?.name || '').trim())
+    .filter(Boolean);
+}
+
 function isContextCapacityError(err) {
   const text = contextCapacityErrorText(err);
   if (!text) return false;
@@ -126,6 +143,8 @@ class PrivateAgentRuntime {
   sessionId: string;
   persistedIncrementally: boolean;
   compressedOnce: boolean;
+  artifactTargets: any[];
+  fileMutationState: Map<string, any>;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -138,6 +157,8 @@ class PrivateAgentRuntime {
     this.sessionId = String(options.sessionId || '').trim();
     this.persistedIncrementally = false;
     this.compressedOnce = false;
+    this.artifactTargets = [];
+    this.fileMutationState = new Map();
   }
 
   emit(event) {
@@ -254,8 +275,8 @@ class PrivateAgentRuntime {
       toolsets: input.toolsets || input.toolset || 'private_agent',
       onEvent: input.onEvent
     });
-    this.toolNames = this.registry.names({ toolsets: input.toolsets || input.toolset || 'private_agent' });
     this.toolSpecs = this.registry.toolSpecs({ toolsets: input.toolsets || input.toolset || 'private_agent' });
+    this.toolNames = toolNamesFromSpecs(this.toolSpecs);
     return this.registry;
   }
 
@@ -283,6 +304,7 @@ class PrivateAgentRuntime {
         };
     messages = appendAfterFirstSystem(messages, systemMessage);
     this.messages = messages;
+    this.artifactTargets = extractRequestedArtifactPathsFromMessages(messages);
     this.startSession(input, systemMessage);
     for (const message of messages) this.persistMessage(message);
     if (built?.snapshotHash) {
@@ -302,12 +324,72 @@ class PrivateAgentRuntime {
     return messages;
   }
 
+  recordFileMutationResult(call, output) {
+    const targetPath = fileMutationTargetPath(call?.name, call?.arguments || {}, output);
+    if (!targetPath) return;
+    const key = pathKey(targetPath);
+    if (!key) return;
+    const previous = this.fileMutationState.get(key) || { path: targetPath, landed: false, verified: false };
+    const landed = fileMutationResultLanded(call.name, output);
+    const approvalRequired = fileMutationApprovalRequired(call.name, output);
+    this.fileMutationState.set(key, {
+      ...previous,
+      path: previous.path || targetPath,
+      tool: call.name,
+      landed: previous.landed === true || landed,
+      verified: landed ? false : previous.verified === true,
+      approvalRequired: approvalRequired || previous.approvalRequired === true,
+      error: output?.error || previous.error || ''
+    });
+  }
+
+  async verifyArtifactTargetsBeforeFinal(step, finalText) {
+    if (!this.artifactTargets.length) return null;
+    const pending = [];
+    const statuses = [];
+    for (const target of this.artifactTargets) {
+      const key = target.key || pathKey(target.path);
+      const state = this.fileMutationState.get(key);
+      if (!state?.landed) {
+        const reason = state?.approvalRequired ? 'approval_required' : 'not_written';
+        pending.push({ path: target.path, reason });
+        statuses.push({ path: target.path, ok: false, reason });
+        continue;
+      }
+      if (state.verified === true) {
+        statuses.push({ path: target.path, ok: true, reason: 'already_verified' });
+        continue;
+      }
+      try {
+        const read = await this.registry.execute('read_file', { path: target.path });
+        if (read?.ok === true && typeof read.content === 'string') {
+          this.fileMutationState.set(key, { ...state, verified: true });
+          statuses.push({ path: target.path, ok: true, reason: 'read_file' });
+          continue;
+        }
+        pending.push({ path: target.path, reason: 'read_failed' });
+        statuses.push({ path: target.path, ok: false, reason: 'read_failed' });
+      } catch (err) {
+        pending.push({ path: target.path, reason: err?.message || 'read_failed' });
+        statuses.push({ path: target.path, ok: false, reason: err?.message || 'read_failed' });
+      }
+    }
+    this.emit({ type: 'artifact_verification', step, output: { targets: statuses } });
+    if (!pending.length) return null;
+    const approvalOnly = pending.every((target) => target.reason === 'approval_required');
+    if (approvalOnly && isApprovalStatusFinal(finalText)) return null;
+    return artifactRecoveryInstruction(pending);
+  }
+
   async executeToolCalls(toolCalls, step, replayMode) {
     const batch = await executeToolCallBatch(this.registry, toolCalls, {
       signal: this.options.signal,
       timeoutMs: this.options.toolTimeoutMs,
       dataRoot: this.options.dataRoot,
-      toolOutput: this.options.agenticConfig?.toolOutput || {}
+      toolOutput: this.options.agenticConfig?.toolOutput || {},
+      runId: this.options.runId || this.options.requestId || '',
+      sessionId: this.sessionId,
+      workspaceId: this.options.workspaceContext?.workspaceId || this.options.workspaceContext?.workspace_id || ''
     });
     if (batch.parallel) {
       this.emit({
@@ -318,12 +400,14 @@ class PrivateAgentRuntime {
     }
     for (const result of batch.results) {
       const call = toolCalls.find((row) => row.id === result.callId) || { id: result.callId, name: result.name };
+      const toolOutput = result.ok ? result.output : { ok: false, error: result.error };
+      this.recordFileMutationResult(call, toolOutput);
       this.emit({
         type: 'tool_result',
         step,
         tool: result.name,
         callId: result.callId,
-        output: result.ok ? result.output : { ok: false, error: result.error }
+        output: toolOutput
       });
       this.pushMessage(normalizeToolMessage(call, result.ok
         ? { ok: true, result: result.output }
@@ -499,6 +583,8 @@ class PrivateAgentRuntime {
     this.events = [];
     this.sessionId = String(options.sessionId || options.runId || this.sessionId || '').trim();
     this.persistedIncrementally = false;
+    this.artifactTargets = [];
+    this.fileMutationState = new Map();
     this.emit({
       type: 'private_runtime_start',
       step: 0,
@@ -577,6 +663,17 @@ class PrivateAgentRuntime {
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
+        const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(step, finalText);
+        if (artifactRecovery && step < maxSteps) {
+          this.emit({ type: 'recovery', step, output: { reason: 'artifact_incomplete', instruction: artifactRecovery } });
+          this.pushMessage({ role: 'user', content: artifactRecovery });
+          this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
+          continue;
+        }
+        if (artifactRecovery) {
+          finalText = 'Requested file artifact creation could not be verified before the step limit.';
+          finishReason = 'artifact_incomplete';
+        }
         this.pushMessage({ role: 'assistant', content: finalText });
         emitTextDeltas((event) => this.emit(event), step, finalText);
         this.emit({ type: 'final_text', step, text: finalText, finishReason });
@@ -632,6 +729,11 @@ class PrivateAgentRuntime {
     }, maxSteps + 1);
     finalText = String(out.content || '').trim();
     finishReason = out.finishReason || 'stop';
+    const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(maxSteps + 1, finalText);
+    if (artifactRecovery) {
+      finalText = 'Requested file artifact creation could not be verified before the step limit.';
+      finishReason = 'artifact_incomplete';
+    }
     this.pushMessage({ role: 'assistant', content: finalText });
     emitTextDeltas((event) => this.emit(event), maxSteps + 1, finalText);
     this.emit({ type: 'final_text', step: maxSteps + 1, text: finalText, finishReason });

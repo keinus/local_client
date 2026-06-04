@@ -3,6 +3,7 @@ const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
 const { detectDangerousCommand, isCommandAllowlisted, normalizeCommand } = require('../dangerousCommand');
 const { limitText } = require('../toolOutput');
+const { decodeProcessOutputChunk } = require('../processOutput');
 const {
   startBackgroundProcess,
   listProcesses,
@@ -11,7 +12,8 @@ const {
   processNotifications,
   writeProcessStdin,
   waitProcess,
-  killProcess
+  killProcess,
+  closeProcess
 } = require('./processRegistry');
 
 function toolSpec(name, description, parameters) {
@@ -25,10 +27,15 @@ function toolSpec(name, description, parameters) {
   };
 }
 
-function approvalRequired(dataRoot, workspaceId, sessionId, operation, request) {
+function approvalRequired(dataRoot, workspaceId, sessionId, operation, request, ctx: any = {}) {
   const approval = requestApproval(dataRoot, {
     workspaceId,
-    sessionId,
+    sessionId: ctx.sessionId || sessionId,
+    runId: ctx.runId || '',
+    toolCallId: ctx.toolCallId || '',
+    toolName: ctx.toolName || operation,
+    arguments: ctx.toolArguments || request?.replay?.input || {},
+    cwd: request?.cwd || '',
     operation,
     request
   });
@@ -56,7 +63,7 @@ function shellCommandArgs(command) {
 
 function quoteArg(arg) {
   const text = String(arg || '');
-  if (process.platform === 'win32') return `"${text.replace(/"/g, '\\"')}"`;
+  if (process.platform === 'win32') return `'${text.replace(/'/g, "''")}'`;
   return `'${text.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -83,10 +90,10 @@ function runForeground(commandText, cwd, timeoutMs, limits) {
       reject(new Error('terminal_timeout'));
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk || '');
+      stdout += decodeProcessOutputChunk(chunk);
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk || '');
+      stderr += decodeProcessOutputChunk(chunk);
     });
     child.on('error', (err) => {
       if (settled) return;
@@ -185,7 +192,7 @@ function createTerminalTools(options: any = {}) {
         required: ['command'],
         additionalProperties: false
       }),
-      async execute(input: any = {}) {
+      async execute(input: any = {}, ctx: any = {}) {
         assertBackendAvailable();
         const commandText = commandTextFromInput(input);
         const cwd = resolveCwd(input);
@@ -214,7 +221,7 @@ function createTerminalTools(options: any = {}) {
                 watchPatterns
               }
             }
-          });
+          }, ctx);
         }
         if (background) {
           const row = startBackgroundProcess(dataRoot, {
@@ -251,7 +258,7 @@ function createTerminalTools(options: any = {}) {
       spec: toolSpec('process', 'List, inspect, wait, write stdin, read logs/notifications, or kill background agentic processes.', {
         type: 'object',
         properties: {
-          operation: { type: 'string', enum: ['list', 'get', 'logs', 'notifications', 'stdin', 'wait', 'kill'] },
+          operation: { type: 'string', enum: ['list', 'get', 'logs', 'notifications', 'stdin', 'wait', 'kill', 'close'] },
           processId: { type: 'string' },
           input: { type: 'string' },
           timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
@@ -269,6 +276,7 @@ function createTerminalTools(options: any = {}) {
         if (operation === 'stdin') return writeProcessStdin(String(input.processId || ''), String(input.input || ''));
         if (operation === 'wait') return await waitProcess(dataRoot, String(input.processId || ''), input.timeoutMs);
         if (operation === 'kill') return killProcess(dataRoot, String(input.processId || ''));
+        if (operation === 'close') return closeProcess(dataRoot, String(input.processId || ''));
         throw new Error('invalid_process_operation');
       }
     }

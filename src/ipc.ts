@@ -32,9 +32,11 @@ const {
 } = require('./agentic/workspaceRegistry');
 const {
   listPendingApprovals,
-  decideApproval
+  decideApproval,
+  getApproval
 } = require('./agentic/approvalStore');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
+const { listAgenticSessionMessages } = require('./agentic/sessionDb');
 const {
   listManageableSkills,
   readSkillContent,
@@ -233,6 +235,53 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
     messages.push({ role: 'user', content: currentPrompt });
   }
   return messages.slice(-maxMessages);
+}
+
+function normalizeStoredAgenticMessageForResume(message: any = {}) {
+  const role = String(message.role || '').trim();
+  if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
+  const out: any = {
+    role,
+    content: typeof message.content === 'string' ? message.content : ''
+  };
+  if (message.name) out.name = String(message.name || '').trim();
+  if (message.tool_call_id) out.tool_call_id = String(message.tool_call_id || '').trim();
+  if (Array.isArray(message.tool_calls)) out.tool_calls = message.tool_calls;
+  return out;
+}
+
+function buildAgenticResumeMessages(dataRoot, approval) {
+  const sessionId = String(approval?.sessionId || approval?.session_id || '').trim();
+  const rows = sessionId ? listAgenticSessionMessages(dataRoot, sessionId, 1000) : [];
+  const messages = rows.map(normalizeStoredAgenticMessageForResume).filter(Boolean);
+  const replayResult = approval?.replayResult || approval?.decision?.execution || {};
+  const toolCallId = String(approval?.toolCallId || approval?.request?.toolCallId || '').trim();
+  const toolName = String(approval?.toolName || approval?.operation || '').trim();
+  if (toolCallId) {
+    messages.push({
+      role: 'tool',
+      tool_call_id: toolCallId,
+      name: toolName,
+      content: JSON.stringify({
+        ok: Boolean(replayResult?.ok === true),
+        result: replayResult
+      })
+    });
+  } else {
+    messages.push({
+      role: 'user',
+      content: [
+        'Approval replay completed. Continue the current agentic task using this tool result.',
+        '',
+        JSON.stringify({
+          approval_id: approval?.id || '',
+          operation: approval?.operation || '',
+          replay_result: replayResult
+        })
+      ].join('\n')
+    });
+  }
+  return messages;
 }
 
 function decodeRagTraceHeader(value) {
@@ -801,7 +850,7 @@ function registerIpc({
       decidedBy: 'renderer'
     });
     let continuation = null;
-    if (p.approved === true && p.continue !== false && approval?.decision?.execution) {
+    if (p.approved === true && p.continue === true && approval?.decision?.execution) {
       try {
         const workspaceId = String(approval.workspaceId || '').trim();
         const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
@@ -953,6 +1002,171 @@ function registerIpc({
       ok: true,
       approval,
       continuation
+    };
+  });
+
+  ipcMain.handle('agentic:resume-run', async (event, payload) => {
+    const p = asObject(payload);
+    const approvalId = asString(p, 'approvalId', '', 200).trim();
+    if (!approvalId) throw new Error('approval_id_required');
+    const approval = getApproval(dataRoot, approvalId);
+    if (!approval) throw new Error('approval_not_found');
+    if (approval.status !== 'approved') throw new Error('approval_not_approved');
+    const workspaceId = String(approval.workspaceId || '').trim();
+    const workspace = workspaceId ? getAgenticWorkspace(dataRoot, workspaceId) : null;
+    if (!workspace) throw new Error('workspace_unknown');
+    const appliedConfig = getAppliedConfig();
+    const apiPaths = normalizeApiPaths(config?.apiPaths);
+    const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
+    if (!model) throw new Error('model_required');
+    const threadId = asString(p, 'threadId', approval.sessionId || 'agentic', 256).trim() || approval.sessionId || 'agentic';
+    const runId = asString(p, 'runId', '', 160).trim() || `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
+    const stream = p.stream === true || Boolean(streamRequestId);
+    const body = {
+      model,
+      messages: buildAgenticResumeMessages(dataRoot, approval),
+      stream,
+      metadata: {
+        rag: { enabled: false },
+        agentic: {
+          enabled: true,
+          workspace_id: workspace.id,
+          max_steps: asPositiveInt(p, 'maxSteps', 60, 90)
+        },
+        thread_id: threadId,
+        client_request_id: runId,
+        approval_resume: {
+          approval_id: approval.id,
+          previous_run_id: approval.runId || '',
+          previous_session_id: approval.sessionId || '',
+          tool_call_id: approval.toolCallId || ''
+        }
+      }
+    };
+    if (stream) {
+      const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${providerKey}`
+        },
+        body: JSON.stringify(body)
+      });
+      if (!resp.ok || !resp.body) {
+        const text = await resp.text();
+        let parsed;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { error: { message: text || 'stream_error' } };
+        }
+        return {
+          ok: false,
+          runId,
+          status: 'failed',
+          httpStatus: resp.status,
+          finalText: '',
+          body: parsed
+        };
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let carry = '';
+      let doneSent = false;
+      let finalText = '';
+      let approvalRequired = false;
+      const handleFrameLine = (line) => {
+        if (!streamRequestId || !line) return;
+        if (line === '[DONE]') {
+          doneSent = true;
+          event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(line);
+          const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
+          if (agentic) {
+            if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
+              approvalRequired = true;
+            }
+            event.sender.send('provider:chat-stream', { streamRequestId, agentic });
+          }
+          const deltaParts = streamDeltaParts(parsed);
+          if (deltaParts.reasoning) {
+            event.sender.send('provider:chat-stream', { streamRequestId, reasoning: deltaParts.reasoning });
+          }
+          if (deltaParts.content) {
+            finalText += deltaParts.content;
+            event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
+          }
+        } catch {
+          event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
+        }
+      };
+      const consumeFrames = (chunkText) => {
+        carry += chunkText;
+        const shifted = shiftSseFrames(carry);
+        carry = shifted.remaining;
+        for (const frame of shifted.frames) {
+          const lines = extractSseDataLines(frame).map((line) => line.trim());
+          for (const line of lines) handleFrameLine(line);
+        }
+      };
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        consumeFrames(decoder.decode(value, { stream: true }));
+      }
+      consumeFrames(decoder.decode());
+      if (streamRequestId && !doneSent) {
+        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+      }
+      return {
+        ok: resp.ok,
+        runId,
+        status: resp.ok ? (approvalRequired ? 'waiting_approval' : 'completed') : 'failed',
+        httpStatus: resp.status,
+        finalText: finalText.trim()
+      };
+    }
+    const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
+      headers: {
+        Authorization: `Bearer ${providerKey}`
+      },
+      body,
+      timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
+    });
+    const responseBody = await resp.json();
+    return {
+      ok: resp.ok,
+      runId,
+      status: resp.ok ? (String(responseBody?.agentic?.status || '').trim() || 'completed') : 'failed',
+      httpStatus: resp.status,
+      finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
+      body: responseBody
+    };
+  });
+
+  ipcMain.handle('agentic:list-runs', async (_event, payload) => {
+    const p = asObject(payload);
+    const threadId = asString(p, 'threadId', '', 256).trim();
+    const limit = asPositiveInt(p, 'limit', 20, 100);
+    return {
+      ok: true,
+      runs: createAgenticSessionStore(dataRoot).listRuns(threadId, limit)
+    };
+  });
+
+  ipcMain.handle('agentic:get-run', async (_event, payload) => {
+    const p = asObject(payload);
+    const runId = asString(p, 'runId', '', 160).trim();
+    if (!runId) throw new Error('run_id_required');
+    const runs = createAgenticSessionStore(dataRoot).listRuns(asString(p, 'threadId', '', 256).trim(), 100);
+    const run = runs.find((row) => String(row?.run_id || row?.runId || '') === runId) || null;
+    return {
+      ok: true,
+      run
     };
   });
 

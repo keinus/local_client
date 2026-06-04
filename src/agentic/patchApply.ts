@@ -86,7 +86,55 @@ function applyPatches(original, input: any = {}) {
   return { next, replacements, strategies };
 }
 
+function parseV4aPatch(input) {
+  const text = String(input || '');
+  if (!text.includes('*** Begin Patch') || !text.includes('*** End Patch')) throw new Error('v4a_patch_invalid');
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const files = [];
+  let current = null;
+  let oldLines = [];
+  let newLines = [];
+  const flush = () => {
+    if (!current) return;
+    const oldString = oldLines.join('\n');
+    const newString = newLines.join('\n');
+    if (!oldString && !newString) throw new Error('v4a_patch_hunk_required');
+    files.push({
+      path: current,
+      old_string: oldString,
+      new_string: newString
+    });
+    oldLines = [];
+    newLines = [];
+  };
+  for (const line of lines) {
+    const update = line.match(/^\*\*\* Update File:\s+(.+)$/);
+    if (update) {
+      flush();
+      current = String(update[1] || '').trim();
+      continue;
+    }
+    if (!current || line === '@@' || line.startsWith('@@ ')) continue;
+    if (line.startsWith('-')) {
+      oldLines.push(line.slice(1));
+      continue;
+    }
+    if (line.startsWith('+')) {
+      newLines.push(line.slice(1));
+      continue;
+    }
+    if (line.startsWith(' ')) {
+      oldLines.push(line.slice(1));
+      newLines.push(line.slice(1));
+    }
+  }
+  flush();
+  if (!files.length) throw new Error('v4a_patch_file_required');
+  return files;
+}
+
 module.exports = {
   normalizePatchList,
-  applyPatches
+  applyPatches,
+  parseV4aPatch
 };

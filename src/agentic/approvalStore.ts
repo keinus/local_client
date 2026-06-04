@@ -58,6 +58,22 @@ function normalizeReplay(row) {
   };
 }
 
+function normalizeApprovalMetadata(input: any = {}) {
+  const request = input.request && typeof input.request === 'object' ? input.request : {};
+  const replay = request.replay && typeof request.replay === 'object' ? request.replay : {};
+  const replayInput = replay.input && typeof replay.input === 'object' ? replay.input : {};
+  const args = input.arguments && typeof input.arguments === 'object' ? input.arguments
+    : request.arguments && typeof request.arguments === 'object' ? request.arguments
+      : replayInput;
+  return {
+    runId: String(input.runId || input.run_id || request.runId || request.run_id || '').trim(),
+    toolCallId: String(input.toolCallId || input.tool_call_id || request.toolCallId || request.tool_call_id || '').trim(),
+    toolName: String(input.toolName || input.tool_name || request.toolName || request.tool_name || input.operation || '').trim(),
+    arguments: args && typeof args === 'object' && !Array.isArray(args) ? args : {},
+    cwd: String(input.cwd || request.cwd || replayInput.cwd || replayInput.workdir || '').trim()
+  };
+}
+
 function applyPatchInput(original, input: any = {}) {
   return applyPatches(original, input);
 }
@@ -204,20 +220,35 @@ function persistApprovalDb(dataRoot, row) {
     const db = openAgenticSessionDb(dataRoot);
     try {
       db.prepare(`
-        INSERT INTO approvals (id, session_id, workspace_id, operation, status, request_json, decision_json, created_at, decided_at)
-        VALUES (@id, @sessionId, @workspaceId, @operation, @status, @requestJson, @decisionJson, @createdAt, @decidedAt)
+        INSERT INTO approvals (
+          id, session_id, run_id, workspace_id, operation, tool_call_id, tool_name,
+          arguments_json, cwd, status, request_json, decision_json, replay_result_json,
+          created_at, decided_at
+        )
+        VALUES (
+          @id, @sessionId, @runId, @workspaceId, @operation, @toolCallId, @toolName,
+          @argumentsJson, @cwd, @status, @requestJson, @decisionJson, @replayResultJson,
+          @createdAt, @decidedAt
+        )
         ON CONFLICT(id) DO UPDATE SET
           status = excluded.status,
           decision_json = excluded.decision_json,
+          replay_result_json = excluded.replay_result_json,
           decided_at = excluded.decided_at
       `).run({
         id: row.id,
         sessionId: row.sessionId,
+        runId: row.runId || '',
         workspaceId: row.workspaceId,
         operation: row.operation,
+        toolCallId: row.toolCallId || '',
+        toolName: row.toolName || row.operation || '',
+        argumentsJson: JSON.stringify(row.arguments || {}),
+        cwd: row.cwd || '',
         status: row.status,
         requestJson: JSON.stringify(row.request || {}),
         decisionJson: JSON.stringify(row.decision || null),
+        replayResultJson: JSON.stringify(row.replayResult || null),
         createdAt: row.createdAt,
         decidedAt: row.decidedAt || ''
       });
@@ -232,14 +263,21 @@ function persistApprovalDb(dataRoot, row) {
 function requestApproval(dataRoot, input: any = {}) {
   const state = readState(dataRoot);
   const now = new Date().toISOString();
+  const meta = normalizeApprovalMetadata(input);
   const row = {
     id: String(input.id || `approval_${crypto.randomUUID()}`),
     workspaceId: String(input.workspaceId || input.workspace_id || ''),
     sessionId: String(input.sessionId || input.session_id || ''),
+    runId: meta.runId,
     operation: String(input.operation || ''),
+    toolCallId: meta.toolCallId,
+    toolName: meta.toolName || String(input.operation || ''),
+    arguments: meta.arguments,
+    cwd: meta.cwd,
     status: 'pending',
     request: input.request && typeof input.request === 'object' ? input.request : {},
     decision: null,
+    replayResult: null,
     createdAt: now,
     decidedAt: ''
   };
@@ -267,6 +305,7 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
   }
   state.approvals = state.approvals.map((row) => {
     if (row.id !== id) return row;
+    const replayResult = execution || (executionError ? { ok: false, error: executionError } : null);
     const enrichedDecision = {
       ...decision,
       ...(execution ? { execution } : {}),
@@ -276,6 +315,7 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
       ...row,
       status: decision.approved === true ? 'approved' : 'rejected',
       decision: enrichedDecision,
+      replayResult,
       decidedAt: new Date().toISOString()
     };
     return found;
@@ -307,9 +347,15 @@ function listPendingApprovals(dataRoot, workspaceId = '') {
   });
 }
 
+function getApproval(dataRoot, approvalId) {
+  const id = String(approvalId || '').trim();
+  return readState(dataRoot).approvals.find((row) => row.id === id) || null;
+}
+
 module.exports = {
   approvalsPath,
   requestApproval,
   decideApproval,
-  listPendingApprovals
+  listPendingApprovals,
+  getApproval
 };

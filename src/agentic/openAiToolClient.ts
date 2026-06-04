@@ -3,6 +3,7 @@ const { resolveOpenAiModelProfile, compactOpenAiModelProfile } = require('../ope
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
+const { normalizeAgenticTransportResponse } = require('./runtime/transport');
 
 function normalizeToolArguments(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
@@ -214,7 +215,7 @@ async function requestToolChatOnce(options: any = {}) {
   const rawToolCalls = nativeCalls.length ? nativeCalls : fallbackCalls;
   const validated = filterValidToolCalls(rawToolCalls, options.tools);
   const fallbackFinal = finalTextFromFallbackContent(content);
-  return {
+  return normalizeAgenticTransportResponse({
     payload,
     content: fallbackFinal || content,
     rawContent: content,
@@ -226,7 +227,7 @@ async function requestToolChatOnce(options: any = {}) {
     replayMode: built.strategy === 'json_fallback' || fallbackCalls.length ? 'json_fallback' : 'native',
     profile: compactOpenAiModelProfile(built.profile),
     requestBodyWarnings: built.warnings
-  };
+  });
 }
 
 async function requestToolChat(options: any = {}) {

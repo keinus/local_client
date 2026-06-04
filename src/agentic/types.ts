@@ -49,3 +49,40 @@ export interface AgenticRuntimeEvent {
   output?: unknown;
   at?: string;
 }
+
+export interface AgenticToolCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  raw?: unknown;
+}
+
+export interface AgenticUsage {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
+export interface NormalizedAgenticResponse {
+  content: string;
+  rawContent: string;
+  toolCalls: AgenticToolCall[];
+  invalidToolCallErrors: string[];
+  finishReason: string;
+  strategy: string;
+  replayMode: 'native' | 'json_fallback';
+  reasoning?: string;
+  partialStreamState?: unknown;
+  usage: AgenticUsage;
+}
+
+export interface AgenticTransport {
+  name: string;
+  request(options: unknown): Promise<NormalizedAgenticResponse>;
+  classifyError?(error: unknown): {
+    code: string;
+    recoverable: boolean;
+    recovery: string;
+    message: string;
+  };
+}

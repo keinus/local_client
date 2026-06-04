@@ -34,7 +34,7 @@
 - Bundled BGE-M3 CPU embeddings와 LanceDB 기반 vector index
 - Transformers.js 기반 local CPU rerank
 - context budget, adaptive context window, LLM-only context compaction, long-context synthesis
-- Provider-level read-only agentic tool loop
+- Provider-level Agentic tool loop with workspace-scoped file, terminal, process, memory, and session tools
 - Knowledge analysis job으로 중복, 요약, entity/topic 분석 및 Wiki writeback
 - Admin 연결/RAG/History/고급 설정, runtime status, vector status
 - smoke script 중심 검증 체계
@@ -169,7 +169,7 @@ Context compaction은 기본적으로 켜져 있으며 `contextCompactionEnabled
 │  ├─ llmClient.ts                 # OpenAI 호환 LLM 호출 공통 유틸
 │  ├─ modelCatalog.ts              # upstream 모델 목록 정규화
 │  ├─ openAi*Transform.ts          # 모델별 메시지, token, tool schema 변환
-│  ├─ agentic/                     # read-only agentic loop
+│  ├─ agentic/                     # workspace-scoped Agentic runtime
 ├─ resources/
 │  ├─ prompts/                     # runtime prompt templates
 │  ├─ THIRD_PARTY_MODELS.md
@@ -222,6 +222,22 @@ Workspace 폴더에는 portable identity와 policy만 둡니다.
 기본 policy는 `readRoots: ['.']`, `writeMode: 'ask'`, `executeMode: 'ask'`이며 `.env`, `.git`, `node_modules`, `dist`, `build` 같은 경로와 workspace 밖 symlink escape를 차단합니다. File write, patch, terminal/process 실행은 기본적으로 approval 요청으로 남고, policy가 `allow`일 때만 즉시 실행됩니다.
 
 현재 Agentic runtime은 Private Agent 방식에 맞춰 workspace context, prompt snapshot, memory, session_search, file tools, terminal/process tools, approval store, 중앙 session DB를 사용합니다.
+
+승인이 필요한 write/patch/terminal 작업은 approval record에 `runId`, `sessionId`, `toolCallId`, `toolName`, `arguments`, `cwd`, `workspaceId`, `replayResult`를 남깁니다. Renderer는 `agentic:decide-approval`로 승인 여부만 기록하고, 승인된 작업은 `agentic:resume-run`으로 저장된 session message와 tool result를 이어 붙여 재개합니다.
+
+Hermes parity smoke는 다음 명령으로 개별 검증할 수 있습니다.
+
+```bash
+npm run smoke:agentic-hermes-parity
+npm run smoke:agentic-approval-resume
+npm run smoke:agentic-tool-executor-preflight
+npm run smoke:agentic-file-staleness
+npm run smoke:agentic-v4a-patch
+npm run smoke:agentic-transport-recovery
+npm run smoke:agentic-process-lifecycle
+npm run smoke:agentic-delegate-lineage
+npm run smoke:agentic-ui-encoding
+```
 
 ## Provider API
 
@@ -307,7 +323,7 @@ Provider-level agentic mode는 요청 metadata에 아래 값이 있을 때만 �
 }
 ```
 
-Workspace 일반 대화는 기본적으로 agentic mode를 켜지 않습니다. 현재 agentic tool registry는 read-only 도구만 제공합니다.
+Workspace 일반 대화는 기본적으로 agentic mode를 켜지 않습니다. Agentic tool registry는 Wiki/RAG 조회 도구와 함께 approval-gated file write, patch, terminal/process, memory, session search, skills, delegation 도구를 제공합니다.
 
 - `rag_retrieve`
 - `wiki_search`
@@ -446,7 +462,7 @@ npm run smoke:rag-chat-40-docs:real-natural
 - Wiki REST API는 loopback 전용입니다.
 - Wiki REST API payload에서 token, api key, baseUrl, headers 같은 runtime 연결 값은 거부합니다.
 - raw source와 approved Wiki page의 trust boundary를 유지합니다.
-- agentic 도구는 read-only로 제한합니다.
+- agentic 도구는 workspace policy와 approval gate를 통과한 범위에서만 write/execute를 허용합니다.
 
 ## 기여 가이드
 

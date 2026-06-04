@@ -1,0 +1,240 @@
+/* eslint-disable no-console */
+const http = require('node:http');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { once } = require('node:events');
+const { startProviderServer } = require('../src/providerServer');
+const { initWiki } = require('../src/wikiStore');
+const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { saveWorkspacePolicy } = require('../src/agentic/workspacePolicy');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function completion(content) {
+  return {
+    id: `chatcmpl-agentic-artifact-${Date.now()}`,
+    object: 'chat.completion',
+    created: Math.floor(Date.now() / 1000),
+    model: 'llama-3.1-8b-instruct',
+    choices: [
+      {
+        index: 0,
+        message: { role: 'assistant', content },
+        finish_reason: 'stop'
+      }
+    ]
+  };
+}
+
+async function startArtifactUpstream(mode) {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    const callNumber = calls.length;
+    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    assert(!Array.isArray(body.tools), 'artifact fallback request must not send native tools');
+    assert(messageText.includes('without reliable native tool calling'), 'artifact fallback instruction missing');
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+
+    if (mode === 'allow') {
+      if (callNumber === 1) {
+        res.end(JSON.stringify(completion(JSON.stringify({
+          final: 'explain.md 작성했습니다.'
+        }))));
+        return;
+      }
+      if (callNumber === 2) {
+        assert(messageText.includes('explain.md'), 'artifact recovery should name requested file');
+        res.end(JSON.stringify(completion(JSON.stringify({
+          tool: 'write_file',
+          arguments: {
+            path: 'explain.md',
+            content: '# Project Analysis\n\nAgentic artifact completion smoke content.\n'
+          }
+        }))));
+        return;
+      }
+      assert(messageText.includes('Tool result JSON'), 'artifact write result should be replayed');
+      res.end(JSON.stringify(completion(JSON.stringify({
+        final: 'explain.md 파일 작성과 검증을 완료했습니다.'
+      }))));
+      return;
+    }
+
+    if (callNumber === 1) {
+      res.end(JSON.stringify(completion(JSON.stringify({
+        tool: 'write_file',
+        arguments: {
+          path: 'explain.md',
+          content: '# Blocked\n\nThis content requires approval.\n'
+        }
+      }))));
+      return;
+    }
+    if (callNumber === 2) {
+      assert(messageText.includes('approval_required'), 'approval result should be replayed before final');
+      res.end(JSON.stringify(completion(JSON.stringify({
+        final: 'explain.md 작성했습니다.'
+      }))));
+      return;
+    }
+    res.end(JSON.stringify(completion(JSON.stringify({
+      final: '파일 작성은 승인 대기 중입니다.'
+    }))));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
+function startProvider({ upstream, dataRoot }) {
+  const providerKey = 'provider-smoke-key';
+  const provider = startProviderServer({
+    host: '127.0.0.1',
+    port: 0,
+    providerKey,
+    dataRoot,
+    onLog: () => {},
+    getRuntimeState: () => ({
+      upstreamToken: '',
+      appliedConfig: {
+        provider: {
+          requestBodyMaxBytes: 1024 * 1024,
+          upstreamTimeoutMs: 5000,
+          rateLimitRpm: 0
+        },
+        upstream: {
+          baseUrl: upstream.baseUrl,
+          model: 'llama-3.1-8b-instruct'
+        },
+        rag: {
+          enabledDefault: false
+        },
+        wiki: {}
+      }
+    })
+  });
+  return { provider, providerKey };
+}
+
+async function requestAgentic({ provider, providerKey, workspaceId, maxSteps, threadId }) {
+  const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+  const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${providerKey}`
+    },
+    body: JSON.stringify({
+      model: 'llama-3.1-8b-instruct',
+      messages: [{ role: 'user', content: '이 프로젝트에 대한 전체 코드 분석 내용을 explain.md 파일로 작성해' }],
+      stream: false,
+      metadata: {
+        rag: { enabled: false },
+        agentic: { enabled: true, workspace_id: workspaceId, max_steps: maxSteps },
+        thread_id: threadId
+      }
+    })
+  });
+  assert(resp.status === 200, `agentic artifact status ${resp.status}`);
+  return await resp.json();
+}
+
+async function runAllowedArtifactCase() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-artifact-allow-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  initWiki(dataRoot);
+  let workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  saveWorkspacePolicy(workspaceRoot, { ...workspace.policy, writeMode: 'allow' });
+  workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+
+  const upstream = await startArtifactUpstream('allow');
+  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  await once(provider, 'listening');
+  try {
+    const payload = await requestAgentic({
+      provider,
+      providerKey,
+      workspaceId: workspace.id,
+      maxSteps: 5,
+      threadId: 'agentic-artifact-allow-smoke'
+    });
+    const finalText = String(payload.choices?.[0]?.message?.content || '');
+    const filePath = path.join(workspaceRoot, 'explain.md');
+    assert(finalText.includes('완료'), 'artifact final answer missing completion text');
+    assert(fs.existsSync(filePath), 'requested explain.md was not created');
+    assert(fs.readFileSync(filePath, 'utf8').includes('Agentic artifact completion smoke content'), 'requested explain.md content mismatch');
+    assert(upstream.calls.length === 3, `artifact final should be blocked until write_file, got ${upstream.calls.length} calls`);
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+async function runApprovalArtifactCase() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-artifact-approval-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  initWiki(dataRoot);
+  const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+
+  const upstream = await startArtifactUpstream('approval');
+  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  await once(provider, 'listening');
+  try {
+    const payload = await requestAgentic({
+      provider,
+      providerKey,
+      workspaceId: workspace.id,
+      maxSteps: 3,
+      threadId: 'agentic-artifact-approval-smoke'
+    });
+    const finalText = String(payload.choices?.[0]?.message?.content || '');
+    assert(!fs.existsSync(path.join(workspaceRoot, 'explain.md')), 'approval-gated write should not create explain.md');
+    assert(!finalText.includes('작성했습니다.'), 'approval-required write must not be reported as completed');
+    assert(upstream.calls.length >= 3, `approval final should be blocked by recovery, got ${upstream.calls.length} calls`);
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+async function main() {
+  await runAllowedArtifactCase();
+  await runApprovalArtifactCase();
+  console.log(JSON.stringify({ ok: true }));
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

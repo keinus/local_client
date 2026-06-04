@@ -5,7 +5,7 @@ const { spawnSync } = require('node:child_process');
 const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
 const { limitText, normalizeLimits } = require('../toolOutput');
-const { normalizePatchList, applyPatches } = require('../patchApply');
+const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApply');
 
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
@@ -145,10 +145,15 @@ function similarFiles(root, policy, wanted) {
     .map((row) => row.file);
 }
 
-function createApprovalRequired(dataRoot, workspaceId, sessionId, operation, request) {
+function createApprovalRequired(dataRoot, workspaceId, sessionId, operation, request, ctx: any = {}) {
   const approval = requestApproval(dataRoot, {
     workspaceId,
-    sessionId,
+    sessionId: ctx.sessionId || sessionId,
+    runId: ctx.runId || '',
+    toolCallId: ctx.toolCallId || '',
+    toolName: ctx.toolName || operation,
+    arguments: ctx.toolArguments || request?.replay?.input || {},
+    cwd: ctx.cwd || '',
     operation,
     request
   });
@@ -227,6 +232,9 @@ function createFileTools(options: any = {}) {
       type: 'object',
       properties: {
         path: { type: 'string' },
+        expectedHash: { type: 'string' },
+        v4aPatch: { type: 'string' },
+        v4a_patch: { type: 'string' },
         old_string: { type: 'string' },
         new_string: { type: 'string' },
         replace_all: { type: 'boolean' },
@@ -247,13 +255,54 @@ function createFileTools(options: any = {}) {
           }
         }
       },
-      required: ['path'],
       additionalProperties: false
     }),
-    async execute(input: any = {}) {
+    async execute(input: any = {}, ctx: any = {}) {
       requireWorkspace();
+      const v4aPatch = String(input.v4aPatch || input.v4a_patch || '').trim();
+      if (v4aPatch) {
+        if (requiresWriteApproval()) {
+          return createApprovalRequired(dataRoot, workspaceId, sessionId, 'patch', {
+            path: '',
+            oldPreview: compactText(v4aPatch, 800),
+            newPreview: compactText(v4aPatch, 800),
+            replay: {
+              operation: 'patch',
+              input: {
+                v4aPatch
+              }
+            }
+          }, ctx);
+        }
+        const patches = parseV4aPatch(v4aPatch);
+        const results = [];
+        for (const item of patches) {
+          const target = assertPathAllowed(workspaceRoot, item.path, policy, 'write');
+          assertTextFile(target.absolutePath);
+          const original = fs.readFileSync(target.absolutePath, 'utf8');
+          const patched = applyPatches(original, item);
+          fs.writeFileSync(target.absolutePath, patched.next, 'utf8');
+          results.push({
+            path: target.relativePath,
+            replacements: patched.replacements,
+            strategies: patched.strategies,
+            verified: fs.readFileSync(target.absolutePath, 'utf8') === patched.next
+          });
+        }
+        return {
+          ok: true,
+          format: 'v4a',
+          files: results,
+          replacements: results.reduce((sum, row) => sum + Number(row.replacements || 0), 0),
+          verified: results.every((row) => row.verified === true)
+        };
+      }
+      if (!String(input.path || '').trim()) throw new Error('path_required');
       const target = assertPathAllowed(workspaceRoot, input.path, policy, 'write');
       assertTextFile(target.absolutePath);
+      if (input.expectedHash && String(input.expectedHash || '') !== hashFile(target.absolutePath)) {
+        throw new Error('stale_file');
+      }
       const original = fs.readFileSync(target.absolutePath, 'utf8');
       const patched = applyPatches(original, input);
       if (requiresWriteApproval()) {
@@ -276,10 +325,11 @@ function createFileTools(options: any = {}) {
               patches: Array.isArray(input.patches) ? input.patches : undefined
             }
           }
-        });
+        }, ctx);
       }
       fs.writeFileSync(target.absolutePath, patched.next, 'utf8');
-      return { ok: true, path: target.relativePath, replacements: patched.replacements, strategies: patched.strategies };
+      const verified = fs.existsSync(target.absolutePath) && hashFile(target.absolutePath) === hashFile(target.absolutePath);
+      return { ok: true, path: target.relativePath, replacements: patched.replacements, strategies: patched.strategies, verified };
     }
   };
 
@@ -439,7 +489,7 @@ function createFileTools(options: any = {}) {
         required: ['path', 'content'],
         additionalProperties: false
       }),
-      async execute(input: any = {}) {
+      async execute(input: any = {}, ctx: any = {}) {
         requireWorkspace();
         const target = assertPathAllowed(workspaceRoot, input.path, policy, 'write');
         if (requiresWriteApproval()) {
@@ -456,11 +506,17 @@ function createFileTools(options: any = {}) {
                 content: String(input.content || '')
               }
             }
-          });
+          }, ctx);
         }
         fs.mkdirSync(path.dirname(target.absolutePath), { recursive: true });
         fs.writeFileSync(target.absolutePath, String(input.content || ''), 'utf8');
-        return { ok: true, path: target.relativePath, bytes: Buffer.byteLength(String(input.content || ''), 'utf8') };
+        const verifiedContent = fs.readFileSync(target.absolutePath, 'utf8');
+        return {
+          ok: true,
+          path: target.relativePath,
+          bytes: Buffer.byteLength(String(input.content || ''), 'utf8'),
+          verified: verifiedContent === String(input.content || '')
+        };
       }
     },
     patch: patchTool,

@@ -1,0 +1,100 @@
+function normalizeToolCall(call: any = {}, index = 0) {
+  const raw = call.raw && typeof call.raw === 'object' ? call.raw : call;
+  const fn = raw?.function && typeof raw.function === 'object' ? raw.function : {};
+  const name = String(call.name || fn.name || raw?.name || '').trim();
+  const args = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
+    ? call.arguments
+    : {};
+  return {
+    id: String(call.id || raw?.id || `call_${index}`),
+    name,
+    arguments: args,
+    raw
+  };
+}
+
+function normalizeUsage(payload: any = {}, fallback: any = {}) {
+  const usage = payload?.usage && typeof payload.usage === 'object' ? payload.usage : fallback || {};
+  const inputTokens = Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.inputTokens ?? 0);
+  const outputTokens = Number(usage.completion_tokens ?? usage.output_tokens ?? usage.outputTokens ?? 0);
+  const totalTokens = Number(usage.total_tokens ?? usage.totalTokens ?? inputTokens + outputTokens);
+  return {
+    inputTokens: Number.isFinite(inputTokens) ? inputTokens : 0,
+    outputTokens: Number.isFinite(outputTokens) ? outputTokens : 0,
+    totalTokens: Number.isFinite(totalTokens) ? totalTokens : 0
+  };
+}
+
+function normalizeAgenticTransportResponse(input: any = {}) {
+  const payload = input.payload && typeof input.payload === 'object' ? input.payload : null;
+  const toolCalls = (Array.isArray(input.toolCalls) ? input.toolCalls : [])
+    .map(normalizeToolCall)
+    .filter((call) => call.name);
+  return {
+    payload,
+    content: String(input.content || ''),
+    rawContent: String(input.rawContent ?? input.content ?? ''),
+    toolCalls,
+    invalidToolCallErrors: Array.isArray(input.invalidToolCallErrors) ? input.invalidToolCallErrors.map(String) : [],
+    finishReason: String(input.finishReason || ''),
+    url: String(input.url || ''),
+    strategy: String(input.strategy || ''),
+    replayMode: String(input.replayMode || (input.strategy === 'json_fallback' ? 'json_fallback' : 'native')),
+    profile: input.profile || null,
+    requestBodyWarnings: Array.isArray(input.requestBodyWarnings) ? input.requestBodyWarnings : [],
+    reasoning: String(input.reasoning || input.reasoningText || ''),
+    partialStreamState: input.partialStreamState && typeof input.partialStreamState === 'object' ? input.partialStreamState : null,
+    usage: normalizeUsage(payload || {}, input.usage)
+  };
+}
+
+function classifyAgenticTransportError(error) {
+  const message = String(error?.message || error || '');
+  if (/(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(message)) {
+    return {
+      code: 'context_capacity',
+      recoverable: true,
+      recovery: 'compress_context',
+      message
+    };
+  }
+  if (/agentic_llm_request_failed:(400|404|422)/.test(message)) {
+    return {
+      code: 'provider_tool_schema_rejected',
+      recoverable: true,
+      recovery: 'json_fallback',
+      message
+    };
+  }
+  if (/agentic_llm_invalid_json|Unexpected end of JSON|stream.*trunc/i.test(message)) {
+    return {
+      code: 'transport_malformed_response',
+      recoverable: true,
+      recovery: 'retry',
+      message
+    };
+  }
+  return {
+    code: 'transport_error',
+    recoverable: false,
+    recovery: '',
+    message
+  };
+}
+
+function createOpenAiAgenticTransport(client: any = {}) {
+  if (typeof client.requestToolChat !== 'function') throw new Error('request_tool_chat_required');
+  return {
+    name: 'openai_compatible',
+    async request(options: any = {}) {
+      return normalizeAgenticTransportResponse(await client.requestToolChat(options));
+    },
+    classifyError: classifyAgenticTransportError
+  };
+}
+
+module.exports = {
+  normalizeAgenticTransportResponse,
+  classifyAgenticTransportError,
+  createOpenAiAgenticTransport
+};

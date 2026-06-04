@@ -5,6 +5,7 @@ const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } =
 const { buildAgenticSystemPrompt } = require('./promptBuilder');
 const { formatPrompt } = require('../promptResources');
 const { textFromTextPartsOnly } = require('../thinkingContent');
+const { classifyAgenticResponseFailure, recoveryInstruction } = require('./runtime/responseRecovery');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -154,6 +155,18 @@ function emitTextDeltas(emit, step, text) {
   }
 }
 
+function toolNamesFromSpecs(specs) {
+  return (Array.isArray(specs) ? specs : [])
+    .map((tool) => String(tool?.function?.name || '').trim())
+    .filter(Boolean);
+}
+
+function recoverAgenticResponse(messages, emit, reason, step) {
+  const instruction = recoveryInstruction(reason);
+  emit({ type: 'recovery', step, output: { reason, instruction } });
+  messages.push({ role: 'user', content: instruction });
+}
+
 async function runPlannedSynthesis(options: any = {}) {
   const planned = await runLongFormPlanner({
     runtime: options.runtime,
@@ -214,6 +227,7 @@ async function runAgenticLoop(options: any = {}) {
     maxOutputChars: options.toolOutputMaxChars
   });
   const toolSpecs = registry.toolSpecs();
+  const toolNames = toolNamesFromSpecs(toolSpecs);
   const modelProfile = options.modelProfile || runtime.modelProfile || null;
   const events = [];
   const emit = (event) => {
@@ -235,7 +249,7 @@ async function runAgenticLoop(options: any = {}) {
   let messages = (Array.isArray(options.messages) ? options.messages : [])
     .map(sanitizeMessage)
     .filter(Boolean);
-  const systemMessage = agenticSystemMessage(registry.names(), options);
+  const systemMessage = agenticSystemMessage(toolNames, options);
   messages = appendAfterFirstSystem(messages, systemMessage);
 
   let finalText = '';
@@ -323,6 +337,12 @@ async function runAgenticLoop(options: any = {}) {
       });
     }
 
+    if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length && !out.toolCalls.length) {
+      recoverAgenticResponse(messages, emit, 'invalid_tool', step);
+      emit({ type: 'step_finish', step, finishReason: 'recovery' });
+      continue;
+    }
+
     if (!out.toolCalls.length) {
       finalText = String(out.content || '').trim();
       if (isLongFormRefusalText(finalText)) {
@@ -340,6 +360,16 @@ async function runAgenticLoop(options: any = {}) {
           events,
           onActivity: options.onActivity
         });
+      }
+      const failure = classifyAgenticResponseFailure({
+        finishReason,
+        content: finalText,
+        toolCalls: out.toolCalls
+      });
+      if (failure.recoverable && step < maxSteps) {
+        recoverAgenticResponse(messages, emit, failure.reason, step);
+        emit({ type: 'step_finish', step, finishReason: 'recovery' });
+        continue;
       }
       messages.push({
         role: 'assistant',

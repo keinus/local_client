@@ -6,6 +6,7 @@ const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { listPendingApprovals } = require('../src/agentic/approvalStore');
 const { initWiki } = require('../src/wikiStore');
+const { decodeProcessOutputChunk } = require('../src/agentic/processOutput');
 
 function assert(condition, message) {
   if (!condition) {
@@ -25,6 +26,10 @@ async function expectReject(promise, code) {
 }
 
 async function main() {
+  assert(
+    decodeProcessOutputChunk(Buffer.from('wsl: utf16 warning', 'utf16le')) === 'wsl: utf16 warning',
+    'terminal output should decode utf16le chunks without NUL separators'
+  );
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-terminal-'));
   const dataRoot = path.join(tempRoot, 'data');
   const workspaceRoot = path.join(tempRoot, 'repo');

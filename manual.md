@@ -608,6 +608,8 @@ Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: tr
 
 기본 policy는 쓰기와 명령 실행을 즉시 수행하지 않고 approval 요청으로 남깁니다. `.env`, `.git`, `node_modules`, `dist`, `build`와 workspace 밖 symlink는 기본 차단됩니다.
 
+Approval을 승인하면 `agentic:decide-approval`은 승인 결정과 replay 결과를 저장하고, UI는 `agentic:resume-run`으로 같은 session message 흐름에 tool result를 붙여 Agentic 작업을 재개합니다. Background process는 `process` 도구의 `list`, `get`, `logs`, `notifications`, `stdin`, `wait`, `kill`, `close` operation으로 관리합니다.
+
 ### 5.6 Agentic provider metadata
 
 ```json
@@ -627,7 +629,7 @@ Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: tr
 }
 ```
 
-Agentic mode는 read-only local tools로 Wiki와 conversation context를 조회합니다. streaming 요청에서는 `agentic_event` SSE가 진행 상황으로 전달됩니다.
+Agentic mode는 Wiki/conversation 조회뿐 아니라 workspace policy와 approval gate를 통과한 file, patch, terminal/process, memory, session search 도구를 사용합니다. streaming 요청에서는 `agentic_event` SSE가 진행 상황으로 전달됩니다.
 
 ### 5.6 Local Wiki REST API
 

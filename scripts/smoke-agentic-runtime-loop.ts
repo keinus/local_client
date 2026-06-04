@@ -103,7 +103,7 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
   try {
-    const prompt = '이 프로젝트에 대한 전체 코드 분석 내용을 explain.md 파일로 작성해';
+    const prompt = 'Inspect the runtime smoke project context and answer briefly.';
     const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {

@@ -3770,6 +3770,12 @@ function selectedAgenticRun() {
   return runs.find((run) => String(run?.runId || '') === selectedId) || runs[0] || null;
 }
 
+function activeAgenticRun() {
+  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  const currentId = String(state.agenticRunId || '').trim();
+  return (currentId ? runs.find((run) => String(run?.runId || '') === currentId) : null) || selectedAgenticRun();
+}
+
 function updateAgenticRun(runId, patch) {
   const id = String(runId || '').trim();
   if (!id) return;
@@ -3807,8 +3813,8 @@ function agenticEventRequiresApproval(event) {
 }
 
 function currentAgenticRunIdForApproval() {
-  const selected = selectedAgenticRun();
-  return String(selected?.runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
+  const active = activeAgenticRun();
+  return String(active?.runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
 }
 
 function renderAgenticRunList() {
@@ -3843,16 +3849,19 @@ function renderAgenticRunList() {
 
 function renderAgenticApprovalList(approvals) {
   if (!approvals.length) {
-    return '<p class="empty-note">No approvals waiting.</p>';
+    return '<p class="empty-note agentic-approval-empty">No approvals waiting.</p>';
   }
   return approvals.map((approval) => {
     const id = String(approval?.id || '');
     const busy = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).includes(id);
     return `
-      <article class="agentic-event agentic-approval-item">
-        <strong>${esc(approval?.operation || approval?.kind || 'approval')}</strong>
-        <span>${esc(approval?.summary || approval?.path || id)}</span>
-        <small>${busy ? 'deciding approval...' : 'approval_required · Approve to continue the pending Agentic job.'}</small>
+      <article class="agentic-approval-item">
+        <span class="agentic-approval-status-dot" aria-hidden="true"></span>
+        <span class="agentic-approval-content">
+          <strong>${esc(approval?.operation || approval?.kind || 'approval')}</strong>
+          <span>${esc(approval?.summary || approval?.path || id)}</span>
+          <small>${busy ? 'Deciding...' : 'Review to continue this run.'}</small>
+        </span>
         <div class="agentic-approval-actions">
           <button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-decision="approve" ${busy ? 'disabled' : ''}>Approve</button>
           <button type="button" class="secondary danger" data-agentic-approval="${escAttr(id)}" data-agentic-decision="reject" ${busy ? 'disabled' : ''}>Reject</button>
@@ -3867,19 +3876,13 @@ function renderAgenticOutputApprovalPanel(run, approvals) {
   const rows = Array.isArray(approvals) ? approvals : [];
   if (status !== 'waiting_approval' && !rows.length) return '';
   return `
-    <div class="agentic-output-approval-panel" data-agentic-output-approval-panel>
-      <div class="agentic-section-head">
-        <div>
-          <p class="eyebrow">APPROVAL</p>
-          <h3>Pending approval</h3>
-        </div>
-        <span class="pill warning">${rows.length ? esc(rows.length) : 'Waiting'}</span>
+    <div class="agentic-output-approval-panel agentic-approval-banner" data-agentic-output-approval-panel>
+      <span class="agentic-approval-status-dot" aria-hidden="true"></span>
+      <div class="agentic-approval-banner-copy">
+        <strong>Needs approval</strong>
+        <span>${rows.length ? 'Review the pending request in the sidebar to continue.' : 'Approval details are loading.'}</span>
       </div>
-      <div class="agentic-output-approval-list">
-        ${rows.length
-          ? renderAgenticApprovalList(rows)
-          : '<p class="empty-note">Approval details are loading. The pending request will appear here when it is available.</p>'}
-      </div>
+      <span class="pill warning">${rows.length ? esc(rows.length) : 'Waiting'}</span>
     </div>
   `;
 }
@@ -3910,11 +3913,38 @@ function agenticRunAnswerText(run) {
   return answer || liveOutput || error || (status === 'running' ? 'Agent is running. Intermediate output will appear here.' : 'No LLM answer was returned for this run.');
 }
 
+function agenticEventOutputText(event) {
+  if (!event || typeof event !== 'object') return '';
+  const type = String(event.type || '').trim();
+  const tool = String(event.tool || '').trim();
+  if (type === 'tool_start') return `\n\n[${tool || 'tool'}] Running...\n\n`;
+  if (type === 'tool_batch_start') {
+    const count = Number(event.output?.count || 0);
+    return `\n\n[tools] Running ${count > 0 ? count : 'multiple'} tools...\n\n`;
+  }
+  if (type === 'tool_result') {
+    if (agenticEventRequiresApproval(event)) return '';
+    return `\n\n[${tool || 'tool'}] ${event.output?.ok === false ? 'Failed' : 'Done'}\n\n`;
+  }
+  if (type === 'recovery') return `\n\n[recovery] Retrying with adjusted instructions...\n\n`;
+  if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] Started\n\n`;
+  if (type === 'step_finish') return `\n\n[step ${Number(event.step || 0) || ''}] Finished\n\n`;
+  if (type === 'plan_start') return `\n\n[plan] Building the plan...\n\n`;
+  if (type === 'plan_ready') return `\n\n[plan] Plan ready\n\n`;
+  if (type === 'private_runtime_done') return `\n\n[agent] Run finished\n\n`;
+  return '';
+}
+
 function isAgenticRunLive(run) {
   return String(run?.status || '').trim().toLowerCase() === 'running';
 }
 
-function agenticConversationMessages(run) {
+function agenticConversationRuns() {
+  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  return [...runs].reverse();
+}
+
+function agenticRunMessages(run) {
   if (!run) return [];
   const runId = String(run.runId || 'pending');
   const status = String(run.status || 'completed');
@@ -3939,30 +3969,41 @@ function agenticConversationMessages(run) {
   return messages;
 }
 
-function renderAgenticLiveMessages(box, run) {
-  const runId = String(run?.runId || 'pending');
-  const prompt = String(run?.prompt || run?.task || '').trim();
-  const content = String(run?.liveOutput || '');
-  const time = run?.startedAt || run?.createdAt;
-  box.innerHTML = `
-    ${prompt ? `
-      <article class="message user">
-        <span class="message-meta"><span class="message-role">You</span><span>${esc(formatTime(time))}</span></span>
-        <div class="message-body">${esc(prompt)}</div>
-      </article>
-    ` : ''}
-    <article class="message assistant" data-agentic-live-run-id="${escAttr(runId)}">
-      <span class="message-meta">
-        <span class="message-role">Assistant</span>
-        <span>${esc(formatTime(run?.updatedAt || time))}</span>
-        <span class="message-streaming">streaming</span>
-      </span>
-      <div class="message-body">
-        ${content.length ? '' : '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>Waiting for output...</p>'}
-        <div class="agentic-live-output markdown-viewer" data-agentic-live-output>${esc(content)}</div>
-      </div>
-    </article>
-  `;
+function agenticConversationMessages() {
+  return agenticConversationRuns().flatMap(agenticRunMessages);
+}
+
+function renderAgenticLiveMessages(box, activeRun) {
+  const activeRunId = String(activeRun?.runId || 'pending');
+  const rows = agenticConversationRuns();
+  box.innerHTML = rows.length
+    ? rows.map((run) => {
+        const runId = String(run?.runId || 'pending');
+        const prompt = String(run?.prompt || run?.task || '').trim();
+        const content = String(run?.liveOutput || agenticRunAnswerText(run) || '');
+        const time = run?.startedAt || run?.createdAt;
+        const isActive = runId === activeRunId && isAgenticRunLive(run);
+        return `
+          ${prompt ? `
+            <article class="message user">
+              <span class="message-meta"><span class="message-role">You</span><span>${esc(formatTime(time))}</span></span>
+              <div class="message-body">${esc(prompt)}</div>
+            </article>
+          ` : ''}
+          <article class="message assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
+            <span class="message-meta">
+              <span class="message-role">Assistant</span>
+              <span>${esc(formatTime(run?.updatedAt || run?.completedAt || time))}</span>
+              ${isActive ? '<span class="message-streaming">streaming</span>' : ''}
+            </span>
+            <div class="message-body">
+              ${isActive && !content.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>Waiting for output...</p>' : ''}
+              <div class="agentic-live-output markdown-viewer" ${isActive ? 'data-agentic-live-output' : ''}>${esc(content)}</div>
+            </div>
+          </article>
+        `;
+      }).join('')
+    : '<p class="empty-note">Select a workspace, enter a task, and run the agent.</p>';
 }
 
 function unmountAgenticMessages() {
@@ -3974,8 +4015,8 @@ function unmountAgenticMessages() {
 function renderAgenticMessages() {
   const box = document.getElementById('agenticMessages');
   if (!box) return;
-  const run = selectedAgenticRun();
-  const messages = agenticConversationMessages(run);
+  const run = activeAgenticRun();
+  const messages = agenticConversationMessages();
   if (isAgenticRunLive(run)) {
     if (typeof window.ChatMarkdownViewer?.unmountConversation === 'function') {
       window.ChatMarkdownViewer.unmountConversation(box);
@@ -4009,7 +4050,7 @@ function appendAgenticLiveOutput(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
   if (!id || !chunk) return false;
-  const run = selectedAgenticRun();
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => String(row?.runId || '') === id) || activeAgenticRun();
   if (!run || String(run.runId || '') !== id) return false;
   const box = document.getElementById('agenticMessages');
   if (!box) return false;
@@ -4116,8 +4157,8 @@ function renderAgenticView() {
         <section class="agentic-approval-panel">
           <div class="agentic-section-head">
             <div>
-              <p class="eyebrow">APPROVAL</p>
-              <h3>Pending</h3>
+              <p class="eyebrow">Review</p>
+              <h3>Approvals</h3>
             </div>
             <span class="pill subtle">${approvals.length}</span>
           </div>
@@ -4134,7 +4175,7 @@ function renderAgenticView() {
           <label class="composer-field">
             <span class="composer-label">TASK</span>
             <div class="composer-input-shell">
-              <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="Describe the task for this workspace.">${esc(state.agenticTaskDraft || '')}</textarea>
+              <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
               <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || state.agenticRunning ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
             </div>
           </label>
@@ -7808,6 +7849,12 @@ function handleAgenticStream(event) {
       appendAgenticLiveOutput(runId, chunk);
       updateAgenticRun(runId, { status: 'waiting_approval' });
       void refreshAgenticApprovals();
+    } else {
+      const chunk = agenticEventOutputText(agentic);
+      if (chunk) {
+        appendAgenticRunOutput(runId, chunk);
+        appendAgenticLiveOutput(runId, chunk);
+      }
     }
     if (!agenticEventRequiresApproval(agentic)) {
       updateAgenticRun(runId, { status: state.agenticRunning ? 'running' : selectedAgenticRun()?.status || 'running' });
@@ -8040,12 +8087,17 @@ async function decideAgenticApproval(approvalId, approved) {
     const out = await window.appApi.decideAgenticApproval({
       approvalId: id,
       approved: approved === true,
-      threadId: state.agenticThreadId,
-      stream: approved === true,
-      streamRequestId: approvalStreamRequestId
+      continue: false
     });
     await refreshAgenticApprovals();
-    const continuation = out?.continuation;
+    const continuation = approved === true && typeof window.appApi?.resumeAgenticRun === 'function'
+      ? await window.appApi.resumeAgenticRun({
+          approvalId: id,
+          threadId: state.agenticThreadId,
+          stream: true,
+          streamRequestId: approvalStreamRequestId
+        })
+      : null;
     if (targetRunId) {
       if (approved === true && continuation) {
         const continuationText = String(continuation.finalText || continuation.error || '').trim();
@@ -8127,6 +8179,8 @@ async function startAgenticRun() {
   state.agenticSelectedRunId = pendingRunId;
   state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 20);
   state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic run requested' }];
+  state.agenticTaskDraft = '';
+  if (promptEl) promptEl.value = '';
   renderAgenticView();
   try {
     const out = await window.appApi.startAgenticRun({
@@ -8459,6 +8513,13 @@ function bindEvents() {
   document.getElementById('view-agentic')?.addEventListener('input', (event) => {
     if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
+    }
+  });
+  document.getElementById('view-agentic')?.addEventListener('keydown', (event) => {
+    if (event.target?.id === 'agenticTaskPrompt' && event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault();
+      if (state.agenticRunning) return;
+      startAgenticRun();
     }
   });
 

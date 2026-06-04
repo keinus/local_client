@@ -26,7 +26,13 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
   try {
     return await Promise.race([
       registry.execute(call.name, call.arguments || {}, {
-        signal: anySignal([options.signal, controller.signal])
+        signal: anySignal([options.signal, controller.signal]),
+        runId: options.runId || options.run_id || '',
+        sessionId: options.sessionId || options.session_id || '',
+        workspaceId: options.workspaceId || options.workspace_id || '',
+        toolCallId: call.id,
+        toolName: call.name,
+        toolArguments: call.arguments || {}
       }),
       timeout
     ]);
@@ -50,6 +56,58 @@ function fileTargetForCall(call) {
   return String(args.path || args.file || args.target || '').replaceAll('\\', '/').trim().toLowerCase();
 }
 
+function schemaForCall(registry, name) {
+  const entry = typeof registry.getEntry === 'function' ? registry.getEntry(name) : null;
+  if (!entry) return null;
+  const schema = entry.schema && typeof entry.schema === 'object' ? entry.schema : {};
+  const parameters = schema.parameters && typeof schema.parameters === 'object'
+    ? schema.parameters
+    : {};
+  return { entry, parameters };
+}
+
+function validateValueType(toolName, key, value, schema: any = {}) {
+  const type = String(schema.type || '').trim();
+  if (!type || value == null) return null;
+  if (type === 'string' && typeof value !== 'string') return `invalid_argument_type:${toolName}.${key}:string`;
+  if (type === 'boolean' && typeof value !== 'boolean') return `invalid_argument_type:${toolName}.${key}:boolean`;
+  if (type === 'array' && !Array.isArray(value)) return `invalid_argument_type:${toolName}.${key}:array`;
+  if (type === 'object' && (typeof value !== 'object' || Array.isArray(value))) return `invalid_argument_type:${toolName}.${key}:object`;
+  if (type === 'integer' && (!Number.isInteger(Number(value)) || String(value).trim() === '')) return `invalid_argument_type:${toolName}.${key}:integer`;
+  if (type === 'number' && !Number.isFinite(Number(value))) return `invalid_argument_type:${toolName}.${key}:number`;
+  return null;
+}
+
+function validateToolCallPreflight(registry, call) {
+  const normalized = normalizeCall(call);
+  if (!normalized.name) return { ok: false, error: 'tool_name_required', call: normalized };
+  const resolved = schemaForCall(registry, normalized.name);
+  if (!resolved) return { ok: false, error: `unknown_tool:${normalized.name}`, call: normalized };
+  const parameters = resolved.parameters || {};
+  const args = normalized.arguments && typeof normalized.arguments === 'object' && !Array.isArray(normalized.arguments)
+    ? normalized.arguments
+    : {};
+  const required = Array.isArray(parameters.required) ? parameters.required : [];
+  for (const key of required) {
+    const value = args[key];
+    if (value == null || value === '') return { ok: false, error: `missing_argument:${normalized.name}.${key}`, call: normalized };
+  }
+  const properties = parameters.properties && typeof parameters.properties === 'object' ? parameters.properties : {};
+  if (parameters.additionalProperties === false) {
+    for (const key of Object.keys(args)) {
+      if (!Object.prototype.hasOwnProperty.call(properties, key)) {
+        return { ok: false, error: `unexpected_argument:${normalized.name}.${key}`, call: normalized };
+      }
+    }
+  }
+  for (const [key, propSchema] of Object.entries(properties)) {
+    if (!Object.prototype.hasOwnProperty.call(args, key)) continue;
+    const typeError = validateValueType(normalized.name, key, args[key], propSchema);
+    if (typeError) return { ok: false, error: typeError, call: normalized };
+  }
+  return { ok: true, call: normalized };
+}
+
 function shouldParallelizeToolBatch(registry, calls) {
   const rows = (Array.isArray(calls) ? calls : []).map(normalizeCall).filter((call) => call.name);
   if (rows.length <= 1) return false;
@@ -70,6 +128,16 @@ function shouldParallelizeToolBatch(registry, calls) {
 
 async function executeOne(registry, call, options: any = {}) {
   const normalized = normalizeCall(call);
+  const preflight = validateToolCallPreflight(registry, normalized);
+  if (!preflight.ok) {
+    return {
+      callId: normalized.id,
+      name: normalized.name,
+      ok: false,
+      error: preflight.error,
+      preflight: true
+    };
+  }
   try {
     const rawOutput = await executeToolWithTimeout(registry, normalized, options);
     const output = maybePersistToolResult(options.dataRoot, normalized.name, rawOutput, options.toolOutput || {});
@@ -107,5 +175,6 @@ async function executeToolCalls(registry, calls, options: any = {}) {
 module.exports = {
   executeToolWithTimeout,
   executeToolCalls,
-  shouldParallelizeToolBatch
+  shouldParallelizeToolBatch,
+  validateToolCallPreflight
 };

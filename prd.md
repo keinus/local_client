@@ -1017,6 +1017,8 @@ Workspace portable files:
 
 기본 workspace policy는 `readRoots: ['.']`, `writeMode: 'ask'`, `executeMode: 'ask'`, deny paths `.env`, `.git`, `node_modules`, `dist`, `build`, symlink root escape 차단을 포함한다. File write/patch와 terminal/process 실행은 approval-gated로 시작한다.
 
+Approval record는 `runId`, `sessionId`, `toolCallId`, `toolName`, `arguments`, `cwd`, `workspaceId`, `createdAt`, `decision`, `replayResult`를 보존한다. 승인 결정은 `agentic:decide-approval`, 승인된 tool result 기반 재개는 `agentic:resume-run` IPC가 담당한다.
+
 Agentic mode는 request metadata에 `metadata.agentic.enabled: true`가 있을 때만 Provider-level에서 동작한다. Workspace 일반 대화는 기본적으로 agentic을 켜지 않는다.
 
 ### 14.1 Loop
@@ -1024,7 +1026,7 @@ Agentic mode는 request metadata에 `metadata.agentic.enabled: true`가 있을 �
 `agenticLoop.ts` 처리:
 
 1. model runtime과 max step을 검증한다. max steps 기본 5, clamp 1-12.
-2. read-only tool registry를 만든다.
+2. workspace policy와 approval gate를 적용하는 tool registry를 만든다.
 3. agentic system prompt를 첫 system message 뒤에 삽입한다.
 4. model profile event를 기록한다.
 5. long-form 조건이면 planner path로 진입한다.
@@ -1049,7 +1051,7 @@ tool call은 spec required argument를 검사하며 unknown tool/missing argumen
 
 ### 14.3 Tools
 
-현재 tool은 모두 read-only다.
+현재 tool은 read-only 조회 도구와 approval-gated write/execute 도구로 나뉜다.
 
 | Tool | 기능 | raw 접근 |
 | --- | --- | --- |
@@ -1307,7 +1309,7 @@ Admin overview/status는 다음을 보여야 한다.
 - Wiki REST API는 loopback-only이며 Authorization header를 거부한다.
 - Wiki REST API payload로 runtime connection value를 주입할 수 없다.
 - raw source와 approved Wiki page의 trust boundary를 유지한다.
-- agentic tools는 read-only로 유지한다.
+- agentic tools는 workspace policy와 approval gate를 통과한 범위에서만 write/execute를 허용한다.
 - raw search result는 `not_approved_for_answer`를 표시한다.
 - `modelOverrides`는 secret/baseUrl/header override를 허용하지 않는다.
 - external navigation과 window open을 allowlist 밖에서는 차단한다.
@@ -1390,7 +1392,7 @@ npm run smoke:rag-chat-40-docs:real-natural
 - Wiki search는 BM25, trigram, optional semantic, graph, optional rerank를 병합한다.
 - RAG worker는 adaptive budget, context capacity retry compaction, context packing, citation trace를 생성한다.
 - 답변에는 citation audit metadata가 저장될 수 있다.
-- Agentic mode는 explicit metadata로만 켜지고 read-only tools만 사용한다.
+- Agentic mode는 explicit metadata로만 켜지고 workspace policy 및 approval gate로 보호된 tools만 사용한다.
 - Knowledge analysis job은 plan/trace/evidence/result를 저장하고 summary/duplicates 문서를 writeback할 수 있다.
 - Markdown viewer는 citation click과 Mermaid/think block rendering을 지원한다.
 - Citation modal은 닫기 버튼 외 interaction으로 닫히지 않아 본문 drag/copy가 가능해야 한다.

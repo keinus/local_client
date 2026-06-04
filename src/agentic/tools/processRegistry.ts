@@ -3,6 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { ensureAgenticHome } = require('../privateHome');
+const { decodeProcessOutputChunk } = require('../processOutput');
 
 const activeProcesses = new Map();
 
@@ -63,7 +64,7 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
   const notifications = [];
   let lastWatchNotifyAt = 0;
   const append = (stream, chunk) => {
-    const text = String(chunk || '');
+    const text = decodeProcessOutputChunk(chunk);
     const at = new Date().toISOString();
     logs.push({ stream, text, at });
     if (logs.length > 200) logs.shift();
@@ -104,7 +105,7 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
     logs: []
   });
   activeProcesses.set(id, { child, logs, notifications });
-  child.on('exit', (code, signal) => {
+  child.on('close', (code, signal) => {
     if (notifyOnComplete) {
       notifications.push({
         type: 'complete',
@@ -183,7 +184,7 @@ function waitProcess(dataRoot, processId, timeoutMs = 30000) {
     const timer = setTimeout(() => {
       resolve({ ok: false, reason: 'process_wait_timeout', process: getProcess(dataRoot, processId) });
     }, timeout);
-    active.child.once('exit', () => {
+    active.child.once('close', () => {
       clearTimeout(timer);
       resolve({ ok: true, process: getProcess(dataRoot, processId) });
     });
@@ -202,6 +203,18 @@ function killProcess(dataRoot, processId) {
   return { ok: true, processId };
 }
 
+function closeProcess(dataRoot, processId) {
+  const active = activeProcesses.get(processId);
+  if (active) return { ok: false, reason: 'process_still_running', processId };
+  const row = getProcess(dataRoot, processId);
+  if (!row) return { ok: false, reason: 'process_not_found', processId };
+  const updated = updateProcess(dataRoot, processId, {
+    status: 'closed',
+    closedAt: new Date().toISOString()
+  });
+  return { ok: true, processId, process: updated || getProcess(dataRoot, processId) };
+}
+
 module.exports = {
   startBackgroundProcess,
   listProcesses,
@@ -210,5 +223,6 @@ module.exports = {
   writeProcessStdin,
   waitProcess,
   killProcess,
-  processNotifications
+  processNotifications,
+  closeProcess
 };

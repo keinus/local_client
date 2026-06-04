@@ -136,21 +136,44 @@ function initializeAgenticSessionSchema(db) {
     CREATE TABLE IF NOT EXISTS approvals (
       id TEXT PRIMARY KEY,
       session_id TEXT NOT NULL DEFAULT '',
+      run_id TEXT NOT NULL DEFAULT '',
       workspace_id TEXT NOT NULL DEFAULT '',
       operation TEXT NOT NULL,
+      tool_call_id TEXT NOT NULL DEFAULT '',
+      tool_name TEXT NOT NULL DEFAULT '',
+      arguments_json TEXT NOT NULL DEFAULT '{}',
+      cwd TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'pending',
       request_json TEXT NOT NULL DEFAULT '{}',
       decision_json TEXT NOT NULL DEFAULT '{}',
+      replay_result_json TEXT NOT NULL DEFAULT '{}',
       created_at TEXT NOT NULL,
       decided_at TEXT NOT NULL DEFAULT ''
     );
   `);
+
+  ensureTableColumns(db, 'approvals', {
+    run_id: "TEXT NOT NULL DEFAULT ''",
+    tool_call_id: "TEXT NOT NULL DEFAULT ''",
+    tool_name: "TEXT NOT NULL DEFAULT ''",
+    arguments_json: "TEXT NOT NULL DEFAULT '{}'",
+    cwd: "TEXT NOT NULL DEFAULT ''",
+    replay_result_json: "TEXT NOT NULL DEFAULT '{}'"
+  });
 
   db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(id UNINDEXED, session_id UNINDEXED, role, content)');
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts_trigram USING fts5(id UNINDEXED, session_id UNINDEXED, content, tokenize='trigram')");
   } catch {
     db.exec('CREATE TABLE IF NOT EXISTS messages_fts_trigram (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, content TEXT NOT NULL)');
+  }
+}
+
+function ensureTableColumns(db, tableName, columns: any = {}) {
+  const existing = new Set(db.prepare(`PRAGMA table_info(${tableName})`).all().map((row) => String(row.name || '')));
+  for (const [name, definition] of Object.entries(columns)) {
+    if (existing.has(name)) continue;
+    db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${name} ${definition}`);
   }
 }
 
