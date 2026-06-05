@@ -5,6 +5,7 @@ if (workerData?.keepRagModulesAlive === true) {
 const { searchWikiDocs } = require('../wikiStore');
 const { estimateAppDbMemory } = require('../sqliteDb');
 const { buildContextPackage, injectAfterFirstSystem } = require('../contextAssembler');
+const { fitRagBodyToByteBudget } = require('../ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('../contextCompactor');
 const { normalizeError } = require('../errors');
 const { textFromContentValue: contentToText } = require('../thinkingContent');
@@ -480,7 +481,26 @@ async function buildRagResult(inputPayload) {
   };
   contextPackage.trace.timings.trace_finalize_ms = Date.now() - traceFinalizeStartedAt;
   const injectStartedAt = Date.now();
-  const injected = injectAfterFirstSystem(messages, contextPackage.message);
+  const budgeted = fitRagBodyToByteBudget({
+    baseBody: {
+      model: String(inputPayload?.model || ''),
+      messages,
+      stream: Boolean(inputPayload?.stream)
+    },
+    docHits: contextPackage.packedHits.length ? contextPackage.packedHits : docHits,
+    budgets: effectiveBudgets,
+    ragConfig: contextRagConfig,
+    trace: contextPackage.trace
+  });
+  contextPackage = {
+    ...contextPackage,
+    packedHits: Array.isArray(budgeted.packedHits) ? budgeted.packedHits : contextPackage.packedHits,
+    omittedHits: Array.isArray(budgeted.omittedHits) ? budgeted.omittedHits : contextPackage.omittedHits,
+    trace: budgeted.trace
+  };
+  const injected = Array.isArray(budgeted?.body?.messages)
+    ? budgeted.body.messages
+    : injectAfterFirstSystem(messages, contextPackage.message);
   contextPackage.trace.timings.inject_ms = Date.now() - injectStartedAt;
   contextPackage.trace.timings.post_search_ms = Date.now() - postSearchStartedAt;
   contextPackage.trace.timings.total_ms = Date.now() - startedAt;

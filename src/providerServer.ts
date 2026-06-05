@@ -2,7 +2,8 @@ const http = require('node:http');
 const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { buildContextMessage, buildContextPackage, injectAfterFirstSystem, selectContextHits } = require('./contextAssembler');
+const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssembler');
+const { fitRagBodyToByteBudget } = require('./ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
@@ -230,6 +231,9 @@ function summarizeRagTrace(trace: any = {}) {
     `compact_attempted=${Boolean(trace.compaction_attempted)}`,
     `compact_strategy=${compactLogField(trace.compaction_strategy || '', 32)}`,
     `compact_target=${Number(trace.compaction_target_chars || 0)}`,
+    `upstream_budget=${Boolean(trace.upstream_prompt_budget_applied)}`,
+    `upstream_bytes=${Number(trace.upstream_prompt_estimated_bytes || 0)}`,
+    `stream_mode=${compactLogField(trace.large_rag_stream_mode || '', 32)}`,
     `err_fallback=${Boolean(trace.rag_error_fallback_attempted)}`,
     `err_strategy=${compactLogField(trace.rag_error_fallback_strategy || '', 32)}`,
     `err_ok=${trace.rag_error_fallback_success === true}`
@@ -249,6 +253,14 @@ function compactRagTraceForHeader(trace: any = {}) {
     context_chars: Number(trace.context_chars || 0),
     context_docs_budget: Number(trace.context_docs_budget || 0),
     context_total_budget: Number(trace.context_total_budget || 0),
+    upstream_prompt_budget_bytes: Number(trace.upstream_prompt_budget_bytes || 0),
+    upstream_prompt_budget_target_bytes: Number(trace.upstream_prompt_budget_target_bytes || 0),
+    upstream_prompt_original_estimated_bytes: Number(trace.upstream_prompt_original_estimated_bytes || 0),
+    upstream_prompt_estimated_bytes: Number(trace.upstream_prompt_estimated_bytes || 0),
+    upstream_prompt_budget_applied: trace.upstream_prompt_budget_applied === true,
+    upstream_prompt_compacted_count: Number(trace.upstream_prompt_compacted_count || 0),
+    upstream_prompt_omitted_count: Number(trace.upstream_prompt_omitted_count || 0),
+    large_rag_stream_mode: String(trace.large_rag_stream_mode || ''),
     search_candidate_limit: Number(trace.search_candidate_limit || 0),
     search_candidate_counts: trace.search_candidate_counts && typeof trace.search_candidate_counts === 'object'
       ? trace.search_candidate_counts
@@ -817,6 +829,27 @@ function compactAgenticEvent(event: any = {}) {
   return out;
 }
 
+function agenticEventLogLabel(event: any = {}) {
+  const type = String(event.type || '');
+  const step = String(event.step || '');
+  if ((type === 'recovery' || type === 'recovery_limit') && event.output?.reason) {
+    return `${type}:${String(event.output.reason || '')}:${step}`;
+  }
+  return `${type}:${event.tool || ''}:${step}`;
+}
+
+function logAgenticRecoveryDetail(onLog, reqId, event: any = {}) {
+  const type = String(event.type || '');
+  if (type !== 'recovery' && type !== 'recovery_limit') return;
+  const output = event.output && typeof event.output === 'object' ? event.output : {};
+  const reason = String(output.reason || '').trim() || 'unknown';
+  const count = Number(output.count || 0);
+  const max = Number(output.max || 0);
+  const countLabel = count > 0 && max > 0 ? `${count}/${max}` : '-';
+  const message = String(output.message || '').trim();
+  onLog(`req_id=${reqId} agentic_${type} reason=${compactLogField(reason, 80)} step=${event.step || 0} count=${countLabel}${message ? ` message=${compactLogField(message, 180)}` : ''}`);
+}
+
 function writeAgenticProgressEvent(res, model, event, onStreamEvent) {
   if (res.destroyed || res.writableEnded) return;
   if (!res.headersSent) writeSseHeaders(res);
@@ -838,7 +871,49 @@ function splitStreamText(text, chunkSize = 180) {
   return chunks;
 }
 
+function agenticRuntimeErrorEvent(err, step = 0) {
+  const message = String(err?.message || err || 'agentic_runtime_failed').trim() || 'agentic_runtime_failed';
+  return {
+    type: 'runtime_error',
+    step,
+    message,
+    output: {
+      ok: false,
+      error: message
+    }
+  };
+}
+
 async function writeAgenticTextStream(res, model, text, onStreamEvent) {
+  if (res.destroyed || res.writableEnded) return;
+  if (!res.headersSent) writeSseHeaders(res);
+  const roleRaw = `data: ${JSON.stringify(createChunk(model, { role: 'assistant' }, null))}\n\n`;
+  res.write(roleRaw);
+  onStreamEvent?.(roleRaw);
+  for (const part of splitStreamText(text)) {
+    if (res.destroyed || res.writableEnded) return;
+    const raw = `data: ${JSON.stringify(createChunk(model, { content: part }, null))}\n\n`;
+    res.write(raw);
+    onStreamEvent?.(raw);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  const finishRaw = `data: ${JSON.stringify(createChunk(model, {}, 'stop'))}\n\n`;
+  res.write(finishRaw);
+  onStreamEvent?.(finishRaw);
+  res.write('data: [DONE]\n\n');
+  res.end();
+}
+
+async function writeAgenticErrorStream(res, model, event, onStreamEvent) {
+  if (res.destroyed || res.writableEnded) return;
+  writeAgenticProgressEvent(res, model, event, onStreamEvent);
+  if (res.destroyed || res.writableEnded) return;
+  res.write('data: [DONE]\n\n');
+  onStreamEvent?.('data: [DONE]\n\n');
+  res.end();
+}
+
+async function writeCompletionTextStream(res, model, text, onStreamEvent) {
   if (res.destroyed || res.writableEnded) return;
   if (!res.headersSent) writeSseHeaders(res);
   const roleRaw = `data: ${JSON.stringify(createChunk(model, { role: 'assistant' }, null))}\n\n`;
@@ -1398,18 +1473,20 @@ function buildUpstreamBody(body, ragEnabled, opts: any = {}) {
     return forwarded;
   }
 
-  const selectedHits = selectContextHits({
-    docHits: opts.docHits || []
-  });
-  const contextMessage = buildContextMessage({
-    docHits: selectedHits.docHits,
+  const budgeted = fitRagBodyToByteBudget({
+    baseBody: forwarded,
+    docHits: opts.docHits || [],
     budgets: {
       contextMaxCharsTotal: Number(opts.contextMaxCharsTotal || 64000),
       contextDocsMaxChars: Number(opts.contextDocsMaxChars || 52000)
-    }
+    },
+    ragConfig: opts.ragConfig || {},
+    trace: opts.trace || {}
   });
-  forwarded.messages = injectAfterFirstSystem(forwarded.messages, contextMessage);
-  return forwarded;
+  if (opts.trace && typeof opts.trace === 'object') {
+    Object.assign(opts.trace, budgeted.trace || {});
+  }
+  return budgeted.body;
 }
 
 function safeInt(value, fallback, min, max) {
@@ -2595,6 +2672,8 @@ function startProviderServer(options) {
                 upstreamConfig: live.upstreamConfig,
                 modelProfile,
                 maxOutputTokens: body.max_tokens,
+                model: body.model,
+                stream: body.stream,
                 messages: body.messages,
                 budgets: live.ragBudgets
               },
@@ -2650,7 +2729,8 @@ function startProviderServer(options) {
             armUpstreamTimeout();
             const compact = compactAgenticEvent(event);
             streamEvents.push(compact);
-            onLog(`req_id=${reqId} agentic_event=${compactLogField(`${compact.type}:${compact.tool || ''}:${compact.step || ''}`, 96)}`);
+            onLog(`req_id=${reqId} agentic_event=${compactLogField(agenticEventLogLabel(compact), 96)}`);
+            logAgenticRecoveryDetail(onLog, reqId, compact);
             if (isStream && compact.type !== 'final_text' && compact.type !== 'done') {
               writeAgenticProgressEvent(res, body.model, compact, (line) => onLog(`req_id=${reqId} stream=${line}`));
             }
@@ -2741,6 +2821,63 @@ function startProviderServer(options) {
             }
           }, finalText, result.finishReason || 'stop'));
           return;
+        } catch (err) {
+          const errorEvent = compactAgenticEvent(agenticRuntimeErrorEvent(err));
+          streamEvents.push(errorEvent);
+          const finalText = `Agentic 오류: ${String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed')}`;
+          const stats = {
+            ...summarizeAgenticEvents(streamEvents),
+            status: 'failed',
+            error_count: 1
+          };
+          try {
+            createAgenticSessionStore(dataRoot).appendRun({
+              runId,
+              threadId,
+              workspaceId: agenticWorkspaceContext?.workspaceId || '',
+              requestId: reqId,
+              model: body.model,
+              status: 'failed',
+              createdAt: runStartedAt,
+              completedAt: Date.now(),
+              finalText,
+              events: streamEvents,
+              messages: [],
+              sessionId: runId,
+              persistedIncrementally: false,
+              stats
+            });
+          } catch (storeErr) {
+            onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
+          }
+          appendCompletedHistoryTurn(finalText, {
+            streamed: isStream,
+            source: 'agentic_error',
+            rag_trace: ragTrace,
+            agentic_trace: {
+              run_id: runId,
+              ...stats,
+              events: streamEvents.slice(0, 80)
+            }
+          });
+          onLog(`req_id=${reqId} agentic_runtime_error=${compactLogField(finalText, 240)}`);
+          if (isStream) {
+            await writeAgenticErrorStream(res, body.model, errorEvent, (line) => onLog(`req_id=${reqId} stream=${line}`));
+            return;
+          }
+          writeJson(res, 502, {
+            error: {
+              message: finalText,
+              type: 'api_error',
+              param: null,
+              code: 'agentic_runtime_failed'
+            },
+            agentic: {
+              run_id: runId,
+              status: 'failed'
+            }
+          });
+          return;
         } finally {
           clearTimeout(timer);
           requestSignal.removeEventListener?.('abort', abortByRequest);
@@ -2771,6 +2908,7 @@ function startProviderServer(options) {
         try {
           const onAttempt = (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`);
           const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
+          const replayLargeRagStream = isStream && ragEnabled && ragTrace?.upstream_prompt_budget_applied === true;
           if (
             preRagEnabled &&
             shouldUseLongContextSynthesis({
@@ -2816,6 +2954,47 @@ function startProviderServer(options) {
               rag_trace: ragTrace,
               long_context_synthesis: (completed as any).longContextSynthesis
             });
+            return;
+          }
+          if (replayLargeRagStream) {
+            ragTrace = {
+              ...ragTrace,
+              large_rag_stream_mode: 'nonstream_sse_replay'
+            };
+            const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
+            if (updatedTraceHeader) {
+              res.setHeader('X-Rag-Trace', updatedTraceHeader);
+            }
+            onLog(
+              `req_id=${reqId} large_rag_stream_mode=nonstream_sse_replay upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
+            );
+            const completed = await completeNonStreamWithContinuation({
+              baseUrl: live.upstreamBaseUrl,
+              token: live.upstreamToken,
+              upstreamBody: { ...upstreamBody, stream: false },
+              modelProfile,
+              signal: controller.signal,
+              onAttempt,
+              onContinue,
+              continuationSpec,
+              apiPaths: live.apiPaths
+            });
+            if (!completed.ok) {
+              const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
+              res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
+              res.end(JSON.stringify(payload));
+              return;
+            }
+            const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
+            appendCompletedHistoryTurn(assistant, {
+              streamed: true,
+              source: 'upstream_nonstream_sse_replay',
+              continuation_count: completed.continuationCount,
+              empty_retry_count: completed.emptyRetryCount,
+              ...reasoningMetadata((completed as any).reasoningText),
+              rag_trace: ragTrace
+            });
+            await writeCompletionTextStream(res, body.model, assistant, (line) => onLog(`req_id=${reqId} stream=${line}`));
             return;
           }
           if (isStream) {

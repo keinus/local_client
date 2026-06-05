@@ -67,6 +67,8 @@ const CHAT_IMAGE_MAX_EDGE = 1536;
 const CHAT_IMAGE_THUMB_MAX_EDGE = 320;
 const CHAT_IMAGE_DEFAULT_PROMPT = '첨부한 이미지에 대해 답변해줘.';
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
+const MIN_UPSTREAM_PROMPT_MAX_BYTES = 32768;
+const MAX_UPSTREAM_PROMPT_MAX_BYTES = 8 * BYTES_PER_MB;
 const SESSION_PRESET_LABELS = Object.freeze({
   balanced: 'Balanced',
   deep: 'Deep Wiki',
@@ -1243,6 +1245,10 @@ function renderRagTraceSummary(trace) {
   const clipped = Number(trace.clipped_count || 0);
   const chars = Number(trace.context_chars || 0);
   const budget = Number(trace.context_docs_budget || 0);
+  const upstreamBudgetApplied = trace.upstream_prompt_budget_applied === true;
+  const upstreamPromptBytes = Number(trace.upstream_prompt_estimated_bytes || 0);
+  const upstreamPromptBudget = Number(trace.upstream_prompt_budget_bytes || 0);
+  const largeStreamMode = String(trace.large_rag_stream_mode || '').trim();
   const strategy = String(trace.compaction_strategy || '');
   const targetChars = Number(trace.compaction_target_chars || 0);
   const omittedHits = Array.isArray(trace.omitted_hits) ? trace.omitted_hits : [];
@@ -1294,6 +1300,9 @@ function renderRagTraceSummary(trace) {
     timingLabel('Trace', traceMs),
     timingLabel('Inject', injectMs),
     timingLabel('Worker', workerOverheadMs),
+    upstreamBudgetApplied ? 'upstream budget applied' : '',
+    upstreamPromptBytes ? `upstream ${formatBytesCompact(upstreamPromptBytes)}${upstreamPromptBudget ? ` / ${formatBytesCompact(upstreamPromptBudget)}` : ''}` : '',
+    largeStreamMode ? `stream ${largeStreamMode}` : '',
     compacted ? `compact ${formatNumber(compacted)}${strategy === 'balanced_all' ? ' 균등' : ''}${targetChars ? ` ${formatNumber(targetChars)}자` : ''}` : '',
     clipped ? `clip ${formatNumber(clipped)}` : '',
     omitted ? `누락 ${formatNumber(omitted)}` : '',
@@ -2205,7 +2214,17 @@ function messageAgenticEvents(message) {
   }).slice(0, 12);
 }
 
+function agenticEventErrorMessage(event) {
+  if (!event || typeof event !== 'object') return '';
+  const type = String(event.type || event.event || '').trim();
+  if (!new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
+  const output = event.output && typeof event.output === 'object' ? event.output : {};
+  return String(event.message || output.error || output.message || event.error || type).trim();
+}
+
 function agenticEventLabel(event) {
+  const error = agenticEventErrorMessage(event);
+  if (error) return `Agentic 오류: ${error}`;
   const type = String(event?.type || '');
   const tool = String(event?.tool || '').trim();
   if (type === 'tool_start') return `${tool || 'tool'} 실행`;
@@ -2817,10 +2836,17 @@ function renderAdminUi() {
     setValue('adminContextDocsMaxChars', docChars);
     setValue('adminContextDocsMaxCharsRange', docChars);
   }
+  const upstreamPromptMaxBytes = syncAdminRangePair('adminUpstreamPromptMaxBytes', 'adminUpstreamPromptMaxBytesRange', {
+    min: MIN_UPSTREAM_PROMPT_MAX_BYTES,
+    max: MAX_UPSTREAM_PROMPT_MAX_BYTES,
+    step: 1000,
+    fallback: 300000
+  });
 
   setInfo('adminDocTopKDefaultHint', `Wiki 후보 ${formatNumber(docTopK || 0)}개`);
   setInfo('adminContextMaxCharsTotalHint', `총 ${formatCharsCompact(totalChars)}`);
   setInfo('adminContextDocsMaxCharsHint', `Wiki ${formatCharsCompact(docChars)}`);
+  setInfo('adminUpstreamPromptMaxBytesHint', `${formatBytesCompact(upstreamPromptMaxBytes)} upstream JSON budget`);
 
   const logRotateBytesField = document.getElementById('adminLogRotateMaxBytes');
   const logRotateBytes = previewMegabytesToBytes(logRotateBytesField?.value, 20 * BYTES_PER_MB);
@@ -3286,6 +3312,14 @@ function adminRagSettingsHtml() {
               </div>
               <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
             </label>
+            <label class="field admin-range-field">
+              <span>Upstream prompt max</span>
+              <div class="admin-range-control">
+                <input id="adminUpstreamPromptMaxBytes" type="number" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="300000" />
+                <input id="adminUpstreamPromptMaxBytesRange" type="range" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="300000" />
+              </div>
+              <span id="adminUpstreamPromptMaxBytesHint" class="admin-field-hint"></span>
+            </label>
           </div>
         </section>
   `;
@@ -3743,12 +3777,12 @@ function agenticStatusTone(status) {
 }
 
 function agenticRunTitle(run) {
-  if (!run || typeof run !== 'object') return 'Untitled run';
+  if (!run || typeof run !== 'object') return '제목 없는 실행';
   const prompt = String(run.prompt || run.task || '').trim();
   if (prompt) return clipConversationText(prompt.replace(/\s+/g, ' '), 86);
   const answer = String(run.finalText || run.summary || '').trim();
   if (answer) return clipConversationText(answer.replace(/\s+/g, ' '), 86);
-  return run.runId ? `Run ${String(run.runId).slice(0, 8)}` : 'Untitled run';
+  return run.runId ? `실행 ${String(run.runId).slice(0, 8)}` : '제목 없는 실행';
 }
 
 function agenticRunTimeLabel(value) {
@@ -3797,8 +3831,45 @@ function appendAgenticRunOutput(runId, text) {
 }
 
 function agenticEventLabel(event) {
+  const error = agenticEventErrorMessage(event);
+  if (error) return `Agentic 오류: ${error}`;
   const type = String(event?.type || event?.event || 'event');
-  return type.replace(/_/g, ' ');
+  const tool = String(event?.tool || '').trim();
+  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
+  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
+  if (type === 'tool_batch_start') return '도구 batch 실행';
+  if (type === 'plan_start') return '계획 수립 시작';
+  if (type === 'plan_ready') return '계획 준비 완료';
+  if (type === 'section_start') return `섹션 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'section_finish') return `섹션 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'step_start') return `step ${Number(event?.step || 0)} 시작`;
+  if (type === 'step_finish') return `step ${Number(event?.step || 0)} 완료`;
+  const labels: Record<string, string> = {
+    approval_required: '승인 필요',
+    approval_approving: '승인 처리 중',
+    approval_rejecting: '거절 처리 중',
+    approval_approved: '승인 완료',
+    approval_rejected: '거절 완료',
+    approval_error: '승인 오류',
+    approval_continuation: '승인 후 재개 완료',
+    approval_continuation_error: '승인 후 재개 오류',
+    context_compression: 'context 압축',
+    private_runtime_done: 'agent 실행 완료',
+    recovery: '복구 재시도',
+    recovery_limit: '복구 반복 중단',
+    run_start: '실행 시작',
+    run_completed: '실행 완료',
+    run_failed: '실행 실패',
+    run_error: '실행 오류',
+    run_cancel: '실행 취소',
+    run_cancel_error: '실행 취소 오류',
+    run_waiting_approval: '승인 대기',
+    stream_error: 'stream 오류',
+    workspace_selected: 'workspace 선택',
+    workspace_error: 'workspace 오류',
+    conversation_new: '새 대화'
+  };
+  return labels[type] || type.replace(/_/g, ' ');
 }
 
 function agenticEventSummary(event) {
@@ -3820,7 +3891,7 @@ function currentAgenticRunIdForApproval() {
 function renderAgenticRunList() {
   const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
   if (!runs.length) {
-    return '<p class="empty-note">No agentic runs yet.</p>';
+    return '<p class="empty-note">아직 Agentic 실행이 없습니다.</p>';
   }
   const selected = selectedAgenticRun();
   return `
@@ -3849,7 +3920,7 @@ function renderAgenticRunList() {
 
 function renderAgenticApprovalList(approvals) {
   if (!approvals.length) {
-    return '<p class="empty-note agentic-approval-empty">No approvals waiting.</p>';
+    return '<p class="empty-note agentic-approval-empty">대기 중인 승인이 없습니다.</p>';
   }
   return approvals.map((approval) => {
     const id = String(approval?.id || '');
@@ -3860,11 +3931,11 @@ function renderAgenticApprovalList(approvals) {
         <span class="agentic-approval-content">
           <strong>${esc(approval?.operation || approval?.kind || 'approval')}</strong>
           <span>${esc(approval?.summary || approval?.path || id)}</span>
-          <small>${busy ? 'Deciding...' : 'Review to continue this run.'}</small>
+          <small>${busy ? '처리 중...' : '이 실행을 계속하려면 검토하세요.'}</small>
         </span>
         <div class="agentic-approval-actions">
-          <button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-decision="approve" ${busy ? 'disabled' : ''}>Approve</button>
-          <button type="button" class="secondary danger" data-agentic-approval="${escAttr(id)}" data-agentic-decision="reject" ${busy ? 'disabled' : ''}>Reject</button>
+          <button type="button" data-agentic-approval="${escAttr(id)}" data-agentic-decision="approve" ${busy ? 'disabled' : ''}>승인</button>
+          <button type="button" class="secondary danger" data-agentic-approval="${escAttr(id)}" data-agentic-decision="reject" ${busy ? 'disabled' : ''}>거절</button>
         </div>
       </article>
     `;
@@ -3879,10 +3950,10 @@ function renderAgenticOutputApprovalPanel(run, approvals) {
     <div class="agentic-output-approval-panel agentic-approval-banner" data-agentic-output-approval-panel>
       <span class="agentic-approval-status-dot" aria-hidden="true"></span>
       <div class="agentic-approval-banner-copy">
-        <strong>Needs approval</strong>
-        <span>${rows.length ? 'Review the pending request in the sidebar to continue.' : 'Approval details are loading.'}</span>
+        <strong>승인이 필요합니다</strong>
+        <span>${rows.length ? '계속하려면 왼쪽 승인 요청을 검토하세요.' : '승인 세부 정보를 불러오는 중입니다.'}</span>
       </div>
-      <span class="pill warning">${rows.length ? esc(rows.length) : 'Waiting'}</span>
+      <span class="pill warning">${rows.length ? esc(rows.length) : '대기 중'}</span>
     </div>
   `;
 }
@@ -3894,9 +3965,9 @@ function renderAgenticWorkspaceScopeSummary() {
   const executeMode = String(policy.executeMode || 'ask');
   return `
     <div class="agentic-workspace-meta" data-agentic-workspace-scope>
-      <span title="${escAttr(readRoots)}">read roots: ${esc(readRoots)}</span>
-      <span>write: ${esc(writeMode)}</span>
-      <span>execute: ${esc(executeMode)}</span>
+      <span title="${escAttr(readRoots)}">읽기 root: ${esc(readRoots)}</span>
+      <span>쓰기: ${esc(writeMode)}</span>
+      <span>실행: ${esc(executeMode)}</span>
     </div>
   `;
 }
@@ -3908,30 +3979,39 @@ function agenticRunAnswerText(run) {
   const liveOutput = String(run.liveOutput || '').trim();
   const error = String(run.error || '').trim();
   if (status === 'waiting_approval') {
-    return liveOutput || answer || 'Approval required. Review the pending approval in the sidebar to continue this Agentic job.';
+    return liveOutput || answer || '승인이 필요합니다. 이 Agentic 작업을 계속하려면 왼쪽 승인 요청을 검토하세요.';
   }
-  return answer || liveOutput || error || (status === 'running' ? 'Agent is running. Intermediate output will appear here.' : 'No LLM answer was returned for this run.');
+  return answer || liveOutput || error || (status === 'running' ? 'Agent가 실행 중입니다. 중간 출력이 여기에 표시됩니다.' : '이 실행에서 반환된 LLM 답변이 없습니다.');
 }
 
 function agenticEventOutputText(event) {
   if (!event || typeof event !== 'object') return '';
+  const error = agenticEventErrorMessage(event);
+  if (error) return `\n\n[Agentic 오류] ${error}\n\n`;
   const type = String(event.type || '').trim();
   const tool = String(event.tool || '').trim();
-  if (type === 'tool_start') return `\n\n[${tool || 'tool'}] Running...\n\n`;
+  if (type === 'tool_start') return `\n\n[${tool || 'tool'}] 실행 중...\n\n`;
   if (type === 'tool_batch_start') {
     const count = Number(event.output?.count || 0);
-    return `\n\n[tools] Running ${count > 0 ? count : 'multiple'} tools...\n\n`;
+    return `\n\n[tools] ${count > 0 ? `${count}개` : '여러'} 도구 실행 중...\n\n`;
   }
   if (type === 'tool_result') {
     if (agenticEventRequiresApproval(event)) return '';
-    return `\n\n[${tool || 'tool'}] ${event.output?.ok === false ? 'Failed' : 'Done'}\n\n`;
+    return `\n\n[${tool || 'tool'}] ${event.output?.ok === false ? '실패' : '완료'}\n\n`;
   }
-  if (type === 'recovery') return `\n\n[recovery] Retrying with adjusted instructions...\n\n`;
-  if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] Started\n\n`;
-  if (type === 'step_finish') return `\n\n[step ${Number(event.step || 0) || ''}] Finished\n\n`;
-  if (type === 'plan_start') return `\n\n[plan] Building the plan...\n\n`;
-  if (type === 'plan_ready') return `\n\n[plan] Plan ready\n\n`;
-  if (type === 'private_runtime_done') return `\n\n[agent] Run finished\n\n`;
+  if (type === 'recovery') {
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    const reason = String(output.reason || '').trim() || 'unknown';
+    const count = Number(output.count || 0);
+    const max = Number(output.max || 0);
+    const countLabel = count > 0 && max > 0 ? ` ${count}/${max}` : '';
+    return `\n\n[복구: ${reason}${countLabel}] 조정된 지시로 다시 시도합니다.\n\n`;
+  }
+  if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] 시작\n\n`;
+  if (type === 'step_finish') return `\n\n[step ${Number(event.step || 0) || ''}] 완료\n\n`;
+  if (type === 'plan_start') return `\n\n[계획] 계획을 작성 중입니다...\n\n`;
+  if (type === 'plan_ready') return `\n\n[계획] 계획이 준비되었습니다\n\n`;
+  if (type === 'private_runtime_done') return `\n\n[agent] 실행이 완료되었습니다\n\n`;
   return '';
 }
 
@@ -3986,24 +4066,24 @@ function renderAgenticLiveMessages(box, activeRun) {
         return `
           ${prompt ? `
             <article class="message user">
-              <span class="message-meta"><span class="message-role">You</span><span>${esc(formatTime(time))}</span></span>
+              <span class="message-meta"><span class="message-role">사용자</span><span>${esc(formatTime(time))}</span></span>
               <div class="message-body">${esc(prompt)}</div>
             </article>
           ` : ''}
           <article class="message assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
             <span class="message-meta">
-              <span class="message-role">Assistant</span>
+              <span class="message-role">모델</span>
               <span>${esc(formatTime(run?.updatedAt || run?.completedAt || time))}</span>
-              ${isActive ? '<span class="message-streaming">streaming</span>' : ''}
+              ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
             </span>
             <div class="message-body">
-              ${isActive && !content.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>Waiting for output...</p>' : ''}
+              ${isActive && !content.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>출력을 기다리는 중입니다...</p>' : ''}
               <div class="agentic-live-output markdown-viewer" ${isActive ? 'data-agentic-live-output' : ''}>${esc(content)}</div>
             </div>
           </article>
         `;
       }).join('')
-    : '<p class="empty-note">Select a workspace, enter a task, and run the agent.</p>';
+    : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
 }
 
 function unmountAgenticMessages() {
@@ -4025,14 +4105,14 @@ function renderAgenticMessages() {
   } else if (window.ChatMarkdownViewer?.renderConversation) {
     window.ChatMarkdownViewer.renderConversation(box, {
       messages,
-      emptyText: 'Select a workspace, enter a task, and run the agent.'
+      emptyText: 'workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.'
     });
   } else {
     box.innerHTML = messages.length
       ? messages.map((message) => {
           const role = message.role === 'user' ? 'user' : 'assistant';
-          const roleName = role === 'user' ? 'You' : 'Assistant';
-          const streaming = message.streaming ? '<span class="message-streaming">streaming</span>' : '';
+          const roleName = role === 'user' ? '사용자' : '모델';
+          const streaming = message.streaming ? '<span class="message-streaming">스트리밍</span>' : '';
           return `
             <article class="message ${role}">
               <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(message.created_at))}</span>${streaming}</span>
@@ -4040,7 +4120,7 @@ function renderAgenticMessages() {
             </article>
           `;
         }).join('')
-      : '<p class="empty-note">Select a workspace, enter a task, and run the agent.</p>';
+      : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
   }
   const scrollEl = box.closest('.chat-scroll-wrap') || box;
   afterConversationRender(() => scrollScrollableToBottom(scrollEl), messages.some((message) => message.streaming) ? 8 : 2);
@@ -4080,8 +4160,8 @@ function renderAgenticAnswerViewer() {
       <section class="agentic-answer-viewer">
         <div class="agentic-section-head">
           <div>
-            <p class="eyebrow">ANSWER</p>
-            <h3>LLM output</h3>
+            <p class="eyebrow">답변</p>
+            <h3>LLM 출력</h3>
           </div>
         </div>
         <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
@@ -4098,8 +4178,8 @@ function renderAgenticAnswerViewer() {
     <section class="agentic-answer-viewer">
       <div class="agentic-section-head">
         <div>
-          <p class="eyebrow">ANSWER</p>
-          <h3>LLM output</h3>
+          <p class="eyebrow">답변</p>
+          <h3>LLM 출력</h3>
         </div>
         <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
       </div>
@@ -4119,9 +4199,9 @@ function renderAgenticView() {
   const host = document.getElementById('view-agentic');
   if (!host) return;
   const hasWorkspace = Boolean(state.agenticWorkspaceId);
-  const workspaceTitle = state.agenticWorkspaceDisplayName || 'No workspace selected';
-  const workspaceRoot = state.agenticWorkspaceRootLabel || 'Pick a project folder before running the private agent.';
-  const runButtonLabel = state.agenticRunning ? 'Running' : 'Run';
+  const workspaceTitle = state.agenticWorkspaceDisplayName || '선택된 workspace 없음';
+  const workspaceRoot = state.agenticWorkspaceRootLabel || 'private agent를 실행하기 전에 project folder를 선택하세요.';
+  const runButtonLabel = state.agenticRunning ? '실행 중' : '실행';
   const approvals = Array.isArray(state.agenticApprovals) ? state.agenticApprovals : [];
   const conversationId = String(state.agenticThreadId || '').trim() || 'agentic';
 
@@ -4135,20 +4215,20 @@ function renderAgenticView() {
               <p class="eyebrow">WORKSPACE</p>
               <h3>${esc(workspaceTitle)}</h3>
             </div>
-            <span class="pill ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? 'Ready' : 'Required'}</span>
+            <span class="pill ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? '준비됨' : '필수'}</span>
           </div>
           <p class="agentic-workspace-root">${esc(workspaceRoot)}</p>
           ${renderAgenticWorkspaceScopeSummary()}
-          <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'Change workspace' : 'Select workspace'}</button>
+          <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
         </section>
 
         <section class="agentic-run-panel">
           <div class="agentic-section-head">
             <div>
-              <p class="eyebrow">CONVERSATION</p>
-              <h3>Runs</h3>
+              <p class="eyebrow">대화</p>
+              <h3>실행 기록</h3>
             </div>
-            <button type="button" class="secondary slim-btn" id="newAgenticConversationBtn" ${state.agenticRunning ? 'disabled' : ''}>New chat</button>
+            <button type="button" class="secondary slim-btn" id="newAgenticConversationBtn" ${state.agenticRunning ? 'disabled' : ''}>새 대화</button>
           </div>
           <p class="agentic-conversation-meta">${esc(conversationId)}</p>
           ${renderAgenticRunList()}
@@ -4157,8 +4237,8 @@ function renderAgenticView() {
         <section class="agentic-approval-panel">
           <div class="agentic-section-head">
             <div>
-              <p class="eyebrow">Review</p>
-              <h3>Approvals</h3>
+              <p class="eyebrow">검토</p>
+              <h3>승인</h3>
             </div>
             <span class="pill subtle">${approvals.length}</span>
           </div>
@@ -4173,7 +4253,7 @@ function renderAgenticView() {
 
         <div class="composer-shell agentic-composer-panel" data-agentic-composer="true">
           <label class="composer-field">
-            <span class="composer-label">TASK</span>
+            <span class="composer-label">작업</span>
             <div class="composer-input-shell">
               <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
               <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || state.agenticRunning ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
@@ -4181,10 +4261,10 @@ function renderAgenticView() {
           </label>
           <div class="composer-footer">
             <div class="composer-meta">
-              <span class="notice ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? 'Selected workspace scope will be used.' : 'Select a workspace before running.'}</span>
+              <span class="notice ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? '선택한 workspace 범위를 사용합니다.' : '실행 전에 workspace를 선택하세요.'}</span>
             </div>
             <div class="toolbar wrap workspace-composer-secondary-actions">
-              <button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn" ${state.agenticRunning ? '' : 'disabled'}>Cancel</button>
+              <button type="button" class="secondary slim-btn danger" id="cancelAgenticRunBtn" ${state.agenticRunning ? '' : 'disabled'}>취소</button>
             </div>
           </div>
         </div>
@@ -6854,6 +6934,7 @@ function syncConfigForm() {
   setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 64000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
+  setValue('adminUpstreamPromptMaxBytes', cfg.rag?.upstreamPromptMaxBytes || 300000);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
@@ -6927,6 +7008,12 @@ function readConfigForm() {
   if (cfg.rag.contextDocsMaxChars > cfg.rag.contextMaxCharsTotal) {
     cfg.rag.contextDocsMaxChars = cfg.rag.contextMaxCharsTotal;
   }
+  cfg.rag.upstreamPromptMaxBytes = ensurePositiveInt(
+    document.getElementById('adminUpstreamPromptMaxBytes').value,
+    'Upstream prompt max',
+    300000,
+    MIN_UPSTREAM_PROMPT_MAX_BYTES
+  );
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.wiki.semanticSearchEnabled = true;
   cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
@@ -7825,6 +7912,7 @@ function handleAgenticStream(event) {
   if (!runId) return;
   if (event.agentic) {
     const agentic = event.agentic;
+    const agenticError = agenticEventErrorMessage(agentic);
     state.agenticRunEvents = [
       ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
       agentic
@@ -7840,11 +7928,11 @@ function handleAgenticStream(event) {
       appendAgenticRunOutput(runId, chunk);
       appendAgenticLiveOutput(runId, chunk);
     } else if (type === 'context_compression') {
-      const chunk = `\n\n[context compression retry]\n\n`;
+      const chunk = `\n\n[context 압축 후 재시도]\n\n`;
       appendAgenticRunOutput(runId, chunk);
       appendAgenticLiveOutput(runId, chunk);
     } else if (agenticEventRequiresApproval(agentic)) {
-      const chunk = `\n\n[approval required] Review the pending approval to continue.\n\n`;
+      const chunk = `\n\n[승인 필요] 계속하려면 대기 중인 승인 요청을 검토하세요.\n\n`;
       appendAgenticRunOutput(runId, chunk);
       appendAgenticLiveOutput(runId, chunk);
       updateAgenticRun(runId, { status: 'waiting_approval' });
@@ -7857,7 +7945,12 @@ function handleAgenticStream(event) {
       }
     }
     if (!agenticEventRequiresApproval(agentic)) {
-      updateAgenticRun(runId, { status: state.agenticRunning ? 'running' : selectedAgenticRun()?.status || 'running' });
+      if (agenticError) {
+        updateAgenticRun(runId, { status: 'failed', error: agenticError, completedAt: new Date().toISOString() });
+        showChatNotice(`Agentic 오류: ${agenticError}`, 'danger');
+      } else {
+        updateAgenticRun(runId, { status: state.agenticRunning ? 'running' : selectedAgenticRun()?.status || 'running' });
+      }
     }
   }
   if (event.delta) {
@@ -7873,7 +7966,7 @@ function handleAgenticStream(event) {
       ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
       { type: 'stream_error', message: event.error }
     ].slice(-120);
-    const chunk = `\n\n[stream error] ${String(event.error || '')}\n\n`;
+    const chunk = `\n\n[stream 오류] ${String(event.error || '')}\n\n`;
     appendAgenticRunOutput(runId, chunk);
     appendAgenticLiveOutput(runId, chunk);
     updateAgenticRun(runId, { error: String(event.error || ''), status: 'failed' });
@@ -8074,7 +8167,7 @@ async function decideAgenticApproval(approvalId, approved) {
     state.agenticRunId = targetRunId;
     state.agenticSelectedRunId = targetRunId;
     state.agenticStreamRequestId = approvalStreamRequestId;
-    const marker = '\n\n[approval approved] Continuing the Agentic job...\n\n';
+    const marker = '\n\n[승인됨] Agentic 작업을 이어서 진행합니다...\n\n';
     appendAgenticRunOutput(targetRunId, marker);
   }
   state.agenticApprovalBusyIds = [...new Set([...(Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []), id])];
@@ -8178,7 +8271,7 @@ async function startAgenticRun() {
   state.agenticRunId = pendingRunId;
   state.agenticSelectedRunId = pendingRunId;
   state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 20);
-  state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic run requested' }];
+  state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
   state.agenticTaskDraft = '';
   if (promptEl) promptEl.value = '';
   renderAgenticView();
@@ -8194,7 +8287,8 @@ async function startAgenticRun() {
     const runId = String(out?.runId || out?.run_id || pendingRunId);
     const status = out?.status || (out?.ok ? 'completed' : 'failed');
     const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => String(run?.runId || '') === pendingRunId);
-    const finalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || currentRun?.liveOutput || '');
+    const errorText = String(out?.error || out?.body?.error?.message || out?.body?.message?.error || '').trim();
+    const finalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || currentRun?.liveOutput || (status === 'failed' ? errorText : ''));
     const completedAt = out?.completedAt || new Date().toISOString();
     state.agenticRunId = runId;
     state.agenticSelectedRunId = runId;
@@ -8208,7 +8302,8 @@ async function startAgenticRun() {
         status,
         prompt,
         finalText,
-        liveOutput: currentRun?.liveOutput || finalText,
+        liveOutput: currentRun?.liveOutput || finalText || errorText,
+        error: errorText,
         startedAt,
         completedAt
       },
@@ -8253,7 +8348,7 @@ async function cancelAgenticRun() {
     state.agenticRunning = false;
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
-      { type: 'run_cancel', message: out?.ok ? 'cancel requested' : 'no active run' }
+      { type: 'run_cancel', message: out?.ok ? '취소를 요청했습니다' : '활성 실행이 없습니다' }
     ];
     renderAgenticView();
   } catch (err) {
@@ -9556,7 +9651,8 @@ function bindEvents() {
   [
     ['adminDocTopKDefault', 'adminDocTopKDefaultRange'],
     ['adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange'],
-    ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange']
+    ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange'],
+    ['adminUpstreamPromptMaxBytes', 'adminUpstreamPromptMaxBytesRange']
   ].forEach(([numberId, rangeId]) => {
     const numberEl = document.getElementById(numberId);
     const rangeEl = document.getElementById(rangeId);
@@ -9580,6 +9676,7 @@ function bindEvents() {
     'adminUpstreamTimeoutMs',
     'adminContextMaxCharsTotal',
     'adminContextDocsMaxChars',
+    'adminUpstreamPromptMaxBytes',
     'adminWikiSemanticSearchEnabled',
     'adminWikiEmbeddingProvider',
     'adminWikiEmbeddingModel',

@@ -81,6 +81,7 @@ function expectInvalid(mutator, expectedText) {
 function main() {
   const defaults = defaultConfig();
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
+  assert(defaults.rag.upstreamPromptMaxBytes === 300000, 'RAG upstream prompt max bytes should default to 300000');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionMaxDocs'), 'context compaction max docs option should not exist');
@@ -164,6 +165,8 @@ function main() {
   });
   assert(overMaxContext.contextMaxCharsTotal === MAX_CONTEXT_BUDGET_CHARS, 'rag context total should clamp above 1M');
   assert(overMaxContext.contextDocsMaxChars === MAX_CONTEXT_BUDGET_CHARS, 'rag docs context should clamp above 1M');
+  const promptBudget = normalizeRagSettings({ upstreamPromptMaxBytes: 1000 });
+  assert(promptBudget.upstreamPromptMaxBytes === 32768, 'rag upstream prompt max bytes should clamp to minimum');
   const docsOverTotalContext = normalizeRagSettings({
     contextMaxCharsTotal: 128000,
     contextDocsMaxChars: 900000
@@ -171,6 +174,7 @@ function main() {
   assert(docsOverTotalContext.contextMaxCharsTotal === 128000, 'rag context total should keep entered value');
   assert(docsOverTotalContext.contextDocsMaxChars === 128000, 'rag docs context should clamp to total context budget');
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
+  expectInvalid((c) => { c.rag.upstreamPromptMaxBytes = 0; }, 'rag.upstreamPromptMaxBytes');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.apiPaths.providerChatCompletionsPath = 'v1/chat/completions'; }, 'apiPaths.providerChatCompletionsPath');
   expectInvalid((c) => { c.apiPaths.upstreamModelCatalogPath = 'https://example.test/v1/models'; }, 'apiPaths.upstreamModelCatalogPath');

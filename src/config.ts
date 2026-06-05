@@ -241,6 +241,7 @@ function validateRuntimeConfig(config) {
 
   assertPositiveNumber(config.rag.contextMaxCharsTotal, 'rag.contextMaxCharsTotal');
   assertPositiveNumber(config.rag.contextDocsMaxChars, 'rag.contextDocsMaxChars');
+  assertPositiveNumber(config.rag.upstreamPromptMaxBytes, 'rag.upstreamPromptMaxBytes');
   assertPositiveNumber(config.rag.docTopKDefault, 'rag.docTopKDefault');
   assertPositiveNumber(config.rag.finalContextChunkCount, 'rag.finalContextChunkCount');
   assertPositiveNumber(config.rag.contextCompactionTimeoutMs, 'rag.contextCompactionTimeoutMs');

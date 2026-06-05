@@ -21,6 +21,7 @@ function defaultRagSettings() {
     enabledDefault: true,
     contextMaxCharsTotal: 64000,
     contextDocsMaxChars: 52000,
+    upstreamPromptMaxBytes: 300000,
     docTopKDefault: 20,
     finalContextChunkCount: 20,
     reversePacking: true,
@@ -48,6 +49,8 @@ function defaultRagSettings() {
 }
 
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
+const MIN_UPSTREAM_PROMPT_MAX_BYTES = 32768;
+const MAX_UPSTREAM_PROMPT_MAX_BYTES = 8 * 1024 * 1024;
 
 function normalizeRagSettings(raw: any = {}) {
   const defaults = defaultRagSettings();
@@ -67,6 +70,12 @@ function normalizeRagSettings(raw: any = {}) {
     enabledDefault: clampBool(merged.enabledDefault, defaults.enabledDefault),
     contextMaxCharsTotal,
     contextDocsMaxChars,
+    upstreamPromptMaxBytes: clampInt(
+      merged.upstreamPromptMaxBytes,
+      defaults.upstreamPromptMaxBytes,
+      MIN_UPSTREAM_PROMPT_MAX_BYTES,
+      MAX_UPSTREAM_PROMPT_MAX_BYTES
+    ),
     docTopKDefault: clampInt(merged.docTopKDefault, defaults.docTopKDefault, 1, 100),
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
     reversePacking: clampBool(merged.reversePacking, defaults.reversePacking),
@@ -169,6 +178,8 @@ function resolveAgenticAnalysisRuntime(ragConfig: any = {}, upstreamConfig: any 
 
 module.exports = {
   MAX_CONTEXT_BUDGET_CHARS,
+  MIN_UPSTREAM_PROMPT_MAX_BYTES,
+  MAX_UPSTREAM_PROMPT_MAX_BYTES,
   defaultRagSettings,
   normalizeRagSettings,
   resolveAgenticAnalysisRuntime

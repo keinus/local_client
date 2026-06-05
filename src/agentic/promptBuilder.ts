@@ -35,9 +35,18 @@ function summarizeWorkspacePolicy(policy: any = {}) {
   };
 }
 
+function koreanLanguagePolicy() {
+  return [
+    '## 언어 정책',
+    '사용자가 다른 언어를 명시적으로 요청하지 않는 한 모든 사용자-facing 제시문, 질문, 확인 요청, 중간 설명, 최종 답변을 한국어로 작성하세요.',
+    '도구 이름, 파일 경로, 코드, 명령, JSON 키, API 이름, 로그 원문은 원문을 유지하세요.',
+    '추가 정보가 필요하면 영어로 묻지 말고 한국어로 짧고 구체적인 질문을 하세요.'
+  ].join('\n');
+}
+
 function formatProjectContext(snapshot) {
   const files = Array.isArray(snapshot?.files) ? snapshot.files : [];
-  if (!files.length) return 'No project context files were found.';
+  if (!files.length) return 'project context 파일을 찾지 못했습니다.';
   return files.map((file) => [
     `### ${file.relativePath}`,
     String(file.content || '').trim()
@@ -49,7 +58,7 @@ function formatMemorySnapshot(memory) {
   if (memory.user.trim()) sections.push(['### USER.md', memory.user.trim()].join('\n'));
   if (memory.profile.trim()) sections.push(['### MEMORY.md', memory.profile.trim()].join('\n'));
   if (memory.workspace.trim()) sections.push(['### Workspace MEMORY.md', memory.workspace.trim()].join('\n'));
-  return sections.length ? sections.join('\n\n') : 'No memory entries are currently available.';
+  return sections.length ? sections.join('\n\n') : '현재 사용 가능한 memory 항목이 없습니다.';
 }
 
 function hasTool(toolNames, names) {
@@ -61,63 +70,63 @@ function toolGuidance(toolNames) {
   const sections = [];
   if (hasTool(toolNames, ['memory', 'memory_write', 'memory_read'])) {
     sections.push([
-      '### Memory Guidance',
-      'You have persistent memory across sessions. Save durable facts using the memory tool: user preferences, environment details, tool quirks, and stable conventions.',
-      'Do not save temporary task progress, PR numbers, commit SHAs, or short-lived TODO state to memory; use session_search or todo for that.'
+      '### Memory 지침',
+      '세션을 넘어 유지되는 persistent memory를 사용할 수 있습니다. 사용자 선호, 환경 정보, 도구 특성, 안정적인 convention처럼 오래 유지할 사실만 memory 도구로 저장하세요.',
+      '임시 작업 진행, PR 번호, commit SHA, 짧게 유지되는 TODO 상태는 memory에 저장하지 말고 session_search 또는 todo를 사용하세요.'
     ].join('\n'));
   }
   if (hasTool(toolNames, ['session_search'])) {
     sections.push([
-      '### Session Search Guidance',
-      'When the user references something from a past conversation or relevant cross-session context may exist, use session_search before asking them to repeat themselves.'
+      '### Session Search 지침',
+      '사용자가 과거 대화를 언급하거나 관련 cross-session context가 있을 수 있으면, 사용자에게 다시 묻기 전에 session_search를 사용하세요.'
     ].join('\n'));
   }
   if (hasTool(toolNames, ['skills_list', 'skill_view'])) {
     sections.push([
-      '### Skills Guidance',
-      'Use skills_list to discover local skills and skill_view to progressively load only the skill document needed for the current task.'
+      '### Skills 지침',
+      'skills_list로 local skill을 찾고, 현재 작업에 필요한 skill 문서만 skill_view로 점진적으로 불러오세요.'
     ].join('\n'));
   }
   if (hasTool(toolNames, ['kanban_show', 'kanban_list', 'kanban_complete', 'kanban_block'])) {
     sections.push([
-      '### Kanban Guidance',
-      'Kanban tools are the durable multi-agent coordination surface. Use kanban_show to orient, heartbeat during long work, block on genuine ambiguity, and complete with a structured handoff.'
+      '### Kanban 지침',
+      'Kanban 도구는 multi-agent 조율을 위한 durable surface입니다. kanban_show로 상황을 파악하고, 긴 작업 중 heartbeat를 남기며, 실제 모호성이 있을 때 block하고, structured handoff로 complete하세요.'
     ].join('\n'));
   }
   if (hasTool(toolNames, ['terminal', 'process'])) {
     sections.push([
-      '### Terminal Guidance',
-      'This project targets Windows. When you request console commands through terminal or code_execution helpers, write direct console commands in Windows PowerShell syntax.',
-      'Do not use bash/sh-only syntax such as export, rm -rf, grep pipelines, or POSIX heredocs for direct terminal commands.',
+      '### Terminal 지침',
+      '이 프로젝트는 Windows를 대상으로 합니다. terminal 또는 code_execution helper로 console command를 요청할 때 direct console command는 Windows PowerShell syntax로 작성하세요.',
+      'direct terminal command에는 export, rm -rf, grep pipeline, POSIX heredoc 같은 bash/sh 전용 syntax를 사용하지 마세요.',
       "Use PowerShell conventions such as $env:NAME='value', Get-Content, Select-String, Copy-Item, Move-Item, Remove-Item, and Start-Process.",
-      'npm scripts are separate from direct terminal commands: keep package.json scripts shell-neutral where practical, or explicitly invoke powershell.exe -NoProfile -ExecutionPolicy Bypass when a script must be PowerShell-specific.'
+      'npm script는 direct terminal command와 별개입니다. package.json script는 가능하면 shell-neutral하게 유지하고, PowerShell 전용 script가 꼭 필요하면 powershell.exe -NoProfile -ExecutionPolicy Bypass를 명시하세요.'
     ].join('\n'));
   }
   if (toolNames.length) {
     sections.push([
       '### Tool Use Enforcement',
-      'When you say you will inspect, modify, run, search, or delegate, make the corresponding tool call instead of merely describing future action.'
+      'inspect, modify, run, search, delegate하겠다고 말할 때는 미래 행동을 설명하는 데 그치지 말고 해당 tool call을 실행하세요.'
     ].join('\n'));
   }
-  return sections.length ? sections.join('\n\n') : 'No tool-specific guidance is active.';
+  return sections.length ? sections.join('\n\n') : '활성화된 tool-specific guidance가 없습니다.';
 }
 
 function privateAgentLoopGuidance(toolNames) {
   if (!Array.isArray(toolNames) || !toolNames.length) return '';
   return [
     '## Private Agent Tool Loop',
-    'Agentic mode must run as a private-agent-compatible tool loop. Do not switch into a RAG-only long-form planner for workspace tasks.',
-    'For multi-step work, use this loop until completion: create or update todo, call the necessary tools, inspect the tool/job result, update todo, then call the next needed tool.',
-    'For codebase analysis, implementation, verification, file creation, file editing, git inspection, process checks, or command execution, continue the tool loop until the requested artifact or result is actually complete and verified.',
-    'If a tool returns approval_required, stop claiming progress, surface that approval is required, and continue from the approved execution result after the user approves.',
+    'Agentic mode는 private-agent-compatible tool loop로 실행되어야 합니다. workspace task에서 RAG-only long-form planner로 전환하지 마세요.',
+    'multi-step 작업은 완료될 때까지 다음 loop를 사용하세요: todo 생성 또는 갱신, 필요한 도구 호출, tool/job result 점검, todo 갱신, 다음 필요한 도구 호출.',
+    'codebase 분석, 구현, 검증, 파일 생성, 파일 편집, git 점검, process 확인, command 실행은 요청 artifact 또는 결과가 실제로 완료되고 검증될 때까지 tool loop를 계속하세요.',
+    '도구가 approval_required를 반환하면 진행을 주장하지 말고 승인이 필요함을 표시한 뒤, 사용자가 승인하면 approved execution result부터 이어가세요.',
     '',
     '## Execution Discipline',
-    'ALWAYS use tools for file contents, file sizes, line counts, directory listings, git state, process state, command results, code execution, and verification.',
-    'Do not answer from memory when search_files, read_file, terminal, execute_code, or another available tool can ground the answer.',
-    'When the user asks to write or modify a file, call write_file or patch. After the write succeeds, verify the file exists and contains the expected content before finalizing.',
-    'A final answer is valid only after the requested artifact or action has landed in tool output; do not use final text to describe work that still needs tool execution.',
-    'When the task is broad or has more than one step, call todo first to establish the job plan, then keep updating todo as tool results arrive.',
-    'Every assistant turn should either make tool calls that advance the job or deliver a final result that has already been completed and verified.'
+    '파일 내용, 파일 크기, line count, directory listing, git state, process state, command result, code execution, verification에는 항상 도구를 사용하세요.',
+    'search_files, read_file, terminal, execute_code 또는 다른 사용 가능한 도구로 근거를 확보할 수 있으면 기억에만 의존해 답하지 마세요.',
+    '사용자가 파일 작성 또는 수정을 요청하면 write_file 또는 patch를 호출하세요. write가 성공하면 finalize 전에 파일이 존재하고 기대 내용을 포함하는지 검증하세요.',
+    '최종 답변은 요청 artifact 또는 action이 tool output에 실제로 반영된 뒤에만 유효합니다. 아직 tool execution이 필요한 작업을 final text로만 설명하지 마세요.',
+    '작업이 넓거나 두 단계 이상이면 먼저 todo를 호출해 job plan을 세우고, tool result가 도착할 때마다 계속 갱신하세요.',
+    '모든 assistant turn은 작업을 진전시키는 tool call을 하거나, 이미 완료되고 검증된 최종 결과를 전달해야 합니다.'
   ].join('\n');
 }
 
@@ -136,8 +145,8 @@ function skillsSystemPrompt({ dataRoot, toolNames }) {
   }).filter(Boolean);
   return [
     '## Skills (mandatory)',
-    'Available skills are listed below. If the user request matches a skill even partially, you MUST call skill_view for that skill before acting. Use skills_list when you need to search or refresh the list.',
-    rows.length ? rows.join('\n') : '- No skills discovered.'
+    '사용 가능한 skill은 아래와 같습니다. 사용자 요청이 skill과 부분적으로라도 맞으면 행동하기 전에 해당 skill에 대해 skill_view를 반드시 호출하세요. 검색 또는 refresh가 필요하면 skills_list를 사용하세요.',
+    rows.length ? rows.join('\n') : '- 발견된 skill이 없습니다.'
   ].join('\n');
 }
 
@@ -190,10 +199,11 @@ function buildAgenticSystemPrompt(input: any = {}) {
 
   const systemPrompt = [
     '## Stable Instructions',
-    'You are running in Agentic mode.',
-    'Use the selected workspace as the default working directory for project context, file tools, terminal tools, process tools, and delegated agents.',
-    'Do not assume an arbitrary workspace path. Use the workspace context provided here.',
-    'Respect the policy summary. Write and execute actions require approval unless the policy explicitly allows them.',
+    '당신은 Agentic mode로 실행 중입니다.',
+    koreanLanguagePolicy(),
+    '선택된 workspace를 project context, file tools, terminal tools, process tools, delegated agents의 기본 working directory로 사용하세요.',
+    '임의의 workspace path를 가정하지 말고 여기에 제공된 workspace context를 사용하세요.',
+    'policy summary를 준수하세요. policy가 명시적으로 허용하지 않는 한 write와 execute action은 approval이 필요합니다.',
     '',
     '## Context Block',
     '## Workspace',

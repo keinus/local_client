@@ -10,7 +10,12 @@ const {
 const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('../longFormPlanner');
 const { compactMessagesForContinuation, createCompressedContinuationSession } = require('./contextCompressor');
 const { executeToolCalls: executeToolCallBatch } = require('./toolExecutor');
-const { classifyAgenticResponseFailure, recoveryInstruction } = require('./responseRecovery');
+const {
+  classifyAgenticResponseFailure,
+  recoveryInstruction,
+  recordRepeatedRecovery,
+  createRepeatedRecoveryError
+} = require('./responseRecovery');
 const { formatPrompt } = require('../../promptResources');
 const { textFromTextPartsOnly } = require('../../thinkingContent');
 const {
@@ -145,6 +150,7 @@ class PrivateAgentRuntime {
   compressedOnce: boolean;
   artifactTargets: any[];
   fileMutationState: Map<string, any>;
+  recoveryReasonCounts: Map<string, number>;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -159,6 +165,7 @@ class PrivateAgentRuntime {
     this.compressedOnce = false;
     this.artifactTargets = [];
     this.fileMutationState = new Map();
+    this.recoveryReasonCounts = new Map();
   }
 
   emit(event) {
@@ -417,8 +424,36 @@ class PrivateAgentRuntime {
   }
 
   async recover(reason, step) {
-    const instruction = recoveryInstruction(reason);
-    this.emit({ type: 'recovery', step, output: { reason, instruction } });
+    const repeat = recordRepeatedRecovery(
+      this.recoveryReasonCounts,
+      reason,
+      this.options.recoveryRepeatLimit || this.options.maxRepeatedRecoveryReason || this.options.agenticConfig?.runtime?.maxRepeatedRecoveryReason
+    );
+    const instruction = recoveryInstruction(repeat.reason);
+    this.emit({
+      type: 'recovery',
+      step,
+      output: {
+        reason: repeat.reason,
+        instruction,
+        count: repeat.count,
+        max: repeat.max
+      }
+    });
+    if (repeat.limited) {
+      this.emit({
+        type: 'recovery_limit',
+        step,
+        output: {
+          ok: false,
+          reason: repeat.reason,
+          count: repeat.count,
+          max: repeat.max,
+          message: repeat.message
+        }
+      });
+      throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
+    }
     this.pushMessage({ role: 'user', content: instruction });
   }
 
@@ -585,6 +620,7 @@ class PrivateAgentRuntime {
     this.persistedIncrementally = false;
     this.artifactTargets = [];
     this.fileMutationState = new Map();
+    this.recoveryReasonCounts = new Map();
     this.emit({
       type: 'private_runtime_start',
       step: 0,

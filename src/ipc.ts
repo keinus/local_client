@@ -132,6 +132,19 @@ function streamDeltaParts(parsed) {
   };
 }
 
+function agenticEventErrorMessage(event: any = {}) {
+  if (!event || typeof event !== 'object') return '';
+  const type = String(event.type || event.event || '').trim();
+  if (!new Set(['runtime_error', 'run_failed', 'stream_error']).has(type)) return '';
+  const output = event.output && typeof event.output === 'object' ? event.output : {};
+  return String(event.message || output.error || output.message || event.error || type).trim();
+}
+
+function agenticStreamStatus(respOk, approvalRequired, agenticError) {
+  if (!respOk || agenticError) return 'failed';
+  return approvalRequired ? 'waiting_approval' : 'completed';
+}
+
 const extractTextContent = textFromTextPartsOnly;
 
 function createAbortError(reason) {
@@ -918,6 +931,7 @@ function registerIpc({
               let doneSent = false;
               let finalText = '';
               let approvalRequired = false;
+              let agenticError = '';
               const handleFrameLine = (line) => {
                 if (!streamRequestId || !line) return;
                 if (line === '[DONE]') {
@@ -932,6 +946,7 @@ function registerIpc({
                     if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
                       approvalRequired = true;
                     }
+                    agenticError = agenticEventErrorMessage(agentic) || agenticError;
                     event.sender.send('provider:chat-stream', { streamRequestId, agentic });
                   }
                   const deltaParts = streamDeltaParts(parsed);
@@ -967,9 +982,10 @@ function registerIpc({
               continuation = {
                 ok: resp.ok,
                 runId,
-                status: resp.ok ? (approvalRequired ? 'waiting_approval' : 'completed') : 'failed',
+                status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
                 httpStatus: resp.status,
-                finalText: finalText.trim()
+                finalText: finalText.trim(),
+                ...(agenticError ? { error: agenticError } : {})
               };
             }
           } else {
@@ -1076,6 +1092,7 @@ function registerIpc({
       let doneSent = false;
       let finalText = '';
       let approvalRequired = false;
+      let agenticError = '';
       const handleFrameLine = (line) => {
         if (!streamRequestId || !line) return;
         if (line === '[DONE]') {
@@ -1090,6 +1107,7 @@ function registerIpc({
             if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
               approvalRequired = true;
             }
+            agenticError = agenticEventErrorMessage(agentic) || agenticError;
             event.sender.send('provider:chat-stream', { streamRequestId, agentic });
           }
           const deltaParts = streamDeltaParts(parsed);
@@ -1125,9 +1143,10 @@ function registerIpc({
       return {
         ok: resp.ok,
         runId,
-        status: resp.ok ? (approvalRequired ? 'waiting_approval' : 'completed') : 'failed',
+        status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
         httpStatus: resp.status,
-        finalText: finalText.trim()
+        finalText: finalText.trim(),
+        ...(agenticError ? { error: agenticError } : {})
       };
     }
     const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
@@ -1256,6 +1275,7 @@ function registerIpc({
         let doneSent = false;
         let finalText = '';
         let approvalRequired = false;
+        let agenticError = '';
         const handleFrameLine = (line) => {
           if (!streamRequestId || !line) return;
           if (line === '[DONE]') {
@@ -1270,6 +1290,7 @@ function registerIpc({
               if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
                 approvalRequired = true;
               }
+              agenticError = agenticEventErrorMessage(agentic) || agenticError;
               event.sender.send('provider:chat-stream', { streamRequestId, agentic });
             }
             const deltaParts = streamDeltaParts(parsed);
@@ -1307,9 +1328,10 @@ function registerIpc({
           runId,
           workspaceId,
           workspace: publicAgenticWorkspace(workspace),
-          status: resp.ok ? (approvalRequired ? 'waiting_approval' : 'completed') : 'failed',
+          status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
           httpStatus: resp.status,
           finalText: finalText.trim(),
+          ...(agenticError ? { error: agenticError } : {}),
           startedAt,
           completedAt: new Date().toISOString()
         };
@@ -1653,6 +1675,8 @@ function registerIpc({
             upstreamConfig.modelOverrides
           ),
           maxOutputTokens: body.max_tokens,
+          model: body.model || upstreamConfig.model,
+          stream: body.stream,
           messages,
           budgets: {
             contextMaxCharsTotal: Number(appliedConfig?.rag?.contextMaxCharsTotal || 64000),

@@ -78,9 +78,9 @@ function main() {
   assert(/workspace\.policy/.test(app), 'workspace policy should be captured from IPC response');
   assert(/function\s+renderAgenticWorkspaceScopeSummary/.test(app), 'compact workspace scope summary renderer missing');
   assert(/agentic-workspace-meta/.test(app), 'workspace card should own the compact scope summary');
-  assert(/read roots/.test(app), 'workspace summary should show read roots');
-  assert(/write/.test(app), 'workspace summary should show write mode');
-  assert(/execute/.test(app), 'workspace summary should show execute mode');
+  assert(/읽기 root/.test(app), 'workspace summary should show read roots');
+  assert(/쓰기/.test(app), 'workspace summary should show write mode');
+  assert(/실행/.test(app), 'workspace summary should show execute mode');
   assert(/agenticSelectedRunId:\s*''/.test(app), 'selected run state missing');
   assert(/agenticThreadId:\s*loadStoredAgenticThreadId\(\)\s*\|\|\s*createNewAgenticThreadId\(\)/.test(app), 'Agentic conversation thread state missing');
   assert(/LAST_AGENTIC_THREAD_STORAGE_KEY/.test(app), 'last agentic conversation storage key missing');
@@ -104,6 +104,11 @@ function main() {
   assert(/agenticConversationRuns\(\)\.flatMap\(agenticRunMessages\)/.test(app), 'Agentic output should show every run in the current conversation until New chat');
   assert(/function\s+agenticEventOutputText/.test(app), 'Agentic progress events should be convertible to visible output text');
   assert(/agenticEventOutputText\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should surface user-visible progress in LLM output');
+  assert(/runtime_error/.test(app), 'Agentic runtime errors should be recognized by the renderer');
+  assert(/recovery_limit/.test(app), 'Agentic repeated recovery limit should be recognized by the renderer');
+  assert(/Agentic 오류/.test(app), 'Agentic runtime errors should be rendered in the visible Agentic output');
+  assert(/\[복구:/.test(app), 'Agentic recovery output should show the recovery reason');
+  assert(/agenticEventErrorMessage\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should mark runtime errors as failed runs');
   assert(/agentic-approval-banner/.test(app), 'Agentic approval should render as a compact inline banner');
   assert(/agentic-approval-content/.test(app), 'Agentic approval rows should use compact content layout');
   assert(!/>APPROVAL</.test(viewSource), 'Agentic view should not show oversized APPROVAL eyebrow copy');
@@ -125,6 +130,7 @@ function main() {
   assert(/appendAgenticLiveOutput\(runId/.test(streamHandlerSource), 'Agentic stream handler should update live output text directly');
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
   assert(/scrollScrollableToBottom/.test(liveAppendSource), 'Agentic live output should auto-scroll to the bottom');
+  assert(/afterConversationRender\(\(\)\s*=>\s*scrollScrollableToBottom\(scrollEl\)/.test(renderMessagesSource), 'Agentic LLM output should force bottom scroll after each render');
   assert(!/<pre\s+class="agentic-answer-content"/.test(answerViewerSource), 'Agentic output should not render as a preformatted text block');
   assert(!/agentic-inspector/.test(app), 'permanent right inspector should be removed from Agentic view');
   assert(/data-agentic-run-id/.test(app), 'run history selection hook missing');
@@ -151,7 +157,7 @@ function main() {
   assert(/stream:\s*true/.test(decideApprovalSource), 'approval resume should request streaming when approved');
   assert(/streamRequestId:\s*approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should pass stream request id to IPC');
   assert(/state\.agenticRunning\s*=\s*true/.test(decideApprovalSource), 'approved Agentic run should return to running state while continuing');
-  assert(/Continuing the Agentic job/.test(decideApprovalSource), 'approved continuation should mark output with a continuation message');
+  assert(/승인됨/.test(decideApprovalSource), 'approved continuation should mark output with a Korean continuation message');
   assert(/adminAgenticAlwaysAllow/.test(app), 'Admin always allow approval option missing');
   assert(/cfg\.agentic\.approvals\.alwaysAllow/.test(app), 'Admin always allow option should be saved');
   assert(/waiting_approval/.test(app), 'Agentic approval waiting status missing');
@@ -160,6 +166,8 @@ function main() {
   assert(/\.agentic-main\s*\{[\s\S]*grid-template-rows:\s*minmax\(0,\s*1fr\)\s+auto;/.test(css), 'Agentic main should reserve the bottom row for the chat composer');
   assert(/#view-agentic \.agentic-answer-viewer\s*\{[\s\S]*height:\s*100%;/.test(css), 'Agentic LLM output should fill the available main area above the composer');
   assert(/#view-agentic \.agentic-message-stage\s*\{[\s\S]*height:\s*100%;/.test(css), 'Agentic LLM output scroll stage should keep a stable full-height viewport');
+  assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*min-height:\s*100%;[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(css), 'Agentic LLM output should use a full-height vertical message stack');
+  assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
   assert(/overflow:\s*auto;/.test(sidebarStyleSource), 'Agentic sidebar should scroll instead of clipping lower panels');
   assert(/\.agentic-section-head/.test(css), 'Agentic section headers should have stable spacing');
   assert(/agentic-message-stage/.test(css), 'Agentic message stage style missing');
@@ -170,7 +178,7 @@ function main() {
   assert(/agentic-run-list/.test(css), 'Agentic run list style missing');
   assert(/agentic-workspace-meta/.test(css), 'Agentic compact workspace meta style missing');
   assert(!/\.agentic-inspector/.test(css), 'Agentic inspector styles should be removed');
-  console.log(JSON.stringify({ ok: true, checks: 82 }));
+  console.log(JSON.stringify({ ok: true, checks: 90 }));
 }
 
 main();

@@ -41,12 +41,13 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
   appendAgenticMessage(dataRoot, childSessionId, {
     role: 'system',
     content: [
-      'Context compression summary from parent session.',
+      '상위 세션의 context compression 요약입니다.',
+      '사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요. 도구 이름, 파일 경로, 코드, 명령, JSON 키는 원문을 유지하세요.',
       '',
       compacted.summary,
       '',
-      input.workspaceRoot ? `Workspace root: ${input.workspaceRoot}` : '',
-      input.policySummary ? `Policy summary: ${JSON.stringify(input.policySummary)}` : ''
+      input.workspaceRoot ? `workspace_root: ${input.workspaceRoot}` : '',
+      input.policySummary ? `policy_summary: ${JSON.stringify(input.policySummary)}` : ''
     ].filter(Boolean).join('\n')
   });
   return {

@@ -5,7 +5,12 @@ const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } =
 const { buildAgenticSystemPrompt } = require('./promptBuilder');
 const { formatPrompt } = require('../promptResources');
 const { textFromTextPartsOnly } = require('../thinkingContent');
-const { classifyAgenticResponseFailure, recoveryInstruction } = require('./runtime/responseRecovery');
+const {
+  classifyAgenticResponseFailure,
+  recoveryInstruction,
+  recordRepeatedRecovery,
+  createRepeatedRecoveryError
+} = require('./runtime/responseRecovery');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -161,9 +166,37 @@ function toolNamesFromSpecs(specs) {
     .filter(Boolean);
 }
 
-function recoverAgenticResponse(messages, emit, reason, step) {
-  const instruction = recoveryInstruction(reason);
-  emit({ type: 'recovery', step, output: { reason, instruction } });
+function recoverAgenticResponse(messages, emit, reason, step, recoveryReasonCounts, options: any = {}) {
+  const repeat = recordRepeatedRecovery(
+    recoveryReasonCounts,
+    reason,
+    options.recoveryRepeatLimit || options.maxRepeatedRecoveryReason || options.agenticConfig?.runtime?.maxRepeatedRecoveryReason
+  );
+  const instruction = recoveryInstruction(repeat.reason);
+  emit({
+    type: 'recovery',
+    step,
+    output: {
+      reason: repeat.reason,
+      instruction,
+      count: repeat.count,
+      max: repeat.max
+    }
+  });
+  if (repeat.limited) {
+    emit({
+      type: 'recovery_limit',
+      step,
+      output: {
+        ok: false,
+        reason: repeat.reason,
+        count: repeat.count,
+        max: repeat.max,
+        message: repeat.message
+      }
+    });
+    throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
+  }
   messages.push({ role: 'user', content: instruction });
 }
 
@@ -256,6 +289,7 @@ async function runAgenticLoop(options: any = {}) {
   let finishReason = '';
   let usedToolCount = 0;
   let activeReplayMode = '';
+  const recoveryReasonCounts = new Map();
   if (modelProfile) {
     emit({
       type: 'model_profile',
@@ -338,7 +372,7 @@ async function runAgenticLoop(options: any = {}) {
     }
 
     if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length && !out.toolCalls.length) {
-      recoverAgenticResponse(messages, emit, 'invalid_tool', step);
+      recoverAgenticResponse(messages, emit, 'invalid_tool', step, recoveryReasonCounts, options);
       emit({ type: 'step_finish', step, finishReason: 'recovery' });
       continue;
     }
@@ -367,7 +401,7 @@ async function runAgenticLoop(options: any = {}) {
         toolCalls: out.toolCalls
       });
       if (failure.recoverable && step < maxSteps) {
-        recoverAgenticResponse(messages, emit, failure.reason, step);
+        recoverAgenticResponse(messages, emit, failure.reason, step, recoveryReasonCounts, options);
         emit({ type: 'step_finish', step, finishReason: 'recovery' });
         continue;
       }
