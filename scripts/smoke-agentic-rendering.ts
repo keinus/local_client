@@ -74,6 +74,7 @@ function buildRenderExpression() {
         return step2 && step2.querySelector('h3') && step2.querySelector('li');
       });
       const beforeAppend = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.appendEvent({ type: 'recovery', step: 2, output: { reason: 'empty_response', count: 1, max: 3 } });
       window.__agenticSmokeRender.appendEvent({ type: 'step_finish', step: 2, finishReason: 'tool-calls' });
       window.__agenticSmokeRender.appendEvent({ type: 'step_start', step: 3 });
       window.__agenticSmokeRender.appendEvent({ type: 'reasoning_delta', step: 3, reasoning: '### Step 3 Reasoning\\n\\n- third item' });
@@ -102,7 +103,10 @@ function buildRenderExpression() {
         step3HasHeading: Boolean(step3?.querySelector('h3')),
         step3HasList: Boolean(step3?.querySelector('li')),
         commandSegments: document.querySelectorAll('[data-agentic-segment-kind="command"]').length,
-        resultSegments: document.querySelectorAll('[data-agentic-segment-kind="tool_result"]').length
+        resultSegments: document.querySelectorAll('[data-agentic-segment-kind="tool_result"]').length,
+        recoverySegments: document.querySelectorAll('[data-agentic-segment-kind="recovery"]').length,
+        foldedCommandSegments: [...document.querySelectorAll('[data-agentic-segment-kind="command"] details.agentic-segment-details')].map((row) => row.open),
+        foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open)
       };
     })();
   `;
@@ -149,6 +153,11 @@ async function main() {
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.resultSegments === 1, `expected tool result segment, got ${result.resultSegments}`);
+      assert(result.recoverySegments === 1, `expected recovery segment, got ${result.recoverySegments}`);
+      assert(result.foldedCommandSegments?.length === 1, `expected folded command details, got ${result.foldedCommandSegments?.length}`);
+      assert(result.foldedResultSegments?.length === 1, `expected folded result details, got ${result.foldedResultSegments?.length}`);
+      assert(result.foldedCommandSegments[0] === false, 'command segment should be collapsed by default');
+      assert(result.foldedResultSegments[0] === false, 'tool result segment should be collapsed by default');
       console.log(JSON.stringify(result));
     } finally {
       client.close();

@@ -4029,6 +4029,24 @@ function appendAgenticRunEvent(runId, event) {
   });
 }
 
+function mergeAgenticFinalEventList(currentEvents, returnedEvents) {
+  const incoming = Array.isArray(returnedEvents)
+    ? returnedEvents.filter((event) => event && typeof event === 'object')
+    : [];
+  const current = Array.isArray(currentEvents)
+    ? currentEvents.filter((event) => event && typeof event === 'object')
+    : [];
+  if (!incoming.length) return current;
+  let rows = current.filter((event) => {
+    const type = String(event?.type || event?.event || '').trim();
+    return type === 'run_start' || type === 'workspace_selected' || type === 'conversation_new';
+  }).slice(-8);
+  for (const event of incoming) {
+    rows = mergeAgenticRunEventList(rows, event);
+  }
+  return rows;
+}
+
 function agenticRunEventList(run) {
   if (!run || typeof run !== 'object') return [];
   if (Array.isArray(run.agenticEvents)) return run.agenticEvents;
@@ -4589,11 +4607,15 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     const inputText = agenticSegmentDataText(segment.input);
     return `
       <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
-        <div class="agentic-segment-head">
-          <span class="agentic-segment-title">${esc(title)}</span>
-          <span class="pill">${esc(segment.tool || 'tool')}</span>
-        </div>
-        ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
+        <details class="agentic-segment-details">
+          <summary class="agentic-segment-summary">
+            <span class="agentic-segment-summary-row">
+              <span class="agentic-segment-title">${esc(title)}</span>
+              <span class="pill">${esc(segment.tool || 'tool')}</span>
+            </span>
+          </summary>
+          ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
+        </details>
       </article>
     `;
   }
@@ -4601,11 +4623,15 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     const outputText = agenticSegmentDataText(segment.output);
     return `
       <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
-        <div class="agentic-segment-head">
-          <span class="agentic-segment-title">${esc(title)}</span>
-          <span class="pill ${segment.status === 'failed' ? 'danger' : 'good'}">${esc(segment.status || 'completed')}</span>
-        </div>
-        ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+        <details class="agentic-segment-details">
+          <summary class="agentic-segment-summary">
+            <span class="agentic-segment-summary-row">
+              <span class="agentic-segment-title">${esc(title)}</span>
+              <span class="pill ${segment.status === 'failed' ? 'danger' : 'good'}">${esc(segment.status || 'completed')}</span>
+            </span>
+          </summary>
+          ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+        </details>
       </article>
     `;
   }
@@ -8984,12 +9010,16 @@ async function decideAgenticApproval(approvalId, approved) {
         const continuationText = String(continuation.finalText || continuation.error || '').trim();
         const continuationStatus = continuation.status || (continuation.ok ? 'completed' : 'failed');
         const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === targetRunId);
+        const finalEvents = mergeAgenticFinalEventList(
+          currentRun?.agenticEvents || currentRun?.events || [],
+          Array.isArray(continuation?.events) ? continuation.events : []
+        );
         updateAgenticRun(targetRunId, {
           status: continuationStatus,
           finalText: continuationText || currentRun?.liveOutput || currentRun?.finalText || '',
           liveOutput: currentRun?.liveOutput || continuationText || currentRun?.finalText || '',
           liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
-          agenticEvents: currentRun?.agenticEvents || currentRun?.events || [],
+          agenticEvents: finalEvents,
           completedAt: new Date().toISOString()
         });
       } else if (approved === true) {
@@ -9081,6 +9111,10 @@ async function startAgenticRun() {
     const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
     const errorText = String(out?.error || out?.body?.error?.message || out?.body?.message?.error || '').trim();
     const finalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || currentRun?.liveOutput || (status === 'failed' ? errorText : ''));
+    const finalEvents = mergeAgenticFinalEventList(
+      currentRun?.agenticEvents || currentRun?.events || state.agenticRunEvents || [],
+      Array.isArray(out?.events) ? out.events : []
+    );
     const completedAt = out?.completedAt || new Date().toISOString();
     state.agenticRunId = runId;
     state.agenticSelectedRunId = runId;
@@ -9096,7 +9130,7 @@ async function startAgenticRun() {
         finalText,
         liveOutput: currentRun?.liveOutput || finalText || errorText,
         liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
-        agenticEvents: currentRun?.agenticEvents || currentRun?.events || state.agenticRunEvents || [],
+        agenticEvents: finalEvents,
         error: errorText,
         startedAt,
         completedAt

@@ -970,6 +970,7 @@ function registerIpc({
               let finalText = '';
               let approvalRequired = false;
               let agenticError = '';
+              const streamEvents = [];
               const handleFrameLine = (line) => {
                 if (!streamRequestId || !line) return;
                 if (line === '[DONE]') {
@@ -981,6 +982,7 @@ function registerIpc({
                   const parsed = JSON.parse(line);
                   const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
                   if (agentic) {
+                    streamEvents.push(agentic);
                     if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
                       approvalRequired = true;
                     }
@@ -1023,6 +1025,7 @@ function registerIpc({
                 status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
                 httpStatus: resp.status,
                 finalText: finalText.trim(),
+                events: streamEvents,
                 ...(agenticError ? { error: agenticError } : {})
               };
             }
@@ -1131,6 +1134,7 @@ function registerIpc({
       let finalText = '';
       let approvalRequired = false;
       let agenticError = '';
+      const streamEvents = [];
       const handleFrameLine = (line) => {
         if (!streamRequestId || !line) return;
         if (line === '[DONE]') {
@@ -1142,6 +1146,7 @@ function registerIpc({
           const parsed = JSON.parse(line);
           const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
           if (agentic) {
+            streamEvents.push(agentic);
             if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
               approvalRequired = true;
             }
@@ -1184,6 +1189,7 @@ function registerIpc({
         status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
         httpStatus: resp.status,
         finalText: finalText.trim(),
+        events: streamEvents,
         ...(agenticError ? { error: agenticError } : {})
       };
     }
@@ -1314,6 +1320,7 @@ function registerIpc({
         let finalText = '';
         let approvalRequired = false;
         let agenticError = '';
+        const streamEvents = [];
         const handleFrameLine = (line) => {
           if (!streamRequestId || !line) return;
           if (line === '[DONE]') {
@@ -1325,6 +1332,7 @@ function registerIpc({
             const parsed = JSON.parse(line);
             const agentic = parsed?.agentic_event || parsed?.choices?.[0]?.delta?.agentic_event;
             if (agentic) {
+              streamEvents.push(agentic);
               if (agentic.type === 'tool_result' && agentic.output?.approval_required === true) {
                 approvalRequired = true;
               }
@@ -1369,6 +1377,7 @@ function registerIpc({
           status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
           httpStatus: resp.status,
           finalText: finalText.trim(),
+          events: streamEvents,
           ...(agenticError ? { error: agenticError } : {}),
           startedAt,
           completedAt: new Date().toISOString()

@@ -156,6 +156,8 @@ function main() {
   assert(/data-agentic-segment-kind="\$\{escAttr\(segment\.kind\)\}"/.test(app), 'Agentic transcript segments should expose their kind in the DOM');
   assert(/data-agentic-segment-kind="reasoning"/.test(app) || /agentic-segment-reasoning/.test(app), 'Agentic reasoning segment DOM/style hook missing');
   assert(/data-agentic-segment-kind="command"/.test(app) || /agentic-segment-command/.test(app), 'Agentic command segment DOM/style hook missing');
+  assert(/<details class="agentic-segment-details">/.test(app), 'Agentic command/result segments should render as foldable details');
+  assert(/<summary class="agentic-segment-summary">/.test(app), 'Agentic command/result foldable segments should expose a compact summary');
   assert(/renderAgenticTranscriptSegments/.test(liveMessagesSource), 'Agentic live messages should render segmented transcripts');
   assert(/const\s+lastReasoning\s*=\s*\[\.\.\.segments\]\.reverse\(\)\.find\(\(segment\)\s*=>\s*String\(segment\.kind\s*\|\|\s*''\)\s*===\s*'reasoning'\)/.test(app), 'Agentic live output should identify the latest reasoning segment');
   assert(/liveThinking:\s*isActive\s*&&\s*lastReasoning\?\.id\s*===\s*segment\.id/.test(app), 'Only the latest reasoning segment should be marked as live');

@@ -47,8 +47,14 @@ function main() {
   }
 
   assert(/workspace_required/.test(ipc), 'agentic start-run should reject missing workspace');
+  assert(/function\s+mergeAgenticFinalEventList/.test(renderer), 'renderer should reconcile final Agentic events after a stream interruption');
+  assert(/Array\.isArray\(out\?\.events\)/.test(renderer), 'renderer should read returned Agentic events from start-run');
+  assert(/Array\.isArray\(continuation\?\.events\)/.test(renderer), 'renderer should read returned Agentic events from approval continuation');
+  assert(/const\s+streamEvents\s*=\s*\[\]/.test(ipc), 'agentic stream IPC should accumulate progress events for final reconciliation');
+  assert(/streamEvents\.push\(agentic\)/.test(ipc), 'agentic stream IPC should keep streamed agentic events');
+  assert(/events:\s*streamEvents/.test(ipc), 'agentic stream IPC should return accumulated events to the renderer');
 
-  console.log(JSON.stringify({ ok: true, checks: 22 }));
+  console.log(JSON.stringify({ ok: true, checks: 28 }));
 }
 
 main();
