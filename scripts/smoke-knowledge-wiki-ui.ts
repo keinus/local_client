@@ -43,6 +43,8 @@ function main() {
     'data-wiki-import-markdown-folder',
     'data-wiki-import-pick-folder',
     'data-wiki-import-run',
+    'data-kb-export-zip',
+    'data-kb-import-zip',
     'data-knowledge-analysis-run'
   ];
   for (const action of actions) {
@@ -85,7 +87,11 @@ function main() {
     'wikiRenameFolder',
     'wikiDeleteFolder',
     'selectDirectory',
+    'selectFile',
+    'selectSaveFile',
+    'wikiExportKbZip',
     'startWikiImportJob',
+    'startWikiKbImportJob',
     'startWikiVectorRebuildJob',
     'startKnowledgeAnalysisJob'
   ];

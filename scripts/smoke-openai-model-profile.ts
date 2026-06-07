@@ -28,6 +28,7 @@ function main() {
   const localThinking = resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' });
   assert(localThinking.capabilities.reasoning === true, 'local qwen3 should be recognized as reasoning-capable');
   assert(localThinking.options.defaultExtraBody.think === true, 'local qwen3 should enable Open WebUI/Ollama think by default');
+  assert(localThinking.toolCallStrategy === 'json_fallback', `local qwen3 should avoid native tool-call proxying, got ${localThinking.toolCallStrategy}`);
   const localThinkingBody = transformChatBodyForModel({
     model: 'qwen3:8b',
     messages: [{ role: 'user', content: 'think smoke' }],

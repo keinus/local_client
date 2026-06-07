@@ -153,6 +153,7 @@ const state = {
   agenticRunId: '',
   agenticSelectedRunId: '',
   agenticStreamRequestId: '',
+  agenticMirroredTextByRunId: {},
   uiBusyCount: 0,
   chatDraft: '',
   chatAttachments: [],
@@ -188,10 +189,13 @@ const state = {
   wikiImportTargetPath: '',
   wikiImportConflictPolicy: 'skip',
   wikiImportJobId: '',
+  wikiKbImportJobId: '',
   wikiVectorRebuildJobId: '',
   lastAppliedWikiVectorRebuildJobId: '',
   lastAppliedWikiImportJobId: '',
   lastNotifiedWikiImportJobId: '',
+  lastAppliedWikiKbImportJobId: '',
+  lastNotifiedWikiKbImportJobId: '',
   analysisResults: [],
   activeAnalysisJobId: '',
   activeAnalysisResult: null,
@@ -1555,6 +1559,37 @@ function compactConversationText(text) {
   return String(text || '').replace(/\s+/g, ' ').trim();
 }
 
+function appendReadableTextChunk(previous, chunk) {
+  const before = String(previous || '');
+  const next = String(chunk || '');
+  if (!before || !next) return `${before}${next}`;
+  if (/\s$/.test(before) || /^\s/.test(next)) return `${before}${next}`;
+  const last = before.slice(-1);
+  const first = next[0];
+  if (/[,.;:!?)}\]%]/.test(first)) return `${before}${next}`;
+  if (/[(\[{]$/.test(last)) return `${before}${next}`;
+  if (/[A-Za-z0-9_]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) return `${before}${next}`;
+  return `${before} ${next}`;
+}
+
+function appendAgenticReasoningChunk(previous, chunk) {
+  const before = String(previous || '');
+  const next = String(chunk || '');
+  if (!before || !next) return `${before}${next}`;
+  if (/\s$/.test(before) || /^\s/.test(next)) return `${before}${next}`;
+  const last = before.slice(-1);
+  const first = next[0];
+  if (/[,.;:!?)}\]%]/.test(first)) return `${before}${next}`;
+  if (/[(\[{]$/.test(last)) return `${before}${next}`;
+  if (/[A-Za-z0-9_]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) return `${before}${next}`;
+  if (/[\u3131-\uD79D]$/.test(last) && /^[\u3131-\uD79D]/.test(first)) return `${before}${next}`;
+  if (/`$/.test(last) || /^`/.test(first)) return `${before} ${next}`;
+  if ((/[\u3131-\uD79D]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) || (/[A-Za-z0-9_]$/.test(last) && /^[\u3131-\uD79D]/.test(first))) {
+    return `${before} ${next}`;
+  }
+  return appendReadableTextChunk(before, next);
+}
+
 function clipConversationText(text, maxChars) {
   const normalized = compactConversationText(text);
   const safeMax = Math.max(1, Number(maxChars || 0));
@@ -2408,6 +2443,10 @@ function wikiImportJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_import');
 }
 
+function wikiKbImportJobs() {
+  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_kb_import');
+}
+
 function vectorRebuildJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_vector_rebuild');
 }
@@ -2454,6 +2493,30 @@ function latestCompletedWikiImportJob() {
 
 function currentWikiImportPanelJob() {
   return activeWikiImportJob() || latestWikiImportJob();
+}
+
+function latestWikiKbImportJob() {
+  return wikiKbImportJobs()[0] || null;
+}
+
+function activeWikiKbImportJob() {
+  const rows = wikiKbImportJobs();
+  const preferredId = String(state.wikiKbImportJobId || '').trim();
+  if (preferredId) {
+    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
+    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
+      return preferred;
+    }
+  }
+  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function latestCompletedWikiKbImportJob() {
+  return wikiKbImportJobs().find((job) => String(job.status || '') === 'completed') || null;
+}
+
+function currentWikiKbImportPanelJob() {
+  return activeWikiKbImportJob() || latestWikiKbImportJob();
 }
 
 function formatJobProgress(progress) {
@@ -2588,6 +2651,78 @@ function wikiImportCompletionMessage(job) {
   const stats = result?.stats || job?.stats || null;
   const statsText = summarizeWikiImportStats(stats);
   return `Markdown 가져오기를 완료했습니다.${statsText ? ` ${statsText}` : ' 정상 종료되었습니다.'}`;
+}
+
+function wikiKbImportErrorMessage(value) {
+  const parsed = parseWikiImportError(value);
+  const detail = String(parsed.detail || '').trim();
+  if (parsed.code === 'zip_path_required') return 'KB ZIP 파일을 선택하세요.';
+  if (parsed.code === 'kb_zip_manifest_missing') return 'KB ZIP manifest(kb-export.json)가 없습니다.';
+  if (parsed.code === 'kb_zip_manifest_invalid') return `KB ZIP manifest가 올바르지 않습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'kb_zip_schema_unsupported') return `지원하지 않는 KB ZIP schema입니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'kb_zip_entry_unsafe') return `KB ZIP에 안전하지 않은 경로가 있습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'kb_zip_doc_body_missing') return `KB ZIP 문서 본문이 누락되었습니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'kb_zip_layer_conflict') return `기존 KB 문서 layer와 ZIP layer가 충돌합니다${detail ? `: ${detail}` : ''}`;
+  if (parsed.code === 'job_canceled') return 'KB ZIP 가져오기를 취소했습니다.';
+  return detail || parsed.code || 'KB ZIP 처리 중 알 수 없는 오류가 발생했습니다.';
+}
+
+function wikiKbImportStatusLabel(job) {
+  const status = String(job?.status || '').trim();
+  const phase = String(job?.phase || '').trim();
+  const labels = {
+    queued: '대기 중',
+    importing: 'KB 복원 중',
+    completed: '완료',
+    failed: '실패',
+    canceled: '취소됨'
+  };
+  return labels[phase] || labels[status] || phase || status || '대기 중';
+}
+
+function formatWikiKbImportProgress(job) {
+  if (!job) return '';
+  const status = String(job.status || '').trim();
+  const phase = String(job.phase || '').trim();
+  const progress = job.progress && typeof job.progress === 'object' ? job.progress : {};
+  const stats = job.stats && typeof job.stats === 'object' ? job.stats : {};
+  const current = Number(progress.current || 0);
+  const total = Number(progress.total || stats.scanned || 0);
+  if (total > 0) {
+    const safeCurrent = Math.min(Math.max(0, current), total);
+    const percent = Math.min(100, Math.max(0, Math.round((safeCurrent / total) * 100)));
+    return `진행 ${formatNumber(safeCurrent)} / ${formatNumber(total)}개 문서 · ${percent}%`;
+  }
+  if (current > 0) return `진행 ${formatNumber(current)}개 문서`;
+  if (phase === 'importing') return 'KB ZIP 문서를 복원하는 중입니다.';
+  if (status === 'completed') return '완료';
+  if (status === 'failed') return '오류로 중단되었습니다.';
+  if (status === 'canceled') return '취소되었습니다.';
+  return '';
+}
+
+function summarizeWikiKbImportStats(stats) {
+  if (!stats || typeof stats !== 'object') return '';
+  const order = [
+    ['scanned', '스캔'],
+    ['rawImported', 'raw 생성'],
+    ['rawUpdated', 'raw 갱신'],
+    ['wikiImported', 'wiki 생성'],
+    ['wikiUpdated', 'wiki 갱신'],
+    ['skipped', '건너뜀'],
+    ['errors', '오류']
+  ];
+  return order
+    .filter(([key]) => Number.isFinite(Number(stats[key])))
+    .map(([key, label]) => `${label} ${formatNumber(stats[key])}`)
+    .join(' · ');
+}
+
+function wikiKbImportCompletionMessage(job) {
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const stats = result?.stats || job?.stats || null;
+  const statsText = summarizeWikiKbImportStats(stats);
+  return `KB ZIP 가져오기를 완료했습니다.${statsText ? ` ${statsText}` : ''}`;
 }
 
 function summarizeJobStats(stats) {
@@ -3782,7 +3917,7 @@ function agenticRunTitle(run) {
   if (prompt) return clipConversationText(prompt.replace(/\s+/g, ' '), 86);
   const answer = String(run.finalText || run.summary || '').trim();
   if (answer) return clipConversationText(answer.replace(/\s+/g, ' '), 86);
-  return run.runId ? `실행 ${String(run.runId).slice(0, 8)}` : '제목 없는 실행';
+  return '제목 없는 실행';
 }
 
 function agenticRunTimeLabel(value) {
@@ -3797,24 +3932,28 @@ function agenticRunTimeLabel(value) {
   });
 }
 
+function agenticRunIdValue(run, fallback = '') {
+  return String(run?.runId || run?.run_id || fallback || '').trim();
+}
+
 function selectedAgenticRun() {
   const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
   if (!runs.length) return null;
   const selectedId = String(state.agenticSelectedRunId || state.agenticRunId || '');
-  return runs.find((run) => String(run?.runId || '') === selectedId) || runs[0] || null;
+  return runs.find((run) => agenticRunIdValue(run) === selectedId) || runs[0] || null;
 }
 
 function activeAgenticRun() {
   const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
   const currentId = String(state.agenticRunId || '').trim();
-  return (currentId ? runs.find((run) => String(run?.runId || '') === currentId) : null) || selectedAgenticRun();
+  return (currentId ? runs.find((run) => agenticRunIdValue(run) === currentId) : null) || selectedAgenticRun();
 }
 
 function updateAgenticRun(runId, patch) {
   const id = String(runId || '').trim();
   if (!id) return;
   state.agenticRuns = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).map((run) => (
-    String(run?.runId || '') === id ? { ...run, ...(patch || {}) } : run
+    agenticRunIdValue(run) === id ? { ...run, ...(patch || {}) } : run
   ));
 }
 
@@ -3822,12 +3961,292 @@ function appendAgenticRunOutput(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
   if (!id || !chunk) return;
-  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => String(row?.runId || '') === id);
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
   const previous = String(run?.liveOutput || '');
   updateAgenticRun(id, {
     liveOutput: `${previous}${chunk}`.slice(-120000),
     updatedAt: new Date().toISOString()
   });
+}
+
+function appendAgenticRunThinking(runId, text) {
+  const id = String(runId || '').trim();
+  const chunk = String(text || '');
+  if (!id || !chunk) return;
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+  const previous = String(run?.liveThinking || run?.thinking || run?.reasoning || '');
+  updateAgenticRun(id, {
+    liveThinking: appendAgenticReasoningChunk(previous, chunk).slice(-120000),
+    updatedAt: new Date().toISOString()
+  });
+}
+
+function agenticMergeableDeltaEvent(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  return ['reasoning_delta', 'text_delta', 'step_text_delta', 'section_delta'].includes(type);
+}
+
+function agenticDeltaMergeKey(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  const step = Number(event?.step || 0) || 0;
+  const section = String(event?.section || event?.message || '').trim();
+  return `${type}:${step}:${section}`;
+}
+
+function mergeAgenticRunEventList(events, event) {
+  const rows = Array.isArray(events) ? [...events] : [];
+  if (!agenticMergeableDeltaEvent(event)) return [...rows, event].slice(-240);
+  const key = agenticDeltaMergeKey(event);
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (!agenticMergeableDeltaEvent(row) || agenticDeltaMergeKey(row) !== key) continue;
+    const merged = { ...row };
+    if (String(event.type || '') === 'reasoning_delta') {
+      merged.reasoning = appendAgenticReasoningChunk(String(row.reasoning || row.reasoning_content || row.text || row.delta || ''), String(event.reasoning || event.reasoning_content || event.text || event.delta || ''));
+      delete merged.text;
+      delete merged.delta;
+    } else {
+      merged.text = `${String(row.text || row.delta || '')}${String(event.text || event.delta || '')}`;
+      delete merged.delta;
+    }
+    rows[index] = merged;
+    return rows.slice(-240);
+  }
+  return [...rows, event].slice(-240);
+}
+
+function appendAgenticRunEvent(runId, event) {
+  const id = String(runId || '').trim();
+  if (!id || !event || typeof event !== 'object') return;
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+  const events = mergeAgenticRunEventList(
+    Array.isArray(run?.agenticEvents) ? run.agenticEvents : Array.isArray(run?.events) ? run.events : [],
+    event
+  );
+  updateAgenticRun(id, {
+    agenticEvents: events,
+    updatedAt: new Date().toISOString()
+  });
+}
+
+function agenticRunEventList(run) {
+  if (!run || typeof run !== 'object') return [];
+  if (Array.isArray(run.agenticEvents)) return run.agenticEvents;
+  if (Array.isArray(run.events)) return run.events;
+  if (Array.isArray(run.agentic_events)) return run.agentic_events;
+  if (Array.isArray(run.agentic_trace?.events)) return run.agentic_trace.events;
+  return [];
+}
+
+function agenticTranscriptSegmentId(runId, step, kind, key) {
+  const safeRunId = String(runId || 'run').trim() || 'run';
+  const safeStep = Number(step || 0) || 0;
+  const safeKind = String(kind || 'segment').trim() || 'segment';
+  const safeKey = String(key || '').trim() || '0';
+  return `${safeRunId}:${safeStep}:${safeKind}:${safeKey}`;
+}
+
+function agenticSegmentAppendText(segment, chunk) {
+  const text = String(chunk || '');
+  if (!segment || !text) return segment;
+  const previous = String(segment.text || '');
+  segment.text = (String(segment.kind || '') === 'reasoning'
+    ? appendAgenticReasoningChunk(previous, text)
+    : `${previous}${text}`).slice(-120000);
+  return segment;
+}
+
+function agenticAppendSegmentText(segments, runId, step, kind, key, chunk, extra = {}) {
+  const id = agenticTranscriptSegmentId(runId, step, kind, key);
+  let segment = segments.find((row) => row.id === id);
+  if (!segment) {
+    segment = {
+      id,
+      kind,
+      step: Number(step || 0) || 0,
+      text: '',
+      ...extra
+    };
+    segments.push(segment);
+  } else {
+    Object.assign(segment, extra);
+  }
+  return agenticSegmentAppendText(segment, chunk);
+}
+
+function agenticSegmentTextFromEvent(event) {
+  const text = String(event?.text || event?.delta || event?.message || '').trim();
+  if (text) return text;
+  const output = event?.output && typeof event.output === 'object' ? event.output : {};
+  return String(output.message || output.error || output.reason || '').trim();
+}
+
+function agenticRunTranscriptSegments(run, options: any = {}) {
+  const runId = agenticRunIdValue(run, 'pending');
+  const events = agenticRunEventList(run);
+  const segments = [];
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
+    const type = String(event.type || event.event || '').trim();
+    const step = Number(event.step || 0) || 0;
+    const tool = String(event.tool || '').trim();
+    const callId = String(event.callId || event.call_id || '').trim();
+    if (type === 'step_start') {
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'step_header', index),
+        kind: 'step_header',
+        step,
+        text: agenticSegmentTextFromEvent(event) || agenticEventLabel(event) || `Step ${step || ''}`
+      });
+      continue;
+    }
+    if (type === 'reasoning_delta' || event.reasoning) {
+      const reasoningText = String(event.reasoning || event.reasoning_content || event.text || event.delta || '');
+      agenticAppendSegmentText(segments, runId, step, 'reasoning', step || index, reasoningText, {
+        streaming: options.active === true
+      });
+      continue;
+    }
+    if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
+      agenticAppendSegmentText(segments, runId, step, 'assistant_text', step || index, String(event.text || event.delta || ''), {
+        streaming: options.active === true
+      });
+      continue;
+    }
+    if (type === 'section_start') {
+      const heading = String(event.message || event.output?.heading || '').trim() || `Section ${step || ''}`;
+      agenticAppendSegmentText(segments, runId, step, 'assistant_text', `section-${step || index}`, `## ${heading}\n\n`, {
+        streaming: options.active === true
+      });
+      continue;
+    }
+    if (type === 'tool_start') {
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'command', callId || index),
+        kind: 'command',
+        step,
+        callId,
+        tool,
+        input: event.input,
+        status: 'running',
+        text: tool || 'tool'
+      });
+      continue;
+    }
+    if (type === 'tool_result') {
+      const output = event.output == null ? {} : event.output;
+      const outputObject = output && typeof output === 'object' ? output : {};
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, agenticEventRequiresApproval(event) ? 'approval' : 'tool_result', callId || index),
+        kind: agenticEventRequiresApproval(event) ? 'approval' : 'tool_result',
+        step,
+        callId,
+        tool,
+        output,
+        status: outputObject.ok === false ? 'failed' : 'completed',
+        text: tool || 'tool'
+      });
+      continue;
+    }
+    if (type === 'recovery' || type === 'recovery_limit') {
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'recovery', index),
+        kind: 'recovery',
+        step,
+        output: event.output,
+        status: type === 'recovery_limit' ? 'failed' : 'running',
+        text: agenticEventOutputText(event).trim() || agenticSegmentTextFromEvent(event)
+      });
+      continue;
+    }
+    if (agenticEventErrorMessage(event)) {
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'error', index),
+        kind: 'error',
+        step,
+        status: 'failed',
+        text: agenticEventErrorMessage(event)
+      });
+      continue;
+    }
+    if (type === 'context_compression' || type === 'tool_batch_start' || type === 'plan_start' || type === 'plan_ready') {
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `${type}-${index}`),
+        kind: 'assistant_text',
+        step,
+        text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
+      });
+    }
+  }
+  if (!segments.length) {
+    const fallback = String(run?.liveOutput || run?.finalText || run?.answer || run?.result || run?.error || '').trim();
+    if (fallback) {
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, 0, 'assistant_text', 'fallback'),
+        kind: 'assistant_text',
+        step: 0,
+        text: fallback
+      });
+    }
+  }
+  return segments;
+}
+
+function agenticLatestReasoningSegment(run) {
+  const segments = agenticRunTranscriptSegments(run, { active: true });
+  return [...segments].reverse().find((segment) => String(segment.kind || '') === 'reasoning') || null;
+}
+
+function agenticSegmentDataText(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return String(value || '');
+  }
+}
+
+function recordAgenticMirroredText(runId, text) {
+  const id = String(runId || '').trim();
+  const chunk = String(text || '');
+  if (!id || !chunk) return;
+  state.agenticMirroredTextByRunId = {
+    ...(state.agenticMirroredTextByRunId || {}),
+    [id]: `${String(state.agenticMirroredTextByRunId?.[id] || '')}${chunk}`.slice(-120000)
+  };
+}
+
+function consumeAgenticMirroredDelta(runId, text) {
+  const id = String(runId || '').trim();
+  const chunk = String(text || '');
+  if (!id || !chunk) return chunk;
+  const mirrored = String(state.agenticMirroredTextByRunId?.[id] || '');
+  if (!mirrored) return chunk;
+  if (mirrored.startsWith(chunk)) {
+    state.agenticMirroredTextByRunId = {
+      ...(state.agenticMirroredTextByRunId || {}),
+      [id]: mirrored.slice(chunk.length)
+    };
+    return '';
+  }
+  if (chunk.startsWith(mirrored)) {
+    state.agenticMirroredTextByRunId = {
+      ...(state.agenticMirroredTextByRunId || {}),
+      [id]: ''
+    };
+    return chunk.slice(mirrored.length);
+  }
+  return chunk;
+}
+
+function clearAgenticMirroredText(runId) {
+  const id = String(runId || '').trim();
+  if (!id || !state.agenticMirroredTextByRunId?.[id]) return;
+  state.agenticMirroredTextByRunId = {
+    ...(state.agenticMirroredTextByRunId || {}),
+    [id]: ''
+  };
 }
 
 function agenticEventLabel(event) {
@@ -3885,7 +4304,7 @@ function agenticEventRequiresApproval(event) {
 
 function currentAgenticRunIdForApproval() {
   const active = activeAgenticRun();
-  return String(active?.runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
+  return String(agenticRunIdValue(active) || state.agenticRunId || state.agenticSelectedRunId || '').trim();
 }
 
 function renderAgenticRunList() {
@@ -3897,15 +4316,14 @@ function renderAgenticRunList() {
   return `
     <div class="agentic-run-list">
       ${runs.map((run) => {
-        const runId = String(run?.runId || '');
+        const runId = agenticRunIdValue(run);
         const status = String(run?.status || 'completed');
-        const active = selected && String(selected.runId || '') === runId;
+        const active = selected && agenticRunIdValue(selected) === runId;
         const time = agenticRunTimeLabel(run?.completedAt || run?.startedAt || run?.createdAt);
         return `
           <button type="button" class="agentic-run-item ${active ? 'active' : ''}" data-agentic-run-id="${escAttr(runId)}">
             <span class="agentic-run-item-main">
               <strong>${esc(agenticRunTitle(run))}</strong>
-              <span>${esc(runId || 'pending')}</span>
             </span>
             <span class="agentic-run-item-meta">
               <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
@@ -3942,18 +4360,43 @@ function renderAgenticApprovalList(approvals) {
   }).join('');
 }
 
+function agenticApprovalRowsForRun(run, approvals) {
+  const rows = Array.isArray(approvals) ? approvals : [];
+  const out = [...rows];
+  const seen = new Set(out.map((row) => String(row?.id || '').trim()).filter(Boolean));
+  for (const event of agenticRunEventList(run)) {
+    if (!agenticEventRequiresApproval(event)) continue;
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    const id = String(output.approvalId || output.approval_id || '').trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      status: 'pending',
+      operation: output.operation || event.tool || 'approval',
+      summary: `${output.operation || event.tool || 'approval'}: ${agenticSegmentDataText(event.input || output).slice(0, 240)}`,
+      request: {
+        tool: event.tool || '',
+        input: event.input || {}
+      }
+    });
+  }
+  return out;
+}
+
 function renderAgenticOutputApprovalPanel(run, approvals) {
   const status = String(run?.status || '').trim().toLowerCase();
-  const rows = Array.isArray(approvals) ? approvals : [];
+  const rows = agenticApprovalRowsForRun(run, approvals);
   if (status !== 'waiting_approval' && !rows.length) return '';
   return `
     <div class="agentic-output-approval-panel agentic-approval-banner" data-agentic-output-approval-panel>
       <span class="agentic-approval-status-dot" aria-hidden="true"></span>
       <div class="agentic-approval-banner-copy">
         <strong>승인이 필요합니다</strong>
-        <span>${rows.length ? '계속하려면 왼쪽 승인 요청을 검토하세요.' : '승인 세부 정보를 불러오는 중입니다.'}</span>
+        <span>${rows.length ? '계속하려면 아래 승인 요청을 검토하세요.' : '승인 세부 정보를 불러오는 중입니다.'}</span>
       </div>
       <span class="pill warning">${rows.length ? esc(rows.length) : '대기 중'}</span>
+      ${rows.length ? `<div class="agentic-output-approval-list agentic-approval-list">${renderAgenticApprovalList(rows)}</div>` : ''}
     </div>
   `;
 }
@@ -3984,6 +4427,10 @@ function agenticRunAnswerText(run) {
   return answer || liveOutput || error || (status === 'running' ? 'Agent가 실행 중입니다. 중간 출력이 여기에 표시됩니다.' : '이 실행에서 반환된 LLM 답변이 없습니다.');
 }
 
+function agenticRunThinkingText(run) {
+  return String(run?.liveThinking || run?.thinking || run?.reasoning || run?.reasoning_content || '').trim();
+}
+
 function agenticEventOutputText(event) {
   if (!event || typeof event !== 'object') return '';
   const error = agenticEventErrorMessage(event);
@@ -3999,6 +4446,7 @@ function agenticEventOutputText(event) {
     if (agenticEventRequiresApproval(event)) return '';
     return `\n\n[${tool || 'tool'}] ${event.output?.ok === false ? '실패' : '완료'}\n\n`;
   }
+  if (type === 'text_delta' || type === 'step_text_delta') return String(event.text || '');
   if (type === 'recovery') {
     const output = event.output && typeof event.output === 'object' ? event.output : {};
     const reason = String(output.reason || '').trim() || 'unknown';
@@ -4007,7 +4455,7 @@ function agenticEventOutputText(event) {
     const countLabel = count > 0 && max > 0 ? ` ${count}/${max}` : '';
     return `\n\n[복구: ${reason}${countLabel}] 조정된 지시로 다시 시도합니다.\n\n`;
   }
-  if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] 시작\n\n`;
+  if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] LLM 판단: 다음 행동을 결정합니다. 도구 호출 또는 최종 답변을 선택하는 단계입니다.\n\n`;
   if (type === 'step_finish') return `\n\n[step ${Number(event.step || 0) || ''}] 완료\n\n`;
   if (type === 'plan_start') return `\n\n[계획] 계획을 작성 중입니다...\n\n`;
   if (type === 'plan_ready') return `\n\n[계획] 계획이 준비되었습니다\n\n`;
@@ -4016,7 +4464,23 @@ function agenticEventOutputText(event) {
 }
 
 function isAgenticRunLive(run) {
-  return String(run?.status || '').trim().toLowerCase() === 'running';
+  const status = String(run?.status || '').trim().toLowerCase();
+  return status === 'running' || status === 'waiting_approval';
+}
+
+function agenticInputBlocked(run = activeAgenticRun()) {
+  const status = String(run?.status || '').trim().toLowerCase();
+  return state.agenticRunning === true ||
+    Boolean(state.agenticStreamRequestId) ||
+    status === 'running' ||
+    status === 'queued' ||
+    status === 'pending' ||
+    status === 'waiting_approval';
+}
+
+function shouldRenderAgenticManualMessages(run) {
+  const status = String(run?.status || '').trim().toLowerCase();
+  return status === 'running' || status === 'waiting_approval' || agenticRunEventList(run).length > 0;
 }
 
 function agenticConversationRuns() {
@@ -4026,7 +4490,7 @@ function agenticConversationRuns() {
 
 function agenticRunMessages(run) {
   if (!run) return [];
-  const runId = String(run.runId || 'pending');
+  const runId = agenticRunIdValue(run, 'pending');
   const status = String(run.status || 'completed');
   const prompt = String(run.prompt || run.task || '').trim();
   const content = agenticRunAnswerText(run);
@@ -4053,16 +4517,194 @@ function agenticConversationMessages() {
   return agenticConversationRuns().flatMap(agenticRunMessages);
 }
 
+function renderAgenticLiveThinkingHtml(run, isActive) {
+  const thinking = agenticRunThinkingText(run);
+  if (!thinking && !isActive) return '';
+  const runId = agenticRunIdValue(run);
+  return `
+    <details class="message-think-details" open>
+      <summary class="message-think-summary">
+        <span class="message-think-title">Thinking</span>
+        <span class="message-think-summary-spacer"></span>
+        ${isActive ? '<span class="message-think-state">streaming</span>' : ''}
+      </summary>
+      <div class="message-think-body">
+        <div class="message-think-toolbar">
+          <span class="message-think-note">${isActive ? '스트리밍 중인 thinking 내용' : '모델이 생성한 thinking 내용'}</span>
+        </div>
+        <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${isActive ? 'true' : 'false'}" data-agentic-live-thinking-run-id="${escAttr(runId)}">${esc(thinking)}</div>
+      </div>
+    </details>
+  `;
+}
+
+function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {}) {
+  const kind = String(segment?.kind || 'assistant_text');
+  const runId = agenticRunIdValue(run);
+  const step = Number(segment?.step || 0) || 0;
+  const title = kind === 'step_header'
+    ? `Step ${step || ''}`
+    : kind === 'reasoning'
+      ? `Reasoning${step ? ` - step ${step}` : ''}`
+      : kind === 'command'
+        ? `Command${step ? ` - step ${step}` : ''}`
+        : kind === 'tool_result'
+          ? `Result${step ? ` - step ${step}` : ''}`
+          : kind === 'approval'
+            ? 'Approval required'
+            : kind === 'error'
+              ? 'Error'
+              : kind === 'recovery'
+                ? 'Recovery'
+                : `Output${step ? ` - step ${step}` : ''}`;
+  const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"`;
+  if (kind === 'step_header') {
+    return `
+      <div class="agentic-transcript-segment agentic-segment-step-header" ${attrs}>
+        <span>${esc(segment.text || title)}</span>
+      </div>
+    `;
+  }
+  if (kind === 'reasoning') {
+    const streaming = options.liveThinking === true;
+    return `
+      <article class="agentic-transcript-segment agentic-segment-reasoning" ${attrs}>
+        <details class="message-think-details" open>
+          <summary class="message-think-summary">
+            <span class="message-think-title">${esc(title)}</span>
+            <span class="message-think-summary-spacer"></span>
+            ${streaming ? '<span class="message-think-state">streaming</span>' : ''}
+          </summary>
+          <div class="message-think-body">
+            <div class="message-think-toolbar">
+              <span class="message-think-note">step-scoped reasoning</span>
+            </div>
+            <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${streaming ? 'true' : 'false'}" data-agentic-segment-markdown="reasoning" data-agentic-live-thinking-run-id="${escAttr(runId)}" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}">${esc(segment.text || '')}</div>
+          </div>
+        </details>
+      </article>
+    `;
+  }
+  if (kind === 'command') {
+    const inputText = agenticSegmentDataText(segment.input);
+    return `
+      <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
+        <div class="agentic-segment-head">
+          <span class="agentic-segment-title">${esc(title)}</span>
+          <span class="pill">${esc(segment.tool || 'tool')}</span>
+        </div>
+        ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
+      </article>
+    `;
+  }
+  if (kind === 'tool_result') {
+    const outputText = agenticSegmentDataText(segment.output);
+    return `
+      <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
+        <div class="agentic-segment-head">
+          <span class="agentic-segment-title">${esc(title)}</span>
+          <span class="pill ${segment.status === 'failed' ? 'danger' : 'good'}">${esc(segment.status || 'completed')}</span>
+        </div>
+        ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+      </article>
+    `;
+  }
+  if (kind === 'approval') {
+    return `
+      <article class="agentic-transcript-segment agentic-segment-approval" ${attrs}>
+        <div class="agentic-segment-head">
+          <span class="agentic-segment-title">${esc(title)}</span>
+          <span class="pill warning">waiting</span>
+        </div>
+        <p>Approval is required before this command can continue.</p>
+      </article>
+    `;
+  }
+  if (kind === 'error' || kind === 'recovery') {
+    return `
+      <article class="agentic-transcript-segment agentic-segment-${escAttr(kind)}" ${attrs}>
+        <div class="agentic-segment-head">
+          <span class="agentic-segment-title">${esc(title)}</span>
+          <span class="pill ${kind === 'error' ? 'danger' : 'warning'}">${esc(segment.status || kind)}</span>
+        </div>
+        <div class="agentic-segment-text">${esc(segment.text || '')}</div>
+      </article>
+    `;
+  }
+  return `
+    <article class="agentic-transcript-segment agentic-segment-text" ${attrs}>
+      <div class="agentic-live-output markdown-viewer" ${options.liveOutput ? 'data-agentic-live-output' : ''}>${esc(segment.text || '')}</div>
+    </article>
+  `;
+}
+
+function renderAgenticTranscriptSegments(run, isActive) {
+  const segments = agenticRunTranscriptSegments(run, { active: isActive });
+  const lastOutput = [...segments].reverse().find((segment) => String(segment.kind || '') === 'assistant_text');
+  const lastReasoning = [...segments].reverse().find((segment) => String(segment.kind || '') === 'reasoning');
+  return segments.map((segment) => renderAgenticTranscriptSegment(segment, run, isActive, {
+    liveOutput: isActive && lastOutput?.id === segment.id,
+    liveThinking: isActive && lastReasoning?.id === segment.id
+  })).join('');
+}
+
+function unmountAgenticLiveThinkingMarkdownHosts(root) {
+  if (!root || typeof window.ChatMarkdownViewer?.unmountMarkdown !== 'function') return;
+  root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+    window.ChatMarkdownViewer.unmountMarkdown(host);
+  });
+}
+
+function renderAgenticThinkingMarkdownHost(host, thinking) {
+  if (!host) return false;
+  const content = String(thinking || '');
+  if (window.ChatMarkdownViewer?.renderMarkdown) {
+    const runId = String(host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
+    const segmentId = String(host.dataset.agenticSegmentId || '').trim();
+    window.ChatMarkdownViewer.renderMarkdown(host, {
+      content,
+      emptyText: '',
+      messageKey: `agentic-thinking-${runId}${segmentId ? `-${segmentId}` : ''}`
+    });
+    return true;
+  }
+  host.textContent = content;
+  return false;
+}
+
+function renderAgenticLiveThinkingMarkdownHosts(root) {
+  if (!root) return;
+  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+    const runId = String(host.dataset.agenticLiveThinkingRunId || '').trim();
+    const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
+    const segmentId = String(host.dataset.agenticSegmentId || '').trim();
+    const segment = segmentId ? agenticRunTranscriptSegments(run).find((row) => String(row.id || '') === segmentId) : null;
+    renderAgenticThinkingMarkdownHost(host, segment ? String(segment.text || '') : agenticRunThinkingText(run));
+  });
+}
+
+function findAgenticLiveThinkingHost(box, run) {
+  if (!box) return null;
+  const latest = agenticLatestReasoningSegment(run);
+  if (!latest) return box.querySelector('[data-agentic-live-thinking="true"]');
+  return [...box.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')]
+    .find((host) => String(host.dataset.agenticSegmentId || '') === String(latest.id || '') && String(host.dataset.agenticLiveThinking || '') === 'true') || null;
+}
+
 function renderAgenticLiveMessages(box, activeRun) {
-  const activeRunId = String(activeRun?.runId || 'pending');
+  const activeRunId = agenticRunIdValue(activeRun, 'pending');
   const rows = agenticConversationRuns();
+  unmountAgenticLiveThinkingMarkdownHosts(box);
   box.innerHTML = rows.length
     ? rows.map((run) => {
-        const runId = String(run?.runId || 'pending');
+        const runId = agenticRunIdValue(run, 'pending');
         const prompt = String(run?.prompt || run?.task || '').trim();
-        const content = String(run?.liveOutput || agenticRunAnswerText(run) || '');
+        const status = String(run?.status || '').trim().toLowerCase();
         const time = run?.startedAt || run?.createdAt;
-        const isActive = runId === activeRunId && isAgenticRunLive(run);
+        const isActive = runId === activeRunId && (isAgenticRunLive(run) || status === 'waiting_approval');
+        const segments = agenticRunTranscriptSegments(run, { active: isActive });
+        const approvalHtml = runId === activeRunId ? renderAgenticOutputApprovalPanel(run, state.agenticApprovals) : '';
         return `
           ${prompt ? `
             <article class="message user">
@@ -4077,19 +4719,26 @@ function renderAgenticLiveMessages(box, activeRun) {
               ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
             </span>
             <div class="message-body">
-              ${isActive && !content.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>출력을 기다리는 중입니다...</p>' : ''}
-              <div class="agentic-live-output markdown-viewer" ${isActive ? 'data-agentic-live-output' : ''}>${esc(content)}</div>
+              ${isActive && !segments.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>출력을 기다리는 중입니다...</p>' : ''}
+              <div class="agentic-transcript" data-agentic-transcript-run-id="${escAttr(runId)}">
+                ${renderAgenticTranscriptSegments(run, isActive)}
+              </div>
+              ${approvalHtml}
             </div>
           </article>
         `;
       }).join('')
     : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
+  renderAgenticLiveThinkingMarkdownHosts(box);
 }
 
 function unmountAgenticMessages() {
   const box = document.getElementById('agenticMessages');
-  if (!box || typeof window.ChatMarkdownViewer?.unmountConversation !== 'function') return;
-  window.ChatMarkdownViewer.unmountConversation(box);
+  if (!box) return;
+  unmountAgenticLiveThinkingMarkdownHosts(box);
+  if (typeof window.ChatMarkdownViewer?.unmountConversation === 'function') {
+    window.ChatMarkdownViewer.unmountConversation(box);
+  }
 }
 
 function renderAgenticMessages() {
@@ -4097,7 +4746,7 @@ function renderAgenticMessages() {
   if (!box) return;
   const run = activeAgenticRun();
   const messages = agenticConversationMessages();
-  if (isAgenticRunLive(run)) {
+  if (shouldRenderAgenticManualMessages(run)) {
     if (typeof window.ChatMarkdownViewer?.unmountConversation === 'function') {
       window.ChatMarkdownViewer.unmountConversation(box);
     }
@@ -4122,16 +4771,25 @@ function renderAgenticMessages() {
         }).join('')
       : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
   }
-  const scrollEl = box.closest('.chat-scroll-wrap') || box;
-  afterConversationRender(() => scrollScrollableToBottom(scrollEl), messages.some((message) => message.streaming) ? 8 : 2);
+  afterConversationRender(() => scrollAgenticOutputToBottom(box), messages.some((message) => message.streaming) ? 8 : 2);
+}
+
+function agenticOutputScrollElement(box = null) {
+  return box || document.getElementById('agenticMessages') || document.querySelector('#view-agentic .agentic-message-stage');
+}
+
+function scrollAgenticOutputToBottom(box = null) {
+  const scrollEl = agenticOutputScrollElement(box);
+  if (!scrollEl) return;
+  scrollScrollableToBottom(scrollEl);
 }
 
 function appendAgenticLiveOutput(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
   if (!id || !chunk) return false;
-  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => String(row?.runId || '') === id) || activeAgenticRun();
-  if (!run || String(run.runId || '') !== id) return false;
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id) || activeAgenticRun();
+  if (!run || agenticRunIdValue(run) !== id) return false;
   const box = document.getElementById('agenticMessages');
   if (!box) return false;
   let output = box.querySelector('[data-agentic-live-output]');
@@ -4141,15 +4799,44 @@ function appendAgenticLiveOutput(runId, text) {
     output = box.querySelector('[data-agentic-live-output]');
     renderedFromState = true;
   }
-  if (!output) return false;
+  if (!output) {
+    scrollAgenticOutputToBottom(box);
+    afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
+    return true;
+  }
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
   if (placeholder) placeholder.remove();
   if (!renderedFromState) {
     output.textContent = `${output.textContent || ''}${chunk}`;
   }
-  const scrollEl = box.closest('.chat-scroll-wrap') || box;
-  scrollScrollableToBottom(scrollEl);
-  afterConversationRender(() => scrollScrollableToBottom(scrollEl), 2);
+  scrollAgenticOutputToBottom(box);
+  afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
+  return true;
+}
+
+function appendAgenticLiveThinking(runId, text) {
+  const id = String(runId || '').trim();
+  const chunk = String(text || '');
+  if (!id || !chunk) return false;
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id) || activeAgenticRun();
+  if (!run || agenticRunIdValue(run) !== id) return false;
+  const box = document.getElementById('agenticMessages');
+  if (!box) return false;
+  let output = findAgenticLiveThinkingHost(box, run);
+  if (!output) {
+    renderAgenticMessages();
+    output = findAgenticLiveThinkingHost(box, run);
+  }
+  if (!output) {
+    scrollAgenticOutputToBottom(box);
+    afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
+    return true;
+  }
+  const placeholder = box.querySelector('[data-agentic-live-placeholder]');
+  if (placeholder) placeholder.remove();
+  renderAgenticLiveThinkingMarkdownHosts(box);
+  scrollAgenticOutputToBottom(box);
+  afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
   return true;
 }
 
@@ -4186,11 +4873,7 @@ function renderAgenticAnswerViewer() {
       <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
         <div id="agenticMessages" class="messages chat-messages agentic-messages"></div>
       </div>
-      ${renderAgenticOutputApprovalPanel(run, state.agenticApprovals)}
-      <div class="agentic-answer-meta">
-        <span>${esc(run.runId || 'pending')}</span>
-        ${finishedAt ? `<span>${esc(finishedAt)}</span>` : ''}
-      </div>
+      ${finishedAt ? `<div class="agentic-answer-meta"><span>${esc(finishedAt)}</span></div>` : ''}
     </section>
   `;
 }
@@ -4201,9 +4884,10 @@ function renderAgenticView() {
   const hasWorkspace = Boolean(state.agenticWorkspaceId);
   const workspaceTitle = state.agenticWorkspaceDisplayName || '선택된 workspace 없음';
   const workspaceRoot = state.agenticWorkspaceRootLabel || 'private agent를 실행하기 전에 project folder를 선택하세요.';
-  const runButtonLabel = state.agenticRunning ? '실행 중' : '실행';
-  const approvals = Array.isArray(state.agenticApprovals) ? state.agenticApprovals : [];
-  const conversationId = String(state.agenticThreadId || '').trim() || 'agentic';
+  const run = activeAgenticRun();
+  const runStatus = String(run?.status || '').trim().toLowerCase();
+  const inputBlocked = agenticInputBlocked(run);
+  const runButtonLabel = runStatus === 'waiting_approval' ? '승인 대기' : inputBlocked ? '실행 중' : '실행';
 
   unmountAgenticMessages();
   host.innerHTML = `
@@ -4228,24 +4912,11 @@ function renderAgenticView() {
               <p class="eyebrow">대화</p>
               <h3>실행 기록</h3>
             </div>
-            <button type="button" class="secondary slim-btn" id="newAgenticConversationBtn" ${state.agenticRunning ? 'disabled' : ''}>새 대화</button>
+            <button type="button" class="secondary slim-btn" id="newAgenticConversationBtn" ${inputBlocked ? 'disabled' : ''}>새 대화</button>
           </div>
-          <p class="agentic-conversation-meta">${esc(conversationId)}</p>
           ${renderAgenticRunList()}
         </section>
 
-        <section class="agentic-approval-panel">
-          <div class="agentic-section-head">
-            <div>
-              <p class="eyebrow">검토</p>
-              <h3>승인</h3>
-            </div>
-            <span class="pill subtle">${approvals.length}</span>
-          </div>
-          <div id="agenticApprovalPanel" class="agentic-approval-list">
-            ${renderAgenticApprovalList(approvals)}
-          </div>
-        </section>
       </aside>
 
       <main class="panel agentic-main">
@@ -4256,7 +4927,7 @@ function renderAgenticView() {
             <span class="composer-label">작업</span>
             <div class="composer-input-shell">
               <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
-              <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || state.agenticRunning ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
+              <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || agenticInputBlocked(run) ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
             </div>
           </label>
           <div class="composer-footer">
@@ -6493,6 +7164,64 @@ function renderWikiImportStatus() {
   syncWikiImportControlsState();
 }
 
+function renderKbZipStatusHtml(job) {
+  if (!job) return '';
+  const status = String(job.status || 'running');
+  const live = !TERMINAL_JOB_STATUSES.has(status);
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const progressText = formatWikiKbImportProgress(job);
+  const statsText = summarizeWikiKbImportStats(job.stats || result?.stats);
+  const currentPath = String(job?.meta?.current_path || '').trim();
+  const errorText = job.error ? wikiKbImportErrorMessage(job.error) : '';
+  return `
+    <div class="wiki-import-status">
+      <div class="job-meta">${esc(wikiKbImportStatusLabel(job))}</div>
+      ${live ? '<div class="job-meta">백그라운드에서 진행 중입니다.</div>' : ''}
+      ${progressText ? `<div class="wiki-import-progress-line">${esc(progressText)}</div>` : ''}
+      ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
+      ${currentPath ? `<div class="job-meta">${esc(`current=${currentPath}`)}</div>` : ''}
+      ${errorText ? `<div class="job-error">${esc(errorText)}</div>` : ''}
+    </div>
+  `;
+}
+
+function renderKbZipStatusPillHtml(job) {
+  if (!job) return '';
+  const status = String(job.status || 'running');
+  return `<span class="pill ${jobTone(status)}">${esc(wikiKbImportStatusLabel(job))}</span>`;
+}
+
+function renderKbZipPanel() {
+  const activeJob = activeWikiKbImportJob();
+  const latestJob = activeJob || latestWikiKbImportJob();
+  const running = Boolean(activeJob);
+  return `
+    <section class="knowledge-rail-panel knowledge-library-panel kb-zip-panel">
+      <div class="panel-head compact knowledge-section-head">
+        <div>
+          <p class="eyebrow">KB PORTABILITY</p>
+          <h3>KB ZIP</h3>
+        </div>
+        <div id="kbZipStatusPillMount">${renderKbZipStatusPillHtml(latestJob)}</div>
+      </div>
+      <div class="toolbar wrap">
+        <button type="button" class="secondary" data-kb-export-zip ${running ? 'disabled' : ''}>KB ZIP 내보내기</button>
+        <button type="button" data-kb-import-zip ${running ? 'disabled' : ''}>KB ZIP 가져오기</button>
+        ${running ? `<button type="button" class="danger" data-job-cancel="${escAttr(activeJob.job_id)}">취소</button>` : ''}
+      </div>
+      <div id="kbZipStatusMount">${renderKbZipStatusHtml(latestJob)}</div>
+    </section>
+  `;
+}
+
+function renderKbZipStatus() {
+  const mount = document.getElementById('kbZipStatusMount');
+  const pillMount = document.getElementById('kbZipStatusPillMount');
+  const job = currentWikiKbImportPanelJob();
+  if (mount) mount.innerHTML = renderKbZipStatusHtml(job);
+  if (pillMount) pillMount.innerHTML = renderKbZipStatusPillHtml(job);
+}
+
 function renderWikiImportPanel() {
   const activeJob = activeWikiImportJob();
   const latestJob = activeJob || latestWikiImportJob();
@@ -6727,6 +7456,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
     sidebar.innerHTML = `
       <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack ${activeWikiFolderDraft('raw') ? 'has-folder-draft' : ''}">
         ${renderWikiRawToolbar()}
+        ${renderKbZipPanel()}
         ${renderWikiFolderDraftPanel('raw')}
         <section class="knowledge-rail-panel knowledge-library-panel wiki-source-library-panel">
           <div class="wiki-source-library-compact-head">
@@ -6768,6 +7498,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
             </div>
           </div>
         </section>
+        ${renderKbZipPanel()}
         ${renderWikiFolderDraftPanel('wiki')}
         <section class="knowledge-rail-panel knowledge-library-panel wiki-navigator-search-panel">
           <div class="wiki-source-library-compact-head">
@@ -7615,6 +8346,47 @@ async function syncWikiImportState() {
   renderWorkspaceSidebar();
 }
 
+async function syncWikiKbImportState() {
+  const activeJob = activeWikiKbImportJob();
+  const latestJob = latestWikiKbImportJob();
+  const latestCompleted = latestCompletedWikiKbImportJob();
+  state.wikiKbImportJobId = String(activeJob?.job_id || latestJob?.job_id || latestCompleted?.job_id || state.wikiKbImportJobId || '').trim();
+  const latestStatus = String(latestJob?.status || '').trim();
+  const latestJobId = String(latestJob?.job_id || '').trim();
+  if (
+    latestJobId &&
+    latestStatus &&
+    latestStatus !== 'completed' &&
+    TERMINAL_JOB_STATUSES.has(latestStatus) &&
+    latestJobId !== String(state.lastNotifiedWikiKbImportJobId || '').trim()
+  ) {
+    state.lastNotifiedWikiKbImportJobId = latestJobId;
+    if (latestStatus === 'failed') {
+      showIngestNotice(`KB ZIP 가져오기에 실패했습니다. ${wikiKbImportErrorMessage(latestJob.error)}`, 'danger');
+    } else if (latestStatus === 'canceled') {
+      showIngestNotice('KB ZIP 가져오기를 취소했습니다.', 'warning');
+    }
+  }
+  const completedJobId = String(latestCompleted?.job_id || '').trim();
+  if (latestJobId && latestJobId !== completedJobId && latestStatus !== 'completed') {
+    return;
+  }
+  if (!completedJobId || completedJobId === String(state.lastAppliedWikiKbImportJobId || '').trim()) {
+    return;
+  }
+  state.lastAppliedWikiKbImportJobId = completedJobId;
+  state.lastNotifiedWikiKbImportJobId = completedJobId;
+  showIngestNotice(wikiKbImportCompletionMessage(latestCompleted), 'good');
+  const result = latestCompleted?.result && typeof latestCompleted.result === 'object' ? latestCompleted.result : null;
+  const firstImported = Array.isArray(result?.importedPaths) ? String(result.importedPaths[0] || '').trim() : '';
+  if (firstImported) {
+    state.wikiSelectedPath = firstImported;
+  }
+  await refreshWikiState();
+  renderKnowledgeSummary();
+  renderWorkspaceSidebar();
+}
+
 async function syncVectorRebuildState() {
   const activeJob = activeVectorRebuildJob();
   const latestJob = latestVectorRebuildJob();
@@ -7700,8 +8472,10 @@ async function refreshJobs() {
   setValue('jobFilter', state.jobFilter);
   await syncAnalysisState();
   await syncWikiImportState();
+  await syncWikiKbImportState();
   await syncVectorRebuildState();
   renderWikiImportStatus();
+  renderKbZipStatus();
   renderAdminVectorRebuildProgress();
   renderKnowledgeAnalysisStatus();
   renderJobs();
@@ -7871,7 +8645,7 @@ function handleChatStream(event) {
     renderWorkspaceConversation();
   }
   if (event.reasoning && pendingAssistant) {
-    pendingAssistant.reasoning_content = `${String(pendingAssistant.reasoning_content || '')}${event.reasoning}`;
+    pendingAssistant.reasoning_content = appendReadableTextChunk(String(pendingAssistant.reasoning_content || ''), event.reasoning);
     pendingAssistant.metadata_json = {
       ...(pendingAssistant.metadata_json || {}),
       reasoning_content: pendingAssistant.reasoning_content
@@ -7913,6 +8687,7 @@ function handleAgenticStream(event) {
   if (event.agentic) {
     const agentic = event.agentic;
     const agenticError = agenticEventErrorMessage(agentic);
+    appendAgenticRunEvent(runId, agentic);
     state.agenticRunEvents = [
       ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
       agentic
@@ -7936,32 +8711,44 @@ function handleAgenticStream(event) {
       appendAgenticRunOutput(runId, chunk);
       appendAgenticLiveOutput(runId, chunk);
       updateAgenticRun(runId, { status: 'waiting_approval' });
-      void refreshAgenticApprovals();
+      renderAgenticMessages();
+      void refreshAgenticApprovals().then(() => renderAgenticMessages());
     } else {
       const chunk = agenticEventOutputText(agentic);
       if (chunk) {
         appendAgenticRunOutput(runId, chunk);
         appendAgenticLiveOutput(runId, chunk);
+        if (type === 'text_delta') recordAgenticMirroredText(runId, chunk);
       }
+    }
+    if (agentic.reasoning) {
+      appendAgenticRunThinking(runId, agentic.reasoning);
+      appendAgenticLiveThinking(runId, agentic.reasoning);
     }
     if (!agenticEventRequiresApproval(agentic)) {
       if (agenticError) {
         updateAgenticRun(runId, { status: 'failed', error: agenticError, completedAt: new Date().toISOString() });
         showChatNotice(`Agentic 오류: ${agenticError}`, 'danger');
       } else {
-        updateAgenticRun(runId, { status: state.agenticRunning ? 'running' : selectedAgenticRun()?.status || 'running' });
+        updateAgenticRun(runId, { status: 'running' });
       }
     }
   }
   if (event.delta) {
-    appendAgenticRunOutput(runId, event.delta);
-    appendAgenticLiveOutput(runId, event.delta);
+    const visibleDelta = consumeAgenticMirroredDelta(runId, event.delta);
+    if (visibleDelta) {
+      appendAgenticRunEvent(runId, { type: 'text_delta', step: 0, text: visibleDelta });
+      appendAgenticRunOutput(runId, visibleDelta);
+      appendAgenticLiveOutput(runId, visibleDelta);
+    }
   }
   if (event.reasoning) {
-    appendAgenticRunOutput(runId, event.reasoning);
-    appendAgenticLiveOutput(runId, event.reasoning);
+    appendAgenticRunEvent(runId, { type: 'reasoning_delta', step: 0, reasoning: event.reasoning });
+    appendAgenticRunThinking(runId, event.reasoning);
+    appendAgenticLiveThinking(runId, event.reasoning);
   }
   if (event.error) {
+    appendAgenticRunEvent(runId, { type: 'stream_error', message: event.error });
     state.agenticRunEvents = [
       ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
       { type: 'stream_error', message: event.error }
@@ -7973,6 +8760,7 @@ function handleAgenticStream(event) {
   }
   if (event.done) {
     state.agenticStreamRequestId = '';
+    clearAgenticMirroredText(runId);
   }
 }
 
@@ -8006,7 +8794,7 @@ function handleWikiMaterializeStream(event) {
     ...previous,
     streamRequestId: event.streamRequestId,
     content: `${String(previous.content || '')}${String(event.delta || '')}`,
-    reasoning: `${String(previous.reasoning || '')}${String(event.reasoning || '')}`,
+    reasoning: appendReadableTextChunk(String(previous.reasoning || ''), event.reasoning),
     done: Boolean(event.done),
     error: String(event.error || previous.error || '')
   };
@@ -8195,11 +8983,13 @@ async function decideAgenticApproval(approvalId, approved) {
       if (approved === true && continuation) {
         const continuationText = String(continuation.finalText || continuation.error || '').trim();
         const continuationStatus = continuation.status || (continuation.ok ? 'completed' : 'failed');
-        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => String(run?.runId || '') === targetRunId);
+        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === targetRunId);
         updateAgenticRun(targetRunId, {
           status: continuationStatus,
           finalText: continuationText || currentRun?.liveOutput || currentRun?.finalText || '',
           liveOutput: currentRun?.liveOutput || continuationText || currentRun?.finalText || '',
+          liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
+          agenticEvents: currentRun?.agenticEvents || currentRun?.events || [],
           completedAt: new Date().toISOString()
         });
       } else if (approved === true) {
@@ -8265,6 +9055,8 @@ async function startAgenticRun() {
     prompt,
     finalText: '',
     liveOutput: '',
+    liveThinking: '',
+    agenticEvents: [{ type: 'run_start', message: 'Agentic run requested' }],
     startedAt
   };
   state.agenticRunning = true;
@@ -8286,7 +9078,7 @@ async function startAgenticRun() {
     });
     const runId = String(out?.runId || out?.run_id || pendingRunId);
     const status = out?.status || (out?.ok ? 'completed' : 'failed');
-    const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => String(run?.runId || '') === pendingRunId);
+    const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
     const errorText = String(out?.error || out?.body?.error?.message || out?.body?.message?.error || '').trim();
     const finalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || currentRun?.liveOutput || (status === 'failed' ? errorText : ''));
     const completedAt = out?.completedAt || new Date().toISOString();
@@ -8303,12 +9095,14 @@ async function startAgenticRun() {
         prompt,
         finalText,
         liveOutput: currentRun?.liveOutput || finalText || errorText,
+        liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
+        agenticEvents: currentRun?.agenticEvents || currentRun?.events || state.agenticRunEvents || [],
         error: errorText,
         startedAt,
         completedAt
       },
       ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => {
-        const id = String(run?.runId || '');
+        const id = agenticRunIdValue(run);
         return id !== pendingRunId && id !== runId;
       })
     ].slice(0, 20);
@@ -8326,9 +9120,10 @@ async function startAgenticRun() {
         status: 'failed',
         finalText: '',
         error: message,
+        agenticEvents: pendingRun.agenticEvents || state.agenticRunEvents || [],
         completedAt: new Date().toISOString()
       },
-      ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => String(run?.runId || '') !== pendingRunId)
+      ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
     ].slice(0, 20);
   } finally {
     state.agenticRunning = false;
@@ -8927,6 +9722,59 @@ function bindEvents() {
         knowledgeAnalysisRunButton.dataset.knowledgeAnalysisRun || 'all',
         knowledgeAnalysisRunButton.dataset.analysisLayer || knowledgeAnalysisSourceLayerForTab()
       );
+      return;
+    }
+
+    const kbExportZipButton = event.target.closest('[data-kb-export-zip]');
+    if (kbExportZipButton) {
+      if (typeof window.appApi.selectSaveFile !== 'function' || typeof window.appApi.wikiExportKbZip !== 'function') {
+        showIngestNotice('KB ZIP 내보내기 API를 사용할 수 없습니다.', 'danger');
+        return;
+      }
+      void withUiBusy(async () => {
+        const stamp = new Date().toISOString().slice(0, 10);
+        const picked = await window.appApi.selectSaveFile({
+          title: 'KB ZIP 내보내기',
+          buttonLabel: '내보내기',
+          defaultPath: `localrag-kb-${stamp}.zip`,
+          filters: [{ name: 'ZIP files', extensions: ['zip'] }]
+        });
+        if (picked?.canceled || !picked?.path) return;
+        const out = await window.appApi.wikiExportKbZip({ zipPath: picked.path });
+        showIngestNotice(`KB ZIP을 내보냈습니다. ${formatNumber(out?.docCount || 0)}개 문서`, 'good');
+        renderKbZipStatus();
+      }).catch((err) => {
+        showIngestNotice(`KB ZIP 내보내기에 실패했습니다. ${err.message}`, 'danger');
+      });
+      return;
+    }
+
+    const kbImportZipButton = event.target.closest('[data-kb-import-zip]');
+    if (kbImportZipButton) {
+      if (typeof window.appApi.selectFile !== 'function' || typeof window.appApi.startWikiKbImportJob !== 'function') {
+        showIngestNotice('KB ZIP 가져오기 API를 사용할 수 없습니다.', 'danger');
+        return;
+      }
+      void (async () => {
+        try {
+          const picked = await window.appApi.selectFile({
+            title: 'KB ZIP 가져오기',
+            buttonLabel: '가져오기',
+            filters: [{ name: 'ZIP files', extensions: ['zip'] }]
+          });
+          if (picked?.canceled || !picked?.path) return;
+          const out = await window.appApi.startWikiKbImportJob({
+            zipPath: picked.path,
+            conflictPolicy: 'overwrite'
+          });
+          state.wikiKbImportJobId = String(out?.job_id || '');
+          showIngestNotice('KB ZIP 가져오기를 시작했습니다.', 'good');
+          await refreshJobs();
+          renderKnowledgeWorkbench();
+        } catch (err) {
+          showIngestNotice(`오류: ${wikiKbImportErrorMessage(err)}`, 'danger');
+        }
+      })();
       return;
     }
 
@@ -9741,6 +10589,61 @@ async function loadPromptResources() {
   }
 }
 
+function agenticSmokeRenderHookEnabled() {
+  try {
+    return window.localStorage?.getItem('local-rag:agentic-smoke-render-hook') === '1';
+  } catch {
+    return false;
+  }
+}
+
+function installAgenticSmokeRenderHook() {
+  if (!agenticSmokeRenderHookEnabled()) return;
+  window.__agenticSmokeRender = {
+    renderRun(run) {
+      const input = run && typeof run === 'object' ? run : {};
+      const runId = agenticRunIdValue(input, 'agentic_smoke_run');
+      state.view = 'agentic';
+      state.agenticWorkspaceId = 'agentic-smoke-workspace';
+      state.agenticWorkspaceDisplayName = 'Agentic Smoke Workspace';
+      state.agenticWorkspaceRootLabel = 'D:\\Study\\local_client';
+      state.agenticRunning = String(input.status || '').toLowerCase() === 'running';
+      state.agenticRunId = runId;
+      state.agenticSelectedRunId = runId;
+      state.agenticRuns = [{
+        runId,
+        status: input.status || 'running',
+        prompt: input.prompt || 'Agentic smoke render',
+        liveOutput: input.liveOutput || '',
+        liveThinking: input.liveThinking || '',
+        finalText: input.finalText || '',
+        agenticEvents: Array.isArray(input.agenticEvents || input.events) ? [...(input.agenticEvents || input.events)] : [],
+        startedAt: input.startedAt || new Date().toISOString()
+      }];
+      renderViews();
+      updateView();
+      return this.snapshot();
+    },
+    appendEvent(event) {
+      const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
+      appendAgenticRunEvent(runId, event);
+      if (event?.reasoning) appendAgenticRunThinking(runId, event.reasoning);
+      if (event?.text || event?.delta) appendAgenticRunOutput(runId, event.text || event.delta);
+      renderAgenticMessages();
+      return this.snapshot();
+    },
+    snapshot() {
+      const box = document.getElementById('agenticMessages');
+      return {
+        reasoningSegments: box ? box.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length : 0,
+        liveThinkingHosts: box ? box.querySelectorAll('[data-agentic-live-thinking="true"]').length : 0,
+        liveThinkingSegmentId: box?.querySelector('[data-agentic-live-thinking="true"]')?.dataset?.agenticSegmentId || '',
+        text: box?.innerText || ''
+      };
+    }
+  };
+}
+
 async function bootstrap() {
   if (typeof window.appApi.onChatStream === 'function') {
     window.appApi.onChatStream(handleChatStream);
@@ -9761,6 +10664,7 @@ async function bootstrap() {
   renderViews();
   updateView();
   bindEvents();
+  installAgenticSmokeRenderHook();
   syncChatControls();
   syncConfigForm();
 

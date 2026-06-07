@@ -54,6 +54,22 @@ function localThinkOwner(meta: any = {}) {
   return includesAny(owner, ['ollama', 'openwebui', 'open-webui', 'local', 'localrag', 'lm studio', 'llama.cpp']);
 }
 
+function localProxyOwner(meta: any = {}) {
+  const owner = lowerId(
+    meta.ownedBy ||
+      meta.owned_by ||
+      meta.owner ||
+      meta.provider ||
+      meta.raw?.owned_by ||
+      meta.raw?.ownedBy ||
+      meta.raw?.owner ||
+      meta.raw?.provider ||
+      ''
+  );
+  if (!owner) return false;
+  return includesAny(owner, ['ollama', 'openwebui', 'open-webui', 'local', 'localrag', 'lm studio', 'llama.cpp']);
+}
+
 function shouldUseThinkParam(modelId, meta: any = {}) {
   return isKnownThinkingModelId(modelId) && localThinkOwner(meta);
 }
@@ -114,11 +130,12 @@ function boolFromMeta(meta: any, keys, fallback) {
   return fallback;
 }
 
-function inferToolCallStrategy(id, capabilities) {
+function inferToolCallStrategy(id, capabilities, meta: any = {}) {
   if (!capabilities.output.text) return 'disabled';
   if (includesAny(id, ['embedding', 'embed', 'rerank', 'bge-', 'tts', 'whisper', 'image', 'dall-e'])) {
     return 'disabled';
   }
+  if (localProxyOwner(meta)) return 'json_fallback';
   if (includesAny(id, ['gpt', 'codex']) || id.startsWith('o1') || id.startsWith('o3') || id.startsWith('o4')) return 'native';
   if (includesAny(id, ['llama', 'gemma', 'mistral', 'mixtral', 'phi'])) return 'json_fallback';
   if (includesAny(id, ['qwen', 'glm', 'kimi', 'moonshot', 'deepseek', 'minimax', 'mimo']) || isLingModel(id)) {
@@ -250,7 +267,7 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
       defaultExtraBody: buildDefaultExtraBody(id, family, meta)
     },
     variants: asObject(meta.variants),
-    toolCallStrategy: inferToolCallStrategy(id, capabilities),
+    toolCallStrategy: inferToolCallStrategy(id, capabilities, meta),
     maxOutputTokensParam: inferMaxOutputTokensParam(id),
     warnings: []
   };

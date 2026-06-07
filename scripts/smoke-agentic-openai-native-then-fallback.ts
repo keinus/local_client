@@ -75,6 +75,10 @@ function nativeInvalidToolCompletion() {
   };
 }
 
+function hasToolResultReplay(text) {
+  return /tool result JSON/i.test(String(text || ''));
+}
+
 async function startNativeThenFallbackUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
@@ -86,15 +90,17 @@ async function startNativeThenFallbackUpstream() {
 
     if (callNumber === 1) {
       assert(Array.isArray(body.tools) && body.tools.length > 0, 'first request should use native tools');
-      assert(!messageText.includes('without reliable native tool calling'), 'native request should not include fallback instruction');
+      assert(body.stream === false, 'native tool-call request should use non-streaming');
+      assert(!messageText.includes('native tool calling이 안정적이지 않은'), 'native request should not include fallback instruction');
       res.end(JSON.stringify(nativeInvalidToolCompletion()));
       return;
     }
 
     assert(!Array.isArray(body.tools), `fallback request ${callNumber} must not send native tools`);
-    assert(messageText.includes('without reliable native tool calling'), `fallback instruction missing on call ${callNumber}`);
+    assert(body.stream === true, `fallback request ${callNumber} should use streaming`);
+    assert(messageText.includes('native tool calling이 안정적이지 않은'), `fallback instruction missing on call ${callNumber}`);
 
-    if (!messageText.includes('Tool result JSON')) {
+    if (!hasToolResultReplay(messageText)) {
       res.end(JSON.stringify(completion(JSON.stringify({
         tool: 'wiki_search',
         arguments: { query: 'fallback target', limit: 2 }
@@ -186,7 +192,10 @@ async function main() {
     });
     assert(resp.status === 200, `agentic native-then-fallback status ${resp.status}`);
     const payload = await resp.json();
-    assert(payload.choices?.[0]?.message?.content.includes('Native tool failure recovered'), 'fallback final answer missing');
+    assert(
+      payload.choices?.[0]?.message?.content.includes('Native tool failure recovered'),
+      `fallback final answer missing: ${JSON.stringify(payload).slice(0, 500)}`
+    );
     assert(upstream.calls.length === 3, `native-then-fallback should call upstream three times, got ${upstream.calls.length}`);
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));
   } finally {

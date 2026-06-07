@@ -305,6 +305,14 @@ Conflict policy:
 
 Import job은 worker thread에서 실행되고 가져오기 상태 패널에 표시됩니다. 완료 후 Wiki index와 vector sync queue가 갱신됩니다.
 
+### KB ZIP export/import
+
+KB 패널의 `KB ZIP 내보내기`는 raw source와 Wiki Markdown 지식을 하나의 `.zip` 파일로 저장합니다. ZIP에는 `kb-export.json` manifest와 `raw/**/*.md`, `wiki/**/*.md` 문서가 들어갑니다.
+
+`KB ZIP 가져오기`는 manifest가 있는 ZIP만 복원합니다. 기본 충돌 정책은 overwrite이며, Wiki 문서는 갱신하고 raw source는 immutable 원칙을 유지하기 위해 새 revision으로 교체합니다. 가져오기 후 Wiki source link와 evidence는 복원된 raw source의 최신 revision/hash를 기준으로 다시 연결됩니다.
+
+Markdown folder import는 일반 `.md`를 Wiki page로 가져오는 기능이고, KB ZIP import는 raw/wiki 계층과 주요 metadata를 복원하는 기능입니다.
+
 ## 3.3 Admin
 
 ### 연결 설정
@@ -745,6 +753,7 @@ npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
+npm run smoke:wiki-kb-zip
 npm run smoke:wiki-rest-api
 npm run smoke:rag-eval-suite
 ```

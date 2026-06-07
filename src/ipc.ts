@@ -80,6 +80,8 @@ const {
   queryWiki,
   relatedWikiDocs,
   exportMarkdown,
+  exportKbZip,
+  importKbZip,
   importMarkdownFolder,
   retryVectorSyncQueue,
   rebuildVectorIndex,
@@ -376,6 +378,10 @@ function startAnalysisWorker(jobData, onMessage, onError, onExit) {
 
 function startWikiImportWorker(jobData, onMessage, onError, onExit) {
   return startWorker('wikiImportWorker.js', jobData, onMessage, onError, onExit);
+}
+
+function startWikiKbImportWorker(jobData, onMessage, onError, onExit) {
+  return startWorker('wikiKbImportWorker.js', jobData, onMessage, onError, onExit);
 }
 
 function addPrepareRagTimings(result, startedAt, mode = 'worker') {
@@ -770,6 +776,38 @@ function registerIpc({
       return { canceled: true, path: '' };
     }
     return { canceled: false, path: result.filePaths[0] };
+  });
+
+  ipcMain.handle('app:select-file', async (event, payload) => {
+    const p = asObject(payload);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      title: asString(p, 'title', 'Select file', 128).trim() || 'Select file',
+      buttonLabel: asString(p, 'buttonLabel', 'Select', 64).trim() || 'Select',
+      filters: Array.isArray(p.filters) ? p.filters : [{ name: 'ZIP files', extensions: ['zip'] }],
+      properties: ['openFile']
+    };
+    const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths?.[0]) {
+      return { canceled: true, path: '' };
+    }
+    return { canceled: false, path: result.filePaths[0] };
+  });
+
+  ipcMain.handle('app:select-save-file', async (event, payload) => {
+    const p = asObject(payload);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const options = {
+      title: asString(p, 'title', 'Save file', 128).trim() || 'Save file',
+      buttonLabel: asString(p, 'buttonLabel', 'Save', 64).trim() || 'Save',
+      defaultPath: asString(p, 'defaultPath', '', 4096).trim(),
+      filters: Array.isArray(p.filters) ? p.filters : [{ name: 'ZIP files', extensions: ['zip'] }]
+    };
+    const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options);
+    if (result.canceled || !result.filePath) {
+      return { canceled: true, path: '' };
+    }
+    return { canceled: false, path: result.filePath };
   });
 
   ipcMain.handle('agentic:select-workspace', async (event, payload) => {
@@ -2317,6 +2355,14 @@ function registerIpc({
     return exportMarkdown(dataRoot, { targetDir }, getAppliedConfig());
   });
 
+  ipcMain.handle('wiki:export-kb-zip', async (_event, payload) => {
+    const p = asObject(payload);
+    const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
+    if (!zipPath) throw new Error('zip_path_required');
+    ensureWikiInitialized();
+    return exportKbZip(dataRoot, { zipPath }, getAppliedConfig());
+  });
+
   ipcMain.handle('wiki:retry-vector-sync', async (_event, payload) => {
     const p = asObject(payload);
     ensureWikiInitialized();
@@ -2544,6 +2590,86 @@ function registerIpc({
       errorCode: 'wiki_import_worker_failed',
       workerErrorFallback: 'wiki_import_worker_error',
       exitFallback: 'wiki_import_worker_exited_without_result',
+      onStatus: applyDetailedWorkerStatus,
+      completedExtras,
+      canceledExtras: { phase: 'canceled' },
+      failedExtras: { phase: 'failed' }
+    });
+  });
+
+  ipcMain.handle('job:start-wiki-kb-import', async (_event, payload) => {
+    const p = asObject(payload);
+    const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
+    const conflictPolicy = asString(p, 'conflictPolicy', 'overwrite', 64).trim() || 'overwrite';
+    if (!zipPath) throw new Error('zip_path_required');
+    if (!new Set(['overwrite', 'skip']).has(conflictPolicy)) {
+      throw new Error('invalid_payload:conflictPolicy');
+    }
+    ensureWikiInitialized();
+    const initialExtras = {
+      phase: 'queued',
+      progress: { current: 0, total: 0, unit: 'docs' },
+      stats: { scanned: 0, rawImported: 0, rawUpdated: 0, wikiImported: 0, wikiUpdated: 0, skipped: 0, errors: 0 }
+    };
+    const completedExtras = (result) => ({
+      phase: 'completed',
+      progress: {
+        current: Number(result?.stats?.scanned || 0),
+        total: Number(result?.stats?.scanned || 0),
+        unit: 'docs'
+      },
+      stats: result?.stats || null,
+      meta: {
+        imported_paths: Array.isArray(result?.importedPaths) ? result.importedPaths.slice(0, 20) : []
+      }
+    });
+
+    if (isMemoryWikiConfig(getAppliedConfig()?.wiki)) {
+      const payload = { zipPath, conflictPolicy };
+      const jobId = jobs.startJob('wiki_kb_import', payload);
+      jobs.setStatus(jobId, 'running', '', initialExtras);
+      setImmediate(() => {
+        try {
+          const result = importKbZip(dataRoot, {
+            zipPath,
+            conflictPolicy,
+            onStatus: (row) => applyDetailedWorkerStatus(jobId, { type: 'status', ...row }),
+            shouldCancel: () => jobs.isCancelRequested(jobId)
+          }, getAppliedConfig());
+          jobs.setResult(jobId, result);
+          jobs.setStatus(
+            jobId,
+            jobs.isCancelRequested(jobId) ? 'canceled' : 'completed',
+            '',
+            jobs.isCancelRequested(jobId) ? { phase: 'canceled' } : completedExtras(result)
+          );
+        } catch (err) {
+          if (isJobCanceledError(err) || jobs.isCancelRequested(jobId)) {
+            jobs.setStatus(jobId, 'canceled', '', { phase: 'canceled' });
+            return;
+          }
+          const e = normalizeError(err, 'wiki_kb_import_worker_failed');
+          jobs.setStatus(jobId, 'failed', `${e.code}:${e.message}`, { phase: 'failed' });
+        }
+      });
+      return { job_id: jobId };
+    }
+
+    return startManagedWorkerJob({
+      kind: 'wiki_kb_import',
+      payload: { zipPath, conflictPolicy },
+      initialStatus: 'running',
+      initialExtras,
+      startWorker: startWikiKbImportWorker,
+      workerData: () => ({
+        dataRoot,
+        zipPath,
+        conflictPolicy,
+        wikiConfig: fileModeConfig(getAppliedConfig())
+      }),
+      errorCode: 'wiki_kb_import_worker_failed',
+      workerErrorFallback: 'wiki_kb_import_worker_error',
+      exitFallback: 'wiki_kb_import_worker_exited_without_result',
       onStatus: applyDetailedWorkerStatus,
       completedExtras,
       canceledExtras: { phase: 'canceled' },

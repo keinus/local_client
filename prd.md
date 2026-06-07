@@ -244,6 +244,7 @@ Knowledge는 Wiki page와 raw source를 관리한다.
 - materialize 결과 편집 후 Wiki 저장
 - Markdown folder import
 - Markdown export
+- KB ZIP export/import
 - link, backlink, claim, evidence, source evidence 표시
 - `schema.md`, `log.md` system document 관리
 
@@ -656,6 +657,27 @@ Export:
 - active docs를 path 그대로 target dir 아래에 쓴다.
 - body markdown만 export한다.
 
+### 9.7 KB ZIP export/import
+
+KB ZIP은 raw source와 Wiki Markdown 지식을 복원 가능한 bundle로 옮기는 portability 기능이다.
+
+Export:
+
+- 단일 `.zip` 파일을 만든다.
+- ZIP 내부에는 `kb-export.json`, `raw/**/*.md`, `wiki/**/*.md`를 쓴다.
+- manifest에는 schemaVersion, export 시각, doc metadata, folder, source link, claim/evidence를 포함한다.
+- vector index, event log, revision history, job history, binary attachment 원본은 포함하지 않는다.
+- active 문서와 stale Wiki 문서를 포함하되 archived 문서는 제외한다.
+
+Import:
+
+- `kb-export.json` manifest가 없거나 schemaVersion이 맞지 않으면 거부한다.
+- ZIP entry path는 `raw/**/*.md`, `wiki/**/*.md`, `kb-export.json`만 허용하고 path traversal을 거부한다.
+- 기본 conflict policy는 `overwrite`다.
+- Wiki 문서는 같은 path가 있으면 update한다.
+- raw source는 직접 update하지 않고 replace-row 방식으로 새 revision을 만든다.
+- import 후 Wiki source link와 evidence는 복원된 raw source의 최신 revision/hash로 다시 연결한다.
+
 ## 10. Raw source materialize
 
 `wikiMaterializeRawSource`는 raw source를 읽고 검토 가능한 Wiki document preview를 만든다.
@@ -1038,6 +1060,48 @@ Agentic mode는 request metadata에 `metadata.agentic.enabled: true`가 있을 �
 
 Streaming request에서는 `agentic_event` SSE chunk를 보낸 뒤 최종 text를 stream한다.
 
+### 14.1.1 Agentic transcript 렌더링 계약
+
+Agentic 화면은 provider/backend 이벤트 스키마를 변경하지 않고, renderer에서 run-local transcript segment로 재구성한다. `liveOutput`과 `liveThinking`은 호환 필드로 유지하지만, UI의 주 렌더링 소스는 `agenticEvents -> agenticRunTranscriptSegments()`이다.
+
+Segment 종류는 다음을 사용한다.
+
+- `step_header`: `step_start`를 표시한다. 사용자가 현재 step의 시작을 먼저 볼 수 있어야 한다.
+- `reasoning`: `reasoning_delta`와 event의 `reasoning`/`reasoning_content`만 포함한다. 일반 답변 text와 섞지 않는다.
+- `assistant_text`: `text_delta`, `step_text_delta`, `section_delta`, 최종 fallback text를 포함한다.
+- `command`: `tool_start`의 tool call 이름과 입력을 표시한다.
+- `tool_result`: `tool_result`의 실행 로그/결과를 표시한다.
+- `approval`: `tool_result.output.approval_required === true`인 경우 표시한다.
+- `recovery`: `recovery`, `recovery_limit`을 표시한다.
+- `error`: runtime/stream error를 표시한다.
+
+Reasoning 렌더링 규칙:
+
+- 같은 run, 같은 step의 `reasoning_delta`는 하나의 `reasoning` segment로 합쳐야 한다.
+- stream event retention cap 때문에 reasoning 앞부분이 사라지면 안 된다. renderer는 같은 step의 streaming delta event를 coalesce한 뒤 cap을 적용한다.
+- provider는 `agentic_event.reasoning`과 `agentic_event.text`의 leading/trailing whitespace를 SSE wire에서 trim/collapse하지 않는다. 로그 요약만 compact할 수 있다.
+- renderer는 reasoning chunk 경계에서 readable boundary를 보존한다. 코드 span/backtick, 한글-영문/숫자 경계는 필요한 공백을 보강하되, 한글-한글 stream 조각은 임의로 띄우지 않는다.
+- 각 `reasoning` segment는 `message-think-details` UI 안에서 `ChatMarkdownViewer.renderMarkdown()`으로 Markdown 렌더링한다. run 전체 thinking block 하나로 합치지 않는다.
+
+Approval 렌더링 규칙:
+
+- 승인 요청은 별도 좌측 panel이 아니라 assistant message 안의 compact approval segment/panel로 표시한다.
+- `agentic:list-approvals` refresh가 늦어도, stream의 `tool_result.output.approvalId`가 있으면 renderer는 그 event에서 pending approval row를 합성해 승인/거절 버튼을 보여야 한다.
+- 승인 대기 중에는 현재 run이 종료된 것처럼 보이면 안 된다. 새 실행 버튼은 disabled 상태이고, label은 승인 대기를 나타내야 한다.
+
+실행 상태 판단:
+
+- renderer의 실행 중 판단은 `state.agenticRunning` 하나만 사용하지 않는다. active run status, `agenticStreamRequestId`, `running`, `queued`, `pending`, `waiting_approval` 상태를 함께 본다.
+- provider stream의 `[DONE]`과 IPC `startAgenticRun`/`resumeAgenticRun` 반환 status가 terminal 상태 판단의 기준이다.
+- progress `agentic_event`가 들어오는 동안 active run status는 `running`으로 유지한다. `tool_result.output.approval_required === true`이면 `waiting_approval`로 전환한다.
+- terminal status는 provider가 stream을 모두 읽은 뒤 `completed`, `failed`, `waiting_approval`, `canceled` 중 하나로 반환한 값을 renderer가 반영한다.
+
+Artifact recovery:
+
+- `artifact_incomplete`는 일반 실패 로그가 아니라 recovery reason이다.
+- 사용자가 파일 artifact 생성을 요구했는데 모델이 파일 write/patch와 read verification 없이 최종 답변하려 하면 runtime은 `recovery` event `{ reason: 'artifact_incomplete' }`를 emit하고 다음 step으로 넘어간다.
+- approval-gated write가 `approval_required`를 반환한 경우 모델은 파일이 생성되었다고 주장하지 말고 승인 필요 상태를 답해야 한다. 이 경우 run status는 `waiting_approval`이어야 하며, approval 버튼이 message 안에 표시되어야 한다.
+
 ### 14.2 Tool call strategy
 
 `openAiToolClient.ts`는 모델 profile별 strategy를 적용한다.
@@ -1355,6 +1419,7 @@ npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
+npm run smoke:wiki-kb-zip
 npm run smoke:wiki-rest-api
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop

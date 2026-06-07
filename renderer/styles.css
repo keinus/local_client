@@ -719,6 +719,67 @@ select:focus {
   word-break: break-word;
 }
 
+.agentic-transcript {
+  display: grid;
+  gap: 8px;
+}
+
+.agentic-transcript-segment {
+  min-width: 0;
+}
+
+.agentic-segment-step-header {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.agentic-segment-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agentic-segment-title {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agentic-segment-command,
+.agentic-segment-result,
+.agentic-segment-approval,
+.agentic-segment-error,
+.agentic-segment-recovery {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.agentic-segment-code {
+  max-height: 220px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.agentic-segment-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .agentic-live-placeholder {
   margin: 0;
 }
@@ -7802,12 +7863,17 @@ select:focus {
 
 #view-agentic .agentic-run-list {
   gap: 4px;
+  min-height: 0;
   max-height: 248px;
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 #view-agentic .agentic-run-item {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
   gap: 6px;
-  min-height: 54px;
   padding: 8px;
   border-radius: 6px;
   background: transparent;
@@ -7910,11 +7976,14 @@ select:focus {
 #view-agentic .agentic-message-stage {
   height: 100%;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
 }
 
 #view-agentic .agentic-messages {
   min-height: 100%;
+  height: 100%;
+  max-height: none;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
@@ -7926,13 +7995,36 @@ select:focus {
 #view-agentic .agentic-output-approval-panel,
 #view-agentic .agentic-approval-banner {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  column-gap: 8px;
+  row-gap: 6px;
+  margin-top: 8px;
+  padding: 7px 9px;
   border: 1px solid #ead7a8;
   border-radius: 8px;
   background: #fffaf0;
+}
+
+#view-agentic .agentic-output-approval-panel > .agentic-approval-status-dot,
+#view-agentic .agentic-approval-banner > .agentic-approval-status-dot {
+  margin-top: 0;
+}
+
+#view-agentic .agentic-output-approval-list {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 0;
+  min-height: 0;
+  max-height: 160px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-top: 4px;
+  border-top: 1px solid #ead7a8;
+}
+
+#view-agentic .agentic-output-approval-list .agentic-approval-item {
+  padding: 6px 0;
 }
 
 #view-agentic .agentic-approval-banner-copy {

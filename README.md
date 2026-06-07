@@ -26,6 +26,7 @@
 - SQLite 기반 LLM Wiki 저장소
 - Wiki page, raw source, folder, tag, category, sort order 관리
 - Markdown folder import와 Wiki Markdown export
+- raw source와 Wiki Markdown 지식을 단일 ZIP으로 내보내고 복원하는 KB ZIP export/import
 - raw source 직접 Wiki화, LLM materialize, 긴 문서 chunk materialize
 - Workspace Wiki RAG 채팅과 streaming 응답
 - 대화 thread 저장과 최근 thread 복원
@@ -81,6 +82,7 @@ Knowledge 화면에서 자료를 넣는 방법은 세 가지입니다.
 - `Sources`에서 raw source를 직접 추가합니다.
 - raw source를 선택해 직접 Wiki page로 저장합니다.
 - Markdown folder import로 `.md` 파일들을 Wiki page로 가져옵니다.
+- KB 패널의 KB ZIP 내보내기/가져오기로 raw source, Wiki Markdown, 주요 metadata/source link를 백업하고 복원합니다.
 
 raw source는 원본 보관층입니다. Workspace의 기본 RAG 답변에 곧바로 들어가지 않으므로, 답변 근거로 쓰려면 Wiki page로 정리해야 합니다.
 
@@ -121,6 +123,7 @@ Knowledge는 LLM Wiki와 원본 자료를 관리합니다.
 - raw source에서 직접 Wiki page 생성
 - LLM materialize로 raw source를 Wiki 문서로 변환
 - Markdown folder import
+- KB ZIP export/import
 - Wiki link, backlink, claim, evidence 확인
 
 ### Admin
@@ -435,6 +438,7 @@ npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
+npm run smoke:wiki-kb-zip
 npm run smoke:wiki-rest-api
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop

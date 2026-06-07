@@ -160,25 +160,83 @@ function emitTextDeltas(emit, step, text) {
   }
 }
 
+function emitStepTextDeltas(emit, step, text) {
+  const value = String(text || '').trim();
+  if (!value) return;
+  for (let index = 0; index < value.length; index += 500) {
+    emit({
+      type: 'step_text_delta',
+      step,
+      text: value.slice(index, index + 500)
+    });
+  }
+}
+
+function emitStreamingModelDelta(emit, step, streamed, delta) {
+  const text = String(delta?.delta || delta?.content || delta?.text || '');
+  if (text) {
+    streamed.text += text;
+    emit({ type: 'text_delta', step, text });
+  }
+  const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
+  if (reasoning) {
+    streamed.reasoning += reasoning;
+    emit({ type: 'reasoning_delta', step, reasoning });
+  }
+}
+
+function emitUnstreamedTextDeltas(emit, step, finalText, streamedText) {
+  const full = String(finalText || '');
+  const streamed = String(streamedText || '');
+  if (!full) return;
+  if (!streamed) {
+    emitTextDeltas(emit, step, full);
+    return;
+  }
+  if (full.startsWith(streamed)) {
+    emitTextDeltas(emit, step, full.slice(streamed.length));
+  }
+}
+
 function toolNamesFromSpecs(specs) {
   return (Array.isArray(specs) ? specs : [])
     .map((tool) => String(tool?.function?.name || '').trim())
     .filter(Boolean);
 }
 
-function recoverAgenticResponse(messages, emit, reason, step, recoveryReasonCounts, options: any = {}) {
+function recoveryDetailRows(details) {
+  return (Array.isArray(details) ? details : [])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+    .slice(0, 8);
+}
+
+function recoveryInstructionWithDetails(instruction, details) {
+  const rows = recoveryDetailRows(details);
+  if (!rows.length) return instruction;
+  return [
+    instruction,
+    '',
+    'Invalid tool details:',
+    ...rows.map((row) => `- ${row}`)
+  ].join('\n');
+}
+
+function recoverAgenticResponse(messages, emit, reason, step, recoveryReasonCounts, options: any = {}, details = []) {
   const repeat = recordRepeatedRecovery(
     recoveryReasonCounts,
     reason,
     options.recoveryRepeatLimit || options.maxRepeatedRecoveryReason || options.agenticConfig?.runtime?.maxRepeatedRecoveryReason
   );
   const instruction = recoveryInstruction(repeat.reason);
+  const detailRows = recoveryDetailRows(details);
   emit({
     type: 'recovery',
     step,
     output: {
       reason: repeat.reason,
       instruction,
+      details: detailRows.length ? detailRows : undefined,
       count: repeat.count,
       max: repeat.max
     }
@@ -197,7 +255,7 @@ function recoverAgenticResponse(messages, emit, reason, step, recoveryReasonCoun
     });
     throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
   }
-  messages.push({ role: 'user', content: instruction });
+  messages.push({ role: 'user', content: recoveryInstructionWithDetails(instruction, detailRows) });
 }
 
 async function runPlannedSynthesis(options: any = {}) {
@@ -343,6 +401,7 @@ async function runAgenticLoop(options: any = {}) {
   for (let step = 1; step <= maxSteps; step += 1) {
     assertNotAborted(signal);
     emit({ type: 'step_start', step });
+    const streamed = { text: '', reasoning: '' };
     const out = await requestToolChat({
       runtime,
       messages,
@@ -354,7 +413,9 @@ async function runAgenticLoop(options: any = {}) {
       profile: modelProfile,
       strategy: activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
       signal,
-      fetchImpl: options.fetchImpl
+      fetchImpl: options.fetchImpl,
+      stream: true,
+      onDelta: (delta) => emitStreamingModelDelta(emit, step, streamed, delta)
     });
     finishReason = out.finishReason;
     activeReplayMode = activeReplayMode || out.replayMode || 'native';
@@ -372,7 +433,7 @@ async function runAgenticLoop(options: any = {}) {
     }
 
     if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length && !out.toolCalls.length) {
-      recoverAgenticResponse(messages, emit, 'invalid_tool', step, recoveryReasonCounts, options);
+      recoverAgenticResponse(messages, emit, 'invalid_tool', step, recoveryReasonCounts, options, out.invalidToolCallErrors);
       emit({ type: 'step_finish', step, finishReason: 'recovery' });
       continue;
     }
@@ -409,7 +470,7 @@ async function runAgenticLoop(options: any = {}) {
         role: 'assistant',
         content: finalText
       });
-      emitTextDeltas(emit, step, finalText);
+      emitUnstreamedTextDeltas(emit, step, finalText, streamed.text);
       emit({ type: 'final_text', step, text: finalText, finishReason });
       emit({ type: 'step_finish', step, finishReason: finishReason || 'stop' });
       emit({ type: 'done', step });
@@ -435,6 +496,8 @@ async function runAgenticLoop(options: any = {}) {
         tool_calls: out.toolCalls.map((call) => call.raw)
       });
     }
+
+    emitStepTextDeltas(emit, step, out.replayMode === 'json_fallback' ? '' : out.content);
 
     for (const call of out.toolCalls) {
       assertNotAborted(signal);
@@ -462,6 +525,7 @@ async function runAgenticLoop(options: any = {}) {
     role: 'user',
     content: formatPrompt('agentic/step-limit.user.md')
   });
+  const streamed = { text: '', reasoning: '' };
   const out = await requestToolChat({
     runtime,
     messages,
@@ -473,7 +537,9 @@ async function runAgenticLoop(options: any = {}) {
     profile: modelProfile,
     strategy: activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
     signal,
-    fetchImpl: options.fetchImpl
+    fetchImpl: options.fetchImpl,
+    stream: true,
+    onDelta: (delta) => emitStreamingModelDelta(emit, maxSteps + 1, streamed, delta)
   });
   finalText = String(out.content || '').trim();
   if (isLongFormRefusalText(finalText)) {
@@ -497,7 +563,7 @@ async function runAgenticLoop(options: any = {}) {
     role: 'assistant',
     content: finalText
   });
-  emitTextDeltas(emit, maxSteps + 1, finalText);
+  emitUnstreamedTextDeltas(emit, maxSteps + 1, finalText, streamed.text);
   emit({ type: 'final_text', step: maxSteps + 1, text: finalText, finishReason });
   emit({ type: 'done', step: maxSteps + 1 });
   return {

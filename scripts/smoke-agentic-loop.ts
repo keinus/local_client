@@ -101,12 +101,17 @@ async function startAgenticUpstream() {
 
 function startProvider({ upstream, dataRoot }) {
   const providerKey = 'provider-smoke-key';
+  const historyCalls = [];
   const provider = startProviderServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
     dataRoot,
     onLog: () => {},
+    historyStore: {
+      appendMessage: (row) => historyCalls.push({ method: 'appendMessage', row }),
+      appendTurn: (row) => historyCalls.push({ method: 'appendTurn', row })
+    },
     getRuntimeState: () => ({
       upstreamToken: '',
       appliedConfig: {
@@ -126,7 +131,7 @@ function startProvider({ upstream, dataRoot }) {
       }
     })
   });
-  return { provider, providerKey };
+  return { provider, providerKey, historyCalls };
 }
 
 async function main() {
@@ -146,7 +151,7 @@ async function main() {
   });
 
   const upstream = await startAgenticUpstream();
-  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  const { provider, providerKey, historyCalls } = startProvider({ upstream, dataRoot });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
 
@@ -194,6 +199,7 @@ async function main() {
     assert(sse.includes('agentic_event'), 'agentic stream should include progress events');
     assert(sse.includes('Agentic final answer'), 'agentic stream should include final text');
     assert((sse.match(/data: \[DONE\]/g) || []).length === 1, 'agentic stream should emit one DONE');
+    assert(historyCalls.length === 0, `agentic runs should not be added to general Chat history by default: ${JSON.stringify(historyCalls).slice(0, 500)}`);
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));
   } finally {

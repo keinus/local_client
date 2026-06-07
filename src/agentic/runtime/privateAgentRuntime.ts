@@ -92,6 +92,40 @@ function emitTextDeltas(emit, step, text) {
   }
 }
 
+function emitStepTextDeltas(emit, step, text) {
+  const value = String(text || '').trim();
+  if (!value) return;
+  for (let index = 0; index < value.length; index += 500) {
+    emit({ type: 'step_text_delta', step, text: value.slice(index, index + 500) });
+  }
+}
+
+function emitStreamingModelDelta(emit, step, streamed, delta) {
+  const text = String(delta?.delta || delta?.content || delta?.text || '');
+  if (text) {
+    streamed.text += text;
+    emit({ type: 'text_delta', step, text });
+  }
+  const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
+  if (reasoning) {
+    streamed.reasoning += reasoning;
+    emit({ type: 'reasoning_delta', step, reasoning });
+  }
+}
+
+function emitUnstreamedTextDeltas(emit, step, finalText, streamedText) {
+  const full = String(finalText || '');
+  const streamed = String(streamedText || '');
+  if (!full) return;
+  if (!streamed) {
+    emitTextDeltas(emit, step, full);
+    return;
+  }
+  if (full.startsWith(streamed)) {
+    emitTextDeltas(emit, step, full.slice(streamed.length));
+  }
+}
+
 function contextCapacityErrorText(err) {
   return String(err?.message || err || '');
 }
@@ -115,6 +149,24 @@ function toolNamesFromSpecs(specs) {
   return (Array.isArray(specs) ? specs : [])
     .map((tool) => String(tool?.function?.name || '').trim())
     .filter(Boolean);
+}
+
+function recoveryDetailRows(details) {
+  return (Array.isArray(details) ? details : [])
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+    .slice(0, 8);
+}
+
+function recoveryInstructionWithDetails(instruction, details) {
+  const rows = recoveryDetailRows(details);
+  if (!rows.length) return instruction;
+  return [
+    instruction,
+    '',
+    'Invalid tool details:',
+    ...rows.map((row) => `- ${row}`)
+  ].join('\n');
 }
 
 function isContextCapacityError(err) {
@@ -186,7 +238,14 @@ class PrivateAgentRuntime {
   }
 
   persistEvent(event) {
-    if (!this.sessionId || !this.options.dataRoot || event?.type === 'text_delta' || event?.type === 'done') return;
+    if (
+      !this.sessionId ||
+      !this.options.dataRoot ||
+      event?.type === 'text_delta' ||
+      event?.type === 'step_text_delta' ||
+      event?.type === 'reasoning_delta' ||
+      event?.type === 'done'
+    ) return;
     try {
       appendAgenticToolEvent(this.options.dataRoot, {
         sessionId: this.sessionId,
@@ -423,19 +482,21 @@ class PrivateAgentRuntime {
     return batch;
   }
 
-  async recover(reason, step) {
+  async recover(reason, step, details = []) {
     const repeat = recordRepeatedRecovery(
       this.recoveryReasonCounts,
       reason,
       this.options.recoveryRepeatLimit || this.options.maxRepeatedRecoveryReason || this.options.agenticConfig?.runtime?.maxRepeatedRecoveryReason
     );
     const instruction = recoveryInstruction(repeat.reason);
+    const detailRows = recoveryDetailRows(details);
     this.emit({
       type: 'recovery',
       step,
       output: {
         reason: repeat.reason,
         instruction,
+        details: detailRows.length ? detailRows : undefined,
         count: repeat.count,
         max: repeat.max
       }
@@ -454,7 +515,7 @@ class PrivateAgentRuntime {
       });
       throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
     }
-    this.pushMessage({ role: 'user', content: instruction });
+    this.pushMessage({ role: 'user', content: recoveryInstructionWithDetails(instruction, detailRows) });
   }
 
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
@@ -655,6 +716,7 @@ class PrivateAgentRuntime {
     for (let step = 1; step <= maxSteps; step += 1) {
       this.assertNotAborted();
       this.emit({ type: 'step_start', step });
+      const streamed = { text: '', reasoning: '' };
       const out = await this.requestToolChatWithFallback({
         runtime,
         messages: this.messages,
@@ -666,7 +728,9 @@ class PrivateAgentRuntime {
         profile: modelProfile,
         strategy: this.activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
         signal: options.signal,
-        fetchImpl: options.fetchImpl
+        fetchImpl: options.fetchImpl,
+        stream: true,
+        onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), step, streamed, delta)
       }, step);
       finishReason = out.finishReason;
       this.activeReplayMode = this.activeReplayMode || out.replayMode || 'native';
@@ -682,7 +746,7 @@ class PrivateAgentRuntime {
       });
 
       if (Array.isArray(out.invalidToolCallErrors) && out.invalidToolCallErrors.length && !out.toolCalls.length) {
-        await this.recover('invalid_tool', step);
+        await this.recover('invalid_tool', step, out.invalidToolCallErrors);
         this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
         continue;
       }
@@ -711,7 +775,7 @@ class PrivateAgentRuntime {
           finishReason = 'artifact_incomplete';
         }
         this.pushMessage({ role: 'assistant', content: finalText });
-        emitTextDeltas((event) => this.emit(event), step, finalText);
+        emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, streamed.text);
         this.emit({ type: 'final_text', step, text: finalText, finishReason });
         this.emit({ type: 'step_finish', step, finishReason: finishReason || 'stop' });
         this.emit({ type: 'done', step });
@@ -740,6 +804,7 @@ class PrivateAgentRuntime {
             content: String(out.content || ''),
             tool_calls: out.toolCalls.map((call) => call.raw)
           });
+      emitStepTextDeltas((event) => this.emit(event), step, out.replayMode === 'json_fallback' ? '' : out.content);
       for (const call of out.toolCalls) {
         this.emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: call.arguments });
       }
@@ -750,6 +815,7 @@ class PrivateAgentRuntime {
 
     this.assertNotAborted();
     this.pushMessage({ role: 'user', content: formatPrompt('agentic/step-limit.user.md') });
+    const streamed = { text: '', reasoning: '' };
     const out = await this.requestToolChatWithFallback({
       runtime,
       messages: this.messages,
@@ -761,7 +827,9 @@ class PrivateAgentRuntime {
       profile: modelProfile,
       strategy: this.activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
       signal: options.signal,
-      fetchImpl: options.fetchImpl
+      fetchImpl: options.fetchImpl,
+      stream: true,
+      onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), maxSteps + 1, streamed, delta)
     }, maxSteps + 1);
     finalText = String(out.content || '').trim();
     finishReason = out.finishReason || 'stop';
@@ -771,7 +839,7 @@ class PrivateAgentRuntime {
       finishReason = 'artifact_incomplete';
     }
     this.pushMessage({ role: 'assistant', content: finalText });
-    emitTextDeltas((event) => this.emit(event), maxSteps + 1, finalText);
+    emitUnstreamedTextDeltas((event) => this.emit(event), maxSteps + 1, finalText, streamed.text);
     this.emit({ type: 'final_text', step: maxSteps + 1, text: finalText, finishReason });
     this.emit({ type: 'done', step: maxSteps + 1 });
     this.emit({

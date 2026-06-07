@@ -165,6 +165,12 @@ function compactLogField(value, maxChars = 96) {
   return `${text.slice(0, Math.max(1, maxChars - 3))}...`;
 }
 
+function eventTextField(value, maxChars = 1200) {
+  const text = String(value || '');
+  if (text.length <= maxChars) return text;
+  return text.slice(0, Math.max(1, maxChars));
+}
+
 function collectRetrievalWarnings(hits) {
   return [...new Set((Array.isArray(hits) ? hits : []).map((hit) => String(hit?.retrieval_warning || '').trim()).filter(Boolean))];
 }
@@ -823,7 +829,8 @@ function compactAgenticEvent(event: any = {}) {
   if (event.callId) out.callId = String(event.callId || '');
   if (event.finishReason) out.finishReason = String(event.finishReason || '');
   if (event.message) out.message = compactLogField(event.message, 240);
-  if (event.text) out.text = compactLogField(event.text, 1200);
+  if (event.text) out.text = eventTextField(event.text, 1200);
+  if (event.reasoning) out.reasoning = eventTextField(event.reasoning, 1200);
   if (event.input != null) out.input = event.input;
   if (event.output != null) out.output = event.output;
   return out;
@@ -2490,6 +2497,7 @@ function startProviderServer(options) {
       : {};
     const agenticMetadata = body?.metadata?.agentic && typeof body.metadata.agentic === 'object' ? body.metadata.agentic : {};
     const agenticEnabled = agenticMetadata.enabled === true;
+    const persistChatHistory = !agenticEnabled || agenticMetadata.include_chat_history === true || agenticMetadata.includeChatHistory === true;
     let agenticWorkspaceContext = null;
     if (agenticEnabled) {
       const workspaceId = String(agenticMetadata.workspace_id || agenticMetadata.workspaceId || '').trim();
@@ -2540,6 +2548,7 @@ function startProviderServer(options) {
     });
     let historyUserRecorded = false;
     const appendSubmittedHistoryUser = (extra = {}) => {
+      if (!persistChatHistory) return false;
       if (!userText || typeof historyStore?.appendMessage !== 'function') return false;
       historyStore.appendMessage({
         threadId,
@@ -2557,6 +2566,7 @@ function startProviderServer(options) {
       return true;
     };
     const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
+      if (!persistChatHistory) return;
       const answerText = String(assistantText || '').trim();
       const metadata: any = buildHistoryMetadata(extra);
       const hasReasoning = Boolean(String(metadata.reasoning_content || metadata.thinking_content || '').trim());

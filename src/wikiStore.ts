@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { pathToFileURL } = require('node:url');
 const {
   wikiVectorHash,
@@ -68,6 +69,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
 )`;
 const FTS_REBUILD_BATCH_SIZE = 500;
 const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 4;
+const KB_ZIP_SCHEMA_VERSION = 1;
 
 const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
@@ -81,6 +83,24 @@ function randomId(prefix) {
 
 function sha256(text) {
   return crypto.createHash('sha256').update(String(text || '')).digest('hex');
+}
+
+const zipCrcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) {
+      c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let c = 0xFFFFFFFF;
+  for (const byte of buffer) c = zipCrcTable[(c ^ byte) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
 }
 
 function asObject(value): any {
@@ -3822,6 +3842,583 @@ function exportMarkdown(dataRoot, input: any = {}, config = {}) {
   });
 }
 
+function kbZipError(code, detail = '') {
+  const err: any = new Error(detail ? `${code}:${detail}` : String(code || 'kb_zip_error'));
+  err.code = String(code || 'kb_zip_error');
+  return err;
+}
+
+function assertSafeKbZipEntryName(value) {
+  const entryName = String(value || '').trim().replaceAll('\\', '/');
+  if (!entryName) throw kbZipError('kb_zip_entry_unsafe', 'empty');
+  if (entryName.startsWith('/') || /^[A-Za-z]:/.test(entryName) || entryName.includes('\0')) {
+    throw kbZipError('kb_zip_entry_unsafe', entryName);
+  }
+  const parts = entryName.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..')) {
+    throw kbZipError('kb_zip_entry_unsafe', entryName);
+  }
+  if (path.posix.normalize(entryName) !== entryName) {
+    throw kbZipError('kb_zip_entry_unsafe', entryName);
+  }
+  return entryName;
+}
+
+function assertKbDocPath(value) {
+  const docPath = assertSafeWikiPath(value);
+  if (!docPath.startsWith('raw/') && !docPath.startsWith('wiki/')) {
+    throw kbZipError('kb_zip_doc_path_unsupported', docPath);
+  }
+  return docPath;
+}
+
+function writeZipArchive(zipPath, entries) {
+  const targetPath = String(zipPath || '').trim();
+  if (!targetPath) throw new Error('zip_path_required');
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const localParts = [];
+  const centralParts = [];
+  const seen = new Set();
+  let offset = 0;
+  for (const entry of entries) {
+    const entryName = assertSafeKbZipEntryName(entry.name);
+    if (seen.has(entryName)) throw kbZipError('kb_zip_entry_duplicate', entryName);
+    seen.add(entryName);
+    const nameBuffer = Buffer.from(entryName, 'utf8');
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data || ''), 'utf8');
+    const compressed = zlib.deflateRawSync(data);
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034B50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(8, 8);
+    local.writeUInt16LE(0, 10);
+    local.writeUInt16LE(0, 12);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(compressed.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuffer.length, 26);
+    local.writeUInt16LE(0, 28);
+    localParts.push(local, nameBuffer, compressed);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014B50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(0, 12);
+    central.writeUInt16LE(0, 14);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(compressed.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuffer.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    centralParts.push(central, nameBuffer);
+    offset += local.length + nameBuffer.length + compressed.length;
+  }
+  const centralOffset = offset;
+  const centralBuffer = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054B50, 0);
+  end.writeUInt16LE(0, 4);
+  end.writeUInt16LE(0, 6);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(centralBuffer.length, 12);
+  end.writeUInt32LE(centralOffset, 16);
+  end.writeUInt16LE(0, 20);
+  fs.writeFileSync(targetPath, Buffer.concat([...localParts, centralBuffer, end]));
+}
+
+function findZipEndOfCentralDirectory(buffer) {
+  const min = Math.max(0, buffer.length - 22 - 0xFFFF);
+  for (let offset = buffer.length - 22; offset >= min; offset -= 1) {
+    if (buffer.readUInt32LE(offset) === 0x06054B50) return offset;
+  }
+  throw kbZipError('kb_zip_invalid', 'missing_eocd');
+}
+
+function readZipArchive(zipPath) {
+  const sourcePath = String(zipPath || '').trim();
+  if (!sourcePath) throw new Error('zip_path_required');
+  const buffer = fs.readFileSync(sourcePath);
+  const eocd = findZipEndOfCentralDirectory(buffer);
+  const entryCount = buffer.readUInt16LE(eocd + 10);
+  const centralSize = buffer.readUInt32LE(eocd + 12);
+  const centralOffset = buffer.readUInt32LE(eocd + 16);
+  if (centralOffset + centralSize > buffer.length) throw kbZipError('kb_zip_invalid', 'central_directory_out_of_range');
+  const entries = new Map();
+  let offset = centralOffset;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014B50) {
+      throw kbZipError('kb_zip_invalid', 'central_header_invalid');
+    }
+    const method = buffer.readUInt16LE(offset + 10);
+    const expectedCrc = buffer.readUInt32LE(offset + 16);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    const nameLength = buffer.readUInt16LE(offset + 28);
+    const extraLength = buffer.readUInt16LE(offset + 30);
+    const commentLength = buffer.readUInt16LE(offset + 32);
+    const localOffset = buffer.readUInt32LE(offset + 42);
+    const nameStart = offset + 46;
+    const entryName = assertSafeKbZipEntryName(buffer.slice(nameStart, nameStart + nameLength).toString('utf8'));
+    offset = nameStart + nameLength + extraLength + commentLength;
+    if (entries.has(entryName)) throw kbZipError('kb_zip_entry_duplicate', entryName);
+    if (localOffset + 30 > buffer.length || buffer.readUInt32LE(localOffset) !== 0x04034B50) {
+      throw kbZipError('kb_zip_invalid', `local_header_invalid:${entryName}`);
+    }
+    const localNameLength = buffer.readUInt16LE(localOffset + 26);
+    const localExtraLength = buffer.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buffer.length) throw kbZipError('kb_zip_invalid', `entry_out_of_range:${entryName}`);
+    const compressed = buffer.slice(dataStart, dataEnd);
+    let data;
+    if (method === 0) {
+      data = compressed;
+    } else if (method === 8) {
+      data = zlib.inflateRawSync(compressed);
+    } else {
+      throw kbZipError('kb_zip_compression_unsupported', `${entryName}:${method}`);
+    }
+    if (data.length !== uncompressedSize) throw kbZipError('kb_zip_invalid', `size_mismatch:${entryName}`);
+    if (crc32(data) !== expectedCrc) throw kbZipError('kb_zip_invalid', `crc_mismatch:${entryName}`);
+    entries.set(entryName, data);
+  }
+  return entries;
+}
+
+function rowTags(row) {
+  return tagsFromRow(row);
+}
+
+function kbDocManifest(row) {
+  return {
+    layer: row.layer,
+    type: row.type,
+    path: row.path,
+    category: row.category,
+    sortOrder: Number(row.sort_order || 0),
+    title: row.title,
+    sourceUri: row.source_uri,
+    mimeType: row.mime_type,
+    outputFormat: row.output_format,
+    summary: row.summary,
+    tags: rowTags(row),
+    status: row.status,
+    immutable: Number(row.immutable || 0) ? 1 : 0,
+    sourceRevision: Number(row.source_revision || 1),
+    contentHash: row.content_hash
+  };
+}
+
+function exportKbZip(dataRoot, input: any = {}, config = {}) {
+  const zipPath = String(input.zipPath || input.zip_path || '').trim();
+  if (!zipPath) throw new Error('zip_path_required');
+  return withDb(dataRoot, config, (db) => {
+    const docs = db.prepare("SELECT * FROM wiki_docs WHERE status != 'archived' AND (path LIKE 'raw/%' OR path LIKE 'wiki/%') ORDER BY path").all();
+    const docIds = docs.map((doc) => doc.id);
+    const manifest: any = {
+      schemaVersion: KB_ZIP_SCHEMA_VERSION,
+      exportedAt: isoNow(),
+      docs: docs.map(kbDocManifest),
+      folders: db.prepare("SELECT layer, path, name, sort_order AS sortOrder FROM wiki_folders WHERE path LIKE 'raw/%' OR path LIKE 'wiki/%' ORDER BY path").all(),
+      sourceLinks: [],
+      claims: [],
+      evidence: []
+    };
+    if (docIds.length) {
+      manifest.sourceLinks = db.prepare(
+        `SELECT raw_path AS rawPath, raw_revision AS rawRevision, raw_hash AS rawHash,
+                wiki_path AS wikiPath, link_type AS linkType
+         FROM wiki_source_links
+         ORDER BY wiki_path, raw_path`
+      ).all();
+      manifest.claims = db.prepare(
+        `SELECT d.path AS docPath, c.claim_id AS claimId, c.claim_text AS claimText,
+                c.claim_type AS claimType, c.confidence, c.status
+         FROM wiki_claims c
+         JOIN wiki_docs d ON d.id = c.doc_id
+         WHERE d.status != 'archived'
+         ORDER BY d.path, c.claim_id`
+      ).all();
+      manifest.evidence = db.prepare(
+        `SELECT d.path AS docPath, e.claim_id AS claimId, e.evidence_id AS evidenceId,
+                e.source_path AS sourcePath, e.source_revision AS sourceRevision, e.source_hash AS sourceHash,
+                e.usage_type AS usageType, e.citation_label AS citationLabel, e.locator,
+                e.quote_offset AS quoteOffset, e.quote_length AS quoteLength,
+                e.evidence_quote AS evidenceQuote, e.confidence
+         FROM wiki_evidence e
+         JOIN wiki_docs d ON d.id = e.doc_id
+         WHERE d.status != 'archived'
+         ORDER BY d.path, e.claim_id, e.evidence_id`
+      ).all();
+    }
+    const entries = [{
+      name: 'kb-export.json',
+      data: JSON.stringify(manifest, null, 2)
+    }];
+    for (const doc of docs) {
+      entries.push({
+        name: assertKbDocPath(doc.path),
+        data: doc.body_markdown || ''
+      });
+    }
+    writeZipArchive(zipPath, entries);
+    return {
+      ok: true,
+      zipPath,
+      fileCount: entries.length,
+      docCount: docs.length,
+      rawCount: docs.filter((doc) => doc.layer === 'raw').length,
+      wikiCount: docs.filter((doc) => doc.layer === 'wiki').length
+    };
+  });
+}
+
+function parseKbZipManifest(entries) {
+  const manifestBuffer = entries.get('kb-export.json');
+  if (!manifestBuffer) throw kbZipError('kb_zip_manifest_missing');
+  let manifest;
+  try {
+    manifest = JSON.parse(manifestBuffer.toString('utf8'));
+  } catch (err) {
+    throw kbZipError('kb_zip_manifest_invalid', String(err?.message || err || 'invalid_json'));
+  }
+  if (Number(manifest?.schemaVersion || 0) !== KB_ZIP_SCHEMA_VERSION) {
+    throw kbZipError('kb_zip_schema_unsupported', String(manifest?.schemaVersion || 'missing'));
+  }
+  if (!Array.isArray(manifest.docs)) throw kbZipError('kb_zip_manifest_invalid', 'docs_required');
+  return manifest;
+}
+
+function normalizeKbImportConflictPolicy(input: any = {}) {
+  const policy = String(input.conflictPolicy || input.conflict_policy || 'overwrite').trim() || 'overwrite';
+  if (!new Set(['overwrite', 'skip']).has(policy)) throw new Error(`invalid_kb_import_conflict_policy:${policy}`);
+  return policy;
+}
+
+function kbManifestDocPath(doc) {
+  return assertKbDocPath(String(doc?.path || '').trim());
+}
+
+function validateKbZipEntries(entries, manifest) {
+  const docPaths = new Set(manifest.docs.map(kbManifestDocPath));
+  for (const entryName of entries.keys()) {
+    if (entryName === 'kb-export.json') continue;
+    const docPath = assertKbDocPath(entryName);
+    if (!docPaths.has(docPath)) throw kbZipError('kb_zip_entry_unexpected', docPath);
+  }
+  for (const docPathValue of docPaths) {
+    const docPath = String(docPathValue || '');
+    if (!entries.has(docPath)) throw kbZipError('kb_zip_doc_body_missing', docPath);
+  }
+}
+
+function importKbTags(doc) {
+  return Array.isArray(doc?.tags) ? doc.tags : splitTags(doc?.tags || []);
+}
+
+function importKbDocInput(doc, bodyMarkdown) {
+  const layer = String(doc?.layer || '').trim();
+  const pathValue = kbManifestDocPath(doc);
+  if (layer !== 'raw' && layer !== 'wiki') throw kbZipError('kb_zip_doc_layer_invalid', `${pathValue}:${layer}`);
+  if (layer === 'raw' && !pathValue.startsWith('raw/')) throw kbZipError('kb_zip_doc_layer_invalid', `${pathValue}:raw`);
+  if (layer === 'wiki' && !pathValue.startsWith('wiki/')) throw kbZipError('kb_zip_doc_layer_invalid', `${pathValue}:wiki`);
+  return {
+    layer,
+    type: String(doc?.type || (layer === 'raw' ? 'source' : 'concept')).trim() || (layer === 'raw' ? 'source' : 'concept'),
+    path: pathValue,
+    category: String(doc?.category || '').trim(),
+    sortOrder: Math.max(0, Math.floor(Number(doc?.sortOrder ?? doc?.sort_order ?? 0) || 0)),
+    title: String(doc?.title || titleFromMarkdown(bodyMarkdown, path.basename(pathValue, '.md'))).trim(),
+    sourceUri: String(doc?.sourceUri || doc?.source_uri || '').trim(),
+    mimeType: String(doc?.mimeType || doc?.mime_type || 'text/markdown').trim() || 'text/markdown',
+    outputFormat: String(doc?.outputFormat || doc?.output_format || 'markdown').trim() || 'markdown',
+    summary: String(doc?.summary || '').trim(),
+    tags: importKbTags(doc),
+    status: String(doc?.status || 'active').trim() || 'active',
+    bodyMarkdown
+  };
+}
+
+function createKbImportStats() {
+  return {
+    scanned: 0,
+    rawImported: 0,
+    rawUpdated: 0,
+    wikiImported: 0,
+    wikiUpdated: 0,
+    skipped: 0,
+    errors: 0
+  };
+}
+
+function emitKbImportStatus(onStatus, row: any = {}) {
+  if (typeof onStatus !== 'function') return;
+  onStatus({ status: 'running', ...row });
+}
+
+function assertNotKbImportCanceled(shouldCancel) {
+  if (typeof shouldCancel === 'function' && shouldCancel()) {
+    const err: any = new Error('job_canceled');
+    err.code = 'job_canceled';
+    throw err;
+  }
+}
+
+function importKbFolderRows(db, folders) {
+  if (!Array.isArray(folders)) return;
+  const now = isoNow();
+  const insert = db.prepare(
+    `INSERT INTO wiki_folders(id, layer, path, name, sort_order, created_at, updated_at)
+     VALUES (@id, @layer, @path, @name, @sort_order, @created_at, @updated_at)
+     ON CONFLICT(path) DO UPDATE SET
+       name = excluded.name,
+       sort_order = excluded.sort_order,
+       updated_at = excluded.updated_at`
+  );
+  for (const folder of folders) {
+    const folderPath = normalizeFolderPath(folder?.path || '', folder?.layer || 'wiki');
+    if (!folderPath.startsWith('raw/') && !folderPath.startsWith('wiki/')) continue;
+    insert.run({
+      id: randomId('folder'),
+      layer: folderLayerFromPath(folderPath),
+      path: folderPath,
+      name: String(folder?.name || folderNameFromPath(folderPath)).trim() || folderNameFromPath(folderPath),
+      sort_order: Math.max(0, Math.floor(Number(folder?.sortOrder ?? folder?.sort_order ?? 0) || 0)),
+      created_at: now,
+      updated_at: now
+    });
+  }
+}
+
+function groupedByDocPath(rows) {
+  const map = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const docPath = String(row?.docPath || row?.doc_path || row?.wikiPath || row?.wiki_path || '').trim();
+    if (!docPath) continue;
+    const list = map.get(docPath) || [];
+    list.push(row);
+    map.set(docPath, list);
+  }
+  return map;
+}
+
+function sourceLinksByWikiPath(rows) {
+  const map = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const wikiPath = String(row?.wikiPath || row?.wiki_path || '').trim();
+    if (!wikiPath) continue;
+    const list = map.get(wikiPath) || [];
+    list.push(row);
+    map.set(wikiPath, list);
+  }
+  return map;
+}
+
+function normalizeKbClaims(rows) {
+  return (Array.isArray(rows) ? rows : []).map((row) => ({
+    claimId: String(row?.claimId || row?.claim_id || '').trim(),
+    claimText: String(row?.claimText || row?.claim_text || '').trim(),
+    claimType: String(row?.claimType || row?.claim_type || 'assertion').trim() || 'assertion',
+    confidence: Number(row?.confidence ?? 1),
+    status: String(row?.status || 'active').trim() || 'active'
+  })).filter((row) => row.claimId && row.claimText);
+}
+
+function normalizeKbEvidence(db, rows, rawByPath) {
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    const sourcePath = String(row?.sourcePath || row?.source_path || '').trim();
+    const raw = rawByPath.get(sourcePath) || getDocByPath(db, sourcePath);
+    return {
+      claimId: String(row?.claimId || row?.claim_id || '').trim(),
+      evidenceId: String(row?.evidenceId || row?.evidence_id || '').trim(),
+      sourcePath,
+      sourceRevision: raw ? Number(raw.source_revision || 1) : Math.max(1, Number(row?.sourceRevision || row?.source_revision || 1) || 1),
+      sourceHash: raw ? String(raw.content_hash || '') : String(row?.sourceHash || row?.source_hash || '').trim(),
+      usageType: String(row?.usageType || row?.usage_type || 'evidence').trim() || 'evidence',
+      citationLabel: String(row?.citationLabel || row?.citation_label || '').trim(),
+      locator: String(row?.locator || '').trim(),
+      quoteOffset: Number(row?.quoteOffset ?? row?.quote_offset ?? -1),
+      quoteLength: Number(row?.quoteLength ?? row?.quote_length ?? 0),
+      evidenceQuote: String(row?.evidenceQuote || row?.evidence_quote || row?.quote || '').trim(),
+      confidence: Number(row?.confidence ?? 1)
+    };
+  }).filter((row) => row.claimId && row.evidenceId);
+}
+
+function restoreSourceLinksForDoc(db, doc, rows, rawByPath) {
+  if (!doc || doc.layer !== 'wiki' || !Array.isArray(rows) || rows.length === 0) return;
+  const now = isoNow();
+  db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ?').run(doc.id);
+  const insert = db.prepare(
+    `INSERT INTO wiki_source_links(
+      id, raw_doc_id, raw_path, raw_revision, raw_hash, wiki_doc_id, wiki_path, link_type, created_at, updated_at
+    ) VALUES (
+      @id, @raw_doc_id, @raw_path, @raw_revision, @raw_hash, @wiki_doc_id, @wiki_path, @link_type, @created_at, @updated_at
+    )
+    ON CONFLICT(raw_path, wiki_doc_id) DO UPDATE SET
+      raw_doc_id = excluded.raw_doc_id,
+      raw_revision = excluded.raw_revision,
+      raw_hash = excluded.raw_hash,
+      wiki_path = excluded.wiki_path,
+      link_type = excluded.link_type,
+      updated_at = excluded.updated_at`
+  );
+  for (const row of rows) {
+    const rawPath = String(row?.rawPath || row?.raw_path || row?.sourcePath || row?.source_path || '').trim();
+    if (!rawPath) continue;
+    const raw = rawByPath.get(rawPath) || getDocByPath(db, rawPath);
+    insert.run({
+      id: randomId('src'),
+      raw_doc_id: raw?.id || '',
+      raw_path: rawPath,
+      raw_revision: Math.max(1, Number(raw?.source_revision || row?.rawRevision || row?.raw_revision || 1) || 1),
+      raw_hash: String(raw?.content_hash || row?.rawHash || row?.raw_hash || ''),
+      wiki_doc_id: doc.id,
+      wiki_path: doc.path,
+      link_type: String(row?.linkType || row?.link_type || 'source').trim() || 'source',
+      created_at: now,
+      updated_at: now
+    });
+  }
+}
+
+function docsForKbLayer(manifest, layer) {
+  return manifest.docs.filter((doc) => String(doc?.layer || '').trim() === layer);
+}
+
+function importKbZip(dataRoot, input: any = {}, config = {}) {
+  const zipPath = String(input.zipPath || input.zip_path || '').trim();
+  if (!zipPath) throw new Error('zip_path_required');
+  const conflictPolicy = normalizeKbImportConflictPolicy(input);
+  const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
+  const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
+  const entries = readZipArchive(zipPath);
+  const manifest = parseKbZipManifest(entries);
+  validateKbZipEntries(entries, manifest);
+  const stats = createKbImportStats();
+  stats.scanned = manifest.docs.length;
+  emitKbImportStatus(onStatus, {
+    phase: 'importing',
+    progress: { current: 0, total: stats.scanned, unit: 'docs' },
+    stats
+  });
+  const cfg = normalizeConfig(config);
+  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const importedPaths = [];
+  const out = withDb(dataRoot, cfg, (db) => {
+    const tx = db.transaction(() => {
+      importKbFolderRows(db, manifest.folders);
+      const rawByPath = new Map();
+      let current = 0;
+      for (const doc of docsForKbLayer(manifest, 'raw')) {
+        assertNotKbImportCanceled(shouldCancel);
+        current += 1;
+        const docPath = kbManifestDocPath(doc);
+        const bodyMarkdown = entries.get(docPath).toString('utf8');
+        const inputDoc = importKbDocInput(doc, bodyMarkdown);
+        const existing = getDocByPath(db, docPath);
+        let row;
+        if (existing) {
+          if (existing.layer !== 'raw') throw kbZipError('kb_zip_layer_conflict', docPath);
+          if (conflictPolicy === 'skip') {
+            stats.skipped += 1;
+            row = existing;
+          } else if (existing.body_markdown === bodyMarkdown && existing.content_hash === sha256(bodyMarkdown)) {
+            stats.skipped += 1;
+            row = existing;
+          } else {
+            deleteDocRow(db, existing.id, true);
+            row = insertDocRow(db, {
+              ...inputDoc,
+              immutable: 1,
+              sourceRevision: Number(existing.source_revision || 1) + 1
+            }, { vectorSyncEnabled: false });
+            stats.rawUpdated += 1;
+          }
+        } else {
+          row = insertDocRow(db, {
+            ...inputDoc,
+            immutable: 1,
+            sourceRevision: Math.max(1, Number(doc?.sourceRevision || doc?.source_revision || 1) || 1)
+          }, { vectorSyncEnabled: false });
+          stats.rawImported += 1;
+        }
+        rawByPath.set(row.path, row);
+        importedPaths.push(row.path);
+        emitKbImportStatus(onStatus, {
+          phase: 'importing',
+          progress: { current, total: stats.scanned, unit: 'docs' },
+          stats,
+          meta: { current_path: row.path }
+        });
+      }
+
+      const claimsByPath = groupedByDocPath(manifest.claims);
+      const evidenceByPath = groupedByDocPath(manifest.evidence);
+      const sourceLinksByPath = sourceLinksByWikiPath(manifest.sourceLinks);
+      for (const doc of docsForKbLayer(manifest, 'wiki')) {
+        assertNotKbImportCanceled(shouldCancel);
+        current += 1;
+        const docPath = kbManifestDocPath(doc);
+        const bodyMarkdown = entries.get(docPath).toString('utf8');
+        const inputDoc = importKbDocInput(doc, bodyMarkdown);
+        const claims = normalizeKbClaims(claimsByPath.get(docPath));
+        const evidence = normalizeKbEvidence(db, evidenceByPath.get(docPath), rawByPath);
+        const existing = getDocByPath(db, docPath);
+        let row;
+        if (existing) {
+          if (existing.layer !== 'wiki') throw kbZipError('kb_zip_layer_conflict', docPath);
+          if (conflictPolicy === 'skip') {
+            stats.skipped += 1;
+            row = existing;
+          } else {
+            row = updateDocRow(db, existing.id, {
+              ...inputDoc,
+              claims,
+              evidence
+            }, { vectorSyncEnabled });
+            stats.wikiUpdated += 1;
+          }
+        } else {
+          row = insertDocRow(db, {
+            ...inputDoc,
+            claims,
+            evidence
+          }, { vectorSyncEnabled });
+          stats.wikiImported += 1;
+        }
+        restoreSourceLinksForDoc(db, row, sourceLinksByPath.get(docPath), rawByPath);
+        importedPaths.push(row.path);
+        emitKbImportStatus(onStatus, {
+          phase: 'importing',
+          progress: { current, total: stats.scanned, unit: 'docs' },
+          stats,
+          meta: { current_path: row.path }
+        });
+      }
+      appendLog(db, 'kb_zip_import', 'wiki/kb-import.md', [
+        `Imported KB ZIP ${path.basename(zipPath)}.`,
+        `Raw created ${stats.rawImported}, raw updated ${stats.rawUpdated}, wiki created ${stats.wikiImported}, wiki updated ${stats.wikiUpdated}, skipped ${stats.skipped}.`
+      ]);
+      return { ok: true, zipPath, importedPaths, stats };
+    });
+    return tx();
+  });
+  scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, stats.wikiImported + stats.wikiUpdated + 1), delayMs: 25 }, cfg);
+  return out;
+}
+
 async function retryVectorSyncQueue(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   return withVectorRetryLock(dataRoot, cfg, () => retryVectorSyncQueueUnlocked(dataRoot, input, cfg));
@@ -4193,6 +4790,8 @@ module.exports = {
   queryWiki,
   relatedWikiDocs,
   exportMarkdown,
+  exportKbZip,
+  importKbZip,
   retryVectorSyncQueue,
   rebuildVectorIndex,
   wikiStats,

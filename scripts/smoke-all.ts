@@ -90,6 +90,7 @@ const suites = [
   electronScript('smoke-wiki-vector-lancedb-missing'),
   electronScript('smoke-wiki-vector-file-access'),
   electronScript('smoke-wiki-export'),
+  electronScript('smoke-wiki-kb-zip'),
   electronScript('smoke-wiki-import-folder'),
   electronScript('smoke-wiki-rest-api'),
   nodeScript('smoke-knowledge-wiki-ui'),

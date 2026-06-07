@@ -8,6 +8,10 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { saveWorkspacePolicy } = require('../src/agentic/workspacePolicy');
+const {
+  extractRequestedArtifactPathsFromMessages,
+  extractRequestedArtifactPathsFromText
+} = require('../src/agentic/artifactCompletion');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -47,6 +51,49 @@ function completion(content) {
   };
 }
 
+function runArtifactIntentExtractionCase() {
+  const koreanWriteRequest = [
+    '\uD504\uB85C\uC81D\uD2B8 \uBD84\uC11D \uB0B4\uC6A9\uC744',
+    'explain.md',
+    '\uD30C\uC77C\uB85C \uC791\uC131\uD574'
+  ].join(' ');
+  const koreanReviewRequest = [
+    'python \uAC00\uC774\uB4DC\uB77C\uC778\uC744 \uC138\uC6E0\uB294\uB370',
+    '\uC81C\uB300\uB85C \uC791\uC131\uB418\uC5C8\uB294\uC9C0 \uAC80\uD1A0\uD574\uC918.',
+    'prd.md\uB97C \uCC38\uACE0\uD574.'
+  ].join(' ');
+
+  assert(
+    extractRequestedArtifactPathsFromText('Create explain.md').includes('explain.md'),
+    'direct English write request should extract explain.md'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText(koreanWriteRequest).includes('explain.md'),
+    'direct Korean write request should extract explain.md'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText(koreanReviewRequest).length === 0,
+    'Korean review/read prompt must not treat prd.md as a required artifact'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText('Read prd.md and review whether the Python guideline is correctly written.').length === 0,
+    'English review/read prompt must not treat prd.md as a required artifact'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText('Read prd.md and write a short answer.').length === 0,
+    'source document mentioned in a read prompt must not become a required artifact'
+  );
+  assert(
+    extractRequestedArtifactPathsFromMessages([
+      {
+        role: 'user',
+        content: 'tool result JSON\n{"tool":"write_file","arguments":{"path":"explain.md","content":"ok"}}'
+      }
+    ]).length === 0,
+    'fallback tool result replay must not become a user artifact request'
+  );
+}
+
 async function startArtifactUpstream(mode) {
   const calls = [];
   const server = http.createServer(async (req, res) => {
@@ -55,7 +102,7 @@ async function startArtifactUpstream(mode) {
     const callNumber = calls.length;
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
     assert(!Array.isArray(body.tools), 'artifact fallback request must not send native tools');
-    assert(messageText.includes('without reliable native tool calling'), 'artifact fallback instruction missing');
+    assert(messageText.includes('Available tools JSON') || messageText.includes('"name":"write_file"'), 'artifact fallback tool manifest missing');
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
 
     if (mode === 'allow') {
@@ -76,7 +123,7 @@ async function startArtifactUpstream(mode) {
         }))));
         return;
       }
-      assert(messageText.includes('Tool result JSON'), 'artifact write result should be replayed');
+      assert(/tool result JSON/i.test(messageText), 'artifact write result should be replayed');
       res.end(JSON.stringify(completion(JSON.stringify({
         final: 'explain.md 파일 작성과 검증을 완료했습니다.'
       }))));
@@ -229,6 +276,7 @@ async function runApprovalArtifactCase() {
 }
 
 async function main() {
+  runArtifactIntentExtractionCase();
   await runAllowedArtifactCase();
   await runApprovalArtifactCase();
   console.log(JSON.stringify({ ok: true }));

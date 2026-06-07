@@ -3,6 +3,8 @@ const { pathKey } = require('./toolResultClassification');
 
 const ARTIFACT_PATH_RE = /((?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:md|markdown|html|htm|txt|json|csv|tsv|js|jsx|ts|tsx|css|scss|py|ps1|sh|yml|yaml|xml|toml|ini|log|sql))/g;
 const WRITE_INTENT_RE = new RegExp('\\b(write|create|generate|save|make|build|implement|modify|edit|update)\\b|\\uC791\\uC131|\\uC0DD\\uC131|\\uB9CC\\uB4E4|\\uC800\\uC7A5|\\uAD6C\\uD604|\\uC218\\uC815|\\uACE0\\uCCD0|\\uC368', 'iu');
+const PASSIVE_OR_REVIEW_RE = new RegExp('\\b(read|review|check|inspect|analy[sz]e|compare|summari[sz]e|audit|verify)\\b|\\uC77D|\\uAC80\\uD1A0|\\uBD84\\uC11D|\\uD655\\uC778|\\uB300\\uC870|\\uBE44\\uAD50|\\uC694\\uC57D|\\uAC10\\uC0AC', 'iu');
+const PASSIVE_WRITE_RE = new RegExp('\\b(written|already\\s+written)\\b|\\uC791\\uC131\\uB418|\\uC791\\uC131\\uB410|\\uC791\\uC131\\uB41C|\\uC791\\uC131\\uB418\\uC5C8', 'iu');
 const APPROVAL_STATUS_RE = new RegExp('\\b(approval|approve|permission|waiting|required|pending)\\b|\\uC2B9\\uC778|\\uD5C8\\uAC00|\\uB300\\uAE30|\\uD544\\uC694', 'u');
 const COMPLETION_CLAIM_RE = new RegExp('\\b(done|complete|completed|created|written|saved|finished)\\b|\\uC644\\uB8CC|\\uC791\\uC131\\uD588\\uC2B5\\uB2C8\\uB2E4|\\uC0DD\\uC131\\uD588\\uC2B5\\uB2C8\\uB2E4|\\uC800\\uC7A5\\uD588\\uC2B5\\uB2C8\\uB2E4', 'u');
 
@@ -18,6 +20,34 @@ function normalizeArtifactPath(value) {
   return segments.join('/');
 }
 
+function looksLikeArtifactTarget(text, match) {
+  const value = String(text || '');
+  const start = Math.max(0, Number(match?.index || 0));
+  const raw = String(match?.[1] || '');
+  const end = Math.min(value.length, start + raw.length);
+  const before = value.slice(Math.max(0, start - 96), start);
+  const after = value.slice(end, Math.min(value.length, end + 96));
+
+  if (PASSIVE_WRITE_RE.test(before) || PASSIVE_WRITE_RE.test(after)) return false;
+
+  if (/(?:write|create|generate|save|make|build|implement|modify|edit|update)\s+(?:a\s+|the\s+)?(?:new\s+)?(?:file\s+)?(?:to\s+|as\s+|at\s+|in\s+)?$/i.test(before)) {
+    return true;
+  }
+  if (/(?:\uC791\uC131|\uC0DD\uC131|\uB9CC\uB4E4|\uC800\uC7A5|\uAD6C\uD604|\uC218\uC815|\uACE0\uCCD0|\uC368)[^\r\n.!?]{0,32}$/iu.test(before)) {
+    return true;
+  }
+  if (/^\s*(?:file|\uD30C\uC77C)?\s*(?:\uB85C|\uC73C\uB85C|\uC5D0|\uC744|\uB97C)\s*(?:\uC791\uC131|\uC0DD\uC131|\uB9CC\uB4E4|\uC800\uC7A5|\uAD6C\uD604|\uC218\uC815|\uACE0\uCCD0|\uC368)/iu.test(after)) {
+    return true;
+  }
+  if (/^\s*(?:file\s+)?(?:to\s+)?(?:write|create|generate|save|make|build|implement|modify|edit|update)\b/i.test(after)) {
+    return true;
+  }
+  if (!PASSIVE_OR_REVIEW_RE.test(value) && WRITE_INTENT_RE.test(value)) {
+    return true;
+  }
+  return false;
+}
+
 function extractRequestedArtifactPathsFromText(text) {
   const value = String(text || '');
   if (!WRITE_INTENT_RE.test(value)) return [];
@@ -27,6 +57,7 @@ function extractRequestedArtifactPathsFromText(text) {
     const normalized = normalizeArtifactPath(match[1]);
     const key = pathKey(normalized);
     if (!normalized || seen.has(key)) continue;
+    if (!looksLikeArtifactTarget(value, match)) continue;
     seen.add(key);
     out.push(normalized);
   }
@@ -39,7 +70,7 @@ function extractRequestedArtifactPathsFromMessages(messages) {
   for (const message of Array.isArray(messages) ? messages : []) {
     if (String(message?.role || '') !== 'user') continue;
     const content = String(message?.content || '');
-    if (content.includes('Tool result JSON')) continue;
+    if (/tool result JSON/i.test(content)) continue;
     for (const target of extractRequestedArtifactPathsFromText(content)) {
       const key = pathKey(target);
       if (seen.has(key)) continue;

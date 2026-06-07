@@ -1,5 +1,5 @@
 const { chatCompletion, completionFinishReason, completionStreamText, extractJson: parseJsonSafe } = require('../llmClient');
-const { resolveOpenAiModelProfile, compactOpenAiModelProfile } = require('../openAiModelProfile');
+const { resolveOpenAiModelProfile, compactOpenAiModelProfile, shouldUseThinkParam } = require('../openAiModelProfile');
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
@@ -96,6 +96,77 @@ function prependFallbackInstruction(messages, tools, toolChoice) {
   return [instruction, ...rows];
 }
 
+function jsonFallbackEmptyContentRepairMessage(reason) {
+  const safeReason = String(reason || 'empty-content').trim() || 'empty-content';
+  return {
+    role: 'user',
+    content: [
+      '/no_think',
+      `The previous assistant response ended with ${safeReason} and no assistant content JSON.`,
+      'Retry now without reasoning-only output. Return exactly one JSON object in the assistant content.',
+      'If local evidence is needed, return {"tool":"tool_name","arguments":{...}}.',
+      'If the task is complete, return {"final":"..."} with the user-facing answer.',
+      'Do not wrap the JSON in Markdown. Do not add any text before or after the JSON object.'
+    ].join('\n')
+  };
+}
+
+function jsonFallbackAssistantToolHistory(message) {
+  const content = extractTextContent(message?.content ?? '').trim();
+  if (content) return content;
+  const calls = (Array.isArray(message?.tool_calls) ? message.tool_calls : [])
+    .map(normalizeToolCall)
+    .filter(Boolean)
+    .map((call) => ({
+      tool: call.name,
+      call_id: call.id,
+      arguments: call.arguments
+    }));
+  if (calls.length === 1) {
+    return JSON.stringify({
+      tool: calls[0].tool,
+      arguments: calls[0].arguments
+    });
+  }
+  return calls.length ? JSON.stringify({ tool_calls: calls }) : '';
+}
+
+function jsonFallbackToolResultReplay(message) {
+  const content = extractTextContent(message?.content ?? '');
+  const parsed = parseJsonSafe(content);
+  const payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? parsed
+    : { result: content };
+  return {
+    role: 'user',
+    content: formatPrompt('agentic/fallback-tool-result.user.md', {
+      toolResultJson: JSON.stringify({
+        tool: String(message?.name || '').trim(),
+        call_id: String(message?.tool_call_id || '').trim(),
+        ...payload
+      })
+    })
+  };
+}
+
+function normalizeMessagesForJsonFallback(messages) {
+  return (Array.isArray(messages) ? messages : []).map((message) => {
+    if (!message || typeof message !== 'object') return message;
+    const role = String(message.role || '').trim();
+    if (role === 'tool') return jsonFallbackToolResultReplay(message);
+    if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      return {
+        role: 'assistant',
+        content: jsonFallbackAssistantToolHistory(message)
+      };
+    }
+    return {
+      role,
+      content: extractTextContent(message.content ?? '')
+    };
+  }).filter((message) => message?.role);
+}
+
 function toolSpecMap(tools) {
   const map = new Map();
   for (const tool of Array.isArray(tools) ? tools : []) {
@@ -130,6 +201,92 @@ function filterValidToolCalls(calls, tools) {
   return { valid, errors };
 }
 
+function decodeJsonStringPrefix(raw) {
+  const text = String(raw || '');
+  let out = '';
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (!escaped && char === '\\') {
+      escaped = true;
+      continue;
+    }
+    if (!escaped) {
+      out += char;
+      continue;
+    }
+    escaped = false;
+    if (char === '"') out += '"';
+    else if (char === '\\') out += '\\';
+    else if (char === '/') out += '/';
+    else if (char === 'b') out += '\b';
+    else if (char === 'f') out += '\f';
+    else if (char === 'n') out += '\n';
+    else if (char === 'r') out += '\r';
+    else if (char === 't') out += '\t';
+    else if (char === 'u') {
+      const hex = text.slice(index + 1, index + 5);
+      if (!/^[0-9a-fA-F]{4}$/.test(hex)) break;
+      out += String.fromCharCode(parseInt(hex, 16));
+      index += 4;
+    } else {
+      out += char;
+    }
+  }
+  return out;
+}
+
+function jsonStringValuePrefix(buffer, keys) {
+  const text = String(buffer || '');
+  for (const key of Array.isArray(keys) ? keys : []) {
+    const match = new RegExp(`"${key}"\\s*:\\s*"`).exec(text);
+    if (!match) continue;
+    const start = match.index + match[0].length;
+    let escaped = false;
+    let end = text.length;
+    for (let index = start; index < text.length; index += 1) {
+      const char = text[index];
+      if (!escaped && char === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (!escaped && char === '"') {
+        end = index;
+        break;
+      }
+      escaped = false;
+    }
+    return decodeJsonStringPrefix(text.slice(start, end));
+  }
+  return '';
+}
+
+function createJsonFallbackDeltaHandler(onDelta) {
+  if (typeof onDelta !== 'function') return undefined;
+  let buffer = '';
+  let emittedChars = 0;
+  return (delta) => {
+    const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
+    if (reasoning) onDelta({ reasoning });
+    const text = String(delta?.delta || delta?.content || delta?.text || '');
+    if (!text) return;
+    buffer += text;
+    const visible = jsonStringValuePrefix(buffer, ['final', 'answer']);
+    if (visible.length <= emittedChars) return;
+    const next = visible.slice(emittedChars);
+    emittedChars = visible.length;
+    if (next) onDelta({ delta: next });
+  };
+}
+
+function shouldDisableJsonFallbackThinking(options: any = {}, profile: any = {}) {
+  if (options.allowJsonFallbackThinking === true) return false;
+  const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
+  const model = String(options.model || runtime.model || profile.id || '').trim();
+  const meta = options.modelMeta || runtime.modelMeta || {};
+  return profile?.options?.defaultExtraBody?.think === true || shouldUseThinkParam(model, meta);
+}
+
 function buildToolRequest(options: any = {}) {
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
   const profile = options.profile || resolveOpenAiModelProfile(
@@ -139,17 +296,20 @@ function buildToolRequest(options: any = {}) {
   );
   const strategy = String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
   const fallbackMode = strategy === 'json_fallback' || strategy === 'disabled' || options.forceJsonFallback === true;
-  const hasTools = Array.isArray(options.tools) && options.tools.length > 0 && options.toolChoice !== 'none';
+  const hasNativeTools = !fallbackMode && Array.isArray(options.tools) && options.tools.length > 0 && options.toolChoice !== 'none';
+  const messages = fallbackMode
+    ? normalizeMessagesForJsonFallback(options.messages)
+    : (Array.isArray(options.messages) ? options.messages : []);
   const body: any = {
     model: String(options.model || runtime.model || ''),
-    stream: Boolean(options.stream === true && !hasTools),
+    stream: Boolean(options.stream === true && !hasNativeTools),
     messages: fallbackMode
-      ? prependFallbackInstruction(options.messages, options.tools, options.toolChoice)
-      : (Array.isArray(options.messages) ? options.messages : [])
+      ? prependFallbackInstruction(messages, options.tools, options.toolChoice)
+      : messages
   };
   if (options.temperature != null) body.temperature = Number(options.temperature);
   if (options.maxTokens != null) body.max_tokens = Number(options.maxTokens);
-  if (!fallbackMode && Array.isArray(options.tools) && options.tools.length) {
+  if (hasNativeTools) {
     body.tools = options.tools;
     body.tool_choice = options.toolChoice || 'auto';
   } else if (!fallbackMode && options.toolChoice) {
@@ -157,6 +317,9 @@ function buildToolRequest(options: any = {}) {
   }
   if (options.extraBody && typeof options.extraBody === 'object') {
     Object.assign(body, options.extraBody);
+  }
+  if (fallbackMode && shouldDisableJsonFallbackThinking(options, profile)) {
+    body.think = false;
   }
   const transformed = transformChatBodyForModel(body, {
     profile,
@@ -189,13 +352,17 @@ async function requestToolChatOnce(options: any = {}) {
   let payload = null;
   let content = '';
   let finishReason = '';
+  let reasoningContent = '';
   if (built.body.stream) {
     const streamed = await completionStreamText(resp, {
-      onDelta: options.onDelta,
-      reasoningAsContent: true
+      onDelta: built.strategy === 'json_fallback'
+        ? createJsonFallbackDeltaHandler(options.onDelta)
+        : options.onDelta,
+      reasoningAsContent: built.strategy !== 'json_fallback'
     });
     content = String(streamed.content || '').trim();
     finishReason = streamed.finishReason;
+    reasoningContent = String(streamed.reasoningContent || '').trim();
   } else {
     const text = await resp.text();
     payload = parseJsonSafe(text);
@@ -204,7 +371,29 @@ async function requestToolChatOnce(options: any = {}) {
     }
     const message = payload?.choices?.[0]?.message || {};
     content = extractTextContent(message.content || payload.output_text || payload.response || '');
+    reasoningContent = extractTextContent(message.reasoning_content || message.reasoning || message.reasoningContent || payload.reasoning || '');
     finishReason = completionFinishReason(payload);
+  }
+
+  if (
+    built.strategy === 'json_fallback' &&
+    !content &&
+    options.__jsonFallbackEmptyContentRepair !== true
+  ) {
+    const repairOptions = {
+      ...options,
+      messages: [
+        ...(Array.isArray(options.messages) ? options.messages : []),
+        jsonFallbackEmptyContentRepairMessage(reasoningContent ? 'reasoning-only' : 'empty-content')
+      ],
+      stream: true,
+      extraBody: {
+        ...(options.extraBody && typeof options.extraBody === 'object' ? options.extraBody : {}),
+        think: false
+      },
+      __jsonFallbackEmptyContentRepair: true
+    };
+    return await requestToolChatOnce(repairOptions);
   }
 
   const message = payload?.choices?.[0]?.message || {};

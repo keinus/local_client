@@ -8,6 +8,8 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { runAgenticLoop } = require('../src/agentic/agenticLoop');
+const { requestToolChat } = require('../src/agentic/openAiToolClient');
+const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -31,20 +33,81 @@ function readJson(req) {
   });
 }
 
-function completion(content) {
-  return {
-    id: `chatcmpl-agentic-json-fallback-${Date.now()}`,
-    object: 'chat.completion',
-    created: Math.floor(Date.now() / 1000),
-    model: 'llama-3.1-8b-instruct',
-    choices: [
-      {
-        index: 0,
-        message: { role: 'assistant', content },
-        finish_reason: 'stop'
+function waitFor(predicate, timeoutMs, label) {
+  return new Promise((resolve, reject) => {
+    const started = Date.now();
+    const tick = () => {
+      try {
+        if (predicate()) {
+          resolve(true);
+          return;
+        }
+      } catch (err) {
+        reject(err);
+        return;
       }
-    ]
-  };
+      if (Date.now() - started >= timeoutMs) {
+        reject(new Error(`timeout:${label}`));
+        return;
+      }
+      setTimeout(tick, 10);
+    };
+    tick();
+  });
+}
+
+function writeStreamCompletion(res, model, content) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  res.write(`data: ${JSON.stringify({
+    id: `chatcmpl-agentic-json-fallback-stream-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta: { content }, finish_reason: null }]
+  })}\n\n`);
+  res.write(`data: ${JSON.stringify({
+    id: `chatcmpl-agentic-json-fallback-stream-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+  })}\n\n`);
+  res.end('data: [DONE]\n\n');
+}
+
+function writeReasoningOnlyCompletion(res, model, reasoning) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  res.write(`data: ${JSON.stringify({
+    id: `chatcmpl-agentic-json-fallback-reasoning-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta: { reasoning_content: reasoning }, finish_reason: null }]
+  })}\n\n`);
+  res.write(`data: ${JSON.stringify({
+    id: `chatcmpl-agentic-json-fallback-reasoning-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+  })}\n\n`);
+  res.end('data: [DONE]\n\n');
+}
+
+function writeEmptyStreamCompletion(res, model) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  res.write(`data: ${JSON.stringify({
+    id: `chatcmpl-agentic-json-fallback-empty-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+  })}\n\n`);
+  res.end('data: [DONE]\n\n');
+}
+
+function hasToolResultReplay(text) {
+  return /tool result JSON/i.test(String(text || ''));
 }
 
 async function startJsonFallbackUpstream() {
@@ -52,21 +115,21 @@ async function startJsonFallbackUpstream() {
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
+    assert(body.stream === true, 'json fallback agentic request should stream to avoid Ollama/Open WebUI non-stream idle timeout');
     assert(!Array.isArray(body.tools), 'json fallback request must not send native tools');
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
-    assert(messageText.includes('without reliable native tool calling'), 'json fallback instruction missing');
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    if (!messageText.includes('Tool result JSON')) {
-      res.end(JSON.stringify(completion(JSON.stringify({
+    assert(messageText.includes('native tool calling이 안정적이지 않은'), 'json fallback instruction missing');
+    if (!hasToolResultReplay(messageText)) {
+      writeStreamCompletion(res, body.model || 'llama-3.1-8b-instruct', JSON.stringify({
         tool: 'wiki_search',
         arguments: { query: 'fallback target', limit: 2 }
-      }))));
+      }));
       return;
     }
     assert(messageText.includes('Fallback Target'), 'tool result should be replayed to fallback model');
-    res.end(JSON.stringify(completion(JSON.stringify({
+    writeStreamCompletion(res, body.model || 'llama-3.1-8b-instruct', JSON.stringify({
       final: 'Fallback final answer cites wiki/concepts/fallback-target.md.'
-    }))));
+    }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -82,33 +145,140 @@ async function startLegacyInvalidFallbackUpstream() {
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
+    assert(body.stream === true, 'legacy json fallback request should stream to avoid Ollama/Open WebUI non-stream idle timeout');
     assert(!Array.isArray(body.tools), 'legacy json fallback request must not send native tools');
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
-    assert(messageText.includes('without reliable native tool calling'), 'legacy fallback instruction missing');
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    assert(messageText.includes('native tool calling이 안정적이지 않은'), 'legacy fallback instruction missing');
 
     if (calls.length === 1) {
-      res.end(JSON.stringify(completion(JSON.stringify({
+      writeStreamCompletion(res, body.model || 'llama-3.1-8b-instruct', JSON.stringify({
         tool: 'execute_code',
         arguments: {}
-      }))));
+      }));
       return;
     }
 
     if (calls.length === 2) {
-      assert(messageText.includes('Use only tools listed'), 'legacy loop should recover invalid fallback tool JSON');
-      res.end(JSON.stringify(completion(JSON.stringify({
+      assert(messageText.includes('available tool schema'), 'legacy loop should recover invalid fallback tool JSON');
+      assert(messageText.includes('unknown_tool:execute_code'), 'legacy loop should tell the model which tool name was invalid');
+      writeStreamCompletion(res, body.model || 'llama-3.1-8b-instruct', JSON.stringify({
         tool: 'wiki_search',
         arguments: { query: 'legacy fallback target', limit: 2 }
-      }))));
+      }));
       return;
     }
 
-    assert(messageText.includes('Tool result JSON'), 'legacy fallback tool result should be replayed');
+    assert(hasToolResultReplay(messageText), 'legacy fallback tool result should be replayed');
     assert(messageText.includes('Legacy Fallback Target'), 'legacy fallback wiki result missing from replay');
-    res.end(JSON.stringify(completion(JSON.stringify({
+    writeStreamCompletion(res, body.model || 'llama-3.1-8b-instruct', JSON.stringify({
       final: 'Legacy invalid fallback recovered through wiki_search.'
-    }))));
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
+async function startLiveFinalStreamingUpstream() {
+  const calls = [];
+  let releaseFinalChunk: any = null;
+  const releaseFinalChunkPromise = new Promise((resolve) => {
+    releaseFinalChunk = resolve;
+  });
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    assert(body.stream === true, 'live final agentic request should use stream=true');
+    assert(!Array.isArray(body.tools), 'live final JSON fallback request must not send native tools');
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write(`data: ${JSON.stringify({
+      id: `chatcmpl-agentic-live-final-${Date.now()}`,
+      object: 'chat.completion.chunk',
+      created: Math.floor(Date.now() / 1000),
+      model: body.model || 'llama-3.1-8b-instruct',
+      choices: [{ index: 0, delta: { content: '{"final":"Live ' }, finish_reason: null }]
+    })}\n\n`);
+    await releaseFinalChunkPromise;
+    res.write(`data: ${JSON.stringify({
+      id: `chatcmpl-agentic-live-final-${Date.now()}`,
+      object: 'chat.completion.chunk',
+      created: Math.floor(Date.now() / 1000),
+      model: body.model || 'llama-3.1-8b-instruct',
+      choices: [{ index: 0, delta: { content: 'final answer"}' }, finish_reason: null }]
+    })}\n\n`);
+    res.write(`data: ${JSON.stringify({
+      id: `chatcmpl-agentic-live-final-${Date.now()}`,
+      object: 'chat.completion.chunk',
+      created: Math.floor(Date.now() / 1000),
+      model: body.model || 'llama-3.1-8b-instruct',
+      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+    })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    releaseFinalChunk,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
+async function startReasoningOnlyUpstream() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    assert(!Array.isArray(body.tools), 'reasoning-only JSON fallback request must not send native tools');
+    if (calls.length === 1) {
+      assert(body.stream === true, 'reasoning-only JSON fallback request should stream first');
+      assert(body.think === false, 'agentic JSON fallback should disable local thinking to avoid reasoning-only stalls');
+      writeReasoningOnlyCompletion(res, body.model || 'qwen3:8b', 'internal plan should remain thinking only');
+      return;
+    }
+    assert(body.stream === true, 'reasoning-only JSON fallback repair should keep streaming');
+    assert(body.think === false, 'reasoning-only JSON fallback repair should keep thinking disabled');
+    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    assert(messageText.includes('reasoning-only'), 'repair request should explain the reasoning-only failure');
+    assert(messageText.includes('/no_think'), 'repair request should include an explicit no-think directive');
+    writeStreamCompletion(res, body.model || 'qwen3:8b', JSON.stringify({
+      final: 'Recovered final answer after reasoning-only stream.'
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
+async function startEmptyStreamUpstream() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    assert(!Array.isArray(body.tools), 'empty-stream JSON fallback request must not send native tools');
+    if (calls.length === 1) {
+      assert(body.stream === true, 'empty-stream JSON fallback request should stream first');
+      writeEmptyStreamCompletion(res, body.model || 'qwen3:8b');
+      return;
+    }
+    assert(body.stream === true, 'empty-stream JSON fallback repair should keep streaming');
+    assert(body.think === false, 'empty-stream JSON fallback repair should disable thinking');
+    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    assert(messageText.includes('empty-content'), 'repair request should explain the empty-content failure');
+    assert(messageText.includes('/no_think'), 'empty-content repair should include an explicit no-think directive');
+    writeStreamCompletion(res, body.model || 'qwen3:8b', JSON.stringify({
+      tool: 'wiki_search',
+      arguments: { query: 'empty stream recovered', limit: 1 }
+    }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -190,7 +360,10 @@ async function main() {
     });
     assert(resp.status === 200, `agentic fallback status ${resp.status}`);
     const payload = await resp.json();
-    assert(payload.choices?.[0]?.message?.content.includes('Fallback final answer'), 'fallback final answer missing');
+    assert(
+      payload.choices?.[0]?.message?.content.includes('Fallback final answer'),
+      `fallback final answer missing: ${JSON.stringify(payload).slice(0, 500)}`
+    );
     assert(upstream.calls.length === 2, `fallback should call upstream twice, got ${upstream.calls.length}`);
 
     createWikiDoc(dataRoot, {
@@ -213,6 +386,127 @@ async function main() {
     });
     assert(legacy.finalText.includes('Legacy invalid fallback recovered'), 'legacy invalid fallback final answer missing');
     assert(legacyUpstream.calls.length === 3, `legacy invalid fallback should recover in three calls, got ${legacyUpstream.calls.length}`);
+
+    const liveUpstream = await startLiveFinalStreamingUpstream();
+    try {
+      const liveEvents = [];
+      const liveRun = runAgenticLoop({
+        runtime: {
+          baseUrl: liveUpstream.baseUrl,
+          model: 'llama-3.1-8b-instruct'
+        },
+        dataRoot,
+        wikiConfig: {},
+        messages: [{ role: 'user', content: 'Return a live final answer.' }],
+        maxSteps: 2,
+        onEvent: (event) => liveEvents.push(event)
+      });
+      await waitFor(
+        () => liveEvents.some((event) => event.type === 'text_delta' && String(event.text || '').includes('Live ')),
+        1000,
+        'agentic_live_text_delta_before_stream_end'
+      );
+      liveUpstream.releaseFinalChunk();
+      const live = await liveRun;
+      const streamedText = liveEvents
+        .filter((event) => event.type === 'text_delta')
+        .map((event) => String(event.text || ''))
+        .join('');
+      assert(live.finalText === 'Live final answer', `live final text mismatch: ${live.finalText}`);
+      assert(streamedText === live.finalText, `live text_delta should stream final text once, got ${JSON.stringify(streamedText)}`);
+      assert(liveUpstream.calls.length === 1, `live final should call upstream once, got ${liveUpstream.calls.length}`);
+    } finally {
+      liveUpstream.releaseFinalChunk();
+      liveUpstream.server.close();
+      await once(liveUpstream.server, 'close');
+    }
+
+    const reasoningOnlyUpstream = await startReasoningOnlyUpstream();
+    try {
+      const reasoningDeltas = [];
+      const reasoningOnly = await requestToolChat({
+        runtime: {
+          baseUrl: reasoningOnlyUpstream.baseUrl,
+          model: 'qwen3:8b',
+          modelMeta: { ownedBy: 'ollama' }
+        },
+        profile: resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' }),
+        messages: [
+          {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{
+              id: 'call_resume_terminal',
+              type: 'function',
+              function: {
+                name: 'terminal',
+                arguments: JSON.stringify({ command: 'dir' })
+              }
+            }]
+          },
+          {
+            role: 'tool',
+            tool_call_id: 'call_resume_terminal',
+            name: 'terminal',
+            content: JSON.stringify({ ok: true, result: { stdout: 'python-guidelines.md' } })
+          },
+          { role: 'user', content: 'Inspect local files.' }
+        ],
+        tools: [],
+        toolChoice: 'none',
+        strategy: 'json_fallback',
+        stream: true,
+        onDelta: (delta) => {
+          if (delta?.reasoning) reasoningDeltas.push(delta.reasoning);
+        }
+      });
+      assert(
+        reasoningOnly.content === 'Recovered final answer after reasoning-only stream.',
+        `reasoning-only retry final content mismatch: ${JSON.stringify(reasoningOnly.content)}`
+      );
+      assert(reasoningDeltas.join('').includes('internal plan'), 'reasoning-only stream should still expose thinking deltas');
+      assert(reasoningOnlyUpstream.calls.length === 2, `reasoning-only upstream calls mismatch: ${reasoningOnlyUpstream.calls.length}`);
+    } finally {
+      reasoningOnlyUpstream.server.close();
+      await once(reasoningOnlyUpstream.server, 'close');
+    }
+
+    const emptyStreamUpstream = await startEmptyStreamUpstream();
+    try {
+      const emptyRecovered = await requestToolChat({
+        runtime: {
+          baseUrl: emptyStreamUpstream.baseUrl,
+          model: 'qwen3:8b',
+          modelMeta: { ownedBy: 'ollama' }
+        },
+        profile: resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' }),
+        messages: [{ role: 'user', content: 'Use local evidence after an empty stream.' }],
+        tools: [{
+          type: 'function',
+          function: {
+            name: 'wiki_search',
+            description: 'Search wiki docs.',
+            parameters: {
+              type: 'object',
+              properties: {
+                query: { type: 'string' },
+                limit: { type: 'number' }
+              },
+              required: ['query']
+            }
+          }
+        }],
+        toolChoice: 'auto',
+        strategy: 'json_fallback',
+        stream: true
+      });
+      assert(emptyRecovered.toolCalls.length === 1, `empty-stream repair tool call missing: ${JSON.stringify(emptyRecovered)}`);
+      assert(emptyRecovered.toolCalls[0].name === 'wiki_search', `empty-stream repair tool mismatch: ${emptyRecovered.toolCalls[0]?.name}`);
+      assert(emptyStreamUpstream.calls.length === 2, `empty-stream upstream calls mismatch: ${emptyStreamUpstream.calls.length}`);
+    } finally {
+      emptyStreamUpstream.server.close();
+      await once(emptyStreamUpstream.server, 'close');
+    }
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, legacyCalls: legacyUpstream.calls.length }));
   } finally {
