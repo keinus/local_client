@@ -8,6 +8,7 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -97,6 +98,43 @@ async function main() {
   fs.writeFileSync(path.join(workspaceRoot, 'AGENTS.md'), 'Runtime smoke project context.\n', 'utf8');
   initWiki(dataRoot);
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  const runtime = new PrivateAgentRuntime({
+    agenticConfig: {
+      approvals: { alwaysAllow: true },
+      terminal: { backend: 'local' },
+      toolOutput: {}
+    }
+  });
+  const alwaysAllowRegistry = runtime.buildRegistry({
+    dataRoot,
+    wikiConfig: {},
+    historyStore: null,
+    threadId: 'agentic-runtime-loop-smoke',
+    sessionId: 'agentic-runtime-loop-smoke',
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    runtime: {
+      baseUrl: 'http://127.0.0.1/unused',
+      model: 'smoke-model'
+    },
+    agenticConfig: {
+      approvals: { alwaysAllow: true },
+      terminal: { backend: 'local' },
+      toolOutput: {}
+    },
+    toolsets: ['file', 'terminal']
+  });
+  const allowedTerminal = await alwaysAllowRegistry.execute('terminal', {
+    command: process.platform === 'win32' ? 'Write-Output agentic-always-allow' : 'printf agentic-always-allow'
+  });
+  assert(allowedTerminal.ok === true, 'PrivateAgentRuntime should pass admin alwaysAllow to terminal tools');
+  const allowedWrite = await alwaysAllowRegistry.execute('write_file', { path: 'always-allow.txt', content: 'allowed\n' });
+  assert(allowedWrite.ok === true, 'PrivateAgentRuntime should pass admin alwaysAllow to file tools');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'always-allow.txt'), 'utf8') === 'allowed\n', 'alwaysAllow write content mismatch');
   const upstream = await startUpstream();
   const { provider, providerKey } = startProvider({ upstream, dataRoot });
   await once(provider, 'listening');

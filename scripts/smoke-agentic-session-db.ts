@@ -94,6 +94,32 @@ function main() {
   const runs = listAgenticRuns(dataRoot, 'thread-smoke', 5);
   assert(runs.length === 1 && runs[0].final_text === 'done', 'run should be listed');
 
+  const longEvents = [
+    { type: 'step_start', step: 1 },
+    ...Array.from({ length: 650 }, (_value, index) => ({
+      type: 'text_delta',
+      step: 1,
+      text: `chunk-${index}\n`
+    })),
+    { type: 'step_finish', step: 1, finishReason: 'stop' }
+  ];
+  recordAgenticRun(dataRoot, {
+    runId: 'run_long_stream',
+    sessionId,
+    workspaceId: 'ws_session_smoke',
+    threadId: 'thread-smoke',
+    model: 'smoke-model',
+    finalText: 'long stream done',
+    events: longEvents
+  });
+  const longRun = listAgenticRuns(dataRoot, 'thread-smoke', 5).find((row) => row.run_id === 'run_long_stream');
+  const restoredText = (Array.isArray(longRun?.events) ? longRun.events : [])
+    .filter((event) => event.type === 'text_delta')
+    .map((event) => String(event.text || ''))
+    .join('');
+  assert(restoredText.includes('chunk-0'), 'stored long stream should preserve first text delta');
+  assert(restoredText.includes('chunk-649'), 'stored long stream should preserve final text delta beyond the old event cap');
+
   const store = createAgenticSessionStore(dataRoot);
   store.appendRun({
     runId: 'run_wrapper',

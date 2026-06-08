@@ -315,7 +315,8 @@ async function runAgenticLoop(options: any = {}) {
     fetchImpl: options.fetchImpl,
     signal: options.signal,
     toolTimeoutMs: options.toolTimeoutMs,
-    maxOutputChars: options.toolOutputMaxChars
+    maxOutputChars: options.toolOutputMaxChars,
+    agenticConfig: options.agenticConfig
   });
   const toolSpecs = registry.toolSpecs();
   const toolNames = toolNamesFromSpecs(toolSpecs);

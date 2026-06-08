@@ -89,9 +89,7 @@ function buildRenderExpression() {
       const step1 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':1:reasoning:'));
       const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
       const step3 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':3:reasoning:'));
-      return {
-        ok: true,
-        beforeAppend,
+      const segmentSnapshot = {
         reasoningSegments: hosts.length,
         liveThinkingHosts: live.length,
         liveThinkingSegmentId: live[0]?.dataset?.agenticSegmentId || '',
@@ -107,6 +105,79 @@ function buildRenderExpression() {
         recoverySegments: document.querySelectorAll('[data-agentic-segment-kind="recovery"]').length,
         foldedCommandSegments: [...document.querySelectorAll('[data-agentic-segment-kind="command"] details.agentic-segment-details')].map((row) => row.open),
         foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open)
+      };
+      const debugExpectedReasoning = '### Debug Stream Reasoning\\n\\n- reason chunk 1\\n- reason chunk 2';
+      const debugExpectedAnswer = 'debug content chunk 1 debug content chunk 2';
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_debug_stream_parity_smoke',
+        status: 'completed',
+        prompt: 'debug stream parity render smoke',
+        finalText: debugExpectedAnswer,
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'reasoning_delta', step: 1, reasoning: '### Debug Stream Reasoning\\n\\n- reason chunk 1' },
+          { type: 'reasoning_delta', step: 1, reasoning: '\\n- reason chunk 2' },
+          { type: 'text_delta', step: 1, text: 'debug content chunk 1 ' },
+          { type: 'text_delta', step: 1, text: 'debug content chunk 2' },
+          { type: 'final_text', step: 1, text: debugExpectedAnswer }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const reasoning = document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '';
+        return text.includes(debugExpectedAnswer) &&
+          reasoning.includes('reason chunk 1') &&
+          reasoning.includes('reason chunk 2') &&
+          document.querySelector('[data-agentic-segment-kind="reasoning"] h3') &&
+          document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length === 1;
+      });
+      const debugParitySnapshot = {
+        assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
+        reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length,
+        hasExpectedAnswer: (document.getElementById('agenticMessages')?.innerText || '').includes(debugExpectedAnswer),
+        hasExpectedReasoning: (document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '').includes('reason chunk 2')
+      };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_final_duplicate_smoke',
+        status: 'completed',
+        prompt: 'final text duplicate render smoke',
+        finalText: 'final answer body',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: 'final answer body' },
+          { type: 'final_text', step: 1, text: 'final answer body' }
+        ]
+      });
+      await waitFor(() => document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length === 1);
+      const completedSnapshot = {
+        assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
+        text: document.getElementById('agenticMessages')?.innerText || ''
+      };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_failed_smoke',
+        status: 'failed',
+        prompt: 'failed final text render smoke',
+        finalText: 'Agentic 오류: 모델이 empty_response recovery를 3회 반복했습니다.',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'reasoning_delta', step: 1, reasoning: '### Failed Step Reasoning\\n\\n- preserved reasoning' },
+          { type: 'tool_start', step: 1, tool: 'read_file', callId: 'call_failed', input: { path: 'pep 8.txt' } },
+          { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call_failed', output: { ok: true } }
+        ]
+      });
+      await waitFor(() => document.querySelector('[data-agentic-segment-kind="error"]')?.textContent?.includes('empty_response'));
+      const failedSnapshot = {
+        errorSegments: document.querySelectorAll('[data-agentic-segment-kind="error"]').length,
+        reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length,
+        text: document.getElementById('agenticMessages')?.innerText || ''
+      };
+      return {
+        ok: true,
+        beforeAppend,
+        ...segmentSnapshot,
+        debugParitySnapshot,
+        completedSnapshot,
+        failedSnapshot
       };
     })();
   `;
@@ -158,6 +229,15 @@ async function main() {
       assert(result.foldedResultSegments?.length === 1, `expected folded result details, got ${result.foldedResultSegments?.length}`);
       assert(result.foldedCommandSegments[0] === false, 'command segment should be collapsed by default');
       assert(result.foldedResultSegments[0] === false, 'tool result segment should be collapsed by default');
+      assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
+      assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);
+      assert(result.debugParitySnapshot?.hasExpectedAnswer === true, 'debug stream answer chunks missing from rendered transcript');
+      assert(result.debugParitySnapshot?.hasExpectedReasoning === true, 'debug stream reasoning chunks missing from rendered transcript');
+      assert(result.completedSnapshot?.assistantSegments === 1, `duplicate final_text should not add another assistant segment, got ${result.completedSnapshot?.assistantSegments}`);
+      assert(String(result.completedSnapshot?.text || '').includes('final answer body'), 'completed run final text missing from transcript');
+      assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
+      assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
+      assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
       console.log(JSON.stringify(result));
     } finally {
       client.close();

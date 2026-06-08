@@ -3,6 +3,7 @@ const {
   appendAgenticMessage,
   appendAgenticToolEvent,
   completeAgenticSession,
+  compactAgenticEventsForStorage,
   recordAgenticRun,
   listAgenticRuns,
   listAgenticSessionMessages
@@ -35,6 +36,7 @@ function createAgenticSessionStore(dataRoot) {
     const runId = String(run.runId || run.run_id || `agentic-${Date.now()}`);
     const sessionId = String(run.sessionId || run.session_id || runId);
     const messages = projectAgenticMessagesForOpenAi(run.messages);
+    const events = compactAgenticEventsForStorage(run.events);
     const firstSystem = messages.find((message) => message.role === 'system');
     createAgenticSession(dataRoot, {
       id: sessionId,
@@ -49,7 +51,7 @@ function createAgenticSessionStore(dataRoot) {
       for (const message of messages) {
         appendAgenticMessage(dataRoot, sessionId, message);
       }
-      for (const event of Array.isArray(run.events) ? run.events.slice(0, 400) : []) {
+      for (const event of events) {
         appendAgenticToolEvent(dataRoot, {
           sessionId,
           runId,
@@ -73,7 +75,7 @@ function createAgenticSessionStore(dataRoot) {
       createdAt: run.createdAt || run.created_at || Date.now(),
       completedAt: run.completedAt || run.completed_at || Date.now(),
       finalText: run.finalText || run.final_text || '',
-      events: Array.isArray(run.events) ? run.events.slice(0, 400) : [],
+      events,
       stats: run.stats && typeof run.stats === 'object' ? run.stats : {}
     });
     completeAgenticSession(dataRoot, sessionId, {

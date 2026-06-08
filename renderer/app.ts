@@ -4099,6 +4099,17 @@ function agenticSegmentTextFromEvent(event) {
   return String(output.message || output.error || output.reason || '').trim();
 }
 
+function agenticFinalTextAlreadyRendered(segments, finalText) {
+  const text = String(finalText || '').trim();
+  if (!text) return true;
+  return (Array.isArray(segments) ? segments : []).some((segment) => {
+    const kind = String(segment?.kind || '');
+    if (kind !== 'assistant_text' && kind !== 'error') return false;
+    const rendered = String(segment?.text || '').trim();
+    return rendered === text || (rendered.length > 80 && text.includes(rendered)) || (text.length > 80 && rendered.includes(text));
+  });
+}
+
 function agenticRunTranscriptSegments(run, options: any = {}) {
   const runId = agenticRunIdValue(run, 'pending');
   const events = agenticRunEventList(run);
@@ -4129,6 +4140,19 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       agenticAppendSegmentText(segments, runId, step, 'assistant_text', step || index, String(event.text || event.delta || ''), {
         streaming: options.active === true
       });
+      continue;
+    }
+    if (type === 'final_text') {
+      const finalText = String(event.text || event.finalText || event.final_text || event.output?.text || event.output?.message || '').trim();
+      if (finalText && !agenticFinalTextAlreadyRendered(segments, finalText)) {
+        segments.push({
+          id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `final-${index}`),
+          kind: 'assistant_text',
+          step,
+          status: 'completed',
+          text: finalText
+        });
+      }
       continue;
     }
     if (type === 'section_start') {
@@ -4193,6 +4217,20 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
         kind: 'assistant_text',
         step,
         text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
+      });
+    }
+  }
+  const finalText = String(run?.finalText || run?.final_text || run?.answer || run?.result || run?.error || '').trim();
+  if (finalText) {
+    if (!agenticFinalTextAlreadyRendered(segments, finalText)) {
+      const status = String(run?.status || '').trim().toLowerCase();
+      const lastStep = segments.reduce((max, segment) => Math.max(max, Number(segment?.step || 0) || 0), 0);
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, lastStep, status === 'failed' ? 'error' : 'assistant_text', 'final'),
+        kind: status === 'failed' ? 'error' : 'assistant_text',
+        step: lastStep,
+        status: status === 'failed' ? 'failed' : 'completed',
+        text: finalText
       });
     }
   }

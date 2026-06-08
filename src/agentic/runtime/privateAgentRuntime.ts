@@ -338,6 +338,7 @@ class PrivateAgentRuntime {
       signal: input.signal,
       toolTimeoutMs: input.toolTimeoutMs,
       maxOutputChars: input.toolOutputMaxChars,
+      agenticConfig: input.agenticConfig || this.options.agenticConfig,
       toolsets: input.toolsets || input.toolset || 'private_agent',
       onEvent: input.onEvent
     });

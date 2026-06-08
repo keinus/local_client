@@ -36,6 +36,81 @@ function parseJson(value, fallback) {
   }
 }
 
+const MERGEABLE_AGENTIC_DELTA_TYPES = new Set(['text_delta', 'step_text_delta', 'reasoning_delta']);
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value == null ? null : value));
+}
+
+function agenticDeltaMergeKey(event: any = {}) {
+  const type = String(event?.type || '');
+  if (!MERGEABLE_AGENTIC_DELTA_TYPES.has(type)) return '';
+  const step = String(event.step ?? '');
+  const section = String(event.section || event.message || event.heading || '');
+  return `${type}:${step}:${section}`;
+}
+
+function agenticDeltaChunk(event: any = {}) {
+  if (String(event?.type || '') === 'reasoning_delta') {
+    return String(event.reasoning ?? event.text ?? event.delta ?? '');
+  }
+  return String(event.text ?? event.delta ?? event.content ?? '');
+}
+
+function appendAgenticDeltaEvent(target: any = {}, event: any = {}) {
+  const chunk = agenticDeltaChunk(event);
+  if (!chunk) return target;
+  if (String(target.type || '') === 'reasoning_delta') {
+    const previous = String(target.reasoning ?? target.text ?? target.delta ?? '');
+    const next = `${previous}${chunk}`;
+    target.reasoning = next;
+    target.text = next;
+    delete target.delta;
+    return target;
+  }
+  const previous = String(target.text ?? target.delta ?? '');
+  target.text = `${previous}${chunk}`;
+  delete target.delta;
+  return target;
+}
+
+function normalizeAgenticDeltaEventCopy(event: any = {}) {
+  const copy = cloneJson(event);
+  const chunk = agenticDeltaChunk(event);
+  if (String(copy.type || '') === 'reasoning_delta') {
+    copy.reasoning = chunk;
+    copy.text = chunk;
+    delete copy.delta;
+    return copy;
+  }
+  copy.text = chunk;
+  delete copy.delta;
+  return copy;
+}
+
+function compactAgenticEventsForStorage(events, limit = 400) {
+  const rows = Array.isArray(events) ? events.filter((event) => event && typeof event === 'object') : [];
+  const merged = [];
+  const indexByKey = new Map();
+  for (const event of rows) {
+    const key = agenticDeltaMergeKey(event);
+    if (key && indexByKey.has(key)) {
+      appendAgenticDeltaEvent(merged[indexByKey.get(key)], event);
+      continue;
+    }
+    const copy = key ? normalizeAgenticDeltaEventCopy(event) : cloneJson(event);
+    if (key) {
+      indexByKey.set(key, merged.length);
+    }
+    merged.push(copy);
+  }
+  const safeLimit = Math.max(1, Math.min(5000, Number(limit || 400)));
+  if (merged.length <= safeLimit) return merged;
+  const headCount = Math.min(80, Math.max(1, Math.floor(safeLimit / 3)));
+  const tailCount = safeLimit - headCount;
+  return [...merged.slice(0, headCount), ...merged.slice(-tailCount)];
+}
+
 function initializeAgenticSessionSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS agentic_workspaces (
@@ -366,7 +441,7 @@ function recordAgenticRun(dataRoot, run: any = {}) {
       model: String(run.model || ''),
       status: String(run.status || 'completed'),
       finalText: String(run.finalText || run.final_text || '').slice(0, 120000),
-      eventsJson: asJson(Array.isArray(run.events) ? run.events.slice(0, 400) : []),
+      eventsJson: asJson(compactAgenticEventsForStorage(run.events)),
       statsJson: asJson(run.stats && typeof run.stats === 'object' ? run.stats : {}),
       startedAt: String(run.startedAt || run.started_at || run.createdAt || run.created_at || nowIso()),
       completedAt: String(run.completedAt || run.completed_at || nowIso())
@@ -533,6 +608,7 @@ module.exports = {
   appendAgenticMessage,
   appendAgenticToolEvent,
   completeAgenticSession,
+  compactAgenticEventsForStorage,
   recordAgenticRun,
   listAgenticRuns,
   listAgenticSessionMessages,
