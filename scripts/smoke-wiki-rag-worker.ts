@@ -12,6 +12,39 @@ function runWorker(workerData): Promise<any> {
 }
 
 async function main() {
+  const fileDataRoot = tempDataRoot('local-rag-wiki-rag-worker-file-default');
+  const fileStoreConfig = { wiki: { databaseMode: 'file' } };
+  initWiki(fileDataRoot, fileStoreConfig);
+  createWikiDoc(fileDataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/file-default-rag-worker.md',
+    title: 'File Default RAG Worker',
+    summary: 'The worker should default to file-backed SQLite.',
+    bodyMarkdown: '# File Default RAG Worker\n\nfile-default-marker proves default worker storage mode.',
+    tags: ['wiki', 'rag', 'file']
+  }, fileStoreConfig);
+  const fileDefaultResult = await runWorker({
+    dataRoot: fileDataRoot,
+    queryForRetrieval: 'file-default-marker',
+    safeDocTopK: 3,
+    messages: [{ role: 'user', content: 'Which SQLite mode is the worker using?' }],
+    budgets: {
+      contextMaxCharsTotal: 4000,
+      contextDocsMaxChars: 3000
+    },
+    ragConfig: {}
+  });
+  assert(
+    fileDefaultResult.docHits.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/file-default-rag-worker.md')),
+    'worker should retrieve file-backed wiki docs when wikiConfig is omitted'
+  );
+  assert(
+    fileDefaultResult.ragTrace?.timings?.sqlite_db_mode === 'file',
+    `worker should default to file sqlite mode, got ${fileDefaultResult.ragTrace?.timings?.sqlite_db_mode}`
+  );
+  assert(fileDefaultResult.ragTrace?.timings?.sqlite_db_memory === false, 'worker default sqlite memory flag should be false');
+
   const dataRoot = tempDataRoot('local-rag-wiki-rag-worker');
   const storeConfig = { wiki: { databaseMode: 'memory' } };
   initWiki(dataRoot, storeConfig);

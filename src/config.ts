@@ -51,7 +51,7 @@ function defaultConfig() {
     },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
-      databaseMode: 'memory',
+      databaseMode: 'file',
       databaseFlushOnClose: true,
       databaseRevisionKeepLatestPerDoc: 10,
       databaseEventRetentionDays: 30,
@@ -107,9 +107,18 @@ function mergeConfig(defaults, raw) {
     wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
   };
+  forceWikiDatabaseFileMode(merged);
   migrateAlwaysOnLocalEmbedding(merged);
   migrateAlwaysOnRerank(merged);
   return merged;
+}
+
+function forceWikiDatabaseFileMode(config) {
+  if (!config.wiki || typeof config.wiki !== 'object') {
+    config.wiki = {};
+  }
+  config.wiki.databaseMode = 'file';
+  return config;
 }
 
 function migrateAlwaysOnLocalEmbedding(config) {
@@ -255,8 +264,8 @@ function validateRuntimeConfig(config) {
   assertNonNegativeInteger(config.rag.agenticAnalysisMaxFollowups, 'rag.agenticAnalysisMaxFollowups');
   assertPositiveNumber(config.rag.agenticAnalysisSchemaVersion, 'rag.agenticAnalysisSchemaVersion');
   validateAgenticSettings(config.agentic);
-  if (!new Set(['file', 'memory']).has(String(config.wiki.databaseMode || 'file'))) {
-    throw new Error('invalid_config: wiki.databaseMode must be file|memory');
+  if (String(config.wiki.databaseMode || 'file') !== 'file') {
+    throw new Error('invalid_config: wiki.databaseMode must be file');
   }
   if (typeof config.wiki.databaseFlushOnClose !== 'boolean') {
     throw new Error('invalid_config: wiki.databaseFlushOnClose must be boolean');

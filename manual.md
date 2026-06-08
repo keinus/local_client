@@ -1,7 +1,7 @@
 # Local RAG Electron 사용 매뉴얼
 
 
-- 문서 기준일: `2026-05-30`
+- 문서 기준일: `2026-06-08`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
 
 ## 1. 준비와 설치
@@ -167,7 +167,7 @@ Citation audit는 다음을 요약합니다.
 
 ### History와 thread
 
-대화는 `data/llm_wiki.sqlite`의 SQLite 테이블에 thread 단위로 저장됩니다. 기본 실행 모드는 SQLite 파일을 시작 시 메모리 DB로 올리고, 종료 또는 수동 flush/maintenance 시 디스크에 반영합니다.
+대화는 `data/llm_wiki.sqlite`의 SQLite 테이블에 thread 단위로 저장됩니다. 기본 실행 모드는 디스크 기반 SQLite 파일 모드이며, WAL과 maintenance를 통해 장기 저장 데이터를 관리합니다.
 
 - 최근 thread 목록이 Workspace sidebar에 표시됩니다.
 - 마지막 active thread ID는 history store와 `localStorage`에 best-effort로 저장됩니다.
@@ -618,6 +618,26 @@ Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: tr
 
 Approval을 승인하면 `agentic:decide-approval`은 승인 결정과 replay 결과를 저장하고, UI는 `agentic:resume-run`으로 같은 session message 흐름에 tool result를 붙여 Agentic 작업을 재개합니다. Background process는 `process` 도구의 `list`, `get`, `logs`, `notifications`, `stdin`, `wait`, `kill`, `close` operation으로 관리합니다.
 
+Agentic 출력은 step별로 읽습니다.
+
+- `[step N]` header는 해당 판단/실행 단계가 시작되었음을 먼저 보여줍니다.
+- `Reasoning - step N`은 모델의 `reasoning_delta`만 모은 블록입니다. 일반 답변과 섞이지 않으며 Markdown으로 렌더링됩니다.
+- `Output - step N`은 사용자에게 보일 모델 답변 또는 다음 로그 설명입니다.
+- `Command`는 모델이 선택한 tool call입니다. 기본적으로 접혀 있으며 펼치면 tool 이름, call id, 입력을 볼 수 있습니다.
+- `Result`는 tool 실행 로그와 반환값입니다. 기본적으로 접혀 있으며 필요한 경우만 펼쳐 디버깅합니다.
+- `Recovery`는 `empty_response`, `invalid_tool`, `artifact_incomplete` 같은 복구 시도를 표시합니다. `artifact_incomplete`는 파일 산출물이 필요한데 write/patch와 read-back 검증 없이 모델이 최종 답변하려 할 때 다음 step으로 되돌리는 신호입니다.
+- `Error`는 복구 한도 초과, provider 오류, stream 중단 같은 최종 실패를 표시합니다.
+
+Agentic output 영역이 맨 아래에 붙어 있는 상태라면 새 segment가 들어올 때 자동으로 bottom sticky scroll이 유지됩니다. 사용자가 중간 로그를 직접 보고 있으면 강제로 스크롤을 끌어내리지 않습니다.
+
+승인 요청은 별도 좌측 컴포넌트가 아니라 Agentic assistant message 안의 compact approval panel로 표시됩니다. 버튼이 보이지 않는데 `approval_required`가 stream에 있다면 `tool_result.output.approvalId`로 pending approval row를 합성해야 하는 상태입니다. Admin에서 `Always allow approvals`를 켠 뒤 새로 시작한 run은 file/terminal/process approval gate를 즉시 통과하지만, 이미 만들어진 pending approval이나 과거 기록은 소급 변경하지 않습니다.
+
+디버깅할 때는 세 곳을 함께 확인합니다.
+
+- app log의 `agentic_event` stream payload
+- `data/agentic/state.sqlite`의 `runs.events_json`과 `runs.final_text`
+- renderer DOM의 `data-agentic-segment-kind="reasoning"`, `"assistant_text"`, `"command"`, `"tool_result"`, `"approval"`, `"error"`
+
 ### 5.6 Agentic provider metadata
 
 ```json
@@ -637,9 +657,9 @@ Approval을 승인하면 `agentic:decide-approval`은 승인 결정과 replay �
 }
 ```
 
-Agentic mode는 Wiki/conversation 조회뿐 아니라 workspace policy와 approval gate를 통과한 file, patch, terminal/process, memory, session search 도구를 사용합니다. streaming 요청에서는 `agentic_event` SSE가 진행 상황으로 전달됩니다.
+Agentic mode는 Wiki/conversation 조회뿐 아니라 workspace policy와 approval gate를 통과한 file, patch, terminal/process, memory, session search 도구를 사용합니다. streaming 요청에서는 `agentic_event` SSE가 진행 상황으로 전달됩니다. Renderer는 이 이벤트를 step별 transcript로 복원하므로, reasoning text를 일반 답변 text에 섞거나 run 전체 thinking 블록 하나로 합치면 안 됩니다.
 
-### 5.6 Local Wiki REST API
+### 5.7 Local Wiki REST API
 
 Wiki REST API는 loopback 전용입니다. Authorization header를 거부하고, payload 안의 token, api key, baseUrl, headers 같은 runtime 연결 값도 거부합니다.
 
@@ -673,7 +693,8 @@ Portable 실행:
 | 설정 | `data/app-config.json` |
 | Wiki DB | `data/llm_wiki.sqlite` |
 | 채팅 history | `data/llm_wiki.sqlite` |
-| Agentic history | `data/agentic-history.json` |
+| Agentic session DB | `data/agentic/state.sqlite` |
+| Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
 | Provider key | `data/secrets/provider_key.bin` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | master key | `data/secrets/local_secret_key.bin` |
@@ -761,6 +782,12 @@ npm run smoke:rag-eval-suite
 Agentic:
 
 ```bash
+npm run smoke:agentic-rendering
+npm run smoke:agentic-workspace-ui
+npm run smoke:agentic-session-db
+npm run smoke:agentic-runtime-loop
+npm run smoke:agentic-file-tools
+npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-loop
 npm run smoke:agentic-rag
 npm run smoke:agentic-tool-validation

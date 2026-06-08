@@ -1,8 +1,8 @@
 # Local RAG Electron Specification
 
-이 문서는 `local-rag-electron` `0.5.18` 코드 기준으로 작성한 제품/기능 specification이다.
+이 문서는 `local-rag-electron` `0.5.26` 코드 기준으로 작성한 제품/기능 specification이다.
 
-- 문서 기준일: `2026-05-30`
+- 문서 기준일: `2026-06-08`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -116,7 +116,8 @@ portable 실행에서는:
 | 로그 | `data/logs/app.log` |
 | 부트스트랩 오류 | `data/logs/bootstrap-error.log` |
 | 채팅 history | `data/llm_wiki.sqlite` |
-| Agentic history | `data/agentic-history.json` |
+| Agentic session DB | `data/agentic/state.sqlite` |
+| Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
 | Wiki DB | `data/llm_wiki.sqlite` |
 | Wiki assets | `data/wiki_assets/` |
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
@@ -149,7 +150,7 @@ portable 실행에서는:
 | rag | `longContextSynthesisGroupMaxTokens` | `4096` |
 | rag | `longContextSynthesisFinalMaxTokens` | `8192` |
 | wiki | `databaseFile` | `llm_wiki.sqlite` |
-| wiki | `databaseMode` | `memory` |
+| wiki | `databaseMode` | `file` |
 | wiki | `databaseFlushOnClose` | `true` |
 | wiki | `databaseRevisionKeepLatestPerDoc` | `10` |
 | wiki | `databaseEventRetentionDays` | `30` |
@@ -512,13 +513,11 @@ upstream catalog가 없거나 비면 fallback catalog를 사용한다.
 `wikiStore.ts`와 `historyStore.ts`는 `sqliteDb.ts`의 공용 `better-sqlite3` 연결을 사용한다.
 
 - DB 파일: `data/llm_wiki.sqlite`
-- 기본 모드: `databaseMode = memory`
+- 기본 모드: `databaseMode = file`
 - 파일 모드: `journal_mode = WAL`
 - `foreign_keys = ON`
-- 메모리 모드는 시작 시 WAL checkpoint 후 DB 파일 이미지를 deserialize해 열고, flush 시 `VACUUM INTO`로 임시 파일에 compact 저장한 뒤 원자 교체한다.
-- RAG worker도 `databaseMode = memory`를 기본으로 사용한다. worker는 파일 이미지를 자기 worker-local 메모리 DB로 올리고, trace timings에 `sqlite_db_mode`와 `sqlite_db_memory`를 기록한다.
-- RAG worker 실행 전 메인 메모리 DB가 dirty면 먼저 flush하고 기존 reusable worker를 종료해 worker가 최신 메모리 이미지를 다시 로드하도록 한다.
-- Wiki import worker처럼 DB를 쓰는 worker는 파일 모드로 실행하고, 완료 후 메인 메모리 연결을 다시 열도록 닫는다.
+- RAG worker도 `databaseMode = file`을 기본으로 사용한다. worker trace timings는 `sqlite_db_mode`와 `sqlite_db_memory`를 기록한다.
+- Wiki import worker처럼 DB를 쓰는 worker는 파일 모드로 실행한다.
 - maintenance는 문서별 최신 revision 보존, 오래된 event 보존 기간, history thread/message 상한을 적용하고 FTS optimize/VACUUM을 수행한다.
 
 주요 table:
@@ -1041,6 +1040,8 @@ Workspace portable files:
 
 Approval record는 `runId`, `sessionId`, `toolCallId`, `toolName`, `arguments`, `cwd`, `workspaceId`, `createdAt`, `decision`, `replayResult`를 보존한다. 승인 결정은 `agentic:decide-approval`, 승인된 tool result 기반 재개는 `agentic:resume-run` IPC가 담당한다.
 
+Admin의 `Always allow approvals` 설정이 켜진 새 run은 file/patch/terminal/process approval gate를 즉시 통과한다. 이 설정은 tool registry 생성 시 `agenticConfig.approvals.alwaysAllow`로 전달되어야 하며, 이미 만들어진 pending approval과 history event를 소급 변경하지 않는다.
+
 Agentic mode는 request metadata에 `metadata.agentic.enabled: true`가 있을 때만 Provider-level에서 동작한다. Workspace 일반 대화는 기본적으로 agentic을 켜지 않는다.
 
 ### 14.1 Loop
@@ -1068,12 +1069,12 @@ Segment 종류는 다음을 사용한다.
 
 - `step_header`: `step_start`를 표시한다. 사용자가 현재 step의 시작을 먼저 볼 수 있어야 한다.
 - `reasoning`: `reasoning_delta`와 event의 `reasoning`/`reasoning_content`만 포함한다. 일반 답변 text와 섞지 않는다.
-- `assistant_text`: `text_delta`, `step_text_delta`, `section_delta`, 최종 fallback text를 포함한다.
-- `command`: `tool_start`의 tool call 이름과 입력을 표시한다.
-- `tool_result`: `tool_result`의 실행 로그/결과를 표시한다.
+- `assistant_text`: `text_delta`, `step_text_delta`, `section_delta`, `final_text`, run-level `finalText` fallback을 포함한다.
+- `command`: `tool_start`의 tool call 이름과 입력을 표시한다. 기본 상태는 folded이다.
+- `tool_result`: `tool_result`의 실행 로그/결과를 표시한다. 기본 상태는 folded이다.
 - `approval`: `tool_result.output.approval_required === true`인 경우 표시한다.
 - `recovery`: `recovery`, `recovery_limit`을 표시한다.
-- `error`: runtime/stream error를 표시한다.
+- `error`: runtime/stream error와 failed run의 `finalText`/`run.error`를 표시한다.
 
 Reasoning 렌더링 규칙:
 
@@ -1082,6 +1083,15 @@ Reasoning 렌더링 규칙:
 - provider는 `agentic_event.reasoning`과 `agentic_event.text`의 leading/trailing whitespace를 SSE wire에서 trim/collapse하지 않는다. 로그 요약만 compact할 수 있다.
 - renderer는 reasoning chunk 경계에서 readable boundary를 보존한다. 코드 span/backtick, 한글-영문/숫자 경계는 필요한 공백을 보강하되, 한글-한글 stream 조각은 임의로 띄우지 않는다.
 - 각 `reasoning` segment는 `message-think-details` UI 안에서 `ChatMarkdownViewer.renderMarkdown()`으로 Markdown 렌더링한다. run 전체 thinking block 하나로 합치지 않는다.
+- `reasoning_delta`는 `agentic-live-output` 본문에 섞이면 안 된다. 화면에 보이는 일반 답변은 `assistant_text` segment만 담당한다.
+- step 2 이후의 reasoning도 독립 segment로 유지되어야 하며, 새 step 시작이나 recovery event 때문에 직전 step reasoning segment를 삭제하거나 rollback하지 않는다.
+
+Assistant/final text 렌더링 규칙:
+
+- event transcript가 있는 run도 `final_text` event, `run.finalText`, `run.error`를 반드시 검토한다.
+- accumulated `text_delta`/`step_text_delta`와 동일한 `final_text`는 중복 assistant segment로 렌더링하지 않는다.
+- streaming 중 text delta가 없고 run이 `completed`이면 `run.finalText`를 `assistant_text`로 표시한다.
+- run이 `failed`이면 `run.finalText` 또는 `run.error`를 `error` segment로 표시하되, 이미 받은 reasoning/command/result segment는 유지한다.
 
 Approval 렌더링 규칙:
 
@@ -1101,6 +1111,20 @@ Artifact recovery:
 - `artifact_incomplete`는 일반 실패 로그가 아니라 recovery reason이다.
 - 사용자가 파일 artifact 생성을 요구했는데 모델이 파일 write/patch와 read verification 없이 최종 답변하려 하면 runtime은 `recovery` event `{ reason: 'artifact_incomplete' }`를 emit하고 다음 step으로 넘어간다.
 - approval-gated write가 `approval_required`를 반환한 경우 모델은 파일이 생성되었다고 주장하지 말고 승인 필요 상태를 답해야 한다. 이 경우 run status는 `waiting_approval`이어야 하며, approval 버튼이 message 안에 표시되어야 한다.
+
+Event 저장 보존:
+
+- `sessionDb.compactAgenticEventsForStorage()`는 저장 cap을 적용하기 전에 merge 가능한 streaming delta를 type/step/section 단위로 coalesce한다.
+- coalesce 대상은 `reasoning_delta`, `text_delta`, `step_text_delta`이고, `tool_start`, `tool_result`, `approval`, `recovery`, `error`, `step_start`, `step_finish` 같은 구조 event의 순서와 payload는 유지한다.
+- event cap은 긴 실행의 head/tail을 보존해야 하며, 단일 긴 reasoning/text segment가 cap 때문에 중간에서 사라지면 안 된다.
+- 디버그 기준 source of truth는 app log의 stream payload, `state.sqlite`의 `runs.events_json`/`runs.final_text`, renderer의 transcript segment DOM이다.
+
+Rendering smoke 요구사항:
+
+- synthetic event 순서 `step_start -> reasoning_delta -> step_text_delta -> tool_start -> tool_result -> step_finish -> step_start -> reasoning_delta`에서 step 1 reasoning, step 1 assistant text, command, result, step 2 reasoning이 각각 별도 segment여야 한다.
+- command/result segment는 기본 collapsed 상태여야 한다.
+- Markdown reasoning에는 heading/list/code span이 실제 Markdown DOM으로 렌더링되어야 한다.
+- debug stream parity에서는 두 개 이상의 reasoning chunk가 하나의 step reasoning segment로 합쳐지고, 두 개 이상의 text chunk가 하나의 assistant segment로 합쳐져야 한다.
 
 ### 14.2 Tool call strategy
 
@@ -1421,6 +1445,12 @@ npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
 npm run smoke:wiki-rest-api
+npm run smoke:agentic-rendering
+npm run smoke:agentic-workspace-ui
+npm run smoke:agentic-session-db
+npm run smoke:agentic-runtime-loop
+npm run smoke:agentic-file-tools
+npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
 npm run smoke:knowledge-analysis

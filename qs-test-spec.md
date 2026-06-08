@@ -1,7 +1,7 @@
-# QS Test Spec v0.7 - Local RAG Electron
+# QS Test Spec v0.8 - Local RAG Electron
 
-- 기준일: 2026-04-01
-- 기준 구현: `local-rag-electron 0.2.2`
+- 기준일: 2026-06-08
+- 기준 구현: `local-rag-electron 0.5.26`
 - 기준 문서: `prd.md`
 - 목적: 현재 코드와 실제 실행 결과를 기준으로 회귀 범위를 다시 고정한다.
 
@@ -15,10 +15,34 @@
   - 문서/코드 인덱싱, KB reset, 하이브리드 검색, HTML URL 인입
 - Electron 실동작 검증
   - 화면 진입, 채팅, 설정 저장, 스레드/지식 목록 반영
+- Agentic 실동작 검증
+  - step별 reasoning/assistant/command/result transcript, approval resume, session DB event 보존
 - 외부 통합 검증
   - Open WebUI 연동, 실제 upstream 모델 목록/채팅
 
-## 2. 2026-04-01 실행 기준선
+## 2. 2026-06-08 Agentic 기준선
+
+v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 transcript로 복원되는지 확인하는 것이다.
+
+실행 완료 기준:
+
+- `npm run smoke:agentic-rendering`
+- `npm run smoke:agentic-workspace-ui`
+- `npm run smoke:agentic-session-db`
+- `npm run smoke:agentic-runtime-loop`
+- `npm run smoke:agentic-file-tools`
+- `npm run smoke:agentic-recovery-repeat`
+
+검증 메모:
+
+- `reasoning_delta`는 step별 Markdown reasoning segment로만 렌더링되고 일반 answer output에 섞이면 안 된다.
+- `tool_start`와 `tool_result`는 각각 folded command/result segment로 렌더링한다.
+- approval은 좌측 별도 panel이 아니라 assistant message 안의 compact segment로 표시한다.
+- failed run이어도 이미 받은 reasoning/command/result는 유지하고 `run.finalText` 또는 `run.error`를 error segment로 표시한다.
+- session DB는 streaming delta를 coalesce한 뒤 cap을 적용해 긴 reasoning/text의 앞부분과 마지막 chunk를 보존한다.
+- Admin `Always allow approvals`를 켠 새 run은 file/terminal/process tool approval을 요구하지 않는다.
+
+## 3. 2026-04-01 실행 기준선
 
 실행 완료:
 
@@ -50,9 +74,9 @@
 - Electron 실기동 로그에서는 `better-sqlite3 ABI mismatch under Electron` 경고가 확인됐다.
 - 따라서 Node smoke 통과만으로 Electron 네이티브 경로 검증이 끝났다고 보면 안 된다.
 
-## 3. 자동화 커버리지 매핑
+## 4. 자동화 커버리지 매핑
 
-### 3.1 Provider/API
+### 4.1 Provider/API
 
 - `smoke:provider:validate`
   - 요청 body validation
@@ -70,7 +94,7 @@
   - invalid stop/max_tokens/temperature/top_p
   - header KB not found
 
-### 3.2 Document KB
+### 4.2 Document KB
 
 - `smoke:lancedb`
   - LanceDB dense 저장/검색
@@ -90,7 +114,7 @@
   - HTML URL title/body 추출
   - script 제거
 
-### 3.3 Code KB
+### 4.3 Code KB
 
 - `smoke:indexer`
   - 신규/변경/삭제/무변경/full reindex
@@ -103,7 +127,7 @@
   - indexed repo listing/remove
   - manual entry 보존
 
-### 3.4 Shell/Runtime
+### 4.4 Shell/Runtime
 
 - `smoke:paths`
   - data root 계산
@@ -130,7 +154,40 @@
 - `smoke:context`
   - context hit relevance filtering과 deterministic output
 
-## 4. 기능 시험 항목
+### 4.5 Agentic
+
+- `smoke:agentic-rendering`
+  - `agenticRunTranscriptSegments()` 기반 segment builder
+  - step별 reasoning Markdown 렌더링
+  - command/result folded 기본 상태
+  - debug stream parity와 final text 중복 방지
+  - failed run final error segment 보존
+
+- `smoke:agentic-workspace-ui`
+  - Agentic 화면 진입과 workspace 선택 흐름
+  - output bottom sticky 유지
+  - approval panel 위치와 실행 버튼 상태
+
+- `smoke:agentic-session-db`
+  - `runs.events_json` 저장
+  - streaming delta coalesce 후 retention cap 적용
+  - 긴 reasoning/text head/tail 보존
+
+- `smoke:agentic-runtime-loop`
+  - tool loop 진행
+  - recovery 반복 한도
+  - `Always allow approvals` 설정 전달
+
+- `smoke:agentic-file-tools`
+  - read/write/patch tool preflight
+  - write 후 read-back 검증
+  - stale file guard
+
+- `smoke:agentic-recovery-repeat`
+  - `empty_response`, `invalid_tool`, `artifact_incomplete` 반복 복구
+  - 같은 오류 반복 시 중단 메시지 표면화
+
+## 5. 기능 시험 항목
 
 아래 TC는 자동화 여부와 무관하게 계속 유지해야 하는 시험 범위다.
 
@@ -229,6 +286,58 @@
 - 자동화 기준:
   - `smoke:provider`
   - `smoke:provider:validate`
+
+### QS-AGENTIC-001 step별 reasoning transcript
+
+- 목적: Agentic reasoning이 step별로 분리되어 Markdown으로 보이는지 확인한다.
+- 절차:
+  1. `step_start -> reasoning_delta -> step_text_delta -> tool_start -> tool_result -> step_start -> reasoning_delta` synthetic event를 렌더링한다.
+  2. DOM에서 `data-agentic-segment-kind="reasoning"` 개수와 step 값을 확인한다.
+  3. reasoning 안의 heading/list/code span Markdown DOM을 확인한다.
+- 기대결과:
+  - step 1 reasoning과 step 2 reasoning이 각각 별도 block이다.
+  - reasoning text가 `agentic-live-output` 일반 답변 본문에 섞이지 않는다.
+- 자동화 기준:
+  - `smoke:agentic-rendering`
+
+### QS-AGENTIC-002 command/result folded 렌더링
+
+- 목적: 모델 명령과 tool 결과가 답변/추론과 분리되어 접힌 상태로 표시되는지 확인한다.
+- 절차:
+  1. `tool_start`, `tool_result` event를 포함한 run을 렌더링한다.
+  2. command/result segment의 `details` open 상태를 확인한다.
+- 기대결과:
+  - command/result는 기본 collapsed이다.
+  - 펼치면 tool 이름, call id, input/output을 확인할 수 있다.
+- 자동화 기준:
+  - `smoke:agentic-rendering`
+
+### QS-AGENTIC-003 approval과 Always allow
+
+- 목적: 승인 대기와 Always allow 설정이 UI/런타임 양쪽에서 일치하는지 확인한다.
+- 절차:
+  1. approval이 필요한 write 또는 terminal tool을 실행한다.
+  2. approval panel이 assistant message 안에 표시되는지 확인한다.
+  3. Admin `Always allow approvals`를 켠 새 run에서 같은 tool을 실행한다.
+- 기대결과:
+  - 기본 정책에서는 compact approval panel과 승인/거절 버튼이 보인다.
+  - 승인 대기 중에는 run이 종료된 것처럼 보이지 않는다.
+  - Always allow가 켜진 새 run에서는 approval 없이 tool이 실행된다.
+- 자동화 기준:
+  - `smoke:agentic-workspace-ui`
+  - `smoke:agentic-runtime-loop`
+
+### QS-AGENTIC-004 session DB event 보존
+
+- 목적: 긴 stream에서도 reasoning/text chunk가 저장 cap 때문에 유실되지 않는지 확인한다.
+- 절차:
+  1. 650개 이상의 streaming chunk를 가진 run event를 저장한다.
+  2. `runs.events_json`에서 첫 chunk와 마지막 chunk가 모두 복원되는지 확인한다.
+- 기대결과:
+  - merge 가능한 delta가 coalesce된 뒤 cap이 적용된다.
+  - 완료/실패 final text가 transcript와 함께 보존된다.
+- 자동화 기준:
+  - `smoke:agentic-session-db`
 
 ### QS-PROV-005 KB 선택 우선순위
 

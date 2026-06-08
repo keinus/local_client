@@ -99,6 +99,7 @@ function toolGuidance(toolNames) {
       '이 프로젝트는 Windows를 대상으로 합니다. terminal 또는 code_execution helper로 console command를 요청할 때 direct console command는 Windows PowerShell syntax로 작성하세요.',
       'direct terminal command에는 export, rm -rf, grep pipeline, POSIX heredoc 같은 bash/sh 전용 syntax를 사용하지 마세요.',
       "Use PowerShell conventions such as $env:NAME='value', Get-Content, Select-String, Copy-Item, Move-Item, Remove-Item, and Start-Process.",
+      'npm scripts are separate from direct terminal commands; keep package.json scripts shell-neutral where possible.',
       'npm script는 direct terminal command와 별개입니다. package.json script는 가능하면 shell-neutral하게 유지하고, PowerShell 전용 script가 꼭 필요하면 powershell.exe -NoProfile -ExecutionPolicy Bypass를 명시하세요.'
     ].join('\n'));
   }
@@ -121,6 +122,7 @@ function privateAgentLoopGuidance(toolNames) {
     '도구가 approval_required를 반환하면 진행을 주장하지 말고 승인이 필요함을 표시한 뒤, 사용자가 승인하면 approved execution result부터 이어가세요.',
     '',
     '## Execution Discipline',
+    'ALWAYS use tools for file contents, file size, line counts, directory listings, git state, process state, command results, code execution, and verification evidence.',
     '파일 내용, 파일 크기, line count, directory listing, git state, process state, command result, code execution, verification에는 항상 도구를 사용하세요.',
     'search_files, read_file, terminal, execute_code 또는 다른 사용 가능한 도구로 근거를 확보할 수 있으면 기억에만 의존해 답하지 마세요.',
     '사용자가 파일 작성 또는 수정을 요청하면 write_file 또는 patch를 호출하세요. write가 성공하면 finalize 전에 파일이 존재하고 기대 내용을 포함하는지 검증하세요.',

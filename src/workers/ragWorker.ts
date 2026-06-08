@@ -331,7 +331,7 @@ async function buildRagResult(inputPayload) {
     finalContextChunkCount: Math.max(1, Math.min(100, Math.floor(safeDocTopK || 20)))
   };
   const wikiConfig = {
-    databaseMode: 'memory',
+    databaseMode: 'file',
     ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {})
   };
   const upstreamConfig = payload.upstreamConfig && typeof payload.upstreamConfig === 'object' ? payload.upstreamConfig : {};

@@ -46,7 +46,7 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
       '',
       compacted.summary,
       '',
-      input.workspaceRoot ? `workspace_root: ${input.workspaceRoot}` : '',
+      input.workspaceRoot ? `Workspace root: ${input.workspaceRoot}` : '',
       input.policySummary ? `policy_summary: ${JSON.stringify(input.policySummary)}` : ''
     ].filter(Boolean).join('\n')
   });

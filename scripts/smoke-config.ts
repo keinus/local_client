@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { defaultConfig, loadRuntimeConfig, validateRuntimeConfig } = require('../src/config');
+const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig, validateRuntimeConfig } = require('../src/config');
 const { mergeHotReloadableConfig } = require('../src/runtimeState');
 const { MAX_CONTEXT_BUDGET_CHARS, defaultRagSettings, normalizeRagSettings } = require('../src/ragOptions');
 const { isWikiRerankEnabled, normalizeWikiRerankConfig } = require('../src/wikiReranker');
@@ -26,7 +26,7 @@ function baseConfig() {
     upstream: { baseUrl: '', profileId: 'default', modelOverrides: {} },
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
-      databaseMode: 'memory',
+      databaseMode: 'file',
       databaseFlushOnClose: true,
       databaseRevisionKeepLatestPerDoc: 10,
       databaseEventRetentionDays: 30,
@@ -86,6 +86,7 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionMaxDocs'), 'context compaction max docs option should not exist');
   assert(defaults.wiki.semanticSearchEnabled === true, 'semantic vector search should be enabled by default');
+  assert(defaults.wiki.databaseMode === 'file', 'wiki sqlite database should default to file mode');
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
   assert(defaults.wiki.embeddingModel === 'BAAI/bge-m3', 'default embedding model should be BAAI/bge-m3');
   assert(defaults.wiki.embeddingDimensions === 1024, 'default embedding dimensions should be 1024 for BGE-M3');
@@ -99,6 +100,7 @@ function main() {
   assert(normalizeWikiRerankConfig({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }).provider === 'local_transformers', 'stale disabled rerank provider should normalize to local_transformers');
   const migratedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-migrate-'));
   const persisted = defaultConfig();
+  persisted.wiki.databaseMode = 'memory';
   persisted.wiki.embeddingProvider = 'disabled';
   persisted.wiki.semanticSearchEnabled = false;
   persisted.wiki.embeddingModel = '';
@@ -110,6 +112,7 @@ function main() {
   persisted.rag.contextCompactionMaxDocs = 12;
   fs.writeFileSync(path.join(migratedRoot, 'app-config.json'), JSON.stringify(persisted, null, 2), 'utf8');
   const migrated = loadRuntimeConfig(migratedRoot);
+  assert(migrated.wiki.databaseMode === 'file', 'persisted memory sqlite mode should migrate to file mode');
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
   assert(migrated.wiki.embeddingModel === 'BAAI/bge-m3', 'persisted disabled embedding model should migrate to BAAI/BGE-M3');
@@ -127,6 +130,20 @@ function main() {
   fs.writeFileSync(path.join(legacyRuntimeRoot, 'app-config.json'), JSON.stringify(legacyRuntimeModel, null, 2), 'utf8');
   const migratedRuntimeModel = loadRuntimeConfig(legacyRuntimeRoot);
   assert(migratedRuntimeModel.wiki.embeddingModel === 'BAAI/bge-m3', 'legacy runtime model id should migrate to product BAAI/BGE-M3 id');
+  const legacyMemoryDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-memory-db-migrate-'));
+  const legacyMemoryDbConfig = defaultConfig();
+  legacyMemoryDbConfig.wiki.databaseMode = 'memory';
+  fs.writeFileSync(path.join(legacyMemoryDbRoot, 'app-config.json'), JSON.stringify(legacyMemoryDbConfig, null, 2), 'utf8');
+  const migratedMemoryDbConfig = loadRuntimeConfig(legacyMemoryDbRoot);
+  assert(migratedMemoryDbConfig.wiki.databaseMode === 'file', 'legacy memory database mode should load as file mode');
+  const savedMemoryDbConfig = saveRuntimeConfig(legacyMemoryDbRoot, {
+    ...migratedMemoryDbConfig,
+    wiki: {
+      ...migratedMemoryDbConfig.wiki,
+      databaseMode: 'memory'
+    }
+  });
+  assert(savedMemoryDbConfig.wiki.databaseMode === 'file', 'saved memory database mode should persist as file mode');
   const legacyApiPathsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-api-paths-migrate-'));
   const legacyApiPathsConfig = defaultConfig();
   delete legacyApiPathsConfig.apiPaths;
@@ -181,6 +198,7 @@ function main() {
   expectInvalid((c) => { c.apiPaths.providerWikiDocsPath = '/v1/wiki/docs?mode=upsert'; }, 'apiPaths.providerWikiDocsPath');
   expectInvalid((c) => { c.apiPaths.providerWikiDocsPath = c.apiPaths.providerChatCompletionsPath; }, 'apiPaths provider route paths must be unique');
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
+  expectInvalid((c) => { c.wiki.databaseMode = 'memory'; }, 'wiki.databaseMode');
   expectInvalid((c) => { c.wiki.databaseMode = 'disk'; }, 'wiki.databaseMode');
   expectInvalid((c) => { c.wiki.databaseFlushOnClose = 'yes'; }, 'wiki.databaseFlushOnClose');
   expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');

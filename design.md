@@ -36,3 +36,15 @@ For React code, prefer modern patterns including useEffectEvent, startTransition
 React 코드에서는 팀이 사용하는 경우 useEffectEvent, startTransition, useDeferredValue 등 모던 패턴 선호. useMemo/useCallback은 이미 사용 중이 아니면 기본 추가 금지, 리포의 React Compiler 가이드 준수
 Exception: If working within an existing website or design system, preserve the established patterns, structure, and visual language.
 예외: 기존 웹사이트나 디자인 시스템 내에서 작업하는 경우, 확립된 패턴, 구조, 비주얼 언어를 유지할 것
+
+## Local RAG Agentic Transcript
+
+Agentic 화면은 작업 로그를 카드 묶음으로 과하게 장식하지 않는다. 하나의 assistant message 안에서 step header, reasoning, output, command, result, approval, recovery, error segment가 위에서 아래로 자연스럽게 이어져야 한다.
+
+- Reasoning은 step별 `message-think-details` 블록으로 분리하고 Markdown 렌더링을 적용한다. run 전체 thinking 하나로 합치지 않는다.
+- 일반 답변 text와 reasoning text는 시각적으로도 DOM 구조로도 분리한다.
+- Command와 result는 기본 folded 상태로 둔다. 사용자가 디버깅할 때만 펼쳐 tool input/output을 읽게 한다.
+- Approval은 별도 좌측 패널이 아니라 assistant message 안의 compact panel이다. 버튼은 해당 approval 문맥 바로 아래에 배치한다.
+- Recovery와 error는 같은 transcript 흐름 안에서 짧고 직접적인 상태 segment로 표시한다.
+- 새 segment가 들어올 때 사용자가 bottom에 머물러 있으면 output은 bottom sticky scroll을 유지한다. 사용자가 중간 기록을 읽는 중이면 강제 스크롤하지 않는다.
+- 여러 실행 기록이 쌓여도 thread id 같은 내부 식별자를 전면에 노출하지 않는다. 필요한 경우 call id와 tool 이름은 folded detail 안에서만 표시한다.

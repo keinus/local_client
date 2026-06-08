@@ -2,8 +2,8 @@
 
 
 - 패키지: `local-rag-electron`
-- 현재 버전: `0.5.18`
-- 문서 기준일: `2026-05-30`
+- 현재 버전: `0.5.26`
+- 문서 기준일: `2026-06-08`
 - 주요 기술: Electron, TypeScript, SQLite FTS5, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md)
 
@@ -35,7 +35,7 @@
 - Bundled BGE-M3 CPU embeddings와 LanceDB 기반 vector index
 - Transformers.js 기반 local CPU rerank
 - context budget, adaptive context window, LLM-only context compaction, long-context synthesis
-- Provider-level Agentic tool loop with workspace-scoped file, terminal, process, memory, and session tools
+- Provider-level Agentic tool loop with step-scoped reasoning, folded command/result transcript, approval resume, file/terminal/process/memory/session tools
 - Knowledge analysis job으로 중복, 요약, entity/topic 분석 및 Wiki writeback
 - Admin 연결/RAG/History/고급 설정, runtime status, vector status
 - smoke script 중심 검증 체계
@@ -162,7 +162,7 @@ Context compaction은 기본적으로 켜져 있으며 `contextCompactionEnabled
 │  ├─ config.ts                    # runtime config 기본값, merge, validation
 │  ├─ apiPaths.ts                  # Provider/upstream endpoint path 기본값과 검증
 │  ├─ secretStore.ts               # provider key와 upstream token 암호화 저장
-│  ├─ sqliteDb.ts                  # 공용 SQLite 연결, memory DB flush/maintenance
+│  ├─ sqliteDb.ts                  # 공용 SQLite 연결, WAL/maintenance
 │  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
 │  ├─ wikiStore.ts                 # SQLite Wiki, FTS, import/export, materialize
 │  ├─ wikiVectorStore.ts           # embedding 호출과 LanceDB vector index
@@ -228,9 +228,23 @@ Workspace 폴더에는 portable identity와 policy만 둡니다.
 
 승인이 필요한 write/patch/terminal 작업은 approval record에 `runId`, `sessionId`, `toolCallId`, `toolName`, `arguments`, `cwd`, `workspaceId`, `replayResult`를 남깁니다. Renderer는 `agentic:decide-approval`로 승인 여부만 기록하고, 승인된 작업은 `agentic:resume-run`으로 저장된 session message와 tool result를 이어 붙여 재개합니다.
 
-Hermes parity smoke는 다음 명령으로 개별 검증할 수 있습니다.
+Agentic 출력은 provider의 `agentic_event`를 renderer에서 step별 transcript segment로 재구성해 표시합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다. `recovery`, `error`, `approval`도 같은 assistant message 안의 compact segment로 표시합니다.
+
+실행 상태는 단순히 `state.agenticRunning` 하나로 판단하지 않습니다. renderer는 active run status, stream request id, pending approval, provider stream `[DONE]`, `startAgenticRun`/`resumeAgenticRun` 반환 status를 함께 보아 `running`, `waiting_approval`, `completed`, `failed`, `canceled`를 구분합니다. 승인 대기 중에는 새 실행 버튼이 다시 활성화되어 종료처럼 보이면 안 됩니다.
+
+Admin의 `Always allow approvals`가 켜진 새 run에서는 file/terminal/process approval gate가 즉시 통과됩니다. 이미 생성된 pending approval이나 과거 실행 기록을 소급 변경하지는 않습니다.
+
+세션 DB는 streaming `reasoning_delta`, `text_delta`, `step_text_delta`를 type/step/section 단위로 먼저 합친 뒤 저장 cap을 적용합니다. 따라서 긴 실행에서도 reasoning 앞부분이나 최종 답변이 이벤트 cap 때문에 사라지면 안 됩니다. 완료/실패 run은 event transcript가 있어도 `final_text`, `run.finalText`, `run.error`를 별도 segment로 보존하되, 이미 streaming text와 동일한 최종 답변은 중복 렌더링하지 않습니다.
+
+Agentic smoke는 다음 명령으로 개별 검증할 수 있습니다.
 
 ```bash
+npm run smoke:agentic-rendering
+npm run smoke:agentic-workspace-ui
+npm run smoke:agentic-session-db
+npm run smoke:agentic-runtime-loop
+npm run smoke:agentic-file-tools
+npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-hermes-parity
 npm run smoke:agentic-approval-resume
 npm run smoke:agentic-tool-executor-preflight
@@ -328,6 +342,8 @@ Provider-level agentic mode는 요청 metadata에 아래 값이 있을 때만 �
 
 Workspace 일반 대화는 기본적으로 agentic mode를 켜지 않습니다. Agentic tool registry는 Wiki/RAG 조회 도구와 함께 approval-gated file write, patch, terminal/process, memory, session search, skills, delegation 도구를 제공합니다.
 
+Streaming agentic 호출은 일반 answer delta와 별개로 `agentic_event` SSE를 보냅니다. UI는 이 이벤트를 `step_header`, `reasoning`, `assistant_text`, `command`, `tool_result`, `approval`, `recovery`, `error` segment로 복원합니다. Debug 시에는 app log의 stream payload, `data/agentic/state.sqlite`의 `runs.events_json`/`final_text`, renderer DOM의 `data-agentic-segment-kind`를 함께 확인합니다.
+
 - `rag_retrieve`
 - `wiki_search`
 - `wiki_search_docs`
@@ -357,7 +373,8 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | local master key | `data/secrets/local_secret_key.bin` |
 | 채팅 history | `data/llm_wiki.sqlite` |
-| Agentic history | `data/agentic-history.json` |
+| Agentic session DB | `data/agentic/state.sqlite` |
+| Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
 | 로그 | `data/logs/app.log` |
 | 부트스트랩 오류 로그 | `data/logs/bootstrap-error.log` |
 | Wiki DB | `data/llm_wiki.sqlite` |
@@ -440,6 +457,12 @@ npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
 npm run smoke:wiki-rest-api
+npm run smoke:agentic-rendering
+npm run smoke:agentic-workspace-ui
+npm run smoke:agentic-session-db
+npm run smoke:agentic-runtime-loop
+npm run smoke:agentic-file-tools
+npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
 npm run smoke:knowledge-analysis
