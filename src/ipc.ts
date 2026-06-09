@@ -67,6 +67,7 @@ const {
   reorderWikiDocs,
   deleteWikiDoc,
   listWikiFolders,
+  listWikiTreeChildren,
   createWikiFolder,
   renameWikiFolder,
   deleteWikiFolder,
@@ -91,6 +92,7 @@ const {
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
 const MAX_RAG_DOC_TOP_K = 100;
 const HTML_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
+const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
 
 function isAllowedHtmlPreviewUrl(rawUrl) {
   let parsed;
@@ -171,6 +173,17 @@ function createHtmlPreviewWindow(ownerWindow, html, title = 'HTML Preview') {
 
 function asObject(input): any {
   return input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+}
+
+function asBoolean(input, key, defaultValue = false) {
+  const obj = asObject(input);
+  const raw = obj[key];
+  if (raw == null || raw === '') return defaultValue;
+  if (typeof raw === 'boolean') return raw;
+  const value = String(raw).trim().toLowerCase();
+  if (['1', 'true', 'yes', 'on'].includes(value)) return true;
+  if (['0', 'false', 'no', 'off'].includes(value)) return false;
+  return defaultValue;
 }
 
 function hasPayloadKey(input, key) {
@@ -2195,7 +2208,8 @@ function registerIpc({
       type: asString(p, 'type', '', 64).trim(),
       status: asString(p, 'status', '', 64).trim(),
       query: asString(p, 'query', '', 512).trim(),
-      limit: asPositiveInt(p, 'limit', 500, 1000)
+      limit: asPositiveInt(p, 'limit', 500, WIKI_LIST_DOCS_LIMIT_MAX),
+      includeBody: asBoolean(p, 'includeBody', true)
     }, getAppliedConfig());
   });
 
@@ -2204,6 +2218,19 @@ function registerIpc({
     ensureWikiInitialized();
     return listWikiFolders(dataRoot, {
       layer: asString(p, 'layer', '', 64).trim()
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:list-tree-children', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return listWikiTreeChildren(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      parentPath: asString(p, 'parentPath', '', 1024).trim() || asString(p, 'path', '', 1024).trim(),
+      status: asString(p, 'status', 'active', 64).trim() || 'active',
+      pageLimit: asPositiveInt(p, 'pageLimit', 300, WIKI_LIST_DOCS_LIMIT_MAX),
+      pageOffset: asNonNegativeInt(p, hasPayloadKey(p, 'pageOffset') ? 'pageOffset' : 'page_offset', 0, WIKI_LIST_DOCS_LIMIT_MAX),
+      includeBody: asBoolean(p, 'includeBody', false)
     }, getAppliedConfig());
   });
 

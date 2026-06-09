@@ -17,6 +17,9 @@ const WIKI_TAB_DEFS = Object.freeze([
 ]);
 const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
 const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'source_summary', 'uncategorized']);
+const WIKI_TREE_LARGE_LIST_THRESHOLD = 1000;
+const WIKI_TREE_NODE_PAGE_RENDER_LIMIT = 300;
+const WIKI_LIST_FILTER_LIMIT = 100000;
 
 const ADMIN_SECTIONS = Object.freeze([
   { key: 'skills', label: 'Skills', detail: 'Built-in and user skills' },
@@ -160,6 +163,12 @@ const state = {
   knowledgeTab: 'wiki',
   wikiDocs: [],
   wikiFolders: [],
+  wikiTreeChildrenByPath: {},
+  wikiTreeLoadingPaths: {},
+  wikiTreeErrorByPath: {},
+  wikiFilterDocsByKey: {},
+  wikiFilterLoadingByKey: {},
+  wikiFilterErrorByKey: {},
   wikiStats: null,
   wikiSelectedPath: '',
   wikiDocSearch: '',
@@ -5778,8 +5787,7 @@ function wikiSortablePagesForCategory(categoryValue) {
 }
 
 function filteredWikiRawDocs() {
-  return wikiDocs()
-    .filter((row) => row.layer === 'raw')
+  return wikiRowsForLayer('raw')
     .filter((row) => wikiSearchMatches(row, state.wikiRawSearch))
     .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
 }
@@ -5791,9 +5799,8 @@ function filteredWikiPages() {
   const sortMode = String(state.wikiSortMode || 'sidebar').trim();
   const searchScope = String(state.wikiSearchScope || 'all').trim();
   const query = String(state.wikiDocSearch || '').trim().toLowerCase();
-  const rows = wikiDocs()
+  const rows = wikiRowsForLayer('wiki')
     .filter((row) => !isAdminWikiSystemPath(row.path))
-    .filter((row) => row.layer === 'wiki')
     .filter((row) => {
       if (!query) return true;
       if (searchScope === 'title') return String(row.title || '').toLowerCase().includes(query);
@@ -5870,6 +5877,307 @@ function wikiFolders(layer = '') {
   return layerValue ? rows.filter((row) => String(row.layer || '') === layerValue) : rows;
 }
 
+function wikiTreeLayer(layer = 'wiki') {
+  return String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
+}
+
+function wikiTreeRootPath(layer = 'wiki') {
+  return wikiTreeLayer(layer);
+}
+
+function normalizeWikiTreeParentPath(layer = 'wiki', parentPath = '') {
+  const layerValue = wikiTreeLayer(layer);
+  const clean = String(parentPath || layerValue).trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!clean || clean === layerValue) return layerValue;
+  if (clean.startsWith('raw/') || clean.startsWith('wiki/')) return clean;
+  return `${layerValue}/${clean}`;
+}
+
+function wikiTreeCacheKey(layer = 'wiki', parentPath = '') {
+  const layerValue = wikiTreeLayer(layer);
+  return `${layerValue}:${normalizeWikiTreeParentPath(layerValue, parentPath)}`;
+}
+
+function wikiTreeChildrenForPath(layer = 'wiki', parentPath = '') {
+  const key = wikiTreeCacheKey(layer, parentPath);
+  return state.wikiTreeChildrenByPath?.[key] || null;
+}
+
+function isWikiTreePathLoading(layer = 'wiki', parentPath = '') {
+  const key = wikiTreeCacheKey(layer, parentPath);
+  return Boolean(state.wikiTreeLoadingPaths?.[key]);
+}
+
+function wikiTreePathError(layer = 'wiki', parentPath = '') {
+  const key = wikiTreeCacheKey(layer, parentPath);
+  return String(state.wikiTreeErrorByPath?.[key] || '');
+}
+
+function mergeWikiDocs(rows) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  const byPath = new Map(wikiDocs().map((row) => [String(row.path || ''), row]));
+  rows.forEach((row) => {
+    const pathValue = String(row?.path || '').trim();
+    if (pathValue) byPath.set(pathValue, { ...(byPath.get(pathValue) || {}), ...row });
+  });
+  state.wikiDocs = [...byPath.values()];
+}
+
+function mergeWikiFolders(rows) {
+  if (!Array.isArray(rows) || !rows.length) return;
+  const byPath = new Map(wikiFolders().map((row) => [String(row.path || ''), row]));
+  rows.forEach((row) => {
+    const pathValue = String(row?.path || '').trim();
+    if (pathValue) byPath.set(pathValue, { ...(byPath.get(pathValue) || {}), ...row });
+  });
+  state.wikiFolders = [...byPath.values()];
+}
+
+function mergeWikiRowsByPath(previousRows, nextRows) {
+  const byPath = new Map();
+  [...(Array.isArray(previousRows) ? previousRows : []), ...(Array.isArray(nextRows) ? nextRows : [])].forEach((row) => {
+    const pathValue = String(row?.path || '').trim();
+    if (pathValue) byPath.set(pathValue, { ...(byPath.get(pathValue) || {}), ...row });
+  });
+  return [...byPath.values()];
+}
+
+function wikiTreeLoadedDocCount(payload) {
+  return Array.isArray(payload?.docs) ? payload.docs.length : 0;
+}
+
+function wikiTreeHasMoreDocs(payload) {
+  if (!payload) return false;
+  if (typeof payload.has_more_docs === 'boolean') return payload.has_more_docs;
+  return Number(payload.direct_doc_count || 0) > wikiTreeLoadedDocCount(payload);
+}
+
+function wikiTreeNextPageOffset(payload) {
+  const explicit = Number(payload?.next_page_offset);
+  if (Number.isFinite(explicit) && explicit >= 0) return explicit;
+  return Math.max(0, Number(payload?.page_offset || 0)) + wikiTreeLoadedDocCount(payload);
+}
+
+function cacheWikiTreeChildren(layer, parentPath, payload, options = {}) {
+  const layerValue = wikiTreeLayer(layer);
+  const pathValue = normalizeWikiTreeParentPath(layerValue, parentPath);
+  const key = wikiTreeCacheKey(layerValue, pathValue);
+  const previous = state.wikiTreeChildrenByPath?.[key] || null;
+  const append = Boolean(options.append && previous);
+  const docs = append
+    ? mergeWikiRowsByPath(previous.docs, payload?.docs)
+    : (Array.isArray(payload?.docs) ? payload.docs : []);
+  const folders = append
+    ? mergeWikiRowsByPath(previous.folders, payload?.folders)
+    : (Array.isArray(payload?.folders) ? payload.folders : []);
+  const normalized = {
+    ...(append ? previous : {}),
+    ...(payload || {}),
+    layer: layerValue,
+    parentPath: pathValue,
+    folders,
+    docs,
+    page_offset: append ? Number(previous.page_offset || 0) : Number(payload?.page_offset || 0),
+    next_page_offset: Number(payload?.next_page_offset ?? docs.length),
+    loaded: true
+  };
+  state.wikiTreeChildrenByPath = {
+    ...(state.wikiTreeChildrenByPath || {}),
+    [key]: normalized
+  };
+  mergeWikiDocs(normalized.docs);
+  mergeWikiFolders(normalized.folders);
+  return normalized;
+}
+
+async function loadWikiTreeChildren(layer, parentPath, options = {}) {
+  const layerValue = wikiTreeLayer(layer);
+  const pathValue = normalizeWikiTreeParentPath(layerValue, parentPath);
+  const key = wikiTreeCacheKey(layerValue, pathValue);
+  const append = Boolean(options.append);
+  const pageOffset = Math.max(0, Number(options.pageOffset || 0));
+  if (!append && !options.force && state.wikiTreeChildrenByPath?.[key]?.loaded) {
+    return state.wikiTreeChildrenByPath[key];
+  }
+  if (state.wikiTreeLoadingPaths?.[key]) {
+    return state.wikiTreeChildrenByPath?.[key] || null;
+  }
+  state.wikiTreeLoadingPaths = { ...(state.wikiTreeLoadingPaths || {}), [key]: true };
+  state.wikiTreeErrorByPath = { ...(state.wikiTreeErrorByPath || {}), [key]: '' };
+  if (!options.skipRender) renderKnowledgeWorkbench();
+  try {
+    const payload = await window.appApi.wikiListTreeChildren({
+      layer: layerValue,
+      parentPath: pathValue,
+      pageLimit: WIKI_TREE_NODE_PAGE_RENDER_LIMIT,
+      pageOffset,
+      includeBody: false
+    });
+    delete state.wikiTreeLoadingPaths[key];
+    const normalized = cacheWikiTreeChildren(layerValue, pathValue, payload, { append });
+    return normalized;
+  } catch (err) {
+    delete state.wikiTreeLoadingPaths[key];
+    state.wikiTreeErrorByPath = {
+      ...(state.wikiTreeErrorByPath || {}),
+      [key]: err.message || 'wiki_tree_load_failed'
+    };
+    throw err;
+  } finally {
+    if (!options.skipRender) renderKnowledgeWorkbench();
+  }
+}
+
+async function loadMoreWikiTreeDocs(layer, parentPath) {
+  const layerValue = wikiTreeLayer(layer);
+  const pathValue = normalizeWikiTreeParentPath(layerValue, parentPath);
+  const existing = wikiTreeChildrenForPath(layerValue, pathValue);
+  if (!wikiTreeHasMoreDocs(existing) || isWikiTreePathLoading(layerValue, pathValue)) return;
+  const nextOffset = wikiTreeNextPageOffset(existing);
+  const snapshot = captureKnowledgeListScroll();
+  try {
+    await loadWikiTreeChildren(layerValue, pathValue, {
+      append: true,
+      pageOffset: nextOffset,
+      skipRender: true
+    });
+  } catch (err) {
+    showIngestNotice(`목록 추가 로드 실패: ${err.message}`, 'danger');
+  } finally {
+    renderKnowledgeWorkbench();
+    restoreKnowledgeListScroll(snapshot);
+  }
+}
+
+function knowledgeTreeLoadMoreSentinel(list) {
+  if (!list || typeof list.querySelectorAll !== 'function' || typeof list.getBoundingClientRect !== 'function') return null;
+  const bounds = list.getBoundingClientRect();
+  return [...list.querySelectorAll('[data-wiki-tree-load-more]')].find((row) => {
+    if (!row || typeof row.getBoundingClientRect !== 'function') return false;
+    const rect = row.getBoundingClientRect();
+    return rect.top <= bounds.bottom + 160 && rect.bottom >= bounds.top - 80;
+  }) || null;
+}
+
+function handleKnowledgeTreeScroll(event) {
+  const list = event?.target;
+  if (!list?.classList?.contains('wiki-structure-list')) return;
+  const sentinel = knowledgeTreeLoadMoreSentinel(list);
+  if (!sentinel) return;
+  const layer = sentinel.dataset.wikiTreeLayer || knowledgeListTabFromElement(list) || state.knowledgeTab;
+  const parentPath = sentinel.dataset.wikiTreeLoadMore || wikiTreeRootPath(layer);
+  void loadMoreWikiTreeDocs(layer, parentPath);
+}
+
+function wikiFilterModeActive(layer = 'wiki') {
+  const layerValue = wikiTreeLayer(layer);
+  if (layerValue === 'raw') return Boolean(String(state.wikiRawSearch || '').trim());
+  return Boolean(
+    String(state.wikiDocSearch || '').trim() ||
+    String(state.wikiCategoryFilter || 'all') !== 'all' ||
+    String(state.wikiSourceFilter || 'all') !== 'all' ||
+    String(state.wikiSortMode || 'sidebar') !== 'sidebar' ||
+    String(state.wikiTagFilter || '').trim()
+  );
+}
+
+function wikiFilterSearchQuery(layer = 'wiki') {
+  return String(wikiTreeLayer(layer) === 'raw' ? state.wikiRawSearch : state.wikiDocSearch || '').trim();
+}
+
+function wikiFilterCacheKey(layer = 'wiki') {
+  const layerValue = wikiTreeLayer(layer);
+  if (layerValue === 'raw') {
+    return JSON.stringify({
+      layer: layerValue,
+      query: wikiFilterSearchQuery(layerValue)
+    });
+  }
+  return JSON.stringify({
+    layer: layerValue,
+    query: wikiFilterSearchQuery(layerValue),
+    searchScope: String(state.wikiSearchScope || 'all'),
+    category: String(state.wikiCategoryFilter || 'all'),
+    source: String(state.wikiSourceFilter || 'all'),
+    sort: String(state.wikiSortMode || 'sidebar'),
+    tag: String(state.wikiTagFilter || '')
+  });
+}
+
+function wikiFilterCache(layer = 'wiki') {
+  if (!wikiFilterModeActive(layer)) return null;
+  const key = wikiFilterCacheKey(layer);
+  return state.wikiFilterDocsByKey?.[key] || null;
+}
+
+function wikiFilterLoading(layer = 'wiki') {
+  if (!wikiFilterModeActive(layer)) return false;
+  return Boolean(state.wikiFilterLoadingByKey?.[wikiFilterCacheKey(layer)]);
+}
+
+function wikiFilterError(layer = 'wiki') {
+  if (!wikiFilterModeActive(layer)) return '';
+  return String(state.wikiFilterErrorByKey?.[wikiFilterCacheKey(layer)] || '');
+}
+
+function wikiRowsForLayer(layer = 'wiki') {
+  const layerValue = wikiTreeLayer(layer);
+  if (wikiFilterModeActive(layerValue)) {
+    const cached = wikiFilterCache(layerValue);
+    return Array.isArray(cached?.docs) ? cached.docs : [];
+  }
+  return wikiDocs().filter((row) => String(row.layer || '') === layerValue);
+}
+
+async function loadWikiFilterDocs(layer = 'wiki', options = {}) {
+  const layerValue = wikiTreeLayer(layer);
+  if (!wikiFilterModeActive(layerValue)) return [];
+  const key = wikiFilterCacheKey(layerValue);
+  const cached = state.wikiFilterDocsByKey?.[key];
+  if (!options.force && cached?.loaded) return cached.docs || [];
+  if (state.wikiFilterLoadingByKey?.[key]) return cached?.docs || [];
+  state.wikiFilterLoadingByKey = { ...(state.wikiFilterLoadingByKey || {}), [key]: true };
+  state.wikiFilterErrorByKey = { ...(state.wikiFilterErrorByKey || {}), [key]: '' };
+  if (!options.skipRender) renderKnowledgeWorkbench();
+  try {
+    const rows = await window.appApi.wikiListDocs({
+      layer: layerValue,
+      status: 'active',
+      query: wikiFilterSearchQuery(layerValue),
+      limit: WIKI_LIST_FILTER_LIMIT,
+      includeBody: false
+    });
+    delete state.wikiFilterLoadingByKey[key];
+    const docs = Array.isArray(rows) ? rows : [];
+    state.wikiFilterDocsByKey = {
+      ...(state.wikiFilterDocsByKey || {}),
+      [key]: { docs, loaded: true }
+    };
+    mergeWikiDocs(docs);
+    return docs;
+  } catch (err) {
+    delete state.wikiFilterLoadingByKey[key];
+    state.wikiFilterErrorByKey = {
+      ...(state.wikiFilterErrorByKey || {}),
+      [key]: err.message || 'wiki_filter_load_failed'
+    };
+    throw err;
+  } finally {
+    if (!options.skipRender) renderKnowledgeWorkbench();
+  }
+}
+
+function ensureWikiFilterDocs(layer = 'wiki') {
+  if (!wikiFilterModeActive(layer)) return;
+  if (wikiFilterLoading(layer) || wikiFilterCache(layer)?.loaded) return;
+  void loadWikiFilterDocs(layer, { skipRender: true })
+    .then(() => renderKnowledgeWorkbench())
+    .catch((err) => {
+      showIngestNotice(`목록 검색 실패: ${err.message}`, 'danger');
+      renderKnowledgeWorkbench();
+    });
+}
+
 function wikiDocByPath(docPath) {
   const pathValue = String(docPath || '').trim();
   if (!pathValue) return null;
@@ -5889,19 +6197,21 @@ async function refreshSelectedWikiDocDetail() {
   return loadWikiDocDetail(selected.path);
 }
 
-function firstWikiDocForTab(tab) {
+function firstWikiDocForTab(tab, rows = null) {
+  if (Array.isArray(rows)) return rows[0] || null;
   if (tab === 'raw') return filteredWikiRawDocs()[0] || null;
   if (tab === 'wiki') return filteredWikiPages()[0] || null;
   return null;
 }
 
-function selectedWikiDocForTab(tab = state.knowledgeTab) {
+function selectedWikiDocForTab(tab = state.knowledgeTab, rows = null) {
   const selected = wikiDocByPath(state.wikiSelectedPath);
+  const visibleRows = Array.isArray(rows) ? rows : null;
   if (selected) {
-    if (tab === 'raw' && filteredWikiRawDocs().some((row) => row.path === selected.path)) return selected;
-    if (tab === 'wiki' && filteredWikiPages().some((row) => row.path === selected.path)) return selected;
+    if (tab === 'raw' && (visibleRows || filteredWikiRawDocs()).some((row) => row.path === selected.path)) return selected;
+    if (tab === 'wiki' && (visibleRows || filteredWikiPages()).some((row) => row.path === selected.path)) return selected;
   }
-  const fallback = firstWikiDocForTab(tab);
+  const fallback = firstWikiDocForTab(tab, visibleRows);
   if (fallback) state.wikiSelectedPath = fallback.path;
   return fallback;
 }
@@ -6137,12 +6447,16 @@ function wikiTreeNodeKey(parts) {
   return (Array.isArray(parts) ? parts : []).join('/');
 }
 
-function wikiTreeNodeExpanded(parts) {
+function wikiTreeNodeExpanded(parts, context = {}) {
   const key = wikiTreeNodeKey(parts);
-  return !state.wikiTreeCollapsedPaths || state.wikiTreeCollapsedPaths[key] !== true;
+  if (!key) return true;
+  if (state.wikiTreeCollapsedPaths && Object.prototype.hasOwnProperty.call(state.wikiTreeCollapsedPaths, key)) {
+    return state.wikiTreeCollapsedPaths[key] !== true;
+  }
+  return !(context.largeTree && parts.length > 1);
 }
 
-function wikiFolderChildDocCount(folderPath) {
+function wikiFolderDescendantDocCount(folderPath) {
   const prefix = `${String(folderPath || '').replace(/\/+$/g, '')}/`;
   return wikiDocs().filter((row) => String(row.path || '').startsWith(prefix)).length;
 }
@@ -6177,15 +6491,36 @@ function buildWikiTree(rows, layer = 'wiki') {
   return root;
 }
 
-function wikiTreePageCount(node) {
+function wikiTreeCountCache(context) {
+  if (!context.countCache || typeof context.countCache.get !== 'function') {
+    context.countCache = new Map();
+  }
+  return context.countCache;
+}
+
+function wikiTreePageCount(node, context = {}) {
   if (!node) return 0;
   const key = wikiTreeNodeKey(node.parts);
-  if (key) return wikiFolderChildDocCount(key);
+  const cache = wikiTreeCountCache(context);
+  if (cache.has(key)) return cache.get(key);
   let count = Array.isArray(node.pages) ? node.pages.length : 0;
   for (const child of node.children.values()) {
-    count += wikiTreePageCount(child);
+    count += wikiTreePageCount(child, context);
   }
+  cache.set(key, count);
   return count;
+}
+
+function createWikiTreeRenderContext(rows, layer) {
+  const list = Array.isArray(rows) ? rows : [];
+  return {
+    layer: String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki',
+    listLength: list.length,
+    largeTree: list.length > WIKI_TREE_LARGE_LIST_THRESHOLD,
+    filterActive: false,
+    countCache: new Map(),
+    tree: buildWikiTree(list, layer)
+  };
 }
 
 function compareWikiTreePages(a, b) {
@@ -6366,23 +6701,157 @@ function renderWikiTreeLeaf(row, depth) {
   `;
 }
 
-function renderWikiTreeNode(node, depth = 0) {
+function wikiTreeRenderedPageLimit(node, context = {}) {
+  if (!context.largeTree || context.filterActive) return Number.POSITIVE_INFINITY;
+  if (!node || !Array.isArray(node.pages)) return Number.POSITIVE_INFINITY;
+  return WIKI_TREE_NODE_PAGE_RENDER_LIMIT;
+}
+
+function renderWikiTreeOverflow(total, rendered, depth) {
+  const remaining = Math.max(0, Number(total || 0) - Number(rendered || 0));
+  if (!remaining) return '';
+  const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
+  return `
+    <div class="wiki-tree-row wiki-tree-overflow depth-${leafDepth}" role="note">
+      <span class="wiki-tree-page-icon" aria-hidden="true">...</span>
+      <span class="wiki-tree-page-copy">
+        <strong>${esc(`추가 ${formatNumber(remaining)}개`)}</strong>
+        <small>아래로 스크롤하면 더 불러옵니다.</small>
+      </span>
+    </div>
+  `;
+}
+
+function renderWikiTreeLoadMoreRow(payload, depth, layer, parentPath) {
+  const docs = Array.isArray(payload?.docs) ? payload.docs : [];
+  const remaining = Math.max(0, Number(payload?.direct_doc_count || 0) - docs.length);
+  if (!remaining || !wikiTreeHasMoreDocs(payload)) return '';
+  const layerValue = wikiTreeLayer(layer);
+  const pathValue = normalizeWikiTreeParentPath(layerValue, parentPath);
+  const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
+  return `
+    <button type="button" class="wiki-tree-row wiki-tree-overflow wiki-tree-load-more depth-${leafDepth}" data-wiki-tree-load-more="${escAttr(pathValue)}" data-wiki-tree-layer="${escAttr(layerValue)}">
+      <span class="wiki-tree-page-icon" aria-hidden="true">...</span>
+      <span class="wiki-tree-page-copy">
+        <strong>${esc(`추가 ${formatNumber(remaining)}개`)}</strong>
+        <small>아래로 스크롤하면 더 불러옵니다.</small>
+      </span>
+    </button>
+  `;
+}
+
+function wikiLazyTreeFolderExpanded(folderPath) {
+  const key = String(folderPath || '').trim();
+  return Boolean(key) && state.wikiTreeCollapsedPaths[key] === false;
+}
+
+function renderWikiTreeLoadingRow(depth) {
+  const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
+  return `
+    <div class="wiki-tree-row wiki-tree-overflow depth-${leafDepth}" role="status">
+      <span class="wiki-tree-page-icon" aria-hidden="true">...</span>
+      <span class="wiki-tree-page-copy"><strong>불러오는 중</strong></span>
+    </div>
+  `;
+}
+
+function renderWikiTreeErrorRow(message, depth) {
+  const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
+  return `
+    <div class="wiki-tree-row wiki-tree-overflow depth-${leafDepth}" role="alert">
+      <span class="wiki-tree-page-icon" aria-hidden="true">!</span>
+      <span class="wiki-tree-page-copy"><strong>${esc(message || '목록을 불러오지 못했습니다.')}</strong></span>
+    </div>
+  `;
+}
+
+function renderLazyWikiFolder(folder, depth, layer) {
+  const folderDepth = Math.max(0, Math.min(6, Number(depth || 0)));
+  const folderPath = String(folder?.path || '').trim();
+  if (!folderPath) return '';
+  const layerValue = wikiTreeLayer(layer || folder.layer);
+  const expanded = wikiLazyTreeFolderExpanded(folderPath);
+  const childDocCount = Number(folder?.child_doc_count ?? folder?.doc_count ?? 0);
+  const rootFolder = folderPath === 'raw' || folderPath === 'wiki';
+  const childPayload = expanded ? wikiTreeChildrenForPath(layerValue, folderPath) : null;
+  const loading = expanded && isWikiTreePathLoading(layerValue, folderPath);
+  const error = expanded ? wikiTreePathError(layerValue, folderPath) : '';
+  const childDocs = Array.isArray(childPayload?.docs) ? childPayload.docs : [];
+  const childFolders = Array.isArray(childPayload?.folders) ? childPayload.folders : [];
+  const fallbackName = folderPath.split('/').filter(Boolean).pop() || folderPath;
+  const childHtml = expanded
+    ? [
+        loading ? renderWikiTreeLoadingRow(folderDepth) : '',
+        error ? renderWikiTreeErrorRow(error, folderDepth) : '',
+        childDocs.map((row) => renderWikiTreeLeaf(row, folderDepth)).join(''),
+        renderWikiTreeLoadMoreRow(childPayload, folderDepth, layerValue, folderPath),
+        childFolders.map((child) => renderLazyWikiFolder(child, folderDepth + 1, layerValue)).join('')
+      ].join('')
+    : '';
+  return `
+    <section class="wiki-tree-folder depth-${folderDepth}" role="group">
+      <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escAttr(folderPath)}" aria-expanded="${expanded ? 'true' : 'false'}">
+        <span class="wiki-tree-caret" aria-hidden="true">${expanded ? 'v' : '>'}</span>
+        <span class="wiki-tree-folder-name">${esc(folder.name || fallbackName)}</span>
+        <span class="wiki-tree-count">${esc(`${formatNumber(childDocCount)}개`)}</span>
+      </button>
+      <span class="wiki-tree-folder-actions">
+        <button type="button" class="slim-btn secondary" data-wiki-add-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">+</button>
+        ${rootFolder ? '' : `
+          <button type="button" class="slim-btn secondary" data-wiki-rename-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">이름</button>
+          <button type="button" class="slim-btn danger" data-wiki-delete-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">삭제</button>
+        `}
+      </span>
+      <div class="wiki-tree-children ${expanded ? '' : 'collapsed'}">
+        ${childHtml}
+      </div>
+    </section>
+  `;
+}
+
+function renderLazyWikiTree(layer) {
+  const layerValue = wikiTreeLayer(layer);
+  const rootPath = wikiTreeRootPath(layerValue);
+  const root = wikiTreeChildrenForPath(layerValue, rootPath);
+  if (isWikiTreePathLoading(layerValue, rootPath)) return renderWikiTreeLoadingRow(0);
+  const error = wikiTreePathError(layerValue, rootPath);
+  if (error) return renderWikiTreeErrorRow(error, 0);
+  if (!root) return '<p class="empty-note">목록을 불러오지 않았습니다.</p>';
+  const docs = Array.isArray(root.docs) ? root.docs : [];
+  const folders = Array.isArray(root.folders) ? root.folders : [];
+  if (!docs.length && !folders.length) return `<p class="empty-note">${layerValue === 'raw' ? 'source가 없습니다.' : 'wiki page가 없습니다.'}</p>`;
+  return `
+    <div class="wiki-tree-list" role="tree" aria-label="Wiki tree">
+      ${docs.map((row) => renderWikiTreeLeaf(row, 0)).join('')}
+      ${renderWikiTreeLoadMoreRow(root, 0, layerValue, rootPath)}
+      ${folders.map((folder) => renderLazyWikiFolder(folder, 1, layerValue)).join('')}
+    </div>
+  `;
+}
+
+function renderWikiTreeNode(node, depth = 0, context = {}) {
   if (!node) return '';
   const folderDepth = Math.max(0, Math.min(6, Number(depth || 0)));
-  const expanded = wikiTreeNodeExpanded(node.parts);
-  const childrenHtml = [...node.children.values()]
-    .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
-    .map((child) => renderWikiTreeNode(child, folderDepth + 1))
-    .join('');
-  const pagesHtml = (node.pages || [])
-    .sort(compareWikiTreePages)
+  const root = node.name === 'root';
+  const expanded = root || wikiTreeNodeExpanded(node.parts, context);
+  const childDocCount = wikiTreePageCount(node, context);
+  const sortedPages = expanded ? [...(node.pages || [])].sort(compareWikiTreePages) : [];
+  const pageLimit = wikiTreeRenderedPageLimit(node, context);
+  const visiblePages = Number.isFinite(pageLimit) ? sortedPages.slice(0, pageLimit) : sortedPages;
+  const pagesHtml = visiblePages
     .map((row) => renderWikiTreeLeaf(row, folderDepth))
     .join('');
-  if (node.name === 'root') return `${pagesHtml}${childrenHtml}`;
+  const overflowHtml = renderWikiTreeOverflow(sortedPages.length, visiblePages.length, folderDepth);
+  const childrenHtml = expanded
+    ? [...node.children.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, 'ko'))
+      .map((child) => renderWikiTreeNode(child, folderDepth + 1, context))
+      .join('')
+    : '';
+  if (root) return `${pagesHtml}${overflowHtml}${childrenHtml}`;
   const nodeKey = wikiTreeNodeKey(node.parts);
   const layer = node.parts[0] === 'raw' ? 'raw' : 'wiki';
   const rootFolder = nodeKey === 'raw' || nodeKey === 'wiki';
-  const childDocCount = wikiTreePageCount(node);
   return `
     <section class="wiki-tree-folder depth-${folderDepth}" role="group">
       <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escAttr(nodeKey)}" aria-expanded="${expanded ? 'true' : 'false'}">
@@ -6398,7 +6867,7 @@ function renderWikiTreeNode(node, depth = 0) {
         `}
       </span>
       <div class="wiki-tree-children ${expanded ? '' : 'collapsed'}">
-        ${pagesHtml}${childrenHtml}
+        ${pagesHtml}${overflowHtml}${childrenHtml}
       </div>
     </section>
   `;
@@ -6407,10 +6876,16 @@ function renderWikiTreeNode(node, depth = 0) {
 function renderWikiStructureList(rows, options = {}) {
   const list = Array.isArray(rows) ? rows : [];
   const layer = String(options.layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
+  if (!options.filterActive) return renderLazyWikiTree(layer);
+  if (wikiFilterLoading(layer) && !list.length) return renderWikiTreeLoadingRow(0);
+  const filterError = wikiFilterError(layer);
+  if (filterError && !list.length) return renderWikiTreeErrorRow(filterError, 0);
+  const context = createWikiTreeRenderContext(list, layer);
+  context.filterActive = Boolean(options.filterActive);
   if (!list.length && !wikiFolders(layer).length) return `<p class="empty-note">${layer === 'raw' ? 'source가 없습니다.' : 'wiki page가 없습니다.'}</p>`;
   return `
     <div class="wiki-tree-list" role="tree" aria-label="Wiki tree">
-      ${renderWikiTreeNode(buildWikiTree(list, layer))}
+      ${renderWikiTreeNode(context.tree, 0, context)}
     </div>
   `;
 }
@@ -7260,17 +7735,16 @@ function renderKbZipPanel() {
   const latestJob = activeJob || latestWikiKbImportJob();
   const running = Boolean(activeJob);
   return `
-    <section class="knowledge-rail-panel knowledge-library-panel kb-zip-panel">
+    <section class="knowledge-rail-panel knowledge-library-panel kb-portability-panel">
       <div class="panel-head compact knowledge-section-head">
         <div>
           <p class="eyebrow">KB PORTABILITY</p>
-          <h3>KB ZIP</h3>
         </div>
         <div id="kbZipStatusPillMount">${renderKbZipStatusPillHtml(latestJob)}</div>
       </div>
-      <div class="toolbar wrap">
-        <button type="button" class="secondary" data-kb-export-zip ${running ? 'disabled' : ''}>KB ZIP 내보내기</button>
-        <button type="button" data-kb-import-zip ${running ? 'disabled' : ''}>KB ZIP 가져오기</button>
+      <div class="toolbar wrap kb-portability-actions">
+        <button type="button" class="secondary slim-btn" data-kb-export-zip ${running ? 'disabled' : ''}>내보내기</button>
+        <button type="button" class="slim-btn" data-kb-import-zip ${running ? 'disabled' : ''}>가져오기</button>
         ${running ? `<button type="button" class="danger" data-job-cancel="${escAttr(activeJob.job_id)}">취소</button>` : ''}
       </div>
       <div id="kbZipStatusMount">${renderKbZipStatusHtml(latestJob)}</div>
@@ -7369,8 +7843,12 @@ function knowledgeAnalysisSourceUri(doc) {
 function isKnowledgeAnalysisEligibleDoc(doc, layer = '') {
   if (!doc || String(doc.status || 'active') !== 'active') return false;
   const layerValue = String(layer || doc.layer || '').trim();
+  const hasBodyFields = ['body_markdown', 'bodyMarkdown', 'body_text'].some((key) =>
+    Object.prototype.hasOwnProperty.call(doc, key)
+  );
+  const metadataOnly = !hasBodyFields;
   const body = String(doc.body_markdown || doc.bodyMarkdown || doc.body_text || '').trim();
-  if (!body) return false;
+  if (!metadataOnly && !body) return false;
   if (layerValue === 'raw') return doc.layer === 'raw';
   if (layerValue === 'wiki') {
     return doc.layer === 'wiki' && !isGeneratedWikiPath(doc.path) && !isAdminWikiSystemPath(doc.path);
@@ -7501,6 +7979,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
   if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) {
     state.knowledgeTab = 'wiki';
   }
+  let activeSelectedDoc = null;
 
   const tabSwitch = document.querySelector('.knowledge-tab-switch');
   if (tabSwitch) {
@@ -7514,13 +7993,15 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
   });
 
   if (state.knowledgeTab === 'raw') {
+    const filterActive = wikiFilterModeActive('raw');
+    if (filterActive) ensureWikiFilterDocs('raw');
     const rows = filteredWikiRawDocs();
-    const selected = state.wikiEditorMode === 'createRaw' ? null : selectedWikiDocForTab('raw');
+    const selected = state.wikiEditorMode === 'createRaw' ? null : selectedWikiDocForTab('raw', rows);
+    activeSelectedDoc = selected;
     const analysisPanel = renderKnowledgeAnalysisPanel('raw', rows, selected);
     sidebar.innerHTML = `
       <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack ${activeWikiFolderDraft('raw') ? 'has-folder-draft' : ''}">
         ${renderWikiRawToolbar()}
-        ${renderKbZipPanel()}
         ${renderWikiFolderDraftPanel('raw')}
         <section class="knowledge-rail-panel knowledge-library-panel wiki-source-library-panel">
           <div class="wiki-source-library-compact-head">
@@ -7533,9 +8014,10 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </label>
         </section>
         <section class="knowledge-collection knowledge-list-section wiki-source-tree-section">
-          <div class="wiki-structure-list">${renderWikiStructureList(rows, { layer: 'raw' })}</div>
+          <div class="wiki-structure-list">${renderWikiStructureList(rows, { layer: 'raw', filterActive })}</div>
         </section>
         ${analysisPanel}
+        ${renderKbZipPanel()}
       </div>
     `;
     if (state.wikiEditorMode === 'createRaw') {
@@ -7545,8 +8027,11 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
       setKnowledgeDetailHtml(detail, renderWikiDocDetail(selected, { editable }));
     }
   } else if (state.knowledgeTab === 'wiki') {
+    const filterActive = wikiFilterModeActive('wiki');
+    if (filterActive) ensureWikiFilterDocs('wiki');
     const rows = filteredWikiPages();
-    const selected = selectedWikiDocForTab('wiki');
+    const selected = selectedWikiDocForTab('wiki', rows);
+    activeSelectedDoc = selected;
     const analysisPanel = renderKnowledgeAnalysisPanel('wiki', rows, selected);
     sidebar.innerHTML = `
       <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${activeWikiFolderDraft('wiki') ? 'has-folder-draft' : ''}">
@@ -7562,7 +8047,6 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
             </div>
           </div>
         </section>
-        ${renderKbZipPanel()}
         ${renderWikiFolderDraftPanel('wiki')}
         <section class="knowledge-rail-panel knowledge-library-panel wiki-navigator-search-panel">
           <div class="wiki-source-library-compact-head">
@@ -7576,9 +8060,13 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           ${renderWikiNavigatorFilters(rows)}
         </section>
         <section class="knowledge-collection knowledge-list-section wiki-navigator-tree-section">
-          <div class="wiki-structure-list">${renderWikiStructureList(rows, { layer: 'wiki' })}</div>
+          <div class="wiki-structure-list">${renderWikiStructureList(rows, {
+            layer: 'wiki',
+            filterActive
+          })}</div>
         </section>
         ${analysisPanel}
+        ${renderKbZipPanel()}
       </div>
     `;
     if (state.wikiEditorMode === 'import') {
@@ -7593,9 +8081,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
 
   const stageBody = document.querySelector('.knowledge-stage-body');
   if (stageBody) {
-    stageBody.dataset.mobilePane = currentKnowledgeMobilePane(
-      Boolean(selectedWikiDocForTab(state.knowledgeTab))
-    );
+    stageBody.dataset.mobilePane = currentKnowledgeMobilePane(Boolean(activeSelectedDoc));
   }
 }
 
@@ -8313,29 +8799,28 @@ async function refreshActiveAnalysisResult(preferredJobId = '') {
 async function refreshWikiState() {
   if (typeof window.appApi?.wikiInit !== 'function') return;
   await window.appApi.wikiInit();
-  const [stats, docs, folders] = await Promise.all([
-    window.appApi.wikiStats(),
-    window.appApi.wikiListDocs({ limit: 1000 }),
-    typeof window.appApi.wikiListFolders === 'function' ? window.appApi.wikiListFolders({}) : []
-  ]);
+  const stats = await window.appApi.wikiStats();
   state.wikiStats = stats || null;
-  state.wikiDocs = Array.isArray(docs) ? docs : [];
-  state.wikiFolders = Array.isArray(folders) ? folders : [];
+  state.wikiDocs = [];
+  state.wikiFolders = [];
+  state.wikiTreeChildrenByPath = {};
+  state.wikiTreeLoadingPaths = {};
+  state.wikiTreeErrorByPath = {};
+  state.wikiFilterDocsByKey = {};
+  state.wikiFilterLoadingByKey = {};
+  state.wikiFilterErrorByKey = {};
+  await Promise.all([
+    loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
+    loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true })
+  ]);
   if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
     state.wikiCategoryFilter = 'all';
   }
-  const knownWikiPaths = new Set(state.wikiDocs.map((row) => String(row.path || '')).filter(Boolean));
-  state.wikiDocDetails = Object.fromEntries(
-    Object.entries(wikiDocDetailCache()).filter(([docPath]) => knownWikiPaths.has(docPath))
-  );
 
   if (!wikiDocByPath(state.wikiSelectedPath)) {
     state.wikiSelectedPath = state.wikiDocs[0]?.path || '';
   }
   await refreshSelectedWikiDocDetail();
-  await Promise.all(['schema.md', 'log.md']
-    .filter((docPath) => knownWikiPaths.has(docPath))
-    .map((docPath) => loadWikiDocDetail(docPath).catch(() => null)));
   renderAdminVectorStatus();
 }
 
@@ -9632,6 +10117,7 @@ function bindEvents() {
   });
 
   const knowledgeView = document.getElementById('view-knowledge');
+  knowledgeView.addEventListener('scroll', handleKnowledgeTreeScroll, { passive: true, capture: true });
   knowledgeView.addEventListener('input', (event) => {
     if (event.target.id === 'wikiFolderDraftName') {
       state.wikiFolderDraft = {
@@ -9776,6 +10262,15 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('click', (event) => {
+    const wikiTreeLoadMoreButton = event.target.closest('[data-wiki-tree-load-more]');
+    if (wikiTreeLoadMoreButton) {
+      void loadMoreWikiTreeDocs(
+        wikiTreeLoadMoreButton.dataset.wikiTreeLayer || knowledgeAnalysisSourceLayerForTab(),
+        wikiTreeLoadMoreButton.dataset.wikiTreeLoadMore || ''
+      );
+      return;
+    }
+
     const wikiRefreshButton = event.target.closest('[data-wiki-refresh]');
     if (wikiRefreshButton) {
       void runWikiAction(async () => ({ ok: true, ...(await refreshWikiState()) }), 'LLM Wiki 상태를 새로고침했습니다.');
@@ -9934,11 +10429,17 @@ function bindEvents() {
     const wikiTreeToggleButton = event.target.closest('[data-wiki-toggle-tree]');
     if (wikiTreeToggleButton) {
       const key = wikiTreeToggleButton.dataset.wikiToggleTree || '';
+      const expanded = wikiTreeToggleButton.getAttribute('aria-expanded') === 'true';
+      const layer = wikiTreeToggleButton.closest('.wiki-source-stack') ? 'raw' : 'wiki';
       state.wikiTreeCollapsedPaths = {
         ...(state.wikiTreeCollapsedPaths || {}),
-        [key]: !Boolean(state.wikiTreeCollapsedPaths?.[key])
+        [key]: expanded
       };
       renderKnowledgeWorkbench();
+      if (!expanded) {
+        void loadWikiTreeChildren(layer, key)
+          .catch((err) => showIngestNotice(`목록 로드 실패: ${err.message}`, 'danger'));
+      }
       return;
     }
 
@@ -10016,7 +10517,7 @@ function bindEvents() {
       const pathValue = wikiDeleteFolderButton.dataset.wikiDeleteFolder || '';
       const layer = wikiDeleteFolderButton.dataset.wikiFolderLayer || (pathValue.startsWith('raw/') ? 'raw' : 'wiki');
       if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
-      const deleteCount = wikiFolderChildDocCount(pathValue);
+      const deleteCount = wikiFolderDescendantDocCount(pathValue);
       const confirmText = deleteCount > 0
         ? `${pathValue} 폴더와 하위 문서 ${formatNumber(deleteCount)}개, 하위 폴더를 모두 삭제할까요?`
         : `${pathValue} 폴더와 하위 폴더를 삭제할까요?`;

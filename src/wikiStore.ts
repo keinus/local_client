@@ -70,6 +70,34 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
 const FTS_REBUILD_BATCH_SIZE = 500;
 const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 4;
 const KB_ZIP_SCHEMA_VERSION = 1;
+const WIKI_LIST_DOCS_DEFAULT_LIMIT = 500;
+const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
+const WIKI_LIST_DOCS_METADATA_COLUMNS = [
+  'doc_pk',
+  'id',
+  'layer',
+  'type',
+  'path',
+  'category',
+  'sort_order',
+  'title',
+  'source_uri',
+  'mime_type',
+  'output_format',
+  'summary',
+  'tags_json',
+  'tags_text',
+  'status',
+  'immutable',
+  'content_hash',
+  'source_revision',
+  'vector_hash',
+  'vector_status',
+  'vector_updated_at',
+  'revision',
+  'created_at',
+  'updated_at'
+].join(', ');
 
 const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
@@ -250,6 +278,29 @@ function folderNameFromPath(folderPath) {
 
 function folderLayerFromPath(folderPath) {
   return String(folderPath || '').startsWith('raw/') ? 'raw' : 'wiki';
+}
+
+function normalizeTreeParentPath(value, layer = 'wiki') {
+  const layerValue = String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
+  const clean = String(value || layerValue).trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
+  if (!clean || clean === layerValue) return layerValue;
+  const prefixed = clean.startsWith('raw/') || clean.startsWith('wiki/')
+    ? clean
+    : `${layerValue}/${clean}`;
+  if (folderLayerFromPath(prefixed) !== layerValue) throw new Error(`invalid_wiki_tree_layer:${prefixed}`);
+  assertSafeWikiPath(`${prefixed}/__folder__.md`);
+  return prefixed;
+}
+
+function pathPrefixEnd(prefix) {
+  const parts = Array.from(String(prefix || ''));
+  for (let index = parts.length - 1; index >= 0; index -= 1) {
+    const code = parts[index].codePointAt(0) || 0;
+    if (code < 0x10ffff) {
+      return `${parts.slice(0, index).join('')}${String.fromCodePoint(code + 1)}`;
+    }
+  }
+  return `${prefix}\u{10ffff}`;
 }
 
 function splitTags(input) {
@@ -1044,7 +1095,7 @@ function insertDocRow(db, input, options: any = {}) {
       @vector_updated_at, @revision, @created_at, @updated_at
     )`
   ).run(row);
-  insertFts(db, row);
+  insertFts(db, row, options.ftsStatements || null);
   rebuildLinks(db, row);
   rebuildClaimsAndEvidence(db, row, input.claims || input.wiki_claims, input.evidence || input.wiki_evidence);
   rebuildSourceLinks(db, row, input);
@@ -1122,7 +1173,7 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
     change_summary: String(options.changeSummary || patch.change_summary || 'update'),
     created_at: now
   });
-  insertFts(db, row);
+  insertFts(db, row, options.ftsStatements || null);
   rebuildLinks(db, row);
   rebuildClaimsAndEvidence(db, row, patch.claims || patch.wiki_claims, patch.evidence || patch.wiki_evidence);
   rebuildSourceLinks(db, row, patch);
@@ -1297,6 +1348,131 @@ function listWikiFolders(dataRoot, filter: any = {}, config = {}) {
     }
     const layer = String(filter.layer || '').trim();
     return ([...folders.values()] as any[]).filter((row) => !layer || row.layer === layer);
+  });
+}
+
+function listWikiTreeChildren(dataRoot, input: any = {}, config = {}) {
+  return withDb(dataRoot, config, (db) => {
+    const layer = String(input.layer || '').trim() === 'raw' ? 'raw' : 'wiki';
+    const parentPath = normalizeTreeParentPath(input.parentPath || input.path || layer, layer);
+    const status = String(input.status || 'active').trim() || 'active';
+    const includeBody = input.includeBody !== false && input.include_body !== false;
+    const pageLimit = Math.max(1, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(input.pageLimit || input.limit || 300)));
+    const pageOffset = Math.max(0, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(input.pageOffset ?? input.page_offset ?? 0) || 0));
+    const prefix = `${parentPath.replace(/\/+$/g, '')}/`;
+    const params = {
+      layer,
+      status,
+      prefix,
+      prefixEnd: pathPrefixEnd(prefix),
+      restStart: prefix.length + 1,
+      pageLimit,
+      pageOffset
+    };
+
+    const directDocCount = Number(db.prepare(
+      `SELECT COUNT(*) AS n
+       FROM wiki_docs
+       WHERE layer = @layer
+         AND status = @status
+         AND path >= @prefix
+         AND path < @prefixEnd
+         AND instr(substr(path, @restStart), '/') = 0`
+    ).get(params).n || 0);
+    const descendantDocCount = Number(db.prepare(
+      `SELECT COUNT(*) AS n
+       FROM wiki_docs
+       WHERE layer = @layer
+         AND status = @status
+         AND path >= @prefix
+         AND path < @prefixEnd`
+    ).get(params).n || 0);
+
+    const docRows = db.prepare(
+      `SELECT ${includeBody ? '*' : WIKI_LIST_DOCS_METADATA_COLUMNS}
+       FROM wiki_docs
+        WHERE layer = @layer
+          AND status = @status
+          AND path >= @prefix
+          AND path < @prefixEnd
+          AND instr(substr(path, @restStart), '/') = 0
+        ORDER BY sort_order ASC, title ASC, path ASC
+        LIMIT @pageLimit OFFSET @pageOffset`
+    ).all(params).map((row) => rowToDoc(row));
+
+    const derivedFolders = db.prepare(
+      `SELECT
+         substr(rest, 1, instr(rest, '/') - 1) AS name,
+         COUNT(*) AS child_doc_count,
+         MAX(updated_at) AS updated_at
+       FROM (
+         SELECT substr(path, @restStart) AS rest, updated_at
+         FROM wiki_docs
+         WHERE layer = @layer
+           AND status = @status
+           AND path >= @prefix
+           AND path < @prefixEnd
+       )
+       WHERE instr(rest, '/') > 0
+       GROUP BY name`
+    ).all(params);
+
+    const persistedFolders = db.prepare(
+      `SELECT *
+       FROM wiki_folders
+       WHERE layer = @layer
+         AND path >= @prefix
+         AND path < @prefixEnd
+         AND instr(substr(path, @restStart), '/') = 0`
+    ).all(params);
+
+    const folders = new Map();
+    for (const row of derivedFolders) {
+      const name = String(row.name || '').trim();
+      if (!name) continue;
+      const folderPath = `${parentPath}/${name}`;
+      folders.set(folderPath, {
+        id: `virtual:${folderPath}`,
+        layer,
+        path: folderPath,
+        name,
+        sort_order: 0,
+        child_doc_count: Number(row.child_doc_count || 0),
+        created_at: '',
+        updated_at: String(row.updated_at || ''),
+        persisted: false
+      });
+    }
+    for (const row of persistedFolders) {
+      const folderPath = String(row.path || '').trim();
+      if (!folderPath) continue;
+      const previous = folders.get(folderPath) || {};
+      folders.set(folderPath, {
+        ...previous,
+        ...row,
+        child_doc_count: Number(previous.child_doc_count || 0),
+        persisted: true
+      });
+    }
+
+    const folderRows = [...folders.values()]
+      .sort((a, b) => (
+        Number(a.sort_order || 0) - Number(b.sort_order || 0) ||
+        String(a.path || '').localeCompare(String(b.path || ''), 'ko')
+      ));
+    const docs = attachSourceLinkSummaries(db, docRows);
+    return {
+      layer,
+      parentPath,
+      folders: folderRows,
+      docs,
+      direct_doc_count: directDocCount,
+      descendant_doc_count: descendantDocCount,
+      page_limit: pageLimit,
+      page_offset: pageOffset,
+      next_page_offset: pageOffset + docs.length,
+      has_more_docs: directDocCount > pageOffset + docs.length
+    };
   });
 }
 
@@ -1623,20 +1799,34 @@ function markdownImportRequestedPath(baseWikiPath, relativePath) {
   return assertSafeWikiPath(path.posix.join(baseWikiPath, cleanRelative));
 }
 
-function availableMarkdownImportPath(db, requestedPath, reservedPaths) {
+function availableMarkdownImportPath(existingByPath, requestedPath, reservedPaths) {
   const ext = '.md';
   const base = requestedPath.endsWith(ext) ? requestedPath.slice(0, -ext.length) : requestedPath;
   let index = 2;
   let candidate = requestedPath;
-  while (reservedPaths.has(candidate) || getDocByPath(db, candidate)) {
+  while (reservedPaths.has(candidate) || existingByPath.has(candidate)) {
     candidate = assertSafeWikiPath(`${base}-${index}${ext}`);
     index += 1;
   }
   return candidate;
 }
 
+function existingDocsForMarkdownImport(db, baseWikiPath) {
+  const prefix = `${String(baseWikiPath || '').replace(/\/+$/g, '')}/`;
+  return new Map(db.prepare(
+    `SELECT id, path, layer
+     FROM wiki_docs
+     WHERE path >= @prefix
+       AND path < @prefixEnd`
+  ).all({
+    prefix,
+    prefixEnd: pathPrefixEnd(prefix)
+  }).map((row) => [row.path, row]));
+}
+
 function planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy) {
   const reserved = new Set();
+  const existingByPath = existingDocsForMarkdownImport(db, baseWikiPath);
   const rows = [];
   for (const file of files) {
     let requestedPath = '';
@@ -1650,7 +1840,7 @@ function planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy) {
       });
       continue;
     }
-    const existing = getDocByPath(db, requestedPath);
+    const existing: any = existingByPath.get(requestedPath);
     if (conflictPolicy === 'skip' && (existing || reserved.has(requestedPath))) {
       rows.push({
         ...file,
@@ -1680,7 +1870,7 @@ function planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy) {
       });
       continue;
     }
-    const targetPath = availableMarkdownImportPath(db, requestedPath, reserved);
+    const targetPath = availableMarkdownImportPath(existingByPath, requestedPath, reserved);
     const renamed = targetPath !== requestedPath;
     reserved.add(targetPath);
     rows.push({
@@ -1695,6 +1885,38 @@ function planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy) {
   return rows;
 }
 
+function markdownImportStatusInterval(total) {
+  const count = Math.max(0, Number(total || 0));
+  if (count >= 10000) return 500;
+  if (count >= 1000) return 100;
+  if (count >= 100) return 25;
+  return 1;
+}
+
+function createMarkdownImportStatusEmitter(onStatus) {
+  if (typeof onStatus !== 'function') return null;
+  let lastCurrent = -1;
+  let lastEmittedAt = 0;
+  return (row: any = {}) => {
+    const progress = row.progress && typeof row.progress === 'object' ? row.progress : {};
+    const phase = String(row.phase || '');
+    const current = Number(progress.current || 0);
+    const total = Number(progress.total || 0);
+    const interval = markdownImportStatusInterval(total);
+    const now = Date.now();
+    const shouldEmit =
+      phase !== 'importing' ||
+      current <= 1 ||
+      (total > 0 && current >= total) ||
+      current - lastCurrent >= interval ||
+      now - lastEmittedAt >= 250;
+    if (!shouldEmit) return;
+    lastCurrent = current;
+    lastEmittedAt = now;
+    onStatus(row);
+  };
+}
+
 function markdownImportStatus(onStatus, row: any = {}) {
   if (typeof onStatus !== 'function') return;
   onStatus({
@@ -1707,7 +1929,7 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
-  const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
+  const onStatus = createMarkdownImportStatusEmitter(input.onStatus);
   const root = markdownImportSourceRoot(input.folderPath || input.folder_path);
   const baseWikiPath = markdownImportBaseWikiPath(root, input);
   const conflictPolicy = markdownImportConflictPolicy(input);
@@ -1739,6 +1961,7 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
   });
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
+      const ftsStatements = createFtsStatements(db);
       const planned = planMarkdownImportTargets(db, files, baseWikiPath, conflictPolicy);
       for (const item of planned) {
         if (item.action !== 'skipped' && item.targetPath) {
@@ -1788,11 +2011,12 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
         if (item.action === 'update') {
           row = updateDocRow(db, item.existingId || item.targetPath, docInput, {
             changeSummary: 'markdown folder import',
-            vectorSyncEnabled
+            vectorSyncEnabled,
+            ftsStatements
           });
           stats.updated += 1;
         } else {
-          row = insertDocRow(db, docInput, { vectorSyncEnabled });
+          row = insertDocRow(db, docInput, { vectorSyncEnabled, ftsStatements });
           stats.created += 1;
         }
         stats.imported += 1;
@@ -2225,6 +2449,100 @@ function attachSourceLinkSummary(db, doc) {
   };
 }
 
+function uniqueStrings(values) {
+  return [...new Set((Array.isArray(values) ? values : [])
+    .map((value) => String(value || '').trim())
+    .filter(Boolean))];
+}
+
+function chunks(values, size = 900) {
+  const out = [];
+  for (let index = 0; index < values.length; index += size) {
+    out.push(values.slice(index, index + size));
+  }
+  return out;
+}
+
+function selectSourceLinksByColumn(db, column, values) {
+  const columnName = column === 'raw_path' ? 'raw_path' : 'wiki_doc_id';
+  const uniqueValues = uniqueStrings(values);
+  if (!uniqueValues.length) return [];
+  const rows = [];
+  for (const chunk of chunks(uniqueValues)) {
+    const marks = chunk.map(() => '?').join(', ');
+    rows.push(...db.prepare(
+      `SELECT wiki_doc_id, wiki_path, raw_path, raw_revision, raw_hash, link_type, updated_at
+       FROM wiki_source_links
+       WHERE ${columnName} IN (${marks})`
+    ).all(...chunk));
+  }
+  return rows;
+}
+
+function compareSourceLinkRows(pathKey) {
+  return (a, b) => (
+    String(b.updated_at || '').localeCompare(String(a.updated_at || '')) ||
+    String(a[pathKey] || '').localeCompare(String(b[pathKey] || ''))
+  );
+}
+
+function attachSourceLinkSummaries(db, docs) {
+  const rows = (Array.isArray(docs) ? docs : []).filter(Boolean);
+  if (!rows.length) return rows;
+  const rawPaths = uniqueStrings(rows.filter((doc) => doc.layer === 'raw').map((doc) => doc.path));
+  const wikiIds = uniqueStrings(rows.filter((doc) => doc.layer !== 'raw').map((doc) => doc.id));
+  const rawLinkRows = selectSourceLinksByColumn(db, 'raw_path', rawPaths);
+  const wikiLinkRows = selectSourceLinksByColumn(db, 'wiki_doc_id', wikiIds);
+  const rawLinksByPath = new Map();
+  const wikiLinksById = new Map();
+
+  for (const link of rawLinkRows) {
+    const rawPath = String(link.raw_path || '').trim();
+    if (!rawPath) continue;
+    const bucket = rawLinksByPath.get(rawPath) || [];
+    bucket.push({
+      wiki_doc_id: link.wiki_doc_id,
+      wiki_path: link.wiki_path,
+      link_type: link.link_type,
+      updated_at: link.updated_at
+    });
+    rawLinksByPath.set(rawPath, bucket);
+  }
+
+  for (const link of wikiLinkRows) {
+    const wikiDocId = String(link.wiki_doc_id || '').trim();
+    if (!wikiDocId) continue;
+    const bucket = wikiLinksById.get(wikiDocId) || [];
+    bucket.push({
+      raw_path: link.raw_path,
+      raw_revision: link.raw_revision,
+      raw_hash: link.raw_hash,
+      link_type: link.link_type,
+      updated_at: link.updated_at
+    });
+    wikiLinksById.set(wikiDocId, bucket);
+  }
+
+  return rows.map((doc) => {
+    if (doc.layer === 'raw') {
+      const links = (rawLinksByPath.get(doc.path) || []).sort(compareSourceLinkRows('wiki_path'));
+      return {
+        ...doc,
+        wiki_link_count: links.length,
+        linked_wiki_paths: links.map((row) => row.wiki_path).filter(Boolean),
+        linked_wiki_docs: links
+      };
+    }
+    const links = (wikiLinksById.get(doc.id) || []).sort(compareSourceLinkRows('raw_path'));
+    return {
+      ...doc,
+      source_link_count: links.length,
+      linked_raw_paths: links.map((row) => row.raw_path).filter(Boolean),
+      source_links: links
+    };
+  });
+}
+
 function listWikiDocs(dataRoot, filter: any = {}, config = {}) {
   return withDb(dataRoot, config, (db) => {
     const where = [];
@@ -2246,9 +2564,11 @@ function listWikiDocs(dataRoot, filter: any = {}, config = {}) {
       where.push('(lower(title) LIKE @q OR lower(path) LIKE @q OR lower(summary) LIKE @q OR lower(body_text) LIKE @q OR lower(tags_text) LIKE @q)');
       params.q = `%${q}%`;
     }
-    const sql = `SELECT * FROM wiki_docs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, path ASC LIMIT @limit`;
-    params.limit = Math.max(1, Math.min(1000, Number(filter.limit || 500)));
-    return db.prepare(sql).all(params).map((row) => attachSourceLinkSummary(db, rowToDoc(row)));
+    const includeBody = filter.includeBody !== false && filter.include_body !== false;
+    const columns = includeBody ? '*' : WIKI_LIST_DOCS_METADATA_COLUMNS;
+    const sql = `SELECT ${columns} FROM wiki_docs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, path ASC LIMIT @limit`;
+    params.limit = Math.max(1, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(filter.limit || WIKI_LIST_DOCS_DEFAULT_LIMIT)));
+    return attachSourceLinkSummaries(db, db.prepare(sql).all(params).map((row) => rowToDoc(row)));
   });
 }
 
@@ -4776,6 +5096,7 @@ module.exports = {
   reorderWikiDocs,
   deleteWikiDoc,
   listWikiFolders,
+  listWikiTreeChildren,
   createWikiFolder,
   renameWikiFolder,
   deleteWikiFolder,

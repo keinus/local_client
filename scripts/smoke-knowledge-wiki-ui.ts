@@ -9,6 +9,7 @@ function assert(cond, message) {
 function main() {
   const repoRoot = path.join(__dirname, '..', '..');
   const appText = fs.readFileSync(path.join(repoRoot, 'renderer', 'app.ts'), 'utf8');
+  const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
   const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
@@ -72,7 +73,7 @@ function main() {
   }
   const apiMethods = [
     'wikiInit',
-    'wikiListDocs',
+    'wikiListTreeChildren',
     'wikiGetDoc',
     'wikiAddRawSource',
     'wikiCreateDoc',
@@ -82,7 +83,6 @@ function main() {
     'wikiDeleteDoc',
     'wikiReplaceRawSource',
     'wikiMaterializeRawSource',
-    'wikiListFolders',
     'wikiCreateFolder',
     'wikiRenameFolder',
     'wikiDeleteFolder',
@@ -98,6 +98,9 @@ function main() {
   for (const method of apiMethods) {
     assert(preloadText.includes(method), `missing preload method ${method}`);
     assert(appText.includes(`.${method}`), `renderer does not use ${method}`);
+  }
+  for (const retainedMethod of ['wikiListDocs', 'wikiListFolders']) {
+    assert(preloadText.includes(retainedMethod), `missing retained preload method ${retainedMethod}`);
   }
   for (const removedMethod of ['wikiCreateMaterializeDraft', 'wikiUpdateDraftChange', 'wikiApproveDraft', 'wikiRejectDraft', 'wikiListDrafts', 'wikiGetDraft']) {
     assert(!preloadText.includes(removedMethod), `removed draft preload method remains: ${removedMethod}`);
@@ -165,7 +168,36 @@ function main() {
   assert(appText.includes('renderWikiTreeLeaf'), 'wiki navigator should render compact page leaf rows');
   assert(appText.includes('wiki-tree-list'), 'wiki navigator should expose a tree list class');
   assert(appText.includes('wikiTreeCollapsedPaths'), 'wiki navigator should support collapsed tree folders');
-  assert(appText.includes('wikiFolderChildDocCount'), 'wiki folders should show hidden descendant doc counts');
+  assert(appText.includes('loadWikiTreeChildren'), 'wiki tree should load children on demand');
+  assert(appText.includes("loadWikiTreeChildren('wiki', 'wiki'"), 'wiki refresh should load only the wiki root tree');
+  assert(appText.includes("loadWikiTreeChildren('raw', 'raw'"), 'wiki refresh should load only the raw root tree');
+  assert(!appText.includes('wikiListDocs({ limit: WIKI_LIST_REFRESH_LIMIT, includeBody: false })'), 'wiki refresh must not load every doc at startup');
+  assert(!appText.includes('wikiListFolders({})'), 'wiki refresh must not scan all folders at startup');
+  assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki list IPC should allow large Knowledge trees');
+  assert(ipcText.includes("ipcMain.handle('wiki:list-tree-children'"), 'wiki IPC should expose lazy tree children');
+  assert(ipcText.includes("includeBody: asBoolean(p, 'includeBody', true)"), 'wiki list IPC should pass the includeBody projection flag');
+  assert(appText.includes('renderLazyWikiTree'), 'wiki tree should render from lazy children cache');
+  assert(appText.includes('wikiTreeChildrenByPath'), 'wiki tree should cache loaded folder children by path');
+  assert(appText.includes('state.wikiTreeCollapsedPaths[key] === false'), 'wiki folders should stay collapsed unless explicitly expanded');
+  assert(appText.includes('WIKI_LIST_FILTER_LIMIT = 100000'), 'wiki filter mode should keep the large metadata list cap');
+  assert(appText.includes('loadWikiFilterDocs'), 'wiki filters should load metadata only when a filter is active');
+  assert(appText.includes("if (filterActive) ensureWikiFilterDocs('wiki')"), 'wiki filters should trigger on-demand metadata loading');
+  assert(appText.includes("String(state.wikiSortMode || 'sidebar') !== 'sidebar'"), 'wiki sort mode should switch to filtered metadata results');
+  assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki IPC should cap list-docs requests at 100000');
+  assert(appText.includes("selectedWikiDocForTab('wiki', rows)"), 'wiki render should reuse filtered rows when resolving selected doc');
+  assert(appText.includes("selectedWikiDocForTab('raw', rows)"), 'raw render should reuse filtered rows when resolving selected doc');
+  assert(appText.includes('metadataOnly = !hasBodyFields'), 'Knowledge analysis eligibility should tolerate metadata-only list rows');
+  assert(!appText.includes('function wikiFolderChildDocCount'), 'wiki tree should not recount every folder by scanning wikiDocs');
+  assert(appText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT'), 'wiki tree should cap per-folder leaf rendering for large lists');
+  assert(appText.includes('loadMoreWikiTreeDocs'), 'wiki tree should append more direct docs instead of showing a filter-only overflow note');
+  assert(appText.includes('handleKnowledgeTreeScroll'), 'wiki tree should trigger pagination from scroll position');
+  assert(appText.includes('data-wiki-tree-load-more'), 'wiki tree should render a load-more sentinel row');
+  assert(appText.includes('pageOffset: nextOffset'), 'wiki tree pagination should request the next page offset');
+  assert(ipcText.includes('pageOffset: asNonNegativeInt'), 'wiki tree IPC should accept a non-negative page offset');
+  assert(ipcText.includes('pageOffset'), 'wiki tree IPC should pass page offset to the store');
+  assert(appText.includes('page_offset'), 'wiki tree payload should retain page offset metadata');
+  assert(!appText.includes('검색이나 폴더 필터로 좁혀서 표시하세요.'), 'wiki tree should not ask the user to filter instead of scrolling');
+  assert(!appText.includes('filter to narrow'), 'wiki tree should not render filter-only overflow copy');
   const treeNodeStart = appText.indexOf('function renderWikiTreeNode');
   const treeNodeEnd = appText.indexOf('function renderWikiStructureList', treeNodeStart);
   assert(treeNodeStart >= 0 && treeNodeEnd > treeNodeStart, 'wiki tree node renderer missing');
@@ -339,13 +371,29 @@ function main() {
   assert(stylesText.includes('.wiki-source-stack .knowledge-analysis-status.muted'), 'raw source idle analysis status should not shrink the tree');
   assert(appText.includes('wiki-source-library-compact-head'), 'raw source search panel should use a compact header');
   assert(appText.includes('wiki-navigator-search-panel'), 'wiki navigator should use a compact search panel like raw');
-  assert(/\.wiki-navigator-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'wiki navigator should give the tree the flexible row');
+  assert(/\.wiki-navigator-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto auto;/.test(stylesText), 'wiki navigator should keep portability under analysis after the flexible tree row');
+  assert(/\.wiki-source-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto auto;/.test(stylesText), 'raw source sidebar should keep portability under analysis after the flexible tree row');
+  assert(/\.wiki-navigator-search-panel\s+\.knowledge-search-field\s*\{[\s\S]*grid-template-columns:\s*auto minmax\(0,\s*1fr\);/.test(stylesText), 'wiki structure search should be a compact inline control');
+  assert(/\.wiki-navigator-search-panel input\s*\{[\s\S]*min-height:\s*28px;/.test(stylesText), 'wiki structure search input should not spend excess vertical space');
   assert(stylesText.includes('.wiki-navigator-stack .knowledge-analysis-status.muted'), 'wiki navigator idle analysis status should not shrink the tree');
   const rawWorkbenchStart = appText.indexOf("if (state.knowledgeTab === 'raw')");
   const rawWorkbenchEnd = appText.indexOf("} else if (state.knowledgeTab === 'wiki')", rawWorkbenchStart);
   assert(rawWorkbenchStart >= 0 && rawWorkbenchEnd > rawWorkbenchStart, 'raw Knowledge workbench block missing');
   const rawWorkbenchBlock = appText.slice(rawWorkbenchStart, rawWorkbenchEnd);
   assert(rawWorkbenchBlock.indexOf('${analysisPanel}') > rawWorkbenchBlock.indexOf('knowledge-list-section'), 'raw analysis controls should sit below the source tree');
+  assert(rawWorkbenchBlock.indexOf('renderKbZipPanel()') > rawWorkbenchBlock.indexOf('${analysisPanel}'), 'raw portability panel should sit under Knowledge analysis');
+  const wikiWorkbenchStart = rawWorkbenchEnd;
+  const wikiWorkbenchEnd = appText.indexOf('const stageBody', wikiWorkbenchStart);
+  assert(wikiWorkbenchEnd > wikiWorkbenchStart, 'wiki Knowledge workbench block missing');
+  const wikiWorkbenchBlock = appText.slice(wikiWorkbenchStart, wikiWorkbenchEnd);
+  assert(wikiWorkbenchBlock.indexOf('renderKbZipPanel()') > wikiWorkbenchBlock.indexOf('${analysisPanel}'), 'wiki portability panel should sit under Knowledge analysis');
+  const kbPanelStart = appText.indexOf('function renderKbZipPanel');
+  const kbPanelEnd = appText.indexOf('function renderKbZipStatus', kbPanelStart);
+  assert(kbPanelStart >= 0 && kbPanelEnd > kbPanelStart, 'KB portability panel renderer missing');
+  const kbPanelBlock = appText.slice(kbPanelStart, kbPanelEnd);
+  assert(kbPanelBlock.includes('kb-portability-panel'), 'portability panel should use compact portability styling');
+  assert(!kbPanelBlock.includes('<h3>KB ZIP</h3>'), 'portability panel should not show a KB ZIP heading');
+  assert(!kbPanelBlock.includes('>KB ZIP '), 'portability panel buttons should not repeat KB ZIP copy');
   assert(appText.includes('data-wiki-materialized-body'), 'source materialize editor should expose an editable markdown body textarea');
   assert(appText.includes('wiki-materialize-markdown-section'), 'materialized markdown editor should have a dedicated scroll layout class');
   assert(appText.includes('wiki-materialize-body-editor'), 'source materialize output should use the source-only markdown editor');

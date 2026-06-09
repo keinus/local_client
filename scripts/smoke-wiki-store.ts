@@ -7,6 +7,7 @@ const {
   updateWikiDoc,
   moveWikiDoc,
   listWikiFolders,
+  listWikiTreeChildren,
   createWikiFolder,
   renameWikiFolder,
   deleteWikiFolder,
@@ -35,6 +36,138 @@ function assertLegacyIndexCleanup() {
   const freshWikiStore = require('../src/wikiStore');
   freshWikiStore.initWiki(legacyRoot);
   assert(!freshWikiStore.getWikiDoc(legacyRoot, 'index.md'), 'wiki init should remove legacy index catalog');
+}
+
+function assertLargeWikiListSupportsKnowledgeTree() {
+  const bulkRoot = tempDataRoot('local-rag-wiki-store-bulk-list');
+  const bulkConfig = { wiki: { semanticSearchEnabled: false, embeddingProvider: 'disabled' } };
+  initWiki(bulkRoot, bulkConfig);
+  const bulkCount = 1205;
+  for (let index = 0; index < bulkCount; index += 1) {
+    createWikiDoc(bulkRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: `wiki/bulk/page-${String(index).padStart(4, '0')}.md`,
+      title: `Bulk Page ${index}`,
+      summary: `Bulk summary ${index}`,
+      bodyMarkdown: `# Bulk Page ${index}\n\n${'x'.repeat(600)}\n`
+    }, bulkConfig);
+  }
+  const rows = listWikiDocs(bulkRoot, {
+    layer: 'wiki',
+    status: 'active',
+    limit: bulkCount,
+    includeBody: false
+  }, bulkConfig);
+  assert(rows.length === bulkCount, `wiki list should return all ${bulkCount} requested rows, got ${rows.length}`);
+  assert(rows.every((row) => !Object.prototype.hasOwnProperty.call(row, 'body_markdown')), 'metadata list should omit body_markdown');
+  assert(rows.every((row) => !Object.prototype.hasOwnProperty.call(row, 'body_text')), 'metadata list should omit body_text');
+  assert(rows.some((row) => row.path === 'wiki/bulk/page-0000.md'), 'large list should include early wiki paths beyond the old 1000-row cap');
+
+  const Database = require('better-sqlite3');
+  const db = new Database(wikiDbPath(bulkRoot, bulkConfig));
+  const now = new Date().toISOString();
+  const insert = db.prepare(
+    `INSERT INTO wiki_docs(
+      id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format,
+      body_markdown, body_text, summary, tags_json, tags_text, status, immutable, content_hash,
+      source_revision, vector_hash, vector_status, vector_updated_at, revision, created_at, updated_at
+    ) VALUES (
+      @id, 'wiki', 'concept', @path, 'bulk-direct', 0, @title, '', 'text/markdown', 'markdown',
+      @body, @bodyText, @summary, '[]', '', 'active', 0, @hash,
+      1, '', 'skipped', '', 1, @now, @now
+    )`
+  );
+  const tx = db.transaction((count) => {
+    for (let index = 0; index < count; index += 1) {
+      const page = index + bulkCount;
+      const body = `# Direct Bulk ${page}\n`;
+      insert.run({
+        id: `doc_bulk_direct_${page}`,
+        path: `wiki/bulk-direct/page-${String(page).padStart(5, '0')}.md`,
+        title: `Direct Bulk ${page}`,
+        body,
+        bodyText: `Direct Bulk ${page}`,
+        summary: `Direct bulk summary ${page}`,
+        hash: `hash-${page}`,
+        now
+      });
+    }
+  });
+  tx(50005 - bulkCount);
+  db.close();
+  const highLimitRows = listWikiDocs(bulkRoot, {
+    layer: 'wiki',
+    status: 'active',
+    limit: 100000,
+    includeBody: false
+  }, bulkConfig);
+  assert(highLimitRows.length === 50005, `wiki list should support limits above 50000, got ${highLimitRows.length}`);
+}
+
+function assertLazyWikiTreeChildren() {
+  const treeRoot = tempDataRoot('local-rag-wiki-store-lazy-tree');
+  const treeConfig = { wiki: { semanticSearchEnabled: false, embeddingProvider: 'disabled' } };
+  initWiki(treeRoot, treeConfig);
+  createWikiDoc(treeRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/alpha/root-page.md',
+    title: 'Alpha Root Page',
+    bodyMarkdown: '# Alpha Root Page\n'
+  }, treeConfig);
+  createWikiDoc(treeRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/alpha/nested/child.md',
+    title: 'Nested Child',
+    bodyMarkdown: '# Nested Child\n'
+  }, treeConfig);
+  createWikiDoc(treeRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/beta/leaf.md',
+    title: 'Beta Leaf',
+    bodyMarkdown: '# Beta Leaf\n'
+  }, treeConfig);
+  for (let index = 0; index < 5; index += 1) {
+    createWikiDoc(treeRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: `wiki/paged/page-${String(index).padStart(2, '0')}.md`,
+      title: `Paged ${index}`,
+      bodyMarkdown: `# Paged ${index}\n`
+    }, treeConfig);
+  }
+  createWikiFolder(treeRoot, { layer: 'wiki', path: 'wiki/empty', name: 'empty' }, treeConfig);
+
+  const root = listWikiTreeChildren(treeRoot, { layer: 'wiki', parentPath: 'wiki', includeBody: false }, treeConfig);
+  assert(root.parentPath === 'wiki', 'root tree parent should be wiki');
+  assert(root.docs.length === 0, 'wiki root should not include nested descendant docs as direct docs');
+  assert(root.folders.some((row) => row.path === 'wiki/alpha' && Number(row.child_doc_count || 0) === 2), 'root should include alpha folder with descendant count');
+  assert(root.folders.some((row) => row.path === 'wiki/beta' && Number(row.child_doc_count || 0) === 1), 'root should include beta folder with descendant count');
+  assert(root.folders.some((row) => row.path === 'wiki/empty' && Number(row.child_doc_count || 0) === 0), 'root should include persisted empty folders');
+
+  const alpha = listWikiTreeChildren(treeRoot, { layer: 'wiki', parentPath: 'wiki/alpha', includeBody: false }, treeConfig);
+  assert(alpha.docs.length === 1 && alpha.docs[0].path === 'wiki/alpha/root-page.md', 'expanded folder should return direct child docs');
+  assert(!Object.prototype.hasOwnProperty.call(alpha.docs[0], 'body_markdown'), 'lazy tree docs should omit body_markdown by default');
+  assert(alpha.folders.length === 1 && alpha.folders[0].path === 'wiki/alpha/nested', 'expanded folder should return direct child folders');
+
+  const pagedFirst = listWikiTreeChildren(treeRoot, { layer: 'wiki', parentPath: 'wiki/paged', pageLimit: 2, includeBody: false }, treeConfig);
+  assert(pagedFirst.docs.length === 2, 'first tree page should honor pageLimit');
+  assert(pagedFirst.docs[0].path === 'wiki/paged/page-00.md', 'first tree page should start at the first direct doc');
+  assert(pagedFirst.direct_doc_count === 5, 'tree page should report the full direct doc count');
+  assert(pagedFirst.page_offset === 0, 'first tree page should report page offset 0');
+  assert(pagedFirst.next_page_offset === 2, 'first tree page should expose the next offset');
+  assert(pagedFirst.has_more_docs === true, 'first tree page should indicate more direct docs');
+  const pagedSecond = listWikiTreeChildren(treeRoot, { layer: 'wiki', parentPath: 'wiki/paged', pageLimit: 2, pageOffset: pagedFirst.next_page_offset, includeBody: false }, treeConfig);
+  assert(pagedSecond.docs.map((row) => row.path).join(',') === 'wiki/paged/page-02.md,wiki/paged/page-03.md', 'second tree page should continue from pageOffset');
+  assert(pagedSecond.page_offset === 2, 'second tree page should report the requested page offset');
+  assert(pagedSecond.next_page_offset === 4, 'second tree page should advance next offset by returned docs');
+  assert(pagedSecond.has_more_docs === true, 'second tree page should still indicate more direct docs');
+  const pagedLast = listWikiTreeChildren(treeRoot, { layer: 'wiki', parentPath: 'wiki/paged', pageLimit: 2, pageOffset: pagedSecond.next_page_offset, includeBody: false }, treeConfig);
+  assert(pagedLast.docs.length === 1 && pagedLast.docs[0].path === 'wiki/paged/page-04.md', 'last tree page should return the remaining direct doc');
+  assert(pagedLast.has_more_docs === false, 'last tree page should not indicate more direct docs');
 }
 
 function main() {
@@ -75,6 +208,8 @@ function main() {
   assert(slugify('Café 한글', 'fallback') === 'cafe-한글', 'slugify should preserve Hangul and strip Latin accents');
 
   assertLegacyIndexCleanup();
+  assertLargeWikiListSupportsKnowledgeTree();
+  assertLazyWikiTreeChildren();
 
   const page = createWikiDoc(dataRoot, {
     layer: 'wiki',
@@ -175,6 +310,10 @@ function main() {
   const linkedRaw = rawRows.find((row) => row.path === movedRaw.path);
   assert(Number(linkedRaw?.wiki_link_count || 0) === 1, 'raw source should expose linked wiki count');
   assert(linkedRaw.linked_wiki_paths.includes('wiki/sources/immutable-raw.md'), 'raw source should expose linked wiki path');
+  const wikiRows = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
+  const linkedWiki = wikiRows.find((row) => row.path === 'wiki/sources/immutable-raw.md');
+  assert(Number(linkedWiki?.source_link_count || 0) === 1, 'wiki page should expose linked raw source count');
+  assert(linkedWiki.linked_raw_paths.includes(movedRaw.path), 'wiki page should expose linked raw source path');
   let immutableOk = false;
   try {
     updateWikiDoc(dataRoot, movedRaw.path, { bodyMarkdown: '# Mutated Raw\n' });

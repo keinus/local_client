@@ -185,6 +185,22 @@ function main() {
   const fencedHeadingDoc = getWikiDoc(dataRoot, `${bomBaseWikiPath}/fenced-heading.md`);
   assert(fencedHeadingDoc.title === 'Real Heading After Fence', 'markdown import should ignore fenced H1 text when choosing the title');
 
+  const statusRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-status-folder-'));
+  for (let index = 0; index < 120; index += 1) {
+    writeText(path.join(statusRoot, `page-${String(index).padStart(3, '0')}.md`), `# Status Page ${index}\n\nBody ${index}`);
+  }
+  const statusRows = [];
+  const statusImport = importMarkdownFolder(dataRoot, {
+    folderPath: statusRoot,
+    targetMode: 'folder_name',
+    conflictPolicy: 'skip',
+    onStatus: (row) => statusRows.push(row)
+  });
+  const importingStatusRows = statusRows.filter((row) => row.phase === 'importing');
+  assert(statusImport.stats.imported === 120, 'status throttle fixture should import all markdown files');
+  assert(importingStatusRows.length < 30, `markdown import should throttle per-file status updates, got ${importingStatusRows.length}`);
+  assert(importingStatusRows.some((row) => Number(row.progress?.current || 0) === 120), 'throttled import status should still emit final progress');
+
   console.log(JSON.stringify({ ok: true, imported: first.stats.imported, renamed: renamed.stats.renamed }));
 }
 

@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('appApi', {
   wikiInit: () => ipcRenderer.invoke('wiki:init'),
   wikiStats: () => ipcRenderer.invoke('wiki:stats'),
   wikiListDocs: (payload) => ipcRenderer.invoke('wiki:list-docs', payload),
+  wikiListTreeChildren: (payload) => ipcRenderer.invoke('wiki:list-tree-children', payload),
   wikiGetDoc: (payload) => ipcRenderer.invoke('wiki:get-doc', payload),
   wikiCreateDoc: (payload) => ipcRenderer.invoke('wiki:create-doc', payload),
   wikiUpdateDoc: (payload) => ipcRenderer.invoke('wiki:update-doc', payload),

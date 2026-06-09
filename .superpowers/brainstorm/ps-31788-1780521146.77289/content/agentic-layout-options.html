@@ -1,0 +1,110 @@
+<h2>Agentic 화면 재설계 방향</h2>
+<p class="subtitle">오른쪽 패널을 제거하고, 중앙 출력은 Workspace 채팅과 같은 마크다운 렌더링 방식으로 맞추는 안입니다. 좌측은 실제 역할이 있는 항목만 남깁니다.</p>
+
+<div class="cards">
+  <div class="card" data-choice="a" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">A. Codex Desktop식 2열 구조 - 추천</div>
+        <div class="mockup-body" style="display:grid;grid-template-columns:220px minmax(0,1fr);gap:12px;min-height:420px;background:#f8f9fb">
+          <aside style="display:grid;grid-template-rows:auto auto minmax(0,1fr);gap:10px;border-right:1px solid #dfe3e8;padding:10px;background:#fff">
+            <div style="font-size:11px;font-weight:700;color:#6b7280">WORKSPACE</div>
+            <div style="border:1px solid #d9dee5;border-radius:8px;padding:10px;background:#fbfcfd">
+              <strong style="display:block;font-size:13px">local_client</strong>
+              <span style="display:block;font-size:11px;color:#68707c;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">D:\Study\local_client</span>
+              <button class="mock-button" style="margin-top:8px;width:100%">폴더 변경</button>
+            </div>
+            <div style="display:grid;gap:8px;min-height:0">
+              <div style="display:flex;justify-content:space-between;align-items:center">
+                <span style="font-size:11px;font-weight:700;color:#6b7280">RUNS</span>
+                <button class="mock-button" style="padding:4px 8px">새 작업</button>
+              </div>
+              <div style="display:grid;gap:6px">
+                <div style="border:1px solid #d9dee5;border-radius:8px;padding:8px;background:#eefaf5;font-size:12px">현재 작업<br><span style="color:#68707c">running</span></div>
+                <div style="border:1px solid #d9dee5;border-radius:8px;padding:8px;background:#fff;font-size:12px">이전 작업<br><span style="color:#68707c">completed</span></div>
+              </div>
+            </div>
+          </aside>
+          <main style="display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:10px;padding:10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #dfe3e8;padding-bottom:8px">
+              <div><strong>Agentic</strong><div style="font-size:11px;color:#68707c">workspace 기반 작업 실행</div></div>
+              <span style="font-size:11px;border:1px solid #c9d6e2;border-radius:999px;padding:4px 8px">Ready</span>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:10px;overflow:hidden">
+              <div style="align-self:flex-end;max-width:72%;background:#e9f3ff;border-radius:10px;padding:10px;font-size:12px">이 코드에서 agentic 출력 버그를 고쳐줘.</div>
+              <div style="max-width:86%;background:#fff;border:1px solid #dfe3e8;border-radius:10px;padding:10px;font-size:12px;line-height:1.5">
+                <strong>수정 내용</strong><br>
+                `section_delta` 이벤트의 객체 payload를 텍스트로 정규화했습니다.<br><br>
+                <span style="font-family:monospace;background:#f1f3f5;padding:2px 4px;border-radius:4px">npm run smoke:agentic-long-form</span>
+              </div>
+            </div>
+            <div style="border:1px solid #d9dee5;border-radius:10px;background:#fff;padding:10px">
+              <div style="font-size:12px;color:#68707c;margin-bottom:8px">작업 지시</div>
+              <div style="height:54px;border:1px solid #d9dee5;border-radius:8px;background:#fbfcfd"></div>
+              <div style="display:flex;justify-content:flex-end;margin-top:8px"><button class="mock-button">실행</button></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>A. 좌측 최소 + 중앙 채팅형 출력</h3>
+      <p>좌측은 워크스페이스 선택, 현재/이전 실행 목록, 승인 대기만 남깁니다. 오른쪽 패널은 제거하고 실행 이벤트는 필요할 때 접히는 상태줄/상세 버튼으로 둡니다.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="b" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="mockup">
+        <div class="mockup-header">B. 단일 중앙 작업 화면</div>
+        <div class="mockup-body" style="display:grid;grid-template-rows:auto minmax(0,1fr) auto;gap:12px;min-height:420px;background:#f8f9fb;padding:12px">
+          <div style="display:flex;justify-content:space-between;align-items:center;border:1px solid #dfe3e8;border-radius:8px;background:#fff;padding:10px">
+            <div><strong>local_client</strong><span style="margin-left:8px;color:#68707c;font-size:12px">D:\Study\local_client</span></div>
+            <button class="mock-button">워크스페이스 변경</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:10px;background:#fff;border:1px solid #dfe3e8;border-radius:10px;padding:14px">
+            <div style="align-self:flex-end;max-width:72%;background:#e9f3ff;border-radius:10px;padding:10px;font-size:12px">작업 요청</div>
+            <div style="max-width:86%;border:1px solid #dfe3e8;border-radius:10px;padding:10px;font-size:12px">Workspace와 동일한 마크다운 답변 렌더링 영역</div>
+          </div>
+          <div style="border:1px solid #dfe3e8;border-radius:10px;background:#fff;padding:10px">
+            <div style="height:60px;border:1px solid #d9dee5;border-radius:8px;background:#fbfcfd"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>B. 좌측도 거의 제거</h3>
+      <p>가장 단순하지만 실행 기록과 승인 대기 상태를 보기 어렵습니다. Codex Desktop처럼 작업 목록이 필요한 경우에는 금방 부족해질 수 있습니다.</p>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h3>좌측 패널의 실제 역할</h3>
+  <ul>
+    <li><strong>워크스페이스 폴더 지정</strong>: agentic 도구의 파일/터미널/메모리 범위를 결정하므로 반드시 필요합니다.</li>
+    <li><strong>실행 목록</strong>: Codex Desktop처럼 여러 작업 결과를 다시 선택해서 볼 때 필요합니다. 다만 현재보다 훨씬 작게 만들 수 있습니다.</li>
+    <li><strong>승인 대기</strong>: 파일 쓰기, 터미널 실행 같은 위험 작업 승인용입니다. 평소에는 접히거나 배지로 충분합니다.</li>
+  </ul>
+</div>
+
+<div class="pros-cons">
+  <div class="pros">
+    <h4>추천 구현</h4>
+    <ul>
+      <li>A안을 기준으로 오른쪽 패널 제거</li>
+      <li>중앙 출력은 Workspace의 `ChatMarkdownViewer.renderConversation` 재사용</li>
+      <li>좌측은 워크스페이스 + 실행 목록만 기본 표시</li>
+      <li>승인/이벤트/도구 범위는 접히는 상세 영역으로 이동</li>
+    </ul>
+  </div>
+  <div class="cons">
+    <h4>줄일 항목</h4>
+    <ul>
+      <li>상시 표시되는 오른쪽 activity/scope 패널</li>
+      <li>별도 pre 기반 출력 뷰</li>
+      <li>큰 카드형 좌측 패널</li>
+      <li>설명성 텍스트와 중복 상태 표시</li>
+    </ul>
+  </div>
+</div>

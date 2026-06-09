@@ -1,28 +1,28 @@
 # QS Test Spec v0.8 - Local RAG Electron
 
-- 기준일: 2026-06-08
-- 기준 구현: `local-rag-electron 0.5.26`
+- 기준일: 2026-06-09
+- 기준 구현: `local-rag-electron 0.5.27`
 - 기준 문서: `prd.md`
 - 목적: 현재 코드와 실제 실행 결과를 기준으로 회귀 범위를 다시 고정한다.
 
 ## 1. 테스트 전략
 
-현재 저장소의 품질 기준은 아래 4층으로 본다.
+현재 저장소의 품질 기준은 아래 5층으로 본다.
 
 - 정적/모듈 검증
   - 설정 검증, IPC 계약, 보안 플래그, context assembler, embedder
 - 로컬 smoke
-  - 문서/코드 인덱싱, KB reset, 하이브리드 검색, HTML URL 인입
+  - Wiki 저장소, raw source, Markdown folder import, KB ZIP, vector/RAG, 지식 정리
 - Electron 실동작 검증
-  - 화면 진입, 채팅, 설정 저장, 스레드/지식 목록 반영
+  - Chat/Agentic/Knowledge/Admin 화면 진입, 채팅, 설정 저장, 스레드/지식 목록 반영
 - Agentic 실동작 검증
   - step별 reasoning/assistant/command/result transcript, approval resume, session DB event 보존
 - 외부 통합 검증
   - Open WebUI 연동, 실제 upstream 모델 목록/채팅
 
-## 2. 2026-06-08 Agentic 기준선
+## 2. 2026-06-09 Agentic 기준선
 
-v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 transcript로 복원되는지 확인하는 것이다.
+v0.5.27의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 transcript로 복원되는지 확인하는 것이다.
 
 실행 완료 기준:
 
@@ -32,6 +32,7 @@ v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - `npm run smoke:agentic-runtime-loop`
 - `npm run smoke:agentic-file-tools`
 - `npm run smoke:agentic-recovery-repeat`
+- `npm run smoke:agentic-docs`
 
 검증 메모:
 
@@ -42,37 +43,37 @@ v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - session DB는 streaming delta를 coalesce한 뒤 cap을 적용해 긴 reasoning/text의 앞부분과 마지막 chunk를 보존한다.
 - Admin `Always allow approvals`를 켠 새 run은 file/terminal/process tool approval을 요구하지 않는다.
 
-## 3. 2026-04-01 실행 기준선
+## 3. 2026-06-09 실행 기준선
 
 실행 완료:
 
 - `npm run smoke:provider:validate`
 - `npm run smoke:paths`
 - `npm run smoke:job-manager`
-- `npm run smoke:embedder-doc`
-- `npm run smoke:lancedb`
 - `npm run smoke:ipc-contract`
 - `npm run smoke:electron-security`
 - `npm run smoke:history`
 - `npm run smoke:config`
 - `npm run smoke:logger`
 - `npm run smoke:context`
-- `npm run smoke:knowledge-manage`
-- `npm run smoke:indexer`
-- `npm run smoke:kb-reset`
-- `npm run smoke:doc-atomic`
-- `npm run smoke:doc-reindex`
-- `npm run smoke:doc-hybrid`
-- `npm run smoke:doc-url-html`
+- `npm run smoke:prompt-resources`
+- `npm run smoke:wiki-store`
+- `npm run smoke:wiki-raw-ingest`
+- `npm run smoke:wiki-import-folder`
+- `npm run smoke:wiki-kb-zip`
+- `npm run smoke:wiki-query`
+- `npm run smoke:wiki-rag-worker`
+- `npm run smoke:wiki-vector-sync`
+- `npm run smoke:knowledge-analysis`
+- `npm run smoke:knowledge-wiki-ui`
+- `npm run smoke:agentic-docs`
 
 실행 메모:
 
-- `smoke:doc-url-html`은 샌드박스에서 `127.0.0.1` listen 제약 때문에 별도 재실행이 필요했다.
-- 기능 실패가 아니라 실행 환경 제약이었다.
+- 예전 Document/Code KB 스크립트는 현재 Wiki/Knowledge smoke로 대체되었다.
 - `smoke:openwebui:e2e`는 `OPENWEBUI_TOKEN` 부재로 이번 기준선에서 제외했다.
-- Electron 앱은 실제로 기동했고 `Workspace`, `Knowledge`, `Operations`, `Admin` 4개 화면 캡처를 완료했다.
-- Electron 실기동 로그에서는 `better-sqlite3 ABI mismatch under Electron` 경고가 확인됐다.
-- 따라서 Node smoke 통과만으로 Electron 네이티브 경로 검증이 끝났다고 보면 안 된다.
+- 사용자 화면 기준 주요 view는 `Chat`, `Agentic`, `Knowledge`, `Admin`이다.
+- SQLite 기반 smoke 중 Electron ABI가 필요한 경로는 npm script의 `run-electron-node.js` wrapper를 기준으로 본다.
 
 ## 4. 자동화 커버리지 매핑
 
@@ -94,38 +95,39 @@ v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
   - invalid stop/max_tokens/temperature/top_p
   - header KB not found
 
-### 4.2 Document KB
+### 4.2 Knowledge Raw/Wiki
 
-- `smoke:lancedb`
-  - LanceDB dense 저장/검색
+- `smoke:wiki-store`
+  - Wiki/Raw SQLite schema, FTS/trigram, folder/tree, revision, source link
 
-- `smoke:doc-atomic`
-  - 취소 시 partial write 방지
+- `smoke:wiki-raw-ingest`
+  - raw source 추가, immutable update 차단, replace revision, split-required
 
-- `smoke:doc-reindex`
-  - 동일 source URI 재인입 시 교체 보장
+- `smoke:wiki-import-folder`
+  - Markdown folder import, frontmatter, relative link rewrite, overwrite/skip/rename
 
-- `smoke:doc-hybrid`
-  - parent/child metadata
-  - dense + sparse + RRF
-  - json_only fallback
+- `smoke:wiki-kb-zip`
+  - raw/wiki 계층, manifest, source link/evidence hash를 포함한 ZIP export/import
 
-- `smoke:doc-url-html`
-  - HTML URL title/body 추출
-  - script 제거
+- `smoke:wiki-materialize`
+  - raw source를 Wiki draft로 변환하고 evidence/source link contract를 검증
 
-### 4.3 Code KB
+### 4.3 Wiki/RAG 검색
 
-- `smoke:indexer`
-  - 신규/변경/삭제/무변경/full reindex
+- `smoke:wiki-query`
+  - Wiki-only 기본 검색, BM25/trigram/semantic/graph merge, citation 반환
 
-- `smoke:kb-reset`
-  - code/doc reset 후 재색인
+- `smoke:wiki-rag-worker`
+  - Workspace RAG worker가 approved Wiki page만 기본 context로 주입
 
-- `smoke:knowledge-manage`
-  - manual code CRUD
-  - indexed repo listing/remove
-  - manual entry 보존
+- `smoke:wiki-vector-sync`
+  - Wiki page vector queue, raw source vector skip, rebuild/retry
+
+- `smoke:rag-eval-suite`
+  - Wiki RAG 응답 품질 회귀와 context selection
+
+- `smoke:citation-audit`
+  - citation ID, missing citation, factual sentence coverage 요약
 
 ### 4.4 Shell/Runtime
 
@@ -357,7 +359,7 @@ v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - 목적: upstream 미설정 상태에서 앱이 죽지 않고 mock 응답을 반환하는지 확인한다.
 - 절차:
   1. Admin에서 base URL 비움
-  2. Workspace에서 질문 전송
+  2. Chat에서 질문 전송
 - 기대결과:
   - 채팅이 성공한다.
   - mock 응답 문구가 저장된다.
@@ -376,10 +378,10 @@ v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 
 ### QS-WORK-002 모델 목록 새로고침
 
-- 목적: Workspace 모델 목록이 applied config 기준으로 갱신되는지 확인한다.
+- 목적: Chat 모델 목록이 applied config 기준으로 갱신되는지 확인한다.
 - 절차:
   1. Admin 저장 후 앱 재시작
-  2. Workspace에서 모델 목록 새로고침
+  2. Chat에서 모델 목록 새로고침
 - 기대결과:
   - upstream 연결 시 원격 모델 목록이 나온다.
   - 연결 실패 시 fallback 모델 정보로 내려간다.
@@ -396,184 +398,133 @@ v0.5.26의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - 현재 상태:
   - 코드 구현은 존재하지만 전용 smoke는 아직 없다.
 
-### QS-WORK-004 현재 DOM에 없는 세션 제어 확인
+### QS-WORK-004 Chat 세션 제어 확인
 
-- 목적: Workspace에 `ragEnabled`, `docTopK`, `codeTopK`, `stream` 제어 UI가 실제로는 노출되지 않는다는 점을 회귀로 고정한다.
+- 목적: Chat의 노출 세션 제어가 현재 RAG/Wiki 중심 UI와 맞는지 확인한다.
 - 절차:
-  1. Workspace 화면 확인
+  1. Chat 화면 확인
 - 기대결과:
-  - 모델 선택과 프롬프트 입력 외 별도 세션 제어 UI가 없다.
-
-### QS-DOC-001 텍스트 문서 즉시 추가
-
-- 목적: paste 문서가 즉시 수집되고 편집 가능 항목으로 보이는지 확인한다.
-- 절차:
-  1. Knowledge > 문서 추가 > Text
-  2. 제목/본문 저장
-- 기대결과:
-  - 목록에 새 문서가 보인다.
-  - 상세 화면에서 본문 직접 수정이 가능하다.
-
-### QS-DOC-002 파일 문서 재수집
-
-- 목적: file source가 수정 후 다시 읽혀 기존 내용이 교체되는지 확인한다.
-- 절차:
-  1. `.md` 또는 `.txt` 파일 수집
-  2. 파일 내용 수정
-  3. 상세 화면에서 원본 다시 수집
-- 기대결과:
-  - `source_uri`는 유지된다.
-  - 이전 내용이 남지 않는다.
+  - 모델 선택, `Stream`, `RAG`, `Wiki Top-K`, preset 제어가 보인다.
+  - 예전 Code KB용 `codeTopK` 제어는 보이지 않는다.
 - 자동화 기준:
-  - `smoke:doc-reindex`
+  - `smoke:workspace-ui`
 
-### QS-DOC-003 URL HTML 수집
+### QS-WIKI-001 raw source 추가와 교체
 
-- 목적: HTML URL을 차단하지 않고 제목/본문을 추출하는지 확인한다.
+- 목적: raw source가 원본 보관층으로 추가되고 직접 update 대신 replace revision으로 교체되는지 확인한다.
 - 절차:
-  1. HTML 페이지 URL 수집
+  1. Knowledge > Raw에서 새 source를 추가한다.
+  2. 같은 path의 원본 본문을 저장한다.
+  3. 큰 원본을 추가해 split-required 흐름을 확인한다.
 - 기대결과:
-  - `<title>`이 제목으로 사용된다.
-  - script/style 내용은 제거된다.
-  - 본문 텍스트가 chunk에 들어간다.
+  - raw source는 `layer=raw`, `immutable=1`로 저장된다.
+  - 교체 시 path는 유지되고 `source_revision`과 hash가 갱신된다.
+  - split-required source는 자동 저장되지 않는다.
 - 자동화 기준:
-  - `smoke:doc-url-html`
+  - `smoke:wiki-raw-ingest`
 
-### QS-DOC-004 PDF URL 차단
+### QS-WIKI-002 Wiki page와 folder 관리
 
-- 목적: PDF URL이 거부되는지 확인한다.
+- 목적: Wiki page CRUD, folder/tree, source link, revision 관리가 정상 동작하는지 확인한다.
 - 절차:
-  1. `.pdf` URL 또는 `application/pdf` 응답 URL 수집
+  1. Knowledge > Wiki에서 page와 folder를 생성한다.
+  2. page 수정, 이동, 삭제, folder rename/delete를 수행한다.
+  3. raw source와 연결된 Wiki page를 만든다.
 - 기대결과:
-  - 즉시 실패한다.
-  - 인덱스가 오염되지 않는다.
-
-### QS-DOC-005 URL 제한값
-
-- 목적: redirect, connect timeout, read timeout, size limit이 적용되는지 확인한다.
-- 절차:
-  1. redirect 6회
-  2. 느린 connect/read
-  3. 20MB 초과 응답
-- 기대결과:
-  - 각 제한에 맞는 실패가 난다.
-  - partial row가 남지 않는다.
-
-### QS-DOC-006 취소 시 원자성
-
-- 목적: ingest 취소 시 `chunks.json`과 `parents.json`에 partial write가 남지 않는지 확인한다.
-- 절차:
-  1. 취소 가능한 긴 문서 ingest
-- 기대결과:
-  - child/parent row 수 모두 0이다.
+  - FTS/trigram index와 revision이 갱신된다.
+  - source link count와 linked path가 양쪽 목록에 반영된다.
+  - traversal path와 허용 범위 밖 경로는 거부된다.
 - 자동화 기준:
-  - `smoke:doc-atomic`
+  - `smoke:wiki-store`
+  - `smoke:wiki-management`
 
-### QS-DOC-007 하이브리드 검색과 parent 확장
+### QS-WIKI-003 Markdown folder import
 
-- 목적: dense+sparse+RRF와 parent context 확장을 확인한다.
+- 목적: Markdown 폴더를 Wiki page로 가져오고 frontmatter/link/conflict 정책을 보존하는지 확인한다.
 - 절차:
-  1. 긴 제목/섹션 문서 수집
-  2. keyword 질의 수행
+  1. `.md` 파일이 있는 폴더를 선택한다.
+  2. overwrite, skip, rename 정책을 각각 실행한다.
+  3. 상대 Markdown link와 H1/title/frontmatter를 확인한다.
 - 기대결과:
-  - sparse hit highlight가 생긴다.
-  - 최종 hit는 parent text를 포함한다.
-  - `matched_chunk_ids`가 채워진다.
+  - 가져온 문서는 `wiki/<target>/...` 경로에 생성된다.
+  - frontmatter title, summary, category, tags가 반영된다.
+  - 내부 상대 링크는 Wiki link로 rewrite된다.
 - 자동화 기준:
-  - `smoke:doc-hybrid`
+  - `smoke:wiki-import-folder`
 
-### QS-DOC-008 tags 스키마 회귀
+### QS-WIKI-004 KB ZIP export/import
 
-- 목적: 기존 LanceDB 테이블에 `tags` 필드가 없을 때 tagged row 추가가 깨지지 않도록 회귀를 추가한다.
+- 목적: raw source와 Wiki page를 복원 가능한 ZIP bundle로 내보내고 가져오는지 확인한다.
 - 절차:
-  1. tags 없는 문서로 LanceDB table 생성
-  2. tags 있는 문서 추가
+  1. raw source와 source-linked Wiki page를 만든다.
+  2. KB ZIP을 내보낸 뒤 새 data root로 가져온다.
+  3. 동일 path를 가진 bundle을 overwrite로 다시 가져온다.
 - 기대결과:
-  - schema mismatch가 없어야 한다.
-- 현재 상태:
-  - 2026-04-01 Electron 실기동 중 실제 오류를 확인했다.
-  - 현재는 실패 가능성이 있는 known issue다.
-
-### QS-CODE-001 수동 코드 CRUD
-
-- 목적: manual snippet 저장/수정/삭제가 정상 동작하는지 확인한다.
-- 절차:
-  1. manual code 저장
-  2. 수정
-  3. 삭제
-- 기대결과:
-  - 목록과 상세가 일치한다.
-  - SQLite 사용 가능 시 검색 인덱스도 함께 반영된다.
+  - ZIP에는 `kb-export.json`, `raw/**/*.md`, `wiki/**/*.md`만 포함된다.
+  - 복원된 Wiki source link와 evidence hash는 복원된 raw revision/hash를 가리킨다.
+  - path traversal, 잘못된 manifest, unsupported schema는 거부된다.
 - 자동화 기준:
-  - `smoke:knowledge-manage`
+  - `smoke:wiki-kb-zip`
 
-### QS-CODE-002 레포 증분 인덱싱
+### QS-WIKI-005 raw source LLM materialize
 
-- 목적: 신규/변경/삭제/무변경 카운트가 맞는지 확인한다.
+- 목적: raw source를 편집 가능한 Wiki draft로 정리하고 저장 전 검토 단계를 유지하는지 확인한다.
 - 절차:
-  1. 파일 1개로 초기 인덱싱
-  2. 무변경 재실행
-  3. 수정
-  4. 파일 추가
-  5. 파일 삭제
+  1. Raw source에서 `LLM으로 정리`를 실행한다.
+  2. 생성된 target path, title, tags, summary, body, evidence를 수정한다.
+  3. `정리된 내용을 Wiki로 저장`을 누른다.
 - 기대결과:
-  - `indexed_new`, `indexed_changed`, `deleted`, `unchanged`가 맞다.
+  - 결과는 즉시 저장되지 않고 renderer의 preview/editor로 먼저 표시된다.
+  - 저장된 Wiki page는 `wiki/sources/<slug>.md` 계열 경로와 source link/evidence를 가진다.
+  - materialize 기준 raw hash가 달라졌으면 conflict를 표시한다.
 - 자동화 기준:
-  - `smoke:indexer`
+  - `smoke:wiki-materialize`
 
-### QS-CODE-003 full reindex
+### QS-WIKI-006 Wiki query와 Workspace RAG
 
-- 목적: full reindex가 기존 상태와 독립적으로 새 snapshot을 만드는지 확인한다.
+- 목적: 기본 RAG가 approved Wiki page만 검색하고 raw source를 바로 답변 근거로 쓰지 않는지 확인한다.
 - 절차:
-  1. 증분 인덱싱 후 full reindex
+  1. 동일 키워드를 가진 raw source와 Wiki page를 만든다.
+  2. Chat에서 Wiki RAG 질문을 실행한다.
+  3. `/v1/wiki/query`를 loopback에서 호출한다.
 - 기대결과:
-  - 이전 stale row가 남지 않는다.
+  - 기본 검색 결과는 Wiki layer 문서로 제한된다.
+  - 답변에는 citation과 context trace가 포함된다.
+  - raw source는 직접 Wiki page로 만들거나 materialize 후에만 기본 답변 근거가 된다.
 - 자동화 기준:
-  - `smoke:indexer`
+  - `smoke:wiki-query`
+  - `smoke:wiki-rag-worker`
 
-### QS-CODE-004 repo 제거 시 manual 보존
+### QS-WIKI-007 Semantic vector와 fallback
 
-- 목적: indexed repo 제거가 manual snippet을 지우지 않는지 확인한다.
+- 목적: Wiki page vector sync와 LanceDB/embedding fallback 상태가 올바른지 확인한다.
 - 절차:
-  1. manual code 저장
-  2. repo index 생성
-  3. repo 제거
+  1. semantic vector를 켠 상태에서 Wiki page를 생성/수정한다.
+  2. vector retry와 rebuild를 실행한다.
+  3. LanceDB 또는 embedding provider가 없을 때 상태를 확인한다.
 - 기대결과:
-  - manual entry는 남는다.
-  - indexed repo만 사라진다.
+  - Wiki page는 vector queue에 들어가고 raw source는 기본 vector 대상에서 제외된다.
+  - 반복 수정은 같은 문서의 queue row로 coalesce된다.
+  - unavailable 환경은 failed/skipped로 정리되고 앱 기능 전체를 중단하지 않는다.
 - 자동화 기준:
-  - `smoke:knowledge-manage`
+  - `smoke:wiki-vector-sync`
+  - `smoke:wiki-vector-lancedb-missing`
 
-### QS-CODE-005 검색 경로
+### QS-KNOW-001 Knowledge UI와 job 상태
 
-- 목적: SQLite가 있을 때 FTS/trigram, 없을 때 JSON fallback이 동작하는지 확인한다.
+- 목적: Knowledge 화면의 Wiki/Raw 목록, import 진행률, 지식 정리 job 상태가 UI에 반영되는지 확인한다.
 - 절차:
-  1. Node smoke 환경에서 검색
-  2. Electron 런타임에서 검색
-  3. `better-sqlite3` 비활성 환경에서 검색
+  1. Knowledge > Wiki/Raw tab을 전환한다.
+  2. Markdown 가져오기 또는 KB ZIP 가져오기를 시작한다.
+  3. 지식 정리를 실행하고 진행률/결과 표시를 확인한다.
 - 기대결과:
-  - Node smoke에서는 `sqlite_index=true`가 나와야 한다.
-  - Electron 런타임에서는 ABI mismatch 여부를 별도로 확인해야 한다.
-  - 비정상 환경에서는 기능이 완전히 죽지 않고 fallback한다.
-
-### QS-OPS-001 Job 상태 조회와 취소
-
-- 목적: job 목록, 상태 이력, 취소 플로우를 확인한다.
-- 절차:
-  1. `job:start-*` IPC로 문서/코드 job 생성
-  2. Operations에서 필터/취소 사용
-- 기대결과:
-  - `queued -> ... -> completed|failed|canceled` 이력이 남는다.
-  - 취소 가능한 job은 canceled로 끝난다.
-
-### QS-OPS-002 stock UI job 부재
-
-- 목적: 현재 stock UI가 direct IPC만 사용한다는 사실을 회귀로 고정한다.
-- 절차:
-  1. Knowledge 화면에서 문서 추가, manual code 저장, repo 인덱싱 수행
-  2. Operations 화면 확인
-- 기대결과:
-  - 데이터는 반영되지만 job 목록이 자동으로 채워진다고 가정하면 안 된다.
+  - 진행 중 job은 phase/progress/stats/error를 표시한다.
+  - 완료 후 목록과 detail pane이 갱신된다.
+  - 별도 작업 화면을 전제로 하지 않고 Knowledge/Admin 내부 상태 표시를 기준으로 본다.
+- 자동화 기준:
+  - `smoke:knowledge-wiki-ui`
+  - `smoke:knowledge-analysis`
+  - `smoke:job-manager`
 
 ### QS-ADMIN-001 설정 저장과 restartRequired
 
