@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('appApi', {
   selectDirectory: (payload) => ipcRenderer.invoke('app:select-directory', payload),
   selectFile: (payload) => ipcRenderer.invoke('app:select-file', payload),
   selectSaveFile: (payload) => ipcRenderer.invoke('app:select-save-file', payload),
+  previewHtmlSnippet: (payload) => ipcRenderer.invoke('app:preview-html-snippet', payload),
   selectAgenticWorkspace: (payload) => ipcRenderer.invoke('agentic:select-workspace', payload),
   listAgenticWorkspaces: () => ipcRenderer.invoke('agentic:list-workspaces'),
   saveAgenticWorkspacePolicy: (payload) => ipcRenderer.invoke('agentic:save-workspace-policy', payload),

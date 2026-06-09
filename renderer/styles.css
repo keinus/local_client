@@ -2331,6 +2331,17 @@ select:focus {
   background: linear-gradient(180deg, rgba(247, 247, 248, 0.95) 0%, rgba(242, 243, 245, 0.95) 100%);
 }
 
+.markdown-code-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  min-height: 46px;
+  padding: 8px 12px 10px;
+  border-top: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(242, 243, 245, 0.92) 0%, rgba(247, 247, 248, 0.95) 100%);
+}
+
 .markdown-code-language {
   color: var(--text-soft);
   font-size: 11px;
@@ -2363,6 +2374,16 @@ select:focus {
 
 .markdown-copy-btn:hover {
   background: var(--surface-muted);
+}
+
+.markdown-html-preview-btn {
+  border-color: rgba(36, 72, 95, 0.22);
+  color: #24485f;
+}
+
+.markdown-html-preview-btn.error {
+  border-color: rgba(185, 28, 28, 0.25);
+  color: #b91c1c;
 }
 
 .markdown-copy-btn.message-action {

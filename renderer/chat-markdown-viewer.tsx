@@ -16,6 +16,7 @@ const REMARK_PLUGINS = [remarkGfm, remarkBreaks];
 const CITATION_LINK_PREFIX = 'rag-citation:';
 const STARUML_LANGUAGES = new Set(['staruml', 'star-uml', 'star_uml']);
 const UML_LANGUAGES = new Set(['uml', 'plantuml', 'puml', ...STARUML_LANGUAGES]);
+const HTML_PREVIEW_LANGUAGES = new Set(['html', 'htm']);
 const SCROLL_RESTORE_FRAME_COUNT = 2;
 const MARKDOWN_HTML_SANITIZE_SCHEMA = {
   ...defaultSchema,
@@ -249,6 +250,13 @@ function flattenText(value) {
   if (Array.isArray(value)) return value.map(flattenText).join('');
   if (React.isValidElement(value)) return flattenText(value.props?.children);
   return '';
+}
+
+function isPreviewableHtmlBlock(language, codeText) {
+  const lang = String(language || '').trim().toLowerCase();
+  if (HTML_PREVIEW_LANGUAGES.has(lang)) return true;
+  const text = String(codeText || '').trim();
+  return /^<!doctype\s+html\b/i.test(text) || /<html(?:\s|>)/i.test(text);
 }
 
 function normalizeCitationId(value) {
@@ -1132,7 +1140,6 @@ function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
       <div className="markdown-code-toolbar">
         <span className="markdown-code-language">{languageLabel}</span>
         {compat.note ? <span className="markdown-code-note">{compat.note}</span> : <span className="markdown-code-note"></span>}
-        <CopyButton text={source} />
       </div>
       <div className="mermaid-stage">
         {error ? (
@@ -1172,7 +1179,48 @@ function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
           <div className="mermaid-loading">Rendering diagram...</div>
         )}
       </div>
+      <div className="markdown-code-footer">
+        <CopyButton text={source} />
+      </div>
     </div>
+  );
+}
+
+function HtmlPreviewButton({ html, title = 'HTML Preview' }) {
+  const [state, setState] = useState('idle');
+  const disabled = state === 'opening';
+
+  async function handleClick() {
+    if (disabled) return;
+    const api = (window as any).appApi;
+    if (!api || typeof api.previewHtmlSnippet !== 'function') {
+      setState('error');
+      window.setTimeout(() => setState('idle'), 1500);
+      return;
+    }
+    setState('opening');
+    try {
+      await api.previewHtmlSnippet({ html, title });
+      setState('idle');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err || 'html_preview_failed');
+      console.warn('[ChatMarkdownViewer] HTML preview failed:', message);
+      setState('error');
+      window.setTimeout(() => setState('idle'), 1500);
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className={joinClassNames('markdown-copy-btn', 'markdown-html-preview-btn', state === 'error' ? 'error' : '')}
+      title="HTML 코드를 내장 브라우저로 렌더링"
+      aria-label="HTML 코드를 내장 브라우저로 렌더링"
+      disabled={disabled}
+      onClick={handleClick}
+    >
+      {state === 'opening' ? '여는 중' : state === 'error' ? '열기 실패' : '브라우저로 열기'}
+    </button>
   );
 }
 
@@ -1217,6 +1265,7 @@ function MarkdownPre({ children, layoutTier }) {
 
   const language = parseLanguage(codeElement.props?.className);
   const codeText = flattenText(codeElement.props?.children).replace(/\n$/, '');
+  const canPreviewHtml = isPreviewableHtmlBlock(language, codeText);
 
   if (language === 'mermaid' || UML_LANGUAGES.has(language)) {
     return <MermaidBlock source={codeText} layoutTier={layoutTier} language={language} />;
@@ -1226,9 +1275,12 @@ function MarkdownPre({ children, layoutTier }) {
     <div className="markdown-code-shell">
       <div className="markdown-code-toolbar">
         <span className="markdown-code-language">{language || 'text'}</span>
-        <CopyButton text={codeText} />
       </div>
       <pre className="markdown-pre">{children}</pre>
+      <div className="markdown-code-footer">
+        {canPreviewHtml ? <HtmlPreviewButton html={codeText} title="HTML Preview" /> : null}
+        <CopyButton text={codeText} />
+      </div>
     </div>
   );
 }
