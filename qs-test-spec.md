@@ -1,7 +1,7 @@
 # QS Test Spec v0.8 - Local RAG Electron
 
 - 기준일: 2026-06-09
-- 기준 구현: `local-rag-electron 0.5.27`
+- 기준 구현: `local-rag-electron 0.5.28`
 - 기준 문서: `prd.md`
 - 목적: 현재 코드와 실제 실행 결과를 기준으로 회귀 범위를 다시 고정한다.
 
@@ -22,7 +22,7 @@
 
 ## 2. 2026-06-09 Agentic 기준선
 
-v0.5.27의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 transcript로 복원되는지 확인하는 것이다.
+v0.5.28의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 transcript로 복원되는지 확인하는 것이다.
 
 실행 완료 기준:
 
