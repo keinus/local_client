@@ -175,7 +175,7 @@ function main() {
   assert(!appText.includes('wikiListFolders({})'), 'wiki refresh must not scan all folders at startup');
   assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki list IPC should allow large Knowledge trees');
   assert(ipcText.includes("ipcMain.handle('wiki:list-tree-children'"), 'wiki IPC should expose lazy tree children');
-  assert(ipcText.includes("includeBody: asBoolean(p, 'includeBody', true)"), 'wiki list IPC should pass the includeBody projection flag');
+  assert(ipcText.includes("includeBody: asBoolean(p, 'includeBody', false)"), 'wiki list IPC should default to metadata-only projection');
   assert(appText.includes('renderLazyWikiTree'), 'wiki tree should render from lazy children cache');
   assert(appText.includes('wikiTreeChildrenByPath'), 'wiki tree should cache loaded folder children by path');
   assert(appText.includes('state.wikiTreeCollapsedPaths[key] === false'), 'wiki folders should stay collapsed unless explicitly expanded');

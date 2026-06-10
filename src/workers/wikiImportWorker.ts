@@ -13,6 +13,10 @@ async function main() {
     throw err;
   }
 
+  const wikiConfig = {
+    ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {}),
+    databaseMode: 'file'
+  };
   const result = importMarkdownFolder(String(payload.dataRoot || ''), {
     folderPath: String(payload.folderPath || ''),
     targetMode: String(payload.targetMode || 'folder_name'),
@@ -20,7 +24,7 @@ async function main() {
     conflictPolicy: String(payload.conflictPolicy || 'skip'),
     onStatus: (row) => parentPort?.postMessage({ type: 'status', ...row }),
     shouldCancel
-  }, payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {});
+  }, wikiConfig);
 
   parentPort?.postMessage({ type: 'result', result });
 }

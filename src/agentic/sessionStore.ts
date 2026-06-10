@@ -4,6 +4,7 @@ const {
   appendAgenticToolEvent,
   completeAgenticSession,
   compactAgenticEventsForStorage,
+  getAgenticRun,
   recordAgenticRun,
   listAgenticRuns,
   listAgenticSessionMessages
@@ -85,11 +86,33 @@ function createAgenticSessionStore(dataRoot) {
     });
   }
 
-  function listRuns(threadId = '', limit = 20) {
-    return listAgenticRuns(dataRoot, threadId, limit).map((run) => ({
+  function attachMessages(run, options: any = {}) {
+    if (!run?.session_id) return run;
+    const limit = Math.max(1, Math.min(1000, Number(options.messageLimit || options.message_limit || 200)));
+    return {
       ...run,
-      messages: run.session_id ? listAgenticSessionMessages(dataRoot, run.session_id, 1000) : []
-    }));
+      messages: listAgenticSessionMessages(dataRoot, run.session_id, limit)
+    };
+  }
+
+  function listRuns(threadId = '', limit = 20, options: any = {}) {
+    const includeMessages = options.includeMessages === true || options.include_messages === true;
+    const runs = listAgenticRuns(dataRoot, threadId, limit, {
+      includeEvents: options.includeEvents === true || options.include_events === true
+    });
+    return includeMessages
+      ? runs.map((run) => attachMessages(run, options))
+      : runs;
+  }
+
+  function getRun(runId, options: any = {}) {
+    const run = getAgenticRun(dataRoot, runId, {
+      threadId: options.threadId || options.thread_id || '',
+      includeEvents: options.includeEvents !== false && options.include_events !== false
+    });
+    return options.includeMessages === false && options.include_messages === false
+      ? run
+      : attachMessages(run, options);
   }
 
   function listMessages(threadId = '', limit = 200) {
@@ -113,6 +136,7 @@ function createAgenticSessionStore(dataRoot) {
 
   return {
     appendRun,
+    getRun,
     listRuns,
     listMessages,
     getStorePath() {

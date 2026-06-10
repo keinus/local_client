@@ -2063,8 +2063,7 @@ function terminateReusableRagWorker() {
 }
 
 function isMemoryWikiConfig(wikiConfig: any = {}) {
-  const mode = String(wikiConfig?.databaseMode || wikiConfig?.sqliteMode || wikiConfig?.mode || 'file').trim().toLowerCase();
-  return mode === 'memory' || mode === 'in_memory';
+  return false;
 }
 
 async function runRagInProviderProcess(workerData, signal) {
@@ -2702,6 +2701,13 @@ function startProviderServer(options) {
         messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
       };
       const isStream = Boolean(body.stream);
+      let streamLogChunks = 0;
+      const logStreamEvent = (line) => {
+        streamLogChunks += 1;
+        if (String(line || '').includes('[DONE]')) {
+          onLog(`req_id=${reqId} stream_done chunks=${streamLogChunks}`);
+        }
+      };
       onLog(
         `req_id=${reqId} rag=${ragEnabled} rag_applied=${ragAlreadyApplied} pre_rag=${preRagEnabled} agentic=${agenticEnabled} stream=${isStream} wiki_top_k=${safeDocTopK}`
       );
@@ -2742,7 +2748,7 @@ function startProviderServer(options) {
             onLog(`req_id=${reqId} agentic_event=${compactLogField(agenticEventLogLabel(compact), 96)}`);
             logAgenticRecoveryDetail(onLog, reqId, compact);
             if (isStream && compact.type !== 'final_text' && compact.type !== 'done') {
-              writeAgenticProgressEvent(res, body.model, compact, (line) => onLog(`req_id=${reqId} stream=${line}`));
+              writeAgenticProgressEvent(res, body.model, compact, logStreamEvent);
             }
           };
           const result = await runAgenticLoop({
@@ -2810,7 +2816,7 @@ function startProviderServer(options) {
           });
 
           if (isStream) {
-            await writeAgenticTextStream(res, body.model, finalText, (line) => onLog(`req_id=${reqId} stream=${line}`));
+            await writeAgenticTextStream(res, body.model, finalText, logStreamEvent);
             return;
           }
 
@@ -2872,7 +2878,7 @@ function startProviderServer(options) {
           });
           onLog(`req_id=${reqId} agentic_runtime_error=${compactLogField(finalText, 240)}`);
           if (isStream) {
-            await writeAgenticErrorStream(res, body.model, errorEvent, (line) => onLog(`req_id=${reqId} stream=${line}`));
+            await writeAgenticErrorStream(res, body.model, errorEvent, logStreamEvent);
             return;
           }
           writeJson(res, 502, {
@@ -3004,7 +3010,7 @@ function startProviderServer(options) {
               ...reasoningMetadata((completed as any).reasoningText),
               rag_trace: ragTrace
             });
-            await writeCompletionTextStream(res, body.model, assistant, (line) => onLog(`req_id=${reqId} stream=${line}`));
+            await writeCompletionTextStream(res, body.model, assistant, logStreamEvent);
             return;
           }
           if (isStream) {
@@ -3018,7 +3024,7 @@ function startProviderServer(options) {
               onAttempt,
               onStreamEvent: (line) => {
                 rememberStreamHistoryPartial(line);
-                onLog(`req_id=${reqId} stream=${line}`);
+                logStreamEvent(line);
               },
               onContinue,
               onStreamActivity: armUpstreamTimeout,
@@ -3143,7 +3149,7 @@ function startProviderServer(options) {
 
       const answer = 'MVP 로컬 응답입니다. 현재 upstream 미설정 상태입니다.';
       if (isStream) {
-        await writeMockStream(res, body.model, answer, (line) => onLog(`req_id=${reqId} stream=${line}`));
+        await writeMockStream(res, body.model, answer, logStreamEvent);
         appendCompletedHistoryTurn(answer, { streamed: true, source: 'mock', rag_trace: ragTrace });
         return;
       }

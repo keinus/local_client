@@ -36,6 +36,25 @@ function parseJson(value, fallback) {
   }
 }
 
+const AGENTIC_TOOL_EVENT_INPUT_JSON_MAX_CHARS = 60000;
+const AGENTIC_TOOL_EVENT_OUTPUT_JSON_MAX_CHARS = 120000;
+const AGENTIC_RUN_EVENT_JSON_MAX_CHARS = 120000;
+
+function compactJsonValueForStorage(value, maxChars) {
+  const json = asJson(value);
+  const safeMax = Math.max(1000, Number(maxChars || 0));
+  if (json.length <= safeMax) return value;
+  return {
+    truncated: true,
+    original_chars: json.length,
+    preview_json: json.slice(0, Math.max(0, safeMax - 180))
+  };
+}
+
+function compactJsonStringForStorage(value, maxChars) {
+  return asJson(compactJsonValueForStorage(value, maxChars));
+}
+
 const MERGEABLE_AGENTIC_DELTA_TYPES = new Set(['text_delta', 'step_text_delta', 'reasoning_delta']);
 
 function cloneJson(value) {
@@ -99,6 +118,12 @@ function compactAgenticEventsForStorage(events, limit = 400) {
       continue;
     }
     const copy = key ? normalizeAgenticDeltaEventCopy(event) : cloneJson(event);
+    if (Object.prototype.hasOwnProperty.call(copy, 'input')) {
+      copy.input = compactJsonValueForStorage(copy.input, AGENTIC_RUN_EVENT_JSON_MAX_CHARS);
+    }
+    if (Object.prototype.hasOwnProperty.call(copy, 'output')) {
+      copy.output = compactJsonValueForStorage(copy.output, AGENTIC_RUN_EVENT_JSON_MAX_CHARS);
+    }
     if (key) {
       indexByKey.set(key, merged.length);
     }
@@ -386,8 +411,8 @@ function appendAgenticToolEvent(dataRoot, event: any = {}) {
       type: String(event.type || ''),
       tool: String(event.tool || ''),
       callId: String(event.callId || event.call_id || ''),
-      inputJson: event.input == null ? '' : asJson(event.input),
-      outputJson: event.output == null ? '' : asJson(event.output),
+      inputJson: event.input == null ? '' : compactJsonStringForStorage(event.input, AGENTIC_TOOL_EVENT_INPUT_JSON_MAX_CHARS),
+      outputJson: event.output == null ? '' : compactJsonStringForStorage(event.output, AGENTIC_TOOL_EVENT_OUTPUT_JSON_MAX_CHARS),
       error: String(event.error || ''),
       createdAt: String(event.createdAt || event.created_at || nowIso())
     });
@@ -452,28 +477,53 @@ function recordAgenticRun(dataRoot, run: any = {}) {
   }
 }
 
-function listAgenticRuns(dataRoot, threadId = '', limit = 20) {
+function rowToAgenticRun(row, options: any = {}) {
+  const includeEvents = options.includeEvents === true || options.include_events === true;
+  return {
+    run_id: row.id,
+    session_id: row.session_id,
+    workspace_id: row.workspace_id,
+    thread_id: row.thread_id,
+    request_id: row.request_id,
+    model: row.model,
+    status: row.status,
+    created_at: Date.parse(row.started_at) || 0,
+    completed_at: Date.parse(row.completed_at) || 0,
+    final_text: row.final_text,
+    events: includeEvents ? parseJson(row.events_json, []) : [],
+    stats: parseJson(row.stats_json, {})
+  };
+}
+
+function listAgenticRuns(dataRoot, threadId = '', limit = 20, options: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
     const normalizedThreadId = String(threadId || '').trim();
     const safeLimit = Math.max(1, Math.min(100, Number(limit || 20)));
+    const includeEvents = options.includeEvents === true || options.include_events === true;
+    const columns = includeEvents
+      ? '*'
+      : 'id, session_id, workspace_id, thread_id, request_id, model, status, final_text, stats_json, started_at, completed_at';
     const rows = normalizedThreadId
-      ? db.prepare('SELECT * FROM runs WHERE thread_id = ? ORDER BY completed_at DESC LIMIT ?').all(normalizedThreadId, safeLimit)
-      : db.prepare('SELECT * FROM runs ORDER BY completed_at DESC LIMIT ?').all(safeLimit);
-    return rows.map((row) => ({
-      run_id: row.id,
-      session_id: row.session_id,
-      workspace_id: row.workspace_id,
-      thread_id: row.thread_id,
-      request_id: row.request_id,
-      model: row.model,
-      status: row.status,
-      created_at: Date.parse(row.started_at) || 0,
-      completed_at: Date.parse(row.completed_at) || 0,
-      final_text: row.final_text,
-      events: parseJson(row.events_json, []),
-      stats: parseJson(row.stats_json, {})
-    }));
+      ? db.prepare(`SELECT ${columns} FROM runs WHERE thread_id = ? ORDER BY completed_at DESC LIMIT ?`).all(normalizedThreadId, safeLimit)
+      : db.prepare(`SELECT ${columns} FROM runs ORDER BY completed_at DESC LIMIT ?`).all(safeLimit);
+    return rows.map((row) => rowToAgenticRun(row, { includeEvents }));
+  } finally {
+    db.close();
+  }
+}
+
+function getAgenticRun(dataRoot, runId, options: any = {}) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const id = String(runId || '').trim();
+    if (!id) return null;
+    const threadId = String(options.threadId || options.thread_id || '').trim();
+    const includeEvents = options.includeEvents !== false && options.include_events !== false;
+    const row = threadId
+      ? db.prepare('SELECT * FROM runs WHERE id = ? AND thread_id = ?').get(id, threadId)
+      : db.prepare('SELECT * FROM runs WHERE id = ?').get(id);
+    return row ? rowToAgenticRun(row, { includeEvents }) : null;
   } finally {
     db.close();
   }
@@ -610,6 +660,7 @@ module.exports = {
   completeAgenticSession,
   compactAgenticEventsForStorage,
   recordAgenticRun,
+  getAgenticRun,
   listAgenticRuns,
   listAgenticSessionMessages,
   listAgenticSessionLineage,

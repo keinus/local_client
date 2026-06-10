@@ -57,7 +57,8 @@ function listWikiKbSources(dataRoot, input: any = {}, config = {}) {
         layer,
         status: 'active',
         query,
-        limit
+        limit,
+        includeBody: true
       }, config)
     );
   }

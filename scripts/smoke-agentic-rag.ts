@@ -182,7 +182,7 @@ async function main() {
     const payload = await resp.json();
     assert(payload.choices?.[0]?.message?.content.includes('RAG final answer'), 'agentic rag final answer missing');
 
-    const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-rag-smoke', 1);
+    const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-rag-smoke', 1, { includeEvents: true, includeMessages: true });
     assert(runs.length === 1, 'agentic run was not stored');
     assert(runs[0].events.some((event) => event.tool === 'rag_retrieve'), 'stored trace missing rag_retrieve');
     assert(runs[0].events.some((event) => event.tool === 'wiki_get_doc'), 'stored trace missing wiki_get_doc');

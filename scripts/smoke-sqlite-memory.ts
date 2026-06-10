@@ -7,6 +7,7 @@ const {
   estimateAppDbMemory,
   flushAppDb,
   getAppDb,
+  getAppDbInitializationInfo,
   runAppDbMaintenance
 } = require('../src/sqliteDb');
 
@@ -15,7 +16,7 @@ function assert(cond, message) {
 }
 
 function main() {
-  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-sqlite-memory-'));
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-sqlite-memory-disabled-'));
   const config = {
     wiki: {
       databaseFile: 'llm_wiki.sqlite',
@@ -30,33 +31,27 @@ function main() {
   fileDb.close();
 
   const db = getAppDb(dataRoot, config);
-  assert(db.memory === true, 'app db should be opened as memory database');
-  assert(db.prepare('SELECT value FROM sample WHERE id = ?').get('before').value === 'disk', 'memory db should load existing file data');
-  db.prepare('INSERT INTO sample(id, value) VALUES (?, ?)').run('after', 'memory');
+  const info = getAppDbInitializationInfo(dataRoot, config);
+  assert(info.mode === 'file', `memory sqlite requests should be coerced to file mode, got ${info.mode}`);
+  assert(db.memory !== true, 'app db must not be opened as an in-memory sqlite database');
+  assert(db.prepare('SELECT value FROM sample WHERE id = ?').get('before').value === 'disk', 'file db should read existing file data');
+  db.prepare('INSERT INTO sample(id, value) VALUES (?, ?)').run('after', 'file');
 
   const dirtyEstimate = estimateAppDbMemory(dataRoot, config);
-  assert(dirtyEstimate.dirty === true, 'memory db estimate should expose dirty state after writes');
-  assert(Number(dirtyEstimate.generation || 0) > 0, 'memory db generation should increase after writes');
+  assert(dirtyEstimate.mode === 'file', `estimate mode mismatch ${dirtyEstimate.mode}`);
+  assert(dirtyEstimate.dirty === false, 'file db estimate should not expose memory dirty state');
+  assert(Number(dirtyEstimate.loadedBytes || 0) === 0, 'file db should not load the sqlite image into JS memory');
+  assert(dirtyEstimate.peakLoadBytes === dirtyEstimate.estimatedResidentBytes, 'file mode should not add sqlite image load peak');
+  assert(dirtyEstimate.peakFlushBytes === dirtyEstimate.estimatedResidentBytes, 'file mode should not add sqlite image flush peak');
 
-  const beforeFlush = new Database(dbPath, { readonly: true });
-  const beforeRows = beforeFlush.prepare('SELECT COUNT(*) AS n FROM sample').get().n;
-  beforeFlush.close();
-  assert(beforeRows === 1, `disk should not change before flush, got ${beforeRows}`);
-
-  const estimate = estimateAppDbMemory(dataRoot, config);
-  assert(estimate.mode === 'memory', `estimate mode mismatch ${estimate.mode}`);
-  assert(estimate.fileBytes > 0, 'estimate should include page bytes');
-  assert(estimate.estimatedResidentBytes >= estimate.activeBytes, 'resident estimate should cover active bytes');
-  assert(estimate.peakFlushBytes >= estimate.estimatedResidentBytes, 'flush peak should include serialized copy');
-
-  const flushed = flushAppDb(dataRoot, config, { force: true });
-  assert(flushed.ok === true && flushed.bytes > 0, 'flush should write a sqlite image');
-  const cleanFlush = flushAppDb(dataRoot, config);
-  assert(cleanFlush.skipped === 'clean', `clean memory flush should be skipped, got ${cleanFlush.skipped || 'none'}`);
-  const afterFlush = new Database(dbPath, { readonly: true });
-  const afterRows = afterFlush.prepare('SELECT COUNT(*) AS n FROM sample').get().n;
-  afterFlush.close();
-  assert(afterRows === 2, `disk should include flushed memory rows, got ${afterRows}`);
+  const flush = flushAppDb(dataRoot, config, { force: true });
+  assert(flush.skipped === 'file_mode', `file mode flush should be skipped, got ${flush.skipped || 'none'}`);
+  const persisted = new Database(dbPath, { readonly: true });
+  try {
+    assert(persisted.prepare('SELECT COUNT(*) AS n FROM sample').get().n === 2, 'file db writes should persist without memory flush');
+  } finally {
+    persisted.close();
+  }
 
   db.exec(`
 CREATE TABLE wiki_revisions (
@@ -164,7 +159,7 @@ CREATE TABLE history_messages (
   assert(skipMaintenance.optimizedFtsTables === 0, 'maintenance should skip FTS optimize when requested');
 
   closeAppDb(dataRoot, config);
-  console.log(JSON.stringify({ ok: true, mode: estimate.mode, flushedBytes: flushed.bytes, maintenance }));
+  console.log(JSON.stringify({ ok: true, mode: dirtyEstimate.mode, flushSkipped: flush.skipped, maintenance }));
 }
 
 try {

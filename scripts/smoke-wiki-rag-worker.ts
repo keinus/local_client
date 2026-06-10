@@ -116,8 +116,8 @@ async function main() {
     'worker should preserve wiki markdown body in injected document context'
   );
   assert(result.ragTrace?.timings && typeof result.ragTrace.timings === 'object', 'worker should include RAG timing trace');
-  assert(result.ragTrace.timings.sqlite_db_mode === 'memory', `worker should use memory sqlite db, got ${result.ragTrace.timings.sqlite_db_mode}`);
-  assert(result.ragTrace.timings.sqlite_db_memory === true, 'worker sqlite memory flag should be true');
+  assert(result.ragTrace.timings.sqlite_db_mode === 'file', `worker should coerce legacy memory sqlite db to file, got ${result.ragTrace.timings.sqlite_db_mode}`);
+  assert(result.ragTrace.timings.sqlite_db_memory === false, 'worker sqlite memory flag should be false');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'pre_search_ms'), 'worker timing should include pre_search_ms');
   assert(Number(result.ragTrace.timings.search_ms || 0) >= 0, 'worker timing should include search_ms');
   assert(Object.prototype.hasOwnProperty.call(result.ragTrace.timings, 'post_search_ms'), 'worker timing should include post_search_ms');

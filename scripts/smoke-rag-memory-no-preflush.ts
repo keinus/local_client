@@ -3,7 +3,6 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const Database = require('better-sqlite3');
 const { startProviderServer } = require('../src/providerServer');
 const { createRuntimeState } = require('../src/runtimeState');
 const { createHistoryStore } = require('../src/historyStore');
@@ -65,7 +64,7 @@ function decodeRagTrace(value) {
 }
 
 async function main() {
-  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-memory-no-preflush-'));
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-memory-coerced-file-'));
   const dbPath = path.join(dataRoot, 'llm_wiki.sqlite');
   const providerKey = 'smoke-provider-key';
   const config = {
@@ -105,12 +104,12 @@ async function main() {
     createWikiDoc(dataRoot, {
       layer: 'wiki',
       type: 'concept',
-      path: 'wiki/concepts/no-preflush-rag.md',
-      title: 'No Preflush RAG',
-      summary: 'no-preflush-rag-marker should be retrievable from memory.',
-      bodyMarkdown: '# No Preflush RAG\n\nno-preflush-rag-marker stays in memory until app shutdown.'
+      path: 'wiki/concepts/memory-coerced-file-rag.md',
+      title: 'Memory Coerced File RAG',
+      summary: 'memory-coerced-file-marker should be retrievable from file SQLite.',
+      bodyMarkdown: '# Memory Coerced File RAG\n\nmemory-coerced-file-marker is persisted through file-backed SQLite.'
     }, config);
-    assert(!fs.existsSync(dbPath), 'memory sqlite file should not be created before app shutdown');
+    assert(fs.existsSync(dbPath), 'memory sqlite request should still create a file-backed sqlite database');
 
     const runtimeState = createRuntimeState(dataRoot, config);
     const historyStore = createHistoryStore(dataRoot, config);
@@ -126,10 +125,10 @@ async function main() {
     const address: any = await waitForListening(server);
     const response: any = await postJson(`http://127.0.0.1:${address.port}/v1/chat/completions`, {
       model: 'smoke-model',
-      messages: [{ role: 'user', content: 'Find no-preflush-rag-marker.' }],
+      messages: [{ role: 'user', content: 'Find memory-coerced-file-marker.' }],
       metadata: {
-        thread_id: 'smoke-memory-no-preflush',
-        client_request_id: 'smoke-memory-no-preflush-1',
+        thread_id: 'smoke-memory-coerced-file',
+        client_request_id: 'smoke-memory-coerced-file-1',
         rag: { enabled: true }
       }
     }, providerKey);
@@ -137,25 +136,17 @@ async function main() {
     const trace = decodeRagTrace(response.headers['x-rag-trace']);
     const included = Array.isArray(trace.included_hits) ? trace.included_hits : [];
     assert(
-      included.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/no-preflush-rag.md')),
-      `RAG should retrieve the in-memory wiki doc: ${JSON.stringify(included)}`
+      included.some((hit) => String(hit.source_uri || '').includes('wiki/concepts/memory-coerced-file-rag.md')),
+      `RAG should retrieve the file-backed wiki doc: ${JSON.stringify(included)}`
     );
-    assert(!fs.existsSync(dbPath), 'RAG request should not flush memory sqlite before app shutdown');
+    assert(trace.timings?.sqlite_db_mode === 'file', `RAG should coerce sqlite mode to file, got ${trace.timings?.sqlite_db_mode}`);
+    assert(trace.timings?.sqlite_db_memory === false, 'RAG sqlite memory flag should be false');
 
     await closeServer(server);
     server = null;
     closeAllAppDbs();
-    assert(fs.existsSync(dbPath), 'app shutdown should flush memory sqlite once');
-    const db = new Database(dbPath, { readonly: true });
-    try {
-      const wikiRow = db.prepare('SELECT path FROM wiki_docs WHERE path = ?').get('wiki/concepts/no-preflush-rag.md');
-      const historyRow = db.prepare('SELECT thread_id FROM history_messages WHERE thread_id = ? LIMIT 1').get('smoke-memory-no-preflush');
-      assert(Boolean(wikiRow), 'shutdown flush should persist wiki docs');
-      assert(Boolean(historyRow), 'shutdown flush should persist history messages');
-    } finally {
-      db.close();
-    }
-    console.log(JSON.stringify({ ok: true, dbPath }));
+    assert(fs.existsSync(dbPath), 'file-backed sqlite database should remain after shutdown');
+    console.log(JSON.stringify({ ok: true, dbPath, sqliteMode: trace.timings?.sqlite_db_mode }));
   } finally {
     if (server) await closeServer(server);
     closeAllAppDbs();

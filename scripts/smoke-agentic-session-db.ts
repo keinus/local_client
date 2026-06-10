@@ -91,7 +91,7 @@ function main() {
   const messages = listAgenticSessionMessages(dataRoot, sessionId, 10);
   assert(messages.length === 2, 'messages should be listed');
   assert(searchAgenticMessages(dataRoot, 'searchable', { workspaceId: 'ws_session_smoke' }).length >= 1, 'FTS search should find message');
-  const runs = listAgenticRuns(dataRoot, 'thread-smoke', 5);
+  const runs = listAgenticRuns(dataRoot, 'thread-smoke', 5, { includeEvents: true });
   assert(runs.length === 1 && runs[0].final_text === 'done', 'run should be listed');
 
   const longEvents = [
@@ -112,7 +112,7 @@ function main() {
     finalText: 'long stream done',
     events: longEvents
   });
-  const longRun = listAgenticRuns(dataRoot, 'thread-smoke', 5).find((row) => row.run_id === 'run_long_stream');
+  const longRun = listAgenticRuns(dataRoot, 'thread-smoke', 5, { includeEvents: true }).find((row) => row.run_id === 'run_long_stream');
   const restoredText = (Array.isArray(longRun?.events) ? longRun.events : [])
     .filter((event) => event.type === 'text_delta')
     .map((event) => String(event.text || ''))

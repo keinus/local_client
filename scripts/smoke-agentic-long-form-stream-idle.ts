@@ -212,7 +212,7 @@ async function main() {
     assert(answer.includes('Private tool loop completed'), 'private tool loop final text missing');
     assert(upstream.calls.length === 1, `expected one private loop call, got ${upstream.calls.length}`);
     assert(Array.isArray(upstream.calls[0]?.tools), 'private loop should send tool definitions');
-    const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-long-form-stream-idle-smoke', 1);
+    const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-long-form-stream-idle-smoke', 1, { includeEvents: true });
     assert(runs.length === 1, 'stored agentic private loop run missing');
     const events = Array.isArray(runs[0].events) ? runs[0].events : [];
     assert(events.some((event) => event?.type === 'private_runtime_start'), 'private runtime event missing');

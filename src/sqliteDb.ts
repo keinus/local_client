@@ -20,11 +20,10 @@ function asObject(value): any {
 
 function normalizeDbConfig(config: any = {}) {
   const raw = { databaseFile: DEFAULT_APP_DATABASE_FILE, ...asObject(config.wiki || config) };
-  const mode = String(raw.databaseMode || raw.sqliteMode || raw.mode || 'file').trim().toLowerCase();
   return {
     ...raw,
     databaseFile: raw.databaseFile || DEFAULT_APP_DATABASE_FILE,
-    databaseMode: mode === 'memory' || mode === 'in_memory' ? 'memory' : 'file',
+    databaseMode: 'file',
     flushOnClose: raw.flushOnClose !== false && raw.databaseFlushOnClose !== false
   };
 }
@@ -75,11 +74,8 @@ function registerAppDbInitializer(name, fn) {
 }
 
 function applyPragmas(db, mode = 'file') {
-  if (mode !== 'memory') {
-    db.pragma('journal_mode = WAL');
-  }
+  db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
-  if (mode === 'memory') return;
   db.pragma('busy_timeout = 5000');
   db.pragma('synchronous = NORMAL');
   db.pragma('temp_store = MEMORY');
@@ -149,22 +145,7 @@ function checkpointFileDb(filePath) {
 }
 
 function openDatabase(filePath, cfg) {
-  if (cfg.databaseMode !== 'memory') {
-    return { db: new Database(filePath), loadedBytes: 0 };
-  }
-  if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-    checkpointFileDb(filePath);
-    const image = fs.readFileSync(filePath);
-    // Serialized in-memory databases cannot reopen a WAL-mode image. The
-    // checkpoint above makes the main file complete, and these header bytes
-    // switch the deserialized copy back to rollback-journal semantics.
-    if (image.length > 20 && image.subarray(0, 16).toString('ascii') === 'SQLite format 3\0') {
-      image[18] = 1;
-      image[19] = 1;
-    }
-    return { db: new Database(image), loadedBytes: image.length };
-  }
-  return { db: new Database(':memory:'), loadedBytes: 0 };
+  return { db: new Database(filePath), loadedBytes: 0 };
 }
 
 function getAppDb(dataRoot, config: any = {}) {
@@ -230,8 +211,7 @@ function pageStats(db) {
 }
 
 function estimateResidentBytes(activeBytes, mode) {
-  if (mode !== 'memory') return activeBytes;
-  return Math.ceil(activeBytes * 1.3);
+  return activeBytes;
 }
 
 function estimateAppDbMemory(dataRoot, config: any = {}) {
@@ -263,8 +243,8 @@ function estimateAppDbMemory(dataRoot, config: any = {}) {
     loadedBytes: Number(existing?.loadedBytes || 0),
     ...stats,
     estimatedResidentBytes,
-    peakLoadBytes: cfg.databaseMode === 'memory' ? estimatedResidentBytes + stats.fileBytes : estimatedResidentBytes,
-    peakFlushBytes: cfg.databaseMode === 'memory' ? estimatedResidentBytes + stats.fileBytes : estimatedResidentBytes
+    peakLoadBytes: estimatedResidentBytes,
+    peakFlushBytes: estimatedResidentBytes
   };
 }
 
@@ -477,11 +457,6 @@ function closeAppDb(dataRoot, config: any = {}) {
 
 function closeAllAppDbs() {
   for (const [key, existing] of Array.from(dbCache.entries())) {
-    try {
-      if (existing.mode === 'memory') flushAppDb(path.dirname(existing.filePath), { databaseFile: path.basename(existing.filePath), databaseMode: 'memory' });
-    } catch {
-      // Flushing during teardown is best-effort; still try to close handles below.
-    }
     try {
       existing.open = false;
       existing.db.close();

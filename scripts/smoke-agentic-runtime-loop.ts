@@ -172,7 +172,7 @@ async function main() {
     assert(toolNames.includes('read_file'), 'private loop request should expose read_file');
     assert(toolNames.includes('write_file'), 'private loop request should expose write_file');
     assert(!firstCall.messages?.some((msg) => String(msg?.content || '').includes('long-form-plan')), 'private loop should not enter long-form planner');
-    const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-runtime-loop-smoke', 1);
+    const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-runtime-loop-smoke', 1, { includeEvents: true, includeMessages: true });
     assert(runs.length === 1, 'stored run missing');
     assert(runs[0].messages.length > 0, 'incremental session messages missing');
     assert(runs[0].messages.length <= 4, 'agentic runtime should not duplicate stored messages');

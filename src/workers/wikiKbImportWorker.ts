@@ -13,12 +13,16 @@ async function main() {
     throw err;
   }
 
+  const wikiConfig = {
+    ...(payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {}),
+    databaseMode: 'file'
+  };
   const result = importKbZip(String(payload.dataRoot || ''), {
     zipPath: String(payload.zipPath || ''),
     conflictPolicy: String(payload.conflictPolicy || 'overwrite'),
     onStatus: (row) => parentPort?.postMessage({ type: 'status', ...row }),
     shouldCancel
-  }, payload.wikiConfig && typeof payload.wikiConfig === 'object' ? payload.wikiConfig : {});
+  }, wikiConfig);
 
   parentPort?.postMessage({ type: 'result', result });
 }

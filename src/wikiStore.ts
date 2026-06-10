@@ -72,7 +72,7 @@ const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 4;
 const KB_ZIP_SCHEMA_VERSION = 1;
 const WIKI_LIST_DOCS_DEFAULT_LIMIT = 500;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
-const WIKI_LIST_DOCS_METADATA_COLUMNS = [
+const WIKI_LIST_DOCS_METADATA_COLUMN_NAMES = [
   'doc_pk',
   'id',
   'layer',
@@ -97,7 +97,9 @@ const WIKI_LIST_DOCS_METADATA_COLUMNS = [
   'revision',
   'created_at',
   'updated_at'
-].join(', ');
+];
+const WIKI_LIST_DOCS_METADATA_COLUMNS = WIKI_LIST_DOCS_METADATA_COLUMN_NAMES.join(', ');
+const WIKI_LIST_DOCS_METADATA_SELECT = WIKI_LIST_DOCS_METADATA_COLUMN_NAMES.map((column) => `d.${column}`).join(', ');
 
 const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
@@ -164,8 +166,7 @@ const wikiInitResults = new Map();
 
 function wikiInitKey(dataRoot, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const mode = String(cfg.databaseMode || cfg.sqliteMode || cfg.mode || 'file').trim().toLowerCase();
-  return `${path.resolve(wikiDbPath(dataRoot, cfg))}::${mode === 'memory' || mode === 'in_memory' ? 'memory' : 'file'}`;
+  return `${path.resolve(wikiDbPath(dataRoot, cfg))}::file`;
 }
 
 function normalizeBodyText(markdown) {
@@ -1356,7 +1357,7 @@ function listWikiTreeChildren(dataRoot, input: any = {}, config = {}) {
     const layer = String(input.layer || '').trim() === 'raw' ? 'raw' : 'wiki';
     const parentPath = normalizeTreeParentPath(input.parentPath || input.path || layer, layer);
     const status = String(input.status || 'active').trim() || 'active';
-    const includeBody = input.includeBody !== false && input.include_body !== false;
+    const includeBody = input.includeBody === true || input.include_body === true;
     const pageLimit = Math.max(1, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(input.pageLimit || input.limit || 300)));
     const pageOffset = Math.max(0, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(input.pageOffset ?? input.page_offset ?? 0) || 0));
     const prefix = `${parentPath.replace(/\/+$/g, '')}/`;
@@ -2564,7 +2565,7 @@ function listWikiDocs(dataRoot, filter: any = {}, config = {}) {
       where.push('(lower(title) LIKE @q OR lower(path) LIKE @q OR lower(summary) LIKE @q OR lower(body_text) LIKE @q OR lower(tags_text) LIKE @q)');
       params.q = `%${q}%`;
     }
-    const includeBody = filter.includeBody !== false && filter.include_body !== false;
+    const includeBody = filter.includeBody === true || filter.include_body === true;
     const columns = includeBody ? '*' : WIKI_LIST_DOCS_METADATA_COLUMNS;
     const sql = `SELECT ${columns} FROM wiki_docs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, path ASC LIMIT @limit`;
     params.limit = Math.max(1, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(filter.limit || WIKI_LIST_DOCS_DEFAULT_LIMIT)));
@@ -3534,6 +3535,23 @@ function sqlPlaceholders(values) {
   return (Array.isArray(values) ? values : []).map(() => '?').join(', ');
 }
 
+function hydrateSearchDocsInDb(db, docs) {
+  const rows: any[] = Array.isArray(docs) ? docs.filter((doc) => doc && typeof doc === 'object') : [];
+  const ids = uniqueTags(rows.map((doc) => String(doc?.id || '').trim()).filter(Boolean)).slice(0, 200);
+  if (!ids.length) return rows;
+  const placeholders = sqlPlaceholders(ids);
+  const fullRows = db.prepare(`SELECT * FROM wiki_docs WHERE id IN (${placeholders})`).all(...ids);
+  const fullById = new Map(fullRows.map((row) => [String(row.id || ''), rowToDoc(row)]));
+  return rows.map((doc) => {
+    const full: any = fullById.get(String(doc?.id || ''));
+    return full ? { ...full, ...doc } : doc;
+  });
+}
+
+function hydrateSearchDocs(dataRoot, docs, config = {}) {
+  return withDb(dataRoot, config, (db) => hydrateSearchDocsInDb(db, docs));
+}
+
 function wikiGraphLayerPredicate(includeRaw, includeSystem, rawOnly = false) {
   if (rawOnly) return "d.layer = 'raw'";
   if (includeRaw) return "d.layer IN ('wiki', 'raw')";
@@ -3576,7 +3594,7 @@ function searchWikiDocsGraphCandidates(dataRoot, seedDocs, input: any = {}, conf
 
     if (seedIds.length) {
       const outgoing = db.prepare(
-        `SELECT d.*, l.from_doc_id AS graph_seed_id, l.target_path AS graph_target_path
+        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, l.from_doc_id AS graph_seed_id, l.target_path AS graph_target_path
          FROM wiki_links l
          JOIN wiki_docs d ON d.id = l.to_doc_id OR (l.to_doc_id = '' AND d.path = l.target_path)
          WHERE l.from_doc_id IN (${idMarks}) AND d.status = 'active' AND ${layerPredicate}
@@ -3587,7 +3605,7 @@ function searchWikiDocsGraphCandidates(dataRoot, seedDocs, input: any = {}, conf
       }
 
       const evidence = db.prepare(
-        `SELECT d.*, seed.wiki_doc_id AS graph_seed_id, seed.raw_path AS graph_raw_path
+        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, seed.wiki_doc_id AS graph_seed_id, seed.raw_path AS graph_raw_path
          FROM wiki_source_links seed
          JOIN wiki_source_links sl ON sl.raw_path = seed.raw_path AND sl.wiki_doc_id != seed.wiki_doc_id
          JOIN wiki_docs d ON d.id = sl.wiki_doc_id
@@ -3601,7 +3619,7 @@ function searchWikiDocsGraphCandidates(dataRoot, seedDocs, input: any = {}, conf
 
     if (seedPaths.length) {
       const incoming = db.prepare(
-        `SELECT d.*, l.target_path AS graph_target_path
+        `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, l.target_path AS graph_target_path
          FROM wiki_links l
          JOIN wiki_docs d ON d.id = l.from_doc_id
          WHERE l.target_path IN (${pathMarks}) AND d.status = 'active' AND ${layerPredicate}
@@ -3614,7 +3632,7 @@ function searchWikiDocsGraphCandidates(dataRoot, seedDocs, input: any = {}, conf
 
     const seedTags = uniqueTags(seeds.flatMap((doc) => tagsFromRow(doc))).slice(0, 8);
     if (seedTags.length && seedIds.length) {
-      const tagSql = `SELECT d.* FROM wiki_docs d
+      const tagSql = `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT} FROM wiki_docs d
         WHERE d.status = 'active' AND ${layerPredicate}
           AND d.id NOT IN (${idMarks}) AND lower(d.tags_text) LIKE ?
         ORDER BY d.updated_at DESC, d.path ASC LIMIT ?`;
@@ -3792,7 +3810,11 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
         limit,
         Math.min(candidateLimit, Number(cfg.rerankCandidateLimit || 24))
       );
-      const rerankInput = rankedCandidates.slice(0, Math.max(1, Math.min(100, rerankCandidateLimit)));
+      const rerankInput = hydrateSearchDocs(
+        dataRoot,
+        rankedCandidates.slice(0, Math.max(1, Math.min(100, rerankCandidateLimit))),
+        cfg
+      );
       const reranked = await rerankWikiDocs(dataRoot, query, rerankInput, { wiki: cfg });
       rerankDebug = reranked.debug || { enabled: true };
       const rerankedIds = new Set((Array.isArray(reranked.hits) ? reranked.hits : []).map((row) => String(row.id || '')));
@@ -3815,7 +3837,7 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
     }
   }
 
-  hits = hits.slice(0, limit);
+  hits = hydrateSearchDocs(dataRoot, hits.slice(0, limit), cfg);
   const mergeMs = Date.now() - mergeStartedAt;
   const totalMs = Date.now() - startedAt;
 
@@ -3902,7 +3924,7 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
 
   const ftsStartedAt = Date.now();
   const bm25Rows = db.prepare(
-    `SELECT d.*, bm25(wiki_docs_fts, 0.0, 6.0, 3.0, 1.0, 1.0, 4.0) AS score
+    `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_fts, 0.0, 6.0, 3.0, 1.0, 1.0, 4.0) AS score
      FROM wiki_docs_fts
      JOIN wiki_docs d ON d.id = wiki_docs_fts.doc_id
      WHERE wiki_docs_fts MATCH @query AND d.status = 'active' ${layerPredicate}
@@ -3916,7 +3938,7 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
   if (search.trigramQuery) {
     const trigramStartedAt = Date.now();
     trigramRows = db.prepare(
-      `SELECT d.*, bm25(wiki_docs_trigram_fts) AS score
+      `SELECT ${WIKI_LIST_DOCS_METADATA_SELECT}, bm25(wiki_docs_trigram_fts) AS score
        FROM wiki_docs_trigram_fts
        JOIN wiki_docs d ON d.id = wiki_docs_trigram_fts.doc_id
        WHERE wiki_docs_trigram_fts MATCH @query AND d.status = 'active' ${layerPredicate}

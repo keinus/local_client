@@ -202,8 +202,7 @@ function fileModeConfig(config) {
 }
 
 function isMemoryWikiConfig(wikiConfig: any = {}) {
-  const mode = String(wikiConfig?.databaseMode || wikiConfig?.sqliteMode || wikiConfig?.mode || 'file').trim().toLowerCase();
-  return mode === 'memory' || mode === 'in_memory';
+  return false;
 }
 
 function asString(input, key, defaultValue = '', maxLen = 4096) {
@@ -314,7 +313,10 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
   const maxMessages = Math.max(1, Math.min(40, Number(options.maxMessages || 24)));
   const messages: any[] = [];
   try {
-    const runs = createAgenticSessionStore(dataRoot).listRuns(normalizedThreadId, maxRuns).reverse();
+    const runs = createAgenticSessionStore(dataRoot).listRuns(normalizedThreadId, maxRuns, {
+      includeMessages: true,
+      messageLimit: maxMessages
+    }).reverse();
     for (const run of runs) {
       const runMessages = Array.isArray(run?.messages) ? run.messages : [];
       const priorUser = runMessages
@@ -1324,7 +1326,10 @@ function registerIpc({
     const limit = asPositiveInt(p, 'limit', 20, 100);
     return {
       ok: true,
-      runs: createAgenticSessionStore(dataRoot).listRuns(threadId, limit)
+      runs: createAgenticSessionStore(dataRoot).listRuns(threadId, limit, {
+        includeEvents: false,
+        includeMessages: false
+      })
     };
   });
 
@@ -1332,8 +1337,12 @@ function registerIpc({
     const p = asObject(payload);
     const runId = asString(p, 'runId', '', 160).trim();
     if (!runId) throw new Error('run_id_required');
-    const runs = createAgenticSessionStore(dataRoot).listRuns(asString(p, 'threadId', '', 256).trim(), 100);
-    const run = runs.find((row) => String(row?.run_id || row?.runId || '') === runId) || null;
+    const run = createAgenticSessionStore(dataRoot).getRun(runId, {
+      threadId: asString(p, 'threadId', '', 256).trim(),
+      includeEvents: true,
+      includeMessages: true,
+      messageLimit: 1000
+    });
     return {
       ok: true,
       run
@@ -2209,7 +2218,7 @@ function registerIpc({
       status: asString(p, 'status', '', 64).trim(),
       query: asString(p, 'query', '', 512).trim(),
       limit: asPositiveInt(p, 'limit', 500, WIKI_LIST_DOCS_LIMIT_MAX),
-      includeBody: asBoolean(p, 'includeBody', true)
+      includeBody: asBoolean(p, 'includeBody', false)
     }, getAppliedConfig());
   });
 

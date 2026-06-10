@@ -40,7 +40,7 @@ function main() {
 
   const info = getAppDbInitializationInfo(dataRoot, config);
   assert(info.open === true, 'db should be open');
-  assert(info.mode === 'memory', `db mode mismatch ${info.mode}`);
+  assert(info.mode === 'file', `db mode mismatch ${info.mode}`);
   assert(info.initializers.includes('history'), `history initializer should be centralized: ${info.initializers.join(',')}`);
   assert(info.initializers.includes('wiki'), `wiki initializer should be centralized: ${info.initializers.join(',')}`);
   assert(info.initializers.includes('smoke_sqlite_init'), 'custom initializer should be tracked');

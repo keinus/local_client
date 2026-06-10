@@ -129,7 +129,7 @@ async function main() {
     assert(/반복/.test(message), 'failure message should be user-visible Korean repeat failure');
     assert(upstream.calls.length === 6, `same recovery reason should stop after 3 recoveries with one empty-response repair each, got ${upstream.calls.length} model calls`);
 
-    const runs = createAgenticSessionStore(dataRoot).listRuns(threadId, 1);
+    const runs = createAgenticSessionStore(dataRoot).listRuns(threadId, 1, { includeEvents: true });
     assert(runs.length === 1, 'stored failed run missing');
     assert(runs[0].status === 'failed', `stored run should be failed, got ${runs[0].status}`);
     const events = runs[0].events;
