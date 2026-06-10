@@ -2211,13 +2211,20 @@ function registerIpc({
 
   ipcMain.handle('wiki:list-docs', async (_event, payload) => {
     const p = asObject(payload);
+    const offsetKey = hasPayloadKey(p, 'offset') ? 'offset' : hasPayloadKey(p, 'pageOffset') ? 'pageOffset' : 'page_offset';
     ensureWikiInitialized();
     return listWikiDocs(dataRoot, {
       layer: asString(p, 'layer', '', 64).trim(),
       type: asString(p, 'type', '', 64).trim(),
       status: asString(p, 'status', '', 64).trim(),
       query: asString(p, 'query', '', 512).trim(),
+      searchScope: asString(p, 'searchScope', 'all', 64).trim() || 'all',
+      category: asString(p, 'category', '', 128).trim(),
+      tag: asString(p, 'tag', '', 128).trim(),
+      sourceFilter: asString(p, 'sourceFilter', '', 64).trim(),
+      sortMode: asString(p, 'sortMode', '', 64).trim(),
       limit: asPositiveInt(p, 'limit', 500, WIKI_LIST_DOCS_LIMIT_MAX),
+      offset: asNonNegativeInt(p, offsetKey, 0, WIKI_LIST_DOCS_LIMIT_MAX),
       includeBody: asBoolean(p, 'includeBody', false)
     }, getAppliedConfig());
   });

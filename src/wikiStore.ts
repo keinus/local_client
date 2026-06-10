@@ -68,6 +68,11 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
   tokenize = "trigram"
 )`;
 const FTS_REBUILD_BATCH_SIZE = 500;
+const DEFERRED_FTS_REBUILD_BATCH_SIZE = 100;
+const DEFERRED_FTS_REBUILD_DELAY_MS = 1000;
+const STARTUP_VECTOR_SYNC_LIMIT = 16;
+const STARTUP_VECTOR_SYNC_BATCH_SIZE = 1;
+const STARTUP_VECTOR_SYNC_DELAY_MS = 1000;
 const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 4;
 const KB_ZIP_SCHEMA_VERSION = 1;
 const WIKI_LIST_DOCS_DEFAULT_LIMIT = 500;
@@ -624,6 +629,7 @@ CREATE TABLE IF NOT EXISTS vector_sync_queue (
 );
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_layer_type ON wiki_docs(layer, type);
 CREATE INDEX IF NOT EXISTS idx_wiki_docs_path ON wiki_docs(path);
+CREATE INDEX IF NOT EXISTS idx_wiki_docs_tree ON wiki_docs(layer, status, path);
 CREATE INDEX IF NOT EXISTS idx_wiki_links_from ON wiki_links(from_doc_id);
 CREATE INDEX IF NOT EXISTS idx_wiki_links_target ON wiki_links(target_path);
 CREATE INDEX IF NOT EXISTS idx_wiki_evidence_source ON wiki_evidence(source_path, source_revision);
@@ -674,13 +680,16 @@ function ensureVectorSyncQueueIndexes(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_updated ON vector_sync_queue(updated_at)');
 }
 
-function initSchema(db) {
+function initSchema(db, options: any = {}) {
   db.exec(createSchemaSql());
   ensureVectorSyncQueueIndexes(db);
   db.exec('DROP TABLE IF EXISTS wiki_draft_changes; DROP TABLE IF EXISTS wiki_draft_sets; DROP TABLE IF EXISTS wiki_lint_findings;');
   ensureWikiDocColumn(db, 'category', "TEXT NOT NULL DEFAULT ''");
   ensureWikiDocColumn(db, 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
-  ensureWikiSearchTables(db);
+  ensureWikiSearchTables(db, {
+    deferRebuild: true,
+    filePath: options.filePath
+  });
   const overview = getDocByPath(db, 'wiki/overview.md');
   if (overview) deleteDocRow(db, overview.id, true, { vectorSyncEnabled: false });
   const indexDoc = getDocByPath(db, 'index.md');
@@ -697,11 +706,59 @@ function initSchema(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_docs_sidebar ON wiki_docs(layer, category, sort_order, path)');
 }
 
-function initWikiSchema(db) {
-  initSchema(db);
+function initWikiSchema(db, options: any = {}) {
+  initSchema(db, options);
 }
 
 registerAppDbInitializer('wiki', initWikiSchema);
+
+const pendingSearchRebuilds = new Map();
+
+function searchRebuildKey(filePath) {
+  const value = String(filePath || '').trim();
+  return value ? path.resolve(value) : '';
+}
+
+function markSearchRebuildPending(filePath, reasons = [], meta: any = {}) {
+  const key = searchRebuildKey(filePath);
+  if (!key) return false;
+  const existing = pendingSearchRebuilds.get(key) || {};
+  const nextReasons = [
+    ...new Set([
+      ...(Array.isArray(existing.reasons) ? existing.reasons : []),
+      ...(Array.isArray(reasons) ? reasons : [reasons]).map((reason) => String(reason || '').trim()).filter(Boolean)
+    ])
+  ];
+  pendingSearchRebuilds.set(key, {
+    ...existing,
+    key,
+    filePath: key,
+    pending: true,
+    reasons: nextReasons,
+    meta: { ...(existing.meta || {}), ...(meta || {}) },
+    updatedAt: isoNow()
+  });
+  return true;
+}
+
+function wikiSearchIndexStatus(dataRoot, config: any = {}) {
+  const key = searchRebuildKey(wikiDbPath(dataRoot, config));
+  const pending = key ? pendingSearchRebuilds.get(key) : null;
+  return {
+    pending: Boolean(pending),
+    scheduled: Boolean(pending?.timer),
+    running: Boolean(pending?.running),
+    reasons: Array.isArray(pending?.reasons) ? pending.reasons : [],
+    error: String(pending?.lastError || ''),
+    updatedAt: String(pending?.updatedAt || '')
+  };
+}
+
+function delay(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, Math.max(0, Number(ms || 0) || 0));
+  });
+}
 
 function sqliteTableSql(db, tableName) {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(tableName);
@@ -716,13 +773,15 @@ function ftsRowCount(db, tableName) {
   }
 }
 
-function ensureWikiSearchTables(db) {
+function ensureWikiSearchTables(db, options: any = {}) {
   const ftsSql = sqliteTableSql(db, 'wiki_docs_fts');
   let rebuild = false;
+  const reasons = [];
   if (!ftsSql || !ftsSql.includes('body_markdown') || !ftsSql.includes(WIKI_FTS_TOKENCHARS)) {
     db.exec('DROP TABLE IF EXISTS wiki_docs_fts');
     db.exec(`${WIKI_DOCS_FTS_SQL};`);
     rebuild = true;
+    reasons.push('wiki_docs_fts_schema');
   }
 
   const trigramSql = sqliteTableSql(db, 'wiki_docs_trigram_fts');
@@ -730,13 +789,25 @@ function ensureWikiSearchTables(db) {
     db.exec('DROP TABLE IF EXISTS wiki_docs_trigram_fts');
     db.exec(`${WIKI_DOCS_TRIGRAM_FTS_SQL};`);
     rebuild = true;
+    reasons.push('wiki_docs_trigram_fts_schema');
   }
 
   const docCount = Number(db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n || 0);
-  if (ftsRowCount(db, 'wiki_docs_fts') !== docCount || ftsRowCount(db, 'wiki_docs_trigram_fts') !== docCount) {
+  const ftsCount = ftsRowCount(db, 'wiki_docs_fts');
+  const trigramCount = ftsRowCount(db, 'wiki_docs_trigram_fts');
+  if (ftsCount !== docCount || trigramCount !== docCount) {
     rebuild = true;
+    reasons.push('fts_row_count_mismatch');
   }
-  if (rebuild) rebuildSearchIndexes(db);
+  if (!rebuild) return;
+  if (options.deferRebuild === true && markSearchRebuildPending(options.filePath, reasons, {
+    docCount,
+    ftsCount,
+    trigramCount
+  })) {
+    return;
+  }
+  rebuildSearchIndexes(db);
 }
 
 function ensureWikiDocColumn(db, columnName, definition) {
@@ -819,6 +890,96 @@ function rebuildSearchIndexes(db, options: any = {}) {
     }
   }
   appendEvent(db, 'fts_rebuild_done', '', 'Rebuilt wiki search indexes', { indexed_docs: indexed, total_docs: totalDocs });
+}
+
+async function rebuildSearchIndexesIncremental(dataRoot, config: any = {}, options: any = {}) {
+  const db = openWikiDb(dataRoot, config);
+  db.prepare('DELETE FROM wiki_docs_fts').run();
+  db.prepare('DELETE FROM wiki_docs_trigram_fts').run();
+  const batchSize = Math.max(
+    1,
+    Math.min(1000, Number(options.batchSize || DEFERRED_FTS_REBUILD_BATCH_SIZE) || DEFERRED_FTS_REBUILD_BATCH_SIZE)
+  );
+  const yieldMs = Math.max(0, Math.min(1000, Number(options.yieldMs ?? 10) || 0));
+  const totalDocs = Number(db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n || 0);
+  const selectBatch = db.prepare(
+    `SELECT *
+     FROM wiki_docs
+     WHERE doc_pk > @afterDocPk
+     ORDER BY doc_pk ASC
+     LIMIT @limit`
+  );
+  const ftsStatements = createFtsStatements(db);
+  let afterDocPk = 0;
+  let indexed = 0;
+  let batchIndex = 0;
+  appendEvent(db, 'fts_rebuild_deferred_start', '', 'Deferred wiki search index rebuild started', { total_docs: totalDocs, batch_size: batchSize });
+  while (true) {
+    const docs = selectBatch.all({ afterDocPk, limit: batchSize });
+    if (!docs.length) break;
+    batchIndex += 1;
+    for (const doc of docs) {
+      insertFts(db, doc, ftsStatements);
+      afterDocPk = Math.max(afterDocPk, Number(doc.doc_pk || 0));
+      indexed += 1;
+    }
+    if (batchIndex === 1 || indexed >= totalDocs || batchIndex % 10 === 0) {
+      appendEvent(db, 'fts_rebuild_deferred_progress', '', 'Deferred wiki search index rebuild progress', {
+        indexed_docs: indexed,
+        total_docs: totalDocs,
+        batch: batchIndex
+      });
+    }
+    if (yieldMs > 0 && indexed < totalDocs) {
+      await delay(yieldMs);
+    }
+  }
+  appendEvent(db, 'fts_rebuild_deferred_done', '', 'Deferred wiki search index rebuild done', { indexed_docs: indexed, total_docs: totalDocs });
+  return { ok: true, indexed, totalDocs };
+}
+
+async function runDeferredSearchRebuild(key, dataRoot, config: any = {}, options: any = {}) {
+  const pending = pendingSearchRebuilds.get(key);
+  if (!pending || pending.running) return { ok: false, reason: 'not_pending' };
+  pending.running = true;
+  pending.timer = null;
+  pending.updatedAt = isoNow();
+  pendingSearchRebuilds.set(key, pending);
+  try {
+    const out = await rebuildSearchIndexesIncremental(dataRoot, config, options);
+    pendingSearchRebuilds.delete(key);
+    return out;
+  } catch (err) {
+    pending.running = false;
+    pending.lastError = err && err.message ? err.message : String(err || 'fts_rebuild_failed');
+    pending.updatedAt = isoNow();
+    pendingSearchRebuilds.set(key, pending);
+    return { ok: false, error: pending.lastError };
+  }
+}
+
+function scheduleDeferredSearchRebuild(dataRoot, config: any = {}, options: any = {}) {
+  const key = searchRebuildKey(wikiDbPath(dataRoot, config));
+  const pending = key ? pendingSearchRebuilds.get(key) : null;
+  if (!pending) return { scheduled: false, pending: false };
+  if (pending.running) return { scheduled: false, pending: true, running: true };
+  if (pending.timer) return { scheduled: true, pending: true, running: false };
+  const delayMs = Math.max(0, Math.min(60000, Number(options.delayMs ?? DEFERRED_FTS_REBUILD_DELAY_MS) || 0));
+  pending.timer = setTimeout(() => {
+    runDeferredSearchRebuild(key, dataRoot, config, {
+      batchSize: options.batchSize || DEFERRED_FTS_REBUILD_BATCH_SIZE,
+      yieldMs: options.yieldMs ?? 10
+    }).catch(() => {});
+  }, delayMs);
+  if (typeof pending.timer.unref === 'function') pending.timer.unref();
+  pending.updatedAt = isoNow();
+  pendingSearchRebuilds.set(key, pending);
+  return {
+    scheduled: true,
+    pending: true,
+    running: false,
+    reasons: Array.isArray(pending.reasons) ? pending.reasons : []
+  };
 }
 
 function appendEvent(db, eventType, docId, message, meta: any = {}) {
@@ -2188,10 +2349,16 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
     timer: null,
     pending: false,
     limit: 0,
+    batchSize: 0,
     preferDocId: ''
   };
   state.pending = true;
   state.limit = Math.max(state.limit || 0, clampVectorSyncLimit(input.limit, 100));
+  const requestedBatchSize = Number(input.batchSize ?? input.batch_size ?? 0);
+  if (Number.isFinite(requestedBatchSize) && requestedBatchSize > 0) {
+    const batchSize = vectorSyncBatchSizeFor({ batchSize: requestedBatchSize }, cfg);
+    state.batchSize = state.batchSize ? Math.min(state.batchSize, batchSize) : batchSize;
+  }
   state.preferDocId = String(input.preferDocId || input.docId || state.preferDocId || '').trim();
   vectorDrainStates.set(key, state);
 
@@ -2214,15 +2381,22 @@ async function runScheduledVectorSyncDrain(key, dataRoot, config: any = {}) {
   state.running = true;
   try {
     const limit = clampVectorSyncLimit(state.limit, 100);
+    const batchSize = Number(state.batchSize || 0);
     const preferDocId = state.preferDocId;
     state.pending = false;
     state.limit = 0;
+    state.batchSize = 0;
     state.preferDocId = '';
-    const result = await retryVectorSyncQueue(dataRoot, { limit, preferDocId }, config);
+    const result = await retryVectorSyncQueue(dataRoot, {
+      limit,
+      preferDocId,
+      ...(batchSize > 0 ? { batchSize } : {})
+    }, config);
     const touched = Number(result.processed || 0) + Number(result.failed || 0);
     if (result.ok && touched >= limit) {
       state.pending = true;
       state.limit = limit;
+      state.batchSize = batchSize;
     }
   } finally {
     state.running = false;
@@ -2280,10 +2454,19 @@ function initWiki(dataRoot, config: any = {}) {
     ok: true,
     databaseFile: wikiDbPath(dataRoot, config),
     docs: db.prepare('SELECT COUNT(*) AS n FROM wiki_docs').get().n,
-    vectorPending: pendingVectorSyncCount(db)
+    vectorPending: pendingVectorSyncCount(db),
+    searchIndexRebuild: scheduleDeferredSearchRebuild(dataRoot, config, {
+      delayMs: DEFERRED_FTS_REBUILD_DELAY_MS,
+      batchSize: DEFERRED_FTS_REBUILD_BATCH_SIZE,
+      yieldMs: 10
+    })
   };
   if (Number(out.vectorPending || 0) > 0) {
-    scheduleVectorSyncDrain(dataRoot, { limit: 100, delayMs: 25 }, config);
+    scheduleVectorSyncDrain(dataRoot, {
+      limit: STARTUP_VECTOR_SYNC_LIMIT,
+      batchSize: STARTUP_VECTOR_SYNC_BATCH_SIZE,
+      delayMs: STARTUP_VECTOR_SYNC_DELAY_MS
+    }, config);
   }
   wikiInitResults.set(key, out);
   return out;
@@ -2560,15 +2743,47 @@ function listWikiDocs(dataRoot, filter: any = {}, config = {}) {
       where.push('status = @status');
       params.status = String(filter.status);
     }
+    const category = String(filter.category || '').trim();
+    if (category && category !== 'all') {
+      where.push("(CASE WHEN category != '' THEN category WHEN type != '' THEN type ELSE 'uncategorized' END) = @category");
+      params.category = category;
+    }
+    const tag = String(filter.tag || '').trim();
+    if (tag) {
+      where.push("(' ' || lower(tags_text) || ' ') LIKE @tag");
+      params.tag = `% ${tag.toLowerCase()} %`;
+    }
+    const sourceFilter = String(filter.source || filter.sourceFilter || filter.source_filter || '').trim();
+    if (sourceFilter === 'linked') {
+      where.push('EXISTS (SELECT 1 FROM wiki_source_links sl WHERE sl.wiki_doc_id = wiki_docs.id)');
+    } else if (sourceFilter === 'unlinked') {
+      where.push('NOT EXISTS (SELECT 1 FROM wiki_source_links sl WHERE sl.wiki_doc_id = wiki_docs.id)');
+    }
     const q = String(filter.query || '').trim().toLowerCase();
     if (q) {
-      where.push('(lower(title) LIKE @q OR lower(path) LIKE @q OR lower(summary) LIKE @q OR lower(body_text) LIKE @q OR lower(tags_text) LIKE @q)');
+      const searchScope = String(filter.searchScope || filter.search_scope || 'all').trim();
+      if (searchScope === 'title') {
+        where.push('(lower(title) LIKE @q OR lower(path) LIKE @q)');
+      } else if (searchScope === 'tag') {
+        where.push('lower(tags_text) LIKE @q');
+      } else {
+        where.push('(lower(title) LIKE @q OR lower(path) LIKE @q OR lower(summary) LIKE @q OR lower(body_text) LIKE @q OR lower(tags_text) LIKE @q)');
+      }
       params.q = `%${q}%`;
     }
     const includeBody = filter.includeBody === true || filter.include_body === true;
     const columns = includeBody ? '*' : WIKI_LIST_DOCS_METADATA_COLUMNS;
-    const sql = `SELECT ${columns} FROM wiki_docs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, path ASC LIMIT @limit`;
+    const sort = String(filter.sort || filter.sortMode || filter.sort_mode || '').trim();
+    const orderSql = sort === 'title'
+      ? 'title ASC, path ASC'
+      : sort === 'sidebar'
+        ? "(CASE WHEN category != '' THEN category WHEN type != '' THEN type ELSE 'uncategorized' END) ASC, sort_order ASC, (length(path) - length(replace(path, '/', ''))) ASC, path ASC"
+        : sort === 'source'
+          ? '(SELECT COUNT(*) FROM wiki_source_links sl WHERE sl.wiki_doc_id = wiki_docs.id) DESC, updated_at DESC, path ASC'
+          : 'updated_at DESC, path ASC';
+    const sql = `SELECT ${columns} FROM wiki_docs ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${orderSql} LIMIT @limit OFFSET @offset`;
     params.limit = Math.max(1, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(filter.limit || WIKI_LIST_DOCS_DEFAULT_LIMIT)));
+    params.offset = Math.max(0, Math.min(WIKI_LIST_DOCS_LIMIT_MAX, Number(filter.offset ?? filter.pageOffset ?? filter.page_offset ?? 0) || 0));
     return attachSourceLinkSummaries(db, db.prepare(sql).all(params).map((row) => rowToDoc(row)));
   });
 }
@@ -4904,6 +5119,7 @@ async function retryVectorSyncQueueBatchUnlocked(dataRoot, input: any = {}, conf
     ok: failed.length === 0,
     processed: processed.length,
     failed: failed.length,
+    skipped: 0,
     support: getWikiVectorSupportStatus(cfg),
     remaining: pendingVectorSyncCount(db),
     errors: failed
@@ -5104,7 +5320,14 @@ function wikiStats(dataRoot, config: any = {}) {
     const byType = db.prepare('SELECT type, COUNT(*) AS count FROM wiki_docs GROUP BY type').all();
     const vectorPending = db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue').get().n;
     const vectorFailed = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE vector_status = 'failed'").get().n;
-    return { byLayer, byType, vectorPending, vectorFailed, vectorSupport: getWikiVectorSupportStatus(config) };
+    return {
+      byLayer,
+      byType,
+      vectorPending,
+      vectorFailed,
+      vectorSupport: getWikiVectorSupportStatus(config),
+      searchIndexRebuild: wikiSearchIndexStatus(dataRoot, config)
+    };
   });
 }
 

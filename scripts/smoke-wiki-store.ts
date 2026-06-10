@@ -139,6 +139,14 @@ function assertLazyWikiTreeChildren() {
       bodyMarkdown: `# Paged ${index}\n`
     }, treeConfig);
   }
+  createWikiDoc(treeRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/tagged/needle.md',
+    title: 'Tagged Needle',
+    bodyMarkdown: '# Tagged Needle\n',
+    tags: ['needle-tag']
+  }, treeConfig);
   createWikiFolder(treeRoot, { layer: 'wiki', path: 'wiki/empty', name: 'empty' }, treeConfig);
 
   const root = listWikiTreeChildren(treeRoot, { layer: 'wiki', parentPath: 'wiki', includeBody: false }, treeConfig);
@@ -168,6 +176,38 @@ function assertLazyWikiTreeChildren() {
   const pagedLast = listWikiTreeChildren(treeRoot, { layer: 'wiki', parentPath: 'wiki/paged', pageLimit: 2, pageOffset: pagedSecond.next_page_offset, includeBody: false }, treeConfig);
   assert(pagedLast.docs.length === 1 && pagedLast.docs[0].path === 'wiki/paged/page-04.md', 'last tree page should return the remaining direct doc');
   assert(pagedLast.has_more_docs === false, 'last tree page should not indicate more direct docs');
+
+  const listFirst = listWikiDocs(treeRoot, {
+    layer: 'wiki',
+    status: 'active',
+    category: 'concept',
+    sortMode: 'sidebar',
+    limit: 2,
+    offset: 0,
+    includeBody: false
+  }, treeConfig);
+  const listSecond = listWikiDocs(treeRoot, {
+    layer: 'wiki',
+    status: 'active',
+    category: 'concept',
+    sortMode: 'sidebar',
+    limit: 2,
+    offset: 2,
+    includeBody: false
+  }, treeConfig);
+  assert(listFirst.length === 2, 'wiki list first page should honor limit');
+  assert(listSecond.length === 2, 'wiki list second page should honor offset');
+  assert(!listSecond.some((row) => listFirst.some((first) => first.path === row.path)), 'wiki list pages should not overlap');
+  assert(listFirst.every((row) => !Object.prototype.hasOwnProperty.call(row, 'body_markdown')), 'paged metadata list should omit body_markdown');
+
+  const tagRows = listWikiDocs(treeRoot, {
+    layer: 'wiki',
+    status: 'active',
+    tag: 'needle-tag',
+    limit: 10,
+    includeBody: false
+  }, treeConfig);
+  assert(tagRows.length === 1 && tagRows[0].path === 'wiki/tagged/needle.md', 'wiki list should filter by tag before paging');
 }
 
 function main() {
@@ -177,6 +217,7 @@ function main() {
   const Database = require('better-sqlite3');
   const db = new Database(wikiDbPath(dataRoot));
   const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").all().map((row) => row.name));
+  const indexes = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").all().map((row) => row.name));
   const ftsColumns = db.prepare('PRAGMA table_info(wiki_docs_fts)').all().map((row) => row.name);
   db.close();
   [
@@ -194,6 +235,7 @@ function main() {
     'vector_sync_queue'
   ].forEach((name) => assert(tables.has(name), `missing table ${name}`));
   assert(ftsColumns.includes('body_markdown'), 'wiki FTS should index body_markdown');
+  assert(indexes.has('idx_wiki_docs_tree'), 'wiki tree index should exist');
   ['wiki_draft_sets', 'wiki_draft_changes'].forEach((name) => assert(!tables.has(name), `removed table should not exist: ${name}`));
   assert(!tables.has('wiki_lint_findings'), 'removed table should not exist: wiki_lint_findings');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => assert(!tables.has(name), `chunk table should not exist: ${name}`));

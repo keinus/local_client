@@ -2,8 +2,8 @@
 
 
 - 패키지: `local-rag-electron`
-- 현재 버전: `0.5.28`
-- 문서 기준일: `2026-06-09`
+- 현재 버전: `0.5.30`
+- 문서 기준일: `2026-06-10`
 - 주요 기술: Electron, TypeScript, SQLite FTS5, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md)
 

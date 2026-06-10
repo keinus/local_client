@@ -18,8 +18,9 @@ const WIKI_TAB_DEFS = Object.freeze([
 const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
 const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'source_summary', 'uncategorized']);
 const WIKI_TREE_LARGE_LIST_THRESHOLD = 1000;
+const WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT = 100;
 const WIKI_TREE_NODE_PAGE_RENDER_LIMIT = 300;
-const WIKI_LIST_FILTER_LIMIT = 100000;
+const WIKI_LIST_FILTER_PAGE_LIMIT = 300;
 
 const ADMIN_SECTIONS = Object.freeze([
   { key: 'skills', label: 'Skills', detail: 'Built-in and user skills' },
@@ -5996,6 +5997,10 @@ async function loadWikiTreeChildren(layer, parentPath, options = {}) {
   const key = wikiTreeCacheKey(layerValue, pathValue);
   const append = Boolean(options.append);
   const pageOffset = Math.max(0, Number(options.pageOffset || 0));
+  const pageLimit = Math.max(1, Math.min(
+    WIKI_TREE_NODE_PAGE_RENDER_LIMIT,
+    Number(options.pageLimit || (append ? WIKI_TREE_NODE_PAGE_RENDER_LIMIT : WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT))
+  ));
   if (!append && !options.force && state.wikiTreeChildrenByPath?.[key]?.loaded) {
     return state.wikiTreeChildrenByPath[key];
   }
@@ -6009,7 +6014,7 @@ async function loadWikiTreeChildren(layer, parentPath, options = {}) {
     const payload = await window.appApi.wikiListTreeChildren({
       layer: layerValue,
       parentPath: pathValue,
-      pageLimit: WIKI_TREE_NODE_PAGE_RENDER_LIMIT,
+      pageLimit,
       pageOffset,
       includeBody: false
     });
@@ -6059,14 +6064,30 @@ function knowledgeTreeLoadMoreSentinel(list) {
   }) || null;
 }
 
+function knowledgeFilterLoadMoreSentinel(list) {
+  if (!list || typeof list.querySelectorAll !== 'function' || typeof list.getBoundingClientRect !== 'function') return null;
+  const bounds = list.getBoundingClientRect();
+  return [...list.querySelectorAll('[data-wiki-filter-load-more]')].find((row) => {
+    if (!row || typeof row.getBoundingClientRect !== 'function') return false;
+    const rect = row.getBoundingClientRect();
+    return rect.top <= bounds.bottom + 160 && rect.bottom >= bounds.top - 80;
+  }) || null;
+}
+
 function handleKnowledgeTreeScroll(event) {
   const list = event?.target;
   if (!list?.classList?.contains('wiki-structure-list')) return;
   const sentinel = knowledgeTreeLoadMoreSentinel(list);
-  if (!sentinel) return;
-  const layer = sentinel.dataset.wikiTreeLayer || knowledgeListTabFromElement(list) || state.knowledgeTab;
-  const parentPath = sentinel.dataset.wikiTreeLoadMore || wikiTreeRootPath(layer);
-  void loadMoreWikiTreeDocs(layer, parentPath);
+  if (sentinel) {
+    const layer = sentinel.dataset.wikiTreeLayer || knowledgeListTabFromElement(list) || state.knowledgeTab;
+    const parentPath = sentinel.dataset.wikiTreeLoadMore || wikiTreeRootPath(layer);
+    void loadMoreWikiTreeDocs(layer, parentPath);
+    return;
+  }
+  const filterSentinel = knowledgeFilterLoadMoreSentinel(list);
+  if (!filterSentinel) return;
+  const layer = filterSentinel.dataset.wikiFilterLoadMore || knowledgeListTabFromElement(list) || state.knowledgeTab;
+  void loadMoreWikiFilterDocs(layer);
 }
 
 function wikiFilterModeActive(layer = 'wiki') {
@@ -6134,26 +6155,44 @@ async function loadWikiFilterDocs(layer = 'wiki', options = {}) {
   if (!wikiFilterModeActive(layerValue)) return [];
   const key = wikiFilterCacheKey(layerValue);
   const cached = state.wikiFilterDocsByKey?.[key];
-  if (!options.force && cached?.loaded) return cached.docs || [];
+  const append = Boolean(options.append && cached?.loaded);
+  if (!append && !options.force && cached?.loaded) return cached.docs || [];
   if (state.wikiFilterLoadingByKey?.[key]) return cached?.docs || [];
   state.wikiFilterLoadingByKey = { ...(state.wikiFilterLoadingByKey || {}), [key]: true };
   state.wikiFilterErrorByKey = { ...(state.wikiFilterErrorByKey || {}), [key]: '' };
   if (!options.skipRender) renderKnowledgeWorkbench();
   try {
+    const pageOffset = append
+      ? Math.max(0, Number(cached?.nextPageOffset || 0))
+      : Math.max(0, Number(options.pageOffset || 0));
+    const pageLimit = WIKI_LIST_FILTER_PAGE_LIMIT;
     const rows = await window.appApi.wikiListDocs({
       layer: layerValue,
       status: 'active',
       query: wikiFilterSearchQuery(layerValue),
-      limit: WIKI_LIST_FILTER_LIMIT,
+      searchScope: layerValue === 'wiki' ? state.wikiSearchScope : 'all',
+      category: layerValue === 'wiki' ? state.wikiCategoryFilter : '',
+      sourceFilter: layerValue === 'wiki' ? state.wikiSourceFilter : '',
+      sortMode: layerValue === 'wiki' ? state.wikiSortMode : 'updated',
+      tag: layerValue === 'wiki' ? state.wikiTagFilter : '',
+      limit: pageLimit + 1,
+      offset: pageOffset,
       includeBody: false
     });
     delete state.wikiFilterLoadingByKey[key];
-    const docs = Array.isArray(rows) ? rows : [];
+    const fetched = Array.isArray(rows) ? rows : [];
+    const pageDocs = fetched.slice(0, pageLimit);
+    const docs = append ? mergeWikiRowsByPath(cached?.docs || [], pageDocs) : pageDocs;
     state.wikiFilterDocsByKey = {
       ...(state.wikiFilterDocsByKey || {}),
-      [key]: { docs, loaded: true }
+      [key]: {
+        docs,
+        loaded: true,
+        hasMore: fetched.length > pageLimit,
+        nextPageOffset: pageOffset + pageDocs.length
+      }
     };
-    mergeWikiDocs(docs);
+    mergeWikiDocs(pageDocs);
     return docs;
   } catch (err) {
     delete state.wikiFilterLoadingByKey[key];
@@ -6176,6 +6215,21 @@ function ensureWikiFilterDocs(layer = 'wiki') {
       showIngestNotice(`목록 검색 실패: ${err.message}`, 'danger');
       renderKnowledgeWorkbench();
     });
+}
+
+async function loadMoreWikiFilterDocs(layer = 'wiki') {
+  const layerValue = wikiTreeLayer(layer);
+  const cache = wikiFilterCache(layerValue);
+  if (!cache?.hasMore || wikiFilterLoading(layerValue)) return;
+  const snapshot = captureKnowledgeListScroll();
+  try {
+    await loadWikiFilterDocs(layerValue, { append: true, skipRender: true });
+  } catch (err) {
+    showIngestNotice(`紐⑸줉 異붽? 濡쒕뱶 ?ㅽ뙣: ${err.message}`, 'danger');
+  } finally {
+    renderKnowledgeWorkbench();
+    restoreKnowledgeListScroll(snapshot);
+  }
 }
 
 function wikiDocByPath(docPath) {
@@ -6740,6 +6794,23 @@ function renderWikiTreeLoadMoreRow(payload, depth, layer, parentPath) {
   `;
 }
 
+function renderWikiFilterLoadMoreRow(layer) {
+  const layerValue = wikiTreeLayer(layer);
+  const cache = wikiFilterCache(layerValue);
+  if (!cache?.hasMore) return '';
+  const loading = wikiFilterLoading(layerValue);
+  const loaded = Array.isArray(cache.docs) ? cache.docs.length : 0;
+  return `
+    <button type="button" class="wiki-tree-row wiki-tree-overflow wiki-tree-load-more depth-0" data-wiki-filter-load-more="${escAttr(layerValue)}" ${loading ? 'disabled' : ''}>
+      <span class="wiki-tree-page-icon" aria-hidden="true">...</span>
+      <span class="wiki-tree-page-copy">
+        <strong>${esc(loading ? 'Loading...' : 'Load more')}</strong>
+        <small>${esc(`${formatNumber(loaded)} loaded`)}</small>
+      </span>
+    </button>
+  `;
+}
+
 function wikiLazyTreeFolderExpanded(folderPath) {
   const key = String(folderPath || '').trim();
   return Boolean(key) && state.wikiTreeCollapsedPaths[key] === false;
@@ -6886,6 +6957,7 @@ function renderWikiStructureList(rows, options = {}) {
   return `
     <div class="wiki-tree-list" role="tree" aria-label="Wiki tree">
       ${renderWikiTreeNode(context.tree, 0, context)}
+      ${renderWikiFilterLoadMoreRow(layer)}
     </div>
   `;
 }
@@ -10423,6 +10495,13 @@ function bindEvents() {
     if (wikiClearTagFilterButton) {
       state.wikiTagFilter = '';
       renderKnowledgeWorkbench();
+      return;
+    }
+
+    const wikiFilterLoadMoreButton = event.target.closest('[data-wiki-filter-load-more]');
+    if (wikiFilterLoadMoreButton) {
+      const layer = wikiFilterLoadMoreButton.dataset.wikiFilterLoadMore || state.knowledgeTab;
+      void loadMoreWikiFilterDocs(layer);
       return;
     }
 

@@ -1,8 +1,8 @@
 # Local RAG Electron Specification
 
-이 문서는 `local-rag-electron` `0.5.28` 코드 기준으로 작성한 제품/기능 specification이다.
+이 문서는 `local-rag-electron` `0.5.30` 코드 기준으로 작성한 제품/기능 specification이다.
 
-- 문서 기준일: `2026-06-09`
+- 문서 기준일: `2026-06-10`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
