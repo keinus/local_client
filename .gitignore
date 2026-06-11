@@ -19,5 +19,8 @@ resources/models/transformers/*
 !resources/models/transformers/Xenova/
 !resources/models/transformers/Xenova/bge-m3/
 !resources/models/transformers/Xenova/bge-m3/**
+!resources/models/transformers/onnx-community/
+!resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/
+!resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/**
 opencode/
 kilocode/

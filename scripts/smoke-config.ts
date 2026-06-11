@@ -42,8 +42,10 @@ function baseConfig() {
       semanticSearchEnabled: true,
       semanticScoreThreshold: 0.7,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'BAAI/bge-m3',
-      embeddingDimensions: 1024,
+      embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
+      embeddingDimensions: 512,
+      embeddingDevice: 'auto',
+      embeddingDtype: 'q8',
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
       embeddingTimeoutMs: 60000,
@@ -88,8 +90,11 @@ function main() {
   assert(defaults.wiki.semanticSearchEnabled === true, 'semantic vector search should be enabled by default');
   assert(defaults.wiki.databaseMode === 'file', 'wiki sqlite database should default to file mode');
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
-  assert(defaults.wiki.embeddingModel === 'BAAI/bge-m3', 'default embedding model should be BAAI/bge-m3');
-  assert(defaults.wiki.embeddingDimensions === 1024, 'default embedding dimensions should be 1024 for BGE-M3');
+  assert(defaults.wiki.embeddingModel === 'onnx-community/embeddinggemma-300m-ONNX', 'default embedding model should be EmbeddingGemma ONNX');
+  assert(defaults.wiki.embeddingDimensions === 512, 'default embedding dimensions should be 512 for EmbeddingGemma');
+  assert(defaults.wiki.embeddingDevice === 'auto', 'default embedding device should be auto');
+  assert(defaults.wiki.embeddingDtype === 'q8', 'default embedding dtype should be q8');
+  assert(defaults.wiki.vectorSyncMode === 'manual', 'vector sync should default to manual drain mode');
   assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
   assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiModelCatalogPath'), 'Open WebUI model catalog path should not exist in default apiPaths');
@@ -106,6 +111,7 @@ function main() {
   persisted.wiki.embeddingModel = '';
   persisted.wiki.embeddingDimensions = 0;
   persisted.wiki.rerankEnabled = false;
+  delete persisted.wiki.vectorSyncMode;
   persisted.rag.contextCompactionEnabled = false;
   persisted.rag.contextCompactionUseLlm = false;
   persisted.rag.contextCompactionTargetChars = 1800;
@@ -115,8 +121,11 @@ function main() {
   assert(migrated.wiki.databaseMode === 'file', 'persisted memory sqlite mode should migrate to file mode');
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
-  assert(migrated.wiki.embeddingModel === 'BAAI/bge-m3', 'persisted disabled embedding model should migrate to BAAI/BGE-M3');
-  assert(migrated.wiki.embeddingDimensions === 1024, 'persisted disabled embedding dimensions should migrate to 1024');
+  assert(migrated.wiki.embeddingModel === 'onnx-community/embeddinggemma-300m-ONNX', 'persisted disabled embedding model should migrate to EmbeddingGemma');
+  assert(migrated.wiki.embeddingDimensions === 512, 'persisted disabled embedding dimensions should migrate to 512');
+  assert(migrated.wiki.embeddingDevice === 'auto', 'persisted disabled embedding device should migrate to auto');
+  assert(migrated.wiki.embeddingDtype === 'q8', 'persisted disabled embedding dtype should migrate to q8');
+  assert(migrated.wiki.vectorSyncMode === 'manual', 'missing vector sync mode should load as manual');
   assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'rerankEnabled'), 'persisted rerank enabled flag should be removed while loading');
   assert(migrated.rag.contextCompactionEnabled === false, 'context compaction enabled flag should remain user-configurable');
   assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionUseLlm'), 'persisted compaction useLlm should be removed while loading');
@@ -208,10 +217,18 @@ function main() {
   expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
   const localEmbeddingConfig = baseConfig();
   localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
-  localEmbeddingConfig.wiki.embeddingModel = 'BAAI/bge-m3';
-  localEmbeddingConfig.wiki.embeddingDimensions = 1024;
+  localEmbeddingConfig.wiki.embeddingModel = 'onnx-community/embeddinggemma-300m-ONNX';
+  localEmbeddingConfig.wiki.embeddingDimensions = 512;
+  localEmbeddingConfig.wiki.embeddingDevice = 'webgpu';
+  localEmbeddingConfig.wiki.embeddingDtype = 'q8';
   localEmbeddingConfig.wiki.embeddingBaseUrl = '';
   validateRuntimeConfig(localEmbeddingConfig);
+  expectInvalid((c) => {
+    c.wiki.embeddingDevice = 'cuda';
+  }, 'wiki.embeddingDevice');
+  expectInvalid((c) => {
+    c.wiki.embeddingDtype = 'fp16';
+  }, 'wiki.embeddingDtype');
   expectInvalid((c) => {
     c.wiki.rerankProvider = 'external_api';
   }, 'wiki.rerankProvider');

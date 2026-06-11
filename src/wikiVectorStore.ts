@@ -10,10 +10,19 @@ const WIKI_VECTOR_SEARCH_CACHE_TTL_MS = 60 * 1000;
 const WIKI_VECTOR_SEARCH_CACHE_MAX = 64;
 const WIKI_VECTOR_TABLE_EXISTS_TTL_MS = 30 * 1000;
 const DEFAULT_EMBEDDING_TIMEOUT_MS = 60000;
-const DEFAULT_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
-const DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL = 'Xenova/bge-m3';
-const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 1024;
+const DEFAULT_LOCAL_EMBEDDING_MODEL = 'onnx-community/embeddinggemma-300m-ONNX';
+const DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL = 'onnx-community/embeddinggemma-300m-ONNX';
+const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 512;
+const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
+const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
+const BGE_M3_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
+const BGE_M3_LOCAL_EMBEDDING_RUNTIME_MODEL = 'Xenova/bge-m3';
+const BGE_M3_LOCAL_EMBEDDING_DIMENSIONS = 1024;
+const EMBEDDINGGEMMA_RAW_DIMENSIONS = 768;
+const EMBEDDINGGEMMA_DIMENSIONS = new Set([128, 256, 512, 768]);
 const SUPPORTED_EMBEDDING_PROVIDERS = new Set(['disabled', 'openai_compatible', 'local_transformers']);
+const SUPPORTED_LOCAL_EMBEDDING_DEVICES = new Set(['auto', 'cpu', 'webgpu']);
+const SUPPORTED_LOCAL_EMBEDDING_DTYPES = new Set(['fp32', 'q8', 'q4']);
 
 let cachedLanceModuleResult: any = null;
 const vectorDbCache = new Map();
@@ -22,6 +31,7 @@ const vectorTableExistsCache = new Map();
 const vectorSearchCache = new Map();
 const vectorConfigFingerprintByDir = new Map();
 const localEmbeddingPipelineCache = new Map();
+const localEmbeddingRuntimeStatusByKey = new Map();
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -61,9 +71,19 @@ function modelPathParts(model) {
   return String(model || '').split('/').map((part) => part.trim()).filter(Boolean);
 }
 
+function isBgeM3EmbeddingModel(model) {
+  const clean = String(model || '').trim();
+  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === BGE_M3_LOCAL_EMBEDDING_RUNTIME_MODEL;
+}
+
+function isEmbeddingGemmaModel(model) {
+  return String(model || '').trim().toLowerCase().includes('embeddinggemma');
+}
+
 function localTransformersRuntimeModel(model) {
   const clean = String(model || '').trim();
   if (!clean || clean === DEFAULT_LOCAL_EMBEDDING_MODEL) return DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL;
+  if (clean === BGE_M3_LOCAL_EMBEDDING_MODEL) return BGE_M3_LOCAL_EMBEDDING_RUNTIME_MODEL;
   return clean;
 }
 
@@ -78,22 +98,64 @@ function localTransformersModelDir(model) {
   return existingDir(path.join(root, ...parts));
 }
 
-function hasRequiredLocalEmbeddingModelFiles(model) {
+function defaultDimensionsForLocalModel(model) {
+  return isBgeM3EmbeddingModel(model) ? BGE_M3_LOCAL_EMBEDDING_DIMENSIONS : DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+}
+
+function defaultDeviceForLocalModel(model) {
+  return isBgeM3EmbeddingModel(model) ? 'cpu' : DEFAULT_LOCAL_EMBEDDING_DEVICE;
+}
+
+function normalizeLocalEmbeddingDevice(value) {
+  const clean = String(value || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
+  return SUPPORTED_LOCAL_EMBEDDING_DEVICES.has(clean) ? clean : DEFAULT_LOCAL_EMBEDDING_DEVICE;
+}
+
+function normalizeLocalEmbeddingDtype(value) {
+  const clean = String(value || DEFAULT_LOCAL_EMBEDDING_DTYPE).trim().toLowerCase();
+  return SUPPORTED_LOCAL_EMBEDDING_DTYPES.has(clean) ? clean : DEFAULT_LOCAL_EMBEDDING_DTYPE;
+}
+
+function hasOnnxFilePair(dir, names, model) {
+  return names.some((name) => {
+    const filePath = path.join(dir, 'onnx', name);
+    try {
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) return false;
+      const dataPath = `${filePath}_data`;
+      return !isEmbeddingGemmaModel(model) || (fs.existsSync(dataPath) && fs.statSync(dataPath).isFile());
+    } catch {
+      return false;
+    }
+  });
+}
+
+function requiredLocalEmbeddingOnnxFiles(model, dtype) {
+  if (isEmbeddingGemmaModel(model)) {
+    const normalizedDtype = normalizeLocalEmbeddingDtype(dtype);
+    if (normalizedDtype === 'q4') return ['model_q4.onnx', 'model_no_gather_q4.onnx'];
+    if (normalizedDtype === 'fp32') return ['model.onnx'];
+    return ['model_quantized.onnx'];
+  }
+  return ['model_quantized.onnx'];
+}
+
+function hasRequiredLocalEmbeddingModelFiles(model, dtype = DEFAULT_LOCAL_EMBEDDING_DTYPE) {
   const dir = localTransformersModelDir(model);
   if (!dir) return false;
   const required = [
     path.join(dir, 'config.json'),
     path.join(dir, 'tokenizer.json'),
-    path.join(dir, 'tokenizer_config.json'),
-    path.join(dir, 'onnx', 'model_quantized.onnx')
+    path.join(dir, 'tokenizer_config.json')
   ];
-  return required.every((filePath) => {
+  const baseOk = required.every((filePath) => {
     try {
       return fs.existsSync(filePath) && fs.statSync(filePath).isFile();
     } catch {
       return false;
     }
   });
+  if (!baseOk) return false;
+  return hasOnnxFilePair(dir, requiredLocalEmbeddingOnnxFiles(model, dtype), model);
 }
 
 function normalizeEmbeddingProvider(value) {
@@ -114,11 +176,16 @@ function normalizeWikiEmbeddingConfig(config: any = {}) {
     : 'disabled';
   const dimensions = Math.max(0, Math.floor(Number(wiki.embeddingDimensions ?? wiki.dimensions ?? nested.dimensions ?? 0) || 0));
   const timeoutMs = Math.max(1000, Math.min(10 * 60 * 1000, Number(wiki.embeddingTimeoutMs ?? wiki.timeoutMs ?? nested.timeoutMs ?? DEFAULT_EMBEDDING_TIMEOUT_MS) || DEFAULT_EMBEDDING_TIMEOUT_MS));
+  const model = String(wiki.embeddingModel ?? wiki.model ?? nested.model ?? (provider === 'local_transformers' ? DEFAULT_LOCAL_EMBEDDING_MODEL : '')).trim();
+  const device = normalizeLocalEmbeddingDevice(wiki.embeddingDevice ?? wiki.device ?? nested.device ?? defaultDeviceForLocalModel(model));
+  const dtype = normalizeLocalEmbeddingDtype(wiki.embeddingDtype ?? wiki.dtype ?? nested.dtype ?? DEFAULT_LOCAL_EMBEDDING_DTYPE);
   return {
     semanticSearchEnabled,
     provider,
-    model: String(wiki.embeddingModel ?? wiki.model ?? nested.model ?? (provider === 'local_transformers' ? DEFAULT_LOCAL_EMBEDDING_MODEL : '')).trim(),
-    dimensions: dimensions || (provider === 'local_transformers' ? DEFAULT_LOCAL_EMBEDDING_DIMENSIONS : 0),
+    model,
+    dimensions: dimensions || (provider === 'local_transformers' ? defaultDimensionsForLocalModel(model) : 0),
+    device,
+    dtype,
     baseUrl: String(wiki.embeddingBaseUrl ?? wiki.baseUrl ?? nested.baseUrl ?? upstream.baseUrl ?? process.env.UPSTREAM_BASE_URL ?? '').trim(),
     tokenEnv: String(wiki.embeddingTokenEnv ?? wiki.tokenEnv ?? nested.tokenEnv ?? 'UPSTREAM_BEARER_TOKEN').trim(),
     timeoutMs
@@ -131,6 +198,8 @@ function getWikiEmbeddingRuntimeStatus(config: any = {}) {
     provider: cfg.provider,
     model: cfg.model,
     dimensions: cfg.dimensions,
+    device: cfg.device,
+    dtype: cfg.dtype,
     baseUrlConfigured: Boolean(cfg.baseUrl),
     tokenEnv: cfg.tokenEnv
   };
@@ -144,15 +213,29 @@ function getWikiEmbeddingRuntimeStatus(config: any = {}) {
   if (!cfg.model) errors.push('wiki.embeddingModel is required');
   if (!Number.isInteger(cfg.dimensions) || cfg.dimensions <= 0) errors.push('wiki.embeddingDimensions must be a positive integer');
   if (cfg.provider === 'openai_compatible' && !cfg.baseUrl) errors.push('wiki.embeddingBaseUrl is required');
-  if (cfg.provider === 'local_transformers' && !hasRequiredLocalEmbeddingModelFiles(cfg.model)) {
+  if (cfg.provider === 'local_transformers' && !SUPPORTED_LOCAL_EMBEDDING_DEVICES.has(cfg.device)) {
+    errors.push('wiki.embeddingDevice must be auto|cpu|webgpu');
+  }
+  if (cfg.provider === 'local_transformers' && !SUPPORTED_LOCAL_EMBEDDING_DTYPES.has(cfg.dtype)) {
+    errors.push('wiki.embeddingDtype must be fp32|q8|q4');
+  }
+  if (cfg.provider === 'local_transformers' && isEmbeddingGemmaModel(cfg.model) && !EMBEDDINGGEMMA_DIMENSIONS.has(cfg.dimensions)) {
+    errors.push('wiki.embeddingDimensions for EmbeddingGemma must be 128|256|512|768');
+  }
+  if (cfg.provider === 'local_transformers' && !hasRequiredLocalEmbeddingModelFiles(cfg.model, cfg.dtype)) {
     errors.push(`local transformers model files not found: ${cfg.model}`);
   }
   if (errors.length && cfg.provider === 'local_transformers' && errors.some((error) => error.includes('local transformers model files not found'))) {
     return { ...base, enabled: false, reason: 'local_transformers_model_missing', errors };
   }
+  const runtimeStatus = localEmbeddingRuntimeStatusByKey.get(localEmbeddingCacheKey(cfg)) || null;
+  const runtimeFields = runtimeStatus ? {
+    runtimeDevice: runtimeStatus.runtimeDevice || '',
+    deviceFallbackReason: runtimeStatus.fallbackReason || ''
+  } : {};
   return errors.length
-    ? { ...base, enabled: false, reason: 'embedding_config_incomplete', errors }
-    : { ...base, enabled: true, reason: '', errors: [] };
+    ? { ...base, ...runtimeFields, enabled: false, reason: 'embedding_config_incomplete', errors }
+    : { ...base, ...runtimeFields, enabled: true, reason: '', errors: [] };
 }
 
 function isWikiEmbeddingEnabled(config: any = {}) {
@@ -183,6 +266,7 @@ function tryLoadLanceModule() {
 
 function getWikiVectorSupportStatus(config: any = {}) {
   const embedding = getWikiEmbeddingRuntimeStatus(config);
+  const embeddingAny: any = embedding;
   if (!embedding.enabled) {
     return {
       ok: false,
@@ -192,6 +276,10 @@ function getWikiVectorSupportStatus(config: any = {}) {
       embeddingProvider: embedding.provider,
       embeddingModel: embedding.model,
       embeddingDimensions: embedding.dimensions,
+      embeddingDevice: embedding.device,
+      embeddingDtype: embedding.dtype,
+      embeddingRuntimeDevice: embeddingAny.runtimeDevice || '',
+      embeddingDeviceFallbackReason: embeddingAny.deviceFallbackReason || '',
       tableName: '',
       reason: embedding.reason,
       errors: embedding.errors || []
@@ -207,6 +295,10 @@ function getWikiVectorSupportStatus(config: any = {}) {
     embeddingProvider: embedding.provider,
     embeddingModel: embedding.model,
     embeddingDimensions: embedding.dimensions,
+    embeddingDevice: embedding.device,
+    embeddingDtype: embedding.dtype,
+    embeddingRuntimeDevice: embeddingAny.runtimeDevice || '',
+    embeddingDeviceFallbackReason: embeddingAny.deviceFallbackReason || '',
     tableName: embedding.enabled ? wikiVectorTableName(config) : '',
     reason: embedding.enabled ? (lance.loaded ? '' : 'lancedb_unavailable') : embedding.reason,
     errors: [...(embedding.errors || []), ...lanceErrors]
@@ -240,6 +332,8 @@ function wikiEmbeddingFingerprint(config: any = {}) {
     provider: cfg.provider,
     model: cfg.model,
     dimensions: cfg.dimensions,
+    device: cfg.provider === 'local_transformers' ? cfg.device : '',
+    dtype: cfg.provider === 'local_transformers' ? cfg.dtype : '',
     normalized: true
   });
 }
@@ -391,6 +485,13 @@ async function openWikiVectorTable(dataRoot, config: any = {}, options: any = {}
   });
 }
 
+async function wikiVectorTableExists(dataRoot, config: any = {}) {
+  if (!isWikiVectorSupportAvailable(config)) return false;
+  if (!wikiVectorDirExists(dataRoot)) return false;
+  const table = await openWikiVectorTable(dataRoot, config, null);
+  return Boolean(table);
+}
+
 function wikiVectorSearchCacheKey(dataRoot, query, limit, cacheVersion = '', config: any = {}) {
   return [
     wikiVectorDirKey(dataRoot),
@@ -435,13 +536,17 @@ function clearWikiVectorSearchCache(dataRoot) {
   }
 }
 
-function normalizeEmbeddingVector(raw, expectedDimensions) {
+function normalizeEmbeddingVector(raw, expectedDimensions, options: any = {}) {
   const vector = Array.isArray(raw) || ArrayBuffer.isView(raw) ? Array.from(raw as any) : [];
   if (!vector.length) throw new Error('embedding_empty_vector');
-  if (expectedDimensions > 0 && vector.length !== expectedDimensions) {
+  const allowTruncate = options.allowTruncate === true;
+  const sized = expectedDimensions > 0 && allowTruncate && vector.length > expectedDimensions
+    ? vector.slice(0, expectedDimensions)
+    : vector;
+  if (expectedDimensions > 0 && sized.length !== expectedDimensions) {
     throw new Error(`embedding_dimension_mismatch:${expectedDimensions}:${vector.length}`);
   }
-  const floats = vector.map((value) => {
+  const floats = sized.map((value) => {
     const n = Number(value);
     if (!Number.isFinite(n)) throw new Error('embedding_non_finite_value');
     return n;
@@ -545,52 +650,111 @@ async function embedOpenAiCompatible(texts, config) {
 
 function localEmbeddingCacheKey(config) {
   const root = localTransformersModelRoot();
+  const cfg = normalizeWikiEmbeddingConfig(config);
   return [
     root,
-    localTransformersRuntimeModel(config.model || DEFAULT_LOCAL_EMBEDDING_MODEL),
-    'cpu',
-    'q8'
+    localTransformersRuntimeModel(cfg.model || DEFAULT_LOCAL_EMBEDDING_MODEL),
+    cfg.device,
+    cfg.dtype
   ].join('|');
 }
 
-async function loadLocalEmbeddingPipeline(config) {
-  const model = String(config.model || DEFAULT_LOCAL_EMBEDDING_MODEL).trim() || DEFAULT_LOCAL_EMBEDDING_MODEL;
+function configureTransformersEnv(transformers, modelRoot) {
+  const env = transformers?.env;
+  if (env && typeof env === 'object') {
+    env.cacheDir = modelRoot;
+    env.allowLocalModels = true;
+    env.localModelPath = modelRoot;
+    env.allowRemoteModels = false;
+  }
+}
+
+function localEmbeddingDeviceCandidates(config) {
+  const device = normalizeLocalEmbeddingDevice(config.device);
+  if (device === 'cpu') return ['cpu'];
+  return ['webgpu', 'cpu'];
+}
+
+function localEmbeddingModelOptions(config, device) {
+  return {
+    device,
+    dtype: normalizeLocalEmbeddingDtype(config.dtype)
+  };
+}
+
+function recordLocalEmbeddingRuntimeStatus(key, status: any = {}) {
+  localEmbeddingRuntimeStatusByKey.set(key, {
+    runtimeDevice: String(status.runtimeDevice || ''),
+    fallbackReason: String(status.fallbackReason || '')
+  });
+}
+
+async function loadEmbeddingGemmaRuntime(transformers, runtimeModel, cfg, device) {
+  if (typeof transformers?.AutoTokenizer?.from_pretrained !== 'function') throw new Error('local_transformers_tokenizer_unavailable');
+  if (typeof transformers?.AutoModel?.from_pretrained !== 'function') throw new Error('local_transformers_model_unavailable');
+  const tokenizer = await transformers.AutoTokenizer.from_pretrained(runtimeModel);
+  const model = await transformers.AutoModel.from_pretrained(runtimeModel, localEmbeddingModelOptions(cfg, device));
+  if (typeof tokenizer !== 'function') throw new Error('local_transformers_tokenizer_invalid');
+  if (typeof model !== 'function') throw new Error('local_transformers_model_invalid');
+  return { kind: 'embeddinggemma', tokenizer, model, runtimeDevice: device };
+}
+
+async function loadPipelineEmbeddingRuntime(transformers, runtimeModel, cfg, device) {
+  const pipeline = transformers?.pipeline;
+  if (typeof pipeline !== 'function') throw new Error('local_transformers_pipeline_unavailable');
+  const extractor = await pipeline('feature-extraction', runtimeModel, localEmbeddingModelOptions(cfg, device));
+  return { kind: 'pipeline', extractor, runtimeDevice: device };
+}
+
+async function loadLocalEmbeddingRuntime(config) {
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  const model = String(cfg.model || DEFAULT_LOCAL_EMBEDDING_MODEL).trim() || DEFAULT_LOCAL_EMBEDDING_MODEL;
   const runtimeModel = localTransformersRuntimeModel(model);
   const modelRoot = localTransformersModelRoot();
-  if (!modelRoot || !hasRequiredLocalEmbeddingModelFiles(model)) {
+  if (!modelRoot || !hasRequiredLocalEmbeddingModelFiles(model, cfg.dtype)) {
     throw new Error(`local_transformers_model_missing:${model}`);
   }
-  const key = localEmbeddingCacheKey({ ...config, model });
+  const key = localEmbeddingCacheKey({ ...cfg, model });
   if (!localEmbeddingPipelineCache.has(key)) {
     localEmbeddingPipelineCache.set(key, (async () => {
       // eslint-disable-next-line global-require, import/no-dynamic-require
       const transformers = require('@huggingface/transformers');
-      const pipeline = transformers?.pipeline;
-      const env = transformers?.env;
-      if (typeof pipeline !== 'function') throw new Error('local_transformers_pipeline_unavailable');
-      if (env && typeof env === 'object') {
-        env.cacheDir = modelRoot;
-        env.allowLocalModels = true;
-        env.localModelPath = modelRoot;
-        env.allowRemoteModels = false;
+      configureTransformersEnv(transformers, modelRoot);
+      let firstError: any = null;
+      const devices = localEmbeddingDeviceCandidates(cfg);
+      for (const device of devices) {
+        try {
+          const runtime = isEmbeddingGemmaModel(model)
+            ? await loadEmbeddingGemmaRuntime(transformers, runtimeModel, cfg, device)
+            : await loadPipelineEmbeddingRuntime(transformers, runtimeModel, cfg, device);
+          recordLocalEmbeddingRuntimeStatus(key, {
+            runtimeDevice: runtime.runtimeDevice,
+            fallbackReason: firstError ? (firstError.message || String(firstError)) : ''
+          });
+          return runtime;
+        } catch (err) {
+          firstError = firstError || err;
+          if (device === 'cpu') throw err;
+        }
       }
-      return pipeline('feature-extraction', runtimeModel, { device: 'cpu', dtype: 'q8' });
+      throw firstError || new Error('local_transformers_runtime_unavailable');
     })());
   }
   try {
     return await localEmbeddingPipelineCache.get(key);
   } catch (err) {
     localEmbeddingPipelineCache.delete(key);
+    localEmbeddingRuntimeStatusByKey.delete(key);
     throw err;
   }
 }
 
-function rowsFromLocalEmbeddingTensor(output, count, expectedDimensions) {
+function rowsFromLocalEmbeddingTensor(output, count, expectedDimensions, options: any = {}) {
   const data = output?.data || [];
   const dims = Array.isArray(output?.dims) ? output.dims.map(Number) : [];
   if (!data.length) throw new Error('local_transformers_embedding_empty');
   if (dims.length === 1 && count === 1) {
-    return [normalizeEmbeddingVector(data, expectedDimensions)];
+    return [normalizeEmbeddingVector(data, expectedDimensions, options)];
   }
   const rowCount = dims.length >= 2 ? dims[0] : count;
   const dimensions = dims.length >= 2 ? dims[dims.length - 1] : Math.floor(data.length / Math.max(1, count));
@@ -602,19 +766,40 @@ function rowsFromLocalEmbeddingTensor(output, count, expectedDimensions) {
     const row = ArrayBuffer.isView(data) && typeof (data as any).subarray === 'function'
       ? (data as any).subarray(start, start + dimensions)
       : Array.prototype.slice.call(data, start, start + dimensions);
-    rows.push(normalizeEmbeddingVector(row, expectedDimensions));
+    rows.push(normalizeEmbeddingVector(row, expectedDimensions, options));
   }
   return rows;
 }
 
-async function embedLocalTransformers(texts, config) {
+function embeddingGemmaPrompt(text, inputType) {
+  const clean = String(text || '');
+  return inputType === 'query'
+    ? `task: search result | query: ${clean}`
+    : `title: none | text: ${clean}`;
+}
+
+async function embedEmbeddingGemma(texts, config, runtime, options: any = {}) {
+  const inputType = String(options.inputType || options.input_type || 'document').trim().toLowerCase() === 'query'
+    ? 'query'
+    : 'document';
+  const prompted = texts.map((text) => embeddingGemmaPrompt(text, inputType));
+  const tokens = await runtime.tokenizer(prompted, { padding: true, truncation: true });
+  const output = await runtime.model(tokens);
+  const tensor = output?.sentence_embedding || output?.sentenceEmbedding || output;
+  return rowsFromLocalEmbeddingTensor(tensor, prompted.length, config.dimensions, { allowTruncate: true });
+}
+
+async function embedLocalTransformers(texts, config, options: any = {}) {
   const cleanTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => String(text || ''));
-  const extractor = await loadLocalEmbeddingPipeline(config);
-  const output = await extractor(cleanTexts, { pooling: 'mean', normalize: true });
+  const runtime = await loadLocalEmbeddingRuntime(config);
+  if (runtime.kind === 'embeddinggemma') {
+    return embedEmbeddingGemma(cleanTexts, config, runtime, options);
+  }
+  const output = await runtime.extractor(cleanTexts, { pooling: 'mean', normalize: true });
   return rowsFromLocalEmbeddingTensor(output, cleanTexts.length, config.dimensions);
 }
 
-async function embedTexts(texts, config: any = {}) {
+async function embedTexts(texts, config: any = {}, options: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   const status = getWikiEmbeddingRuntimeStatus(cfg);
   if (!status.enabled) {
@@ -625,7 +810,7 @@ async function embedTexts(texts, config: any = {}) {
     return embedOpenAiCompatible(cleanTexts, cfg);
   }
   if (cfg.provider === 'local_transformers') {
-    return embedLocalTransformers(cleanTexts, cfg);
+    return embedLocalTransformers(cleanTexts, cfg, options);
   }
   throw new Error(`embedding_provider_unsupported:${cfg.provider}`);
 }
@@ -635,7 +820,7 @@ async function rowsForDocs(docs, config: any = {}) {
   const cleanDocs = (Array.isArray(docs) ? docs : [docs]).filter((doc) => doc && String(doc.id || '').trim());
   if (!cleanDocs.length) return [];
   const texts = cleanDocs.map((doc) => buildWikiVectorText(doc));
-  const vectors = await embedTexts(texts, cfg);
+  const vectors = await embedTexts(texts, cfg, { inputType: 'document' });
   return cleanDocs.map((doc, index) => ({
     doc_id: String(doc.id || ''),
     path: String(doc.path || ''),
@@ -644,7 +829,7 @@ async function rowsForDocs(docs, config: any = {}) {
     output_format: String(doc.output_format || 'markdown'),
     title: String(doc.title || ''),
     summary: String(doc.summary || ''),
-    text: texts[index],
+    text_preview: texts[index].slice(0, 512),
     content_hash: String(doc.content_hash || ''),
     vector_hash: wikiVectorHash(doc, cfg),
     embedding_provider: cfg.provider,
@@ -767,7 +952,7 @@ async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
   if (typeof table.search !== 'function') {
     throw new Error('wiki_lancedb_search_unavailable');
   }
-  const [vector] = await embedTexts([query], config);
+  const [vector] = await embedTexts([query], config, { inputType: 'query' });
   const vectorQuery = table.search(vector);
   const metricQuery = typeof vectorQuery.distanceType === 'function'
     ? vectorQuery.distanceType(WIKI_VECTOR_DISTANCE_TYPE)
@@ -859,6 +1044,7 @@ module.exports = {
   deleteWikiVectorDocs,
   deleteWikiVectorDoc,
   resetWikiVectorIndex,
+  wikiVectorTableExists,
   searchWikiVectorDocs,
   closeWikiVectorDbs
 };

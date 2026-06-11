@@ -377,14 +377,16 @@ Context compaction은 일반 budget 초과만으로 바로 실행되지 않고, 
 
 ### Semantic vector
 
-Semantic vector는 기본 ON이며 bundled BGE-M3 CPU embedding을 사용합니다.
+Semantic vector는 기본 ON이며 bundled EmbeddingGemma local embedding을 사용합니다.
 
 1. Semantic search enabled
 2. embedding provider: `local_transformers`
-3. embedding model: `BAAI/bge-m3`
-4. embedding dimensions: `1024`
-5. bundled model files under `resources/models/transformers/Xenova/bge-m3/`
-6. vector rebuild
+3. embedding model: `onnx-community/embeddinggemma-300m-ONNX`
+4. embedding dimensions: `512`
+5. embedding device: `auto` (WebGPU 시도 후 실패하면 CPU)
+6. embedding dtype: `q8`
+7. bundled model files under `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/`
+8. vector repair resync 또는 explicit full rebuild
 
 기본값:
 
@@ -393,8 +395,10 @@ Semantic vector는 기본 ON이며 bundled BGE-M3 CPU embedding을 사용합니�
 | semantic search | `true` |
 | semantic score threshold | `0.7` |
 | embedding provider | `local_transformers` |
-| embedding model | `BAAI/bge-m3` |
-| embedding dimensions | `1024` |
+| embedding model | `onnx-community/embeddinggemma-300m-ONNX` |
+| embedding dimensions | `512` |
+| embedding device | `auto` |
+| embedding dtype | `q8` |
 | semantic limit | `20` |
 | vector sync mode | `after_commit` |
 
@@ -505,7 +509,10 @@ _-.:/@#%+~$
 
 Semantic vector는 기본 ON입니다.
 
-- Bundled BGE-M3 CPU embedding을 호출합니다.
+- Bundled EmbeddingGemma local embedding을 호출합니다.
+- `auto` device는 WebGPU를 먼저 시도하고 실패하면 CPU로 유지합니다.
+- Admin의 `Repair resync`는 누락/변경 문서만 처리합니다.
+- Admin의 `Full rebuild`는 사용자가 명시적으로 실행할 때만 전체 table을 재생성합니다.
 - embedding text는 title, summary, tags, body 일부를 합친 값입니다.
 - model, dimensions, text policy fingerprint로 LanceDB table을 분리합니다.
 - 검색 cache TTL은 60초입니다.
@@ -877,11 +884,12 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 확인할 것:
 
 - embedding provider가 `local_transformers`인지
-- bundled BGE-M3 모델 파일이 있는지
+- bundled EmbeddingGemma 모델 파일이 있는지
 - embedding model과 dimensions가 입력되었는지
 - LanceDB native module이 로드되는지
 - token env에 실제 token이 들어 있는지
-- vector rebuild 또는 retry를 실행했는지
+- vector queue/reindex 이유가 무엇인지
+- repair resync, drain, 또는 explicit full rebuild가 필요한지
 
 ### Rerank가 실패합니다
 

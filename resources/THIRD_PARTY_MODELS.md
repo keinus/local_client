@@ -39,6 +39,26 @@ ONNX export 모델 카드는 이 모델이 `BAAI/bge-reranker-v2-m3`의 ONNX exp
 }
 ```
 
+## onnx-community/embeddinggemma-300m-ONNX
+
+- Purpose: Default local semantic embedding for Wiki vector search
+- Runtime repository: https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX
+- Upstream model documentation: https://ai.google.dev/gemma/docs/embeddinggemma
+- Product/runtime model id: `onnx-community/embeddinggemma-300m-ONNX`
+- Vector dimensions: `512`
+- Runtime: `@huggingface/transformers` tokenizer/model, device `auto`, q8 ONNX
+- License: Gemma license as declared by the ONNX Community Hugging Face model card
+- Bundled files:
+  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/config.json`
+  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/tokenizer.json`
+  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/tokenizer_config.json`
+  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/special_tokens_map.json`
+  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/onnx/model_quantized.onnx`
+  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/onnx/model_quantized.onnx_data`
+
+The Gemma license is not a permissive open source license. Keep this source notice
+and the upstream model/license references with packaged builds.
+
 ## BAAI/bge-m3 via Xenova/bge-m3
 
 - 용도: Local CPU semantic embedding for Wiki vector search

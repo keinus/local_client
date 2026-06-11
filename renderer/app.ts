@@ -200,7 +200,9 @@ const state = {
   wikiImportConflictPolicy: 'skip',
   wikiImportJobId: '',
   wikiKbImportJobId: '',
+  wikiVectorDrainJobId: '',
   wikiVectorRebuildJobId: '',
+  lastAppliedWikiVectorDrainJobId: '',
   lastAppliedWikiVectorRebuildJobId: '',
   lastAppliedWikiImportJobId: '',
   lastNotifiedWikiImportJobId: '',
@@ -2461,8 +2463,21 @@ function vectorRebuildJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_vector_rebuild');
 }
 
+function vectorDrainJobs() {
+  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_vector_drain');
+}
+
+function vectorJobs() {
+  return (Array.isArray(state.jobs) ? state.jobs : [])
+    .filter((job) => new Set(['wiki_vector_drain', 'wiki_vector_rebuild']).has(String(job.kind || '')));
+}
+
 function latestVectorRebuildJob() {
   return vectorRebuildJobs()[0] || null;
+}
+
+function latestVectorDrainJob() {
+  return vectorDrainJobs()[0] || null;
 }
 
 function activeVectorRebuildJob() {
@@ -2477,8 +2492,22 @@ function activeVectorRebuildJob() {
   return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
 }
 
-function currentVectorRebuildJob() {
-  return activeVectorRebuildJob() || latestVectorRebuildJob();
+function activeVectorDrainJob() {
+  const rows = vectorDrainJobs();
+  const preferredId = String(state.wikiVectorDrainJobId || '').trim();
+  if (preferredId) {
+    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
+    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
+      return preferred;
+    }
+  }
+  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
+}
+
+function currentVectorJob() {
+  const active = activeVectorDrainJob() || activeVectorRebuildJob();
+  if (active) return active;
+  return vectorJobs()[0] || latestVectorDrainJob() || latestVectorRebuildJob();
 }
 
 function latestWikiImportJob() {
@@ -3002,9 +3031,44 @@ function renderAdminUi() {
 
 function embeddingProviderLabel(value) {
   const provider = String(value || 'local_transformers').trim();
-  if (provider === 'local_transformers') return 'Built-in BGE-M3';
+  if (provider === 'local_transformers') return 'Local Transformers';
   if (provider === 'openai_compatible') return 'OpenAI-compatible';
   return 'Disabled';
+}
+
+function vectorReasonLabel(reason) {
+  const key = String(reason || '').trim();
+  const labels = {
+    pending_write: '문서 변경 후 drain 대기',
+    delete_cleanup: '삭제 문서 벡터 정리 대기',
+    retry_after_failure: 'sync 실패 후 재시도 대기',
+    doc_missing_cleanup: '사라진 문서 큐 정리 대기',
+    non_wiki_cleanup: '비활성/비-Wiki 큐 정리 대기',
+    support_unavailable: 'Embedding 또는 LanceDB 사용 불가',
+    queue_pending: '벡터 큐가 남아 있음',
+    failed_rows: '실패 상태 문서가 있음',
+    config_changed_or_unknown: '현재 설정에 맞는 synced 벡터가 없음',
+    vector_hash_mismatch: '현재 설정/문서 hash와 기존 벡터가 다름',
+    vector_table_missing_for_synced_docs: '모델/차원 변경으로 전체 rebuild 필요'
+  };
+  return labels[key] || key || '알 수 없음';
+}
+
+function vectorReasonRowsHtml(id, title, rows) {
+  const items = Array.isArray(rows) ? rows : [];
+  const body = items.length
+    ? items.map((row) => {
+        const reason = typeof row === 'string' ? row : row.reason;
+        const count = typeof row === 'string' ? 0 : Number(row.count || 0);
+        return `<span class="admin-meta-chip">${esc(vectorReasonLabel(reason))}${count ? ` ${formatNumber(count)}` : ''}</span>`;
+      }).join('')
+    : '<span class="admin-meta-chip">없음</span>';
+  return `
+    <section class="admin-mini-stat two-col" id="${escAttr(id)}">
+      <span class="admin-mini-stat-label">${esc(title)}</span>
+      <div class="admin-meta-chip-row">${body}</div>
+    </section>
+  `;
 }
 
 function renderAdminVectorStatus() {
@@ -3024,11 +3088,17 @@ function renderAdminVectorStatus() {
   const provider = providerField ? String(providerField.value || 'disabled') : String(wiki.embeddingProvider || 'disabled');
   const model = modelField ? String(modelField.value || '') : String(wiki.embeddingModel || '');
   const dimensions = previewPositiveInt(dimsField?.value, Number(wiki.embeddingDimensions || 0), 0);
+  const deviceField = document.getElementById('adminWikiEmbeddingDevice');
+  const dtypeField = document.getElementById('adminWikiEmbeddingDtype');
+  const device = deviceField ? String(deviceField.value || 'auto') : String(wiki.embeddingDevice || 'auto');
+  const dtype = dtypeField ? String(dtypeField.value || 'q8') : String(wiki.embeddingDtype || 'q8');
   const scoreCutoff = previewUnitNumber(cutoffField?.value, Number(wiki.semanticScoreThreshold ?? 0.7));
   const lanceOk = Boolean(support.lanceOk ?? state.status?.lanceEnabled);
   const supportEnabled = Boolean(support.ok ?? (support.embeddingEnabled && lanceOk));
   const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
-  const pending = Number(stats.vectorPending || 0);
+  const vectorQueue = stats.vectorQueue && typeof stats.vectorQueue === 'object' ? stats.vectorQueue : {};
+  const vectorReindex = stats.vectorReindex && typeof stats.vectorReindex === 'object' ? stats.vectorReindex : {};
+  const pending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);
   const failed = Number(stats.vectorFailed || 0);
   const tableName = String(support.tableName || '').trim();
   const statusValue = supportEnabled ? 'Enabled' : semanticEnabled && provider !== 'disabled' ? 'Check' : 'Disabled';
@@ -3048,6 +3118,8 @@ function renderAdminVectorStatus() {
         <span class="admin-meta-chip">${esc(embeddingProviderLabel(provider))}</span>
         <span class="admin-meta-chip">${esc(model || 'model unset')}</span>
         <span class="admin-meta-chip">${esc(dimensions ? `${formatNumber(dimensions)} dims` : 'dims unset')}</span>
+        <span class="admin-meta-chip">${esc(`${device}/${dtype}`)}</span>
+        ${support.embeddingRuntimeDevice ? `<span class="admin-meta-chip">runtime ${esc(support.embeddingRuntimeDevice)}</span>` : ''}
       </div>
     </section>
     ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
@@ -3055,6 +3127,9 @@ function renderAdminVectorStatus() {
     ${adminMiniStatHtml('Cutoff', scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'Off', 'semantic score', '')}
     ${adminMiniStatHtml('Queue', formatNumber(pending), `${formatNumber(failed)} failed`, failed ? 'warning' : '')}
     ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
+    ${support.embeddingDeviceFallbackReason ? adminMiniStatHtml('Fallback', 'CPU', support.embeddingDeviceFallbackReason, 'warning') : ''}
+    ${vectorReasonRowsHtml('adminVectorQueueReasons', 'Queue reasons', vectorQueue.reasons || [])}
+    ${vectorReasonRowsHtml('adminVectorReindexReasons', vectorReindex.needed ? 'Reindex/drain needed' : 'Reindex/drain', vectorReindex.reasons || [])}
   `;
   setNotice(
     'adminVectorNotice',
@@ -3065,17 +3140,19 @@ function renderAdminVectorStatus() {
         : 'Semantic vector 검색은 비활성화되어 있습니다.',
     supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : 'neutral'
   );
-  renderAdminVectorRebuildProgress();
+  renderAdminVectorProgress();
 }
 
-function renderAdminVectorRebuildProgress() {
+function renderAdminVectorProgress() {
   const mount = document.getElementById('adminVectorProgress');
   const rebuildButton = document.getElementById('adminRebuildVectorIndexBtn');
-  const retryButton = document.getElementById('adminRetryVectorSyncBtn');
-  const job = currentVectorRebuildJob();
+  const fullRebuildButton = document.getElementById('adminFullRebuildVectorIndexBtn');
+  const drainButton = document.getElementById('adminDrainVectorSyncBtn');
+  const job = currentVectorJob();
   const active = Boolean(job && !TERMINAL_JOB_STATUSES.has(String(job.status || '')));
   if (rebuildButton) rebuildButton.disabled = active;
-  if (retryButton) retryButton.disabled = active;
+  if (fullRebuildButton) fullRebuildButton.disabled = active;
+  if (drainButton) drainButton.disabled = active;
   if (!mount) return;
   if (!job) {
     mount.hidden = true;
@@ -3089,6 +3166,7 @@ function renderAdminVectorRebuildProgress() {
   const failed = Number(stats.failed || job.result?.failed || 0);
   const remaining = Number(stats.remaining || job.result?.remaining || 0);
   const processed = Number(stats.processed || job.result?.processed || 0);
+  const kind = String(job.kind || '') === 'wiki_vector_drain' ? 'Vector drain' : 'Vector 재색인';
   const details = [
     progressText,
     processed ? `processed=${formatNumber(processed)}` : '',
@@ -3100,7 +3178,7 @@ function renderAdminVectorRebuildProgress() {
   mount.innerHTML = `
     <div class="knowledge-analysis-status-head">
       <span class="pill ${escAttr(jobTone(status))}">${esc(status)}</span>
-      <span>Vector 재색인</span>
+      <span>${esc(kind)}</span>
       ${phase ? `<span>${esc(phase)}</span>` : ''}
     </div>
     ${details ? `<div class="job-meta">${esc(details)}</div>` : ''}
@@ -3479,8 +3557,9 @@ function adminVectorSettingsHtml() {
               <h2>Semantic Vector</h2>
             </div>
             <div class="toolbar wrap">
-              <button type="button" class="secondary" id="adminRetryVectorSyncBtn">대기열 재시도</button>
-              <button type="button" id="adminRebuildVectorIndexBtn">Vector 재색인</button>
+              <button type="button" class="secondary" id="adminDrainVectorSyncBtn">Drain 시작</button>
+              <button type="button" class="secondary" id="adminRebuildVectorIndexBtn">Repair resync</button>
+              <button type="button" id="adminFullRebuildVectorIndexBtn">Full rebuild</button>
             </div>
           </div>
           <div class="field-grid two">
@@ -3501,11 +3580,27 @@ function adminVectorSettingsHtml() {
             </label>
             <label class="field">
               <span>Model</span>
-              <input id="adminWikiEmbeddingModel" placeholder="BAAI/bge-m3" />
+              <input id="adminWikiEmbeddingModel" placeholder="onnx-community/embeddinggemma-300m-ONNX" />
             </label>
             <label class="field">
               <span>Dimensions</span>
-              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="1024" />
+              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="512" />
+            </label>
+            <label class="field">
+              <span>Device</span>
+              <select id="adminWikiEmbeddingDevice">
+                <option value="auto">auto</option>
+                <option value="cpu">cpu</option>
+                <option value="webgpu">webgpu</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Dtype</span>
+              <select id="adminWikiEmbeddingDtype">
+                <option value="q8">q8</option>
+                <option value="q4">q4</option>
+                <option value="fp32">fp32</option>
+              </select>
             </label>
             <label class="field">
               <span>Base URL</span>
@@ -8293,8 +8388,10 @@ function syncConfigForm() {
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
   const embeddingProvider = cfg.wiki?.embeddingProvider === 'openai_compatible' ? 'openai_compatible' : 'local_transformers';
   setValue('adminWikiEmbeddingProvider', embeddingProvider);
-  setValue('adminWikiEmbeddingModel', cfg.wiki?.embeddingModel || (embeddingProvider === 'local_transformers' ? 'BAAI/bge-m3' : ''));
-  setValue('adminWikiEmbeddingDimensions', cfg.wiki?.embeddingDimensions || (embeddingProvider === 'local_transformers' ? 1024 : 0));
+  setValue('adminWikiEmbeddingModel', cfg.wiki?.embeddingModel || (embeddingProvider === 'local_transformers' ? 'onnx-community/embeddinggemma-300m-ONNX' : ''));
+  setValue('adminWikiEmbeddingDimensions', cfg.wiki?.embeddingDimensions || (embeddingProvider === 'local_transformers' ? 512 : 0));
+  setValue('adminWikiEmbeddingDevice', cfg.wiki?.embeddingDevice || 'auto');
+  setValue('adminWikiEmbeddingDtype', cfg.wiki?.embeddingDtype || 'q8');
   setValue('adminWikiEmbeddingBaseUrl', cfg.wiki?.embeddingBaseUrl || '');
   setValue('adminWikiEmbeddingTokenEnv', cfg.wiki?.embeddingTokenEnv || 'UPSTREAM_BEARER_TOKEN');
   setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
@@ -8371,8 +8468,10 @@ function readConfigForm() {
   cfg.wiki.semanticSearchEnabled = true;
   cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
   cfg.wiki.embeddingProvider = document.getElementById('adminWikiEmbeddingProvider').value.trim() || 'local_transformers';
-  cfg.wiki.embeddingModel = document.getElementById('adminWikiEmbeddingModel').value.trim() || (cfg.wiki.embeddingProvider === 'local_transformers' ? 'BAAI/bge-m3' : '');
-  cfg.wiki.embeddingDimensions = ensurePositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 'Embedding Dimensions', 1024);
+  cfg.wiki.embeddingModel = document.getElementById('adminWikiEmbeddingModel').value.trim() || (cfg.wiki.embeddingProvider === 'local_transformers' ? 'onnx-community/embeddinggemma-300m-ONNX' : '');
+  cfg.wiki.embeddingDimensions = ensurePositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 'Embedding Dimensions', 512);
+  cfg.wiki.embeddingDevice = document.getElementById('adminWikiEmbeddingDevice').value.trim() || 'auto';
+  cfg.wiki.embeddingDtype = document.getElementById('adminWikiEmbeddingDtype').value.trim() || 'q8';
   cfg.wiki.embeddingBaseUrl = document.getElementById('adminWikiEmbeddingBaseUrl').value.trim();
   cfg.wiki.embeddingTokenEnv = document.getElementById('adminWikiEmbeddingTokenEnv').value.trim();
   cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);
@@ -9008,16 +9107,21 @@ async function syncWikiKbImportState() {
   renderWorkspaceSidebar();
 }
 
-async function syncVectorRebuildState() {
-  const activeJob = activeVectorRebuildJob();
-  const latestJob = latestVectorRebuildJob();
-  state.wikiVectorRebuildJobId = String(activeJob?.job_id || latestJob?.job_id || state.wikiVectorRebuildJobId || '').trim();
-  const latestStatus = String(latestJob?.status || '').trim();
-  const latestJobId = String(latestJob?.job_id || '').trim();
-  if (latestStatus !== 'completed' || !latestJobId || latestJobId === String(state.lastAppliedWikiVectorRebuildJobId || '').trim()) {
-    return;
-  }
-  state.lastAppliedWikiVectorRebuildJobId = latestJobId;
+async function syncVectorState() {
+  const activeDrain = activeVectorDrainJob();
+  const latestDrain = latestVectorDrainJob();
+  const activeRebuild = activeVectorRebuildJob();
+  const latestRebuild = latestVectorRebuildJob();
+  state.wikiVectorDrainJobId = String(activeDrain?.job_id || latestDrain?.job_id || state.wikiVectorDrainJobId || '').trim();
+  state.wikiVectorRebuildJobId = String(activeRebuild?.job_id || latestRebuild?.job_id || state.wikiVectorRebuildJobId || '').trim();
+
+  const completedDrainId = String(latestDrain?.status || '') === 'completed' ? String(latestDrain?.job_id || '').trim() : '';
+  const completedRebuildId = String(latestRebuild?.status || '') === 'completed' ? String(latestRebuild?.job_id || '').trim() : '';
+  const drainChanged = completedDrainId && completedDrainId !== String(state.lastAppliedWikiVectorDrainJobId || '').trim();
+  const rebuildChanged = completedRebuildId && completedRebuildId !== String(state.lastAppliedWikiVectorRebuildJobId || '').trim();
+  if (!drainChanged && !rebuildChanged) return;
+  if (drainChanged) state.lastAppliedWikiVectorDrainJobId = completedDrainId;
+  if (rebuildChanged) state.lastAppliedWikiVectorRebuildJobId = completedRebuildId;
   await Promise.all([refreshWikiState(), refreshStatus()]);
 }
 
@@ -9094,10 +9198,10 @@ async function refreshJobs() {
   await syncAnalysisState();
   await syncWikiImportState();
   await syncWikiKbImportState();
-  await syncVectorRebuildState();
+  await syncVectorState();
   renderWikiImportStatus();
   renderKbZipStatus();
-  renderAdminVectorRebuildProgress();
+  renderAdminVectorProgress();
   renderKnowledgeAnalysisStatus();
   renderJobs();
   renderOpsSummary();
@@ -9920,45 +10024,41 @@ async function saveAdminConfig() {
   }
 }
 
-async function rebuildAdminVectorIndex() {
-  const button = document.getElementById('adminRebuildVectorIndexBtn');
+async function rebuildAdminVectorIndex(forceFullRebuild = false) {
+  const button = document.getElementById(forceFullRebuild ? 'adminFullRebuildVectorIndexBtn' : 'adminRebuildVectorIndexBtn');
   if (button) button.disabled = true;
   showAdminNotice('Wiki vector index 재색인을 백그라운드에서 시작합니다.', 'neutral');
   try {
-    const out = await window.appApi.startWikiVectorRebuildJob({});
+    const out = await window.appApi.startWikiVectorRebuildJob(forceFullRebuild ? { forceFullRebuild: true } : {});
     state.wikiVectorRebuildJobId = String(out?.job_id || '').trim();
     await refreshJobs();
-    renderAdminVectorRebuildProgress();
+    renderAdminVectorProgress();
     showAdminNotice('Vector 재색인 작업을 시작했습니다. 진행률은 Semantic Vector 카드에서 확인할 수 있습니다.', 'neutral');
   } catch (err) {
     showAdminNotice(`Vector 재색인 실패: ${err.message}`, 'danger');
   } finally {
-    renderAdminVectorRebuildProgress();
+    renderAdminVectorProgress();
   }
 }
 
-async function retryAdminVectorSync() {
-  const button = document.getElementById('adminRetryVectorSyncBtn');
+async function startAdminVectorDrain() {
+  const button = document.getElementById('adminDrainVectorSyncBtn');
   if (button) button.disabled = true;
-  showAdminNotice('Wiki vector sync 대기열을 처리하는 중입니다.', 'neutral');
+  showAdminNotice('Wiki vector drain 작업을 시작합니다.', 'neutral');
   try {
-    const out = await window.appApi.wikiRetryVectorSync({ limit: 1000 });
-    await Promise.all([refreshWikiState(), refreshStatus()]);
-    renderAdminVectorStatus();
-    const processed = Number(out?.processed || 0);
-    const skipped = Number(out?.skipped || 0);
-    const failed = Number(out?.failed || 0);
-    if (out?.ok === false || failed > 0) {
-      showAdminNotice(`Vector sync 재시도가 실패했습니다. failed=${formatNumber(failed)}`, 'danger');
-    } else if (out?.reason === 'embedding_disabled') {
-      showAdminNotice(`Semantic embedding이 비활성화되어 ${formatNumber(skipped)}개 대기열 항목을 skip했습니다.`, 'neutral');
+    const out = await window.appApi.startWikiVectorDrainJob({});
+    state.wikiVectorDrainJobId = String(out?.job_id || '').trim();
+    await refreshJobs();
+    renderAdminVectorProgress();
+    if (out?.reason === 'queue_empty') {
+      showAdminNotice('Vector drain 대기열이 비어 있습니다.', 'neutral');
     } else {
-      showAdminNotice(`Vector sync 재시도가 완료되었습니다. processed=${formatNumber(processed)}`, 'good');
+      showAdminNotice('Vector drain 작업을 시작했습니다. 진행률은 Semantic Vector 카드에서 확인할 수 있습니다.', 'neutral');
     }
   } catch (err) {
-    showAdminNotice(`Vector sync 재시도 실패: ${err.message}`, 'danger');
+    showAdminNotice(`Vector drain 시작 실패: ${err.message}`, 'danger');
   } finally {
-    if (button) button.disabled = false;
+    renderAdminVectorProgress();
   }
 }
 
@@ -11124,9 +11224,14 @@ function bindEvents() {
       void rebuildAdminVectorIndex();
       return;
     }
-    const retryVectorButton = event.target.closest('#adminRetryVectorSyncBtn');
-    if (retryVectorButton) {
-      void retryAdminVectorSync();
+    const fullRebuildVectorButton = event.target.closest('#adminFullRebuildVectorIndexBtn');
+    if (fullRebuildVectorButton) {
+      void rebuildAdminVectorIndex(true);
+      return;
+    }
+    const drainVectorButton = event.target.closest('#adminDrainVectorSyncBtn');
+    if (drainVectorButton) {
+      void startAdminVectorDrain();
     }
   });
   document.getElementById('view-admin').addEventListener('input', (event) => {

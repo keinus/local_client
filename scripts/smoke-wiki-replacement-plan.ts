@@ -73,10 +73,24 @@ function main() {
   assert(vectorText.includes('doc_id'), 'wiki vector rows should be doc-level');
   assert(!vectorText.includes('chunk_id'), 'wiki vector store should not be chunk-level');
   assert(vectorText.includes('local_transformers'), 'wiki vector store should support local transformer embeddings');
-  assert(vectorText.includes('BAAI/bge-m3'), 'wiki vector store should default to the BAAI/BGE-M3 product model');
+  assert(vectorText.includes('onnx-community/embeddinggemma-300m-ONNX'), 'wiki vector store should default to EmbeddingGemma ONNX');
+  assert(vectorText.includes('BAAI/bge-m3'), 'wiki vector store should keep BAAI/BGE-M3 as a supported legacy model');
   assert(vectorText.includes('Xenova/bge-m3'), 'wiki vector store should map BAAI/BGE-M3 to the Transformers.js runtime model');
   assert(vectorText.includes('model_quantized.onnx'), 'wiki vector store should check the quantized BGE-M3 ONNX artifact');
-  assert(afterPackText.includes('verifyBgeM3EmbeddingModel'), 'afterPack should verify bundled BGE-M3 model files');
+  assert(vectorText.includes('`${filePath}_data`'), 'wiki vector store should require EmbeddingGemma external ONNX data');
+  assert(afterPackText.includes('verifyEmbeddingGemmaModel'), 'afterPack should verify bundled EmbeddingGemma model files');
+  assert(afterPackText.includes('model_quantized.onnx_data'), 'afterPack should verify bundled EmbeddingGemma external ONNX data');
+  [
+    ['config.json'],
+    ['tokenizer.json'],
+    ['tokenizer_config.json'],
+    ['special_tokens_map.json'],
+    ['onnx', 'model_quantized.onnx'],
+    ['onnx', 'model_quantized.onnx_data']
+  ].forEach((parts) => {
+    const filePath = path.join(root, 'resources', 'models', 'transformers', 'onnx-community', 'embeddinggemma-300m-ONNX', ...parts);
+    assert(fs.existsSync(filePath), `missing bundled EmbeddingGemma resource ${filePath}`);
+  });
   [
     ['config.json'],
     ['tokenizer.json'],

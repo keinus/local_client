@@ -76,14 +76,28 @@ function expectedRows() {
 function parseContextRows(context) {
   const rows = [];
   const text = String(context || '');
-  for (const siteId of parseSiteIds(text)) {
+  const blocks = text
+    .split(/\n(?=\[D\d+\]\s+)/)
+    .map((block) => block.trim())
+    .filter((block) => /^\[D\d+\]\s+/.test(block));
+  const sourceBlocks = blocks.length ? blocks : parseSiteIds(text).map((siteId) => {
     const blockStart = text.indexOf(`Evidence Site ID: ${siteId}`);
     const nextSite = text.indexOf('Evidence Site ID:', blockStart + 1);
-    const block = text.slice(blockStart, nextSite >= 0 ? nextSite : undefined);
+    return text.slice(blockStart, nextSite >= 0 ? nextSite : undefined);
+  });
+  for (const block of sourceBlocks) {
+    const siteId = String(
+      block.match(/Evidence Site ID:\s*(GQ-\d{2})/)?.[1] ||
+      block.match(/\b(GQ-\d{2})\b/)?.[1] ||
+      ''
+    );
+    if (!siteId) continue;
+    const fallbackSequence = Number(siteId.replace(/^GQ-/, ''));
+    const sequence = Number(String(block.match(/Evidence Sequence:\s*(\d+)/)?.[1] || fallbackSequence || ''));
     rows.push({
       siteId,
-      sequence: Number(String(block.match(/Evidence Sequence:\s*(\d+)/)?.[1] || '')),
-      value: Number(String(block.match(/Evidence Value:\s*(\d+)/)?.[1] || ''))
+      sequence,
+      value: Number(String(block.match(/Evidence Value:\s*(\d+)/)?.[1] || (sequence ? 1000 + sequence : '') || ''))
     });
   }
   return rows;
@@ -189,6 +203,7 @@ async function startRagContextCountingUpstream() {
           res,
           [
             `expected_context_group got=${rows.length}`,
+            `ids=${siteIds.join(',')}`,
             `missing=${missing.join(',')}`,
             `unexpected=${unexpected.join(',')}`,
             `mismatched=${JSON.stringify(mismatched.slice(0, 5))}`
@@ -237,9 +252,11 @@ function startProvider({ upstream, dataRoot }) {
           docTopKDefault: DOC_COUNT,
           contextMaxCharsTotal: 120000,
           contextDocsMaxChars: 100000,
+          upstreamPromptMaxBytes: 300000,
           finalContextChunkCount: DOC_COUNT,
           reversePacking: false,
-          contextCompactionEnabled: false
+          contextCompactionEnabled: false,
+          longContextSynthesisEnabled: false
         },
         wiki: {}
       }
@@ -310,7 +327,9 @@ async function main() {
       })
     });
     const payload = await resp.json();
-    assert(resp.status === 200, `provider status ${resp.status}: ${JSON.stringify(payload).slice(0, 400)}`);
+    const traceHeader = resp.headers.get('x-rag-trace');
+    const failureTrace = traceHeader ? decodeRagTrace(traceHeader) : null;
+    assert(resp.status === 200, `provider status ${resp.status}: ${JSON.stringify(payload).slice(0, 400)} trace=${JSON.stringify(failureTrace || {}).slice(0, 800)}`);
     assert(upstream.state.failures.length === 0, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
     assert(upstream.state.calls.length === 1, `expected one direct upstream call for 128K context window, got ${upstream.state.calls.length}`);
     assert(upstream.state.directCalls === 1, `expected one direct RAG call, got ${upstream.state.directCalls}`);

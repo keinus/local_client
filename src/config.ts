@@ -5,9 +5,26 @@ const { defaultRagSettings, normalizeRagSettings } = require('./ragOptions');
 const { defaultAgenticSettings, normalizeAgenticSettings, validateAgenticSettings } = require('./agentic/agenticConfig');
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
-const DEFAULT_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
+const DEFAULT_LOCAL_EMBEDDING_MODEL = 'onnx-community/embeddinggemma-300m-ONNX';
+const BGE_M3_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
 const LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL = 'Xenova/bge-m3';
-const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 1024;
+const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 512;
+const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
+const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
+
+function defaultEmbeddingDimensionsForModel(model) {
+  const clean = String(model || '').trim();
+  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL
+    ? 1024
+    : DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+}
+
+function defaultEmbeddingDeviceForModel(model) {
+  const clean = String(model || '').trim();
+  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL
+    ? 'cpu'
+    : DEFAULT_LOCAL_EMBEDDING_DEVICE;
+}
 
 function configPath(dataRoot) {
   return path.join(dataRoot, 'app-config.json');
@@ -69,6 +86,8 @@ function defaultConfig() {
       embeddingProvider: DEFAULT_LOCAL_EMBEDDING_PROVIDER,
       embeddingModel: DEFAULT_LOCAL_EMBEDDING_MODEL,
       embeddingDimensions: DEFAULT_LOCAL_EMBEDDING_DIMENSIONS,
+      embeddingDevice: DEFAULT_LOCAL_EMBEDDING_DEVICE,
+      embeddingDtype: DEFAULT_LOCAL_EMBEDDING_DTYPE,
       embeddingBaseUrl: '',
       embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
       embeddingTimeoutMs: 60000,
@@ -76,7 +95,7 @@ function defaultConfig() {
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
-      vectorSyncMode: 'after_commit',
+      vectorSyncMode: 'manual',
       rerankProvider: 'local_transformers',
       rerankModel: 'woxpas-ai/bge-reranker-v2-m3-onnx',
       rerankCandidateLimit: 24,
@@ -130,6 +149,8 @@ function migrateAlwaysOnLocalEmbedding(config) {
     wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
     wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
     wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+    wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
+    wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
     wiki.embeddingBaseUrl = '';
     return config;
   }
@@ -137,10 +158,24 @@ function migrateAlwaysOnLocalEmbedding(config) {
     wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
     const embeddingModel = String(wiki.embeddingModel || '').trim();
     if (!embeddingModel || embeddingModel === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL) {
-      wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
+      wiki.embeddingModel = embeddingModel === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL
+        ? BGE_M3_LOCAL_EMBEDDING_MODEL
+        : DEFAULT_LOCAL_EMBEDDING_MODEL;
     }
     if (!Number.isInteger(wiki.embeddingDimensions) || wiki.embeddingDimensions <= 0) {
-      wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+      wiki.embeddingDimensions = defaultEmbeddingDimensionsForModel(wiki.embeddingModel);
+    }
+    const device = String(wiki.embeddingDevice || defaultEmbeddingDeviceForModel(wiki.embeddingModel)).trim().toLowerCase();
+    if (!new Set(['auto', 'cpu', 'webgpu']).has(device)) {
+      wiki.embeddingDevice = defaultEmbeddingDeviceForModel(wiki.embeddingModel);
+    } else {
+      wiki.embeddingDevice = device;
+    }
+    const dtype = String(wiki.embeddingDtype || '').trim().toLowerCase();
+    if (!new Set(['fp32', 'q8', 'q4']).has(dtype)) {
+      wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
+    } else {
+      wiki.embeddingDtype = dtype;
     }
   }
   return config;
@@ -304,6 +339,14 @@ function validateRuntimeConfig(config) {
     if (typeof config.wiki.embeddingTokenEnv !== 'string') {
       throw new Error('invalid_config: wiki.embeddingTokenEnv must be a string');
     }
+    const embeddingDevice = String(config.wiki.embeddingDevice || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
+    if (!new Set(['auto', 'cpu', 'webgpu']).has(embeddingDevice)) {
+      throw new Error('invalid_config: wiki.embeddingDevice must be auto|cpu|webgpu');
+    }
+    const embeddingDtype = String(config.wiki.embeddingDtype || DEFAULT_LOCAL_EMBEDDING_DTYPE).trim().toLowerCase();
+    if (!new Set(['fp32', 'q8', 'q4']).has(embeddingDtype)) {
+      throw new Error('invalid_config: wiki.embeddingDtype must be fp32|q8|q4');
+    }
   }
   if (String(config.wiki.rawSourceEditMode || '') !== 'replace_row') {
     throw new Error('invalid_config: wiki.rawSourceEditMode must be replace_row');
@@ -314,8 +357,8 @@ function validateRuntimeConfig(config) {
   if (!new Set(['markdown']).has(String(config.wiki.defaultQueryOutputFormat || ''))) {
     throw new Error('invalid_config: wiki.defaultQueryOutputFormat must be markdown');
   }
-  if (!new Set(['after_commit']).has(String(config.wiki.vectorSyncMode || ''))) {
-    throw new Error('invalid_config: wiki.vectorSyncMode must be after_commit');
+  if (!new Set(['manual', 'after_commit']).has(String(config.wiki.vectorSyncMode || ''))) {
+    throw new Error('invalid_config: wiki.vectorSyncMode must be manual|after_commit');
   }
   const rerankProvider = String(config.wiki.rerankProvider || 'local_transformers').trim().toLowerCase().replace(/-/g, '_');
   if (rerankProvider !== 'local_transformers') {

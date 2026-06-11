@@ -166,12 +166,14 @@ portable 실행에서는:
 | wiki | `semanticSearchEnabled` | `true` |
 | wiki | `semanticScoreThreshold` | `0.7` |
 | wiki | `embeddingProvider` | `local_transformers` |
-| wiki | `embeddingModel` | `BAAI/bge-m3` |
-| wiki | `embeddingDimensions` | `1024` |
+| wiki | `embeddingModel` | `onnx-community/embeddinggemma-300m-ONNX` |
+| wiki | `embeddingDimensions` | `512` |
+| wiki | `embeddingDevice` | `auto` |
+| wiki | `embeddingDtype` | `q8` |
 | wiki | `embeddingBaseUrl` | 빈 값 |
 | wiki | `embeddingTokenEnv` | `UPSTREAM_BEARER_TOKEN` |
 | wiki | `embeddingTimeoutMs` | `60000` |
-| wiki | `vectorSyncMode` | `after_commit` |
+| wiki | `vectorSyncMode` | `manual` |
 | logging | `level` | `INFO` |
 | logging | `rotateMaxBytes` | `20971520` |
 | logging | `rotateMaxFiles` | `5` |
@@ -271,7 +273,7 @@ Admin은 runtime 연결과 검색 기본 정책을 관리하는 compact console�
 - 기본 RAG 활성화, Wiki Top-K, 총/Wiki context budget 설정
 - 검색 조립 고급값: reverse packing 설정
 - semantic vector provider/model/dimensions/base URL/token env/timeout, score cutoff, support status
-- vector retry, vector rebuild
+- vector drain, repair resync, explicit full rebuild
 - local rerank model, candidate limit, batch size, max token, timeout, weight, remote download, dtype 설정
 - history review
 - API timeout 설정
@@ -769,7 +771,7 @@ Semantic vector는 기본 ON이며 local Transformers embedding을 우선 사용
 활성 조건:
 
 - `wiki.semanticSearchEnabled !== false`
-- `wiki.embeddingProvider = local_transformers`이면 bundled `BAAI/bge-m3` 모델 파일과 dimensions가 설정됨
+- `wiki.embeddingProvider = local_transformers`이면 bundled `onnx-community/embeddinggemma-300m-ONNX` 모델 파일, dimensions, device, dtype이 설정됨
 - `wiki.embeddingProvider = openai_compatible`이면 embedding model/dimensions/baseUrl이 설정됨
 - LanceDB module load 가능
 
@@ -786,13 +788,13 @@ fingerprint:
 
 - schema: `wiki-embedding-v1`
 - text policy: `title-summary-tags-body12000-v1`
-- provider/model/dimensions
+- provider/model/dimensions/device/dtype
 
 table name은 fingerprint sha256 앞 16자를 사용한다.
 
 embedding:
 
-- `local_transformers`는 bundled Transformers.js 모델로 CPU embedding을 생성한다.
+- `local_transformers`는 bundled Transformers.js 모델로 embedding을 생성한다. `auto` device는 WebGPU를 먼저 시도하고 실패하면 CPU로 fallback한다.
 - `openai_compatible`은 `/embeddings` endpoint 후보를 탐색한다.
 - request body: `{ model, input, encoding_format: "float" }`
 - token은 `embeddingTokenEnv` 환경변수에서 읽는다.
@@ -806,7 +808,9 @@ vector sync:
 
 - Wiki create/update/delete 후 `vector_sync_queue`에 upsert/delete를 넣는다.
 - embedding runtime이 disabled 또는 unavailable이면 Wiki docs vector status를 `skipped` 또는 `failed` 상태로 정리한다.
-- enabled면 retry/rebuild에서 queue를 처리하고 doc별 `synced`, `failed`, `pending` 상태를 갱신한다.
+- enabled면 retry/drain/repair resync에서 queue를 처리하고 doc별 `synced`, `failed`, `pending` 상태를 갱신한다.
+- 기본 resync는 vector hash/status를 비교해 누락/변경 문서만 큐에 넣는다.
+- vector table이 없는데 synced 상태 문서가 남아 있거나 모델 fingerprint가 바뀐 경우에는 자동 전체 재색인하지 않고 Admin에 이유를 표시한 뒤 explicit full rebuild를 요구한다.
 
 ### 11.5 Graph expansion
 

@@ -3,6 +3,12 @@ const crypto = require('node:crypto');
 function createJobManager() {
   const jobs = new Map();
   const MAX_JOBS = 500;
+  const MAX_JOB_HISTORY = 200;
+
+  function trimJobHistory(row) {
+    if (!row || !Array.isArray(row.history) || row.history.length <= MAX_JOB_HISTORY) return;
+    row.history = row.history.slice(row.history.length - MAX_JOB_HISTORY);
+  }
 
   function startJob(kind, payload) {
     trimOldJobs();
@@ -47,6 +53,7 @@ function createJobManager() {
       progress: row.progress || undefined,
       stats: row.stats || undefined
     });
+    trimJobHistory(row);
   }
 
   function setResult(jobId, result) {
@@ -55,6 +62,7 @@ function createJobManager() {
     row.result = result == null ? null : result;
     row.updated_at = Date.now();
     row.history.push({ at: row.updated_at, status: row.status, result_set: true });
+    trimJobHistory(row);
   }
 
   function updateJob(jobId, patch: any = {}) {
@@ -76,6 +84,7 @@ function createJobManager() {
       meta: row.meta || undefined,
       error: row.error || undefined
     });
+    trimJobHistory(row);
   }
 
   function cancelJob(jobId) {
@@ -85,6 +94,7 @@ function createJobManager() {
     row.cancel_requested = true;
     row.updated_at = Date.now();
     row.history.push({ at: row.updated_at, status: 'cancel_requested' });
+    trimJobHistory(row);
     return true;
   }
 

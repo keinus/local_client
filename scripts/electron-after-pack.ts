@@ -90,6 +90,29 @@ function verifyBgeM3EmbeddingModel(appOutDir) {
   console.log('[bge-m3] afterPack verified bundled embedding model');
 }
 
+function verifyEmbeddingGemmaModel(appOutDir) {
+  const modelDir = path.join(
+    appOutDir,
+    'resources',
+    'models',
+    'transformers',
+    'onnx-community',
+    'embeddinggemma-300m-ONNX'
+  );
+  const required = [
+    path.join(modelDir, 'config.json'),
+    path.join(modelDir, 'tokenizer.json'),
+    path.join(modelDir, 'tokenizer_config.json'),
+    path.join(modelDir, 'onnx', 'model_quantized.onnx'),
+    path.join(modelDir, 'onnx', 'model_quantized.onnx_data')
+  ];
+  const missing = required.filter((filePath) => !fs.existsSync(filePath));
+  if (missing.length) {
+    throw new Error(`[embeddinggemma] required embedding model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
+  }
+  console.log('[embeddinggemma] afterPack verified bundled embedding model');
+}
+
 function verifyAsarRuntimeFile(appOutDir, packagePath) {
   const archivePath = path.join(appOutDir, 'resources', 'app.asar');
   if (!fs.existsSync(archivePath)) return;
@@ -118,6 +141,7 @@ module.exports = async function afterPack(context) {
   const platform = normalizePlatform(context.platform, context.electronPlatformName);
   const arch = normalizeArch(context.arch);
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
+  verifyEmbeddingGemmaModel(context.appOutDir);
   verifyBgeM3EmbeddingModel(context.appOutDir);
   verifyLanceDbRuntimeDeps(context.appOutDir);
 

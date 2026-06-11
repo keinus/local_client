@@ -8,6 +8,7 @@ const {
   upsertWikiVectorDocs,
   deleteWikiVectorDocs,
   resetWikiVectorIndex,
+  wikiVectorTableExists,
   getWikiVectorSupportStatus,
   isWikiEmbeddingEnabled,
   searchWikiVectorDocs
@@ -28,8 +29,10 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   semanticSearchEnabled: true,
   semanticScoreThreshold: 0.7,
   embeddingProvider: 'local_transformers',
-  embeddingModel: 'BAAI/bge-m3',
-  embeddingDimensions: 1024,
+  embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
+  embeddingDimensions: 512,
+  embeddingDevice: 'auto',
+  embeddingDtype: 'q8',
   embeddingBaseUrl: '',
   embeddingTokenEnv: 'UPSTREAM_BEARER_TOKEN',
   embeddingTimeoutMs: 60000,
@@ -37,7 +40,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   rawSourceEditMode: 'replace_row',
   writeQueryAnswers: 'manual',
   defaultQueryOutputFormat: 'markdown',
-  vectorSyncMode: 'after_commit',
+  vectorSyncMode: 'manual',
   vectorSyncBatchSize: 64,
   rerankProvider: 'local_transformers',
   rerankModel: DEFAULT_RERANK_MODEL,
@@ -70,10 +73,8 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
 const FTS_REBUILD_BATCH_SIZE = 500;
 const DEFERRED_FTS_REBUILD_BATCH_SIZE = 100;
 const DEFERRED_FTS_REBUILD_DELAY_MS = 1000;
-const STARTUP_VECTOR_SYNC_LIMIT = 16;
-const STARTUP_VECTOR_SYNC_BATCH_SIZE = 1;
-const STARTUP_VECTOR_SYNC_DELAY_MS = 1000;
 const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 4;
+const LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX = 8;
 const KB_ZIP_SCHEMA_VERSION = 1;
 const WIKI_LIST_DOCS_DEFAULT_LIMIT = 500;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
@@ -1664,7 +1665,7 @@ function createWikiFolder(dataRoot, input: any = {}, config = {}) {
 
 function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const oldPath = normalizeFolderPath(input.path || input.oldPath, input.layer || 'wiki');
@@ -1704,7 +1705,7 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
 
 function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const folderPath = normalizeFolderPath(input.path, input.layer || 'wiki');
@@ -2089,7 +2090,7 @@ function markdownImportStatus(onStatus, row: any = {}) {
 
 function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
   const onStatus = createMarkdownImportStatusEmitter(input.onStatus);
   const root = markdownImportSourceRoot(input.folderPath || input.folder_path);
@@ -2272,8 +2273,6 @@ function appendLog(db, eventType, title, bullets = []) {
   }, { changeSummary: `append log ${eventType}` });
 }
 
-const vectorDrainStates = new Map();
-
 function vectorDrainKey(dataRoot, config: any = {}) {
   return wikiDbPath(dataRoot, config);
 }
@@ -2289,9 +2288,12 @@ function vectorSyncEmbeddingProvider(cfg: any = {}) {
 }
 
 function vectorSyncBatchMaxFor(cfg: any = {}): number {
-  return vectorSyncEmbeddingProvider(cfg) === 'local_transformers'
-    ? LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX
-    : 256;
+  if (vectorSyncEmbeddingProvider(cfg) !== 'local_transformers') return 256;
+  const model = String(cfg.embeddingModel || '').trim().toLowerCase();
+  const device = String(cfg.embeddingDevice || '').trim().toLowerCase();
+  return model.includes('embeddinggemma') && (device === 'webgpu' || device === 'auto')
+    ? LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX
+    : LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX;
 }
 
 function clampVectorSyncBatchSize(value, fallback: number = Number(DEFAULT_WIKI_CONFIG.vectorSyncBatchSize), maxValue: number = 256) {
@@ -2338,76 +2340,118 @@ function pendingVectorSyncCount(db) {
   }
 }
 
-function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
-  const cfg = normalizeConfig(config);
-  if (cfg.vectorSyncMode !== 'after_commit') return { scheduled: false, reason: 'vector_sync_disabled' };
-  const support = getWikiVectorSupportStatus(cfg);
-  if (!support.ok) return { scheduled: false, reason: support.reason || 'wiki_vector_unavailable', support };
-  const key = vectorDrainKey(dataRoot, cfg);
-  const state = vectorDrainStates.get(key) || {
-    running: false,
-    timer: null,
-    pending: false,
-    limit: 0,
-    batchSize: 0,
-    preferDocId: ''
-  };
-  state.pending = true;
-  state.limit = Math.max(state.limit || 0, clampVectorSyncLimit(input.limit, 100));
-  const requestedBatchSize = Number(input.batchSize ?? input.batch_size ?? 0);
-  if (Number.isFinite(requestedBatchSize) && requestedBatchSize > 0) {
-    const batchSize = vectorSyncBatchSizeFor({ batchSize: requestedBatchSize }, cfg);
-    state.batchSize = state.batchSize ? Math.min(state.batchSize, batchSize) : batchSize;
-  }
-  state.preferDocId = String(input.preferDocId || input.docId || state.preferDocId || '').trim();
-  vectorDrainStates.set(key, state);
-
-  if (state.running || state.timer) {
-    return { scheduled: true, running: state.running };
-  }
-
-  const delayMs = Math.max(0, Math.min(60000, Number(input.delayMs || 0) || 0));
-  state.timer = setTimeout(() => {
-    state.timer = null;
-    runScheduledVectorSyncDrain(key, dataRoot, cfg).catch(() => {});
-  }, delayMs);
-  if (typeof state.timer.unref === 'function') state.timer.unref();
-  return { scheduled: true, running: false };
+function pushReason(map, reason, count = 1) {
+  const key = String(reason || '').trim();
+  if (!key || count <= 0) return;
+  map.set(key, Number(map.get(key) || 0) + count);
 }
 
-async function runScheduledVectorSyncDrain(key, dataRoot, config: any = {}) {
-  const state = vectorDrainStates.get(key);
-  if (!state || state.running) return;
-  state.running = true;
-  try {
-    const limit = clampVectorSyncLimit(state.limit, 100);
-    const batchSize = Number(state.batchSize || 0);
-    const preferDocId = state.preferDocId;
-    state.pending = false;
-    state.limit = 0;
-    state.batchSize = 0;
-    state.preferDocId = '';
-    const result = await retryVectorSyncQueue(dataRoot, {
-      limit,
-      preferDocId,
-      ...(batchSize > 0 ? { batchSize } : {})
-    }, config);
-    const touched = Number(result.processed || 0) + Number(result.failed || 0);
-    if (result.ok && touched >= limit) {
-      state.pending = true;
-      state.limit = limit;
-      state.batchSize = batchSize;
-    }
-  } finally {
-    state.running = false;
-    if (state.pending && !state.timer) {
-      state.timer = setTimeout(() => {
-        state.timer = null;
-        runScheduledVectorSyncDrain(key, dataRoot, config).catch(() => {});
-      }, 50);
-      if (typeof state.timer.unref === 'function') state.timer.unref();
+function vectorQueueSummary(db, config: any = {}) {
+  const support = getWikiVectorSupportStatus(config);
+  const rows = db.prepare(
+    `SELECT q.op, q.attempts, q.last_error,
+            d.id AS wiki_doc_id, d.layer, d.status, d.vector_status
+     FROM vector_sync_queue q
+     LEFT JOIN wiki_docs d ON d.id = q.doc_id
+     ORDER BY q.created_at ASC`
+  ).all();
+  const byOp: any = {};
+  const byStatus: any = {};
+  const reasonCounts = new Map();
+  for (const row of rows) {
+    const op = String(row.op || 'unknown');
+    const vectorStatus = row.wiki_doc_id ? String(row.vector_status || 'unknown') : 'missing';
+    byOp[op] = Number(byOp[op] || 0) + 1;
+    byStatus[vectorStatus] = Number(byStatus[vectorStatus] || 0) + 1;
+    if (op === 'delete') {
+      pushReason(reasonCounts, 'delete_cleanup');
+    } else if (!row.wiki_doc_id) {
+      pushReason(reasonCounts, 'doc_missing_cleanup');
+    } else if (String(row.layer || '') !== 'wiki' || String(row.status || '') !== 'active') {
+      pushReason(reasonCounts, 'non_wiki_cleanup');
+    } else if (Number(row.attempts || 0) > 0 || String(row.last_error || '').trim() || String(row.vector_status || '') === 'failed') {
+      pushReason(reasonCounts, 'retry_after_failure');
+    } else {
+      pushReason(reasonCounts, 'pending_write');
     }
   }
+  if (rows.length > 0 && !support.ok && support.reason !== 'embedding_disabled') {
+    pushReason(reasonCounts, 'support_unavailable', rows.length);
+  }
+  return {
+    total: rows.length,
+    byOp,
+    byStatus,
+    reasons: [...reasonCounts.entries()]
+      .map(([reason, count]) => ({ reason, count }))
+      .sort((a, b) => Number(b.count || 0) - Number(a.count || 0) || String(a.reason).localeCompare(String(b.reason))),
+    support
+  };
+}
+
+function sampledVectorHashMismatchCount(db, config: any = {}, limit = 200) {
+  const rows = db.prepare(
+    `SELECT *
+     FROM wiki_docs
+     WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_hash != ''
+     ORDER BY vector_updated_at DESC
+     LIMIT ?`
+  ).all(Math.max(1, Math.min(1000, Number(limit || 200))));
+  let mismatches = 0;
+  for (const row of rows) {
+    try {
+      if (String(row.vector_hash || '') !== wikiVectorHash(row, config)) mismatches += 1;
+    } catch {
+      mismatches += 1;
+    }
+  }
+  return { sampled: rows.length, mismatches };
+}
+
+function vectorReindexStatus(db, dataRoot, config: any = {}, queue: any = null) {
+  const support = getWikiVectorSupportStatus(config);
+  const queueSummary = queue || vectorQueueSummary(db, config);
+  const activeWiki = Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get().n || 0);
+  const syncedWiki = Number(
+    db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_hash != ''").get().n || 0
+  );
+  const failedWiki = Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE vector_status = 'failed'").get().n || 0);
+  const reasons = [];
+  if (Number(queueSummary.total || 0) > 0) reasons.push('queue_pending');
+  if (failedWiki > 0) reasons.push('failed_rows');
+  if (!support.ok && support.reason !== 'embedding_disabled' && (activeWiki > 0 || Number(queueSummary.total || 0) > 0)) {
+    reasons.push('support_unavailable');
+  }
+  if (support.ok && activeWiki > 0 && syncedWiki === 0 && Number(queueSummary.total || 0) === 0) {
+    reasons.push('config_changed_or_unknown');
+  }
+  const mismatchSample = support.ok && syncedWiki > 0 ? sampledVectorHashMismatchCount(db, config) : { sampled: 0, mismatches: 0 };
+  if (mismatchSample.mismatches > 0) reasons.push('vector_hash_mismatch');
+  return {
+    needed: reasons.length > 0,
+    reasons,
+    currentTable: String(support.tableName || ''),
+    supportReason: String(support.reason || ''),
+    activeWiki,
+    syncedWiki,
+    failedWiki,
+    mismatchSample,
+    dataRoot: String(dataRoot || '')
+  };
+}
+
+function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
+  return {
+    scheduled: false,
+    running: false,
+    reason: 'manual_vector_sync',
+    mode: String(normalizeConfig(config).vectorSyncMode || 'manual'),
+    requested: {
+      limit: clampVectorSyncLimit(input?.limit, 100),
+      batchSize: Number(input?.batchSize ?? input?.batch_size ?? 0) || 0,
+      preferDocId: String(input?.preferDocId || input?.docId || '').trim()
+    }
+  };
 }
 
 function scheduleVectorSyncAfterWrite(dataRoot, config: any = {}, rowOrResult: any = {}) {
@@ -2461,13 +2505,6 @@ function initWiki(dataRoot, config: any = {}) {
       yieldMs: 10
     })
   };
-  if (Number(out.vectorPending || 0) > 0) {
-    scheduleVectorSyncDrain(dataRoot, {
-      limit: STARTUP_VECTOR_SYNC_LIMIT,
-      batchSize: STARTUP_VECTOR_SYNC_BATCH_SIZE,
-      delayMs: STARTUP_VECTOR_SYNC_DELAY_MS
-    }, config);
-  }
   wikiInitResults.set(key, out);
   return out;
 }
@@ -2479,7 +2516,7 @@ function withDb(dataRoot, config, fn) {
 
 function createWikiDoc(dataRoot, input, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const body = String(input?.body_markdown || input?.bodyMarkdown || '');
   const layer = String(input?.layer || 'wiki');
   if (layer !== 'raw' && body.length > maxWikiPageChars(cfg)) {
@@ -2498,7 +2535,7 @@ function createWikiDoc(dataRoot, input, config: any = {}) {
 
 function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const out = withDb(dataRoot, config, (db) => {
     const existing = getDocById(db, id);
     if (!existing) throw new Error(`wiki_doc_not_found:${id}`);
@@ -2523,7 +2560,7 @@ function updateWikiDoc(dataRoot, id, patch, config: any = {}) {
 
 function moveWikiDoc(dataRoot, id, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const row = moveDocRow(db, id, input, { vectorSyncEnabled });
@@ -2573,7 +2610,7 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
 
 function deleteWikiDoc(dataRoot, id, config: any = {}) {
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const out = deleteDocRow(db, id, true, { vectorSyncEnabled });
@@ -2631,6 +2668,10 @@ function attachSourceLinkSummary(db, doc) {
     linked_raw_paths: rows.map((row) => row.raw_path).filter(Boolean),
     source_links: rows
   };
+}
+
+function shouldQueueVectorSyncForConfig(cfg: any = {}) {
+  return cfg.semanticSearchEnabled !== false && vectorSyncEmbeddingProvider(cfg) !== 'disabled';
 }
 
 function uniqueStrings(values) {
@@ -4871,7 +4912,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
     stats
   });
   const cfg = normalizeConfig(config);
-  const vectorSyncEnabled = isWikiEmbeddingEnabled(cfg);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const importedPaths = [];
   const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
@@ -5200,133 +5241,292 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
   };
 }
 
+function vectorSupportUnavailableResult(input, support) {
+  const progress = {
+    phase: 'failed',
+    current: 0,
+    total: 0,
+    processed: 0,
+    failed: 0,
+    skipped: 0,
+    remaining: 0
+  };
+  emitVectorSyncProgress(input, progress);
+  return {
+    ok: false,
+    processed: 0,
+    failed: 0,
+    reason: support.reason || 'wiki_vector_unavailable',
+    support,
+    progress,
+    errors: (support.errors || []).map((error) => ({ id: '', error }))
+  };
+}
+
+function skipVectorIndexWhenEmbeddingDisabled(dataRoot, input: any = {}, cfg: any = {}, support: any = {}) {
+  const skipped = withDb(dataRoot, cfg, (db) => {
+    const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
+    db.prepare('DELETE FROM vector_sync_queue').run();
+    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'skipped' ELSE vector_status END, vector_hash = '' WHERE status = 'active'").run();
+    return Number(row.n || 0);
+  });
+  const progress = {
+    phase: 'completed',
+    current: skipped,
+    total: skipped,
+    processed: 0,
+    failed: 0,
+    skipped,
+    remaining: 0
+  };
+  emitVectorSyncProgress(input, progress);
+  return {
+    ok: true,
+    processed: 0,
+    failed: 0,
+    skipped,
+    support,
+    reason: 'embedding_disabled',
+    progress,
+    errors: []
+  };
+}
+
+function queueVectorRepairCandidates(dataRoot, cfg: any = {}) {
+  return withDb(dataRoot, cfg, (db) => {
+    const stats = {
+      scanned: 0,
+      queued: 0,
+      alreadySynced: 0,
+      queueBefore: pendingVectorSyncCount(db),
+      queueAfter: 0
+    };
+    const repairDocIds = [];
+    const updatePending = db.prepare("UPDATE wiki_docs SET vector_status = 'pending' WHERE id = ?");
+    const rows = db.prepare(
+      `SELECT *
+       FROM wiki_docs
+       WHERE status = 'active' AND layer = 'wiki'
+       ORDER BY updated_at ASC`
+    ).iterate();
+    for (const doc of rows) {
+      stats.scanned += 1;
+      const vectorHash = wikiVectorHash(doc, cfg);
+      if (doc.vector_hash && doc.vector_hash === vectorHash && doc.vector_status === 'synced') {
+        stats.alreadySynced += 1;
+        continue;
+      }
+      repairDocIds.push(String(doc.id || ''));
+    }
+    for (const docId of repairDocIds) {
+      queueVectorSync(db, docId, 'upsert');
+      updatePending.run(docId);
+      stats.queued += 1;
+    }
+    stats.queueAfter = pendingVectorSyncCount(db);
+    return stats;
+  });
+}
+
+async function fullRebuildVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {}, support: any = {}) {
+  let resetResult: any = null;
+  if (typeof resetWikiVectorIndex === 'function') {
+    try {
+      resetResult = await resetWikiVectorIndex(dataRoot, cfg);
+    } catch (err) {
+      return {
+        ok: false,
+        processed: 0,
+        failed: 0,
+        reason: 'wiki_vector_reset_failed',
+        support,
+        errors: [{ id: '', error: err && err.message ? err.message : String(err || 'wiki_vector_reset_failed') }]
+      };
+    }
+  }
+  const queued = withDb(dataRoot, cfg, (db) => {
+    const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
+    const now = isoNow();
+    db.prepare('DELETE FROM vector_sync_queue').run();
+    db.prepare(
+      `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
+       SELECT 'vsq_' || lower(hex(randomblob(16))), id, 'upsert', 0, '', @created_at, @updated_at
+       FROM wiki_docs
+       WHERE status = 'active' AND layer = 'wiki'`
+    ).run({ created_at: now, updated_at: now });
+    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END WHERE status = 'active'").run();
+    return Number(row.n || 0);
+  });
+  emitVectorSyncProgress(input, {
+    phase: 'queued',
+    current: 0,
+    total: queued,
+    processed: 0,
+    failed: 0,
+    skipped: 0,
+    remaining: queued,
+    batchSize: vectorSyncBatchSizeFor(input, cfg),
+    mode: 'full_rebuild'
+  });
+  throwIfVectorSyncCanceled(input);
+  const out = await retryVectorSyncQueueUnlocked(dataRoot, {
+    ...input,
+    limit: queued,
+    progressTotal: queued
+  }, cfg);
+  const current = Number(out.processed || 0) + Number(out.failed || 0) + Number(out.skipped || 0);
+  const progress = {
+    ...(out.progress || {}),
+    phase: out.ok ? 'completed' : 'failed',
+    current,
+    total: queued,
+    processed: Number(out.processed || 0),
+    failed: Number(out.failed || 0),
+    skipped: Number(out.skipped || 0),
+    remaining: Number(out.remaining || 0),
+    batchSize: vectorSyncBatchSizeFor(input, cfg),
+    mode: 'full_rebuild'
+  };
+  emitVectorSyncProgress(input, progress);
+  return { ...out, progress, reset: resetResult, fullRebuild: true };
+}
+
+async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {}, support: any = {}) {
+  const tableExists = typeof wikiVectorTableExists === 'function'
+    ? await wikiVectorTableExists(dataRoot, cfg)
+    : true;
+  const dbStats = withDb(dataRoot, cfg, (db) => ({
+    activeWiki: Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get().n || 0),
+    syncedWiki: Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_hash != ''").get().n || 0),
+    queueTotal: pendingVectorSyncCount(db)
+  }));
+  if (!tableExists && dbStats.syncedWiki > 0) {
+    const reasons = ['vector_table_missing_for_synced_docs'];
+    const progress = {
+      phase: 'full_rebuild_required',
+      current: 0,
+      total: dbStats.activeWiki,
+      processed: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: dbStats.activeWiki,
+      batchSize: vectorSyncBatchSizeFor(input, cfg),
+      mode: 'repair'
+    };
+    emitVectorSyncProgress(input, progress);
+    return {
+      ok: true,
+      processed: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: dbStats.activeWiki,
+      support,
+      progress,
+      fullRebuildRequired: true,
+      reasons,
+      errors: []
+    };
+  }
+
+  const repairStats = queueVectorRepairCandidates(dataRoot, cfg);
+  const total = Math.max(0, Number(repairStats.queueAfter || 0));
+  emitVectorSyncProgress(input, {
+    phase: 'queued',
+    current: 0,
+    total,
+    processed: 0,
+    failed: 0,
+    skipped: Number(repairStats.alreadySynced || 0),
+    remaining: total,
+    batchSize: vectorSyncBatchSizeFor(input, cfg),
+    mode: 'repair',
+    scanned: Number(repairStats.scanned || 0),
+    queued: Number(repairStats.queued || 0)
+  });
+  throwIfVectorSyncCanceled(input);
+  if (total <= 0) {
+    const progress = {
+      phase: 'completed',
+      current: 0,
+      total: 0,
+      processed: 0,
+      failed: 0,
+      skipped: Number(repairStats.alreadySynced || 0),
+      remaining: 0,
+      batchSize: vectorSyncBatchSizeFor(input, cfg),
+      mode: 'repair',
+      scanned: Number(repairStats.scanned || 0),
+      queued: 0
+    };
+    emitVectorSyncProgress(input, progress);
+    return {
+      ok: true,
+      processed: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: 0,
+      support,
+      progress,
+      repair: repairStats,
+      errors: []
+    };
+  }
+  const out = await retryVectorSyncQueueUnlocked(dataRoot, {
+    ...input,
+    limit: total,
+    progressTotal: total
+  }, cfg);
+  const current = Number(out.processed || 0) + Number(out.failed || 0) + Number(out.skipped || 0);
+  const progress = {
+    ...(out.progress || {}),
+    phase: out.ok ? 'completed' : 'failed',
+    current,
+    total,
+    processed: Number(out.processed || 0),
+    failed: Number(out.failed || 0),
+    skipped: Number(out.skipped || 0),
+    remaining: Number(out.remaining || 0),
+    batchSize: vectorSyncBatchSizeFor(input, cfg),
+    mode: 'repair',
+    scanned: Number(repairStats.scanned || 0),
+    queued: Number(repairStats.queued || 0)
+  };
+  emitVectorSyncProgress(input, progress);
+  return { ...out, progress, repair: repairStats, fullRebuild: false };
+}
+
 async function rebuildVectorIndex(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   return withVectorRetryLock(dataRoot, cfg, async () => {
     const support = getWikiVectorSupportStatus(cfg);
     if (!support.ok) {
-      if (support.reason !== 'embedding_disabled') {
-        const progress = {
-          phase: 'failed',
-          current: 0,
-          total: 0,
-          processed: 0,
-          failed: 0,
-          skipped: 0,
-          remaining: 0
-        };
-        emitVectorSyncProgress(input, progress);
-        return {
-          ok: false,
-          processed: 0,
-          failed: 0,
-          reason: support.reason || 'wiki_vector_unavailable',
-          support,
-          progress,
-          errors: (support.errors || []).map((error) => ({ id: '', error }))
-        };
-      }
-      const skipped = withDb(dataRoot, cfg, (db) => {
-        const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
-        db.prepare('DELETE FROM vector_sync_queue').run();
-        db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'skipped' ELSE vector_status END, vector_hash = '' WHERE status = 'active'").run();
-        return Number(row.n || 0);
-      });
-      const progress = {
-        phase: 'completed',
-        current: skipped,
-        total: skipped,
-        processed: 0,
-        failed: 0,
-        skipped,
-        remaining: 0
-      };
-      emitVectorSyncProgress(input, progress);
-      return {
-        ok: true,
-        processed: 0,
-        failed: 0,
-        skipped,
-        support,
-        reason: 'embedding_disabled',
-        progress,
-        errors: []
-      };
+      if (support.reason !== 'embedding_disabled') return vectorSupportUnavailableResult(input, support);
+      return skipVectorIndexWhenEmbeddingDisabled(dataRoot, input, cfg, support);
     }
-    let resetResult: any = null;
-    if (typeof resetWikiVectorIndex === 'function') {
-      try {
-        resetResult = await resetWikiVectorIndex(dataRoot, cfg);
-      } catch (err) {
-        return {
-          ok: false,
-          processed: 0,
-          failed: 0,
-          reason: 'wiki_vector_reset_failed',
-          support,
-          errors: [{ id: '', error: err && err.message ? err.message : String(err || 'wiki_vector_reset_failed') }]
-        };
-      }
-    }
-    const queued = withDb(dataRoot, cfg, (db) => {
-      const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
-      const now = isoNow();
-      db.prepare('DELETE FROM vector_sync_queue').run();
-      db.prepare(
-        `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
-         SELECT 'vsq_' || lower(hex(randomblob(16))), id, 'upsert', 0, '', @created_at, @updated_at
-         FROM wiki_docs
-         WHERE status = 'active' AND layer = 'wiki'`
-      ).run({ created_at: now, updated_at: now });
-      db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END WHERE status = 'active'").run();
-      return Number(row.n || 0);
-    });
-    emitVectorSyncProgress(input, {
-      phase: 'queued',
-      current: 0,
-      total: queued,
-      processed: 0,
-      failed: 0,
-      skipped: 0,
-      remaining: queued,
-      batchSize: vectorSyncBatchSizeFor(input, cfg)
-    });
-    throwIfVectorSyncCanceled(input);
-    const out = await retryVectorSyncQueueUnlocked(dataRoot, {
-      ...input,
-      limit: queued,
-      progressTotal: queued
-    }, cfg);
-    const current = Number(out.processed || 0) + Number(out.failed || 0) + Number(out.skipped || 0);
-    const progress = {
-      ...(out.progress || {}),
-      phase: out.ok ? 'completed' : 'failed',
-      current,
-      total: queued,
-      processed: Number(out.processed || 0),
-      failed: Number(out.failed || 0),
-      skipped: Number(out.skipped || 0),
-      remaining: Number(out.remaining || 0),
-      batchSize: vectorSyncBatchSizeFor(input, cfg)
-    };
-    emitVectorSyncProgress(input, progress);
-    return { ...out, progress, reset: resetResult };
+    const forceFullRebuild = input.forceFullRebuild === true || input.force_full_rebuild === true || input.mode === 'full_rebuild';
+    return forceFullRebuild
+      ? fullRebuildVectorIndexUnlocked(dataRoot, input, cfg, support)
+      : repairVectorIndexUnlocked(dataRoot, input, cfg, support);
   });
 }
 
 function wikiStats(dataRoot, config: any = {}) {
-  return withDb(dataRoot, config, (db) => {
+  const cfg = normalizeConfig(config);
+  return withDb(dataRoot, cfg, (db) => {
     const byLayer = db.prepare('SELECT layer, COUNT(*) AS count FROM wiki_docs GROUP BY layer').all();
     const byType = db.prepare('SELECT type, COUNT(*) AS count FROM wiki_docs GROUP BY type').all();
     const vectorPending = db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue').get().n;
     const vectorFailed = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE vector_status = 'failed'").get().n;
+    const vectorQueue = vectorQueueSummary(db, cfg);
     return {
       byLayer,
       byType,
       vectorPending,
       vectorFailed,
-      vectorSupport: getWikiVectorSupportStatus(config),
-      searchIndexRebuild: wikiSearchIndexStatus(dataRoot, config)
+      vectorQueue,
+      vectorReindex: vectorReindexStatus(db, dataRoot, cfg, vectorQueue),
+      vectorSupport: getWikiVectorSupportStatus(cfg),
+      searchIndexRebuild: wikiSearchIndexStatus(dataRoot, cfg)
     };
   });
 }

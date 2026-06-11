@@ -1,0 +1,85 @@
+/* eslint-disable no-console */
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+const {
+  initWiki,
+  createWikiDoc,
+  getWikiDoc,
+  wikiStats
+} = require('../src/wikiStore');
+const { assert, tempDataRoot, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
+
+function runVectorWorker(workerData): Promise<any> {
+  const workerFile = path.join(__dirname, '..', 'src', 'workers', 'wikiVectorSyncWorker.js');
+  return new Promise((resolve, reject) => {
+    const messages: any[] = [];
+    const worker = new Worker(workerFile, { workerData });
+    worker.on('message', (message) => {
+      messages.push(message);
+      if (message?.type === 'result') {
+        resolve({ result: message.result, messages });
+      } else if (message?.type === 'error') {
+        reject(new Error(`${message.error?.code || 'worker_error'}:${message.error?.message || 'unknown'}`));
+      }
+    });
+    worker.on('error', reject);
+    worker.on('exit', (code) => {
+      if (code !== 0) reject(new Error(`worker_exit_${code}`));
+    });
+  });
+}
+
+async function main() {
+  const embedding = await startSmokeEmbeddingServer({ dimensions: 8 });
+  try {
+    const dataRoot = tempDataRoot('local-rag-wiki-vector-worker');
+    const wikiConfig = {
+      ...embedding.config.wiki,
+      databaseMode: 'file',
+      vectorSyncMode: 'manual',
+      vectorSyncBatchSize: 1
+    };
+    const config = { wiki: wikiConfig };
+
+    initWiki(dataRoot, config);
+    const doc = createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/vector-worker.md',
+      title: 'Vector Worker',
+      bodyMarkdown: '# Vector Worker\n\nWorker based vector sync should leave the main process idle.'
+    }, config);
+
+    const before = wikiStats(dataRoot, config);
+    assert(Number(before.vectorPending || 0) === 1, `expected one queued vector row, got ${before.vectorPending}`);
+
+    const { result, messages } = await runVectorWorker({
+      mode: 'retry',
+      dataRoot,
+      wikiConfig,
+      limit: 1,
+      batchSize: 1,
+      progressTotal: 1,
+      progressIntervalMs: 1
+    });
+
+    assert(result?.ok, `worker vector retry should succeed: ${JSON.stringify(result?.errors || [])}`);
+    assert(Number(result.processed || 0) === 1, `worker should process one queued doc, got ${result.processed}`);
+    assert(messages.some((message) => message?.type === 'status' && message.status === 'running'), 'worker should emit running status');
+
+    const after = wikiStats(dataRoot, config);
+    assert(Number(after.vectorPending || 0) === 0, `worker should drain vector queue, got ${after.vectorPending}`);
+    const synced = getWikiDoc(dataRoot, doc.path, config);
+    assert(synced.vector_status === 'synced', `worker should mark doc synced, got ${synced.vector_status}`);
+    assert(Boolean(synced.vector_hash), 'worker should persist vector hash');
+
+    console.log(JSON.stringify({ ok: true, processed: result.processed, messages: messages.length, embeddingRequests: embedding.requestCount }));
+  } finally {
+    await embedding.close();
+  }
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});
