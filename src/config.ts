@@ -12,18 +12,31 @@ const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 512;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
 
-function defaultEmbeddingDimensionsForModel(model) {
+function isLegacyBgeM3EmbeddingModel(model) {
   const clean = String(model || '').trim();
-  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL
+  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL;
+}
+
+function defaultEmbeddingDimensionsForModel(model) {
+  return isLegacyBgeM3EmbeddingModel(model)
     ? 1024
     : DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
 }
 
 function defaultEmbeddingDeviceForModel(model) {
-  const clean = String(model || '').trim();
-  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL
+  return isLegacyBgeM3EmbeddingModel(model)
     ? 'cpu'
     : DEFAULT_LOCAL_EMBEDDING_DEVICE;
+}
+
+function migrateToDefaultLocalEmbedding(wiki) {
+  wiki.semanticSearchEnabled = true;
+  wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
+  wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
+  wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+  wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
+  wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
+  wiki.embeddingBaseUrl = '';
 }
 
 function configPath(dataRoot) {
@@ -145,22 +158,15 @@ function migrateAlwaysOnLocalEmbedding(config) {
   if (!wiki || typeof wiki !== 'object') return config;
   const provider = String(wiki.embeddingProvider || '').trim().toLowerCase().replace(/-/g, '_');
   if (!provider || provider === 'disabled' || wiki.semanticSearchEnabled === false) {
-    wiki.semanticSearchEnabled = true;
-    wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
-    wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
-    wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
-    wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
-    wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
-    wiki.embeddingBaseUrl = '';
+    migrateToDefaultLocalEmbedding(wiki);
     return config;
   }
   if (provider === DEFAULT_LOCAL_EMBEDDING_PROVIDER) {
     wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
     const embeddingModel = String(wiki.embeddingModel || '').trim();
-    if (!embeddingModel || embeddingModel === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL) {
-      wiki.embeddingModel = embeddingModel === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL
-        ? BGE_M3_LOCAL_EMBEDDING_MODEL
-        : DEFAULT_LOCAL_EMBEDDING_MODEL;
+    if (!embeddingModel || isLegacyBgeM3EmbeddingModel(embeddingModel)) {
+      migrateToDefaultLocalEmbedding(wiki);
+      return config;
     }
     if (!Number.isInteger(wiki.embeddingDimensions) || wiki.embeddingDimensions <= 0) {
       wiki.embeddingDimensions = defaultEmbeddingDimensionsForModel(wiki.embeddingModel);
