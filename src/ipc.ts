@@ -5,7 +5,7 @@ const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
 const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
-const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig } = require('./config');
+const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig, normalizeRuntimeConfig } = require('./config');
 const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { normalizeApiPaths } = require('./apiPaths');
@@ -20,6 +20,7 @@ const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require
 const { applyStoredAnalysisWriteback } = require('./analysisWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
+const { settleSavedEmbeddingDevice } = require('./embeddingDeviceProbe');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, saveChatAttachment } = require('./attachmentStore');
 const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
@@ -1852,9 +1853,19 @@ function registerIpc({
 
   ipcMain.handle('config:save', async (_event, payload) => {
     const p = asObject(payload);
-    const savedConfig = saveRuntimeConfig(dataRoot, asObject(p.config));
+    const candidateConfig = normalizeRuntimeConfig(asObject(p.config));
+    const deviceProbe = await settleSavedEmbeddingDevice(candidateConfig);
+    const savedConfig = saveRuntimeConfig(dataRoot, deviceProbe.config);
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
-    return buildConfigSnapshot(dataRoot, getAppliedConfig());
+    const snapshot: any = buildConfigSnapshot(dataRoot, getAppliedConfig());
+    if (deviceProbe.probed) {
+      snapshot.embeddingDeviceProbe = {
+        probed: true,
+        runtimeDevice: deviceProbe.runtimeDevice,
+        fallbackReason: deviceProbe.fallbackReason
+      };
+    }
+    return snapshot;
   });
 
   ipcMain.handle('upstream:token-meta', async (_event, payload) => {

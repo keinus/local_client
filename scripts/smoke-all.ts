@@ -90,6 +90,7 @@ const suites = [
   electronScript('smoke-wiki-vector-manual-drain'),
   electronScript('smoke-wiki-vector-repair-resync'),
   electronScript('smoke-wiki-vector-embeddinggemma'),
+  nodeScript('smoke-embedding-device-probe'),
   electronScript('smoke-wiki-vector-rebuild-batch'),
   electronScript('smoke-wiki-vector-lancedb-missing'),
   electronScript('smoke-wiki-vector-file-access'),

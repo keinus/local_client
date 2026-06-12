@@ -15,9 +15,6 @@ const DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL = 'onnx-community/embeddinggemma-300
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 512;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
-const BGE_M3_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
-const BGE_M3_LOCAL_EMBEDDING_RUNTIME_MODEL = 'Xenova/bge-m3';
-const BGE_M3_LOCAL_EMBEDDING_DIMENSIONS = 1024;
 const EMBEDDINGGEMMA_RAW_DIMENSIONS = 768;
 const EMBEDDINGGEMMA_DIMENSIONS = new Set([128, 256, 512, 768]);
 const SUPPORTED_EMBEDDING_PROVIDERS = new Set(['disabled', 'openai_compatible', 'local_transformers']);
@@ -71,11 +68,6 @@ function modelPathParts(model) {
   return String(model || '').split('/').map((part) => part.trim()).filter(Boolean);
 }
 
-function isBgeM3EmbeddingModel(model) {
-  const clean = String(model || '').trim();
-  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === BGE_M3_LOCAL_EMBEDDING_RUNTIME_MODEL;
-}
-
 function isEmbeddingGemmaModel(model) {
   return String(model || '').trim().toLowerCase().includes('embeddinggemma');
 }
@@ -83,7 +75,6 @@ function isEmbeddingGemmaModel(model) {
 function localTransformersRuntimeModel(model) {
   const clean = String(model || '').trim();
   if (!clean || clean === DEFAULT_LOCAL_EMBEDDING_MODEL) return DEFAULT_LOCAL_EMBEDDING_RUNTIME_MODEL;
-  if (clean === BGE_M3_LOCAL_EMBEDDING_MODEL) return BGE_M3_LOCAL_EMBEDDING_RUNTIME_MODEL;
   return clean;
 }
 
@@ -98,12 +89,12 @@ function localTransformersModelDir(model) {
   return existingDir(path.join(root, ...parts));
 }
 
-function defaultDimensionsForLocalModel(model) {
-  return isBgeM3EmbeddingModel(model) ? BGE_M3_LOCAL_EMBEDDING_DIMENSIONS : DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+function defaultDimensionsForLocalModel(_model) {
+  return DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
 }
 
-function defaultDeviceForLocalModel(model) {
-  return isBgeM3EmbeddingModel(model) ? 'cpu' : DEFAULT_LOCAL_EMBEDDING_DEVICE;
+function defaultDeviceForLocalModel(_model) {
+  return DEFAULT_LOCAL_EMBEDDING_DEVICE;
 }
 
 function normalizeLocalEmbeddingDevice(value) {

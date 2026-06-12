@@ -10,12 +10,13 @@ let transformerExtractorCalls = 0;
 
 function createFakeLocalModelRoot() {
   const root = tempDataRoot('local-rag-transformers-models');
-  const modelDir = path.join(root, 'Xenova', 'bge-m3');
+  const modelDir = path.join(root, 'onnx-community', 'embeddinggemma-300m-ONNX');
   fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
   fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer_config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx'), 'fake', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx_data'), 'fake', 'utf8');
   return root;
 }
 
@@ -24,8 +25,8 @@ function localVectorConfig() {
     wiki: {
       semanticSearchEnabled: true,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'BAAI/bge-m3',
-      embeddingDimensions: 1024,
+      embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
+      embeddingDimensions: 512,
       embeddingBaseUrl: '',
       embeddingTokenEnv: '',
       embeddingTimeoutMs: 10000

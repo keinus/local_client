@@ -112,8 +112,8 @@ async function main() {
         databaseMode: 'file',
         semanticSearchEnabled: true,
         embeddingProvider: 'local_transformers',
-        embeddingModel: 'BAAI/bge-m3',
-        embeddingDimensions: 1024,
+        embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
+        embeddingDimensions: 512,
         embeddingBaseUrl: '',
         embeddingTokenEnv: '',
         vectorSyncMode: 'manual',
@@ -136,9 +136,9 @@ async function main() {
     assert(localRebuild.ok, `local rebuild should succeed: ${JSON.stringify(localRebuild.errors || [])}`);
     assert(Number(localRebuild.processed || 0) === 9, `local rebuild should process every queued doc, got ${localRebuild.processed}`);
     assert(upsertedCount === 9, `local upsert should receive every doc, got ${upsertedCount}`);
-    assert(upsertCalls >= 3, `local rebuild should split 9 docs into 4-doc batches, got ${upsertCalls}`);
-    assert(maxUpsertBatch <= 4, `local transformer upsert batch should be capped at 4, got ${maxUpsertBatch}`);
-    assert(Number(localRebuild.progress?.batchSize || 0) === 4, `local progress should report capped batch size 4, got ${localRebuild.progress?.batchSize}`);
+    assert(upsertCalls >= 2, `local rebuild should split 9 docs into 8-doc batches, got ${upsertCalls}`);
+    assert(maxUpsertBatch <= 8, `local EmbeddingGemma upsert batch should be capped at 8, got ${maxUpsertBatch}`);
+    assert(Number(localRebuild.progress?.batchSize || 0) === 8, `local progress should report capped batch size 8, got ${localRebuild.progress?.batchSize}`);
     const localStats = {
       processed: localRebuild.processed,
       upsertCalls,

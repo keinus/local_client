@@ -68,28 +68,6 @@ function pruneOnnxRuntimeBinaries(appOutDir, platform, arch) {
   console.log(`[onnxruntime] afterPack kept ${platform}/${arch}`);
 }
 
-function verifyBgeM3EmbeddingModel(appOutDir) {
-  const modelDir = path.join(
-    appOutDir,
-    'resources',
-    'models',
-    'transformers',
-    'Xenova',
-    'bge-m3'
-  );
-  const required = [
-    path.join(modelDir, 'config.json'),
-    path.join(modelDir, 'tokenizer.json'),
-    path.join(modelDir, 'tokenizer_config.json'),
-    path.join(modelDir, 'onnx', 'model_quantized.onnx')
-  ];
-  const missing = required.filter((filePath) => !fs.existsSync(filePath));
-  if (missing.length) {
-    throw new Error(`[bge-m3] required embedding model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
-  }
-  console.log('[bge-m3] afterPack verified bundled embedding model');
-}
-
 function verifyEmbeddingGemmaModel(appOutDir) {
   const modelDir = path.join(
     appOutDir,
@@ -142,7 +120,6 @@ module.exports = async function afterPack(context) {
   const arch = normalizeArch(context.arch);
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
   verifyEmbeddingGemmaModel(context.appOutDir);
-  verifyBgeM3EmbeddingModel(context.appOutDir);
   verifyLanceDbRuntimeDeps(context.appOutDir);
 
   const keepPkg = pickLanceNativePackage(platform, arch);

@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.32",
+  "version": "0.5.33",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -121,6 +121,7 @@
     "smoke:wiki-vector-repair-resync": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-repair-resync.js",
     "smoke:wiki-vector-embeddinggemma": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-embeddinggemma.js",
     "smoke:wiki-vector-embeddinggemma-real": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-embeddinggemma-real.js",
+    "smoke:embedding-device-probe": "npm run build && node build/scripts/smoke-embedding-device-probe.js",
     "smoke:wiki-vector-rebuild-batch": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-rebuild-batch.js",
     "smoke:wiki-vector-lancedb-missing": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-lancedb-missing.js",
     "smoke:wiki-vector-skip-unsynced-io": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-skip-unsynced-io.js",

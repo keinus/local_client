@@ -14,6 +14,8 @@ function main() {
   const appText = fs.readFileSync(path.join(root, 'renderer', 'app.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(root, 'preload.ts'), 'utf8');
   const afterPackText = fs.readFileSync(path.join(root, 'scripts', 'electron-after-pack.ts'), 'utf8');
+  const configText = fs.readFileSync(path.join(root, 'src', 'config.ts'), 'utf8');
+  const thirdPartyModelsText = fs.readFileSync(path.join(root, 'resources', 'THIRD_PARTY_MODELS.md'), 'utf8');
 
   [
     'wiki:init',
@@ -74,9 +76,12 @@ function main() {
   assert(!vectorText.includes('chunk_id'), 'wiki vector store should not be chunk-level');
   assert(vectorText.includes('local_transformers'), 'wiki vector store should support local transformer embeddings');
   assert(vectorText.includes('onnx-community/embeddinggemma-300m-ONNX'), 'wiki vector store should default to EmbeddingGemma ONNX');
-  assert(vectorText.includes('BAAI/bge-m3'), 'wiki vector store should keep BAAI/BGE-M3 as a supported legacy model');
-  assert(vectorText.includes('Xenova/bge-m3'), 'wiki vector store should map BAAI/BGE-M3 to the Transformers.js runtime model');
-  assert(vectorText.includes('model_quantized.onnx'), 'wiki vector store should check the quantized BGE-M3 ONNX artifact');
+  [`BAAI/${'bge'}-${'m3'}`, `Xenova/${'bge'}-${'m3'}`, `BGE_${'M3'}`, `${'bge'}-${'m3'}`].forEach((forbidden) => {
+    assert(!vectorText.includes(forbidden), `wiki vector store should not keep removed embedding reference: ${forbidden}`);
+    assert(!configText.includes(forbidden), `runtime config should not keep removed embedding reference: ${forbidden}`);
+    assert(!afterPackText.includes(forbidden), `afterPack should not verify removed embedding reference: ${forbidden}`);
+    assert(!thirdPartyModelsText.includes(forbidden), `third-party notices should not document removed embedding reference: ${forbidden}`);
+  });
   assert(vectorText.includes('`${filePath}_data`'), 'wiki vector store should require EmbeddingGemma external ONNX data');
   assert(afterPackText.includes('verifyEmbeddingGemmaModel'), 'afterPack should verify bundled EmbeddingGemma model files');
   assert(afterPackText.includes('model_quantized.onnx_data'), 'afterPack should verify bundled EmbeddingGemma external ONNX data');
@@ -91,15 +96,7 @@ function main() {
     const filePath = path.join(root, 'resources', 'models', 'transformers', 'onnx-community', 'embeddinggemma-300m-ONNX', ...parts);
     assert(fs.existsSync(filePath), `missing bundled EmbeddingGemma resource ${filePath}`);
   });
-  [
-    ['config.json'],
-    ['tokenizer.json'],
-    ['tokenizer_config.json'],
-    ['onnx', 'model_quantized.onnx']
-  ].forEach((parts) => {
-    const filePath = path.join(root, 'resources', 'models', 'transformers', 'Xenova', 'bge-m3', ...parts);
-    assert(fs.existsSync(filePath), `missing bundled BGE-M3 resource ${filePath}`);
-  });
+  assert(!fs.existsSync(path.join(root, 'resources', 'models', 'transformers', 'Xenova', `${'bge'}-${'m3'}`)), 'removed embedding model directory should not be bundled');
 
   ['wiki', 'raw'].forEach((tab) => {
     assert(appText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI missing wiki tab ${tab}`);

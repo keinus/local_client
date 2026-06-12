@@ -6,28 +6,9 @@ const { defaultAgenticSettings, normalizeAgenticSettings, validateAgenticSetting
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
 const DEFAULT_LOCAL_EMBEDDING_MODEL = 'onnx-community/embeddinggemma-300m-ONNX';
-const BGE_M3_LOCAL_EMBEDDING_MODEL = 'BAAI/bge-m3';
-const LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL = 'Xenova/bge-m3';
 const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 512;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
-
-function isLegacyBgeM3EmbeddingModel(model) {
-  const clean = String(model || '').trim();
-  return clean === BGE_M3_LOCAL_EMBEDDING_MODEL || clean === LEGACY_LOCAL_EMBEDDING_RUNTIME_MODEL;
-}
-
-function defaultEmbeddingDimensionsForModel(model) {
-  return isLegacyBgeM3EmbeddingModel(model)
-    ? 1024
-    : DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
-}
-
-function defaultEmbeddingDeviceForModel(model) {
-  return isLegacyBgeM3EmbeddingModel(model)
-    ? 'cpu'
-    : DEFAULT_LOCAL_EMBEDDING_DEVICE;
-}
 
 function migrateToDefaultLocalEmbedding(wiki) {
   wiki.semanticSearchEnabled = true;
@@ -164,16 +145,16 @@ function migrateAlwaysOnLocalEmbedding(config) {
   if (provider === DEFAULT_LOCAL_EMBEDDING_PROVIDER) {
     wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
     const embeddingModel = String(wiki.embeddingModel || '').trim();
-    if (!embeddingModel || isLegacyBgeM3EmbeddingModel(embeddingModel)) {
+    if (!embeddingModel) {
       migrateToDefaultLocalEmbedding(wiki);
       return config;
     }
     if (!Number.isInteger(wiki.embeddingDimensions) || wiki.embeddingDimensions <= 0) {
-      wiki.embeddingDimensions = defaultEmbeddingDimensionsForModel(wiki.embeddingModel);
+      wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
     }
-    const device = String(wiki.embeddingDevice || defaultEmbeddingDeviceForModel(wiki.embeddingModel)).trim().toLowerCase();
+    const device = String(wiki.embeddingDevice || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
     if (!new Set(['auto', 'cpu', 'webgpu']).has(device)) {
-      wiki.embeddingDevice = defaultEmbeddingDeviceForModel(wiki.embeddingModel);
+      wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
     } else {
       wiki.embeddingDevice = device;
     }
@@ -252,9 +233,7 @@ function loadRuntimeConfig(dataRoot) {
 }
 
 function saveRuntimeConfig(dataRoot, rawConfig) {
-  const defaults = defaultConfig();
-  const merged = mergeConfig(defaults, rawConfig);
-  validateRuntimeConfig(merged);
+  const merged = normalizeRuntimeConfig(rawConfig);
 
   const persisted = stripPersistedSecrets(merged);
 
@@ -262,6 +241,13 @@ function saveRuntimeConfig(dataRoot, rawConfig) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(persisted, null, 2), 'utf8');
   return loadRuntimeConfig(dataRoot);
+}
+
+function normalizeRuntimeConfig(rawConfig) {
+  const defaults = defaultConfig();
+  const merged = mergeConfig(defaults, rawConfig);
+  validateRuntimeConfig(merged);
+  return merged;
 }
 
 function assertPositiveNumber(value, key) {
@@ -449,5 +435,6 @@ module.exports = {
   defaultConfig,
   loadRuntimeConfig,
   saveRuntimeConfig,
+  normalizeRuntimeConfig,
   validateRuntimeConfig
 };

@@ -10008,15 +10008,30 @@ async function startKnowledgeAnalysisFromKnowledge(mode = 'all', sourceLayer = k
 async function saveAdminConfig() {
   try {
     const config = readConfigForm();
+    if (
+      String(config?.wiki?.embeddingProvider || '').trim() === 'local_transformers'
+      && String(config?.wiki?.embeddingDevice || '').trim().toLowerCase() === 'webgpu'
+    ) {
+      showAdminNotice('WebGPU 임베딩 실행 가능 여부를 테스트한 뒤 설정을 저장합니다.', 'neutral');
+    }
     state.configSnapshot = await window.appApi.saveRuntimeConfig({ config });
     syncConfigForm();
     setInfo('opsRawConfig', state.configSnapshot);
-    showAdminNotice(
-      state.configSnapshot.restartRequired
-        ? '설정을 저장했습니다. upstream 연결값은 즉시 반영됐고, 일부 항목은 재시작 후 적용됩니다.'
-        : '설정을 저장했습니다. upstream 연결값이 즉시 반영되었습니다.',
-      state.configSnapshot.restartRequired ? 'warning' : 'good'
-    );
+    const probe = state.configSnapshot?.embeddingDeviceProbe || {};
+    const restartSuffix = state.configSnapshot.restartRequired ? ' 일부 항목은 재시작 후 적용됩니다.' : '';
+    if (probe.probed && String(probe.runtimeDevice || '').toLowerCase() === 'cpu') {
+      const reason = probe.fallbackReason ? ` 사유: ${probe.fallbackReason}` : '';
+      showAdminNotice(`WebGPU 임베딩 테스트가 CPU로 대체되어 설정값을 cpu로 저장했습니다.${reason}${restartSuffix}`, 'warning');
+    } else if (probe.probed && String(probe.runtimeDevice || '').toLowerCase() === 'webgpu') {
+      showAdminNotice(`WebGPU 임베딩 테스트에 성공해 설정값을 webgpu로 저장했습니다.${restartSuffix}`, state.configSnapshot.restartRequired ? 'warning' : 'good');
+    } else {
+      showAdminNotice(
+        state.configSnapshot.restartRequired
+          ? '설정을 저장했습니다. upstream 연결값은 즉시 반영됐고, 일부 항목은 재시작 후 적용됩니다.'
+          : '설정을 저장했습니다. upstream 연결값이 즉시 반영되었습니다.',
+        state.configSnapshot.restartRequired ? 'warning' : 'good'
+      );
+    }
     await Promise.all([refreshStatus(), refreshTokenMeta()]);
     await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
   } catch (err) {

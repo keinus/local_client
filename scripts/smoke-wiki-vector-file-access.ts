@@ -11,7 +11,8 @@ let openTableCalls = 0;
 let createTableCalls = 0;
 let tableCloseCalls = 0;
 let dbCloseCalls = 0;
-let transformerPipelineCalls = 0;
+let transformerTokenizerCalls = 0;
+let transformerModelCalls = 0;
 let transformerExtractorCalls = 0;
 let tableExists = false;
 let rows = [];
@@ -23,7 +24,8 @@ function resetFakeLanceState() {
   createTableCalls = 0;
   tableCloseCalls = 0;
   dbCloseCalls = 0;
-  transformerPipelineCalls = 0;
+  transformerTokenizerCalls = 0;
+  transformerModelCalls = 0;
   transformerExtractorCalls = 0;
   tableExists = false;
   rows = [];
@@ -88,26 +90,32 @@ Module._load = function patchedLoad(request, parent, isMain) {
   if (request === '@huggingface/transformers') {
     return {
       env: {},
-      pipeline: async (task, model, options) => {
-        transformerPipelineCalls += 1;
-        assert(task === 'feature-extraction', `expected feature-extraction task, got ${task}`);
-        assert(model === 'Xenova/bge-m3', `expected Transformers.js runtime model Xenova/bge-m3, got ${model}`);
-        assert(options?.device === 'cpu', 'local embedding should run on CPU');
-        assert(options?.dtype === 'q8', 'local embedding should request q8 dtype');
-        return async (texts, callOptions) => {
-          transformerExtractorCalls += 1;
-          assert(callOptions?.pooling === 'mean', 'local embedding should use mean pooling');
-          assert(callOptions?.normalize === true, 'local embedding should request normalized output');
-          const input = Array.isArray(texts) ? texts : [texts];
-          const dimensions = 1024;
-          const data = [];
-          for (let i = 0; i < input.length; i += 1) {
-            for (let j = 0; j < dimensions; j += 1) {
-              data.push(j === (i % dimensions) ? 2 : 0);
+      AutoTokenizer: {
+        from_pretrained: async (model) => {
+          transformerTokenizerCalls += 1;
+          assert(model === 'onnx-community/embeddinggemma-300m-ONNX', `expected EmbeddingGemma tokenizer model, got ${model}`);
+          return async (texts) => ({ input_ids: Array.isArray(texts) ? texts : [texts] });
+        }
+      },
+      AutoModel: {
+        from_pretrained: async (model, options) => {
+          transformerModelCalls += 1;
+          assert(model === 'onnx-community/embeddinggemma-300m-ONNX', `expected EmbeddingGemma model, got ${model}`);
+          assert(options?.device === 'webgpu', 'local embedding should try WebGPU first for auto device');
+          assert(options?.dtype === 'q8', 'local embedding should request q8 dtype');
+          return async (tokens) => {
+            transformerExtractorCalls += 1;
+            const input = Array.isArray(tokens?.input_ids) ? tokens.input_ids : [tokens];
+            const dimensions = 768;
+            const data = [];
+            for (let i = 0; i < input.length; i += 1) {
+              for (let j = 0; j < dimensions; j += 1) {
+                data.push(j === (i % dimensions) ? 2 : 0);
+              }
             }
-          }
-          return { data: Float32Array.from(data), dims: [input.length, dimensions] };
-        };
+            return { sentence_embedding: { data: Float32Array.from(data), dims: [input.length, dimensions] } };
+          };
+        }
       }
     };
   }
@@ -142,8 +150,8 @@ function localVectorConfig() {
     wiki: {
       semanticSearchEnabled: true,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'BAAI/bge-m3',
-      embeddingDimensions: 1024,
+      embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
+      embeddingDimensions: 512,
       embeddingBaseUrl: '',
       embeddingTokenEnv: '',
       embeddingTimeoutMs: 10000
@@ -153,12 +161,13 @@ function localVectorConfig() {
 
 function createFakeLocalModelRoot() {
   const root = tempDataRoot('local-rag-transformers-models');
-  const modelDir = path.join(root, 'Xenova', 'bge-m3');
+  const modelDir = path.join(root, 'onnx-community', 'embeddinggemma-300m-ONNX');
   fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
   fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer_config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx'), 'fake', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx_data'), 'fake', 'utf8');
   return root;
 }
 
@@ -192,16 +201,17 @@ async function main() {
   process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeLocalModelRoot();
   const localConfig = localVectorConfig();
   const localSupport = getWikiVectorSupportStatus(localConfig);
-  assert(localSupport.embeddingEnabled === true, 'local BGE-M3 embedding should be enabled when bundled model files exist');
+  assert(localSupport.embeddingEnabled === true, 'local EmbeddingGemma embedding should be enabled when bundled model files exist');
   assert(localSupport.embeddingProvider === 'local_transformers', 'local support should report local_transformers provider');
-  assert(localSupport.embeddingModel === 'BAAI/bge-m3', 'local support should expose BAAI/bge-m3 as the configured model');
-  assert(localSupport.embeddingDimensions === 1024, 'local support should report 1024 dimensions');
+  assert(localSupport.embeddingModel === 'onnx-community/embeddinggemma-300m-ONNX', 'local support should expose EmbeddingGemma as the configured model');
+  assert(localSupport.embeddingDimensions === 512, 'local support should report 512 dimensions');
   const localVectors = await embedTexts(['alpha', 'beta'], localConfig);
   assert(localVectors.length === 2, `local embedding should return two vectors, got ${localVectors.length}`);
-  assert(localVectors.every((vector) => vector.length === 1024), 'local embedding should return 1024-dimensional vectors');
+  assert(localVectors.every((vector) => vector.length === 512), 'local embedding should return 512-dimensional vectors');
   const norm = Math.sqrt(localVectors[0].reduce((sum, value) => sum + value * value, 0));
   assert(Math.abs(norm - 1) < 0.0001, `local embedding vector should be normalized, got norm ${norm}`);
-  assert(transformerPipelineCalls === 1, `local embedding pipeline should be cached, got ${transformerPipelineCalls}`);
+  assert(transformerTokenizerCalls === 1, `local embedding tokenizer should be cached, got ${transformerTokenizerCalls}`);
+  assert(transformerModelCalls === 1, `local embedding model should be cached, got ${transformerModelCalls}`);
 
   const disabledRoot = tempDataRoot('local-rag-vector-disabled');
   const disabledConfig = { wiki: { semanticSearchEnabled: false, embeddingProvider: 'disabled' } };

@@ -67,6 +67,9 @@ function main() {
   assert(appText.includes('adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild action');
   assert(appText.includes('embeddingRuntimeDevice'), 'Admin should render the active embedding runtime device when available');
   assert(appText.includes('embeddingDeviceFallbackReason'), 'Admin should render WebGPU-to-CPU fallback reason');
+  assert(appText.includes('WebGPU 임베딩 실행 가능 여부를 테스트한 뒤 설정을 저장합니다.'), 'Admin should announce WebGPU probe before saving');
+  assert(appText.includes('WebGPU 임베딩 테스트가 CPU로 대체되어 설정값을 cpu로 저장했습니다.'), 'Admin should announce CPU fallback save result');
+  assert(ipcText.includes('settleSavedEmbeddingDevice'), 'config save IPC should settle the local embedding device before saving');
   assert(appText.includes('renderAdminVectorStatus'), 'Admin should render vector support status');
   assert(!appText.includes('admin-hero-panel'), 'Admin should not use the old hero layout');
   assert(!appText.includes('운영 제어 센터'), 'Admin should not show verbose hero copy');
