@@ -424,6 +424,9 @@ function main() {
   const payloadTooLargeBlock = appText.slice(payloadTooLargeStart, payloadTooLargeEnd);
   assert(payloadTooLargeBlock.includes('available context size'), 'chat history compaction should detect context-size errors');
   assert(payloadTooLargeBlock.includes('too many tokens'), 'chat history compaction should detect token-limit errors');
+  assert(appText.includes('function maybeShowRagCompactionNotice'), 'renderer should surface RAG/history compaction notices');
+  assert(appText.includes('history_compaction_applied'), 'renderer should inspect history compaction trace');
+  assert(appText.includes('요청이 커서 RAG 문서와 이전 대화를 압축해 보냈습니다.'), 'renderer should tell the user when RAG and history were compacted');
   assert(appText.includes('function vectorRebuildJobs'), 'renderer should track vector rebuild jobs');
   assert(appText.includes('function vectorDrainJobs'), 'renderer should track vector drain jobs');
   assert(appText.includes('function renderAdminVectorProgress'), 'Admin should render vector drain/rebuild job progress');

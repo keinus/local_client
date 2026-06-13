@@ -21,7 +21,7 @@ function defaultRagSettings() {
     enabledDefault: true,
     contextMaxCharsTotal: 64000,
     contextDocsMaxChars: 52000,
-    upstreamPromptMaxBytes: 300000,
+    upstreamPromptMaxBytes: 100 * 1024,
     docTopKDefault: 20,
     finalContextChunkCount: 20,
     reversePacking: true,

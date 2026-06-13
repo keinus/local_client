@@ -56,6 +56,7 @@ const workspacePromptResources = {
   historyCompactionSummaryRecent: ''
 };
 let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
+let lastRagCompactionNoticeKey = '';
 
 const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
 const LAST_AGENTIC_WORKSPACE_STORAGE_KEY = 'local-rag:last-agentic-workspace-id';
@@ -73,6 +74,7 @@ const CHAT_IMAGE_DEFAULT_PROMPT = '첨부한 이미지에 대해 답변해줘.';
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
 const MIN_UPSTREAM_PROMPT_MAX_BYTES = 32768;
 const MAX_UPSTREAM_PROMPT_MAX_BYTES = 8 * BYTES_PER_MB;
+const DEFAULT_UPSTREAM_PROMPT_MAX_BYTES = 100 * 1024;
 const SESSION_PRESET_LABELS = Object.freeze({
   balanced: 'Balanced',
   deep: 'Deep Wiki',
@@ -1264,6 +1266,10 @@ function renderRagTraceSummary(trace) {
   const upstreamBudgetApplied = trace.upstream_prompt_budget_applied === true;
   const upstreamPromptBytes = Number(trace.upstream_prompt_estimated_bytes || 0);
   const upstreamPromptBudget = Number(trace.upstream_prompt_budget_bytes || 0);
+  const historyCompactionApplied = trace.history_compaction_applied === true;
+  const historyOriginalCount = Number(trace.history_compaction_original_message_count || 0);
+  const historyPreservedCount = Number(trace.history_compaction_preserved_message_count || 0);
+  const historySummaryChars = Number(trace.history_compaction_summary_chars || 0);
   const largeStreamMode = String(trace.large_rag_stream_mode || '').trim();
   const strategy = String(trace.compaction_strategy || '');
   const targetChars = Number(trace.compaction_target_chars || 0);
@@ -1318,6 +1324,7 @@ function renderRagTraceSummary(trace) {
     timingLabel('Worker', workerOverheadMs),
     upstreamBudgetApplied ? 'upstream budget applied' : '',
     upstreamPromptBytes ? `upstream ${formatBytesCompact(upstreamPromptBytes)}${upstreamPromptBudget ? ` / ${formatBytesCompact(upstreamPromptBudget)}` : ''}` : '',
+    historyCompactionApplied ? `history compact ${formatNumber(historyPreservedCount)} / ${formatNumber(historyOriginalCount)}${historySummaryChars ? ` ${formatCharsCompact(historySummaryChars)}` : ''}` : '',
     largeStreamMode ? `stream ${largeStreamMode}` : '',
     compacted ? `compact ${formatNumber(compacted)}${strategy === 'balanced_all' ? ' 균등' : ''}${targetChars ? ` ${formatNumber(targetChars)}자` : ''}` : '',
     clipped ? `clip ${formatNumber(clipped)}` : '',
@@ -1340,8 +1347,40 @@ function renderRagTraceSummary(trace) {
   `;
 }
 
+function ragTraceCompactionNoticeKey(trace) {
+  if (!trace || typeof trace !== 'object') return '';
+  const upstreamApplied = trace.upstream_prompt_budget_applied === true;
+  const historyApplied = trace.history_compaction_applied === true;
+  if (!upstreamApplied && !historyApplied) return '';
+  return [
+    upstreamApplied ? 'upstream' : '',
+    historyApplied ? 'history' : '',
+    Number(trace.upstream_prompt_original_estimated_bytes || 0),
+    Number(trace.upstream_prompt_estimated_bytes || 0),
+    Number(trace.history_compaction_summary_chars || 0)
+  ].join(':');
+}
+
+function maybeShowRagCompactionNotice(trace) {
+  const key = ragTraceCompactionNoticeKey(trace);
+  if (!key || key === lastRagCompactionNoticeKey) return;
+  lastRagCompactionNoticeKey = key;
+  const historyApplied = trace.history_compaction_applied === true;
+  const upstreamApplied = trace.upstream_prompt_budget_applied === true;
+  if (historyApplied && upstreamApplied) {
+    showChatNotice('??? ?? RAG ??? ?? ??? ??? ?????.', 'warning');
+    return;
+  }
+  if (historyApplied) {
+    showChatNotice('??? ?? ?? ??? ??? ?????.', 'warning');
+    return;
+  }
+  showChatNotice('??? ?? RAG ??? ??? ?????.', 'warning');
+}
+
 function applyRagTraceToDebug(ragTrace) {
   if (!ragTrace || typeof ragTrace !== 'object') return;
+  maybeShowRagCompactionNotice(ragTrace);
   if (!state.ragSearchDebug || typeof state.ragSearchDebug !== 'object') return;
   state.ragSearchDebug = {
     ...state.ragSearchDebug,
@@ -3014,7 +3053,7 @@ function renderAdminUi() {
     min: MIN_UPSTREAM_PROMPT_MAX_BYTES,
     max: MAX_UPSTREAM_PROMPT_MAX_BYTES,
     step: 1000,
-    fallback: 300000
+    fallback: DEFAULT_UPSTREAM_PROMPT_MAX_BYTES
   });
 
   setInfo('adminDocTopKDefaultHint', `Wiki 후보 ${formatNumber(docTopK || 0)}개`);
@@ -3538,8 +3577,8 @@ function adminRagSettingsHtml() {
             <label class="field admin-range-field">
               <span>Upstream prompt max</span>
               <div class="admin-range-control">
-                <input id="adminUpstreamPromptMaxBytes" type="number" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="300000" />
-                <input id="adminUpstreamPromptMaxBytesRange" type="range" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="300000" />
+                <input id="adminUpstreamPromptMaxBytes" type="number" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_PROMPT_MAX_BYTES}" />
+                <input id="adminUpstreamPromptMaxBytesRange" type="range" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_PROMPT_MAX_BYTES}" />
               </div>
               <span id="adminUpstreamPromptMaxBytesHint" class="admin-field-hint"></span>
             </label>
@@ -8382,7 +8421,7 @@ function syncConfigForm() {
   setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 64000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
-  setValue('adminUpstreamPromptMaxBytes', cfg.rag?.upstreamPromptMaxBytes || 300000);
+  setValue('adminUpstreamPromptMaxBytes', cfg.rag?.upstreamPromptMaxBytes || DEFAULT_UPSTREAM_PROMPT_MAX_BYTES);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
@@ -8461,7 +8500,7 @@ function readConfigForm() {
   cfg.rag.upstreamPromptMaxBytes = ensurePositiveInt(
     document.getElementById('adminUpstreamPromptMaxBytes').value,
     'Upstream prompt max',
-    300000,
+    DEFAULT_UPSTREAM_PROMPT_MAX_BYTES,
     MIN_UPSTREAM_PROMPT_MAX_BYTES
   );
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
@@ -9554,6 +9593,7 @@ async function sendChat() {
   state.sending = true;
   state.cancelingChat = false;
   state.agenticEnabled = false;
+  lastRagCompactionNoticeKey = '';
   state.ragSearching = Boolean(state.ragEnabled && !attachmentsForSend.length);
   if (!state.ragSearching) {
     state.ragSearchDebug = null;

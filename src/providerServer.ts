@@ -239,6 +239,9 @@ function summarizeRagTrace(trace: any = {}) {
     `compact_target=${Number(trace.compaction_target_chars || 0)}`,
     `upstream_budget=${Boolean(trace.upstream_prompt_budget_applied)}`,
     `upstream_bytes=${Number(trace.upstream_prompt_estimated_bytes || 0)}`,
+    `history_compact=${Boolean(trace.history_compaction_applied)}`,
+    `history_msgs=${Number(trace.history_compaction_preserved_message_count || 0)}/${Number(trace.history_compaction_original_message_count || 0)}`,
+    `history_summary_chars=${Number(trace.history_compaction_summary_chars || 0)}`,
     `stream_mode=${compactLogField(trace.large_rag_stream_mode || '', 32)}`,
     `err_fallback=${Boolean(trace.rag_error_fallback_attempted)}`,
     `err_strategy=${compactLogField(trace.rag_error_fallback_strategy || '', 32)}`,
@@ -266,6 +269,10 @@ function compactRagTraceForHeader(trace: any = {}) {
     upstream_prompt_budget_applied: trace.upstream_prompt_budget_applied === true,
     upstream_prompt_compacted_count: Number(trace.upstream_prompt_compacted_count || 0),
     upstream_prompt_omitted_count: Number(trace.upstream_prompt_omitted_count || 0),
+    history_compaction_applied: trace.history_compaction_applied === true,
+    history_compaction_original_message_count: Number(trace.history_compaction_original_message_count || 0),
+    history_compaction_preserved_message_count: Number(trace.history_compaction_preserved_message_count || 0),
+    history_compaction_summary_chars: Number(trace.history_compaction_summary_chars || 0),
     large_rag_stream_mode: String(trace.large_rag_stream_mode || ''),
     search_candidate_limit: Number(trace.search_candidate_limit || 0),
     search_candidate_counts: trace.search_candidate_counts && typeof trace.search_candidate_counts === 'object'
@@ -2695,6 +2702,13 @@ function startProviderServer(options) {
       const ragTraceHeader = ragTraceHeaderValue(ragTrace);
       if (ragEnabled && ragTraceHeader) {
         res.setHeader('X-Rag-Trace', ragTraceHeader);
+      }
+      if (ragResult?.error) {
+        const status = Number(ragResult.error.status || 413);
+        const code = String(ragResult.error.code || 'upstream_body_too_large');
+        const message = String(ragResult.error.message || 'Request body exceeds upstream prompt budget');
+        jsonError(res, status, message, code, 'invalid_request_error');
+        return;
       }
       const upstreamBody = {
         ...buildUpstreamBody(body, false),

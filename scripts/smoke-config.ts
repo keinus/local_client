@@ -83,7 +83,7 @@ function expectInvalid(mutator, expectedText) {
 function main() {
   const defaults = defaultConfig();
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
-  assert(defaults.rag.upstreamPromptMaxBytes === 300000, 'RAG upstream prompt max bytes should default to 300000');
+  assert(defaults.rag.upstreamPromptMaxBytes === 100 * 1024, 'RAG upstream prompt max bytes should default to 100KB');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionMaxDocs'), 'context compaction max docs option should not exist');

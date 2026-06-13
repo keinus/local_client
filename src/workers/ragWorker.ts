@@ -498,6 +498,18 @@ async function buildRagResult(inputPayload) {
     omittedHits: Array.isArray(budgeted.omittedHits) ? budgeted.omittedHits : contextPackage.omittedHits,
     trace: budgeted.trace
   };
+  if (budgeted.error) {
+    contextPackage.trace.timings.inject_ms = Date.now() - injectStartedAt;
+    contextPackage.trace.timings.post_search_ms = Date.now() - postSearchStartedAt;
+    contextPackage.trace.timings.total_ms = Date.now() - startedAt;
+    return {
+      docHits: contextPackage.packedHits,
+      retrievedDocHits: docHits,
+      messages: Array.isArray(budgeted?.body?.messages) ? budgeted.body.messages : messages,
+      ragTrace: contextPackage.trace,
+      error: budgeted.error
+    };
+  }
   const injected = Array.isArray(budgeted?.body?.messages)
     ? budgeted.body.messages
     : injectAfterFirstSystem(messages, contextPackage.message);

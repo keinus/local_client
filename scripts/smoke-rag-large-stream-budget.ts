@@ -234,6 +234,10 @@ async function main() {
       Number(ragTrace.upstream_prompt_estimated_bytes || 0) <= HARD_BUDGET_BYTES,
       `trace estimated bytes over budget: ${ragTrace.upstream_prompt_estimated_bytes}`
     );
+    assert(
+      Object.prototype.hasOwnProperty.call(ragTrace, 'history_compaction_applied'),
+      `trace header should include history compaction field: ${JSON.stringify(ragTrace).slice(0, 800)}`
+    );
 
     console.log(JSON.stringify({
       ok: true,

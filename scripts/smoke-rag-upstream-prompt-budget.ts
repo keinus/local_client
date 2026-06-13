@@ -24,9 +24,19 @@ function makeDocHits(count, charsPerDoc) {
   });
 }
 
+function makeLongHistory(turns, charsPerMessage) {
+  const messages = [{ role: 'system', content: 'Answer from the supplied reference notes only.' }];
+  for (let index = 0; index < turns; index += 1) {
+    messages.push({ role: 'user', content: `Older user turn ${index + 1}: ${'u'.repeat(charsPerMessage)}` });
+    messages.push({ role: 'assistant', content: `Older assistant turn ${index + 1}: ${'a'.repeat(charsPerMessage)}` });
+  }
+  messages.push({ role: 'user', content: 'Current user question must remain intact.' });
+  return messages;
+}
+
 function main() {
   const normalized = normalizeUpstreamPromptBudget({});
-  assert(normalized.maxBytes === 300000, `default upstream prompt max mismatch: ${normalized.maxBytes}`);
+  assert(normalized.maxBytes === 100 * 1024, `default upstream prompt max mismatch: ${normalized.maxBytes}`);
   assert(normalized.targetBytes < normalized.maxBytes, 'target budget should leave headroom below max bytes');
 
   const baseBody = {
@@ -73,13 +83,74 @@ function main() {
     'budgeted body should preserve original user message'
   );
 
+  const historyResult = fitRagBodyToByteBudget({
+    baseBody: {
+      model: 'rag-budget-model',
+      messages: makeLongHistory(8, 12000),
+      stream: false,
+      temperature: 0
+    },
+    docHits: makeDocHits(23, 9000),
+    budgets: {
+      contextMaxCharsTotal: 64000,
+      contextDocsMaxChars: 52000
+    },
+    ragConfig: {
+      upstreamPromptMaxBytes: 100 * 1024,
+      finalContextChunkCount: 23,
+      reversePacking: false
+    },
+    trace: {
+      requestedTopK: 23,
+      retrievedCount: 23
+    }
+  });
+  const historyBytes = estimateJsonBytes(historyResult.body);
+  assert(!historyResult.error, `history compaction should avoid an error: ${JSON.stringify(historyResult.error || {})}`);
+  assert(historyBytes <= 100 * 1024, `history-compacted body exceeds 100KB: ${historyBytes}`);
+  assert(historyResult.trace.history_compaction_applied === true, 'history compaction trace should be applied');
+  assert(historyResult.trace.history_compaction_original_message_count > historyResult.trace.history_compaction_preserved_message_count, 'history compaction should reduce historical messages');
+  assert(historyResult.trace.history_compaction_summary_chars > 0, 'history compaction should report summary chars');
+  assert(
+    historyResult.body.messages.some((message) => String(message.content || '').includes('Current user question must remain intact.')),
+    'history compaction should preserve current user message'
+  );
+
+  const currentUserTooLarge = fitRagBodyToByteBudget({
+    baseBody: {
+      model: 'rag-budget-model',
+      messages: [
+        { role: 'system', content: 'System must remain.' },
+        { role: 'user', content: `Current oversized prompt ${'z'.repeat(140 * 1024)}` }
+      ],
+      stream: false
+    },
+    docHits: makeDocHits(1, 1000),
+    budgets: {
+      contextMaxCharsTotal: 64000,
+      contextDocsMaxChars: 52000
+    },
+    ragConfig: {
+      upstreamPromptMaxBytes: 100 * 1024,
+      finalContextChunkCount: 1
+    },
+    trace: {
+      requestedTopK: 1,
+      retrievedCount: 1
+    }
+  });
+  assert(currentUserTooLarge.error?.status === 413, 'current user-only overflow should return local 413 error');
+  assert(currentUserTooLarge.error?.code === 'upstream_body_too_large', 'current user-only overflow error code mismatch');
+
   console.log(JSON.stringify({
     ok: true,
     maxBytes: result.trace.upstream_prompt_budget_bytes,
     estimatedBytes: bytes,
+    historyBytes,
     included: result.trace.included_count,
     omitted: result.trace.upstream_prompt_omitted_count,
-    compacted: result.trace.upstream_prompt_compacted_count
+    compacted: result.trace.upstream_prompt_compacted_count,
+    historyCompacted: historyResult.trace.history_compaction_applied
   }));
 }
 

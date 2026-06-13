@@ -9,6 +9,8 @@ const {
 const UPSTREAM_PROMPT_BUDGET_HEADROOM_RATIO = 0.85;
 const MIN_CONTEXT_TOTAL_CHARS = 1000;
 const MIN_CONTEXT_DOC_CHARS = 800;
+const HISTORY_SUMMARY_ROLE = 'system';
+const HISTORY_SUMMARY_HEADER = 'Previous conversation was compressed to keep the upstream request body within the configured byte budget. Preserve the user intent, constraints, decisions, file paths, commands, and unresolved questions below.';
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -18,6 +20,216 @@ function clampInt(value, fallback, min, max) {
 
 function estimateJsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value == null ? null : value), 'utf8');
+}
+
+function messageText(message: any = {}) {
+  const content = message?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => {
+        if (!part || typeof part !== 'object') return '';
+        if (typeof part.text === 'string') return part.text;
+        if (typeof part.content === 'string') return part.content;
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return String(content || '');
+}
+
+function clippedOneLine(value, maxChars) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  const limit = Math.max(1, Number(maxChars || 0));
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(1, limit - 3)).trimEnd()}...`;
+}
+
+function lastUserMessageIndex(messages) {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === 'user') return index;
+  }
+  return messages.length ? messages.length - 1 : -1;
+}
+
+function compactHistorySummary(messages, maxChars) {
+  const limit = Math.max(0, Number(maxChars || 0));
+  if (!messages.length || limit <= HISTORY_SUMMARY_HEADER.length + 32) return '';
+  const lines = [HISTORY_SUMMARY_HEADER, ''];
+  let remaining = limit - HISTORY_SUMMARY_HEADER.length - 2;
+  for (let index = 0; index < messages.length; index += 1) {
+    if (remaining < 48) break;
+    const message = messages[index] || {};
+    const role = String(message.role || 'message');
+    const prefix = `${index + 1}. ${role}: `;
+    const text = clippedOneLine(messageText(message), Math.min(360, Math.max(48, remaining - prefix.length)));
+    if (!text) continue;
+    const line = `${prefix}${text}`;
+    if (line.length > remaining) break;
+    lines.push(line);
+    remaining -= line.length + 1;
+  }
+  return lines.join('\n').slice(0, limit).trim();
+}
+
+function historyTraceForBody({
+  baseTrace,
+  originalBody,
+  body,
+  applied,
+  originalMessageCount,
+  preservedMessageCount,
+  summaryChars,
+  finalBytes,
+  budget,
+  ratiosTried,
+  streamReplay
+}) {
+  return mergeTrace(baseTrace, {}, {
+    upstream_prompt_budget_bytes: budget.maxBytes,
+    upstream_prompt_budget_target_bytes: budget.targetBytes,
+    upstream_prompt_original_estimated_bytes: Number(baseTrace?.upstream_prompt_original_estimated_bytes || estimateJsonBytes(originalBody)),
+    upstream_prompt_estimated_bytes: finalBytes,
+    upstream_prompt_budget_applied: applied || baseTrace?.upstream_prompt_budget_applied === true,
+    upstream_prompt_budget_ratios_tried: ratiosTried,
+    history_compaction_applied: Boolean(applied),
+    history_compaction_original_message_count: Number(originalMessageCount || 0),
+    history_compaction_preserved_message_count: Number(preservedMessageCount || 0),
+    history_compaction_summary_chars: Number(summaryChars || 0),
+    ...(streamReplay ? { large_rag_stream_mode: streamReplay } : {})
+  });
+}
+
+function oversizedCurrentInputResult({ body, trace, budget, originalBytes, ratiosTried, streamReplay }) {
+  const finalBytes = estimateJsonBytes(body);
+  return {
+    body,
+    trace: mergeTrace(trace, {}, {
+      upstream_prompt_budget_bytes: budget.maxBytes,
+      upstream_prompt_budget_target_bytes: budget.targetBytes,
+      upstream_prompt_original_estimated_bytes: originalBytes,
+      upstream_prompt_estimated_bytes: finalBytes,
+      upstream_prompt_budget_applied: true,
+      upstream_prompt_budget_ratios_tried: ratiosTried,
+      history_compaction_applied: false,
+      history_compaction_original_message_count: Array.isArray(body?.messages) ? body.messages.length : 0,
+      history_compaction_preserved_message_count: Array.isArray(body?.messages) ? body.messages.length : 0,
+      history_compaction_summary_chars: 0,
+      ...(streamReplay ? { large_rag_stream_mode: streamReplay } : {})
+    }),
+    contextMessage: null,
+    packedHits: [],
+    omittedHits: [],
+    estimatedBytes: finalBytes,
+    budgetApplied: true,
+    error: {
+      status: 413,
+      code: 'upstream_body_too_large',
+      message: `Current user message exceeds upstream body budget (${finalBytes} > ${budget.maxBytes} bytes)`
+    }
+  };
+}
+
+function fitHistoryToByteBudget({
+  body,
+  trace,
+  budget,
+  originalBytes,
+  ratiosTried,
+  streamReplay
+}: any) {
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const currentIndex = lastUserMessageIndex(messages);
+  if (currentIndex < 0) {
+    const bytes = estimateJsonBytes(body);
+    return bytes <= budget.maxBytes
+      ? { body, trace, estimatedBytes: bytes, budgetApplied: bytes > budget.targetBytes }
+      : oversizedCurrentInputResult({ body, trace, budget, originalBytes, ratiosTried, streamReplay });
+  }
+
+  const currentMessage = messages[currentIndex];
+  const systemMessages = messages.filter((message) => message?.role === 'system');
+  const historyMessages = messages.filter((message, index) => index !== currentIndex && message?.role !== 'system');
+  const preserveVariants = [4, 2, 0];
+  const summaryVariants = [4000, 2400, 1200, 600, 0];
+  let best: any = null;
+
+  for (const preserveCount of preserveVariants) {
+    const recent = preserveCount > 0 ? historyMessages.slice(-preserveCount) : [];
+    const older = preserveCount > 0 ? historyMessages.slice(0, Math.max(0, historyMessages.length - preserveCount)) : historyMessages;
+    for (const summaryMaxChars of summaryVariants) {
+      const summary = compactHistorySummary(older, summaryMaxChars);
+      const compactedMessages = [
+        ...systemMessages,
+        ...(summary ? [{ role: HISTORY_SUMMARY_ROLE, content: summary }] : []),
+        ...recent,
+        currentMessage
+      ];
+      const candidateBody = {
+        ...(body || {}),
+        messages: compactedMessages
+      };
+      const candidateBytes = estimateJsonBytes(candidateBody);
+      const candidate = {
+        body: candidateBody,
+        trace: historyTraceForBody({
+          baseTrace: trace,
+          originalBody: body,
+          body: candidateBody,
+          applied: true,
+          originalMessageCount: messages.length,
+          preservedMessageCount: compactedMessages.length,
+          summaryChars: summary.length,
+          finalBytes: candidateBytes,
+          budget,
+          ratiosTried,
+          streamReplay
+        }),
+        estimatedBytes: candidateBytes,
+        budgetApplied: true
+      };
+      if (!best || candidateBytes < best.estimatedBytes) best = candidate;
+      if (candidateBytes <= budget.targetBytes) return candidate;
+    }
+  }
+
+  if (best && best.estimatedBytes <= budget.maxBytes) return best;
+
+  const currentOnlyBody = {
+    ...(body || {}),
+    messages: [...systemMessages, currentMessage]
+  };
+  const currentOnlyBytes = estimateJsonBytes(currentOnlyBody);
+  if (currentOnlyBytes <= budget.maxBytes) {
+    return {
+      body: currentOnlyBody,
+      trace: historyTraceForBody({
+        baseTrace: trace,
+        originalBody: body,
+        body: currentOnlyBody,
+        applied: true,
+        originalMessageCount: messages.length,
+        preservedMessageCount: currentOnlyBody.messages.length,
+        summaryChars: 0,
+        finalBytes: currentOnlyBytes,
+        budget,
+        ratiosTried,
+        streamReplay
+      }),
+      estimatedBytes: currentOnlyBytes,
+      budgetApplied: true
+    };
+  }
+
+  return oversizedCurrentInputResult({
+    body: currentOnlyBody,
+    trace,
+    budget,
+    originalBytes,
+    ratiosTried,
+    streamReplay
+  });
 }
 
 function normalizeUpstreamPromptBudget(ragConfig: any = {}) {
@@ -107,6 +319,10 @@ function budgetTraceForCandidate({
     upstream_prompt_compacted_count: compacted + clipped,
     upstream_prompt_omitted_count: omitted,
     upstream_prompt_budget_ratios_tried: ratiosTried,
+    history_compaction_applied: Boolean(packageTrace?.history_compaction_applied),
+    history_compaction_original_message_count: Number(packageTrace?.history_compaction_original_message_count || 0),
+    history_compaction_preserved_message_count: Number(packageTrace?.history_compaction_preserved_message_count || 0),
+    history_compaction_summary_chars: Number(packageTrace?.history_compaction_summary_chars || 0),
     ...(streamReplay ? { large_rag_stream_mode: streamReplay } : {})
   };
 }
@@ -256,7 +472,34 @@ function fitRagBodyToByteBudget({
     };
   }
 
-  return finalWithoutContext({
+  if (best) {
+    const compactedHistory = fitHistoryToByteBudget({
+      body: best.body,
+      trace: mergeTrace(trace, best.trace, budgetTraceForCandidate({
+        budget,
+        originalBytes,
+        finalBytes: best.estimatedBytes,
+        packageTrace: best.trace,
+        budgetApplied: true,
+        ratiosTried,
+        streamReplay
+      })),
+      budget,
+      originalBytes,
+      ratiosTried,
+      streamReplay
+    });
+    if (!compactedHistory.error && compactedHistory.estimatedBytes <= budget.maxBytes) {
+      return {
+        ...best,
+        ...compactedHistory,
+        contextMessage: compactedHistory.body.messages.find((message) => String(message?.content || '').includes('[REFERENCE NOTES]')) || best.contextMessage,
+        budgetApplied: true
+      };
+    }
+  }
+
+  const noContext = finalWithoutContext({
     baseBody,
     budget,
     originalBytes,
@@ -264,6 +507,19 @@ function fitRagBodyToByteBudget({
     ratiosTried,
     streamReplay
   });
+  const compactedNoContext = fitHistoryToByteBudget({
+    body: noContext.body,
+    trace: noContext.trace,
+    budget,
+    originalBytes,
+    ratiosTried,
+    streamReplay
+  });
+  return {
+    ...noContext,
+    ...compactedNoContext,
+    budgetApplied: true
+  };
 }
 
 module.exports = {
