@@ -252,7 +252,7 @@ function startProvider({ upstream, dataRoot }) {
           docTopKDefault: DOC_COUNT,
           contextMaxCharsTotal: 120000,
           contextDocsMaxChars: 100000,
-          upstreamPromptMaxBytes: 300000,
+          upstreamPromptMaxBytes: 100000,
           finalContextChunkCount: DOC_COUNT,
           reversePacking: false,
           contextCompactionEnabled: false,

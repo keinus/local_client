@@ -83,7 +83,33 @@ async function main() {
     assert(upstream.calls.length === 1, `expected one call, got ${upstream.calls.length}`);
     assert(upstream.calls[0].auth === 'Bearer upstream-smoke-token', 'token header mismatch');
 
-    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));
+    let oversizedFetchCalls = 0;
+    let rejectedOversizedBody = false;
+    try {
+      await chatCompletion({
+        runtime: {
+          baseUrl: upstream.baseUrl,
+          token: 'upstream-smoke-token',
+          model: 'smoke-model',
+          timeoutMs: 2000
+        },
+        body: {
+          model: 'smoke-model',
+          stream: false,
+          messages: [{ role: 'user', content: `oversized upstream body ${'x'.repeat(110000)}` }]
+        },
+        fetchImpl: async () => {
+          oversizedFetchCalls += 1;
+          throw new Error('oversized_fetch_should_not_be_called');
+        }
+      });
+    } catch (err) {
+      rejectedOversizedBody = err?.code === 'upstream_input_too_large' && err?.status === 413;
+    }
+    assert(rejectedOversizedBody, 'oversized llmClient body should be rejected locally');
+    assert(oversizedFetchCalls === 0, `oversized llmClient body should not reach fetch, got ${oversizedFetchCalls}`);
+
+    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, oversizedFetchCalls }));
   } finally {
     global.fetch = originalFetch;
     upstream.server.close();

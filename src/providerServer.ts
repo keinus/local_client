@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssembler');
-const { fitRagBodyToByteBudget } = require('./ragPromptBudget');
+const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./embeddingHost');
@@ -1459,13 +1459,14 @@ async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signa
   const url = urls[0];
   onAttempt?.(url);
   const fetchImpl = upstreamBody?.stream ? fetch : postJsonFetch;
+  const prepared = prepareUpstreamJsonBody(upstreamBody);
   const resp = await fetchImpl(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {})
     },
-    body: JSON.stringify(upstreamBody),
+    body: prepared.json,
     signal,
     timeoutMs: 2147483647,
     timeoutCode: 'upstream_timeout'
@@ -2712,10 +2713,30 @@ function startProviderServer(options) {
         jsonError(res, status, message, code, 'invalid_request_error');
         return;
       }
-      const upstreamBody = {
+      let upstreamBody = {
         ...buildUpstreamBody(body, false),
         messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
       };
+      const budgetedUpstreamBody = fitChatBodyToByteBudget({
+        body: upstreamBody,
+        ragConfig: live.ragConfig,
+        trace: ragTrace
+      });
+      upstreamBody = budgetedUpstreamBody.body;
+      ragTrace = budgetedUpstreamBody.trace && typeof budgetedUpstreamBody.trace === 'object'
+        ? budgetedUpstreamBody.trace
+        : ragTrace;
+      if (ragEnabled) {
+        const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
+        if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
+      }
+      if (budgetedUpstreamBody.error) {
+        const status = Number(budgetedUpstreamBody.error.status || 413);
+        const code = String(budgetedUpstreamBody.error.code || 'upstream_body_too_large');
+        const message = String(budgetedUpstreamBody.error.message || 'Request body exceeds upstream input hard cap');
+        jsonError(res, status, message, code, 'invalid_request_error');
+        return;
+      }
       const isStream = Boolean(body.stream);
       let streamLogChunks = 0;
       const logStreamEvent = (line) => {
@@ -3227,6 +3248,14 @@ function startProviderServer(options) {
         }
         if (!res.headersSent) {
           jsonError(res, 504, 'Upstream timeout', 'upstream_timeout', 'api_error');
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
+      if (err?.code === 'upstream_input_too_large' || String(err?.message || '').includes('upstream_input_too_large')) {
+        if (!res.headersSent) {
+          jsonError(res, 413, err?.message || 'Request body exceeds upstream input hard cap', 'upstream_input_too_large', 'invalid_request_error');
         } else if (!res.writableEnded) {
           res.end();
         }

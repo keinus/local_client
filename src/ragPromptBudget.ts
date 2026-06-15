@@ -22,6 +22,28 @@ function estimateJsonBytes(value) {
   return Buffer.byteLength(JSON.stringify(value == null ? null : value), 'utf8');
 }
 
+function upstreamInputTooLargeError(bytes, maxBytes) {
+  const err: any = new Error(`upstream_input_too_large: request body ${bytes} bytes exceeds upstream input hard cap ${maxBytes} bytes`);
+  err.code = 'upstream_input_too_large';
+  err.status = 413;
+  err.bytes = bytes;
+  err.maxBytes = maxBytes;
+  return err;
+}
+
+function prepareUpstreamJsonBody(value, options: any = {}) {
+  const maxBytes = clampInt(
+    options.maxBytes,
+    MAX_UPSTREAM_PROMPT_MAX_BYTES,
+    MIN_UPSTREAM_PROMPT_MAX_BYTES,
+    MAX_UPSTREAM_PROMPT_MAX_BYTES
+  );
+  const json = JSON.stringify(value == null ? null : value);
+  const bytes = Buffer.byteLength(json, 'utf8');
+  if (bytes > maxBytes) throw upstreamInputTooLargeError(bytes, maxBytes);
+  return { json, bytes, maxBytes };
+}
+
 function messageText(message: any = {}) {
   const content = message?.content;
   if (typeof content === 'string') return content;
@@ -327,6 +349,46 @@ function budgetTraceForCandidate({
   };
 }
 
+function fitChatBodyToByteBudget({
+  body,
+  ragConfig,
+  trace = {},
+  streamReplay = ''
+}: any) {
+  const cfg = normalizeRagSettings(ragConfig || {});
+  const budget = normalizeUpstreamPromptBudget(cfg);
+  const originalBytes = estimateJsonBytes(body);
+  if (originalBytes <= budget.targetBytes) {
+    const messages = Array.isArray(body?.messages) ? body.messages : [];
+    return {
+      body,
+      trace: historyTraceForBody({
+        baseTrace: trace,
+        originalBody: body,
+        body,
+        applied: false,
+        originalMessageCount: messages.length,
+        preservedMessageCount: messages.length,
+        summaryChars: 0,
+        finalBytes: originalBytes,
+        budget,
+        ratiosTried: [1],
+        streamReplay
+      }),
+      estimatedBytes: originalBytes,
+      budgetApplied: false
+    };
+  }
+  return fitHistoryToByteBudget({
+    body,
+    trace,
+    budget,
+    originalBytes,
+    ratiosTried: [1],
+    streamReplay
+  });
+}
+
 function finalWithoutContext({ baseBody, budget, originalBytes, trace, ratiosTried, streamReplay }) {
   const body = {
     ...(baseBody || {}),
@@ -524,6 +586,8 @@ function fitRagBodyToByteBudget({
 
 module.exports = {
   estimateJsonBytes,
+  fitChatBodyToByteBudget,
   normalizeUpstreamPromptBudget,
+  prepareUpstreamJsonBody,
   fitRagBodyToByteBudget
 };

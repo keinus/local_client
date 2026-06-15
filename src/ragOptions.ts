@@ -21,7 +21,7 @@ function defaultRagSettings() {
     enabledDefault: true,
     contextMaxCharsTotal: 64000,
     contextDocsMaxChars: 52000,
-    upstreamPromptMaxBytes: 100 * 1024,
+    upstreamPromptMaxBytes: 100000,
     docTopKDefault: 20,
     finalContextChunkCount: 20,
     reversePacking: true,
@@ -50,7 +50,7 @@ function defaultRagSettings() {
 
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
 const MIN_UPSTREAM_PROMPT_MAX_BYTES = 32768;
-const MAX_UPSTREAM_PROMPT_MAX_BYTES = 8 * 1024 * 1024;
+const MAX_UPSTREAM_PROMPT_MAX_BYTES = 100000;
 
 function normalizeRagSettings(raw: any = {}) {
   const defaults = defaultRagSettings();

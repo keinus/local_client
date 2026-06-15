@@ -6,6 +6,7 @@ const { formatPrompt } = require('./promptResources');
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { extractJsonFromText: extractJson } = require('./jsonParsing');
 const { postJsonFetch } = require('./localHttpJsonClient');
+const { prepareUpstreamJsonBody } = require('./ragPromptBudget');
 const { TextDecoder } = require('node:util');
 
 function completionContentText(payload) {
@@ -181,6 +182,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
   const body = options.body && typeof options.body === 'object' ? options.body : {};
   const url = urls[0];
   const fetchImpl = options.fetchImpl || (body.stream ? fetch : postJsonFetch);
+  const prepared = prepareUpstreamJsonBody(body);
   options.onAttempt?.(url);
   const resp = await fetchWithTimeoutAndSignal(
     url,
@@ -191,7 +193,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
         ...(runtime.token ? { Authorization: `Bearer ${runtime.token}` } : {}),
         ...(options.headers && typeof options.headers === 'object' ? options.headers : {})
       },
-      body: JSON.stringify(body)
+      body: prepared.json
     },
     runtime.timeoutMs,
     options.timeoutCode || 'llm_request_timeout',

@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
-const HARD_BUDGET_BYTES = 300000;
+const HARD_BUDGET_BYTES = 100000;
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -201,7 +201,7 @@ async function main() {
             context_docs_budget: 1000000,
             context_total_budget: 1000000,
             upstream_prompt_budget_bytes: HARD_BUDGET_BYTES,
-            upstream_prompt_budget_target_bytes: 255000,
+            upstream_prompt_budget_target_bytes: 85000,
             upstream_prompt_original_estimated_bytes: 640000,
             upstream_prompt_estimated_bytes: 1200,
             upstream_prompt_budget_applied: true,
@@ -237,6 +237,32 @@ async function main() {
     assert(
       Object.prototype.hasOwnProperty.call(ragTrace, 'history_compaction_applied'),
       `trace header should include history compaction field: ${JSON.stringify(ragTrace).slice(0, 800)}`
+    );
+
+    const upstreamCallsBeforeOversized = upstream.state.calls.length;
+    const oversizedResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: 'user', content: `Oversized provider chat body ${'x'.repeat(110000)}` }
+        ],
+        stream: false,
+        metadata: {
+          rag: { enabled: false },
+          thread_id: 'rag-large-stream-budget-oversized'
+        }
+      })
+    });
+    const oversizedText = await oversizedResp.text();
+    assert(oversizedResp.status === 413, `oversized provider body status ${oversizedResp.status}: ${oversizedText.slice(0, 300)}`);
+    assert(
+      upstream.state.calls.length === upstreamCallsBeforeOversized,
+      `oversized provider body should not reach upstream, calls=${upstream.state.calls.length}`
     );
 
     console.log(JSON.stringify({

@@ -1,5 +1,11 @@
 /* eslint-disable no-console */
-const { fitRagBodyToByteBudget, estimateJsonBytes, normalizeUpstreamPromptBudget } = require('../src/ragPromptBudget');
+const {
+  fitChatBodyToByteBudget,
+  fitRagBodyToByteBudget,
+  estimateJsonBytes,
+  normalizeUpstreamPromptBudget,
+  prepareUpstreamJsonBody
+} = require('../src/ragPromptBudget');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -36,7 +42,7 @@ function makeLongHistory(turns, charsPerMessage) {
 
 function main() {
   const normalized = normalizeUpstreamPromptBudget({});
-  assert(normalized.maxBytes === 100 * 1024, `default upstream prompt max mismatch: ${normalized.maxBytes}`);
+  assert(normalized.maxBytes === 100000, `default upstream prompt max mismatch: ${normalized.maxBytes}`);
   assert(normalized.targetBytes < normalized.maxBytes, 'target budget should leave headroom below max bytes');
 
   const baseBody = {
@@ -67,9 +73,9 @@ function main() {
   });
 
   const bytes = estimateJsonBytes(result.body);
-  assert(bytes <= 300000, `budgeted upstream body exceeds hard budget: ${bytes}`);
+  assert(bytes <= 100000, `budgeted upstream body exceeds hard budget: ${bytes}`);
   assert(bytes === result.trace.upstream_prompt_estimated_bytes, 'trace should report final estimated bytes');
-  assert(result.trace.upstream_prompt_budget_bytes === 300000, 'trace should report configured hard budget');
+  assert(result.trace.upstream_prompt_budget_bytes === 100000, 'trace should report configured hard budget');
   assert(result.trace.upstream_prompt_budget_applied === true, 'large RAG body should apply budget fitting');
   assert(result.trace.upstream_prompt_omitted_count > 0 || result.trace.upstream_prompt_compacted_count > 0, 'budget fitting should omit or compact lower-priority docs');
   assert(result.trace.included_count > 0, 'budget fitting should preserve at least one reference document');
@@ -96,7 +102,7 @@ function main() {
       contextDocsMaxChars: 52000
     },
     ragConfig: {
-      upstreamPromptMaxBytes: 100 * 1024,
+      upstreamPromptMaxBytes: 100000,
       finalContextChunkCount: 23,
       reversePacking: false
     },
@@ -107,7 +113,7 @@ function main() {
   });
   const historyBytes = estimateJsonBytes(historyResult.body);
   assert(!historyResult.error, `history compaction should avoid an error: ${JSON.stringify(historyResult.error || {})}`);
-  assert(historyBytes <= 100 * 1024, `history-compacted body exceeds 100KB: ${historyBytes}`);
+  assert(historyBytes <= 100000, `history-compacted body exceeds 100000 bytes: ${historyBytes}`);
   assert(historyResult.trace.history_compaction_applied === true, 'history compaction trace should be applied');
   assert(historyResult.trace.history_compaction_original_message_count > historyResult.trace.history_compaction_preserved_message_count, 'history compaction should reduce historical messages');
   assert(historyResult.trace.history_compaction_summary_chars > 0, 'history compaction should report summary chars');
@@ -131,7 +137,7 @@ function main() {
       contextDocsMaxChars: 52000
     },
     ragConfig: {
-      upstreamPromptMaxBytes: 100 * 1024,
+      upstreamPromptMaxBytes: 100000,
       finalContextChunkCount: 1
     },
     trace: {
@@ -142,11 +148,45 @@ function main() {
   assert(currentUserTooLarge.error?.status === 413, 'current user-only overflow should return local 413 error');
   assert(currentUserTooLarge.error?.code === 'upstream_body_too_large', 'current user-only overflow error code mismatch');
 
+  const chatHistoryResult = fitChatBodyToByteBudget({
+    body: {
+      model: 'chat-budget-model',
+      messages: makeLongHistory(8, 12000),
+      stream: false,
+      temperature: 0
+    },
+    ragConfig: {
+      upstreamPromptMaxBytes: 300000
+    },
+    trace: {}
+  });
+  const chatBytes = estimateJsonBytes(chatHistoryResult.body);
+  assert(!chatHistoryResult.error, `chat history compaction should avoid an error: ${JSON.stringify(chatHistoryResult.error || {})}`);
+  assert(chatBytes <= 100000, `chat history-compacted body exceeds hard cap: ${chatBytes}`);
+  assert(chatHistoryResult.trace.upstream_prompt_budget_bytes === 100000, 'chat trace should report hard-capped budget');
+  assert(chatHistoryResult.trace.history_compaction_applied === true, 'chat history compaction trace should be applied');
+  assert(
+    chatHistoryResult.body.messages.some((message) => String(message.content || '').includes('Current user question must remain intact.')),
+    'chat history compaction should preserve current user message'
+  );
+
+  let rejectedOversizedBody = false;
+  try {
+    prepareUpstreamJsonBody({
+      model: 'chat-budget-model',
+      messages: [{ role: 'user', content: `Oversized body ${'x'.repeat(110000)}` }]
+    });
+  } catch (err) {
+    rejectedOversizedBody = err?.code === 'upstream_input_too_large' && err?.status === 413;
+  }
+  assert(rejectedOversizedBody, 'prepareUpstreamJsonBody should reject bodies above the hard cap');
+
   console.log(JSON.stringify({
     ok: true,
     maxBytes: result.trace.upstream_prompt_budget_bytes,
     estimatedBytes: bytes,
     historyBytes,
+    chatBytes,
     included: result.trace.included_count,
     omitted: result.trace.upstream_prompt_omitted_count,
     compacted: result.trace.upstream_prompt_compacted_count,

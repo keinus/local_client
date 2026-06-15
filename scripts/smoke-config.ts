@@ -83,7 +83,7 @@ function expectInvalid(mutator, expectedText) {
 function main() {
   const defaults = defaultConfig();
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
-  assert(defaults.rag.upstreamPromptMaxBytes === 100 * 1024, 'RAG upstream prompt max bytes should default to 100KB');
+  assert(defaults.rag.upstreamPromptMaxBytes === 100000, 'RAG upstream prompt max bytes should default to 100000 bytes');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionMaxDocs'), 'context compaction max docs option should not exist');
@@ -185,6 +185,8 @@ function main() {
   assert(overMaxContext.contextDocsMaxChars === MAX_CONTEXT_BUDGET_CHARS, 'rag docs context should clamp above 1M');
   const promptBudget = normalizeRagSettings({ upstreamPromptMaxBytes: 1000 });
   assert(promptBudget.upstreamPromptMaxBytes === 32768, 'rag upstream prompt max bytes should clamp to minimum');
+  const promptBudgetOverMax = normalizeRagSettings({ upstreamPromptMaxBytes: 300000 });
+  assert(promptBudgetOverMax.upstreamPromptMaxBytes === 100000, 'rag upstream prompt max bytes should clamp to hard cap');
   const docsOverTotalContext = normalizeRagSettings({
     contextMaxCharsTotal: 128000,
     contextDocsMaxChars: 900000

@@ -50,7 +50,7 @@ function normalizeAgenticTransportResponse(input: any = {}) {
 
 function classifyAgenticTransportError(error) {
   const message = String(error?.message || error || '');
-  if (/(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(message)) {
+  if (/(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|request body[\s\S]{0,80}exceeds[\s\S]{0,80}(?:hard cap|bytes)|upstream_input_too_large|input hard cap|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(message)) {
     return {
       code: 'context_capacity',
       recoverable: true,
