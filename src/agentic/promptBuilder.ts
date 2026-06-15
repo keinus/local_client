@@ -44,6 +44,17 @@ function koreanLanguagePolicy() {
   ].join('\n');
 }
 
+function agenticOutputGuidance() {
+  return [
+    '## Agentic Progress Output',
+    '각 step에서는 사용자가 현재 무엇을 하는지 알 수 있도록 짧은 진행 설명을 남기세요: 목표, 지금 확인한 근거, 다음 도구 호출을 포함합니다.',
+    'todo를 만들거나 갱신할 때 각 항목은 동사 + 대상 + 검증 기준이 보이게 작성하세요. 예: "renderer/app.ts에서 agentic transcript summary 표시를 확인한다".',
+    'todo 상태를 바꿀 때는 완료 근거를 한 문장으로 남기고, 단순히 "진행 중"이나 "확인 중"처럼 정보가 적은 문구만 출력하지 마세요.',
+    '목록은 조밀하게 작성하세요. bullet 또는 checklist 항목 사이에 빈 줄을 추가하지 말고, 긴 설명은 항목 안에서 한 문장으로 압축하세요.',
+    '도구 결과를 받은 뒤에는 결과가 무엇을 의미하는지, 다음 행동이 무엇인지 간단히 연결해서 설명하세요.'
+  ].join('\n');
+}
+
 function formatProjectContext(snapshot) {
   const files = Array.isArray(snapshot?.files) ? snapshot.files : [];
   if (!files.length) return 'project context 파일을 찾지 못했습니다.';
@@ -221,6 +232,8 @@ function buildAgenticSystemPrompt(input: any = {}) {
     toolGuidance(toolNames),
     '',
     privateAgentLoopGuidance(toolNames),
+    '',
+    agenticOutputGuidance(),
     '',
     skillsSystemPrompt({ dataRoot, toolNames }),
     '',

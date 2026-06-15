@@ -103,6 +103,8 @@ function buildRenderExpression() {
         commandSegments: document.querySelectorAll('[data-agentic-segment-kind="command"]').length,
         resultSegments: document.querySelectorAll('[data-agentic-segment-kind="tool_result"]').length,
         recoverySegments: document.querySelectorAll('[data-agentic-segment-kind="recovery"]').length,
+        commandText: document.querySelector('[data-agentic-segment-kind="command"]')?.textContent || '',
+        resultText: document.querySelector('[data-agentic-segment-kind="tool_result"]')?.textContent || '',
         foldedCommandSegments: [...document.querySelectorAll('[data-agentic-segment-kind="command"] details.agentic-segment-details')].map((row) => row.open),
         foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open)
       };
@@ -224,6 +226,8 @@ async function main() {
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.resultSegments === 1, `expected tool result segment, got ${result.resultSegments}`);
+      assert(String(result.commandText || '').includes('prd.md'), 'command summary should include target path');
+      assert(String(result.resultText || '').includes('text'), 'tool result summary should include output summary');
       assert(result.recoverySegments === 1, `expected recovery segment, got ${result.recoverySegments}`);
       assert(result.foldedCommandSegments?.length === 1, `expected folded command details, got ${result.foldedCommandSegments?.length}`);
       assert(result.foldedResultSegments?.length === 1, `expected folded result details, got ${result.foldedResultSegments?.length}`);

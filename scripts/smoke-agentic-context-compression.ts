@@ -50,6 +50,21 @@ async function startUpstream() {
       .some((message) => String(message?.content || '').includes('compress me'));
     const isAutoCompressionProbe = (Array.isArray(body.messages) ? body.messages : [])
       .some((message) => String(message?.content || '').includes('auto compress me'));
+    const isHardCapPreflightProbe = (Array.isArray(body.messages) ? body.messages : [])
+      .some((message) => String(message?.content || '').includes('hard cap preflight me'));
+    if (isHardCapPreflightProbe) {
+      const bytes = Buffer.byteLength(JSON.stringify(body), 'utf8');
+      if (bytes > 100000) {
+        res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          error: {
+            code: 'upstream_input_too_large',
+            message: `request body ${bytes} bytes exceeds upstream input hard cap 100000 bytes`
+          }
+        }));
+        return;
+      }
+    }
     const probe = isAutoCompressionProbe ? 'auto' : isManualCompressionProbe ? 'manual' : '';
     if (probe && requestChars > (probe === 'auto' ? 30000 : 4000) && contextFailures[probe] < 1) {
       contextFailures[probe] += 1;
@@ -206,6 +221,40 @@ async function main() {
       .reduce((sum, message) => sum + String(message?.content || '').length, 0);
     assert(firstAutoRequestChars > 30000, `first request should try full context before compression, got ${firstAutoRequestChars}`);
     assert(retryAutoRequestChars < 30000, `compressed retry should fit 8k context chars, got ${retryAutoRequestChars}`);
+
+    const hardCapEvents = [];
+    const beforeHardCapCallCount = upstream.calls.length;
+    const hardCapRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'runtime-hard-cap-preflight-session',
+      threadId: 'runtime-hard-cap-preflight-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: `hard cap preflight me ${'h'.repeat(150000)}` }],
+      maxSteps: 1,
+      toolsets: ['conversation'],
+      onEvent: (event) => hardCapEvents.push(event)
+    });
+    await hardCapRuntime.runConversation();
+    assert(
+      hardCapEvents.some((event) => event.type === 'context_compression' && /byte_.*preflight/.test(String(event.output?.reason || ''))),
+      'runtime should preflight-compress before local input hard cap'
+    );
+    const hardCapCalls = upstream.calls.slice(beforeHardCapCallCount);
+    assert(hardCapCalls.length >= 1, 'hard cap preflight should still call upstream after compression');
+    const firstHardCapBytes = Buffer.byteLength(JSON.stringify(hardCapCalls[0]), 'utf8');
+    const firstHardCapChars = (Array.isArray(hardCapCalls[0]?.messages) ? hardCapCalls[0].messages : [])
+      .reduce((sum, message) => sum + String(message?.content || '').length, 0);
+    assert(firstHardCapBytes <= 100000, `preflight request should fit hard cap, got ${firstHardCapBytes}`);
+    assert(firstHardCapChars < 150000, `preflight should reduce oversized message chars, got ${firstHardCapChars}`);
   } finally {
     upstream.server.close();
     await once(upstream.server, 'close');

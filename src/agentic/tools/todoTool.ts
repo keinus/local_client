@@ -12,7 +12,7 @@ function createTodoTools(options: any = {}) {
     todo: {
       toolset: 'todo',
       mutates: true,
-      spec: toolSpec('todo', 'Manage the current agent-local todo list.', {
+      spec: toolSpec('todo', 'Manage the current agent-local todo list with concrete action items, status updates, and verification-oriented wording.', {
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['list', 'set', 'add', 'update', 'clear'] },

@@ -721,7 +721,7 @@ select:focus {
 
 .agentic-transcript {
   display: grid;
-  gap: 8px;
+  gap: 5px;
 }
 
 .agentic-transcript-segment {
@@ -754,7 +754,7 @@ select:focus {
 
 .agentic-segment-details {
   display: grid;
-  gap: 6px;
+  gap: 5px;
   min-width: 0;
 }
 
@@ -770,12 +770,28 @@ select:focus {
 
 .agentic-segment-summary-row {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   width: calc(100% - 18px);
   gap: 8px;
   min-width: 0;
   vertical-align: top;
+}
+
+.agentic-segment-summary-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agentic-segment-subtitle {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: normal;
 }
 
 .agentic-segment-command,
@@ -784,8 +800,8 @@ select:focus {
 .agentic-segment-error,
 .agentic-segment-recovery {
   display: grid;
-  gap: 6px;
-  padding: 8px;
+  gap: 5px;
+  padding: 7px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-muted);
@@ -804,6 +820,25 @@ select:focus {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.agentic-segment-todos {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agentic-segment-todos li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.35;
 }
 
 .agentic-live-placeholder {
@@ -2313,6 +2348,42 @@ select:focus {
   --chat-block-gap: 10px;
   --chat-block-padding: 12px;
   color: var(--text-soft);
+}
+
+#view-agentic .message-think-summary {
+  min-height: 36px;
+}
+
+#view-agentic .message-think-body {
+  padding: 0 10px 10px;
+}
+
+#view-agentic .message-think-toolbar {
+  padding-top: 7px;
+  margin-bottom: 6px;
+}
+
+#view-agentic .message-think-markdown {
+  --chat-prose-line-height: 1.48;
+  --chat-block-gap: 6px;
+  --chat-block-padding: 8px;
+}
+
+#view-agentic .markdown-viewer li + li {
+  margin-top: 2px;
+}
+
+#view-agentic .markdown-viewer li > p {
+  margin-bottom: 3px;
+}
+
+#view-agentic .markdown-viewer h1,
+#view-agentic .markdown-viewer h2,
+#view-agentic .markdown-viewer h3,
+#view-agentic .markdown-viewer h4,
+#view-agentic .markdown-viewer h5,
+#view-agentic .markdown-viewer h6 {
+  margin: 12px 0 6px;
 }
 
 .markdown-inline-code {

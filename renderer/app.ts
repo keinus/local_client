@@ -2673,6 +2673,41 @@ function agenticEventLabel(event) {
   if (error) return `Agentic 오류: ${error}`;
   const type = String(event?.type || '');
   const tool = String(event?.tool || '').trim();
+  const cleanLabels = {
+    tool_batch_start: '도구 batch 실행',
+    plan_start: '계획 작성 시작',
+    plan_ready: '계획 준비 완료',
+    approval_required: '승인 필요',
+    approval_approving: '승인 처리 중',
+    approval_rejecting: '거절 처리 중',
+    approval_approved: '승인 완료',
+    approval_rejected: '거절 완료',
+    approval_error: '승인 오류',
+    approval_continuation: '승인 후 재개 완료',
+    approval_continuation_error: '승인 후 재개 오류',
+    context_compression: 'context 압축',
+    private_runtime_done: 'agent 실행 완료',
+    recovery: '복구 재시도',
+    recovery_limit: '복구 반복 중단',
+    run_start: '실행 시작',
+    run_completed: '실행 완료',
+    run_failed: '실행 실패',
+    run_error: '실행 오류',
+    run_cancel: '실행 취소',
+    run_cancel_error: '실행 취소 오류',
+    run_waiting_approval: '승인 대기',
+    stream_error: 'stream 오류',
+    workspace_selected: 'workspace 선택',
+    workspace_error: 'workspace 오류',
+    conversation_new: '새 대화'
+  };
+  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
+  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
+  if (type === 'section_start') return `Section 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'section_finish') return `Section 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'step_start') return `Step ${Number(event?.step || 0)} 시작`;
+  if (type === 'step_finish') return `Step ${Number(event?.step || 0)} 완료`;
+  if (cleanLabels[type]) return cleanLabels[type];
   if (type === 'tool_start') return `${tool || 'tool'} 실행`;
   if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
   if (type === 'plan_start') return '보고서 계획 수립';
@@ -4767,6 +4802,116 @@ function agenticSegmentDataText(value) {
   }
 }
 
+function agenticInlineSummary(value, maxChars = 180) {
+  const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
+  const limit = Math.max(20, Number(maxChars || 180));
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(1, limit - 3)).trimEnd()}...`;
+}
+
+function agenticFirstPresent(obj, keys) {
+  const source = obj && typeof obj === 'object' ? obj : {};
+  for (const key of keys) {
+    const value = source[key];
+    if (value == null) continue;
+    const text = String(value).trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+function agenticTodoSummaryFromRows(rows) {
+  const todos = Array.isArray(rows) ? rows : [];
+  if (!todos.length) return '';
+  const counts = todos.reduce((acc, todo) => {
+    const status = String(todo?.status || 'pending').trim() || 'pending';
+    acc[status] = Number(acc[status] || 0) + 1;
+    return acc;
+  }, {});
+  const active = todos.find((todo) => String(todo?.status || '') === 'in_progress') || todos.find((todo) => String(todo?.status || '') === 'pending') || todos[0];
+  const parts = [
+    counts.in_progress ? `${counts.in_progress} in progress` : '',
+    counts.pending ? `${counts.pending} pending` : '',
+    counts.completed ? `${counts.completed} done` : ''
+  ].filter(Boolean);
+  const activeText = agenticInlineSummary(active?.content || '', 120);
+  return `${parts.join(', ') || `${todos.length} item${todos.length === 1 ? '' : 's'}`}${activeText ? ` - ${activeText}` : ''}`;
+}
+
+function agenticToolInputSummary(tool, input) {
+  const name = String(tool || '').trim();
+  const data = input && typeof input === 'object' ? input : {};
+  if (name === 'todo') {
+    const action = String(data.action || '').trim() || 'update';
+    const rows = Array.isArray(data.items) ? data.items : [];
+    const itemText = data.content || rows.map((item) => item?.content).filter(Boolean).join('; ');
+    return agenticInlineSummary(`todo ${action}${itemText ? `: ${itemText}` : ''}`, 180);
+  }
+  if (name === 'terminal' || name === 'process' || name === 'execute_code') {
+    const command = agenticFirstPresent(data, ['command', 'cmd', 'code', 'script']);
+    return command ? agenticInlineSummary(command, 180) : '';
+  }
+  if (name.includes('search')) {
+    const query = agenticFirstPresent(data, ['query', 'pattern', 'q']);
+    const path = agenticFirstPresent(data, ['path', 'root', 'cwd']);
+    return agenticInlineSummary([query ? `query: ${query}` : '', path ? `path: ${path}` : ''].filter(Boolean).join(' | '), 180);
+  }
+  const pathValue = agenticFirstPresent(data, ['path', 'file', 'targetPath', 'target_path', 'relativePath', 'relative_path']);
+  if (pathValue) return agenticInlineSummary(pathValue, 180);
+  const keys = Object.keys(data).filter((key) => data[key] != null).slice(0, 3);
+  return keys.length ? agenticInlineSummary(keys.map((key) => `${key}: ${agenticInlineSummary(data[key], 60)}`).join(' | '), 180) : '';
+}
+
+function agenticToolResultSummary(tool, output) {
+  const name = String(tool || '').trim();
+  const data = output && typeof output === 'object' ? output : {};
+  if (data.ok === false) return agenticInlineSummary(data.error || data.message || 'failed', 180);
+  if (name === 'todo') {
+    return agenticTodoSummaryFromRows(data.todos || (data.todo ? [data.todo] : []));
+  }
+  if (Array.isArray(data.results)) {
+    const truncated = data.truncated ? ' truncated' : '';
+    return `${formatNumber(data.results.length)} result${data.results.length === 1 ? '' : 's'}${truncated}`;
+  }
+  if (Array.isArray(data.files)) {
+    return `${formatNumber(data.files.length)} file${data.files.length === 1 ? '' : 's'}`;
+  }
+  if (typeof data.content === 'string') {
+    const pathValue = agenticFirstPresent(data, ['path', 'relativePath', 'relative_path']);
+    return agenticInlineSummary(`${pathValue ? `${pathValue} - ` : ''}${formatBytesCompact(data.content.length)} text`, 180);
+  }
+  const exitCode = data.exitCode ?? data.exit_code ?? data.code;
+  const stdout = agenticFirstPresent(data, ['stdout', 'output']);
+  const stderr = agenticFirstPresent(data, ['stderr', 'error']);
+  if (exitCode != null || stdout || stderr) {
+    return agenticInlineSummary([
+      exitCode != null ? `exit ${exitCode}` : '',
+      stdout ? `stdout: ${stdout}` : '',
+      stderr ? `stderr: ${stderr}` : ''
+    ].filter(Boolean).join(' | '), 180);
+  }
+  const message = agenticFirstPresent(data, ['message', 'summary', 'status', 'path']);
+  if (message) return agenticInlineSummary(message, 180);
+  return data.ok === true ? 'completed' : '';
+}
+
+function renderAgenticTodoRows(output) {
+  const data = output && typeof output === 'object' ? output : {};
+  const todos = Array.isArray(data.todos) ? data.todos : data.todo ? [data.todo] : [];
+  if (!todos.length) return '';
+  return `
+    <ul class="agentic-segment-todos">
+      ${todos.slice(0, 8).map((todo) => `
+        <li>
+          <span class="pill ${String(todo?.status || '') === 'completed' ? 'good' : String(todo?.status || '') === 'in_progress' ? 'warning' : ''}">${esc(todo?.status || 'pending')}</span>
+          <span>${esc(todo?.content || '')}</span>
+        </li>
+      `).join('')}
+      ${todos.length > 8 ? `<li><span class="pill">${esc(`+${todos.length - 8}`)}</span><span>more todo items</span></li>` : ''}
+    </ul>
+  `;
+}
+
 function recordAgenticMirroredText(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
@@ -4814,6 +4959,41 @@ function agenticEventLabel(event) {
   if (error) return `Agentic 오류: ${error}`;
   const type = String(event?.type || event?.event || 'event');
   const tool = String(event?.tool || '').trim();
+  const cleanLabels = {
+    tool_batch_start: '도구 batch 실행',
+    plan_start: '계획 작성 시작',
+    plan_ready: '계획 준비 완료',
+    approval_required: '승인 필요',
+    approval_approving: '승인 처리 중',
+    approval_rejecting: '거절 처리 중',
+    approval_approved: '승인 완료',
+    approval_rejected: '거절 완료',
+    approval_error: '승인 오류',
+    approval_continuation: '승인 후 재개 완료',
+    approval_continuation_error: '승인 후 재개 오류',
+    context_compression: 'context 압축',
+    private_runtime_done: 'agent 실행 완료',
+    recovery: '복구 재시도',
+    recovery_limit: '복구 반복 중단',
+    run_start: '실행 시작',
+    run_completed: '실행 완료',
+    run_failed: '실행 실패',
+    run_error: '실행 오류',
+    run_cancel: '실행 취소',
+    run_cancel_error: '실행 취소 오류',
+    run_waiting_approval: '승인 대기',
+    stream_error: 'stream 오류',
+    workspace_selected: 'workspace 선택',
+    workspace_error: 'workspace 오류',
+    conversation_new: '새 대화'
+  };
+  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
+  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
+  if (type === 'section_start') return `Section 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'section_finish') return `Section 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
+  if (type === 'step_start') return `Step ${Number(event?.step || 0)} 시작`;
+  if (type === 'step_finish') return `Step ${Number(event?.step || 0)} 완료`;
+  if (cleanLabels[type]) return cleanLabels[type];
   if (type === 'tool_start') return `${tool || 'tool'} 실행`;
   if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
   if (type === 'tool_batch_start') return '도구 batch 실행';
@@ -4997,6 +5177,34 @@ function agenticEventOutputText(event) {
   if (error) return `\n\n[Agentic 오류] ${error}\n\n`;
   const type = String(event.type || '').trim();
   const tool = String(event.tool || '').trim();
+  if (type === 'tool_start') return `[${tool || 'tool'}] 실행 중`;
+  if (type === 'tool_batch_start') {
+    const count = Number(event.output?.count || 0);
+    return `[tools] ${count > 0 ? `${count}개` : '여러'} 도구 실행 중`;
+  }
+  if (type === 'tool_result') {
+    if (agenticEventRequiresApproval(event)) return '';
+    return `[${tool || 'tool'}] ${event.output?.ok === false ? '실패' : '완료'}`;
+  }
+  if (type === 'recovery') {
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    const reason = String(output.reason || '').trim() || 'unknown';
+    const count = Number(output.count || 0);
+    const max = Number(output.max || 0);
+    const countLabel = count > 0 && max > 0 ? ` ${count}/${max}` : '';
+    return `[복구: ${reason}${countLabel}] 조정된 지시로 다시 시도합니다.`;
+  }
+  if (type === 'context_compression') {
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    const reason = String(output.reason || '').trim() || 'budget';
+    const summaryChars = Number(output.summaryChars || 0);
+    return `Context 압축 적용: ${reason}${summaryChars ? `, summary ${formatNumber(summaryChars)} chars` : ''}`;
+  }
+  if (type === 'step_start') return `[step ${Number(event.step || 0) || ''}] 다음 행동을 결정합니다.`;
+  if (type === 'step_finish') return `[step ${Number(event.step || 0) || ''}] 완료`;
+  if (type === 'plan_start') return '[계획] 작성 중';
+  if (type === 'plan_ready') return '[계획] 준비 완료';
+  if (type === 'private_runtime_done') return '[agent] 실행 완료';
   if (type === 'tool_start') return `\n\n[${tool || 'tool'}] 실행 중...\n\n`;
   if (type === 'tool_batch_start') {
     const count = Number(event.output?.count || 0);
@@ -5147,12 +5355,16 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   }
   if (kind === 'command') {
     const inputText = agenticSegmentDataText(segment.input);
+    const summary = agenticToolInputSummary(segment.tool, segment.input);
     return `
       <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
         <details class="agentic-segment-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
-              <span class="agentic-segment-title">${esc(title)}</span>
+              <span class="agentic-segment-summary-copy">
+                <span class="agentic-segment-title">${esc(title)}</span>
+                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+              </span>
               <span class="pill">${esc(segment.tool || 'tool')}</span>
             </span>
           </summary>
@@ -5163,15 +5375,21 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   }
   if (kind === 'tool_result') {
     const outputText = agenticSegmentDataText(segment.output);
+    const summary = agenticToolResultSummary(segment.tool, segment.output);
+    const todoRows = renderAgenticTodoRows(segment.output);
     return `
       <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
         <details class="agentic-segment-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
-              <span class="agentic-segment-title">${esc(title)}</span>
+              <span class="agentic-segment-summary-copy">
+                <span class="agentic-segment-title">${esc(title)}</span>
+                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+              </span>
               <span class="pill ${segment.status === 'failed' ? 'danger' : 'good'}">${esc(segment.status || 'completed')}</span>
             </span>
           </summary>
+          ${todoRows}
           ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
         </details>
       </article>

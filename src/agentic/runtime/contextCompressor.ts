@@ -41,8 +41,9 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
   appendAgenticMessage(dataRoot, childSessionId, {
     role: 'system',
     content: [
-      '상위 세션의 context compression 요약입니다.',
-      '사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요. 도구 이름, 파일 경로, 코드, 명령, JSON 키는 원문을 유지하세요.',
+      'Parent agentic session was compacted into this continuation summary.',
+      'Write user-facing questions, progress explanations, and final answers in Korean unless the user explicitly asks for another language. Preserve tool names, file paths, commands, code, JSON, and quoted source text exactly.',
+      'Use tools to re-read omitted details when needed. Treat the summary as compressed context, not as a replacement for verification.',
       '',
       compacted.summary,
       '',
