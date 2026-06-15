@@ -2039,6 +2039,29 @@ select:focus {
   object-fit: cover;
 }
 
+.message-attachment.text-attachment {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr);
+  width: min(100%, 300px);
+}
+
+.message-attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 58px;
+  background: rgba(95, 99, 104, 0.1);
+  color: var(--text-main);
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0;
+}
+
+.message.user .message-attachment-icon {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
 .message-attachment figcaption {
   display: flex;
   align-items: center;
@@ -5556,10 +5579,25 @@ pre {
   color: #fff9f2;
 }
 
-.chat-attachment-chip img {
+.chat-attachment-chip img,
+.chat-attachment-icon {
   width: 54px;
   height: 58px;
+}
+
+.chat-attachment-chip img {
   object-fit: cover;
+}
+
+.chat-attachment-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0;
 }
 
 .chat-attachment-chip figcaption {
@@ -5571,7 +5609,7 @@ pre {
   line-height: 1.35;
 }
 
-.chat-attachment-name
+.chat-attachment-name,
 .chat-attachment-size {
   min-width: 0;
   overflow: hidden;

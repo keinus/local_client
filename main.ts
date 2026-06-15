@@ -1,5 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const zlib = require('node:zlib');
 const { app, BrowserWindow, shell, dialog, Menu } = require('electron');
 const { resolveDataRoot, assertInstallDirWritable, ensureDataLayout } = require('./src/paths');
 const { loadRuntimeConfig } = require('./src/config');
@@ -12,6 +13,7 @@ const { createRuntimeState } = require('./src/runtimeState');
 const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
 const { initWiki } = require('./src/wikiStore');
 const { closeWikiVectorDbs } = require('./src/wikiVectorStore');
+const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHost');
 
 let providerServer;
 let closingApp = false;
@@ -184,6 +186,254 @@ function writeBootstrapError(dataRoot, err) {
   process.stderr.write(message);
 }
 
+function appendRendererDiagnostic(dataRoot, line) {
+  const message = `[${new Date().toISOString()}] ${line}\n`;
+  try {
+    const logDir = path.join(dataRoot, 'logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(path.join(logDir, 'renderer-diagnostics.log'), message, 'utf8');
+  } catch {
+    // Renderer diagnostics must never interrupt startup.
+  }
+  process.stderr.write(message);
+}
+
+function compactError(err) {
+  if (!err) return '';
+  const message = err && err.stack ? err.stack : String(err && err.message ? err.message : err);
+  return String(message || '').replace(/\s+/g, ' ').slice(0, 1200);
+}
+
+function fileProbe(filePath) {
+  try {
+    const stat = fs.statSync(filePath);
+    return `${filePath} exists=true size=${stat.size}`;
+  } catch (err) {
+    return `${filePath} exists=false error=${compactError(err)}`;
+  }
+}
+
+let rendererPayloadCache: any = null;
+
+function decodeRendererPayloadAsset(asset) {
+  if (!asset || asset.encoding !== 'gzip-base64' || !asset.data) {
+    throw new Error(`invalid_renderer_payload_asset:${asset?.name || 'unknown'}`);
+  }
+  const text = zlib.gunzipSync(Buffer.from(String(asset.data || ''), 'base64')).toString('utf8');
+  const expectedSha = String(asset.sha256 || '').trim();
+  if (expectedSha) {
+    const actualSha = require('node:crypto').createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex');
+    if (actualSha !== expectedSha) {
+      throw new Error(`renderer_payload_hash_mismatch:${asset.name || 'unknown'}`);
+    }
+  }
+  return text;
+}
+
+function loadRendererPayload() {
+  if (rendererPayloadCache) return rendererPayloadCache;
+  const payloadPath = path.join(__dirname, 'renderer', 'renderer.payload');
+  const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+  const assets = payload && payload.assets && typeof payload.assets === 'object' ? payload.assets : {};
+  rendererPayloadCache = {
+    payloadPath,
+    styles: decodeRendererPayloadAsset(assets.styles),
+    scripts: [
+      {
+        name: 'chat-markdown-viewer',
+        code: decodeRendererPayloadAsset(assets.chatMarkdownViewer)
+      },
+      {
+        name: 'app',
+        code: decodeRendererPayloadAsset(assets.app)
+      }
+    ]
+  };
+  return rendererPayloadCache;
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function injectRendererPayload(win, log, isCurrent = () => true) {
+  const currentUrl = String(win.webContents.getURL() || '');
+  if (!currentUrl.includes('/renderer/index.html') && !currentUrl.includes('\\renderer\\index.html')) {
+    log(`payload_skip url=${currentUrl}`);
+    return false;
+  }
+  if (!isCurrent()) {
+    log('payload_skip stale_before_load');
+    return false;
+  }
+  const payload = loadRendererPayload();
+  log(`payload_loaded path=${payload.payloadPath} styles=${payload.styles.length} scripts=${payload.scripts.map((script) => `${script.name}:${script.code.length}`).join(',')}`);
+  await win.webContents.insertCSS(payload.styles, { cssOrigin: 'author' });
+  log('payload_css_inserted');
+  await delay(80);
+  if (!isCurrent()) {
+    log('payload_aborted stale_after_css');
+    return false;
+  }
+  for (const script of payload.scripts) {
+    if (!isCurrent()) {
+      log(`payload_aborted stale_before_script name=${script.name}`);
+      return false;
+    }
+    await win.webContents.executeJavaScript(`${script.code}\n//# sourceURL=localrag://${script.name}`, true);
+    log(`payload_script_executed name=${script.name}`);
+    if (!isCurrent()) {
+      log(`payload_aborted stale_after_script name=${script.name}`);
+      return false;
+    }
+  }
+  return true;
+}
+
+function diagnosticHtml(title, detail, dataRoot) {
+  const esc = (value) => String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  return [
+    '<!doctype html>',
+    '<html lang="ko">',
+    '<head>',
+    '<meta charset="UTF-8" />',
+    '<title>Local RAG Diagnostics</title>',
+    '<style>',
+    'body{font-family:Segoe UI,Malgun Gothic,sans-serif;margin:0;background:#111827;color:#f9fafb;}',
+    'main{max-width:920px;margin:48px auto;padding:28px;border:1px solid #374151;background:#1f2937;}',
+    'h1{font-size:24px;margin:0 0 16px;}',
+    'p,pre{font-size:14px;line-height:1.6;}',
+    'pre{white-space:pre-wrap;background:#0f172a;border:1px solid #334155;padding:16px;overflow:auto;}',
+    '</style>',
+    '</head>',
+    '<body>',
+    '<main>',
+    `<h1>${esc(title)}</h1>`,
+    '<p>앱 화면 리소스 로드 또는 초기화에 실패했습니다. 아래 로그 파일을 확인하세요.</p>',
+    `<pre>${esc(detail)}\n\nLog: ${path.join(dataRoot, 'logs', 'renderer-diagnostics.log')}</pre>`,
+    '</main>',
+    '</body>',
+    '</html>'
+  ].join('');
+}
+
+function installRendererDiagnostics(win, dataRoot, logger) {
+  const rendererDir = path.join(__dirname, 'renderer');
+  const rendererFiles = [
+    path.join(rendererDir, 'index.html'),
+    path.join(rendererDir, 'renderer.payload'),
+    path.join(__dirname, 'preload.js')
+  ];
+  const log = (line) => {
+    const text = `renderer_diag ${line}`;
+    if (logger && typeof logger.info === 'function') logger.info(text);
+    appendRendererDiagnostic(dataRoot, text);
+  };
+
+  log(`startup __dirname=${__dirname} execPath=${process.execPath} resourcesPath=${(process as any).resourcesPath || ''}`);
+  for (const filePath of rendererFiles) log(`file_probe ${fileProbe(filePath)}`);
+
+  let domReady = false;
+  let finishedLoad = false;
+  let diagnosticShown = false;
+  let loadSeq = 0;
+
+  const showDiagnostic = (title, detail) => {
+    if (diagnosticShown || win.isDestroyed()) return;
+    diagnosticShown = true;
+    log(`show_diagnostic title=${title} detail=${String(detail || '').slice(0, 500)}`);
+    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(diagnosticHtml(title, detail, dataRoot))}`);
+  };
+
+  const inspectRenderer = async (label) => {
+    if (win.isDestroyed()) return null;
+    try {
+      const state = await win.webContents.executeJavaScript(
+        `(() => ({
+          href: location.href,
+          readyState: document.readyState,
+          title: document.title,
+          bodyTextLength: document.body ? document.body.innerText.length : -1,
+          menuButtons: document.querySelectorAll('#menu button').length,
+          workspaceExists: Boolean(document.querySelector('#view-workspace')),
+          workspaceTextLength: document.querySelector('#view-workspace')?.innerText?.length || 0,
+          preloadAvailable: Boolean(window.appApi),
+          appApiMethodCount: window.appApi ? Object.keys(window.appApi).length : 0,
+          scripts: Array.from(document.scripts).map((script) => script.src || '[inline]'),
+          styles: Array.from(document.styleSheets).map((sheet) => sheet.href || '[inline]').slice(0, 10)
+        }))()`,
+        true
+      );
+      log(`inspect label=${label} state=${JSON.stringify(state).slice(0, 2000)}`);
+      return state;
+    } catch (err) {
+      log(`inspect_failed label=${label} error=${compactError(err)}`);
+      return null;
+    }
+  };
+
+  win.webContents.on('did-start-loading', () => {
+    loadSeq += 1;
+    log('did_start_loading');
+  });
+  win.webContents.on('dom-ready', () => {
+    domReady = true;
+    log('dom_ready');
+    void inspectRenderer('dom-ready');
+  });
+  win.webContents.on('did-finish-load', () => {
+    finishedLoad = true;
+    const expectedLoadSeq = loadSeq;
+    log('did_finish_load');
+    void (async () => {
+      try {
+        const injected = await injectRendererPayload(win, log, () => loadSeq === expectedLoadSeq);
+        log(`payload_inject_done injected=${injected}`);
+      } catch (err) {
+        log(`payload_inject_failed error=${compactError(err)}`);
+        showDiagnostic('Local RAG renderer payload 실패', compactError(err));
+        return;
+      }
+      await inspectRenderer('did-finish-load');
+    })();
+  });
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    log(`did_fail_load code=${errorCode} desc=${errorDescription} url=${validatedURL} mainFrame=${isMainFrame}`);
+    if (isMainFrame) {
+      showDiagnostic('Local RAG 화면 로드 실패', `did-fail-load ${errorCode}: ${errorDescription}\n${validatedURL}`);
+    }
+  });
+  win.webContents.on('preload-error', (_event, preloadPath, error) => {
+    log(`preload_error path=${preloadPath} error=${compactError(error)}`);
+    showDiagnostic('Local RAG preload 실패', `preload-error\n${preloadPath}\n${compactError(error)}`);
+  });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    log(`render_process_gone details=${JSON.stringify(details || {})}`);
+    showDiagnostic('Local RAG 렌더러 프로세스 종료', JSON.stringify(details || {}, null, 2));
+  });
+  win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
+    log(`console level=${level} source=${sourceId || ''}:${line || 0} message=${String(message || '').slice(0, 1000)}`);
+  });
+
+  setTimeout(() => {
+    void (async () => {
+      const state = await inspectRenderer('startup-timeout-15s');
+      if (diagnosticShown) return;
+      if (!domReady || !finishedLoad) {
+        showDiagnostic('Local RAG 화면 로드 지연', `domReady=${domReady} didFinishLoad=${finishedLoad}`);
+        return;
+      }
+      if (!state || !state.preloadAvailable || state.menuButtons < 4 || state.workspaceTextLength < 50) {
+        showDiagnostic('Local RAG 화면 초기화 실패', JSON.stringify(state || {}, null, 2));
+      }
+    })();
+  }, 15000);
+}
+
 function showBootstrapError(dataRoot, err) {
   const rawMessage = String(err && err.message ? err.message : err || 'unknown_error');
   let detail = `앱 초기화에 실패했습니다.\n\n오류: ${rawMessage}`;
@@ -206,7 +456,7 @@ function showBootstrapError(dataRoot, err) {
   dialog.showErrorBox('LocalRag 시작 실패', detail);
 }
 
-function createWindow() {
+function createWindow(dataRoot, logger) {
   const win = new BrowserWindow({
     width: 1680,
     height: 1050,
@@ -237,10 +487,12 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  win.webContents.on('will-navigate', (event) => {
+  win.webContents.on('will-navigate', (event, url) => {
+    if (String(url || '').startsWith('data:text/html')) return;
     event.preventDefault();
   });
 
+  installRendererDiagnostics(win, dataRoot, logger);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
@@ -254,6 +506,7 @@ app.whenReady().then(() => {
     const providerKey = loadOrCreateProviderKey(dataRoot);
     const logger = createLogger(dataRoot, config.logging);
     initializeAppDb(dataRoot, config);
+    installEmbeddingHost();
     initWiki(dataRoot, config);
     const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
@@ -277,10 +530,10 @@ app.whenReady().then(() => {
     });
 
     installApplicationMenu();
-    createWindow();
+    createWindow(dataRoot, logger);
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      if (BrowserWindow.getAllWindows().length === 0) createWindow(dataRoot, logger);
     });
   } catch (err) {
     writeBootstrapError(dataRoot, err);
@@ -301,6 +554,7 @@ app.on('before-quit', (event) => {
     providerServer.close();
   }
   Promise.resolve()
+    .then(() => closeEmbeddingHost())
     .then(() => closeWikiVectorDbs())
     .finally(() => {
       closeAllAppDbs();

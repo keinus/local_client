@@ -274,7 +274,7 @@ Admin은 runtime 연결과 검색 기본 정책을 관리하는 compact console�
 - 검색 조립 고급값: reverse packing 설정
 - semantic vector provider/model/dimensions/base URL/token env/timeout, score cutoff, support status
 - vector drain, repair resync, explicit full rebuild
-- local rerank model, candidate limit, batch size, max token, timeout, weight, remote download, dtype 설정
+- local rerank model, candidate limit, batch size, max token, timeout, weight, bundled q8 dtype 설정
 - history review
 - API timeout 설정
 - logging level/rotation 설정
@@ -857,7 +857,7 @@ Local rerank는 항상 적용된다.
 - timeout: `20000 ms`
 - score weight: `0.8`
 - dtype: `q8`
-- remote model download 허용: `true`
+- remote model download 허용: `false`
 
 처리:
 

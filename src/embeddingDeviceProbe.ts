@@ -22,7 +22,7 @@ function shouldProbeWebGpuEmbedding(config) {
 }
 
 async function probeEmbeddingRuntimeDevice(config) {
-  await embedTexts([WEBGPU_DEVICE_PROBE_TEXT], config, { inputType: 'query' });
+  await embedTexts([WEBGPU_DEVICE_PROBE_TEXT], config, { inputType: 'query', priority: 'probe' });
   const support = getWikiVectorSupportStatus(config);
   return {
     runtimeDevice: String(support.embeddingRuntimeDevice || '').trim().toLowerCase(),

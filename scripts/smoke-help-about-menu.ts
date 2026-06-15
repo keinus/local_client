@@ -25,7 +25,7 @@ function main() {
   assert(mainText.includes('process.arch'), 'About dialog should include architecture');
   assert(mainText.includes('resolveDataRoot()'), 'About dialog should include the runtime data path');
   assert(mainText.includes('Menu.setApplicationMenu'), 'main process should install the application menu');
-  assert(/installApplicationMenu\(\);\s*[\s\S]*createWindow\(\);/.test(mainText), 'application menu should be installed before creating the main window');
+  assert(/installApplicationMenu\(\);\s*[\s\S]*createWindow\([^)]*\);/.test(mainText), 'application menu should be installed before creating the main window');
 
   console.log(JSON.stringify({ ok: true }));
 }

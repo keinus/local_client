@@ -61,7 +61,7 @@ function baseConfig() {
       rerankMaxLength: 512,
       rerankTimeoutMs: 20000,
       rerankScoreWeight: 0.8,
-      rerankAllowRemoteModels: true,
+      rerankAllowRemoteModels: false,
       rerankDtype: 'q8'
     },
     logging: { level: 'INFO', rotateMaxBytes: 1024, rotateMaxFiles: 5 }

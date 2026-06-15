@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.33",
+  "version": "0.5.34",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -9,7 +9,7 @@
     "build:node": "tsc -p tsconfig.json",
     "build:licenses": "node build/scripts/generate-open-source-licenses.js",
     "build:renderer": "node build/scripts/build-renderer.js",
-    "build:chat-viewer": "npm run build:node && node build/scripts/build-chat-markdown.js",
+    "build:chat-viewer": "npm run build:node && node build/scripts/build-renderer.js",
     "prestart": "npm run build",
     "start": "electron .",
     "postinstall": "npm run build:node && npm run rebuild:native",
@@ -40,6 +40,7 @@
     "smoke:prompt-resources": "npm run build && node build/scripts/smoke-prompt-resources.js",
     "smoke:admin-ui": "npm run build && node build/scripts/smoke-admin-ui.js --port 9222",
     "smoke:admin-diagnostics-ui": "npm run build && node build/scripts/smoke-admin-diagnostics-ui.js",
+    "smoke:renderer-bootstrap-resilience": "npm run build && node build/scripts/smoke-renderer-bootstrap-resilience.js",
     "smoke:knowledge-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
     "smoke:workspace-ui": "npm run build && node build/scripts/smoke-workspace-ui.js --port 9222",
     "smoke:context": "npm run build && node build/scripts/smoke-context.js",
@@ -113,14 +114,18 @@
     "smoke:wiki-management": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-management.js",
     "smoke:wiki-query": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-query.js",
     "smoke:wiki-reranker-real": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-reranker-real.js",
+    "smoke:reranker-bundled-model": "npm run build && node build/scripts/smoke-reranker-bundled-model.js",
     "smoke:wiki-rag-worker": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-rag-worker.js",
     "smoke:rag-memory-no-preflush": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-memory-no-preflush.js",
     "smoke:wiki-vector-sync": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-sync.js",
     "smoke:wiki-vector-sync-worker": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-sync-worker.js",
+    "smoke:embedding-host-rpc": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-embedding-host-rpc.js",
+    "smoke:wiki-vector-drain-batch": "npm run build && node build/scripts/smoke-wiki-vector-drain-batch.js",
     "smoke:wiki-vector-manual-drain": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-manual-drain.js",
     "smoke:wiki-vector-repair-resync": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-repair-resync.js",
     "smoke:wiki-vector-embeddinggemma": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-embeddinggemma.js",
     "smoke:wiki-vector-embeddinggemma-real": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-embeddinggemma-real.js",
+    "smoke:onnxruntime-webgpu-support": "npm run build && node build/scripts/smoke-onnxruntime-webgpu-support.js",
     "smoke:embedding-device-probe": "npm run build && node build/scripts/smoke-embedding-device-probe.js",
     "smoke:wiki-vector-rebuild-batch": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-rebuild-batch.js",
     "smoke:wiki-vector-lancedb-missing": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-vector-lancedb-missing.js",
@@ -144,7 +149,7 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@huggingface/transformers": "^3.8.1",
+    "@huggingface/transformers": "^4.2.0",
     "@lancedb/lancedb": "^0.26.2",
     "apache-arrow": "^18.1.0",
     "better-sqlite3": "^11.8.1",
@@ -173,7 +178,7 @@
     "asarUnpack": [
       "node_modules/**/*.node",
       "node_modules/better-sqlite3/**",
-      "node_modules/onnxruntime-node/bin/**",
+      "node_modules/**/onnxruntime-node/bin/**",
       "node_modules/@lancedb/**"
     ],
     "extraResources": [

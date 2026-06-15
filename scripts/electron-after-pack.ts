@@ -30,42 +30,79 @@ function pickLanceNativePackage(platform, arch) {
   return null;
 }
 
+function findOnnxRuntimePackageDirs(rootDir) {
+  const out = [];
+  if (!fs.existsSync(rootDir)) return out;
+  const visit = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.name === 'onnxruntime-node' && fs.existsSync(path.join(fullPath, 'bin'))) {
+        out.push(fullPath);
+        continue;
+      }
+      if (entry.name.startsWith('@') || entry.name === 'node_modules') {
+        visit(fullPath);
+      } else if (fs.existsSync(path.join(fullPath, 'node_modules'))) {
+        visit(path.join(fullPath, 'node_modules'));
+      }
+    }
+  };
+  visit(rootDir);
+  return out;
+}
+
+function pruneOnnxRuntimePackage(packageDir, platform, arch) {
+  const binDir = path.join(packageDir, 'bin');
+  const napiEntries = fs.readdirSync(binDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name.startsWith('napi-'));
+  if (!napiEntries.length) {
+    throw new Error(`[onnxruntime] napi directory missing in artifact: ${packageDir}`);
+  }
+
+  for (const napiEntry of napiEntries) {
+    const napiDir = path.join(binDir, napiEntry.name);
+    for (const platformEntry of fs.readdirSync(napiDir, { withFileTypes: true })) {
+      if (!platformEntry.isDirectory()) continue;
+      const platformDir = path.join(napiDir, platformEntry.name);
+      if (platformEntry.name !== platform) {
+        fs.rmSync(platformDir, { recursive: true, force: true });
+        continue;
+      }
+
+      for (const archEntry of fs.readdirSync(platformDir, { withFileTypes: true })) {
+        if (!archEntry.isDirectory()) continue;
+        if (archEntry.name === arch) continue;
+        fs.rmSync(path.join(platformDir, archEntry.name), { recursive: true, force: true });
+      }
+    }
+
+    const keepDir = path.join(napiDir, platform, arch);
+    if (!fs.existsSync(keepDir)) {
+      throw new Error(`[onnxruntime] required native directory missing in artifact: ${platform}/${arch}`);
+    }
+    const names = new Set<string>(fs.readdirSync(keepDir));
+    if (![...names].some((name) => name.endsWith('.node'))) {
+      throw new Error(`[onnxruntime] native binding missing in artifact: ${platform}/${arch}`);
+    }
+    if (platform === 'win32') {
+      for (const required of ['onnxruntime.dll', 'dxcompiler.dll', 'dxil.dll']) {
+        if (!names.has(required)) {
+          throw new Error(`[onnxruntime] ${required} missing in artifact: ${platform}/${arch}`);
+        }
+      }
+    }
+  }
+}
+
 function pruneOnnxRuntimeBinaries(appOutDir, platform, arch) {
-  const napiDir = path.join(
-    appOutDir,
-    'resources',
-    'app.asar.unpacked',
-    'node_modules',
-    'onnxruntime-node',
-    'bin',
-    'napi-v3'
-  );
-  if (!fs.existsSync(napiDir)) return;
-
-  for (const platformEntry of fs.readdirSync(napiDir, { withFileTypes: true })) {
-    if (!platformEntry.isDirectory()) continue;
-    const platformDir = path.join(napiDir, platformEntry.name);
-    if (platformEntry.name !== platform) {
-      fs.rmSync(platformDir, { recursive: true, force: true });
-      continue;
-    }
-
-    for (const archEntry of fs.readdirSync(platformDir, { withFileTypes: true })) {
-      if (!archEntry.isDirectory()) continue;
-      if (archEntry.name === arch) continue;
-      fs.rmSync(path.join(platformDir, archEntry.name), { recursive: true, force: true });
-    }
+  const unpackedNodeModules = path.join(appOutDir, 'resources', 'app.asar.unpacked', 'node_modules');
+  const packageDirs = findOnnxRuntimePackageDirs(unpackedNodeModules);
+  if (!packageDirs.length) return;
+  for (const packageDir of packageDirs) {
+    pruneOnnxRuntimePackage(packageDir, platform, arch);
   }
-
-  const keepDir = path.join(napiDir, platform, arch);
-  if (!fs.existsSync(keepDir)) {
-    throw new Error(`[onnxruntime] required native directory missing in artifact: ${platform}/${arch}`);
-  }
-  const hasNodeBinary = fs.readdirSync(keepDir).some((name) => name.endsWith('.node'));
-  if (!hasNodeBinary) {
-    throw new Error(`[onnxruntime] native binding missing in artifact: ${platform}/${arch}`);
-  }
-  console.log(`[onnxruntime] afterPack kept ${platform}/${arch}`);
+  console.log(`[onnxruntime] afterPack kept ${packageDirs.length} package(s) for ${platform}/${arch}`);
 }
 
 function verifyEmbeddingGemmaModel(appOutDir) {
@@ -89,6 +126,32 @@ function verifyEmbeddingGemmaModel(appOutDir) {
     throw new Error(`[embeddinggemma] required embedding model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
   }
   console.log('[embeddinggemma] afterPack verified bundled embedding model');
+}
+
+function verifyBgeRerankerModel(appOutDir) {
+  const modelDir = path.join(
+    appOutDir,
+    'resources',
+    'models',
+    'transformers',
+    'woxpas-ai',
+    'bge-reranker-v2-m3-onnx'
+  );
+  const required = [
+    path.join(modelDir, 'README.md'),
+    path.join(modelDir, 'config.json'),
+    path.join(modelDir, 'tokenizer.json'),
+    path.join(modelDir, 'tokenizer_config.json'),
+    path.join(modelDir, 'special_tokens_map.json'),
+    path.join(modelDir, 'sentencepiece.bpe.model'),
+    path.join(modelDir, 'verification_int8.json'),
+    path.join(modelDir, 'onnx', 'model_quantized.onnx')
+  ];
+  const missing = required.filter((filePath) => !fs.existsSync(filePath));
+  if (missing.length) {
+    throw new Error(`[bge-reranker] required reranker model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
+  }
+  console.log('[bge-reranker] afterPack verified bundled reranker model');
 }
 
 function verifyAsarRuntimeFile(appOutDir, packagePath) {
@@ -120,6 +183,7 @@ module.exports = async function afterPack(context) {
   const arch = normalizeArch(context.arch);
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
   verifyEmbeddingGemmaModel(context.appOutDir);
+  verifyBgeRerankerModel(context.appOutDir);
   verifyLanceDbRuntimeDeps(context.appOutDir);
 
   const keepPkg = pickLanceNativePackage(platform, arch);

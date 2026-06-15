@@ -326,7 +326,7 @@ Wiki 검색은 여러 신호를 합쳐 문서를 정렬합니다.
 
 Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, bundled `onnx-community/embeddinggemma-300m-ONNX` (512 dims, `auto` device, q8 ONNX)로 embedding을 생성합니다. `auto` device는 WebGPU를 먼저 시도하고 실패하면 CPU로 유지합니다. 모델 파일이 없으면 Admin에서 missing model로 표시되고 BM25/trigram fallback은 계속 동작합니다. Admin의 `Repair resync`는 누락/변경 문서만 다시 처리하고, `Full rebuild`는 사용자가 명시적으로 눌렀을 때만 전체 vector table을 재생성합니다.
 
-Local rerank는 항상 적용됩니다. 기본 모델은 `woxpas-ai/bge-reranker-v2-m3-onnx`이며, `@huggingface/transformers`로 CPU에서 실행됩니다. 처음 실행할 때 모델 다운로드가 필요할 수 있습니다.
+Local rerank는 항상 적용됩니다. 기본 모델은 `woxpas-ai/bge-reranker-v2-m3-onnx`이며, `@huggingface/transformers`로 CPU에서 실행됩니다. q8 ONNX reranker 파일은 패키지의 `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/` 아래에 포함되며, 런타임 원격 모델 다운로드는 기본적으로 비활성화됩니다.
 
 ## Agentic 도구
 

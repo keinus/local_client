@@ -11,7 +11,7 @@ const DEFAULT_RERANK_CONFIG = Object.freeze({
   rerankMaxLength: 512,
   rerankTimeoutMs: 20000,
   rerankScoreWeight: 0.8,
-  rerankAllowRemoteModels: true,
+  rerankAllowRemoteModels: false,
   rerankDtype: 'q8'
 });
 
@@ -47,8 +47,8 @@ function normalizeWikiRerankConfig(config: any = {}) {
     maxLength,
     timeoutMs,
     scoreWeight,
-    allowRemoteModels: cfg.rerankAllowRemoteModels !== false,
-    dtype: String(cfg.rerankDtype || DEFAULT_RERANK_CONFIG.rerankDtype).trim()
+    allowRemoteModels: false,
+    dtype: DEFAULT_RERANK_CONFIG.rerankDtype
   };
 }
 
@@ -80,7 +80,7 @@ async function loadTransformersReranker(dataRoot, cfg) {
         throw new Error('transformers_sequence_classification_unavailable');
       }
       env.cacheDir = path.join(String(dataRoot || process.cwd()), 'models', 'transformers');
-      env.allowRemoteModels = cfg.allowRemoteModels;
+      env.allowRemoteModels = false;
       const bundledModelPath = resolveTransformersModelRoot();
       if (bundledModelPath) {
         env.allowLocalModels = true;

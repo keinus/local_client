@@ -65,12 +65,123 @@ const BYTES_PER_MB = 1024 * 1024;
 const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
 const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
 const CHAT_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
-const CHAT_IMAGE_MAX_COUNT = 4;
+const CHAT_TEXT_MIME_TYPES = new Set([
+  'application/javascript',
+  'application/json',
+  'application/sql',
+  'application/toml',
+  'application/typescript',
+  'application/xml',
+  'application/x-httpd-php',
+  'application/x-javascript',
+  'application/x-sh',
+  'application/x-yaml',
+  'text/css',
+  'text/csv',
+  'text/html',
+  'text/javascript',
+  'text/markdown',
+  'text/plain',
+  'text/tab-separated-values',
+  'text/xml',
+  'text/yaml'
+]);
+const CHAT_TEXT_EXTENSIONS = new Set([
+  '.bat',
+  '.c',
+  '.cfg',
+  '.conf',
+  '.cpp',
+  '.cs',
+  '.css',
+  '.csv',
+  '.env',
+  '.go',
+  '.h',
+  '.hpp',
+  '.htm',
+  '.html',
+  '.ini',
+  '.java',
+  '.js',
+  '.json',
+  '.jsonl',
+  '.jsx',
+  '.log',
+  '.markdown',
+  '.md',
+  '.php',
+  '.ps1',
+  '.py',
+  '.rb',
+  '.rs',
+  '.sh',
+  '.sql',
+  '.toml',
+  '.ts',
+  '.tsx',
+  '.tsv',
+  '.txt',
+  '.xml',
+  '.yaml',
+  '.yml'
+]);
+const CHAT_TEXT_FILENAMES = new Set(['dockerfile', 'makefile', '.env', '.gitignore']);
+const CHAT_ATTACHMENT_ACCEPT = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'text/*',
+  '.txt',
+  '.md',
+  '.markdown',
+  '.html',
+  '.htm',
+  '.css',
+  '.js',
+  '.ts',
+  '.tsx',
+  '.jsx',
+  '.json',
+  '.jsonl',
+  '.csv',
+  '.tsv',
+  '.xml',
+  '.yaml',
+  '.yml',
+  '.log',
+  '.ini',
+  '.toml',
+  '.sql',
+  '.py',
+  '.java',
+  '.c',
+  '.cpp',
+  '.h',
+  '.hpp',
+  '.cs',
+  '.go',
+  '.rs',
+  '.rb',
+  '.php',
+  '.sh',
+  '.bat',
+  '.ps1',
+  '.env'
+].join(',');
+const CHAT_TEXT_ATTACHMENT_ACCEPT = CHAT_ATTACHMENT_ACCEPT
+  .split(',')
+  .filter((value) => !value.startsWith('image/'))
+  .join(',');
+const CHAT_ATTACHMENT_MAX_COUNT = 4;
 const CHAT_IMAGE_MAX_SOURCE_BYTES = 8 * BYTES_PER_MB;
 const CHAT_IMAGE_MAX_OUTPUT_BYTES = 700 * 1024;
 const CHAT_IMAGE_MAX_EDGE = 1536;
 const CHAT_IMAGE_THUMB_MAX_EDGE = 320;
 const CHAT_IMAGE_DEFAULT_PROMPT = '첨부한 이미지에 대해 답변해줘.';
+const CHAT_TEXT_DEFAULT_PROMPT = '첨부 파일 내용을 검토해줘.';
+const CHAT_TEXT_MAX_SOURCE_BYTES = 1 * BYTES_PER_MB;
+const CHAT_TEXT_PREVIEW_MAX_CHARS = 1200;
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
 const MIN_UPSTREAM_PROMPT_MAX_BYTES = 32768;
 const MAX_UPSTREAM_PROMPT_MAX_BYTES = 8 * BYTES_PER_MB;
@@ -151,6 +262,7 @@ const state = {
   agenticWorkspacePolicy: null,
   agenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId(),
   agenticTaskDraft: '',
+  agenticAttachments: [],
   agenticRuns: [],
   agenticRunEvents: [],
   agenticApprovals: [],
@@ -821,6 +933,18 @@ function showAdminNotice(text, tone = 'neutral') {
   setNotice('adminNotice', text, tone);
 }
 
+function getAppApi() {
+  return window.appApi && typeof window.appApi === 'object' ? window.appApi : null;
+}
+
+function showRendererBootstrapWarning(message, tone = 'warning') {
+  const text = String(message || '').trim();
+  if (!text) return;
+  console.warn(`[LocalRag renderer] ${text}`);
+  showAdminNotice(text, tone);
+  showChatNotice(text, tone);
+}
+
 function syncUiBusyState() {
   const busy = Number(state.uiBusyCount || 0) > 0;
   document.documentElement.classList.toggle('app-busy', busy);
@@ -1368,14 +1492,14 @@ function maybeShowRagCompactionNotice(trace) {
   const historyApplied = trace.history_compaction_applied === true;
   const upstreamApplied = trace.upstream_prompt_budget_applied === true;
   if (historyApplied && upstreamApplied) {
-    showChatNotice('??? ?? RAG ??? ?? ??? ??? ?????.', 'warning');
+    showChatNotice('요청이 커서 RAG 문서와 이전 대화를 압축해 보냈습니다.', 'warning');
     return;
   }
   if (historyApplied) {
-    showChatNotice('??? ?? ?? ??? ??? ?????.', 'warning');
+    showChatNotice('요청이 커서 이전 대화를 압축해 보냈습니다.', 'warning');
     return;
   }
-  showChatNotice('??? ?? RAG ??? ??? ?????.', 'warning');
+  showChatNotice('요청이 커서 RAG 문서를 압축해 보냈습니다.', 'warning');
 }
 
 function applyRagTraceToDebug(ragTrace) {
@@ -1962,6 +2086,60 @@ function normalizeChatImageMime(value) {
   return CHAT_IMAGE_MIME_TYPES.has(mime) ? mime : '';
 }
 
+function chatFileBaseName(value) {
+  return String(value || '').trim().split(/[\\/]/).pop() || '';
+}
+
+function chatFileExtension(value) {
+  const name = chatFileBaseName(value).toLowerCase();
+  if (CHAT_TEXT_FILENAMES.has(name)) return name;
+  const index = name.lastIndexOf('.');
+  return index >= 0 ? name.slice(index) : '';
+}
+
+function normalizeChatTextMime(type, name = '') {
+  const mime = String(type || '').trim().toLowerCase();
+  if (mime.startsWith('text/')) return mime;
+  if (CHAT_TEXT_MIME_TYPES.has(mime)) return mime;
+  const ext = chatFileExtension(name);
+  if (!CHAT_TEXT_EXTENSIONS.has(ext) && !CHAT_TEXT_FILENAMES.has(ext)) return '';
+  if (ext === '.css') return 'text/css';
+  if (ext === '.csv') return 'text/csv';
+  if (ext === '.htm' || ext === '.html') return 'text/html';
+  if (ext === '.js' || ext === '.jsx') return 'text/javascript';
+  if (ext === '.json' || ext === '.jsonl') return 'application/json';
+  if (ext === '.md' || ext === '.markdown') return 'text/markdown';
+  if (ext === '.ts' || ext === '.tsx') return 'application/typescript';
+  if (ext === '.tsv') return 'text/tab-separated-values';
+  if (ext === '.xml') return 'text/xml';
+  if (ext === '.yaml' || ext === '.yml') return 'text/yaml';
+  return 'text/plain';
+}
+
+function readFileAsArrayBuffer(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result instanceof ArrayBuffer ? reader.result : new ArrayBuffer(0));
+    reader.onerror = () => reject(new Error('파일을 읽지 못했습니다.'));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function isProbablyBinaryBuffer(buffer) {
+  const bytes = new Uint8Array(buffer || new ArrayBuffer(0));
+  if (!bytes.length) return false;
+  let control = 0;
+  const sampleLength = Math.min(bytes.length, 4096);
+  for (let index = 0; index < sampleLength; index += 1) {
+    const byte = bytes[index];
+    if (byte === 0) return true;
+    if (byte < 32 && byte !== 9 && byte !== 10 && byte !== 12 && byte !== 13) {
+      control += 1;
+    }
+  }
+  return control / sampleLength > 0.05;
+}
+
 function dataUrlByteSize(dataUrl) {
   const payload = String(dataUrl || '').split(',')[1] || '';
   if (!payload) return 0;
@@ -2082,7 +2260,9 @@ async function prepareChatImageAttachment(file) {
 }
 
 function chatAttachmentMetadata(attachment) {
+  const kind = String(attachment?.kind || '').trim().toLowerCase() === 'text' ? 'text' : 'image';
   return {
+    kind,
     id: String(attachment?.id || '').trim(),
     name: String(attachment?.name || '').trim(),
     mime: String(attachment?.mime || '').trim(),
@@ -2090,24 +2270,28 @@ function chatAttachmentMetadata(attachment) {
     width: Number(attachment?.width || 0),
     height: Number(attachment?.height || 0),
     path: String(attachment?.path || '').trim(),
-    thumbnailDataUrl: String(attachment?.thumbnailDataUrl || '').trim()
+    thumbnailDataUrl: kind === 'image' ? String(attachment?.thumbnailDataUrl || '').trim() : '',
+    textLength: kind === 'text' ? Number(attachment?.textLength || 0) : 0,
+    preview: kind === 'text' ? String(attachment?.preview || '').slice(0, CHAT_TEXT_PREVIEW_MAX_CHARS) : ''
   };
 }
 
 function chatAttachmentMetadataList(attachments = []) {
   return (Array.isArray(attachments) ? attachments : [])
     .map(chatAttachmentMetadata)
-    .filter((row) => row.id || row.path || row.thumbnailDataUrl);
+    .filter((row) => row.id || row.path || row.thumbnailDataUrl || (row.kind === 'text' && row.name && (row.textLength || row.preview)));
 }
 
 function buildUserMessageContent(text, attachments = []) {
   const rows = Array.isArray(attachments) ? attachments : [];
   if (!rows.length) return text;
   const parts = [];
-  if (String(text || '').trim()) {
-    parts.push({ type: 'text', text: String(text || '') });
+  const promptWithTextAttachments = buildPromptWithTextAttachments(text, rows);
+  if (promptWithTextAttachments.trim()) {
+    parts.push({ type: 'text', text: promptWithTextAttachments });
   }
   rows.forEach((attachment) => {
+    if (String(attachment?.kind || '') === 'text') return;
     const dataUrl = String(attachment?.dataUrl || '').trim();
     if (dataUrl) {
       parts.push({ type: 'image_url', image_url: { url: dataUrl } });
@@ -2116,43 +2300,58 @@ function buildUserMessageContent(text, attachments = []) {
   return parts.length ? parts : String(text || '');
 }
 
-async function addChatImageFiles(fileList) {
+function isChatImageFile(file) {
+  if (normalizeChatImageMime(file?.type)) return true;
+  const ext = chatFileExtension(file?.name);
+  return ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp';
+}
+
+async function addChatAttachmentFiles(fileList) {
   if (state.sending) return;
-  if (typeof window.appApi?.saveChatAttachment !== 'function') {
-    showChatNotice('이미지 첨부 저장 기능을 사용할 수 없습니다.', 'danger');
-    return;
-  }
   const files = Array.from(fileList || []).filter(Boolean);
   if (!files.length) return;
   const current = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
-  const room = Math.max(0, CHAT_IMAGE_MAX_COUNT - current.length);
+  const room = Math.max(0, CHAT_ATTACHMENT_MAX_COUNT - current.length);
   if (!room) {
-    showChatNotice(`이미지는 최대 ${CHAT_IMAGE_MAX_COUNT}개까지 첨부할 수 있습니다.`, 'warning');
+    showChatNotice(`첨부는 최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지 가능합니다.`, 'warning');
     return;
   }
   let added = 0;
   for (const file of files.slice(0, room)) {
     try {
-      const prepared = await prepareChatImageAttachment(file);
-      const saved = await window.appApi.saveChatAttachment(prepared);
-      state.chatAttachments.push({
-        ...chatAttachmentMetadata(saved),
-        dataUrl: prepared.dataUrl,
-        thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
-        clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-      });
+      if (isChatImageFile(file)) {
+        if (typeof window.appApi?.saveChatAttachment !== 'function') {
+          throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
+        }
+        const prepared = await prepareChatImageAttachment(file);
+        const saved = await window.appApi.saveChatAttachment(prepared);
+        state.chatAttachments.push({
+          ...chatAttachmentMetadata(saved),
+          kind: 'image',
+          dataUrl: prepared.dataUrl,
+          thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
+          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+        });
+      } else {
+        const prepared = await prepareChatTextAttachment(file);
+        state.chatAttachments.push({
+          ...chatAttachmentMetadata(prepared),
+          text: prepared.text,
+          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+        });
+      }
       added += 1;
       renderChatAttachmentPreview();
       syncChatComposerState();
       await nextPaintFrame();
     } catch (err) {
-      showChatNotice(err.message || '이미지 첨부에 실패했습니다.', 'danger');
+      showChatNotice(err.message || '첨부에 실패했습니다.', 'danger');
     }
   }
   if (files.length > room) {
-    showChatNotice(`최대 ${CHAT_IMAGE_MAX_COUNT}개까지만 첨부했습니다.`, 'warning');
+    showChatNotice(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`, 'warning');
   } else if (added) {
-    showChatNotice(`이미지 ${added}개를 첨부했습니다.`, 'neutral');
+    showChatNotice(`첨부 ${added}개를 추가했습니다.`, 'neutral');
   }
 }
 
@@ -2169,7 +2368,7 @@ function renderChatAttachmentPreview() {
   const attachBtn = document.getElementById('attachChatImageBtn');
   const attachments = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
   if (attachBtn) {
-    attachBtn.disabled = state.sending || attachments.length >= CHAT_IMAGE_MAX_COUNT;
+    attachBtn.disabled = state.sending || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
     attachBtn.classList.toggle('hidden', false);
   }
   if (!host) return;
@@ -2179,18 +2378,105 @@ function renderChatAttachmentPreview() {
     return;
   }
   host.innerHTML = attachments.map((attachment, index) => {
-    const label = attachment.name || `Image ${index + 1}`;
+    const kind = String(attachment?.kind || '') === 'text' ? 'text' : 'image';
+    const label = attachment.name || (kind === 'text' ? `Text ${index + 1}` : `Image ${index + 1}`);
     const src = attachment.thumbnailDataUrl || attachment.dataUrl || '';
     const removeId = attachment.clientId || attachment.id || '';
-    const size = attachment.width && attachment.height ? `${attachment.width}x${attachment.height}` : '';
+    const size = kind === 'text'
+      ? `${formatBytesCompact(attachment.size)} · ${formatCharsCompact(attachment.textLength)}`
+      : attachment.width && attachment.height ? `${attachment.width}x${attachment.height}` : '';
+    const media = kind === 'text'
+      ? '<span class="chat-attachment-icon" aria-hidden="true">TXT</span>'
+      : `<img src="${escAttr(src)}" alt="${escAttr(label)}" />`;
     return `
-      <figure class="chat-attachment-chip">
-        <img src="${escAttr(src)}" alt="${escAttr(label)}" />
+      <figure class="chat-attachment-chip ${kind === 'text' ? 'text-attachment' : ''}">
+        ${media}
         <figcaption>
           <span class="chat-attachment-name" title="${escAttr(label)}">${esc(label)}</span>
-          <span class="chat-attachment-size">${esc(size || attachment.mime || 'image')}</span>
+          <span class="chat-attachment-size">${esc(size || attachment.mime || kind)}</span>
         </figcaption>
-        <button type="button" class="chat-attachment-remove" data-chat-attachment-remove="${escAttr(removeId)}" aria-label="Remove image">×</button>
+        <button type="button" class="chat-attachment-remove" data-chat-attachment-remove="${escAttr(removeId)}" aria-label="Remove attachment">×</button>
+      </figure>
+    `;
+  }).join('');
+}
+
+async function addAgenticAttachmentFiles(fileList) {
+  if (state.agenticRunning) return;
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+  const current = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
+  const room = Math.max(0, CHAT_ATTACHMENT_MAX_COUNT - current.length);
+  if (!room) {
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      { type: 'attachment_error', message: `첨부는 최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지 가능합니다.` }
+    ];
+    renderAgenticView();
+    return;
+  }
+  let added = 0;
+  const errors = [];
+  for (const file of files.slice(0, room)) {
+    try {
+      const prepared = await prepareChatTextAttachment(file);
+      state.agenticAttachments.push({
+        ...chatAttachmentMetadata(prepared),
+        text: prepared.text,
+        clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+      });
+      added += 1;
+      renderAgenticAttachmentPreview();
+      await nextPaintFrame();
+    } catch (err) {
+      errors.push(err.message || '첨부에 실패했습니다.');
+    }
+  }
+  if (files.length > room) {
+    errors.push(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`);
+  }
+  if (added || errors.length) {
+    state.agenticRunEvents = [
+      ...state.agenticRunEvents,
+      ...(added ? [{ type: 'attachment_added', message: `텍스트 파일 ${added}개를 첨부했습니다.` }] : []),
+      ...errors.map((message) => ({ type: 'attachment_error', message }))
+    ];
+    renderAgenticView();
+  }
+}
+
+function removeAgenticAttachment(clientId) {
+  const id = String(clientId || '').trim();
+  state.agenticAttachments = (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])
+    .filter((row) => String(row?.clientId || row?.id || '') !== id);
+  renderAgenticAttachmentPreview();
+}
+
+function renderAgenticAttachmentPreview() {
+  const host = document.getElementById('agenticAttachmentPreview');
+  const attachBtn = document.getElementById('attachAgenticFileBtn');
+  const attachments = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
+  if (attachBtn) {
+    attachBtn.disabled = state.agenticRunning || !state.agenticWorkspaceId || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
+  }
+  if (!host) return;
+  host.classList.toggle('hidden', !attachments.length);
+  if (!attachments.length) {
+    host.innerHTML = '';
+    return;
+  }
+  host.innerHTML = attachments.map((attachment, index) => {
+    const label = attachment.name || `Text ${index + 1}`;
+    const removeId = attachment.clientId || attachment.id || '';
+    const detail = `${formatBytesCompact(attachment.size)} · ${formatCharsCompact(attachment.textLength)}`;
+    return `
+      <figure class="chat-attachment-chip text-attachment">
+        <span class="chat-attachment-icon" aria-hidden="true">TXT</span>
+        <figcaption>
+          <span class="chat-attachment-name" title="${escAttr(label)}">${esc(label)}</span>
+          <span class="chat-attachment-size">${esc(detail || attachment.mime || 'text')}</span>
+        </figcaption>
+        <button type="button" class="chat-attachment-remove" data-agentic-attachment-remove="${escAttr(removeId)}" aria-label="Remove attachment">×</button>
       </figure>
     `;
   }).join('');
@@ -3679,11 +3965,11 @@ function adminVectorSettingsHtml() {
             </label>
             <label class="field checkbox-field">
               <span>Remote model download</span>
-              <input id="adminWikiRerankAllowRemoteModels" type="checkbox" />
+              <input id="adminWikiRerankAllowRemoteModels" type="checkbox" disabled />
             </label>
             <label class="field">
               <span>Rerank dtype</span>
-              <input id="adminWikiRerankDtype" placeholder="q8" />
+              <input id="adminWikiRerankDtype" placeholder="q8" disabled />
             </label>
           </div>
           <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
@@ -5133,8 +5419,13 @@ function renderAgenticView() {
         <div class="composer-shell agentic-composer-panel" data-agentic-composer="true">
           <label class="composer-field">
             <span class="composer-label">작업</span>
+            <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
             <div class="composer-input-shell">
               <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
+              <button type="button" id="attachAgenticFileBtn" class="composer-attach-btn" title="Attach text file" aria-label="Attach text file" ${!hasWorkspace || agenticInputBlocked(run) ? 'disabled' : ''}>
+                <span aria-hidden="true">+</span>
+              </button>
+              <input id="agenticFileInput" type="file" accept="${CHAT_TEXT_ATTACHMENT_ACCEPT}" multiple hidden />
               <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || agenticInputBlocked(run) ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
             </div>
           </label>
@@ -5150,6 +5441,7 @@ function renderAgenticView() {
       </main>
     </div>
   `;
+  renderAgenticAttachmentPreview();
   renderAgenticMessages();
 }
 
@@ -5245,10 +5537,10 @@ function renderViews() {
             <div id="chatAttachmentPreview" class="chat-attachment-preview hidden"></div>
             <div class="composer-input-shell">
               <textarea id="chatPrompt" placeholder="메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈"></textarea>
-              <button type="button" id="attachChatImageBtn" class="composer-attach-btn" title="Attach image" aria-label="Attach image">
+              <button type="button" id="attachChatImageBtn" class="composer-attach-btn" title="Attach file" aria-label="Attach file">
                 <span aria-hidden="true">+</span>
               </button>
-              <input id="chatImageInput" type="file" accept="image/png,image/jpeg,image/webp" multiple hidden />
+              <input id="chatFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
               <button type="button" id="sendChatBtn" class="composer-send-btn">보내기</button>
             </div>
           </label>
@@ -5567,6 +5859,16 @@ function renderMessages(options = {}) {
         const attachments = role === 'user' ? messageAttachments(msg) : [];
         const attachmentHtml = attachments.length
           ? `<div class="message-attachments">${attachments.map((attachment) => {
+              if (String(attachment?.kind || '') === 'text') {
+                const label = attachment.name || 'attached text';
+                const detail = `${attachment.mime || 'text'}${attachment.textLength ? ` · ${formatCharsCompact(attachment.textLength)}` : ''}`;
+                return `
+                  <figure class="message-attachment text-attachment">
+                    <span class="message-attachment-icon" aria-hidden="true">TXT</span>
+                    <figcaption><span title="${escAttr(label)}">${esc(label)}</span><small>${esc(detail)}</small></figcaption>
+                  </figure>
+                `;
+              }
               const src = attachment.thumbnailDataUrl || '';
               if (!src) return '';
               return `<figure class="message-attachment"><img src="${escAttr(src)}" alt="${escAttr(attachment.name || 'attached image')}" /></figure>`;
@@ -6708,6 +7010,70 @@ function createWikiTreeRenderContext(rows, layer) {
     filterActive: false,
     countCache: new Map(),
     tree: buildWikiTree(list, layer)
+  };
+}
+
+function attachmentPromptAttr(value) {
+  return String(value || '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
+}
+
+function safeAttachedFileContent(value) {
+  return String(value || '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/<\/attached_file>/gi, '<\\/attached_file>');
+}
+
+function formatTextAttachmentForPrompt(attachment) {
+  const text = safeAttachedFileContent(attachment?.text);
+  if (!text.trim()) return '';
+  const attrs = [
+    `name="${attachmentPromptAttr(attachment?.name || 'attachment.txt')}"`,
+    `mime="${attachmentPromptAttr(attachment?.mime || 'text/plain')}"`,
+    `size="${Number(attachment?.size || 0)}"`,
+    `chars="${Number(attachment?.textLength || text.length)}"`
+  ].join(' ');
+  return `<attached_file ${attrs}>\n${text}\n</attached_file>`;
+}
+
+function buildPromptWithTextAttachments(prompt, attachments = []) {
+  const base = String(prompt || '').trim();
+  const blocks = (Array.isArray(attachments) ? attachments : [])
+    .filter((attachment) => String(attachment?.kind || '') === 'text')
+    .map(formatTextAttachmentForPrompt)
+    .filter(Boolean);
+  if (!blocks.length) return base;
+  return [base, ...blocks].filter(Boolean).join('\n\n');
+}
+
+async function prepareChatTextAttachment(file) {
+  const name = String(file?.name || 'attachment.txt');
+  const mime = normalizeChatTextMime(file?.type, name);
+  if (!mime) {
+    throw new Error(`${name}: 텍스트 기반 파일만 첨부할 수 있습니다.`);
+  }
+  if (Number(file?.size || 0) > CHAT_TEXT_MAX_SOURCE_BYTES) {
+    throw new Error(`${name}: ${CHAT_TEXT_MAX_SOURCE_BYTES / BYTES_PER_MB}MB 이하 텍스트 파일만 첨부할 수 있습니다.`);
+  }
+  const buffer = await readFileAsArrayBuffer(file);
+  if (isProbablyBinaryBuffer(buffer)) {
+    throw new Error(`${name}: 바이너리 파일은 첨부할 수 없습니다.`);
+  }
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(buffer).replace(/^\uFEFF/, '');
+  if (!text.trim()) {
+    throw new Error(`${name}: 비어 있는 텍스트 파일은 첨부할 수 없습니다.`);
+  }
+  return {
+    kind: 'text',
+    name,
+    mime,
+    size: Number(file?.size || buffer.byteLength || 0),
+    textLength: text.length,
+    preview: text.slice(0, CHAT_TEXT_PREVIEW_MAX_CHARS),
+    text
   };
 }
 
@@ -8440,8 +8806,8 @@ function syncConfigForm() {
   setValue('adminWikiRerankMaxLength', cfg.wiki?.rerankMaxLength || 512);
   setValue('adminWikiRerankTimeoutMs', cfg.wiki?.rerankTimeoutMs || 20000);
   setValue('adminWikiRerankScoreWeight', cfg.wiki?.rerankScoreWeight ?? 0.8);
-  setChecked('adminWikiRerankAllowRemoteModels', cfg.wiki?.rerankAllowRemoteModels !== false);
-  setValue('adminWikiRerankDtype', cfg.wiki?.rerankDtype || 'q8');
+  setChecked('adminWikiRerankAllowRemoteModels', false);
+  setValue('adminWikiRerankDtype', 'q8');
 
   setValue('adminLogLevel', cfg.logging?.level || 'INFO');
   setValue('adminLogRotateMaxBytes', bytesToAdminMegabytes(cfg.logging?.rotateMaxBytes, 20 * BYTES_PER_MB));
@@ -8521,8 +8887,8 @@ function readConfigForm() {
   cfg.wiki.rerankMaxLength = ensurePositiveInt(document.getElementById('adminWikiRerankMaxLength').value, 'Rerank Max Tokens', 512, 64);
   cfg.wiki.rerankTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiRerankTimeoutMs').value, 'Rerank Timeout', 20000, 1000);
   cfg.wiki.rerankScoreWeight = Number(document.getElementById('adminWikiRerankScoreWeight').value || 0.8);
-  cfg.wiki.rerankAllowRemoteModels = Boolean(document.getElementById('adminWikiRerankAllowRemoteModels').checked);
-  cfg.wiki.rerankDtype = document.getElementById('adminWikiRerankDtype').value.trim() || 'q8';
+  cfg.wiki.rerankAllowRemoteModels = false;
+  cfg.wiki.rerankDtype = 'q8';
 
   cfg.logging.level = document.getElementById('adminLogLevel').value;
   cfg.logging.rotateMaxBytes = ensureMegabytesToBytes(document.getElementById('adminLogRotateMaxBytes').value, 'Rotate Max Size', 20 * BYTES_PER_MB);
@@ -9349,6 +9715,7 @@ function startNewAgenticConversation() {
   const threadId = createNewAgenticThreadId();
   state.agenticThreadId = threadId;
   state.agenticTaskDraft = '';
+  state.agenticAttachments = [];
   state.agenticRuns = [];
   state.agenticRunEvents = [{ type: 'conversation_new', message: threadId }];
   state.agenticRunId = '';
@@ -9580,7 +9947,8 @@ async function sendChat() {
   if (!promptEl) return;
   const attachmentsForSend = [...(Array.isArray(state.chatAttachments) ? state.chatAttachments : [])];
   const rawText = String(state.chatDraft || promptEl.value || '').trim();
-  const text = rawText || (attachmentsForSend.length ? CHAT_IMAGE_DEFAULT_PROMPT : '');
+  const hasTextAttachments = attachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
+  const text = rawText || (attachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
   if (!text && !attachmentsForSend.length) return;
 
   state.model = (document.getElementById('workspaceModelSelect')?.value || state.model).trim() || fallbackModelId();
@@ -9607,7 +9975,7 @@ async function sendChat() {
   beginPendingStream(text, Boolean(streamRequestId), clientRequestId, attachmentsForSend);
   showChatNotice(
     attachmentsForSend.length
-      ? '이미지를 포함해 멀티모달 요청을 전송합니다.'
+      ? '첨부를 포함한 요청을 전송합니다.'
       : state.ragEnabled
         ? 'Wiki RAG 검색 중입니다...'
         : 'RAG 없이 요청을 전송합니다.',
@@ -9810,8 +10178,11 @@ function handleAgenticApprovalClick(button) {
 async function startAgenticRun() {
   if (state.agenticRunning || typeof window.appApi?.startAgenticRun !== 'function') return;
   const promptEl = document.getElementById('agenticTaskPrompt');
-  const prompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
-  if (!state.agenticWorkspaceId || !prompt) return;
+  const agenticAttachmentsForSend = [...(Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])];
+  const rawPrompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
+  const prompt = rawPrompt || (agenticAttachmentsForSend.length ? CHAT_TEXT_DEFAULT_PROMPT : '');
+  const promptWithAttachments = buildPromptWithTextAttachments(prompt, agenticAttachmentsForSend).trim();
+  if (!state.agenticWorkspaceId || !promptWithAttachments) return;
   const startedAt = new Date().toISOString();
   const pendingRunId = `agentic_run_client_${Date.now()}`;
   state.agenticStreamRequestId = `agentic-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -9834,12 +10205,13 @@ async function startAgenticRun() {
   state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 20);
   state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
   state.agenticTaskDraft = '';
+  state.agenticAttachments = [];
   if (promptEl) promptEl.value = '';
   renderAgenticView();
   try {
     const out = await window.appApi.startAgenticRun({
       workspaceId: state.agenticWorkspaceId,
-      prompt,
+      prompt: promptWithAttachments,
       runId: pendingRunId,
       stream: true,
       streamRequestId: state.agenticStreamRequestId,
@@ -10176,6 +10548,16 @@ function bindEvents() {
       startNewAgenticConversation();
       return;
     }
+    if (target?.closest?.('#attachAgenticFileBtn')) {
+      if (state.agenticRunning) return;
+      document.getElementById('agenticFileInput')?.click();
+      return;
+    }
+    const removeAttachmentButton = target?.closest?.('[data-agentic-attachment-remove]');
+    if (removeAttachmentButton) {
+      removeAgenticAttachment(removeAttachmentButton.dataset.agenticAttachmentRemove);
+      return;
+    }
     if (target?.closest?.('#startAgenticRunBtn')) {
       startAgenticRun();
       return;
@@ -10187,6 +10569,13 @@ function bindEvents() {
   document.getElementById('view-agentic')?.addEventListener('input', (event) => {
     if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
+    }
+  });
+  document.getElementById('view-agentic')?.addEventListener('change', (event) => {
+    if (event.target?.id === 'agenticFileInput') {
+      const files = event.target?.files;
+      void addAgenticAttachmentFiles(files);
+      if (event.target) event.target.value = '';
     }
   });
   document.getElementById('view-agentic')?.addEventListener('keydown', (event) => {
@@ -10286,11 +10675,11 @@ function bindEvents() {
   });
   document.getElementById('attachChatImageBtn')?.addEventListener('click', () => {
     if (state.sending) return;
-    document.getElementById('chatImageInput')?.click();
+    document.getElementById('chatFileInput')?.click();
   });
-  document.getElementById('chatImageInput')?.addEventListener('change', (event) => {
+  document.getElementById('chatFileInput')?.addEventListener('change', (event) => {
     const files = event.target?.files;
-    void addChatImageFiles(files);
+    void addChatAttachmentFiles(files);
     if (event.target) event.target.value = '';
   });
   document.getElementById('chatAttachmentPreview')?.addEventListener('click', (event) => {
@@ -11381,12 +11770,13 @@ function bindEvents() {
 }
 
 async function loadPromptResources() {
-  if (typeof window.appApi.getPromptResource !== 'function') return;
+  const appApi = getAppApi();
+  if (typeof window.appApi?.getPromptResource !== 'function' || typeof appApi?.getPromptResource !== 'function') return;
   try {
     const [prompt, historyRecent, historyFull] = await Promise.all([
-      window.appApi.getPromptResource({ id: 'workspace/answer-policy.system.md' }),
-      window.appApi.getPromptResource({ id: 'workspace/history-compaction-summary-recent.system.md' }),
-      window.appApi.getPromptResource({ id: 'workspace/history-compaction-summary-full.system.md' })
+      appApi.getPromptResource({ id: 'workspace/answer-policy.system.md' }),
+      appApi.getPromptResource({ id: 'workspace/history-compaction-summary-recent.system.md' }),
+      appApi.getPromptResource({ id: 'workspace/history-compaction-summary-full.system.md' })
     ]);
     const content = String(prompt?.content || '').trim();
     if (content) {
@@ -11457,22 +11847,6 @@ function installAgenticSmokeRenderHook() {
 }
 
 async function bootstrap() {
-  if (typeof window.appApi.onChatStream === 'function') {
-    window.appApi.onChatStream(handleChatStream);
-  }
-  if (typeof window.appApi.onWikiMaterializeStream === 'function') {
-    window.appApi.onWikiMaterializeStream(handleWikiMaterializeStream);
-  }
-
-  await loadPromptResources();
-
-  try {
-    state.configSnapshot = await window.appApi.getRuntimeConfig();
-    applyInitialChatDefaults(state.configSnapshot.saved || state.configSnapshot.applied);
-  } catch {
-    // Allow renderer to bootstrap with hardcoded defaults if config IPC is unavailable.
-  }
-
   renderViews();
   updateView();
   bindEvents();
@@ -11480,7 +11854,34 @@ async function bootstrap() {
   syncChatControls();
   syncConfigForm();
 
-  await Promise.all([
+  const appApi = getAppApi();
+  if (!appApi) {
+    showRendererBootstrapWarning(
+      'Electron preload bridge is unavailable. 앱을 LocalRag.exe로 실행했는지, 또는 보안 프로그램이 preload script를 차단했는지 확인하세요.',
+      'danger'
+    );
+    return;
+  }
+
+  if (typeof appApi.onChatStream === 'function') {
+    appApi.onChatStream(handleChatStream);
+  }
+  if (typeof appApi.onWikiMaterializeStream === 'function') {
+    appApi.onWikiMaterializeStream(handleWikiMaterializeStream);
+  }
+
+  await loadPromptResources();
+
+  try {
+    state.configSnapshot = await appApi.getRuntimeConfig();
+    applyInitialChatDefaults(state.configSnapshot.saved || state.configSnapshot.applied);
+    syncChatControls();
+    syncConfigForm();
+  } catch (err) {
+    showRendererBootstrapWarning(`초기 설정을 불러오지 못했습니다: ${err.message}`, 'warning');
+  }
+
+  const settled = await Promise.allSettled([
     refreshConfig(),
     refreshStatus(),
     refreshHistory({ forceScrollToBottom: true }),
@@ -11493,6 +11894,14 @@ async function bootstrap() {
     refreshAdminAgenticTools(),
     restoreAgenticWorkspaceSelection()
   ]);
+  const failed = settled
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => entry.status === 'rejected');
+  if (failed.length) {
+    const first = failed[0].entry as any;
+    const message = first.reason?.message || String(first.reason || 'renderer_initialization_failed');
+    showRendererBootstrapWarning(`일부 초기 화면 데이터를 불러오지 못했습니다: ${message}`, 'warning');
+  }
 
   if (jobsPollTimer) clearInterval(jobsPollTimer);
   jobsPollTimer = setInterval(() => {

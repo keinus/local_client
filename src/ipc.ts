@@ -21,6 +21,12 @@ const { applyStoredAnalysisWriteback } = require('./analysisWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
 const { settleSavedEmbeddingDevice } = require('./embeddingDeviceProbe');
+const {
+  installEmbeddingHost,
+  embedTextsWithHost,
+  getEmbeddingHostRuntimeStatus,
+  resetEmbeddingHost
+} = require('./embeddingHost');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, saveChatAttachment } = require('./attachmentStore');
 const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
@@ -85,7 +91,8 @@ const {
   exportKbZip,
   importKbZip,
   importMarkdownFolder,
-  wikiStats
+  wikiStats,
+  vectorSyncBatchSizeFor
 } = require('./wikiStore');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
@@ -572,6 +579,8 @@ function registerIpc({
   logFile,
   historyStore
 }) {
+  installEmbeddingHost();
+
   function getAppliedConfig() {
     return runtimeState?.appliedConfig || defaultConfig();
   }
@@ -652,12 +661,64 @@ function registerIpc({
     vectorWorkerActive = false;
   }
 
+  function handleWorkerEmbeddingRequest(worker, msg) {
+    if (!msg || typeof msg !== 'object' || msg.type !== 'embedding_request') return false;
+    const requestId = String(msg.requestId || '');
+    const config = asObject(msg.config);
+    const options = {
+      ...asObject(msg.options),
+      priority: String(msg.priority || asObject(msg.options).priority || 'index')
+    };
+    embedTextsWithHost(Array.isArray(msg.texts) ? msg.texts : [], config, options)
+      .then((vectors) => {
+        worker?.postMessage?.({
+          type: 'embedding_response',
+          requestId,
+          vectors,
+          runtimeStatus: getEmbeddingHostRuntimeStatus(config) || {}
+        });
+      })
+      .catch((err) => {
+        worker?.postMessage?.({
+          type: 'embedding_error',
+          requestId,
+          error: normalizeError(err, 'embedding_host_failed')
+        });
+      });
+    return true;
+  }
+
   function wikiVectorWorkerConfig(configValue: any = null) {
     const cfg = configValue && typeof configValue === 'object' ? configValue : getAppliedConfig()?.wiki || {};
     return {
       ...(cfg.wiki && typeof cfg.wiki === 'object' ? cfg.wiki : cfg),
       databaseMode: 'file'
     };
+  }
+
+  function wikiVectorWorkerBatchSize(configValue: any = null, input: any = {}) {
+    if (typeof vectorSyncBatchSizeFor !== 'function') return 1;
+    return vectorSyncBatchSizeFor(input, wikiVectorWorkerConfig(configValue));
+  }
+
+  function embeddingRuntimeConfigFingerprint(configValue: any = null) {
+    const cfg = asObject(configValue);
+    const wiki = asObject(cfg.wiki || cfg);
+    const semanticSearchEnabled = wiki.semanticSearchEnabled !== false;
+    const provider = semanticSearchEnabled
+      ? String(wiki.embeddingProvider || wiki.provider || 'disabled').trim().toLowerCase().replace(/-/g, '_')
+      : 'disabled';
+    if (provider !== 'local_transformers') return JSON.stringify({ provider });
+    return JSON.stringify({
+      provider,
+      model: String(wiki.embeddingModel || wiki.model || '').trim(),
+      device: String(wiki.embeddingDevice || wiki.device || 'auto').trim().toLowerCase(),
+      dtype: String(wiki.embeddingDtype || wiki.dtype || 'q8').trim().toLowerCase()
+    });
+  }
+
+  function shouldResetEmbeddingHostForConfigSave(previousConfig, nextConfig) {
+    return embeddingRuntimeConfigFingerprint(previousConfig) !== embeddingRuntimeConfigFingerprint(nextConfig);
   }
 
   function runWikiVectorWorkerOnce(payload: any = {}, options: any = {}) {
@@ -690,6 +751,7 @@ function registerIpc({
           payload,
           (msg) => {
             if (!msg || typeof msg !== 'object') return;
+            if (handleWorkerEmbeddingRequest(worker, msg)) return;
             if (msg.type === 'result') {
               finish(resolve, msg.result || null);
             } else if (msg.type === 'error') {
@@ -776,8 +838,10 @@ function registerIpc({
       if (typeof onFinalize === 'function') onFinalize(jobId, finalStatus);
     };
 
+    let worker;
     const handleMessage = (msg) => {
       if (!msg || typeof msg !== 'object') return;
+      if (handleWorkerEmbeddingRequest(worker, msg)) return;
       if (msg.type === 'status') {
         if (onStatus) onStatus(jobId, msg);
         else if (msg.status) jobs.setStatus(jobId, String(msg.status));
@@ -803,7 +867,6 @@ function registerIpc({
       }
     };
 
-    let worker;
     try {
       worker = startWorker(
         typeof workerData === 'function' ? workerData(jobId) : workerData,
@@ -1854,8 +1917,14 @@ function registerIpc({
   ipcMain.handle('config:save', async (_event, payload) => {
     const p = asObject(payload);
     const candidateConfig = normalizeRuntimeConfig(asObject(p.config));
+    if (shouldResetEmbeddingHostForConfigSave(getAppliedConfig(), candidateConfig)) {
+      resetEmbeddingHost('embedding_config_saved');
+    }
     const deviceProbe = await settleSavedEmbeddingDevice(candidateConfig);
     const savedConfig = saveRuntimeConfig(dataRoot, deviceProbe.config);
+    if (deviceProbe.probed && deviceProbe.runtimeDevice === 'cpu') {
+      resetEmbeddingHost('embedding_device_fallback_cpu');
+    }
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
     const snapshot: any = buildConfigSnapshot(dataRoot, getAppliedConfig());
     if (deviceProbe.probed) {
@@ -2644,17 +2713,18 @@ function registerIpc({
       return { ok: true, skipped: true, reason: 'queue_empty', job_id: '' };
     }
     if (!claimVectorWorker()) throw vectorWorkerBusyError();
+    const batchSize = wikiVectorWorkerBatchSize();
     return startManagedWorkerJob({
       kind: 'wiki_vector_drain',
       payload: {
         kind: 'wiki_vector_drain',
         limit: queueTotal,
-        batchSize: 1
+        batchSize
       },
       initialStatus: 'running',
       initialExtras: {
         phase: 'queued',
-        progress: { current: 0, total: queueTotal, unit: 'docs' },
+        progress: { current: 0, total: queueTotal, unit: 'docs', batchSize },
         stats: { processed: 0, failed: 0, skipped: 0, remaining: queueTotal }
       },
       startWorker: startWikiVectorSyncWorker,
@@ -2664,7 +2734,7 @@ function registerIpc({
         wikiConfig: wikiVectorWorkerConfig(),
         jobId,
         limit: queueTotal,
-        batchSize: 1,
+        batchSize,
         progressTotal: queueTotal,
         progressIntervalMs: 500
       }),

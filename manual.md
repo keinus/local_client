@@ -419,10 +419,10 @@ Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-enc
 | max length | `512` |
 | timeout ms | `20000` |
 | score weight | `0.8` |
-| allow remote models | `true` |
+| allow remote models | `false` |
 | dtype | `q8` |
 
-처음 실행할 때 모델 파일 다운로드가 필요할 수 있습니다. offline 배포를 하려면 `resources/models/transformers/` 아래에 모델 cache를 준비합니다.
+패키지에는 기본 q8 reranker 파일이 `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/` 아래에 포함됩니다. 런타임에서는 원격 모델 다운로드를 허용하지 않으므로 offline 환경에서도 기본 rerank가 로컬 파일만 사용합니다.
 
 ### Knowledge analysis
 
@@ -896,7 +896,7 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 확인할 것:
 
 - `@huggingface/transformers` 설치 상태
-- remote model download 허용 여부
+- bundled reranker 모델 파일 위치
 - offline 모델 cache 위치
 - `LOCAL_RAG_TRANSFORMERS_MODEL_PATH`
 - timeout과 max length

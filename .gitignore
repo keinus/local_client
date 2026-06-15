@@ -22,5 +22,8 @@ resources/models/transformers/*
 !resources/models/transformers/onnx-community/
 !resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/
 !resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/**
+!resources/models/transformers/woxpas-ai/
+!resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/
+!resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/**
 opencode/
 kilocode/

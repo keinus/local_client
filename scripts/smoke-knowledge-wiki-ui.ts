@@ -1,9 +1,18 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
+}
+
+function rendererPayloadAsset(repoRoot, key) {
+  const payloadPath = path.join(repoRoot, 'build', 'renderer', 'renderer.payload');
+  const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
+  const asset = payload?.assets?.[key];
+  assert(asset?.encoding === 'gzip-base64' && asset?.data, `renderer payload asset missing: ${key}`);
+  return zlib.gunzipSync(Buffer.from(String(asset.data), 'base64')).toString('utf8');
 }
 
 function main() {
@@ -13,7 +22,7 @@ function main() {
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
   const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
-  const markdownBundleText = fs.readFileSync(path.join(repoRoot, 'build', 'renderer', 'chat-markdown-viewer.bundle.js'), 'utf8');
+  const markdownBundleText = rendererPayloadAsset(repoRoot, 'chatMarkdownViewer');
   const tabs = ['wiki', 'raw'];
   for (const tab of tabs) {
     assert(appText.includes(`data-knowledge-tab="${tab}"`), `missing wiki tab ${tab}`);

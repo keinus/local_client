@@ -97,7 +97,7 @@ function defaultConfig() {
       rerankMaxLength: 512,
       rerankTimeoutMs: 20000,
       rerankScoreWeight: 0.8,
-      rerankAllowRemoteModels: true,
+      rerankAllowRemoteModels: false,
       rerankDtype: 'q8'
     },
     logging: {
@@ -179,6 +179,8 @@ function migrateAlwaysOnRerank(config) {
   if (typeof wiki.rerankModel !== 'string' || wiki.rerankModel.trim() === '') {
     wiki.rerankModel = 'woxpas-ai/bge-reranker-v2-m3-onnx';
   }
+  wiki.rerankAllowRemoteModels = false;
+  wiki.rerankDtype = 'q8';
   return config;
 }
 

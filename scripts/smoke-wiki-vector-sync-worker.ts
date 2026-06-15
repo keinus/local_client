@@ -7,6 +7,7 @@ const {
   getWikiDoc,
   wikiStats
 } = require('../src/wikiStore');
+const { wikiVectorHash } = require('../src/wikiVectorStore');
 const { assert, tempDataRoot, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
 
 function runVectorWorker(workerData): Promise<any> {
@@ -73,7 +74,53 @@ async function main() {
     assert(synced.vector_status === 'synced', `worker should mark doc synced, got ${synced.vector_status}`);
     assert(Boolean(synced.vector_hash), 'worker should persist vector hash');
 
-    console.log(JSON.stringify({ ok: true, processed: result.processed, messages: messages.length, embeddingRequests: embedding.requestCount }));
+    const bulkDataRoot = tempDataRoot('local-rag-wiki-vector-worker-bulk-drain');
+    const bulkQueueConfig = {
+      wiki: {
+        ...wikiConfig,
+        vectorSyncBatchSize: 64
+      }
+    };
+    initWiki(bulkDataRoot, bulkQueueConfig);
+    for (let index = 0; index < 1001; index += 1) {
+      const title = `Vector Worker Bulk ${index}`;
+      const bodyMarkdown = `Vector worker bulk drain ${index} should process queued docs beyond the legacy 1000-row cap.`;
+      createWikiDoc(bulkDataRoot, {
+        layer: 'wiki',
+        type: 'concept',
+        path: `wiki/concepts/vector-worker-bulk-${index}.md`,
+        title,
+        bodyMarkdown,
+        vector_status: 'synced',
+        vector_hash: wikiVectorHash({ title, body_markdown: bodyMarkdown }, bulkQueueConfig)
+      }, bulkQueueConfig);
+    }
+    const bulkBefore = wikiStats(bulkDataRoot, bulkQueueConfig);
+    assert(Number(bulkBefore.vectorPending || 0) === 1001, `expected 1001 queued vector rows, got ${bulkBefore.vectorPending}`);
+
+    const { result: bulkResult } = await runVectorWorker({
+      mode: 'retry',
+      dataRoot: bulkDataRoot,
+      wikiConfig: bulkQueueConfig.wiki,
+      limit: 1001,
+      batchSize: 64,
+      progressTotal: 1001,
+      progressIntervalMs: 1
+    });
+
+    assert(bulkResult?.ok, `worker bulk drain should succeed: ${JSON.stringify(bulkResult?.errors || [])}`);
+    assert(Number(bulkResult.processed || 0) === 1001, `worker should drain all 1001 queued docs, got ${bulkResult.processed}`);
+    assert(Number(bulkResult.skipped || 0) === 0, `pre-synced drain should not skip docs, got ${bulkResult.skipped}`);
+    const bulkAfter = wikiStats(bulkDataRoot, bulkQueueConfig);
+    assert(Number(bulkAfter.vectorPending || 0) === 0, `worker bulk drain should clear queue, got ${bulkAfter.vectorPending}`);
+
+    console.log(JSON.stringify({
+      ok: true,
+      processed: result.processed,
+      messages: messages.length,
+      embeddingRequests: embedding.requestCount,
+      bulkProcessed: bulkResult.processed
+    }));
   } finally {
     await embedding.close();
   }

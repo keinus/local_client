@@ -6,6 +6,7 @@ const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssemb
 const { fitRagBodyToByteBudget } = require('./ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
+const { installEmbeddingHost, closeEmbeddingHost } = require('./embeddingHost');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
@@ -155,7 +156,7 @@ function sanitizeChatAttachmentList(value) {
   return (Array.isArray(value) ? value : [])
     .slice(0, MAX_CHAT_IMAGE_PARTS)
     .map((row) => sanitizeChatAttachmentMetadata(row))
-    .filter((row) => row.id || row.path || row.thumbnailDataUrl);
+    .filter((row) => row.id || row.path || row.thumbnailDataUrl || (row.kind === 'text' && row.name && (row.textLength || row.preview)));
 }
 
 function compactLogField(value, maxChars = 96) {
@@ -2244,6 +2245,7 @@ function createRateLimiter(maxPerMinute = 240) {
 }
 
 function startProviderServer(options) {
+  installEmbeddingHost();
   const {
     host,
     port,
@@ -3243,6 +3245,7 @@ function startProviderServer(options) {
 
   server.on('close', () => {
     terminateReusableRagWorker();
+    void closeEmbeddingHost();
   });
 
   if (RAG_WORKER_KEEP_ALIVE && !isMemoryWikiConfig(getLiveSettings().wikiConfig)) {
@@ -3268,6 +3271,7 @@ module.exports = {
     readBody,
     buildUpstreamBody,
     extractTextContent,
+    sanitizeChatAttachmentList,
     resolveKbSelection,
     resolveTopK,
     createRateLimiter,

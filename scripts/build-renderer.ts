@@ -1,5 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const esbuild = require('esbuild');
 const { buildChatMarkdown } = require('./build-chat-markdown');
 
@@ -45,25 +47,61 @@ async function copyDir(src, dest, options: any = {}) {
 
 async function buildRendererApp(rootDir) {
   const outfile = path.join(rootDir, 'build', 'renderer', 'app.js');
-  await fs.mkdir(path.dirname(outfile), { recursive: true });
-  await esbuild.build({
+  const shouldWrite = false;
+  const result = await esbuild.build({
     entryPoints: [path.join(rootDir, 'renderer', 'app.ts')],
     outfile,
+    write: shouldWrite,
     bundle: false,
     format: 'iife',
     platform: 'browser',
     target: ['chrome130'],
     legalComments: 'none',
-    logLevel: 'info'
+    logLevel: shouldWrite ? 'info' : 'silent'
   });
+  const output = result.outputFiles?.[0];
+  return String(output?.text || Buffer.from(output?.contents || '').toString('utf8')).replace(/[ \t]+$/gm, '');
 }
 
 async function copyRendererStatic(rootDir) {
   const rendererDir = path.join(rootDir, 'renderer');
   const outDir = path.join(rootDir, 'build', 'renderer');
   await copyFile(path.join(rendererDir, 'index.html'), path.join(outDir, 'index.html'));
-  await copyFile(path.join(rendererDir, 'styles.css'), path.join(outDir, 'styles.css'));
   await copyDir(path.join(rendererDir, 'assets'), path.join(outDir, 'assets'));
+}
+
+function compressedTextPayload(name, text) {
+  const source = String(text || '');
+  const raw = Buffer.from(source, 'utf8');
+  const gzip = zlib.gzipSync(raw, { level: 9 });
+  return {
+    name,
+    encoding: 'gzip-base64',
+    bytes: raw.length,
+    gzipBytes: gzip.length,
+    sha256: crypto.createHash('sha256').update(raw).digest('hex'),
+    data: gzip.toString('base64')
+  };
+}
+
+async function writeRendererPayload(rootDir, parts) {
+  const payloadPath = path.join(rootDir, 'build', 'renderer', 'renderer.payload');
+  const payload = {
+    version: 1,
+    generatedAt: new Date().toISOString(),
+    assets: {
+      styles: compressedTextPayload('styles', parts.styles),
+      chatMarkdownViewer: compressedTextPayload('chat-markdown-viewer', parts.chatMarkdownViewer),
+      app: compressedTextPayload('app', parts.app)
+    }
+  };
+  await fs.writeFile(payloadPath, `${JSON.stringify(payload)}\n`, 'utf8');
+  const totalBytes = Object.values(payload.assets).reduce((sum, row: any) => sum + Number(row.gzipBytes || 0), 0);
+  console.log(JSON.stringify({ ok: true, rendererPayload: payloadPath, gzipBytes: totalBytes }));
+}
+
+async function cleanRendererOutput(rootDir) {
+  await fs.rm(path.join(rootDir, 'build', 'renderer'), { recursive: true, force: true });
 }
 
 async function copyScriptFixtures(rootDir) {
@@ -82,12 +120,15 @@ async function copySkillResources(rootDir) {
 
 async function build() {
   const rootDir = await findRepoRoot(__dirname);
+  await cleanRendererOutput(rootDir);
   await copyRendererStatic(rootDir);
   await copyScriptFixtures(rootDir);
   await copyPromptResources(rootDir);
   await copySkillResources(rootDir);
-  await buildRendererApp(rootDir);
-  await buildChatMarkdown({ rootDir });
+  const styles = await fs.readFile(path.join(rootDir, 'renderer', 'styles.css'), 'utf8');
+  const app = await buildRendererApp(rootDir);
+  const chatMarkdownViewer = await buildChatMarkdown({ rootDir, write: false });
+  await writeRendererPayload(rootDir, { styles, app, chatMarkdownViewer });
 }
 
 build().catch((err) => {

@@ -11,6 +11,15 @@
 - 원본 모델 저장소: https://huggingface.co/BAAI/bge-reranker-v2-m3
 - ONNX export 모델 카드 라이선스: MIT
 - 원본 BAAI 모델 카드 라이선스: Apache-2.0
+- Bundled files:
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/README.md`
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/config.json`
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/tokenizer.json`
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/tokenizer_config.json`
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/special_tokens_map.json`
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/sentencepiece.bpe.model`
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/verification_int8.json`
+  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/onnx/model_quantized.onnx`
 - 함께 배포하는 라이선스 원문:
   - `resources/licenses/MIT.txt`
   - `resources/licenses/Apache-2.0.txt`

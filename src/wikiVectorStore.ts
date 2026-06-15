@@ -29,6 +29,8 @@ const vectorSearchCache = new Map();
 const vectorConfigFingerprintByDir = new Map();
 const localEmbeddingPipelineCache = new Map();
 const localEmbeddingRuntimeStatusByKey = new Map();
+let localEmbeddingRunner: any = null;
+let localEmbeddingRuntimeStatusProvider: any = null;
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -219,7 +221,7 @@ function getWikiEmbeddingRuntimeStatus(config: any = {}) {
   if (errors.length && cfg.provider === 'local_transformers' && errors.some((error) => error.includes('local transformers model files not found'))) {
     return { ...base, enabled: false, reason: 'local_transformers_model_missing', errors };
   }
-  const runtimeStatus = localEmbeddingRuntimeStatusByKey.get(localEmbeddingCacheKey(cfg)) || null;
+  const runtimeStatus = getLocalEmbeddingRuntimeStatus(cfg);
   const runtimeFields = runtimeStatus ? {
     runtimeDevice: runtimeStatus.runtimeDevice || '',
     deviceFallbackReason: runtimeStatus.fallbackReason || ''
@@ -650,6 +652,38 @@ function localEmbeddingCacheKey(config) {
   ].join('|');
 }
 
+function localEmbeddingRuntimeStatusKey(config) {
+  return localEmbeddingCacheKey(config);
+}
+
+function getLocalEmbeddingRuntimeStatus(config) {
+  if (typeof localEmbeddingRuntimeStatusProvider === 'function') {
+    try {
+      const provided = localEmbeddingRuntimeStatusProvider(config);
+      if (provided && typeof provided === 'object') return provided;
+    } catch {
+      // Runtime status is informational; support checks should still continue.
+    }
+  }
+  return localEmbeddingRuntimeStatusByKey.get(localEmbeddingRuntimeStatusKey(config)) || null;
+}
+
+function setLocalEmbeddingRunner(runner) {
+  localEmbeddingRunner = typeof runner === 'function' ? runner : null;
+}
+
+function clearLocalEmbeddingRunner() {
+  localEmbeddingRunner = null;
+}
+
+function setLocalEmbeddingRuntimeStatusProvider(provider) {
+  localEmbeddingRuntimeStatusProvider = typeof provider === 'function' ? provider : null;
+}
+
+function clearLocalEmbeddingRuntimeStatusProvider() {
+  localEmbeddingRuntimeStatusProvider = null;
+}
+
 function configureTransformersEnv(transformers, modelRoot) {
   const env = transformers?.env;
   if (env && typeof env === 'object') {
@@ -790,7 +824,7 @@ async function embedLocalTransformers(texts, config, options: any = {}) {
   return rowsFromLocalEmbeddingTensor(output, cleanTexts.length, config.dimensions);
 }
 
-async function embedTexts(texts, config: any = {}, options: any = {}) {
+async function embedTextsDirect(texts, config: any = {}, options: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   const status = getWikiEmbeddingRuntimeStatus(cfg);
   if (!status.enabled) {
@@ -804,6 +838,46 @@ async function embedTexts(texts, config: any = {}, options: any = {}) {
     return embedLocalTransformers(cleanTexts, cfg, options);
   }
   throw new Error(`embedding_provider_unsupported:${cfg.provider}`);
+}
+
+async function embedTexts(texts, config: any = {}, options: any = {}) {
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  if (cfg.provider === 'local_transformers' && typeof localEmbeddingRunner === 'function') {
+    const status = getWikiEmbeddingRuntimeStatus(cfg);
+    if (!status.enabled) {
+      throw new Error(`${status.reason}:${(status.errors || []).join(' | ')}`);
+    }
+    const cleanTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => String(text || ''));
+    return localEmbeddingRunner(cleanTexts, cfg, options);
+  }
+  return embedTextsDirect(texts, cfg, options);
+}
+
+async function closeLocalEmbeddingRuntimes() {
+  const errors = [];
+  const runtimes = [];
+  for (const promise of Array.from(localEmbeddingPipelineCache.values())) {
+    try {
+      const runtime = await Promise.resolve(promise);
+      if (runtime) runtimes.push(runtime);
+    } catch (err) {
+      errors.push(err && err.message ? err.message : String(err || 'local_embedding_runtime_close_failed'));
+    }
+  }
+  localEmbeddingPipelineCache.clear();
+  localEmbeddingRuntimeStatusByKey.clear();
+  for (const runtime of runtimes) {
+    for (const target of [runtime.extractor, runtime.model, runtime.tokenizer]) {
+      if (target && typeof target.dispose === 'function') {
+        try {
+          await target.dispose();
+        } catch (err) {
+          errors.push(err && err.message ? err.message : String(err || 'local_embedding_runtime_dispose_failed'));
+        }
+      }
+    }
+  }
+  return { ok: errors.length === 0, closed: runtimes.length, errors };
 }
 
 async function rowsForDocs(docs, config: any = {}) {
@@ -1031,11 +1105,18 @@ module.exports = {
   isWikiEmbeddingEnabled,
   wikiVectorHash,
   embedTexts,
+  embedTextsDirect,
   upsertWikiVectorDocs,
   deleteWikiVectorDocs,
   deleteWikiVectorDoc,
   resetWikiVectorIndex,
   wikiVectorTableExists,
   searchWikiVectorDocs,
-  closeWikiVectorDbs
+  closeWikiVectorDbs,
+  closeLocalEmbeddingRuntimes,
+  localEmbeddingRuntimeStatusKey,
+  setLocalEmbeddingRunner,
+  clearLocalEmbeddingRunner,
+  setLocalEmbeddingRuntimeStatusProvider,
+  clearLocalEmbeddingRuntimeStatusProvider
 };

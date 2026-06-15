@@ -1,7 +1,93 @@
 const { parentPort, workerData } = require('node:worker_threads');
-const { retryVectorSyncQueue, rebuildVectorIndex } = require('../wikiStore');
 const { normalizeError } = require('../errors');
+const {
+  localEmbeddingRuntimeStatusKey,
+  setLocalEmbeddingRunner,
+  setLocalEmbeddingRuntimeStatusProvider
+} = require('../wikiVectorStore');
 const { createWorkerCancelTracker } = require('./workerCancel');
+
+const embeddingRpcPending = new Map();
+const embeddingRuntimeStatusByKey = new Map();
+let embeddingRpcSeq = 0;
+
+function sanitizeEmbeddingOptions(options: any = {}) {
+  const out: any = {};
+  const source = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  for (const [key, value] of Object.entries(source)) {
+    if (typeof value === 'function') continue;
+    out[key] = value;
+  }
+  return out;
+}
+
+function embeddingPriority(options: any = {}) {
+  const raw = String(options.priority || '').trim().toLowerCase();
+  if (['probe', 'query', 'index'].includes(raw)) return raw;
+  const inputType = String(options.inputType || options.input_type || '').trim().toLowerCase();
+  return inputType === 'query' ? 'query' : 'index';
+}
+
+function embeddingTimeoutMs(config: any = {}) {
+  const raw = Number(config?.timeoutMs || 60000);
+  if (!Number.isFinite(raw) || raw <= 0) return 60000;
+  return Math.max(1000, Math.min(10 * 60 * 1000, Math.floor(raw)));
+}
+
+function handleEmbeddingRpcMessage(msg: any = {}) {
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type !== 'embedding_response' && msg.type !== 'embedding_error') return;
+  const requestId = String(msg.requestId || '');
+  const pending = embeddingRpcPending.get(requestId);
+  if (!pending) return;
+  embeddingRpcPending.delete(requestId);
+  if (pending.timer) clearTimeout(pending.timer);
+  if (msg.type === 'embedding_response') {
+    if (msg.runtimeStatus && typeof msg.runtimeStatus === 'object') {
+      embeddingRuntimeStatusByKey.set(pending.statusKey, {
+        runtimeDevice: String(msg.runtimeStatus.runtimeDevice || ''),
+        fallbackReason: String(msg.runtimeStatus.fallbackReason || '')
+      });
+    }
+    pending.resolve(Array.isArray(msg.vectors) ? msg.vectors : []);
+    return;
+  }
+  const e = normalizeError(msg.error, 'embedding_parent_rpc_failed');
+  pending.reject(new Error(`${e.code}:${e.message}`));
+}
+
+function parentPortEmbeddingRunner(texts, config: any = {}, options: any = {}) {
+  if (!parentPort) throw new Error('embedding_parent_port_unavailable');
+  const requestId = `vector_embedding_${++embeddingRpcSeq}`;
+  const cleanOptions = sanitizeEmbeddingOptions(options);
+  const cleanTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => String(text || ''));
+  return new Promise((resolve, reject) => {
+    const statusKey = localEmbeddingRuntimeStatusKey(config);
+    const timer = setTimeout(() => {
+      embeddingRpcPending.delete(requestId);
+      reject(new Error('embedding_parent_rpc_timeout'));
+    }, embeddingTimeoutMs(config));
+    embeddingRpcPending.set(requestId, { resolve, reject, timer, statusKey });
+    parentPort.postMessage({
+      type: 'embedding_request',
+      requestId,
+      texts: cleanTexts,
+      config,
+      options: cleanOptions,
+      priority: embeddingPriority(cleanOptions)
+    });
+  });
+}
+
+function installParentEmbeddingRpc() {
+  setLocalEmbeddingRunner(parentPortEmbeddingRunner);
+  setLocalEmbeddingRuntimeStatusProvider((config) => embeddingRuntimeStatusByKey.get(localEmbeddingRuntimeStatusKey(config)) || null);
+  parentPort?.on('message', handleEmbeddingRpcMessage);
+}
+
+installParentEmbeddingRpc();
+
+const { retryVectorSyncQueue, rebuildVectorIndex } = require('../wikiStore');
 
 const shouldCancel = createWorkerCancelTracker(parentPort, workerData);
 
@@ -84,7 +170,7 @@ async function main() {
       }, wikiConfig)
     : await retryVectorSyncQueue(dataRoot, {
         ...commonInput,
-        limit: positiveInt(payload.limit, 1, 1000),
+        limit: positiveInt(payload.limit, 1),
         preferDocId: String(payload.preferDocId || payload.docId || '').trim(),
         progressTotal: Number(payload.progressTotal || payload.limit || 0)
       }, wikiConfig);

@@ -49,7 +49,7 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   rerankMaxLength: 512,
   rerankTimeoutMs: 20000,
   rerankScoreWeight: 0.8,
-  rerankAllowRemoteModels: true,
+  rerankAllowRemoteModels: false,
   rerankDtype: 'q8'
 });
 
@@ -5560,6 +5560,7 @@ module.exports = {
   importKbZip,
   retryVectorSyncQueue,
   rebuildVectorIndex,
+  vectorSyncBatchSizeFor,
   wikiStats,
   slugify,
   sha256

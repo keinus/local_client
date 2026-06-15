@@ -18,11 +18,15 @@ async function findRepoRoot(startDir) {
 async function buildChatMarkdown(options: any = {}) {
   const rootDir = options.rootDir || await findRepoRoot(__dirname);
   const outfile = options.outfile || path.join(rootDir, 'build', 'renderer', 'chat-markdown-viewer.bundle.js');
-  await fs.mkdir(path.dirname(outfile), { recursive: true });
+  const shouldWrite = options.write !== false;
+  if (shouldWrite) {
+    await fs.mkdir(path.dirname(outfile), { recursive: true });
+  }
 
-  await esbuild.build({
+  const result = await esbuild.build({
     entryPoints: [path.join(rootDir, 'renderer', 'chat-markdown-viewer.tsx')],
     outfile,
+    write: shouldWrite,
     bundle: true,
     format: 'iife',
     platform: 'browser',
@@ -36,11 +40,18 @@ async function buildChatMarkdown(options: any = {}) {
     define: {
       'process.env.NODE_ENV': '"production"'
     },
-    logLevel: 'info'
+    logLevel: shouldWrite ? 'info' : 'silent'
   });
 
+  if (!shouldWrite) {
+    const output = result.outputFiles?.[0];
+    return String(output?.text || Buffer.from(output?.contents || '').toString('utf8')).replace(/[ \t]+$/gm, '');
+  }
+
   const bundled = await fs.readFile(outfile, 'utf8');
-  await fs.writeFile(outfile, bundled.replace(/[ \t]+$/gm, ''));
+  const trimmed = bundled.replace(/[ \t]+$/gm, '');
+  await fs.writeFile(outfile, trimmed);
+  return trimmed;
 }
 
 if (require.main === module) {
