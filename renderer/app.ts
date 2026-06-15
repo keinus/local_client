@@ -1933,7 +1933,16 @@ function parseContextCapacityError(output) {
 
 function nextPaintFrame() {
   return new Promise((resolve) => {
-    window.requestAnimationFrame(() => resolve());
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(finish);
+    }
+    window.setTimeout(finish, 50);
   });
 }
 
@@ -2304,6 +2313,71 @@ function isChatImageFile(file) {
   if (normalizeChatImageMime(file?.type)) return true;
   const ext = chatFileExtension(file?.name);
   return ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp';
+}
+
+function isChatTextFile(file, fallbackMime = '') {
+  return Boolean(normalizeChatTextMime(file?.type || fallbackMime, file?.name));
+}
+
+function uniqueChatClipboardFiles(files = []) {
+  const seen = new Set();
+  return files.filter((file) => {
+    const key = [
+      String(file?.name || ''),
+      String(file?.type || ''),
+      String(file?.size || 0),
+      String(file?.lastModified || 0)
+    ].join(':');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function chatImageExtensionForMime(mime) {
+  const normalized = normalizeChatImageMime(mime);
+  if (normalized === 'image/png') return 'png';
+  if (normalized === 'image/webp') return 'webp';
+  if (normalized === 'image/jpeg') return 'jpg';
+  return 'png';
+}
+
+function chatClipboardImageFile(file, fallbackMime) {
+  if (!file) return null;
+  if (isChatImageFile(file)) return file;
+  const mime = normalizeChatImageMime(fallbackMime);
+  if (!mime || typeof File !== 'function') return null;
+  return new File(
+    [file],
+    file.name || `pasted-image.${chatImageExtensionForMime(mime)}`,
+    { type: mime, lastModified: Number(file.lastModified || Date.now()) }
+  );
+}
+
+function chatAttachmentFileFromClipboardItem(item) {
+  if (String(item?.kind || '') !== 'file') return null;
+  const file = item.getAsFile?.();
+  const imageFile = chatClipboardImageFile(file, item.type);
+  if (imageFile) return imageFile;
+  if (file && isChatTextFile(file, item.type)) return file;
+  if (!file || !normalizeChatTextMime(item?.type, 'pasted-text.txt') || typeof File !== 'function') return null;
+  return new File(
+    [file],
+    file.name || 'pasted-text.txt',
+    { type: normalizeChatTextMime(item.type, 'pasted-text.txt'), lastModified: Number(file.lastModified || Date.now()) }
+  );
+}
+
+function chatAttachmentFilesFromClipboard(clipboardData) {
+  const files = [];
+  Array.from(clipboardData?.files || []).forEach((file) => {
+    if (isChatImageFile(file) || isChatTextFile(file)) files.push(file);
+  });
+  Array.from(clipboardData?.items || []).forEach((item) => {
+    const file = chatAttachmentFileFromClipboardItem(item);
+    if (file) files.push(file);
+  });
+  return uniqueChatClipboardFiles(files);
 }
 
 async function addChatAttachmentFiles(fileList) {
@@ -10710,10 +10784,10 @@ function bindEvents() {
   });
   document.getElementById('chatPrompt')?.addEventListener('paste', (event) => {
     if (currentWorkspaceMode() !== 'chat' || state.sending) return;
-    const files = Array.from(event.clipboardData?.files || []).filter((file) => normalizeChatImageMime(file.type));
+    const files = chatAttachmentFilesFromClipboard(event.clipboardData);
     if (!files.length) return;
     event.preventDefault();
-    void addChatImageFiles(files);
+    void addChatAttachmentFiles(files);
   });
   document.getElementById('chatMessages').addEventListener('scroll', () => {
     rememberWorkspaceChatScroll(workspaceChatScrollElement());

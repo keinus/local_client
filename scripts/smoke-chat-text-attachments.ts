@@ -70,6 +70,14 @@ function main() {
   assert(/function\s+formatTextAttachmentForPrompt/.test(app), 'renderer text attachment prompt formatter missing');
   assert(/function\s+buildPromptWithTextAttachments/.test(app), 'renderer text attachment prompt merger missing');
   assert(/function\s+addChatAttachmentFiles/.test(app), 'chat should use the mixed file attachment helper');
+  assert(!/addChatImageFiles/.test(app), 'chat paste must not call removed image-only helper');
+  assert(!/chatImageFilesFromClipboard/.test(app), 'chat paste should no longer use image-only clipboard collection');
+  assert(/function\s+chatAttachmentFilesFromClipboard/.test(app), 'chat clipboard attachment collector missing');
+  assert(/function\s+isChatTextFile/.test(app), 'chat clipboard text-file detection missing');
+  assert(/clipboardData\?\.\s*items/.test(app), 'chat paste should inspect clipboard items for Electron file paste');
+  assert(/isChatImageFile\(file\) \|\| isChatTextFile\(file\)/.test(app), 'chat paste should accept image and text files from clipboard files');
+  assert(/chatAttachmentFilesFromClipboard\(event\.clipboardData\)/.test(app), 'chat paste should collect mixed clipboard attachments');
+  assert(/addChatAttachmentFiles\(files\)/.test(app), 'chat paste should use the mixed attachment helper');
   assert(/id="chatFileInput"/.test(app), 'chat file input should accept images and text files');
   assert(/accept="\$\{CHAT_ATTACHMENT_ACCEPT\}"/.test(app), 'chat file input should use the mixed accept list');
   assert(/agenticAttachments:\s*\[\]/.test(app), 'Agentic text attachment state missing');

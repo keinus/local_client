@@ -1,0 +1,314 @@
+/* eslint-disable no-console */
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const electronPath = require('electron');
+const {
+  assert,
+  sleep,
+  waitForDebugger,
+  pickPageTarget,
+  CdpClient
+} = require('./cdp-smoke-utils');
+
+const rootDir = path.resolve(__dirname, '..', '..');
+
+function randomPort() {
+  return 9700 + Math.floor(Math.random() * 300);
+}
+
+function tempPortableDir() {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-chat-paste-ui-'));
+}
+
+function killElectron(child) {
+  if (!child || child.killed) return;
+  if (process.platform === 'win32') {
+    spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true });
+    return;
+  }
+  child.kill('SIGTERM');
+}
+
+function createFakeUpstreamServer() {
+  const requests = [];
+  const waiters = [];
+  const server = http.createServer((req, res) => {
+    if (req.method === 'GET' && String(req.url || '').includes('/v1/models')) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        object: 'list',
+        data: [
+          { id: 'gpt-4o-mini', object: 'model', owned_by: 'smoke' }
+        ]
+      }));
+      return;
+    }
+
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      let body = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = null;
+      }
+
+      if (req.method === 'POST' && String(req.url || '').includes('/v1/chat/completions')) {
+        const request = { url: req.url, headers: req.headers, body, raw };
+        requests.push(request);
+        while (waiters.length) waiters.shift().resolve(request);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({
+          id: `chatcmpl-smoke-${Date.now()}`,
+          object: 'chat.completion',
+          created: Math.floor(Date.now() / 1000),
+          model: body?.model || 'gpt-4o-mini',
+          choices: [
+            {
+              index: 0,
+              message: { role: 'assistant', content: 'paste smoke ok' },
+              finish_reason: 'stop'
+            }
+          ],
+          usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+        }));
+        return;
+      }
+
+      res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: { message: 'not found' } }));
+    });
+  });
+
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      const address = server.address();
+      resolve({
+        server,
+        requests,
+        waiters,
+        baseUrl: `http://127.0.0.1:${address.port}`
+      });
+    });
+  });
+}
+
+function waitForUpstreamRequest(fakeUpstream, timeoutMs = 30000) {
+  if (fakeUpstream.requests.length) return Promise.resolve(fakeUpstream.requests[0]);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('upstream_request_timeout'));
+    }, timeoutMs);
+    fakeUpstream.waiters.push({
+      resolve: (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      }
+    });
+  });
+}
+
+function closeFakeUpstreamServer(fakeUpstream) {
+  return new Promise((resolve) => {
+    if (!fakeUpstream?.server?.listening) {
+      resolve(null);
+      return;
+    }
+    fakeUpstream.server.close(() => resolve(null));
+  });
+}
+
+function summarizeUpstreamRequest(request) {
+  const payload = request?.body || {};
+  const messages = Array.isArray(payload.messages) ? payload.messages : [];
+  const userMessages = messages.filter((message) => message && message.role === 'user');
+  const user = userMessages[userMessages.length - 1] || {};
+  const content = user.content;
+  const parts = Array.isArray(content) ? content : [{ type: 'text', text: String(content || '') }];
+  const text = parts
+    .filter((part) => part && part.type === 'text')
+    .map((part) => String(part.text || ''))
+    .join('\n');
+  const imageUrls = parts
+    .filter((part) => part && part.type === 'image_url')
+    .map((part) => String(part.image_url?.url || ''));
+  return {
+    url: String(request?.url || ''),
+    model: String(payload.model || ''),
+    stream: Boolean(payload.stream),
+    userContentIsArray: Array.isArray(content),
+    textPartCount: parts.filter((part) => part && part.type === 'text').length,
+    imagePartCount: imageUrls.length,
+    hasPrompt: text.includes('Please inspect attachments'),
+    hasAttachedBlock: text.includes('<attached_file'),
+    hasTextFileName: text.includes('name="paste-smoke.txt"'),
+    hasTextMime: text.includes('mime="text/plain"'),
+    hasTextBody: text.includes('hello from pasted text attachment'),
+    textIncludesImageUrl: text.includes('data:image/'),
+    imageUrlStartsWithJpeg: imageUrls.some((url) => url.startsWith('data:image/jpeg;base64,'))
+  };
+}
+
+function buildPasteExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      async function waitFor(label, predicate, timeoutMs = 30000, stepMs = 100) {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(stepMs);
+        }
+        throw new Error('wait_timeout:' + label);
+      }
+
+      function pasteClipboardFiles(target, files) {
+        const event = new Event('paste', { bubbles: true, cancelable: true });
+        const clipboardData = {
+          files,
+          items: files.map((file) => ({
+            kind: 'file',
+            type: file.type,
+            getAsFile: () => file
+          }))
+        };
+        Object.defineProperty(event, 'clipboardData', {
+          configurable: true,
+          enumerable: true,
+          value: clipboardData
+        });
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+      }
+
+      async function pngFile() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 2;
+        canvas.height = 2;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#1c7b6f';
+        ctx.fillRect(0, 0, 2, 2);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('png_blob_failed');
+        return new File([blob], 'paste-smoke.png', { type: 'image/png', lastModified: Date.now() });
+      }
+
+      await waitFor('app_api', () => window.appApi && typeof window.appApi.saveChatAttachment === 'function');
+      document.querySelector('[data-view="workspace"]')?.click();
+      const prompt = await waitFor('chat_prompt', () => document.getElementById('chatPrompt'));
+      const streamToggle = document.getElementById('sessionStream');
+      if (streamToggle && streamToggle.checked) {
+        streamToggle.checked = false;
+        streamToggle.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      document.getElementById('clearChatPromptBtn')?.click();
+      await waitFor('preview_empty', () => document.querySelectorAll('#chatAttachmentPreview .chat-attachment-chip').length === 0);
+
+      const image = await pngFile();
+      const text = new File(['hello from pasted text attachment\\n'], 'paste-smoke.txt', { type: 'text/plain', lastModified: Date.now() });
+      const prevented = pasteClipboardFiles(prompt, [image, text]);
+
+      const started = Date.now();
+      while (Date.now() - started < 10000) {
+        const chipCount = document.querySelectorAll('#chatAttachmentPreview .chat-attachment-chip').length;
+        const imageReady = Boolean(document.querySelector('#chatAttachmentPreview .chat-attachment-chip img'));
+        const textReady = [...document.querySelectorAll('#chatAttachmentPreview .chat-attachment-chip')].some((row) => row.classList.contains('text-attachment'));
+        if (chipCount === 2 && imageReady && textReady) break;
+        await wait(100);
+      }
+
+      const chips = [...document.querySelectorAll('#chatAttachmentPreview .chat-attachment-chip')].map((row) => ({
+        text: row.textContent || '',
+        image: Boolean(row.querySelector('img')),
+        textAttachment: row.classList.contains('text-attachment')
+      }));
+      prompt.value = 'Please inspect attachments';
+      prompt.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('sendChatBtn')?.click();
+      return {
+        ok: true,
+        prevented,
+        chipCount: chips.length,
+        imageChips: chips.filter((row) => row.image).length,
+        textChips: chips.filter((row) => row.textAttachment).length,
+        chipText: chips.map((row) => row.text).join('\\n'),
+        notice: document.getElementById('chatSystemMessage')?.textContent || ''
+      };
+    })();
+  `;
+}
+
+async function main() {
+  const port = randomPort();
+  const portableDir = tempPortableDir();
+  const fakeUpstream: any = await createFakeUpstreamServer();
+  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
+    cwd: rootDir,
+    env: {
+      ...process.env,
+      ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
+      PORTABLE_EXECUTABLE_DIR: portableDir,
+      UPSTREAM_BASE_URL: fakeUpstream.baseUrl,
+      UPSTREAM_MODEL: 'gpt-4o-mini'
+    },
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let stderr = '';
+  child.stderr?.on('data', (chunk) => {
+    stderr += String(chunk || '').slice(-4000);
+  });
+
+  try {
+    await waitForDebugger(port, 45000);
+    const page = await pickPageTarget(port, 45000);
+    const client = new CdpClient(page.webSocketDebuggerUrl);
+    await client.connect();
+    try {
+      await client.send('Page.enable');
+      await client.send('Runtime.enable');
+      const result: any = await client.evaluate(buildPasteExpression());
+      assert(result?.ok === true, 'expected paste result');
+      assert(result.prevented === true, 'paste handler should prevent default when files are attached');
+      assert(result.chipCount === 2, `expected 2 attachment chips, got ${result.chipCount}: ${result.chipText}; notice=${result.notice}`);
+      assert(result.imageChips === 1, `expected 1 pasted image chip, got ${result.imageChips}: ${result.chipText}; notice=${result.notice}`);
+      assert(result.textChips === 1, `expected 1 pasted text chip, got ${result.textChips}: ${result.chipText}; notice=${result.notice}`);
+      assert(String(result.chipText || '').includes('paste-smoke.txt'), `pasted text filename should be visible: ${result.chipText}`);
+      const upstreamRequest = await waitForUpstreamRequest(fakeUpstream, 30000);
+      const upstreamSummary = summarizeUpstreamRequest(upstreamRequest);
+      assert(upstreamSummary.url.includes('/v1/chat/completions'), `expected upstream chat completion request: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.model === 'gpt-4o-mini', `expected smoke model in upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.stream === false, `expected non-stream upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.userContentIsArray === true, `mixed text/image attachments should send multi-part user content: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.textPartCount === 1, `expected one text content part: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.imagePartCount === 1, `expected one image_url content part: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.hasPrompt === true, `prompt text missing from upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.hasAttachedBlock === true, `text attachment block missing from upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.hasTextFileName === true, `text attachment filename missing from upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.hasTextMime === true, `text attachment MIME missing from upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.hasTextBody === true, `text attachment body missing from upstream payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.textIncludesImageUrl === false, `image data URL leaked into upstream text payload: ${JSON.stringify(upstreamSummary)}`);
+      assert(upstreamSummary.imageUrlStartsWithJpeg === true, `image_url part should contain normalized JPEG data URL: ${JSON.stringify(upstreamSummary)}`);
+      console.log(JSON.stringify({ ok: true, result, upstreamSummary }));
+    } finally {
+      client.close();
+    }
+  } catch (err) {
+    console.error(`SMOKE FAIL: ${err.message}`);
+    if (stderr) console.error(stderr);
+    process.exitCode = 1;
+  } finally {
+    killElectron(child);
+    await closeFakeUpstreamServer(fakeUpstream);
+  }
+}
+
+main();
