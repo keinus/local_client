@@ -6,7 +6,11 @@ const path = require('node:path');
 const { once } = require('node:events');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSession, appendAgenticMessage, openAgenticSessionDb, listAgenticSessionMessages } = require('../src/agentic/sessionDb');
-const { createCompressedContinuationSession } = require('../src/agentic/runtime/contextCompressor');
+const {
+  compactMessagesForContinuation,
+  createCompressedContinuationSession,
+  sanitizeToolPairsForContinuation
+} = require('../src/agentic/runtime/contextCompressor');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { initWiki } = require('../src/wikiStore');
 
@@ -145,8 +149,34 @@ async function main() {
     db.close();
   }
   const childMessages = listAgenticSessionMessages(dataRoot, 'child-session', 5);
+  assert(!childMessages.some((row) => row.role === 'system'), 'compressed child should not store system as a message row');
   assert(childMessages.some((row) => row.content.includes('Important active task detail A.')), 'summary should preserve active task');
   assert(childMessages.some((row) => row.content.includes('Workspace root:')), 'summary should include workspace root hint');
+  assert(childMessages[0]?.content.includes('summary_metadata:'), 'summary boundary should include metadata');
+  assert(childMessages[0]?.content.includes('latest retained user message'), 'summary boundary should document latest-user-wins');
+
+  const compacted = compactMessagesForContinuation([
+    { role: 'user', content: 'old user detail' },
+    { role: 'assistant', content: 'old assistant detail' },
+    { role: 'user', content: 'latest user wins detail' },
+    { role: 'assistant', content: 'latest assistant tail detail' }
+  ], { maxChars: 1400, parentSessionId: 'parent-session' });
+  assert(compacted.metadata.retained_tail_count === 2, 'compression should retain latest user turn and later messages');
+  assert(compacted.messages.some((message) => message.content.includes('latest user wins detail')), 'retained tail should include latest user content');
+  assert(compacted.boundaryMessage.content.includes('summary_metadata:'), 'compacted boundary should include summary metadata');
+
+  const sanitized = sanitizeToolPairsForContinuation([
+    { role: 'tool', tool_call_id: 'orphan', content: 'orphan result' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'dangling', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'ok', function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'ok', name: 'read_file', content: '{"ok":true}' },
+    { role: 'tool', tool_call_id: 'ok', name: 'read_file', content: '{"ok":true,"duplicate":true}' },
+    { role: 'user', content: 'after tools' }
+  ]);
+  assert(sanitized.metadata.orphan_tool_results_removed === 1, 'tool sanitizer should remove orphan tool results');
+  assert(sanitized.metadata.dangling_tool_call_messages_removed === 1, 'tool sanitizer should remove dangling assistant tool calls');
+  assert(sanitized.metadata.duplicate_tool_results_removed === 1, 'tool sanitizer should remove duplicate tool results');
+  assert(sanitized.messages.some((message) => message.role === 'assistant' && message.tool_calls?.[0]?.id === 'ok'), 'tool sanitizer should keep complete tool pair');
 
   const upstream = await startUpstream();
   try {
@@ -176,9 +206,14 @@ async function main() {
     assert(events.some((event) => event.type === 'context_compression'), 'runtime should emit context_compression');
     const db = openAgenticSessionDb(dataRoot);
     try {
-      const child = db.prepare("SELECT id, parent_session_id FROM sessions WHERE parent_session_id = ? ORDER BY started_at DESC LIMIT 1")
+      const child = db.prepare("SELECT id, parent_session_id, system_prompt FROM sessions WHERE parent_session_id = ? ORDER BY started_at DESC LIMIT 1")
         .get('runtime-parent-session');
       assert(child?.id, 'runtime compression should create child session');
+      assert(String(child.system_prompt || '').includes('Agentic Progress Output'), 'runtime compression should preserve original system prompt');
+      const compressedMessages = listAgenticSessionMessages(dataRoot, child.id, 5);
+      assert(!compressedMessages.some((row) => row.role === 'system'), 'compressed child should not store system messages');
+      assert(compressedMessages[0]?.role === 'user' && compressedMessages[0].content.includes('Context compression summary'), 'compressed child should store summary as user boundary first');
+      assert(compressedMessages[0]?.content.includes('summary_metadata:'), 'runtime summary boundary should include metadata');
     } finally {
       db.close();
     }

@@ -8,7 +8,9 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
+const { openAgenticSessionDb } = require('../src/agentic/sessionDb');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -34,9 +36,51 @@ function readJson(req) {
 
 async function startUpstream() {
   const calls = [];
+  const ackAttempts = new Map();
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const alwaysAck = messages.some((message) => String(message?.content || '').includes('always intermediate acknowledgement'));
+    if (alwaysAck) {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        id: `chatcmpl-agentic-runtime-${Date.now()}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: 'smoke-model',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'I will check.' },
+            finish_reason: 'stop'
+          }
+        ]
+      }));
+      return;
+    }
+    const triggerAck = messages.some((message) => String(message?.content || '').includes('trigger intermediate acknowledgement'));
+    const ackKey = messages.some((message) => String(message?.content || '').includes('recovery-reset-thread'))
+      ? 'recovery-reset-thread'
+      : 'default';
+    if (triggerAck && !ackAttempts.get(ackKey)) {
+      ackAttempts.set(ackKey, 1);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        id: `chatcmpl-agentic-runtime-${Date.now()}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: 'smoke-model',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'I will check.' },
+            finish_reason: 'stop'
+          }
+        ]
+      }));
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify({
       id: `chatcmpl-agentic-runtime-${Date.now()}`,
@@ -164,6 +208,8 @@ async function main() {
     assert(payload.choices?.[0]?.message?.content.includes('private runtime final'), 'final text missing');
     assert(upstream.calls.length === 1, `private loop should make one direct model call, got ${upstream.calls.length}`);
     const firstCall = upstream.calls[0] || {};
+    assert(firstCall.messages?.[0]?.role === 'system', 'provider request should inject system as first message');
+    assert(firstCall.messages.filter((msg) => msg?.role === 'system').length === 1, 'provider request should include exactly one system message');
     const toolNames = Array.isArray(firstCall.tools)
       ? firstCall.tools.map((tool) => tool?.function?.name).filter(Boolean)
       : [];
@@ -175,11 +221,181 @@ async function main() {
     const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-runtime-loop-smoke', 1, { includeEvents: true, includeMessages: true });
     assert(runs.length === 1, 'stored run missing');
     assert(runs[0].messages.length > 0, 'incremental session messages missing');
+    assert(!runs[0].messages.some((message) => message.role === 'system'), 'incremental session should not store system as a message row');
     assert(runs[0].messages.length <= 4, 'agentic runtime should not duplicate stored messages');
+    const db = openAgenticSessionDb(dataRoot);
+    try {
+      const systemRows = db.prepare("SELECT COUNT(*) AS count FROM messages WHERE session_id = ? AND role = 'system'")
+        .get(runs[0].session_id);
+      const session = db.prepare('SELECT system_prompt FROM sessions WHERE id = ?').get(runs[0].session_id);
+      assert(Number(systemRows.count || 0) === 0, 'session DB should not persist system message rows');
+      assert(String(session.system_prompt || '').includes('Agentic Progress Output'), 'session DB should persist system prompt metadata');
+    } finally {
+      db.close();
+    }
     const events = runs[0].events;
     assert(events.some((event) => event.type === 'private_runtime_start'), 'private runtime start event missing');
     assert(events.some((event) => event.type === 'prompt_snapshot'), 'prompt snapshot event missing');
     assert(events.some((event) => event.type === 'workspace_context'), 'workspace context event missing');
+
+    const resp2 = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model-second',
+        messages: [{ role: 'user', content: 'Continue in the same runtime thread.' }],
+        stream: false,
+        metadata: {
+          rag: { enabled: false },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 2 },
+          thread_id: 'agentic-runtime-loop-smoke'
+        }
+      })
+    });
+    assert(resp2.status === 200, `runtime second status ${resp2.status}`);
+    assert(upstream.calls.length === 2, `same thread should make a second model call, got ${upstream.calls.length}`);
+    const firstSystem = upstream.calls[0]?.messages?.find((msg) => msg?.role === 'system')?.content || '';
+    const secondSystem = upstream.calls[1]?.messages?.find((msg) => msg?.role === 'system')?.content || '';
+    assert(upstream.calls[1].messages?.[0]?.role === 'system', 'second request should inject system as first message');
+    assert(upstream.calls[1].messages.filter((msg) => msg?.role === 'system').length === 1, 'second request should include exactly one system message');
+    assert(firstSystem && secondSystem && firstSystem === secondSystem, 'same thread should reuse the cached system prompt');
+    assert(secondSystem.includes('model: smoke-model'), 'second turn should not rebuild prompt with changed model');
+    assert(upstream.calls[1].messages.some((msg) => msg?.role === 'assistant' && String(msg.content || '').includes('private runtime final')), 'second turn should include previous assistant history');
+
+    const restartManager = new AgenticSessionManager();
+    const restartOut = await restartManager.runTurn({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model-after-restart'
+      },
+      threadId: 'agentic-runtime-loop-smoke',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'Continue after manager restart.' }],
+      maxSteps: 1,
+      toolsets: ['conversation']
+    });
+    assert(restartOut.finalText.includes('private runtime final'), 'restart manager final text missing');
+    assert(upstream.calls.length === 3, `restart manager should make a third model call, got ${upstream.calls.length}`);
+    const restartSystem = upstream.calls[2]?.messages?.find((msg) => msg?.role === 'system')?.content || '';
+    assert(restartSystem === firstSystem, 'restart manager should restore cached system prompt from db');
+    assert(upstream.calls[2].messages.some((msg) => msg?.role === 'user' && String(msg.content || '').includes('Continue in the same runtime thread.')), 'restart manager should restore previous thread history');
+
+    const recoveryManager = new AgenticSessionManager();
+    const recoveryOut = await recoveryManager.runTurn({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      threadId: 'recovery-reset-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'recovery-reset-thread trigger intermediate acknowledgement' }],
+      maxSteps: 3,
+      toolsets: ['conversation']
+    });
+    assert(recoveryOut.finalText.includes('private runtime final'), 'recovery turn final text missing');
+    const recoveryRuntime = [...recoveryManager.runtimes.values()][0];
+    assert(Number(recoveryRuntime.recoveryReasonCounts.get('intermediate_ack') || 0) === 1, 'first recovery turn should record recovery count');
+    await recoveryManager.runTurn({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      threadId: 'recovery-reset-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'same long-lived thread normal follow-up' }],
+      maxSteps: 1,
+      toolsets: ['conversation']
+    });
+    assert(recoveryRuntime.recoveryReasonCounts.size === 0, 'recovery counters should reset at the next long-lived turn');
+
+    const abortController = new AbortController();
+    const abortRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'abort-cleanup-session',
+      threadId: 'abort-cleanup-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'this turn should rollback after abort' }],
+      maxSteps: 1,
+      toolsets: ['conversation'],
+      signal: abortController.signal
+    });
+    abortController.abort('smoke_abort');
+    let abortThrown = false;
+    try {
+      await abortRuntime.runConversation();
+    } catch (err) {
+      abortThrown = true;
+      assert(err.name === 'AbortError', 'abort cleanup should throw AbortError');
+    }
+    assert(abortThrown, 'abort cleanup should throw');
+    assert(abortRuntime.messages.length === 0, 'abort cleanup should rollback in-memory current turn');
+    const abortDb = openAgenticSessionDb(dataRoot);
+    try {
+      const row = abortDb.prepare('SELECT COUNT(*) AS count FROM messages WHERE session_id = ?').get('abort-cleanup-session');
+      assert(Number(row.count || 0) === 0, 'abort cleanup should truncate persisted current turn');
+    } finally {
+      abortDb.close();
+    }
+
+    const failedRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'failed-cleanup-session',
+      threadId: 'failed-cleanup-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'always intermediate acknowledgement' }],
+      maxSteps: 4,
+      recoveryRepeatLimit: 2,
+      toolsets: ['conversation']
+    });
+    let failedThrown = false;
+    try {
+      await failedRuntime.runConversation();
+    } catch (err) {
+      failedThrown = true;
+      assert(err.code === 'agentic_recovery_repeated', 'failed cleanup should surface recovery limit');
+    }
+    assert(failedThrown, 'failed cleanup should throw');
+    assert(failedRuntime.messages.length === 1 && failedRuntime.messages[0].role === 'user', 'failed cleanup should keep only the submitted user turn');
+    assert(!failedRuntime.messages.some((message) => String(message.content || '').includes('I will check')), 'failed cleanup should remove trailing interim acknowledgements');
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, events: events.length }));
   } finally {

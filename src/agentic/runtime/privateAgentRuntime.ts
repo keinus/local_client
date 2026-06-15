@@ -5,13 +5,20 @@ const {
   appendAgenticMessage,
   appendAgenticToolEvent,
   completeAgenticSession,
-  createAgenticSession
+  createAgenticSession,
+  truncateAgenticSessionMessages,
+  upsertAgenticThread
 } = require('../sessionDb');
 const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('../longFormPlanner');
-const { compactMessagesForContinuation, createCompressedContinuationSession } = require('./contextCompressor');
+const {
+  compactMessagesForContinuation,
+  createCompressedContinuationSession,
+  sanitizeToolPairsForContinuation
+} = require('./contextCompressor');
 const { executeToolCalls: executeToolCallBatch } = require('./toolExecutor');
 const {
   classifyAgenticResponseFailure,
+  isIntermediateAckOnly,
   recoveryInstruction,
   recordRepeatedRecovery,
   createRepeatedRecoveryError
@@ -56,13 +63,93 @@ function sanitizeMessage(message) {
   if (role === 'assistant' && Array.isArray(message.tool_calls)) {
     out.tool_calls = message.tool_calls;
   }
+  if (role === 'system' && message.promptSnapshotHash) {
+    out.promptSnapshotHash = String(message.promptSnapshotHash || '');
+  }
   return out;
 }
 
-function appendAfterFirstSystem(messages, next) {
+function dedupeToolResultsByCallId(messages) {
   const rows = Array.isArray(messages) ? messages : [];
-  if (rows[0]?.role === 'system') return [rows[0], next, ...rows.slice(1)];
-  return [next, ...rows];
+  const lastToolIndex = new Map();
+  rows.forEach((message, index) => {
+    if (message?.role !== 'tool' || !message.tool_call_id) return;
+    lastToolIndex.set(String(message.tool_call_id), index);
+  });
+  return rows.filter((message, index) => {
+    if (message?.role !== 'tool' || !message.tool_call_id) return true;
+    return lastToolIndex.get(String(message.tool_call_id)) === index;
+  });
+}
+
+function sanitizeHistoryMessages(messages) {
+  const rows = (Array.isArray(messages) ? messages : [])
+    .map(sanitizeMessage)
+    .filter((message) => message && message.role !== 'system');
+  return sanitizeToolPairsForContinuation(dedupeToolResultsByCallId(rows)).messages;
+}
+
+function hasToolCallId(message, toolCallId) {
+  if (!message || !Array.isArray(message.tool_calls)) return false;
+  return message.tool_calls.some((call) => String(call?.id || '').trim() === toolCallId);
+}
+
+function toolCallIdsFromAssistant(message: any = {}) {
+  if (!Array.isArray(message.tool_calls)) return [];
+  return message.tool_calls
+    .map((call) => String(call?.id || '').trim())
+    .filter(Boolean);
+}
+
+function approvalResumeToolMessage(approvalResume: any = {}) {
+  const toolCallId = String(approvalResume.toolCallId || approvalResume.tool_call_id || '').trim();
+  const toolName = String(approvalResume.toolName || approvalResume.tool_name || approvalResume.operation || '').trim();
+  const replayResult = approvalResume.replayResult || approvalResume.replay_result || approvalResume.execution || approvalResume.result || {};
+  if (!toolCallId) return null;
+  return {
+    role: 'tool',
+    tool_call_id: toolCallId,
+    name: toolName,
+    content: JSON.stringify({
+      ok: Boolean(replayResult?.ok === true),
+      result: replayResult
+    })
+  };
+}
+
+function approvalResumeBoundaryMessage(approvalResume: any = {}) {
+  const replayResult = approvalResume.replayResult || approvalResume.replay_result || approvalResume.execution || approvalResume.result || {};
+  return {
+    role: 'user',
+    content: [
+      'Approval replay completed for the current agentic session. Continue the existing task using this projected result.',
+      '',
+      JSON.stringify({
+        approval_id: approvalResume.approvalId || approvalResume.approval_id || '',
+        operation: approvalResume.operation || approvalResume.toolName || approvalResume.tool_name || '',
+        tool_call_id: approvalResume.toolCallId || approvalResume.tool_call_id || '',
+        replay_result: replayResult
+      })
+    ].join('\n')
+  };
+}
+
+function parseJsonSafe(value, fallback = null) {
+  try {
+    return value ? JSON.parse(String(value)) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function isAbortError(err) {
+  return err?.name === 'AbortError' || /aborted|canceled|cancelled|client_disconnected/i.test(String(err?.message || err || ''));
+}
+
+function isInternalRecoveryMessage(message: any = {}) {
+  if (message.agenticInternal === 'recovery' || message.agentic_internal === 'recovery') return true;
+  const text = String(message.content || '');
+  return /The previous assistant message is only an interim acknowledgement|Invalid tool details:|valid JSON|available tool schema/i.test(text);
 }
 
 function normalizeToolMessage(toolCall, result, replayMode) {
@@ -253,11 +340,13 @@ class PrivateAgentRuntime {
   events: any[];
   activeReplayMode: string;
   sessionId: string;
+  systemMessage: any;
   persistedIncrementally: boolean;
   compressedOnce: boolean;
   artifactTargets: any[];
   fileMutationState: Map<string, any>;
   recoveryReasonCounts: Map<string, number>;
+  currentTurnSnapshot: any;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -268,11 +357,13 @@ class PrivateAgentRuntime {
     this.events = [];
     this.activeReplayMode = '';
     this.sessionId = String(options.sessionId || '').trim();
+    this.systemMessage = null;
     this.persistedIncrementally = false;
     this.compressedOnce = false;
     this.artifactTargets = [];
     this.fileMutationState = new Map();
     this.recoveryReasonCounts = new Map();
+    this.currentTurnSnapshot = null;
   }
 
   emit(event) {
@@ -323,6 +414,7 @@ class PrivateAgentRuntime {
       this.sessionId = String(input.sessionId || input.runId || '').trim()
         || `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     }
+    this.systemMessage = systemMessage && typeof systemMessage === 'object' ? systemMessage : null;
     try {
       createAgenticSession(input.dataRoot, {
         id: this.sessionId,
@@ -338,6 +430,7 @@ class PrivateAgentRuntime {
         systemPrompt: systemMessage.content || '',
         promptSnapshotHash: systemMessage.promptSnapshotHash || ''
       });
+      this.updateThreadState('active', input);
       this.persistedIncrementally = true;
     } catch {
       this.persistedIncrementally = false;
@@ -345,12 +438,25 @@ class PrivateAgentRuntime {
   }
 
   pushMessage(message) {
-    this.messages.push(message);
-    this.persistMessage(message);
+    const normalized = sanitizeMessage(message);
+    if (!normalized) return null;
+    if (normalized.role === 'system') {
+      this.systemMessage = normalized;
+      this.updateThreadState('active');
+      return normalized;
+    }
+    const stored = {
+      ...normalized,
+      ...(message?.agenticInternal ? { agenticInternal: message.agenticInternal } : {})
+    };
+    this.messages.push(stored);
+    this.persistMessage(stored);
+    return stored;
   }
 
   persistMessage(message) {
     if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
+    if (message?.role === 'system') return;
     try {
       appendAgenticMessage(this.options.dataRoot, this.sessionId, message);
     } catch {
@@ -358,8 +464,44 @@ class PrivateAgentRuntime {
     }
   }
 
+  truncatePersistedMessages(keepCount) {
+    if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
+    try {
+      truncateAgenticSessionMessages(this.options.dataRoot, this.sessionId, keepCount);
+    } catch {
+      // Cleanup persistence must not mask the original runtime result.
+    }
+  }
+
+  updateThreadState(status = 'active', input: any = {}) {
+    const options = {
+      ...this.options,
+      ...input
+    };
+    const threadId = String(options.threadId || '').trim();
+    const workspaceId = String(options.workspaceContext?.workspaceId || options.workspaceContext?.workspace_id || '').trim();
+    if (!options.dataRoot || !threadId || !workspaceId) return;
+    const system = this.systemMessage || {};
+    try {
+      upsertAgenticThread(options.dataRoot, {
+        threadId,
+        workspaceId,
+        activeSessionId: this.sessionId,
+        systemPrompt: system.content || '',
+        promptSnapshotHash: system.promptSnapshotHash || '',
+        status
+      });
+    } catch {
+      // Thread state is best-effort and must not interrupt the agent loop.
+    }
+  }
+
   completeSession(status, reason) {
     if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
+    if (this.options.__longLivedSession === true) {
+      this.updateThreadState('active');
+      return;
+    }
     try {
       completeAgenticSession(this.options.dataRoot, this.sessionId, {
         status,
@@ -367,6 +509,237 @@ class PrivateAgentRuntime {
       });
     } catch {
       // Session completion is best-effort.
+    }
+  }
+
+  restoreSession(state: any = {}) {
+    const sessionId = String(state.sessionId || state.session_id || '').trim();
+    if (sessionId) this.sessionId = sessionId;
+    const rows = dedupeToolResultsByCallId((Array.isArray(state.messages) ? state.messages : [])
+      .map(sanitizeMessage)
+      .filter(Boolean));
+    const explicitSystem = sanitizeMessage(state.systemMessage || state.system_message || null);
+    const systemIndex = rows.findIndex((message) => message.role === 'system');
+    if (explicitSystem) {
+      if (systemIndex >= 0) {
+        rows[systemIndex] = {
+          ...rows[systemIndex],
+          content: explicitSystem.content || rows[systemIndex].content || '',
+          promptSnapshotHash: explicitSystem.promptSnapshotHash || rows[systemIndex].promptSnapshotHash || ''
+        };
+        this.systemMessage = rows[systemIndex];
+      } else {
+        this.systemMessage = explicitSystem;
+      }
+    } else {
+      this.systemMessage = systemIndex >= 0 ? rows[systemIndex] : null;
+    }
+    this.messages = sanitizeHistoryMessages(rows);
+    this.persistedIncrementally = state.persistedIncrementally !== false;
+    this.activeReplayMode = String(state.activeReplayMode || state.active_replay_mode || this.activeReplayMode || '');
+    this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+    return this;
+  }
+
+  selectTurnMessages(input: any = {}) {
+    if (input.approvalResume || input.approval_resume) return [];
+    const rows = (Array.isArray(input.messages) ? input.messages : [])
+      .map(sanitizeMessage)
+      .filter((message) => message && message.role !== 'system');
+    if (!this.messages.length) return rows;
+    if (!rows.length) return [];
+    const last = rows[rows.length - 1];
+    if (!last) return [];
+    if (last.role === 'tool') return [last];
+    if (last.role === 'user') return [last];
+    return [last];
+  }
+
+  appendTurnMessages(input: any = {}) {
+    if (input.approvalResume || input.approval_resume) {
+      return this.projectApprovalResume(input.approvalResume || input.approval_resume);
+    }
+    const turnMessages = this.selectTurnMessages(input);
+    for (const message of turnMessages) {
+      if (message.role === 'tool' && message.tool_call_id) {
+        for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+          const row = this.messages[index];
+          if (row.role === 'tool' && row.tool_call_id === message.tool_call_id) this.messages.splice(index, 1);
+        }
+      }
+      this.pushMessage(message);
+    }
+    if (turnMessages.length) {
+      this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+    }
+    return turnMessages;
+  }
+
+  projectApprovalResume(approvalResume: any = {}) {
+    const toolMessage = approvalResumeToolMessage(approvalResume);
+    if (!toolMessage) {
+      const boundary = approvalResumeBoundaryMessage(approvalResume);
+      this.emit({
+        type: 'approval_resume_projection_degraded',
+        step: 0,
+        output: { reason: 'missing_tool_call_id' }
+      });
+      this.pushMessage(boundary);
+      return [boundary];
+    }
+
+    const toolCallId = String(toolMessage.tool_call_id || '').trim();
+    let assistantIndex = -1;
+    for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+      if (hasToolCallId(this.messages[index], toolCallId)) {
+        assistantIndex = index;
+        break;
+      }
+    }
+
+    if (assistantIndex < 0) {
+      const boundary = approvalResumeBoundaryMessage(approvalResume);
+      this.emit({
+        type: 'approval_resume_projection_degraded',
+        step: 0,
+        output: { reason: 'matching_tool_call_not_found', toolCallId }
+      });
+      this.pushMessage(boundary);
+      return [boundary];
+    }
+
+    const assistant = this.messages[assistantIndex];
+    const ids = toolCallIdsFromAssistant(assistant);
+    const existingTools = new Map();
+    for (let index = assistantIndex + 1; index < this.messages.length; index += 1) {
+      const row = this.messages[index];
+      if (row?.role !== 'tool') {
+        if (existingTools.size) break;
+        continue;
+      }
+      const id = String(row.tool_call_id || '').trim();
+      if (id && ids.includes(id) && id !== toolCallId && !existingTools.has(id)) {
+        existingTools.set(id, row);
+      }
+    }
+
+    const projected = [];
+    for (const id of ids) {
+      if (id === toolCallId) {
+        projected.push(toolMessage);
+      } else if (existingTools.has(id)) {
+        projected.push(existingTools.get(id));
+      } else {
+        const boundary = approvalResumeBoundaryMessage(approvalResume);
+        this.emit({
+          type: 'approval_resume_projection_degraded',
+          step: 0,
+          output: { reason: 'sibling_tool_result_missing', toolCallId: id }
+        });
+        this.pushMessage(boundary);
+        return [boundary];
+      }
+    }
+
+    this.messages = this.messages.slice(0, assistantIndex + 1);
+    this.truncatePersistedMessages(this.messages.length);
+    for (const message of projected) {
+      this.pushMessage(message);
+      if (message.tool_call_id === toolCallId) {
+        this.recordFileMutationResult({
+          id: toolCallId,
+          name: message.name || approvalResume.toolName || approvalResume.tool_name || approvalResume.operation || '',
+          arguments: approvalResume.arguments || approvalResume.args || approvalResume.request || {}
+        }, parseJsonSafe(message.content, {}));
+      }
+    }
+    this.emit({
+      type: 'approval_resume_projected',
+      step: 0,
+      output: {
+        toolCallId,
+        projectedToolResults: projected.length
+      }
+    });
+    return projected;
+  }
+
+  buildRequestMessages(_params: any = {}) {
+    const history = sanitizeHistoryMessages(this.messages);
+    this.messages = history;
+    const system = sanitizeMessage(this.systemMessage || null);
+    if (!system || !String(system.content || '').trim()) return history;
+    return [system, ...history];
+  }
+
+  beginTurn(input: any = {}) {
+    const longLived = input.longLived === true || input.__longLivedSession === true;
+    if (!longLived) {
+      this.persistedIncrementally = false;
+      this.activeReplayMode = '';
+      this.artifactTargets = [];
+      this.fileMutationState = new Map();
+      this.messages = [];
+      this.systemMessage = null;
+    }
+    this.events = [];
+    this.compressedOnce = false;
+    this.recoveryReasonCounts = new Map();
+    this.currentTurnSnapshot = {
+      sessionId: this.sessionId,
+      messageCount: this.messages.length
+    };
+    return this.currentTurnSnapshot;
+  }
+
+  cleanupTrailingScaffolding() {
+    let rows = this.messages.slice();
+    while (rows.length) {
+      const tail = rows[rows.length - 1];
+      const hasToolCalls = Array.isArray(tail?.tool_calls) && tail.tool_calls.length > 0;
+      if (tail?.role === 'user' && isInternalRecoveryMessage(tail)) {
+        rows = rows.slice(0, -1);
+        continue;
+      }
+      if (tail?.role === 'assistant' && !hasToolCalls && !String(tail.content || '').trim()) {
+        rows = rows.slice(0, -1);
+        continue;
+      }
+      if (tail?.role === 'assistant' && !hasToolCalls && isIntermediateAckOnly(tail.content)) {
+        rows = rows.slice(0, -1);
+        continue;
+      }
+      break;
+    }
+    this.messages = sanitizeHistoryMessages(rows);
+  }
+
+  cleanupTurnAfterError(err, snapshot: any = null) {
+    const start = snapshot || this.currentTurnSnapshot || { messageCount: this.messages.length };
+    if (isAbortError(err)) {
+      this.messages = this.messages.slice(0, Math.max(0, Number(start.messageCount || 0)));
+    } else {
+      this.cleanupTrailingScaffolding();
+    }
+    this.truncatePersistedMessages(this.messages.length);
+    this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+    this.updateThreadState('active');
+  }
+
+  emitSessionPrelude(input: any = {}) {
+    if (this.systemMessage?.promptSnapshotHash) {
+      this.emit({ type: 'prompt_snapshot', step: 0, output: { hash: this.systemMessage.promptSnapshotHash } });
+    }
+    if (input.workspaceContext?.workspaceId) {
+      this.emit({
+        type: 'workspace_context',
+        step: 0,
+        output: {
+          workspace_id: input.workspaceContext.workspaceId,
+          root_label: input.workspaceContext.rootLabel || '',
+          policy_hash: input.workspaceContext.policyHash || ''
+        }
+      });
     }
   }
 
@@ -404,9 +777,9 @@ class PrivateAgentRuntime {
 
   buildInitialMessages(input: any = {}) {
     if (!this.registry) this.buildRegistry(input);
-    let messages = (Array.isArray(input.messages) ? input.messages : [])
+    const messages = (Array.isArray(input.messages) ? input.messages : [])
       .map(sanitizeMessage)
-      .filter(Boolean);
+      .filter((message) => message && message.role !== 'system');
     const built = input.workspaceContext?.workspaceId
       ? buildAgenticSystemPrompt({
           dataRoot: input.dataRoot,
@@ -424,26 +797,13 @@ class PrivateAgentRuntime {
             toolNames: this.toolNames.join(', ')
           })
         };
-    messages = appendAfterFirstSystem(messages, systemMessage);
-    this.messages = messages;
-    this.artifactTargets = extractRequestedArtifactPathsFromMessages(messages);
+    this.messages = sanitizeHistoryMessages(messages);
+    this.systemMessage = systemMessage;
+    this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
     this.startSession(input, systemMessage);
-    for (const message of messages) this.persistMessage(message);
-    if (built?.snapshotHash) {
-      this.emit({ type: 'prompt_snapshot', step: 0, output: { hash: built.snapshotHash } });
-    }
-    if (input.workspaceContext?.workspaceId) {
-      this.emit({
-        type: 'workspace_context',
-        step: 0,
-        output: {
-          workspace_id: input.workspaceContext.workspaceId,
-          root_label: input.workspaceContext.rootLabel || '',
-          policy_hash: input.workspaceContext.policyHash || ''
-        }
-      });
-    }
-    return messages;
+    for (const message of this.messages) this.persistMessage(message);
+    this.emitSessionPrelude(input);
+    return this.messages;
   }
 
   recordFileMutationResult(call, output) {
@@ -571,7 +931,11 @@ class PrivateAgentRuntime {
       });
       throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
     }
-    this.pushMessage({ role: 'user', content: recoveryInstructionWithDetails(instruction, detailRows) });
+    this.pushMessage({
+      role: 'user',
+      content: recoveryInstructionWithDetails(instruction, detailRows),
+      agenticInternal: 'recovery'
+    });
   }
 
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
@@ -584,11 +948,15 @@ class PrivateAgentRuntime {
       ? retryOptions.contextCapacity
       : {};
     const compacted = compactMessagesForContinuation(this.messages, {
-      maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75)))
+      maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75))),
+      parentSessionId: this.sessionId || '',
+      workspaceRoot: options.workspaceContext?.workspaceRoot || options.workspaceContext?.root || '',
+      policySummary: options.workspaceContext?.policy || null
     });
     const canPersist = Boolean(this.sessionId && options.dataRoot && options.workspaceContext?.workspaceId);
     const parentSessionId = this.sessionId || '';
     const childSessionId = parentSessionId ? `${parentSessionId}-continuation-${Date.now()}` : '';
+    const previousSystem = this.systemMessage || { role: 'system', content: '' };
     if (canPersist) {
       createCompressedContinuationSession(options.dataRoot, {
         parentSessionId,
@@ -598,29 +966,22 @@ class PrivateAgentRuntime {
         model: options.runtime?.model || '',
         workspaceRoot: options.workspaceContext.workspaceRoot || options.workspaceContext.root || '',
         policySummary: options.workspaceContext.policy || {},
-        summary: compacted.summary
+        systemPrompt: previousSystem.content || '',
+        promptSnapshotHash: previousSystem.promptSnapshotHash || this.systemMessage?.promptSnapshotHash || '',
+        compacted
       });
     }
-    const previousSystem = this.messages.find((message) => message.role === 'system') || { role: 'system', content: '' };
     const system = {
       ...previousSystem,
       content: retryOptions.compactSystem === true
         ? compactSystemPromptForContinuation(previousSystem.content, retryOptions.systemMaxChars || 12000)
         : String(previousSystem.content || '')
     };
+    this.systemMessage = system;
     if (canPersist) this.sessionId = childSessionId;
-    this.messages = [
-      system,
-      {
-        role: 'user',
-        content: [
-          `Context compression summary${parentSessionId ? ` from parent session ${parentSessionId}` : ''}:`,
-          '',
-          compacted.summary
-        ].join('\n')
-      }
-    ];
+    this.messages = sanitizeHistoryMessages(compacted.messages || []);
     if (canPersist) this.persistedIncrementally = true;
+    if (canPersist) this.updateThreadState('active', options);
     this.compressedOnce = true;
     this.emit({
       type: 'context_compression',
@@ -630,6 +991,8 @@ class PrivateAgentRuntime {
         childSessionId,
         sourceMessageCount: compacted.sourceMessageCount,
         summaryChars: compacted.summaryChars,
+        retainedTailCount: compacted.retainedTailCount,
+        metadata: compacted.metadata,
         reason: retryOptions.reason || 'threshold',
         estimatedBytes: Number(contextCapacity.estimatedBytes || 0),
         budgetBytes: Number(contextCapacity.budgetBytes || 0),
@@ -643,16 +1006,19 @@ class PrivateAgentRuntime {
 
   preflightCompressContextForRequest(params: any = {}, step = 0) {
     const budget = normalizeUpstreamPromptBudget(this.options.ragConfig || this.options.rag || {});
+    params = {
+      ...params,
+      messages: this.buildRequestMessages(params)
+    };
     const estimateBody = agenticRequestEstimateBody(this.options, params);
     const estimatedBytes = estimateJsonBytes(estimateBody);
     if (estimatedBytes <= budget.targetBytes) return params;
     const maxChars = contextCompressionMaxCharsForByteBudget(params.messages || this.messages, estimatedBytes, budget);
-    const systemText = String((this.messages.find((message) => message.role === 'system') || {}).content || '');
     const compressed = this.maybeCompressContext(this.options, step, {
       force: true,
       maxChars,
       reason: estimatedBytes > budget.maxBytes ? 'byte_hard_cap_preflight' : 'byte_budget_preflight',
-      compactSystem: estimatedBytes > budget.targetBytes || systemText.length > 18000,
+      compactSystem: false,
       systemMaxChars: Math.max(5000, Math.min(14000, Math.floor(budget.targetBytes * 0.14))),
       contextCapacity: {
         estimatedBytes,
@@ -663,7 +1029,7 @@ class PrivateAgentRuntime {
     return compressed
       ? {
           ...params,
-          messages: this.messages
+          messages: this.buildRequestMessages(params)
         }
       : params;
   }
@@ -671,7 +1037,7 @@ class PrivateAgentRuntime {
   async runPlannedSynthesis(options: any = {}) {
     const planned = await runLongFormPlanner({
       runtime: options.runtime,
-      messages: this.messages,
+      messages: this.buildRequestMessages(options),
       registry: this.registry,
       signal: options.signal,
       emit: (event) => this.emit(event),
@@ -703,8 +1069,12 @@ class PrivateAgentRuntime {
       toolCalls: this.events.filter((event) => event.type === 'tool_start').length,
       events: this.events,
       messages: this.messages,
+      systemMessage: this.systemMessage,
+      systemPrompt: this.systemMessage?.content || '',
       sessionId: this.sessionId,
-      persistedIncrementally: this.persistedIncrementally
+      persistedIncrementally: this.persistedIncrementally,
+      keepSessionOpen: this.options.__longLivedSession === true,
+      longLivedSession: this.options.__longLivedSession === true
     };
   }
 
@@ -735,13 +1105,13 @@ class PrivateAgentRuntime {
             force: true,
             maxChars: contextCompressionRetryMaxChars(err, this.messages),
             reason: 'context_capacity_error',
-            compactSystem: isHardCapContextError(err),
+            compactSystem: false,
             contextCapacity
           });
           if (compressed) {
             params = {
               ...params,
-              messages: this.messages
+              messages: this.buildRequestMessages(params)
             };
             try {
               return await requestToolChat({
@@ -777,12 +1147,10 @@ class PrivateAgentRuntime {
     const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
     if (!runtime.baseUrl || !runtime.model) throw new Error('agentic_runtime_required');
 
-    this.events = [];
-    this.sessionId = String(options.sessionId || options.runId || this.sessionId || '').trim();
-    this.persistedIncrementally = false;
-    this.artifactTargets = [];
-    this.fileMutationState = new Map();
-    this.recoveryReasonCounts = new Map();
+    const longLived = options.__longLivedSession === true;
+    this.sessionId = String(options.sessionId || this.sessionId || options.runId || '').trim();
+    const turnSnapshot = this.beginTurn({ longLived });
+    try {
     this.emit({
       type: 'private_runtime_start',
       step: 0,
@@ -793,7 +1161,13 @@ class PrivateAgentRuntime {
       }
     });
     this.buildRegistry(options);
-    this.buildInitialMessages(options);
+    if (longLived && (this.messages.length || options.approvalResume || options.approval_resume)) {
+      this.appendTurnMessages(options);
+      this.emitSessionPrelude(options);
+      this.updateThreadState('active', options);
+    } else {
+      this.buildInitialMessages(options);
+    }
 
     const maxSteps = clampInt(options.maxSteps, 60, 1, 90);
     let finalText = '';
@@ -860,6 +1234,9 @@ class PrivateAgentRuntime {
           toolCalls: out.toolCalls
         });
         if (failure.recoverable && step < maxSteps) {
+          if (failure.reason === 'intermediate_ack' && finalText) {
+            this.pushMessage({ role: 'assistant', content: finalText });
+          }
           await this.recover(failure.reason, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
@@ -867,7 +1244,7 @@ class PrivateAgentRuntime {
         const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(step, finalText);
         if (artifactRecovery && step < maxSteps) {
           this.emit({ type: 'recovery', step, output: { reason: 'artifact_incomplete', instruction: artifactRecovery } });
-          this.pushMessage({ role: 'user', content: artifactRecovery });
+          this.pushMessage({ role: 'user', content: artifactRecovery, agenticInternal: 'recovery' });
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
@@ -893,8 +1270,12 @@ class PrivateAgentRuntime {
           toolCalls: usedToolCount,
           events: this.events,
           messages: this.messages,
+          systemMessage: this.systemMessage,
+          systemPrompt: this.systemMessage?.content || '',
           sessionId: this.sessionId,
-          persistedIncrementally: this.persistedIncrementally
+          persistedIncrementally: this.persistedIncrementally,
+          keepSessionOpen: longLived,
+          longLivedSession: longLived
         };
       }
 
@@ -915,7 +1296,7 @@ class PrivateAgentRuntime {
     }
 
     this.assertNotAborted();
-    this.pushMessage({ role: 'user', content: formatPrompt('agentic/step-limit.user.md') });
+    this.pushMessage({ role: 'user', content: formatPrompt('agentic/step-limit.user.md'), agenticInternal: 'recovery' });
     const streamed = { text: '', reasoning: '' };
     const out = await this.requestToolChatWithFallback({
       runtime,
@@ -956,9 +1337,17 @@ class PrivateAgentRuntime {
       toolCalls: usedToolCount,
       events: this.events,
       messages: this.messages,
+      systemMessage: this.systemMessage,
+      systemPrompt: this.systemMessage?.content || '',
       sessionId: this.sessionId,
-      persistedIncrementally: this.persistedIncrementally
+      persistedIncrementally: this.persistedIncrementally,
+      keepSessionOpen: longLived,
+      longLivedSession: longLived
     };
+    } catch (err) {
+      this.cleanupTurnAfterError(err, turnSnapshot);
+      throw err;
+    }
   }
 }
 

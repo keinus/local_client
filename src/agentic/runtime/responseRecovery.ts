@@ -1,8 +1,45 @@
+function isIntermediateAckOnly(content) {
+  const text = String(content || '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length > 900) return false;
+  const lower = text.toLowerCase();
+  const ackPatterns = [
+    /확인해\s*보겠습니다/,
+    /확인하겠습니다/,
+    /살펴\s*보겠습니다/,
+    /살펴보겠습니다/,
+    /진행하겠습니다/,
+    /먼저\s*보겠습니다/,
+    /검토하겠습니다/,
+    /분석하겠습니다/,
+    /찾아\s*보겠습니다/,
+    /읽어\s*보겠습니다/,
+    /\bi\s*(?:will|'ll|’ll)\b/,
+    /\blet me\b/,
+    /\bi can (?:do|help)\b/,
+    /\bi(?:'|’)ll take a look\b/
+  ];
+  if (!ackPatterns.some((pattern) => pattern.test(lower))) return false;
+  const completionPatterns = [
+    /완료(?:했습니다|했어요|됨)?/,
+    /수정(?:했습니다|했어요|됨)?/,
+    /구현(?:했습니다|했어요|됨)?/,
+    /검증(?:했습니다|했어요|됨)?/,
+    /\bdone\b/,
+    /\bcompleted\b/,
+    /\bfixed\b/,
+    /\bimplemented\b/
+  ];
+  if (completionPatterns.some((pattern) => pattern.test(lower))) return false;
+  return true;
+}
+
 function classifyAgenticResponseFailure(input: any = {}) {
   const finishReason = String(input.finishReason || input.finish_reason || '').trim();
   const content = String(input.content || '');
+  const toolCalls = Array.isArray(input.toolCalls) ? input.toolCalls : [];
   if (finishReason === 'length') return { recoverable: true, reason: 'truncation' };
-  if (!content.trim() && (!Array.isArray(input.toolCalls) || input.toolCalls.length === 0)) return { recoverable: true, reason: 'empty_response' };
+  if (!content.trim() && toolCalls.length === 0) return { recoverable: true, reason: 'empty_response' };
+  if (toolCalls.length === 0 && isIntermediateAckOnly(content)) return { recoverable: true, reason: 'intermediate_ack' };
   if (input.invalidTool) return { recoverable: true, reason: 'invalid_tool' };
   if (input.invalidJson) return { recoverable: true, reason: 'invalid_json' };
   return { recoverable: false, reason: '' };
@@ -55,6 +92,7 @@ function recoveryInstruction(reason) {
   const value = String(reason || '').trim();
   if (value === 'truncation') return '마지막으로 완성된 단계 다음부터 이어서 누락된 결과를 작성하세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';
   if (value === 'empty_response') return '유효한 tool call을 반환하거나, 도구 호출이 필요 없으면 한국어 최종 답변을 반환하세요. 추가 정보가 필요하면 한국어 질문을 하세요.';
+  if (value === 'intermediate_ack') return 'The previous assistant message is only an interim acknowledgement, not a final answer. Continue now in the same agentic run. Execute the required tool calls or provide a verified final answer only after the requested work is actually complete.';
   if (value === 'invalid_tool') return 'available tool schema에 나열된 도구만 사용하세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';
   if (value === 'invalid_json') return '요청된 tool call format에 맞는 valid JSON을 반환하세요. final을 반환해야 한다면 한국어 최종 답변 또는 한국어 질문을 담으세요.';
   return '작업을 복구하고 계속 진행하세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';
@@ -62,6 +100,7 @@ function recoveryInstruction(reason) {
 
 module.exports = {
   classifyAgenticResponseFailure,
+  isIntermediateAckOnly,
   recoveryInstruction,
   recordRepeatedRecovery,
   createRepeatedRecoveryError,

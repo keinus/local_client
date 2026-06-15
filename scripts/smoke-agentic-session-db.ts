@@ -11,6 +11,9 @@ const {
   recordAgenticRun,
   listAgenticRuns,
   listAgenticSessionMessages,
+  truncateAgenticSessionMessages,
+  getAgenticThread,
+  upsertAgenticThread,
   searchAgenticMessages
 } = require('../src/agentic/sessionDb');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
@@ -38,6 +41,7 @@ function main() {
     assert(fs.existsSync(agenticStateDbPath(dataRoot)), 'state.sqlite should be created');
     for (const table of [
       'agentic_workspaces',
+      'agentic_threads',
       'sessions',
       'messages',
       'messages_fts',
@@ -54,9 +58,34 @@ function main() {
     for (const column of ['id', 'source', 'workspace_id', 'parent_session_id', 'model', 'system_prompt', 'status', 'input_tokens', 'total_cost']) {
       assert(sessions.has(column), `sessions missing ${column}`);
     }
+    const threads = tableColumns(db, 'agentic_threads');
+    for (const column of ['thread_id', 'workspace_id', 'active_session_id', 'system_prompt', 'prompt_snapshot_hash', 'status']) {
+      assert(threads.has(column), `agentic_threads missing ${column}`);
+    }
   } finally {
     db.close();
   }
+
+  upsertAgenticThread(dataRoot, {
+    threadId: 'thread-smoke',
+    workspaceId: 'ws_session_smoke',
+    activeSessionId: 'session_smoke',
+    systemPrompt: 'stable thread system prompt',
+    promptSnapshotHash: 'hash-one',
+    status: 'active'
+  });
+  upsertAgenticThread(dataRoot, {
+    threadId: 'thread-smoke',
+    workspaceId: 'ws_session_smoke',
+    activeSessionId: 'session_smoke_2',
+    systemPrompt: 'changed system prompt should not replace existing',
+    promptSnapshotHash: 'hash-two',
+    status: 'active'
+  });
+  const thread = getAgenticThread(dataRoot, 'thread-smoke', 'ws_session_smoke');
+  assert(thread.activeSessionId === 'session_smoke_2', 'thread should update active session id');
+  assert(thread.systemPrompt === 'stable thread system prompt', 'thread should keep first cached system prompt');
+  assert(thread.promptSnapshotHash === 'hash-one', 'thread should keep first prompt snapshot hash');
 
   const sessionId = createAgenticSession(dataRoot, {
     id: 'session_smoke',
@@ -91,6 +120,27 @@ function main() {
   const messages = listAgenticSessionMessages(dataRoot, sessionId, 10);
   assert(messages.length === 2, 'messages should be listed');
   assert(searchAgenticMessages(dataRoot, 'searchable', { workspaceId: 'ws_session_smoke' }).length >= 1, 'FTS search should find message');
+
+  const truncateSession = createAgenticSession(dataRoot, {
+    id: 'session_truncate_smoke',
+    source: 'agentic',
+    workspaceId: 'ws_session_smoke',
+    threadId: 'thread-smoke',
+    model: 'smoke-model',
+    systemPrompt: 'metadata system prompt'
+  });
+  appendAgenticMessage(dataRoot, truncateSession, { role: 'system', content: 'legacy system row' });
+  appendAgenticMessage(dataRoot, truncateSession, { role: 'user', content: 'keep user' });
+  appendAgenticMessage(dataRoot, truncateSession, { role: 'assistant', content: 'keep assistant' });
+  appendAgenticMessage(dataRoot, truncateSession, { role: 'user', content: 'truncate-target user' });
+  appendAgenticMessage(dataRoot, truncateSession, { role: 'assistant', content: 'truncate-target assistant' });
+  const truncated = truncateAgenticSessionMessages(dataRoot, truncateSession, 2);
+  assert(truncated.deleted === 2, 'truncate should delete rows beyond non-system keep count');
+  const truncatedMessages = listAgenticSessionMessages(dataRoot, truncateSession, 10);
+  assert(truncatedMessages.length === 3, 'truncate should keep legacy system row plus two history rows');
+  assert(truncatedMessages.filter((row) => row.role !== 'system').length === 2, 'truncate should count only conversation history rows');
+  assert(searchAgenticMessages(dataRoot, 'truncate-target', { workspaceId: 'ws_session_smoke' }).length === 0, 'truncate should remove FTS rows');
+
   const runs = listAgenticRuns(dataRoot, 'thread-smoke', 5, { includeEvents: true });
   assert(runs.length === 1 && runs[0].final_text === 'done', 'run should be listed');
 
@@ -136,6 +186,7 @@ function main() {
   assert(store.getStorePath() === agenticStateDbPath(dataRoot), 'wrapper should point to state.sqlite');
   assert(store.listRuns('thread-wrapper', 1)[0].final_text === 'wrapper done', 'wrapper listRuns should use db');
   assert(store.listMessages('thread-wrapper', 10).some((row) => row.content === 'wrapper user'), 'wrapper listMessages should use db');
+  assert(!store.listMessages('thread-wrapper', 10).some((row) => row.role === 'system'), 'wrapper should not store system prompt as a message row');
 
   console.log(JSON.stringify({ ok: true, dbPath: agenticStateDbPath(dataRoot) }));
 }

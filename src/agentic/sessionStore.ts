@@ -13,7 +13,7 @@ const { agenticStateDbPath } = require('./privateHome');
 
 function normalizeMessageForStore(message: any = {}) {
   const role = String(message.role || '').trim();
-  if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
+  if (!['user', 'assistant', 'tool'].includes(role)) return null;
   const out: any = {
     role,
     content: typeof message.content === 'string' ? message.content.slice(0, 120000) : ''
@@ -36,16 +36,34 @@ function createAgenticSessionStore(dataRoot) {
   function appendRun(run: any = {}) {
     const runId = String(run.runId || run.run_id || `agentic-${Date.now()}`);
     const sessionId = String(run.sessionId || run.session_id || runId);
+    const rawMessages = Array.isArray(run.messages) ? run.messages : [];
+    const firstSystem = rawMessages.find((message) => String(message?.role || '').trim() === 'system');
     const messages = projectAgenticMessagesForOpenAi(run.messages);
     const events = compactAgenticEventsForStorage(run.events);
-    const firstSystem = messages.find((message) => message.role === 'system');
+    const systemPrompt = String(
+      run.systemPrompt ||
+      run.system_prompt ||
+      run.systemMessage?.content ||
+      run.system_message?.content ||
+      firstSystem?.content ||
+      ''
+    );
+    const promptSnapshotHash = String(
+      run.promptSnapshotHash ||
+      run.prompt_snapshot_hash ||
+      run.systemMessage?.promptSnapshotHash ||
+      run.system_message?.promptSnapshotHash ||
+      firstSystem?.promptSnapshotHash ||
+      ''
+    );
     createAgenticSession(dataRoot, {
       id: sessionId,
       source: 'agentic',
       workspaceId: run.workspaceId || run.workspace_id || '',
       threadId: run.threadId || run.thread_id || 'default',
       model: run.model || '',
-      systemPrompt: firstSystem?.content || '',
+      systemPrompt,
+      promptSnapshotHash,
       startedAt: run.createdAt || run.created_at || Date.now()
     });
     if (run.persistedIncrementally !== true) {
@@ -79,6 +97,9 @@ function createAgenticSessionStore(dataRoot) {
       events,
       stats: run.stats && typeof run.stats === 'object' ? run.stats : {}
     });
+    if (run.keepSessionOpen === true || run.longLivedSession === true || run.keep_session_open === true) {
+      return;
+    }
     completeAgenticSession(dataRoot, sessionId, {
       status: run.status || 'completed',
       endedAt: run.completedAt || run.completed_at || Date.now(),
@@ -118,7 +139,10 @@ function createAgenticSessionStore(dataRoot) {
   function listMessages(threadId = '', limit = 200) {
     const runs = listRuns(threadId, 100).reverse();
     const rows = [];
+    const seenSessionIds = new Set();
     for (const run of runs) {
+      if (!run.session_id || seenSessionIds.has(run.session_id)) continue;
+      seenSessionIds.add(run.session_id);
       for (const message of listAgenticSessionMessages(dataRoot, run.session_id, 1000)) {
         rows.push({
           role: message.role,

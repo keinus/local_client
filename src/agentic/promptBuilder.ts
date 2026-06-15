@@ -47,6 +47,7 @@ function koreanLanguagePolicy() {
 function agenticOutputGuidance() {
   return [
     '## Agentic Progress Output',
+    'Continue every progress or final message from the current agentic thread context. Do not greet, introduce yourself, ask what the user needs, or phrase an interim acknowledgement as a final answer.',
     '각 step에서는 사용자가 현재 무엇을 하는지 알 수 있도록 짧은 진행 설명을 남기세요: 목표, 지금 확인한 근거, 다음 도구 호출을 포함합니다.',
     'todo를 만들거나 갱신할 때 각 항목은 동사 + 대상 + 검증 기준이 보이게 작성하세요. 예: "renderer/app.ts에서 agentic transcript summary 표시를 확인한다".',
     'todo 상태를 바꿀 때는 완료 근거를 한 문장으로 남기고, 단순히 "진행 중"이나 "확인 중"처럼 정보가 적은 문구만 출력하지 마세요.',

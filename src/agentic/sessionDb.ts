@@ -148,6 +148,18 @@ function initializeAgenticSessionSchema(db) {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS agentic_threads (
+      thread_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL DEFAULT '',
+      active_session_id TEXT NOT NULL DEFAULT '',
+      system_prompt TEXT NOT NULL DEFAULT '',
+      prompt_snapshot_hash TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY(thread_id, workspace_id)
+    );
+
     CREATE TABLE IF NOT EXISTS sessions (
       id TEXT PRIMARY KEY,
       source TEXT NOT NULL DEFAULT 'agentic',
@@ -316,6 +328,87 @@ function upsertAgenticWorkspaceInSessionDb(dataRoot, workspace) {
   }
 }
 
+function rowToAgenticThread(row) {
+  if (!row) return null;
+  return {
+    thread_id: row.thread_id,
+    threadId: row.thread_id,
+    workspace_id: row.workspace_id,
+    workspaceId: row.workspace_id,
+    active_session_id: row.active_session_id,
+    activeSessionId: row.active_session_id,
+    system_prompt: row.system_prompt,
+    systemPrompt: row.system_prompt,
+    prompt_snapshot_hash: row.prompt_snapshot_hash,
+    promptSnapshotHash: row.prompt_snapshot_hash,
+    status: row.status,
+    created_at: row.created_at,
+    createdAt: row.created_at,
+    updated_at: row.updated_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function getAgenticThread(dataRoot, threadId, workspaceId = '') {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const row = db.prepare('SELECT * FROM agentic_threads WHERE thread_id = ? AND workspace_id = ?')
+      .get(String(threadId || '').trim(), String(workspaceId || '').trim());
+    return rowToAgenticThread(row);
+  } finally {
+    db.close();
+  }
+}
+
+function upsertAgenticThread(dataRoot, input: any = {}) {
+  const threadId = String(input.threadId || input.thread_id || '').trim();
+  if (!threadId) throw new Error('agentic_thread_id_required');
+  const workspaceId = String(input.workspaceId || input.workspace_id || '').trim();
+  const now = nowIso();
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    db.prepare(`
+      INSERT INTO agentic_threads (
+        thread_id, workspace_id, active_session_id, system_prompt,
+        prompt_snapshot_hash, status, created_at, updated_at
+      )
+      VALUES (
+        @threadId, @workspaceId, @activeSessionId, @systemPrompt,
+        @promptSnapshotHash, @status, @createdAt, @updatedAt
+      )
+      ON CONFLICT(thread_id, workspace_id) DO UPDATE SET
+        active_session_id = CASE
+          WHEN excluded.active_session_id <> '' THEN excluded.active_session_id
+          ELSE agentic_threads.active_session_id
+        END,
+        system_prompt = CASE
+          WHEN agentic_threads.system_prompt <> '' THEN agentic_threads.system_prompt
+          ELSE excluded.system_prompt
+        END,
+        prompt_snapshot_hash = CASE
+          WHEN agentic_threads.prompt_snapshot_hash <> '' THEN agentic_threads.prompt_snapshot_hash
+          ELSE excluded.prompt_snapshot_hash
+        END,
+        status = excluded.status,
+        updated_at = excluded.updated_at
+    `).run({
+      threadId,
+      workspaceId,
+      activeSessionId: String(input.activeSessionId || input.active_session_id || '').trim(),
+      systemPrompt: String(input.systemPrompt || input.system_prompt || ''),
+      promptSnapshotHash: String(input.promptSnapshotHash || input.prompt_snapshot_hash || ''),
+      status: String(input.status || 'active'),
+      createdAt: String(input.createdAt || input.created_at || now),
+      updatedAt: String(input.updatedAt || input.updated_at || now)
+    });
+    const row = db.prepare('SELECT * FROM agentic_threads WHERE thread_id = ? AND workspace_id = ?')
+      .get(threadId, workspaceId);
+    return rowToAgenticThread(row);
+  } finally {
+    db.close();
+  }
+}
+
 function createAgenticSession(dataRoot, input: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
@@ -392,6 +485,36 @@ function appendAgenticMessage(dataRoot, sessionId, message: any = {}) {
     db.prepare('INSERT INTO messages_fts (id, session_id, role, content) VALUES (?, ?, ?, ?)').run(id, sessionId, msg.role, msg.content);
     db.prepare('INSERT INTO messages_fts_trigram (id, session_id, content) VALUES (?, ?, ?)').run(id, sessionId, msg.content);
     return id;
+  } finally {
+    db.close();
+  }
+}
+
+function truncateAgenticSessionMessages(dataRoot, sessionId, keepCount = 0) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const safeSessionId = String(sessionId || '').trim();
+    if (!safeSessionId) return { deleted: 0 };
+    const safeKeepCount = Math.max(0, Math.floor(Number(keepCount) || 0));
+    const rows = db.prepare('SELECT id, role FROM messages WHERE session_id = ? ORDER BY seq ASC')
+      .all(safeSessionId);
+    let historyCount = 0;
+    const rowsToDelete = [];
+    for (const row of rows) {
+      if (String(row.role || '') === 'system') continue;
+      historyCount += 1;
+      if (historyCount > safeKeepCount) rowsToDelete.push(row);
+    }
+    if (!rowsToDelete.length) return { deleted: 0 };
+    const deleteTx = db.transaction((items) => {
+      for (const row of items) {
+        db.prepare('DELETE FROM messages_fts WHERE id = ?').run(row.id);
+        db.prepare('DELETE FROM messages_fts_trigram WHERE id = ?').run(row.id);
+        db.prepare('DELETE FROM messages WHERE id = ?').run(row.id);
+      }
+    });
+    deleteTx(rowsToDelete);
+    return { deleted: rowsToDelete.length };
   } finally {
     db.close();
   }
@@ -654,8 +777,11 @@ module.exports = {
   openAgenticSessionDb,
   initializeAgenticSessionSchema,
   upsertAgenticWorkspaceInSessionDb,
+  getAgenticThread,
+  upsertAgenticThread,
   createAgenticSession,
   appendAgenticMessage,
+  truncateAgenticSessionMessages,
   appendAgenticToolEvent,
   completeAgenticSession,
   compactAgenticEventsForStorage,

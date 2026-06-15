@@ -2802,6 +2802,7 @@ function startProviderServer(options) {
             sessionId: runId,
             runId,
             messages: upstreamBody.messages,
+            approvalResume: body?.metadata?.approval_resume || agenticMetadata.approval_resume || null,
             workspaceContext: agenticWorkspaceContext,
             maxSteps: agenticMaxSteps,
             toolTimeoutMs: agenticToolTimeoutMs,
@@ -2833,8 +2834,11 @@ function startProviderServer(options) {
               finalText,
               events: streamEvents,
               messages: result.messages,
+              systemMessage: result.systemMessage,
+              systemPrompt: result.systemPrompt,
               sessionId: result.sessionId || runId,
               persistedIncrementally: result.persistedIncrementally === true,
+              keepSessionOpen: result.keepSessionOpen === true || result.longLivedSession === true,
               stats
             });
           } catch (storeErr) {

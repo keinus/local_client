@@ -43,7 +43,7 @@ const {
   getApproval
 } = require('./agentic/approvalStore');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
-const { listAgenticSessionMessages } = require('./agentic/sessionDb');
+const { getAgenticRun, listAgenticSessionMessages } = require('./agentic/sessionDb');
 const {
   listManageableSkills,
   readSkillContent,
@@ -396,6 +396,33 @@ function buildAgenticResumeMessages(dataRoot, approval) {
     });
   }
   return messages;
+}
+
+function buildAgenticApprovalResumeMetadata(approval) {
+  const replayResult = approval?.replayResult || approval?.decision?.execution || {};
+  return {
+    approval_id: approval?.id || '',
+    approvalId: approval?.id || '',
+    previous_run_id: approval?.runId || '',
+    previousRunId: approval?.runId || '',
+    previous_session_id: approval?.sessionId || '',
+    previousSessionId: approval?.sessionId || '',
+    operation: approval?.operation || '',
+    tool_call_id: approval?.toolCallId || '',
+    toolCallId: approval?.toolCallId || '',
+    tool_name: approval?.toolName || approval?.operation || '',
+    toolName: approval?.toolName || approval?.operation || '',
+    arguments: approval?.arguments || approval?.request?.arguments || {},
+    replay_result: replayResult,
+    replayResult
+  };
+}
+
+function buildAgenticApprovalResumePlaceholderMessages() {
+  return [{
+    role: 'user',
+    content: 'Continue the current agentic session after approval replay.'
+  }];
 }
 
 function decodeRagTraceHeader(value) {
@@ -1166,21 +1193,14 @@ function registerIpc({
         const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
         if (workspace && model) {
           const runId = `agentic_approval_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-          const threadId = asString(p, 'threadId', approval.sessionId || 'agentic', 256).trim() || approval.sessionId || 'agentic';
+          const previousRun = approval.runId ? getAgenticRun(dataRoot, approval.runId, { includeEvents: false }) : null;
+          const resumeThreadId = String(previousRun?.thread_id || previousRun?.threadId || approval.sessionId || 'agentic').trim() || 'agentic';
+          const threadId = asString(p, 'threadId', resumeThreadId, 256).trim() || resumeThreadId;
           const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
           const stream = p.stream === true || Boolean(streamRequestId);
-          const prompt = [
-            'An approval-gated agentic operation has completed.',
-            '',
-            `approval_id: ${approval.id}`,
-            `operation: ${approval.operation}`,
-            `execution_result: ${JSON.stringify(approval.decision.execution)}`,
-            '',
-            'Continue the prior task from this execution result. Do not repeat the approved operation unless a new approval is needed.'
-          ].join('\n');
           const body = {
             model,
-            messages: buildAgenticConversationMessages(dataRoot, threadId, prompt),
+            messages: buildAgenticApprovalResumePlaceholderMessages(),
             stream,
             metadata: {
               rag: { enabled: false },
@@ -1190,7 +1210,8 @@ function registerIpc({
                 max_steps: asPositiveInt(p, 'maxSteps', 30, 90)
               },
               thread_id: threadId,
-              client_request_id: runId
+              client_request_id: runId,
+              approval_resume: buildAgenticApprovalResumeMetadata(approval)
             }
           };
           if (stream) {
@@ -1332,13 +1353,15 @@ function registerIpc({
     const apiPaths = normalizeApiPaths(config?.apiPaths);
     const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
     if (!model) throw new Error('model_required');
-    const threadId = asString(p, 'threadId', approval.sessionId || 'agentic', 256).trim() || approval.sessionId || 'agentic';
+    const previousRun = approval.runId ? getAgenticRun(dataRoot, approval.runId, { includeEvents: false }) : null;
+    const resumeThreadId = String(previousRun?.thread_id || previousRun?.threadId || approval.sessionId || 'agentic').trim() || 'agentic';
+    const threadId = asString(p, 'threadId', resumeThreadId, 256).trim() || resumeThreadId;
     const runId = asString(p, 'runId', '', 160).trim() || `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
     const stream = p.stream === true || Boolean(streamRequestId);
     const body = {
       model,
-      messages: buildAgenticResumeMessages(dataRoot, approval),
+      messages: buildAgenticApprovalResumePlaceholderMessages(),
       stream,
       metadata: {
         rag: { enabled: false },
@@ -1349,12 +1372,7 @@ function registerIpc({
         },
         thread_id: threadId,
         client_request_id: runId,
-        approval_resume: {
-          approval_id: approval.id,
-          previous_run_id: approval.runId || '',
-          previous_session_id: approval.sessionId || '',
-          tool_call_id: approval.toolCallId || ''
-        }
+        approval_resume: buildAgenticApprovalResumeMetadata(approval)
       }
     };
     if (stream) {

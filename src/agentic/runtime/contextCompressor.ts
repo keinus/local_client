@@ -1,20 +1,202 @@
 const { createAgenticSession, appendAgenticMessage, completeAgenticSession } = require('../sessionDb');
 
-function compactMessagesForContinuation(messages, options: any = {}) {
-  const maxChars = Math.max(1000, Math.min(60000, Number(options.maxChars || 12000)));
+function clampChars(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(1000, Math.min(60000, Math.floor(n)));
+}
+
+function cloneJson(value) {
+  return JSON.parse(JSON.stringify(value == null ? null : value));
+}
+
+function normalizeMessage(message: any = {}) {
+  const role = String(message.role || '').trim();
+  if (!['user', 'assistant', 'tool'].includes(role)) return null;
+  const out: any = {
+    role,
+    content: typeof message.content === 'string' ? message.content : String(message.content || '')
+  };
+  if (message.agenticInternal || message.agentic_internal) {
+    out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
+  }
+  if (role === 'tool') {
+    out.tool_call_id = String(message.tool_call_id || message.toolCallId || '').trim();
+    if (message.name) out.name = String(message.name || '').trim();
+  }
+  if (role === 'assistant' && Array.isArray(message.tool_calls)) {
+    out.tool_calls = cloneJson(message.tool_calls).filter(Boolean);
+  }
+  return out;
+}
+
+function toolCallIds(message: any = {}) {
+  if (!Array.isArray(message.tool_calls)) return [];
+  return message.tool_calls
+    .map((call) => String(call?.id || '').trim())
+    .filter(Boolean);
+}
+
+function sanitizeToolPairsForContinuation(messages) {
+  const rows = (Array.isArray(messages) ? messages : [])
+    .map(normalizeMessage)
+    .filter(Boolean);
+  const out = [];
+  const metadata = {
+    source_message_count: rows.length,
+    kept_message_count: 0,
+    orphan_tool_results_removed: 0,
+    dangling_tool_call_messages_removed: 0,
+    duplicate_tool_results_removed: 0
+  };
+
+  for (let index = 0; index < rows.length; index += 1) {
+    const message = rows[index];
+    if (message.role === 'tool') {
+      metadata.orphan_tool_results_removed += 1;
+      continue;
+    }
+    if (message.role !== 'assistant' || !Array.isArray(message.tool_calls) || !message.tool_calls.length) {
+      out.push(message);
+      continue;
+    }
+
+    const ids = toolCallIds(message);
+    const tools = [];
+    const seen = new Set();
+    let cursor = index + 1;
+    while (cursor < rows.length && rows[cursor]?.role === 'tool') {
+      const toolId = String(rows[cursor].tool_call_id || '').trim();
+      if (ids.includes(toolId) && !seen.has(toolId)) {
+        tools.push(rows[cursor]);
+        seen.add(toolId);
+      } else {
+        metadata.duplicate_tool_results_removed += 1;
+      }
+      cursor += 1;
+    }
+
+    if (ids.length && tools.length === ids.length) {
+      out.push(message);
+      const byId = new Map(tools.map((tool) => [String(tool.tool_call_id || ''), tool]));
+      for (const id of ids) out.push(byId.get(id));
+    } else {
+      metadata.dangling_tool_call_messages_removed += 1;
+    }
+    index = cursor - 1;
+  }
+
+  metadata.kept_message_count = out.length;
+  return { messages: out, metadata };
+}
+
+function compactText(value, maxChars) {
+  const text = String(value || '').trim();
+  const limit = Math.max(200, Math.floor(Number(maxChars) || 200));
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(0, limit - 80)).trimEnd()}\n[compressed: ${text.length - limit} chars omitted]`;
+}
+
+function compactMessageForSummary(message, maxChars = 2400) {
+  const role = String(message?.role || '').trim() || 'message';
+  if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+    const calls = message.tool_calls.map((call) => {
+      const fn = call?.function || {};
+      return `${call?.id || ''}:${fn.name || ''}(${String(fn.arguments || '').slice(0, 500)})`;
+    }).join(', ');
+    return `assistant tool_calls: ${compactText(calls, maxChars)}`;
+  }
+  if (role === 'tool') {
+    return `tool ${message.name || ''} ${message.tool_call_id || ''}: ${compactText(message.content || '', maxChars)}`;
+  }
+  return `${role}: ${compactText(message?.content || '', maxChars)}`;
+}
+
+function compactTailMessages(messages, maxChars) {
   const rows = Array.isArray(messages) ? messages : [];
-  const joined = rows.map((message) => {
-    const role = String(message.role || '').trim() || 'message';
-    const content = String(message.content || '').trim();
-    return `${role}: ${content}`;
-  }).join('\n\n');
-  const summary = joined.length > maxChars
-    ? `${joined.slice(0, maxChars).trimEnd()}\n\n[compressed: truncated source transcript]`
-    : joined;
+  const budget = Math.max(800, Math.floor(Number(maxChars) || 800));
+  const total = rows.reduce((sum, message) => sum + String(message?.content || '').length, 0);
+  if (total <= budget) return rows;
+  const perMessage = Math.max(400, Math.floor(budget / Math.max(1, rows.length)));
+  return rows.map((message) => {
+    if (!message || typeof message !== 'object') return message;
+    if (String(message.role || '') === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) return message;
+    return {
+      ...message,
+      content: compactText(message.content || '', perMessage)
+    };
+  });
+}
+
+function buildBoundaryContent(input: any = {}) {
+  const metadata = input.metadata && typeof input.metadata === 'object' ? input.metadata : {};
+  return [
+    `Context compression summary${input.parentSessionId ? ` from parent session ${input.parentSessionId}` : ''}:`,
+    '',
+    `summary_metadata: ${JSON.stringify(metadata)}`,
+    '',
+    'This summary is reference-only compressed history. If it conflicts with the latest retained user message or later tool results, the latest retained messages win.',
+    'Use tools to re-read omitted project details before making claims that depend on exact file contents, command output, or current workspace state.',
+    'Write user-facing questions, progress explanations, and final answers in Korean unless the user explicitly asks for another language. Preserve tool names, file paths, commands, code, JSON, and quoted source text exactly.',
+    '',
+    'Summarized earlier context:',
+    input.summary || '(no earlier context was summarized)',
+    '',
+    input.workspaceRoot ? `Workspace root: ${input.workspaceRoot}` : '',
+    input.policySummary ? `policy_summary: ${JSON.stringify(input.policySummary)}` : '',
+    '',
+    'The latest user turn and subsequent retained messages continue after this boundary as normal conversation messages.'
+  ].filter(Boolean).join('\n');
+}
+
+function compactMessagesForContinuation(messages, options: any = {}) {
+  const maxChars = clampChars(options.maxChars || options.max_chars, 12000);
+  const sanitized = sanitizeToolPairsForContinuation(messages);
+  const rows = sanitized.messages;
+  const latestUserIndex = (() => {
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (rows[index]?.role === 'user') return index;
+    }
+    return rows.length ? Math.max(0, rows.length - 6) : 0;
+  })();
+  const earlier = rows.slice(0, latestUserIndex);
+  const rawTail = rows.slice(latestUserIndex);
+  const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.42));
+  const retainedTail = compactTailMessages(rawTail, retainedTailBudget);
+  const retainedTailChars = retainedTail.reduce((sum, message) => sum + String(message?.content || '').length, 0);
+  const summaryBudget = Math.max(800, maxChars - retainedTailChars - 1600);
+  const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');
+  const summary = compactText(joined, summaryBudget);
+  const metadata = {
+    source_message_count: rows.length,
+    summarized_message_count: earlier.length,
+    retained_tail_count: retainedTail.length,
+    latest_user_index: latestUserIndex,
+    max_chars: maxChars,
+    summary_chars: summary.length,
+    retained_tail_chars: retainedTailChars,
+    tool_pair_sanitizer: sanitized.metadata
+  };
+  const boundaryMessage = {
+    role: 'user',
+    content: buildBoundaryContent({
+      parentSessionId: options.parentSessionId || options.parent_session_id || '',
+      summary,
+      metadata,
+      workspaceRoot: options.workspaceRoot || options.workspace_root || '',
+      policySummary: options.policySummary || options.policy_summary || null
+    })
+  };
   return {
     summary,
+    boundaryMessage,
+    retainedTail,
+    messages: [boundaryMessage, ...retainedTail],
+    metadata,
     sourceMessageCount: rows.length,
-    summaryChars: summary.length
+    summaryChars: summary.length,
+    retainedTailCount: retainedTail.length,
+    toolPairsPruned: sanitized.metadata
   };
 }
 
@@ -22,9 +204,14 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
   const parentSessionId = String(input.parentSessionId || input.parent_session_id || '').trim();
   if (!parentSessionId) throw new Error('parent_session_required');
   const childSessionId = String(input.childSessionId || input.child_session_id || `${parentSessionId}-continuation-${Date.now()}`);
-  const compacted = input.summary
-    ? { summary: String(input.summary), sourceMessageCount: 0, summaryChars: String(input.summary).length }
-    : compactMessagesForContinuation(input.messages, input);
+  const compacted = input.compacted && typeof input.compacted === 'object'
+    ? input.compacted
+    : compactMessagesForContinuation(input.messages, {
+        ...input,
+        parentSessionId,
+        workspaceRoot: input.workspaceRoot || input.workspace_root || '',
+        policySummary: input.policySummary || input.policy_summary || null
+      });
   completeAgenticSession(dataRoot, parentSessionId, {
     status: 'compressed',
     endReason: 'context_compression'
@@ -36,21 +223,12 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
     threadId: input.threadId || input.thread_id || '',
     parentSessionId,
     model: input.model || '',
-    systemPrompt: input.systemPrompt || input.system_prompt || ''
+    systemPrompt: input.systemPrompt || input.system_prompt || '',
+    promptSnapshotHash: input.promptSnapshotHash || input.prompt_snapshot_hash || ''
   });
-  appendAgenticMessage(dataRoot, childSessionId, {
-    role: 'system',
-    content: [
-      'Parent agentic session was compacted into this continuation summary.',
-      'Write user-facing questions, progress explanations, and final answers in Korean unless the user explicitly asks for another language. Preserve tool names, file paths, commands, code, JSON, and quoted source text exactly.',
-      'Use tools to re-read omitted details when needed. Treat the summary as compressed context, not as a replacement for verification.',
-      '',
-      compacted.summary,
-      '',
-      input.workspaceRoot ? `Workspace root: ${input.workspaceRoot}` : '',
-      input.policySummary ? `policy_summary: ${JSON.stringify(input.policySummary)}` : ''
-    ].filter(Boolean).join('\n')
-  });
+  for (const message of compacted.messages || []) {
+    appendAgenticMessage(dataRoot, childSessionId, message);
+  }
   return {
     parentSessionId,
     childSessionId,
@@ -60,5 +238,6 @@ function createCompressedContinuationSession(dataRoot, input: any = {}) {
 
 module.exports = {
   compactMessagesForContinuation,
-  createCompressedContinuationSession
+  createCompressedContinuationSession,
+  sanitizeToolPairsForContinuation
 };

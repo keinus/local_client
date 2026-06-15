@@ -294,8 +294,8 @@ async function runPlannedSynthesis(options: any = {}) {
 
 async function runAgenticLoop(options: any = {}) {
   if (options.workspaceContext?.workspaceId && !options.__privateRuntime) {
-    const { PrivateAgentRuntime } = require('./runtime/privateAgentRuntime');
-    return await new PrivateAgentRuntime(options).runConversation(options);
+    const { getDefaultAgenticSessionManager } = require('./runtime/sessionManager');
+    return await getDefaultAgenticSessionManager().runTurn(options);
   }
 
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
@@ -463,6 +463,9 @@ async function runAgenticLoop(options: any = {}) {
         toolCalls: out.toolCalls
       });
       if (failure.recoverable && step < maxSteps) {
+        if (failure.reason === 'intermediate_ack' && finalText) {
+          messages.push({ role: 'assistant', content: finalText });
+        }
         recoverAgenticResponse(messages, emit, failure.reason, step, recoveryReasonCounts, options);
         emit({ type: 'step_finish', step, finishReason: 'recovery' });
         continue;
