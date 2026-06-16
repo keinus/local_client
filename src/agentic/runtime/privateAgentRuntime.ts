@@ -330,6 +330,8 @@ function contextCompressionMaxCharsForByteBudget(messages, estimatedBytes, budge
   return Math.max(1000, Math.min(60000, Math.floor(totalChars * ratio * 0.72)));
 }
 
+const MAX_PREFLIGHT_CONTEXT_COMPRESSIONS = 6;
+
 class PrivateAgentRuntime {
   static runtimeName = 'AIAgent';
   options: any;
@@ -343,6 +345,7 @@ class PrivateAgentRuntime {
   systemMessage: any;
   persistedIncrementally: boolean;
   compressedOnce: boolean;
+  compressionCount: number;
   artifactTargets: any[];
   fileMutationState: Map<string, any>;
   recoveryReasonCounts: Map<string, number>;
@@ -360,6 +363,7 @@ class PrivateAgentRuntime {
     this.systemMessage = null;
     this.persistedIncrementally = false;
     this.compressedOnce = false;
+    this.compressionCount = 0;
     this.artifactTargets = [];
     this.fileMutationState = new Map();
     this.recoveryReasonCounts = new Map();
@@ -684,6 +688,7 @@ class PrivateAgentRuntime {
     }
     this.events = [];
     this.compressedOnce = false;
+    this.compressionCount = 0;
     this.recoveryReasonCounts = new Map();
     this.currentTurnSnapshot = {
       sessionId: this.sessionId,
@@ -939,7 +944,15 @@ class PrivateAgentRuntime {
   }
 
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
-    if (this.compressedOnce) return;
+    const allowRepeated = retryOptions.allowRepeated === true || retryOptions.allow_repeated === true;
+    const maxCompressions = clampInt(
+      retryOptions.maxCompressions || retryOptions.max_compressions,
+      allowRepeated ? MAX_PREFLIGHT_CONTEXT_COMPRESSIONS : 1,
+      1,
+      20
+    );
+    if (this.compressedOnce && !allowRepeated) return;
+    if (this.compressionCount >= maxCompressions) return;
     const threshold = Number(retryOptions.maxChars || options.contextCompressionMaxChars || options.maxContextChars || 0);
     if (!threshold || threshold < 1000) return;
     const totalChars = this.messages.reduce((sum, message) => sum + String(message.content || '').length, 0);
@@ -983,6 +996,7 @@ class PrivateAgentRuntime {
     if (canPersist) this.persistedIncrementally = true;
     if (canPersist) this.updateThreadState('active', options);
     this.compressedOnce = true;
+    this.compressionCount += 1;
     this.emit({
       type: 'context_compression',
       step,
@@ -994,6 +1008,7 @@ class PrivateAgentRuntime {
         retainedTailCount: compacted.retainedTailCount,
         metadata: compacted.metadata,
         reason: retryOptions.reason || 'threshold',
+        compressionCount: this.compressionCount,
         estimatedBytes: Number(contextCapacity.estimatedBytes || 0),
         budgetBytes: Number(contextCapacity.budgetBytes || 0),
         targetBytes: Number(contextCapacity.targetBytes || 0),
@@ -1010,28 +1025,33 @@ class PrivateAgentRuntime {
       ...params,
       messages: this.buildRequestMessages(params)
     };
-    const estimateBody = agenticRequestEstimateBody(this.options, params);
-    const estimatedBytes = estimateJsonBytes(estimateBody);
-    if (estimatedBytes <= budget.targetBytes) return params;
-    const maxChars = contextCompressionMaxCharsForByteBudget(params.messages || this.messages, estimatedBytes, budget);
-    const compressed = this.maybeCompressContext(this.options, step, {
-      force: true,
-      maxChars,
-      reason: estimatedBytes > budget.maxBytes ? 'byte_hard_cap_preflight' : 'byte_budget_preflight',
-      compactSystem: false,
-      systemMaxChars: Math.max(5000, Math.min(14000, Math.floor(budget.targetBytes * 0.14))),
-      contextCapacity: {
-        estimatedBytes,
-        budgetBytes: budget.maxBytes,
-        targetBytes: budget.targetBytes
-      }
-    });
-    return compressed
-      ? {
-          ...params,
-          messages: this.buildRequestMessages(params)
+    for (let attempt = 0; attempt < MAX_PREFLIGHT_CONTEXT_COMPRESSIONS; attempt += 1) {
+      const estimateBody = agenticRequestEstimateBody(this.options, params);
+      const estimatedBytes = estimateJsonBytes(estimateBody);
+      if (estimatedBytes <= budget.targetBytes) return params;
+      const hardCap = estimatedBytes > budget.maxBytes;
+      const maxChars = contextCompressionMaxCharsForByteBudget(params.messages || this.messages, estimatedBytes, budget);
+      const compressed = this.maybeCompressContext(this.options, step, {
+        force: true,
+        allowRepeated: true,
+        maxCompressions: MAX_PREFLIGHT_CONTEXT_COMPRESSIONS,
+        maxChars,
+        reason: hardCap ? 'byte_hard_cap_preflight' : 'byte_budget_preflight',
+        compactSystem: hardCap,
+        systemMaxChars: Math.max(5000, Math.min(14000, Math.floor(budget.targetBytes * 0.14))),
+        contextCapacity: {
+          estimatedBytes,
+          budgetBytes: budget.maxBytes,
+          targetBytes: budget.targetBytes
         }
-      : params;
+      });
+      if (!compressed) return params;
+      params = {
+        ...params,
+        messages: this.buildRequestMessages(params)
+      };
+    }
+    return params;
   }
 
   async runPlannedSynthesis(options: any = {}) {
@@ -1099,13 +1119,16 @@ class PrivateAgentRuntime {
         });
       } catch (err) {
         lastError = err;
-        if (isContextCapacityError(err) && !this.compressedOnce) {
+        if (isContextCapacityError(err) && (!this.compressedOnce || isHardCapContextError(err))) {
           const contextCapacity = parseContextCapacityTokens(contextCapacityErrorText(err));
+          const hardCap = isHardCapContextError(err);
           const compressed = this.maybeCompressContext(this.options, step, {
             force: true,
+            allowRepeated: hardCap,
+            maxCompressions: MAX_PREFLIGHT_CONTEXT_COMPRESSIONS,
             maxChars: contextCompressionRetryMaxChars(err, this.messages),
             reason: 'context_capacity_error',
-            compactSystem: false,
+            compactSystem: hardCap,
             contextCapacity
           });
           if (compressed) {

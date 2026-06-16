@@ -290,6 +290,39 @@ async function main() {
       .reduce((sum, message) => sum + String(message?.content || '').length, 0);
     assert(firstHardCapBytes <= 100000, `preflight request should fit hard cap, got ${firstHardCapBytes}`);
     assert(firstHardCapChars < 150000, `preflight should reduce oversized message chars, got ${firstHardCapChars}`);
+
+    const repeatedHardCapEvents = [];
+    const repeatedHardCapRuntime = new PrivateAgentRuntime({
+      ragConfig: { upstreamPromptMaxBytes: 100000 },
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      onEvent: (event) => repeatedHardCapEvents.push(event)
+    });
+    repeatedHardCapRuntime.systemMessage = { role: 'system', content: 'system' };
+    repeatedHardCapRuntime.messages = [{ role: 'user', content: `repeat hard cap preflight me ${'r'.repeat(1500000)}` }];
+    repeatedHardCapRuntime.compressedOnce = true;
+    repeatedHardCapRuntime.compressionCount = 1;
+    const repeatedParams = repeatedHardCapRuntime.preflightCompressContextForRequest({
+      runtime: { model: 'smoke-model' },
+      messages: repeatedHardCapRuntime.messages,
+      tools: [],
+      toolChoice: 'none'
+    }, 2);
+    const repeatedHardCapBytes = Buffer.byteLength(JSON.stringify({
+      model: 'smoke-model',
+      stream: false,
+      messages: repeatedParams.messages,
+      tool_choice: 'none'
+    }), 'utf8');
+    assert(
+      repeatedHardCapEvents.some((event) => event.type === 'context_compression' && Number(event.output?.compressionCount || 0) === 2),
+      'runtime should allow repeated preflight compression after a prior compression'
+    );
+    assert(repeatedHardCapBytes <= 100000, `repeated preflight should fit hard cap, got ${repeatedHardCapBytes}`);
   } finally {
     upstream.server.close();
     await once(upstream.server, 'close');

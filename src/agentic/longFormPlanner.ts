@@ -22,6 +22,22 @@ function latestUserText(messages) {
   return '';
 }
 
+function compactLongFormInput(value, maxChars = 12000) {
+  const text = String(value || '').trim();
+  const limit = Math.max(2000, Math.min(30000, Number(maxChars || 12000)));
+  if (text.length <= limit) return text;
+  const head = Math.floor(limit * 0.7);
+  const tail = Math.min(Math.max(800, limit - head - 140), Math.max(0, text.length - head));
+  const omitted = Math.max(0, text.length - head - tail);
+  return [
+    text.slice(0, head).trimEnd(),
+    '',
+    `[long-form input compressed: ${omitted} chars omitted]`,
+    '',
+    text.slice(-tail).trimStart()
+  ].join('\n');
+}
+
 function shouldUseLongFormPlanning(messages, options: any = {}) {
   if (options.longForm === false) return false;
   if (options.longForm === true) return true;
@@ -46,7 +62,7 @@ function isLongFormRefusalText(value) {
 
 function isContextCapacityError(err) {
   const text = String(err?.message || err || '');
-  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
+  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|request body[\s\S]{0,80}exceeds[\s\S]{0,80}(?:hard cap|bytes)|upstream_input_too_large|input hard cap|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
 }
 
 function parseContextCapacityTokens(err) {
@@ -104,8 +120,8 @@ function defaultPlan(userText) {
   ]);
 }
 
-async function buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity }) {
-  const userText = latestUserText(messages);
+async function buildLongFormPlan({ runtime, messages, userText: inputUserText, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity }) {
+  const userText = compactLongFormInput(inputUserText || latestUserText(messages));
   const out = await requestToolChat({
     runtime,
     messages: [
@@ -264,11 +280,11 @@ async function runLongFormPlanner(options: any = {}) {
     modelProfile,
     onActivity
   } = options;
-  const userText = latestUserText(messages);
+  const userText = compactLongFormInput(latestUserText(messages));
   emit({ type: 'plan_start', step: 0, message: 'long_form_plan' });
   let plan;
   try {
-    plan = await buildLongFormPlan({ runtime, messages, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity });
+    plan = await buildLongFormPlan({ runtime, messages, userText, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity });
   } catch (err) {
     plan = defaultPlan(userText);
     emit({ type: 'plan_ready', step: 0, message: `fallback_plan:${err?.message || err}` });

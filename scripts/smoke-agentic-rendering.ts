@@ -109,7 +109,7 @@ function buildRenderExpression() {
         foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open)
       };
       const debugExpectedReasoning = '### Debug Stream Reasoning\\n\\n- reason chunk 1\\n- reason chunk 2';
-      const debugExpectedAnswer = 'debug content chunk 1 debug content chunk 2';
+      const debugExpectedAnswer = '## Debug Stream Answer\\n\\n- content chunk 1\\n- content chunk 2';
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_debug_stream_parity_smoke',
         status: 'completed',
@@ -119,25 +119,34 @@ function buildRenderExpression() {
           { type: 'step_start', step: 1 },
           { type: 'reasoning_delta', step: 1, reasoning: '### Debug Stream Reasoning\\n\\n- reason chunk 1' },
           { type: 'reasoning_delta', step: 1, reasoning: '\\n- reason chunk 2' },
-          { type: 'text_delta', step: 1, text: 'debug content chunk 1 ' },
-          { type: 'text_delta', step: 1, text: 'debug content chunk 2' },
+          { type: 'text_delta', step: 1, text: '## Debug Stream Answer\\n\\n- content chunk 1' },
+          { type: 'text_delta', step: 1, text: '\\n- content chunk 2' },
           { type: 'final_text', step: 1, text: debugExpectedAnswer }
         ]
       });
       await waitFor(() => {
         const text = document.getElementById('agenticMessages')?.innerText || '';
         const reasoning = document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '';
-        return text.includes(debugExpectedAnswer) &&
+        const answerHost = document.querySelector('[data-agentic-segment-kind="assistant_text"] [data-agentic-segment-markdown="assistant"]');
+        return text.includes('Debug Stream Answer') &&
+          text.includes('content chunk 2') &&
           reasoning.includes('reason chunk 1') &&
           reasoning.includes('reason chunk 2') &&
           document.querySelector('[data-agentic-segment-kind="reasoning"] h3') &&
+          answerHost?.querySelector('h2') &&
+          answerHost?.querySelector('li') &&
           document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length === 1;
       });
+      const answerHost = document.querySelector('[data-agentic-segment-kind="assistant_text"] [data-agentic-segment-markdown="assistant"]');
       const debugParitySnapshot = {
         assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
+        assistantMarkdownHosts: document.querySelectorAll('[data-agentic-segment-markdown="assistant"]').length,
         reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length,
-        hasExpectedAnswer: (document.getElementById('agenticMessages')?.innerText || '').includes(debugExpectedAnswer),
-        hasExpectedReasoning: (document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '').includes('reason chunk 2')
+        hasExpectedAnswer: (document.getElementById('agenticMessages')?.innerText || '').includes('Debug Stream Answer') &&
+          (document.getElementById('agenticMessages')?.innerText || '').includes('content chunk 2'),
+        hasExpectedReasoning: (document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '').includes('reason chunk 2'),
+        hasAnswerHeading: Boolean(answerHost?.querySelector('h2')),
+        hasAnswerList: Boolean(answerHost?.querySelector('li'))
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_final_duplicate_smoke',
@@ -234,8 +243,10 @@ async function main() {
       assert(result.foldedCommandSegments[0] === false, 'command segment should be collapsed by default');
       assert(result.foldedResultSegments[0] === false, 'tool result segment should be collapsed by default');
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
+      assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);
       assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);
       assert(result.debugParitySnapshot?.hasExpectedAnswer === true, 'debug stream answer chunks missing from rendered transcript');
+      assert(result.debugParitySnapshot?.hasAnswerHeading === true && result.debugParitySnapshot?.hasAnswerList === true, 'debug stream answer should render as markdown');
       assert(result.debugParitySnapshot?.hasExpectedReasoning === true, 'debug stream reasoning chunks missing from rendered transcript');
       assert(result.completedSnapshot?.assistantSegments === 1, `duplicate final_text should not add another assistant segment, got ${result.completedSnapshot?.assistantSegments}`);
       assert(String(result.completedSnapshot?.text || '').includes('final answer body'), 'completed run final text missing from transcript');

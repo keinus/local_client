@@ -5419,7 +5419,7 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   }
   return `
     <article class="agentic-transcript-segment agentic-segment-text" ${attrs}>
-      <div class="agentic-live-output markdown-viewer" ${options.liveOutput ? 'data-agentic-live-output' : ''}>${esc(segment.text || '')}</div>
+      <div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(segment.text || '')}</div>
     </article>
   `;
 }
@@ -5445,12 +5445,13 @@ function renderAgenticThinkingMarkdownHost(host, thinking) {
   if (!host) return false;
   const content = String(thinking || '');
   if (window.ChatMarkdownViewer?.renderMarkdown) {
-    const runId = String(host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
+    const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
     const segmentId = String(host.dataset.agenticSegmentId || '').trim();
+    const segmentKind = String(host.dataset.agenticSegmentMarkdown || (host.dataset.agenticLiveThinking ? 'thinking' : 'segment')).trim() || 'segment';
     window.ChatMarkdownViewer.renderMarkdown(host, {
       content,
       emptyText: '',
-      messageKey: `agentic-thinking-${runId}${segmentId ? `-${segmentId}` : ''}`
+      messageKey: `agentic-${segmentKind}-${runId}${segmentId ? `-${segmentId}` : ''}`
     });
     return true;
   }
@@ -5462,11 +5463,12 @@ function renderAgenticLiveThinkingMarkdownHosts(root) {
   if (!root) return;
   const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
   root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
-    const runId = String(host.dataset.agenticLiveThinkingRunId || '').trim();
+    const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || '').trim();
     const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
     const segmentId = String(host.dataset.agenticSegmentId || '').trim();
-    const segment = segmentId ? agenticRunTranscriptSegments(run).find((row) => String(row.id || '') === segmentId) : null;
-    renderAgenticThinkingMarkdownHost(host, segment ? String(segment.text || '') : agenticRunThinkingText(run));
+    const segment = segmentId ? agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) }).find((row) => String(row.id || '') === segmentId) : null;
+    const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
+    renderAgenticThinkingMarkdownHost(host, segment ? String(segment.text || '') : fallback);
   });
 }
 
@@ -5593,7 +5595,11 @@ function appendAgenticLiveOutput(runId, text) {
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
   if (placeholder) placeholder.remove();
   if (!renderedFromState) {
-    output.textContent = `${output.textContent || ''}${chunk}`;
+    if (window.ChatMarkdownViewer?.renderMarkdown) {
+      renderAgenticLiveThinkingMarkdownHosts(box);
+    } else {
+      output.textContent = `${output.textContent || ''}${chunk}`;
+    }
   }
   scrollAgenticOutputToBottom(box);
   afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);

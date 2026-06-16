@@ -1264,6 +1264,27 @@ async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, on
   return { resp, text, payload, url: upstreamResult.url };
 }
 
+function localUpstreamInputTooLarge(error) {
+  const err: any = new Error(String(error?.message || 'Request body exceeds upstream input hard cap'));
+  err.code = 'upstream_input_too_large';
+  err.status = Number(error?.status || 413);
+  return err;
+}
+
+function prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }: any = {}) {
+  const transformed = transformChatBodyForModel(requestBody, {
+    profile: modelProfile,
+    includeDefaultExtraBody: true
+  }).body;
+  const budgeted = fitChatBodyToByteBudget({
+    body: transformed,
+    ragConfig: ragConfig || {},
+    trace: {}
+  });
+  if (budgeted.error) throw localUpstreamInputTooLarge(budgeted.error);
+  return budgeted.body;
+}
+
 async function completeNonStreamWithContinuation({
   baseUrl,
   token,
@@ -1273,6 +1294,7 @@ async function completeNonStreamWithContinuation({
   onAttempt,
   onContinue,
   continuationSpec = null,
+  ragConfig = null,
   apiPaths = null
 }) {
   const sentinel = String(continuationSpec?.sentinel || '').trim();
@@ -1288,7 +1310,7 @@ async function completeNonStreamWithContinuation({
     const out = await fetchCompletionPayload({
       baseUrl,
       token,
-      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile, includeDefaultExtraBody: true }).body,
+      upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
       signal,
       onAttempt,
       apiPaths
@@ -1364,6 +1386,7 @@ async function relayStreamWithContinuation({
   onStreamActivity,
   continuationSpec = null,
   deferEnd = false,
+  ragConfig = null,
   apiPaths = null
 }) {
   const sentinel = String(continuationSpec?.sentinel || '').trim();
@@ -1382,7 +1405,7 @@ async function relayStreamWithContinuation({
     const upstreamResult = await fetchUpstreamChatCompletion({
       baseUrl,
       token,
-      upstreamBody: transformChatBodyForModel(requestBody, { profile: modelProfile, includeDefaultExtraBody: true }).body,
+      upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
       signal,
       onAttempt,
       apiPaths
@@ -1799,6 +1822,7 @@ async function completeCompactRagErrorFallback({
     onAttempt,
     onContinue,
     continuationSpec,
+    ragConfig,
     apiPaths
   });
   return {
@@ -1968,6 +1992,7 @@ async function completeLongContextRagSynthesis({
         signal,
         onAttempt,
         onContinue: (count, reason) => onContinue?.(`group-${index + 1}:${count}`, reason),
+        ragConfig,
         apiPaths
       });
       if (!groupResult.ok) return groupResult;
@@ -2002,6 +2027,7 @@ async function completeLongContextRagSynthesis({
     onAttempt,
     onContinue: (count, reason) => onContinue?.(`final:${count}`, reason),
     continuationSpec,
+    ragConfig,
     apiPaths
   });
   if (!finalResult.ok) return finalResult;
@@ -3034,6 +3060,7 @@ function startProviderServer(options) {
               onAttempt,
               onContinue,
               continuationSpec,
+              ragConfig: live.ragConfig,
               apiPaths: live.apiPaths
             });
             if (!completed.ok) {
@@ -3071,6 +3098,7 @@ function startProviderServer(options) {
               onStreamActivity: armUpstreamTimeout,
               continuationSpec,
               deferEnd: true,
+              ragConfig: live.ragConfig,
               apiPaths: live.apiPaths
             });
             appendCompletedHistoryTurn(streamed.assistantText, {
@@ -3094,6 +3122,7 @@ function startProviderServer(options) {
             onAttempt,
             onContinue,
             continuationSpec,
+            ragConfig: live.ragConfig,
             apiPaths: live.apiPaths
           });
           if (!completed.ok) {

@@ -209,11 +209,13 @@ function main() {
   assert(!/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(answerViewerSource), 'Agentic approval should not render outside the message scroll area');
   assert(/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(liveMessagesSource), 'Agentic approval controls should render inside the assistant message body');
   assert(/data-agentic-live-output/.test(renderMessagesSource), 'Agentic running output should expose a direct live text host');
+  assert(/data-agentic-segment-markdown="assistant"/.test(app), 'Agentic assistant output should expose a markdown render host');
+  assert(/agenticSegmentRunId/.test(app), 'Agentic markdown hosts should retain their source run id');
   assert(/data-agentic-live-thinking/.test(app), 'Agentic running output should expose a direct live thinking host');
   assert(/message-think-details/.test(app), 'Agentic live output should show thinking with the workspace thinking UI');
   assert(/message-think-markdown markdown-viewer/.test(app), 'Agentic live thinking should use the markdown thinking body layout');
   assert(/function\s+renderAgenticThinkingMarkdownHost/.test(app), 'Agentic live thinking markdown render helper missing');
-  assert(/window\.ChatMarkdownViewer\?\.renderMarkdown/.test(app), 'Agentic live thinking should use shared markdown renderer');
+  assert(/window\.ChatMarkdownViewer\?\.renderMarkdown/.test(app), 'Agentic live markdown hosts should use shared markdown renderer');
   assert(/renderAgenticLiveThinkingMarkdownHosts\(box\)/.test(liveMessagesSource), 'Agentic live thinking should render markdown after manual message HTML is mounted');
   assert(/renderAgenticLiveThinkingMarkdownHosts\(box\)/.test(app), 'Agentic live thinking deltas should refresh step reasoning markdown hosts');
   assert(!/<pre\s+data-agentic-live-thinking/.test(app), 'Agentic live thinking should not render as escaped preformatted text');

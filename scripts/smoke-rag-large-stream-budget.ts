@@ -29,7 +29,7 @@ function readJsonWithRaw(req) {
   });
 }
 
-function completion(model, content) {
+function completion(model, content, finishReason = 'stop') {
   return {
     id: `chatcmpl-rag-large-stream-${Date.now()}`,
     object: 'chat.completion',
@@ -39,7 +39,7 @@ function completion(model, content) {
       {
         index: 0,
         message: { role: 'assistant', content },
-        finish_reason: 'stop'
+        finish_reason: finishReason
       }
     ],
     usage: {
@@ -53,22 +53,38 @@ function completion(model, content) {
 async function startBudgetCheckingUpstream(model) {
   const state = {
     calls: [],
-    failures: []
+    failures: [],
+    continuationCalls: []
   };
   const server = http.createServer(async (req, res) => {
     try {
       const { raw, body }: any = await readJsonWithRaw(req);
-      state.calls.push({ body, bytes: Buffer.byteLength(raw, 'utf8') });
+      const bytes = Buffer.byteLength(raw, 'utf8');
+      state.calls.push({ body, bytes });
       if (body.stream === true) {
         state.failures.push('large RAG stream should be replayed locally after non-stream upstream call');
         res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
         return;
       }
-      if (Buffer.byteLength(raw, 'utf8') > HARD_BUDGET_BYTES) {
-        state.failures.push(`upstream body over budget: ${Buffer.byteLength(raw, 'utf8')}`);
+      if (bytes > HARD_BUDGET_BYTES) {
+        state.failures.push(`upstream body over budget: ${bytes}`);
         res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
+        return;
+      }
+      const messageText = Array.isArray(body.messages)
+        ? body.messages.map((message) => String(message?.content || '')).join('\n')
+        : '';
+      if (messageText.includes('Large Stream Continuation Budget LS-02')) {
+        state.continuationCalls.push({ body, bytes });
+        const callIndex = state.continuationCalls.length;
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        if (callIndex === 1) {
+          res.end(JSON.stringify(completion(model, `continuation budget part 1 ${'a'.repeat(20000)}`, 'length')));
+          return;
+        }
+        res.end(JSON.stringify(completion(model, 'continuation budget part 2', 'stop')));
         return;
       }
       const contextMessage = Array.isArray(body.messages)
@@ -239,6 +255,72 @@ async function main() {
       `trace header should include history compaction field: ${JSON.stringify(ragTrace).slice(0, 800)}`
     );
 
+    const callsBeforeContinuation = upstream.state.calls.length;
+    const continuationResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: 'system',
+            content: [
+              '[REFERENCE NOTES]',
+              '[D1] source=wiki:large-stream title=Large Stream Continuation Budget LS-02 pack=clipped',
+              'Large Stream Continuation Budget LS-02',
+              'Continuation context payload:',
+              'q'.repeat(88000)
+            ].join('\n')
+          },
+          { role: 'user', content: 'Answer using Large Stream Continuation Budget LS-02.' }
+        ],
+        stream: true,
+        metadata: {
+          rag: { enabled: true, applied: true },
+          rag_trace: {
+            requested_top_k: 20,
+            retrieved_count: 20,
+            selected_before_budget_count: 20,
+            included_count: 1,
+            compacted_count: 0,
+            clipped_count: 1,
+            omitted_count: 19,
+            context_chars: 88000,
+            context_docs_budget: 1000000,
+            context_total_budget: 1000000,
+            upstream_prompt_budget_bytes: HARD_BUDGET_BYTES,
+            upstream_prompt_budget_target_bytes: 85000,
+            upstream_prompt_original_estimated_bytes: 640000,
+            upstream_prompt_estimated_bytes: 89000,
+            upstream_prompt_budget_applied: true,
+            upstream_prompt_compacted_count: 1,
+            upstream_prompt_omitted_count: 19
+          },
+          thread_id: 'rag-large-stream-continuation-budget'
+        }
+      })
+    });
+    const continuationText = await continuationResp.text();
+    assert(
+      continuationResp.status === 200,
+      `continuation provider status ${continuationResp.status}: ${continuationText.slice(0, 300)} logs=${logs.slice(-10).join(' || ')}`
+    );
+    assert(!upstream.state.failures.length, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
+    assert(upstream.state.continuationCalls.length === 2, `expected two continuation upstream calls, got ${upstream.state.continuationCalls.length}`);
+    assert(
+      upstream.state.continuationCalls.every((call) => call.bytes <= HARD_BUDGET_BYTES),
+      `continuation upstream body exceeded budget: ${upstream.state.continuationCalls.map((call) => call.bytes).join(', ')}`
+    );
+    assert(
+      String(upstream.state.continuationCalls[1].body.messages?.at(-1)?.content || '').includes('Continue exactly'),
+      'second continuation request should keep the continuation prompt'
+    );
+    assert(extractStreamText(continuationText).includes('continuation budget part 2'), 'provider should replay continuation answer as SSE text');
+    assert(upstream.state.calls.length === callsBeforeContinuation + 2, `expected two new upstream calls, got ${upstream.state.calls.length - callsBeforeContinuation}`);
+
     const upstreamCallsBeforeOversized = upstream.state.calls.length;
     const oversizedResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -268,6 +350,7 @@ async function main() {
     console.log(JSON.stringify({
       ok: true,
       upstreamBytes: upstream.state.calls[0].bytes,
+      continuationBytes: upstream.state.continuationCalls.map((call) => call.bytes),
       mode: ragTrace.large_rag_stream_mode,
       estimatedBytes: ragTrace.upstream_prompt_estimated_bytes
     }));
