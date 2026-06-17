@@ -3,17 +3,20 @@ const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 const {
   getWikiVectorSupportStatus,
   upsertWikiVectorDocs,
-  searchWikiVectorDocs
+  searchWikiVectorDocs,
+  closeWikiVectorDbs,
+  closeLocalEmbeddingRuntimes
 } = require('../src/wikiVectorStore');
 
-function embeddingGemmaConfig() {
+function e5Config() {
+  const device = String(process.env.LOCAL_RAG_SMOKE_E5_DEVICE || 'cpu').trim() || 'cpu';
   return {
     wiki: {
       semanticSearchEnabled: true,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
-      embeddingDimensions: 512,
-      embeddingDevice: 'auto',
+      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingDimensions: 384,
+      embeddingDevice: device,
       embeddingDtype: 'q8',
       vectorSyncMode: 'manual'
     }
@@ -21,25 +24,25 @@ function embeddingGemmaConfig() {
 }
 
 async function main() {
-  const dataRoot = tempDataRoot('local-rag-embeddinggemma-real');
-  const config = embeddingGemmaConfig();
+  const dataRoot = tempDataRoot('local-rag-e5-real');
+  const config = e5Config();
   const support = getWikiVectorSupportStatus(config);
-  assert(support.ok, `EmbeddingGemma support should be available: ${JSON.stringify(support.errors || [])}`);
-  assert(support.embeddingModel === 'onnx-community/embeddinggemma-300m-ONNX', `unexpected model ${support.embeddingModel}`);
-  assert(Number(support.embeddingDimensions) === 512, `unexpected dimensions ${support.embeddingDimensions}`);
+  assert(support.ok, `E5 support should be available: ${JSON.stringify(support.errors || [])}`);
+  assert(support.embeddingModel === 'intfloat/multilingual-e5-small', `unexpected model ${support.embeddingModel}`);
+  assert(Number(support.embeddingDimensions) === 384, `unexpected dimensions ${support.embeddingDimensions}`);
 
   const doc = {
-    id: 'doc_embeddinggemma_real',
+    id: 'doc_e5_real',
     layer: 'wiki',
     type: 'concept',
     output_format: 'markdown',
-    path: 'wiki/concepts/embeddinggemma-real.md',
-    title: 'EmbeddingGemma 실제 런타임',
+    path: 'wiki/concepts/e5-real.md',
+    title: 'E5 multilingual runtime',
     summary: '한국어와 English text를 함께 검색하는 semantic vector smoke document.',
-    body_text: 'EmbeddingGemma should embed Korean and English text locally for Wiki vector search.',
-    body_markdown: '# EmbeddingGemma 실제 런타임\n\n한국어 검색과 English query를 모두 지원해야 합니다.',
+    body_text: 'E5 should embed Korean and English text locally for Wiki vector search.',
+    body_markdown: '# E5 multilingual runtime\n\n한국어 검색과 English query를 모두 지원해야 합니다.',
     tags_text: 'embedding,한국어,english',
-    content_hash: 'embeddinggemma-real-hash',
+    content_hash: 'e5-real-hash',
     updated_at: new Date(0).toISOString()
   };
 
@@ -55,6 +58,9 @@ async function main() {
     fallback: after.embeddingDeviceFallbackReason || '',
     hits: hits.length
   }));
+  await closeWikiVectorDbs(dataRoot);
+  await closeLocalEmbeddingRuntimes();
+  process.exit(0);
 }
 
 main().catch((err) => {

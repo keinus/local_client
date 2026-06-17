@@ -8,8 +8,8 @@ function embeddingConfig(device, provider = 'local_transformers') {
     wiki: {
       semanticSearchEnabled: true,
       embeddingProvider: provider,
-      embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
-      embeddingDimensions: 512,
+      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingDimensions: 384,
       embeddingDevice: device,
       embeddingDtype: 'q8',
       embeddingBaseUrl: '',
@@ -27,7 +27,7 @@ async function main() {
     })
   });
   assert(cpuFallback.probed === true, 'webgpu save should probe the embedding runtime');
-  assert(cpuFallback.config.wiki.embeddingDevice === 'cpu', `webgpu fallback should save cpu, got ${cpuFallback.config.wiki.embeddingDevice}`);
+  assert(cpuFallback.config.wiki.embeddingDevice === 'webgpu', `webgpu fallback should keep configured webgpu, got ${cpuFallback.config.wiki.embeddingDevice}`);
   assert(cpuFallback.runtimeDevice === 'cpu', `fallback runtime should be cpu, got ${cpuFallback.runtimeDevice}`);
   assert(cpuFallback.fallbackReason.includes('simulated webgpu unavailable'), `fallback reason should be preserved, got ${cpuFallback.fallbackReason}`);
 
@@ -65,8 +65,8 @@ async function main() {
   });
   const saved = saveRuntimeConfig(dataRoot, settledForSave.config);
   const reloaded = loadRuntimeConfig(dataRoot);
-  assert(saved.wiki.embeddingDevice === 'cpu', `saved config should use cpu, got ${saved.wiki.embeddingDevice}`);
-  assert(reloaded.wiki.embeddingDevice === 'cpu', `reloaded config should use cpu, got ${reloaded.wiki.embeddingDevice}`);
+  assert(saved.wiki.embeddingDevice === 'webgpu', `saved config should keep webgpu, got ${saved.wiki.embeddingDevice}`);
+  assert(reloaded.wiki.embeddingDevice === 'webgpu', `reloaded config should keep webgpu, got ${reloaded.wiki.embeddingDevice}`);
 
   console.log(JSON.stringify({ ok: true }));
 }

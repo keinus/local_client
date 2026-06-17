@@ -112,8 +112,8 @@ async function main() {
         databaseMode: 'file',
         semanticSearchEnabled: true,
         embeddingProvider: 'local_transformers',
-        embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
-        embeddingDimensions: 512,
+        embeddingModel: 'intfloat/multilingual-e5-small',
+        embeddingDimensions: 384,
         embeddingBaseUrl: '',
         embeddingTokenEnv: '',
         vectorSyncMode: 'manual',
@@ -137,7 +137,7 @@ async function main() {
     assert(Number(localRebuild.processed || 0) === 9, `local rebuild should process every queued doc, got ${localRebuild.processed}`);
     assert(upsertedCount === 9, `local upsert should receive every doc, got ${upsertedCount}`);
     assert(upsertCalls >= 2, `local rebuild should split 9 docs into 8-doc batches, got ${upsertCalls}`);
-    assert(maxUpsertBatch <= 8, `local EmbeddingGemma upsert batch should be capped at 8, got ${maxUpsertBatch}`);
+    assert(maxUpsertBatch <= 8, `local E5 upsert batch should be capped at 8, got ${maxUpsertBatch}`);
     assert(Number(localRebuild.progress?.batchSize || 0) === 8, `local progress should report capped batch size 8, got ${localRebuild.progress?.batchSize}`);
     const localStats = {
       processed: localRebuild.processed,

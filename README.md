@@ -32,8 +32,8 @@
 - 대화 thread 저장과 최근 thread 복원
 - `[D1]` 형식 citation, citation modal, citation audit 요약
 - BM25, trigram, graph expansion, optional semantic vector 검색
-- Bundled EmbeddingGemma embeddings와 LanceDB 기반 vector index
-- Transformers.js 기반 local CPU rerank
+- Bundled multilingual E5 embeddings와 LanceDB ANN vector index
+- ONNX Runtime 기반 local GTE CPU rerank
 - context budget, adaptive context window, LLM-only context compaction, long-context synthesis
 - Provider-level Agentic tool loop with step-scoped reasoning, folded command/result transcript, approval resume, file/terminal/process/memory/session tools
 - Knowledge analysis job으로 중복, 요약, entity/topic 분석 및 Wiki writeback
@@ -135,7 +135,7 @@ Admin은 런타임 연결과 기본 정책을 관리하는 화면입니다.
 - 모델 catalog 동기화와 모델 profile 확인
 - Provider API timeout 설정
 - RAG context budget, Wiki Top-K 설정
-- semantic vector와 embedding backend 설정
+- semantic vector 상태와 내장 embedding runtime 확인
 - vector drain, repair resync, explicit full rebuild
 - local rerank model과 재정렬 튜닝 설정
 - history review
@@ -310,7 +310,7 @@ curl http://127.0.0.1:17373/v1/chat/completions \
   }'
 ```
 
-Provider는 OpenAI-compatible `/models`와 `/chat/completions` 흐름을 제공합니다. Responses API, Files API, Embeddings API의 외부 Provider endpoint는 현재 제공하지 않습니다. Wiki semantic vector index는 기본적으로 bundled `onnx-community/embeddinggemma-300m-ONNX` local embedding을 사용합니다.
+Provider는 OpenAI-compatible `/models`와 `/chat/completions` 흐름을 제공합니다. Responses API, Files API, Embeddings API의 외부 Provider endpoint는 현재 제공하지 않습니다. Wiki semantic vector index는 기본적으로 bundled `intfloat/multilingual-e5-small` local embedding을 사용합니다.
 
 ## 검색과 RAG
 
@@ -319,14 +319,14 @@ Wiki 검색은 여러 신호를 합쳐 문서를 정렬합니다.
 1. 질문에서 phrase, UUID, CVE, MITRE ATT&CK ID, STIX-like ID, 특수문자 포함 token을 추출합니다.
 2. SQLite FTS5 BM25로 `title`, `summary`, `body_text`, `body_markdown`, `tags_text`를 검색합니다.
 3. trigram FTS로 특수문자와 식별자 검색을 보강합니다.
-4. Bundled EmbeddingGemma local embeddings와 LanceDB semantic search를 추가합니다.
+4. Bundled multilingual E5 local embeddings와 LanceDB semantic search를 추가합니다.
 5. link, backlink, shared evidence, tag 기반 graph expansion을 추가합니다.
 6. local cross-encoder rerank를 적용합니다.
 7. context budget과 요청 Top-K를 적용해 `[D#]` citation context로 조립합니다.
 
-Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, bundled `onnx-community/embeddinggemma-300m-ONNX` (512 dims, `auto` device, q8 ONNX)로 embedding을 생성합니다. `auto` device는 WebGPU를 먼저 시도하고 실패하면 CPU로 유지합니다. 모델 파일이 없으면 Admin에서 missing model로 표시되고 BM25/trigram fallback은 계속 동작합니다. Admin의 `Repair resync`는 누락/변경 문서만 다시 처리하고, `Full rebuild`는 사용자가 명시적으로 눌렀을 때만 전체 vector table을 재생성합니다.
+Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙이고 E5 tokenizer 기준 512 token 이하로 자릅니다. `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다. 모델 파일이 없으면 Admin에서 missing model로 표시되고 BM25/trigram fallback은 계속 동작합니다. Admin의 `Repair resync`는 누락/변경 문서만 다시 처리하고, `Full rebuild`는 사용자가 명시적으로 눌렀을 때만 전체 vector table을 재생성합니다.
 
-Local rerank는 항상 적용됩니다. 기본 모델은 `woxpas-ai/bge-reranker-v2-m3-onnx`이며, `@huggingface/transformers`로 CPU에서 실행됩니다. q8 ONNX reranker 파일은 패키지의 `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/` 아래에 포함되며, 런타임 원격 모델 다운로드는 기본적으로 비활성화됩니다.
+Local rerank는 항상 적용됩니다. 기본 모델은 `onnx-community/gte-multilingual-reranker-base`이며, tokenizer는 Transformers.js를 사용하고 q8 ONNX session은 `onnxruntime-node`로 CPU에서 직접 실행합니다. 모델 자체는 8192 token까지 지원하지만, 노트북 latency를 우선해 기본 `rerankMaxLength`는 512로 유지합니다. 런타임 원격 모델 다운로드는 비활성화됩니다.
 
 ## Agentic 도구
 
@@ -525,11 +525,11 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### Wiki 검색 결과가 부족합니다
 
-먼저 Wiki page가 active 상태인지 확인하고 `npm run smoke:wiki-query`를 실행합니다. semantic vector는 기본 ON이므로 bundled EmbeddingGemma 모델 파일과 vector repair/full rebuild 상태도 확인합니다.
+먼저 Wiki page가 active 상태인지 확인하고 `npm run smoke:wiki-query`를 실행합니다. semantic vector는 기본 ON이므로 bundled multilingual E5 모델 파일, LanceDB index 상태, vector repair/full rebuild 상태도 확인합니다.
 
 ### Semantic vector가 동작하지 않습니다
 
-`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled EmbeddingGemma 모델 파일, LanceDB native module, vector queue/reindex 이유, WebGPU fallback 상태를 Admin에서 확인하세요.
+`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, vector queue/reindex 이유, WebGPU fallback 상태를 Admin에서 확인하세요.
 
 ### Local rerank가 느립니다
 

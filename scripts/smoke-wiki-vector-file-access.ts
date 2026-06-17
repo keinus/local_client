@@ -12,8 +12,9 @@ let createTableCalls = 0;
 let tableCloseCalls = 0;
 let dbCloseCalls = 0;
 let transformerTokenizerCalls = 0;
-let transformerModelCalls = 0;
 let transformerExtractorCalls = 0;
+let selectedColumns: any[] = [];
+let createdIndices: string[] = [];
 let tableExists = false;
 let rows = [];
 
@@ -25,8 +26,9 @@ function resetFakeLanceState() {
   tableCloseCalls = 0;
   dbCloseCalls = 0;
   transformerTokenizerCalls = 0;
-  transformerModelCalls = 0;
   transformerExtractorCalls = 0;
+  selectedColumns = [];
+  createdIndices = [];
   tableExists = false;
   rows = [];
 }
@@ -44,6 +46,16 @@ const fakeTable = {
       distanceType() {
         return this;
       },
+      nprobes() {
+        return this;
+      },
+      refineFactor() {
+        return this;
+      },
+      select(columns) {
+        selectedColumns.push(columns);
+        return this;
+      },
       limit(count) {
         return {
           async toArray() {
@@ -52,6 +64,15 @@ const fakeTable = {
         };
       }
     };
+  },
+  async countRows() {
+    return Math.max(rows.length, 5000);
+  },
+  async listIndices() {
+    return createdIndices.map((column) => ({ name: `${column}_idx`, indexType: column === 'vector' ? 'IVF_PQ' : 'BTREE', columns: [column] }));
+  },
+  async createIndex(column) {
+    if (!createdIndices.includes(column)) createdIndices.push(column);
   },
   async close() {
     tableCloseCalls += 1;
@@ -90,32 +111,26 @@ Module._load = function patchedLoad(request, parent, isMain) {
   if (request === '@huggingface/transformers') {
     return {
       env: {},
-      AutoTokenizer: {
-        from_pretrained: async (model) => {
-          transformerTokenizerCalls += 1;
-          assert(model === 'onnx-community/embeddinggemma-300m-ONNX', `expected EmbeddingGemma tokenizer model, got ${model}`);
-          return async (texts) => ({ input_ids: Array.isArray(texts) ? texts : [texts] });
-        }
-      },
-      AutoModel: {
-        from_pretrained: async (model, options) => {
-          transformerModelCalls += 1;
-          assert(model === 'onnx-community/embeddinggemma-300m-ONNX', `expected EmbeddingGemma model, got ${model}`);
+      pipeline: async (task, model, options) => {
+        transformerTokenizerCalls += 1;
+        assert(task === 'feature-extraction', `expected feature-extraction pipeline, got ${task}`);
+        assert(model === 'intfloat/multilingual-e5-small', `expected E5 model, got ${model}`);
+        if (options?.device === 'webgpu') {
           assert(options?.device === 'webgpu', 'local embedding should try WebGPU first for auto device');
-          assert(options?.dtype === 'q8', 'local embedding should request q8 dtype');
-          return async (tokens) => {
-            transformerExtractorCalls += 1;
-            const input = Array.isArray(tokens?.input_ids) ? tokens.input_ids : [tokens];
-            const dimensions = 768;
-            const data = [];
-            for (let i = 0; i < input.length; i += 1) {
-              for (let j = 0; j < dimensions; j += 1) {
-                data.push(j === (i % dimensions) ? 2 : 0);
-              }
-            }
-            return { sentence_embedding: { data: Float32Array.from(data), dims: [input.length, dimensions] } };
-          };
+          assert(options?.dtype === 'fp32', 'WebGPU E5 should request fp32 dtype');
         }
+        return async (texts) => {
+          transformerExtractorCalls += 1;
+          const input = Array.isArray(texts) ? texts : [texts];
+          const dimensions = 384;
+          const data = [];
+          for (let i = 0; i < input.length; i += 1) {
+            for (let j = 0; j < dimensions; j += 1) {
+              data.push(j === (i % dimensions) ? 2 : 0);
+            }
+          }
+          return { data: Float32Array.from(data), dims: [input.length, dimensions] };
+        };
       }
     };
   }
@@ -150,8 +165,8 @@ function localVectorConfig() {
     wiki: {
       semanticSearchEnabled: true,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
-      embeddingDimensions: 512,
+      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingDimensions: 384,
       embeddingBaseUrl: '',
       embeddingTokenEnv: '',
       embeddingTimeoutMs: 10000
@@ -161,13 +176,14 @@ function localVectorConfig() {
 
 function createFakeLocalModelRoot() {
   const root = tempDataRoot('local-rag-transformers-models');
-  const modelDir = path.join(root, 'onnx-community', 'embeddinggemma-300m-ONNX');
+  const modelDir = path.join(root, 'intfloat', 'multilingual-e5-small');
   fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
   fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer_config.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'special_tokens_map.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'onnx', 'model.onnx'), 'fake', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx'), 'fake', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx_data'), 'fake', 'utf8');
   return root;
 }
 
@@ -201,17 +217,17 @@ async function main() {
   process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeLocalModelRoot();
   const localConfig = localVectorConfig();
   const localSupport = getWikiVectorSupportStatus(localConfig);
-  assert(localSupport.embeddingEnabled === true, 'local EmbeddingGemma embedding should be enabled when bundled model files exist');
+  assert(localSupport.embeddingEnabled === true, 'local E5 embedding should be enabled when bundled model files exist');
   assert(localSupport.embeddingProvider === 'local_transformers', 'local support should report local_transformers provider');
-  assert(localSupport.embeddingModel === 'onnx-community/embeddinggemma-300m-ONNX', 'local support should expose EmbeddingGemma as the configured model');
-  assert(localSupport.embeddingDimensions === 512, 'local support should report 512 dimensions');
+  assert(localSupport.embeddingModel === 'intfloat/multilingual-e5-small', 'local support should expose E5 as the configured model');
+  assert(localSupport.embeddingDimensions === 384, 'local support should report 384 dimensions');
   const localVectors = await embedTexts(['alpha', 'beta'], localConfig);
   assert(localVectors.length === 2, `local embedding should return two vectors, got ${localVectors.length}`);
-  assert(localVectors.every((vector) => vector.length === 512), 'local embedding should return 512-dimensional vectors');
+  assert(localVectors.every((vector) => vector.length === 384), 'local embedding should return 384-dimensional vectors');
   const norm = Math.sqrt(localVectors[0].reduce((sum, value) => sum + value * value, 0));
   assert(Math.abs(norm - 1) < 0.0001, `local embedding vector should be normalized, got norm ${norm}`);
   assert(transformerTokenizerCalls === 1, `local embedding tokenizer should be cached, got ${transformerTokenizerCalls}`);
-  assert(transformerModelCalls === 1, `local embedding model should be cached, got ${transformerModelCalls}`);
+  assert(transformerTokenizerCalls === 1, `local embedding pipeline should be cached, got ${transformerTokenizerCalls}`);
 
   const disabledRoot = tempDataRoot('local-rag-vector-disabled');
   const disabledConfig = { wiki: { semanticSearchEnabled: false, embeddingProvider: 'disabled' } };
@@ -242,7 +258,10 @@ async function main() {
     await upsertWikiVectorDocs(existingRoot, [sampleDoc('doc-a', 'wiki/a.md'), sampleDoc('doc-b', 'wiki/b.md')], config);
     assert(createTableCalls === 1, `first batch upsert should create the table once, got ${createTableCalls}`);
     assert(rows.length === 2, `batch upsert should add both rows, got ${rows.length}`);
+    assert(createdIndices.includes('doc_id'), 'upsert should create a doc_id scalar index');
+    assert(createdIndices.includes('vector'), 'upsert should create a vector ANN index when row count is high enough');
     await searchWikiVectorDocs(existingRoot, 'Doc A', { embeddingConfig: config });
+    assert(selectedColumns.some((columns) => Array.isArray(columns) && columns.includes('doc_id') && !columns.includes('vector')), 'vector search should select metadata columns only');
     assert(connectCalls === 1, `cached connection should avoid repeated connect calls, got ${connectCalls}`);
     assert(openTableCalls + createTableCalls === 1, 'cached table handle should be reused after create');
 

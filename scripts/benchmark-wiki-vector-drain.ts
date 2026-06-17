@@ -18,6 +18,7 @@ const {
   closeWikiVectorDbs,
   embedTexts,
   getWikiVectorSupportStatus,
+  searchWikiVectorDocs,
   wikiVectorHash
 } = require('../src/wikiVectorStore');
 
@@ -105,12 +106,34 @@ async function writeVectorRows(dataRoot, tableName, rows, timings) {
   const db = await timed('lancedb_connect', () => lance.connect(vectorDir(dataRoot)), timings);
   const names = await timed('lancedb_table_names', () => db.tableNames(), timings);
   if (!names.includes(tableName)) {
-    await timed('lancedb_create_table', () => db.createTable(tableName, rows), timings);
+    const table = await timed('lancedb_create_table', () => db.createTable(tableName, rows), timings);
+    await timed('lancedb_create_indices', () => ensureBenchmarkIndices(table), timings);
     return;
   }
   const table = await timed('lancedb_open_table', () => db.openTable(tableName), timings);
   await timed('lancedb_delete_existing', () => table.delete(docIdDeleteFilter(rows.map((row) => row.doc_id))), timings);
   await timed('lancedb_add_rows', () => table.add(rows), timings);
+  await timed('lancedb_create_indices', () => ensureBenchmarkIndices(table), timings);
+}
+
+async function ensureBenchmarkIndices(table) {
+  if (!table || typeof table.createIndex !== 'function') return;
+  const count = typeof table.countRows === 'function' ? Number(await table.countRows()) || 0 : 0;
+  const indices = typeof table.listIndices === 'function' ? await table.listIndices().catch(() => []) : [];
+  const hasIndex = (column) => (Array.isArray(indices) ? indices : []).some((row) =>
+    String(row?.name || '') === `${column}_idx` || (Array.isArray(row?.columns) && row.columns.includes(column))
+  );
+  if (!hasIndex('doc_id')) await table.createIndex('doc_id').catch(() => {});
+  if (count >= 4096 && !hasIndex('vector')) {
+    await table.createIndex('vector', {
+      config: lance.Index.ivfPq({
+        distanceType: 'cosine',
+        numSubVectors: 24,
+        numPartitions: Math.max(64, Math.min(1024, Math.round(Math.sqrt(count))))
+      })
+    }).catch(() => {});
+    if (typeof table.waitForIndex === 'function') await table.waitForIndex(['vector_idx'], 120).catch(() => {});
+  }
 }
 
 function queueRemaining(db) {
@@ -161,20 +184,15 @@ async function instrumentedDrain(dataRoot, config, options) {
       const texts = await timed('build_vector_texts', () => Promise.resolve(upsertItems.map((item) => buildWikiVectorText(item.doc))), timings);
       const vectors = await timed('embedding', () => embedTexts(texts, config, { inputType: 'document' }), timings);
       const vectorRows = await timed('assemble_vector_rows', () => Promise.resolve(upsertItems.map((item, index) => ({
+        chunk_id: `bench_${String(item.doc.id || '').replace(/[^a-z0-9_]/gi, '_')}_0`,
         doc_id: String(item.doc.id || ''),
-        path: String(item.doc.path || ''),
-        layer: String(item.doc.layer || ''),
-        type: String(item.doc.type || ''),
-        output_format: String(item.doc.output_format || 'markdown'),
-        title: String(item.doc.title || ''),
-        summary: String(item.doc.summary || ''),
-        text_preview: texts[index].slice(0, 512),
-        content_hash: String(item.doc.content_hash || ''),
-        vector_hash: item.vectorHash,
+        chunk_index: 0,
+        start_offset: 0,
+        end_offset: String(item.doc.body_markdown || item.doc.body_text || '').length,
+        indexed_revision: Math.max(0, Number(item.doc.revision || 0) || 0),
         embedding_provider: support.embeddingProvider,
         embedding_model: support.embeddingModel,
         embedding_dimensions: support.embeddingDimensions,
-        updated_at: String(item.doc.updated_at || ''),
         vector: vectors[index]
       }))), timings);
       await writeVectorRows(dataRoot, tableName, vectorRows, timings);
@@ -263,6 +281,9 @@ async function main() {
   const drain = await instrumentedDrain(dataRoot, config, { docs, batchSize });
   const drainMs = nowMs() - drainStart;
   const after = wikiStats(dataRoot, config);
+  const searchStart = nowMs();
+  const searchRows = await searchWikiVectorDocs(dataRoot, 'vector drain benchmark unique marker', { config, limit: 20 });
+  const searchMs = nowMs() - searchStart;
   const result = {
     ok: drain.ok,
     dataRoot,
@@ -270,6 +291,8 @@ async function main() {
     chars,
     createMs: Math.round(createMs),
     drainMs: Math.round(drainMs),
+    semanticSearchMs: Math.round(searchMs),
+    semanticSearchRows: searchRows.length,
     msPerDoc: Math.round(drainMs / Math.max(1, docs)),
     batchSize: drain.batchSize,
     batches: drain.batches.length,

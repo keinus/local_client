@@ -1,66 +1,56 @@
 # Third-Party Model Notices
 
-이 앱은 오프라인 기능을 위해 일부 모델 파일을 패키지에 포함할 수 있습니다.
-배포 시 이 파일과 관련 라이선스 원문을 함께 유지하세요.
+오프라인 semantic vector와 rerank 기능을 위해 일부 Hugging Face 모델 파일을
+패키지에 포함합니다. 배포 시 이 파일과 관련 라이선스 원문을 함께 유지하세요.
 
-## woxpas-ai/bge-reranker-v2-m3-onnx
-
-- 용도: 로컬 CPU cross-encoder reranking
-- 기본 dtype: `q8`
-- ONNX export 저장소: https://huggingface.co/woxpas-ai/bge-reranker-v2-m3-onnx
-- 원본 모델 저장소: https://huggingface.co/BAAI/bge-reranker-v2-m3
-- ONNX export 모델 카드 라이선스: MIT
-- 원본 BAAI 모델 카드 라이선스: Apache-2.0
-- Bundled files:
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/README.md`
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/config.json`
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/tokenizer.json`
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/tokenizer_config.json`
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/special_tokens_map.json`
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/sentencepiece.bpe.model`
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/verification_int8.json`
-  - `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/onnx/model_quantized.onnx`
-- 함께 배포하는 라이선스 원문:
-  - `resources/licenses/MIT.txt`
-  - `resources/licenses/Apache-2.0.txt`
-
-ONNX export 모델 카드는 이 모델이 `BAAI/bge-reranker-v2-m3`의 ONNX export이며
-라이선스를 MIT로 표시합니다. 원본 BAAI 모델 카드는 Apache-2.0으로 표시합니다.
-두 라이선스 모두 permissive 계열이므로 모델 파일을 포함한 배포가 가능한 것으로
-판단합니다. 다만 라이선스 메타데이터가 서로 다르므로 모델 파일을 실제 배포물에
-포함할 때 고지, 출처 URL, 원본 attribution/citation 정보, MIT 및 Apache-2.0
-라이선스 원문을 함께 보존하는 방식을 권장합니다.
-
-모델 카드 권장 인용:
-
-```bibtex
-@misc{li2023makinglargelanguagemodels,
-  title  = {Making Large Language Models A Better Foundation For Dense Retrieval},
-  author = {Chaofan Li and Zheng Liu and Shitao Xiao and Yingxia Shao},
-  year   = {2023},
-  eprint = {2312.15503},
-  archivePrefix = {arXiv},
-  primaryClass  = {cs.CL},
-  url    = {https://arxiv.org/abs/2312.15503}
-}
-```
-
-## onnx-community/embeddinggemma-300m-ONNX
+## intfloat/multilingual-e5-small
 
 - 용도: Wiki 벡터 검색의 기본 로컬 semantic embedding
-- Runtime repository: https://huggingface.co/onnx-community/embeddinggemma-300m-ONNX
-- Upstream model documentation: https://ai.google.dev/gemma/docs/embeddinggemma
-- Product/runtime model id: `onnx-community/embeddinggemma-300m-ONNX`
-- Vector dimensions: `512`
-- Runtime: `@huggingface/transformers` tokenizer/model, device `auto`, q8 ONNX
-- License: Gemma license as declared by the ONNX Community Hugging Face model card
+- Product model id: `intfloat/multilingual-e5-small`
+- Runtime: `@huggingface/transformers` feature extraction
+- Vector dimensions: `384`
+- Input policy: query는 `query:`, 문서 chunk는 `passage:` prefix 사용
+- Max input length: `512` tokens
+- Languages: Hugging Face model card 기준 94 languages
+- License: MIT
+- Upstream repository: https://huggingface.co/intfloat/multilingual-e5-small
+- Transformers.js ONNX q8 export source: https://huggingface.co/Xenova/multilingual-e5-small
 - Bundled files:
-  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/config.json`
-  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/tokenizer.json`
-  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/tokenizer_config.json`
-  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/special_tokens_map.json`
-  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/onnx/model_quantized.onnx`
-  - `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/onnx/model_quantized.onnx_data`
+  - `resources/models/transformers/intfloat/multilingual-e5-small/config.json`
+  - `resources/models/transformers/intfloat/multilingual-e5-small/tokenizer.json`
+  - `resources/models/transformers/intfloat/multilingual-e5-small/tokenizer_config.json`
+  - `resources/models/transformers/intfloat/multilingual-e5-small/special_tokens_map.json`
+  - `resources/models/transformers/intfloat/multilingual-e5-small/onnx/model.onnx`
+  - `resources/models/transformers/intfloat/multilingual-e5-small/onnx/model_quantized.onnx`
+- 함께 배포하는 라이선스 원문:
+  - `resources/licenses/MIT.txt`
 
-The Gemma license is not a permissive open source license. Keep this source notice
-and the upstream model/license references with packaged builds.
+`onnx/model.onnx`는 `intfloat/multilingual-e5-small`의 ONNX 파일을 사용합니다.
+`onnx/model_quantized.onnx`는 portable CPU q8 fallback을 위해
+`Xenova/multilingual-e5-small`의 Transformers.js-compatible ONNX export를
+같은 runtime model layout에 배치합니다.
+
+## onnx-community/gte-multilingual-reranker-base
+
+- 용도: 로컬 CPU cross-encoder reranking
+- Product/runtime model id: `onnx-community/gte-multilingual-reranker-base`
+- Upstream original model: `Alibaba-NLP/gte-multilingual-reranker-base`
+- Runtime: Transformers.js `AutoTokenizer` + `onnxruntime-node` CPU session
+- Default ONNX file: `onnx/model_quantized.onnx`
+- Default max length in this app: `512` tokens
+- Upstream max input tokens: `8192`
+- Languages: upstream model card 기준 70+ languages
+- License: Apache-2.0
+- ONNX repository: https://huggingface.co/onnx-community/gte-multilingual-reranker-base
+- Original repository: https://huggingface.co/Alibaba-NLP/gte-multilingual-reranker-base
+- Bundled files:
+  - `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/config.json`
+  - `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/tokenizer.json`
+  - `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/tokenizer_config.json`
+  - `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/special_tokens_map.json`
+  - `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/onnx/model_quantized.onnx`
+- 함께 배포하는 라이선스 원문:
+  - `resources/licenses/Apache-2.0.txt`
+
+원본 Alibaba 모델 카드는 Apache-2.0으로 표시하며, ONNX Community 저장소는
+Transformers.js/ONNX용 변환 파일을 제공합니다.

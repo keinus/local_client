@@ -5,20 +5,11 @@ const { defaultRagSettings, normalizeRagSettings } = require('./ragOptions');
 const { defaultAgenticSettings, normalizeAgenticSettings, validateAgenticSettings } = require('./agentic/agenticConfig');
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
-const DEFAULT_LOCAL_EMBEDDING_MODEL = 'onnx-community/embeddinggemma-300m-ONNX';
-const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 512;
+const DEFAULT_LOCAL_EMBEDDING_MODEL = 'intfloat/multilingual-e5-small';
+const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
-
-function migrateToDefaultLocalEmbedding(wiki) {
-  wiki.semanticSearchEnabled = true;
-  wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
-  wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
-  wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
-  wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
-  wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
-  wiki.embeddingBaseUrl = '';
-}
+const DEFAULT_RERANK_MODEL = 'onnx-community/gte-multilingual-reranker-base';
 
 function configPath(dataRoot) {
   return path.join(dataRoot, 'app-config.json');
@@ -91,7 +82,7 @@ function defaultConfig() {
       defaultQueryOutputFormat: 'markdown',
       vectorSyncMode: 'manual',
       rerankProvider: 'local_transformers',
-      rerankModel: 'woxpas-ai/bge-reranker-v2-m3-onnx',
+      rerankModel: DEFAULT_RERANK_MODEL,
       rerankCandidateLimit: 24,
       rerankBatchSize: 8,
       rerankMaxLength: 512,
@@ -137,33 +128,22 @@ function forceWikiDatabaseFileMode(config) {
 function migrateAlwaysOnLocalEmbedding(config) {
   const wiki = config?.wiki;
   if (!wiki || typeof wiki !== 'object') return config;
-  const provider = String(wiki.embeddingProvider || '').trim().toLowerCase().replace(/-/g, '_');
-  if (!provider || provider === 'disabled' || wiki.semanticSearchEnabled === false) {
-    migrateToDefaultLocalEmbedding(wiki);
-    return config;
+  wiki.semanticSearchEnabled = true;
+  wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
+  wiki.embeddingModel = DEFAULT_LOCAL_EMBEDDING_MODEL;
+  wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
+  wiki.embeddingBaseUrl = '';
+  const device = String(wiki.embeddingDevice || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
+  if (!new Set(['auto', 'cpu', 'webgpu']).has(device)) {
+    wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
+  } else {
+    wiki.embeddingDevice = device;
   }
-  if (provider === DEFAULT_LOCAL_EMBEDDING_PROVIDER) {
-    wiki.embeddingProvider = DEFAULT_LOCAL_EMBEDDING_PROVIDER;
-    const embeddingModel = String(wiki.embeddingModel || '').trim();
-    if (!embeddingModel) {
-      migrateToDefaultLocalEmbedding(wiki);
-      return config;
-    }
-    if (!Number.isInteger(wiki.embeddingDimensions) || wiki.embeddingDimensions <= 0) {
-      wiki.embeddingDimensions = DEFAULT_LOCAL_EMBEDDING_DIMENSIONS;
-    }
-    const device = String(wiki.embeddingDevice || DEFAULT_LOCAL_EMBEDDING_DEVICE).trim().toLowerCase();
-    if (!new Set(['auto', 'cpu', 'webgpu']).has(device)) {
-      wiki.embeddingDevice = DEFAULT_LOCAL_EMBEDDING_DEVICE;
-    } else {
-      wiki.embeddingDevice = device;
-    }
-    const dtype = String(wiki.embeddingDtype || '').trim().toLowerCase();
-    if (!new Set(['fp32', 'q8', 'q4']).has(dtype)) {
-      wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
-    } else {
-      wiki.embeddingDtype = dtype;
-    }
+  const dtype = String(wiki.embeddingDtype || '').trim().toLowerCase();
+  if (!new Set(['fp32', 'q8', 'q4']).has(dtype)) {
+    wiki.embeddingDtype = DEFAULT_LOCAL_EMBEDDING_DTYPE;
+  } else {
+    wiki.embeddingDtype = dtype;
   }
   return config;
 }
@@ -176,9 +156,7 @@ function migrateAlwaysOnRerank(config) {
   if (!provider || provider === 'disabled') {
     wiki.rerankProvider = 'local_transformers';
   }
-  if (typeof wiki.rerankModel !== 'string' || wiki.rerankModel.trim() === '') {
-    wiki.rerankModel = 'woxpas-ai/bge-reranker-v2-m3-onnx';
-  }
+  wiki.rerankModel = DEFAULT_RERANK_MODEL;
   wiki.rerankAllowRemoteModels = false;
   wiki.rerankDtype = 'q8';
   return config;
@@ -279,7 +257,7 @@ function validateRuntimeConfig(config) {
 
   assertPositiveNumber(config.rag.contextMaxCharsTotal, 'rag.contextMaxCharsTotal');
   assertPositiveNumber(config.rag.contextDocsMaxChars, 'rag.contextDocsMaxChars');
-  assertPositiveNumber(config.rag.upstreamPromptMaxBytes, 'rag.upstreamPromptMaxBytes');
+  assertPositiveNumber(config.rag.upstreamMaxBytes, 'rag.upstreamMaxBytes');
   assertPositiveNumber(config.rag.docTopKDefault, 'rag.docTopKDefault');
   assertPositiveNumber(config.rag.finalContextChunkCount, 'rag.finalContextChunkCount');
   assertPositiveNumber(config.rag.contextCompactionTimeoutMs, 'rag.contextCompactionTimeoutMs');

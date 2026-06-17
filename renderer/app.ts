@@ -183,9 +183,9 @@ const CHAT_TEXT_DEFAULT_PROMPT = '첨부 파일 내용을 검토해줘.';
 const CHAT_TEXT_MAX_SOURCE_BYTES = 1 * BYTES_PER_MB;
 const CHAT_TEXT_PREVIEW_MAX_CHARS = 1200;
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
-const MIN_UPSTREAM_PROMPT_MAX_BYTES = 32768;
-const MAX_UPSTREAM_PROMPT_MAX_BYTES = 8 * BYTES_PER_MB;
-const DEFAULT_UPSTREAM_PROMPT_MAX_BYTES = 100 * 1024;
+const MIN_UPSTREAM_MAX_BYTES = 32768;
+const MAX_UPSTREAM_MAX_BYTES = 8 * BYTES_PER_MB;
+const DEFAULT_UPSTREAM_MAX_BYTES = 100 * 1024;
 const SESSION_PRESET_LABELS = Object.freeze({
   balanced: 'Balanced',
   deep: 'Deep Wiki',
@@ -3444,17 +3444,17 @@ function renderAdminUi() {
     setValue('adminContextDocsMaxChars', docChars);
     setValue('adminContextDocsMaxCharsRange', docChars);
   }
-  const upstreamPromptMaxBytes = syncAdminRangePair('adminUpstreamPromptMaxBytes', 'adminUpstreamPromptMaxBytesRange', {
-    min: MIN_UPSTREAM_PROMPT_MAX_BYTES,
-    max: MAX_UPSTREAM_PROMPT_MAX_BYTES,
+  const upstreamMaxBytes = syncAdminRangePair('adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange', {
+    min: MIN_UPSTREAM_MAX_BYTES,
+    max: MAX_UPSTREAM_MAX_BYTES,
     step: 1000,
-    fallback: DEFAULT_UPSTREAM_PROMPT_MAX_BYTES
+    fallback: DEFAULT_UPSTREAM_MAX_BYTES
   });
 
   setInfo('adminDocTopKDefaultHint', `Wiki 후보 ${formatNumber(docTopK || 0)}개`);
   setInfo('adminContextMaxCharsTotalHint', `총 ${formatCharsCompact(totalChars)}`);
   setInfo('adminContextDocsMaxCharsHint', `Wiki ${formatCharsCompact(docChars)}`);
-  setInfo('adminUpstreamPromptMaxBytesHint', `${formatBytesCompact(upstreamPromptMaxBytes)} upstream JSON budget`);
+  setInfo('adminUpstreamMaxBytesHint', `${formatBytesCompact(upstreamMaxBytes)} upstream JSON budget`);
 
   const logRotateBytesField = document.getElementById('adminLogRotateMaxBytes');
   const logRotateBytes = previewMegabytesToBytes(logRotateBytesField?.value, 20 * BYTES_PER_MB);
@@ -3514,18 +3514,13 @@ function renderAdminVectorStatus() {
   const support = state.status?.wikiVectorSupport || state.wikiStats?.vectorSupport || {};
   const stats = state.wikiStats || {};
   const enabledField = document.getElementById('adminWikiSemanticSearchEnabled');
-  const providerField = document.getElementById('adminWikiEmbeddingProvider');
-  const modelField = document.getElementById('adminWikiEmbeddingModel');
-  const dimsField = document.getElementById('adminWikiEmbeddingDimensions');
   const cutoffField = document.getElementById('adminWikiSemanticScoreThreshold');
   const semanticEnabled = enabledField ? Boolean(enabledField.checked) : wiki.semanticSearchEnabled !== false;
-  const provider = providerField ? String(providerField.value || 'disabled') : String(wiki.embeddingProvider || 'disabled');
-  const model = modelField ? String(modelField.value || '') : String(wiki.embeddingModel || '');
-  const dimensions = previewPositiveInt(dimsField?.value, Number(wiki.embeddingDimensions || 0), 0);
-  const deviceField = document.getElementById('adminWikiEmbeddingDevice');
-  const dtypeField = document.getElementById('adminWikiEmbeddingDtype');
-  const device = deviceField ? String(deviceField.value || 'auto') : String(wiki.embeddingDevice || 'auto');
-  const dtype = dtypeField ? String(dtypeField.value || 'q8') : String(wiki.embeddingDtype || 'q8');
+  const provider = String(support.embeddingProvider || wiki.embeddingProvider || 'local_transformers');
+  const model = String(support.embeddingModel || wiki.embeddingModel || 'intfloat/multilingual-e5-small');
+  const dimensions = Number(support.embeddingDimensions || wiki.embeddingDimensions || 384);
+  const device = String(support.embeddingDevice || wiki.embeddingDevice || 'auto');
+  const dtype = String(support.embeddingDtype || wiki.embeddingDtype || 'q8');
   const scoreCutoff = previewUnitNumber(cutoffField?.value, Number(wiki.semanticScoreThreshold ?? 0.7));
   const lanceOk = Boolean(support.lanceOk ?? state.status?.lanceEnabled);
   const supportEnabled = Boolean(support.ok ?? (support.embeddingEnabled && lanceOk));
@@ -3561,6 +3556,8 @@ function renderAdminVectorStatus() {
     ${adminMiniStatHtml('Cutoff', scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'Off', 'semantic score', '')}
     ${adminMiniStatHtml('Queue', formatNumber(pending), `${formatNumber(failed)} failed`, failed ? 'warning' : '')}
     ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
+    ${adminMiniStatHtml('Rows', formatNumber(support.rowCount || 0), support.vectorIndexReady ? 'vector_idx ready' : 'vector_idx pending', support.vectorIndexReady ? 'good' : '')}
+    ${adminMiniStatHtml('Doc index', support.docIdIndexReady ? 'Ready' : 'Pending', 'doc_id_idx', support.docIdIndexReady ? 'good' : '')}
     ${support.embeddingDeviceFallbackReason ? adminMiniStatHtml('Fallback', 'CPU', support.embeddingDeviceFallbackReason, 'warning') : ''}
     ${vectorReasonRowsHtml('adminVectorQueueReasons', 'Queue reasons', vectorQueue.reasons || [])}
     ${vectorReasonRowsHtml('adminVectorReindexReasons', vectorReindex.needed ? 'Reindex/drain needed' : 'Reindex/drain', vectorReindex.reasons || [])}
@@ -3970,12 +3967,12 @@ function adminRagSettingsHtml() {
               <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
             </label>
             <label class="field admin-range-field">
-              <span>Upstream prompt max</span>
+              <span>Upstream max</span>
               <div class="admin-range-control">
-                <input id="adminUpstreamPromptMaxBytes" type="number" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_PROMPT_MAX_BYTES}" />
-                <input id="adminUpstreamPromptMaxBytesRange" type="range" min="${MIN_UPSTREAM_PROMPT_MAX_BYTES}" max="${MAX_UPSTREAM_PROMPT_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_PROMPT_MAX_BYTES}" />
+                <input id="adminUpstreamMaxBytes" type="number" min="${MIN_UPSTREAM_MAX_BYTES}" max="${MAX_UPSTREAM_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_MAX_BYTES}" />
+                <input id="adminUpstreamMaxBytesRange" type="range" min="${MIN_UPSTREAM_MAX_BYTES}" max="${MAX_UPSTREAM_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_MAX_BYTES}" />
               </div>
-              <span id="adminUpstreamPromptMaxBytesHint" class="admin-field-hint"></span>
+              <span id="adminUpstreamMaxBytesHint" class="admin-field-hint"></span>
             </label>
           </div>
         </section>
@@ -4006,51 +4003,8 @@ function adminVectorSettingsHtml() {
               <input id="adminWikiSemanticScoreThreshold" type="number" min="0" max="1" step="0.01" value="0.7" />
             </label>
             <label class="field">
-              <span>Provider</span>
-              <select id="adminWikiEmbeddingProvider">
-                <option value="local_transformers">local_transformers</option>
-                <option value="openai_compatible">openai_compatible</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Model</span>
-              <input id="adminWikiEmbeddingModel" placeholder="onnx-community/embeddinggemma-300m-ONNX" />
-            </label>
-            <label class="field">
-              <span>Dimensions</span>
-              <input id="adminWikiEmbeddingDimensions" type="number" min="0" value="512" />
-            </label>
-            <label class="field">
-              <span>Device</span>
-              <select id="adminWikiEmbeddingDevice">
-                <option value="auto">auto</option>
-                <option value="cpu">cpu</option>
-                <option value="webgpu">webgpu</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Dtype</span>
-              <select id="adminWikiEmbeddingDtype">
-                <option value="q8">q8</option>
-                <option value="q4">q4</option>
-                <option value="fp32">fp32</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Base URL</span>
-              <input id="adminWikiEmbeddingBaseUrl" placeholder="https://api.example.com/v1" />
-            </label>
-            <label class="field">
-              <span>Token env</span>
-              <input id="adminWikiEmbeddingTokenEnv" placeholder="UPSTREAM_BEARER_TOKEN" />
-            </label>
-            <label class="field">
               <span>Timeout(ms)</span>
               <input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" />
-            </label>
-            <label class="field two-col">
-              <span>Rerank model</span>
-              <input id="adminWikiRerankModel" placeholder="woxpas-ai/bge-reranker-v2-m3-onnx" />
             </label>
             <label class="field">
               <span>Rerank candidates</span>
@@ -4071,14 +4025,6 @@ function adminVectorSettingsHtml() {
             <label class="field">
               <span>Rerank weight</span>
               <input id="adminWikiRerankScoreWeight" type="number" min="0" max="1" step="0.05" value="0.8" />
-            </label>
-            <label class="field checkbox-field">
-              <span>Remote model download</span>
-              <input id="adminWikiRerankAllowRemoteModels" type="checkbox" disabled />
-            </label>
-            <label class="field">
-              <span>Rerank dtype</span>
-              <input id="adminWikiRerankDtype" placeholder="q8" disabled />
             </label>
           </div>
           <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
@@ -9085,27 +9031,16 @@ function syncConfigForm() {
   setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 64000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
-  setValue('adminUpstreamPromptMaxBytes', cfg.rag?.upstreamPromptMaxBytes || DEFAULT_UPSTREAM_PROMPT_MAX_BYTES);
+  setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || cfg.rag?.upstreamPromptMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
-  const embeddingProvider = cfg.wiki?.embeddingProvider === 'openai_compatible' ? 'openai_compatible' : 'local_transformers';
-  setValue('adminWikiEmbeddingProvider', embeddingProvider);
-  setValue('adminWikiEmbeddingModel', cfg.wiki?.embeddingModel || (embeddingProvider === 'local_transformers' ? 'onnx-community/embeddinggemma-300m-ONNX' : ''));
-  setValue('adminWikiEmbeddingDimensions', cfg.wiki?.embeddingDimensions || (embeddingProvider === 'local_transformers' ? 512 : 0));
-  setValue('adminWikiEmbeddingDevice', cfg.wiki?.embeddingDevice || 'auto');
-  setValue('adminWikiEmbeddingDtype', cfg.wiki?.embeddingDtype || 'q8');
-  setValue('adminWikiEmbeddingBaseUrl', cfg.wiki?.embeddingBaseUrl || '');
-  setValue('adminWikiEmbeddingTokenEnv', cfg.wiki?.embeddingTokenEnv || 'UPSTREAM_BEARER_TOKEN');
   setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
-  setValue('adminWikiRerankModel', cfg.wiki?.rerankModel || 'woxpas-ai/bge-reranker-v2-m3-onnx');
   setValue('adminWikiRerankCandidateLimit', cfg.wiki?.rerankCandidateLimit || 24);
   setValue('adminWikiRerankBatchSize', cfg.wiki?.rerankBatchSize || 8);
   setValue('adminWikiRerankMaxLength', cfg.wiki?.rerankMaxLength || 512);
   setValue('adminWikiRerankTimeoutMs', cfg.wiki?.rerankTimeoutMs || 20000);
   setValue('adminWikiRerankScoreWeight', cfg.wiki?.rerankScoreWeight ?? 0.8);
-  setChecked('adminWikiRerankAllowRemoteModels', false);
-  setValue('adminWikiRerankDtype', 'q8');
 
   setValue('adminLogLevel', cfg.logging?.level || 'INFO');
   setValue('adminLogRotateMaxBytes', bytesToAdminMegabytes(cfg.logging?.rotateMaxBytes, 20 * BYTES_PER_MB));
@@ -9161,25 +9096,26 @@ function readConfigForm() {
   if (cfg.rag.contextDocsMaxChars > cfg.rag.contextMaxCharsTotal) {
     cfg.rag.contextDocsMaxChars = cfg.rag.contextMaxCharsTotal;
   }
-  cfg.rag.upstreamPromptMaxBytes = ensurePositiveInt(
-    document.getElementById('adminUpstreamPromptMaxBytes').value,
-    'Upstream prompt max',
-    DEFAULT_UPSTREAM_PROMPT_MAX_BYTES,
-    MIN_UPSTREAM_PROMPT_MAX_BYTES
+  cfg.rag.upstreamMaxBytes = ensurePositiveInt(
+    document.getElementById('adminUpstreamMaxBytes').value,
+    'Upstream max',
+    DEFAULT_UPSTREAM_MAX_BYTES,
+    MIN_UPSTREAM_MAX_BYTES
   );
+  delete cfg.rag.upstreamPromptMaxBytes;
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.wiki.semanticSearchEnabled = true;
   cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
-  cfg.wiki.embeddingProvider = document.getElementById('adminWikiEmbeddingProvider').value.trim() || 'local_transformers';
-  cfg.wiki.embeddingModel = document.getElementById('adminWikiEmbeddingModel').value.trim() || (cfg.wiki.embeddingProvider === 'local_transformers' ? 'onnx-community/embeddinggemma-300m-ONNX' : '');
-  cfg.wiki.embeddingDimensions = ensurePositiveInt(document.getElementById('adminWikiEmbeddingDimensions').value, 'Embedding Dimensions', 512);
-  cfg.wiki.embeddingDevice = document.getElementById('adminWikiEmbeddingDevice').value.trim() || 'auto';
-  cfg.wiki.embeddingDtype = document.getElementById('adminWikiEmbeddingDtype').value.trim() || 'q8';
-  cfg.wiki.embeddingBaseUrl = document.getElementById('adminWikiEmbeddingBaseUrl').value.trim();
-  cfg.wiki.embeddingTokenEnv = document.getElementById('adminWikiEmbeddingTokenEnv').value.trim();
+  cfg.wiki.embeddingProvider = 'local_transformers';
+  cfg.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
+  cfg.wiki.embeddingDimensions = 384;
+  cfg.wiki.embeddingDevice = 'auto';
+  cfg.wiki.embeddingDtype = 'q8';
+  cfg.wiki.embeddingBaseUrl = '';
+  cfg.wiki.embeddingTokenEnv = 'UPSTREAM_BEARER_TOKEN';
   cfg.wiki.embeddingTimeoutMs = ensurePositiveInt(document.getElementById('adminWikiEmbeddingTimeoutMs').value, 'Embedding Timeout', 60000, 1000);
   cfg.wiki.rerankProvider = 'local_transformers';
-  cfg.wiki.rerankModel = document.getElementById('adminWikiRerankModel').value.trim() || 'woxpas-ai/bge-reranker-v2-m3-onnx';
+  cfg.wiki.rerankModel = 'onnx-community/gte-multilingual-reranker-base';
   cfg.wiki.rerankCandidateLimit = ensurePositiveInt(document.getElementById('adminWikiRerankCandidateLimit').value, 'Rerank Candidates', 24);
   cfg.wiki.rerankBatchSize = ensurePositiveInt(document.getElementById('adminWikiRerankBatchSize').value, 'Rerank Batch', 8);
   cfg.wiki.rerankMaxLength = ensurePositiveInt(document.getElementById('adminWikiRerankMaxLength').value, 'Rerank Max Tokens', 512, 64);
@@ -11999,7 +11935,7 @@ function bindEvents() {
     ['adminDocTopKDefault', 'adminDocTopKDefaultRange'],
     ['adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange'],
     ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange'],
-    ['adminUpstreamPromptMaxBytes', 'adminUpstreamPromptMaxBytesRange']
+    ['adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange']
   ].forEach(([numberId, rangeId]) => {
     const numberEl = document.getElementById(numberId);
     const rangeEl = document.getElementById(rangeId);
@@ -12023,22 +11959,14 @@ function bindEvents() {
     'adminUpstreamTimeoutMs',
     'adminContextMaxCharsTotal',
     'adminContextDocsMaxChars',
-    'adminUpstreamPromptMaxBytes',
+    'adminUpstreamMaxBytes',
     'adminWikiSemanticSearchEnabled',
-    'adminWikiEmbeddingProvider',
-    'adminWikiEmbeddingModel',
-    'adminWikiEmbeddingDimensions',
-    'adminWikiEmbeddingBaseUrl',
-    'adminWikiEmbeddingTokenEnv',
     'adminWikiEmbeddingTimeoutMs',
-    'adminWikiRerankModel',
     'adminWikiRerankCandidateLimit',
     'adminWikiRerankBatchSize',
     'adminWikiRerankMaxLength',
     'adminWikiRerankTimeoutMs',
     'adminWikiRerankScoreWeight',
-    'adminWikiRerankAllowRemoteModels',
-    'adminWikiRerankDtype',
     'adminLogLevel',
     'adminLogRotateMaxBytes'
   ].forEach((id) => {

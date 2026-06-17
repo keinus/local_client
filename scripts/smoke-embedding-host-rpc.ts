@@ -10,15 +10,16 @@ const {
 } = require('../src/wikiStore');
 const { assert, tempDataRoot, smokeEmbeddingVector } = require('./wiki-smoke-utils');
 
-function createFakeEmbeddingGemmaRoot() {
+function createFakeE5Root() {
   const root = tempDataRoot('local-rag-embedding-host-rpc-models');
-  const modelDir = path.join(root, 'onnx-community', 'embeddinggemma-300m-ONNX');
+  const modelDir = path.join(root, 'intfloat', 'multilingual-e5-small');
   fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
   fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'tokenizer_config.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'special_tokens_map.json'), '{}', 'utf8');
+  fs.writeFileSync(path.join(modelDir, 'onnx', 'model.onnx'), 'fake', 'utf8');
   fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx'), 'fake', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx_data'), 'fake', 'utf8');
   return root;
 }
 
@@ -26,8 +27,8 @@ function localEmbeddingConfig() {
   return {
     semanticSearchEnabled: true,
     embeddingProvider: 'local_transformers',
-    embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
-    embeddingDimensions: 128,
+    embeddingModel: 'intfloat/multilingual-e5-small',
+    embeddingDimensions: 384,
     embeddingDevice: 'webgpu',
     embeddingDtype: 'q8',
     embeddingBaseUrl: '',
@@ -64,7 +65,7 @@ function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
         worker.postMessage({
           type: 'embedding_response',
           requestId: message.requestId,
-          vectors: texts.map((text) => smokeEmbeddingVector(text, 128)),
+          vectors: texts.map((text) => smokeEmbeddingVector(text, 384)),
           runtimeStatus: {
             runtimeDevice: 'webgpu',
             fallbackReason: ''
@@ -87,7 +88,7 @@ function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
 
 async function main() {
   const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
-  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeEmbeddingGemmaRoot();
+  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeE5Root();
   const dataRoot = tempDataRoot('local-rag-embedding-host-rpc');
   const wikiConfig = localEmbeddingConfig();
   const config = { wiki: wikiConfig };

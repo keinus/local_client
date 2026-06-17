@@ -377,15 +377,15 @@ Context compaction은 일반 budget 초과만으로 바로 실행되지 않고, 
 
 ### Semantic vector
 
-Semantic vector는 기본 ON이며 bundled EmbeddingGemma local embedding을 사용합니다.
+Semantic vector는 기본 ON이며 bundled multilingual E5 local embedding을 사용합니다.
 
 1. Semantic search enabled
 2. embedding provider: `local_transformers`
-3. embedding model: `onnx-community/embeddinggemma-300m-ONNX`
-4. embedding dimensions: `512`
-5. embedding device: `auto` (WebGPU 시도 후 실패하면 CPU)
+3. embedding model: `intfloat/multilingual-e5-small`
+4. embedding dimensions: `384`
+5. embedding device: `auto` (WebGPU fp32 시도 후 CPU q8, CPU fp32 순서로 fallback)
 6. embedding dtype: `q8`
-7. bundled model files under `resources/models/transformers/onnx-community/embeddinggemma-300m-ONNX/`
+7. bundled model files under `resources/models/transformers/intfloat/multilingual-e5-small/`
 8. vector repair resync 또는 explicit full rebuild
 
 기본값:
@@ -395,14 +395,16 @@ Semantic vector는 기본 ON이며 bundled EmbeddingGemma local embedding을 사
 | semantic search | `true` |
 | semantic score threshold | `0.7` |
 | embedding provider | `local_transformers` |
-| embedding model | `onnx-community/embeddinggemma-300m-ONNX` |
-| embedding dimensions | `512` |
+| embedding model | `intfloat/multilingual-e5-small` |
+| embedding dimensions | `384` |
 | embedding device | `auto` |
 | embedding dtype | `q8` |
 | semantic limit | `20` |
 | vector sync mode | `after_commit` |
 
 Vector relevance는 cosine distance를 `1 / (1 + distance)`로 변환합니다. `semanticScoreThreshold` 미만의 vector hit는 제거됩니다. 값을 `0`으로 두면 cutoff를 끕니다.
+
+E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙입니다. chunking은 E5 tokenizer 기준으로 hard max 512 token을 넘지 않게 하고, 기본 body target은 384 token, overlap은 64 token입니다. LanceDB row는 chunk 단위이며 원본 본문은 저장하지 않습니다. row count가 4096 이상이면 vector IVF_PQ index와 `doc_id` scalar index를 생성합니다.
 
 ### Local rerank
 
@@ -413,7 +415,7 @@ Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-enc
 | 설정 | 기본값 |
 | --- | --- |
 | provider | `local_transformers` |
-| model | `woxpas-ai/bge-reranker-v2-m3-onnx` |
+| model | `onnx-community/gte-multilingual-reranker-base` |
 | candidate limit | `24` |
 | batch size | `8` |
 | max length | `512` |
@@ -422,7 +424,7 @@ Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-enc
 | allow remote models | `false` |
 | dtype | `q8` |
 
-패키지에는 기본 q8 reranker 파일이 `resources/models/transformers/woxpas-ai/bge-reranker-v2-m3-onnx/` 아래에 포함됩니다. 런타임에서는 원격 모델 다운로드를 허용하지 않으므로 offline 환경에서도 기본 rerank가 로컬 파일만 사용합니다.
+패키지에는 기본 q8 reranker 파일이 `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/` 아래에 포함됩니다. tokenizer는 Transformers.js를 사용하고 ONNX session은 `onnxruntime-node`로 CPU에서 직접 실행합니다. 모델은 8192 token까지 지원하지만 기본 `rerankMaxLength`는 노트북 latency를 우선해 512로 유지합니다. 런타임에서는 원격 모델 다운로드를 허용하지 않으므로 offline 환경에서도 기본 rerank가 로컬 파일만 사용합니다.
 
 ### Knowledge analysis
 
@@ -509,8 +511,8 @@ _-.:/@#%+~$
 
 Semantic vector는 기본 ON입니다.
 
-- Bundled EmbeddingGemma local embedding을 호출합니다.
-- `auto` device는 WebGPU를 먼저 시도하고 실패하면 CPU로 유지합니다.
+- Bundled multilingual E5 local embedding을 호출합니다.
+- `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다.
 - Admin의 `Repair resync`는 누락/변경 문서만 처리합니다.
 - Admin의 `Full rebuild`는 사용자가 명시적으로 실행할 때만 전체 table을 재생성합니다.
 - embedding text는 title, summary, tags, body 일부를 합친 값입니다.
@@ -884,8 +886,8 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 확인할 것:
 
 - embedding provider가 `local_transformers`인지
-- bundled EmbeddingGemma 모델 파일이 있는지
-- embedding model과 dimensions가 입력되었는지
+- bundled multilingual E5 모델 파일이 있는지
+- embedding model과 dimensions가 내장값으로 고정되어 있는지
 - LanceDB native module이 로드되는지
 - token env에 실제 token이 들어 있는지
 - vector queue/reindex 이유가 무엇인지
@@ -918,7 +920,7 @@ npm run smoke:wiki-reranker-real
 
 - 처음에는 BM25와 trigram 기본 검색만으로 시작합니다.
 - semantic vector는 기본 ON 상태로 유지합니다.
-- 검색 순서가 어색할 때 local rerank를 켭니다.
+- 검색 순서가 어색할 때 local rerank 후보 수와 max length를 조정합니다.
 - raw source는 바로 답변에 쓰지 말고 Wiki page로 정리합니다.
 - UI 변경 후에는 관련 Playwright/CDP smoke를 우선 실행합니다.
 - 보안 기본값인 Electron sandbox와 context isolation은 약화하지 않습니다.

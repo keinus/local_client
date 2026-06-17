@@ -441,8 +441,8 @@ function main() {
   assert(appText.includes('function renderAdminVectorProgress'), 'Admin should render vector drain/rebuild job progress');
   assert(appText.includes('.startWikiVectorRebuildJob'), 'Vector rebuild should start through the background job API');
   assert(appText.includes('.startWikiVectorDrainJob'), 'Vector drain should start through the background job API');
-  assert(appText.includes('adminWikiEmbeddingDevice'), 'Admin should expose local embedding device selection');
-  assert(appText.includes('adminWikiEmbeddingDtype'), 'Admin should expose local embedding dtype selection');
+  assert(!appText.includes('adminWikiEmbeddingDevice'), 'Admin should not expose local embedding device selection');
+  assert(!appText.includes('adminWikiEmbeddingDtype'), 'Admin should not expose local embedding dtype selection');
   assert(appText.includes('adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild separate from repair resync');
   assert(appText.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
   assert(appText.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');

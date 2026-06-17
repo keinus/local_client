@@ -72,30 +72,20 @@ function main() {
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => {
     assert(!storeText.includes(`CREATE TABLE IF NOT EXISTS ${name}`), `wikiStore must not recreate chunk table ${name}`);
   });
-  assert(vectorText.includes('doc_id'), 'wiki vector rows should be doc-level');
-  assert(!vectorText.includes('chunk_id'), 'wiki vector store should not be chunk-level');
+  assert(vectorText.includes('doc_id'), 'wiki vector rows should carry doc_id');
+  assert(vectorText.includes('chunk_id'), 'wiki vector store should be chunk-level');
   assert(vectorText.includes('local_transformers'), 'wiki vector store should support local transformer embeddings');
-  assert(vectorText.includes('onnx-community/embeddinggemma-300m-ONNX'), 'wiki vector store should default to EmbeddingGemma ONNX');
+  assert(vectorText.includes('intfloat/multilingual-e5-small'), 'wiki vector store should default to multilingual E5');
   [`BAAI/${'bge'}-${'m3'}`, `Xenova/${'bge'}-${'m3'}`, `BGE_${'M3'}`, `${'bge'}-${'m3'}`].forEach((forbidden) => {
     assert(!vectorText.includes(forbidden), `wiki vector store should not keep removed embedding reference: ${forbidden}`);
     assert(!configText.includes(forbidden), `runtime config should not keep removed embedding reference: ${forbidden}`);
     assert(!afterPackText.includes(forbidden), `afterPack should not verify removed embedding reference: ${forbidden}`);
     assert(!thirdPartyModelsText.includes(forbidden), `third-party notices should not document removed embedding reference: ${forbidden}`);
   });
-  assert(vectorText.includes('`${filePath}_data`'), 'wiki vector store should require EmbeddingGemma external ONNX data');
-  assert(afterPackText.includes('verifyEmbeddingGemmaModel'), 'afterPack should verify bundled EmbeddingGemma model files');
-  assert(afterPackText.includes('model_quantized.onnx_data'), 'afterPack should verify bundled EmbeddingGemma external ONNX data');
-  [
-    ['config.json'],
-    ['tokenizer.json'],
-    ['tokenizer_config.json'],
-    ['special_tokens_map.json'],
-    ['onnx', 'model_quantized.onnx'],
-    ['onnx', 'model_quantized.onnx_data']
-  ].forEach((parts) => {
-    const filePath = path.join(root, 'resources', 'models', 'transformers', 'onnx-community', 'embeddinggemma-300m-ONNX', ...parts);
-    assert(fs.existsSync(filePath), `missing bundled EmbeddingGemma resource ${filePath}`);
-  });
+  assert(!vectorText.includes('`${filePath}_data`'), 'wiki vector store should not require legacy external ONNX data for E5');
+  assert(afterPackText.includes('verifyE5EmbeddingModel'), 'afterPack should verify bundled E5 model files');
+  assert(afterPackText.includes('model.onnx'), 'afterPack should verify E5 fp32 model for WebGPU');
+  assert(afterPackText.includes('model_quantized.onnx'), 'afterPack should verify E5 quantized model for CPU fallback');
   assert(!fs.existsSync(path.join(root, 'resources', 'models', 'transformers', 'Xenova', `${'bge'}-${'m3'}`)), 'removed embedding model directory should not be bundled');
 
   ['wiki', 'raw'].forEach((tab) => {

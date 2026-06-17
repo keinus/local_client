@@ -1,8 +1,10 @@
+const fs = require('node:fs');
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { resolveTransformersModelRoot } = require('./paths');
 
-const DEFAULT_RERANK_MODEL = 'woxpas-ai/bge-reranker-v2-m3-onnx';
+const DEFAULT_RERANK_MODEL = 'onnx-community/gte-multilingual-reranker-base';
+const DEFAULT_RERANK_ONNX_FILE = path.join('onnx', 'model_quantized.onnx');
 const DEFAULT_RERANK_CONFIG = Object.freeze({
   rerankProvider: 'local_transformers',
   rerankModel: DEFAULT_RERANK_MODEL,
@@ -41,7 +43,7 @@ function normalizeWikiRerankConfig(config: any = {}) {
   return {
     enabled: true,
     provider,
-    model: String(cfg.rerankModel || DEFAULT_RERANK_MODEL).trim() || DEFAULT_RERANK_MODEL,
+    model: DEFAULT_RERANK_MODEL,
     candidateLimit,
     batchSize,
     maxLength,
@@ -66,18 +68,41 @@ function cacheKey(dataRoot, cfg) {
     cfg.provider,
     cfg.model,
     cfg.dtype,
+    'onnxruntime',
     cfg.allowRemoteModels ? 'remote' : 'local'
   ].join('|');
 }
 
-async function loadTransformersReranker(dataRoot, cfg) {
+function modelPathParts(model) {
+  return String(model || '').split('/').map((part) => part.trim()).filter(Boolean);
+}
+
+function localRerankerModelDir(model) {
+  const root = resolveTransformersModelRoot();
+  const parts = modelPathParts(model);
+  if (!root || !parts.length) return '';
+  const dir = path.join(root, ...parts);
+  try {
+    return fs.existsSync(dir) && fs.statSync(dir).isDirectory() ? dir : '';
+  } catch {
+    return '';
+  }
+}
+
+function localRerankerOnnxPath(model) {
+  const dir = localRerankerModelDir(model);
+  if (!dir) return '';
+  return path.join(dir, DEFAULT_RERANK_ONNX_FILE);
+}
+
+async function loadGteOnnxReranker(dataRoot, cfg) {
   const key = cacheKey(dataRoot, cfg);
   if (!modelCache.has(key)) {
     modelCache.set(key, (async () => {
       const transformers = await importEsm('@huggingface/transformers');
-      const { AutoModelForSequenceClassification, AutoTokenizer, env } = transformers;
-      if (!AutoModelForSequenceClassification || !AutoTokenizer) {
-        throw new Error('transformers_sequence_classification_unavailable');
+      const { AutoTokenizer, env } = transformers;
+      if (!AutoTokenizer) {
+        throw new Error('transformers_tokenizer_unavailable');
       }
       env.cacheDir = path.join(String(dataRoot || process.cwd()), 'models', 'transformers');
       env.allowRemoteModels = false;
@@ -86,13 +111,17 @@ async function loadTransformersReranker(dataRoot, cfg) {
         env.allowLocalModels = true;
         env.localModelPath = bundledModelPath;
       }
-      const modelOptions: any = { device: 'cpu' };
-      if (cfg.dtype) modelOptions.dtype = cfg.dtype;
-      const [tokenizer, model] = await Promise.all([
+      const onnxPath = localRerankerOnnxPath(cfg.model);
+      if (!onnxPath || !fs.existsSync(onnxPath)) {
+        throw new Error(`reranker_model_missing:${cfg.model}:${DEFAULT_RERANK_ONNX_FILE}`);
+      }
+      // eslint-disable-next-line global-require, import/no-extraneous-dependencies
+      const ort = require('onnxruntime-node');
+      const [tokenizer, session] = await Promise.all([
         AutoTokenizer.from_pretrained(cfg.model),
-        AutoModelForSequenceClassification.from_pretrained(cfg.model, modelOptions)
+        ort.InferenceSession.create(onnxPath, { executionProviders: ['cpu'] })
       ]);
-      return { tokenizer, model };
+      return { tokenizer, session, ort };
     })());
   }
   try {
@@ -101,6 +130,53 @@ async function loadTransformersReranker(dataRoot, cfg) {
     modelCache.delete(key);
     throw err;
   }
+}
+
+function tensorShape(value) {
+  if (!value) return [];
+  if (Array.isArray(value?.dims)) return value.dims.map((dim) => Number(dim));
+  if (Array.isArray(value)) {
+    return Array.isArray(value[0]) ? [value.length, value[0].length] : [value.length];
+  }
+  if (ArrayBuffer.isView(value?.data) || Array.isArray(value?.data)) {
+    return [value.data.length];
+  }
+  return [];
+}
+
+function flattenTensorValue(value) {
+  if (!value) return [];
+  if (Array.isArray(value?.data) || ArrayBuffer.isView(value?.data)) return Array.from(value.data);
+  if (Array.isArray(value)) return value.flat ? value.flat(Infinity) : [].concat(...value);
+  return [];
+}
+
+function int64Tensor(ort, value, fallbackShape = null) {
+  const shape = tensorShape(value);
+  const dims = shape.length ? shape : fallbackShape;
+  if (!Array.isArray(dims) || !dims.length) throw new Error('reranker_token_shape_invalid');
+  const data = flattenTensorValue(value).map((item) => BigInt(Number(item || 0)));
+  return new ort.Tensor('int64', BigInt64Array.from(data), dims);
+}
+
+function zeroInt64Tensor(ort, dims) {
+  const size = dims.reduce((product, value) => product * Math.max(1, Number(value || 0)), 1);
+  return new ort.Tensor('int64', new BigInt64Array(size), dims);
+}
+
+function buildRerankerFeeds(ort, session, inputs) {
+  const inputIds = inputs?.input_ids || inputs?.inputIds;
+  const attentionMask = inputs?.attention_mask || inputs?.attentionMask;
+  const tokenTypeIds = inputs?.token_type_ids || inputs?.tokenTypeIds;
+  const shape = tensorShape(inputIds);
+  const feeds: any = {};
+  for (const name of session.inputNames || []) {
+    if (name === 'input_ids') feeds[name] = int64Tensor(ort, inputIds);
+    else if (name === 'attention_mask') feeds[name] = attentionMask ? int64Tensor(ort, attentionMask, shape) : zeroInt64Tensor(ort, shape);
+    else if (name === 'token_type_ids') feeds[name] = tokenTypeIds ? int64Tensor(ort, tokenTypeIds, shape) : zeroInt64Tensor(ort, shape);
+  }
+  if (!feeds.input_ids && inputIds) feeds.input_ids = int64Tensor(ort, inputIds);
+  return feeds;
 }
 
 function compactForRerank(doc, maxChars = 3000) {
@@ -163,7 +239,9 @@ async function scoreBatch(reranker, query, docs, cfg) {
       max_length: cfg.maxLength
     }
   );
-  const { logits } = await reranker.model(inputs);
+  const feeds = buildRerankerFeeds(reranker.ort, reranker.session, inputs);
+  const output = await reranker.session.run(feeds);
+  const logits = output.logits || output[reranker.session.outputNames?.[0]] || Object.values(output)[0];
   return logitsToScores(logits, docs.length);
 }
 
@@ -199,7 +277,7 @@ async function rerankWikiDocsInProcess(dataRoot, query, docs, config: any = {}) 
   }
 
   const candidates = rows.slice(0, cfg.candidateLimit);
-  const reranker = await loadTransformersReranker(dataRoot, cfg);
+  const reranker = await loadGteOnnxReranker(dataRoot, cfg);
   const scores = [];
   for (let offset = 0; offset < candidates.length; offset += cfg.batchSize) {
     const batch = candidates.slice(offset, offset + cfg.batchSize);

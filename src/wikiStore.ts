@@ -28,8 +28,8 @@ const DEFAULT_WIKI_CONFIG = Object.freeze({
   semanticSearchEnabled: true,
   semanticScoreThreshold: 0.7,
   embeddingProvider: 'local_transformers',
-  embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
-  embeddingDimensions: 512,
+  embeddingModel: 'intfloat/multilingual-e5-small',
+  embeddingDimensions: 384,
   embeddingDevice: 'auto',
   embeddingDtype: 'q8',
   embeddingBaseUrl: '',
@@ -2299,9 +2299,8 @@ function vectorSyncEmbeddingProvider(cfg: any = {}) {
 
 function vectorSyncBatchMaxFor(cfg: any = {}): number {
   if (vectorSyncEmbeddingProvider(cfg) !== 'local_transformers') return 256;
-  const model = String(cfg.embeddingModel || '').trim().toLowerCase();
   const device = String(cfg.embeddingDevice || '').trim().toLowerCase();
-  return model.includes('embeddinggemma') && (device === 'webgpu' || device === 'auto')
+  return device === 'webgpu' || device === 'auto'
     ? LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX
     : LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX;
 }
@@ -3495,6 +3494,7 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
   const rag = asObject(applied.rag);
   const upstream = asObject(applied.upstream);
   const provider = asObject(applied.provider);
+  const upstreamMaxBytes = Number(upstreamConfig.upstreamMaxBytes || upstreamConfig.upstreamPromptMaxBytes || rag.upstreamMaxBytes || rag.upstreamPromptMaxBytes || 0) || undefined;
   return {
     baseUrl: String(upstreamConfig.baseUrl || upstream.baseUrl || '').trim(),
     token: String(upstreamConfig.token || upstream.token || '').trim(),
@@ -3503,7 +3503,9 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
     fetchImpl: upstreamConfig.fetchImpl,
     onDelta: typeof upstreamConfig.onDelta === 'function' ? upstreamConfig.onDelta : undefined,
     modelMeta: upstreamConfig.modelMeta || upstream.modelMeta || {},
-    modelOverrides: upstreamConfig.modelOverrides || upstream.modelOverrides || {}
+    modelOverrides: upstreamConfig.modelOverrides || upstream.modelOverrides || {},
+    upstreamMaxBytes,
+    maxBodyBytes: upstreamMaxBytes
   };
 }
 
