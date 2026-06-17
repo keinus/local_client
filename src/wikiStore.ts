@@ -4,7 +4,6 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { pathToFileURL } = require('node:url');
 const {
-  wikiVectorHash,
   upsertWikiVectorDocs,
   deleteWikiVectorDocs,
   resetWikiVectorIndex,
@@ -100,6 +99,7 @@ const WIKI_LIST_DOCS_METADATA_COLUMN_NAMES = [
   'vector_hash',
   'vector_status',
   'vector_updated_at',
+  'vector_indexed_revision',
   'revision',
   'created_at',
   'updated_at'
@@ -489,6 +489,7 @@ function buildDocInput(input: any = {}) {
     vector_hash: String(input.vector_hash || ''),
     vector_status: String(input.vector_status || (layer === 'wiki' ? 'pending' : 'skipped')),
     vector_updated_at: String(input.vector_updated_at || ''),
+    vector_indexed_revision: Math.max(0, Number(input.vector_indexed_revision ?? input.vectorIndexedRevision ?? 0) || 0),
     revision: Math.max(1, Number(input.revision || 1) || 1)
   };
 }
@@ -519,6 +520,7 @@ CREATE TABLE IF NOT EXISTS wiki_docs (
   vector_hash TEXT NOT NULL DEFAULT '',
   vector_status TEXT NOT NULL DEFAULT 'pending',
   vector_updated_at TEXT NOT NULL DEFAULT '',
+  vector_indexed_revision INTEGER NOT NULL DEFAULT 0,
   revision INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
@@ -687,6 +689,7 @@ function initSchema(db, options: any = {}) {
   db.exec('DROP TABLE IF EXISTS wiki_draft_changes; DROP TABLE IF EXISTS wiki_draft_sets; DROP TABLE IF EXISTS wiki_lint_findings;');
   ensureWikiDocColumn(db, 'category', "TEXT NOT NULL DEFAULT ''");
   ensureWikiDocColumn(db, 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
+  ensureWikiDocColumn(db, 'vector_indexed_revision', 'INTEGER NOT NULL DEFAULT 0');
   ensureWikiSearchTables(db, {
     deferRebuild: true,
     filePath: options.filePath
@@ -1246,16 +1249,17 @@ function insertDocRow(db, input, options: any = {}) {
   if (row.layer === 'wiki' && options.vectorSyncEnabled === false) {
     row.vector_status = 'skipped';
     row.vector_hash = '';
+    row.vector_indexed_revision = 0;
   }
   db.prepare(
     `INSERT INTO wiki_docs(
       id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format, body_markdown, body_text, summary,
       tags_json, tags_text, status, immutable, content_hash, source_revision, vector_hash, vector_status,
-      vector_updated_at, revision, created_at, updated_at
+      vector_updated_at, vector_indexed_revision, revision, created_at, updated_at
     ) VALUES (
       @id, @layer, @type, @path, @category, @sort_order, @title, @source_uri, @mime_type, @output_format, @body_markdown, @body_text, @summary,
       @tags_json, @tags_text, @status, @immutable, @content_hash, @source_revision, @vector_hash, @vector_status,
-      @vector_updated_at, @revision, @created_at, @updated_at
+      @vector_updated_at, @vector_indexed_revision, @revision, @created_at, @updated_at
     )`
   ).run(row);
   insertFts(db, row, options.ftsStatements || null);
@@ -1313,6 +1317,8 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
     content_hash: sha256(bodyMarkdown),
     revision: nextRevision,
     vector_status: existing.layer === 'wiki' && options.vectorSyncEnabled !== false ? 'pending' : 'skipped',
+    vector_hash: '',
+    vector_indexed_revision: 0,
     updated_at: now
   };
   db.prepare(
@@ -1321,7 +1327,8 @@ function updateDocRow(db, idOrPath, patch, options: any = {}) {
       title = @title, source_uri = @source_uri,
       body_markdown = @body_markdown, body_text = @body_text, summary = @summary,
       tags_json = @tags_json, tags_text = @tags_text, status = @status, content_hash = @content_hash,
-      revision = @revision, updated_at = @updated_at, vector_status = @vector_status
+      revision = @revision, updated_at = @updated_at, vector_status = @vector_status,
+      vector_hash = @vector_hash, vector_indexed_revision = @vector_indexed_revision
      WHERE id = @id`
   ).run(row);
   db.prepare(
@@ -1430,12 +1437,15 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
     sort_order: sortOrder,
     revision: nextRevision,
     vector_status: existing.layer === 'wiki' && options.vectorSyncEnabled !== false ? 'pending' : 'skipped',
+    vector_hash: '',
+    vector_indexed_revision: 0,
     updated_at: now
   };
   db.prepare(
     `UPDATE wiki_docs SET
       path = @path, title = @title, type = @type, category = @category, sort_order = @sort_order,
-      revision = @revision, updated_at = @updated_at, vector_status = @vector_status
+      revision = @revision, updated_at = @updated_at, vector_status = @vector_status,
+      vector_hash = @vector_hash, vector_indexed_revision = @vector_indexed_revision
      WHERE id = @id`
   ).run(row);
   insertFts(db, row);
@@ -2389,21 +2399,17 @@ function vectorQueueSummary(db, config: any = {}) {
   };
 }
 
-function sampledVectorHashMismatchCount(db, config: any = {}, limit = 200) {
+function sampledVectorRevisionMismatchCount(db, _config: any = {}, limit = 200) {
   const rows = db.prepare(
     `SELECT *
      FROM wiki_docs
-     WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_hash != ''
+     WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced'
      ORDER BY vector_updated_at DESC
      LIMIT ?`
   ).all(Math.max(1, Math.min(1000, Number(limit || 200))));
   let mismatches = 0;
   for (const row of rows) {
-    try {
-      if (String(row.vector_hash || '') !== wikiVectorHash(row, config)) mismatches += 1;
-    } catch {
-      mismatches += 1;
-    }
+    if (Number(row.vector_indexed_revision || 0) !== Number(row.revision || 0)) mismatches += 1;
   }
   return { sampled: rows.length, mismatches };
 }
@@ -2413,7 +2419,7 @@ function vectorReindexStatus(db, dataRoot, config: any = {}, queue: any = null) 
   const queueSummary = queue || vectorQueueSummary(db, config);
   const activeWiki = Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get().n || 0);
   const syncedWiki = Number(
-    db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_hash != ''").get().n || 0
+    db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_indexed_revision = revision").get().n || 0
   );
   const failedWiki = Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE vector_status = 'failed'").get().n || 0);
   const reasons = [];
@@ -2425,8 +2431,8 @@ function vectorReindexStatus(db, dataRoot, config: any = {}, queue: any = null) 
   if (support.ok && activeWiki > 0 && syncedWiki === 0 && Number(queueSummary.total || 0) === 0) {
     reasons.push('config_changed_or_unknown');
   }
-  const mismatchSample = support.ok && syncedWiki > 0 ? sampledVectorHashMismatchCount(db, config) : { sampled: 0, mismatches: 0 };
-  if (mismatchSample.mismatches > 0) reasons.push('vector_hash_mismatch');
+  const mismatchSample = support.ok && syncedWiki > 0 ? sampledVectorRevisionMismatchCount(db, config) : { sampled: 0, mismatches: 0 };
+  if (mismatchSample.mismatches > 0) reasons.push('vector_revision_mismatch');
   return {
     needed: reasons.length > 0,
     reasons,
@@ -3747,6 +3753,47 @@ function filterSemanticRowsByRelevance(rows, threshold) {
     .filter((row) => cutoff <= 0 || row.semantic_relevance >= cutoff);
 }
 
+function groupSemanticChunkRowsByDoc(rows, limit) {
+  const groups = new Map();
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const docId = String(row?.doc_id || '').trim();
+    if (!docId) continue;
+    const existing = groups.get(docId) || {
+      doc_id: docId,
+      chunks: [],
+      best: null
+    };
+    existing.chunks.push(row);
+    if (!existing.best || Number(row.semantic_relevance || 0) > Number(existing.best.semantic_relevance || 0)) {
+      existing.best = row;
+    }
+    groups.set(docId, existing);
+  }
+  return Array.from(groups.values())
+    .map((group) => {
+      const best = group.best || {};
+      const chunkCount = group.chunks.length;
+      const multiHitBoost = Math.min(0.08, Math.max(0, (chunkCount - 1) * 0.015));
+      return {
+        ...best,
+        semantic_relevance: Math.min(1, Number(best.semantic_relevance || 0) + multiHitBoost),
+        semantic_best_chunk_relevance: Number(best.semantic_relevance || 0),
+        semantic_chunk_count: chunkCount,
+        semantic_multi_hit_boost: multiHitBoost
+      };
+    })
+    .sort((a, b) =>
+      Number(b.semantic_relevance || 0) - Number(a.semantic_relevance || 0) ||
+      Number(a.semantic_rank || 0) - Number(b.semantic_rank || 0) ||
+      String(a.doc_id || '').localeCompare(String(b.doc_id || ''))
+    )
+    .slice(0, Math.max(1, Math.min(100, Number(limit || 20))))
+    .map((row, index) => ({
+      ...row,
+      semantic_rank: index + 1
+    }));
+}
+
 function reciprocalRankScore(rank, weight = 1) {
   const n = Math.max(1, Number(rank || 1));
   return Number(weight || 1) / (60 + n);
@@ -3959,6 +4006,11 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
       : sourceRank;
     existing.search_raw_scores[source] = Number(rawScore || 0);
     if (!existing.search_sources.includes(source)) existing.search_sources.push(source);
+    if (source === 'semantic') {
+      for (const [field, value] of Object.entries(doc || {})) {
+        if (String(field).startsWith('semantic_')) existing[field] = value;
+      }
+    }
     merged.set(key, existing);
   };
   bm25Rows.forEach((doc, index) => addCandidate(doc, 'bm25', index + 1, bm25ScoreToRelevance(doc.score)));
@@ -3982,35 +4034,58 @@ async function searchWikiDocs(dataRoot, input: any = {}, config = {}) {
           ? configuredSemanticLimit
           : Math.min(candidateLimit, 40)
       );
+      const semanticChunkLimit = Math.max(semanticCandidateLimit, Math.min(100, semanticCandidateLimit * 3));
       const semanticRows = await searchWikiVectorDocs(dataRoot, query, {
-        limit: Math.max(1, Math.min(100, semanticCandidateLimit)),
+        limit: Math.max(1, Math.min(100, semanticChunkLimit)),
         cacheVersion: bm25Detailed?.debug?.indexVersion || '',
         embeddingConfig: cfg
       });
       semanticRawCandidateCount = semanticRows.length;
       const filteredSemanticRows = filterSemanticRowsByRelevance(semanticRows, semanticScoreThreshold);
-      semanticCandidateCount = filteredSemanticRows.length;
-      semanticFilteredCount = Math.max(0, semanticRawCandidateCount - semanticCandidateCount);
+      const groupedSemanticRows = groupSemanticChunkRowsByDoc(filteredSemanticRows, semanticCandidateLimit);
+      semanticCandidateCount = groupedSemanticRows.length;
+      semanticFilteredCount = Math.max(0, semanticRawCandidateCount - filteredSemanticRows.length);
       semanticDebug.push(...semanticRows.slice(0, 20).map((row, index) => {
         const distance = semanticRowDistance(row);
         const relevance = semanticDistanceToRelevance(distance);
         return {
           rank: index + 1,
+          chunk_id: row.chunk_id || '',
           doc_id: row.doc_id || '',
-          path: row.path || '',
+          chunk_index: Number(row.chunk_index || 0),
+          start_offset: Number(row.start_offset || 0),
+          end_offset: Number(row.end_offset || 0),
+          indexed_revision: Number(row.indexed_revision || 0),
           distance,
           score: relevance,
           threshold: semanticScoreThreshold,
           accepted: relevance >= semanticScoreThreshold
         };
       }));
-      const docs = withDb(dataRoot, cfg, (db) => filteredSemanticRows
+      const docs = withDb(dataRoot, cfg, (db) => groupedSemanticRows
         .map((semanticRow) => ({
           semanticRow,
-          doc: semanticRow.doc_id ? getDocById(db, semanticRow.doc_id) : getDocByPath(db, semanticRow.path)
+          doc: semanticRow.doc_id ? getDocById(db, semanticRow.doc_id) : null
         }))
-        .filter((row) => row.doc && row.doc.status === 'active')
-        .map((row) => ({ ...row, doc: rowToDoc(row.doc) })));
+        .filter((row) =>
+          row.doc &&
+          row.doc.status === 'active' &&
+          Number(row.semanticRow.indexed_revision || 0) === Number(row.doc.revision || 0)
+        )
+        .map((row) => ({
+          ...row,
+          doc: {
+            ...rowToDoc(row.doc),
+            semantic_chunk_id: String(row.semanticRow.chunk_id || ''),
+            semantic_chunk_index: Number(row.semanticRow.chunk_index || 0),
+            semantic_start_offset: Number(row.semanticRow.start_offset || 0),
+            semantic_end_offset: Number(row.semanticRow.end_offset || 0),
+            semantic_indexed_revision: Number(row.semanticRow.indexed_revision || 0),
+            semantic_chunk_count: Number(row.semanticRow.semantic_chunk_count || 1),
+            semantic_best_chunk_relevance: Number(row.semanticRow.semantic_best_chunk_relevance || row.semanticRow.semantic_relevance || 0),
+            semantic_multi_hit_boost: Number(row.semanticRow.semantic_multi_hit_boost || 0)
+          }
+        })));
       docs.forEach(({ doc, semanticRow }) => {
         addCandidate(doc, 'semantic', semanticRow.semantic_rank || 1, semanticRow.semantic_relevance);
       });
@@ -4168,7 +4243,7 @@ function searchWikiDocsInDbDetailed(db, input: any = {}) {
     `SELECT COUNT(*) AS count,
             COALESCE(MAX(updated_at), '') AS updated_at,
             COALESCE(MAX(vector_updated_at), '') AS vector_updated_at,
-            COALESCE(SUM(CASE WHEN vector_status = 'synced' AND vector_hash != '' THEN 1 ELSE 0 END), 0) AS vector_synced_count
+            COALESCE(SUM(CASE WHEN vector_status = 'synced' AND vector_indexed_revision = revision THEN 1 ELSE 0 END), 0) AS vector_synced_count
      FROM wiki_docs
      WHERE status = 'active' AND layer = 'wiki'`
   ).get();
@@ -5042,7 +5117,7 @@ function markVectorSyncFailed(db, row, err, failed) {
 
 function markDocVectorSkipped(db, doc) {
   if (doc && doc.layer === 'wiki') {
-    db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
+    db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = 0 WHERE id = ?")
       .run(isoNow(), doc.id);
   }
 }
@@ -5070,11 +5145,11 @@ async function retryVectorUpsertBatch(dataRoot, cfg, db, items, processed, faile
   if (!items.length) return;
   try {
     const out = await upsertWikiVectorDocs(dataRoot, items.map((item) => item.doc), cfg);
-    const vectorHashes = out.vector_hashes || {};
+    const indexedRevisions = out.indexed_revisions || {};
     for (const item of items) {
       db.prepare(
-        "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = ? WHERE id = ?"
-      ).run(isoNow(), vectorHashes[item.doc.id] || item.vectorHash, item.doc.id);
+        "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = ? WHERE id = ?"
+      ).run(isoNow(), Number(indexedRevisions[item.doc.id] || item.doc.revision || 0) || 0, item.doc.id);
       markVectorSyncProcessed(db, item.row, processed);
     }
   } catch (err) {
@@ -5117,7 +5192,7 @@ async function retryVectorSyncQueueBatchUnlocked(dataRoot, input: any = {}, conf
     for (const row of rows) {
       const doc = getDocById(db, row.doc_id);
       if (doc && doc.layer === 'wiki') {
-        db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '' WHERE id = ?")
+        db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = 0 WHERE id = ?")
           .run(isoNow(), doc.id);
       }
       db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
@@ -5144,12 +5219,11 @@ async function retryVectorSyncQueueBatchUnlocked(dataRoot, input: any = {}, conf
         deleteItems.push({ row, doc });
         continue;
       }
-      const vectorHash = wikiVectorHash(doc, cfg);
-      if (doc.vector_hash && doc.vector_hash === vectorHash && doc.vector_status === 'synced') {
+      if (String(doc.vector_status || '') === 'synced' && Number(doc.vector_indexed_revision || 0) === Number(doc.revision || 0)) {
         markVectorSyncProcessed(db, row, processed);
         continue;
       }
-      upsertItems.push({ row, doc, vectorHash });
+      upsertItems.push({ row, doc });
     } catch (err) {
       markVectorSyncFailed(db, row, err, failed);
     }
@@ -5267,7 +5341,7 @@ function skipVectorIndexWhenEmbeddingDisabled(dataRoot, input: any = {}, cfg: an
   const skipped = withDb(dataRoot, cfg, (db) => {
     const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
     db.prepare('DELETE FROM vector_sync_queue').run();
-    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'skipped' ELSE vector_status END, vector_hash = '' WHERE status = 'active'").run();
+    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'skipped' ELSE vector_status END, vector_hash = '', vector_indexed_revision = 0 WHERE status = 'active'").run();
     return Number(row.n || 0);
   });
   const progress = {
@@ -5302,7 +5376,7 @@ function queueVectorRepairCandidates(dataRoot, cfg: any = {}) {
       queueAfter: 0
     };
     const repairDocIds = [];
-    const updatePending = db.prepare("UPDATE wiki_docs SET vector_status = 'pending' WHERE id = ?");
+    const updatePending = db.prepare("UPDATE wiki_docs SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0 WHERE id = ?");
     const rows = db.prepare(
       `SELECT *
        FROM wiki_docs
@@ -5311,8 +5385,7 @@ function queueVectorRepairCandidates(dataRoot, cfg: any = {}) {
     ).iterate();
     for (const doc of rows) {
       stats.scanned += 1;
-      const vectorHash = wikiVectorHash(doc, cfg);
-      if (doc.vector_hash && doc.vector_hash === vectorHash && doc.vector_status === 'synced') {
+      if (String(doc.vector_status || '') === 'synced' && Number(doc.vector_indexed_revision || 0) === Number(doc.revision || 0)) {
         stats.alreadySynced += 1;
         continue;
       }
@@ -5354,7 +5427,7 @@ async function fullRebuildVectorIndexUnlocked(dataRoot, input: any = {}, cfg: an
        FROM wiki_docs
        WHERE status = 'active' AND layer = 'wiki'`
     ).run({ created_at: now, updated_at: now });
-    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END WHERE status = 'active'").run();
+    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END, vector_hash = '', vector_indexed_revision = 0 WHERE status = 'active'").run();
     return Number(row.n || 0);
   });
   emitVectorSyncProgress(input, {
@@ -5397,7 +5470,7 @@ async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {
     : true;
   const dbStats = withDb(dataRoot, cfg, (db) => ({
     activeWiki: Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get().n || 0),
-    syncedWiki: Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_hash != ''").get().n || 0),
+    syncedWiki: Number(db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced' AND vector_indexed_revision = revision").get().n || 0),
     queueTotal: pendingVectorSyncCount(db)
   }));
   if (!tableExists && dbStats.syncedWiki > 0) {

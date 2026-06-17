@@ -3,8 +3,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { resolveTransformersModelRoot } = require('./paths');
 
-const WIKI_VECTOR_SCHEMA_VERSION = 'wiki-embedding-v1';
-const WIKI_VECTOR_TEXT_VERSION = 'title-summary-tags-body12000-v1';
+const WIKI_VECTOR_SCHEMA_VERSION = 'wiki-chunk-embedding-v2';
+const WIKI_VECTOR_TEXT_VERSION = 'title-summary-tags-markdown-chunk-v1';
+const WIKI_VECTOR_CHUNK_VERSION = 'markdown-char-1600-overlap-240-v1';
 const WIKI_VECTOR_DISTANCE_TYPE = 'cosine';
 const WIKI_VECTOR_SEARCH_CACHE_TTL_MS = 60 * 1000;
 const WIKI_VECTOR_SEARCH_CACHE_MAX = 64;
@@ -20,6 +21,8 @@ const EMBEDDINGGEMMA_DIMENSIONS = new Set([128, 256, 512, 768]);
 const SUPPORTED_EMBEDDING_PROVIDERS = new Set(['disabled', 'openai_compatible', 'local_transformers']);
 const SUPPORTED_LOCAL_EMBEDDING_DEVICES = new Set(['auto', 'cpu', 'webgpu']);
 const SUPPORTED_LOCAL_EMBEDDING_DTYPES = new Set(['fp32', 'q8', 'q4']);
+const WIKI_VECTOR_CHUNK_TARGET_CHARS = 1600;
+const WIKI_VECTOR_CHUNK_OVERLAP_CHARS = 240;
 
 let cachedLanceModuleResult: any = null;
 const vectorDbCache = new Map();
@@ -317,11 +320,82 @@ function buildWikiVectorText(doc) {
   ].map((value) => String(value || '').trim()).filter(Boolean).join('\n\n');
 }
 
+function markdownChunkBoundaries(markdown, targetChars = WIKI_VECTOR_CHUNK_TARGET_CHARS, overlapChars = WIKI_VECTOR_CHUNK_OVERLAP_CHARS) {
+  const text = String(markdown || '');
+  if (!text.trim()) return [];
+  const target = Math.max(400, Math.floor(Number(targetChars || WIKI_VECTOR_CHUNK_TARGET_CHARS)));
+  const overlap = Math.max(0, Math.min(Math.floor(target / 2), Math.floor(Number(overlapChars || WIKI_VECTOR_CHUNK_OVERLAP_CHARS))));
+  if (text.length <= target) return [{ start: 0, end: text.length }];
+
+  const out = [];
+  let start = 0;
+  while (start < text.length) {
+    const maxEnd = Math.min(text.length, start + target);
+    let end = maxEnd;
+    if (maxEnd < text.length) {
+      const windowStart = Math.max(start + Math.floor(target * 0.55), start + 1);
+      const candidate = text.slice(windowStart, maxEnd);
+      const heading = candidate.search(/\n#{1,6}\s+/);
+      const paragraph = candidate.lastIndexOf('\n\n');
+      const newline = candidate.lastIndexOf('\n');
+      if (heading >= 0) {
+        end = windowStart + heading;
+      } else if (paragraph >= 0) {
+        end = windowStart + paragraph + 2;
+      } else if (newline >= 0) {
+        end = windowStart + newline + 1;
+      }
+      if (end <= start + 120) end = maxEnd;
+    }
+    out.push({ start, end });
+    if (end >= text.length) break;
+    start = Math.max(end - overlap, start + 1);
+  }
+  return out;
+}
+
+function buildWikiVectorChunks(doc) {
+  const body = String(doc?.body_markdown || doc?.body_text || '');
+  const boundaries = markdownChunkBoundaries(body);
+  const fallback = [
+    doc?.title,
+    doc?.summary,
+    doc?.tags_text
+  ].map((value) => String(value || '').trim()).filter(Boolean).join('\n\n');
+  if (!boundaries.length) {
+    const text = fallback || String(doc?.path || doc?.id || '').trim();
+    return text ? [{
+      chunk_id: chunkIdForDoc(doc, 0, 0, 0),
+      chunk_index: 0,
+      start_offset: 0,
+      end_offset: 0,
+      text
+    }] : [];
+  }
+  return boundaries.map((boundary, index) => {
+    const chunkText = body.slice(boundary.start, boundary.end);
+    const text = [
+      doc?.title,
+      doc?.summary,
+      doc?.tags_text,
+      chunkText
+    ].map((value) => String(value || '').trim()).filter(Boolean).join('\n\n');
+    return {
+      chunk_id: chunkIdForDoc(doc, index, boundary.start, boundary.end),
+      chunk_index: index,
+      start_offset: boundary.start,
+      end_offset: boundary.end,
+      text
+    };
+  }).filter((chunk) => String(chunk.text || '').trim());
+}
+
 function wikiEmbeddingFingerprint(config: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   return JSON.stringify({
     schema: WIKI_VECTOR_SCHEMA_VERSION,
     text: WIKI_VECTOR_TEXT_VERSION,
+    chunking: WIKI_VECTOR_CHUNK_VERSION,
     provider: cfg.provider,
     model: cfg.model,
     dimensions: cfg.dimensions,
@@ -337,10 +411,18 @@ function wikiVectorTableName(config: any = {}) {
 }
 
 function wikiVectorHash(doc, config: any = {}) {
-  return crypto
-    .createHash('sha256')
-    .update(`${wikiEmbeddingFingerprint(config)}\n${buildWikiVectorText(doc)}`)
-    .digest('hex');
+  return String(Math.max(0, Number(doc?.revision || 0) || 0));
+}
+
+function chunkIdForDoc(doc, index, startOffset, endOffset) {
+  const source = [
+    String(doc?.id || ''),
+    String(doc?.revision || ''),
+    String(index || 0),
+    String(startOffset || 0),
+    String(endOffset || 0)
+  ].join(':');
+  return `wch_${crypto.createHash('sha256').update(source).digest('hex').slice(0, 24)}`;
 }
 
 function vectorTableCacheKey(dataRoot, config: any = {}) {
@@ -884,23 +966,20 @@ async function rowsForDocs(docs, config: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
   const cleanDocs = (Array.isArray(docs) ? docs : [docs]).filter((doc) => doc && String(doc.id || '').trim());
   if (!cleanDocs.length) return [];
-  const texts = cleanDocs.map((doc) => buildWikiVectorText(doc));
+  const chunkItems = cleanDocs.flatMap((doc) => buildWikiVectorChunks(doc).map((chunk) => ({ doc, chunk })));
+  if (!chunkItems.length) return [];
+  const texts = chunkItems.map((item) => item.chunk.text);
   const vectors = await embedTexts(texts, cfg, { inputType: 'document' });
-  return cleanDocs.map((doc, index) => ({
+  return chunkItems.map(({ doc, chunk }, index) => ({
+    chunk_id: String(chunk.chunk_id || ''),
     doc_id: String(doc.id || ''),
-    path: String(doc.path || ''),
-    layer: String(doc.layer || ''),
-    type: String(doc.type || ''),
-    output_format: String(doc.output_format || 'markdown'),
-    title: String(doc.title || ''),
-    summary: String(doc.summary || ''),
-    text_preview: texts[index].slice(0, 512),
-    content_hash: String(doc.content_hash || ''),
-    vector_hash: wikiVectorHash(doc, cfg),
+    chunk_index: Number(chunk.chunk_index || 0),
+    start_offset: Number(chunk.start_offset || 0),
+    end_offset: Number(chunk.end_offset || 0),
+    indexed_revision: Math.max(0, Number(doc.revision || 0) || 0),
     embedding_provider: cfg.provider,
     embedding_model: cfg.model,
     embedding_dimensions: cfg.dimensions,
-    updated_at: String(doc.updated_at || ''),
     vector: vectors[index]
   }));
 }
@@ -918,7 +997,7 @@ async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}) {
     throw new Error(vectorUnavailableError(support));
   }
   const rows = await rowsForDocs(docs, cfg);
-  if (!rows.length) return { ok: true, count: 0, doc_ids: [], vector_hashes: {} };
+  if (!rows.length) return { ok: true, count: 0, doc_ids: [], indexed_revisions: {}, vector_hashes: {} };
   const state = await openWikiVectorTableWithState(dataRoot, cfg, { createRows: rows });
   const table = state.table;
   if (!table) throw new Error('wiki_lancedb_table_unavailable');
@@ -934,8 +1013,9 @@ async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}) {
   return {
     ok: true,
     count: rows.length,
-    doc_ids: rows.map((row) => row.doc_id),
-    vector_hashes: Object.fromEntries(rows.map((row) => [row.doc_id, row.vector_hash]))
+    doc_ids: [...new Set(rows.map((row) => row.doc_id))],
+    indexed_revisions: Object.fromEntries(rows.map((row) => [row.doc_id, row.indexed_revision])),
+    vector_hashes: Object.fromEntries(rows.map((row) => [row.doc_id, '']))
   };
 }
 
@@ -1024,13 +1104,12 @@ async function searchWikiVectorDocs(dataRoot, query, options: any = {}) {
     : vectorQuery;
   const rows = await metricQuery.limit(limit).toArray();
   const out = rows.map((row, index) => ({
+    chunk_id: String(row.chunk_id || ''),
     doc_id: String(row.doc_id || ''),
-    path: String(row.path || ''),
-    layer: String(row.layer || ''),
-    type: String(row.type || ''),
-    title: String(row.title || ''),
-    summary: String(row.summary || ''),
-    vector_hash: String(row.vector_hash || ''),
+    chunk_index: Number(row.chunk_index || 0),
+    start_offset: Number(row.start_offset || 0),
+    end_offset: Number(row.end_offset || 0),
+    indexed_revision: Number(row.indexed_revision || 0),
     metric: WIKI_VECTOR_DISTANCE_TYPE,
     distance: Number.isFinite(Number(row._distance)) ? Number(row._distance) : index,
     score: Number.isFinite(Number(row._distance)) ? Number(row._distance) : index

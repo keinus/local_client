@@ -124,7 +124,8 @@ async function main() {
     assert(Number(after.vectorPending || 0) === 0, `worker should drain vector queue, got ${after.vectorPending}`);
     const synced = getWikiDoc(dataRoot, doc.path, config);
     assert(synced.vector_status === 'synced', `worker should mark doc synced, got ${synced.vector_status}`);
-    assert(Boolean(synced.vector_hash), 'worker should persist vector hash');
+    assert(!synced.vector_hash, 'worker should leave vector hash empty');
+    assert(Number(synced.vector_indexed_revision || 0) === Number(synced.revision || 0), 'worker should persist indexed revision');
 
     await new Promise<void>((resolve) => {
       process.stdout.write(`${JSON.stringify({ ok: true, embeddingRequests: embeddingRequests.length, runtime: result.support?.embeddingRuntimeDevice || '' })}\n`, () => resolve());
