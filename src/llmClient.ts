@@ -52,6 +52,14 @@ function buildRuntime(input: any = {}) {
     token: String(input.token || runtimeValue(runtime, 'token', '') || '').trim(),
     model: String(input.model || runtimeValue(runtime, 'model', '') || '').trim(),
     timeoutMs: Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000),
+    maxBodyBytes: Number(
+      input.maxBodyBytes ||
+        input.upstreamPromptMaxBytes ||
+        runtimeValue(runtime, 'maxBodyBytes', 0) ||
+        runtimeValue(runtime, 'upstreamPromptMaxBytes', 0) ||
+        runtimeValue(runtime, 'upstream_prompt_max_bytes', 0) ||
+        0
+    ),
     modelMeta: input.modelMeta || runtimeValue(runtime, 'modelMeta', {}) || {},
     modelOverrides: input.modelOverrides || runtimeValue(runtime, 'modelOverrides', {}) || {},
     apiPaths: input.apiPaths || runtimeValue(runtime, 'apiPaths', null)
@@ -182,7 +190,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
   const body = options.body && typeof options.body === 'object' ? options.body : {};
   const url = urls[0];
   const fetchImpl = options.fetchImpl || (body.stream ? fetch : postJsonFetch);
-  const prepared = prepareUpstreamJsonBody(body);
+  const prepared = prepareUpstreamJsonBody(body, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
   options.onAttempt?.(url);
   const resp = await fetchWithTimeoutAndSignal(
     url,

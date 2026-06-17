@@ -323,6 +323,38 @@ async function main() {
       'runtime should allow repeated preflight compression after a prior compression'
     );
     assert(repeatedHardCapBytes <= 100000, `repeated preflight should fit hard cap, got ${repeatedHardCapBytes}`);
+
+    const customCapEvents = [];
+    const beforeCustomCapCallCount = upstream.calls.length;
+    const customCapRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      ragConfig: { upstreamPromptMaxBytes: 32768 },
+      sessionId: 'runtime-custom-cap-preflight-session',
+      threadId: 'runtime-custom-cap-preflight-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: `custom low cap preflight me ${'c'.repeat(70000)}` }],
+      maxSteps: 1,
+      toolsets: ['conversation'],
+      onEvent: (event) => customCapEvents.push(event)
+    });
+    await customCapRuntime.runConversation();
+    assert(
+      customCapEvents.some((event) => event.type === 'context_compression' && /byte_.*preflight/.test(String(event.output?.reason || ''))),
+      'runtime should preflight-compress using custom upstreamPromptMaxBytes'
+    );
+    const customCapCalls = upstream.calls.slice(beforeCustomCapCallCount);
+    assert(customCapCalls.length >= 1, 'custom cap preflight should still call upstream after compression');
+    const firstCustomCapBytes = Buffer.byteLength(JSON.stringify(customCapCalls[0]), 'utf8');
+    assert(firstCustomCapBytes <= 32768, `custom cap preflight request should fit 32768 bytes, got ${firstCustomCapBytes}`);
   } finally {
     upstream.server.close();
     await once(upstream.server, 'close');

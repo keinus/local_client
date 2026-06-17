@@ -80,6 +80,7 @@
     "smoke:rag-upstream-error-fallback": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-upstream-error-fallback.js",
     "smoke:rag-upstream-prompt-budget": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-upstream-prompt-budget.js",
     "smoke:rag-large-stream-budget": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-large-stream-budget.js",
+    "smoke:rag-long-context-stream": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-long-context-stream.js",
     "smoke:rag-eval-suite": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-eval-suite.js",
     "smoke:rag-chat-40-docs:real": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs-real-llm.js",
     "smoke:rag-chat-40-docs:real-natural": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs-real-llm-natural.js",

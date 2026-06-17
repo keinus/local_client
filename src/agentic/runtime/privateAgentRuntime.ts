@@ -772,6 +772,7 @@ class PrivateAgentRuntime {
       toolTimeoutMs: input.toolTimeoutMs,
       maxOutputChars: input.toolOutputMaxChars,
       agenticConfig: input.agenticConfig || this.options.agenticConfig,
+      ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
       toolsets: input.toolsets || input.toolset || 'private_agent',
       onEvent: input.onEvent
     });
@@ -1065,6 +1066,7 @@ class PrivateAgentRuntime {
       extraBody: options.extraBody,
       temperature: options.temperature,
       modelProfile: options.modelProfile,
+      ragConfig: options.ragConfig || this.options.ragConfig || this.options.rag,
       onActivity: options.onActivity
     });
     const finalText = String(planned.finalText || '').trim();
@@ -1115,6 +1117,7 @@ class PrivateAgentRuntime {
       try {
         return await requestToolChat({
           ...params,
+          ragConfig: params.ragConfig || this.options.ragConfig || this.options.rag,
           runtime: candidate
         });
       } catch (err) {
@@ -1139,6 +1142,7 @@ class PrivateAgentRuntime {
             try {
               return await requestToolChat({
                 ...params,
+                ragConfig: params.ragConfig || this.options.ragConfig || this.options.rag,
                 runtime: candidate
               });
             } catch (retryErr) {

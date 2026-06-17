@@ -78,6 +78,7 @@ function createDelegateTools(options: any = {}) {
           const runtime = new PrivateAgentRuntime({
             runtime: options.runtime,
             modelProfile: options.modelProfile,
+            ragConfig: options.ragConfig,
             dataRoot: options.dataRoot,
             wikiConfig: options.wikiConfig,
             historyStore: options.historyStore,

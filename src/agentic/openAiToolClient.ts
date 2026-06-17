@@ -341,6 +341,12 @@ async function requestToolChatOnce(options: any = {}) {
     timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
     signal: options.signal,
     fetchImpl: options.fetchImpl,
+    maxBodyBytes:
+      options.maxBodyBytes ||
+      options.upstreamPromptMaxBytes ||
+      options.ragConfig?.upstreamPromptMaxBytes ||
+      options.runtime?.maxBodyBytes ||
+      options.runtime?.upstreamPromptMaxBytes,
     body: built.body
   });
   const resp = result.resp;

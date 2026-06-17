@@ -312,6 +312,7 @@ async function runAgenticLoop(options: any = {}) {
     workspaceContext: options.workspaceContext,
     runtime,
     modelProfile: options.modelProfile || runtime.modelProfile || null,
+    ragConfig: options.ragConfig,
     fetchImpl: options.fetchImpl,
     signal: options.signal,
     toolTimeoutMs: options.toolTimeoutMs,
@@ -394,6 +395,7 @@ async function runAgenticLoop(options: any = {}) {
       extraBody: options.extraBody,
       temperature: options.temperature,
       modelProfile,
+      ragConfig: options.ragConfig,
       events,
       onActivity: options.onActivity
     });
@@ -412,6 +414,7 @@ async function runAgenticLoop(options: any = {}) {
       maxTokens: options.maxTokens,
       extraBody: options.extraBody,
       profile: modelProfile,
+      ragConfig: options.ragConfig,
       strategy: activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
       signal,
       fetchImpl: options.fetchImpl,
@@ -453,6 +456,7 @@ async function runAgenticLoop(options: any = {}) {
           extraBody: options.extraBody,
           temperature: options.temperature,
           modelProfile,
+          ragConfig: options.ragConfig,
           events,
           onActivity: options.onActivity
         });

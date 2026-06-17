@@ -203,6 +203,7 @@ function toolSpec(name, description, parameters) {
 function createAgenticToolRegistry(options: any = {}) {
   const dataRoot = options.dataRoot;
   const wikiConfig = options.wikiConfig || {};
+  const ragConfig = options.ragConfig || {};
   const historyStore = options.historyStore || null;
   const threadId = String(options.threadId || 'default').trim() || 'default';
   const maxOutputChars = clampInt(options.maxOutputChars, 12000, 1000, 60000);
@@ -521,6 +522,7 @@ function createAgenticToolRegistry(options: any = {}) {
     dataRoot,
     wikiConfig,
     historyStore,
+    ragConfig,
     threadId,
     sessionId: options.sessionId || threadId,
     workspaceContext,

@@ -120,7 +120,7 @@ function defaultPlan(userText) {
   ]);
 }
 
-async function buildLongFormPlan({ runtime, messages, userText: inputUserText, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity }) {
+async function buildLongFormPlan({ runtime, messages, userText: inputUserText, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity }) {
   const userText = compactLongFormInput(inputUserText || latestUserText(messages));
   const out = await requestToolChat({
     runtime,
@@ -137,6 +137,7 @@ async function buildLongFormPlan({ runtime, messages, userText: inputUserText, s
     maxTokens: 1200,
     extraBody,
     profile: modelProfile,
+    ragConfig,
     signal,
     fetchImpl,
     stream: true,
@@ -180,7 +181,7 @@ async function collectSectionEvidence({ registry, section, signal, emit, step })
   return evidence;
 }
 
-async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity, emit }) {
+async function draftSection({ runtime, userText, planTitle, section, sectionIndex, sectionCount, evidence, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity, emit }) {
   const requestDraft = async (evidenceJson) => await requestToolChat({
     runtime,
     messages: [
@@ -204,6 +205,7 @@ async function draftSection({ runtime, userText, planTitle, section, sectionInde
     maxTokens: 2400,
     extraBody,
     profile: modelProfile,
+    ragConfig,
     signal,
     fetchImpl,
     stream: true,
@@ -278,13 +280,14 @@ async function runLongFormPlanner(options: any = {}) {
     extraBody,
     temperature,
     modelProfile,
+    ragConfig,
     onActivity
   } = options;
   const userText = compactLongFormInput(latestUserText(messages));
   emit({ type: 'plan_start', step: 0, message: 'long_form_plan' });
   let plan;
   try {
-    plan = await buildLongFormPlan({ runtime, messages, userText, signal, fetchImpl, extraBody, temperature, modelProfile, onActivity });
+    plan = await buildLongFormPlan({ runtime, messages, userText, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity });
   } catch (err) {
     plan = defaultPlan(userText);
     emit({ type: 'plan_ready', step: 0, message: `fallback_plan:${err?.message || err}` });
@@ -318,6 +321,7 @@ async function runLongFormPlanner(options: any = {}) {
       extraBody,
       temperature,
       modelProfile,
+      ragConfig,
       onActivity,
       emit
     });

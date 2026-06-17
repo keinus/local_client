@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssembler');
-const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
+const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamPromptBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./embeddingHost');
@@ -928,12 +928,19 @@ async function writeAgenticErrorStream(res, model, event, onStreamEvent) {
   res.end();
 }
 
-async function writeCompletionTextStream(res, model, text, onStreamEvent) {
+async function writeCompletionTextStream(res, model, text, onStreamEvent, options: any = {}) {
   if (res.destroyed || res.writableEnded) return;
   if (!res.headersSent) writeSseHeaders(res);
   const roleRaw = `data: ${JSON.stringify(createChunk(model, { role: 'assistant' }, null))}\n\n`;
   res.write(roleRaw);
   onStreamEvent?.(roleRaw);
+  for (const part of splitStreamText(options.reasoningText || '')) {
+    if (res.destroyed || res.writableEnded) return;
+    const raw = `data: ${JSON.stringify(createChunk(model, { reasoning_content: part }, null))}\n\n`;
+    res.write(raw);
+    onStreamEvent?.(raw);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
   for (const part of splitStreamText(text)) {
     if (res.destroyed || res.writableEnded) return;
     const raw = `data: ${JSON.stringify(createChunk(model, { content: part }, null))}\n\n`;
@@ -1249,14 +1256,15 @@ function emptyResponseRetryMessages(baseMessages) {
   ];
 }
 
-async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null }) {
+async function fetchCompletionPayload({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null, ragConfig = null }) {
   const upstreamResult = await fetchUpstreamChatCompletion({
     baseUrl,
     token,
     upstreamBody,
     signal,
     onAttempt,
-    apiPaths
+    apiPaths,
+    ragConfig
   });
   const resp = upstreamResult.resp;
   const text = await resp.text();
@@ -1313,7 +1321,8 @@ async function completeNonStreamWithContinuation({
       upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
       signal,
       onAttempt,
-      apiPaths
+      apiPaths,
+      ragConfig
     });
     if (!out.resp.ok) return { ok: false, status: out.resp.status, text: out.text, payload: out.payload, continuationCount };
     lastPayload = out.payload || {};
@@ -1408,7 +1417,8 @@ async function relayStreamWithContinuation({
       upstreamBody: prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }),
       signal,
       onAttempt,
-      apiPaths
+      apiPaths,
+      ragConfig
     });
     const upstreamResp = upstreamResult.resp;
     if (!upstreamResp.ok) {
@@ -1473,7 +1483,7 @@ async function relayStreamWithContinuation({
   return { assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
 }
 
-async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null }) {
+async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null, ragConfig = null }) {
   const urls = buildChatCompletionUrls(baseUrl, apiPaths);
   if (!urls.length) {
     throw new Error('upstream_chat_url_missing');
@@ -1482,7 +1492,8 @@ async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signa
   const url = urls[0];
   onAttempt?.(url);
   const fetchImpl = upstreamBody?.stream ? fetch : postJsonFetch;
-  const prepared = prepareUpstreamJsonBody(upstreamBody);
+  const budget = normalizeUpstreamPromptBudget(ragConfig || {});
+  const prepared = prepareUpstreamJsonBody(upstreamBody, { maxBytes: budget.maxBytes });
   const resp = await fetchImpl(url, {
     method: 'POST',
     headers: {
@@ -1589,8 +1600,8 @@ function longContextSynthesisOptions(ragConfig: any = {}, metadata: any = {}) {
   };
 }
 
-function shouldUseLongContextSynthesis({ isStream, agenticEnabled, docHits, ragTrace, ragConfig, metadata }) {
-  if (isStream || agenticEnabled) return false;
+function shouldUseLongContextSynthesis({ agenticEnabled, docHits, ragTrace, ragConfig, metadata }) {
+  if (agenticEnabled) return false;
   if (ragTrace?.adaptive_context_window === true && ragTrace?.context_window_fit !== false) return false;
   const opts = longContextSynthesisOptions(ragConfig, metadata);
   if (!opts.enabled) return false;
@@ -2323,7 +2334,8 @@ function startProviderServer(options) {
         modelOverrides: config?.upstream?.modelOverrides || {},
         apiPaths,
         token: String(runtimeState?.upstreamToken || '').trim(),
-        timeoutMs: upstreamTimeoutMs
+        timeoutMs: upstreamTimeoutMs,
+        upstreamPromptMaxBytes: Number(config?.rag?.upstreamPromptMaxBytes || 0) || undefined
       },
       modelOverrides: config?.upstream?.modelOverrides || {},
       modelMeta: config?.upstream?.modelMeta || {},
@@ -2834,6 +2846,7 @@ function startProviderServer(options) {
             toolTimeoutMs: agenticToolTimeoutMs,
             toolOutputMaxChars: agenticToolOutputMaxChars,
             agenticConfig: live.agenticConfig,
+            ragConfig: live.ragConfig,
             temperature: body.temperature,
             maxTokens: body.max_tokens,
             onActivity: armUpstreamTimeout,
@@ -2995,7 +3008,6 @@ function startProviderServer(options) {
           if (
             preRagEnabled &&
             shouldUseLongContextSynthesis({
-              isStream,
               agenticEnabled,
               docHits,
               ragTrace,
@@ -3026,17 +3038,23 @@ function startProviderServer(options) {
               res.end(JSON.stringify(payload));
               return;
             }
-            writeJson(res, completed.status || 200, completed.payload);
             const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
             appendCompletedHistoryTurn(assistant, {
-              streamed: false,
-              source: 'upstream_long_context',
+              streamed: isStream,
+              source: isStream ? 'upstream_long_context_stream' : 'upstream_long_context',
               continuation_count: completed.continuationCount,
               empty_retry_count: completed.emptyRetryCount,
               ...reasoningMetadata((completed as any).reasoningText),
               rag_trace: ragTrace,
               long_context_synthesis: (completed as any).longContextSynthesis
             });
+            if (isStream) {
+              await writeCompletionTextStream(res, body.model, assistant, logStreamEvent, {
+                reasoningText: (completed as any).reasoningText
+              });
+              return;
+            }
+            writeJson(res, completed.status || 200, completed.payload);
             return;
           }
           if (replayLargeRagStream) {
@@ -3078,7 +3096,9 @@ function startProviderServer(options) {
               ...reasoningMetadata((completed as any).reasoningText),
               rag_trace: ragTrace
             });
-            await writeCompletionTextStream(res, body.model, assistant, logStreamEvent);
+            await writeCompletionTextStream(res, body.model, assistant, logStreamEvent, {
+              reasoningText: (completed as any).reasoningText
+            });
             return;
           }
           if (isStream) {
