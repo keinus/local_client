@@ -7,7 +7,6 @@ const {
   getWikiDoc,
   wikiStats
 } = require('../src/wikiStore');
-const { wikiVectorHash } = require('../src/wikiVectorStore');
 const { assert, tempDataRoot, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
 
 function runVectorWorker(workerData): Promise<any> {
@@ -72,7 +71,8 @@ async function main() {
     assert(Number(after.vectorPending || 0) === 0, `worker should drain vector queue, got ${after.vectorPending}`);
     const synced = getWikiDoc(dataRoot, doc.path, config);
     assert(synced.vector_status === 'synced', `worker should mark doc synced, got ${synced.vector_status}`);
-    assert(Boolean(synced.vector_hash), 'worker should persist vector hash');
+    assert(!synced.vector_hash, 'worker should leave vector hash empty');
+    assert(Number(synced.vector_indexed_revision || 0) === Number(synced.revision || 0), 'worker should persist indexed revision');
 
     const bulkDataRoot = tempDataRoot('local-rag-wiki-vector-worker-bulk-drain');
     const bulkQueueConfig = {
@@ -90,9 +90,7 @@ async function main() {
         type: 'concept',
         path: `wiki/concepts/vector-worker-bulk-${index}.md`,
         title,
-        bodyMarkdown,
-        vector_status: 'synced',
-        vector_hash: wikiVectorHash({ title, body_markdown: bodyMarkdown }, bulkQueueConfig)
+        bodyMarkdown
       }, bulkQueueConfig);
     }
     const bulkBefore = wikiStats(bulkDataRoot, bulkQueueConfig);

@@ -29,6 +29,16 @@ function wikiDocToDocHit(row, index) {
     tags ? `Tags:\n${tags}` : '',
     body ? `Body:\n${body}` : ''
   ].filter(Boolean).join('\n\n');
+  const semanticStart = Number(row?.semantic_start_offset);
+  const semanticEnd = Number(row?.semantic_end_offset);
+  const bodyStartInContext = body ? Math.max(0, contextText.indexOf(body)) : -1;
+  const matchOffsets = bodyStartInContext >= 0 && Number.isFinite(semanticStart) && Number.isFinite(semanticEnd) && semanticEnd > semanticStart
+    ? {
+        start: bodyStartInContext + Math.max(0, semanticStart),
+        end: bodyStartInContext + Math.max(semanticStart + 1, semanticEnd)
+      }
+    : null;
+  const semanticChunkId = String(row?.semantic_chunk_id || '').trim();
   return {
     source_uri: path ? `wiki:${path}` : 'wiki',
     title: String(row?.title || path || 'Wiki').trim(),
@@ -37,15 +47,16 @@ function wikiDocToDocHit(row, index) {
     text: contextText || body,
     raw_body_text: body,
     retrieval_text: body,
-    matched_child_id: '',
+    matched_child_id: semanticChunkId,
     matched_child_text: '',
     matched_child_excerpt: '',
     preserve_line_breaks: true,
+    match_offsets: matchOffsets,
     score,
     rerank_score: Number.isFinite(rerankScore) ? rerankScore : score,
     dense_rank: Number.isFinite(Number(rankDetails.semantic)) ? Number(rankDetails.semantic) : null,
     sparse_rank: Number.isFinite(Number(rankDetails.bm25 || rankDetails.trigram)) ? Number(rankDetails.bm25 || rankDetails.trigram) : index + 1,
-    retrieval_rationale: `wiki-doc:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}`,
+    retrieval_rationale: `wiki-doc:${Array.isArray(row?.search_sources) ? row.search_sources.join('+') : 'search'}${semanticChunkId ? ` semantic-chunk:${semanticChunkId}` : ''}`,
     context_unit: 'document',
     start_line: 1,
     end_line: Math.max(1, body.split(/\r?\n/).length)

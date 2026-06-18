@@ -71,11 +71,11 @@ function assertLargeWikiListSupportsKnowledgeTree() {
     `INSERT INTO wiki_docs(
       id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format,
       body_markdown, body_text, summary, tags_json, tags_text, status, immutable, content_hash,
-      source_revision, vector_hash, vector_status, vector_updated_at, revision, created_at, updated_at
+      source_revision, vector_hash, vector_status, vector_updated_at, vector_indexed_revision, revision, created_at, updated_at
     ) VALUES (
       @id, 'wiki', 'concept', @path, 'bulk-direct', 0, @title, '', 'text/markdown', 'markdown',
       @body, @bodyText, @summary, '[]', '', 'active', 0, @hash,
-      1, '', 'skipped', '', 1, @now, @now
+      1, '', 'skipped', '', 0, 1, @now, @now
     )`
   );
   const tx = db.transaction((count) => {

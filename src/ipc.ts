@@ -19,7 +19,7 @@ const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingConte
 const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
 const { applyStoredAnalysisWriteback } = require('./analysisWriter');
 const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
-const { getWikiVectorSupportStatus } = require('./wikiVectorStore');
+const { getWikiVectorSupportStatus, getWikiVectorDiagnostics } = require('./wikiVectorStore');
 const { settleSavedEmbeddingDevice } = require('./embeddingDeviceProbe');
 const {
   installEmbeddingHost,
@@ -622,6 +622,7 @@ function registerIpc({
 
   function buildRagWorkerUpstreamConfig() {
     const appliedConfig = getAppliedConfig();
+    const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || appliedConfig?.rag?.upstreamPromptMaxBytes || 0) || undefined;
     return {
       baseUrl: appliedConfig?.upstream?.baseUrl || '',
       model: appliedConfig?.upstream?.model || '',
@@ -629,7 +630,9 @@ function registerIpc({
       modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
       apiPaths: appliedConfig?.apiPaths || {},
       token: getUpstreamToken(),
-      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 600000)
+      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 600000),
+      upstreamMaxBytes,
+      maxBodyBytes: upstreamMaxBytes
     };
   }
 
@@ -964,7 +967,10 @@ function registerIpc({
     const savedConfig = loadRuntimeConfig(dataRoot);
     const appliedProfileId = getUpstreamProfileId();
     const savedProfileId = String(savedConfig?.upstream?.profileId || appliedProfileId || 'default');
-    const wikiVectorSupport = getWikiVectorSupportStatus(appliedConfig);
+    const wikiVectorSupportBase = getWikiVectorSupportStatus(appliedConfig);
+    const wikiVectorSupport = typeof getWikiVectorDiagnostics === 'function'
+      ? await getWikiVectorDiagnostics(dataRoot, appliedConfig).catch(() => wikiVectorSupportBase)
+      : wikiVectorSupportBase;
     return {
       providerHost: appliedConfig.provider.listenHost,
       providerPort: appliedConfig.provider.port,

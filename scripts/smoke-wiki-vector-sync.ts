@@ -54,10 +54,12 @@ async function main() {
 
     const syncedWiki = getWikiDoc(dataRoot, wiki.path, config);
     assert(syncedWiki.vector_status === 'synced', 'wiki doc vector_status should be synced');
-    assert(Boolean(syncedWiki.vector_hash), 'wiki doc vector_hash should be set');
+    assert(!syncedWiki.vector_hash, 'wiki doc vector_hash should remain empty in revision-based vector sync');
+    assert(Number(syncedWiki.vector_indexed_revision || 0) === Number(syncedWiki.revision || 0), 'wiki doc vector_indexed_revision should match revision');
     const rawDoc = getWikiDoc(dataRoot, raw.path, config);
     assert(rawDoc.vector_status === 'skipped', 'raw doc vector_status should be skipped');
     assert(!rawDoc.vector_hash, 'raw doc vector_hash should not be set');
+    assert(Number(rawDoc.vector_indexed_revision || 0) === 0, 'raw doc vector_indexed_revision should remain zero');
 
     const rebuild = await rebuildVectorIndex(dataRoot, {}, config);
     assert(rebuild.ok, `vector rebuild failed: ${JSON.stringify(rebuild.errors || [])}`);

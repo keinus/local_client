@@ -27,7 +27,7 @@ function main() {
   assert(String(transformersPkg.version || '').startsWith('4.'), `Transformers.js should be v4+, got ${transformersPkg.version}`);
   assert(backendNames.has('webgpu'), `onnxruntime-node should expose webgpu backend, got ${JSON.stringify(backends)}`);
   assert(backendNames.has('cpu'), `onnxruntime-node should expose cpu backend, got ${JSON.stringify(backends)}`);
-  assert(ortEntry.includes(`${path.sep}@huggingface${path.sep}transformers${path.sep}node_modules${path.sep}onnxruntime-node${path.sep}`), `Transformers.js should resolve its bundled onnxruntime-node, got ${ortEntry}`);
+  assert(ortEntry === require.resolve('onnxruntime-node'), `Transformers.js should resolve the top-level onnxruntime-node, got ${ortEntry}`);
 
   console.log(JSON.stringify({
     ok: true,

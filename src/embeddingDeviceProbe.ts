@@ -45,11 +45,6 @@ async function settleSavedEmbeddingDevice(config, options: any = {}) {
   const probeResult = await probe(nextConfig);
   const runtimeDevice = String(probeResult?.runtimeDevice || '').trim().toLowerCase();
   const fallbackReason = String(probeResult?.fallbackReason || '');
-  if (runtimeDevice === 'cpu' || runtimeDevice === 'webgpu') {
-    nextConfig.wiki = asObject(nextConfig.wiki);
-    nextConfig.wiki.embeddingDevice = runtimeDevice;
-  }
-
   return {
     config: nextConfig,
     probed: true,

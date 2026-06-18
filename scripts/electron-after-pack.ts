@@ -105,53 +105,51 @@ function pruneOnnxRuntimeBinaries(appOutDir, platform, arch) {
   console.log(`[onnxruntime] afterPack kept ${packageDirs.length} package(s) for ${platform}/${arch}`);
 }
 
-function verifyEmbeddingGemmaModel(appOutDir) {
+function verifyE5EmbeddingModel(appOutDir) {
+  const modelDir = path.join(
+    appOutDir,
+    'resources',
+    'models',
+    'transformers',
+    'intfloat',
+    'multilingual-e5-small'
+  );
+  const required = [
+    path.join(modelDir, 'config.json'),
+    path.join(modelDir, 'tokenizer.json'),
+    path.join(modelDir, 'tokenizer_config.json'),
+    path.join(modelDir, 'special_tokens_map.json'),
+    path.join(modelDir, 'onnx', 'model.onnx'),
+    path.join(modelDir, 'onnx', 'model_quantized.onnx')
+  ];
+  const missing = required.filter((filePath) => !fs.existsSync(filePath));
+  if (missing.length) {
+    throw new Error(`[e5-embedding] required embedding model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
+  }
+  console.log('[e5-embedding] afterPack verified bundled embedding model');
+}
+
+function verifyGteRerankerModel(appOutDir) {
   const modelDir = path.join(
     appOutDir,
     'resources',
     'models',
     'transformers',
     'onnx-community',
-    'embeddinggemma-300m-ONNX'
+    'gte-multilingual-reranker-base'
   );
   const required = [
-    path.join(modelDir, 'config.json'),
-    path.join(modelDir, 'tokenizer.json'),
-    path.join(modelDir, 'tokenizer_config.json'),
-    path.join(modelDir, 'onnx', 'model_quantized.onnx'),
-    path.join(modelDir, 'onnx', 'model_quantized.onnx_data')
-  ];
-  const missing = required.filter((filePath) => !fs.existsSync(filePath));
-  if (missing.length) {
-    throw new Error(`[embeddinggemma] required embedding model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
-  }
-  console.log('[embeddinggemma] afterPack verified bundled embedding model');
-}
-
-function verifyBgeRerankerModel(appOutDir) {
-  const modelDir = path.join(
-    appOutDir,
-    'resources',
-    'models',
-    'transformers',
-    'woxpas-ai',
-    'bge-reranker-v2-m3-onnx'
-  );
-  const required = [
-    path.join(modelDir, 'README.md'),
     path.join(modelDir, 'config.json'),
     path.join(modelDir, 'tokenizer.json'),
     path.join(modelDir, 'tokenizer_config.json'),
     path.join(modelDir, 'special_tokens_map.json'),
-    path.join(modelDir, 'sentencepiece.bpe.model'),
-    path.join(modelDir, 'verification_int8.json'),
     path.join(modelDir, 'onnx', 'model_quantized.onnx')
   ];
   const missing = required.filter((filePath) => !fs.existsSync(filePath));
   if (missing.length) {
-    throw new Error(`[bge-reranker] required reranker model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
+    throw new Error(`[gte-reranker] required reranker model files missing: ${missing.map((filePath) => path.relative(modelDir, filePath)).join(', ')}`);
   }
-  console.log('[bge-reranker] afterPack verified bundled reranker model');
+  console.log('[gte-reranker] afterPack verified bundled reranker model');
 }
 
 function verifyAsarRuntimeFile(appOutDir, packagePath) {
@@ -182,8 +180,8 @@ module.exports = async function afterPack(context) {
   const platform = normalizePlatform(context.platform, context.electronPlatformName);
   const arch = normalizeArch(context.arch);
   pruneOnnxRuntimeBinaries(context.appOutDir, platform, arch);
-  verifyEmbeddingGemmaModel(context.appOutDir);
-  verifyBgeRerankerModel(context.appOutDir);
+  verifyE5EmbeddingModel(context.appOutDir);
+  verifyGteRerankerModel(context.appOutDir);
   verifyLanceDbRuntimeDeps(context.appOutDir);
 
   const keepPkg = pickLanceNativePackage(platform, arch);

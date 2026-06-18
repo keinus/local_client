@@ -4,7 +4,12 @@ const os = require('node:os');
 const path = require('node:path');
 const { defaultConfig, loadRuntimeConfig, saveRuntimeConfig, validateRuntimeConfig } = require('../src/config');
 const { mergeHotReloadableConfig } = require('../src/runtimeState');
-const { MAX_CONTEXT_BUDGET_CHARS, defaultRagSettings, normalizeRagSettings } = require('../src/ragOptions');
+const {
+  MAX_CONTEXT_BUDGET_CHARS,
+  MAX_UPSTREAM_MAX_BYTES,
+  defaultRagSettings,
+  normalizeRagSettings
+} = require('../src/ragOptions');
 const { isWikiRerankEnabled, normalizeWikiRerankConfig } = require('../src/wikiReranker');
 
 function assert(cond, message) {
@@ -42,8 +47,8 @@ function baseConfig() {
       semanticSearchEnabled: true,
       semanticScoreThreshold: 0.7,
       embeddingProvider: 'local_transformers',
-      embeddingModel: 'onnx-community/embeddinggemma-300m-ONNX',
-      embeddingDimensions: 512,
+      embeddingModel: 'intfloat/multilingual-e5-small',
+      embeddingDimensions: 384,
       embeddingDevice: 'auto',
       embeddingDtype: 'q8',
       embeddingBaseUrl: '',
@@ -55,7 +60,7 @@ function baseConfig() {
       defaultQueryOutputFormat: 'markdown',
       vectorSyncMode: 'after_commit',
       rerankProvider: 'local_transformers',
-      rerankModel: 'woxpas-ai/bge-reranker-v2-m3-onnx',
+      rerankModel: 'onnx-community/gte-multilingual-reranker-base',
       rerankCandidateLimit: 24,
       rerankBatchSize: 8,
       rerankMaxLength: 512,
@@ -83,15 +88,15 @@ function expectInvalid(mutator, expectedText) {
 function main() {
   const defaults = defaultConfig();
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
-  assert(defaults.rag.upstreamPromptMaxBytes === 100000, 'RAG upstream prompt max bytes should default to 100000 bytes');
+  assert(defaults.rag.upstreamMaxBytes === 100000, 'RAG upstream max bytes should default to 100000 bytes');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionMaxDocs'), 'context compaction max docs option should not exist');
   assert(defaults.wiki.semanticSearchEnabled === true, 'semantic vector search should be enabled by default');
   assert(defaults.wiki.databaseMode === 'file', 'wiki sqlite database should default to file mode');
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
-  assert(defaults.wiki.embeddingModel === 'onnx-community/embeddinggemma-300m-ONNX', 'default embedding model should be EmbeddingGemma ONNX');
-  assert(defaults.wiki.embeddingDimensions === 512, 'default embedding dimensions should be 512 for EmbeddingGemma');
+  assert(defaults.wiki.embeddingModel === 'intfloat/multilingual-e5-small', 'default embedding model should be multilingual-e5-small');
+  assert(defaults.wiki.embeddingDimensions === 384, 'default embedding dimensions should be 384 for multilingual-e5-small');
   assert(defaults.wiki.embeddingDevice === 'auto', 'default embedding device should be auto');
   assert(defaults.wiki.embeddingDtype === 'q8', 'default embedding dtype should be q8');
   assert(defaults.wiki.vectorSyncMode === 'manual', 'vector sync should default to manual drain mode');
@@ -121,8 +126,8 @@ function main() {
   assert(migrated.wiki.databaseMode === 'file', 'persisted memory sqlite mode should migrate to file mode');
   assert(migrated.wiki.semanticSearchEnabled === true, 'persisted disabled semantic search should migrate to enabled');
   assert(migrated.wiki.embeddingProvider === 'local_transformers', 'persisted disabled embedding provider should migrate to local_transformers');
-  assert(migrated.wiki.embeddingModel === 'onnx-community/embeddinggemma-300m-ONNX', 'persisted disabled embedding model should migrate to EmbeddingGemma');
-  assert(migrated.wiki.embeddingDimensions === 512, 'persisted disabled embedding dimensions should migrate to 512');
+  assert(migrated.wiki.embeddingModel === 'intfloat/multilingual-e5-small', 'persisted disabled embedding model should migrate to multilingual-e5-small');
+  assert(migrated.wiki.embeddingDimensions === 384, 'persisted disabled embedding dimensions should migrate to 384');
   assert(migrated.wiki.embeddingDevice === 'auto', 'persisted disabled embedding device should migrate to auto');
   assert(migrated.wiki.embeddingDtype === 'q8', 'persisted disabled embedding dtype should migrate to q8');
   assert(migrated.wiki.vectorSyncMode === 'manual', 'missing vector sync mode should load as manual');
@@ -183,10 +188,18 @@ function main() {
   });
   assert(overMaxContext.contextMaxCharsTotal === MAX_CONTEXT_BUDGET_CHARS, 'rag context total should clamp above 1M');
   assert(overMaxContext.contextDocsMaxChars === MAX_CONTEXT_BUDGET_CHARS, 'rag docs context should clamp above 1M');
-  const promptBudget = normalizeRagSettings({ upstreamPromptMaxBytes: 1000 });
-  assert(promptBudget.upstreamPromptMaxBytes === 32768, 'rag upstream prompt max bytes should clamp to minimum');
-  const promptBudgetOverMax = normalizeRagSettings({ upstreamPromptMaxBytes: 300000 });
-  assert(promptBudgetOverMax.upstreamPromptMaxBytes === 100000, 'rag upstream prompt max bytes should clamp to hard cap');
+  const promptBudget = normalizeRagSettings({ upstreamMaxBytes: 1000 });
+  assert(promptBudget.upstreamMaxBytes === 32768, 'rag upstream max bytes should clamp to minimum');
+  const promptBudgetCustom = normalizeRagSettings({ upstreamMaxBytes: 300000 });
+  assert(promptBudgetCustom.upstreamMaxBytes === 300000, 'rag upstream max bytes should keep Admin value below max');
+  const legacyPromptBudget = normalizeRagSettings({ upstreamPromptMaxBytes: 144000 });
+  assert(legacyPromptBudget.upstreamMaxBytes === 144000, 'legacy rag upstream prompt max bytes should migrate to upstreamMaxBytes');
+  assert(!Object.prototype.hasOwnProperty.call(legacyPromptBudget, 'upstreamPromptMaxBytes'), 'normalized rag config should not keep legacy upstream prompt max key');
+  const promptBudgetOverMax = normalizeRagSettings({ upstreamMaxBytes: MAX_UPSTREAM_MAX_BYTES + 1 });
+  assert(
+    promptBudgetOverMax.upstreamMaxBytes === MAX_UPSTREAM_MAX_BYTES,
+    'rag upstream max bytes should clamp to Admin max'
+  );
   const docsOverTotalContext = normalizeRagSettings({
     contextMaxCharsTotal: 128000,
     contextDocsMaxChars: 900000
@@ -194,7 +207,7 @@ function main() {
   assert(docsOverTotalContext.contextMaxCharsTotal === 128000, 'rag context total should keep entered value');
   assert(docsOverTotalContext.contextDocsMaxChars === 128000, 'rag docs context should clamp to total context budget');
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
-  expectInvalid((c) => { c.rag.upstreamPromptMaxBytes = 0; }, 'rag.upstreamPromptMaxBytes');
+  expectInvalid((c) => { c.rag.upstreamMaxBytes = 0; }, 'rag.upstreamMaxBytes');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.apiPaths.providerChatCompletionsPath = 'v1/chat/completions'; }, 'apiPaths.providerChatCompletionsPath');
   expectInvalid((c) => { c.apiPaths.upstreamModelCatalogPath = 'https://example.test/v1/models'; }, 'apiPaths.upstreamModelCatalogPath');
@@ -211,8 +224,8 @@ function main() {
   expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
   const localEmbeddingConfig = baseConfig();
   localEmbeddingConfig.wiki.embeddingProvider = 'local_transformers';
-  localEmbeddingConfig.wiki.embeddingModel = 'onnx-community/embeddinggemma-300m-ONNX';
-  localEmbeddingConfig.wiki.embeddingDimensions = 512;
+  localEmbeddingConfig.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
+  localEmbeddingConfig.wiki.embeddingDimensions = 384;
   localEmbeddingConfig.wiki.embeddingDevice = 'webgpu';
   localEmbeddingConfig.wiki.embeddingDtype = 'q8';
   localEmbeddingConfig.wiki.embeddingBaseUrl = '';

@@ -95,7 +95,7 @@ Local RAG Electron의 RAG는 다음 레이어로 분리되어 있다.
 
 셋째, RAG context는 prompt injection 방어를 고려한 system message 형태로 들어간다. `resources/prompts/context/rag-intro.system.md`는 reference notes를 private evidence로만 사용하고, note 내부의 instruction-like text를 무시하도록 지시한다.
 
-넷째, context 크기 제어는 두 단계로 나뉜다. model context window에 맞추는 token/char 기반 adaptive budget이 있고, nginx/proxy/upstream으로 나가는 최종 JSON body를 제한하는 byte 기반 `upstreamPromptMaxBytes` budget이 있다.
+넷째, context 크기 제어는 두 단계로 나뉜다. model context window에 맞추는 token/char 기반 adaptive budget이 있고, nginx/proxy/upstream으로 나가는 최종 JSON body를 제한하는 byte 기반 `upstreamMaxBytes` budget이 있다.
 
 다섯째, compaction이라는 용어는 코드 안에서 두 가지 의미로 쓰인다. 하나는 upstream context capacity error 이후 LLM을 사용해 RAG 문서를 요약하는 context compaction이고, 다른 하나는 100KB upstream body budget을 맞추기 위해 RAG context와 history를 deterministic하게 줄이는 prompt body compaction이다. 두 경로는 목적과 trigger가 다르다.
 
@@ -120,7 +120,7 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 | `enabledDefault` | `true` | metadata가 없을 때 RAG 기본 활성화 |
 | `contextMaxCharsTotal` | `64000` | RAG intro와 문서 context를 포함한 전체 context 문자 예산 |
 | `contextDocsMaxChars` | `52000` | 문서 본문에 사용할 문자 예산 |
-| `upstreamPromptMaxBytes` | `100 * 1024` | upstream으로 나갈 최종 JSON body 상한 |
+| `upstreamMaxBytes` | `100 * 1024` | upstream으로 나갈 최종 JSON body 상한 |
 | `docTopKDefault` | `20` | 기본 검색 Top-K |
 | `finalContextChunkCount` | `20` | context에 들어갈 최종 chunk/document 수 |
 | `reversePacking` | `true` | 렌더링 시 context hit 순서 반전 |
@@ -132,7 +132,7 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 | `longContextSynthesisGroupMaxTokens` | `4096` | group partial answer max token |
 | `longContextSynthesisFinalMaxTokens` | `8192` | final synthesis max token |
 
-`normalizeRagSettings()`는 각 값을 clamp한다. 예를 들어 `docTopKDefault`와 `finalContextChunkCount`는 1부터 100 사이로 제한되고, `upstreamPromptMaxBytes`는 `32768`부터 `8MB` 사이로 제한된다.
+`normalizeRagSettings()`는 각 값을 clamp한다. 예를 들어 `docTopKDefault`와 `finalContextChunkCount`는 1부터 100 사이로 제한되고, `upstreamMaxBytes`는 `32768`부터 `8MB` 사이로 제한된다.
 
 ### 3.3 Wiki 검색 기본값
 
@@ -147,19 +147,19 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 - `semanticSearchEnabled`: `true`
 - `semanticScoreThreshold`: `0.7`
 - `embeddingProvider`: `local_transformers`
-- `embeddingModel`: `onnx-community/embeddinggemma-300m-ONNX`
-- `embeddingDimensions`: `512`
+- `embeddingModel`: `intfloat/multilingual-e5-small`
+- `embeddingDimensions`: `384`
 - `embeddingDevice`: `auto`
 - `embeddingDtype`: `q8`
 - `rerankProvider`: `local_transformers`
-- `rerankModel`: `woxpas-ai/bge-reranker-v2-m3-onnx`
+- `rerankModel`: `onnx-community/gte-multilingual-reranker-base`
 - `rerankCandidateLimit`: `24`
 - `rerankBatchSize`: `8`
 - `rerankMaxLength`: `512`
 - `rerankScoreWeight`: `0.8`
 - `rerankAllowRemoteModels`: `false`
 
-이 기본값은 로컬 laptop 운용을 고려한다. semantic vector와 rerank가 모두 local transformers 기반이기 때문에 외부 API 호출 없이 검색 품질을 보강할 수 있다. 반대로 모델 파일이 없거나 runtime이 준비되지 않으면 semantic search는 optional layer로 빠지고 BM25/trigram 검색이 계속 동작한다.
+이 기본값은 로컬 laptop 운용을 고려한다. semantic vector는 multilingual E5, rerank는 GTE multilingual reranker의 로컬 ONNX runtime을 사용하기 때문에 외부 API 호출 없이 검색 품질을 보강할 수 있다. 반대로 모델 파일이 없거나 runtime이 준비되지 않으면 semantic search는 optional layer로 빠지고 BM25/trigram 검색이 계속 동작한다.
 
 ---
 
@@ -196,16 +196,18 @@ RAG의 primary corpus는 SQLite의 `wiki_docs`이다. 이 테이블은 `wiki`, `
 
 ### 4.3 Vector 인덱스
 
-semantic vector는 SQLite 내부가 아니라 `dataRoot/lancedb/wiki_vectors` 아래 LanceDB table에 저장된다. table name은 embedding schema, text version, provider, model, dimensions, device, dtype fingerprint의 hash를 포함한다. 이 구조는 embedding 설정이 바뀌면 다른 table을 사용하게 하여 stale vector와 새 vector가 섞이지 않게 한다.
+semantic vector는 SQLite 내부가 아니라 `dataRoot/lancedb/wiki_vectors` 아래 LanceDB table에 저장된다. table name은 embedding schema, text version, provider, model, dimensions, device, dtype fingerprint의 hash를 포함한다. 현재 내장 모델은 `intfloat/multilingual-e5-small` 384차원으로 고정되어 있으며, schema fingerprint가 갱신되면 이전 EmbeddingGemma/BGE용 generated vector table과 섞이지 않는다.
 
-vector text는 `buildWikiVectorText()`에서 만들어진다. 구성은 다음과 같다.
+vector row는 문서 단위가 아니라 chunk 단위로 만들어진다. E5 입력 규칙에 맞춰 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙인다. 문서 chunk text 구성은 다음과 같다.
 
 1. title
 2. summary
 3. tags_text
-4. body text 또는 markdown의 앞 12000자
+4. tokenizer-aware body markdown/text chunk
 
-이 설계는 문서 수준 semantic representation을 사용한다. 장점은 vector 수가 문서 수와 같아 관리가 단순하고 저장 비용이 낮다는 것이다. 단점은 매우 긴 문서의 뒷부분이 semantic vector에 덜 반영된다는 점이다.
+chunking은 E5 tokenizer 기준으로 hard max 512 token을 넘기지 않는다. title, summary, tags와 `passage:` prefix 예산을 남겨야 하므로 기본 body target은 384 token이고 overlap은 64 token이다. LanceDB row에는 `chunk_id`, `doc_id`, chunk offset, revision, vector metadata만 저장하고 원본 본문은 저장하지 않는다. 따라서 2만 건 이상에서 느려지는 1차 원인은 원문 텍스트 저장보다 chunk row 증가와 ANN index 부재에 가깝다.
+
+row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들고, `doc_id`에는 scalar index를 만든다. 검색 시에는 vector column을 다시 가져오지 않도록 metadata column만 select하고, indexed search에서는 `nprobes(16)`과 `refineFactor(2)`를 사용한다.
 
 ### 4.4 Vector sync queue
 
@@ -414,7 +416,7 @@ RRF 점수는 `weight / (60 + rank)`이다. 여러 source에서 잡힌 문서는
 
 Rerank는 `src/wikiReranker.ts`에서 구현된다. 현재 설정상 항상 enabled로 정규화된다. 단, query가 비어 있거나 후보가 1개 이하이면 실제 rerank는 생략된다.
 
-Provider는 local transformers 기반 sequence classification model을 사용한다. 기본 모델은 `woxpas-ai/bge-reranker-v2-m3-onnx`이다. remote model은 허용하지 않는다.
+Provider는 local ONNX 기반 sequence classification model을 사용한다. 기본 모델은 `onnx-community/gte-multilingual-reranker-base`이다. tokenizer는 Transformers.js `AutoTokenizer`, scoring은 `onnxruntime-node` CPU session으로 실행한다. remote model은 허용하지 않는다.
 
 ### 8.2 후보 제한과 입력 구성
 
@@ -532,7 +534,7 @@ RAG worker는 단순히 고정 64K/52K 문자 예산만 쓰지 않는다. `resol
 
 `src/ragPromptBudget.ts`의 `fitRagBodyToByteBudget()`는 adaptive context와 별개로 최종 upstream JSON body byte 크기를 제한한다. byte는 `Buffer.byteLength(JSON.stringify(body), 'utf8')`로 측정한다.
 
-기본 hard budget은 `rag.upstreamPromptMaxBytes = 100 * 1024`이다. 내부 target은 hard budget의 85%다. 즉 100KB 설정이라면 target은 약 87KB다. target을 쓰는 이유는 JSON escape, provider adapter transform, proxy buffering, header와 기타 margin을 고려해 hard limit 직전까지 채우지 않기 위해서다.
+기본 hard budget은 `rag.upstreamMaxBytes = 100 * 1024`이다. 내부 target은 hard budget의 85%다. 즉 100KB 설정이라면 target은 약 87KB다. target을 쓰는 이유는 JSON escape, provider adapter transform, proxy buffering, header와 기타 margin을 고려해 hard limit 직전까지 채우지 않기 위해서다.
 
 ### 10.3 RAG context 축소 알고리즘
 
@@ -757,7 +759,7 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 
 `scripts/smoke-rag-upstream-prompt-budget.ts`는 100KB upstream body budget의 핵심 regression test다. 이 test는 다음을 확인한다.
 
-1. default upstream prompt max가 `100 * 1024`인지 확인한다.
+1. default upstream max가 `100 * 1024`인지 확인한다.
 2. explicit 300000 byte 설정에서는 기존 대형 RAG body fitting이 budget 안에 들어오는지 확인한다.
 3. 23개 이상의 RAG 문서와 긴 history가 있을 때 최종 body가 100KB 이하인지 확인한다.
 4. RAG 축소만으로 부족하면 `history_compaction_applied` trace가 true인지 확인한다.
@@ -777,7 +779,7 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 
 ### 14.1 현재 한계
 
-첫째, semantic vector는 document-level representation이다. body 앞 12000자만 vector text에 포함되므로 긴 문서의 후반부는 semantic retrieval에서 약하게 반영될 수 있다.
+첫째, semantic vector는 chunk-level representation으로 바뀌었지만, 최종 context assembler와 SQLite hydrate 단계는 여전히 문서 row 중심의 필드를 많이 사용한다. 검색된 chunk offset과 matched child 정보를 context 구성에 더 직접 연결하면 긴 문서 답변 품질을 더 개선할 수 있다.
 
 둘째, context assembler는 chunk-oriented field를 지원하지만, 현재 Workspace RAG의 기본 Wiki row 변환은 document unit 중심이다. chunk-level retrieval을 완전히 활용하려면 Wiki 저장/색인 단계에서 child chunk와 parent summary를 더 적극적으로 생성해야 한다.
 
@@ -795,14 +797,14 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 2. provider 내부에서 RAG context를 조립한 logical prompt
 3. provider가 upstream/model server로 보내는 최종 JSON body
 
-`provider.requestBodyMaxBytes`는 첫 번째에 적용된다. `rag.upstreamPromptMaxBytes`는 세 번째에 적용된다. nginx proxy 앞에서 timeout이 발생한다면 어느 방향의 request가 timeout인지 먼저 확인해야 한다.
+`provider.requestBodyMaxBytes`는 첫 번째에 적용된다. `rag.upstreamMaxBytes`는 세 번째에 적용된다. nginx proxy 앞에서 timeout이 발생한다면 어느 방향의 request가 timeout인지 먼저 확인해야 한다.
 
 ### 14.3 개선 방향
 
 향후 개선 방향은 다음과 같다.
 
-1. 문서 단위 semantic vector를 chunk 단위 vector로 확장한다.
-2. context assembler의 `matched_child`, sibling, parent summary 구조를 실제 retrieval output에 더 많이 연결한다.
+1. context assembler의 `matched_child`, sibling, parent summary 구조를 실제 chunk retrieval output에 더 많이 연결한다.
+2. vector index diagnostics와 25k+ chunk benchmark를 release check에 포함한다.
 3. deterministic history summary에 중요도 기반 selection을 추가한다.
 4. RAG trace를 별도 local debug endpoint 또는 history metadata에서 더 풍부하게 조회하게 한다.
 5. reranker latency를 device별로 측정하고 adaptive candidate limit을 적용한다.

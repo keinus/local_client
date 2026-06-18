@@ -53,7 +53,7 @@ async function main() {
     vector = await rebuildVectorIndex(dataRoot);
     assert(!vector.ok, 'default vector rebuild should fail loudly when bundled local embedding model files are missing');
     assert(vector.support?.reason === 'local_transformers_model_missing', `default vector rebuild should report missing local model, got ${vector.support?.reason}`);
-    assert((vector.support?.errors || []).some((error) => String(error).includes('onnx-community/embeddinggemma-300m-ONNX')), 'missing local model error should name EmbeddingGemma');
+    assert((vector.support?.errors || []).some((error) => String(error).includes('intfloat/multilingual-e5-small')), 'missing local model error should name multilingual E5');
   } finally {
     if (previousModelPath == null) {
       delete process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
