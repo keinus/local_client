@@ -144,7 +144,7 @@ function startProvider({ upstream, dataRoot, model }) {
           docTopKDefault: 20,
           contextMaxCharsTotal: 1000000,
           contextDocsMaxChars: 1000000,
-          upstreamPromptMaxBytes: HARD_BUDGET_BYTES,
+          upstreamMaxBytes: HARD_BUDGET_BYTES,
           finalContextChunkCount: 20,
           reversePacking: false,
           contextCompactionEnabled: false

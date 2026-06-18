@@ -1,7 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { DEFAULT_API_PATHS, normalizeApiPaths, validateApiPaths } = require('./apiPaths');
-const { defaultRagSettings, normalizeRagSettings } = require('./ragOptions');
+const {
+  MAX_UPSTREAM_MAX_BYTES,
+  MIN_UPSTREAM_MAX_BYTES,
+  defaultRagSettings,
+  normalizeRagSettings
+} = require('./ragOptions');
 const { defaultAgenticSettings, normalizeAgenticSettings, validateAgenticSettings } = require('./agentic/agenticConfig');
 
 const DEFAULT_LOCAL_EMBEDDING_PROVIDER = 'local_transformers';
@@ -105,7 +110,7 @@ function mergeConfig(defaults, raw) {
     ...(raw || {}),
     provider: { ...defaults.provider, ...((raw && raw.provider) || {}) },
     apiPaths: normalizeApiPaths({ ...defaults.apiPaths, ...((raw && raw.apiPaths) || {}) }),
-    rag: normalizeRagSettings({ ...defaults.rag, ...((raw && raw.rag) || {}) }),
+    rag: normalizeRagSettings((raw && raw.rag) || {}),
     agentic: normalizeAgenticSettings({ ...defaults.agentic, ...((raw && raw.agentic) || {}) }),
     upstream: { ...defaults.upstream, ...((raw && raw.upstream) || {}) },
     wiki: { ...defaults.wiki, ...((raw && raw.wiki) || {}) },
@@ -248,6 +253,12 @@ function assertPositiveInteger(value, key) {
   }
 }
 
+function assertIntegerInRange(value, key, min, max) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`invalid_config: ${key} must be an integer between ${min} and ${max}`);
+  }
+}
+
 function validateRuntimeConfig(config) {
   assertPositiveNumber(config.provider.port, 'provider.port');
   assertPositiveNumber(config.provider.requestBodyMaxBytes, 'provider.requestBodyMaxBytes');
@@ -257,7 +268,12 @@ function validateRuntimeConfig(config) {
 
   assertPositiveNumber(config.rag.contextMaxCharsTotal, 'rag.contextMaxCharsTotal');
   assertPositiveNumber(config.rag.contextDocsMaxChars, 'rag.contextDocsMaxChars');
-  assertPositiveNumber(config.rag.upstreamMaxBytes, 'rag.upstreamMaxBytes');
+  assertIntegerInRange(
+    config.rag.upstreamMaxBytes,
+    'rag.upstreamMaxBytes',
+    MIN_UPSTREAM_MAX_BYTES,
+    MAX_UPSTREAM_MAX_BYTES
+  );
   assertPositiveNumber(config.rag.docTopKDefault, 'rag.docTopKDefault');
   assertPositiveNumber(config.rag.finalContextChunkCount, 'rag.finalContextChunkCount');
   assertPositiveNumber(config.rag.contextCompactionTimeoutMs, 'rag.contextCompactionTimeoutMs');

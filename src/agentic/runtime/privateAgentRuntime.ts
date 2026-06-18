@@ -36,7 +36,7 @@ const {
   extractRequestedArtifactPathsFromMessages,
   isApprovalStatusFinal
 } = require('../artifactCompletion');
-const { estimateJsonBytes, normalizeUpstreamPromptBudget } = require('../../ragPromptBudget');
+const { estimateJsonBytes, normalizeUpstreamMaxBudget } = require('../../ragPromptBudget');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -1021,7 +1021,7 @@ class PrivateAgentRuntime {
   }
 
   preflightCompressContextForRequest(params: any = {}, step = 0) {
-    const budget = normalizeUpstreamPromptBudget(this.options.ragConfig || this.options.rag || {});
+    const budget = normalizeUpstreamMaxBudget(this.options.ragConfig || this.options.rag || {});
     params = {
       ...params,
       messages: this.buildRequestMessages(params)

@@ -3,7 +3,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssembler');
-const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamPromptBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
+const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamMaxBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./embeddingHost');
@@ -1492,7 +1492,7 @@ async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signa
   const url = urls[0];
   onAttempt?.(url);
   const fetchImpl = upstreamBody?.stream ? fetch : postJsonFetch;
-  const budget = normalizeUpstreamPromptBudget(ragConfig || {});
+  const budget = normalizeUpstreamMaxBudget(ragConfig || {});
   const prepared = prepareUpstreamJsonBody(upstreamBody, { maxBytes: budget.maxBytes });
   const resp = await fetchImpl(url, {
     method: 'POST',
@@ -1742,7 +1742,9 @@ async function completeCompactRagErrorFallback({
         baseUrl,
         token,
         model: upstreamBody?.model || '',
-        timeoutMs: Number(ragConfig?.contextCompactionTimeoutMs || 20000)
+        timeoutMs: Number(ragConfig?.contextCompactionTimeoutMs || 20000),
+        upstreamMaxBytes: Number(ragConfig?.upstreamMaxBytes || 0) || undefined,
+        maxBodyBytes: Number(ragConfig?.upstreamMaxBytes || 0) || undefined
       },
       targetChars,
       compactAll: true
@@ -2335,7 +2337,8 @@ function startProviderServer(options) {
         apiPaths,
         token: String(runtimeState?.upstreamToken || '').trim(),
         timeoutMs: upstreamTimeoutMs,
-        upstreamPromptMaxBytes: Number(config?.rag?.upstreamPromptMaxBytes || 0) || undefined
+        upstreamMaxBytes: Number(config?.rag?.upstreamMaxBytes || 0) || undefined,
+        maxBodyBytes: Number(config?.rag?.upstreamMaxBytes || 0) || undefined
       },
       modelOverrides: config?.upstream?.modelOverrides || {},
       modelMeta: config?.upstream?.modelMeta || {},

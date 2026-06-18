@@ -2,8 +2,8 @@ const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssemb
 const {
   defaultRagSettings,
   normalizeRagSettings,
-  MIN_UPSTREAM_PROMPT_MAX_BYTES,
-  MAX_UPSTREAM_PROMPT_MAX_BYTES
+  MIN_UPSTREAM_MAX_BYTES,
+  MAX_UPSTREAM_MAX_BYTES
 } = require('./ragOptions');
 
 const UPSTREAM_PROMPT_BUDGET_HEADROOM_RATIO = 0.85;
@@ -32,11 +32,13 @@ function upstreamInputTooLargeError(bytes, maxBytes) {
 }
 
 function prepareUpstreamJsonBody(value, options: any = {}) {
+  const defaults = defaultRagSettings();
+  const rawMaxBytes = options.maxBytes ?? options.upstreamMaxBytes;
   const maxBytes = clampInt(
-    options.maxBytes,
-    MAX_UPSTREAM_PROMPT_MAX_BYTES,
-    MIN_UPSTREAM_PROMPT_MAX_BYTES,
-    MAX_UPSTREAM_PROMPT_MAX_BYTES
+    rawMaxBytes,
+    defaults.upstreamMaxBytes,
+    MIN_UPSTREAM_MAX_BYTES,
+    MAX_UPSTREAM_MAX_BYTES
   );
   const json = JSON.stringify(value == null ? null : value);
   const bytes = Buffer.byteLength(json, 'utf8');
@@ -254,18 +256,19 @@ function fitHistoryToByteBudget({
   });
 }
 
-function normalizeUpstreamPromptBudget(ragConfig: any = {}) {
+function normalizeUpstreamMaxBudget(ragConfig: any = {}) {
   const defaults = defaultRagSettings();
+  const rawMaxBytes = ragConfig?.upstreamMaxBytes;
   const maxBytes = clampInt(
-    ragConfig?.upstreamPromptMaxBytes,
-    defaults.upstreamPromptMaxBytes,
-    MIN_UPSTREAM_PROMPT_MAX_BYTES,
-    MAX_UPSTREAM_PROMPT_MAX_BYTES
+    rawMaxBytes,
+    defaults.upstreamMaxBytes,
+    MIN_UPSTREAM_MAX_BYTES,
+    MAX_UPSTREAM_MAX_BYTES
   );
   return {
     maxBytes,
     targetBytes: Math.max(
-      MIN_UPSTREAM_PROMPT_MAX_BYTES,
+      MIN_UPSTREAM_MAX_BYTES,
       Math.floor(maxBytes * UPSTREAM_PROMPT_BUDGET_HEADROOM_RATIO)
     ),
     headroomRatio: UPSTREAM_PROMPT_BUDGET_HEADROOM_RATIO
@@ -356,7 +359,7 @@ function fitChatBodyToByteBudget({
   streamReplay = ''
 }: any) {
   const cfg = normalizeRagSettings(ragConfig || {});
-  const budget = normalizeUpstreamPromptBudget(cfg);
+  const budget = normalizeUpstreamMaxBudget(cfg);
   const originalBytes = estimateJsonBytes(body);
   if (originalBytes <= budget.targetBytes) {
     const messages = Array.isArray(body?.messages) ? body.messages : [];
@@ -431,7 +434,7 @@ function fitRagBodyToByteBudget({
   streamReplay = ''
 }: any) {
   const cfg = normalizeRagSettings(ragConfig || {});
-  const budget = normalizeUpstreamPromptBudget(cfg);
+  const budget = normalizeUpstreamMaxBudget(cfg);
   const baseBudgets = normalizeBudgetChars(budgets || cfg);
   const basePackage = contextPackageForBudget({
     docHits,
@@ -587,7 +590,7 @@ function fitRagBodyToByteBudget({
 module.exports = {
   estimateJsonBytes,
   fitChatBodyToByteBudget,
-  normalizeUpstreamPromptBudget,
+  normalizeUpstreamMaxBudget,
   prepareUpstreamJsonBody,
   fitRagBodyToByteBudget
 };

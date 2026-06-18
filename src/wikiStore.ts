@@ -3494,7 +3494,7 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
   const rag = asObject(applied.rag);
   const upstream = asObject(applied.upstream);
   const provider = asObject(applied.provider);
-  const upstreamMaxBytes = Number(upstreamConfig.upstreamMaxBytes || upstreamConfig.upstreamPromptMaxBytes || rag.upstreamMaxBytes || rag.upstreamPromptMaxBytes || 0) || undefined;
+  const upstreamMaxBytes = Number(upstreamConfig.upstreamMaxBytes || rag.upstreamMaxBytes || 0) || undefined;
   return {
     baseUrl: String(upstreamConfig.baseUrl || upstream.baseUrl || '').trim(),
     token: String(upstreamConfig.token || upstream.token || '').trim(),

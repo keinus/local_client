@@ -21,7 +21,7 @@ function defaultRagSettings() {
     enabledDefault: true,
     contextMaxCharsTotal: 64000,
     contextDocsMaxChars: 52000,
-    upstreamPromptMaxBytes: 100000,
+    upstreamMaxBytes: 100000,
     docTopKDefault: 20,
     finalContextChunkCount: 20,
     reversePacking: true,
@@ -49,12 +49,13 @@ function defaultRagSettings() {
 }
 
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
-const MIN_UPSTREAM_PROMPT_MAX_BYTES = 32768;
-const MAX_UPSTREAM_PROMPT_MAX_BYTES = 100000;
+const MIN_UPSTREAM_MAX_BYTES = 32768;
+const MAX_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 
 function normalizeRagSettings(raw: any = {}) {
   const defaults = defaultRagSettings();
-  const merged = { ...defaults, ...((raw && typeof raw === 'object') ? raw : {}) };
+  const rawObj = (raw && typeof raw === 'object') ? raw : {};
+  const merged = { ...defaults, ...rawObj };
   const contextMaxCharsTotal = clampInt(
     merged.contextMaxCharsTotal,
     defaults.contextMaxCharsTotal,
@@ -70,11 +71,11 @@ function normalizeRagSettings(raw: any = {}) {
     enabledDefault: clampBool(merged.enabledDefault, defaults.enabledDefault),
     contextMaxCharsTotal,
     contextDocsMaxChars,
-    upstreamPromptMaxBytes: clampInt(
-      merged.upstreamPromptMaxBytes,
-      defaults.upstreamPromptMaxBytes,
-      MIN_UPSTREAM_PROMPT_MAX_BYTES,
-      MAX_UPSTREAM_PROMPT_MAX_BYTES
+    upstreamMaxBytes: clampInt(
+      merged.upstreamMaxBytes,
+      defaults.upstreamMaxBytes,
+      MIN_UPSTREAM_MAX_BYTES,
+      MAX_UPSTREAM_MAX_BYTES
     ),
     docTopKDefault: clampInt(merged.docTopKDefault, defaults.docTopKDefault, 1, 100),
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
@@ -172,14 +173,16 @@ function resolveAgenticAnalysisRuntime(ragConfig: any = {}, upstreamConfig: any 
     schemaVersion: cfg.agenticAnalysisSchemaVersion,
     baseUrl: normalizeBaseUrl(upstreamConfig.baseUrl),
     token: String(upstreamConfig.token || process.env.RAG_AGENTIC_ANALYSIS_TOKEN || '').trim(),
-    timeoutMs: clampInt(upstreamConfig.timeoutMs, 600000, 1000, 600000)
+    timeoutMs: clampInt(upstreamConfig.timeoutMs, 600000, 1000, 600000),
+    upstreamMaxBytes: cfg.upstreamMaxBytes,
+    maxBodyBytes: cfg.upstreamMaxBytes
   };
 }
 
 module.exports = {
   MAX_CONTEXT_BUDGET_CHARS,
-  MIN_UPSTREAM_PROMPT_MAX_BYTES,
-  MAX_UPSTREAM_PROMPT_MAX_BYTES,
+  MIN_UPSTREAM_MAX_BYTES,
+  MAX_UPSTREAM_MAX_BYTES,
   defaultRagSettings,
   normalizeRagSettings,
   resolveAgenticAnalysisRuntime

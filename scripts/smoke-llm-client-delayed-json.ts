@@ -109,6 +109,25 @@ async function main() {
     assert(rejectedOversizedBody, 'oversized llmClient body should be rejected locally');
     assert(oversizedFetchCalls === 0, `oversized llmClient body should not reach fetch, got ${oversizedFetchCalls}`);
 
+    const beforeHighCapCalls = upstream.calls.length;
+    const highCapResult = await chatCompletion({
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        token: 'upstream-smoke-token',
+        model: 'smoke-model',
+        timeoutMs: 2000,
+        upstreamMaxBytes: 140000
+      },
+      body: {
+        model: 'smoke-model',
+        stream: false,
+        messages: [{ role: 'user', content: `custom high cap upstream body ${'z'.repeat(110000)}` }]
+      }
+    });
+    assert(highCapResult.resp.status === 200, `custom high cap status ${highCapResult.resp.status}`);
+    await highCapResult.resp.text();
+    assert(upstream.calls.length === beforeHighCapCalls + 1, 'llmClient should send bodies allowed by runtime upstreamMaxBytes');
+
     let customCapFetchCalls = 0;
     let rejectedCustomCapBody = false;
     try {
@@ -118,7 +137,7 @@ async function main() {
           token: 'upstream-smoke-token',
           model: 'smoke-model',
           timeoutMs: 2000,
-          upstreamPromptMaxBytes: 32768
+          upstreamMaxBytes: 32768
         },
         body: {
           model: 'smoke-model',
@@ -133,7 +152,7 @@ async function main() {
     } catch (err) {
       rejectedCustomCapBody = err?.code === 'upstream_input_too_large' && err?.status === 413 && err?.maxBytes === 32768;
     }
-    assert(rejectedCustomCapBody, 'llmClient should honor runtime upstreamPromptMaxBytes below the default hard cap');
+    assert(rejectedCustomCapBody, 'llmClient should honor runtime upstreamMaxBytes below the default hard cap');
     assert(customCapFetchCalls === 0, `custom capped llmClient body should not reach fetch, got ${customCapFetchCalls}`);
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, oversizedFetchCalls, customCapFetchCalls }));

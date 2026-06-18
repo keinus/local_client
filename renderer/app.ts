@@ -9031,7 +9031,7 @@ function syncConfigForm() {
   setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 64000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
-  setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || cfg.rag?.upstreamPromptMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
+  setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
@@ -9102,7 +9102,6 @@ function readConfigForm() {
     DEFAULT_UPSTREAM_MAX_BYTES,
     MIN_UPSTREAM_MAX_BYTES
   );
-  delete cfg.rag.upstreamPromptMaxBytes;
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.wiki.semanticSearchEnabled = true;
   cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
