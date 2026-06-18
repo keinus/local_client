@@ -108,6 +108,11 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(defaults.wiki, 'rerankEnabled'), 'rerank enabled flag should not exist in default config');
   assert(isWikiRerankEnabled({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }) === true, 'rerank should remain enabled even for stale disabled settings');
   assert(normalizeWikiRerankConfig({ wiki: { rerankEnabled: false, rerankProvider: 'disabled' } }).provider === 'local_transformers', 'stale disabled rerank provider should normalize to local_transformers');
+  const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-fresh-'));
+  const freshConfig = loadRuntimeConfig(freshRoot);
+  const freshPersisted = JSON.parse(fs.readFileSync(path.join(freshRoot, 'app-config.json'), 'utf8'));
+  assert(freshConfig.rag.upstreamMaxBytes === 100000, 'fresh config should load default upstreamMaxBytes');
+  assert(freshPersisted.rag.upstreamMaxBytes === 100000, 'fresh persisted config should write upstreamMaxBytes');
   const migratedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-migrate-'));
   const persisted = defaultConfig();
   persisted.wiki.databaseMode = 'memory';
@@ -192,9 +197,6 @@ function main() {
   assert(promptBudget.upstreamMaxBytes === 32768, 'rag upstream max bytes should clamp to minimum');
   const promptBudgetCustom = normalizeRagSettings({ upstreamMaxBytes: 300000 });
   assert(promptBudgetCustom.upstreamMaxBytes === 300000, 'rag upstream max bytes should keep Admin value below max');
-  const legacyPromptBudget = normalizeRagSettings({ upstreamPromptMaxBytes: 144000 });
-  assert(legacyPromptBudget.upstreamMaxBytes === 144000, 'legacy rag upstream prompt max bytes should migrate to upstreamMaxBytes');
-  assert(!Object.prototype.hasOwnProperty.call(legacyPromptBudget, 'upstreamPromptMaxBytes'), 'normalized rag config should not keep legacy upstream prompt max key');
   const promptBudgetOverMax = normalizeRagSettings({ upstreamMaxBytes: MAX_UPSTREAM_MAX_BYTES + 1 });
   assert(
     promptBudgetOverMax.upstreamMaxBytes === MAX_UPSTREAM_MAX_BYTES,
@@ -208,6 +210,8 @@ function main() {
   assert(docsOverTotalContext.contextDocsMaxChars === 128000, 'rag docs context should clamp to total context budget');
   expectInvalid((c) => { c.provider.port = 0; }, 'provider.port');
   expectInvalid((c) => { c.rag.upstreamMaxBytes = 0; }, 'rag.upstreamMaxBytes');
+  expectInvalid((c) => { c.rag.upstreamMaxBytes = 1; }, 'rag.upstreamMaxBytes');
+  expectInvalid((c) => { c.rag.upstreamMaxBytes = MAX_UPSTREAM_MAX_BYTES + 1; }, 'rag.upstreamMaxBytes');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
   expectInvalid((c) => { c.apiPaths.providerChatCompletionsPath = 'v1/chat/completions'; }, 'apiPaths.providerChatCompletionsPath');
   expectInvalid((c) => { c.apiPaths.upstreamModelCatalogPath = 'https://example.test/v1/models'; }, 'apiPaths.upstreamModelCatalogPath');

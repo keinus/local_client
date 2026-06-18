@@ -343,10 +343,10 @@ async function requestToolChatOnce(options: any = {}) {
     fetchImpl: options.fetchImpl,
     maxBodyBytes:
       options.maxBodyBytes ||
-      options.upstreamPromptMaxBytes ||
-      options.ragConfig?.upstreamPromptMaxBytes ||
+      options.upstreamMaxBytes ||
+      options.ragConfig?.upstreamMaxBytes ||
       options.runtime?.maxBodyBytes ||
-      options.runtime?.upstreamPromptMaxBytes,
+      options.runtime?.upstreamMaxBytes,
     body: built.body
   });
   const resp = result.resp;

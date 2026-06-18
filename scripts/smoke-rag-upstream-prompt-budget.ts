@@ -3,7 +3,7 @@ const {
   fitChatBodyToByteBudget,
   fitRagBodyToByteBudget,
   estimateJsonBytes,
-  normalizeUpstreamPromptBudget,
+  normalizeUpstreamMaxBudget,
   prepareUpstreamJsonBody
 } = require('../src/ragPromptBudget');
 
@@ -41,9 +41,11 @@ function makeLongHistory(turns, charsPerMessage) {
 }
 
 function main() {
-  const normalized = normalizeUpstreamPromptBudget({});
-  assert(normalized.maxBytes === 100000, `default upstream prompt max mismatch: ${normalized.maxBytes}`);
+  const normalized = normalizeUpstreamMaxBudget({});
+  assert(normalized.maxBytes === 100000, `default upstream max mismatch: ${normalized.maxBytes}`);
   assert(normalized.targetBytes < normalized.maxBytes, 'target budget should leave headroom below max bytes');
+  const customNormalized = normalizeUpstreamMaxBudget({ upstreamMaxBytes: 300000 });
+  assert(customNormalized.maxBytes === 300000, `custom upstream max mismatch: ${customNormalized.maxBytes}`);
 
   const baseBody = {
     model: 'rag-budget-model',
@@ -62,7 +64,7 @@ function main() {
       contextDocsMaxChars: 1000000
     },
     ragConfig: {
-      upstreamPromptMaxBytes: 300000,
+      upstreamMaxBytes: 300000,
       finalContextChunkCount: 36,
       reversePacking: false
     },
@@ -73,9 +75,9 @@ function main() {
   });
 
   const bytes = estimateJsonBytes(result.body);
-  assert(bytes <= 100000, `budgeted upstream body exceeds hard budget: ${bytes}`);
+  assert(bytes <= 300000, `budgeted upstream body exceeds configured hard budget: ${bytes}`);
   assert(bytes === result.trace.upstream_prompt_estimated_bytes, 'trace should report final estimated bytes');
-  assert(result.trace.upstream_prompt_budget_bytes === 100000, 'trace should report configured hard budget');
+  assert(result.trace.upstream_prompt_budget_bytes === 300000, 'trace should report configured hard budget');
   assert(result.trace.upstream_prompt_budget_applied === true, 'large RAG body should apply budget fitting');
   assert(result.trace.upstream_prompt_omitted_count > 0 || result.trace.upstream_prompt_compacted_count > 0, 'budget fitting should omit or compact lower-priority docs');
   assert(result.trace.included_count > 0, 'budget fitting should preserve at least one reference document');
@@ -102,7 +104,7 @@ function main() {
       contextDocsMaxChars: 52000
     },
     ragConfig: {
-      upstreamPromptMaxBytes: 100000,
+      upstreamMaxBytes: 100000,
       finalContextChunkCount: 23,
       reversePacking: false
     },
@@ -137,7 +139,7 @@ function main() {
       contextDocsMaxChars: 52000
     },
     ragConfig: {
-      upstreamPromptMaxBytes: 100000,
+      upstreamMaxBytes: 100000,
       finalContextChunkCount: 1
     },
     trace: {
@@ -151,19 +153,19 @@ function main() {
   const chatHistoryResult = fitChatBodyToByteBudget({
     body: {
       model: 'chat-budget-model',
-      messages: makeLongHistory(8, 12000),
+      messages: makeLongHistory(14, 12000),
       stream: false,
       temperature: 0
     },
     ragConfig: {
-      upstreamPromptMaxBytes: 300000
+      upstreamMaxBytes: 300000
     },
     trace: {}
   });
   const chatBytes = estimateJsonBytes(chatHistoryResult.body);
   assert(!chatHistoryResult.error, `chat history compaction should avoid an error: ${JSON.stringify(chatHistoryResult.error || {})}`);
-  assert(chatBytes <= 100000, `chat history-compacted body exceeds hard cap: ${chatBytes}`);
-  assert(chatHistoryResult.trace.upstream_prompt_budget_bytes === 100000, 'chat trace should report hard-capped budget');
+  assert(chatBytes <= 300000, `chat history-compacted body exceeds configured hard cap: ${chatBytes}`);
+  assert(chatHistoryResult.trace.upstream_prompt_budget_bytes === 300000, 'chat trace should report configured hard cap');
   assert(chatHistoryResult.trace.history_compaction_applied === true, 'chat history compaction trace should be applied');
   assert(
     chatHistoryResult.body.messages.some((message) => String(message.content || '').includes('Current user question must remain intact.')),
@@ -180,6 +182,13 @@ function main() {
     rejectedOversizedBody = err?.code === 'upstream_input_too_large' && err?.status === 413;
   }
   assert(rejectedOversizedBody, 'prepareUpstreamJsonBody should reject bodies above the hard cap');
+
+  const preparedCustomCapBody = prepareUpstreamJsonBody({
+    model: 'chat-budget-model',
+    messages: [{ role: 'user', content: `Allowed custom cap body ${'w'.repeat(110000)}` }]
+  }, { maxBytes: 300000 });
+  assert(preparedCustomCapBody.bytes > 100000, 'custom cap body should exceed the default budget');
+  assert(preparedCustomCapBody.maxBytes === 300000, 'prepareUpstreamJsonBody should honor custom upstream max');
 
   console.log(JSON.stringify({
     ok: true,

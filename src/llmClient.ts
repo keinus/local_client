@@ -54,10 +54,11 @@ function buildRuntime(input: any = {}) {
     timeoutMs: Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000),
     maxBodyBytes: Number(
       input.maxBodyBytes ||
-        input.upstreamPromptMaxBytes ||
+        input.upstreamMaxBytes ||
+        input.upstream_max_bytes ||
         runtimeValue(runtime, 'maxBodyBytes', 0) ||
-        runtimeValue(runtime, 'upstreamPromptMaxBytes', 0) ||
-        runtimeValue(runtime, 'upstream_prompt_max_bytes', 0) ||
+        runtimeValue(runtime, 'upstreamMaxBytes', 0) ||
+        runtimeValue(runtime, 'upstream_max_bytes', 0) ||
         0
     ),
     modelMeta: input.modelMeta || runtimeValue(runtime, 'modelMeta', {}) || {},

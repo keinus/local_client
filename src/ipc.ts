@@ -622,7 +622,7 @@ function registerIpc({
 
   function buildRagWorkerUpstreamConfig() {
     const appliedConfig = getAppliedConfig();
-    const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || appliedConfig?.rag?.upstreamPromptMaxBytes || 0) || undefined;
+    const upstreamMaxBytes = Number(appliedConfig?.rag?.upstreamMaxBytes || 0) || undefined;
     return {
       baseUrl: appliedConfig?.upstream?.baseUrl || '',
       model: appliedConfig?.upstream?.model || '',

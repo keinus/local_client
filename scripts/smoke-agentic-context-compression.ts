@@ -293,7 +293,7 @@ async function main() {
 
     const repeatedHardCapEvents = [];
     const repeatedHardCapRuntime = new PrivateAgentRuntime({
-      ragConfig: { upstreamPromptMaxBytes: 100000 },
+      ragConfig: { upstreamMaxBytes: 100000 },
       workspaceContext: {
         workspaceId: workspace.id,
         workspaceRoot: workspace.root,
@@ -332,7 +332,7 @@ async function main() {
         baseUrl: upstream.baseUrl,
         model: 'smoke-model'
       },
-      ragConfig: { upstreamPromptMaxBytes: 32768 },
+      ragConfig: { upstreamMaxBytes: 32768 },
       sessionId: 'runtime-custom-cap-preflight-session',
       threadId: 'runtime-custom-cap-preflight-thread',
       workspaceContext: {
@@ -349,7 +349,7 @@ async function main() {
     await customCapRuntime.runConversation();
     assert(
       customCapEvents.some((event) => event.type === 'context_compression' && /byte_.*preflight/.test(String(event.output?.reason || ''))),
-      'runtime should preflight-compress using custom upstreamPromptMaxBytes'
+      'runtime should preflight-compress using custom upstreamMaxBytes'
     );
     const customCapCalls = upstream.calls.slice(beforeCustomCapCallCount);
     assert(customCapCalls.length >= 1, 'custom cap preflight should still call upstream after compression');
