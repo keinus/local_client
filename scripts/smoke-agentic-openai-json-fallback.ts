@@ -229,6 +229,64 @@ async function startLiveFinalStreamingUpstream() {
   };
 }
 
+async function startLiveNativeToolStreamingUpstream() {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    assert(body.stream === true, 'live native tool request should use stream=true');
+    if (calls.length === 1) {
+      assert(Array.isArray(body.tools), 'live native tool request should send native tools');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({
+        id: `chatcmpl-agentic-live-tool-${Date.now()}`,
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: body.model || 'gpt-4o-mini',
+        choices: [{ index: 0, delta: { content: 'I will search the wiki.' }, finish_reason: null }]
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        id: `chatcmpl-agentic-live-tool-${Date.now()}`,
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: body.model || 'gpt-4o-mini',
+        choices: [{
+          index: 0,
+          delta: {
+            tool_calls: [{
+              index: 0,
+              id: 'call_live_wiki',
+              type: 'function',
+              function: {
+                name: 'wiki_search',
+                arguments: JSON.stringify({ query: 'fallback target', limit: 1 })
+              }
+            }]
+          },
+          finish_reason: null
+        }]
+      })}\n\n`);
+      res.write(`data: ${JSON.stringify({
+        id: `chatcmpl-agentic-live-tool-${Date.now()}`,
+        object: 'chat.completion.chunk',
+        created: Math.floor(Date.now() / 1000),
+        model: body.model || 'gpt-4o-mini',
+        choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }]
+      })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    writeStreamCompletion(res, body.model || 'gpt-4o-mini', 'Native streamed tool final answer.');
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
 async function startReasoningOnlyUpstream() {
   const calls = [];
   const server = http.createServer(async (req, res) => {
@@ -419,6 +477,37 @@ async function main() {
       liveUpstream.releaseFinalChunk();
       liveUpstream.server.close();
       await once(liveUpstream.server, 'close');
+    }
+
+    const nativeToolUpstream = await startLiveNativeToolStreamingUpstream();
+    try {
+      const nativeToolEvents = [];
+      const nativeToolRun = await runAgenticLoop({
+        runtime: {
+          baseUrl: nativeToolUpstream.baseUrl,
+          model: 'gpt-4o-mini'
+        },
+        dataRoot,
+        wikiConfig: {},
+        messages: [{ role: 'user', content: 'Search local evidence with a native tool.' }],
+        maxSteps: 3,
+        onEvent: (event) => nativeToolEvents.push(event)
+      });
+      const nativeLiveStepText = nativeToolEvents
+        .filter((event) => event.type === 'text_delta' && Number(event.step || 0) === 1)
+        .map((event) => String(event.text || ''))
+        .join('');
+      const nativeReplayedStepText = nativeToolEvents
+        .filter((event) => event.type === 'step_text_delta' && Number(event.step || 0) === 1)
+        .map((event) => String(event.text || ''))
+        .join('');
+      assert(nativeToolRun.finalText === 'Native streamed tool final answer.', `native tool final mismatch: ${nativeToolRun.finalText}`);
+      assert(nativeLiveStepText === 'I will search the wiki.', `native live step text missing: ${JSON.stringify(nativeLiveStepText)}`);
+      assert(nativeReplayedStepText === '', `streamed native step text should not be replayed: ${JSON.stringify(nativeReplayedStepText)}`);
+      assert(nativeToolUpstream.calls.length === 2, `native streamed tool run should call upstream twice, got ${nativeToolUpstream.calls.length}`);
+    } finally {
+      nativeToolUpstream.server.close();
+      await once(nativeToolUpstream.server, 'close');
     }
 
     const reasoningOnlyUpstream = await startReasoningOnlyUpstream();

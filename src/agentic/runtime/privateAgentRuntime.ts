@@ -181,8 +181,8 @@ function emitTextDeltas(emit, step, text) {
 }
 
 function emitStepTextDeltas(emit, step, text) {
-  const value = String(text || '').trim();
-  if (!value) return;
+  const value = String(text || '');
+  if (!value.trim()) return;
   for (let index = 0; index < value.length; index += 500) {
     emit({ type: 'step_text_delta', step, text: value.slice(index, index + 500) });
   }
@@ -228,6 +228,25 @@ function emitUnstreamedTextDeltas(emit, step, finalText, streamedText) {
   }
   if (full.startsWith(streamed)) {
     emitTextDeltas(emit, step, full.slice(streamed.length));
+  }
+}
+
+function emitUnstreamedStepTextDeltas(emit, step, text, streamedText) {
+  const full = String(text || '');
+  const streamed = String(streamedText || '');
+  if (!full.trim()) return;
+  if (!streamed) {
+    emitStepTextDeltas(emit, step, full);
+    return;
+  }
+  if (full.startsWith(streamed)) {
+    emitStepTextDeltas(emit, step, full.slice(streamed.length));
+    return;
+  }
+  const trimmedFull = full.trim();
+  const trimmedStreamed = streamed.trim();
+  if (trimmedStreamed && trimmedFull.startsWith(trimmedStreamed)) {
+    emitStepTextDeltas(emit, step, trimmedFull.slice(trimmedStreamed.length));
   }
 }
 
@@ -918,6 +937,7 @@ class PrivateAgentRuntime {
         step,
         tool: result.name,
         callId: result.callId,
+        input: call.arguments,
         output: toolOutput
       });
       this.pushMessage(normalizeToolMessage(call, result.ok
@@ -1265,6 +1285,12 @@ class PrivateAgentRuntime {
         output: {
           tool_call_strategy: out.strategy || '',
           replay_mode: out.replayMode || '',
+          finish_reason: finishReason || '',
+          tool_calls: Array.isArray(out.toolCalls) ? out.toolCalls.length : 0,
+          content_chars: String(out.content || '').length,
+          reasoning_chars: String(out.reasoning || '').length,
+          streamed_text_chars: String(streamed.text || '').length,
+          streamed_reasoning_chars: String(streamed.reasoning || '').length,
           profile: out.profile || null,
           warnings: out.requestBodyWarnings || []
         }
@@ -1336,7 +1362,7 @@ class PrivateAgentRuntime {
             content: String(out.content || ''),
             tool_calls: out.toolCalls.map((call) => call.raw)
           });
-      emitStepTextDeltas((event) => this.emit(event), step, out.replayMode === 'json_fallback' ? '' : out.content);
+      emitUnstreamedStepTextDeltas((event) => this.emit(event), step, out.replayMode === 'json_fallback' ? '' : out.content, streamed.text);
       for (const call of out.toolCalls) {
         this.emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: call.arguments });
       }

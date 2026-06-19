@@ -419,6 +419,7 @@ async function requestToolChatOnce(options: any = {}) {
     payload,
     content: fallbackFinal || content,
     rawContent: content,
+    reasoning: reasoningContent,
     toolCalls: validated.valid,
     invalidToolCallErrors: validated.errors,
     finishReason,

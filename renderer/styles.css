@@ -796,6 +796,7 @@ select:focus {
 
 .agentic-segment-command,
 .agentic-segment-result,
+.agentic-segment-model,
 .agentic-segment-approval,
 .agentic-segment-error,
 .agentic-segment-recovery {
@@ -805,6 +806,19 @@ select:focus {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface-muted);
+}
+
+.agentic-transcript-segment[data-agentic-segment-live="true"] .agentic-segment-details,
+.agentic-transcript-segment[data-agentic-segment-live="true"].agentic-segment-reasoning .message-think-details {
+  border-color: rgba(15, 124, 99, 0.28);
+}
+
+.agentic-segment-console {
+  background: rgba(17, 24, 39, 0.04);
+}
+
+.agentic-segment-model {
+  background: rgba(95, 99, 104, 0.06);
 }
 
 .agentic-segment-code {

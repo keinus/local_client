@@ -128,6 +128,8 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
         ok: code === 0,
         exitCode: code,
         signal: signal || '',
+        command: commandText,
+        cwd,
         stdout: limitText(stdout, limits),
         stderr: limitText(stderr, limits)
       });

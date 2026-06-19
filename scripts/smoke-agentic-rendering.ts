@@ -60,7 +60,9 @@ function buildRenderExpression() {
         agenticEvents: [
           { type: 'step_start', step: 1 },
           { type: 'reasoning_delta', step: 1, reasoning: '### Step 1 Reasoning\\n\\n- first item' },
+          { type: 'model_step', step: 1, output: { tool_call_strategy: 'native', replay_mode: 'native', finish_reason: 'tool_calls', tool_calls: 1, streamed_text_chars: 24, streamed_reasoning_chars: 18 } },
           { type: 'tool_start', step: 1, tool: 'read_file', callId: 'call_1', input: { path: 'prd.md' } },
+          { type: 'tool_delta', step: 1, tool: 'terminal', callId: 'call_console', output: { stream: 'stdout', text: 'console line one\\n' } },
           { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call_1', output: { ok: true, content: 'read ok' } },
           { type: 'step_finish', step: 1, finishReason: 'tool-calls' },
           { type: 'step_start', step: 2 },
@@ -101,11 +103,16 @@ function buildRenderExpression() {
         step3HasHeading: Boolean(step3?.querySelector('h3')),
         step3HasList: Boolean(step3?.querySelector('li')),
         commandSegments: document.querySelectorAll('[data-agentic-segment-kind="command"]').length,
+        modelSegments: document.querySelectorAll('[data-agentic-segment-kind="model_status"]').length,
+        consoleSegments: document.querySelectorAll('.agentic-segment-console').length,
         resultSegments: document.querySelectorAll('[data-agentic-segment-kind="tool_result"]').length,
         recoverySegments: document.querySelectorAll('[data-agentic-segment-kind="recovery"]').length,
         commandText: document.querySelector('[data-agentic-segment-kind="command"]')?.textContent || '',
+        modelText: document.querySelector('[data-agentic-segment-kind="model_status"]')?.textContent || '',
+        consoleText: document.querySelector('.agentic-segment-console')?.textContent || '',
         resultText: document.querySelector('[data-agentic-segment-kind="tool_result"]')?.textContent || '',
         foldedCommandSegments: [...document.querySelectorAll('[data-agentic-segment-kind="command"] details.agentic-segment-details')].map((row) => row.open),
+        foldedConsoleSegments: [...document.querySelectorAll('.agentic-segment-console details.agentic-segment-details')].map((row) => row.open),
         foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open)
       };
       const debugExpectedReasoning = '### Debug Stream Reasoning\\n\\n- reason chunk 1\\n- reason chunk 2';
@@ -234,13 +241,19 @@ async function main() {
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
+      assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);
+      assert(String(result.modelText || '').includes('tool call'), 'model status summary should include tool call count');
+      assert(result.consoleSegments === 1, `expected console stream segment, got ${result.consoleSegments}`);
+      assert(String(result.consoleText || '').includes('console line one'), 'console stream should include stdout text');
       assert(result.resultSegments === 1, `expected tool result segment, got ${result.resultSegments}`);
       assert(String(result.commandText || '').includes('prd.md'), 'command summary should include target path');
       assert(String(result.resultText || '').includes('text'), 'tool result summary should include output summary');
       assert(result.recoverySegments === 1, `expected recovery segment, got ${result.recoverySegments}`);
       assert(result.foldedCommandSegments?.length === 1, `expected folded command details, got ${result.foldedCommandSegments?.length}`);
+      assert(result.foldedConsoleSegments?.length === 1, `expected folded console details, got ${result.foldedConsoleSegments?.length}`);
       assert(result.foldedResultSegments?.length === 1, `expected folded result details, got ${result.foldedResultSegments?.length}`);
-      assert(result.foldedCommandSegments[0] === false, 'command segment should be collapsed by default');
+      assert(result.foldedCommandSegments[0] === true, 'active command segment should be open while the run is live');
+      assert(result.foldedConsoleSegments[0] === true, 'active console stream segment should be open while the run is live');
       assert(result.foldedResultSegments[0] === false, 'tool result segment should be collapsed by default');
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
       assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);

@@ -2749,6 +2749,9 @@ function agenticEventLabel(event) {
   const tool = String(event?.tool || '').trim();
   const cleanLabels = {
     tool_batch_start: '도구 batch 실행',
+    tool_call_delta: '도구 호출 준비',
+    tool_delta: '도구 출력 수신',
+    model_step: 'LLM 응답 수신',
     plan_start: '계획 작성 시작',
     plan_ready: '계획 준비 완료',
     approval_required: '승인 필요',
@@ -4545,6 +4548,46 @@ function agenticMergeableDeltaEvent(event) {
   return ['reasoning_delta', 'text_delta', 'step_text_delta', 'section_delta', 'tool_call_delta', 'tool_delta'].includes(type);
 }
 
+function agenticAlwaysRetainEvent(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  return [
+    'tool_result',
+    'approval_required',
+    'approval_approved',
+    'approval_rejected',
+    'approval_error',
+    'approval_continuation',
+    'approval_continuation_error',
+    'model_step',
+    'runtime_error',
+    'stream_error',
+    'recovery',
+    'recovery_limit',
+    'run_start',
+    'run_completed',
+    'run_failed',
+    'run_error',
+    'run_waiting_approval',
+    'private_runtime_done'
+  ].includes(type);
+}
+
+function trimAgenticEventRows(rows, limit = 240) {
+  const source = Array.isArray(rows) ? rows : [];
+  const max = Math.max(20, Number(limit || 240));
+  if (source.length <= max) return source;
+  let removable = source.length - max;
+  const kept = [];
+  for (const row of source) {
+    if (removable > 0 && !agenticAlwaysRetainEvent(row)) {
+      removable -= 1;
+      continue;
+    }
+    kept.push(row);
+  }
+  return kept.length > max ? kept.slice(-max) : kept;
+}
+
 function agenticDeltaMergeKey(event) {
   const type = String(event?.type || event?.event || '').trim();
   const step = Number(event?.step || 0) || 0;
@@ -4556,7 +4599,7 @@ function agenticDeltaMergeKey(event) {
 
 function mergeAgenticRunEventList(events, event) {
   const rows = Array.isArray(events) ? [...events] : [];
-  if (!agenticMergeableDeltaEvent(event)) return [...rows, event].slice(-240);
+  if (!agenticMergeableDeltaEvent(event)) return trimAgenticEventRows([...rows, event], 240);
   const key = agenticDeltaMergeKey(event);
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const row = rows[index];
@@ -4593,9 +4636,9 @@ function mergeAgenticRunEventList(events, event) {
       delete merged.delta;
     }
     rows[index] = merged;
-    return rows.slice(-240);
+    return trimAgenticEventRows(rows, 240);
   }
-  return [...rows, event].slice(-240);
+  return trimAgenticEventRows([...rows, event], 240);
 }
 
 function appendAgenticRunEvent(runId, event) {
@@ -4675,6 +4718,39 @@ function agenticAppendSegmentText(segments, runId, step, kind, key, chunk, extra
   return agenticSegmentAppendText(segment, chunk);
 }
 
+function agenticMergeSegmentObject(previous, next) {
+  if (previous && typeof previous === 'object' && next && typeof next === 'object' && !Array.isArray(previous) && !Array.isArray(next)) {
+    return {
+      ...previous,
+      ...next,
+      argumentsPreview: `${String(previous.argumentsPreview || '')}${String(next.argumentsDelta || next.argumentsPreview || '')}`.slice(-1200)
+    };
+  }
+  return next == null ? previous : next;
+}
+
+function agenticUpsertSegment(segments, segment) {
+  const id = String(segment?.id || '').trim();
+  if (!id) {
+    segments.push(segment);
+    return segment;
+  }
+  const existing = segments.find((row) => String(row?.id || '') === id);
+  if (!existing) {
+    segments.push(segment);
+    return segment;
+  }
+  const input = agenticMergeSegmentObject(existing.input, segment.input);
+  const output = agenticMergeSegmentObject(existing.output, segment.output);
+  Object.assign(existing, {
+    ...segment,
+    input,
+    output,
+    text: segment.text || existing.text
+  });
+  return existing;
+}
+
 function agenticSegmentTextFromEvent(event) {
   const text = String(event?.text || event?.delta || event?.message || '').trim();
   if (text) return text;
@@ -4708,7 +4784,7 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
         id: agenticTranscriptSegmentId(runId, step, 'step_header', index),
         kind: 'step_header',
         step,
-        text: agenticSegmentTextFromEvent(event) || agenticEventLabel(event) || `Step ${step || ''}`
+        text: agenticSegmentTextFromEvent(event) || `Step ${step || ''} - LLM이 다음 행동을 결정 중입니다`
       });
       continue;
     }
@@ -4745,8 +4821,20 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       });
       continue;
     }
-    if (type === 'tool_start') {
+    if (type === 'model_step') {
+      const output = event.output && typeof event.output === 'object' ? event.output : {};
       segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'model_status', index),
+        kind: 'model_status',
+        step,
+        output,
+        status: 'completed',
+        text: agenticModelStepSummary(output)
+      });
+      continue;
+    }
+    if (type === 'tool_start') {
+      agenticUpsertSegment(segments, {
         id: agenticTranscriptSegmentId(runId, step, 'command', callId || index),
         kind: 'command',
         step,
@@ -4759,7 +4847,7 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       continue;
     }
     if (type === 'tool_call_delta') {
-      segments.push({
+      agenticUpsertSegment(segments, {
         id: agenticTranscriptSegmentId(runId, step, 'command', callId || `prepare-${index}`),
         kind: 'command',
         step,
@@ -4891,6 +4979,27 @@ function agenticFirstPresent(obj, keys) {
   return '';
 }
 
+function agenticModelStepSummary(output) {
+  const data = output && typeof output === 'object' ? output : {};
+  const strategy = agenticFirstPresent(data, ['tool_call_strategy', 'toolCallStrategy', 'strategy']);
+  const replay = agenticFirstPresent(data, ['replay_mode', 'replayMode']);
+  const finish = agenticFirstPresent(data, ['finish_reason', 'finishReason']);
+  const toolCalls = Number(data.tool_calls ?? data.toolCalls ?? 0);
+  const streamedText = Number(data.streamed_text_chars ?? data.streamedTextChars ?? 0);
+  const streamedReasoning = Number(data.streamed_reasoning_chars ?? data.streamedReasoningChars ?? 0);
+  const warnings = Array.isArray(data.warnings) ? data.warnings.length : 0;
+  const parts = [
+    strategy ? `strategy: ${strategy}` : '',
+    replay ? `mode: ${replay}` : '',
+    finish ? `finish: ${finish}` : '',
+    toolCalls ? `${toolCalls} tool call${toolCalls === 1 ? '' : 's'}` : 'no tool calls',
+    streamedText ? `${formatNumber(streamedText)} text chars streamed` : '',
+    streamedReasoning ? `${formatNumber(streamedReasoning)} reasoning chars streamed` : '',
+    warnings ? `${warnings} warning${warnings === 1 ? '' : 's'}` : ''
+  ].filter(Boolean);
+  return parts.length ? agenticInlineSummary(parts.join(' | '), 240) : 'LLM step completed';
+}
+
 function agenticTodoSummaryFromRows(rows) {
   const todos = Array.isArray(rows) ? rows : [];
   if (!todos.length) return '';
@@ -4952,10 +5061,12 @@ function agenticToolResultSummary(tool, output) {
     return agenticInlineSummary(`${pathValue ? `${pathValue} - ` : ''}${formatBytesCompact(data.content.length)} text`, 180);
   }
   const exitCode = data.exitCode ?? data.exit_code ?? data.code;
+  const command = agenticFirstPresent(data, ['command', 'cmd']);
   const stdout = agenticFirstPresent(data, ['stdout', 'output']);
   const stderr = agenticFirstPresent(data, ['stderr', 'error']);
   if (exitCode != null || stdout || stderr) {
     return agenticInlineSummary([
+      command ? `cmd: ${command}` : '',
       exitCode != null ? `exit ${exitCode}` : '',
       stdout ? `stdout: ${stdout}` : '',
       stderr ? `stderr: ${stderr}` : ''
@@ -5025,6 +5136,25 @@ function clearAgenticMirroredText(runId) {
   };
 }
 
+function agenticEventNeedsTranscriptRender(type) {
+  return [
+    'step_start',
+    'step_finish',
+    'model_step',
+    'tool_start',
+    'tool_call_delta',
+    'tool_delta',
+    'tool_result',
+    'tool_batch_start',
+    'context_compression',
+    'recovery',
+    'recovery_limit',
+    'stream_error',
+    'runtime_error',
+    'private_runtime_done'
+  ].includes(String(type || '').trim());
+}
+
 function agenticEventLabel(event) {
   const error = agenticEventErrorMessage(event);
   if (error) return `Agentic 오류: ${error}`;
@@ -5032,6 +5162,9 @@ function agenticEventLabel(event) {
   const tool = String(event?.tool || '').trim();
   const cleanLabels = {
     tool_batch_start: '도구 batch 실행',
+    tool_call_delta: '도구 호출 준비',
+    tool_delta: '도구 출력 수신',
+    model_step: 'LLM 응답 수신',
     plan_start: '계획 작성 시작',
     plan_ready: '계획 준비 완료',
     approval_required: '승인 필요',
@@ -5395,6 +5528,13 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   const kind = String(segment?.kind || 'assistant_text');
   const runId = agenticRunIdValue(run);
   const step = Number(segment?.step || 0) || 0;
+  const tool = String(segment?.tool || '').trim();
+  const output = segment.output && typeof segment.output === 'object' ? segment.output : {};
+  const streamName = String(output.stream || '').trim();
+  const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
+  const liveSegment = options.liveOutput === true ||
+    options.liveThinking === true ||
+    (isActive && ['running', 'streaming'].includes(String(segment?.status || '').trim()));
   const title = kind === 'step_header'
     ? `Step ${step || ''}`
     : kind === 'reasoning'
@@ -5404,15 +5544,17 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
         : kind === 'tool_result'
           ? `Result${step ? ` - step ${step}` : ''}`
           : kind === 'tool_stream'
-            ? `Stream${step ? ` - step ${step}` : ''}`
-            : kind === 'approval'
-              ? 'Approval required'
-              : kind === 'error'
-                ? 'Error'
-                : kind === 'recovery'
-                  ? 'Recovery'
-                  : `Output${step ? ` - step ${step}` : ''}`;
-  const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"`;
+            ? `${consoleStream ? 'Console' : 'Stream'}${streamName ? ` ${streamName}` : ''}${step ? ` - step ${step}` : ''}`
+            : kind === 'model_status'
+              ? `LLM result${step ? ` - step ${step}` : ''}`
+              : kind === 'approval'
+                ? 'Approval required'
+                : kind === 'error'
+                  ? 'Error'
+                  : kind === 'recovery'
+                    ? 'Recovery'
+                    : `Output${step ? ` - step ${step}` : ''}`;
+  const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''}`;
   if (kind === 'step_header') {
     return `
       <div class="agentic-transcript-segment agentic-segment-step-header" ${attrs}>
@@ -5424,7 +5566,7 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     const streaming = options.liveThinking === true;
     return `
       <article class="agentic-transcript-segment agentic-segment-reasoning" ${attrs}>
-        <details class="message-think-details" open>
+        <details class="message-think-details"${streaming ? ' open' : ''}>
           <summary class="message-think-summary">
             <span class="message-think-title">${esc(title)}</span>
             <span class="message-think-summary-spacer"></span>
@@ -5443,8 +5585,29 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   if (kind === 'command') {
     const inputText = agenticSegmentDataText(segment.input);
     const summary = agenticToolInputSummary(segment.tool, segment.input);
+    const openAttr = isActive && String(segment.status || '') === 'running' ? ' open' : '';
     return `
       <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
+        <details class="agentic-segment-details"${openAttr}>
+          <summary class="agentic-segment-summary">
+            <span class="agentic-segment-summary-row">
+              <span class="agentic-segment-summary-copy">
+                <span class="agentic-segment-title">${esc(title)}</span>
+                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+              </span>
+              <span class="pill ${isActive ? 'warning' : ''}">${esc(isActive && segment.status === 'running' ? 'running' : (segment.tool || 'tool'))}</span>
+            </span>
+          </summary>
+          ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
+        </details>
+      </article>
+    `;
+  }
+  if (kind === 'model_status') {
+    const outputText = agenticSegmentDataText(segment.output);
+    const summary = segment.text || agenticModelStepSummary(segment.output);
+    return `
+      <article class="agentic-transcript-segment agentic-segment-model" ${attrs}>
         <details class="agentic-segment-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
@@ -5452,10 +5615,10 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
                 <span class="agentic-segment-title">${esc(title)}</span>
                 ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
               </span>
-              <span class="pill">${esc(segment.tool || 'tool')}</span>
+              <span class="pill">llm</span>
             </span>
           </summary>
-          ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
+          ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
         </details>
       </article>
     `;
@@ -5464,9 +5627,10 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     const outputText = agenticSegmentDataText(segment.output);
     const summary = agenticToolResultSummary(segment.tool, segment.output);
     const todoRows = renderAgenticTodoRows(segment.output);
+    const openAttr = isActive && segment.status === 'failed' ? ' open' : '';
     return `
       <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
-        <details class="agentic-segment-details">
+        <details class="agentic-segment-details"${openAttr}>
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
               <span class="agentic-segment-summary-copy">
@@ -5483,19 +5647,19 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     `;
   }
   if (kind === 'tool_stream') {
-    const output = segment.output && typeof segment.output === 'object' ? segment.output : {};
-    const streamName = String(output.stream || '').trim();
     const outputText = String(output.text || segment.text || '');
+    const openAttr = isActive ? ' open' : '';
+    const streamTone = streamName === 'stderr' ? 'warning' : '';
     return `
-      <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
-        <details class="agentic-segment-details" open>
+      <article class="agentic-transcript-segment agentic-segment-result ${consoleStream ? 'agentic-segment-console' : ''}" ${attrs}>
+        <details class="agentic-segment-details"${openAttr}>
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
               <span class="agentic-segment-summary-copy">
                 <span class="agentic-segment-title">${esc(title)}</span>
                 ${streamName ? `<span class="agentic-segment-subtitle">${esc(streamName)}</span>` : ''}
               </span>
-              <span class="pill">streaming</span>
+              <span class="pill ${streamTone}">${esc(isActive ? 'streaming' : (streamName || 'stream'))}</span>
             </span>
           </summary>
           ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
@@ -10348,7 +10512,7 @@ function handleAgenticStream(event) {
       if (chunk) {
         appendAgenticRunOutput(runId, chunk);
         appendAgenticLiveOutput(runId, chunk);
-        if (type === 'text_delta') recordAgenticMirroredText(runId, chunk);
+        if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') recordAgenticMirroredText(runId, chunk);
       }
     }
     if (agentic.reasoning) {
@@ -10362,6 +10526,9 @@ function handleAgenticStream(event) {
       } else {
         updateAgenticRun(runId, { status: 'running' });
       }
+    }
+    if (agenticEventNeedsTranscriptRender(type)) {
+      renderAgenticMessages();
     }
   }
   if (event.delta) {

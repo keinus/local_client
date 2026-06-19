@@ -34,6 +34,23 @@ function readJson(req) {
   });
 }
 
+function writeStreamChunk(res, model, delta, finishReason = null) {
+  res.write(`data: ${JSON.stringify({
+    id: `chatcmpl-agentic-runtime-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta, finish_reason: finishReason }]
+  })}\n\n`);
+}
+
+function writeStreamTextCompletion(res, model, content) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  writeStreamChunk(res, model, { content }, null);
+  writeStreamChunk(res, model, {}, 'stop');
+  res.end('data: [DONE]\n\n');
+}
+
 async function startUpstream() {
   const calls = [];
   const ackAttempts = new Map();
@@ -41,6 +58,32 @@ async function startUpstream() {
     const body: any = await readJson(req);
     calls.push(body);
     const messages = Array.isArray(body.messages) ? body.messages : [];
+    const messageText = messages.map((message) => String(message?.content || '')).join('\n');
+    const streamNativeToolDuplicate = messageText.includes('stream native tool duplicate');
+    if (streamNativeToolDuplicate && !messages.some((message) => message?.role === 'tool')) {
+      assert(body.stream === true, 'stream native tool duplicate should request stream=true');
+      assert(Array.isArray(body.tools), 'stream native tool duplicate should send native tools');
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      writeStreamChunk(res, body.model || 'smoke-model', { content: 'I will inspect AGENTS.md.' }, null);
+      writeStreamChunk(res, body.model || 'smoke-model', {
+        tool_calls: [{
+          index: 0,
+          id: 'call_runtime_read',
+          type: 'function',
+          function: {
+            name: 'read_file',
+            arguments: JSON.stringify({ path: 'AGENTS.md' })
+          }
+        }]
+      }, null);
+      writeStreamChunk(res, body.model || 'smoke-model', {}, 'tool_calls');
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    if (streamNativeToolDuplicate) {
+      writeStreamTextCompletion(res, body.model || 'smoke-model', 'private streamed native final');
+      return;
+    }
     const alwaysAck = messages.some((message) => String(message?.content || '').includes('always intermediate acknowledgement'));
     if (alwaysAck) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -328,6 +371,44 @@ async function main() {
       toolsets: ['conversation']
     });
     assert(recoveryRuntime.recoveryReasonCounts.size === 0, 'recovery counters should reset at the next long-lived turn');
+
+    const nativeStepEvents = [];
+    const nativeStreamRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'gpt-4o-mini'
+      },
+      sessionId: 'native-step-stream-session',
+      threadId: 'native-step-stream-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'stream native tool duplicate' }],
+      maxSteps: 3,
+      toolsets: ['file'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => nativeStepEvents.push(event)
+    });
+    const nativeStreamOut = await nativeStreamRuntime.runConversation();
+    const nativeLiveStepText = nativeStepEvents
+      .filter((event) => event.type === 'text_delta' && Number(event.step || 0) === 1)
+      .map((event) => String(event.text || ''))
+      .join('');
+    const nativeReplayedStepText = nativeStepEvents
+      .filter((event) => event.type === 'step_text_delta' && Number(event.step || 0) === 1)
+      .map((event) => String(event.text || ''))
+      .join('');
+    assert(nativeStreamOut.finalText === 'private streamed native final', 'native streamed tool final mismatch');
+    assert(nativeLiveStepText === 'I will inspect AGENTS.md.', `native streamed step text missing: ${JSON.stringify(nativeLiveStepText)}`);
+    assert(nativeReplayedStepText === '', `private runtime should not replay streamed step text: ${JSON.stringify(nativeReplayedStepText)}`);
 
     const abortController = new AbortController();
     const abortRuntime = new PrivateAgentRuntime({

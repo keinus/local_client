@@ -175,8 +175,8 @@ function emitTextDeltas(emit, step, text) {
 }
 
 function emitStepTextDeltas(emit, step, text) {
-  const value = String(text || '').trim();
-  if (!value) return;
+  const value = String(text || '');
+  if (!value.trim()) return;
   for (let index = 0; index < value.length; index += 500) {
     emit({
       type: 'step_text_delta',
@@ -226,6 +226,25 @@ function emitUnstreamedTextDeltas(emit, step, finalText, streamedText) {
   }
   if (full.startsWith(streamed)) {
     emitTextDeltas(emit, step, full.slice(streamed.length));
+  }
+}
+
+function emitUnstreamedStepTextDeltas(emit, step, text, streamedText) {
+  const full = String(text || '');
+  const streamed = String(streamedText || '');
+  if (!full.trim()) return;
+  if (!streamed) {
+    emitStepTextDeltas(emit, step, full);
+    return;
+  }
+  if (full.startsWith(streamed)) {
+    emitStepTextDeltas(emit, step, full.slice(streamed.length));
+    return;
+  }
+  const trimmedFull = full.trim();
+  const trimmedStreamed = streamed.trim();
+  if (trimmedStreamed && trimmedFull.startsWith(trimmedStreamed)) {
+    emitStepTextDeltas(emit, step, trimmedFull.slice(trimmedStreamed.length));
   }
 }
 
@@ -461,6 +480,12 @@ async function runAgenticLoop(options: any = {}) {
         output: {
           tool_call_strategy: out.strategy || '',
           replay_mode: out.replayMode || '',
+          finish_reason: finishReason || '',
+          tool_calls: Array.isArray(out.toolCalls) ? out.toolCalls.length : 0,
+          content_chars: String(out.content || '').length,
+          reasoning_chars: String(out.reasoning || '').length,
+          streamed_text_chars: String(streamed.text || '').length,
+          streamed_reasoning_chars: String(streamed.reasoning || '').length,
           profile: out.profile || null,
           warnings: out.requestBodyWarnings || []
         }
@@ -536,7 +561,7 @@ async function runAgenticLoop(options: any = {}) {
       });
     }
 
-    emitStepTextDeltas(emit, step, out.replayMode === 'json_fallback' ? '' : out.content);
+    emitUnstreamedStepTextDeltas(emit, step, out.replayMode === 'json_fallback' ? '' : out.content, streamed.text);
 
     for (const call of out.toolCalls) {
       assertNotAborted(signal);
@@ -552,13 +577,13 @@ async function runAgenticLoop(options: any = {}) {
             step: Number(event.step || step) || step
           })
         });
-        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, output: result });
+        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: result });
         messages.push(out.replayMode === 'json_fallback'
           ? normalizeFallbackToolMessages(call, { ok: true, result })
           : normalizeToolMessages(call, { ok: true, result }));
       } catch (err) {
         const message = err?.message || String(err || 'tool_failed');
-        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, output: { ok: false, error: message } });
+        emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: { ok: false, error: message } });
         messages.push(out.replayMode === 'json_fallback'
           ? normalizeFallbackToolMessages(call, { ok: false, error: message })
           : normalizeToolMessages(call, { ok: false, error: message }));
