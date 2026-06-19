@@ -199,6 +199,23 @@ function emitStreamingModelDelta(emit, step, streamed, delta) {
     streamed.reasoning += reasoning;
     emit({ type: 'reasoning_delta', step, reasoning });
   }
+  const toolCallDelta = delta?.toolCallDelta || delta?.tool_call_delta;
+  if (toolCallDelta && typeof toolCallDelta === 'object') {
+    const input: any = {
+      index: Number(toolCallDelta.index || 0) || 0
+    };
+    const argsDelta = String(toolCallDelta.argumentsDelta || toolCallDelta.arguments_delta || '');
+    const argsPreview = String(toolCallDelta.arguments || '').slice(-1200);
+    if (argsDelta) input.argumentsDelta = argsDelta.slice(-1200);
+    if (argsPreview) input.argumentsPreview = argsPreview;
+    emit({
+      type: 'tool_call_delta',
+      step,
+      tool: String(toolCallDelta.name || '').trim(),
+      callId: String(toolCallDelta.id || '').trim(),
+      input
+    });
+  }
 }
 
 function emitUnstreamedTextDeltas(emit, step, finalText, streamedText) {
@@ -394,6 +411,8 @@ class PrivateAgentRuntime {
       event?.type === 'text_delta' ||
       event?.type === 'step_text_delta' ||
       event?.type === 'reasoning_delta' ||
+      event?.type === 'tool_call_delta' ||
+      event?.type === 'tool_delta' ||
       event?.type === 'done'
     ) return;
     try {
@@ -877,7 +896,11 @@ class PrivateAgentRuntime {
       toolOutput: this.options.agenticConfig?.toolOutput || {},
       runId: this.options.runId || this.options.requestId || '',
       sessionId: this.sessionId,
-      workspaceId: this.options.workspaceContext?.workspaceId || this.options.workspaceContext?.workspace_id || ''
+      workspaceId: this.options.workspaceContext?.workspaceId || this.options.workspaceContext?.workspace_id || '',
+      onEvent: (event: any = {}) => this.emit({
+        ...event,
+        step: Number(event.step || step) || step
+      })
     });
     if (batch.parallel) {
       this.emit({

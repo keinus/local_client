@@ -64,6 +64,7 @@ const LAST_AGENTIC_THREAD_STORAGE_KEY = 'local-rag:last-agentic-thread-id';
 const BYTES_PER_MB = 1024 * 1024;
 const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
 const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
+const DEFAULT_WIKI_MAX_RAW_SOURCE_CHARS = 40000;
 const CHAT_IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const CHAT_TEXT_MIME_TYPES = new Set([
   'application/javascript',
@@ -470,6 +471,45 @@ function formatCharsCompact(value) {
     return `${scaled.toFixed(digits)}k chars`;
   }
   return `${formatNumber(num)} chars`;
+}
+
+function wikiRawSourceLimitChars() {
+  const candidates = [
+    state.configSnapshot?.applied?.wiki?.maxRawSourceChars,
+    state.configSnapshot?.saved?.wiki?.maxRawSourceChars,
+    state.configSnapshot?.defaults?.wiki?.maxRawSourceChars
+  ];
+  const configured = candidates
+    .map((value) => Number(value))
+    .find((value) => Number.isFinite(value) && value > 0);
+  return Math.floor(configured || DEFAULT_WIKI_MAX_RAW_SOURCE_CHARS);
+}
+
+function renderWikiRawBodySizeMeter(bodyMarkdown) {
+  const currentChars = String(bodyMarkdown || '').length;
+  const limitChars = wikiRawSourceLimitChars();
+  const overBy = Math.max(0, currentChars - limitChars);
+  const remaining = Math.max(0, limitChars - currentChars);
+  const statusClass = overBy > 0 ? 'danger' : 'good';
+  const statusText = overBy > 0
+    ? `초과 ${formatNumber(overBy)} chars`
+    : `남음 ${formatNumber(remaining)} chars`;
+  return `
+    <div class="wiki-body-size-meter ${statusClass}" data-wiki-raw-body-size-meter>
+      <span class="wiki-body-size-label">원본 본문 크기</span>
+      <strong>${esc(`${formatNumber(currentChars)} / ${formatNumber(limitChars)} chars`)}</strong>
+      <span class="pill ${statusClass}">${esc(statusText)}</span>
+      <span class="wiki-body-size-config">${esc('wiki.maxRawSourceChars')}</span>
+    </div>
+  `;
+}
+
+function updateWikiRawBodySizeMeter(textarea) {
+  if (!textarea) return;
+  const container = textarea.closest('.knowledge-body-field, .wiki-raw-editor-section');
+  const meter = container?.querySelector('[data-wiki-raw-body-size-meter]');
+  if (!meter) return;
+  meter.outerHTML = renderWikiRawBodySizeMeter(textarea.value || '');
 }
 
 function formatBytesCompact(value) {
@@ -2291,6 +2331,22 @@ function chatAttachmentMetadataList(attachments = []) {
     .filter((row) => row.id || row.path || row.thumbnailDataUrl || (row.kind === 'text' && row.name && (row.textLength || row.preview)));
 }
 
+function chatAttachmentDuplicateKey(attachment) {
+  const kind = String(attachment?.kind || '').trim().toLowerCase() === 'text' ? 'text' : 'image';
+  if (kind !== 'image') return '';
+  const id = String(attachment?.id || '').trim();
+  if (id) return `image:id:${id}`;
+  const attachmentPath = String(attachment?.path || '').trim();
+  return attachmentPath ? `image:path:${attachmentPath}` : '';
+}
+
+function hasDuplicateChatAttachment(attachment) {
+  const key = chatAttachmentDuplicateKey(attachment);
+  if (!key) return false;
+  return (Array.isArray(state.chatAttachments) ? state.chatAttachments : [])
+    .some((row) => chatAttachmentDuplicateKey(row) === key);
+}
+
 function buildUserMessageContent(text, attachments = []) {
   const rows = Array.isArray(attachments) ? attachments : [];
   if (!rows.length) return text;
@@ -2319,17 +2375,33 @@ function isChatTextFile(file, fallbackMime = '') {
   return Boolean(normalizeChatTextMime(file?.type || fallbackMime, file?.name));
 }
 
+function chatAttachmentFileDedupKey(file) {
+  const name = String(file?.name || '').trim().toLowerCase();
+  const mime = normalizeChatImageMime(file?.type) || normalizeChatTextMime(file?.type, file?.name) || String(file?.type || '').trim().toLowerCase();
+  const size = Number(file?.size || 0);
+  return [name, mime, Number.isFinite(size) ? size : 0].join(':');
+}
+
+function chatAttachmentFileDedupKeys(file) {
+  const keys = [chatAttachmentFileDedupKey(file)];
+  const mime = normalizeChatImageMime(file?.type);
+  const size = Number(file?.size || 0);
+  if (mime) {
+    keys.push(`image:${mime}:${Number.isFinite(size) ? size : 0}`);
+  }
+  return keys;
+}
+
 function uniqueChatClipboardFiles(files = []) {
   const seen = new Set();
+  const seenFiles = new WeakSet();
   return files.filter((file) => {
-    const key = [
-      String(file?.name || ''),
-      String(file?.type || ''),
-      String(file?.size || 0),
-      String(file?.lastModified || 0)
-    ].join(':');
-    if (seen.has(key)) return false;
-    seen.add(key);
+    if (!file || typeof file !== 'object') return false;
+    if (seenFiles.has(file)) return false;
+    seenFiles.add(file);
+    const keys = chatAttachmentFileDedupKeys(file);
+    if (keys.some((key) => seen.has(key))) return false;
+    keys.forEach((key) => seen.add(key));
     return true;
   });
 }
@@ -2399,13 +2471,15 @@ async function addChatAttachmentFiles(fileList) {
         }
         const prepared = await prepareChatImageAttachment(file);
         const saved = await window.appApi.saveChatAttachment(prepared);
-        state.chatAttachments.push({
+        const nextAttachment = {
           ...chatAttachmentMetadata(saved),
           kind: 'image',
           dataUrl: prepared.dataUrl,
           thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
           clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-        });
+        };
+        if (hasDuplicateChatAttachment(nextAttachment)) continue;
+        state.chatAttachments.push(nextAttachment);
       } else {
         const prepared = await prepareChatTextAttachment(file);
         state.chatAttachments.push({
@@ -4468,14 +4542,16 @@ function appendAgenticRunThinking(runId, text) {
 
 function agenticMergeableDeltaEvent(event) {
   const type = String(event?.type || event?.event || '').trim();
-  return ['reasoning_delta', 'text_delta', 'step_text_delta', 'section_delta'].includes(type);
+  return ['reasoning_delta', 'text_delta', 'step_text_delta', 'section_delta', 'tool_call_delta', 'tool_delta'].includes(type);
 }
 
 function agenticDeltaMergeKey(event) {
   const type = String(event?.type || event?.event || '').trim();
   const step = Number(event?.step || 0) || 0;
   const section = String(event?.section || event?.message || '').trim();
-  return `${type}:${step}:${section}`;
+  const callId = String(event?.callId || event?.call_id || '').trim();
+  const streamName = String(event?.output?.stream || '').trim();
+  return `${type}:${step}:${callId}:${streamName}:${section}`;
 }
 
 function mergeAgenticRunEventList(events, event) {
@@ -4490,6 +4566,28 @@ function mergeAgenticRunEventList(events, event) {
       merged.reasoning = appendAgenticReasoningChunk(String(row.reasoning || row.reasoning_content || row.text || row.delta || ''), String(event.reasoning || event.reasoning_content || event.text || event.delta || ''));
       delete merged.text;
       delete merged.delta;
+    } else if (String(event.type || '') === 'tool_call_delta') {
+      const previousInput = row.input && typeof row.input === 'object' ? row.input : {};
+      const nextInput = event.input && typeof event.input === 'object' ? event.input : {};
+      const previousPreview = String(previousInput.argumentsPreview || '');
+      const nextDelta = String(nextInput.argumentsDelta || nextInput.argumentsPreview || '');
+      merged.tool = String(event.tool || row.tool || '');
+      merged.callId = String(event.callId || row.callId || '');
+      merged.input = {
+        ...previousInput,
+        ...nextInput,
+        argumentsPreview: `${previousPreview}${nextDelta}`.slice(-1200)
+      };
+    } else if (String(event.type || '') === 'tool_delta') {
+      const previousOutput = row.output && typeof row.output === 'object' ? row.output : {};
+      const nextOutput = event.output && typeof event.output === 'object' ? event.output : {};
+      merged.tool = String(event.tool || row.tool || '');
+      merged.callId = String(event.callId || row.callId || '');
+      merged.output = {
+        ...previousOutput,
+        ...nextOutput,
+        text: `${String(previousOutput.text || '')}${String(nextOutput.text || event.text || '')}`.slice(-20000)
+      };
     } else {
       merged.text = `${String(row.text || row.delta || '')}${String(event.text || event.delta || '')}`;
       delete merged.delta;
@@ -4657,6 +4755,33 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
         input: event.input,
         status: 'running',
         text: tool || 'tool'
+      });
+      continue;
+    }
+    if (type === 'tool_call_delta') {
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'command', callId || `prepare-${index}`),
+        kind: 'command',
+        step,
+        callId,
+        tool,
+        input: event.input,
+        status: 'running',
+        text: tool || 'tool'
+      });
+      continue;
+    }
+    if (type === 'tool_delta') {
+      const output = event.output && typeof event.output === 'object' ? event.output : {};
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'tool_stream', `${callId || index}:${output.stream || ''}`),
+        kind: 'tool_stream',
+        step,
+        callId,
+        tool,
+        output,
+        status: 'streaming',
+        text: String(output.text || event.text || '')
       });
       continue;
     }
@@ -5123,6 +5248,13 @@ function agenticEventOutputText(event) {
   if (error) return `\n\n[Agentic 오류] ${error}\n\n`;
   const type = String(event.type || '').trim();
   const tool = String(event.tool || '').trim();
+  if (type === 'tool_call_delta') return '';
+  if (type === 'tool_delta') {
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    const streamName = String(output.stream || '').trim();
+    const text = String(output.text || event.text || '').trim();
+    return text ? `[${tool || 'tool'}${streamName ? ` ${streamName}` : ''}] ${text}` : '';
+  }
   if (type === 'tool_start') return `[${tool || 'tool'}] 실행 중`;
   if (type === 'tool_batch_start') {
     const count = Number(event.output?.count || 0);
@@ -5151,6 +5283,13 @@ function agenticEventOutputText(event) {
   if (type === 'plan_start') return '[계획] 작성 중';
   if (type === 'plan_ready') return '[계획] 준비 완료';
   if (type === 'private_runtime_done') return '[agent] 실행 완료';
+  if (type === 'tool_call_delta') return '';
+  if (type === 'tool_delta') {
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    const streamName = String(output.stream || '').trim();
+    const text = String(output.text || event.text || '');
+    return text ? `\n\n[${tool || 'tool'}${streamName ? ` ${streamName}` : ''}]\n${text}\n\n` : '';
+  }
   if (type === 'tool_start') return `\n\n[${tool || 'tool'}] 실행 중...\n\n`;
   if (type === 'tool_batch_start') {
     const count = Number(event.output?.count || 0);
@@ -5264,13 +5403,15 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
         ? `Command${step ? ` - step ${step}` : ''}`
         : kind === 'tool_result'
           ? `Result${step ? ` - step ${step}` : ''}`
-          : kind === 'approval'
-            ? 'Approval required'
-            : kind === 'error'
-              ? 'Error'
-              : kind === 'recovery'
-                ? 'Recovery'
-                : `Output${step ? ` - step ${step}` : ''}`;
+          : kind === 'tool_stream'
+            ? `Stream${step ? ` - step ${step}` : ''}`
+            : kind === 'approval'
+              ? 'Approval required'
+              : kind === 'error'
+                ? 'Error'
+                : kind === 'recovery'
+                  ? 'Recovery'
+                  : `Output${step ? ` - step ${step}` : ''}`;
   const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"`;
   if (kind === 'step_header') {
     return `
@@ -5336,6 +5477,27 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
             </span>
           </summary>
           ${todoRows}
+          ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+        </details>
+      </article>
+    `;
+  }
+  if (kind === 'tool_stream') {
+    const output = segment.output && typeof segment.output === 'object' ? segment.output : {};
+    const streamName = String(output.stream || '').trim();
+    const outputText = String(output.text || segment.text || '');
+    return `
+      <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
+        <details class="agentic-segment-details" open>
+          <summary class="agentic-segment-summary">
+            <span class="agentic-segment-summary-row">
+              <span class="agentic-segment-summary-copy">
+                <span class="agentic-segment-title">${esc(title)}</span>
+                ${streamName ? `<span class="agentic-segment-subtitle">${esc(streamName)}</span>` : ''}
+              </span>
+              <span class="pill">streaming</span>
+            </span>
+          </summary>
           ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
         </details>
       </article>
@@ -6623,6 +6785,66 @@ function mergeWikiRowsByPath(previousRows, nextRows) {
   return [...byPath.values()];
 }
 
+function wikiPathLayer(pathValue, fallbackLayer = 'wiki') {
+  const first = String(pathValue || '').replace(/\\/g, '/').split('/').filter(Boolean)[0] || '';
+  if (first === 'raw') return 'raw';
+  if (first === 'wiki') return 'wiki';
+  return wikiTreeLayer(fallbackLayer);
+}
+
+function wikiParentFolderPathForDoc(docPath, fallbackLayer = 'wiki') {
+  const layerValue = wikiPathLayer(docPath, fallbackLayer);
+  const parts = String(docPath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (!parts.length) return layerValue;
+  if (parts[0] !== layerValue) parts.unshift(layerValue);
+  parts.pop();
+  return normalizeWikiTreeParentPath(layerValue, parts.join('/') || layerValue);
+}
+
+function wikiTreeAncestorPaths(folderPath, layer = 'wiki') {
+  const layerValue = wikiTreeLayer(layer);
+  const parts = normalizeWikiTreeParentPath(layerValue, folderPath).split('/').filter(Boolean);
+  const paths = [];
+  while (parts.length) {
+    paths.push(normalizeWikiTreeParentPath(layerValue, parts.join('/')));
+    if (parts.length === 1) break;
+    parts.pop();
+  }
+  if (!paths.includes(layerValue)) paths.push(layerValue);
+  return [...new Set(paths)];
+}
+
+function wikiTreeRefreshPathsForDocMove(oldPath, newPath, layer = 'wiki') {
+  const layerValue = wikiPathLayer(newPath || oldPath, layer);
+  const paths = new Set();
+  [oldPath, newPath].forEach((pathValue) => {
+    const clean = String(pathValue || '').trim();
+    if (!clean) return;
+    wikiTreeAncestorPaths(wikiParentFolderPathForDoc(clean, layerValue), layerValue)
+      .forEach((parentPath) => paths.add(parentPath));
+  });
+  return [...paths];
+}
+
+function removeWikiDocPathFromState(docPath) {
+  const pathValue = String(docPath || '').trim();
+  if (!pathValue) return;
+  state.wikiDocs = wikiDocs().filter((row) => String(row.path || '') !== pathValue);
+  delete wikiDocDetailCache()[pathValue];
+  const stripPayloadDocs = (payload) => {
+    if (!payload || !Array.isArray(payload.docs)) return payload;
+    const docs = payload.docs.filter((row) => String(row.path || '') !== pathValue);
+    return docs.length === payload.docs.length ? payload : { ...payload, docs };
+  };
+  state.wikiTreeChildrenByPath = Object.fromEntries(
+    Object.entries(state.wikiTreeChildrenByPath || {})
+      .map(([key, payload]) => [key, stripPayloadDocs(payload)])
+  );
+  state.wikiFilterDocsByKey = {};
+  state.wikiFilterLoadingByKey = {};
+  state.wikiFilterErrorByKey = {};
+}
+
 function wikiTreeLoadedDocCount(payload) {
   return Array.isArray(payload?.docs) ? payload.docs.length : 0;
 }
@@ -6711,6 +6933,47 @@ async function loadWikiTreeChildren(layer, parentPath, options = {}) {
   } finally {
     if (!options.skipRender) renderKnowledgeWorkbench();
   }
+}
+
+async function reloadWikiTreePaths(layer, parentPaths = []) {
+  const layerValue = wikiTreeLayer(layer);
+  const paths = [...new Set((Array.isArray(parentPaths) ? parentPaths : [])
+    .map((pathValue) => normalizeWikiTreeParentPath(layerValue, pathValue))
+    .filter(Boolean))];
+  await Promise.all(paths.map((pathValue) => {
+    const cached = wikiTreeChildrenForPath(layerValue, pathValue);
+    const pageLimit = Math.max(WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT, wikiTreeLoadedDocCount(cached));
+    return loadWikiTreeChildren(layerValue, pathValue, {
+      force: true,
+      skipRender: true,
+      pageLimit
+    });
+  }));
+}
+
+async function refreshWikiStateAfterDocMove(oldPath, newPath, movedDoc = null, options = {}) {
+  const targetPath = String(movedDoc?.path || newPath || '').trim();
+  const layerValue = wikiPathLayer(targetPath || oldPath, options.layer || movedDoc?.layer || 'wiki');
+  if (String(oldPath || '').trim() && String(oldPath || '').trim() !== targetPath) {
+    removeWikiDocPathFromState(oldPath);
+  }
+  if (movedDoc?.path) {
+    mergeWikiDocs([{ ...movedDoc, layer: movedDoc.layer || layerValue }]);
+    cacheWikiDocDetail({ ...movedDoc, layer: movedDoc.layer || layerValue });
+  }
+  const refreshPaths = wikiTreeRefreshPathsForDocMove(oldPath, targetPath || newPath, layerValue);
+  await reloadWikiTreePaths(layerValue, refreshPaths.length ? refreshPaths : [wikiTreeRootPath(layerValue)]);
+  if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
+    state.wikiCategoryFilter = 'all';
+  }
+  if (targetPath && (!state.wikiSelectedPath || String(state.wikiSelectedPath || '') === String(oldPath || ''))) {
+    state.wikiSelectedPath = targetPath;
+  }
+  if (!wikiDocByPath(state.wikiSelectedPath)) {
+    state.wikiSelectedPath = targetPath || state.wikiDocs[0]?.path || '';
+  }
+  await refreshSelectedWikiDocDetail();
+  renderAdminVectorStatus();
 }
 
 async function loadMoreWikiTreeDocs(layer, parentPath) {
@@ -7887,11 +8150,13 @@ function renderWikiDocBody(doc, options = {}) {
   const editable = Boolean(options.editable);
   const raw = doc?.layer === 'raw';
   const label = raw ? '원본 본문' : 'Markdown 본문';
+  const rawBodySizeMeter = raw ? renderWikiRawBodySizeMeter(doc?.body_markdown || '') : '';
   if (editable) {
     return `
       <label class="field knowledge-body-field knowledge-flex-field">
         <span>${esc(label)}</span>
         <textarea id="wikiDetailBody">${esc(doc?.body_markdown || '')}</textarea>
+        ${rawBodySizeMeter}
       </label>
     `;
   }
@@ -7903,6 +8168,7 @@ function renderWikiDocBody(doc, options = {}) {
           <span class="pill subtle">Markdown</span>
         </div>
         <textarea data-wiki-source-body="${escAttr(doc?.path || '')}" spellcheck="false">${esc(doc?.body_markdown || '')}</textarea>
+        ${rawBodySizeMeter}
       </section>
     `;
   }
@@ -10533,7 +10799,7 @@ async function cancelAgenticRun() {
   }
 }
 
-async function runWikiAction(fn, successMessage = 'LLM Wiki 작업이 완료되었습니다.') {
+async function runWikiAction(fn, successMessage = 'LLM Wiki 작업이 완료되었습니다.', options = {}) {
   return withUiBusy(async () => {
     try {
       const out = await fn();
@@ -10542,7 +10808,11 @@ async function runWikiAction(fn, successMessage = 'LLM Wiki 작업이 완료되�
       if (message) {
         showIngestNotice(message, 'good');
       }
-      await refreshWikiState();
+      if (typeof options.refresh === 'function') {
+        await options.refresh(out);
+      } else {
+        await refreshWikiState();
+      }
       renderKnowledgeSummary();
       renderKnowledgeWorkbench();
       renderWorkspaceSidebar();
@@ -10977,6 +11247,9 @@ function bindEvents() {
       if (target) target.value = wikiFolderDraftTargetPath(state.wikiFolderDraft);
       return;
     }
+    if (event.target.matches?.('[data-wiki-source-body], #wikiDetailBody, #wikiRawBody')) {
+      updateWikiRawBodySizeMeter(event.target);
+    }
     const wikiFieldMap = {
       wikiRawSearch: 'wikiRawSearch',
       wikiDocSearch: 'wikiDocSearch',
@@ -11065,7 +11338,9 @@ function bindEvents() {
       });
       if (out?.path) state.wikiSelectedPath = out.path;
       return out;
-    }, '폴더로 이동했습니다.');
+    }, '폴더로 이동했습니다.', {
+      refresh: (out) => refreshWikiStateAfterDocMove(doc.path, out?.path || nextPath, out, { layer: doc.layer || 'wiki' })
+    });
   });
 
   knowledgeView.addEventListener('keydown', (event) => {

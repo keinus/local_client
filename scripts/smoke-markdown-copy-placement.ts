@@ -38,8 +38,16 @@ function main() {
   assert(!codeToolbar.includes('<CopyButton'), 'code block toolbar should not contain the copy button');
   assert(/<pre className="markdown-pre">\{children\}<\/pre>\s*<div className="markdown-code-footer">[\s\S]*<CopyButton text=\{codeText\} \/>/s.test(preBlock), 'code block copy button should render below the code content');
 
+  const messageBlock = functionBody(viewer, 'MessageCard');
+  assert(
+    /<div className="message-body markdown-viewer">[\s\S]*<\/div>\s*<div className="message-footer">\s*<CopyButton text=\{copyContent\} label="Copy body" className="message-action message-copy-footer" \/>/s.test(messageBlock),
+    'message body copy button should render below the message body'
+  );
+
   assert(styles.includes('.markdown-code-footer'), 'styles should define the code footer');
   assert(/\.markdown-code-footer\s*\{[\s\S]*justify-content:\s*flex-end/.test(styles), 'code footer should align copy button to the bottom right');
+  assert(styles.includes('.message-footer'), 'styles should define the message footer');
+  assert(/\.message-footer\s*\{[\s\S]*justify-content:\s*flex-end/.test(styles), 'message footer should align body copy button to the bottom right');
 
   console.log(JSON.stringify({ ok: true }));
 }

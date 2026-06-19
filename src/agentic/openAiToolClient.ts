@@ -302,7 +302,7 @@ function buildToolRequest(options: any = {}) {
     : (Array.isArray(options.messages) ? options.messages : []);
   const body: any = {
     model: String(options.model || runtime.model || ''),
-    stream: Boolean(options.stream === true && !hasNativeTools),
+    stream: Boolean(options.stream === true),
     messages: fallbackMode
       ? prependFallbackInstruction(messages, options.tools, options.toolChoice)
       : messages
@@ -359,6 +359,7 @@ async function requestToolChatOnce(options: any = {}) {
   let content = '';
   let finishReason = '';
   let reasoningContent = '';
+  let streamedToolCalls = [];
   if (built.body.stream) {
     const streamed = await completionStreamText(resp, {
       onDelta: built.strategy === 'json_fallback'
@@ -369,6 +370,7 @@ async function requestToolChatOnce(options: any = {}) {
     content = String(streamed.content || '').trim();
     finishReason = streamed.finishReason;
     reasoningContent = String(streamed.reasoningContent || '').trim();
+    streamedToolCalls = Array.isArray(streamed.toolCalls) ? streamed.toolCalls : [];
   } else {
     const text = await resp.text();
     payload = parseJsonSafe(text);
@@ -403,8 +405,11 @@ async function requestToolChatOnce(options: any = {}) {
   }
 
   const message = payload?.choices?.[0]?.message || {};
-  const nativeCalls = !built.body.stream && Array.isArray(message.tool_calls)
-    ? message.tool_calls.map(normalizeToolCall).filter(Boolean)
+  const nativeRawCalls = streamedToolCalls.length
+    ? streamedToolCalls
+    : !built.body.stream && Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  const nativeCalls = Array.isArray(nativeRawCalls)
+    ? nativeRawCalls.map(normalizeToolCall).filter(Boolean)
     : [];
   const fallbackCalls = fallbackToolCallFromContent(content);
   const rawToolCalls = nativeCalls.length ? nativeCalls : fallbackCalls;

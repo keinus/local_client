@@ -32,7 +32,15 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
         workspaceId: options.workspaceId || options.workspace_id || '',
         toolCallId: call.id,
         toolName: call.name,
-        toolArguments: call.arguments || {}
+        toolArguments: call.arguments || {},
+        onEvent: (event: any = {}) => {
+          options.onEvent?.({
+            type: event.type || 'tool_delta',
+            ...event,
+            tool: event.tool || call.name,
+            callId: event.callId || call.id
+          });
+        }
       }),
       timeout
     ]);

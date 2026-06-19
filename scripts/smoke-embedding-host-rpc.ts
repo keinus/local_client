@@ -40,6 +40,18 @@ function localEmbeddingConfig() {
   };
 }
 
+function makeLongMarkdown() {
+  const sections = [];
+  for (let index = 0; index < 60; index += 1) {
+    sections.push([
+      `## Long embedding RPC section ${index + 1}`,
+      'This section forces the wiki vector indexer to split one document into many embedding chunks.',
+      'The worker must request those chunks from the parent embedding host in bounded sub-batches.'
+    ].join('\n\n'));
+  }
+  return `# Long Embedding Host RPC\n\n${sections.join('\n\n')}`;
+}
+
 function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
   const workerFile = path.join(__dirname, '..', 'src', 'workers', 'wikiVectorSyncWorker.js');
   return new Promise((resolve, reject) => {
@@ -128,8 +140,43 @@ async function main() {
     assert(!synced.vector_hash, 'worker should leave vector hash empty');
     assert(Number(synced.vector_indexed_revision || 0) === Number(synced.revision || 0), 'worker should persist indexed revision');
 
+    const longDataRoot = tempDataRoot('local-rag-embedding-host-rpc-long');
+    initWiki(longDataRoot, config);
+    createWikiDoc(longDataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/embedding-host-rpc-long.md',
+      title: 'Long Embedding Host RPC',
+      bodyMarkdown: makeLongMarkdown()
+    }, config);
+
+    const { result: longResult, embeddingRequests: longEmbeddingRequests } = await runVectorWorkerWithEmbeddingRpc({
+      mode: 'retry',
+      dataRoot: longDataRoot,
+      wikiConfig,
+      limit: 1,
+      batchSize: 1,
+      progressTotal: 1,
+      progressIntervalMs: 1
+    });
+    const requestSizes = longEmbeddingRequests.map((message) => Array.isArray(message.texts) ? message.texts.length : 0);
+    const totalChunkRequests = requestSizes.reduce((sum, count) => sum + count, 0);
+    assert(longResult?.ok, `long vector worker retry should succeed: ${JSON.stringify(longResult?.errors || [])}`);
+    assert(totalChunkRequests > 8, `long doc should produce more than one local embedding batch, got ${totalChunkRequests} chunks`);
+    assert(longEmbeddingRequests.length > 1, `long doc embeddings should be split across requests, got ${longEmbeddingRequests.length}`);
+    assert(
+      requestSizes.every((count) => count > 0 && count <= 8),
+      `local embedding requests should stay capped at 8 chunks, got ${JSON.stringify(requestSizes)}`
+    );
+
     await new Promise<void>((resolve) => {
-      process.stdout.write(`${JSON.stringify({ ok: true, embeddingRequests: embeddingRequests.length, runtime: result.support?.embeddingRuntimeDevice || '' })}\n`, () => resolve());
+      process.stdout.write(`${JSON.stringify({
+        ok: true,
+        embeddingRequests: embeddingRequests.length,
+        longEmbeddingRequests: longEmbeddingRequests.length,
+        longChunkRequests: totalChunkRequests,
+        runtime: result.support?.embeddingRuntimeDevice || ''
+      })}\n`, () => resolve());
     });
   } finally {
     if (previousModelPath == null) {

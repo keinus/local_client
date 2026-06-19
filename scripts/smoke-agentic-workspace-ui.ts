@@ -20,6 +20,9 @@ function main() {
   const css = read('renderer/styles.css');
   const agenticLoop = read('src/agentic/agenticLoop.ts');
   const privateRuntime = read('src/agentic/runtime/privateAgentRuntime.ts');
+  const llmClient = read('src/llmClient.ts');
+  const openAiToolClient = read('src/agentic/openAiToolClient.ts');
+  const toolExecutor = read('src/agentic/runtime/toolExecutor.ts');
   const providerServer = read('src/providerServer.ts');
   const answerViewerStart = app.indexOf('function renderAgenticAnswerViewer');
   const answerViewerEnd = app.indexOf('function renderAgenticView', answerViewerStart);
@@ -172,6 +175,13 @@ function main() {
   assert(/event\?\.type\s*===\s*'step_text_delta'/.test(privateRuntime), 'private Agentic runtime should not persist streaming step text fragments as durable tool events');
   assert(/function\s+emitStreamingModelDelta/.test(agenticLoop), 'legacy Agentic loop should emit live model stream deltas');
   assert(/function\s+emitStreamingModelDelta/.test(privateRuntime), 'private Agentic runtime should emit live model stream deltas');
+  assert(/toolCallDelta/.test(llmClient), 'LLM stream parser should surface native tool call deltas');
+  assert(/stream:\s*Boolean\(options\.stream\s*===\s*true\)/.test(openAiToolClient), 'native tool calls should no longer force upstream non-streaming');
+  assert(/tool_call_delta/.test(agenticLoop), 'legacy Agentic loop should stream native tool-call assembly events');
+  assert(/tool_call_delta/.test(privateRuntime), 'private Agentic runtime should stream native tool-call assembly events');
+  assert(/tool_delta/.test(toolExecutor), 'private tool executor should forward tool progress events');
+  assert(/tool_call_delta/.test(app) && /tool_delta/.test(app), 'Agentic renderer should recognize streamed tool-use events');
+  assert(/kind:\s*'tool_stream'/.test(app), 'Agentic transcript should create stream segments from tool_delta');
   assert(/event\?\.type\s*===\s*'reasoning_delta'/.test(privateRuntime), 'private Agentic runtime should not persist streaming reasoning fragments as durable tool events');
   assert(/onDelta:\s*\(delta\)\s*=>\s*emitStreamingModelDelta\(emit,\s*step,\s*streamed,\s*delta\)/.test(agenticLoop), 'legacy Agentic loop should wire model stream deltas into Agentic events');
   assert(/onDelta:\s*\(delta\)\s*=>\s*emitStreamingModelDelta\(\(event\)\s*=>\s*this\.emit\(event\),\s*step,\s*streamed,\s*delta\)/.test(privateRuntime), 'private Agentic runtime should wire model stream deltas into Agentic events');

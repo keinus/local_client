@@ -2022,6 +2022,12 @@ select:focus {
   line-height: 1.7;
 }
 
+.message-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
 .message-action {
   min-height: 28px;
   padding: 0 11px;
@@ -2045,6 +2051,10 @@ select:focus {
 
 .message.user .message-action:hover {
   background: rgba(255, 255, 255, 0.12);
+}
+
+.message-copy-footer {
+  flex: 0 0 auto;
 }
 
 .message-attachments {
@@ -4901,9 +4911,57 @@ select:focus {
 
 .wiki-raw-body-panel {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
   gap: 8px;
   padding: 0;
+}
+
+.wiki-body-size-meter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fbfbfc;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.wiki-body-size-meter.good {
+  border-color: #c9ede1;
+  background: #f1fbf7;
+}
+
+.wiki-body-size-meter.danger {
+  border-color: #f1cfcf;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.wiki-body-size-meter strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.wiki-body-size-meter .pill {
+  min-height: 24px;
+  padding: 0 8px;
+}
+
+.wiki-body-size-label {
+  font-weight: 700;
+  color: var(--text);
+}
+
+.wiki-body-size-config {
+  margin-left: auto;
+  color: var(--text-faint);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
+  word-break: break-word;
 }
 
 .wiki-raw-editor-section textarea {

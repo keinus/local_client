@@ -516,7 +516,8 @@ function createAgenticToolRegistry(options: any = {}) {
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
     policy: workspaceContext.policy || {},
     sessionId: options.sessionId || threadId,
-    agenticConfig
+    agenticConfig,
+    onEvent: options.onEvent
   }));
   Object.assign(tools, createDelegateTools({
     dataRoot,
@@ -547,7 +548,8 @@ function createAgenticToolRegistry(options: any = {}) {
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
     policy: workspaceContext.policy || {},
     sessionId: options.sessionId || threadId,
-    agenticConfig
+    agenticConfig,
+    onEvent: options.onEvent
   }));
   Object.assign(tools, createExtensionStubTools());
   Object.assign(tools, createCronjobTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));

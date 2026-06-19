@@ -54,6 +54,20 @@ function redactSecrets(value) {
     .replace(/(api[_-]?key|token|secret|password)\s*[:=]\s*([^\s"'`]+)/gi, '$1=***');
 }
 
+function emitExecutionDelta(options: any = {}, stream, text) {
+  const chunk = limitText(redactSecrets(text), { maxBytes: 4000, maxLines: 120, maxLineLength: 1000 });
+  if (!chunk || typeof options.onEvent !== 'function') return;
+  options.onEvent({
+    type: 'tool_delta',
+    tool: options.toolName || 'execute_code',
+    callId: options.toolCallId || '',
+    output: {
+      stream,
+      text: chunk
+    }
+  });
+}
+
 function generatePrivateToolsModule(allowedTools) {
   const stubs = {
     read_file: 'def read_file(path, offset=1, limit=500):\n    return _call("read_file", {"path": path, "offset": offset, "limit": limit})\n',
@@ -167,6 +181,10 @@ function buildHandlers(options, allowedTools) {
       background: false,
       notify_on_complete: false,
       watch_patterns: []
+    }, {
+      onEvent: options.onEvent,
+      toolName: options.toolName || 'execute_code',
+      toolCallId: options.toolCallId || ''
     });
   }
   return handlers;
@@ -233,10 +251,14 @@ function executePython(code, options: any = {}, config: any = {}) {
       });
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk || '');
+      const text = String(chunk || '');
+      stdout += text;
+      emitExecutionDelta(options, 'stdout', text);
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk || '');
+      const text = String(chunk || '');
+      stderr += text;
+      emitExecutionDelta(options, 'stderr', text);
     });
     child.on('error', (err) => {
       if (settled) return;
@@ -306,11 +328,16 @@ function createCodeExecutionTools(options: any = {}) {
         required: ['code'],
         additionalProperties: false
       }),
-      async execute(input: any = {}) {
+      async execute(input: any = {}, ctx: any = {}) {
         if (!workspaceRoot) throw new Error('workspace_required');
         const code = String(input.code || '');
         if (!code.trim()) throw new Error('execute_code_required');
-        return await executePython(code, options, config);
+        return await executePython(code, {
+          ...options,
+          onEvent: ctx.onEvent || options.onEvent,
+          toolCallId: ctx.toolCallId || '',
+          toolName: ctx.toolName || 'execute_code'
+        }, config);
       }
     }
   };

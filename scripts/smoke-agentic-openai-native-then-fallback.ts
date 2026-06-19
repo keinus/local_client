@@ -75,6 +75,49 @@ function nativeInvalidToolCompletion() {
   };
 }
 
+function writeSse(res, payload) {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function streamNativeInvalidToolCompletion(res) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  writeSse(res, {
+    choices: [
+      {
+        index: 0,
+        delta: {
+          role: 'assistant',
+          tool_calls: [
+            {
+              index: 0,
+              id: 'bad_native_1',
+              type: 'function',
+              function: { name: 'wiki_search', arguments: '' }
+            }
+          ]
+        }
+      }
+    ]
+  });
+  writeSse(res, {
+    choices: [
+      {
+        index: 0,
+        delta: {
+          tool_calls: [
+            {
+              index: 0,
+              function: { arguments: '{}' }
+            }
+          ]
+        },
+        finish_reason: 'tool_calls'
+      }
+    ]
+  });
+  res.end('data: [DONE]\n\n');
+}
+
 function hasToolResultReplay(text) {
   return /tool result JSON/i.test(String(text || ''));
 }
@@ -86,16 +129,15 @@ async function startNativeThenFallbackUpstream() {
     calls.push(body);
     const callNumber = calls.length;
     const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-
     if (callNumber === 1) {
       assert(Array.isArray(body.tools) && body.tools.length > 0, 'first request should use native tools');
-      assert(body.stream === false, 'native tool-call request should use non-streaming');
+      assert(body.stream === true, 'native tool-call request should use streaming');
       assert(!messageText.includes('native tool calling이 안정적이지 않은'), 'native request should not include fallback instruction');
-      res.end(JSON.stringify(nativeInvalidToolCompletion()));
+      streamNativeInvalidToolCompletion(res);
       return;
     }
 
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     assert(!Array.isArray(body.tools), `fallback request ${callNumber} must not send native tools`);
     assert(body.stream === true, `fallback request ${callNumber} should use streaming`);
     assert(messageText.includes('native tool calling이 안정적이지 않은'), `fallback instruction missing on call ${callNumber}`);

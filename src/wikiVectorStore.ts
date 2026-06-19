@@ -22,6 +22,9 @@ const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
 const E5_MAX_TOKENS = 512;
 const E5_BODY_TARGET_TOKENS = 384;
 const E5_BODY_OVERLAP_TOKENS = 64;
+const OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX = 128;
+const LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX = 4;
+const LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX = 8;
 const SUPPORTED_EMBEDDING_PROVIDERS = new Set(['disabled', 'openai_compatible', 'local_transformers']);
 const SUPPORTED_LOCAL_EMBEDDING_DEVICES = new Set(['auto', 'cpu', 'webgpu']);
 const SUPPORTED_LOCAL_EMBEDDING_DTYPES = new Set(['fp32', 'q8', 'q4']);
@@ -1202,6 +1205,34 @@ async function embedTexts(texts, config: any = {}, options: any = {}) {
   return embedTextsDirect(texts, cfg, options);
 }
 
+function embeddingTextBatchSizeFor(config: any = {}) {
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  if (cfg.provider === 'local_transformers') {
+    return cfg.device === 'cpu'
+      ? LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX
+      : LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX;
+  }
+  if (cfg.provider === 'openai_compatible') return OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX;
+  return OPENAI_COMPATIBLE_EMBEDDING_TEXT_BATCH_MAX;
+}
+
+async function embedDocumentTextsBatched(texts, config: any = {}) {
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  const cleanTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => String(text || ''));
+  if (!cleanTexts.length) return [];
+  const batchSize = Math.max(1, embeddingTextBatchSizeFor(cfg));
+  const vectors = [];
+  for (let offset = 0; offset < cleanTexts.length; offset += batchSize) {
+    const batchTexts = cleanTexts.slice(offset, offset + batchSize);
+    const batchVectors = await embedTexts(batchTexts, cfg, { inputType: 'document' });
+    if (!Array.isArray(batchVectors) || batchVectors.length !== batchTexts.length) {
+      throw new Error(`embedding_count_mismatch:${batchTexts.length}:${Array.isArray(batchVectors) ? batchVectors.length : 0}`);
+    }
+    vectors.push(...batchVectors);
+  }
+  return vectors;
+}
+
 async function closeLocalEmbeddingRuntimes() {
   const errors = [];
   const runtimes = [];
@@ -1241,7 +1272,7 @@ async function rowsForDocs(docs, config: any = {}) {
   }
   if (!chunkItems.length) return [];
   const texts = chunkItems.map((item) => item.chunk.text);
-  const vectors = await embedTexts(texts, cfg, { inputType: 'document' });
+  const vectors = await embedDocumentTextsBatched(texts, cfg);
   return chunkItems.map(({ doc, chunk }, index) => ({
     chunk_id: String(chunk.chunk_id || ''),
     doc_id: String(doc.id || ''),

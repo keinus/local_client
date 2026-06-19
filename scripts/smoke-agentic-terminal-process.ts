@@ -15,6 +15,10 @@ function assert(condition, message) {
   }
 }
 
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function expectReject(promise, code) {
   try {
     await promise;
@@ -63,6 +67,7 @@ async function main() {
     workdir: '..'
   }), 'workspace_path_escape');
 
+  const streamEvents = [];
   const allowRegistry = createAgenticToolRegistry({
     dataRoot,
     wikiConfig: {},
@@ -71,7 +76,8 @@ async function main() {
       ...baseContext,
       policy: { ...workspace.policy, executeMode: 'allow' }
     },
-    toolsets: ['terminal']
+    toolsets: ['terminal'],
+    onEvent: (event) => streamEvents.push(event)
   });
   const out = await allowRegistry.execute('terminal', {
     command: process.execPath,
@@ -79,13 +85,21 @@ async function main() {
     timeoutMs: 5000
   });
   assert(out.ok === true && out.stdout.includes(workspace.root), 'foreground command should run in workspace cwd');
+  assert(
+    streamEvents.some((event) => event.type === 'tool_delta' && event.output?.stream === 'stdout' && String(event.output?.text || '').includes(workspace.root)),
+    'foreground command stdout should stream as tool_delta'
+  );
 
   const bg = await allowRegistry.execute('terminal', {
-    command: process.execPath,
-    args: ['-e', 'setTimeout(() => {}, 30000)'],
+    command: process.platform === 'win32' ? 'ping 127.0.0.1 -n 30' : 'printf bg-stream; sleep 30',
     background: true
   });
   assert(bg.ok === true && bg.processId, 'background command should return process id');
+  await delay(1000);
+  assert(
+    streamEvents.some((event) => event.type === 'tool_delta' && event.output?.background === true && event.output?.stream === 'stdout'),
+    'background command stdout should stream as tool_delta'
+  );
   const listed = await allowRegistry.execute('process', { operation: 'list' });
   assert(listed.processes.some((row) => row.id === bg.processId), 'background process should be listed');
   const killed = await allowRegistry.execute('process', { operation: 'kill', processId: bg.processId });

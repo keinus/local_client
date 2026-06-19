@@ -125,7 +125,7 @@ function normalizeFallbackToolMessages(toolCall, result) {
   };
 }
 
-async function executeToolWithTimeout(registry, call, signal, timeoutMs) {
+async function executeToolWithTimeout(registry, call, signal, timeoutMs, options: any = {}) {
   const timeout = clampInt(timeoutMs, 15000, 1000, 120000);
   const controller = new AbortController();
   let timer: any = null;
@@ -140,7 +140,21 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs) {
   try {
     return await Promise.race([
       registry.execute(call.name, call.arguments, {
-        signal: anySignal([signal, controller.signal])
+        signal: anySignal([signal, controller.signal]),
+        runId: options.runId || '',
+        sessionId: options.sessionId || '',
+        workspaceId: options.workspaceId || '',
+        toolCallId: call.id,
+        toolName: call.name,
+        toolArguments: call.arguments || {},
+        onEvent: (event: any = {}) => {
+          options.onEvent?.({
+            type: event.type || 'tool_delta',
+            ...event,
+            tool: event.tool || call.name,
+            callId: event.callId || call.id
+          });
+        }
       }),
       timeoutPromise
     ]);
@@ -182,6 +196,23 @@ function emitStreamingModelDelta(emit, step, streamed, delta) {
   if (reasoning) {
     streamed.reasoning += reasoning;
     emit({ type: 'reasoning_delta', step, reasoning });
+  }
+  const toolCallDelta = delta?.toolCallDelta || delta?.tool_call_delta;
+  if (toolCallDelta && typeof toolCallDelta === 'object') {
+    const input: any = {
+      index: Number(toolCallDelta.index || 0) || 0
+    };
+    const argsDelta = String(toolCallDelta.argumentsDelta || toolCallDelta.arguments_delta || '');
+    const argsPreview = String(toolCallDelta.arguments || '').slice(-1200);
+    if (argsDelta) input.argumentsDelta = argsDelta.slice(-1200);
+    if (argsPreview) input.argumentsPreview = argsPreview;
+    emit({
+      type: 'tool_call_delta',
+      step,
+      tool: String(toolCallDelta.name || '').trim(),
+      callId: String(toolCallDelta.id || '').trim(),
+      input
+    });
   }
 }
 
@@ -512,7 +543,15 @@ async function runAgenticLoop(options: any = {}) {
       usedToolCount += 1;
       emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: call.arguments });
       try {
-        const result = await executeToolWithTimeout(registry, call, signal, options.toolTimeoutMs);
+        const result = await executeToolWithTimeout(registry, call, signal, options.toolTimeoutMs, {
+          runId: options.runId || '',
+          sessionId: options.sessionId || '',
+          workspaceId: options.workspaceContext?.workspaceId || options.workspaceContext?.workspace_id || '',
+          onEvent: (event) => emit({
+            ...event,
+            step: Number(event.step || step) || step
+          })
+        });
         emit({ type: 'tool_result', step, tool: call.name, callId: call.id, output: result });
         messages.push(out.replayMode === 'json_fallback'
           ? normalizeFallbackToolMessages(call, { ok: true, result })

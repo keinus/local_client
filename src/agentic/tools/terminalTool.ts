@@ -76,7 +76,22 @@ function commandTextFromInput(input: any = {}) {
   return [quoteArg(command), ...args.map(quoteArg)].join(' ');
 }
 
-function runForeground(commandText, cwd, timeoutMs, limits) {
+function emitToolDelta(ctx: any = {}, stream, text, extra: any = {}) {
+  const chunk = limitText(text, { maxBytes: 4000, maxLines: 120, maxLineLength: 1000 });
+  if (!chunk || typeof ctx.onEvent !== 'function') return;
+  ctx.onEvent({
+    type: 'tool_delta',
+    tool: ctx.toolName || 'terminal',
+    callId: ctx.toolCallId || '',
+    output: {
+      stream,
+      text: chunk,
+      ...extra
+    }
+  });
+}
+
+function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
   return new Promise((resolve, reject) => {
     const shell = shellCommandArgs(commandText);
     const child = spawn(shell.command, shell.args, { cwd, shell: false, windowsHide: true });
@@ -90,10 +105,14 @@ function runForeground(commandText, cwd, timeoutMs, limits) {
       reject(new Error('terminal_timeout'));
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
-      stdout += decodeProcessOutputChunk(chunk);
+      const text = decodeProcessOutputChunk(chunk);
+      stdout += text;
+      emitToolDelta(ctx, 'stdout', text);
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += decodeProcessOutputChunk(chunk);
+      const text = decodeProcessOutputChunk(chunk);
+      stderr += text;
+      emitToolDelta(ctx, 'stderr', text);
     });
     child.on('error', (err) => {
       if (settled) return;
@@ -193,6 +212,12 @@ function createTerminalTools(options: any = {}) {
         additionalProperties: false
       }),
       async execute(input: any = {}, ctx: any = {}) {
+        const eventCtx = {
+          ...ctx,
+          onEvent: ctx.onEvent || options.onEvent,
+          toolName: ctx.toolName || 'terminal',
+          toolCallId: ctx.toolCallId || ''
+        };
         assertBackendAvailable();
         const commandText = commandTextFromInput(input);
         const cwd = resolveCwd(input);
@@ -231,7 +256,14 @@ function createTerminalTools(options: any = {}) {
             args: shellCommandArgs(commandText).args,
             cwd,
             notifyOnComplete,
-            watchPatterns
+            watchPatterns,
+            onEvent: typeof eventCtx.onEvent === 'function'
+              ? (event: any = {}) => eventCtx.onEvent({
+                  ...event,
+                  tool: event.tool || eventCtx.toolName || 'terminal',
+                  callId: event.callId || eventCtx.toolCallId || ''
+                })
+              : undefined
           });
           return {
             ok: true,
@@ -249,7 +281,7 @@ function createTerminalTools(options: any = {}) {
             Number(input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : terminalConfig.defaultTimeoutMs || 60000))
           )
         );
-        return await runForeground(commandText, cwd, timeoutMs, outputLimits);
+        return await runForeground(commandText, cwd, timeoutMs, outputLimits, eventCtx);
       }
     },
     process: {

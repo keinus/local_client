@@ -177,7 +177,10 @@ function buildPasteExpression() {
           items: files.map((file) => ({
             kind: 'file',
             type: file.type,
-            getAsFile: () => file
+            getAsFile: () => new File([file], file.type.startsWith('image/') ? '' : file.name, {
+              type: file.type,
+              lastModified: Number(file.lastModified || Date.now()) + 1
+            })
           }))
         };
         Object.defineProperty(event, 'clipboardData', {

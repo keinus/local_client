@@ -188,6 +188,10 @@ function main() {
   assert(appText.includes('renderLazyWikiTree'), 'wiki tree should render from lazy children cache');
   assert(appText.includes('wikiTreeChildrenByPath'), 'wiki tree should cache loaded folder children by path');
   assert(appText.includes('state.wikiTreeCollapsedPaths[key] === false'), 'wiki folders should stay collapsed unless explicitly expanded');
+  assert(appText.includes('refreshWikiStateAfterDocMove'), 'wiki folder moves should refresh only affected tree paths');
+  assert(appText.includes('wikiTreeRefreshPathsForDocMove'), 'wiki folder moves should compute affected parent paths');
+  assert(appText.includes("refresh: (out) => refreshWikiStateAfterDocMove(doc.path, out?.path || nextPath"), 'wiki move control should avoid full tree refresh');
+  assert(appText.includes('removeWikiDocPathFromState(oldPath)'), 'wiki move refresh should remove the stale old path from cached state');
   assert(appText.includes('WIKI_LIST_FILTER_PAGE_LIMIT = 300'), 'wiki filter mode should page metadata list requests');
   assert(appText.includes('loadWikiFilterDocs'), 'wiki filters should load metadata only when a filter is active');
   assert(appText.includes('limit: pageLimit + 1'), 'wiki filters should request one extra row to detect more pages');
@@ -368,6 +372,10 @@ function main() {
   assert(appText.includes("const materializing = raw && !createMode && Boolean(currentPath)"), 'raw source create mode should not look like materializing');
   assert(appText.includes('const sourceSplit = raw && !createMode && (materializing || materializedDoc);'), 'raw source should show a right pane only for existing source materialize flow');
   assert(appText.includes("const draftTitle = String(doc.title || '').trim() || 'Wiki 초안';"), 'source materialize editor should show the generated wiki draft title');
+  assert(appText.includes('function wikiRawSourceLimitChars'), 'raw source editor should read the raw body size limit from config');
+  assert(appText.includes('wiki.maxRawSourceChars'), 'raw source editor should name the applied wiki raw source limit setting');
+  assert(appText.includes('function renderWikiRawBodySizeMeter'), 'raw source editor should render the body size meter');
+  assert(appText.includes('updateWikiRawBodySizeMeter(event.target);'), 'raw source body size meter should update while typing');
   assert(appText.includes('wiki-raw-editor-section'), 'raw source detail should use an editable source editor');
   assert(appText.includes('data-wiki-source-body'), 'raw source detail should expose an editable source body textarea');
   assert(appText.includes('wiki-raw-detail-card'), 'raw source detail should keep the source scroll surface');
@@ -382,6 +390,8 @@ function main() {
   assert(stylesText.includes('.knowledge-ops-board:empty,'), 'empty Knowledge ops board should collapse');
   assert(stylesText.includes('.wiki-tree-page-copy strong,'), 'tree row titles should ellipsize instead of overflowing');
   assert(stylesText.includes('.wiki-raw-body-panel'), 'raw source body should use a dedicated full-height panel');
+  assert(stylesText.includes('.wiki-body-size-meter'), 'raw source body should style the size meter under the editor');
+  assert(/\.wiki-raw-body-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'raw source body panel should reserve a bottom row for the size meter');
   assert(/\.wiki-source-body-content\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\);/.test(stylesText), 'raw source detail should assign the flexible row to the body editor');
   assert(/\.wiki-source-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'raw source sidebar should give the tree the flexible row');
   assert(stylesText.includes('.wiki-source-stack .wiki-raw-composer'), 'raw source toolbar should use compact sidebar chrome');

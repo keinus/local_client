@@ -1513,6 +1513,9 @@ function MessageCard({ message, index, layoutTier, inheritedCitations = {} }) {
           )
         )}
       </div>
+      <div className="message-footer">
+        <CopyButton text={copyContent} label="Copy body" className="message-action message-copy-footer" />
+      </div>
     </article>
   );
 }

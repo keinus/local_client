@@ -1,0 +1,986 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>KB 관리 UI 개편 계획 - LLM Wiki 운영 콘솔</title>
+  <style>
+    :root {
+      --bg: #f6f7f3;
+      --paper: #ffffff;
+      --ink: #17212b;
+      --muted: #5d6673;
+      --line: #d9ded5;
+      --blue: #246b91;
+      --green: #2f7d57;
+      --amber: #a26018;
+      --red: #a93d3d;
+      --violet: #6053a6;
+      --panel: #eef3ef;
+      --code: #17212b;
+      --code-bg: #f0f4f7;
+      --shadow: 0 10px 28px rgba(23, 33, 43, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", Arial, sans-serif;
+      line-height: 1.65;
+    }
+
+    a {
+      color: var(--blue);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    .shell {
+      display: grid;
+      grid-template-columns: 280px minmax(0, 1fr);
+      gap: 24px;
+      max-width: 1480px;
+      margin: 0 auto;
+      padding: 28px;
+    }
+
+    .toc {
+      position: sticky;
+      top: 18px;
+      align-self: start;
+      max-height: calc(100vh - 36px);
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--paper);
+      box-shadow: var(--shadow);
+      padding: 18px;
+    }
+
+    .toc h2 {
+      margin: 0 0 12px;
+      font-size: 18px;
+    }
+
+    .toc a {
+      display: block;
+      padding: 7px 0;
+      color: var(--ink);
+      font-size: 14px;
+    }
+
+    main {
+      min-width: 0;
+    }
+
+    .hero {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--paper);
+      box-shadow: var(--shadow);
+      padding: 32px;
+    }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--green);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 40px;
+      line-height: 1.2;
+      letter-spacing: 0;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 28px;
+      line-height: 1.3;
+      letter-spacing: 0;
+    }
+
+    h3 {
+      margin: 22px 0 10px;
+      font-size: 20px;
+      letter-spacing: 0;
+    }
+
+    p {
+      margin: 0 0 12px;
+    }
+
+    .lead {
+      max-width: 980px;
+      margin-top: 18px;
+      color: var(--muted);
+      font-size: 18px;
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 22px;
+    }
+
+    .summary-card,
+    section.card,
+    .flow-card,
+    .todo-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--paper);
+    }
+
+    .summary-card {
+      padding: 16px;
+      min-height: 118px;
+    }
+
+    .summary-card strong {
+      display: block;
+      margin-bottom: 8px;
+      color: var(--ink);
+    }
+
+    .summary-card span {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    section.card {
+      margin-top: 22px;
+      padding: 26px;
+      box-shadow: var(--shadow);
+    }
+
+    .callout {
+      border-left: 4px solid var(--green);
+      background: #edf6f0;
+      padding: 14px 16px;
+      margin: 16px 0;
+      border-radius: 0 8px 8px 0;
+    }
+
+    .callout.warning {
+      border-left-color: var(--amber);
+      background: #fbf2e8;
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin: 14px 0 4px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 28px;
+      padding: 4px 10px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--panel);
+      color: var(--ink);
+      font-size: 13px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+
+    .pill.active {
+      border-color: #a7ceb8;
+      background: #e3f3e9;
+      color: var(--green);
+    }
+
+    .pill.draft {
+      border-color: #b9c3df;
+      background: #edf0fb;
+      color: var(--violet);
+    }
+
+    .pill.refresh {
+      border-color: #e3bf8d;
+      background: #fff0d8;
+      color: var(--amber);
+    }
+
+    .pill.archived {
+      border-color: #d4a5a5;
+      background: #f8e8e8;
+      color: var(--red);
+    }
+
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+
+    .flow-card {
+      padding: 18px;
+    }
+
+    .flow-card h3 {
+      margin-top: 0;
+    }
+
+    .steps {
+      counter-reset: step;
+      display: grid;
+      gap: 10px;
+      margin: 14px 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .steps li {
+      position: relative;
+      padding: 12px 12px 12px 46px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
+    .steps li::before {
+      counter-increment: step;
+      content: counter(step);
+      position: absolute;
+      left: 12px;
+      top: 13px;
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: var(--blue);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .meaning {
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: var(--code-bg);
+      color: var(--muted);
+    }
+
+    .diagram {
+      width: 100%;
+      margin: 16px 0;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
+    .diagram svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .wireframe {
+      display: grid;
+      grid-template-columns: 0.9fr 1.2fr 1fr;
+      gap: 12px;
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
+    .wire-pane {
+      min-height: 280px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--paper);
+      padding: 12px;
+    }
+
+    .wire-pane h3 {
+      margin-top: 0;
+      font-size: 16px;
+    }
+
+    .wire-item {
+      padding: 9px 10px;
+      margin: 8px 0;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--panel);
+      font-size: 14px;
+    }
+
+    .api-box,
+    pre {
+      overflow: auto;
+      border: 1px solid #c9d3dc;
+      border-radius: 8px;
+      background: var(--code-bg);
+      color: var(--code);
+      padding: 14px;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+
+    pre.mermaid {
+      background: #101923;
+      color: #e8f1f6;
+      border-color: #2a3a49;
+    }
+
+    .todo-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+
+    .todo-card {
+      padding: 16px;
+      background: #fbfcfa;
+    }
+
+    .todo-card h3 {
+      margin-top: 0;
+      font-size: 18px;
+    }
+
+    .check-row {
+      display: grid;
+      grid-template-columns: 22px minmax(0, 1fr);
+      gap: 8px;
+      align-items: start;
+      margin: 10px 0;
+      color: var(--ink);
+    }
+
+    .check-row input {
+      width: 16px;
+      height: 16px;
+      margin-top: 5px;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 16px 0;
+      background: var(--paper);
+    }
+
+    th,
+    td {
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      vertical-align: top;
+      text-align: left;
+    }
+
+    th {
+      background: var(--panel);
+    }
+
+    .footer-note {
+      margin: 28px 0 10px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 980px) {
+      .shell {
+        grid-template-columns: 1fr;
+        padding: 16px;
+      }
+
+      .toc {
+        position: static;
+        max-height: none;
+      }
+
+      .summary-grid,
+      .flow-grid,
+      .todo-list,
+      .wireframe {
+        grid-template-columns: 1fr;
+      }
+
+      h1 {
+        font-size: 30px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="toc" aria-label="문서 목차">
+      <h2>목차</h2>
+      <a href="#overview">1. 상단 개요</a>
+      <a href="#architecture">2. 전체 아키텍처</a>
+      <a href="#flow-bulk-docs">3. 여러 문서 이동</a>
+      <a href="#flow-folder">4. 폴더 이동</a>
+      <a href="#flow-chat">5. 대화 내용을 Wiki로 보내기</a>
+      <a href="#flow-sources">6. 여러 Source로 Wiki 만들기</a>
+      <a href="#flow-stale">7. 오래된 지식 정리</a>
+      <a href="#ui">8. KB Console UI 판단</a>
+      <a href="#interfaces">9. API/IPC 초안</a>
+      <a href="#todo">10. 구현 TODO</a>
+      <a href="#mermaid">11. Mermaid 원문</a>
+    </aside>
+
+    <main>
+      <header class="hero" id="overview">
+        <p class="eyebrow">Local RAG Electron · KB Console Planning</p>
+        <h1>LLM Wiki 기반 KB 관리 UI 개편안</h1>
+        <p class="lead">
+          이 문서는 `local_client`의 Knowledge/Wiki 기능을 Karpathy식 LLM Wiki 관점으로 재정리한 검토용 계획서다.
+          핵심은 raw source를 진실의 원천으로 보존하고, LLM이 관리하는 Wiki를 답변 가능한 승인 지식층으로 삼으며,
+          대화와 분석 결과가 사라지지 않고 다시 Wiki로 축적되게 만드는 것이다.
+        </p>
+        <div class="pill-row">
+          <span class="pill active">raw sources</span>
+          <span class="pill draft">LLM-maintained wiki</span>
+          <span class="pill refresh">schema/rules</span>
+          <span class="pill archived">query/lint</span>
+        </div>
+        <div class="summary-grid" aria-label="핵심 요약">
+          <div class="summary-card">
+            <strong>Raw는 불변 원천</strong>
+            <span>원본 문서, 붙여넣은 자료, 대화 transcript는 먼저 raw source로 보관한다.</span>
+          </div>
+          <div class="summary-card">
+            <strong>Wiki는 승인 지식층</strong>
+            <span>RAG의 기본 검색 대상은 사람이 검토하거나 승격한 active Wiki page다.</span>
+          </div>
+          <div class="summary-card">
+            <strong>LLM은 편집자</strong>
+            <span>요약, 링크, 중복 감지, 최신화 후보 작성처럼 반복 관리 작업을 LLM에게 맡긴다.</span>
+          </div>
+          <div class="summary-card">
+            <strong>Lint가 오래된 지식을 제어</strong>
+            <span>source revision, wiki revision, vector indexed revision을 비교해 stale 지식을 격리한다.</span>
+          </div>
+        </div>
+      </header>
+
+      <section class="card" id="architecture">
+        <h2>전체 아키텍처</h2>
+        <p>
+          Karpathy의 LLM Wiki 패턴은 지식을 쿼리할 때마다 새로 조립하는 방식이 아니라, ingest 시점에 정리하고
+          cross-reference와 contradiction을 지속적으로 갱신하는 구조다. `local_client`에는 이미 raw source,
+          Wiki page, materialize, Knowledge analysis, history store, vector sync가 있으므로 이를 하나의
+          KB Console 운영 루프로 묶는다.
+        </p>
+        <div class="callout">
+          <strong>운영 원칙:</strong> raw source는 직접 답변에 쓰기 전 Wiki로 승격한다. Wiki는 active 상태만 기본 RAG에
+          들어가며, stale 또는 archived 문서는 검색 결과에서 제외한다.
+        </div>
+        <div class="diagram" aria-label="전체 KB 생명주기 그림">
+          <svg viewBox="0 0 1120 430" role="img" aria-labelledby="arch-title arch-desc">
+            <title id="arch-title">KB lifecycle architecture</title>
+            <desc id="arch-desc">Raw sources, conversation sources, compile jobs, wiki pages, RAG query, lint refresh flow</desc>
+            <defs>
+              <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                <path d="M0,0 L0,6 L9,3 z" fill="#246b91"></path>
+              </marker>
+            </defs>
+            <rect x="30" y="40" width="210" height="86" rx="8" fill="#edf6f0" stroke="#9fc8ad"></rect>
+            <text x="135" y="74" text-anchor="middle" font-size="17" font-weight="700" fill="#17212b">Raw Sources</text>
+            <text x="135" y="100" text-anchor="middle" font-size="13" fill="#5d6673">문서 · 파일 · 붙여넣기</text>
+
+            <rect x="30" y="170" width="210" height="86" rx="8" fill="#edf0fb" stroke="#b8bde2"></rect>
+            <text x="135" y="204" text-anchor="middle" font-size="17" font-weight="700" fill="#17212b">Conversation Sources</text>
+            <text x="135" y="230" text-anchor="middle" font-size="13" fill="#5d6673">turn · thread · RAG trace</text>
+
+            <rect x="335" y="105" width="210" height="112" rx="8" fill="#fff0d8" stroke="#e1b671"></rect>
+            <text x="440" y="146" text-anchor="middle" font-size="17" font-weight="700" fill="#17212b">Compile Job</text>
+            <text x="440" y="172" text-anchor="middle" font-size="13" fill="#5d6673">materialize · analysis</text>
+            <text x="440" y="194" text-anchor="middle" font-size="13" fill="#5d6673">link · evidence · draft</text>
+
+            <rect x="645" y="40" width="210" height="86" rx="8" fill="#ffffff" stroke="#d9ded5"></rect>
+            <text x="750" y="74" text-anchor="middle" font-size="17" font-weight="700" fill="#17212b">Wiki Pages</text>
+            <text x="750" y="100" text-anchor="middle" font-size="13" fill="#5d6673">active · draft · archived</text>
+
+            <rect x="645" y="190" width="210" height="86" rx="8" fill="#eef3ef" stroke="#d9ded5"></rect>
+            <text x="750" y="224" text-anchor="middle" font-size="17" font-weight="700" fill="#17212b">RAG Query</text>
+            <text x="750" y="250" text-anchor="middle" font-size="13" fill="#5d6673">BM25 · vector · rerank</text>
+
+            <rect x="910" y="105" width="180" height="112" rx="8" fill="#f8e8e8" stroke="#d4a5a5"></rect>
+            <text x="1000" y="145" text-anchor="middle" font-size="17" font-weight="700" fill="#17212b">Lint / Refresh</text>
+            <text x="1000" y="171" text-anchor="middle" font-size="13" fill="#5d6673">stale · duplicate</text>
+            <text x="1000" y="193" text-anchor="middle" font-size="13" fill="#5d6673">archive · rebuild</text>
+
+            <rect x="335" y="295" width="520" height="78" rx="8" fill="#f0f4f7" stroke="#c9d3dc"></rect>
+            <text x="595" y="329" text-anchor="middle" font-size="17" font-weight="700" fill="#17212b">Schema / AGENTS.md / 운영 규칙</text>
+            <text x="595" y="354" text-anchor="middle" font-size="13" fill="#5d6673">무엇을 raw로 둘지, 무엇을 Wiki로 승격할지, 오래된 지식을 어떻게 격리할지 정의</text>
+
+            <path d="M240 83 C280 83 292 118 335 140" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M240 213 C280 213 292 184 335 174" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M545 154 C585 120 604 90 645 83" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M750 126 L750 190" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M855 233 C900 225 904 180 910 160" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M910 150 C880 65 850 55 855 83" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M595 295 C580 250 540 220 512 202" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+          </svg>
+        </div>
+      </section>
+
+      <section class="card" id="flow-bulk-docs">
+        <h2>플로우 1. 여러 문서를 한꺼번에 폴더로 이동</h2>
+        <p>
+          현재 단일 문서 이동은 존재하므로, 새로 필요한 것은 선택 상태, 미리보기, 충돌 정책, 트랜잭션 처리다.
+          사용자는 Wiki 또는 Sources 목록에서 여러 문서를 선택하고, target folder를 고른 뒤 이동 결과를 먼저 확인한다.
+        </p>
+        <div class="flow-grid">
+          <div class="flow-card">
+            <h3>사용자 흐름</h3>
+            <ol class="steps">
+              <li>목록 또는 tree에서 체크박스로 여러 문서를 선택한다.</li>
+              <li>bulk action bar에서 `폴더로 이동`을 누른다.</li>
+              <li>대상 폴더와 충돌 정책을 고른다.</li>
+              <li>이동될 path, 중복 path, 건너뛸 문서를 preview로 확인한다.</li>
+              <li>실행하면 모든 문서가 같은 트랜잭션에서 이동되고 결과 요약이 표시된다.</li>
+            </ol>
+          </div>
+          <div class="flow-card">
+            <h3>의미</h3>
+            <p>
+              여러 문서 이동은 단순한 path 수정이 아니다. Wiki link, evidence source path, source link, FTS,
+              vector queue가 함께 갱신되어야 한다. 사용자가 KB를 폴더 단위로 재분류해도 RAG 검색과 citation이 깨지지
+              않는 것이 성공 기준이다.
+            </p>
+            <div class="meaning">
+              추천 기본값: conflict policy는 `skip`으로 두고, 충돌 문서는 preview에서 별도 표시한다.
+              사용자가 명시적으로 `rename` 또는 `overwrite`를 선택할 때만 자동 변경한다.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="flow-folder">
+        <h2>플로우 2. 폴더 이동</h2>
+        <p>
+          폴더 이동은 `wiki/projects/a`를 `wiki/archive/a`로 옮기는 reparent 작업이다. 기존 rename-folder 로직과
+          유사하지만, UX에서는 이름 변경과 위치 이동을 분리해서 보여주는 편이 안전하다.
+        </p>
+        <ol class="steps">
+          <li>tree의 folder context menu에서 `이동`을 선택한다.</li>
+          <li>target parent folder picker가 열리고, 자기 자신 또는 하위 폴더는 선택할 수 없게 한다.</li>
+          <li>preview는 하위 문서 수, 하위 폴더 수, 변경될 path prefix를 보여준다.</li>
+          <li>실행 시 하위 wiki_folders와 wiki_docs path를 prefix rewrite한다.</li>
+          <li>문서별 move 로직을 재사용해 backlink, source link, evidence, vector sync를 갱신한다.</li>
+        </ol>
+        <table>
+          <thead>
+            <tr>
+              <th>처리 항목</th>
+              <th>필요한 동작</th>
+              <th>실패 시 기준</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>하위 문서 path</td>
+              <td>old prefix를 new prefix로 치환</td>
+              <td>하나라도 충돌하면 기본적으로 전체 rollback</td>
+            </tr>
+            <tr>
+              <td>Wiki link</td>
+              <td>기존 `[[old/path.md]]`를 `[[new/path.md]]`로 재작성</td>
+              <td>재작성 실패 문서는 warning에 표시</td>
+            </tr>
+            <tr>
+              <td>Vector index</td>
+              <td>moved wiki doc은 upsert queue에 넣고 delete stale row를 방지</td>
+              <td>queue 실패 시 이동 자체를 실패 처리</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="flow-chat">
+        <h2>플로우 3. LLM 대화 내용을 바로 Wiki로 보내기</h2>
+        <p>
+          좋은 답변이나 분석이 chat history에만 남으면 지식이 축적되지 않는다. 대화는 바로 Wiki로 쓰지 않고,
+          먼저 `raw/conversations/...` source로 저장한 뒤 사용자가 확인해서 Wiki draft 또는 active page로 승격한다.
+          이렇게 하면 Karpathy식 raw 불변 원칙과 `local_client`의 승인 Wiki 원칙을 모두 지킬 수 있다.
+        </p>
+        <div class="diagram" aria-label="Conversation to Wiki promotion 그림">
+          <svg viewBox="0 0 980 280" role="img" aria-labelledby="chat-title chat-desc">
+            <title id="chat-title">Conversation to Wiki promotion</title>
+            <desc id="chat-desc">Chat answer promoted to raw conversation source, wiki draft, then active page</desc>
+            <defs>
+              <marker id="arrow2" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                <path d="M0,0 L0,6 L9,3 z" fill="#2f7d57"></path>
+              </marker>
+            </defs>
+            <rect x="28" y="82" width="170" height="96" rx="8" fill="#eef3ef" stroke="#d9ded5"></rect>
+            <text x="113" y="120" text-anchor="middle" font-size="17" font-weight="700">Chat Turn</text>
+            <text x="113" y="148" text-anchor="middle" font-size="13" fill="#5d6673">질문 · 답변 · citation</text>
+
+            <rect x="284" y="50" width="196" height="156" rx="8" fill="#edf6f0" stroke="#9fc8ad"></rect>
+            <text x="382" y="92" text-anchor="middle" font-size="17" font-weight="700">Raw Conversation</text>
+            <text x="382" y="122" text-anchor="middle" font-size="13" fill="#5d6673">thread metadata</text>
+            <text x="382" y="146" text-anchor="middle" font-size="13" fill="#5d6673">RAG trace</text>
+            <text x="382" y="170" text-anchor="middle" font-size="13" fill="#5d6673">model/date/provenance</text>
+
+            <rect x="568" y="82" width="170" height="96" rx="8" fill="#edf0fb" stroke="#b8bde2"></rect>
+            <text x="653" y="120" text-anchor="middle" font-size="17" font-weight="700">Wiki Draft</text>
+            <text x="653" y="148" text-anchor="middle" font-size="13" fill="#5d6673">LLM 정리 · 편집 가능</text>
+
+            <rect x="810" y="82" width="140" height="96" rx="8" fill="#ffffff" stroke="#d9ded5"></rect>
+            <text x="880" y="120" text-anchor="middle" font-size="17" font-weight="700">Active Wiki</text>
+            <text x="880" y="148" text-anchor="middle" font-size="13" fill="#5d6673">RAG 검색 대상</text>
+
+            <path d="M198 130 L284 130" fill="none" stroke="#2f7d57" stroke-width="2.4" marker-end="url(#arrow2)"></path>
+            <path d="M480 130 L568 130" fill="none" stroke="#2f7d57" stroke-width="2.4" marker-end="url(#arrow2)"></path>
+            <path d="M738 130 L810 130" fill="none" stroke="#2f7d57" stroke-width="2.4" marker-end="url(#arrow2)"></path>
+          </svg>
+        </div>
+        <ol class="steps">
+          <li>Assistant message 또는 thread 상단 메뉴에서 `Wiki로 보내기`를 선택한다.</li>
+          <li>범위를 `이 답변`, `이 turn`, `전체 thread`, `선택 구간` 중 하나로 고른다.</li>
+          <li>시스템은 선택 내용을 raw conversation source로 저장한다.</li>
+          <li>LLM materialize가 요약, 결정, 예시, citation, follow-up을 Wiki draft로 만든다.</li>
+          <li>사용자가 draft를 편집하고 `승격`하면 active Wiki가 되어 다음 RAG에 들어간다.</li>
+        </ol>
+        <div class="callout warning">
+          대화 답변에는 모델의 추론과 오류가 섞일 수 있으므로, 바로 active Wiki로 넣지 않는다.
+          raw conversation을 원천으로 남기고 검토 가능한 draft를 거치는 것이 안전하다.
+        </div>
+      </section>
+
+      <section class="card" id="flow-sources">
+        <h2>플로우 4. 여러 Source를 LLM으로 조회해서 Wiki 만들기</h2>
+        <p>
+          기존 LLM materialize는 raw source 하나를 Wiki page 하나로 정리하는 흐름에 가깝다. 새 Compile Wiki job은
+          여러 source를 읽고 기존 Wiki까지 조회해서, 새 문서를 만들거나 기존 문서를 갱신하는 "지식 컴파일러" 역할을 한다.
+        </p>
+        <div class="flow-grid">
+          <div class="flow-card">
+            <h3>Compile 모드</h3>
+            <ol class="steps">
+              <li>사용자가 source set을 선택한다. 범위는 현재 문서, 보이는 목록, 폴더, 전체 raw/wiki/all이다.</li>
+              <li>목표를 입력한다. 예: `이 자료들로 설치 가이드를 만들어줘`.</li>
+              <li>시스템이 관련 Wiki를 먼저 검색해 기존 지식과 충돌 여부를 확인한다.</li>
+              <li>LLM이 draft plan을 만들고 source별 evidence를 연결한다.</li>
+              <li>결과는 `wiki/compiled/...` draft 또는 기존 page patch로 저장된다.</li>
+            </ol>
+          </div>
+          <div class="flow-card">
+            <h3>컴파일 결과물</h3>
+            <p>
+              결과는 단순 요약 하나가 아니라 여러 artifact가 될 수 있다. 기본은 읽기 좋은 Markdown page,
+              보조 결과는 source coverage, evidence table, contradiction list, follow-up question list다.
+            </p>
+            <div class="api-box">writeback:
+  mode: draft_first
+  target: wiki/compiled/&lt;slug&gt;.md
+  evidence: source_path + revision + hash
+  status: draft
+  next_action: review_and_promote</div>
+          </div>
+        </div>
+        <div class="meaning">
+          의미: RAG는 질문 시점에 조각을 모으지만, Compile Wiki는 지식을 미리 정리해 다음 질문의 비용과 불확실성을 줄인다.
+          사용자는 원천과 목적을 정하고, LLM은 문서화와 연결 작업을 수행한다.
+        </div>
+      </section>
+
+      <section class="card" id="flow-stale">
+        <h2>플로우 5. 오래된 지식 업데이트 또는 삭제</h2>
+        <p>
+          오래된 지식이 조회되지 않게 하려면 삭제보다 상태 관리가 먼저다. source revision이 바뀌었는데 연결된 Wiki가
+          이전 revision을 근거로 하고 있거나, vector indexed revision이 현재 Wiki revision보다 낮으면 stale 후보로 본다.
+        </p>
+        <div class="diagram" aria-label="오래된 지식 처리 결정 트리">
+          <svg viewBox="0 0 1000 360" role="img" aria-labelledby="stale-title stale-desc">
+            <title id="stale-title">Stale knowledge decision tree</title>
+            <desc id="stale-desc">Detect stale knowledge and choose refresh, archive, or hard delete</desc>
+            <defs>
+              <marker id="arrow3" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                <path d="M0,0 L0,6 L9,3 z" fill="#a26018"></path>
+              </marker>
+            </defs>
+            <rect x="34" y="130" width="170" height="78" rx="8" fill="#fff0d8" stroke="#e1b671"></rect>
+            <text x="119" y="164" text-anchor="middle" font-size="16" font-weight="700">Stale 탐지</text>
+            <text x="119" y="188" text-anchor="middle" font-size="13" fill="#5d6673">revision/hash 비교</text>
+
+            <rect x="290" y="58" width="190" height="78" rx="8" fill="#edf6f0" stroke="#9fc8ad"></rect>
+            <text x="385" y="92" text-anchor="middle" font-size="16" font-weight="700">Source 존재</text>
+            <text x="385" y="116" text-anchor="middle" font-size="13" fill="#5d6673">refresh 가능</text>
+
+            <rect x="290" y="216" width="190" height="78" rx="8" fill="#f8e8e8" stroke="#d4a5a5"></rect>
+            <text x="385" y="250" text-anchor="middle" font-size="16" font-weight="700">Source 없음</text>
+            <text x="385" y="274" text-anchor="middle" font-size="13" fill="#5d6673">근거 손실</text>
+
+            <rect x="580" y="58" width="170" height="78" rx="8" fill="#edf0fb" stroke="#b8bde2"></rect>
+            <text x="665" y="92" text-anchor="middle" font-size="16" font-weight="700">Draft Refresh</text>
+            <text x="665" y="116" text-anchor="middle" font-size="13" fill="#5d6673">LLM 업데이트 초안</text>
+
+            <rect x="580" y="216" width="170" height="78" rx="8" fill="#f8e8e8" stroke="#d4a5a5"></rect>
+            <text x="665" y="250" text-anchor="middle" font-size="16" font-weight="700">Archive</text>
+            <text x="665" y="274" text-anchor="middle" font-size="13" fill="#5d6673">RAG 제외</text>
+
+            <rect x="830" y="136" width="140" height="78" rx="8" fill="#ffffff" stroke="#d9ded5"></rect>
+            <text x="900" y="170" text-anchor="middle" font-size="16" font-weight="700">Active 재승격</text>
+            <text x="900" y="194" text-anchor="middle" font-size="13" fill="#5d6673">검토 후 반영</text>
+
+            <path d="M204 168 C240 150 250 108 290 98" fill="none" stroke="#a26018" stroke-width="2.4" marker-end="url(#arrow3)"></path>
+            <path d="M204 172 C240 198 250 242 290 254" fill="none" stroke="#a26018" stroke-width="2.4" marker-end="url(#arrow3)"></path>
+            <path d="M480 97 L580 97" fill="none" stroke="#a26018" stroke-width="2.4" marker-end="url(#arrow3)"></path>
+            <path d="M480 255 L580 255" fill="none" stroke="#a26018" stroke-width="2.4" marker-end="url(#arrow3)"></path>
+            <path d="M750 97 C800 100 820 132 830 166" fill="none" stroke="#a26018" stroke-width="2.4" marker-end="url(#arrow3)"></path>
+            <path d="M750 255 C800 250 820 214 830 184" fill="none" stroke="#a26018" stroke-width="2.4" marker-end="url(#arrow3)"></path>
+          </svg>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>상태</th>
+              <th>의미</th>
+              <th>RAG 포함 여부</th>
+              <th>사용자 액션</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><span class="pill active">active</span></td>
+              <td>검토된 최신 Wiki page</td>
+              <td>포함</td>
+              <td>편집, 이동, archive</td>
+            </tr>
+            <tr>
+              <td><span class="pill draft">draft</span></td>
+              <td>LLM이 만든 초안 또는 미승인 갱신</td>
+              <td>기본 제외</td>
+              <td>검토 후 승격</td>
+            </tr>
+            <tr>
+              <td><span class="pill refresh">needs_refresh</span></td>
+              <td>source 또는 vector revision이 뒤처진 문서</td>
+              <td>기본 제외 또는 낮은 신뢰도로 표시</td>
+              <td>refresh job 실행</td>
+            </tr>
+            <tr>
+              <td><span class="pill archived">archived</span></td>
+              <td>오래되었거나 더 이상 답변 근거로 쓰지 않는 문서</td>
+              <td>제외</td>
+              <td>복원 또는 hard delete</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="ui">
+        <h2>KB Console UI 판단</h2>
+        <p>
+          기존 Knowledge 화면은 기능이 많아졌기 때문에, 단순 목록/상세보다 운영 콘솔 형태가 맞다.
+          사용자는 어디에 어떤 지식이 있고, 무엇이 오래되었고, 어떤 job이 진행 중인지 한 화면에서 판단해야 한다.
+        </p>
+        <div class="wireframe" aria-label="KB Console 3-pane wireframe">
+          <div class="wire-pane">
+            <h3>왼쪽: KB Tree</h3>
+            <div class="wire-item">Wiki</div>
+            <div class="wire-item">Sources</div>
+            <div class="wire-item">Conversations</div>
+            <div class="wire-item">Jobs</div>
+            <div class="wire-item">Stale / Review Queue</div>
+          </div>
+          <div class="wire-pane">
+            <h3>가운데: Selectable List</h3>
+            <div class="wire-item">□ wiki/sources/install.md <span class="pill active">active</span></div>
+            <div class="wire-item">□ wiki/compiled/kb-console.md <span class="pill draft">draft</span></div>
+            <div class="wire-item">□ wiki/old/provider.md <span class="pill refresh">needs_refresh</span></div>
+            <div class="wire-item">Bulk bar: 이동 · Compile · Archive · Delete</div>
+          </div>
+          <div class="wire-pane">
+            <h3>오른쪽: Detail / Provenance</h3>
+            <div class="wire-item">문서 preview와 Markdown body</div>
+            <div class="wire-item">Source links와 evidence</div>
+            <div class="wire-item">Revision, vector indexed revision</div>
+            <div class="wire-item">관련 job 진행률과 apply 버튼</div>
+          </div>
+        </div>
+        <h3>UI 구성 판단</h3>
+        <ul>
+          <li>폴더 tree는 탐색과 대량 작업의 시작점이다. 검색, tag, source link 필터는 목록 상단에 둔다.</li>
+          <li>선택 모드가 켜지면 detail action보다 bulk action이 우선 보인다.</li>
+          <li>Jobs panel은 import, materialize, compile, vector drain, stale lint를 모두 같은 상태 언어로 보여준다.</li>
+          <li>Provenance panel은 source path, revision, hash, RAG trace, citation audit을 모아서 보여준다.</li>
+          <li>LLM이 쓴 내용은 항상 draft 또는 review queue에 먼저 놓고, active 승격은 사용자 액션으로 처리한다.</li>
+        </ul>
+      </section>
+
+      <section class="card" id="interfaces">
+        <h2>API/IPC 초안</h2>
+        <p>
+          구현은 기존 `wiki:move-doc`, `wiki:rename-folder`, `wiki:create-doc`, `wiki:update-doc`,
+          `job:start-knowledge-analysis` 흐름을 최대한 재사용한다. 새 API는 UI가 복잡한 행동을 원자적으로 요청할 수 있게
+          얇은 orchestration layer를 제공한다.
+        </p>
+        <div class="api-box">wiki:bulk-move-docs({
+  paths: string[],
+  targetFolder: string,
+  conflictPolicy: "skip" | "rename" | "fail",
+  dryRun?: boolean
+})
+
+wiki:move-folder({
+  path: string,
+  newPath: string,
+  conflictPolicy: "fail" | "merge-empty"
+})
+
+wiki:create-source-from-history({
+  threadId: string,
+  messageIds?: string[],
+  range: "message" | "turn" | "thread" | "selection"
+})
+
+job:start-wiki-compile({
+  sourceLayer: "raw" | "wiki" | "all",
+  sourceUris: string[],
+  goal: string,
+  targetPath?: string,
+  writebackMode: "draft" | "patch_proposal"
+})
+
+wiki:list-stale({
+  layer?: "wiki",
+  reason?: "source_revision" | "vector_revision" | "missing_source"
+})</div>
+      </section>
+
+      <section class="card" id="todo">
+        <h2>구현 TODO 체크리스트</h2>
+        <p>
+          아래 체크박스는 실제 구현 순서를 검토하기 위한 것이다. 이 파일은 계획 문서이므로 체크 상태 저장 기능은 넣지 않았다.
+        </p>
+        <div class="todo-list">
+          <div class="todo-card">
+            <h3>API / IPC</h3>
+            <label class="check-row"><input type="checkbox" /> `wiki:bulk-move-docs` dry-run과 실행 API 추가</label>
+            <label class="check-row"><input type="checkbox" /> `wiki:move-folder`를 rename/reparent 의미로 명확화</label>
+            <label class="check-row"><input type="checkbox" /> history thread/message 조회 API 보강</label>
+            <label class="check-row"><input type="checkbox" /> conversation raw source 생성 API 추가</label>
+          </div>
+          <div class="todo-card">
+            <h3>Store</h3>
+            <label class="check-row"><input type="checkbox" /> bulk move 트랜잭션과 rollback 경계 구현</label>
+            <label class="check-row"><input type="checkbox" /> stale 계산 함수 추가</label>
+            <label class="check-row"><input type="checkbox" /> draft, needs_refresh 상태 정책 정리</label>
+            <label class="check-row"><input type="checkbox" /> source link/evidence 갱신 회귀 테스트 작성</label>
+          </div>
+          <div class="todo-card">
+            <h3>Renderer UI</h3>
+            <label class="check-row"><input type="checkbox" /> Knowledge 목록 선택 모드와 bulk action bar 추가</label>
+            <label class="check-row"><input type="checkbox" /> folder move dialog와 preview panel 추가</label>
+            <label class="check-row"><input type="checkbox" /> Chat message/thread의 `Wiki로 보내기` 액션 추가</label>
+            <label class="check-row"><input type="checkbox" /> KB Console 3-pane 레이아웃 정리</label>
+          </div>
+          <div class="todo-card">
+            <h3>Jobs</h3>
+            <label class="check-row"><input type="checkbox" /> multi-source compile job 추가 또는 Knowledge analysis 확장</label>
+            <label class="check-row"><input type="checkbox" /> stale lint job 추가</label>
+            <label class="check-row"><input type="checkbox" /> job result에서 draft apply / promote 액션 제공</label>
+            <label class="check-row"><input type="checkbox" /> vector drain 상태를 KB Console에서 같이 표시</label>
+          </div>
+          <div class="todo-card">
+            <h3>Tests</h3>
+            <label class="check-row"><input type="checkbox" /> smoke-wiki-bulk-move 추가</label>
+            <label class="check-row"><input type="checkbox" /> smoke-wiki-folder-move 추가</label>
+            <label class="check-row"><input type="checkbox" /> smoke-chat-to-wiki 추가</label>
+            <label class="check-row"><input type="checkbox" /> smoke-wiki-stale-lint 추가</label>
+          </div>
+          <div class="todo-card">
+            <h3>Docs</h3>
+            <label class="check-row"><input type="checkbox" /> README Knowledge 섹션 갱신</label>
+            <label class="check-row"><input type="checkbox" /> manual.md에 KB Console 운영 흐름 추가</label>
+            <label class="check-row"><input type="checkbox" /> AGENTS.md 또는 schema 규칙에 LLM Wiki 운영 원칙 추가</label>
+            <label class="check-row"><input type="checkbox" /> stale/archive 정책과 RAG 제외 기준 문서화</label>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="mermaid">
+        <h2>Mermaid 원문</h2>
+        <p>
+          이 HTML은 외부 CDN 없이 열리는 단일 파일이다. 아래 Mermaid 블록은 렌더링 의존성을 추가하지 않고도
+          설계 원문을 검토할 수 있도록 남겨둔다.
+        </p>
+        <h3>전체 KB lifecycle</h3>
+        <pre class="mermaid">flowchart LR
+  Raw[Raw Sources&lt;br/&gt;documents/files/paste] -- ingest --&gt; Compile[Compile Job&lt;br/&gt;materialize/analysis]
+  Chat[Conversation Sources&lt;br/&gt;turn/thread/RAG trace] -- promote --&gt; Compile
+  Compile -- draft/create/update --&gt; Wiki[Wiki Pages&lt;br/&gt;active/draft/archived]
+  Wiki -- retrieve --&gt; RAG[RAG Query&lt;br/&gt;BM25/vector/rerank]
+  RAG -- good answer --&gt; Chat
+  Wiki -- revision check --&gt; Lint[Lint/Refresh&lt;br/&gt;stale/duplicate/archive]
+  Lint -- refresh draft --&gt; Compile
+  Rules[Schema / AGENTS.md&lt;br/&gt;operating rules] -. governs .-&gt; Compile
+  Rules -. governs .-&gt; Lint</pre>
+
+        <h3>Conversation to Wiki promotion</h3>
+        <pre class="mermaid">flowchart TD
+  Turn[Chat turn or thread selected]
+  RawConv[Create immutable raw/conversations source]
+  Draft[LLM materializes editable Wiki draft]
+  Review[Human reviews title, tags, body, evidence]
+  Active[Promote to active Wiki page]
+  RAG[Included in future Wiki RAG]
+
+  Turn -- Wiki로 보내기 --&gt; RawConv
+  RawConv -- materialize --&gt; Draft
+  Draft -- edit/approve --&gt; Review
+  Review -- promote --&gt; Active
+  Active -- searchable --&gt; RAG</pre>
+
+        <h3>Stale knowledge refresh/archive decision tree</h3>
+        <pre class="mermaid">flowchart TD
+  Detect[Detect stale candidate]
+  SourceOk{Source still exists?}
+  Changed{Source revision/hash changed?}
+  Refresh[Create refresh draft]
+  Archive[Archive and exclude from RAG]
+  Delete[Hard delete only on explicit user action]
+  Promote[Review and promote back to active]
+
+  Detect --&gt; SourceOk
+  SourceOk -- yes --&gt; Changed
+  SourceOk -- no --&gt; Archive
+  Changed -- yes --&gt; Refresh
+  Changed -- no, vector stale only --&gt; Refresh
+  Refresh -- human review --&gt; Promote
+  Archive -- explicit cleanup --&gt; Delete</pre>
+      </section>
+
+      <p class="footer-note">
+        작성 위치: D:\study\local_client\todo.html · 참조 관점:
+        <a href="https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f">Karpathy LLM Wiki gist</a>
+      </p>
+    </main>
+  </div>
+</body>
+</html>

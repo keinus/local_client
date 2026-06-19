@@ -36,6 +36,80 @@ function completionFinishReason(payload) {
   ).trim();
 }
 
+function completionToolCalls(payload) {
+  const message = payload?.choices?.[0]?.message || payload?.choices?.[0]?.delta || {};
+  return Array.isArray(message.tool_calls)
+    ? message.tool_calls
+    : Array.isArray(message.toolCalls) ? message.toolCalls : [];
+}
+
+function toolCallStreamKey(call, callsByKey) {
+  const rawIndex = Number(call?.index);
+  if (Number.isInteger(rawIndex) && rawIndex >= 0) return `index:${rawIndex}`;
+  const id = String(call?.id || '').trim();
+  if (id) {
+    for (const [key, existing] of callsByKey.entries()) {
+      if (existing?.id === id) return key;
+    }
+    return `id:${id}`;
+  }
+  return `index:${callsByKey.size}`;
+}
+
+function mergeToolCallStreamDelta(callsByKey, callDelta) {
+  if (!callDelta || typeof callDelta !== 'object') return null;
+  const key = toolCallStreamKey(callDelta, callsByKey);
+  const existing = callsByKey.get(key) || {
+    index: Number.isInteger(Number(callDelta.index)) ? Number(callDelta.index) : callsByKey.size,
+    id: '',
+    type: 'function',
+    function: {
+      name: '',
+      arguments: ''
+    }
+  };
+  const fn = callDelta.function && typeof callDelta.function === 'object' ? callDelta.function : {};
+  const nameDelta = String(fn.name || callDelta.name || '');
+  const argsDelta = typeof fn.arguments === 'string'
+    ? fn.arguments
+    : callDelta.arguments != null
+      ? (typeof callDelta.arguments === 'string' ? callDelta.arguments : JSON.stringify(callDelta.arguments))
+      : '';
+  const next = {
+    ...existing,
+    id: String(callDelta.id || existing.id || '').trim(),
+    type: String(callDelta.type || existing.type || 'function').trim() || 'function',
+    function: {
+      name: existing.function.name
+        ? (nameDelta && existing.function.name !== nameDelta ? `${existing.function.name}${nameDelta}` : existing.function.name)
+        : nameDelta,
+      arguments: `${String(existing.function.arguments || '')}${argsDelta}`
+    }
+  };
+  callsByKey.set(key, next);
+  return {
+    index: next.index,
+    id: next.id,
+    name: nameDelta || next.function.name,
+    argumentsDelta: argsDelta,
+    arguments: next.function.arguments
+  };
+}
+
+function orderedToolCalls(callsByKey) {
+  return [...callsByKey.values()]
+    .filter((call) => String(call?.function?.name || call?.name || '').trim())
+    .sort((a, b) => Number(a.index || 0) - Number(b.index || 0))
+    .map((call) => ({
+      id: String(call.id || '').trim(),
+      type: String(call.type || 'function').trim() || 'function',
+      function: {
+        name: String(call.function?.name || call.name || '').trim(),
+        arguments: String(call.function?.arguments || '')
+      }
+    }));
+}
+
 function isLengthFinishReason(value) {
   const reason = String(value || '').trim().toLowerCase();
   return reason === 'length' || reason === 'max_tokens' || reason === 'token_limit' || reason === 'model_length';
@@ -74,7 +148,8 @@ async function completionStreamText(resp, options: any = {}) {
     return {
       content: completionText(payload),
       reasoningContent: completionReasoningText(payload),
-      finishReason: completionFinishReason(payload)
+      finishReason: completionFinishReason(payload),
+      toolCalls: completionToolCalls(payload)
     };
   }
   const reader = resp?.body?.getReader?.();
@@ -83,7 +158,8 @@ async function completionStreamText(resp, options: any = {}) {
     return {
       content: completionText(payload),
       reasoningContent: completionReasoningText(payload),
-      finishReason: completionFinishReason(payload)
+      finishReason: completionFinishReason(payload),
+      toolCalls: completionToolCalls(payload)
     };
   }
 
@@ -92,6 +168,7 @@ async function completionStreamText(resp, options: any = {}) {
   let content = '';
   let reasoningContent = '';
   let finishReason = '';
+  const toolCallsByKey = new Map();
 
   const consumeEvent = (eventText) => {
     const dataLines = String(eventText || '')
@@ -112,6 +189,9 @@ async function completionStreamText(resp, options: any = {}) {
       const delta = choice.delta || choice.message || {};
       const deltaContent = textFromContent(delta.content || '');
       const deltaReasoning = completionReasoningText({ choices: [{ delta }] });
+      const deltaToolCalls = Array.isArray(delta.tool_calls)
+        ? delta.tool_calls
+        : Array.isArray(delta.toolCalls) ? delta.toolCalls : [];
       if (deltaContent) {
         content += deltaContent;
         options.onDelta?.({ delta: deltaContent });
@@ -119,6 +199,10 @@ async function completionStreamText(resp, options: any = {}) {
       if (deltaReasoning) {
         reasoningContent += deltaReasoning;
         options.onDelta?.({ reasoning: deltaReasoning });
+      }
+      for (const callDelta of deltaToolCalls) {
+        const merged = mergeToolCallStreamDelta(toolCallsByKey, callDelta);
+        if (merged) options.onDelta?.({ toolCallDelta: merged });
       }
       finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
     }
@@ -139,7 +223,8 @@ async function completionStreamText(resp, options: any = {}) {
   return {
     content: parts.content || (options.reasoningAsContent === false ? '' : parts.reasoning),
     reasoningContent: parts.reasoning,
-    finishReason
+    finishReason,
+    toolCalls: orderedToolCalls(toolCallsByKey)
   };
 }
 

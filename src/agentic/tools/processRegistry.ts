@@ -66,6 +66,19 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
   const append = (stream, chunk) => {
     const text = decodeProcessOutputChunk(chunk);
     const at = new Date().toISOString();
+    if (text && typeof input.onEvent === 'function') {
+      input.onEvent({
+        type: 'tool_delta',
+        tool: input.toolName || 'terminal',
+        callId: input.toolCallId || '',
+        output: {
+          background: true,
+          processId: id,
+          stream,
+          text: text.slice(0, 4000)
+        }
+      });
+    }
     logs.push({ stream, text, at });
     if (logs.length > 200) logs.shift();
     if (watchPatterns.length) {
