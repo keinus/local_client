@@ -31,6 +31,7 @@ function main() {
   const conversationOnly = registry.names({ toolsets: ['conversation'] });
   assert(conversationOnly.length === 1 && conversationOnly[0] === 'conversation_context', 'conversation toolset should narrow tools');
   assert(registry.toolSpecs({ toolsets: ['conversation'] }).length === 1, 'toolSpecs should honor toolset filtering');
+  assert(registry.toolSpecs({ toolsets: ['docs'] }).length === 0, 'docs toolset should be unavailable until a docs folder is configured');
 
   assert(resolveToolsetNames(['workspace']).includes('file'), 'workspace alias should include file');
   const allowed = resolveAllowedToolNames(['private_agent'], [...names, 'read_file', 'memory', 'session_search', 'terminal', 'delegate_task']);

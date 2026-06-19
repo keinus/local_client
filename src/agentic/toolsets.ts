@@ -65,6 +65,11 @@ const TOOLSETS = {
     name: 'kanban',
     description: 'Dispatcher board tools.',
     tools: ['kanban_show', 'kanban_list', 'kanban_complete', 'kanban_block', 'kanban_heartbeat', 'kanban_comment', 'kanban_create', 'kanban_link', 'kanban_unblock']
+  },
+  docs: {
+    name: 'docs',
+    description: 'Offline file-based Agentic documentation tools.',
+    tools: ['docs_list', 'docs_search', 'docs_read']
   }
 };
 
@@ -73,10 +78,10 @@ const TOOLSET_ALIASES = {
   base: ['rag', 'conversation'],
   workspace: ['file', 'memory', 'session_search'],
   act: ['file', 'terminal'],
-  private_agent: ['rag', 'conversation', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation'],
-  'private-cli': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban'],
-  'private-api-server': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob'],
-  'private-acp': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation'],
+  private_agent: ['rag', 'conversation', 'docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation'],
+  'private-cli': ['docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban'],
+  'private-api-server': ['docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob'],
+  'private-acp': ['docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation'],
   files: ['file'],
   session: ['session_search'],
   cron: ['cronjob'],

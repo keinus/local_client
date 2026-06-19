@@ -273,6 +273,9 @@ const state = {
   agenticSelectedRunId: '',
   agenticStreamRequestId: '',
   agenticMirroredTextByRunId: {},
+  agenticDocsFolder: null,
+  agenticDocsFolderLoading: false,
+  agenticDocsFolderError: '',
   uiBusyCount: 0,
   chatDraft: '',
   chatAttachments: [],
@@ -5359,6 +5362,39 @@ function renderAgenticWorkspaceScopeSummary() {
   `;
 }
 
+function renderAgenticDocsFolderPanel() {
+  const folder = state.agenticDocsFolder && typeof state.agenticDocsFolder === 'object' ? state.agenticDocsFolder : {};
+  const configured = folder.configured === true && folder.root;
+  const exists = folder.exists === true;
+  const stats = folder.stats && typeof folder.stats === 'object' ? folder.stats : {};
+  const fileCount = Number(stats.fileCount || 0);
+  const skipped = Number(stats.skippedCount || 0);
+  const statusTone = configured && exists ? 'good' : configured ? 'warning' : 'neutral';
+  const statusText = configured && exists ? 'ready' : configured ? 'missing' : 'not set';
+  const root = configured ? String(folder.root || '') : 'No docs folder selected.';
+  const detail = configured && exists
+    ? `${formatNumber(fileCount)} files${skipped ? `, ${formatNumber(skipped)} skipped` : ''}`
+    : configured ? 'Folder path is unavailable.' : 'Select a local Markdown/Text docs folder.';
+  return `
+    <section class="agentic-docs-card">
+      <div class="agentic-section-head">
+        <div>
+          <p class="eyebrow">DOCS</p>
+          <h3>Offline docs</h3>
+        </div>
+        <span class="pill ${statusTone}">${esc(statusText)}</span>
+      </div>
+      <p class="agentic-workspace-root">${esc(root)}</p>
+      <p class="empty-note">${esc(state.agenticDocsFolderError || detail)}</p>
+      <div class="toolbar wrap">
+        <button type="button" class="secondary slim-btn" id="agenticDocsFolderPickerBtn" ${state.agenticDocsFolderLoading ? 'disabled' : ''}>Select folder</button>
+        <button type="button" class="secondary slim-btn" id="agenticDocsFolderRefreshBtn" ${state.agenticDocsFolderLoading ? 'disabled' : ''}>Refresh</button>
+        <button type="button" class="secondary slim-btn danger" id="agenticDocsFolderClearBtn" ${!configured || state.agenticDocsFolderLoading ? 'disabled' : ''}>Clear</button>
+      </div>
+    </section>
+  `;
+}
+
 function agenticRunAnswerText(run) {
   if (!run) return '';
   const status = String(run.status || 'completed');
@@ -5969,6 +6005,8 @@ function renderAgenticView() {
           ${renderAgenticWorkspaceScopeSummary()}
           <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
         </section>
+
+        ${renderAgenticDocsFolderPanel()}
 
         <section class="agentic-run-panel">
           <div class="agentic-section-head">
@@ -10726,6 +10764,56 @@ async function restoreAgenticWorkspaceSelection() {
   }
 }
 
+async function refreshAgenticDocsFolder(options = {}) {
+  if (typeof window.appApi?.getAgenticDocsFolder !== 'function') return;
+  state.agenticDocsFolderLoading = true;
+  if (!options.keepError) state.agenticDocsFolderError = '';
+  if (options.render !== false) renderAgenticView();
+  try {
+    const out = await window.appApi.getAgenticDocsFolder();
+    state.agenticDocsFolder = out?.folder || null;
+  } catch (err) {
+    state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_load_failed');
+  } finally {
+    state.agenticDocsFolderLoading = false;
+    if (options.render !== false) renderAgenticView();
+  }
+}
+
+async function selectAgenticDocsFolder() {
+  if (typeof window.appApi?.selectDirectory !== 'function' || typeof window.appApi?.setAgenticDocsFolder !== 'function') return;
+  state.agenticDocsFolderError = '';
+  try {
+    const picked = await window.appApi.selectDirectory({ title: 'Agentic docs folder' });
+    if (!picked || picked.canceled || !picked.path) return;
+    state.agenticDocsFolderLoading = true;
+    renderAgenticView();
+    const out = await window.appApi.setAgenticDocsFolder({ folderPath: picked.path });
+    state.agenticDocsFolder = out?.folder || null;
+  } catch (err) {
+    state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_set_failed');
+  } finally {
+    state.agenticDocsFolderLoading = false;
+    renderAgenticView();
+  }
+}
+
+async function clearAgenticDocsFolder() {
+  if (typeof window.appApi?.clearAgenticDocsFolder !== 'function') return;
+  state.agenticDocsFolderError = '';
+  state.agenticDocsFolderLoading = true;
+  renderAgenticView();
+  try {
+    const out = await window.appApi.clearAgenticDocsFolder();
+    state.agenticDocsFolder = out?.folder || null;
+  } catch (err) {
+    state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_clear_failed');
+  } finally {
+    state.agenticDocsFolderLoading = false;
+    renderAgenticView();
+  }
+}
+
 async function refreshAgenticApprovals() {
   if (!state.agenticWorkspaceId || typeof window.appApi?.listAgenticApprovals !== 'function') {
     state.agenticApprovals = [];
@@ -11212,6 +11300,18 @@ function bindEvents() {
     }
     if (target?.closest?.('#agenticWorkspacePickerBtn')) {
       selectAgenticWorkspace();
+      return;
+    }
+    if (target?.closest?.('#agenticDocsFolderPickerBtn')) {
+      selectAgenticDocsFolder();
+      return;
+    }
+    if (target?.closest?.('#agenticDocsFolderRefreshBtn')) {
+      void refreshAgenticDocsFolder();
+      return;
+    }
+    if (target?.closest?.('#agenticDocsFolderClearBtn')) {
+      clearAgenticDocsFolder();
       return;
     }
     if (target?.closest?.('#newAgenticConversationBtn')) {
@@ -12559,6 +12659,7 @@ async function bootstrap() {
     refreshAdminModelCatalog(buildModelCatalogRequestFromForm()),
     refreshAdminSkills(),
     refreshAdminAgenticTools(),
+    refreshAgenticDocsFolder({ render: false }),
     restoreAgenticWorkspaceSelection()
   ]);
   const failed = settled

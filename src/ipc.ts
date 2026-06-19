@@ -68,6 +68,11 @@ const {
 } = require('./agentic/tools/processRegistry');
 const { resolvePython } = require('./agentic/tools/codeExecutionTool');
 const {
+  clearAgenticDocsFolder,
+  getAgenticDocsFolder,
+  setAgenticDocsFolder
+} = require('./agentic/docsFolderStore');
+const {
   createWikiDoc,
   updateWikiDoc,
   moveWikiDoc,
@@ -1157,8 +1162,35 @@ function registerIpc({
         },
         terminal: {
           backend: String(agentic?.terminal?.backend || 'local')
+        },
+        docs: {
+          folder: getAgenticDocsFolder(dataRoot)
         }
       }
+    };
+  });
+
+  ipcMain.handle('agentic:get-docs-folder', async () => {
+    return {
+      ok: true,
+      folder: getAgenticDocsFolder(dataRoot)
+    };
+  });
+
+  ipcMain.handle('agentic:set-docs-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    const folderPath = asString(p, 'folderPath', '', 4096).trim() || asString(p, 'folder_path', '', 4096).trim();
+    if (!folderPath) throw new Error('agentic_docs_folder_required');
+    return {
+      ok: true,
+      folder: setAgenticDocsFolder(dataRoot, folderPath)
+    };
+  });
+
+  ipcMain.handle('agentic:clear-docs-folder', async () => {
+    return {
+      ok: true,
+      folder: clearAgenticDocsFolder(dataRoot)
     };
   });
 

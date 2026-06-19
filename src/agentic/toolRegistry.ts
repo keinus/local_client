@@ -19,6 +19,7 @@ const { createClarifyTools } = require('./tools/clarifyTool');
 const { createCodeExecutionTools } = require('./tools/codeExecutionTool');
 const { createCronjobTools } = require('./tools/cronjobTool');
 const { createKanbanTools } = require('./tools/kanbanTools');
+const { createDocsTools } = require('./tools/docsTool');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -554,6 +555,7 @@ function createAgenticToolRegistry(options: any = {}) {
   Object.assign(tools, createExtensionStubTools());
   Object.assign(tools, createCronjobTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
   Object.assign(tools, createKanbanTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
+  Object.assign(tools, createDocsTools({ dataRoot }));
 
   const defaultToolsets = options.toolsets || options.toolset || 'default';
   const registry = createToolRegistry();
@@ -583,7 +585,8 @@ function createAgenticToolRegistry(options: any = {}) {
                           : ['delegate_task', 'delegate'].includes(name) ? 'delegation'
                             : name.startsWith('cron') ? 'cronjob'
                               : name.startsWith('kanban_') ? 'kanban'
-                                : 'misc'
+                                : name.startsWith('docs_') ? 'docs'
+                                  : 'misc'
     );
     registry.register({
       name,

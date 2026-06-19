@@ -450,6 +450,7 @@ select:focus {
 }
 
 .agentic-workspace-card,
+.agentic-docs-card,
 .agentic-task-panel,
 .agentic-timeline-panel,
 .agentic-run-panel,
@@ -574,6 +575,7 @@ select:focus {
 }
 
 .agentic-sidebar .agentic-workspace-card,
+.agentic-sidebar .agentic-docs-card,
 .agentic-sidebar .agentic-run-panel,
 .agentic-sidebar .agentic-approval-panel {
   gap: 10px;
@@ -8088,6 +8090,7 @@ select:focus {
 }
 
 #view-agentic .agentic-sidebar .agentic-workspace-card,
+#view-agentic .agentic-sidebar .agentic-docs-card,
 #view-agentic .agentic-sidebar .agentic-run-panel,
 #view-agentic .agentic-sidebar .agentic-approval-panel {
   gap: 8px;
