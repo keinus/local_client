@@ -1,0 +1,262 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { workspaceAgenticDir } = require('./workspacePolicy');
+
+const HISTORY_VERSION = 1;
+const MAX_TEXT_CHARS = 120000;
+const MAX_EVENTS = 400;
+const MAX_MESSAGES = 200;
+const ERROR_EVENT_TYPES = new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']);
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function workspaceHistoryDir(workspaceRoot) {
+  return path.join(workspaceAgenticDir(workspaceRoot), 'history');
+}
+
+function workspaceRunDir(workspaceRoot) {
+  return path.join(workspaceHistoryDir(workspaceRoot), 'runs');
+}
+
+function assertInsideWorkspaceAgentic(workspaceRoot, targetPath) {
+  const root = workspaceAgenticDir(workspaceRoot);
+  const resolved = path.resolve(String(targetPath || ''));
+  const rel = path.relative(path.resolve(root), resolved);
+  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) return resolved;
+  throw new Error('workspace_agentic_history_path_escape');
+}
+
+function safeRunFileName(runId) {
+  const raw = String(runId || '').trim() || `run-${Date.now()}`;
+  const slug = raw.replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80) || 'run';
+  const hash = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 16);
+  return `${slug}-${hash}.json`;
+}
+
+function runFilePath(workspaceRoot, runId) {
+  return assertInsideWorkspaceAgentic(workspaceRoot, path.join(workspaceRunDir(workspaceRoot), safeRunFileName(runId)));
+}
+
+function clipText(value, maxChars = MAX_TEXT_CHARS) {
+  const text = typeof value === 'string' ? value : String(value || '');
+  const limit = Math.max(1000, Number(maxChars || MAX_TEXT_CHARS));
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(0, limit - 120))}\n\n[...agentic history truncated: ${text.length - limit} chars omitted...]`;
+}
+
+function cloneJson(value) {
+  try {
+    return JSON.parse(JSON.stringify(value == null ? null : value));
+  } catch {
+    return null;
+  }
+}
+
+function normalizeEvent(event) {
+  const cloned = event && typeof event === 'object' ? cloneJson(event) : null;
+  return cloned && typeof cloned === 'object' ? cloned : null;
+}
+
+function normalizeStatus(value, input: any = {}) {
+  const raw = String(value || '').trim().toLowerCase();
+  if (['completed', 'success', 'succeeded'].includes(raw)) return 'completed';
+  if (['waiting_approval', 'approval_required'].includes(raw)) return 'waiting_approval';
+  if (['running', 'queued', 'pending'].includes(raw)) return raw;
+  if (['cancelled', 'canceled'].includes(raw)) return 'cancelled';
+  if (['terminated', 'timeout', 'timed_out', 'failed', 'error'].includes(raw)) return 'failed';
+  if (input.ok === false) return 'failed';
+  return raw || 'completed';
+}
+
+function errorMessageFromEvent(event: any = {}) {
+  if (!event || typeof event !== 'object') return '';
+  const type = String(event.type || event.event || '').trim();
+  const output = event.output && typeof event.output === 'object' ? event.output : {};
+  const failedTool = type === 'tool_result' && output.ok === false;
+  if (!ERROR_EVENT_TYPES.has(type) && !failedTool) return '';
+  return String(
+    event.message ||
+    event.error ||
+    output.error ||
+    output.message ||
+    output.reason ||
+    type
+  ).trim();
+}
+
+function collectErrorLog(input: any = {}, events = []) {
+  const explicit = Array.isArray(input.errorLog || input.error_log) ? (input.errorLog || input.error_log) : [];
+  const rows = [...explicit];
+  for (const event of events) {
+    const message = errorMessageFromEvent(event);
+    if (!message) continue;
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    rows.push({
+      type: String(event.type || event.event || ''),
+      step: Number(event.step || 0) || 0,
+      tool: String(event.tool || ''),
+      callId: String(event.callId || event.call_id || ''),
+      status: 'failed',
+      message: clipText(message, 8000),
+      error: clipText(output.error || event.error || message, 8000),
+      output: cloneJson(output)
+    });
+  }
+  const directError = String(input.error || input.body?.error?.message || '').trim();
+  if (directError && !rows.some((row) => String(row?.message || row?.error || '') === directError)) {
+    rows.push({
+      type: 'run_error',
+      step: 0,
+      status: 'failed',
+      message: clipText(directError, 8000),
+      error: clipText(directError, 8000)
+    });
+  }
+  return rows
+    .filter((row) => row && typeof row === 'object')
+    .slice(-50);
+}
+
+function normalizeMessage(message: any = {}) {
+  const role = String(message?.role || '').trim();
+  if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
+  const out: any = {
+    role,
+    content: clipText(message.content || '')
+  };
+  if (message.name) out.name = String(message.name || '').slice(0, 128);
+  if (message.tool_call_id || message.toolCallId) {
+    out.tool_call_id = String(message.tool_call_id || message.toolCallId || '').slice(0, 256);
+  }
+  if (Array.isArray(message.tool_calls || message.toolCalls)) {
+    out.tool_calls = cloneJson(message.tool_calls || message.toolCalls);
+  }
+  return out;
+}
+
+function normalizeRunRecord(input: any = {}) {
+  const runId = String(input.runId || input.run_id || '').trim();
+  if (!runId) throw new Error('agentic_run_id_required');
+  const events = (Array.isArray(input.events || input.agenticEvents || input.agentic_events)
+    ? (input.events || input.agenticEvents || input.agentic_events)
+    : [])
+    .map(normalizeEvent)
+    .filter(Boolean)
+    .slice(-MAX_EVENTS);
+  const messages = (Array.isArray(input.messages) ? input.messages : [])
+    .map(normalizeMessage)
+    .filter(Boolean)
+    .slice(-MAX_MESSAGES);
+  const startedAt = String(input.startedAt || input.createdAt || input.started_at || input.created_at || nowIso());
+  const completedAt = String(input.completedAt || input.completed_at || input.updatedAt || input.updated_at || nowIso());
+  const status = normalizeStatus(input.status, input);
+  const errorLog = collectErrorLog(input, events);
+  const firstError = errorLog.find((row) => String(row?.message || row?.error || '').trim()) || null;
+  const error = clipText(input.error || input.body?.error?.message || firstError?.message || firstError?.error || '');
+  const statusDetail = clipText(input.statusDetail || input.status_detail || error || status);
+  return {
+    version: HISTORY_VERSION,
+    runId,
+    run_id: runId,
+    threadId: String(input.threadId || input.thread_id || '').trim(),
+    thread_id: String(input.threadId || input.thread_id || '').trim(),
+    workspaceId: String(input.workspaceId || input.workspace_id || '').trim(),
+    workspace_id: String(input.workspaceId || input.workspace_id || '').trim(),
+    requestId: String(input.requestId || input.request_id || '').trim(),
+    request_id: String(input.requestId || input.request_id || '').trim(),
+    model: String(input.model || '').trim(),
+    status,
+    statusDetail,
+    status_detail: statusDetail,
+    prompt: clipText(input.prompt || input.task || ''),
+    task: clipText(input.task || input.prompt || ''),
+    finalText: clipText(input.finalText || input.final_text || ''),
+    final_text: clipText(input.finalText || input.final_text || ''),
+    liveOutput: clipText(input.liveOutput || input.live_output || input.finalText || input.final_text || ''),
+    live_output: clipText(input.liveOutput || input.live_output || input.finalText || input.final_text || ''),
+    liveThinking: clipText(input.liveThinking || input.live_thinking || input.thinking || input.reasoning || ''),
+    live_thinking: clipText(input.liveThinking || input.live_thinking || input.thinking || input.reasoning || ''),
+    error,
+    errorLog,
+    error_log: errorLog,
+    events,
+    agenticEvents: events,
+    agentic_events: events,
+    messages,
+    stats: input.stats && typeof input.stats === 'object' ? cloneJson(input.stats) : {},
+    startedAt,
+    started_at: startedAt,
+    completedAt,
+    completed_at: completedAt,
+    updatedAt: String(input.updatedAt || input.updated_at || completedAt),
+    updated_at: String(input.updatedAt || input.updated_at || completedAt)
+  };
+}
+
+function writeJsonAtomic(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
+  fs.writeFileSync(tmp, JSON.stringify(value, null, 2), 'utf8');
+  fs.renameSync(tmp, filePath);
+}
+
+function readJson(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function saveWorkspaceAgenticRun(workspaceRoot, input: any = {}) {
+  const record = normalizeRunRecord(input);
+  const filePath = runFilePath(workspaceRoot, record.runId);
+  writeJsonAtomic(filePath, record);
+  return {
+    ...record,
+    filePath
+  };
+}
+
+function listWorkspaceAgenticRuns(workspaceRoot, options: any = {}) {
+  const dir = workspaceRunDir(workspaceRoot);
+  const threadId = String(options.threadId || options.thread_id || '').trim();
+  const limit = Math.max(1, Math.min(100, Number(options.limit || 20)));
+  let names = [];
+  try {
+    names = fs.readdirSync(dir).filter((name) => name.endsWith('.json'));
+  } catch {
+    return [];
+  }
+  return names
+    .map((name) => readJson(path.join(dir, name)))
+    .filter((row) => row && typeof row === 'object')
+    .map((row) => normalizeRunRecord(row))
+    .filter((row) => !threadId || String(row.threadId || row.thread_id || '') === threadId)
+    .sort((a, b) => String(b.completedAt || b.updatedAt || '').localeCompare(String(a.completedAt || a.updatedAt || '')))
+    .slice(0, limit);
+}
+
+function getWorkspaceAgenticRun(workspaceRoot, runId, options: any = {}) {
+  const id = String(runId || '').trim();
+  if (!id) return null;
+  const direct = readJson(runFilePath(workspaceRoot, id));
+  if (direct) {
+    const record = normalizeRunRecord(direct);
+    const threadId = String(options.threadId || options.thread_id || '').trim();
+    if (!threadId || String(record.threadId || record.thread_id || '') === threadId) return record;
+  }
+  return listWorkspaceAgenticRuns(workspaceRoot, { limit: 100 })
+    .find((row) => String(row.runId || row.run_id || '') === id) || null;
+}
+
+module.exports = {
+  workspaceHistoryDir,
+  workspaceRunDir,
+  saveWorkspaceAgenticRun,
+  listWorkspaceAgenticRuns,
+  getWorkspaceAgenticRun
+};

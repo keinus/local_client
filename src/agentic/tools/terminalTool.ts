@@ -102,7 +102,13 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
       if (settled) return;
       settled = true;
       child.kill();
-      reject(new Error('terminal_timeout'));
+      const err: any = new Error('terminal_timeout');
+      err.code = 'terminal_timeout';
+      err.status = 'failed';
+      err.timeoutMs = timeoutMs;
+      err.stdout = limitText(stdout, limits);
+      err.stderr = limitText(stderr, limits);
+      reject(err);
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
       const text = decodeProcessOutputChunk(chunk);
@@ -279,8 +285,8 @@ function createTerminalTools(options: any = {}) {
         const timeoutMs = Math.max(
           100,
           Math.min(
-            Number(terminalConfig.foregroundMaxTimeoutMs || 120000),
-            Number(input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : terminalConfig.defaultTimeoutMs || 60000))
+            Number(terminalConfig.foregroundMaxTimeoutMs || 1800000),
+            Number(input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : terminalConfig.defaultTimeoutMs || 300000))
           )
         );
         return await runForeground(commandText, cwd, timeoutMs, outputLimits, eventCtx);
@@ -295,7 +301,7 @@ function createTerminalTools(options: any = {}) {
           operation: { type: 'string', enum: ['list', 'get', 'logs', 'notifications', 'stdin', 'wait', 'kill', 'close'] },
           processId: { type: 'string' },
           input: { type: 'string' },
-          timeoutMs: { type: 'integer', minimum: 100, maximum: 300000 },
+          timeoutMs: { type: 'integer', minimum: 100, maximum: 1800000 },
           limit: { type: 'integer', minimum: 1, maximum: 500 }
         },
         required: ['operation'],

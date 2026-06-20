@@ -25,6 +25,7 @@ const { auditCitations } = require('./citationAudit');
 const { runAgenticLoop, createAgenticRunId, summarizeAgenticEvents } = require('./agentic/agenticLoop');
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { getAgenticWorkspace } = require('./agentic/workspaceRegistry');
+const { saveWorkspaceAgenticRun } = require('./agentic/workspaceHistory');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
@@ -888,13 +889,20 @@ function splitStreamText(text, chunkSize = 180) {
 
 function agenticRuntimeErrorEvent(err, step = 0) {
   const message = String(err?.message || err || 'agentic_runtime_failed').trim() || 'agentic_runtime_failed';
+  const code = String(err?.code || err?.name || '').trim();
+  const timeoutMs = Number(err?.timeoutMs || 0);
+  const stack = String(err?.stack || '').trim();
   return {
     type: 'runtime_error',
     step,
     message,
     output: {
       ok: false,
-      error: message
+      status: 'failed',
+      error: message,
+      ...(code ? { code } : {}),
+      ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
+      ...(stack ? { stack: compactLogField(stack, 2000) } : {})
     }
   };
 }
@@ -2576,7 +2584,7 @@ function startProviderServer(options) {
     const agenticMaxSteps = clampAgenticInt(agenticMetadata.max_steps || agenticMetadata.maxSteps, 60, 1, 90);
     const agenticToolTimeoutMs = clampAgenticInt(
       agenticMetadata.tool_timeout_ms || agenticMetadata.toolTimeoutMs,
-      live.agenticConfig?.terminal?.defaultTimeoutMs || 15000,
+      live.agenticConfig?.terminal?.defaultTimeoutMs || 300000,
       1000,
       1800000
     );
@@ -2883,6 +2891,23 @@ function startProviderServer(options) {
               keepSessionOpen: result.keepSessionOpen === true || result.longLivedSession === true,
               stats
             });
+            if (agenticWorkspaceContext?.workspaceRoot) {
+              saveWorkspaceAgenticRun(agenticWorkspaceContext.workspaceRoot, {
+                runId,
+                threadId,
+                workspaceId: agenticWorkspaceContext.workspaceId || '',
+                requestId: reqId,
+                model: body.model,
+                status: agenticStatus,
+                prompt: userText,
+                finalText,
+                events: streamEvents,
+                messages: result.messages,
+                startedAt: new Date(runStartedAt).toISOString(),
+                completedAt: new Date().toISOString(),
+                stats
+              });
+            }
           } catch (storeErr) {
             onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
           }
@@ -2946,6 +2971,32 @@ function startProviderServer(options) {
               persistedIncrementally: false,
               stats
             });
+            if (agenticWorkspaceContext?.workspaceRoot) {
+              saveWorkspaceAgenticRun(agenticWorkspaceContext.workspaceRoot, {
+                runId,
+                threadId,
+                workspaceId: agenticWorkspaceContext.workspaceId || '',
+                requestId: reqId,
+                model: body.model,
+                status: 'failed',
+                prompt: userText,
+                finalText,
+                events: streamEvents,
+                startedAt: new Date(runStartedAt).toISOString(),
+                completedAt: new Date().toISOString(),
+                error: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
+                statusDetail: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
+                errorLog: [{
+                  type: 'runtime_error',
+                  step: Number(errorEvent.step || 0) || 0,
+                  status: 'failed',
+                  message: String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed'),
+                  error: String(errorEvent.output?.error || errorEvent.message || 'agentic_runtime_failed'),
+                  output: errorEvent.output || {}
+                }],
+                stats
+              });
+            }
           } catch (storeErr) {
             onLog(`req_id=${reqId} agentic_store_error=${storeErr.message}`);
           }

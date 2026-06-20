@@ -4332,7 +4332,7 @@ function adminAgenticToolsHtml() {
           </label>
           <label class="field">
             <span>Approval timeout(ms)</span>
-            <input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 60000)}" />
+            <input id="adminAgenticApprovalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.approvals?.timeoutMs || 300000)}" />
           </label>
           <label class="field checkbox-field">
             <span>Always allow approvals</span>
@@ -4346,7 +4346,7 @@ function adminAgenticToolsHtml() {
           </label>
           <label class="field">
             <span>Terminal timeout(ms)</span>
-            <input id="adminAgenticTerminalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.terminal?.defaultTimeoutMs || 60000)}" />
+            <input id="adminAgenticTerminalTimeoutMs" type="number" min="1000" value="${escAttr(cfg.terminal?.defaultTimeoutMs || 300000)}" />
           </label>
           <label class="field">
             <span>Python executable</span>
@@ -4772,6 +4772,42 @@ function agenticFinalTextAlreadyRendered(segments, finalText) {
   });
 }
 
+function agenticErrorDetailText(row: any = {}) {
+  const output = row?.output && typeof row.output === 'object' ? row.output : {};
+  const message = String(row.message || row.error || output.error || output.message || output.reason || '').trim();
+  const status = String(row.status || output.status || 'failed').trim();
+  const type = String(row.type || row.event || '').trim();
+  const code = String(row.code || output.code || '').trim();
+  const timeoutMs = Number(row.timeoutMs || output.timeoutMs || 0);
+  const stack = String(row.stack || output.stack || '').trim();
+  const details = { ...output };
+  delete details.ok;
+  delete details.status;
+  delete details.error;
+  delete details.message;
+  delete details.reason;
+  delete details.code;
+  delete details.timeoutMs;
+  delete details.stack;
+  const detailText = Object.keys(details).length ? agenticSegmentDataText(details) : '';
+  return [
+    status ? `status: ${status}` : '',
+    type ? `type: ${type}` : '',
+    code ? `code: ${code}` : '',
+    Number.isFinite(timeoutMs) && timeoutMs > 0 ? `timeoutMs: ${timeoutMs}` : '',
+    message ? `error: ${message}` : '',
+    stack ? `stack:\n${stack}` : '',
+    detailText ? `details:\n${detailText}` : ''
+  ].filter(Boolean).join('\n').trim();
+}
+
+function agenticRunErrorLogRows(run) {
+  const rows = Array.isArray(run?.errorLog) ? run.errorLog
+    : Array.isArray(run?.error_log) ? run.error_log
+      : [];
+  return rows.filter((row) => row && typeof row === 'object').slice(-20);
+}
+
 function agenticRunTranscriptSegments(run, options: any = {}) {
   const runId = agenticRunIdValue(run, 'pending');
   const events = agenticRunEventList(run);
@@ -4908,7 +4944,11 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
         kind: 'error',
         step,
         status: 'failed',
-        text: agenticEventErrorMessage(event)
+        text: agenticErrorDetailText({
+          ...event,
+          status: 'failed',
+          message: agenticEventErrorMessage(event)
+        }) || agenticEventErrorMessage(event)
       });
       continue;
     }
@@ -4920,6 +4960,22 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
         text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
       });
     }
+  }
+  const existingErrorText = new Set(segments
+    .filter((segment) => String(segment?.kind || '') === 'error')
+    .map((segment) => String(segment?.text || '').trim())
+    .filter(Boolean));
+  for (const [index, row] of agenticRunErrorLogRows(run).entries()) {
+    const text = agenticErrorDetailText(row);
+    if (!text || existingErrorText.has(text)) continue;
+    existingErrorText.add(text);
+    segments.push({
+      id: agenticTranscriptSegmentId(runId, Number(row.step || 0) || 0, 'error_log', index),
+      kind: 'error',
+      step: Number(row.step || 0) || 0,
+      status: 'failed',
+      text
+    });
   }
   const finalText = String(run?.finalText || run?.final_text || run?.answer || run?.result || run?.error || '').trim();
   if (finalText) {
@@ -5400,7 +5456,9 @@ function agenticRunAnswerText(run) {
   const status = String(run.status || 'completed');
   const answer = String(run.finalText || run.answer || run.result || '').trim();
   const liveOutput = String(run.liveOutput || '').trim();
-  const error = String(run.error || '').trim();
+  const statusDetail = String(run.statusDetail || run.status_detail || '').trim();
+  const errorLog = agenticRunErrorLogRows(run).map(agenticErrorDetailText).filter(Boolean).join('\n\n');
+  const error = errorLog || statusDetail || String(run.error || '').trim();
   if (status === 'waiting_approval') {
     return liveOutput || answer || '승인이 필요합니다. 이 Agentic 작업을 계속하려면 왼쪽 승인 요청을 검토하세요.';
   }
@@ -9516,10 +9574,10 @@ function syncConfigForm() {
   setValue('adminAgenticToolOutputMaxBytes', cfg.agentic?.toolOutput?.maxBytes || 100000);
   setValue('adminAgenticToolPersistOverBytes', cfg.agentic?.toolOutput?.persistOverBytes || 60000);
   setValue('adminAgenticApprovalMode', cfg.agentic?.approvals?.mode || 'manual');
-  setValue('adminAgenticApprovalTimeoutMs', cfg.agentic?.approvals?.timeoutMs || 60000);
+  setValue('adminAgenticApprovalTimeoutMs', cfg.agentic?.approvals?.timeoutMs || 300000);
   setChecked('adminAgenticAlwaysAllow', cfg.agentic?.approvals?.alwaysAllow === true);
   setValue('adminAgenticTerminalBackend', cfg.agentic?.terminal?.backend || 'local');
-  setValue('adminAgenticTerminalTimeoutMs', cfg.agentic?.terminal?.defaultTimeoutMs || 60000);
+  setValue('adminAgenticTerminalTimeoutMs', cfg.agentic?.terminal?.defaultTimeoutMs || 300000);
   setValue('adminAgenticPythonPath', cfg.agentic?.codeExecution?.pythonPath || '');
   setValue('adminAgenticCodeMode', cfg.agentic?.codeExecution?.mode || 'project');
   setChecked('adminAgenticSkillManageEnabled', cfg.agentic?.skills?.skillManageEnabled !== false);
@@ -9598,10 +9656,10 @@ function readConfigForm() {
     cfg.agentic.toolOutput.maxBytes = ensurePositiveInt(document.getElementById('adminAgenticToolOutputMaxBytes').value, 'Tool output max bytes', 100000, 1000);
     cfg.agentic.toolOutput.persistOverBytes = ensurePositiveInt(document.getElementById('adminAgenticToolPersistOverBytes').value, 'Persist result over bytes', 60000, 1000);
     cfg.agentic.approvals.mode = document.getElementById('adminAgenticApprovalMode').value || 'manual';
-    cfg.agentic.approvals.timeoutMs = ensurePositiveInt(document.getElementById('adminAgenticApprovalTimeoutMs').value, 'Approval timeout', 60000, 1000);
+    cfg.agentic.approvals.timeoutMs = ensurePositiveInt(document.getElementById('adminAgenticApprovalTimeoutMs').value, 'Approval timeout', 300000, 1000);
     cfg.agentic.approvals.alwaysAllow = Boolean(document.getElementById('adminAgenticAlwaysAllow')?.checked);
     cfg.agentic.terminal.backend = document.getElementById('adminAgenticTerminalBackend').value || 'local';
-    cfg.agentic.terminal.defaultTimeoutMs = ensurePositiveInt(document.getElementById('adminAgenticTerminalTimeoutMs').value, 'Terminal timeout', 60000, 1000);
+    cfg.agentic.terminal.defaultTimeoutMs = ensurePositiveInt(document.getElementById('adminAgenticTerminalTimeoutMs').value, 'Terminal timeout', 300000, 1000);
     cfg.agentic.codeExecution.runtime = 'python';
     cfg.agentic.codeExecution.pythonPath = document.getElementById('adminAgenticPythonPath').value.trim();
     cfg.agentic.codeExecution.mode = document.getElementById('adminAgenticCodeMode').value || 'project';
@@ -10411,6 +10469,33 @@ function applyAgenticWorkspaceSelection(workspace, options = {}) {
   return true;
 }
 
+async function refreshAgenticRuns(options = {}) {
+  if (!state.agenticWorkspaceId || typeof window.appApi?.listAgenticRuns !== 'function') return;
+  const selectedId = String(state.agenticSelectedRunId || state.agenticRunId || '').trim();
+  const activeRun = state.agenticRunning ? activeAgenticRun() : null;
+  const out = await window.appApi.listAgenticRuns({
+    workspaceId: state.agenticWorkspaceId,
+    limit: 40
+  });
+  let runs = Array.isArray(out?.runs) ? out.runs : [];
+  if (activeRun) {
+    const activeId = agenticRunIdValue(activeRun);
+    if (activeId && !runs.some((run) => agenticRunIdValue(run) === activeId)) {
+      runs = [activeRun, ...runs];
+    }
+  }
+  state.agenticRuns = runs.slice(0, 40);
+  if (selectedId && state.agenticRuns.some((run) => agenticRunIdValue(run) === selectedId)) {
+    state.agenticSelectedRunId = selectedId;
+  } else {
+    state.agenticSelectedRunId = agenticRunIdValue(state.agenticRuns[0] || null);
+  }
+  if (!state.agenticRunId || !state.agenticRunning) {
+    state.agenticRunId = state.agenticSelectedRunId;
+  }
+  if (options.render !== false) renderAgenticView();
+}
+
 function startNewAgenticConversation() {
   if (state.agenticRunning) return;
   const threadId = createNewAgenticThreadId();
@@ -10734,6 +10819,7 @@ async function selectAgenticWorkspace() {
     const workspace = out?.workspace && typeof out.workspace === 'object' ? out.workspace : {};
     applyAgenticWorkspaceSelection(workspace);
     await refreshAgenticApprovals();
+    await refreshAgenticRuns({ render: false });
     renderAgenticView();
   } catch (err) {
     state.agenticRunEvents = [{
@@ -10757,6 +10843,7 @@ async function restoreAgenticWorkspaceSelection() {
     }
     if (applyAgenticWorkspaceSelection(workspace, { event: false })) {
       await refreshAgenticApprovals();
+      await refreshAgenticRuns({ render: false });
       renderAgenticView();
     }
   } catch {
@@ -10906,6 +10993,9 @@ async function decideAgenticApproval(approvalId, approved) {
           }]
         : [])
     ];
+    if (continuation) {
+      await refreshAgenticRuns({ render: false });
+    }
   } catch (err) {
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
@@ -11005,6 +11095,7 @@ async function startAgenticRun() {
         return id !== pendingRunId && id !== runId;
       })
     ].slice(0, 20);
+    await refreshAgenticRuns({ render: false });
   } catch (err) {
     const message = err?.message || String(err || 'agentic_run_failed');
     state.agenticRunId = pendingRunId;

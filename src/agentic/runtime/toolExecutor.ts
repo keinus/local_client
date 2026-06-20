@@ -14,13 +14,18 @@ function anySignal(signals) {
 }
 
 async function executeToolWithTimeout(registry, call, options: any = {}) {
-  const timeoutMs = Math.max(100, Math.min(120000, Number(options.timeoutMs || 15000)));
+  const timeoutMs = Math.max(100, Math.min(1800000, Number(options.timeoutMs || 300000)));
   const controller = new AbortController();
   let timer: any = null;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       controller.abort('agentic_tool_timeout');
-      reject(new Error('agentic_tool_timeout'));
+      const err: any = new Error('agentic_tool_timeout');
+      err.name = 'AbortError';
+      err.code = 'agentic_tool_timeout';
+      err.timeoutMs = timeoutMs;
+      err.status = 'failed';
+      reject(err);
     }, timeoutMs);
   });
   try {

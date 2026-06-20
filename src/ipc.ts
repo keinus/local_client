@@ -45,6 +45,11 @@ const {
 const { createAgenticSessionStore } = require('./agentic/sessionStore');
 const { getAgenticRun, listAgenticSessionMessages } = require('./agentic/sessionDb');
 const {
+  saveWorkspaceAgenticRun,
+  listWorkspaceAgenticRuns,
+  getWorkspaceAgenticRun
+} = require('./agentic/workspaceHistory');
+const {
   listManageableSkills,
   readSkillContent,
   validateSkillContent,
@@ -238,7 +243,7 @@ function streamDeltaParts(parsed) {
 function agenticEventErrorMessage(event: any = {}) {
   if (!event || typeof event !== 'object') return '';
   const type = String(event.type || event.event || '').trim();
-  if (!new Set(['runtime_error', 'run_failed', 'stream_error']).has(type)) return '';
+  if (!new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
   const output = event.output && typeof event.output === 'object' ? event.output : {};
   return String(event.message || output.error || output.message || event.error || type).trim();
 }
@@ -324,20 +329,30 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
   const maxMessages = Math.max(1, Math.min(40, Number(options.maxMessages || 24)));
   const messages: any[] = [];
   try {
-    const runs = createAgenticSessionStore(dataRoot).listRuns(normalizedThreadId, maxRuns, {
-      includeMessages: true,
-      messageLimit: maxMessages
-    }).reverse();
+    const workspaceRoot = String(options.workspaceRoot || options.workspace_root || '').trim();
+    const workspaceRuns = workspaceRoot
+      ? listWorkspaceAgenticRuns(workspaceRoot, {
+        threadId: normalizedThreadId,
+        limit: maxRuns
+      })
+      : [];
+    const runs = (workspaceRuns.length
+      ? workspaceRuns
+      : createAgenticSessionStore(dataRoot).listRuns(normalizedThreadId, maxRuns, {
+        includeMessages: true,
+        messageLimit: maxMessages
+      })).reverse();
     for (const run of runs) {
       const runMessages = Array.isArray(run?.messages) ? run.messages : [];
       const priorUser = runMessages
         .filter((message) => String(message?.role || '') === 'user' && String(message?.content || '').trim())
         .pop();
       const priorAssistant = String(run?.final_text || run?.finalText || '').trim();
-      if (priorUser?.content) {
+      const priorPrompt = String(priorUser?.content || run?.prompt || run?.task || '').trim();
+      if (priorPrompt) {
         messages.push({
           role: 'user',
-          content: compactAgenticConversationText(priorUser.content, options.userMaxChars || 8000)
+          content: compactAgenticConversationText(priorPrompt, options.userMaxChars || 8000)
         });
       }
       if (priorAssistant) {
@@ -1413,6 +1428,26 @@ function registerIpc({
         approval_resume: buildAgenticApprovalResumeMetadata(approval)
       }
     };
+    const persistWorkspaceResumeRun = (result: any = {}, extra: any = {}) => {
+      const completedAt = result.completedAt || new Date().toISOString();
+      try {
+        saveWorkspaceAgenticRun(workspace.root, {
+          ...result,
+          ...extra,
+          runId,
+          threadId,
+          workspaceId: workspace.id,
+          model,
+          prompt: '',
+          task: 'approval_resume',
+          startedAt: result.startedAt || completedAt,
+          completedAt
+        });
+      } catch {
+        // Workspace-local history must not break approval continuation.
+      }
+      return result;
+    };
     if (stream) {
       const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
         method: 'POST',
@@ -1430,14 +1465,14 @@ function registerIpc({
         } catch {
           parsed = { error: { message: text || 'stream_error' } };
         }
-        return {
+        return persistWorkspaceResumeRun({
           ok: false,
           runId,
           status: 'failed',
           httpStatus: resp.status,
           finalText: '',
           body: parsed
-        };
+        });
       }
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -1495,7 +1530,7 @@ function registerIpc({
       if (streamRequestId && !doneSent) {
         event.sender.send('provider:chat-stream', { streamRequestId, done: true });
       }
-      return {
+      return persistWorkspaceResumeRun({
         ok: resp.ok,
         runId,
         status: agenticStreamStatus(resp.ok, approvalRequired, agenticError),
@@ -1503,7 +1538,7 @@ function registerIpc({
         finalText: finalText.trim(),
         events: streamEvents,
         ...(agenticError ? { error: agenticError } : {})
-      };
+      });
     }
     const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
       headers: {
@@ -1513,20 +1548,32 @@ function registerIpc({
       timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
     });
     const responseBody = await resp.json();
-    return {
+    return persistWorkspaceResumeRun({
       ok: resp.ok,
       runId,
       status: resp.ok ? (String(responseBody?.agentic?.status || '').trim() || 'completed') : 'failed',
       httpStatus: resp.status,
       finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
       body: responseBody
-    };
+    });
   });
 
   ipcMain.handle('agentic:list-runs', async (_event, payload) => {
     const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
     const threadId = asString(p, 'threadId', '', 256).trim();
     const limit = asPositiveInt(p, 'limit', 20, 100);
+    if (workspaceId) {
+      const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+      if (!workspace) throw new Error('workspace_unknown');
+      return {
+        ok: true,
+        runs: listWorkspaceAgenticRuns(workspace.root, {
+          threadId: p.threadScoped === true || p.thread_scoped === true ? threadId : '',
+          limit
+        })
+      };
+    }
     return {
       ok: true,
       runs: createAgenticSessionStore(dataRoot).listRuns(threadId, limit, {
@@ -1540,6 +1587,17 @@ function registerIpc({
     const p = asObject(payload);
     const runId = asString(p, 'runId', '', 160).trim();
     if (!runId) throw new Error('run_id_required');
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (workspaceId) {
+      const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+      if (!workspace) throw new Error('workspace_unknown');
+      return {
+        ok: true,
+        run: getWorkspaceAgenticRun(workspace.root, runId, {
+          threadId: asString(p, 'threadId', '', 256).trim()
+        })
+      };
+    }
     const run = createAgenticSessionStore(dataRoot).getRun(runId, {
       threadId: asString(p, 'threadId', '', 256).trim(),
       includeEvents: true,
@@ -1585,7 +1643,9 @@ function registerIpc({
       const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
       const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
       const stream = p.stream === true || Boolean(streamRequestId);
-      const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt);
+      const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt, {
+        workspaceRoot: workspace.root
+      });
       const body = {
         model,
         messages,
@@ -1600,6 +1660,25 @@ function registerIpc({
           thread_id: threadId,
           client_request_id: runId
         }
+      };
+      const persistWorkspaceRun = (result: any = {}, extra: any = {}) => {
+        const record = {
+          ...result,
+          ...extra,
+          runId,
+          threadId,
+          workspaceId,
+          model,
+          prompt,
+          startedAt: result.startedAt || startedAt,
+          completedAt: result.completedAt || new Date().toISOString()
+        };
+        try {
+          saveWorkspaceAgenticRun(workspace.root, record);
+        } catch {
+          // Workspace-local history must not break the agent run result.
+        }
+        return result;
       };
       if (stream) {
         const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
@@ -1619,7 +1698,7 @@ function registerIpc({
           } catch {
             parsed = { error: { message: text || 'stream_error' } };
           }
-          return {
+          return persistWorkspaceRun({
             ok: false,
             runId,
             workspaceId,
@@ -1629,7 +1708,7 @@ function registerIpc({
             body: parsed,
             startedAt,
             completedAt: new Date().toISOString()
-          };
+          });
         }
         const reader = resp.body.getReader();
         run.reader = reader;
@@ -1688,7 +1767,7 @@ function registerIpc({
         if (streamRequestId && !doneSent) {
           event.sender.send('provider:chat-stream', { streamRequestId, done: true });
         }
-        return {
+        return persistWorkspaceRun({
           ok: resp.ok,
           runId,
           workspaceId,
@@ -1700,7 +1779,7 @@ function registerIpc({
           ...(agenticError ? { error: agenticError } : {}),
           startedAt,
           completedAt: new Date().toISOString()
-        };
+        });
       }
       const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
         headers: {
@@ -1713,7 +1792,7 @@ function registerIpc({
       const responseBody = await resp.json();
       const finalText = String(responseBody?.choices?.[0]?.message?.content || '').trim();
       const agenticStatus = String(responseBody?.agentic?.status || '').trim();
-      return {
+      return persistWorkspaceRun({
         ok: resp.ok,
         runId,
         workspaceId,
@@ -1724,9 +1803,24 @@ function registerIpc({
         body: responseBody,
         startedAt,
         completedAt: new Date().toISOString()
-      };
+      });
     } catch (err) {
       if (controller.signal.aborted || err?.name === 'AbortError') {
+        try {
+          saveWorkspaceAgenticRun(workspace.root, {
+            ok: false,
+            runId,
+            threadId: asString(p, 'threadId', 'agentic', 256).trim() || 'agentic',
+            workspaceId,
+            prompt,
+            status: 'cancelled',
+            error: 'agentic_run_cancelled',
+            startedAt,
+            completedAt: new Date().toISOString()
+          });
+        } catch {
+          // Workspace-local history must not break cancellation.
+        }
         return {
           ok: false,
           runId,

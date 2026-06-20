@@ -99,6 +99,7 @@ async function main() {
     const errorDetail = String(runtimeError.message || runtimeError.output?.error || '').trim();
     assert(errorDetail, `runtime_error should include provider failure detail: ${JSON.stringify(runtimeError)}`);
     assert(runtimeError.output?.ok === false, `runtime_error output should be classified as failed: ${JSON.stringify(runtimeError)}`);
+    assert(runtimeError.output?.status === 'failed', `runtime_error output should include failed status: ${JSON.stringify(runtimeError)}`);
 
     console.log(JSON.stringify({
       ok: true,

@@ -1,0 +1,103 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {
+  workspaceRunDir,
+  saveWorkspaceAgenticRun,
+  listWorkspaceAgenticRuns,
+  getWorkspaceAgenticRun
+} = require('../src/agentic/workspaceHistory');
+const { defaultAgenticSettings } = require('../src/agentic/agenticConfig');
+
+function assert(condition, message) {
+  if (!condition) {
+    console.error(`SMOKE FAIL: ${message}`);
+    process.exit(1);
+  }
+}
+
+function main() {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-workspace-history-'));
+  const workspaceRoot = path.join(tempRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+
+  const first = saveWorkspaceAgenticRun(workspaceRoot, {
+    runId: 'agentic:run/one',
+    workspaceId: 'ws_file_history',
+    threadId: 'thread-a',
+    model: 'smoke-model',
+    prompt: 'first workspace-local prompt',
+    finalText: 'first workspace-local answer',
+    status: 'completed',
+    events: [{ type: 'run_completed', message: 'done' }],
+    startedAt: '2026-06-19T00:00:00.000Z',
+    completedAt: '2026-06-19T00:00:01.000Z'
+  });
+  saveWorkspaceAgenticRun(workspaceRoot, {
+    runId: 'agentic-run-two',
+    workspaceId: 'ws_file_history',
+    threadId: 'thread-b',
+    prompt: 'second prompt',
+    finalText: 'second answer',
+    status: 'completed',
+    completedAt: '2026-06-19T00:00:02.000Z'
+  });
+  saveWorkspaceAgenticRun(workspaceRoot, {
+    runId: 'agentic-run-error',
+    workspaceId: 'ws_file_history',
+    threadId: 'thread-a',
+    prompt: 'failing prompt',
+    status: 'terminated',
+    error: 'terminal_timeout',
+    events: [{
+      type: 'runtime_error',
+      step: 2,
+      message: 'terminal_timeout',
+      output: {
+        ok: false,
+        status: 'failed',
+        code: 'terminal_timeout',
+        timeoutMs: 300000,
+        error: 'terminal_timeout'
+      }
+    }],
+    completedAt: '2026-06-19T00:00:01.500Z'
+  });
+
+  assert(fs.existsSync(workspaceRunDir(workspaceRoot)), 'workspace run directory should exist');
+  assert(fs.existsSync(first.filePath), 'run file should be written');
+  assert(first.filePath.includes(path.join('.agentic', 'history', 'runs')), 'run file should live under .agentic/history/runs');
+  assert(!path.basename(first.filePath).includes(':') && !path.basename(first.filePath).includes('/'), 'run filename should be filesystem-safe');
+
+  const all = listWorkspaceAgenticRuns(workspaceRoot, { limit: 10 });
+  assert(all.length === 3, 'all workspace runs should be listed');
+  assert(all[0].runId === 'agentic-run-two', 'runs should sort by completion time desc');
+
+  const threadA = listWorkspaceAgenticRuns(workspaceRoot, { threadId: 'thread-a', limit: 10 });
+  assert(threadA.length === 2, 'thread filter should narrow runs');
+  const firstThreadRun = threadA.find((row) => row.runId === 'agentic:run/one');
+  assert(firstThreadRun?.prompt === 'first workspace-local prompt', 'prompt should round-trip');
+  assert(firstThreadRun?.finalText === 'first workspace-local answer', 'final text should round-trip');
+  assert(Array.isArray(firstThreadRun?.events) && firstThreadRun.events.length === 1, 'events should round-trip');
+  const failed = all.find((row) => row.runId === 'agentic-run-error');
+  assert(failed?.status === 'failed', 'terminated status should normalize to failed');
+  assert(String(failed?.statusDetail || '').includes('terminal_timeout'), 'failed status detail should include error');
+  assert(Array.isArray(failed?.errorLog) && failed.errorLog.length >= 1, 'failed run should keep error log rows');
+  assert(failed.errorLog.some((row) => row?.output?.code === 'terminal_timeout'), 'error log should retain structured timeout detail');
+
+  const defaults = defaultAgenticSettings();
+  assert(defaults.approvals.timeoutMs === 300000, 'approval timeout default should be increased');
+  assert(defaults.terminal.defaultTimeoutMs === 300000, 'terminal timeout default should be increased');
+  assert(defaults.terminal.foregroundMaxTimeoutMs === 1800000, 'terminal foreground max timeout should allow long commands');
+
+  const fetched = getWorkspaceAgenticRun(workspaceRoot, 'agentic:run/one');
+  assert(fetched?.runId === 'agentic:run/one', 'get run should fetch by original run id');
+
+  const otherWorkspace = path.join(tempRoot, 'other');
+  fs.mkdirSync(otherWorkspace, { recursive: true });
+  assert(listWorkspaceAgenticRuns(otherWorkspace, { limit: 10 }).length === 0, 'other workspace should not see runs');
+
+  console.log(JSON.stringify({ ok: true, runDir: workspaceRunDir(workspaceRoot), count: all.length }));
+}
+
+main();

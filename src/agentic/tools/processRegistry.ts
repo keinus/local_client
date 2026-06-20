@@ -189,10 +189,10 @@ function writeProcessStdin(processId, text) {
   return { ok: true, processId, bytes: Buffer.byteLength(String(text || ''), 'utf8') };
 }
 
-function waitProcess(dataRoot, processId, timeoutMs = 30000) {
+function waitProcess(dataRoot, processId, timeoutMs = 300000) {
   const active = activeProcesses.get(processId);
   if (!active) return Promise.resolve({ ok: true, process: getProcess(dataRoot, processId) });
-  const timeout = Math.max(100, Math.min(300000, Number(timeoutMs || 30000)));
+  const timeout = Math.max(100, Math.min(1800000, Number(timeoutMs || 300000)));
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       resolve({ ok: false, reason: 'process_wait_timeout', process: getProcess(dataRoot, processId) });

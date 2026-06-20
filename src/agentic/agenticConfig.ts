@@ -39,14 +39,14 @@ function defaultAgenticSettings() {
     approvals: {
       mode: 'manual',
       alwaysAllow: false,
-      timeoutMs: 60000,
+      timeoutMs: 300000,
       cronMode: 'deny',
       commandAllowlist: []
     },
     terminal: {
       backend: 'local',
-      defaultTimeoutMs: 60000,
-      foregroundMaxTimeoutMs: 120000,
+      defaultTimeoutMs: 300000,
+      foregroundMaxTimeoutMs: 1800000,
       dockerImage: 'nikolaik/python-nodejs:python3.11-nodejs20',
       singularityImage: 'docker://nikolaik/python-nodejs:python3.11-nodejs20',
       dockerVolumes: [],

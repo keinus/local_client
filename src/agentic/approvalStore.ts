@@ -88,7 +88,13 @@ function runForeground(command, args, cwd, timeoutMs) {
       if (settled) return;
       settled = true;
       child.kill();
-      reject(new Error('terminal_timeout'));
+      const err: any = new Error('terminal_timeout');
+      err.code = 'terminal_timeout';
+      err.status = 'failed';
+      err.timeoutMs = timeoutMs;
+      err.stdout = stdout.slice(-60000);
+      err.stderr = stderr.slice(-60000);
+      reject(err);
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
       stdout += String(chunk || '');
@@ -204,7 +210,7 @@ async function executeApprovalReplay(dataRoot, row) {
         pid: process.pid
       };
     }
-    const timeoutMs = Math.max(100, Math.min(120000, Number(input.timeoutMs || 15000)));
+    const timeoutMs = Math.max(100, Math.min(1800000, Number(input.timeoutMs || 300000)));
     const result: any = await runForeground(shell.command, shell.args, cwd, timeoutMs);
     return {
       operation: replay.operation,

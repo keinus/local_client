@@ -126,7 +126,7 @@ function normalizeFallbackToolMessages(toolCall, result) {
 }
 
 async function executeToolWithTimeout(registry, call, signal, timeoutMs, options: any = {}) {
-  const timeout = clampInt(timeoutMs, 15000, 1000, 120000);
+  const timeout = clampInt(timeoutMs, 300000, 1000, 1800000);
   const controller = new AbortController();
   let timer: any = null;
   const timeoutPromise = new Promise((_, reject) => {
@@ -134,6 +134,9 @@ async function executeToolWithTimeout(registry, call, signal, timeoutMs, options
       controller.abort('agentic_tool_timeout');
       const err: any = new Error('agentic_tool_timeout');
       err.name = 'AbortError';
+      err.code = 'agentic_tool_timeout';
+      err.timeoutMs = timeout;
+      err.status = 'failed';
       reject(err);
     }, timeout);
   });
