@@ -48,6 +48,14 @@ function normalizeAgenticTransportResponse(input: any = {}) {
   };
 }
 
+function isProviderToolFallbackError(message) {
+  const text = String(message?.message || message || '');
+  if (/agentic_llm_request_failed:(400|404|422):/i.test(text)) return true;
+  if (/^(?:TypeError:\s*)?terminated$/i.test(text) || /stream[\s_-]*(?:terminated|trunc)/i.test(text)) return true;
+  return /agentic_llm_request_failed:504:/i.test(text) &&
+    /(gateway[\s_-]*time|upstream[_\s-]*timeout|nginx|timed?\s*out|timeout)/i.test(text);
+}
+
 function classifyAgenticTransportError(error) {
   const message = String(error?.message || error || '');
   if (/(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|request body[\s\S]{0,80}exceeds[\s\S]{0,80}(?:hard cap|bytes)|upstream_input_too_large|input hard cap|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(message)) {
@@ -58,9 +66,11 @@ function classifyAgenticTransportError(error) {
       message
     };
   }
-  if (/agentic_llm_request_failed:(400|404|422)/.test(message)) {
+  if (isProviderToolFallbackError(message)) {
     return {
-      code: 'provider_tool_schema_rejected',
+      code: /terminated|stream[\s_-]*trunc/i.test(message)
+        ? 'provider_stream_terminated'
+        : /agentic_llm_request_failed:504:/i.test(message) ? 'provider_gateway_timeout' : 'provider_tool_schema_rejected',
       recoverable: true,
       recovery: 'json_fallback',
       message

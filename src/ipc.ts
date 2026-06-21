@@ -1826,7 +1826,50 @@ function registerIpc({
           completedAt: new Date().toISOString()
         };
       }
-      throw err;
+      const errorMessage = String(err?.message || err || 'agentic_run_failed').trim() || 'agentic_run_failed';
+      const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
+      const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
+      const completedAt = new Date().toISOString();
+      const errorEvent = {
+        type: 'stream_error',
+        message: errorMessage,
+        output: {
+          ok: false,
+          error: errorMessage,
+          ...(err?.name ? { code: String(err.name) } : {})
+        }
+      };
+      if (streamRequestId) {
+        event.sender.send('provider:chat-stream', { streamRequestId, error: errorMessage });
+        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+      }
+      try {
+        saveWorkspaceAgenticRun(workspace.root, {
+          ok: false,
+          runId,
+          threadId,
+          workspaceId,
+          prompt,
+          status: 'failed',
+          error: errorMessage,
+          events: [errorEvent],
+          startedAt,
+          completedAt
+        });
+      } catch {
+        // Workspace-local history must not mask the original stream failure.
+      }
+      return {
+        ok: false,
+        runId,
+        workspaceId,
+        workspace: publicAgenticWorkspace(workspace),
+        status: 'failed',
+        error: errorMessage,
+        events: [errorEvent],
+        startedAt,
+        completedAt
+      };
     } finally {
       activeAgenticRuns.delete(runId);
     }

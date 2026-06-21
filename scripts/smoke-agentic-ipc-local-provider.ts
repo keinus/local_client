@@ -39,6 +39,19 @@ async function startDelayedProvider() {
       body
     });
     if (body.stream === true) {
+      const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => String(msg.content || '')).join('\n') : '';
+      if (messageText.includes('Terminate the IPC stream')) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive'
+        });
+        res.write(`data: ${JSON.stringify({
+          choices: [{ index: 0, delta: { content: 'partial before terminated stream' }, finish_reason: null }]
+        })}\n\n`);
+        res.destroy(new Error('terminated'));
+        return;
+      }
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache',
@@ -224,6 +237,7 @@ async function main() {
     }, {
       approvalId: approval.id,
       approved: true,
+      continue: true,
       stream: true,
       streamRequestId: 'agentic-approval-stream-smoke',
       threadId: 'agentic-ipc-local-provider-smoke'
@@ -262,6 +276,7 @@ async function main() {
     }, {
       approvalId: failingApproval.id,
       approved: true,
+      continue: true,
       stream: false,
       threadId: 'agentic-ipc-local-provider-smoke'
     });
@@ -270,8 +285,27 @@ async function main() {
     assert(failedExecutionContinuation.continuation?.ok === true, 'failed approved execution should still start continuation');
     assert(provider.calls.length === 3, `expected failed execution continuation provider call, got ${provider.calls.length}`);
     assert(provider.calls[2].body?.stream === false, 'non-stream approval continuation should preserve stream=false');
-    const failedExecutionPrompt = String((provider.calls[2].body?.messages || []).at(-1)?.content || '');
-    assert(failedExecutionPrompt.includes('execution_result:') && failedExecutionPrompt.includes('"ok":false'), 'failed execution result should be forwarded to continuation prompt');
+    const failedExecutionReplay = provider.calls[2].body?.metadata?.approval_resume?.replay_result;
+    assert(failedExecutionReplay?.ok === false, 'failed execution result should be forwarded to continuation metadata');
+
+    const terminatedStreamEvents = [];
+    const terminated = await handler({
+      sender: {
+        send: (channel, payload) => terminatedStreamEvents.push({ channel, payload })
+      }
+    }, {
+      workspaceId: workspace.id,
+      prompt: 'Terminate the IPC stream.',
+      runId: 'agentic_run_terminated_stream_smoke',
+      stream: true,
+      streamRequestId: 'agentic-terminated-stream-smoke',
+      threadId: 'agentic-ipc-local-provider-smoke'
+    });
+    assert(terminated.ok === false, 'terminated stream should return a failed run instead of throwing');
+    assert(terminated.status === 'failed', `terminated stream status ${terminated.status}`);
+    assert(String(terminated.error || '').trim(), 'terminated stream should include an error message');
+    assert(terminatedStreamEvents.some((event) => event.payload?.streamRequestId === 'agentic-terminated-stream-smoke' && event.payload?.error), 'terminated stream should notify renderer with stream error');
+    assert(terminatedStreamEvents.some((event) => event.payload?.streamRequestId === 'agentic-terminated-stream-smoke' && event.payload?.done === true), 'terminated stream should notify renderer with done');
 
     console.log(JSON.stringify({ ok: true, calls: provider.calls.length, runId: out.runId, streamEvents: sentStreamEvents.length, approvalStreamEvents: approvalStreamEvents.length }));
   } finally {

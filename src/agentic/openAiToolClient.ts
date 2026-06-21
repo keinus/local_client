@@ -287,6 +287,14 @@ function shouldDisableJsonFallbackThinking(options: any = {}, profile: any = {})
   return profile?.options?.defaultExtraBody?.think === true || shouldUseThinkParam(model, meta);
 }
 
+function isNativeToolFallbackError(error) {
+  const text = String(error?.message || error || '');
+  if (/agentic_llm_request_failed:(400|404|422):/i.test(text)) return true;
+  if (/^(?:TypeError:\s*)?terminated$/i.test(text) || /stream[\s_-]*(?:terminated|trunc)/i.test(text)) return true;
+  return /agentic_llm_request_failed:504:/i.test(text) &&
+    /(gateway[\s_-]*time|upstream[_\s-]*timeout|nginx|timed?\s*out|timeout)/i.test(text);
+}
+
 function buildToolRequest(options: any = {}) {
   const runtime = options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
   const profile = options.profile || resolveOpenAiModelProfile(
@@ -365,7 +373,7 @@ async function requestToolChatOnce(options: any = {}) {
       onDelta: built.strategy === 'json_fallback'
         ? createJsonFallbackDeltaHandler(options.onDelta)
         : options.onDelta,
-      reasoningAsContent: built.strategy !== 'json_fallback'
+      reasoningAsContent: false
     });
     content = String(streamed.content || '').trim();
     finishReason = streamed.finishReason;
@@ -452,10 +460,9 @@ async function requestToolChat(options: any = {}) {
     }
     return out;
   } catch (err) {
-    const message = String(err?.message || err || '');
     const canFallback = strategy === 'native_then_json_fallback'
-      && /agentic_llm_request_failed:(400|404|422)/.test(message)
-      && !isContextCapacityRequestError(message);
+      && isNativeToolFallbackError(err)
+      && !isContextCapacityRequestError(err);
     if (!canFallback) throw err;
     return await requestToolChatOnce({ ...options, profile, strategy: 'json_fallback', forceJsonFallback: true });
   }

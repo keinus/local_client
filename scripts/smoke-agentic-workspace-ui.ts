@@ -59,6 +59,11 @@ function main() {
   const liveAppendSource = liveAppendStart >= 0 && liveAppendEnd > liveAppendStart
     ? app.slice(liveAppendStart, liveAppendEnd)
     : '';
+  const agenticEventNeedsTranscriptRenderStart = app.indexOf('function agenticEventNeedsTranscriptRender');
+  const agenticEventNeedsTranscriptRenderEnd = app.indexOf('function agenticEventLabel', agenticEventNeedsTranscriptRenderStart);
+  const agenticEventNeedsTranscriptRenderSource = agenticEventNeedsTranscriptRenderStart >= 0 && agenticEventNeedsTranscriptRenderEnd > agenticEventNeedsTranscriptRenderStart
+    ? app.slice(agenticEventNeedsTranscriptRenderStart, agenticEventNeedsTranscriptRenderEnd)
+    : '';
   const decideApprovalStart = app.indexOf('async function decideAgenticApproval');
   const decideApprovalEnd = app.indexOf('function handleAgenticApprovalClick', decideApprovalStart);
   const decideApprovalSource = decideApprovalStart >= 0 && decideApprovalEnd > decideApprovalStart
@@ -257,6 +262,7 @@ function main() {
   assert(/window\.ChatMarkdownViewer\.renderConversation/.test(renderMessagesSource), 'Agentic output should use shared ChatMarkdownViewer conversation renderer');
   assert(/appendAgenticLiveOutput\(runId/.test(streamHandlerSource), 'Agentic stream handler should update live output text directly');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(app), 'Agentic structural stream events should trigger transcript remounts');
+  assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should remount the step thinking panel immediately');
   assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*renderAgenticMessages\(\)/.test(streamHandlerSource), 'Agentic structural events should rerender segmented transcript rows live');
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
   assert(/scrollAgenticOutputToBottom\(box\)/.test(liveAppendSource), 'Agentic live output should auto-scroll the actual output surface to the bottom');

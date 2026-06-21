@@ -5185,6 +5185,7 @@ function clearAgenticMirroredText(runId) {
 function agenticEventNeedsTranscriptRender(type) {
   return [
     'step_start',
+    'reasoning_delta',
     'step_finish',
     'model_step',
     'tool_start',

@@ -510,6 +510,94 @@ async function main() {
       await once(nativeToolUpstream.server, 'close');
     }
 
+    const nativeReasoningDeltas = [];
+    const nativeReasoningVisibleDeltas = [];
+    const nativeReasoningTool = await requestToolChat({
+      runtime: {
+        baseUrl: 'http://native-reasoning-tool.local/v1/chat/completions',
+        model: 'qwen/qwen3.6-27b',
+        modelMeta: { supportedParameters: ['tools', 'temperature'] }
+      },
+      profile: resolveOpenAiModelProfile('qwen/qwen3.6-27b', { supportedParameters: ['tools', 'temperature'] }),
+      messages: [{ role: 'user', content: 'Read README.md before answering.' }],
+      tools: [{
+        type: 'function',
+        function: {
+          name: 'read_file',
+          description: 'Read a file.',
+          parameters: {
+            type: 'object',
+            properties: { path: { type: 'string' } },
+            required: ['path'],
+            additionalProperties: false
+          }
+        }
+      }],
+      toolChoice: 'auto',
+      stream: true,
+      fetchImpl: async (_url, options: any = {}) => {
+        const body: any = JSON.parse(String(options.body || '{}'));
+        assert(body.stream === true, 'native reasoning tool decision should request stream=true');
+        assert(Array.isArray(body.tools), 'native reasoning tool decision should send native tools');
+        const encoder = new TextEncoder();
+        const chunk = (payload) => encoder.encode(`data: ${JSON.stringify(payload)}\n\n`);
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(chunk({
+              id: 'chatcmpl-native-reasoning-tool',
+              object: 'chat.completion.chunk',
+              created: Math.floor(Date.now() / 1000),
+              model: body.model || 'qwen/qwen3.6-27b',
+              choices: [{ index: 0, delta: { reasoning_content: 'I need to inspect README.md before answering.' }, finish_reason: null }]
+            }));
+            controller.enqueue(chunk({
+              id: 'chatcmpl-native-reasoning-tool',
+              object: 'chat.completion.chunk',
+              created: Math.floor(Date.now() / 1000),
+              model: body.model || 'qwen/qwen3.6-27b',
+              choices: [{
+                index: 0,
+                delta: {
+                  tool_calls: [{
+                    index: 0,
+                    id: 'call_native_reasoning_read',
+                    type: 'function',
+                    function: {
+                      name: 'read_file',
+                      arguments: JSON.stringify({ path: 'README.md' })
+                    }
+                  }]
+                },
+                finish_reason: null
+              }]
+            }));
+            controller.enqueue(chunk({
+              id: 'chatcmpl-native-reasoning-tool',
+              object: 'chat.completion.chunk',
+              created: Math.floor(Date.now() / 1000),
+              model: body.model || 'qwen/qwen3.6-27b',
+              choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }]
+            }));
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          }
+        }), {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream; charset=utf-8' }
+        });
+      },
+      onDelta: (delta) => {
+        if (delta?.reasoning) nativeReasoningDeltas.push(delta.reasoning);
+        if (delta?.delta) nativeReasoningVisibleDeltas.push(delta.delta);
+      }
+    });
+    assert(nativeReasoningTool.content === '', `native reasoning must not become answer content: ${JSON.stringify(nativeReasoningTool.content)}`);
+    assert(nativeReasoningTool.rawContent === '', `native reasoning must not become raw content: ${JSON.stringify(nativeReasoningTool.rawContent)}`);
+    assert(nativeReasoningTool.reasoning.includes('inspect README.md'), 'native reasoning should be preserved as thinking');
+    assert(nativeReasoningDeltas.join('').includes('inspect README.md'), 'native reasoning should stream through onDelta reasoning');
+    assert(nativeReasoningVisibleDeltas.join('') === '', `native reasoning should not stream as visible text: ${JSON.stringify(nativeReasoningVisibleDeltas.join(''))}`);
+    assert(nativeReasoningTool.toolCalls.length === 1 && nativeReasoningTool.toolCalls[0].name === 'read_file', 'native reasoning tool call should still be parsed');
+
     const reasoningOnlyUpstream = await startReasoningOnlyUpstream();
     try {
       const reasoningDeltas = [];

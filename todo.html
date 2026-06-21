@@ -402,6 +402,461 @@
       background: var(--panel);
     }
 
+    .prototype-v2-intro {
+      display: grid;
+      grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr);
+      gap: 14px;
+      margin: 18px 0;
+    }
+
+    .prototype-v2-rule,
+    .prototype-v2-beforeafter {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+      padding: 16px;
+    }
+
+    .prototype-v2-beforeafter {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    .prototype-v2-beforeafter strong {
+      display: block;
+      margin-bottom: 6px;
+    }
+
+    .prototype-v2-beforeafter ul {
+      margin: 0;
+      padding-left: 18px;
+    }
+
+    .actual-ui-prototype {
+      overflow: hidden;
+      border: 1px solid #cfd8d2;
+      border-radius: 8px;
+      background: #edf1f4;
+      box-shadow: 0 16px 36px rgba(23, 33, 43, 0.12);
+    }
+
+    .actual-app-chrome {
+      display: grid;
+      grid-template-columns: 84px minmax(0, 1fr);
+      min-height: 760px;
+    }
+
+    .actual-global-nav {
+      display: grid;
+      grid-template-rows: auto auto auto auto 1fr auto;
+      gap: 8px;
+      padding: 14px 10px;
+      background: #18222d;
+      color: #dbe5eb;
+    }
+
+    .actual-global-nav button {
+      min-height: 54px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 8px;
+      background: transparent;
+      color: inherit;
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .actual-global-nav button.active {
+      background: #2f7d57;
+      color: #ffffff;
+    }
+
+    .actual-main-surface {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      min-width: 0;
+      background: #f7f9fb;
+    }
+
+    .actual-top-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 16px;
+      border-bottom: 1px solid #dbe2e7;
+      background: #ffffff;
+    }
+
+    .actual-title-block strong {
+      display: block;
+      font-size: 18px;
+    }
+
+    .actual-title-block span {
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .actual-top-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .actual-top-actions button,
+    .actual-action-drawer button,
+    .actual-mini-button {
+      min-height: 34px;
+      border: 1px solid #cfd8d2;
+      border-radius: 8px;
+      background: #ffffff;
+      color: var(--ink);
+      font-weight: 800;
+    }
+
+    .actual-top-actions button.primary,
+    .actual-action-drawer button.primary {
+      border-color: #2f7d57;
+      background: #2f7d57;
+      color: #ffffff;
+    }
+
+    .actual-knowledge-grid {
+      display: grid;
+      grid-template-columns: 330px minmax(420px, 1fr) 360px;
+      gap: 10px;
+      min-height: 0;
+      padding: 10px;
+    }
+
+    .actual-pane {
+      display: grid;
+      min-width: 0;
+      min-height: 0;
+      border: 1px solid #dbe2e7;
+      border-radius: 8px;
+      background: #ffffff;
+    }
+
+    .actual-sidebar {
+      grid-template-rows: auto auto minmax(0, 1fr) auto;
+    }
+
+    .actual-doc-pane {
+      grid-template-rows: auto minmax(0, 1fr) auto;
+    }
+
+    .actual-inspector {
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+
+    .actual-pane-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 12px;
+      border-bottom: 1px solid #e4eaee;
+    }
+
+    .actual-pane-head strong {
+      font-size: 14px;
+    }
+
+    .actual-tabs,
+    .actual-mode-tabs {
+      display: inline-flex;
+      gap: 4px;
+      padding: 3px;
+      border: 1px solid #dbe2e7;
+      border-radius: 8px;
+      background: #f1f5f7;
+    }
+
+    .actual-tabs button,
+    .actual-mode-tabs button {
+      min-height: 28px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .actual-tabs button.active,
+    .actual-mode-tabs button.active {
+      background: #ffffff;
+      color: var(--green);
+      box-shadow: 0 1px 5px rgba(23, 33, 43, 0.08);
+    }
+
+    .actual-search {
+      padding: 10px 12px;
+      border-bottom: 1px solid #e4eaee;
+    }
+
+    .actual-search input,
+    .actual-field input,
+    .actual-field select {
+      width: 100%;
+      min-height: 34px;
+      border: 1px solid #d7dde3;
+      border-radius: 8px;
+      background: #ffffff;
+      color: var(--ink);
+      font: inherit;
+    }
+
+    .actual-tree {
+      display: grid;
+      align-content: start;
+      gap: 4px;
+      min-height: 0;
+      overflow: auto;
+      padding: 10px;
+    }
+
+    .actual-folder,
+    .actual-page-row {
+      display: grid;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      border-radius: 8px;
+    }
+
+    .actual-folder {
+      grid-template-columns: minmax(0, 1fr) auto;
+      padding: 6px 8px;
+      background: #f3f7f5;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .actual-folder-actions {
+      display: inline-flex;
+      gap: 4px;
+    }
+
+    .actual-folder-actions button {
+      min-height: 24px;
+      padding: 0 7px;
+      border: 1px solid #d7dde3;
+      border-radius: 6px;
+      background: #ffffff;
+      font-size: 11px;
+      font-weight: 800;
+    }
+
+    .actual-page-row {
+      grid-template-columns: 22px minmax(0, 1fr) auto;
+      padding: 8px;
+      border: 1px solid transparent;
+      background: #ffffff;
+    }
+
+    .actual-page-row.selected {
+      border-color: #a7ceb8;
+      background: #edf8f1;
+    }
+
+    .actual-page-row input {
+      width: 15px;
+      height: 15px;
+      accent-color: #2f7d57;
+    }
+
+    .actual-row-title {
+      display: block;
+      overflow: hidden;
+      font-size: 13px;
+      font-weight: 800;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .actual-row-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .actual-sidebar-footer {
+      display: grid;
+      gap: 8px;
+      padding: 10px 12px;
+      border-top: 1px solid #e4eaee;
+      background: #fbfcfa;
+    }
+
+    .actual-selection-bar {
+      display: grid;
+      gap: 8px;
+      padding: 10px;
+      border: 1px solid #cfe2d6;
+      border-radius: 8px;
+      background: #edf8f1;
+    }
+
+    .actual-selection-bar strong {
+      font-size: 13px;
+    }
+
+    .actual-doc-body {
+      min-height: 0;
+      overflow: auto;
+      padding: 16px;
+    }
+
+    .actual-doc-title {
+      margin: 0 0 8px;
+      font-size: 24px;
+    }
+
+    .actual-doc-card {
+      margin-top: 14px;
+      padding: 14px;
+      border: 1px solid #e0e6e9;
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
+    .actual-doc-card h4 {
+      margin: 0 0 8px;
+      font-size: 14px;
+    }
+
+    .actual-doc-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 14px;
+      border-top: 1px solid #e4eaee;
+      background: #ffffff;
+    }
+
+    .actual-action-drawer {
+      display: grid;
+      grid-template-rows: auto auto minmax(0, 1fr) auto;
+      min-height: 0;
+    }
+
+    .actual-drawer-body {
+      display: grid;
+      align-content: start;
+      gap: 12px;
+      overflow: auto;
+      padding: 12px;
+    }
+
+    .actual-workflow-steps {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+    }
+
+    .actual-workflow-step {
+      padding: 9px;
+      border: 1px solid #dbe2e7;
+      border-radius: 8px;
+      background: #f7faf9;
+      font-size: 12px;
+      font-weight: 800;
+      text-align: center;
+    }
+
+    .actual-workflow-step.active {
+      border-color: #a7ceb8;
+      background: #e3f3e9;
+      color: var(--green);
+    }
+
+    .actual-field {
+      display: grid;
+      gap: 5px;
+    }
+
+    .actual-field span {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 800;
+    }
+
+    .actual-preview-box {
+      display: grid;
+      gap: 8px;
+      padding: 12px;
+      border: 1px solid #dbe2e7;
+      border-radius: 8px;
+      background: #f7faf9;
+    }
+
+    .actual-preview-box code {
+      display: block;
+      overflow: hidden;
+      color: var(--ink);
+      font-size: 12px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .actual-system-note {
+      padding: 10px 12px;
+      border: 1px solid #e4d0aa;
+      border-radius: 8px;
+      background: #fff8ed;
+      color: #6f4919;
+      font-size: 12px;
+    }
+
+    .actual-merged-feed {
+      display: grid;
+      gap: 8px;
+    }
+
+    .actual-feed-row {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 8px;
+      align-items: start;
+      padding: 9px;
+      border: 1px solid #e0e6e9;
+      border-radius: 8px;
+      background: #ffffff;
+      font-size: 12px;
+    }
+
+    .actual-feed-dot {
+      width: 9px;
+      height: 9px;
+      margin-top: 5px;
+      border-radius: 999px;
+      background: #2f7d57;
+    }
+
+    .actual-feed-dot.pending {
+      background: #a26018;
+    }
+
+    .actual-impl-notes {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 16px;
+    }
+
+    .actual-impl-notes > div {
+      padding: 14px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
     .prototype-note {
       display: grid;
       grid-template-columns: minmax(0, 1.4fr) minmax(240px, 0.6fr);
@@ -814,6 +1269,21 @@
     }
 
     @media (max-width: 1180px) {
+      .prototype-v2-intro,
+      .actual-knowledge-grid,
+      .actual-impl-notes {
+        grid-template-columns: 1fr;
+      }
+
+      .actual-app-chrome {
+        grid-template-columns: 1fr;
+      }
+
+      .actual-global-nav {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-rows: auto;
+      }
+
       .prototype-console,
       .prototype-note,
       .prototype-explainer-grid {
@@ -848,8 +1318,17 @@
       .summary-grid,
       .flow-grid,
       .todo-list,
-      .wireframe {
+      .wireframe,
+      .prototype-v2-beforeafter,
+      .actual-workflow-steps {
         grid-template-columns: 1fr;
+      }
+
+      .actual-top-strip,
+      .actual-top-actions,
+      .actual-doc-actions {
+        align-items: stretch;
+        flex-direction: column;
       }
 
       h1 {
@@ -1211,6 +1690,295 @@
       </section>
 
       <section class="card" id="prototype">
+        <h2>Prototype UI: 통합 KB 작업 콘솔</h2>
+        <p>
+          이 버전은 현재 프로그램의 Knowledge 화면이 어떻게 바뀌는지 확인하기 위한 실제 구현형 mock이다.
+          업무를 `Jobs`, `Draft`, `Stale`, `Compile`처럼 흩어 보여주지 않고, 사용자가 보는 표면은
+          `선택 → 통합 검토 → 실행/승격` 하나의 작업 레일로 통합한다. vector drain, link rewrite, source revision
+          같은 내부 처리 항목은 필요할 때만 시스템 메모로 접고, 사용자가 결정해야 하는 대상, 영향 범위, 충돌 여부만 전면에 둔다.
+        </p>
+
+        <div class="prototype-v2-intro">
+          <div class="prototype-v2-rule">
+            <h3>통합 원칙</h3>
+            <p>
+              같은 플로우에 속한 작업은 하나의 실행 패널에서 다룬다. 문서 이동, 폴더 이동, 대화 승격, 여러 source compile,
+              stale refresh는 모두 “무엇을 선택했고, 어떤 변경이 생기며, 검토 후 어떻게 반영할지”라는 같은 구조를 따른다.
+            </p>
+            <div class="pill-row">
+              <span class="pill active">선택</span>
+              <span class="pill">미리보기</span>
+              <span class="pill draft">검토</span>
+              <span class="pill refresh">실행/승격</span>
+            </div>
+          </div>
+          <div class="prototype-v2-beforeafter">
+            <div>
+              <strong>기존 prototype 문제</strong>
+              <ul>
+                <li>작업 큐가 영역별로 흩어짐</li>
+                <li>사용자가 내부 job 종류를 알아야 함</li>
+                <li>동일한 검토 흐름이 여러 패널에 반복됨</li>
+              </ul>
+            </div>
+            <div>
+              <strong>변경 방향</strong>
+              <ul>
+                <li>오른쪽 통합 실행 패널 하나로 수렴</li>
+                <li>내부 job은 시스템 처리로 접기</li>
+                <li>사용자 판단 항목만 노출</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <div class="actual-ui-prototype" data-kb-prototype-v2>
+          <div class="actual-app-chrome">
+            <nav class="actual-global-nav" aria-label="현재 앱 전역 내비게이션 mock">
+              <button type="button">Chat</button>
+              <button type="button">Agentic</button>
+              <button type="button" class="active">Knowledge</button>
+              <button type="button">Admin</button>
+            </nav>
+
+            <div class="actual-main-surface">
+              <header class="actual-top-strip">
+                <div class="actual-title-block">
+                  <strong>Knowledge</strong>
+                  <span>Raw source와 Wiki page를 같은 운영 콘솔에서 관리</span>
+                </div>
+                <div class="actual-top-actions">
+                  <button type="button">Raw 추가</button>
+                  <button type="button">Markdown 가져오기</button>
+                  <button type="button" class="primary" data-v2-mode="compile">Wiki 만들기</button>
+                </div>
+              </header>
+
+              <div class="actual-knowledge-grid">
+                <aside class="actual-pane actual-sidebar">
+                  <div class="actual-pane-head">
+                    <strong>Library</strong>
+                    <div class="actual-tabs">
+                      <button type="button" class="active">Wiki</button>
+                      <button type="button">Raw</button>
+                    </div>
+                  </div>
+
+                  <div class="actual-search">
+                    <input type="search" value="provider install" aria-label="Knowledge 검색" />
+                  </div>
+
+                  <div class="actual-tree">
+                    <div class="actual-folder">
+                      <span>v wiki/sources</span>
+                      <span class="actual-folder-actions">
+                        <button type="button">+</button>
+                        <button type="button">이름</button>
+                        <button type="button" data-v2-mode="folder">이동</button>
+                      </span>
+                    </div>
+                    <label class="actual-page-row selected">
+                      <input type="checkbox" data-v2-select checked />
+                      <span>
+                        <span class="actual-row-title">Provider 설치 운영 가이드</span>
+                        <span class="actual-row-meta">
+                          <span>wiki/sources/provider-install.md</span>
+                          <span>active</span>
+                        </span>
+                      </span>
+                      <span class="pill active">active</span>
+                    </label>
+                    <label class="actual-page-row selected">
+                      <input type="checkbox" data-v2-select checked />
+                      <span>
+                        <span class="actual-row-title">KB Console 개편 초안</span>
+                        <span class="actual-row-meta">
+                          <span>wiki/compiled/kb-console-redesign.md</span>
+                          <span>draft</span>
+                        </span>
+                      </span>
+                      <span class="pill draft">draft</span>
+                    </label>
+                    <div class="actual-folder">
+                      <span>&gt; wiki/old</span>
+                      <span class="actual-folder-actions">
+                        <button type="button">+</button>
+                        <button type="button">이름</button>
+                        <button type="button" data-v2-mode="folder">이동</button>
+                      </span>
+                    </div>
+                    <label class="actual-page-row">
+                      <input type="checkbox" data-v2-select />
+                      <span>
+                        <span class="actual-row-title">오래된 Open WebUI 설정 메모</span>
+                        <span class="actual-row-meta">
+                          <span>wiki/old/openwebui-provider.md</span>
+                          <span>source revision lag</span>
+                        </span>
+                      </span>
+                      <span class="pill refresh">needs_refresh</span>
+                    </label>
+                    <div class="actual-folder">
+                      <span>v raw/conversations</span>
+                      <span class="actual-folder-actions">
+                        <button type="button">+</button>
+                        <button type="button">이름</button>
+                        <button type="button" data-v2-mode="folder">이동</button>
+                      </span>
+                    </div>
+                    <label class="actual-page-row">
+                      <input type="checkbox" data-v2-select />
+                      <span>
+                        <span class="actual-row-title">6월 KB 설계 대화</span>
+                        <span class="actual-row-meta">
+                          <span>raw/conversations/2026-06-kb-redesign.md</span>
+                          <span>Wiki 승격 가능</span>
+                        </span>
+                      </span>
+                      <span class="pill draft">raw</span>
+                    </label>
+                  </div>
+
+                  <div class="actual-sidebar-footer">
+                    <div class="actual-selection-bar">
+                      <strong><span data-v2-selected-count>2</span>개 선택됨</strong>
+                      <div class="actual-top-actions">
+                        <button type="button" data-v2-mode="move">폴더로 이동</button>
+                        <button type="button" data-v2-mode="refresh">갱신/정리</button>
+                      </div>
+                    </div>
+                  </div>
+                </aside>
+
+                <main class="actual-pane actual-doc-pane">
+                  <div class="actual-pane-head">
+                    <strong>Document Detail</strong>
+                    <div class="actual-top-actions">
+                      <button type="button">편집</button>
+                      <button type="button" data-v2-mode="conversation">Wiki로 보내기</button>
+                    </div>
+                  </div>
+
+                  <div class="actual-doc-body">
+                    <h3 class="actual-doc-title">Provider 설치 운영 가이드</h3>
+                    <div class="pill-row">
+                      <span class="pill active">active</span>
+                      <span class="pill">source-linked</span>
+                      <span class="pill">vector synced</span>
+                    </div>
+                    <p>
+                      Provider endpoint, token 저장 위치, model catalog 동기화 실패 시 점검 순서를 정리한 Wiki page.
+                      이 화면에서는 문서 내용보다 “이 문서가 어디서 왔고, 이동/갱신/승격 시 어떤 영향이 있는지”를 바로 확인한다.
+                    </p>
+                    <div class="actual-doc-card">
+                      <h4>Provenance</h4>
+                      <div class="actual-row-meta">
+                        <span>raw/sources/provider-notes.md</span>
+                        <span>source revision 12</span>
+                        <span>wiki revision 18</span>
+                        <span>last RAG hit 14회</span>
+                      </div>
+                    </div>
+                    <div class="actual-doc-card">
+                      <h4>사용자가 알아야 하는 상태만 노출</h4>
+                      <p>
+                        링크 재작성, vector queue, cache refresh는 별도 job 카드로 흩어두지 않고 오른쪽 실행 패널의
+                        “시스템이 자동 처리” 영역에 접어 둔다.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="actual-doc-actions">
+                    <button type="button" class="actual-mini-button" data-v2-mode="move">선택 문서 이동</button>
+                    <button type="button" class="actual-mini-button" data-v2-mode="compile">선택 source로 Wiki 만들기</button>
+                    <button type="button" class="actual-mini-button" data-v2-mode="refresh">오래된 지식 갱신</button>
+                  </div>
+                </main>
+
+                <aside class="actual-pane actual-inspector">
+                  <div class="actual-pane-head">
+                    <strong>통합 실행 패널</strong>
+                    <span class="pill" data-v2-mode-label>문서 이동</span>
+                  </div>
+
+                  <div class="actual-action-drawer">
+                    <div class="actual-mode-tabs">
+                      <button type="button" class="active" data-v2-mode="move">이동</button>
+                      <button type="button" data-v2-mode="compile">Wiki 만들기</button>
+                      <button type="button" data-v2-mode="refresh">갱신</button>
+                      <button type="button" data-v2-mode="conversation">대화 승격</button>
+                    </div>
+
+                    <div class="actual-workflow-steps">
+                      <div class="actual-workflow-step active">1. 선택</div>
+                      <div class="actual-workflow-step active">2. 검토</div>
+                      <div class="actual-workflow-step">3. 실행</div>
+                    </div>
+
+                    <div class="actual-drawer-body">
+                      <label class="actual-field">
+                        <span data-v2-field-label>대상 폴더</span>
+                        <select data-v2-target>
+                          <option>wiki/sources</option>
+                          <option>wiki/compiled</option>
+                          <option>wiki/archive</option>
+                          <option>raw/conversations</option>
+                        </select>
+                      </label>
+
+                      <div class="actual-preview-box">
+                        <strong data-v2-preview-title>선택 문서 2개를 같은 폴더로 이동</strong>
+                        <code data-v2-preview-code>wiki/compiled/kb-console-redesign.md -> wiki/sources/kb-console-redesign.md</code>
+                        <p data-v2-preview-copy>
+                          path 충돌은 없고, Wiki link rewrite와 vector 재동기화는 시스템이 자동 처리합니다.
+                        </p>
+                      </div>
+
+                      <div class="actual-system-note" data-v2-system-note>
+                        사용자에게 별도 job으로 보여주지 않음: link rewrite, tree cache refresh, vector queue upsert.
+                      </div>
+
+                      <div class="actual-merged-feed">
+                        <div class="actual-feed-row">
+                          <span class="actual-feed-dot"></span>
+                          <span><strong>최근 KB 작업</strong><br />문서 이동 preview 생성 완료</span>
+                        </div>
+                        <div class="actual-feed-row">
+                          <span class="actual-feed-dot pending"></span>
+                          <span><strong>대기 중</strong><br />사용자 확인 후 실행 또는 draft 승격</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="actual-doc-actions">
+                      <button type="button">취소</button>
+                      <button type="button">미리보기 다시 계산</button>
+                      <button type="button" class="primary" data-v2-primary>작업 실행</button>
+                    </div>
+                  </div>
+                </aside>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="actual-impl-notes">
+          <div>
+            <h3>1. Job 노출 통합</h3>
+            <p>사용자는 `compile job`, `vector job`, `refresh job`을 각각 고르지 않는다. 선택한 작업의 내부 단계로 묶어 보여준다.</p>
+          </div>
+          <div>
+            <h3>2. 동일 플로우 재사용</h3>
+            <p>문서 이동, 폴더 이동, 대화 승격, stale refresh 모두 오른쪽 실행 패널에서 preview 후 실행한다.</p>
+          </div>
+          <div>
+            <h3>3. 숨길 정보</h3>
+            <p>vector drain, cache refresh, link rewrite는 실패하거나 충돌이 있을 때만 사용자에게 상세 노출한다.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="prototype-legacy" hidden>
         <h2>Prototype UI: KB Console</h2>
         <p>
           아래 프로토타입은 실제 구현 방향을 판단하기 위한 브라우저 내 mock이다. 왼쪽은 지식 공간과 작업 큐를 고르는
@@ -1645,6 +2413,106 @@ wiki:list-stale({
     </main>
   </div>
   <script>
+    (() => {
+      const root = document.querySelector('[data-kb-prototype-v2]');
+      if (!root) return;
+
+      const modes = {
+        move: {
+          label: '문서 이동',
+          field: '대상 폴더',
+          title: '선택 문서 2개를 같은 폴더로 이동',
+          code: 'wiki/compiled/kb-console-redesign.md -> wiki/sources/kb-console-redesign.md',
+          copy: 'path 충돌은 없고, Wiki link rewrite와 vector 재동기화는 시스템이 자동 처리합니다.',
+          system: '사용자에게 별도 job으로 보여주지 않음: link rewrite, tree cache refresh, vector queue upsert.',
+          primary: '이동 실행'
+        },
+        folder: {
+          label: '폴더 이동',
+          field: '대상 부모 폴더',
+          title: 'wiki/old 폴더를 wiki/archive 아래로 이동',
+          code: 'wiki/old/* -> wiki/archive/old/*',
+          copy: '하위 문서와 하위 폴더 path를 한 번에 재작성하고, 선택 문서가 이동 대상 안에 있으면 새 path로 따라갑니다.',
+          system: '사용자에게 별도 job으로 보여주지 않음: descendant path rewrite, affected tree refresh.',
+          primary: '폴더 이동'
+        },
+        compile: {
+          label: 'Wiki 만들기',
+          field: '생성 위치',
+          title: '선택 source와 관련 Wiki를 묶어 draft 생성',
+          code: 'raw/conversations/2026-06-kb-redesign.md + wiki/sources/* -> wiki/compiled/kb-console-redesign.md',
+          copy: 'LLM 결과는 바로 active가 아니라 draft review로 들어갑니다. source coverage와 충돌 후보만 먼저 확인합니다.',
+          system: '사용자에게 별도 job으로 보여주지 않음: retrieval set build, evidence extraction, vector enqueue.',
+          primary: 'Draft 생성'
+        },
+        refresh: {
+          label: '오래된 지식 갱신',
+          field: '처리 방식',
+          title: 'needs_refresh 문서를 refresh draft로 갱신',
+          code: 'wiki/old/openwebui-provider.md -> draft refresh proposal',
+          copy: '오래된 문서는 기본 RAG에서 제외하고, source revision 기준으로 갱신 초안을 만든 뒤 승격합니다.',
+          system: '사용자에게 별도 job으로 보여주지 않음: stale scan, source hash compare, rerank repair.',
+          primary: 'Refresh draft'
+        },
+        conversation: {
+          label: '대화 승격',
+          field: '승격 범위',
+          title: '선택 대화를 raw conversation source로 저장 후 Wiki draft 생성',
+          code: 'thread turn range -> raw/conversations/... -> wiki/drafts/...',
+          copy: '대화 내용은 먼저 raw source로 보존하고, 사용자가 검토할 수 있는 Wiki draft로 승격합니다.',
+          system: '사용자에게 별도 job으로 보여주지 않음: history extraction, citation trace packing.',
+          primary: 'Wiki draft로 보내기'
+        }
+      };
+
+      const selectedCount = root.querySelector('[data-v2-selected-count]');
+      const modeLabel = root.querySelector('[data-v2-mode-label]');
+      const fieldLabel = root.querySelector('[data-v2-field-label]');
+      const previewTitle = root.querySelector('[data-v2-preview-title]');
+      const previewCode = root.querySelector('[data-v2-preview-code]');
+      const previewCopy = root.querySelector('[data-v2-preview-copy]');
+      const systemNote = root.querySelector('[data-v2-system-note]');
+      const primaryButton = root.querySelector('[data-v2-primary]');
+
+      function updateSelectedCount() {
+        const checked = root.querySelectorAll('[data-v2-select]:checked');
+        selectedCount.textContent = String(checked.length);
+        root.querySelectorAll('.actual-page-row').forEach((row) => {
+          const input = row.querySelector('[data-v2-select]');
+          row.classList.toggle('selected', Boolean(input?.checked));
+        });
+      }
+
+      function setMode(modeKey) {
+        const mode = modes[modeKey] || modes.move;
+        modeLabel.textContent = mode.label;
+        fieldLabel.textContent = mode.field;
+        previewTitle.textContent = mode.title;
+        previewCode.textContent = mode.code;
+        previewCopy.textContent = mode.copy;
+        systemNote.textContent = mode.system;
+        primaryButton.textContent = mode.primary;
+        root.querySelectorAll('[data-v2-mode]').forEach((button) => {
+          button.classList.toggle('active', button.dataset.v2Mode === modeKey);
+        });
+      }
+
+      root.querySelectorAll('[data-v2-mode]').forEach((button) => {
+        button.addEventListener('click', () => setMode(button.dataset.v2Mode || 'move'));
+      });
+
+      root.querySelectorAll('[data-v2-select]').forEach((checkbox) => {
+        checkbox.addEventListener('change', updateSelectedCount);
+      });
+
+      root.querySelector('[data-v2-target]')?.addEventListener('change', (event) => {
+        previewCode.textContent = `selected items -> ${event.target.value}`;
+      });
+
+      updateSelectedCount();
+      setMode('move');
+    })();
+
     (() => {
       const root = document.querySelector('[data-kb-prototype]');
       if (!root) return;
