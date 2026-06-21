@@ -36,7 +36,6 @@
 - ONNX Runtime 기반 local GTE CPU rerank
 - context budget, adaptive context window, LLM-only context compaction, long-context synthesis
 - Provider-level Agentic tool loop with step-scoped reasoning, folded command/result transcript, approval resume, file/terminal/process/memory/session tools
-- Knowledge analysis job으로 중복, 요약, entity/topic 분석 및 Wiki writeback
 - Admin 연결/RAG/History/고급 설정, runtime status, vector status
 - smoke script 중심 검증 체계
 
@@ -381,7 +380,6 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | Wiki assets | `data/wiki_assets/` |
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
 | Transformers model cache | `data/models/transformers/` |
-| Knowledge analysis 결과 | `data/analysis/<jobId>/` |
 | RAG 평가 결과 | `output/rag_eval/` |
 
 upstream token과 provider key는 config JSON에 저장하지 않고 local AES-GCM secret file로 저장합니다.
@@ -465,7 +463,6 @@ npm run smoke:agentic-file-tools
 npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
-npm run smoke:knowledge-analysis
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui
 ```

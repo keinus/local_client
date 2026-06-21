@@ -3095,21 +3095,21 @@ select:focus {
 }
 
 .wiki-navigator-stack {
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
   gap: 8px;
 }
 
 .wiki-source-stack {
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
   gap: 8px;
 }
 
 .wiki-navigator-stack.has-folder-draft {
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto;
 }
 
 .wiki-source-stack.has-folder-draft {
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto auto;
 }
 
 .knowledge-rail-panel,
@@ -3127,11 +3127,6 @@ select:focus {
 
 .knowledge-library-panel {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.96), rgba(247, 248, 250, 0.94));
-}
-
-.knowledge-analysis-panel {
-  background: linear-gradient(180deg, rgba(239, 249, 245, 0.9), rgba(255, 255, 255, 0.94));
-  border-color: #ddebe5;
 }
 
 .knowledge-list-section {
@@ -3211,19 +3206,15 @@ select:focus {
 }
 
 .wiki-source-stack .wiki-raw-composer,
-.wiki-source-stack .knowledge-analysis-run-panel,
 .wiki-source-stack .kb-portability-panel,
 .wiki-navigator-stack .wiki-navigator-toolbar-panel,
-.wiki-navigator-stack .knowledge-analysis-run-panel,
 .wiki-navigator-stack .kb-portability-panel {
   padding: 10px 12px;
 }
 
 .wiki-source-stack .wiki-raw-composer .knowledge-section-head,
-.wiki-source-stack .knowledge-analysis-run-panel .knowledge-section-head,
 .wiki-source-stack .kb-portability-panel .knowledge-section-head,
 .wiki-navigator-stack .wiki-navigator-toolbar-panel .knowledge-section-head,
-.wiki-navigator-stack .knowledge-analysis-run-panel .knowledge-section-head,
 .wiki-navigator-stack .kb-portability-panel .knowledge-section-head {
   gap: 8px;
 }
@@ -3237,27 +3228,21 @@ select:focus {
 }
 
 .wiki-source-stack .wiki-raw-composer .knowledge-section-head h3,
-.wiki-source-stack .knowledge-analysis-run-panel .knowledge-section-head h3,
-.wiki-navigator-stack .wiki-navigator-toolbar-panel .knowledge-section-head h3,
-.wiki-navigator-stack .knowledge-analysis-run-panel .knowledge-section-head h3 {
+.wiki-navigator-stack .wiki-navigator-toolbar-panel .knowledge-section-head h3 {
   font-size: 16px;
   line-height: 1.2;
 }
 
 .wiki-source-stack .wiki-raw-composer button,
-.wiki-source-stack .knowledge-analysis-run-panel button,
 .wiki-source-stack .kb-portability-panel button,
 .wiki-navigator-stack .wiki-navigator-toolbar-panel button,
-.wiki-navigator-stack .knowledge-analysis-run-panel button,
 .wiki-navigator-stack .kb-portability-panel button {
   min-height: 30px;
   padding: 0 10px;
   font-size: 12px;
 }
 
-.wiki-source-stack .knowledge-analysis-run-panel,
 .wiki-source-stack .kb-portability-panel,
-.wiki-navigator-stack .knowledge-analysis-run-panel,
 .wiki-navigator-stack .kb-portability-panel {
   gap: 8px;
 }
@@ -3274,32 +3259,6 @@ select:focus {
 
 .kb-portability-actions {
   gap: 6px;
-}
-
-.wiki-source-stack .knowledge-analysis-actions,
-.wiki-navigator-stack .knowledge-analysis-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.wiki-source-stack .knowledge-analysis-actions button,
-.wiki-navigator-stack .knowledge-analysis-actions button {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.wiki-source-stack .knowledge-analysis-status,
-.wiki-navigator-stack .knowledge-analysis-status {
-  gap: 5px;
-  padding: 8px 10px;
-  font-size: 12px;
-}
-
-.wiki-source-stack .knowledge-analysis-status.muted,
-.wiki-navigator-stack .knowledge-analysis-status.muted {
-  display: none;
 }
 
 .knowledge-status-panel {
@@ -3474,7 +3433,7 @@ select:focus {
   font-weight: 700;
 }
 
-.knowledge-analysis-highlight {
+.wiki-materialize-highlight {
   display: grid;
   gap: 12px;
   padding: 16px 18px;
@@ -3484,13 +3443,13 @@ select:focus {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 10px 28px rgba(16, 163, 127, 0.06);
 }
 
-.knowledge-analysis-highlight.muted {
+.wiki-materialize-highlight.muted {
   border-color: rgba(95, 99, 104, 0.12);
   background: linear-gradient(180deg, rgba(248, 249, 250, 0.94), rgba(255, 255, 255, 0.98));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.68), 0 10px 24px rgba(23, 23, 23, 0.04);
 }
 
-.knowledge-analysis-head {
+.wiki-materialize-head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
@@ -3498,18 +3457,18 @@ select:focus {
   gap: 12px;
 }
 
-.knowledge-analysis-head > div {
+.wiki-materialize-head > div {
   min-width: 0;
 }
 
-.knowledge-analysis-head h3 {
+.wiki-materialize-head h3 {
   margin: 4px 0 0;
   font-size: 18px;
   letter-spacing: -0.03em;
   overflow-wrap: anywhere;
 }
 
-.knowledge-analysis-copy {
+.wiki-materialize-copy {
   margin: 0;
 }
 
@@ -4162,6 +4121,31 @@ select:focus {
   position: relative;
 }
 
+.wiki-tree-page-shell {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+
+.wiki-tree-select-box {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  min-width: 22px;
+  height: 32px;
+}
+
+.wiki-tree-select-box input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: #0b6f57;
+}
+
 .wiki-tree-page {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr) auto;
@@ -4499,6 +4483,86 @@ select:focus {
   background: #ffffff;
   color: var(--text);
   font: inherit;
+}
+
+.wiki-bulk-move-panel,
+.wiki-folder-move-panel {
+  display: grid;
+  gap: 10px;
+}
+
+.wiki-bulk-move-panel {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.wiki-bulk-move-panel.is-idle {
+  opacity: 0.82;
+}
+
+.wiki-bulk-move-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wiki-bulk-move-copy strong {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.wiki-bulk-move-copy span {
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.wiki-bulk-move-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wiki-bulk-move-controls select,
+.wiki-folder-move-panel select,
+.wiki-folder-move-panel input {
+  width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  border: 1px solid #d7dde3;
+  border-radius: 8px;
+  background: #ffffff;
+  color: var(--text);
+  font: inherit;
+}
+
+.wiki-move-preview {
+  display: grid;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid #d7dde3;
+  border-radius: 8px;
+  background: #f7faf9;
+}
+
+.wiki-move-preview span {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.wiki-move-preview code {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiki-move-preview.muted code {
+  color: var(--text-faint);
 }
 
 .wiki-page-detail-card {
@@ -4877,7 +4941,7 @@ select:focus {
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 
-.wiki-materialize-pane > .knowledge-analysis-head {
+.wiki-materialize-pane > .wiki-materialize-head {
   order: 0;
 }
 
@@ -6953,7 +7017,7 @@ pre {
     min-height: calc(100vh - 280px);
   }
 
-  .knowledge-analysis-head,
+  .wiki-materialize-head,
   .knowledge-detail-topbar {
     flex-direction: column;
     align-items: stretch;
@@ -8782,25 +8846,25 @@ select:focus {
 }
 
 .wiki-navigator-stack {
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   gap: 8px;
   height: 100%;
   align-content: stretch;
 }
 
 .wiki-source-stack {
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   gap: 8px;
   height: 100%;
   align-content: stretch;
 }
 
 .wiki-navigator-stack.has-folder-draft {
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
 }
 
 .wiki-source-stack.has-folder-draft {
-  grid-template-rows: auto auto auto minmax(0, 1fr) auto auto;
+  grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
 }
 
 .knowledge-rail-panel,
@@ -8814,11 +8878,10 @@ select:focus {
 }
 
 .knowledge-library-panel,
-.knowledge-analysis-panel,
 .knowledge-editor-canvas,
 .knowledge-subpanel,
-.knowledge-analysis-highlight,
-.knowledge-analysis-highlight.muted,
+.wiki-materialize-highlight,
+.wiki-materialize-highlight.muted,
 .knowledge-empty-state,
 .doc-ingest-activity {
   background: #ffffff;
@@ -8850,7 +8913,7 @@ select:focus {
   pointer-events: auto;
 }
 
-.knowledge-analysis-highlight {
+.wiki-materialize-highlight {
   border-color: var(--line);
   box-shadow: none;
 }
@@ -8868,7 +8931,7 @@ select:focus {
 .knowledge-shell-title-block h2,
 .knowledge-section-head h3,
 .knowledge-editor-head h2,
-.knowledge-analysis-head h3,
+.wiki-materialize-head h3,
 .knowledge-action-strip strong {
   letter-spacing: 0;
 }
@@ -8961,24 +9024,7 @@ select:focus {
   justify-content: flex-end;
 }
 
-.knowledge-analysis-run-panel {
-  display: grid;
-  gap: 12px;
-  border-radius: 8px;
-  border-color: rgba(15, 118, 110, 0.16);
-  background: #ffffff;
-}
-
-.knowledge-analysis-actions {
-  justify-content: flex-start;
-  gap: 8px;
-}
-
-.knowledge-analysis-actions button {
-  white-space: nowrap;
-}
-
-.knowledge-analysis-status {
+.job-progress-status {
   display: grid;
   gap: 8px;
   padding: 12px;
@@ -8988,26 +9034,26 @@ select:focus {
   color: var(--text);
 }
 
-.knowledge-analysis-status.good {
+.job-progress-status.good {
   border-color: rgba(16, 163, 127, 0.22);
   background: var(--accent-soft);
 }
 
-.knowledge-analysis-status.warning {
+.job-progress-status.warning {
   border-color: rgba(154, 103, 0, 0.2);
   background: var(--warning-soft);
 }
 
-.knowledge-analysis-status.danger {
+.job-progress-status.danger {
   border-color: rgba(197, 68, 68, 0.22);
   background: var(--danger-soft);
 }
 
-.knowledge-analysis-status.muted {
+.job-progress-status.muted {
   color: var(--text-soft);
 }
 
-.knowledge-analysis-status-head {
+.job-progress-status-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -9015,11 +9061,6 @@ select:focus {
   color: var(--text-soft);
   font-size: 12px;
   font-weight: 800;
-}
-
-.knowledge-analysis-result-actions {
-  justify-content: flex-start;
-  margin-top: 2px;
 }
 
 .knowledge-record.has-actions {

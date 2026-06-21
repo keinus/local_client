@@ -426,32 +426,6 @@ Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-enc
 
 패키지에는 기본 q8 reranker 파일이 `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/` 아래에 포함됩니다. tokenizer는 Transformers.js를 사용하고 ONNX session은 `onnxruntime-node`로 CPU에서 직접 실행합니다. 모델은 8192 token까지 지원하지만 기본 `rerankMaxLength`는 노트북 latency를 우선해 512로 유지합니다. 런타임에서는 원격 모델 다운로드를 허용하지 않으므로 offline 환경에서도 기본 rerank가 로컬 파일만 사용합니다.
 
-### Knowledge analysis
-
-Knowledge analysis는 source를 읽고 지식 정리 결과를 생성하는 job입니다.
-
-설정:
-
-- mode: `off`, `manual_only`, `auto`
-- model
-- max steps
-- max sources
-- parallel reads
-- max followups
-- writeback mode: `metadata`, `derived_doc`, `both`
-- global summary, dedup, entities, topics toggle
-
-결과는 `data/analysis/<jobId>/`에 저장됩니다.
-
-주요 파일:
-
-- `plan.json`
-- `trace.jsonl`
-- `evidence.jsonl`
-- `result.json`
-
-`derived_doc` 또는 `both` writeback에서는 `wiki/analysis/<jobId>-summary.md`, `wiki/analysis/<jobId>-duplicates.md` 계열 문서를 생성합니다.
-
 ### 운영 상태
 
 Admin에서 확인할 수 있는 운영 항목:
@@ -712,7 +686,6 @@ Portable 실행:
 | Wiki assets | `data/wiki_assets/` |
 | LanceDB | `data/lancedb/wiki_vectors/` |
 | Transformers cache | `data/models/transformers/` |
-| Analysis | `data/analysis/<jobId>/` |
 
 ## 7. 빌드와 패키징
 

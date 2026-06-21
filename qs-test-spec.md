@@ -64,7 +64,6 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - `npm run smoke:wiki-query`
 - `npm run smoke:wiki-rag-worker`
 - `npm run smoke:wiki-vector-sync`
-- `npm run smoke:knowledge-analysis`
 - `npm run smoke:knowledge-wiki-ui`
 - `npm run smoke:agentic-docs`
 
@@ -516,14 +515,13 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - 절차:
   1. Knowledge > Wiki/Raw tab을 전환한다.
   2. Markdown 가져오기 또는 KB ZIP 가져오기를 시작한다.
-  3. 지식 정리를 실행하고 진행률/결과 표시를 확인한다.
+  3. 진행률/결과 표시를 확인한다.
 - 기대결과:
   - 진행 중 job은 phase/progress/stats/error를 표시한다.
   - 완료 후 목록과 detail pane이 갱신된다.
   - 별도 작업 화면을 전제로 하지 않고 Knowledge/Admin 내부 상태 표시를 기준으로 본다.
 - 자동화 기준:
   - `smoke:knowledge-wiki-ui`
-  - `smoke:knowledge-analysis`
   - `smoke:job-manager`
 
 ### QS-ADMIN-001 설정 저장과 restartRequired

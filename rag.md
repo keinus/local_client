@@ -64,7 +64,7 @@ RAG, Wiki, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packin
 
 ### 1.3 문서 범위
 
-이 문서는 Workspace Chat의 Wiki RAG를 중심으로 한다. Agentic 도구의 `rag_retrieve`나 Knowledge analysis의 agentic 분석 기능은 같은 Wiki 검색 계층을 일부 공유하지만, 본 보고서의 주 대상은 Provider chat completion 요청에서 실행되는 RAG path이다. 단, `src/ragOptions.ts`의 설정에는 agentic analysis 관련 항목도 함께 존재하므로 설정 구조 설명에서는 구분해서 언급한다.
+이 문서는 Workspace Chat의 Wiki RAG를 중심으로 한다. Agentic 도구의 `rag_retrieve`는 같은 Wiki 검색 계층을 일부 공유하지만, 본 보고서의 주 대상은 Provider chat completion 요청에서 실행되는 RAG path이다.
 
 ---
 

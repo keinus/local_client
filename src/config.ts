@@ -281,11 +281,6 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.rag.longContextSynthesisGroupSize, 'rag.longContextSynthesisGroupSize');
   assertPositiveNumber(config.rag.longContextSynthesisGroupMaxTokens, 'rag.longContextSynthesisGroupMaxTokens');
   assertPositiveNumber(config.rag.longContextSynthesisFinalMaxTokens, 'rag.longContextSynthesisFinalMaxTokens');
-  assertPositiveNumber(config.rag.agenticAnalysisMaxSteps, 'rag.agenticAnalysisMaxSteps');
-  assertPositiveNumber(config.rag.agenticAnalysisMaxSources, 'rag.agenticAnalysisMaxSources');
-  assertPositiveNumber(config.rag.agenticAnalysisParallelReads, 'rag.agenticAnalysisParallelReads');
-  assertNonNegativeInteger(config.rag.agenticAnalysisMaxFollowups, 'rag.agenticAnalysisMaxFollowups');
-  assertPositiveNumber(config.rag.agenticAnalysisSchemaVersion, 'rag.agenticAnalysisSchemaVersion');
   validateAgenticSettings(config.agentic);
   if (String(config.wiki.databaseMode || 'file') !== 'file') {
     throw new Error('invalid_config: wiki.databaseMode must be file');
@@ -380,16 +375,6 @@ function validateRuntimeConfig(config) {
   if (config.rag.contextDocsMaxChars > config.rag.contextMaxCharsTotal) {
     throw new Error('invalid_config: rag context budgets exceed total');
   }
-  if (!new Set(['off', 'manual_only', 'auto']).has(String(config.rag.agenticAnalysisMode || ''))) {
-    throw new Error('invalid_config: rag.agenticAnalysisMode must be off|manual_only|auto');
-  }
-  if (!new Set(['metadata', 'derived_doc', 'both']).has(String(config.rag.agenticAnalysisWritebackMode || ''))) {
-    throw new Error('invalid_config: rag.agenticAnalysisWritebackMode must be metadata|derived_doc|both');
-  }
-  if (config.rag.agenticAnalysisParallelReads > config.rag.agenticAnalysisMaxSources) {
-    throw new Error('invalid_config: rag.agenticAnalysisParallelReads exceeds rag.agenticAnalysisMaxSources');
-  }
-
   if (typeof config.upstream.profileId !== 'string' || config.upstream.profileId.trim() === '') {
     throw new Error('invalid_config: upstream.profileId must be a non-empty string');
   }

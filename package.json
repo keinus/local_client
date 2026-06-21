@@ -110,7 +110,6 @@
     "smoke:openai-message-transform": "npm run build && node build/scripts/smoke-openai-message-transform.js",
     "smoke:upstream-adapters": "npm run build && node build/scripts/smoke-upstream-adapters.js",
     "smoke:worker-cancel": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-worker-cancel.js",
-    "smoke:knowledge-analysis": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-knowledge-analysis.js",
     "smoke:wiki-replacement-plan": "npm run build && node build/scripts/smoke-wiki-replacement-plan.js",
     "smoke:wiki-store": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-store.js",
     "smoke:wiki-assets": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-assets.js",
@@ -145,8 +144,7 @@
     "smoke:wiki-rest-api": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-rest-api.js",
     "smoke:knowledge-wiki-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
     "smoke:all": "npm run build && node build/scripts/smoke-all.js",
-    "read:provider-key": "npm run build && node build/scripts/read-provider-key.js",
-    "debug:knowledge-analysis": "npm run build && node build/scripts/debug-knowledge-analysis.js"
+    "read:provider-key": "npm run build && node build/scripts/read-provider-key.js"
   },
   "devDependencies": {
     "@types/node": "^20.19.33",

@@ -122,7 +122,6 @@ portable 실행에서는:
 | Wiki assets | `data/wiki_assets/` |
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
 | Transformers cache | `data/models/transformers/` |
-| Knowledge analysis 결과 | `data/analysis/<jobId>/` |
 
 ### 4.2 Runtime config
 
@@ -1225,61 +1224,6 @@ result stats:
 - coverage sources
 - continuation count
 
-## 15. Knowledge Analysis Specification
-
-Knowledge analysis는 `knowledgeAnalysis.ts` pipeline으로 실행된다.
-
-입력:
-
-- `kbId`
-- `sourceLayer`: `raw`, `wiki`, `all`
-- `scope`: `all`, `selected`
-- `sourceUris`
-- `goal`
-- `writebackMode`: `metadata`, `derived_doc`, `both`
-
-runtime:
-
-- `agenticAnalysisEnabled`: true
-- mode: `manual_only`
-- max steps: `6`
-- max sources: `40`
-- parallel reads: `4`
-- max followups: `2`
-- schema version: `1`
-
-처리 단계:
-
-1. source rows를 수집하고 selected scope를 적용한다.
-2. `buildAnalysisPlan()`이 subquery list를 만든다. 모델 planning 실패 시 휴리스틱 subquery를 사용한다.
-3. 각 step에서 `retrieveAnalysisCandidates()`가 lexical score 기반 source group을 선택한다.
-4. `readSourceGroup()`이 source summary, facts, tags, topics, entities, followups를 추출한다. 모델 실패 시 heuristic fallback.
-5. `mergeAnalysisEvidence()`가 top tags/topics/entities, duplicate cluster, global summary, follow-up query를 만든다.
-6. follow-up query가 남아 있고 limit 미만이면 다음 step을 실행한다.
-7. 최종 merge 후 `writeAnalysisOutputs()`가 result와 writeback을 처리한다.
-
-Duplicate detection:
-
-- source summary/tags/topics token Jaccard score 사용
-- threshold `0.58`
-- 연결 graph로 cluster 구성
-
-산출물:
-
-```text
-data/analysis/<jobId>/plan.json
-data/analysis/<jobId>/trace.jsonl
-data/analysis/<jobId>/evidence.jsonl
-data/analysis/<jobId>/result.json
-```
-
-Wiki writeback:
-
-- `wiki/analysis/<jobId>-summary.md`
-- `wiki/analysis/<jobId>-duplicates.md`
-
-metadata mode는 현재 result의 source count를 metadata entry count로 요약한다. derived/both mode는 Wiki 문서 2개를 upsert한다.
-
 ## 17. Job/Worker Specification
 
 `jobManager.ts`는 메모리 기반 job registry다.
@@ -1304,7 +1248,6 @@ job fields:
 
 Worker job:
 
-- `analysisWorker`
 - `wikiImportWorker`
 
 cancel:
@@ -1457,7 +1400,6 @@ npm run smoke:agentic-file-tools
 npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
-npm run smoke:knowledge-analysis
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui
 ```
@@ -1492,7 +1434,6 @@ npm run smoke:rag-chat-40-docs:real-natural
 - RAG worker는 adaptive budget, context capacity retry compaction, context packing, citation trace를 생성한다.
 - 답변에는 citation audit metadata가 저장될 수 있다.
 - Agentic mode는 explicit metadata로만 켜지고 workspace policy 및 approval gate로 보호된 tools만 사용한다.
-- Knowledge analysis job은 plan/trace/evidence/result를 저장하고 summary/duplicates 문서를 writeback할 수 있다.
 - Markdown viewer는 citation click과 Mermaid/think block rendering을 지원한다.
 - Citation modal은 닫기 버튼 외 interaction으로 닫히지 않아 본문 drag/copy가 가능해야 한다.
 - 생성 산출물은 직접 수정하지 않고 원본 TS/TSX를 수정한다.
@@ -1506,7 +1447,6 @@ npm run smoke:rag-chat-40-docs:real-natural
 - semantic vector는 embedding 설정과 LanceDB가 준비되어야 동작한다.
 - rerank는 CPU 기반이며 첫 실행 시 모델 다운로드가 필요할 수 있다.
 - `wikiQuery()` 내부 fallback 구조는 Provider REST query보다 단순하다.
-- Knowledge analysis retrieval은 현재 Wiki source row lexical fallback 중심이다.
 - raw source materialize는 preview를 만들고 저장은 별도 UI action에 의존한다.
 
 ## 25. Code Cleanup and Refactoring Policy

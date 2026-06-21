@@ -41,8 +41,14 @@ function main() {
     'data-wiki-reorder-doc',
     'data-wiki-delete-doc',
     'data-wiki-toggle-tree',
+    'data-wiki-select-move-doc',
+    'data-wiki-bulk-move',
+    'data-wiki-bulk-move-target',
     'data-wiki-add-folder',
     'data-wiki-rename-folder',
+    'data-wiki-move-folder',
+    'data-wiki-folder-move-save',
+    'data-wiki-folder-move-cancel',
     'data-wiki-delete-folder',
     'data-wiki-folder-draft-save',
     'data-wiki-folder-draft-cancel',
@@ -54,8 +60,7 @@ function main() {
     'data-wiki-import-pick-folder',
     'data-wiki-import-run',
     'data-kb-export-zip',
-    'data-kb-import-zip',
-    'data-knowledge-analysis-run'
+    'data-kb-import-zip'
   ];
   for (const action of actions) {
     assert(appText.includes(action), `missing UI action ${action}`);
@@ -88,12 +93,14 @@ function main() {
     'wikiCreateDoc',
     'wikiUpdateDoc',
     'wikiMoveDoc',
+    'wikiBulkMoveDocs',
     'wikiReorderDocs',
     'wikiDeleteDoc',
     'wikiReplaceRawSource',
     'wikiMaterializeRawSource',
     'wikiCreateFolder',
     'wikiRenameFolder',
+    'wikiMoveFolder',
     'wikiDeleteFolder',
     'selectDirectory',
     'selectFile',
@@ -101,8 +108,7 @@ function main() {
     'wikiExportKbZip',
     'startWikiImportJob',
     'startWikiKbImportJob',
-    'startWikiVectorRebuildJob',
-    'startKnowledgeAnalysisJob'
+    'startWikiVectorRebuildJob'
   ];
   for (const method of apiMethods) {
     assert(preloadText.includes(method), `missing preload method ${method}`);
@@ -207,7 +213,6 @@ function main() {
   assert(ipcText.includes("sourceFilter: asString(p, 'sourceFilter'"), 'wiki IPC should accept source filters');
   assert(appText.includes("selectedWikiDocForTab('wiki', rows)"), 'wiki render should reuse filtered rows when resolving selected doc');
   assert(appText.includes("selectedWikiDocForTab('raw', rows)"), 'raw render should reuse filtered rows when resolving selected doc');
-  assert(appText.includes('metadataOnly = !hasBodyFields'), 'Knowledge analysis eligibility should tolerate metadata-only list rows');
   assert(!appText.includes('function wikiFolderChildDocCount'), 'wiki tree should not recount every folder by scanning wikiDocs');
   assert(appText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT'), 'wiki tree should cap per-folder leaf rendering for large lists');
   assert(appText.includes('loadMoreWikiTreeDocs'), 'wiki tree should append more direct docs instead of showing a filter-only overflow note');
@@ -225,8 +230,12 @@ function main() {
   const treeNodeBlock = appText.slice(treeNodeStart, treeNodeEnd);
   assert(!treeNodeBlock.includes('childDocCount > 0 ?'), 'folder delete should be available for folders with child docs');
   assert(treeNodeBlock.includes('data-wiki-delete-folder'), 'folder tree should expose folder delete buttons');
+  assert(treeNodeBlock.includes('data-wiki-move-folder'), 'folder tree should expose folder move buttons');
   assert(!appText.includes('window.prompt'), 'wiki folder actions should not depend on browser prompt dialogs');
   assert(appText.includes('renderWikiFolderDraftPanel'), 'wiki folder actions should render an inline draft panel');
+  assert(appText.includes('renderWikiFolderMovePanel'), 'wiki folder move should render an inline move panel');
+  assert(appText.includes('wikiBulkMoveDocs'), 'wiki bulk move should be callable from renderer');
+  assert(appText.includes('refreshWikiStateAfterDocBulkMove'), 'wiki bulk move should avoid a broad refresh path');
   assert(!appText.includes("return ['wiki', 'index'];"), 'wiki tree should not reserve a generated index page');
   assert(!appText.includes(".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
   assert(appText.includes('wikiSourceFilter'), 'wiki source-linked filter missing');
@@ -393,27 +402,24 @@ function main() {
   assert(stylesText.includes('.wiki-body-size-meter'), 'raw source body should style the size meter under the editor');
   assert(/\.wiki-raw-body-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'raw source body panel should reserve a bottom row for the size meter');
   assert(/\.wiki-source-body-content\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\);/.test(stylesText), 'raw source detail should assign the flexible row to the body editor');
-  assert(/\.wiki-source-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'raw source sidebar should give the tree the flexible row');
+  assert(/\.wiki-source-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto auto minmax\(0,\s*1fr\) auto/.test(stylesText), 'raw source sidebar should give the tree the flexible row');
   assert(stylesText.includes('.wiki-source-stack .wiki-raw-composer'), 'raw source toolbar should use compact sidebar chrome');
-  assert(stylesText.includes('.wiki-source-stack .knowledge-analysis-status.muted'), 'raw source idle analysis status should not shrink the tree');
   assert(appText.includes('wiki-source-library-compact-head'), 'raw source search panel should use a compact header');
   assert(appText.includes('wiki-navigator-search-panel'), 'wiki navigator should use a compact search panel like raw');
-  assert(/\.wiki-navigator-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto auto;/.test(stylesText), 'wiki navigator should keep portability under analysis after the flexible tree row');
-  assert(/\.wiki-source-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto auto;/.test(stylesText), 'raw source sidebar should keep portability under analysis after the flexible tree row');
+  assert(/\.wiki-navigator-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'wiki navigator should keep portability under the flexible tree row');
+  assert(/\.wiki-source-stack\s*\{[\s\S]*grid-template-rows:\s*auto auto auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'raw source sidebar should keep portability under the flexible tree row');
   assert(/\.wiki-navigator-search-panel\s+\.knowledge-search-field\s*\{[\s\S]*grid-template-columns:\s*auto minmax\(0,\s*1fr\);/.test(stylesText), 'wiki structure search should be a compact inline control');
   assert(/\.wiki-navigator-search-panel input\s*\{[\s\S]*min-height:\s*28px;/.test(stylesText), 'wiki structure search input should not spend excess vertical space');
-  assert(stylesText.includes('.wiki-navigator-stack .knowledge-analysis-status.muted'), 'wiki navigator idle analysis status should not shrink the tree');
   const rawWorkbenchStart = appText.indexOf("if (state.knowledgeTab === 'raw')");
   const rawWorkbenchEnd = appText.indexOf("} else if (state.knowledgeTab === 'wiki')", rawWorkbenchStart);
   assert(rawWorkbenchStart >= 0 && rawWorkbenchEnd > rawWorkbenchStart, 'raw Knowledge workbench block missing');
   const rawWorkbenchBlock = appText.slice(rawWorkbenchStart, rawWorkbenchEnd);
-  assert(rawWorkbenchBlock.indexOf('${analysisPanel}') > rawWorkbenchBlock.indexOf('knowledge-list-section'), 'raw analysis controls should sit below the source tree');
-  assert(rawWorkbenchBlock.indexOf('renderKbZipPanel()') > rawWorkbenchBlock.indexOf('${analysisPanel}'), 'raw portability panel should sit under Knowledge analysis');
+  assert(rawWorkbenchBlock.indexOf('renderKbZipPanel()') > rawWorkbenchBlock.indexOf('knowledge-list-section'), 'raw portability panel should sit under the source tree');
   const wikiWorkbenchStart = rawWorkbenchEnd;
   const wikiWorkbenchEnd = appText.indexOf('const stageBody', wikiWorkbenchStart);
   assert(wikiWorkbenchEnd > wikiWorkbenchStart, 'wiki Knowledge workbench block missing');
   const wikiWorkbenchBlock = appText.slice(wikiWorkbenchStart, wikiWorkbenchEnd);
-  assert(wikiWorkbenchBlock.indexOf('renderKbZipPanel()') > wikiWorkbenchBlock.indexOf('${analysisPanel}'), 'wiki portability panel should sit under Knowledge analysis');
+  assert(wikiWorkbenchBlock.indexOf('renderKbZipPanel()') > wikiWorkbenchBlock.indexOf('knowledge-list-section'), 'wiki portability panel should sit under the wiki tree');
   const kbPanelStart = appText.indexOf('function renderKbZipPanel');
   const kbPanelEnd = appText.indexOf('function renderKbZipStatus', kbPanelStart);
   assert(kbPanelStart >= 0 && kbPanelEnd > kbPanelStart, 'KB portability panel renderer missing');
@@ -432,10 +438,8 @@ function main() {
   const refreshJobsEnd = appText.indexOf('function clearPendingStream()', refreshJobsStart);
   assert(refreshJobsStart >= 0 && refreshJobsEnd > refreshJobsStart, 'refreshJobs block missing');
   const refreshJobsBlock = appText.slice(refreshJobsStart, refreshJobsEnd);
-  assert(refreshJobsBlock.includes('await syncAnalysisState();'), 'refreshJobs should keep syncing analysis state');
   assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
   assert(refreshJobsBlock.includes('renderAdminVectorProgress();'), 'job polling should refresh vector drain/rebuild progress in-place');
-  assert(refreshJobsBlock.includes('renderKnowledgeAnalysisStatus();'), 'job polling should refresh Knowledge analysis progress in-place');
   assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
   const payloadTooLargeStart = appText.indexOf('function isPayloadTooLargeResponse');
   const payloadTooLargeEnd = appText.indexOf('function nextPaintFrame', payloadTooLargeStart);
@@ -462,10 +466,8 @@ function main() {
   assert(ipcText.includes("kind: 'wiki_vector_rebuild'") && ipcText.includes('startManagedWorkerJob'), 'Vector rebuild jobs should run through worker job infrastructure');
   assert(!ipcText.includes("return retryVectorSyncQueue(dataRoot, {"), 'Vector retry IPC must not run queue sync inline on the main process');
   assert(!ipcText.includes("return startManagedInlineJob({\n      kind: 'wiki_vector_rebuild'"), 'Vector rebuild job must not use inline job execution');
-  assert(appText.includes('function startKnowledgeAnalysisFromKnowledge'), 'Knowledge UI should start analysis directly');
-  assert(appText.includes('sourceLayer: layer'), 'Knowledge analysis should pass the active source layer to IPC');
-  assert(appText.includes("event.target.closest('[data-knowledge-analysis-run]')"), 'Knowledge analysis buttons should be clickable');
-  assert(/if \(options\.renderKnowledge\) \{\r?\n    renderKnowledgeSummary\(\);\r?\n    renderKnowledgeWorkbench\(\);\r?\n  \}/.test(appText), 'analysis render should require explicit renderKnowledge option');
+  assert(!appText.includes('data-knowledge-' + 'analysis-run'), 'removed batch analysis controls should not be rendered');
+  assert(!appText.includes('startKnowledgeAnalysisFromKnowledge'), 'removed batch analysis starter should not remain in renderer');
   assert(appText.includes("out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'"), 'split-required raw add must not show success copy');
   assert(!appText.includes('knowledgeDocSearch'), 'legacy document search state must not remain in Knowledge UI');
   assert(!appText.includes('knowledgeCodeSearch'), 'legacy code search state must not remain in Knowledge UI');

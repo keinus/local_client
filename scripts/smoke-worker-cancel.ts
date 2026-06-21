@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
-const { initWiki, addRawSource } = require('../src/wikiStore');
+const { initWiki } = require('../src/wikiStore');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -33,39 +33,25 @@ async function runCanceledWorker(scriptFile, workerData): Promise<any> {
   return message;
 }
 
-async function testAnalysisWorkerCancel() {
-  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-worker-analysis-'));
+async function testWikiImportWorkerCancel() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-worker-import-cancel-'));
+  const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-worker-import-source-'));
   initWiki(dataRoot);
-  for (let i = 0; i < 80; i += 1) {
-    addRawSource(dataRoot, {
-      title: `Cancel Source ${i}`,
-      path: `raw/cancel-source-${i}.md`,
-      summary: 'Cancellation smoke source',
-      bodyMarkdown: `# Cancel Source ${i}\n\nThis source exists so the analysis worker has cancellable work.`,
-      tags: ['cancel']
-    });
-  }
 
-  const message = await runCanceledWorker(path.join(__dirname, '..', 'src', 'workers', 'analysisWorker.js'), {
+  const message = await runCanceledWorker(path.join(__dirname, '..', 'src', 'workers', 'wikiImportWorker.js'), {
     dataRoot,
-    kbId: 'default',
-    scope: 'all',
-    goal: 'cancel smoke',
-    ragConfig: {
-      agenticAnalysisMaxSteps: 6,
-      agenticAnalysisMaxSources: 40,
-      agenticAnalysisParallelReads: 4,
-      agenticAnalysisMaxFollowups: 2
-    },
-    upstreamConfig: {}
+    folderPath,
+    targetMode: 'folder_name',
+    conflictPolicy: 'skip',
+    wikiConfig: {}
   });
 
-  assert(message.type === 'error', 'expected analysis worker to stop with error');
-  assert(message.error?.code === 'job_canceled', `unexpected analysis worker error code: ${message.error?.code}`);
+  assert(message.type === 'error', 'expected wiki import worker to stop with error');
+  assert(message.error?.code === 'job_canceled', `unexpected wiki import worker error code: ${message.error?.code}`);
 }
 
 async function main() {
-  await testAnalysisWorkerCancel();
+  await testWikiImportWorkerCancel();
   console.log(JSON.stringify({ ok: true }));
 }
 

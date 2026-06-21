@@ -16,9 +16,6 @@ const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeSta
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce } = require('./ragWorkerRunner');
 const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
-const { readResult: readAnalysisResult, readTrace: readAnalysisTrace } = require('./analysisStore');
-const { applyStoredAnalysisWriteback } = require('./analysisWriter');
-const { listDerivedAnalysisDocs } = require('./docAnalysisStore');
 const { getWikiVectorSupportStatus, getWikiVectorDiagnostics } = require('./wikiVectorStore');
 const { settleSavedEmbeddingDevice } = require('./embeddingDeviceProbe');
 const {
@@ -81,12 +78,14 @@ const {
   createWikiDoc,
   updateWikiDoc,
   moveWikiDoc,
+  moveWikiDocs,
   reorderWikiDocs,
   deleteWikiDoc,
   listWikiFolders,
   listWikiTreeChildren,
   createWikiFolder,
   renameWikiFolder,
+  moveWikiFolder,
   deleteWikiFolder,
   listWikiDocs,
   getWikiDoc,
@@ -516,10 +515,6 @@ function startWorker(scriptFile, jobData, onMessage, onError, onExit) {
   worker.on('error', onError);
   worker.on('exit', onExit);
   return worker;
-}
-
-function startAnalysisWorker(jobData, onMessage, onError, onExit) {
-  return startWorker('analysisWorker.js', jobData, onMessage, onError, onExit);
 }
 
 function startWikiImportWorker(jobData, onMessage, onError, onExit) {
@@ -2585,6 +2580,20 @@ function registerIpc({
     }, getAppliedConfig());
   });
 
+  ipcMain.handle('wiki:move-folder', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return moveWikiFolder(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      path: asString(p, 'path', '', 1024).trim(),
+      oldPath: asString(p, 'oldPath', '', 1024).trim(),
+      targetParentPath: asString(p, 'targetParentPath', '', 1024).trim() || asString(p, 'targetParent', '', 1024).trim(),
+      targetFolder: asString(p, 'targetFolder', '', 1024).trim(),
+      newPath: asString(p, 'newPath', '', 1024).trim(),
+      name: asString(p, 'name', '', 256).trim()
+    }, getAppliedConfig());
+  });
+
   ipcMain.handle('wiki:delete-folder', async (_event, payload) => {
     const p = asObject(payload);
     ensureWikiInitialized();
@@ -2671,6 +2680,17 @@ function registerIpc({
       input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
     }
     return moveWikiDoc(dataRoot, id, input, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:bulk-move-docs', async (_event, payload) => {
+    const p = asObject(payload);
+    const paths = asStringArray(p, 'paths', 500, 1024) || [];
+    ensureWikiInitialized();
+    return moveWikiDocs(dataRoot, {
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      paths,
+      targetFolder: asString(p, 'targetFolder', '', 1024).trim() || asString(p, 'target_folder', '', 1024).trim()
+    }, getAppliedConfig());
   });
 
   ipcMain.handle('wiki:reorder-docs', async (_event, payload) => {
@@ -2973,71 +2993,6 @@ function registerIpc({
     });
   });
 
-  ipcMain.handle('job:start-knowledge-analysis', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const scope = asString(p, 'scope', 'all', 32).trim() || 'all';
-    const sourceLayer = asString(p, 'sourceLayer', 'raw', 32).trim() || 'raw';
-    const sourceUris = asStringArray(p, 'sourceUris', 500, 4096) || [];
-    const goal = asString(p, 'goal', '', 4096).trim();
-    const writebackMode = asString(
-      p,
-      'writebackMode',
-      String(config.rag?.agenticAnalysisWritebackMode || 'both'),
-      64
-    ).trim();
-    if (!new Set(['all', 'selected']).has(scope)) throw new Error(`invalid_payload:scope`);
-    if (!new Set(['raw', 'wiki', 'all']).has(sourceLayer)) throw new Error(`invalid_payload:sourceLayer`);
-    if (scope === 'selected' && sourceUris.length === 0) throw new Error('invalid_payload:sourceUris_required');
-
-    return startManagedWorkerJob({
-      kind: 'knowledge_analyze',
-      payload: {
-        kbId,
-        sourceLayer,
-        scope,
-        sourceUris: sourceUris.length,
-        goal,
-        writebackMode
-      },
-      initialStatus: 'running',
-      initialExtras: {
-        phase: 'queued',
-        progress: { current: 0, total: 0, unit: 'sources' },
-        stats: { source_count: 0, read_groups: 0, followups: 0 }
-      },
-      startWorker: startAnalysisWorker,
-      workerData: (jobId) => ({
-        dataRoot,
-        kbId,
-        sourceLayer,
-        scope,
-        sourceUris,
-        goal,
-        writebackMode,
-        ragConfig: config.rag,
-        upstreamConfig: buildRagWorkerUpstreamConfig(),
-        jobId
-      }),
-      errorCode: 'analysis_worker_failed',
-      workerErrorFallback: 'analysis_worker_error',
-      exitFallback: 'analysis_worker_exited_without_result',
-      onStatus: applyDetailedWorkerStatus,
-      onTrace: applyWorkerTrace,
-      completedExtras: (result) => ({
-        phase: 'completed',
-        progress: {
-          current: Number(result?.stats?.read_count || 0),
-          total: Number(result?.stats?.source_count || 0),
-          unit: 'sources'
-        },
-        stats: result?.stats || null
-      }),
-      canceledExtras: { phase: 'canceled' },
-      failedExtras: { phase: 'failed' }
-    });
-  });
-
   ipcMain.handle('job:start-wiki-import', async (_event, payload) => {
     const p = asObject(payload);
     const folderPath = asString(p, 'folderPath', '', 4096).trim() || asString(p, 'folder_path', '', 4096).trim();
@@ -3209,45 +3164,6 @@ function registerIpc({
       completedExtras,
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }
-    });
-  });
-
-  ipcMain.handle('job:get-analysis-result', async (_event, payload) => {
-    const p = asObject(payload);
-    const jobId = asString(p, 'jobId', '', 128).trim();
-    if (!jobId) throw new Error('job_id_required');
-    return readAnalysisResult(dataRoot, jobId);
-  });
-
-  ipcMain.handle('knowledge:list-analysis-results', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    return listDerivedAnalysisDocs(dataRoot, kbId);
-  });
-
-  ipcMain.handle('knowledge:get-analysis-trace', async (_event, payload) => {
-    const p = asObject(payload);
-    const jobId = asString(p, 'jobId', '', 128).trim();
-    if (!jobId) throw new Error('job_id_required');
-    return readAnalysisTrace(dataRoot, jobId);
-  });
-
-  ipcMain.handle('knowledge:apply-analysis-writeback', async (_event, payload) => {
-    const p = asObject(payload);
-    const kbId = asString(p, 'kbId', 'default', 128).trim() || 'default';
-    const jobId = asString(p, 'jobId', '', 128).trim();
-    const writebackMode = asString(
-      p,
-      'writebackMode',
-      String(config.rag?.agenticAnalysisWritebackMode || 'both'),
-      64
-    ).trim();
-    if (!jobId) throw new Error('job_id_required');
-    return applyStoredAnalysisWriteback({
-      dataRoot,
-      kbId,
-      jobId,
-      writebackMode
     });
   });
 

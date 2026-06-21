@@ -308,6 +308,9 @@ const state = {
   wikiMaterializedDocs: {},
   wikiCreateDraft: null,
   wikiFolderDraft: null,
+  wikiFolderMoveDraft: null,
+  wikiMoveSelectedPaths: [],
+  wikiBulkMoveTargetByLayer: { wiki: 'wiki', raw: 'raw' },
   wikiRawTitle: '',
   wikiRawTags: '',
   wikiRawSummary: '',
@@ -326,10 +329,6 @@ const state = {
   lastNotifiedWikiImportJobId: '',
   lastAppliedWikiKbImportJobId: '',
   lastNotifiedWikiKbImportJobId: '',
-  analysisResults: [],
-  activeAnalysisJobId: '',
-  activeAnalysisResult: null,
-  lastAppliedAnalysisJobId: '',
   knowledgeMobilePane: 'list'
 };
 
@@ -2953,18 +2952,6 @@ function activeJobCount() {
   return state.jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))).length;
 }
 
-function analysisJobs() {
-  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'knowledge_analyze');
-}
-
-function activeAnalysisJob() {
-  return analysisJobs().find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
-}
-
-function latestCompletedAnalysisJob() {
-  return analysisJobs().find((job) => String(job.status || '') === 'completed') || null;
-}
-
 function wikiImportJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_import');
 }
@@ -3685,9 +3672,9 @@ function renderAdminVectorProgress() {
     failed ? `failed=${formatNumber(failed)}` : ''
   ].filter(Boolean).join(' · ');
   mount.hidden = false;
-  mount.className = `knowledge-analysis-status ${escAttr(jobTone(status))}`;
+  mount.className = `job-progress-status ${escAttr(jobTone(status))}`;
   mount.innerHTML = `
-    <div class="knowledge-analysis-status-head">
+    <div class="job-progress-status-head">
       <span class="pill ${escAttr(jobTone(status))}">${esc(status)}</span>
       <span>${esc(kind)}</span>
       ${phase ? `<span>${esc(phase)}</span>` : ''}
@@ -4108,7 +4095,7 @@ function adminVectorSettingsHtml() {
             </label>
           </div>
           <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
-          <div id="adminVectorProgress" class="knowledge-analysis-status muted" hidden></div>
+          <div id="adminVectorProgress" class="job-progress-status muted" hidden></div>
           <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
         </section>
   `;
@@ -7236,6 +7223,33 @@ async function refreshWikiStateAfterDocMove(oldPath, newPath, movedDoc = null, o
   renderAdminVectorStatus();
 }
 
+async function refreshWikiStateAfterDocBulkMove(oldPaths = [], movedDocs = [], options = {}) {
+  const moved = Array.isArray(movedDocs) ? movedDocs : [];
+  const layerValue = wikiTreeLayer(options.layer || moved[0]?.layer || state.knowledgeTab);
+  const previousPaths = Array.isArray(oldPaths) ? oldPaths.map((pathValue) => String(pathValue || '').trim()).filter(Boolean) : [];
+  previousPaths.forEach((pathValue) => removeWikiDocPathFromState(pathValue));
+  if (moved.length) {
+    mergeWikiDocs(moved.map((row) => ({ ...row, layer: row.layer || layerValue })));
+    moved.forEach((row) => cacheWikiDocDetail({ ...row, layer: row.layer || layerValue }));
+  }
+  const refreshPaths = new Set();
+  previousPaths.forEach((pathValue, index) => {
+    const nextPath = String(moved[index]?.path || '').trim();
+    wikiTreeRefreshPathsForDocMove(pathValue, nextPath, layerValue)
+      .forEach((parentPath) => refreshPaths.add(parentPath));
+  });
+  await reloadWikiTreePaths(layerValue, refreshPaths.size ? [...refreshPaths] : [wikiTreeRootPath(layerValue)]);
+  if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
+    state.wikiCategoryFilter = 'all';
+  }
+  if (moved[0]?.path) state.wikiSelectedPath = moved[0].path;
+  if (!wikiDocByPath(state.wikiSelectedPath)) {
+    state.wikiSelectedPath = moved[0]?.path || state.wikiDocs[0]?.path || '';
+  }
+  await refreshSelectedWikiDocDetail();
+  renderAdminVectorStatus();
+}
+
 async function loadMoreWikiTreeDocs(layer, parentPath) {
   const layerValue = wikiTreeLayer(layer);
   const pathValue = normalizeWikiTreeParentPath(layerValue, parentPath);
@@ -7862,6 +7876,55 @@ function wikiDocFileName(doc) {
   return parts[parts.length - 1] || `${slugifyClient(doc?.title || 'page')}.md`;
 }
 
+function wikiFolderParentPath(folderPath, layer = 'wiki') {
+  const layerValue = wikiTreeLayer(layer);
+  const parts = String(folderPath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (!parts.length) return layerValue;
+  if (parts[0] !== layerValue) parts.unshift(layerValue);
+  parts.pop();
+  return parts.join('/') || layerValue;
+}
+
+function canMoveWikiDoc(doc) {
+  return Boolean(doc?.path) && !isGeneratedWikiPath(doc.path) && doc.path !== 'schema.md';
+}
+
+function wikiMoveSelectionSet() {
+  return new Set(Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : []);
+}
+
+function isWikiMoveDocSelected(pathValue) {
+  return wikiMoveSelectionSet().has(String(pathValue || '').trim());
+}
+
+function setWikiMoveDocSelected(pathValue, selected) {
+  const pathKey = String(pathValue || '').trim();
+  if (!pathKey) return;
+  const selectedSet = wikiMoveSelectionSet();
+  if (selected) selectedSet.add(pathKey);
+  else selectedSet.delete(pathKey);
+  state.wikiMoveSelectedPaths = [...selectedSet];
+}
+
+function selectedWikiMoveDocs(layer = state.knowledgeTab) {
+  const layerValue = wikiTreeLayer(layer);
+  const selectedSet = wikiMoveSelectionSet();
+  return wikiDocs()
+    .filter((row) => selectedSet.has(String(row.path || '')))
+    .filter((row) => wikiPathLayer(row.path, row.layer || layerValue) === layerValue)
+    .filter(canMoveWikiDoc);
+}
+
+function clearWikiMoveSelection(layer = '') {
+  const layerValue = String(layer || '').trim();
+  if (!layerValue) {
+    state.wikiMoveSelectedPaths = [];
+    return;
+  }
+  state.wikiMoveSelectedPaths = [...wikiMoveSelectionSet()]
+    .filter((pathValue) => wikiPathLayer(pathValue, layerValue) !== wikiTreeLayer(layerValue));
+}
+
 function openWikiFolderDraft(mode, options = {}) {
   const layer = String(options.layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
   const pathValue = String(options.path || '').trim();
@@ -7875,10 +7938,27 @@ function openWikiFolderDraft(mode, options = {}) {
   };
 }
 
+function openWikiFolderMoveDraft(options = {}) {
+  const layer = wikiTreeLayer(options.layer || (String(options.path || '').startsWith('raw') ? 'raw' : 'wiki'));
+  const pathValue = normalizeWikiTreeParentPath(layer, options.path || layer);
+  state.wikiFolderMoveDraft = {
+    layer,
+    path: pathValue,
+    targetParentPath: wikiFolderParentPath(pathValue, layer)
+  };
+}
+
 function activeWikiFolderDraft(layer) {
   const draft = state.wikiFolderDraft && typeof state.wikiFolderDraft === 'object' ? state.wikiFolderDraft : null;
   if (!draft) return null;
   const layerValue = String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
+  return draft.layer === layerValue ? draft : null;
+}
+
+function activeWikiFolderMoveDraft(layer) {
+  const draft = state.wikiFolderMoveDraft && typeof state.wikiFolderMoveDraft === 'object' ? state.wikiFolderMoveDraft : null;
+  if (!draft) return null;
+  const layerValue = wikiTreeLayer(layer);
   return draft.layer === layerValue ? draft : null;
 }
 
@@ -7887,6 +7967,23 @@ function wikiFolderDraftTargetPath(draft) {
   const slug = slugifyClient(draft.name || 'folder', 'folder');
   const parent = String(draft.parentPath || draft.layer || 'wiki').replace(/\/+$/g, '') || draft.layer || 'wiki';
   return `${parent}/${slug}`;
+}
+
+function wikiFolderMoveTargetPath(draft) {
+  if (!draft) return '';
+  const targetParent = String(draft.targetParentPath || draft.layer || 'wiki').replace(/\/+$/g, '') || draft.layer || 'wiki';
+  const name = String(draft.path || '').split('/').filter(Boolean).pop() || 'folder';
+  return `${targetParent}/${name}`;
+}
+
+function rewriteWikiPathPrefix(value, oldPrefix, nextPrefix) {
+  const text = String(value || '').trim();
+  const oldText = String(oldPrefix || '').replace(/\/+$/g, '');
+  const nextText = String(nextPrefix || '').replace(/\/+$/g, '');
+  if (!text || !oldText || !nextText) return text;
+  if (text === oldText) return nextText;
+  if (text.startsWith(`${oldText}/`)) return `${nextText}${text.slice(oldText.length)}`;
+  return text;
 }
 
 function focusInputById(id, options = {}) {
@@ -7983,6 +8080,62 @@ function renderWikiFolderDraftPanel(layer) {
   `;
 }
 
+function renderWikiFolderMoveOptions(layer, movingPath, selectedPath = '') {
+  const layerValue = wikiTreeLayer(layer);
+  const currentPath = String(movingPath || '').replace(/\/+$/g, '');
+  const selected = String(selectedPath || wikiFolderParentPath(currentPath, layerValue)).trim() || layerValue;
+  const folders = [
+    { path: layerValue, name: layerValue === 'raw' ? 'Raw root' : 'Wiki root' },
+    ...wikiFolders(layerValue)
+      .filter((row) => String(row.path || '').startsWith(`${layerValue}/`))
+      .filter((row) => {
+        const folderPath = String(row.path || '').replace(/\/+$/g, '');
+        return folderPath && folderPath !== currentPath && !folderPath.startsWith(`${currentPath}/`);
+      })
+      .sort((a, b) => String(a.path || '').localeCompare(String(b.path || ''), 'ko'))
+  ];
+  return folders.map((row) => {
+    const value = String(row.path || '').trim();
+    const label = value === layerValue ? row.name : value;
+    return `<option value="${escAttr(value)}" ${selected === value ? 'selected' : ''}>${esc(label)}</option>`;
+  }).join('');
+}
+
+function renderWikiFolderMovePanel(layer) {
+  const draft = activeWikiFolderMoveDraft(layer);
+  if (!draft) return '';
+  const targetPath = wikiFolderMoveTargetPath(draft);
+  const samePath = targetPath === draft.path;
+  return `
+    <section class="knowledge-rail-panel wiki-folder-move-panel" data-wiki-folder-move-panel>
+      <div class="panel-head compact knowledge-section-head">
+        <div>
+          <p class="eyebrow">MOVE FOLDER</p>
+          <h3>폴더 이동</h3>
+        </div>
+      </div>
+      <label class="field">
+        <span>이동할 폴더</span>
+        <input value="${escAttr(draft.path)}" readonly />
+      </label>
+      <label class="field">
+        <span>대상 부모 폴더</span>
+        <select data-wiki-folder-move-target="${escAttr(draft.layer)}">
+          ${renderWikiFolderMoveOptions(draft.layer, draft.path, draft.targetParentPath)}
+        </select>
+      </label>
+      <div class="wiki-move-preview ${samePath ? 'muted' : ''}">
+        <span>Preview</span>
+        <code>${esc(targetPath)}</code>
+      </div>
+      <div class="toolbar wrap wiki-folder-draft-actions">
+        <button type="button" data-wiki-folder-move-save="1" ${samePath ? 'disabled' : ''}>이동</button>
+        <button type="button" class="secondary" data-wiki-folder-move-cancel="1">취소</button>
+      </div>
+    </section>
+  `;
+}
+
 function renderWikiFolderOptions(layer, selectedPath = '') {
   const layerValue = String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
   const folders = wikiFolders(layerValue)
@@ -7997,7 +8150,7 @@ function renderWikiFolderOptions(layer, selectedPath = '') {
 }
 
 function renderWikiMoveControl(doc) {
-  if (!doc || !doc.path || isGeneratedWikiPath(doc.path) || doc.path === 'schema.md') return '';
+  if (!canMoveWikiDoc(doc)) return '';
   const layer = doc.layer === 'raw' ? 'raw' : 'wiki';
   return `
     <select class="wiki-folder-move-select" data-wiki-move-doc-folder="${escAttr(doc.path)}" aria-label="폴더로 이동">
@@ -8006,19 +8159,49 @@ function renderWikiMoveControl(doc) {
   `;
 }
 
+function renderWikiBulkMoveBar(layer) {
+  const layerValue = wikiTreeLayer(layer);
+  const selectedDocs = selectedWikiMoveDocs(layerValue);
+  const count = selectedDocs.length;
+  const target = String(state.wikiBulkMoveTargetByLayer?.[layerValue] || layerValue);
+  const disabled = count === 0;
+  return `
+    <section class="knowledge-rail-panel wiki-bulk-move-panel ${disabled ? 'is-idle' : ''}" data-wiki-bulk-move-panel="${escAttr(layerValue)}">
+      <div class="wiki-bulk-move-copy">
+        <strong>${esc(`선택 ${formatNumber(count)}개`)}</strong>
+        <span>${esc(disabled ? '이동할 문서를 선택하세요.' : '선택한 문서를 한 번에 폴더로 이동합니다.')}</span>
+      </div>
+      <div class="wiki-bulk-move-controls">
+        <select data-wiki-bulk-move-target="${escAttr(layerValue)}" ${disabled ? 'disabled' : ''}>
+          ${renderWikiFolderOptions(layerValue, target)}
+        </select>
+        <button type="button" class="secondary" data-wiki-clear-move-selection="${escAttr(layerValue)}" ${disabled ? 'disabled' : ''}>해제</button>
+        <button type="button" data-wiki-bulk-move="${escAttr(layerValue)}" ${disabled ? 'disabled' : ''}>이동</button>
+      </div>
+    </section>
+  `;
+}
+
 function renderWikiTreeLeaf(row, depth) {
   const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
   const active = String(row.path || '') === String(state.wikiSelectedPath || '');
   const sourceCount = Number(row.source_link_count || row.linked_raw_paths?.length || 0);
   const title = wikiTreeLeafTitle(row);
+  const moveable = canMoveWikiDoc(row);
+  const checked = isWikiMoveDocSelected(row.path);
   return `
-    <button type="button" class="wiki-tree-row wiki-tree-page depth-${leafDepth} ${active ? 'active' : ''}" data-wiki-select-doc="${escAttr(row.path || '')}" role="treeitem" aria-selected="${active ? 'true' : 'false'}">
-      <span class="wiki-tree-page-icon" aria-hidden="true">#</span>
-      <span class="wiki-tree-page-copy" title="${escAttr(row.path || '')}">
-        <strong>${esc(title)}</strong>
-      </span>
-      ${sourceCount ? `<span class="wiki-tree-page-badge">${esc(String(sourceCount))}</span>` : ''}
-    </button>
+    <div class="wiki-tree-row wiki-tree-page-shell depth-${leafDepth}">
+      <label class="wiki-tree-select-box" title="move selection">
+        <input type="checkbox" data-wiki-select-move-doc="${escAttr(row.path || '')}" data-wiki-select-move-layer="${escAttr(row.layer || wikiPathLayer(row.path))}" ${checked ? 'checked' : ''} ${moveable ? '' : 'disabled'} />
+      </label>
+      <button type="button" class="wiki-tree-page ${active ? 'active' : ''}" data-wiki-select-doc="${escAttr(row.path || '')}" role="treeitem" aria-selected="${active ? 'true' : 'false'}">
+        <span class="wiki-tree-page-icon" aria-hidden="true">#</span>
+        <span class="wiki-tree-page-copy" title="${escAttr(row.path || '')}">
+          <strong>${esc(title)}</strong>
+        </span>
+        ${sourceCount ? `<span class="wiki-tree-page-badge">${esc(String(sourceCount))}</span>` : ''}
+      </button>
+    </div>
   `;
 }
 
@@ -8137,6 +8320,7 @@ function renderLazyWikiFolder(folder, depth, layer) {
         <button type="button" class="slim-btn secondary" data-wiki-add-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">+</button>
         ${rootFolder ? '' : `
           <button type="button" class="slim-btn secondary" data-wiki-rename-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">이름</button>
+          <button type="button" class="slim-btn secondary" data-wiki-move-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">이동</button>
           <button type="button" class="slim-btn danger" data-wiki-delete-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">삭제</button>
         `}
       </span>
@@ -8201,6 +8385,7 @@ function renderWikiTreeNode(node, depth = 0, context = {}) {
         <button type="button" class="slim-btn secondary" data-wiki-add-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">+</button>
         ${rootFolder ? '' : `
           <button type="button" class="slim-btn secondary" data-wiki-rename-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">이름</button>
+          <button type="button" class="slim-btn secondary" data-wiki-move-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">이동</button>
           <button type="button" class="slim-btn danger" data-wiki-delete-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">삭제</button>
         `}
       </span>
@@ -8508,27 +8693,27 @@ function renderMaterializedDocEditor(materialized, options = {}) {
             <textarea class="wiki-materialize-body-editor wiki-materialize-stream-editor" readonly spellcheck="false">${esc(streamText)}</textarea>
           </section>
         ` : ''}
-        <div class="knowledge-analysis-head">
+        <div class="wiki-materialize-head">
           <div>
             <p class="eyebrow">LLM 정리</p>
             <h3>정리 중</h3>
           </div>
           <span class="pill warning">실행 중</span>
         </div>
-        <p class="panel-copy knowledge-analysis-copy">완료되면 이 영역에 편집 가능한 초안이 표시됩니다.</p>
+        <p class="panel-copy wiki-materialize-copy">완료되면 이 영역에 편집 가능한 초안이 표시됩니다.</p>
       </section>
     `;
   }
   if (!materialized?.document) {
     return `
       <section class="wiki-materialize-pane muted">
-        <div class="knowledge-analysis-head">
+        <div class="wiki-materialize-head">
           <div>
             <p class="eyebrow">LLM 정리</p>
             <h3>초안 없음</h3>
           </div>
         </div>
-        <p class="panel-copy knowledge-analysis-copy">LLM으로 정리를 실행하면 초안이 여기에 표시됩니다.</p>
+        <p class="panel-copy wiki-materialize-copy">LLM으로 정리를 실행하면 초안이 여기에 표시됩니다.</p>
       </section>
     `;
   }
@@ -8536,7 +8721,7 @@ function renderMaterializedDocEditor(materialized, options = {}) {
   const draftTitle = String(doc.title || '').trim() || 'Wiki 초안';
   return `
     <section class="wiki-materialize-pane" data-wiki-materialized-doc="${escAttr(doc.sourcePath || '')}">
-      <div class="knowledge-analysis-head">
+      <div class="wiki-materialize-head">
         <div>
           <p class="eyebrow">LLM 정리본</p>
           <h3>${esc(draftTitle)}</h3>
@@ -8832,7 +9017,7 @@ function renderWikiDocDetail(doc, options = {}) {
     ? `
       <div class="wiki-source-split-editor">
         <section class="wiki-source-editor-pane">
-          <div class="knowledge-analysis-head">
+          <div class="wiki-materialize-head">
             <div>
               <p class="eyebrow">원본 Markdown</p>
               <h3>${esc(wikiSourceDisplayTitle(currentDoc))}</h3>
@@ -9165,158 +9350,6 @@ function renderWikiImportPanel() {
   `;
 }
 
-function knowledgeAnalysisSourceLayerForTab(tab = state.knowledgeTab) {
-  return String(tab || '') === 'wiki' ? 'wiki' : 'raw';
-}
-
-function knowledgeAnalysisTabForLayer(layer = 'raw') {
-  return String(layer || '') === 'wiki' ? 'wiki' : 'raw';
-}
-
-function knowledgeAnalysisLayerLabel(layer = 'raw') {
-  return String(layer || '') === 'wiki' ? 'Wiki' : 'Raw';
-}
-
-function knowledgeAnalysisSourceUri(doc) {
-  const pathValue = String(doc?.path || '').trim();
-  return pathValue ? `wiki:${pathValue}` : '';
-}
-
-function isKnowledgeAnalysisEligibleDoc(doc, layer = '') {
-  if (!doc || String(doc.status || 'active') !== 'active') return false;
-  const layerValue = String(layer || doc.layer || '').trim();
-  const hasBodyFields = ['body_markdown', 'bodyMarkdown', 'body_text'].some((key) =>
-    Object.prototype.hasOwnProperty.call(doc, key)
-  );
-  const metadataOnly = !hasBodyFields;
-  const body = String(doc.body_markdown || doc.bodyMarkdown || doc.body_text || '').trim();
-  if (!metadataOnly && !body) return false;
-  if (layerValue === 'raw') return doc.layer === 'raw';
-  if (layerValue === 'wiki') {
-    return doc.layer === 'wiki' && !isGeneratedWikiPath(doc.path) && !isAdminWikiSystemPath(doc.path);
-  }
-  return false;
-}
-
-function knowledgeAnalysisVisibleRows(layer = knowledgeAnalysisSourceLayerForTab()) {
-  const layerValue = String(layer || 'raw');
-  return layerValue === 'wiki' ? filteredWikiPages() : filteredWikiRawDocs();
-}
-
-function knowledgeAnalysisEligibleRows(layer = knowledgeAnalysisSourceLayerForTab(), rows = null) {
-  const layerValue = String(layer || 'raw');
-  const sourceRows = Array.isArray(rows) ? rows : wikiDocs().filter((row) => row.layer === layerValue);
-  return sourceRows.filter((row) => isKnowledgeAnalysisEligibleDoc(row, layerValue));
-}
-
-function knowledgeAnalysisJobsForLayer(layer = 'raw') {
-  const layerValue = String(layer || 'raw');
-  return analysisJobs().filter((job) => String(job?.payload?.sourceLayer || 'raw') === layerValue);
-}
-
-function currentKnowledgeAnalysisJobForLayer(layer = knowledgeAnalysisSourceLayerForTab()) {
-  const active = activeAnalysisJob();
-  if (active) return active;
-  return knowledgeAnalysisJobsForLayer(layer).find((job) => String(job.status || '') === 'completed') || null;
-}
-
-function analysisWikiResultPath(jobId, kind = 'summary') {
-  const id = String(jobId || '').trim();
-  if (!id) return '';
-  return kind === 'duplicates'
-    ? `wiki/analysis/${id}-duplicates.md`
-    : `wiki/analysis/${id}-summary.md`;
-}
-
-function renderKnowledgeAnalysisStatusHtml(layer = knowledgeAnalysisSourceLayerForTab()) {
-  const job = currentKnowledgeAnalysisJobForLayer(layer);
-  if (!job) {
-    return '<div class="knowledge-analysis-status muted">아직 실행한 지식 정리 작업이 없습니다.</div>';
-  }
-  const status = String(job.status || 'queued');
-  const phase = String(job.phase || '').trim();
-  const progressText = formatJobProgress(job.progress);
-  const statsText = summarizeJobStats(job.stats || job.result?.stats);
-  const currentSource = String(job.meta?.current_source_uri || job.meta?.last_trace?.source_uri || '').trim();
-  const active = !TERMINAL_JOB_STATUSES.has(status);
-  const jobLayer = String(job?.payload?.sourceLayer || 'raw');
-  const resultJobId = String(job.result?.job_id || job.job_id || '').trim();
-  const summaryPath = analysisWikiResultPath(resultJobId, 'summary');
-  const duplicatesPath = analysisWikiResultPath(resultJobId, 'duplicates');
-  return `
-    <div class="knowledge-analysis-status ${escAttr(jobTone(status))}">
-      <div class="knowledge-analysis-status-head">
-        <span class="pill ${escAttr(jobTone(status))}">${esc(status)}</span>
-        <span>${esc(knowledgeAnalysisLayerLabel(jobLayer))}</span>
-        ${phase ? `<span>${esc(phase)}</span>` : ''}
-      </div>
-      ${progressText ? `<div class="job-meta">${esc(progressText)}</div>` : ''}
-      ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
-      ${currentSource ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
-      ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
-      ${
-        status === 'completed' && resultJobId
-          ? `<div class="toolbar wrap knowledge-analysis-result-actions">
-              <button type="button" class="secondary" data-wiki-select-doc="${escAttr(summaryPath)}">요약 열기</button>
-              <button type="button" class="secondary" data-wiki-select-doc="${escAttr(duplicatesPath)}">중복 리포트</button>
-            </div>`
-          : ''
-      }
-      ${active ? `<div class="toolbar wrap"><button type="button" class="danger slim-btn" data-job-cancel="${escAttr(job.job_id)}">취소</button></div>` : ''}
-    </div>
-  `;
-}
-
-function renderKnowledgeAnalysisActionsHtml(layer = knowledgeAnalysisSourceLayerForTab(), visibleRows = null, selected = null) {
-  const layerValue = String(layer || 'raw');
-  const active = Boolean(activeAnalysisJob());
-  const visibleEligible = knowledgeAnalysisEligibleRows(layerValue, visibleRows);
-  const totalEligible = knowledgeAnalysisEligibleRows(layerValue);
-  const selectedDoc = selected || selectedWikiDocForTab(knowledgeAnalysisTabForLayer(layerValue));
-  const selectedEligible = isKnowledgeAnalysisEligibleDoc(selectedDoc, layerValue);
-  return `
-    <div class="toolbar wrap knowledge-analysis-actions">
-      <button type="button" data-knowledge-analysis-run="current" data-analysis-layer="${escAttr(layerValue)}" ${active || !selectedEligible ? 'disabled' : ''}>현재 문서</button>
-      <button type="button" class="secondary" data-knowledge-analysis-run="visible" data-analysis-layer="${escAttr(layerValue)}" ${active || visibleEligible.length === 0 ? 'disabled' : ''}>보이는 목록 ${esc(formatNumber(visibleEligible.length))}</button>
-      <button type="button" class="secondary" data-knowledge-analysis-run="all" data-analysis-layer="${escAttr(layerValue)}" ${active || totalEligible.length === 0 ? 'disabled' : ''}>전체 ${esc(formatNumber(totalEligible.length))}</button>
-    </div>
-  `;
-}
-
-function renderKnowledgeAnalysisPanel(layer, visibleRows, selected) {
-  const layerValue = String(layer || 'raw');
-  return `
-    <section class="knowledge-rail-panel knowledge-analysis-run-panel" data-knowledge-analysis-panel data-analysis-layer="${escAttr(layerValue)}">
-      <div class="panel-head compact knowledge-section-head">
-        <div>
-          <p class="eyebrow">ANALYSIS</p>
-          <h3>지식 정리</h3>
-        </div>
-        <span class="pill subtle">${esc(knowledgeAnalysisLayerLabel(layerValue))}</span>
-      </div>
-      <div id="knowledgeAnalysisActionsMount">
-        ${renderKnowledgeAnalysisActionsHtml(layerValue, visibleRows, selected)}
-      </div>
-      <div id="knowledgeAnalysisStatusMount">
-        ${renderKnowledgeAnalysisStatusHtml(layerValue)}
-      </div>
-    </section>
-  `;
-}
-
-function renderKnowledgeAnalysisStatus() {
-  const panel = document.querySelector('[data-knowledge-analysis-panel]');
-  if (!panel) return;
-  const layer = String(panel.dataset.analysisLayer || knowledgeAnalysisSourceLayerForTab());
-  const tab = knowledgeAnalysisTabForLayer(layer);
-  const visibleRows = knowledgeAnalysisVisibleRows(layer);
-  const selected = selectedWikiDocForTab(tab);
-  const actions = document.getElementById('knowledgeAnalysisActionsMount');
-  const status = document.getElementById('knowledgeAnalysisStatusMount');
-  if (actions) actions.innerHTML = renderKnowledgeAnalysisActionsHtml(layer, visibleRows, selected);
-  if (status) status.innerHTML = renderKnowledgeAnalysisStatusHtml(layer);
-}
-
 function renderWikiKnowledgeWorkbench(sidebar, detail) {
   if (!WIKI_TABS.has(String(state.knowledgeTab || ''))) {
     state.knowledgeTab = 'wiki';
@@ -9340,11 +9373,11 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
     const rows = filteredWikiRawDocs();
     const selected = state.wikiEditorMode === 'createRaw' ? null : selectedWikiDocForTab('raw', rows);
     activeSelectedDoc = selected;
-    const analysisPanel = renderKnowledgeAnalysisPanel('raw', rows, selected);
     sidebar.innerHTML = `
-      <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack ${activeWikiFolderDraft('raw') ? 'has-folder-draft' : ''}">
+      <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack ${activeWikiFolderDraft('raw') || activeWikiFolderMoveDraft('raw') ? 'has-folder-draft' : ''}">
         ${renderWikiRawToolbar()}
         ${renderWikiFolderDraftPanel('raw')}
+        ${renderWikiFolderMovePanel('raw')}
         <section class="knowledge-rail-panel knowledge-library-panel wiki-source-library-panel">
           <div class="wiki-source-library-compact-head">
             <strong>원본 목록</strong>
@@ -9355,10 +9388,10 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
             <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearch)}" placeholder="제목, 내용, 태그 검색" />
           </label>
         </section>
+        ${renderWikiBulkMoveBar('raw')}
         <section class="knowledge-collection knowledge-list-section wiki-source-tree-section">
           <div class="wiki-structure-list">${renderWikiStructureList(rows, { layer: 'raw', filterActive })}</div>
         </section>
-        ${analysisPanel}
         ${renderKbZipPanel()}
       </div>
     `;
@@ -9374,9 +9407,8 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
     const rows = filteredWikiPages();
     const selected = selectedWikiDocForTab('wiki', rows);
     activeSelectedDoc = selected;
-    const analysisPanel = renderKnowledgeAnalysisPanel('wiki', rows, selected);
     sidebar.innerHTML = `
-      <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${activeWikiFolderDraft('wiki') ? 'has-folder-draft' : ''}">
+      <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${activeWikiFolderDraft('wiki') || activeWikiFolderMoveDraft('wiki') ? 'has-folder-draft' : ''}">
         <section class="knowledge-rail-panel knowledge-library-panel wiki-navigator-toolbar-panel">
           <div class="panel-head compact knowledge-section-head">
             <div>
@@ -9390,6 +9422,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </div>
         </section>
         ${renderWikiFolderDraftPanel('wiki')}
+        ${renderWikiFolderMovePanel('wiki')}
         <section class="knowledge-rail-panel knowledge-library-panel wiki-navigator-search-panel">
           <div class="wiki-source-library-compact-head">
             <strong>지식 구조</strong>
@@ -9401,13 +9434,13 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </label>
           ${renderWikiNavigatorFilters(rows)}
         </section>
+        ${renderWikiBulkMoveBar('wiki')}
         <section class="knowledge-collection knowledge-list-section wiki-navigator-tree-section">
           <div class="wiki-structure-list">${renderWikiStructureList(rows, {
             layer: 'wiki',
             filterActive
           })}</div>
         </section>
-        ${analysisPanel}
         ${renderKbZipPanel()}
       </div>
     `;
@@ -9511,11 +9544,6 @@ function renderJobs() {
           }
           ${statsText ? `<div class="job-meta">${esc(statsText)}</div>` : ''}
           ${currentSource ? `<div class="job-meta">${esc(`current=${currentSource}`)}</div>` : ''}
-          ${
-            String(job.kind || '') === 'knowledge_analyze' && job.result?.summary?.global_summary
-              ? `<div class="job-meta">${esc(job.result.summary.global_summary)}</div>`
-              : ''
-          }
           ${job.error ? `<div class="job-error">${esc(job.error)}</div>` : ''}
           ${job.result ? `<details class="details-block"><summary>결과</summary><pre>${esc(JSON.stringify(job.result, null, 2))}</pre></details>` : ''}
           ${Array.isArray(job.history) && job.history.length > 0 ? `<details class="details-block"><summary>상태 이력</summary><pre>${esc(JSON.stringify(job.history, null, 2))}</pre></details>` : ''}
@@ -10094,43 +10122,6 @@ async function refreshStatus() {
   renderAdminVectorStatus();
 }
 
-async function refreshAnalysisCatalog() {
-  if (typeof window.appApi.listAnalysisResults !== 'function') {
-    state.analysisResults = [];
-    return [];
-  }
-  const rows = await window.appApi.listAnalysisResults({ kbId: 'default' });
-  state.analysisResults = Array.isArray(rows) ? rows : [];
-  return state.analysisResults;
-}
-
-async function refreshActiveAnalysisResult(preferredJobId = '') {
-  const latestCompleted = latestCompletedAnalysisJob();
-  const candidateJobId =
-    String(preferredJobId || latestCompleted?.job_id || state.analysisResults?.[0]?.job_id || '').trim();
-  if (!candidateJobId) {
-    if (!activeAnalysisJob()) {
-      state.activeAnalysisResult = null;
-    }
-    return state.activeAnalysisResult;
-  }
-  if (String(state.activeAnalysisResult?.job_id || '') === candidateJobId) {
-    return state.activeAnalysisResult;
-  }
-  if (typeof window.appApi.getAnalysisResult === 'function') {
-    try {
-      state.activeAnalysisResult = await window.appApi.getAnalysisResult({ jobId: candidateJobId });
-      return state.activeAnalysisResult;
-    } catch {
-      // Fall through to cached in-memory job result below.
-    }
-  }
-  if (latestCompleted?.job_id === candidateJobId && latestCompleted.result && typeof latestCompleted.result === 'object') {
-    state.activeAnalysisResult = latestCompleted.result;
-  }
-  return state.activeAnalysisResult;
-}
-
 async function refreshWikiState() {
   if (typeof window.appApi?.wikiInit !== 'function') return;
   await window.appApi.wikiInit();
@@ -10157,33 +10148,6 @@ async function refreshWikiState() {
   }
   await refreshSelectedWikiDocDetail();
   renderAdminVectorStatus();
-}
-
-async function syncAnalysisState(options = {}) {
-  const activeJob = activeAnalysisJob();
-  const latestCompleted = latestCompletedAnalysisJob();
-  state.activeAnalysisJobId = String(
-    activeJob?.job_id || latestCompleted?.job_id || state.activeAnalysisJobId || state.analysisResults?.[0]?.job_id || ''
-  ).trim();
-
-  if (options.refreshCatalog) {
-    await refreshAnalysisCatalog();
-  }
-  const result = await refreshActiveAnalysisResult(options.preferredJobId || latestCompleted?.job_id || '');
-  const completedJobId = String(latestCompleted?.job_id || '').trim();
-  if (
-    completedJobId &&
-    String(result?.job_id || '').trim() === completedJobId &&
-    completedJobId !== String(state.lastAppliedAnalysisJobId || '').trim()
-  ) {
-    state.lastAppliedAnalysisJobId = completedJobId;
-    await refreshAnalysisCatalog();
-    await refreshKbStats({ skipAnalysisCatalog: true });
-  }
-  if (options.renderKnowledge) {
-    renderKnowledgeSummary();
-    renderKnowledgeWorkbench();
-  }
 }
 
 async function syncWikiImportState() {
@@ -10290,13 +10254,7 @@ async function syncVectorState() {
 }
 
 async function refreshKbStats(options = {}) {
-  const tasks = [
-    refreshWikiState()
-  ];
-  if (!options.skipAnalysisCatalog) {
-    tasks.push(refreshAnalysisCatalog());
-  }
-  await Promise.all(tasks);
+  await refreshWikiState();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
   renderWorkspaceSidebar();
@@ -10359,14 +10317,12 @@ async function refreshJobs() {
   const cancelEl = document.getElementById('cancelJobId');
   if (cancelEl && active?.job_id) cancelEl.value = active.job_id;
   setValue('jobFilter', state.jobFilter);
-  await syncAnalysisState();
   await syncWikiImportState();
   await syncWikiKbImportState();
   await syncVectorState();
   renderWikiImportStatus();
   renderKbZipStatus();
   renderAdminVectorProgress();
-  renderKnowledgeAnalysisStatus();
   renderJobs();
   renderOpsSummary();
   setInfo('jobsRaw', state.jobs);
@@ -11205,67 +11161,6 @@ function collectMaterializedDoc(rawPath) {
   };
 }
 
-async function startKnowledgeAnalysisFromKnowledge(mode = 'all', sourceLayer = knowledgeAnalysisSourceLayerForTab()) {
-  const layer = String(sourceLayer || 'raw') === 'wiki' ? 'wiki' : 'raw';
-  if (activeAnalysisJob()) {
-    showIngestNotice('이미 지식 정리 작업이 진행 중입니다.', 'warning');
-    return;
-  }
-
-  const runMode = String(mode || 'all');
-  const tab = knowledgeAnalysisTabForLayer(layer);
-  const selected = selectedWikiDocForTab(tab);
-  const visibleRows = knowledgeAnalysisVisibleRows(layer);
-  let scope = 'all';
-  let sourceUris = [];
-
-  if (runMode === 'current') {
-    if (!isKnowledgeAnalysisEligibleDoc(selected, layer)) {
-      showIngestNotice('분석할 수 있는 현재 문서가 없습니다.', 'warning');
-      return;
-    }
-    scope = 'selected';
-    sourceUris = [knowledgeAnalysisSourceUri(selected)];
-  } else if (runMode === 'visible') {
-    sourceUris = knowledgeAnalysisEligibleRows(layer, visibleRows).map(knowledgeAnalysisSourceUri).filter(Boolean);
-    if (!sourceUris.length) {
-      showIngestNotice('보이는 목록에 분석할 수 있는 문서가 없습니다.', 'warning');
-      return;
-    }
-    scope = 'selected';
-  } else if (!knowledgeAnalysisEligibleRows(layer).length) {
-    showIngestNotice('분석할 수 있는 문서가 없습니다.', 'warning');
-    return;
-  }
-
-  const cfg = currentConfig();
-  const layerLabel = knowledgeAnalysisLayerLabel(layer);
-  const targetLabel = runMode === 'current'
-    ? `현재 ${layerLabel} 문서`
-    : runMode === 'visible'
-      ? `보이는 ${layerLabel} 목록`
-      : `전체 ${layerLabel}`;
-
-  try {
-    renderKnowledgeAnalysisStatus();
-    showIngestNotice(`${targetLabel} 지식 정리를 시작합니다.`, 'warning');
-    const out = await window.appApi.startKnowledgeAnalysisJob({
-      kbId: 'default',
-      sourceLayer: layer,
-      scope,
-      sourceUris,
-      goal: `${targetLabel}의 핵심 내용, 주제, 엔티티, 중복 후보를 정리합니다.`,
-      writebackMode: String(cfg.rag?.agenticAnalysisWritebackMode || 'both')
-    });
-    state.activeAnalysisJobId = String(out?.job_id || '').trim();
-    await refreshJobs();
-    renderKnowledgeWorkbench();
-  } catch (err) {
-    showIngestNotice(`지식 정리 시작 실패: ${err.message}`, 'danger');
-    renderKnowledgeAnalysisStatus();
-  }
-}
-
 async function saveAdminConfig() {
   try {
     const config = readConfigForm();
@@ -11341,21 +11236,10 @@ async function startAdminVectorDrain() {
 async function cancelSelectedJob(jobId) {
   if (!jobId) return;
   try {
-    const analysisJob = activeAnalysisJob();
-    const isAnalysisJob = String(analysisJob?.job_id || '') === String(jobId || '');
     await window.appApi.cancelJob({ jobId });
-    if (isAnalysisJob) {
-      showIngestNotice('분석 작업 취소를 요청했습니다.', 'warning');
-    }
     await refreshJobs();
-    if (isAnalysisJob) {
-      renderKnowledgeAnalysisStatus();
-    }
   } catch (err) {
     setInfo('jobsRaw', '오류: ' + err.message);
-    if (String(activeAnalysisJob()?.job_id || '') === String(jobId || '')) {
-      showIngestNotice('분석 작업 취소 실패: ' + err.message, 'danger');
-    }
   }
 }
 
@@ -11677,6 +11561,33 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('change', (event) => {
+    const checkbox = event.target.closest('[data-wiki-select-move-doc]');
+    if (checkbox) {
+      setWikiMoveDocSelected(checkbox.dataset.wikiSelectMoveDoc || '', checkbox.checked);
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const bulkTarget = event.target.closest('[data-wiki-bulk-move-target]');
+    if (bulkTarget) {
+      const layer = wikiTreeLayer(bulkTarget.dataset.wikiBulkMoveTarget || state.knowledgeTab);
+      state.wikiBulkMoveTargetByLayer = {
+        ...(state.wikiBulkMoveTargetByLayer || {}),
+        [layer]: String(bulkTarget.value || layer).trim() || layer
+      };
+      renderKnowledgeWorkbench();
+      return;
+    }
+    const folderMoveTarget = event.target.closest('[data-wiki-folder-move-target]');
+    if (folderMoveTarget && state.wikiFolderMoveDraft) {
+      state.wikiFolderMoveDraft = {
+        ...state.wikiFolderMoveDraft,
+        targetParentPath: String(folderMoveTarget.value || state.wikiFolderMoveDraft.layer || 'wiki').trim()
+      };
+      renderKnowledgeWorkbench();
+    }
+  });
+
+  knowledgeView.addEventListener('change', (event) => {
     const select = event.target.closest('[data-wiki-move-doc-folder]');
     if (!select) return;
     const docPath = select.dataset.wikiMoveDocFolder || '';
@@ -11747,7 +11658,7 @@ function bindEvents() {
     const wikiTreeLoadMoreButton = event.target.closest('[data-wiki-tree-load-more]');
     if (wikiTreeLoadMoreButton) {
       void loadMoreWikiTreeDocs(
-        wikiTreeLoadMoreButton.dataset.wikiTreeLayer || knowledgeAnalysisSourceLayerForTab(),
+        wikiTreeLoadMoreButton.dataset.wikiTreeLayer || wikiTreeLayer(state.knowledgeTab),
         wikiTreeLoadMoreButton.dataset.wikiTreeLoadMore || ''
       );
       return;
@@ -11759,18 +11670,37 @@ function bindEvents() {
       return;
     }
 
-    const wikiJobCancelButton = event.target.closest('[data-job-cancel]');
-    if (wikiJobCancelButton) {
-      void cancelSelectedJob(wikiJobCancelButton.dataset.jobCancel || '');
+    const wikiClearMoveSelectionButton = event.target.closest('[data-wiki-clear-move-selection]');
+    if (wikiClearMoveSelectionButton) {
+      clearWikiMoveSelection(wikiClearMoveSelectionButton.dataset.wikiClearMoveSelection || state.knowledgeTab);
+      renderKnowledgeWorkbench();
       return;
     }
 
-    const knowledgeAnalysisRunButton = event.target.closest('[data-knowledge-analysis-run]');
-    if (knowledgeAnalysisRunButton) {
-      void startKnowledgeAnalysisFromKnowledge(
-        knowledgeAnalysisRunButton.dataset.knowledgeAnalysisRun || 'all',
-        knowledgeAnalysisRunButton.dataset.analysisLayer || knowledgeAnalysisSourceLayerForTab()
-      );
+    const wikiBulkMoveButton = event.target.closest('[data-wiki-bulk-move]');
+    if (wikiBulkMoveButton) {
+      const layer = wikiTreeLayer(wikiBulkMoveButton.dataset.wikiBulkMove || state.knowledgeTab);
+      const docs = selectedWikiMoveDocs(layer);
+      const paths = docs.map((row) => String(row.path || '')).filter(Boolean);
+      const targetFolder = String(state.wikiBulkMoveTargetByLayer?.[layer] || layer).trim() || layer;
+      if (!paths.length) {
+        showIngestNotice('이동할 문서를 선택하세요.', 'warning');
+        return;
+      }
+      void runWikiAction(async () => {
+        const out = await window.appApi.wikiBulkMoveDocs({ layer, paths, targetFolder });
+        clearWikiMoveSelection(layer);
+        if (out?.moved?.[0]?.path) state.wikiSelectedPath = out.moved[0].path;
+        return out;
+      }, (out) => `문서 ${formatNumber(out?.movedCount || out?.moved?.length || 0)}개를 이동했습니다.`, {
+        refresh: (out) => refreshWikiStateAfterDocBulkMove(paths, out?.moved || [], { layer })
+      });
+      return;
+    }
+
+    const wikiJobCancelButton = event.target.closest('[data-job-cancel]');
+    if (wikiJobCancelButton) {
+      void cancelSelectedJob(wikiJobCancelButton.dataset.jobCancel || '');
       return;
     }
 
@@ -11936,6 +11866,7 @@ function bindEvents() {
     if (wikiAddFolderButton) {
       const parentPath = wikiAddFolderButton.dataset.wikiAddFolder || wikiAddFolderButton.dataset.wikiFolderLayer || 'wiki';
       const layer = wikiAddFolderButton.dataset.wikiFolderLayer || (String(parentPath).startsWith('raw') ? 'raw' : 'wiki');
+      state.wikiFolderMoveDraft = null;
       openWikiFolderDraft('create', { layer, parentPath });
       renderKnowledgeWorkbench();
       focusWikiFolderDraftName();
@@ -11949,9 +11880,21 @@ function bindEvents() {
       if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
       const parent = pathValue.split('/').filter(Boolean).slice(0, -1).join('/');
       const name = pathValue.split('/').filter(Boolean).pop() || '';
+      state.wikiFolderMoveDraft = null;
       openWikiFolderDraft('rename', { layer, parentPath: parent || layer, path: pathValue, name });
       renderKnowledgeWorkbench();
       focusWikiFolderDraftName();
+      return;
+    }
+
+    const wikiMoveFolderButton = event.target.closest('[data-wiki-move-folder]');
+    if (wikiMoveFolderButton) {
+      const pathValue = wikiMoveFolderButton.dataset.wikiMoveFolder || '';
+      const layer = wikiMoveFolderButton.dataset.wikiFolderLayer || (pathValue.startsWith('raw/') ? 'raw' : 'wiki');
+      if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
+      state.wikiFolderDraft = null;
+      openWikiFolderMoveDraft({ layer, path: pathValue });
+      renderKnowledgeWorkbench();
       return;
     }
 
@@ -11997,6 +11940,46 @@ function bindEvents() {
     const wikiFolderDraftCancelButton = event.target.closest('[data-wiki-folder-draft-cancel]');
     if (wikiFolderDraftCancelButton) {
       state.wikiFolderDraft = null;
+      renderKnowledgeWorkbench();
+      return;
+    }
+
+    const wikiFolderMoveSaveButton = event.target.closest('[data-wiki-folder-move-save]');
+    if (wikiFolderMoveSaveButton) {
+      const draft = state.wikiFolderMoveDraft && typeof state.wikiFolderMoveDraft === 'object' ? state.wikiFolderMoveDraft : null;
+      if (!draft?.path) {
+        showIngestNotice('이동할 폴더를 선택하세요.', 'warning');
+        return;
+      }
+      const oldPath = String(draft.path || '').trim();
+      const nextPath = wikiFolderMoveTargetPath(draft);
+      if (!nextPath || nextPath === oldPath) {
+        showIngestNotice('다른 대상 폴더를 선택하세요.', 'warning');
+        return;
+      }
+      void runWikiAction(async () => {
+        const out = await window.appApi.wikiMoveFolder({
+          layer: draft.layer,
+          path: oldPath,
+          targetParentPath: draft.targetParentPath
+        });
+        state.wikiFolderMoveDraft = null;
+        state.wikiTreeCollapsedPaths = {
+          ...(state.wikiTreeCollapsedPaths || {}),
+          [nextPath]: false
+        };
+        const selected = String(state.wikiSelectedPath || '');
+        if (selected === oldPath || selected.startsWith(`${oldPath}/`)) {
+          state.wikiSelectedPath = rewriteWikiPathPrefix(selected, oldPath, nextPath);
+        }
+        return out;
+      }, '폴더를 이동했습니다.');
+      return;
+    }
+
+    const wikiFolderMoveCancelButton = event.target.closest('[data-wiki-folder-move-cancel]');
+    if (wikiFolderMoveCancelButton) {
+      state.wikiFolderMoveDraft = null;
       renderKnowledgeWorkbench();
       return;
     }

@@ -8,6 +8,8 @@ const {
   createWikiFolder,
   deleteWikiFolder,
   moveWikiDoc,
+  moveWikiDocs,
+  moveWikiFolder,
   reorderWikiDocs
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
@@ -70,6 +72,50 @@ function main() {
   assert(Number(docByPath(rows, 'wiki/guides/beta-renamed.md').sort_order) === 10, 'beta sort order should be persisted');
   assert(Number(docByPath(rows, 'wiki/guides/alpha.md').sort_order) === 20, 'alpha sort order should be persisted');
   assert(docByPath(rows, 'wiki/guides/alpha.md').category === 'guides', 'category should survive reorder');
+
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/bulk-target', name: 'bulk-target' });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'guide',
+    category: 'guides',
+    path: 'wiki/bulk/a.md',
+    title: 'Bulk A',
+    bodyMarkdown: '# Bulk A\n'
+  });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'guide',
+    category: 'guides',
+    path: 'wiki/bulk/b.md',
+    title: 'Bulk B',
+    bodyMarkdown: '# Bulk B\n'
+  });
+  const bulkMoved = moveWikiDocs(dataRoot, {
+    layer: 'wiki',
+    paths: ['wiki/bulk/a.md', 'wiki/bulk/b.md'],
+    targetFolder: 'wiki/bulk-target'
+  });
+  assert(bulkMoved.movedCount === 2, 'bulk move should move two docs');
+  assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 }), 'wiki/bulk-target/a.md'), 'bulk move should move first doc');
+  assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 }), 'wiki/bulk-target/b.md'), 'bulk move should move second doc');
+
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-parent', name: 'folder-parent' });
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-move/nested', name: 'nested' });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'guide',
+    category: 'guides',
+    path: 'wiki/folder-move/nested/child.md',
+    title: 'Folder Move Child',
+    bodyMarkdown: '# Folder Move Child\n'
+  });
+  const movedFolder = moveWikiFolder(dataRoot, {
+    layer: 'wiki',
+    path: 'wiki/folder-move',
+    targetParentPath: 'wiki/folder-parent'
+  });
+  assert(movedFolder.path === 'wiki/folder-parent/folder-move', 'folder move should update folder path');
+  assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 200 }), 'wiki/folder-parent/folder-move/nested/child.md'), 'folder move should rewrite child doc path');
 
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/guides/nested', name: 'nested' });
   createWikiDoc(dataRoot, {

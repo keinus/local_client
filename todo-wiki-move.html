@@ -1,0 +1,1285 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Wiki 이동 기능 TODO - 여러 문서 이동과 폴더 이동</title>
+  <style>
+    :root {
+      --bg: #f5f7f4;
+      --paper: #ffffff;
+      --ink: #18222d;
+      --muted: #5d6875;
+      --line: #d7ddd4;
+      --panel: #edf2ee;
+      --blue: #246b91;
+      --green: #2f7d57;
+      --amber: #a36017;
+      --red: #a63d3d;
+      --violet: #6053a6;
+      --shadow: 0 10px 28px rgba(24, 34, 45, 0.08);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html {
+      scroll-behavior: smooth;
+    }
+
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--bg);
+      font-family: "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", Arial, sans-serif;
+      line-height: 1.62;
+    }
+
+    a {
+      color: var(--blue);
+      text-decoration: none;
+    }
+
+    a:hover {
+      text-decoration: underline;
+    }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 278px minmax(0, 1fr);
+      gap: 24px;
+      max-width: 1500px;
+      margin: 0 auto;
+      padding: 28px;
+    }
+
+    .toc {
+      position: sticky;
+      top: 18px;
+      align-self: start;
+      max-height: calc(100vh - 36px);
+      overflow: auto;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--paper);
+      box-shadow: var(--shadow);
+      padding: 18px;
+    }
+
+    .toc h2 {
+      margin: 0 0 12px;
+      font-size: 18px;
+    }
+
+    .toc a {
+      display: block;
+      padding: 7px 0;
+      color: var(--ink);
+      font-size: 14px;
+    }
+
+    .hero,
+    .card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--paper);
+      box-shadow: var(--shadow);
+    }
+
+    .hero {
+      padding: 32px;
+    }
+
+    .eyebrow {
+      margin: 0 0 8px;
+      color: var(--green);
+      font-size: 13px;
+      font-weight: 800;
+      letter-spacing: 0;
+      text-transform: uppercase;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 38px;
+      line-height: 1.2;
+      letter-spacing: 0;
+    }
+
+    h2 {
+      margin: 0 0 14px;
+      font-size: 27px;
+      line-height: 1.3;
+      letter-spacing: 0;
+    }
+
+    h3 {
+      margin: 22px 0 10px;
+      font-size: 19px;
+      letter-spacing: 0;
+    }
+
+    p {
+      margin: 0 0 12px;
+    }
+
+    .lead {
+      max-width: 980px;
+      margin-top: 16px;
+      color: var(--muted);
+      font-size: 18px;
+    }
+
+    .card {
+      margin-top: 22px;
+      padding: 26px;
+    }
+
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+    }
+
+    .summary-card,
+    .flow-box,
+    .todo-card,
+    .hook-card {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+      padding: 15px;
+    }
+
+    .summary-card strong,
+    .flow-box strong,
+    .hook-card strong {
+      display: block;
+      margin-bottom: 6px;
+    }
+
+    .summary-card span,
+    .hook-card span {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .callout {
+      margin: 16px 0;
+      padding: 14px 16px;
+      border-left: 4px solid var(--green);
+      border-radius: 0 8px 8px 0;
+      background: #edf6f0;
+    }
+
+    .callout.warning {
+      border-left-color: var(--amber);
+      background: #fff3df;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      min-height: 26px;
+      padding: 3px 9px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: var(--panel);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 800;
+      white-space: nowrap;
+    }
+
+    .pill.green {
+      border-color: #a7ceb8;
+      background: #e4f3e9;
+      color: var(--green);
+    }
+
+    .pill.blue {
+      border-color: #a4c7dc;
+      background: #e5f2f8;
+      color: var(--blue);
+    }
+
+    .pill.amber {
+      border-color: #e0bf87;
+      background: #fff0d8;
+      color: var(--amber);
+    }
+
+    .pill.red {
+      border-color: #d4a5a5;
+      background: #f8e8e8;
+      color: var(--red);
+    }
+
+    .pill-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin: 10px 0;
+    }
+
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+    }
+
+    .steps {
+      counter-reset: step;
+      display: grid;
+      gap: 10px;
+      margin: 14px 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .steps li {
+      position: relative;
+      padding: 12px 12px 12px 46px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
+    .steps li::before {
+      counter-increment: step;
+      content: counter(step);
+      position: absolute;
+      left: 12px;
+      top: 13px;
+      width: 24px;
+      height: 24px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+      background: var(--blue);
+      color: #ffffff;
+      font-size: 13px;
+      font-weight: 900;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 15px 0;
+      background: var(--paper);
+    }
+
+    th,
+    td {
+      border: 1px solid var(--line);
+      padding: 10px 12px;
+      text-align: left;
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--panel);
+    }
+
+    .api-box,
+    pre {
+      overflow: auto;
+      border: 1px solid #c9d3dc;
+      border-radius: 8px;
+      background: #f0f4f7;
+      padding: 14px;
+      color: #17212b;
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 13px;
+      line-height: 1.55;
+    }
+
+    .hook-grid,
+    .todo-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+
+    .todo-card h3 {
+      margin-top: 0;
+      font-size: 18px;
+    }
+
+    .check-row {
+      display: grid;
+      grid-template-columns: 22px minmax(0, 1fr);
+      gap: 8px;
+      align-items: start;
+      margin: 10px 0;
+    }
+
+    .check-row input {
+      width: 16px;
+      height: 16px;
+      margin-top: 5px;
+    }
+
+    .diagram {
+      width: 100%;
+      margin: 16px 0;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
+    .diagram svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .prototype-shell {
+      overflow: hidden;
+      border: 1px solid #c7d1d9;
+      border-radius: 8px;
+      background: #f7faf9;
+      box-shadow: var(--shadow);
+    }
+
+    .prototype-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 16px;
+      border-bottom: 1px solid #c7d1d9;
+      background: #17212b;
+      color: #ffffff;
+    }
+
+    .prototype-title {
+      min-width: 0;
+    }
+
+    .prototype-title strong {
+      display: block;
+      font-size: 17px;
+    }
+
+    .prototype-title span {
+      color: #c7d4dc;
+      font-size: 12px;
+    }
+
+    .prototype-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+
+    .proto-btn {
+      min-height: 34px;
+      padding: 7px 10px;
+      border: 1px solid #b9c8d2;
+      border-radius: 6px;
+      background: #ffffff;
+      color: var(--ink);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 800;
+      cursor: pointer;
+    }
+
+    .proto-btn.primary {
+      border-color: var(--blue);
+      background: var(--blue);
+      color: #ffffff;
+    }
+
+    .proto-btn.danger {
+      border-color: #b86d6d;
+      background: #fff2f2;
+      color: var(--red);
+    }
+
+    .proto-btn.is-active {
+      border-color: var(--green);
+      background: #e3f3e9;
+      color: var(--green);
+    }
+
+    .prototype-grid {
+      display: grid;
+      grid-template-columns: 245px minmax(420px, 1fr) 340px;
+      min-height: 720px;
+    }
+
+    .proto-left,
+    .proto-right {
+      background: var(--panel);
+    }
+
+    .proto-left {
+      border-right: 1px solid #c7d1d9;
+      padding: 14px;
+    }
+
+    .proto-main {
+      min-width: 0;
+      background: #ffffff;
+      padding: 16px;
+    }
+
+    .proto-right {
+      border-left: 1px solid #c7d1d9;
+      padding: 16px;
+    }
+
+    .proto-panel {
+      margin-bottom: 14px;
+      padding: 13px;
+      border: 1px solid #d4ddd5;
+      border-radius: 8px;
+      background: #ffffff;
+    }
+
+    .proto-panel h3 {
+      margin-top: 0;
+      font-size: 17px;
+    }
+
+    .proto-tree-title {
+      display: block;
+      margin: 10px 0 8px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 900;
+      text-transform: uppercase;
+    }
+
+    .folder-row,
+    .doc-row {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+    }
+
+    .folder-row {
+      margin: 8px 0;
+      padding: 9px;
+    }
+
+    .folder-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .folder-name {
+      overflow: hidden;
+      font-weight: 900;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .folder-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      justify-content: flex-end;
+    }
+
+    .folder-actions button {
+      min-height: 26px;
+      padding: 3px 7px;
+      border: 1px solid #c8d1d9;
+      border-radius: 5px;
+      background: #ffffff;
+      font-size: 12px;
+      cursor: pointer;
+    }
+
+    .folder-actions .new-action {
+      border-color: #9abdd1;
+      background: #e7f3f8;
+      color: var(--blue);
+      font-weight: 900;
+    }
+
+    .tree-child {
+      margin-left: 12px;
+      padding-left: 10px;
+      border-left: 2px solid #d7ddd4;
+    }
+
+    .proto-section-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .proto-section-head h3 {
+      margin: 0 0 4px;
+      font-size: 20px;
+    }
+
+    .proto-section-head p {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .filter-row {
+      display: grid;
+      grid-template-columns: minmax(180px, 1fr) 150px 150px;
+      gap: 8px;
+      margin: 12px 0;
+    }
+
+    .filter-row input,
+    .filter-row select,
+    .proto-field {
+      width: 100%;
+      min-height: 36px;
+      border: 1px solid #cbd5dc;
+      border-radius: 6px;
+      background: #fbfcfa;
+      padding: 7px 9px;
+      color: var(--ink);
+      font: inherit;
+      font-size: 13px;
+    }
+
+    .bulk-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 12px 0;
+      padding: 10px 12px;
+      border: 1px solid #d6c18b;
+      border-radius: 8px;
+      background: #fff7e7;
+    }
+
+    .doc-list {
+      display: grid;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .doc-row {
+      display: grid;
+      grid-template-columns: 24px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      padding: 12px;
+      cursor: pointer;
+    }
+
+    .doc-row:hover,
+    .doc-row.is-focused {
+      border-color: #8bb5c9;
+      background: #f0f7fa;
+    }
+
+    .doc-title {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+      align-items: center;
+      margin-bottom: 4px;
+      font-weight: 900;
+    }
+
+    .path {
+      display: block;
+      overflow: hidden;
+      color: var(--muted);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .status-note {
+      min-height: 38px;
+      margin-top: 10px;
+      padding: 9px 10px;
+      border-radius: 6px;
+      background: #edf6f0;
+      color: var(--green);
+      font-size: 13px;
+      font-weight: 800;
+    }
+
+    .preview-table {
+      display: grid;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .preview-row {
+      display: grid;
+      grid-template-columns: 72px minmax(0, 1fr);
+      gap: 8px;
+      padding: 9px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fbfcfa;
+      font-size: 13px;
+    }
+
+    .preview-row strong {
+      color: var(--muted);
+    }
+
+    .modal-mock {
+      margin-top: 12px;
+      border: 1px solid #a4c7dc;
+      border-radius: 8px;
+      background: #f4fafc;
+      padding: 13px;
+    }
+
+    .modal-mock h3 {
+      margin-top: 0;
+    }
+
+    .split-note {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .split-note > div {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+      padding: 14px;
+    }
+
+    .footer-note {
+      margin: 28px 0 10px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 1180px) {
+      .prototype-grid,
+      .summary-grid,
+      .flow-grid,
+      .hook-grid,
+      .todo-grid,
+      .split-note {
+        grid-template-columns: 1fr;
+      }
+
+      .prototype-grid {
+        min-height: auto;
+      }
+
+      .proto-left,
+      .proto-right {
+        border: 0;
+      }
+
+      .filter-row {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 940px) {
+      .layout {
+        grid-template-columns: 1fr;
+        padding: 16px;
+      }
+
+      .toc {
+        position: static;
+        max-height: none;
+      }
+
+      h1 {
+        font-size: 30px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="toc" aria-label="문서 목차">
+      <h2>목차</h2>
+      <a href="#overview">1. 개요</a>
+      <a href="#current">2. 현재 UI 기준점</a>
+      <a href="#bulk-docs">3. 여러 문서 이동</a>
+      <a href="#folder-move">4. 폴더 이동</a>
+      <a href="#prototype">5. Prototype UI</a>
+      <a href="#interfaces">6. API/IPC 초안</a>
+      <a href="#tests">7. 테스트와 TODO</a>
+    </aside>
+
+    <main>
+      <header class="hero" id="overview">
+        <p class="eyebrow">Local RAG Electron · Wiki Move TODO</p>
+        <h1>여러 문서 이동과 폴더 이동 전용 TODO</h1>
+        <p class="lead">
+          이 파일은 기존 `todo.html`에서 분리한 이동 기능 전용 계획서다. 범위는 두 가지다.
+          첫째, 여러 Wiki/Raw 문서를 한 번에 target folder로 이동하는 bulk move. 둘째, 폴더 자체를 다른 parent로
+          이동하는 folder reparent UI다. 둘 다 현재 Knowledge UI 위에 얹는 방식으로 설계한다.
+        </p>
+        <div class="summary-grid">
+          <div class="summary-card">
+            <strong>현재 존재</strong>
+            <span>단일 문서 이동 select, folder 생성/이름변경/삭제, path rewrite store 로직.</span>
+          </div>
+          <div class="summary-card">
+            <strong>새로 필요</strong>
+            <span>다중 선택 상태, dry-run preview, 충돌 정책, folder 이동 버튼과 dialog.</span>
+          </div>
+          <div class="summary-card">
+            <strong>저장소 원칙</strong>
+            <span>SQLite가 text/source authority이고 vector는 이동 후 queue로 재동기화한다.</span>
+          </div>
+          <div class="summary-card">
+            <strong>UI 원칙</strong>
+            <span>실행 전 영향 범위를 보여주고, tree는 이동된 sub-tree만 갱신한다.</span>
+          </div>
+        </div>
+      </header>
+
+      <section class="card" id="current">
+        <h2>현재 UI 기준점</h2>
+        <p>
+          현재 Knowledge UI는 이미 lazy tree와 단일 이동 제어를 갖고 있다. 새 기능은 완전히 새 화면을 만들기보다
+          이 위치에 추가하는 것이 좋다.
+        </p>
+        <div class="hook-grid">
+          <div class="hook-card">
+            <strong>문서 이동 현재 위치</strong>
+            <span>`renderWikiMoveControl(doc)`가 문서 detail/action strip에 `폴더로 이동` select를 렌더링한다. change 이벤트는 `wikiMoveDoc`을 호출하고 `refreshWikiStateAfterDocMove()`로 영향 받은 tree path만 갱신한다.</span>
+          </div>
+          <div class="hook-card">
+            <strong>폴더 조작 현재 위치</strong>
+            <span>`renderLazyWikiFolder()`와 legacy tree renderer가 folder row 옆에 `+`, `이름`, `삭제` 버튼을 노출한다. 이 위치에 `이동` 버튼을 추가하면 발견성이 좋다.</span>
+          </div>
+          <div class="hook-card">
+            <strong>저장소 현재 능력</strong>
+            <span>`moveDocRow()`는 path, backlinks, evidence, source links, vector queue를 갱신한다. `renameWikiFolder()`는 prefix rewrite를 트랜잭션으로 수행한다.</span>
+          </div>
+          <div class="hook-card">
+            <strong>빈 곳</strong>
+            <span>다중 선택 state, dry-run API, folder move 전용 UX, 충돌 preview, batch result summary가 없다.</span>
+          </div>
+        </div>
+        <div class="callout">
+          <strong>판단:</strong> 현재 UI는 단일 문서 중심이다. 새 기능은 `선택 모드`와 `folder move dialog`를 더해
+          관리 작업을 batch-oriented하게 만드는 것이 핵심이다.
+        </div>
+      </section>
+
+      <section class="card" id="bulk-docs">
+        <h2>여러 문서를 한꺼번에 폴더로 이동</h2>
+        <div class="flow-grid">
+          <div class="flow-box">
+            <strong>사용자 플로우</strong>
+            <ol class="steps">
+              <li>Wiki 또는 Sources 목록에서 `선택 모드`를 켠다.</li>
+              <li>tree/list의 문서 행에 체크박스가 표시된다.</li>
+              <li>여러 문서를 선택하면 bulk bar가 열린다.</li>
+              <li>`폴더로 이동`을 누르면 target folder dialog가 열린다.</li>
+              <li>dry-run preview에서 변경될 path와 충돌을 확인한다.</li>
+              <li>실행하면 트랜잭션으로 이동하고, 변경된 tree path만 다시 로드한다.</li>
+            </ol>
+          </div>
+          <div class="flow-box">
+            <strong>의미와 안전장치</strong>
+            <p>
+              여러 문서 이동은 path만 바꾸는 작업이 아니다. Wiki link, evidence path, source link, FTS row,
+              vector sync queue가 한 번에 맞아야 한다. 그래서 UI는 바로 실행하지 않고 preview를 먼저 보여줘야 한다.
+            </p>
+            <div class="pill-row">
+              <span class="pill green">default: fail on conflict</span>
+              <span class="pill blue">dry-run first</span>
+              <span class="pill amber">partial skip optional</span>
+            </div>
+          </div>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>UI 요소</th>
+              <th>추가 위치</th>
+              <th>동작</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>선택 모드 버튼</td>
+              <td>Knowledge Wiki/Sources toolbar</td>
+              <td>문서 row에 checkbox를 표시하고 기존 단일 선택은 유지한다.</td>
+            </tr>
+            <tr>
+              <td>Bulk bar</td>
+              <td>filter bar 아래</td>
+              <td>선택 수, target folder, dry-run, 이동, archive를 노출한다.</td>
+            </tr>
+            <tr>
+              <td>Move preview</td>
+              <td>오른쪽 detail panel 또는 modal</td>
+              <td>old path, new path, conflict, vector queue 영향을 표시한다.</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="folder-move">
+        <h2>폴더 이동</h2>
+        <p>
+          폴더 이동은 이름 변경과 다르다. `wiki/projects/provider`를 `wiki/archive/provider`로 옮기는 reparent 작업이다.
+          저장소에서는 기존 folder rename/prefix rewrite 흐름을 재사용할 수 있지만, UI는 `이름`과 `이동`을 분리해야
+          사용자가 사고를 줄일 수 있다.
+        </p>
+        <div class="diagram" aria-label="folder move flow diagram">
+          <svg viewBox="0 0 1040 300" role="img" aria-labelledby="folder-title folder-desc">
+            <title id="folder-title">Folder move flow</title>
+            <desc id="folder-desc">Folder row move button opens reparent dialog and updates docs and tree cache</desc>
+            <defs>
+              <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+                <path d="M0,0 L0,6 L9,3 z" fill="#246b91"></path>
+              </marker>
+            </defs>
+            <rect x="28" y="92" width="160" height="86" rx="8" fill="#edf6f0" stroke="#9fc8ad"></rect>
+            <text x="108" y="126" text-anchor="middle" font-size="16" font-weight="700">Folder Row</text>
+            <text x="108" y="152" text-anchor="middle" font-size="13" fill="#5d6875">+ 이름 이동 삭제</text>
+
+            <rect x="278" y="68" width="176" height="134" rx="8" fill="#e5f2f8" stroke="#a4c7dc"></rect>
+            <text x="366" y="108" text-anchor="middle" font-size="16" font-weight="700">Move Dialog</text>
+            <text x="366" y="134" text-anchor="middle" font-size="13" fill="#5d6875">target parent</text>
+            <text x="366" y="156" text-anchor="middle" font-size="13" fill="#5d6875">self/child 차단</text>
+            <text x="366" y="178" text-anchor="middle" font-size="13" fill="#5d6875">dry-run preview</text>
+
+            <rect x="548" y="68" width="176" height="134" rx="8" fill="#fff0d8" stroke="#e0bf87"></rect>
+            <text x="636" y="108" text-anchor="middle" font-size="16" font-weight="700">Store Tx</text>
+            <text x="636" y="134" text-anchor="middle" font-size="13" fill="#5d6875">folder prefix rewrite</text>
+            <text x="636" y="156" text-anchor="middle" font-size="13" fill="#5d6875">moveDocRow reuse</text>
+            <text x="636" y="178" text-anchor="middle" font-size="13" fill="#5d6875">vector queue</text>
+
+            <rect x="818" y="92" width="188" height="86" rx="8" fill="#ffffff" stroke="#d7ddd4"></rect>
+            <text x="912" y="126" text-anchor="middle" font-size="16" font-weight="700">Targeted Refresh</text>
+            <text x="912" y="152" text-anchor="middle" font-size="13" fill="#5d6875">old/new ancestor만 reload</text>
+
+            <path d="M188 135 L278 135" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M454 135 L548 135" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+            <path d="M724 135 L818 135" fill="none" stroke="#246b91" stroke-width="2.4" marker-end="url(#arrow)"></path>
+          </svg>
+        </div>
+
+        <table>
+          <thead>
+            <tr>
+              <th>규칙</th>
+              <th>내용</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Root 이동 금지</td>
+              <td>`wiki`, `raw` root는 이동할 수 없다.</td>
+            </tr>
+            <tr>
+              <td>Layer 변경 금지</td>
+              <td>`wiki/*`는 `raw/*`로 이동할 수 없고 반대도 불가하다.</td>
+            </tr>
+            <tr>
+              <td>자기 자신/하위 폴더 target 금지</td>
+              <td>`wiki/a`를 `wiki/a/b` 아래로 옮기면 순환 path가 되므로 UI에서 차단한다.</td>
+            </tr>
+            <tr>
+              <td>기본 충돌 정책</td>
+              <td>target path가 있으면 기본은 fail. merge는 빈 폴더일 때만 별도 선택으로 허용한다.</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section class="card" id="prototype">
+        <h2>현재 UI에 기능을 추가한 Prototype UI</h2>
+        <p>
+          아래 mock은 현재 Knowledge 화면의 구조를 유지한다. 왼쪽 folder tree에는 새 `이동` 버튼이 추가되고,
+          가운데 문서 목록에는 `선택 모드`와 bulk bar가 추가된다. 오른쪽 panel은 dry-run preview와 실행 전 의미를
+          보여주는 위치다.
+        </p>
+
+        <div class="prototype-shell" data-move-prototype>
+          <div class="prototype-topbar">
+            <div class="prototype-title">
+              <strong>Knowledge / Wiki Move Prototype</strong>
+              <span>현재 UI에 bulk 문서 이동과 folder reparent를 얹은 화면</span>
+            </div>
+            <div class="prototype-actions">
+              <button type="button" class="proto-btn is-active" data-mode-button="bulk">여러 문서 이동</button>
+              <button type="button" class="proto-btn" data-mode-button="folder">폴더 이동</button>
+            </div>
+          </div>
+
+          <div class="prototype-grid">
+            <aside class="proto-left" aria-label="Wiki tree prototype">
+              <span class="proto-tree-title">Wiki Tree</span>
+              <div class="folder-row">
+                <div class="folder-head">
+                  <span class="folder-name">wiki</span>
+                  <span class="folder-actions">
+                    <button type="button">+</button>
+                  </span>
+                </div>
+              </div>
+              <div class="tree-child">
+                <div class="folder-row" data-folder-row="projects">
+                  <div class="folder-head">
+                    <span class="folder-name">projects</span>
+                    <span class="folder-actions">
+                      <button type="button">+</button>
+                      <button type="button">이름</button>
+                      <button type="button" class="new-action" data-proto-action="folder-move">이동</button>
+                      <button type="button">삭제</button>
+                    </span>
+                  </div>
+                </div>
+                <div class="tree-child">
+                  <div class="folder-row" data-folder-row="provider">
+                    <div class="folder-head">
+                      <span class="folder-name">provider</span>
+                      <span class="folder-actions">
+                        <button type="button">+</button>
+                        <button type="button">이름</button>
+                        <button type="button" class="new-action" data-proto-action="folder-move">이동</button>
+                        <button type="button">삭제</button>
+                      </span>
+                    </div>
+                  </div>
+                  <div class="folder-row">
+                    <div class="folder-head">
+                      <span class="folder-name">install</span>
+                      <span class="pill green">3개</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="folder-row" data-folder-row="archive">
+                  <div class="folder-head">
+                    <span class="folder-name">archive</span>
+                    <span class="folder-actions">
+                      <button type="button">+</button>
+                      <button type="button">이름</button>
+                      <button type="button" class="new-action" data-proto-action="folder-move">이동</button>
+                      <button type="button">삭제</button>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            <section class="proto-main" aria-label="Document list prototype">
+              <div class="proto-section-head">
+                <div>
+                  <h3 data-proto-title>여러 문서 이동</h3>
+                  <p data-proto-copy>선택 모드에서 여러 문서를 고르고 target folder로 이동하기 전에 dry-run preview를 확인한다.</p>
+                </div>
+                <div class="prototype-actions">
+                  <button type="button" class="proto-btn primary" data-proto-action="bulk-preview">Move Preview</button>
+                  <button type="button" class="proto-btn" data-proto-action="selection-mode">선택 모드</button>
+                </div>
+              </div>
+
+              <div class="filter-row">
+                <input value="provider install" aria-label="검색" />
+                <select aria-label="layer">
+                  <option>Wiki</option>
+                  <option>Sources</option>
+                </select>
+                <select aria-label="sort">
+                  <option>최근 수정</option>
+                  <option>폴더 순서</option>
+                </select>
+              </div>
+
+              <div class="bulk-bar">
+                <div>
+                  <strong><span data-selected-count>3</span>개 선택됨</strong>
+                  <div class="meta">target: <span data-target-folder>wiki/projects/provider/install</span></div>
+                </div>
+                <div class="prototype-actions">
+                  <button type="button" class="proto-btn" data-proto-action="target-folder">대상 폴더</button>
+                  <button type="button" class="proto-btn primary" data-proto-action="execute-move">이동 실행</button>
+                </div>
+              </div>
+
+              <div class="doc-list">
+                <label class="doc-row is-focused">
+                  <input type="checkbox" data-doc-check checked />
+                  <span>
+                    <span class="doc-title">Provider base URL 정책 <span class="pill green">active</span></span>
+                    <span class="path">wiki/projects/provider/base-url.md</span>
+                    <span class="meta"><span>revision 12</span><span>source linked</span><span>vector synced</span></span>
+                  </span>
+                  <span class="pill blue">move</span>
+                </label>
+                <label class="doc-row">
+                  <input type="checkbox" data-doc-check checked />
+                  <span>
+                    <span class="doc-title">Open WebUI endpoint map <span class="pill amber">needs_refresh</span></span>
+                    <span class="path">wiki/old/openwebui-endpoints.md</span>
+                    <span class="meta"><span>revision lag</span><span>will queue vector</span></span>
+                  </span>
+                  <span class="pill amber">warn</span>
+                </label>
+                <label class="doc-row">
+                  <input type="checkbox" data-doc-check checked />
+                  <span>
+                    <span class="doc-title">Provider token 저장 방식 <span class="pill green">active</span></span>
+                    <span class="path">wiki/projects/provider/token-store.md</span>
+                    <span class="meta"><span>revision 9</span><span>source linked</span></span>
+                  </span>
+                  <span class="pill blue">move</span>
+                </label>
+                <label class="doc-row">
+                  <input type="checkbox" data-doc-check />
+                  <span>
+                    <span class="doc-title">schema.md <span class="pill red">blocked</span></span>
+                    <span class="path">wiki/schema.md</span>
+                    <span class="meta"><span>system page</span><span>move blocked</span></span>
+                  </span>
+                  <span class="pill red">skip</span>
+                </label>
+              </div>
+            </section>
+
+            <aside class="proto-right" aria-label="Move preview panel">
+              <div class="proto-panel">
+                <h3>Dry-run Preview</h3>
+                <div class="preview-table" data-preview-table>
+                  <div class="preview-row">
+                    <strong>Move</strong>
+                    <span>3 documents → wiki/projects/provider/install</span>
+                  </div>
+                  <div class="preview-row">
+                    <strong>Conflict</strong>
+                    <span>0 hard conflicts, 1 stale warning</span>
+                  </div>
+                  <div class="preview-row">
+                    <strong>Vector</strong>
+                    <span>3 upsert queue entries after commit</span>
+                  </div>
+                  <div class="preview-row">
+                    <strong>Refresh</strong>
+                    <span>old parent + new parent tree paths only</span>
+                  </div>
+                </div>
+                <div class="status-note" data-status-note>
+                  여러 문서 이동 preview입니다. 충돌이 없으면 트랜잭션으로 실행합니다.
+                </div>
+              </div>
+
+              <div class="proto-panel">
+                <h3>Folder Move Dialog Mock</h3>
+                <div class="modal-mock">
+                  <h3>projects/provider 이동</h3>
+                  <label>
+                    Target parent
+                    <select class="proto-field" data-folder-target>
+                      <option>wiki/archive</option>
+                      <option>wiki/projects</option>
+                      <option>wiki/projects/provider</option>
+                    </select>
+                  </label>
+                  <div class="preview-table">
+                    <div class="preview-row">
+                      <strong>Old</strong>
+                      <span>wiki/projects/provider</span>
+                    </div>
+                    <div class="preview-row">
+                      <strong>New</strong>
+                      <span data-folder-new-path>wiki/archive/provider</span>
+                    </div>
+                    <div class="preview-row">
+                      <strong>Impact</strong>
+                      <span>11 docs, 3 folders, 14 vector queue ops</span>
+                    </div>
+                  </div>
+                  <div class="prototype-actions">
+                    <button type="button" class="proto-btn">취소</button>
+                    <button type="button" class="proto-btn primary" data-proto-action="folder-execute">폴더 이동</button>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <div class="split-note">
+          <div>
+            <strong>여러 문서 이동 프로토타입 의미</strong>
+            <p>현재 detail select로 하던 단일 이동을 list-level batch operation으로 확장한다. 체크박스와 bulk bar는 Wiki와 Raw tab 모두에서 같은 패턴을 쓴다.</p>
+          </div>
+          <div>
+            <strong>폴더 이동 프로토타입 의미</strong>
+            <p>현재 `이름` 버튼에 섞일 수 있는 prefix rewrite를 별도 `이동` 버튼으로 분리한다. 사용자는 이름 변경과 위치 변경을 다르게 이해할 수 있다.</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="interfaces">
+        <h2>API/IPC 초안</h2>
+        <p>
+          구현은 현재 단일 `wiki:move-doc`과 `wiki:rename-folder` 로직을 보존하면서 orchestration API를 추가하는 방식이 좋다.
+          dry-run은 UI preview용이고, execute는 같은 validation을 다시 수행해야 한다.
+        </p>
+        <div class="api-box">wiki:bulk-move-docs({
+  layer: "wiki" | "raw",
+  paths: string[],
+  targetFolder: string,
+  conflictPolicy: "fail" | "skip" | "rename",
+  dryRun?: boolean
+})
+
+wiki:move-folder({
+  layer: "wiki" | "raw",
+  path: string,
+  targetParentPath: string,
+  conflictPolicy: "fail" | "merge-empty",
+  dryRun?: boolean
+})
+
+Renderer additions:
+- state.wikiSelectionMode
+- state.wikiSelectedPathsByLayer
+- openWikiBulkMoveDialog()
+- openWikiFolderMoveDialog()
+- refreshWikiStateAfterBulkMove(oldPaths, newPaths, layer)</div>
+      </section>
+
+      <section class="card" id="tests">
+        <h2>테스트와 TODO</h2>
+        <div class="todo-grid">
+          <div class="todo-card">
+            <h3>Store / IPC</h3>
+            <label class="check-row"><input type="checkbox" /> bulk move dry-run validation 추가</label>
+            <label class="check-row"><input type="checkbox" /> bulk move execute transaction 추가</label>
+            <label class="check-row"><input type="checkbox" /> folder move dry-run/execute wrapper 추가</label>
+            <label class="check-row"><input type="checkbox" /> system page와 root/layer change 차단</label>
+          </div>
+          <div class="todo-card">
+            <h3>Renderer UI</h3>
+            <label class="check-row"><input type="checkbox" /> Wiki/Raw list 선택 모드와 checkbox 추가</label>
+            <label class="check-row"><input type="checkbox" /> bulk bar와 move preview panel 추가</label>
+            <label class="check-row"><input type="checkbox" /> folder row에 `이동` 버튼 추가</label>
+            <label class="check-row"><input type="checkbox" /> folder move dialog와 self/child target 차단</label>
+          </div>
+          <div class="todo-card">
+            <h3>Tree Refresh</h3>
+            <label class="check-row"><input type="checkbox" /> old/new ancestor path만 reload</label>
+            <label class="check-row"><input type="checkbox" /> 선택된 문서가 이동되면 selected path 갱신</label>
+            <label class="check-row"><input type="checkbox" /> expanded/collapsed state 유지</label>
+            <label class="check-row"><input type="checkbox" /> move 후 vector queue 상태 refresh</label>
+          </div>
+          <div class="todo-card">
+            <h3>Smoke Tests</h3>
+            <label class="check-row"><input type="checkbox" /> smoke-wiki-bulk-move-docs.ts</label>
+            <label class="check-row"><input type="checkbox" /> smoke-wiki-folder-move.ts</label>
+            <label class="check-row"><input type="checkbox" /> smoke-knowledge-wiki-ui bulk selector checks</label>
+            <label class="check-row"><input type="checkbox" /> duplicate path, system page, layer change failure cases</label>
+          </div>
+        </div>
+      </section>
+
+      <p class="footer-note">
+        작성 위치: D:\study\local_client\todo-wiki-move.html · 상위 계획:
+        <a href="./todo.html">todo.html</a>
+      </p>
+    </main>
+  </div>
+
+  <script>
+    (() => {
+      const root = document.querySelector('[data-move-prototype]');
+      if (!root) return;
+
+      const modeCopy = {
+        bulk: {
+          title: '여러 문서 이동',
+          copy: '선택 모드에서 여러 문서를 고르고 target folder로 이동하기 전에 dry-run preview를 확인한다.',
+          status: '여러 문서 이동 preview입니다. 충돌이 없으면 트랜잭션으로 실행합니다.'
+        },
+        folder: {
+          title: '폴더 이동',
+          copy: 'folder row의 이동 버튼으로 target parent를 고르고 prefix rewrite 영향 범위를 확인한다.',
+          status: '폴더 이동 preview입니다. root/layer/self-child target은 실행 전에 차단합니다.'
+        }
+      };
+
+      const actionText = {
+        'bulk-preview': '선택된 문서 3개에 대해 old/new path, 충돌, vector queue, refresh target을 dry-run으로 계산합니다.',
+        'selection-mode': '현재 Wiki/Raw 목록 행에 checkbox를 표시하고 선택 상태를 layer별로 관리합니다.',
+        'target-folder': 'target folder picker는 현재 layer의 folder만 보여주고 root 이동은 허용합니다.',
+        'execute-move': '실행 시 dry-run과 동일한 validation을 다시 수행하고 하나의 transaction으로 commit합니다.',
+        'folder-move': 'folder row의 새 이동 버튼입니다. 이름 변경과 위치 이동을 분리하기 위한 entry point입니다.',
+        'folder-execute': '폴더 이동은 하위 docs/folders prefix rewrite, backlink/source link 갱신, vector queue 예약을 포함합니다.'
+      };
+
+      const title = root.querySelector('[data-proto-title]');
+      const copy = root.querySelector('[data-proto-copy]');
+      const status = root.querySelector('[data-status-note]');
+      const count = root.querySelector('[data-selected-count]');
+
+      function refreshCount() {
+        count.textContent = String(root.querySelectorAll('[data-doc-check]:checked').length);
+      }
+
+      root.querySelectorAll('[data-mode-button]').forEach((button) => {
+        button.addEventListener('click', () => {
+          root.querySelectorAll('[data-mode-button]').forEach((node) => node.classList.remove('is-active'));
+          button.classList.add('is-active');
+          const next = modeCopy[button.dataset.modeButton] || modeCopy.bulk;
+          title.textContent = next.title;
+          copy.textContent = next.copy;
+          status.textContent = next.status;
+        });
+      });
+
+      root.querySelectorAll('[data-proto-action]').forEach((button) => {
+        button.addEventListener('click', () => {
+          status.textContent = actionText[button.dataset.protoAction] || '이 작업의 dry-run preview를 오른쪽 패널에 표시합니다.';
+        });
+      });
+
+      root.querySelectorAll('[data-doc-check]').forEach((checkbox) => {
+        checkbox.addEventListener('change', refreshCount);
+      });
+
+      const targetSelect = root.querySelector('[data-folder-target]');
+      const newPath = root.querySelector('[data-folder-new-path]');
+      if (targetSelect && newPath) {
+        targetSelect.addEventListener('change', () => {
+          const target = targetSelect.value;
+          newPath.textContent = target.endsWith('/provider') ? '차단: 자기 자신 또는 하위 폴더' : `${target}/provider`;
+        });
+      }
+
+      refreshCount();
+    })();
+  </script>
+</body>
+</html>

@@ -279,12 +279,6 @@ function main() {
   fs.writeFileSync(path.join(invalidUpstreamRoot, 'app-config.json'), JSON.stringify(upstreamRootConfig, null, 2), 'utf8');
   const loadedInvalidUpstream = loadRuntimeConfig(invalidUpstreamRoot);
   assert(loadedInvalidUpstream.upstream.baseUrl === 'http://192.168.50.23:8080', 'configured upstream URL should load without endpoint suffix checks');
-  expectInvalid((c) => { c.rag.agenticAnalysisMode = 'always'; }, 'rag.agenticAnalysisMode');
-  expectInvalid((c) => { c.rag.agenticAnalysisWritebackMode = 'inline'; }, 'rag.agenticAnalysisWritebackMode');
-  expectInvalid((c) => {
-    c.rag.agenticAnalysisMaxSources = 2;
-    c.rag.agenticAnalysisParallelReads = 3;
-  }, 'rag.agenticAnalysisParallelReads exceeds rag.agenticAnalysisMaxSources');
   const overrideConfig = baseConfig();
   overrideConfig.upstream.modelOverrides = {
     'qwen3-coder': {

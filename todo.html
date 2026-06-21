@@ -402,10 +402,436 @@
       background: var(--panel);
     }
 
+    .prototype-note {
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(240px, 0.6fr);
+      gap: 14px;
+      margin: 18px 0;
+    }
+
+    .prototype-note > div {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+      padding: 14px;
+    }
+
+    .prototype-shell {
+      overflow: hidden;
+      border: 1px solid #c7d1d9;
+      border-radius: 8px;
+      background: #f7faf9;
+      box-shadow: var(--shadow);
+    }
+
+    .prototype-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 14px 16px;
+      border-bottom: 1px solid #c7d1d9;
+      background: #17212b;
+      color: #ffffff;
+    }
+
+    .prototype-app-title {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .prototype-app-title strong {
+      font-size: 17px;
+    }
+
+    .prototype-app-title span {
+      color: #c7d4dc;
+      font-size: 12px;
+    }
+
+    .prototype-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+
+    .prototype-metric {
+      min-width: 92px;
+      padding: 7px 9px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      text-align: right;
+    }
+
+    .prototype-metric span {
+      display: block;
+      color: #c7d4dc;
+      font-size: 11px;
+    }
+
+    .prototype-metric strong {
+      font-size: 15px;
+    }
+
+    .prototype-console {
+      display: grid;
+      grid-template-columns: 232px minmax(420px, 1fr) 330px;
+      min-height: 650px;
+    }
+
+    .proto-nav,
+    .proto-inspector {
+      background: #eef3ef;
+    }
+
+    .proto-nav {
+      border-right: 1px solid #c7d1d9;
+      padding: 14px;
+    }
+
+    .proto-nav-group {
+      margin-bottom: 20px;
+    }
+
+    .proto-nav-title {
+      display: block;
+      margin-bottom: 8px;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 800;
+      text-transform: uppercase;
+    }
+
+    .proto-nav-button {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 38px;
+      margin: 6px 0;
+      padding: 8px 10px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--ink);
+      font: inherit;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .proto-nav-button:hover,
+    .proto-nav-button.is-active {
+      border-color: #bfd1c5;
+      background: #ffffff;
+    }
+
+    .proto-count {
+      min-width: 30px;
+      border-radius: 999px;
+      background: #dce8df;
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 800;
+      text-align: center;
+    }
+
+    .proto-nav-note {
+      padding: 12px;
+      border: 1px solid #d6c18b;
+      border-radius: 8px;
+      background: #fff7e7;
+      color: #5f471b;
+      font-size: 13px;
+    }
+
+    .proto-content {
+      min-width: 0;
+      background: #ffffff;
+      padding: 16px;
+    }
+
+    .proto-section-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .proto-section-head h3 {
+      margin: 0 0 4px;
+      font-size: 20px;
+    }
+
+    .proto-section-head p {
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .proto-button-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: flex-end;
+    }
+
+    .proto-btn {
+      min-height: 34px;
+      padding: 7px 10px;
+      border: 1px solid #b9c8d2;
+      border-radius: 6px;
+      background: #ffffff;
+      color: var(--ink);
+      font: inherit;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+
+    .proto-btn.primary {
+      border-color: #246b91;
+      background: #246b91;
+      color: #ffffff;
+    }
+
+    .proto-btn.danger {
+      border-color: #b86d6d;
+      background: #fff2f2;
+      color: var(--red);
+    }
+
+    .proto-filter-bar {
+      display: grid;
+      grid-template-columns: minmax(180px, 1fr) 150px 150px;
+      gap: 8px;
+      margin: 12px 0;
+    }
+
+    .proto-filter-bar input,
+    .proto-filter-bar select {
+      width: 100%;
+      min-height: 36px;
+      border: 1px solid #cbd5dc;
+      border-radius: 6px;
+      background: #fbfcfa;
+      padding: 7px 9px;
+      color: var(--ink);
+      font: inherit;
+      font-size: 13px;
+    }
+
+    .proto-bulk-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 12px 0;
+      padding: 10px 12px;
+      border: 1px solid #d6c18b;
+      border-radius: 8px;
+      background: #fff7e7;
+    }
+
+    .proto-doc-list {
+      display: grid;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .proto-row {
+      display: grid;
+      grid-template-columns: 24px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 10px;
+      padding: 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+      cursor: pointer;
+    }
+
+    .proto-row:hover,
+    .proto-row.is-selected {
+      border-color: #8bb5c9;
+      background: #f0f7fa;
+    }
+
+    .proto-row-main {
+      min-width: 0;
+    }
+
+    .proto-row-title {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 4px;
+      font-weight: 800;
+    }
+
+    .proto-path {
+      display: block;
+      overflow: hidden;
+      color: var(--muted);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .proto-row-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .proto-score {
+      min-width: 72px;
+      color: var(--muted);
+      font-size: 12px;
+      text-align: right;
+    }
+
+    .proto-inspector {
+      border-left: 1px solid #c7d1d9;
+      padding: 16px;
+    }
+
+    .proto-panel {
+      margin-bottom: 14px;
+      padding: 14px;
+      border: 1px solid #d4ddd5;
+      border-radius: 8px;
+      background: #ffffff;
+    }
+
+    .proto-panel h3 {
+      margin-top: 0;
+      font-size: 17px;
+    }
+
+    .proto-detail-title {
+      margin: 0 0 4px;
+      font-size: 19px;
+      line-height: 1.35;
+    }
+
+    .proto-detail-path {
+      overflow-wrap: anywhere;
+      color: var(--muted);
+      font-family: Consolas, "Courier New", monospace;
+      font-size: 12px;
+    }
+
+    .proto-kv {
+      display: grid;
+      grid-template-columns: 88px minmax(0, 1fr);
+      gap: 8px;
+      margin: 7px 0;
+      font-size: 13px;
+    }
+
+    .proto-kv span:first-child {
+      color: var(--muted);
+      font-weight: 700;
+    }
+
+    .proto-preview {
+      margin-top: 10px;
+      padding: 11px;
+      border-radius: 6px;
+      background: #f0f4f7;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .proto-timeline {
+      display: grid;
+      gap: 8px;
+    }
+
+    .proto-timeline-step {
+      display: grid;
+      grid-template-columns: 18px minmax(0, 1fr);
+      gap: 8px;
+      align-items: start;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .proto-dot {
+      width: 10px;
+      height: 10px;
+      margin-top: 6px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+
+    .proto-dot.pending {
+      background: var(--amber);
+    }
+
+    .proto-action-status {
+      min-height: 36px;
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      background: #edf6f0;
+      color: var(--green);
+      font-size: 13px;
+      font-weight: 700;
+    }
+
+    .prototype-explainer-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+
+    .prototype-explainer-grid > div {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: #fbfcfa;
+      padding: 14px;
+    }
+
+    .prototype-explainer-grid h3 {
+      margin-top: 0;
+      font-size: 17px;
+    }
+
     .footer-note {
       margin: 28px 0 10px;
       color: var(--muted);
       font-size: 13px;
+    }
+
+    @media (max-width: 1180px) {
+      .prototype-console,
+      .prototype-note,
+      .prototype-explainer-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .proto-nav,
+      .proto-inspector {
+        border: 0;
+      }
+
+      .prototype-console {
+        min-height: auto;
+      }
+
+      .proto-filter-bar {
+        grid-template-columns: 1fr;
+      }
     }
 
     @media (max-width: 980px) {
@@ -438,12 +864,12 @@
       <h2>목차</h2>
       <a href="#overview">1. 상단 개요</a>
       <a href="#architecture">2. 전체 아키텍처</a>
-      <a href="#flow-bulk-docs">3. 여러 문서 이동</a>
-      <a href="#flow-folder">4. 폴더 이동</a>
-      <a href="#flow-chat">5. 대화 내용을 Wiki로 보내기</a>
-      <a href="#flow-sources">6. 여러 Source로 Wiki 만들기</a>
-      <a href="#flow-stale">7. 오래된 지식 정리</a>
-      <a href="#ui">8. KB Console UI 판단</a>
+      <a href="#flow-move-split">3. 문서/폴더 이동 전용 TODO</a>
+      <a href="#flow-chat">4. 대화 내용을 Wiki로 보내기</a>
+      <a href="#flow-sources">5. 여러 Source로 Wiki 만들기</a>
+      <a href="#flow-stale">6. 오래된 지식 정리</a>
+      <a href="#ui">7. KB Console UI 판단</a>
+      <a href="#prototype">8. Prototype UI</a>
       <a href="#interfaces">9. API/IPC 초안</a>
       <a href="#todo">10. 구현 TODO</a>
       <a href="#mermaid">11. Mermaid 원문</a>
@@ -489,7 +915,7 @@
         <p>
           Karpathy의 LLM Wiki 패턴은 지식을 쿼리할 때마다 새로 조립하는 방식이 아니라, ingest 시점에 정리하고
           cross-reference와 contradiction을 지속적으로 갱신하는 구조다. `local_client`에는 이미 raw source,
-          Wiki page, materialize, Knowledge analysis, history store, vector sync가 있으므로 이를 하나의
+          Wiki page, materialize, history store, vector sync가 있으므로 이를 하나의
           KB Console 운영 루프로 묶는다.
         </p>
         <div class="callout">
@@ -546,77 +972,28 @@
         </div>
       </section>
 
-      <section class="card" id="flow-bulk-docs">
-        <h2>플로우 1. 여러 문서를 한꺼번에 폴더로 이동</h2>
+      <section class="card" id="flow-move-split">
+        <h2>문서/폴더 이동 전용 TODO로 분리</h2>
         <p>
-          현재 단일 문서 이동은 존재하므로, 새로 필요한 것은 선택 상태, 미리보기, 충돌 정책, 트랜잭션 처리다.
-          사용자는 Wiki 또는 Sources 목록에서 여러 문서를 선택하고, target folder를 고른 뒤 이동 결과를 먼저 확인한다.
+          여러 문서 이동과 폴더 이동은 실제 구현에서 선택 상태, dry-run preview, 충돌 정책, tree targeted refresh가
+          함께 얽히므로 별도 검토 파일로 분리했다. 이 메인 문서는 전체 KB Console 방향만 유지하고, 이동 기능 상세와
+          현재 UI에 얹을 prototype은 전용 파일에서 확인한다.
         </p>
+        <div class="callout">
+          <strong>분리된 파일:</strong>
+          <a href="./todo-wiki-move.html">todo-wiki-move.html</a>
+          에 여러 문서 이동, 폴더 reparent, 현재 Knowledge UI에 추가할 버튼/패널 prototype을 작성했다.
+        </div>
         <div class="flow-grid">
           <div class="flow-card">
-            <h3>사용자 흐름</h3>
-            <ol class="steps">
-              <li>목록 또는 tree에서 체크박스로 여러 문서를 선택한다.</li>
-              <li>bulk action bar에서 `폴더로 이동`을 누른다.</li>
-              <li>대상 폴더와 충돌 정책을 고른다.</li>
-              <li>이동될 path, 중복 path, 건너뛸 문서를 preview로 확인한다.</li>
-              <li>실행하면 모든 문서가 같은 트랜잭션에서 이동되고 결과 요약이 표시된다.</li>
-            </ol>
+            <h3>여러 문서 이동</h3>
+            <p>Wiki/Raw 목록 선택 모드, bulk action bar, target folder picker, dry-run preview, batch move IPC를 다룬다.</p>
           </div>
           <div class="flow-card">
-            <h3>의미</h3>
-            <p>
-              여러 문서 이동은 단순한 path 수정이 아니다. Wiki link, evidence source path, source link, FTS,
-              vector queue가 함께 갱신되어야 한다. 사용자가 KB를 폴더 단위로 재분류해도 RAG 검색과 citation이 깨지지
-              않는 것이 성공 기준이다.
-            </p>
-            <div class="meaning">
-              추천 기본값: conflict policy는 `skip`으로 두고, 충돌 문서는 preview에서 별도 표시한다.
-              사용자가 명시적으로 `rename` 또는 `overwrite`를 선택할 때만 자동 변경한다.
-            </div>
+            <h3>폴더 이동</h3>
+            <p>현재 folder row의 `+`, `이름`, `삭제` 옆에 `이동`을 추가하고, prefix rewrite 영향 범위를 preview한다.</p>
           </div>
         </div>
-      </section>
-
-      <section class="card" id="flow-folder">
-        <h2>플로우 2. 폴더 이동</h2>
-        <p>
-          폴더 이동은 `wiki/projects/a`를 `wiki/archive/a`로 옮기는 reparent 작업이다. 기존 rename-folder 로직과
-          유사하지만, UX에서는 이름 변경과 위치 이동을 분리해서 보여주는 편이 안전하다.
-        </p>
-        <ol class="steps">
-          <li>tree의 folder context menu에서 `이동`을 선택한다.</li>
-          <li>target parent folder picker가 열리고, 자기 자신 또는 하위 폴더는 선택할 수 없게 한다.</li>
-          <li>preview는 하위 문서 수, 하위 폴더 수, 변경될 path prefix를 보여준다.</li>
-          <li>실행 시 하위 wiki_folders와 wiki_docs path를 prefix rewrite한다.</li>
-          <li>문서별 move 로직을 재사용해 backlink, source link, evidence, vector sync를 갱신한다.</li>
-        </ol>
-        <table>
-          <thead>
-            <tr>
-              <th>처리 항목</th>
-              <th>필요한 동작</th>
-              <th>실패 시 기준</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>하위 문서 path</td>
-              <td>old prefix를 new prefix로 치환</td>
-              <td>하나라도 충돌하면 기본적으로 전체 rollback</td>
-            </tr>
-            <tr>
-              <td>Wiki link</td>
-              <td>기존 `[[old/path.md]]`를 `[[new/path.md]]`로 재작성</td>
-              <td>재작성 실패 문서는 warning에 표시</td>
-            </tr>
-            <tr>
-              <td>Vector index</td>
-              <td>moved wiki doc은 upsert queue에 넣고 delete stale row를 방지</td>
-              <td>queue 실패 시 이동 자체를 실패 처리</td>
-            </tr>
-          </tbody>
-        </table>
       </section>
 
       <section class="card" id="flow-chat">
@@ -833,11 +1210,296 @@
         </ul>
       </section>
 
+      <section class="card" id="prototype">
+        <h2>Prototype UI: KB Console</h2>
+        <p>
+          아래 프로토타입은 실제 구현 방향을 판단하기 위한 브라우저 내 mock이다. 왼쪽은 지식 공간과 작업 큐를 고르는
+          네비게이션, 가운데는 선택 가능한 문서 목록과 bulk action, 오른쪽은 provenance와 job 상태를 보여준다.
+          단일 HTML 안에서 동작하므로 버튼을 눌러 정보 구조를 빠르게 확인할 수 있다.
+        </p>
+        <div class="prototype-note">
+          <div>
+            <strong>프로토타입이 검증하는 것</strong>
+            <p>
+              사용자가 폴더 이동, 여러 문서 이동, 대화 승격, multi-source compile, stale 정리를 같은 콘솔에서
+              처리할 수 있는지 확인한다. 세부 구현보다 먼저 “어디에서 선택하고, 어디에서 검토하고, 어디에서 실행할지”를
+              판단하기 위한 화면이다.
+            </p>
+          </div>
+          <div>
+            <strong>의도한 기본 흐름</strong>
+            <p>
+              목록에서 문서를 선택하고, bulk bar에서 작업을 고른 뒤, 오른쪽 패널에서 근거와 영향 범위를 확인한다.
+              LLM 결과는 항상 draft/review 상태로 먼저 들어간다.
+            </p>
+          </div>
+        </div>
+
+        <div class="prototype-shell" data-kb-prototype>
+          <div class="prototype-topbar">
+            <div class="prototype-app-title">
+              <strong>KB Console Prototype</strong>
+              <span>Raw Sources → LLM Wiki → Query/Lint 운영 흐름</span>
+            </div>
+            <div class="prototype-metrics" aria-label="KB 상태 요약">
+              <div class="prototype-metric">
+                <span>Active Wiki</span>
+                <strong>128</strong>
+              </div>
+              <div class="prototype-metric">
+                <span>Draft Queue</span>
+                <strong>12</strong>
+              </div>
+              <div class="prototype-metric">
+                <span>Needs Refresh</span>
+                <strong>7</strong>
+              </div>
+              <div class="prototype-metric">
+                <span>Vector Queue</span>
+                <strong>23</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="prototype-console">
+            <aside class="proto-nav" aria-label="KB prototype navigation">
+              <div class="proto-nav-group">
+                <span class="proto-nav-title">Library</span>
+                <button type="button" class="proto-nav-button is-active" data-proto-area="wiki">
+                  <span>Wiki Pages</span>
+                  <span class="proto-count">128</span>
+                </button>
+                <button type="button" class="proto-nav-button" data-proto-area="sources">
+                  <span>Raw Sources</span>
+                  <span class="proto-count">342</span>
+                </button>
+                <button type="button" class="proto-nav-button" data-proto-area="conversations">
+                  <span>Conversations</span>
+                  <span class="proto-count">41</span>
+                </button>
+              </div>
+
+              <div class="proto-nav-group">
+                <span class="proto-nav-title">Work Queues</span>
+                <button type="button" class="proto-nav-button" data-proto-area="review">
+                  <span>Draft Review</span>
+                  <span class="proto-count">12</span>
+                </button>
+                <button type="button" class="proto-nav-button" data-proto-area="stale">
+                  <span>Stale / Refresh</span>
+                  <span class="proto-count">7</span>
+                </button>
+                <button type="button" class="proto-nav-button" data-proto-area="jobs">
+                  <span>Jobs</span>
+                  <span class="proto-count">4</span>
+                </button>
+              </div>
+
+              <div class="proto-nav-note">
+                <strong>운영 규칙</strong>
+                <p>raw는 보관, Wiki는 답변, draft는 검토, archived는 RAG 제외.</p>
+              </div>
+            </aside>
+
+            <section class="proto-content" aria-label="KB prototype document list">
+              <div class="proto-section-head">
+                <div>
+                  <h3 data-proto-area-title>Wiki Pages</h3>
+                  <p data-proto-area-copy>승인된 지식 문서를 관리하고 폴더 이동, 재정렬, archive, refresh를 실행한다.</p>
+                </div>
+                <div class="proto-button-row">
+                  <button type="button" class="proto-btn">새 Wiki</button>
+                  <button type="button" class="proto-btn primary" data-proto-action="compile">Compile Wiki</button>
+                </div>
+              </div>
+
+              <div class="proto-filter-bar" aria-label="목록 필터">
+                <input type="search" value="provider install wiki" aria-label="검색어" />
+                <select aria-label="상태 필터">
+                  <option>상태: 전체</option>
+                  <option>active</option>
+                  <option>draft</option>
+                  <option>needs_refresh</option>
+                  <option>archived</option>
+                </select>
+                <select aria-label="정렬">
+                  <option>정렬: 최근 갱신</option>
+                  <option>폴더 순서</option>
+                  <option>Source 연결 우선</option>
+                </select>
+              </div>
+
+              <div class="proto-bulk-bar">
+                <div>
+                  <strong><span data-proto-selected-count>2</span>개 선택됨</strong>
+                  <span class="proto-row-meta">미리보기 후 원자적으로 실행</span>
+                </div>
+                <div class="proto-button-row">
+                  <button type="button" class="proto-btn" data-proto-action="move">폴더로 이동</button>
+                  <button type="button" class="proto-btn" data-proto-action="archive">Archive</button>
+                  <button type="button" class="proto-btn danger" data-proto-action="delete">Hard Delete</button>
+                </div>
+              </div>
+
+              <div class="proto-doc-list" data-proto-list>
+                <label class="proto-row is-selected" data-proto-doc="install">
+                  <input type="checkbox" data-proto-checkbox checked />
+                  <span class="proto-row-main">
+                    <span class="proto-row-title">
+                      Provider 설치 운영 가이드
+                      <span class="pill active">active</span>
+                    </span>
+                    <span class="proto-path">wiki/sources/provider-install.md</span>
+                    <span class="proto-row-meta">
+                      <span>source 3개 연결</span>
+                      <span>revision 18</span>
+                      <span>vector synced</span>
+                    </span>
+                  </span>
+                  <span class="proto-score">RAG 0.94</span>
+                </label>
+
+                <label class="proto-row is-selected" data-proto-doc="compiled">
+                  <input type="checkbox" data-proto-checkbox checked />
+                  <span class="proto-row-main">
+                    <span class="proto-row-title">
+                      KB Console 개편 초안
+                      <span class="pill draft">draft</span>
+                    </span>
+                    <span class="proto-path">wiki/compiled/kb-console-redesign.md</span>
+                    <span class="proto-row-meta">
+                      <span>compile job 결과</span>
+                      <span>검토 대기</span>
+                      <span>source coverage 86%</span>
+                    </span>
+                  </span>
+                  <span class="proto-score">Review</span>
+                </label>
+
+                <label class="proto-row" data-proto-doc="stale">
+                  <input type="checkbox" data-proto-checkbox />
+                  <span class="proto-row-main">
+                    <span class="proto-row-title">
+                      오래된 Open WebUI 설정 메모
+                      <span class="pill refresh">needs_refresh</span>
+                    </span>
+                    <span class="proto-path">wiki/old/openwebui-provider.md</span>
+                    <span class="proto-row-meta">
+                      <span>source revision 뒤처짐</span>
+                      <span>RAG 제외 후보</span>
+                      <span>refresh 가능</span>
+                    </span>
+                  </span>
+                  <span class="proto-score">Stale</span>
+                </label>
+
+                <label class="proto-row" data-proto-doc="conversation">
+                  <input type="checkbox" data-proto-checkbox />
+                  <span class="proto-row-main">
+                    <span class="proto-row-title">
+                      6월 KB 설계 대화
+                      <span class="pill draft">conversation</span>
+                    </span>
+                    <span class="proto-path">raw/conversations/2026-06-kb-redesign.md</span>
+                    <span class="proto-row-meta">
+                      <span>thread에서 승격됨</span>
+                      <span>RAG trace 포함</span>
+                      <span>Wiki draft 생성 가능</span>
+                    </span>
+                  </span>
+                  <span class="proto-score">Promote</span>
+                </label>
+              </div>
+            </section>
+
+            <aside class="proto-inspector" aria-label="문서 상세와 근거">
+              <div class="proto-panel">
+                <h3>Detail</h3>
+                <h4 class="proto-detail-title" data-proto-detail-title>Provider 설치 운영 가이드</h4>
+                <div class="proto-detail-path" data-proto-detail-path>wiki/sources/provider-install.md</div>
+                <div class="pill-row" data-proto-detail-badges>
+                  <span class="pill active">active</span>
+                  <span class="pill">source-linked</span>
+                </div>
+                <div class="proto-preview" data-proto-detail-summary>
+                  Provider endpoint, token 저장 위치, model catalog 동기화, 실패 시 점검 순서를 정리한 승인 Wiki page.
+                </div>
+              </div>
+
+              <div class="proto-panel">
+                <h3>Provenance</h3>
+                <div class="proto-kv">
+                  <span>Source</span>
+                  <strong data-proto-source>raw/sources/provider-notes.md 외 2개</strong>
+                </div>
+                <div class="proto-kv">
+                  <span>Revision</span>
+                  <strong data-proto-revision>wiki 18 / source 12</strong>
+                </div>
+                <div class="proto-kv">
+                  <span>Vector</span>
+                  <strong data-proto-vector>indexed revision 18</strong>
+                </div>
+                <div class="proto-kv">
+                  <span>RAG</span>
+                  <strong data-proto-rag>최근 query 14회 사용</strong>
+                </div>
+              </div>
+
+              <div class="proto-panel">
+                <h3>Job Preview</h3>
+                <div class="proto-timeline">
+                  <div class="proto-timeline-step">
+                    <span class="proto-dot"></span>
+                    <span>선택 문서와 source revision 확인</span>
+                  </div>
+                  <div class="proto-timeline-step">
+                    <span class="proto-dot"></span>
+                    <span>충돌 path, stale source, vector queue preview</span>
+                  </div>
+                  <div class="proto-timeline-step">
+                    <span class="proto-dot pending"></span>
+                    <span data-proto-next-step>실행 전 사용자 승인 대기</span>
+                  </div>
+                </div>
+                <div class="proto-action-status" data-proto-action-status>
+                  폴더 이동이나 Compile Wiki를 누르면 이곳에 실행 전 의미가 표시됩니다.
+                </div>
+              </div>
+
+              <div class="proto-panel">
+                <h3>Quick Actions</h3>
+                <div class="proto-button-row">
+                  <button type="button" class="proto-btn" data-proto-action="promote">승격</button>
+                  <button type="button" class="proto-btn" data-proto-action="refresh">Refresh Draft</button>
+                  <button type="button" class="proto-btn" data-proto-action="trace">RAG Trace</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </div>
+
+        <div class="prototype-explainer-grid">
+          <div>
+            <h3>1. 선택과 실행을 분리</h3>
+            <p>목록 선택은 가볍게, 실제 변경은 bulk bar와 오른쪽 preview에서 영향 범위를 확인한 뒤 실행한다.</p>
+          </div>
+          <div>
+            <h3>2. Draft-first 원칙</h3>
+            <p>대화 승격과 multi-source compile은 active 문서를 바로 덮어쓰지 않고 review queue에 초안을 만든다.</p>
+          </div>
+          <div>
+            <h3>3. Stale은 삭제보다 격리</h3>
+            <p>오래된 문서는 archive 또는 needs_refresh 상태로 RAG에서 제외하고, hard delete는 명시 액션으로 제한한다.</p>
+          </div>
+        </div>
+      </section>
+
       <section class="card" id="interfaces">
         <h2>API/IPC 초안</h2>
         <p>
-          구현은 기존 `wiki:move-doc`, `wiki:rename-folder`, `wiki:create-doc`, `wiki:update-doc`,
-          `job:start-knowledge-analysis` 흐름을 최대한 재사용한다. 새 API는 UI가 복잡한 행동을 원자적으로 요청할 수 있게
+          구현은 기존 `wiki:move-doc`, `wiki:rename-folder`, `wiki:create-doc`, `wiki:update-doc` 흐름을 최대한 재사용한다.
+          새 API는 UI가 복잡한 행동을 원자적으로 요청할 수 있게
           얇은 orchestration layer를 제공한다.
         </p>
         <div class="api-box">wiki:bulk-move-docs({
@@ -902,7 +1564,7 @@ wiki:list-stale({
           </div>
           <div class="todo-card">
             <h3>Jobs</h3>
-            <label class="check-row"><input type="checkbox" /> multi-source compile job 추가 또는 Knowledge analysis 확장</label>
+            <label class="check-row"><input type="checkbox" /> review-first multi-source compile job 추가</label>
             <label class="check-row"><input type="checkbox" /> stale lint job 추가</label>
             <label class="check-row"><input type="checkbox" /> job result에서 draft apply / promote 액션 제공</label>
             <label class="check-row"><input type="checkbox" /> vector drain 상태를 KB Console에서 같이 표시</label>
@@ -982,5 +1644,170 @@ wiki:list-stale({
       </p>
     </main>
   </div>
+  <script>
+    (() => {
+      const root = document.querySelector('[data-kb-prototype]');
+      if (!root) return;
+
+      const areaCopy = {
+        wiki: {
+          title: 'Wiki Pages',
+          copy: '승인된 지식 문서를 관리하고 폴더 이동, 재정렬, archive, refresh를 실행한다.'
+        },
+        sources: {
+          title: 'Raw Sources',
+          copy: '원본 자료를 보관하고 LLM materialize 또는 multi-source compile의 입력으로 선택한다.'
+        },
+        conversations: {
+          title: 'Conversations',
+          copy: '좋은 대화 turn/thread를 raw conversation source로 저장하고 Wiki draft로 승격한다.'
+        },
+        review: {
+          title: 'Draft Review',
+          copy: 'LLM이 만든 draft를 검토하고 active Wiki 승격, 수정, 폐기를 결정한다.'
+        },
+        stale: {
+          title: 'Stale / Refresh',
+          copy: 'source revision, wiki revision, vector indexed revision을 비교해 오래된 지식을 격리한다.'
+        },
+        jobs: {
+          title: 'Jobs',
+          copy: 'import, materialize, compile, vector drain, stale lint 작업 상태를 한곳에서 추적한다.'
+        }
+      };
+
+      const docs = {
+        install: {
+          title: 'Provider 설치 운영 가이드',
+          path: 'wiki/sources/provider-install.md',
+          badges: [
+            ['pill active', 'active'],
+            ['pill', 'source-linked']
+          ],
+          summary: 'Provider endpoint, token 저장 위치, model catalog 동기화, 실패 시 점검 순서를 정리한 승인 Wiki page.',
+          source: 'raw/sources/provider-notes.md 외 2개',
+          revision: 'wiki 18 / source 12',
+          vector: 'indexed revision 18',
+          rag: '최근 query 14회 사용',
+          next: '실행 전 사용자 승인 대기'
+        },
+        compiled: {
+          title: 'KB Console 개편 초안',
+          path: 'wiki/compiled/kb-console-redesign.md',
+          badges: [
+            ['pill draft', 'draft'],
+            ['pill', 'compile-result']
+          ],
+          summary: '여러 source와 이전 설계 대화를 합쳐 만든 KB Console 초안. 승격 전 구조와 표현 검토가 필요하다.',
+          source: 'raw/conversations/2026-06-kb-redesign.md, wiki/compiled/*',
+          revision: 'draft 1 / source mixed',
+          vector: 'not indexed until promoted',
+          rag: '기본 RAG 제외',
+          next: '승격 전 source coverage와 충돌 후보 확인'
+        },
+        stale: {
+          title: '오래된 Open WebUI 설정 메모',
+          path: 'wiki/old/openwebui-provider.md',
+          badges: [
+            ['pill refresh', 'needs_refresh'],
+            ['pill', 'source revision lag']
+          ],
+          summary: '과거 Open WebUI endpoint와 token 처리 메모. 현재 API path 정책과 맞는지 refresh가 필요하다.',
+          source: 'raw/sources/openwebui-legacy.md',
+          revision: 'wiki 6 / source 9',
+          vector: 'indexed revision 6, stale',
+          rag: 'refresh 전 기본 제외',
+          next: 'Refresh Draft 생성 후 기존 active 문서와 diff 검토'
+        },
+        conversation: {
+          title: '6월 KB 설계 대화',
+          path: 'raw/conversations/2026-06-kb-redesign.md',
+          badges: [
+            ['pill draft', 'conversation'],
+            ['pill', 'raw-source']
+          ],
+          summary: 'KB 관리 UI 개편 방향을 논의한 thread transcript. Wiki draft로 승격 가능한 raw conversation source다.',
+          source: 'history thread + RAG trace',
+          revision: 'raw 1 / immutable',
+          vector: 'raw는 기본 Wiki RAG 제외',
+          rag: 'materialize 후 Wiki에서 사용',
+          next: '대화 범위를 확인하고 Wiki draft 생성'
+        }
+      };
+
+      const actionText = {
+        move: '선택 문서를 target folder로 옮기기 전에 path 충돌, link rewrite, vector queue 변경을 dry-run으로 보여줍니다.',
+        archive: '선택 문서를 archived 상태로 바꾸고 기본 Wiki RAG에서 제외합니다. source와 revision 기록은 보존합니다.',
+        delete: 'Hard delete는 되돌리기 어렵기 때문에 archived 전환 후 별도 확인을 요구하는 최종 액션으로 둡니다.',
+        compile: '선택 source와 관련 Wiki를 조회해 draft-first Compile Wiki job을 시작하는 흐름입니다.',
+        promote: 'draft를 active Wiki로 승격하면 다음 RAG 검색 대상에 포함되고 vector upsert가 예약됩니다.',
+        refresh: 'source revision을 기준으로 오래된 문서의 refresh draft를 만들고 diff 검토를 요청합니다.',
+        trace: '문서가 최근 답변에서 어떻게 citation 되었는지 RAG trace와 citation audit을 보여줍니다.'
+      };
+
+      const areaTitle = root.querySelector('[data-proto-area-title]');
+      const areaDescription = root.querySelector('[data-proto-area-copy]');
+      const selectedCount = root.querySelector('[data-proto-selected-count]');
+      const actionStatus = root.querySelector('[data-proto-action-status]');
+      const nextStep = root.querySelector('[data-proto-next-step]');
+
+      function renderDetail(key) {
+        const doc = docs[key] || docs.install;
+        root.querySelector('[data-proto-detail-title]').textContent = doc.title;
+        root.querySelector('[data-proto-detail-path]').textContent = doc.path;
+        root.querySelector('[data-proto-detail-summary]').textContent = doc.summary;
+        root.querySelector('[data-proto-source]').textContent = doc.source;
+        root.querySelector('[data-proto-revision]').textContent = doc.revision;
+        root.querySelector('[data-proto-vector]').textContent = doc.vector;
+        root.querySelector('[data-proto-rag]').textContent = doc.rag;
+        nextStep.textContent = doc.next;
+        const badgeHost = root.querySelector('[data-proto-detail-badges]');
+        badgeHost.innerHTML = doc.badges
+          .map(([className, label]) => `<span class="${className}">${label}</span>`)
+          .join('');
+      }
+
+      function updateSelectionCount() {
+        const count = root.querySelectorAll('[data-proto-checkbox]:checked').length;
+        selectedCount.textContent = String(count);
+      }
+
+      root.querySelectorAll('[data-proto-area]').forEach((button) => {
+        button.addEventListener('click', () => {
+          root.querySelectorAll('[data-proto-area]').forEach((node) => node.classList.remove('is-active'));
+          button.classList.add('is-active');
+          const area = areaCopy[button.dataset.protoArea] || areaCopy.wiki;
+          areaTitle.textContent = area.title;
+          areaDescription.textContent = area.copy;
+          actionStatus.textContent = `${area.title} 관점으로 목록과 작업 큐를 보는 상태입니다.`;
+        });
+      });
+
+      root.querySelectorAll('[data-proto-doc]').forEach((row) => {
+        row.addEventListener('click', () => {
+          root.querySelectorAll('[data-proto-doc]').forEach((node) => node.classList.remove('is-selected'));
+          row.classList.add('is-selected');
+          renderDetail(row.dataset.protoDoc);
+        });
+      });
+
+      root.querySelectorAll('[data-proto-checkbox]').forEach((checkbox) => {
+        checkbox.addEventListener('change', (event) => {
+          event.stopPropagation();
+          updateSelectionCount();
+        });
+      });
+
+      root.querySelectorAll('[data-proto-action]').forEach((button) => {
+        button.addEventListener('click', () => {
+          const key = button.dataset.protoAction || '';
+          actionStatus.textContent = actionText[key] || '선택한 작업의 실행 전 preview를 표시합니다.';
+        });
+      });
+
+      renderDetail('install');
+      updateSelectionCount();
+    })();
+  </script>
 </body>
 </html>

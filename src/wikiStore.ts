@@ -284,7 +284,14 @@ function folderNameFromPath(folderPath) {
 }
 
 function folderLayerFromPath(folderPath) {
-  return String(folderPath || '').startsWith('raw/') ? 'raw' : 'wiki';
+  const first = String(folderPath || '').split('/').filter(Boolean)[0] || '';
+  return first === 'raw' ? 'raw' : 'wiki';
+}
+
+function fileNameFromWikiPath(pathValue, fallback = 'page.md') {
+  const parts = String(pathValue || '').split('/').filter(Boolean);
+  const fileName = parts[parts.length - 1] || String(fallback || 'page.md');
+  return fileName.endsWith('.md') ? fileName : `${fileName}.md`;
 }
 
 function normalizeTreeParentPath(value, layer = 'wiki') {
@@ -1681,6 +1688,7 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
       const oldPath = normalizeFolderPath(input.path || input.oldPath, input.layer || 'wiki');
       const newPath = normalizeFolderPath(input.newPath || input.path, folderLayerFromPath(oldPath));
       if (folderLayerFromPath(oldPath) !== folderLayerFromPath(newPath)) throw new Error('wiki_folder_layer_change_blocked');
+      if (newPath.startsWith(`${oldPath}/`)) throw new Error(`wiki_folder_move_into_self_blocked:${oldPath}:${newPath}`);
       const duplicate = db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(newPath);
       if (duplicate && duplicate.path !== oldPath) throw new Error(`wiki_folder_exists:${newPath}`);
       const now = isoNow();
@@ -1711,6 +1719,38 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
   });
   scheduleVectorSyncDrain(dataRoot, { limit: 100 }, cfg);
   return out;
+}
+
+function moveWikiFolder(dataRoot, input: any = {}, config = {}) {
+  const layer = String(input.layer || 'wiki').trim() === 'raw' ? 'raw' : 'wiki';
+  const oldPath = normalizeFolderPath(input.path || input.oldPath, layer);
+  if (oldPath === 'wiki' || oldPath === 'raw') throw new Error(`wiki_folder_root_move_blocked:${oldPath}`);
+  const targetParent = normalizeFolderPath(
+    input.targetParentPath || input.targetParent || input.targetFolder || input.parentPath || layer,
+    folderLayerFromPath(oldPath)
+  );
+  const newPath = normalizeFolderPath(
+    input.newPath || `${targetParent.replace(/\/+$/g, '')}/${folderNameFromPath(oldPath)}`,
+    folderLayerFromPath(oldPath)
+  );
+  if (newPath === oldPath) {
+    return withDb(dataRoot, config, (db) => (
+      db.prepare('SELECT * FROM wiki_folders WHERE path = ?').get(oldPath) || {
+        ok: true,
+        layer: folderLayerFromPath(oldPath),
+        path: oldPath,
+        name: folderNameFromPath(oldPath),
+        moved: false
+      }
+    ));
+  }
+  if (newPath.startsWith(`${oldPath}/`)) throw new Error(`wiki_folder_move_into_self_blocked:${oldPath}:${newPath}`);
+  return renameWikiFolder(dataRoot, {
+    layer: folderLayerFromPath(oldPath),
+    path: oldPath,
+    newPath,
+    name: input.name || folderNameFromPath(newPath)
+  }, config);
 }
 
 function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
@@ -2574,6 +2614,76 @@ function moveWikiDoc(dataRoot, id, input: any = {}, config = {}) {
     return tx();
   });
   scheduleVectorSyncAfterWrite(dataRoot, cfg, out);
+  return out;
+}
+
+function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
+  const cfg = normalizeConfig(config);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const rawPaths = Array.isArray(input.paths) ? input.paths : Array.isArray(input.items) ? input.items : [];
+  const paths = rawPaths
+    .map((item) => String(item?.path || item?.id || item || '').trim())
+    .filter(Boolean)
+    .slice(0, 500);
+  if (!paths.length) throw new Error('wiki_bulk_move_paths_required');
+  const targetFolder = normalizeFolderPath(
+    input.targetFolder || input.target_folder || input.folderPath || input.folder_path || input.parentPath,
+    input.layer || 'wiki'
+  );
+  const targetLayer = folderLayerFromPath(targetFolder);
+  const out = withDb(dataRoot, cfg, (db) => {
+    const tx = db.transaction(() => {
+      const moved = [];
+      const skipped = [];
+      const seenPaths = new Set();
+      const targetPaths = new Set();
+      for (const docPath of paths) {
+        if (seenPaths.has(docPath)) {
+          skipped.push({ path: docPath, reason: 'duplicate_input' });
+          continue;
+        }
+        seenPaths.add(docPath);
+        const existing = getDocById(db, docPath);
+        if (!existing) throw new Error(`wiki_doc_not_found:${docPath}`);
+        if (existing.layer !== targetLayer) {
+          throw new Error(`wiki_bulk_move_layer_mismatch:${existing.path}:${targetFolder}`);
+        }
+        const nextPath = `${targetFolder.replace(/\/+$/g, '')}/${fileNameFromWikiPath(existing.path, existing.title)}`;
+        if (nextPath === existing.path) {
+          skipped.push({ path: existing.path, reason: 'same_folder' });
+          continue;
+        }
+        if (targetPaths.has(nextPath)) throw new Error(`wiki_bulk_move_target_conflict:${nextPath}`);
+        targetPaths.add(nextPath);
+        moved.push(moveDocRow(db, existing.id, {
+          newPath: nextPath,
+          title: existing.title,
+          type: existing.type,
+          category: existing.category,
+          sortOrder: existing.sort_order
+        }, { vectorSyncEnabled }));
+      }
+      appendEvent(db, 'doc_bulk_move', '', `Bulk moved ${moved.length} docs to ${targetFolder}`, {
+        path: targetFolder,
+        target_folder: targetFolder,
+        moved_docs: moved.length,
+        skipped_docs: skipped.length
+      });
+      return {
+        ok: true,
+        layer: targetLayer,
+        targetFolder,
+        moved,
+        skipped,
+        movedCount: moved.length,
+        skippedCount: skipped.length
+      };
+    });
+    return tx();
+  });
+  if (vectorSyncEnabled && Number(out?.movedCount || 0) > 0 && targetLayer === 'wiki') {
+    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.movedCount || 0) + 1), delayMs: 25 }, cfg);
+  }
   return out;
 }
 
@@ -3498,7 +3608,7 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
   return {
     baseUrl: String(upstreamConfig.baseUrl || upstream.baseUrl || '').trim(),
     token: String(upstreamConfig.token || upstream.token || '').trim(),
-    model: String(upstreamConfig.model || upstream.model || rag.agenticAnalysisModel || '').trim(),
+    model: String(upstreamConfig.model || upstream.model || '').trim(),
     timeoutMs: Math.max(MATERIALIZE_MIN_TIMEOUT_MS, Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000)),
     fetchImpl: upstreamConfig.fetchImpl,
     onDelta: typeof upstreamConfig.onDelta === 'function' ? upstreamConfig.onDelta : undefined,
@@ -5613,12 +5723,14 @@ module.exports = {
   createWikiDoc,
   updateWikiDoc,
   moveWikiDoc,
+  moveWikiDocs,
   reorderWikiDocs,
   deleteWikiDoc,
   listWikiFolders,
   listWikiTreeChildren,
   createWikiFolder,
   renameWikiFolder,
+  moveWikiFolder,
   deleteWikiFolder,
   importMarkdownFolder,
   listWikiDocs,
