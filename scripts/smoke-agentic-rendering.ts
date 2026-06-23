@@ -189,13 +189,45 @@ function buildRenderExpression() {
         reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length,
         text: document.getElementById('agenticMessages')?.innerText || ''
       };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_todo_sidebar_smoke',
+        status: 'running',
+        prompt: 'todo sidebar render smoke',
+        agenticEvents: [
+          {
+            type: 'tool_result',
+            step: 1,
+            tool: 'todo',
+            callId: 'call_todo',
+            output: {
+              ok: true,
+              todos: [
+                { id: 'todo_1', content: 'Inspect Admin relocation', status: 'completed' },
+                { id: 'todo_2', content: 'Render sidebar TODO list', status: 'in_progress' }
+              ]
+            }
+          }
+        ]
+      });
+      await waitFor(() => {
+        const panel = document.querySelector('#view-agentic .agentic-todo-panel');
+        const text = panel?.textContent || '';
+        return text.includes('Inspect Admin relocation') && text.includes('Render sidebar TODO list');
+      });
+      const todoSnapshot = {
+        panelPresent: Boolean(document.querySelector('#view-agentic .agentic-todo-panel')),
+        docsPanelPresent: Boolean(document.querySelector('#view-agentic .agentic-docs-card')),
+        todoRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-segment-todos li').length,
+        text: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || ''
+      };
       return {
         ok: true,
         beforeAppend,
         ...segmentSnapshot,
         debugParitySnapshot,
         completedSnapshot,
-        failedSnapshot
+        failedSnapshot,
+        todoSnapshot
       };
     })();
   `;
@@ -266,6 +298,10 @@ async function main() {
       assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
       assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
+      assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
+      assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic sidebar should not render the offline docs panel');
+      assert(result.todoSnapshot?.todoRows === 2, `expected 2 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
+      assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
       console.log(JSON.stringify(result));
     } finally {
       client.close();

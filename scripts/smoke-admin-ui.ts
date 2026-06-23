@@ -54,6 +54,15 @@ function buildExpression() {
         importButton: Boolean(document.querySelector('[data-admin-skill-action="import"]')),
         mcpVisible: Array.from(document.querySelectorAll('.admin-skill-row')).some((row) => row.textContent.toLowerCase().includes('mcp'))
       };
+      click('[data-admin-section="tools"]');
+      await waitFor('admin_tools_opened', () => document.getElementById('adminAgenticDocsFolderPanel'));
+      const toolsUi = {
+        docsPanel: Boolean(document.getElementById('adminAgenticDocsFolderPanel')),
+        docsPicker: Boolean(document.getElementById('agenticDocsFolderPickerBtn')),
+        docsRefresh: Boolean(document.getElementById('agenticDocsFolderRefreshBtn')),
+        docsClear: Boolean(document.getElementById('agenticDocsFolderClearBtn')),
+        docsInAgentic: Boolean(document.querySelector('#view-agentic .agentic-docs-card'))
+      };
       click('[data-admin-section="runtime"]');
 
       const initial = {
@@ -144,7 +153,8 @@ function buildExpression() {
         contextAfterClamp,
         sizeHints,
         persistedAfterSave,
-        skillsUi
+        skillsUi,
+        toolsUi
       };
     })();
   `;
@@ -183,6 +193,11 @@ async function main() {
     assert(result.skillsUi.newButton === true, 'Admin Skills tab should expose new skill action');
     assert(result.skillsUi.importButton === true, 'Admin Skills tab should expose import action');
     assert(result.skillsUi.mcpVisible === false, 'Admin Skills tab should not expose MCP skills');
+    assert(result.toolsUi.docsPanel === true, 'Admin Tools tab should render offline docs panel');
+    assert(result.toolsUi.docsPicker === true, 'offline docs panel should expose folder picker');
+    assert(result.toolsUi.docsRefresh === true, 'offline docs panel should expose refresh action');
+    assert(result.toolsUi.docsClear === true, 'offline docs panel should expose clear action');
+    assert(result.toolsUi.docsInAgentic === false, 'offline docs panel should no longer render in Agentic sidebar');
     assert(result.topKAfterRange.number === '12', 'Top-K number should sync from range');
     assert(result.topKAfterRange.range === '12', 'Top-K range value mismatch');
     assert(result.topKAfterRange.hint.includes('12'), 'Top-K hint should reflect synced value');

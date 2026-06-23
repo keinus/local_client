@@ -4358,6 +4358,9 @@ function adminAgenticToolsHtml() {
           </label>
         </div>
       </section>
+      <div id="adminAgenticDocsFolderMount">
+        ${renderAdminAgenticDocsFolderPanel()}
+      </div>
       <section class="panel admin-section-panel admin-agentic-process-panel">
         <div class="admin-panel-head">
           <div>
@@ -5064,6 +5067,12 @@ function agenticTodoSummaryFromRows(rows) {
   return `${parts.join(', ') || `${todos.length} item${todos.length === 1 ? '' : 's'}`}${activeText ? ` - ${activeText}` : ''}`;
 }
 
+function agenticTodosFromOutput(output) {
+  const data = output && typeof output === 'object' ? output : {};
+  const todos = Array.isArray(data.todos) ? data.todos : data.todo ? [data.todo] : [];
+  return todos.filter((todo) => todo && typeof todo === 'object');
+}
+
 function agenticToolInputSummary(tool, input) {
   const name = String(tool || '').trim();
   const data = input && typeof input === 'object' ? input : {};
@@ -5124,8 +5133,7 @@ function agenticToolResultSummary(tool, output) {
 }
 
 function renderAgenticTodoRows(output) {
-  const data = output && typeof output === 'object' ? output : {};
-  const todos = Array.isArray(data.todos) ? data.todos : data.todo ? [data.todo] : [];
+  const todos = agenticTodosFromOutput(output);
   if (!todos.length) return '';
   return `
     <ul class="agentic-segment-todos">
@@ -5406,7 +5414,56 @@ function renderAgenticWorkspaceScopeSummary() {
   `;
 }
 
-function renderAgenticDocsFolderPanel() {
+function latestAgenticTodoOutput(run) {
+  const events = agenticRunEventList(run);
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
+    const type = String(event.type || event.event || '').trim();
+    const tool = String(event.tool || event.name || '').trim();
+    if (type !== 'tool_result' || tool !== 'todo') continue;
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    if (agenticTodosFromOutput(output).length) return output;
+  }
+  return null;
+}
+
+function renderAgenticTodoPanel() {
+  const run = activeAgenticRun();
+  const output = latestAgenticTodoOutput(run);
+  const todos = agenticTodosFromOutput(output);
+  const activeCount = todos.filter((todo) => String(todo.status || '') === 'in_progress').length;
+  const pendingCount = todos.filter((todo) => String(todo.status || 'pending') === 'pending').length;
+  const completedCount = todos.filter((todo) => String(todo.status || '') === 'completed').length;
+  const statusTone = activeCount ? 'warning' : todos.length && completedCount === todos.length ? 'good' : 'neutral';
+  const statusText = todos.length ? `${formatNumber(todos.length)} items` : 'idle';
+  const summary = todos.length
+    ? [
+        activeCount ? `${formatNumber(activeCount)} active` : '',
+        pendingCount ? `${formatNumber(pendingCount)} pending` : '',
+        completedCount ? `${formatNumber(completedCount)} done` : ''
+      ].filter(Boolean).join(' · ')
+    : 'No todo list has been emitted for this run yet.';
+  return `
+    <section class="agentic-todo-panel">
+      <div class="agentic-section-head">
+        <div>
+          <p class="eyebrow">TODO</p>
+          <h3>Task list</h3>
+        </div>
+        <span class="pill ${statusTone}">${esc(statusText)}</span>
+      </div>
+      <p class="empty-note">${esc(summary)}</p>
+      ${todos.length ? renderAgenticTodoRows({ todos }) : ''}
+    </section>
+  `;
+}
+
+function renderAgenticTodoPanelMount() {
+  const mount = document.getElementById('agenticTodoPanelMount');
+  if (mount) mount.innerHTML = renderAgenticTodoPanel();
+}
+
+function renderAdminAgenticDocsFolderPanel() {
   const folder = state.agenticDocsFolder && typeof state.agenticDocsFolder === 'object' ? state.agenticDocsFolder : {};
   const configured = folder.configured === true && folder.root;
   const exists = folder.exists === true;
@@ -5420,11 +5477,11 @@ function renderAgenticDocsFolderPanel() {
     ? `${formatNumber(fileCount)} files${skipped ? `, ${formatNumber(skipped)} skipped` : ''}`
     : configured ? 'Folder path is unavailable.' : 'Select a local Markdown/Text docs folder.';
   return `
-    <section class="agentic-docs-card">
-      <div class="agentic-section-head">
+    <section class="panel admin-section-panel admin-agentic-docs-panel" id="adminAgenticDocsFolderPanel">
+      <div class="admin-panel-head">
         <div>
           <p class="eyebrow">DOCS</p>
-          <h3>Offline docs</h3>
+          <h2>Offline docs</h2>
         </div>
         <span class="pill ${statusTone}">${esc(statusText)}</span>
       </div>
@@ -5437,6 +5494,16 @@ function renderAgenticDocsFolderPanel() {
       </div>
     </section>
   `;
+}
+
+function renderAdminAgenticDocsFolder() {
+  const mount = document.getElementById('adminAgenticDocsFolderMount');
+  if (mount) mount.innerHTML = renderAdminAgenticDocsFolderPanel();
+}
+
+function renderAgenticDocsFolderUi(options = {}) {
+  renderAdminAgenticDocsFolder();
+  if (options.render !== false) renderAgenticView();
 }
 
 function agenticRunAnswerText(run) {
@@ -5914,6 +5981,7 @@ function renderAgenticMessages() {
       : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
   }
   afterConversationRender(() => scrollAgenticOutputToBottom(box), messages.some((message) => message.streaming) ? 8 : 2);
+  renderAgenticTodoPanelMount();
 }
 
 function agenticOutputScrollElement(box = null) {
@@ -6052,7 +6120,9 @@ function renderAgenticView() {
           <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
         </section>
 
-        ${renderAgenticDocsFolderPanel()}
+        <div id="agenticTodoPanelMount">
+          ${renderAgenticTodoPanel()}
+        </div>
 
         <section class="agentic-run-panel">
           <div class="agentic-section-head">
@@ -10812,7 +10882,7 @@ async function refreshAgenticDocsFolder(options = {}) {
   if (typeof window.appApi?.getAgenticDocsFolder !== 'function') return;
   state.agenticDocsFolderLoading = true;
   if (!options.keepError) state.agenticDocsFolderError = '';
-  if (options.render !== false) renderAgenticView();
+  renderAgenticDocsFolderUi(options);
   try {
     const out = await window.appApi.getAgenticDocsFolder();
     state.agenticDocsFolder = out?.folder || null;
@@ -10820,7 +10890,7 @@ async function refreshAgenticDocsFolder(options = {}) {
     state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_load_failed');
   } finally {
     state.agenticDocsFolderLoading = false;
-    if (options.render !== false) renderAgenticView();
+    renderAgenticDocsFolderUi(options);
   }
 }
 
@@ -10831,14 +10901,14 @@ async function selectAgenticDocsFolder() {
     const picked = await window.appApi.selectDirectory({ title: 'Agentic docs folder' });
     if (!picked || picked.canceled || !picked.path) return;
     state.agenticDocsFolderLoading = true;
-    renderAgenticView();
+    renderAgenticDocsFolderUi();
     const out = await window.appApi.setAgenticDocsFolder({ folderPath: picked.path });
     state.agenticDocsFolder = out?.folder || null;
   } catch (err) {
     state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_set_failed');
   } finally {
     state.agenticDocsFolderLoading = false;
-    renderAgenticView();
+    renderAgenticDocsFolderUi();
   }
 }
 
@@ -10846,7 +10916,7 @@ async function clearAgenticDocsFolder() {
   if (typeof window.appApi?.clearAgenticDocsFolder !== 'function') return;
   state.agenticDocsFolderError = '';
   state.agenticDocsFolderLoading = true;
-  renderAgenticView();
+  renderAgenticDocsFolderUi();
   try {
     const out = await window.appApi.clearAgenticDocsFolder();
     state.agenticDocsFolder = out?.folder || null;
@@ -10854,7 +10924,7 @@ async function clearAgenticDocsFolder() {
     state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_clear_failed');
   } finally {
     state.agenticDocsFolderLoading = false;
-    renderAgenticView();
+    renderAgenticDocsFolderUi();
   }
 }
 
@@ -11276,18 +11346,6 @@ function bindEvents() {
     }
     if (target?.closest?.('#agenticWorkspacePickerBtn')) {
       selectAgenticWorkspace();
-      return;
-    }
-    if (target?.closest?.('#agenticDocsFolderPickerBtn')) {
-      selectAgenticDocsFolder();
-      return;
-    }
-    if (target?.closest?.('#agenticDocsFolderRefreshBtn')) {
-      void refreshAgenticDocsFolder();
-      return;
-    }
-    if (target?.closest?.('#agenticDocsFolderClearBtn')) {
-      clearAgenticDocsFolder();
       return;
     }
     if (target?.closest?.('#newAgenticConversationBtn')) {
@@ -12455,6 +12513,18 @@ function bindEvents() {
       state.adminSection = normalizeAdminSection(sectionButton.dataset.adminSection);
       renderAdminUi();
       if (state.adminSection === 'tools') void refreshAdminAgenticTools();
+      return;
+    }
+    if (event.target.closest('#agenticDocsFolderPickerBtn')) {
+      void selectAgenticDocsFolder();
+      return;
+    }
+    if (event.target.closest('#agenticDocsFolderRefreshBtn')) {
+      void refreshAgenticDocsFolder();
+      return;
+    }
+    if (event.target.closest('#agenticDocsFolderClearBtn')) {
+      void clearAgenticDocsFolder();
       return;
     }
     const agenticToolButton = event.target.closest('[data-admin-agentic-tool-action]');
