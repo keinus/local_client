@@ -4,8 +4,9 @@ const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
-const { limitText, normalizeLimits } = require('../toolOutput');
+const { byteLength, limitText, normalizeLimits } = require('../toolOutput');
 const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApply');
+const { extractDocumentText, isExtractableDocument } = require('../documentExtract');
 
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
@@ -14,6 +15,8 @@ const BINARY_EXTENSIONS = new Set([
   '.xlsx', '.zip'
 ]);
 const IMAGE_EXTENSIONS = new Set(['.bmp', '.gif', '.ico', '.jpeg', '.jpg', '.png', '.webp']);
+const READ_FILE_MAX_LINES = 2000;
+const REPEATED_READ_BLOCK_AFTER = 2;
 
 function toolSpec(name, description, parameters) {
   return {
@@ -80,7 +83,7 @@ function matchesGlob(relativePath, glob) {
 function normalizeReadPagination(input: any = {}, limitsInput: any = {}) {
   const limits = normalizeLimits(limitsInput);
   const offset = Math.max(1, Math.floor(Number(input.offset || 1) || 1));
-  const limit = Math.max(1, Math.min(limits.maxLines, Math.floor(Number(input.limit || 500) || 500)));
+  const limit = Math.max(1, Math.min(READ_FILE_MAX_LINES, limits.maxLines, Math.floor(Number(input.limit || 500) || 500)));
   return { offset, limit };
 }
 
@@ -92,6 +95,12 @@ function normalizeSearchPagination(input: any = {}) {
 
 function lineNumbered(lines, startLine) {
   return lines.map((line, index) => `${startLine + index}|${line}`).join('\n');
+}
+
+function readFileAsText(filePath) {
+  if (isExtractableDocument(filePath)) return extractDocumentText(filePath);
+  assertTextFile(filePath);
+  return fs.readFileSync(filePath, 'utf8');
 }
 
 function listFiles(root, policy, maxFiles = 5000) {
@@ -202,6 +211,7 @@ function createFileTools(options: any = {}) {
   const approvalConfig = options.agenticConfig?.approvals || {};
   const alwaysAllow = approvalConfig.alwaysAllow === true || approvalConfig.always_allow === true;
   const outputLimits = options.agenticConfig?.toolOutput || {};
+  const readHistory = new Map();
 
   function requireWorkspace() {
     if (!workspaceRoot || !workspaceId) throw new Error('workspace_required');
@@ -338,12 +348,12 @@ function createFileTools(options: any = {}) {
       toolset: 'file',
       readOnly: true,
       pathArg: 'path',
-      spec: toolSpec('read_file', 'Read a UTF-8 text file under the current workspace root with 1-indexed line pagination and line-numbered output.', {
+      spec: toolSpec('read_file', 'Read a UTF-8 text file or extractable document (.ipynb, .docx, .xlsx) under the current workspace root with 1-indexed line pagination and line-numbered output. Use offset and limit for large files; a single read is capped at 2000 lines and oversized pages are rejected with a smaller-range hint.', {
         type: 'object',
         properties: {
           path: { type: 'string' },
           offset: { type: 'integer', minimum: 1, description: '1-indexed line number to start reading from.' },
-          limit: { type: 'integer', minimum: 1, maximum: 100000, description: 'Maximum number of lines.' }
+          limit: { type: 'integer', minimum: 1, maximum: READ_FILE_MAX_LINES, description: 'Maximum number of lines, capped at 2000.' }
         },
         required: ['path'],
         additionalProperties: false
@@ -355,14 +365,43 @@ function createFileTools(options: any = {}) {
           return { ok: false, error: 'file_not_found', path: resolved.target.relativePath, similarFiles: resolved.similarFiles };
         }
         const target = resolved.target;
-        assertTextFile(target.absolutePath);
         const { offset, limit } = normalizeReadPagination(input, outputLimits);
-        const content = fs.readFileSync(target.absolutePath, 'utf8');
+        const stat = fs.statSync(target.absolutePath);
+        const readKey = `${target.absolutePath}|${offset}|${limit}|${Number(stat.mtimeMs || 0)}`;
+        const previousReads = Number(readHistory.get(readKey) || 0);
+        if (previousReads >= REPEATED_READ_BLOCK_AFTER) {
+          return {
+            ok: false,
+            error: 'repeated_read_blocked',
+            path: target.relativePath,
+            offset,
+            limit,
+            message: 'This exact read_file range has already been returned twice and the file has not changed. Use the earlier result, read a different offset/limit, or summarize the evidence already collected.'
+          };
+        }
+        readHistory.set(readKey, previousReads + 1);
+        const extracted = isExtractableDocument(target.absolutePath);
+        const content = readFileAsText(target.absolutePath);
         const lines = content.split(/\r?\n/);
         if (lines.length && lines[lines.length - 1] === '') lines.pop();
         const startIndex = Math.max(0, offset - 1);
         const page = lines.slice(startIndex, startIndex + limit);
         const truncated = startIndex + limit < lines.length;
+        const lineNumberedPage = lineNumbered(page, offset);
+        const limits = normalizeLimits(outputLimits);
+        if (byteLength(lineNumberedPage) > limits.maxBytes) {
+          return {
+            ok: false,
+            error: 'read_file_page_too_large',
+            path: target.relativePath,
+            offset,
+            limit,
+            totalLines: lines.length,
+            sizeBytes: Buffer.byteLength(content, 'utf8'),
+            extracted,
+            hint: `The requested page exceeds ${limits.maxBytes} bytes. Retry read_file with the same offset and a smaller limit.`
+          };
+        }
         return {
           ok: true,
           path: target.relativePath,
@@ -370,8 +409,10 @@ function createFileTools(options: any = {}) {
           limit,
           totalLines: lines.length,
           sizeBytes: Buffer.byteLength(content, 'utf8'),
+          extracted,
+          sourceType: extracted ? path.extname(target.absolutePath).slice(1).toLowerCase() : 'text',
           sha256: hashFile(target.absolutePath),
-          content: limitText(lineNumbered(page, offset), outputLimits),
+          content: limitText(lineNumberedPage, outputLimits),
           truncated,
           nextOffset: truncated ? offset + page.length : null
         };

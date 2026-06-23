@@ -52,6 +52,11 @@ function testCanonicalToolsetsAndRegistry() {
   const readFile = specs.find((row) => row.function?.name === 'read_file')?.function;
   assert(readFile?.parameters?.properties?.offset, 'read_file should support offset pagination');
   assert(readFile?.parameters?.properties?.limit, 'read_file should support limit pagination');
+  assert(readFile?.parameters?.properties?.limit?.maximum === 2000, 'read_file should cap a single read at 2000 lines');
+  const readToolResult = specs.find((row) => row.function?.name === 'read_tool_result')?.function;
+  assert(readToolResult?.parameters?.properties?.resultId, 'read_tool_result should expose persisted-result pagination');
+  const todo = specs.find((row) => row.function?.name === 'todo')?.function;
+  assert(todo?.parameters?.properties?.status?.enum?.includes('cancelled'), 'todo should support cancelled status');
   const memory = specs.find((row) => row.function?.name === 'memory')?.function;
   assert(memory?.parameters?.properties?.action?.enum?.includes('add'), 'memory should support add action');
   assert(memory?.parameters?.properties?.action?.enum?.includes('replace'), 'memory should support replace action');
@@ -115,11 +120,15 @@ function testPromptBuilderPrivateContext() {
   assert(built.systemPrompt.includes('session_search'), 'session search guidance should be injected');
   assert(built.systemPrompt.includes('skill_view'), 'skills guidance should be injected');
   assert(built.systemPrompt.includes('## Skills (mandatory)'), 'skills index should be injected into system prompt');
-  assert(built.systemPrompt.includes('systematic-debugging'), 'available skills should be listed in system prompt');
+  assert(
+    built.systemPrompt.includes('systematic-debugging') || built.systemPrompt.includes('additional skill(s) omitted from the initial prompt'),
+    'available skills should be listed or explicitly capped with skills_list fallback'
+  );
   assert(built.systemPrompt.includes('## Private Agent Tool Loop'), 'private-agent loop guidance should be injected');
   assert(built.systemPrompt.includes('ALWAYS use tools for file contents'), 'mandatory file tool-use guidance should be injected');
   assert(built.systemPrompt.includes('todo'), 'todo-first workflow guidance should be injected');
   assert(built.systemPrompt.includes('Kanban'), 'kanban guidance should be injected');
+  assert(built.projectContext.files.filter((file) => String(file.relativePath || '').toLowerCase() === 'agents.md').length <= 1, 'project context should not duplicate AGENTS.md through case aliases');
 }
 
 async function testToolExecutorParallelPolicy() {
@@ -155,11 +164,32 @@ async function testToolExecutorParallelPolicy() {
   assert(sequential.parallel === false, 'conflicting file writes should not run concurrently');
 }
 
+async function testTodoUpdateMissingIsRecoverable() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-private-parity-todo-'));
+  initWiki(dataRoot);
+  const registry = createAgenticToolRegistry({
+    dataRoot,
+    toolsets: ['todo']
+  });
+  const missing = await registry.execute('todo', { action: 'update', id: 'missing-id', status: 'completed' });
+  assert(missing.ok === false && missing.error === 'todo_not_found', 'missing todo update without content should soft-fail instead of throwing');
+  const upserted = await registry.execute('todo', {
+    action: 'update',
+    id: 'missing-id',
+    content: '새로 발견된 작업을 추적한다',
+    status: 'in_progress'
+  });
+  assert(upserted.ok === true && upserted.todo?.id === 'missing-id', 'missing todo update with content should upsert');
+  const listed = await registry.execute('todo', { action: 'list' });
+  assert(listed.todos.some((item) => item.id === 'missing-id' && item.status === 'in_progress'), 'upserted todo should be listed');
+}
+
 async function main() {
   await testRuntimeOwnsKernel();
   testCanonicalToolsetsAndRegistry();
   testPromptBuilderPrivateContext();
   await testToolExecutorParallelPolicy();
+  await testTodoUpdateMissingIsRecoverable();
   console.log(JSON.stringify({ ok: true }));
 }
 

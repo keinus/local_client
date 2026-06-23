@@ -24,6 +24,63 @@ async function expectReject(promise, code) {
   throw new Error(`expected rejection ${code}`);
 }
 
+function writeZip(filePath, entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, text] of Object.entries(entries)) {
+    const nameBuf = Buffer.from(String(name), 'utf8');
+    const data = Buffer.from(String(text), 'utf8');
+    const local = Buffer.alloc(30 + nameBuf.length + data.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(0, 10);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+    data.copy(local, 30 + nameBuf.length);
+    locals.push(local);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(0, 12);
+    central.writeUInt32LE(0, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centrals.push(central);
+    offset += local.length;
+  }
+  const centralOffset = offset;
+  const centralSize = centrals.reduce((sum, chunk) => sum + chunk.length, 0);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(centrals.length, 8);
+  eocd.writeUInt16LE(centrals.length, 10);
+  eocd.writeUInt32LE(centralSize, 12);
+  eocd.writeUInt32LE(centralOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+  fs.writeFileSync(filePath, Buffer.concat([...locals, ...centrals, eocd]));
+}
+
 async function main() {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-file-tools-'));
   const dataRoot = path.join(tempRoot, 'data');
@@ -31,6 +88,20 @@ async function main() {
   fs.mkdirSync(path.join(workspaceRoot, 'src'), { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'note.txt'), 'alpha file tool target\nsecond line context\nthird line context\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'large.txt'), Array.from({ length: 40 }, (_row, index) => `line-${index + 1}`).join('\n') + '\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'notebook.ipynb'), JSON.stringify({
+    cells: [
+      { cell_type: 'markdown', source: ['# Notebook Report\n', 'Important extracted notebook evidence.\n'] },
+      { cell_type: 'code', source: ['print("hello")\n'] }
+    ]
+  }), 'utf8');
+  writeZip(path.join(workspaceRoot, 'src', 'sample.docx'), {
+    'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Docx Evidence Text</w:t></w:r></w:p></w:body></w:document>'
+  });
+  writeZip(path.join(workspaceRoot, 'src', 'sample.xlsx'), {
+    'xl/workbook.xml': '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+    'xl/_rels/workbook.xml.rels': '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
+    'xl/worksheets/sheet1.xml': '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Xlsx Evidence Text</t></is></c></row></sheetData></worksheet>'
+  });
   fs.writeFileSync(path.join(workspaceRoot, '.env'), 'TOKEN=secret\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'binary.bin'), Buffer.from([0, 1, 2, 0, 255]));
   initWiki(dataRoot);
@@ -50,11 +121,22 @@ async function main() {
     toolsets: ['files']
   });
   assert(registry.names().includes('read_file'), 'files toolset should expose read_file');
+  assert(registry.names().includes('read_tool_result'), 'files toolset should expose read_tool_result');
   const read = await registry.execute('read_file', { path: 'src/note.txt' });
   assert(read.content.includes('alpha file tool target'), 'read_file should read workspace file');
+  const notebook = await registry.execute('read_file', { path: 'src/notebook.ipynb', offset: 1, limit: 20 });
+  assert(notebook.extracted === true && notebook.content.includes('Notebook Report'), 'read_file should extract readable notebook text');
+  const docx = await registry.execute('read_file', { path: 'src/sample.docx', offset: 1, limit: 20 });
+  assert(docx.extracted === true && docx.content.includes('Docx Evidence Text'), 'read_file should extract readable DOCX text');
+  const xlsx = await registry.execute('read_file', { path: 'src/sample.xlsx', offset: 1, limit: 20 });
+  assert(xlsx.extracted === true && xlsx.content.includes('Xlsx Evidence Text'), 'read_file should extract readable XLSX text');
   const paged = await registry.execute('read_file', { path: 'src/large.txt', offset: 10, limit: 15 });
   assert(paged.content.includes('10|line-10') && paged.content.includes('24|line-24'), 'read_file line offset/limit pagination mismatch');
   assert(paged.truncated === true && paged.nextOffset === 25, 'read_file should report next line offset when truncated');
+  await registry.execute('read_file', { path: 'src/large.txt', offset: 1, limit: 5 });
+  await registry.execute('read_file', { path: 'src/large.txt', offset: 1, limit: 5 });
+  const blockedRepeat = await registry.execute('read_file', { path: 'src/large.txt', offset: 1, limit: 5 });
+  assert(blockedRepeat.ok === false && blockedRepeat.error === 'repeated_read_blocked', 'read_file should block unchanged repeated ranges after two reads');
   const search = await registry.execute('search_files', { query: 'file tool', glob: 'src/*.txt', contextLines: 1, limit: 5 });
   assert(search.results.some((row) => row.path === 'src/note.txt'), 'search_files should find workspace file');
   assert(search.results[0].line >= 1, 'search_files should include line numbers');

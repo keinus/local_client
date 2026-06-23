@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('appApi', {
   wikiBulkMoveDocs: (payload) => ipcRenderer.invoke('wiki:bulk-move-docs', payload),
   wikiReorderDocs: (payload) => ipcRenderer.invoke('wiki:reorder-docs', payload),
   wikiDeleteDoc: (payload) => ipcRenderer.invoke('wiki:delete-doc', payload),
+  wikiBulkDeleteDocs: (payload) => ipcRenderer.invoke('wiki:bulk-delete-docs', payload),
   wikiListFolders: (payload) => ipcRenderer.invoke('wiki:list-folders', payload),
   wikiCreateFolder: (payload) => ipcRenderer.invoke('wiki:create-folder', payload),
   wikiRenameFolder: (payload) => ipcRenderer.invoke('wiki:rename-folder', payload),

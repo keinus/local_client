@@ -142,6 +142,9 @@ function buildBoundaryContent(input: any = {}) {
     'Summarized earlier context:',
     input.summary || '(no earlier context was summarized)',
     '',
+    input.workState ? 'Runtime working state before compression:' : '',
+    input.workState || '',
+    input.workState ? '' : '',
     input.workspaceRoot ? `Workspace root: ${input.workspaceRoot}` : '',
     input.policySummary ? `policy_summary: ${JSON.stringify(input.policySummary)}` : '',
     '',
@@ -183,6 +186,7 @@ function compactMessagesForContinuation(messages, options: any = {}) {
       parentSessionId: options.parentSessionId || options.parent_session_id || '',
       summary,
       metadata,
+      workState: options.workState || options.work_state || '',
       workspaceRoot: options.workspaceRoot || options.workspace_root || '',
       policySummary: options.policySummary || options.policy_summary || null
     })

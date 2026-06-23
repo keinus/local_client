@@ -25,6 +25,13 @@ function readTextIfExists(filePath, maxChars = 30000) {
   }
 }
 
+function compactPromptText(value, maxChars = 4000) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  const limit = Math.max(20, Math.floor(Number(maxChars) || 4000));
+  if (text.length <= limit) return text;
+  return `${text.slice(0, Math.max(1, limit - 3)).trimEnd()}...`;
+}
+
 function summarizeWorkspacePolicy(policy: any = {}) {
   return {
     readRoots: Array.isArray(policy.readRoots) ? policy.readRoots : [],
@@ -159,16 +166,26 @@ function skillsSystemPrompt({ dataRoot, toolNames }) {
   } catch {
     skills = [];
   }
-  const rows = skills.map((skill) => {
+  const rows = [];
+  const maxRows = 80;
+  const maxChars = 12000;
+  let chars = 0;
+  for (const skill of skills) {
     const name = String(skill.name || '').trim();
-    const description = String(skill.description || skill.title || '').replace(/\s+/g, ' ').trim();
-    return name ? `- ${name}: ${description || 'No description.'}` : '';
-  }).filter(Boolean);
+    const description = compactPromptText(String(skill.description || skill.title || '').replace(/\s+/g, ' ').trim(), 220);
+    if (!name) continue;
+    const row = `- ${name}: ${description || 'No description.'}`;
+    if (rows.length >= maxRows || chars + row.length > maxChars) break;
+    rows.push(row);
+    chars += row.length + 1;
+  }
+  const omitted = Math.max(0, skills.length - rows.length);
   return [
     '## Skills (mandatory)',
     '사용 가능한 skill은 아래와 같습니다. 사용자 요청이 skill과 부분적으로라도 맞으면 행동하기 전에 해당 skill에 대해 skill_view를 반드시 호출하세요. 검색 또는 refresh가 필요하면 skills_list를 사용하세요.',
-    rows.length ? rows.join('\n') : '- 발견된 skill이 없습니다.'
-  ].join('\n');
+    rows.length ? rows.join('\n') : '- 발견된 skill이 없습니다.',
+    omitted ? `- [${omitted} additional skill(s) omitted from the initial prompt; use skills_list and skill_view when relevant.]` : ''
+  ].filter(Boolean).join('\n');
 }
 
 function buildAgenticSystemPrompt(input: any = {}) {

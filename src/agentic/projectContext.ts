@@ -38,10 +38,23 @@ function safeReadFile(filePath, maxChars) {
 function discoverProjectContextFiles(workspaceRoot) {
   const root = path.resolve(String(workspaceRoot || ''));
   const files = [];
+  const seen = new Set();
+  const pushFile = (relativePath, absolutePath) => {
+    let resolved = path.resolve(absolutePath);
+    try {
+      resolved = fs.realpathSync.native(absolutePath);
+    } catch {
+      // Fall back to the resolved path when realpath is unavailable.
+    }
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (seen.has(key)) return;
+    seen.add(key);
+    files.push({ relativePath: normalizeRelativePath(relativePath), absolutePath, priority: files.length + 1 });
+  };
   for (const rel of ROOT_CONTEXT_FILES) {
     const abs = path.join(root, rel);
     if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
-      files.push({ relativePath: normalizeRelativePath(rel), absolutePath: abs, priority: files.length + 1 });
+      pushFile(rel, abs);
     }
   }
   const rulesDir = path.join(root, CURSOR_RULES_DIR);
@@ -53,7 +66,7 @@ function discoverProjectContextFiles(workspaceRoot) {
       const rel = path.join(CURSOR_RULES_DIR, name);
       const abs = path.join(root, rel);
       if (fs.statSync(abs).isFile()) {
-        files.push({ relativePath: normalizeRelativePath(rel), absolutePath: abs, priority: files.length + 1 });
+        pushFile(rel, abs);
       }
     }
   }

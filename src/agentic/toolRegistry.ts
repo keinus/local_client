@@ -20,6 +20,7 @@ const { createCodeExecutionTools } = require('./tools/codeExecutionTool');
 const { createCronjobTools } = require('./tools/cronjobTool');
 const { createKanbanTools } = require('./tools/kanbanTools');
 const { createDocsTools } = require('./tools/docsTool');
+const { readPersistedToolResult } = require('./toolOutput');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -511,6 +512,25 @@ function createAgenticToolRegistry(options: any = {}) {
     maxOutputChars,
     agenticConfig
   }));
+  (tools as any).read_tool_result = {
+    toolset: 'file',
+    readOnly: true,
+    spec: {
+      name: 'read_tool_result',
+      description: 'Read a persisted large tool result by resultId with 1-indexed line pagination. Use this when a prior tool result returned storedToolResult=true.',
+      parameters: {
+        type: 'object',
+        properties: {
+          resultId: { type: 'string' },
+          offset: { type: 'integer', minimum: 1, description: '1-indexed line number to start reading from.' },
+          limit: { type: 'integer', minimum: 1, maximum: 2000, description: 'Maximum number of lines to read.' }
+        },
+        required: ['resultId'],
+        additionalProperties: false
+      }
+    },
+    execute: async (input: any = {}) => readPersistedToolResult(dataRoot, input)
+  };
   Object.assign(tools, createTerminalTools({
     dataRoot,
     workspaceId,
@@ -536,7 +556,7 @@ function createAgenticToolRegistry(options: any = {}) {
     toolOutputMaxChars: options.maxOutputChars,
     onEvent: options.onEvent
   }));
-  Object.assign(tools, createTodoTools({ sessionId: options.sessionId || threadId }));
+  Object.assign(tools, createTodoTools({ sessionId: options.sessionId || threadId, store: options.todoStore }));
   Object.assign(tools, createSkillsTools({
     dataRoot,
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
@@ -576,7 +596,7 @@ function createAgenticToolRegistry(options: any = {}) {
         : name === 'conversation_context' ? 'conversation'
           : name === 'memory' || name.startsWith('memory_') ? 'memory'
             : name === 'session_search' ? 'session_search'
-              : ['read_file', 'search_files', 'write_file', 'patch', 'patch_file'].includes(name) ? 'file'
+              : ['read_file', 'read_tool_result', 'search_files', 'write_file', 'patch', 'patch_file'].includes(name) ? 'file'
                 : ['terminal', 'process'].includes(name) ? 'terminal'
                   : name === 'todo' ? 'todo'
                     : name.startsWith('skills_') ? 'skills'

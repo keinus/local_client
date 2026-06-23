@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.41",
+  "version": "0.5.42",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -75,6 +75,7 @@
     "smoke:agentic-docs-folder": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-docs-folder.js",
     "smoke:agentic-extension-stubs": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-extension-stubs.js",
     "smoke:agentic-private-parity": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-private-parity.js",
+    "smoke:agentic-work-ledger": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-work-ledger.js",
     "smoke:agentic-loop": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-loop.js",
     "smoke:agentic-rag": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-rag.js",
     "smoke:rag-llm-qa": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-llm-qa.js",

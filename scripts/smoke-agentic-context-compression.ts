@@ -12,6 +12,7 @@ const {
   sanitizeToolPairsForContinuation
 } = require('../src/agentic/runtime/contextCompressor');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { estimateJsonBytes } = require('../src/ragPromptBudget');
 const { initWiki } = require('../src/wikiStore');
 
 function assert(condition, message) {
@@ -164,6 +165,48 @@ async function main() {
   assert(compacted.metadata.retained_tail_count === 2, 'compression should retain latest user turn and later messages');
   assert(compacted.messages.some((message) => message.content.includes('latest user wins detail')), 'retained tail should include latest user content');
   assert(compacted.boundaryMessage.content.includes('summary_metadata:'), 'compacted boundary should include summary metadata');
+
+  createAgenticSession(dataRoot, {
+    id: 'todo-parent-session',
+    workspaceId: workspace.id,
+    threadId: 'todo-compression-thread',
+    model: 'smoke-model'
+  });
+  const todoRuntime = new PrivateAgentRuntime({
+    dataRoot,
+    sessionId: 'todo-parent-session',
+    threadId: 'todo-compression-thread',
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    }
+  });
+  todoRuntime.systemMessage = { role: 'system', content: 'system prompt' };
+  todoRuntime.messages = [
+    { role: 'user', content: `긴 문서 리포트 분석 ${'t'.repeat(5000)}` },
+    { role: 'assistant', content: 'planning' }
+  ];
+  todoRuntime.todoStore.set([
+    { id: 'read', content: '남은 문서 chunk를 offset/limit로 읽는다', status: 'in_progress' },
+    { id: 'draft', content: '근거 기반 리포트를 작성한다', status: 'pending' },
+    { id: 'done', content: '완료된 항목은 압축 후 재실행하지 않는다', status: 'completed' }
+  ]);
+  const todoCompressed = todoRuntime.maybeCompressContext({
+    dataRoot,
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    contextCompressionMaxChars: 1200
+  }, 1, { force: true, maxChars: 1200 });
+  assert(todoCompressed === true, 'todo runtime should compress');
+  assert(todoRuntime.messages.some((message) => String(message.content || '').includes('active task list was preserved')), 'active todo list should be re-injected after compression');
+  assert(todoRuntime.messages.some((message) => String(message.content || '').includes('read. 남은 문서 chunk')), 'in-progress todo should survive compression');
+  assert(!todoRuntime.messages.some((message) => String(message.content || '').includes('done. 완료된 항목')), 'completed todo should not be re-injected after compression');
 
   const sanitized = sanitizeToolPairsForContinuation([
     { role: 'tool', tool_call_id: 'orphan', content: 'orphan result' },
@@ -323,6 +366,38 @@ async function main() {
       'runtime should allow repeated preflight compression after a prior compression'
     );
     assert(repeatedHardCapBytes <= 100000, `repeated preflight should fit hard cap, got ${repeatedHardCapBytes}`);
+
+    const softBudgetEvents = [];
+    const softBudgetRuntime = new PrivateAgentRuntime({
+      ragConfig: { upstreamMaxBytes: 100000 },
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      onEvent: (event) => softBudgetEvents.push(event)
+    });
+    softBudgetRuntime.systemMessage = { role: 'system', content: `large system prompt ${'s'.repeat(90000)}` };
+    softBudgetRuntime.messages = [{ role: 'user', content: 'short user message' }];
+    const softBudgetParams = softBudgetRuntime.preflightCompressContextForRequest({
+      runtime: { model: 'smoke-model' },
+      messages: softBudgetRuntime.messages,
+      tools: [],
+      toolChoice: 'none'
+    }, 3);
+    const softBudgetBytes = estimateJsonBytes({
+      model: 'smoke-model',
+      stream: false,
+      messages: softBudgetParams.messages,
+      tool_choice: 'none'
+    });
+    assert(
+      softBudgetEvents.some((event) => event.type === 'context_compression' && event.output?.reason === 'byte_budget_preflight'),
+      'runtime should preflight-compress when soft byte target is exceeded'
+    );
+    assert(String(softBudgetParams.messages?.[0]?.content || '').includes('system prompt was compacted'), 'soft target compression should compact oversized system prompt');
+    assert(softBudgetBytes <= 85000, `soft target preflight should fit target bytes, got ${softBudgetBytes}`);
 
     const customCapEvents = [];
     const beforeCustomCapCallCount = upstream.calls.length;

@@ -2737,6 +2737,56 @@ function deleteWikiDoc(dataRoot, id, config: any = {}) {
   return out;
 }
 
+function deleteWikiDocs(dataRoot, input: any = {}, config: any = {}) {
+  const cfg = normalizeConfig(config);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
+  const rawPaths = Array.isArray(input.paths) ? input.paths : Array.isArray(input.items) ? input.items : [];
+  const paths = rawPaths
+    .map((item) => String(item?.path || item?.id || item || '').trim())
+    .filter(Boolean)
+    .slice(0, 500);
+  if (!paths.length) throw new Error('wiki_bulk_delete_paths_required');
+  const out = withDb(dataRoot, cfg, (db) => {
+    const tx = db.transaction(() => {
+      const deleted = [];
+      const skipped = [];
+      const seenPaths = new Set();
+      const deleteStatements = createDocDeleteStatements(db);
+      for (const docPath of paths) {
+        if (seenPaths.has(docPath)) {
+          skipped.push({ path: docPath, reason: 'duplicate_input' });
+          continue;
+        }
+        seenPaths.add(docPath);
+        const existing = getDocById(db, docPath);
+        if (!existing) throw new Error(`wiki_doc_not_found:${docPath}`);
+        if (existing.layer !== 'wiki') throw new Error(`wiki_bulk_delete_layer_mismatch:${existing.path}`);
+        if (existing.path === 'schema.md' || existing.path === 'log.md') {
+          throw new Error(`wiki_system_page_delete_blocked:${existing.path}`);
+        }
+        deleted.push(deleteDocRow(db, existing.id, true, { vectorSyncEnabled, deleteStatements }));
+      }
+      appendEvent(db, 'doc_bulk_delete', '', `Bulk deleted ${deleted.length} docs`, {
+        deleted_docs: deleted.length,
+        skipped_docs: skipped.length
+      });
+      return {
+        ok: true,
+        layer: 'wiki',
+        deleted,
+        skipped,
+        deletedCount: deleted.length,
+        skippedCount: skipped.length
+      };
+    });
+    return tx();
+  });
+  if (vectorSyncEnabled && Number(out?.deletedCount || 0) > 0) {
+    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.deletedCount || 0) + 1), delayMs: 25 }, cfg);
+  }
+  return out;
+}
+
 function rowToDoc(row) {
   if (!row) return null;
   return {
@@ -5726,6 +5776,7 @@ module.exports = {
   moveWikiDocs,
   reorderWikiDocs,
   deleteWikiDoc,
+  deleteWikiDocs,
   listWikiFolders,
   listWikiTreeChildren,
   createWikiFolder,

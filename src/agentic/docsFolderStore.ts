@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { ensureAgenticHome, assertInsideAgenticHome } = require('./privateHome');
+const { extractDocumentText, isExtractableDocument } = require('./documentExtract');
 
 const DOCS_CONFIG_FILE = 'docs-folder.json';
 const DOCS_CACHE_TTL_MS = 15000;
@@ -8,7 +9,7 @@ const DOCS_MAX_FILES = 10000;
 const DOCS_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const DOCS_DEFAULT_READ_CHARS = 12000;
 const DOCS_MAX_READ_CHARS = 60000;
-const DOCS_EXTENSIONS = new Set(['.md', '.mdx', '.markdown', '.txt']);
+const DOCS_EXTENSIONS = new Set(['.md', '.mdx', '.markdown', '.txt', '.ipynb', '.docx', '.xlsx']);
 const DOCS_EXCLUDED_DIRS = new Set([
   '.git',
   '.hg',
@@ -165,6 +166,11 @@ function readUtf8File(filePath) {
   return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
 }
 
+function readDocsFileText(filePath) {
+  if (isExtractableDocument(filePath)) return extractDocumentText(filePath);
+  return readUtf8File(filePath);
+}
+
 function scanDocsFolder(root, options: any = {}) {
   const includeContent = options.includeContent !== false;
   const files = [];
@@ -219,7 +225,7 @@ function scanDocsFolder(root, options: any = {}) {
       let content = '';
       if (includeContent) {
         try {
-          content = readUtf8File(absolutePath);
+          content = readDocsFileText(absolutePath);
         } catch {
           stats.skippedCount += 1;
           continue;

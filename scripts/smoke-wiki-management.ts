@@ -10,7 +10,8 @@ const {
   moveWikiDoc,
   moveWikiDocs,
   moveWikiFolder,
-  reorderWikiDocs
+  reorderWikiDocs,
+  deleteWikiDocs
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
@@ -98,6 +99,13 @@ function main() {
   assert(bulkMoved.movedCount === 2, 'bulk move should move two docs');
   assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 }), 'wiki/bulk-target/a.md'), 'bulk move should move first doc');
   assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 }), 'wiki/bulk-target/b.md'), 'bulk move should move second doc');
+  const bulkDeleted = deleteWikiDocs(dataRoot, {
+    paths: ['wiki/bulk-target/a.md', 'wiki/bulk-target/b.md']
+  });
+  assert(bulkDeleted.deletedCount === 2, 'bulk delete should delete two wiki docs');
+  const afterBulkDelete = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
+  assert(!docByPath(afterBulkDelete, 'wiki/bulk-target/a.md'), 'bulk delete should remove first doc');
+  assert(!docByPath(afterBulkDelete, 'wiki/bulk-target/b.md'), 'bulk delete should remove second doc');
 
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-parent', name: 'folder-parent' });
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-move/nested', name: 'nested' });

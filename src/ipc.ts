@@ -81,6 +81,7 @@ const {
   moveWikiDocs,
   reorderWikiDocs,
   deleteWikiDoc,
+  deleteWikiDocs,
   listWikiFolders,
   listWikiTreeChildren,
   createWikiFolder,
@@ -2765,6 +2766,14 @@ function registerIpc({
     if (!id) throw new Error('wiki_doc_id_required');
     ensureWikiInitialized();
     return deleteWikiDoc(dataRoot, id, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:bulk-delete-docs', async (_event, payload) => {
+    const p = asObject(payload);
+    const paths = asStringArray(p, 'paths', 500, 1024) || asStringArray(p, 'items', 500, 1024) || [];
+    if (!paths.length) throw new Error('wiki_bulk_delete_paths_required');
+    ensureWikiInitialized();
+    return deleteWikiDocs(dataRoot, { paths }, getAppliedConfig());
   });
 
   ipcMain.handle('wiki:add-raw-source', async (_event, payload) => {

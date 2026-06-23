@@ -7321,6 +7321,26 @@ async function refreshWikiStateAfterDocBulkMove(oldPaths = [], movedDocs = [], o
   renderAdminVectorStatus();
 }
 
+async function refreshWikiStateAfterDocBulkDelete(deletedPaths = [], options = {}) {
+  const layerValue = wikiTreeLayer(options.layer || state.knowledgeTab);
+  const previousPaths = Array.isArray(deletedPaths) ? deletedPaths.map((pathValue) => String(pathValue || '').trim()).filter(Boolean) : [];
+  previousPaths.forEach((pathValue) => removeWikiDocPathFromState(pathValue));
+  const refreshPaths = new Set();
+  previousPaths.forEach((pathValue) => {
+    wikiTreeAncestorPaths(wikiParentFolderPathForDoc(pathValue, layerValue), layerValue)
+      .forEach((parentPath) => refreshPaths.add(parentPath));
+  });
+  await reloadWikiTreePaths(layerValue, refreshPaths.size ? [...refreshPaths] : [wikiTreeRootPath(layerValue)]);
+  if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
+    state.wikiCategoryFilter = 'all';
+  }
+  if (!wikiDocByPath(state.wikiSelectedPath)) {
+    state.wikiSelectedPath = state.wikiDocs.find((row) => wikiPathLayer(row.path, row.layer || layerValue) === layerValue)?.path || '';
+  }
+  await refreshSelectedWikiDocDetail();
+  renderAdminVectorStatus();
+}
+
 async function loadMoreWikiTreeDocs(layer, parentPath) {
   const layerValue = wikiTreeLayer(layer);
   const pathValue = normalizeWikiTreeParentPath(layerValue, parentPath);
@@ -7986,6 +8006,16 @@ function selectedWikiMoveDocs(layer = state.knowledgeTab) {
     .filter(canMoveWikiDoc);
 }
 
+function selectedWikiDeleteDocs(layer = state.knowledgeTab) {
+  const layerValue = wikiTreeLayer(layer);
+  if (layerValue !== 'wiki') return [];
+  const selectedSet = wikiMoveSelectionSet();
+  return wikiDocs()
+    .filter((row) => selectedSet.has(String(row.path || '')))
+    .filter((row) => wikiPathLayer(row.path, row.layer || layerValue) === layerValue)
+    .filter(canDeleteWikiDoc);
+}
+
 function clearWikiMoveSelection(layer = '') {
   const layerValue = String(layer || '').trim();
   if (!layerValue) {
@@ -8233,9 +8263,14 @@ function renderWikiMoveControl(doc) {
 function renderWikiBulkMoveBar(layer) {
   const layerValue = wikiTreeLayer(layer);
   const selectedDocs = selectedWikiMoveDocs(layerValue);
+  const deleteDocs = selectedWikiDeleteDocs(layerValue);
   const count = selectedDocs.length;
   const target = String(state.wikiBulkMoveTargetByLayer?.[layerValue] || layerValue);
   const disabled = count === 0;
+  const deleteDisabled = deleteDocs.length === 0;
+  const deleteButton = layerValue === 'wiki'
+    ? `<button type="button" class="danger" data-wiki-bulk-delete="${escAttr(layerValue)}" ${deleteDisabled ? 'disabled' : ''}>삭제</button>`
+    : '';
   return `
     <section class="knowledge-rail-panel wiki-bulk-move-panel ${disabled ? 'is-idle' : ''}" data-wiki-bulk-move-panel="${escAttr(layerValue)}">
       <div class="wiki-bulk-move-copy">
@@ -8246,6 +8281,7 @@ function renderWikiBulkMoveBar(layer) {
         <select data-wiki-bulk-move-target="${escAttr(layerValue)}" ${disabled ? 'disabled' : ''}>
           ${renderWikiFolderOptions(layerValue, target)}
         </select>
+        ${deleteButton}
         <button type="button" class="secondary" data-wiki-clear-move-selection="${escAttr(layerValue)}" ${disabled ? 'disabled' : ''}>해제</button>
         <button type="button" data-wiki-bulk-move="${escAttr(layerValue)}" ${disabled ? 'disabled' : ''}>이동</button>
       </div>
@@ -11753,6 +11789,30 @@ function bindEvents() {
         return out;
       }, (out) => `문서 ${formatNumber(out?.movedCount || out?.moved?.length || 0)}개를 이동했습니다.`, {
         refresh: (out) => refreshWikiStateAfterDocBulkMove(paths, out?.moved || [], { layer })
+      });
+      return;
+    }
+
+    const wikiBulkDeleteButton = event.target.closest('[data-wiki-bulk-delete]');
+    if (wikiBulkDeleteButton) {
+      const layer = wikiTreeLayer(wikiBulkDeleteButton.dataset.wikiBulkDelete || state.knowledgeTab);
+      const docs = selectedWikiDeleteDocs(layer);
+      const paths = docs.map((row) => String(row.path || '')).filter(Boolean);
+      if (!paths.length) {
+        showIngestNotice('삭제할 Wiki를 선택하세요.', 'warning');
+        return;
+      }
+      if (!window.confirm(`선택한 Wiki ${formatNumber(paths.length)}개를 삭제할까요?`)) return;
+      void runWikiAction(async () => {
+        const out = await window.appApi.wikiBulkDeleteDocs({ paths });
+        clearWikiMoveSelection(layer);
+        if (paths.includes(String(state.wikiSelectedPath || ''))) {
+          state.wikiSelectedPath = '';
+        }
+        clearWikiEditorMode();
+        return out;
+      }, (out) => `Wiki ${formatNumber(out?.deletedCount || out?.deleted?.length || 0)}개를 삭제했습니다.`, {
+        refresh: () => refreshWikiStateAfterDocBulkDelete(paths, { layer })
       });
       return;
     }

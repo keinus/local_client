@@ -1,4 +1,4 @@
-const { maybePersistToolResult } = require('../toolOutput');
+const { enforceToolResultTurnBudget, maybePersistToolResult } = require('../toolOutput');
 
 function anySignal(signals) {
   const controller = new AbortController();
@@ -175,14 +175,14 @@ async function executeToolCalls(registry, calls, options: any = {}) {
   const parallel = shouldParallelizeToolBatch(registry, rows);
   if (parallel) {
     const results = await Promise.all(rows.map((call) => executeOne(registry, call, options)));
-    return { parallel: true, results };
+    return { parallel: true, results: enforceToolResultTurnBudget(options.dataRoot, results, options.toolOutput || {}) };
   }
   const results = [];
   for (const call of rows) {
     results.push(await executeOne(registry, call, options));
     if (options.signal?.aborted) break;
   }
-  return { parallel: false, results };
+  return { parallel: false, results: enforceToolResultTurnBudget(options.dataRoot, results, options.toolOutput || {}) };
 }
 
 module.exports = {

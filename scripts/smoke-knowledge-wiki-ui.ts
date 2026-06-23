@@ -236,6 +236,9 @@ function main() {
   assert(appText.includes('renderWikiFolderMovePanel'), 'wiki folder move should render an inline move panel');
   assert(appText.includes('wikiBulkMoveDocs'), 'wiki bulk move should be callable from renderer');
   assert(appText.includes('refreshWikiStateAfterDocBulkMove'), 'wiki bulk move should avoid a broad refresh path');
+  assert(appText.includes('wikiBulkDeleteDocs'), 'wiki bulk delete should be callable from renderer');
+  assert(appText.includes('data-wiki-bulk-delete'), 'wiki bulk delete should be exposed from the selection bar');
+  assert(appText.includes('refreshWikiStateAfterDocBulkDelete'), 'wiki bulk delete should avoid a broad refresh path');
   assert(!appText.includes("return ['wiki', 'index'];"), 'wiki tree should not reserve a generated index page');
   assert(!appText.includes(".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
   assert(appText.includes('wikiSourceFilter'), 'wiki source-linked filter missing');

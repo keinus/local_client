@@ -19,7 +19,8 @@ function normalizeLimits(input: any = {}) {
     maxBytes: clampInt(raw.maxBytes || raw.max_bytes, 100000, 1000, 10 * 1024 * 1024),
     maxLines: clampInt(raw.maxLines || raw.max_lines, 2000, 10, 100000),
     maxLineLength: clampInt(raw.maxLineLength || raw.max_line_length, 4000, 100, 100000),
-    persistOverBytes: clampInt(raw.persistOverBytes || raw.persist_over_bytes, 60000, 1000, 10 * 1024 * 1024)
+    persistOverBytes: clampInt(raw.persistOverBytes || raw.persist_over_bytes, 60000, 1000, 10 * 1024 * 1024),
+    turnBudgetBytes: clampInt(raw.turnBudgetBytes || raw.turn_budget_bytes, 200000, 10000, 20 * 1024 * 1024)
   };
 }
 
@@ -53,6 +54,12 @@ function resultPath(dataRoot, id) {
   return assertInsideAgenticHome(dataRoot, path.join(ensureAgenticHome(dataRoot).toolResultsDir, `${id}.txt`));
 }
 
+function serializeOutput(output) {
+  if (typeof output === 'string') return output;
+  const serialized = JSON.stringify(output, null, 2);
+  return serialized == null ? String(output ?? '') : serialized;
+}
+
 function persistTextResult(dataRoot, text, meta: any = {}) {
   const id = `result_${Date.now()}_${crypto.randomBytes(5).toString('hex')}`;
   const filePath = resultPath(dataRoot, id);
@@ -72,11 +79,19 @@ function persistTextResult(dataRoot, text, meta: any = {}) {
   };
 }
 
-function maybePersistToolResult(dataRoot, toolName, output, limitsInput: any = {}) {
-  if (!dataRoot) return output;
+const PERSIST_EXEMPT_TOOLS = new Set(['read_file', 'docs_read', 'read_tool_result']);
+
+function shouldPersistToolResult(toolName, output, limitsInput: any = {}, force = false) {
+  if (PERSIST_EXEMPT_TOOLS.has(String(toolName || ''))) return false;
+  if (output && typeof output === 'object' && output.storedToolResult === true) return false;
+  if (force) return true;
   const limits = normalizeLimits(limitsInput);
-  const serialized = typeof output === 'string' ? output : JSON.stringify(output, null, 2);
-  if (byteLength(serialized) <= limits.persistOverBytes) return output;
+  return byteLength(serializeOutput(output)) > limits.persistOverBytes;
+}
+
+function buildPersistedToolResult(dataRoot, toolName, output, limitsInput: any = {}) {
+  const limits = normalizeLimits(limitsInput);
+  const serialized = serializeOutput(output);
   const stored = persistTextResult(dataRoot, serialized, { tool: toolName });
   return {
     ok: true,
@@ -90,13 +105,72 @@ function maybePersistToolResult(dataRoot, toolName, output, limitsInput: any = {
       maxBytes: Math.min(8000, limits.maxBytes),
       maxLines: Math.min(120, limits.maxLines)
     }),
-    hint: `Use read_file on .agentic/${stored.path} with offset and limit if the persisted result is needed.`
+    hint: `Use read_tool_result with resultId="${stored.id}", offset, and limit if the persisted result is needed.`
+  };
+}
+
+function maybePersistToolResult(dataRoot, toolName, output, limitsInput: any = {}) {
+  if (!dataRoot) return output;
+  if (!shouldPersistToolResult(toolName, output, limitsInput)) return output;
+  return buildPersistedToolResult(dataRoot, toolName, output, limitsInput);
+}
+
+function enforceToolResultTurnBudget(dataRoot, results, limitsInput: any = {}) {
+  if (!dataRoot || !Array.isArray(results) || !results.length) return results;
+  const limits = normalizeLimits(limitsInput);
+  let totalBytes = results.reduce((sum, row) => sum + byteLength(serializeOutput(row?.ok ? row.output : row?.error)), 0);
+  if (totalBytes <= limits.turnBudgetBytes) return results;
+  const candidates = results
+    .map((row, index) => ({
+      row,
+      index,
+      bytes: byteLength(serializeOutput(row?.ok ? row.output : row?.error))
+    }))
+    .filter((item) => item.row?.ok === true && shouldPersistToolResult(item.row.name, item.row.output, limits, true))
+    .sort((a, b) => b.bytes - a.bytes);
+  for (const item of candidates) {
+    if (totalBytes <= limits.turnBudgetBytes) break;
+    const before = item.bytes;
+    item.row.output = buildPersistedToolResult(dataRoot, item.row.name, item.row.output, limits);
+    totalBytes = totalBytes - before + byteLength(serializeOutput(item.row.output));
+  }
+  return results;
+}
+
+function readPersistedToolResult(dataRoot, input: any = {}) {
+  if (!dataRoot) throw new Error('agentic_data_root_required');
+  const id = String(input.resultId || input.result_id || input.id || '').trim();
+  if (!/^result_[0-9]+_[a-f0-9]+$/.test(id)) throw new Error('invalid_tool_result_id');
+  const filePath = resultPath(dataRoot, id);
+  if (!fs.existsSync(filePath)) throw new Error(`tool_result_not_found:${id}`);
+  const text = fs.readFileSync(filePath, 'utf8');
+  const lines = text.split(/\r?\n/);
+  if (lines.length && lines[lines.length - 1] === '') lines.pop();
+  const offset = clampInt(input.offset, 1, 1, Math.max(1, lines.length));
+  const limit = clampInt(input.limit, 500, 1, 2000);
+  const start = offset - 1;
+  const page = lines.slice(start, start + limit);
+  const truncated = start + limit < lines.length;
+  return {
+    ok: true,
+    resultId: id,
+    offset,
+    limit,
+    totalLines: lines.length,
+    sizeBytes: byteLength(text),
+    content: page.map((line, index) => `${offset + index}|${line}`).join('\n'),
+    truncated,
+    nextOffset: truncated ? offset + page.length : null
   };
 }
 
 module.exports = {
   normalizeLimits,
   limitText,
+  byteLength,
+  enforceToolResultTurnBudget,
   maybePersistToolResult,
-  persistTextResult
+  persistTextResult,
+  readPersistedToolResult,
+  shouldPersistToolResult
 };

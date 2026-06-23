@@ -1,6 +1,7 @@
 const { requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { buildAgenticSystemPrompt } = require('../promptBuilder');
+const { createTodoStore } = require('../tools/todoTool');
 const {
   appendAgenticMessage,
   appendAgenticToolEvent,
@@ -56,6 +57,9 @@ function sanitizeMessage(message) {
     role,
     content: extractTextContent(message.content ?? '')
   };
+  if (message.agenticInternal || message.agentic_internal) {
+    out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
+  }
   if (role === 'tool') {
     out.tool_call_id = String(message.tool_call_id || message.toolCallId || '').trim();
     if (message.name) out.name = String(message.name || '').trim();
@@ -368,6 +372,54 @@ function contextCompressionMaxCharsForByteBudget(messages, estimatedBytes, budge
 
 const MAX_PREFLIGHT_CONTEXT_COMPRESSIONS = 6;
 
+function latestUserTaskText(messages) {
+  const rows = Array.isArray(messages) ? messages : [];
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const message = rows[index];
+    if (message?.role === 'user' && !message.agenticInternal && !message.agentic_internal) {
+      return String(message.content || '');
+    }
+  }
+  return '';
+}
+
+function isBroadAnalysisTask(text) {
+  const value = String(text || '').toLowerCase();
+  if (!value.trim()) return false;
+  return /(report|analysis|analy[sz]e|compare|comparison|document|long|detailed|comprehensive|전체|긴|장문|상세|자세|분석|비교|보고서|리포트|문서|정리|요약|검토)/i.test(value);
+}
+
+function requiresLongCoverage(text) {
+  const value = String(text || '').toLowerCase();
+  return /(report|document|long|detailed|comprehensive|compare|comparison|전체|긴|장문|상세|자세|보고서|리포트|문서|비교)/i.test(value);
+}
+
+function isSuspiciouslyShortFinal(text, taskText) {
+  const finalText = String(text || '').trim();
+  if (!requiresLongCoverage(taskText)) return false;
+  const lineCount = finalText.split(/\r?\n/).filter((line) => line.trim()).length;
+  const wordishCount = (finalText.match(/[A-Za-z0-9가-힣_./:-]+/g) || []).length;
+  return finalText.length < 600 || lineCount <= 4 || wordishCount < 90;
+}
+
+function compactLedgerText(value, maxChars = 900) {
+  return compactText(String(value || '').replace(/\s+/g, ' ').trim(), maxChars);
+}
+
+function sourceKeyForToolOutput(toolName, output: any = {}) {
+  if (toolName === 'read_file') return String(output.path || '').trim();
+  if (toolName === 'docs_read') return String(output.doc?.path || output.path || output.docId || output.doc_id || '').trim();
+  if (toolName === 'search_files') return String(output.query || '').trim();
+  return '';
+}
+
+function unwrapToolResult(output) {
+  if (output && typeof output === 'object' && Object.prototype.hasOwnProperty.call(output, 'result')) {
+    return output.result;
+  }
+  return output;
+}
+
 class PrivateAgentRuntime {
   static runtimeName = 'AIAgent';
   options: any;
@@ -386,6 +438,8 @@ class PrivateAgentRuntime {
   fileMutationState: Map<string, any>;
   recoveryReasonCounts: Map<string, number>;
   currentTurnSnapshot: any;
+  todoStore: any;
+  workLedger: any;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -404,6 +458,159 @@ class PrivateAgentRuntime {
     this.fileMutationState = new Map();
     this.recoveryReasonCounts = new Map();
     this.currentTurnSnapshot = null;
+    this.todoStore = createTodoStore();
+    this.workLedger = this.createEmptyWorkLedger();
+  }
+
+  createEmptyWorkLedger() {
+    return {
+      task: '',
+      toolCalls: {},
+      reads: [],
+      evidence: [],
+      storedResults: [],
+      notes: []
+    };
+  }
+
+  ensureWorkLedgerTask() {
+    if (!this.workLedger) this.workLedger = this.createEmptyWorkLedger();
+    if (!String(this.workLedger.task || '').trim()) {
+      this.workLedger.task = latestUserTaskText(this.messages);
+    }
+    return this.workLedger.task;
+  }
+
+  recordToolResultForLedger(call: any = {}, rawOutput: any = {}) {
+    if (!this.workLedger) this.workLedger = this.createEmptyWorkLedger();
+    this.ensureWorkLedgerTask();
+    const name = String(call?.name || '').trim();
+    if (!name) return;
+    this.workLedger.toolCalls[name] = Number(this.workLedger.toolCalls[name] || 0) + 1;
+    const output = unwrapToolResult(rawOutput);
+    if (name === 'todo' && output && typeof output === 'object') {
+      const todos = Array.isArray(output.todos) ? output.todos : Array.isArray(output.result?.todos) ? output.result.todos : [];
+      if (todos.length && typeof this.todoStore?.set === 'function') this.todoStore.set(todos);
+    }
+    if (output && typeof output === 'object' && output.storedToolResult === true) {
+      this.workLedger.storedResults.push({
+        tool: String(output.tool || name),
+        resultId: String(output.resultId || ''),
+        bytes: Number(output.bytes || 0)
+      });
+      this.workLedger.storedResults = this.workLedger.storedResults.slice(-12);
+      return;
+    }
+    if (name === 'read_file' && output && typeof output === 'object') {
+      const key = sourceKeyForToolOutput(name, output);
+      if (key) {
+        this.workLedger.reads.push({
+          tool: name,
+          source: key,
+          offset: Number(output.offset || 0),
+          limit: Number(output.limit || 0),
+          nextOffset: output.nextOffset == null ? null : Number(output.nextOffset || 0),
+          totalLines: Number(output.totalLines || 0),
+          extracted: Boolean(output.extracted)
+        });
+        this.workLedger.evidence.push({
+          source: key,
+          summary: compactLedgerText(output.content || output.preview || '', 900)
+        });
+      }
+    } else if (name === 'docs_read' && output && typeof output === 'object') {
+      const key = sourceKeyForToolOutput(name, output);
+      if (key) {
+        this.workLedger.reads.push({
+          tool: name,
+          source: key,
+          offset: Number(output.offset || 0),
+          limit: Number(output.limit || 0),
+          nextOffset: output.nextOffset == null ? null : Number(output.nextOffset || 0),
+          totalChars: Number(output.totalChars || 0)
+        });
+        this.workLedger.evidence.push({
+          source: key,
+          summary: compactLedgerText(output.doc?.content || output.content || '', 900)
+        });
+      }
+    } else if (name === 'search_files' && output && typeof output === 'object') {
+      this.workLedger.notes.push(`search_files "${String(output.query || call.arguments?.query || '').slice(0, 120)}" returned ${Array.isArray(output.results) ? output.results.length : 0} result(s)`);
+    }
+    this.workLedger.reads = this.workLedger.reads.slice(-24);
+    this.workLedger.evidence = this.workLedger.evidence.slice(-16);
+    this.workLedger.notes = this.workLedger.notes.slice(-12);
+  }
+
+  rebuildWorkStateFromMessages() {
+    this.workLedger = this.createEmptyWorkLedger();
+    this.workLedger.task = latestUserTaskText(this.messages);
+    this.todoStore = createTodoStore();
+    for (const message of this.messages) {
+      if (message?.role !== 'tool') continue;
+      const parsed = parseJsonSafe(message.content, null);
+      const output = unwrapToolResult(parsed);
+      this.recordToolResultForLedger({ name: message.name || '', id: message.tool_call_id || '' }, output);
+    }
+  }
+
+  formatWorkStateForInjection() {
+    const task = this.ensureWorkLedgerTask();
+    const activeTodos = typeof this.todoStore?.active === 'function' ? this.todoStore.active() : [];
+    const reads = Array.isArray(this.workLedger?.reads) ? this.workLedger.reads.slice(-12) : [];
+    const evidence = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.slice(-8) : [];
+    const stored = Array.isArray(this.workLedger?.storedResults) ? this.workLedger.storedResults.slice(-8) : [];
+    const notes = Array.isArray(this.workLedger?.notes) ? this.workLedger.notes.slice(-6) : [];
+    if (!isBroadAnalysisTask(task) && !activeTodos.length && !reads.length && !evidence.length && !stored.length && !notes.length) return '';
+    return [
+      '[Agentic working state - runtime maintained]',
+      task ? `task: ${compactLedgerText(task, 800)}` : '',
+      activeTodos.length ? 'active_todos:' : '',
+      ...activeTodos.map((item) => `- ${item.id}: ${item.content} (${item.status})`),
+      reads.length ? 'read_coverage:' : '',
+      ...reads.map((row) => {
+        const next = row.nextOffset == null ? 'complete' : `next=${row.nextOffset}`;
+        const total = row.totalLines ? `totalLines=${row.totalLines}` : row.totalChars ? `totalChars=${row.totalChars}` : '';
+        return `- ${row.tool}:${row.source} offset=${row.offset} limit=${row.limit} ${next} ${total}`.trim();
+      }),
+      evidence.length ? 'evidence_notes:' : '',
+      ...evidence.map((row) => `- ${row.source}: ${compactLedgerText(row.summary, 500)}`),
+      stored.length ? 'stored_tool_results:' : '',
+      ...stored.map((row) => `- ${row.tool}:${row.resultId} bytes=${row.bytes}`),
+      notes.length ? 'runtime_notes:' : '',
+      ...notes.map((note) => `- ${compactLedgerText(note, 300)}`),
+      'Use this as a compact checklist only. The latest real user request and fresh tool results win; re-read exact source sections before making precise claims.'
+    ].filter(Boolean).join('\n');
+  }
+
+  finalizationRecoveryInstruction(step, finalText, usedToolCount) {
+    const taskText = this.ensureWorkLedgerTask();
+    if (!isBroadAnalysisTask(taskText)) return '';
+    const activeTodos = typeof this.todoStore?.active === 'function' ? this.todoStore.active() : [];
+    const hasTodos = typeof this.todoStore?.hasItems === 'function' ? this.todoStore.hasItems() : false;
+    const evidenceCount = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.length : 0;
+    const readCount = Array.isArray(this.workLedger?.reads) ? this.workLedger.reads.length : 0;
+    const reasons = [];
+    if (!hasTodos && step <= 2) reasons.push('no todo/job plan has been created for this broad task');
+    if (activeTodos.length) reasons.push(`active todo items remain: ${activeTodos.map((item) => item.id).slice(0, 6).join(', ')}`);
+    if (usedToolCount === 0) reasons.push('no grounding tools have been used');
+    if (usedToolCount > 0 && readCount === 0 && evidenceCount === 0) reasons.push('no source/document evidence has been recorded');
+    if (isSuspiciouslyShortFinal(finalText, taskText) && (evidenceCount < 2 || activeTodos.length || !hasTodos)) {
+      reasons.push('the proposed final answer is too short for the requested long analysis/report');
+    }
+    if (!reasons.length) return '';
+    return [
+      'Do not finalize yet. The current task is broad enough to require an explicit todo/job plan, grounded source coverage, and a complete deliverable.',
+      '',
+      'Recovery requirements:',
+      ...reasons.map((reason) => `- ${reason}`),
+      '',
+      'Next actions:',
+      '- Call todo with action="set" or action="update" so the remaining work is explicit.',
+      '- Read targeted source/document chunks with offset/limit or read_tool_result if a prior result was persisted.',
+      '- Update the todo list after each meaningful result.',
+      '- Only final-answer after the active todos are completed and the report/analysis reflects the collected evidence.'
+    ].join('\n');
   }
 
   emit(event) {
@@ -580,6 +787,7 @@ class PrivateAgentRuntime {
     this.persistedIncrementally = state.persistedIncrementally !== false;
     this.activeReplayMode = String(state.activeReplayMode || state.active_replay_mode || this.activeReplayMode || '');
     this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+    this.rebuildWorkStateFromMessages();
     return this;
   }
 
@@ -710,8 +918,12 @@ class PrivateAgentRuntime {
     const history = sanitizeHistoryMessages(this.messages);
     this.messages = history;
     const system = sanitizeMessage(this.systemMessage || null);
-    if (!system || !String(system.content || '').trim()) return history;
-    return [system, ...history];
+    const workState = this.formatWorkStateForInjection();
+    const continuation = workState
+      ? [...history, { role: 'user', content: workState, agenticInternal: 'work_state' }]
+      : history;
+    if (!system || !String(system.content || '').trim()) return continuation;
+    return [system, ...continuation];
   }
 
   beginTurn(input: any = {}) {
@@ -723,6 +935,8 @@ class PrivateAgentRuntime {
       this.fileMutationState = new Map();
       this.messages = [];
       this.systemMessage = null;
+      this.todoStore = createTodoStore();
+      this.workLedger = this.createEmptyWorkLedger();
     }
     this.events = [];
     this.compressedOnce = false;
@@ -812,6 +1026,7 @@ class PrivateAgentRuntime {
       agenticConfig: input.agenticConfig || this.options.agenticConfig,
       ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
       toolsets: input.toolsets || input.toolset || 'private_agent',
+      todoStore: this.todoStore,
       onEvent: input.onEvent
     });
     this.toolSpecs = this.registry.toolSpecs({ toolsets: input.toolsets || input.toolset || 'private_agent' });
@@ -931,6 +1146,7 @@ class PrivateAgentRuntime {
     for (const result of batch.results) {
       const call = toolCalls.find((row) => row.id === result.callId) || { id: result.callId, name: result.name };
       const toolOutput = result.ok ? result.output : { ok: false, error: result.error };
+      this.recordToolResultForLedger(call, toolOutput);
       this.recordFileMutationResult(call, toolOutput);
       this.emit({
         type: 'tool_result',
@@ -1007,9 +1223,18 @@ class PrivateAgentRuntime {
     const compacted = compactMessagesForContinuation(this.messages, {
       maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75))),
       parentSessionId: this.sessionId || '',
+      workState: this.formatWorkStateForInjection(),
       workspaceRoot: options.workspaceContext?.workspaceRoot || options.workspaceContext?.root || '',
       policySummary: options.workspaceContext?.policy || null
     });
+    const todoSnapshot = typeof this.todoStore?.formatForInjection === 'function' ? this.todoStore.formatForInjection() : '';
+    if (todoSnapshot) {
+      compacted.messages = [
+        ...(Array.isArray(compacted.messages) ? compacted.messages : []),
+        { role: 'user', content: todoSnapshot, agenticInternal: 'todo_state' }
+      ];
+      compacted.retainedTailCount = Number(compacted.retainedTailCount || 0) + 1;
+    }
     const canPersist = Boolean(this.sessionId && options.dataRoot && options.workspaceContext?.workspaceId);
     const parentSessionId = this.sessionId || '';
     const childSessionId = parentSessionId ? `${parentSessionId}-continuation-${Date.now()}` : '';
@@ -1081,7 +1306,7 @@ class PrivateAgentRuntime {
         maxCompressions: MAX_PREFLIGHT_CONTEXT_COMPRESSIONS,
         maxChars,
         reason: hardCap ? 'byte_hard_cap_preflight' : 'byte_budget_preflight',
-        compactSystem: hardCap,
+        compactSystem: true,
         systemMaxChars: Math.max(5000, Math.min(14000, Math.floor(budget.targetBytes * 0.14))),
         contextCapacity: {
           estimatedBytes,
@@ -1324,9 +1549,34 @@ class PrivateAgentRuntime {
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
+        const workRecovery = this.finalizationRecoveryInstruction(step, finalText, usedToolCount);
+        if (workRecovery && step < maxSteps) {
+          const repeat = recordRepeatedRecovery(
+            this.recoveryReasonCounts,
+            'insufficient_work_coverage',
+            options.recoveryRepeatLimit || options.maxRepeatedRecoveryReason || options.agenticConfig?.runtime?.maxRepeatedRecoveryReason
+          );
+          this.emit({
+            type: 'recovery',
+            step,
+            output: {
+              reason: repeat.reason,
+              instruction: workRecovery,
+              count: repeat.count,
+              max: repeat.max
+            }
+          });
+          if (repeat.limited) throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
+          this.pushMessage({ role: 'user', content: workRecovery, agenticInternal: 'recovery' });
+          this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
+          continue;
+        }
         if (artifactRecovery) {
           finalText = 'Requested file artifact creation could not be verified before the step limit.';
           finishReason = 'artifact_incomplete';
+        } else if (workRecovery) {
+          finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
+          finishReason = 'insufficient_work_coverage';
         }
         this.pushMessage({ role: 'assistant', content: finalText });
         emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, streamed.text);
@@ -1392,9 +1642,13 @@ class PrivateAgentRuntime {
     finalText = String(out.content || '').trim();
     finishReason = out.finishReason || 'stop';
     const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(maxSteps + 1, finalText);
+    const workRecovery = this.finalizationRecoveryInstruction(maxSteps + 1, finalText, usedToolCount);
     if (artifactRecovery) {
       finalText = 'Requested file artifact creation could not be verified before the step limit.';
       finishReason = 'artifact_incomplete';
+    } else if (workRecovery) {
+      finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
+      finishReason = 'insufficient_work_coverage';
     }
     this.pushMessage({ role: 'assistant', content: finalText });
     emitUnstreamedTextDeltas((event) => this.emit(event), maxSteps + 1, finalText, streamed.text);
