@@ -34,6 +34,28 @@ function compactText(value, maxChars = 4000) {
   return `${text.slice(0, Math.max(1, maxChars - 3)).trimEnd()}...`;
 }
 
+function compactTextAroundQuery(value, query, maxChars = 4000) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!text || text.length <= maxChars) return text;
+  const terms = Array.from(new Set(
+    (String(query || '').toLowerCase().match(/[^\s"'`,;!?()[\]{}<>|/\\]+/g) || [])
+      .map((term) => term.replace(/^[.:-]+|[.:-]+$/g, ''))
+      .filter((term) => term.length >= 3)
+  )).sort((a: string, b: string) => b.length - a.length);
+  const lower = text.toLowerCase();
+  let matchIndex = -1;
+  for (const term of terms) {
+    matchIndex = lower.indexOf(term);
+    if (matchIndex >= 0) break;
+  }
+  if (matchIndex < 0) return compactText(text, maxChars);
+
+  const windowChars = Math.max(1, maxChars - 6);
+  const start = Math.max(0, Math.min(matchIndex - Math.floor(windowChars / 2), text.length - windowChars));
+  const end = Math.min(text.length, start + windowChars);
+  return `${start > 0 ? '...' : ''}${text.slice(start, end).trim()}${end < text.length ? '...' : ''}`;
+}
+
 function isSafeWikiPath(value) {
   const path = String(value || '').trim().replaceAll('\\', '/');
   if (!path) return false;
@@ -54,6 +76,7 @@ function isSafeRawPath(value) {
 function compactDoc(row, options: any = {}) {
   const bodyLimit = clampInt(options.bodyLimit, 1800, 200, 12000);
   const layer = String(row?.layer || '');
+  const body = row?.body_markdown || row?.bodyMarkdown || row?.body_text || '';
   return {
     path: String(row?.path || ''),
     title: String(row?.title || row?.path || ''),
@@ -64,7 +87,7 @@ function compactDoc(row, options: any = {}) {
     summary: compactText(row?.summary || '', 800),
     score: Number(row?.search_score || row?.score || 0),
     sources: Array.isArray(row?.search_sources) ? row.search_sources.slice(0, 4) : [],
-    body: compactText(row?.body_markdown || row?.bodyMarkdown || row?.body_text || '', bodyLimit)
+    body: compactTextAroundQuery(body, options.query || '', bodyLimit)
   };
 }
 
@@ -260,7 +283,7 @@ function createAgenticToolRegistry(options: any = {}) {
           query,
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
             .slice(0, limit)
-            .map((row) => compactDoc(row, { bodyLimit: Math.min(2200, maxOutputChars) }))
+            .map((row) => compactDoc(row, { bodyLimit: Math.min(2200, maxOutputChars), query }))
         };
       }
     },
@@ -289,7 +312,7 @@ function createAgenticToolRegistry(options: any = {}) {
         return {
           query,
           results: hits
-            .map((row) => compactDoc(row, { bodyLimit: Math.min(600, maxOutputChars) }))
+            .map((row) => compactDoc(row, { bodyLimit: Math.min(600, maxOutputChars), query }))
         };
       }
     },
@@ -318,7 +341,7 @@ function createAgenticToolRegistry(options: any = {}) {
           query,
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
             .slice(0, limit)
-            .map((row) => compactDoc(row, { bodyLimit: Math.min(1800, maxOutputChars) }))
+            .map((row) => compactDoc(row, { bodyLimit: Math.min(1800, maxOutputChars), query }))
         };
       }
     },
@@ -443,7 +466,7 @@ function createAgenticToolRegistry(options: any = {}) {
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
             .filter((row) => row?.layer === 'raw' && isSafeRawPath(row.path))
             .slice(0, limit)
-            .map((row) => compactDoc(row, { bodyLimit: Math.min(2200, maxOutputChars) }))
+            .map((row) => compactDoc(row, { bodyLimit: Math.min(2200, maxOutputChars), query }))
         };
       }
     },

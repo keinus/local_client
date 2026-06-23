@@ -166,6 +166,28 @@ async function main() {
   assert(compacted.messages.some((message) => message.content.includes('latest user wins detail')), 'retained tail should include latest user content');
   assert(compacted.boundaryMessage.content.includes('summary_metadata:'), 'compacted boundary should include summary metadata');
 
+  const latestUserStart = 'LATEST_USER_MARKER_START_8f5f9a13';
+  const latestUserMiddle = 'LATEST_USER_MARKER_MIDDLE_4db0b0bc';
+  const latestUserEnd = 'LATEST_USER_MARKER_END_12f2ed95';
+  const longLatestUser = [
+    latestUserStart,
+    'A'.repeat(18000),
+    latestUserMiddle,
+    'B'.repeat(18000),
+    latestUserEnd
+  ].join('\n');
+  const markerCompacted = compactMessagesForContinuation([
+    { role: 'user', content: longLatestUser }
+  ], { maxChars: 1400, parentSessionId: 'parent-session' });
+  const markerContent = markerCompacted.retainedTail.map((message) => String(message.content || '')).join('\n');
+  assert(markerCompacted.metadata.retained_tail_count === 1, 'marker compression should retain the latest user row');
+  assert(markerContent.includes(latestUserStart), 'latest user compression should preserve start marker');
+  assert(markerContent.includes(latestUserMiddle), 'latest user compression should preserve middle marker');
+  assert(markerContent.includes(latestUserEnd), 'latest user compression should preserve end marker');
+  assert(markerContent.includes('omitted before middle'), 'latest user compression should explain omitted middle gap');
+  assert(markerContent.includes('omitted before tail'), 'latest user compression should explain omitted tail gap');
+  assert(markerContent.length <= 800, 'latest user compression should stay within retained tail budget');
+
   createAgenticSession(dataRoot, {
     id: 'todo-parent-session',
     workspaceId: workspace.id,

@@ -1,6 +1,6 @@
 {
   "name": "local-rag-electron",
-  "version": "0.5.42",
+  "version": "0.5.43",
   "private": true,
   "description": "Electron MVP for local RAG provider gateway",
   "main": "build/main.js",
@@ -69,6 +69,7 @@
     "smoke:agentic-delegation": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-delegation.js",
     "smoke:agentic-workspace-ui": "npm run build && node build/scripts/smoke-agentic-workspace-ui.js",
     "smoke:agentic-rendering": "npm run build && node build/scripts/smoke-agentic-rendering.js",
+    "smoke:conversation-find": "npm run build && node build/scripts/smoke-conversation-find.js",
     "smoke:agentic-korean-output": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-korean-output.js",
     "smoke:agentic-recovery-repeat": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-recovery-repeat.js",
     "smoke:agentic-docs": "npm run build && node build/scripts/smoke-agentic-docs.js",
@@ -78,6 +79,7 @@
     "smoke:agentic-work-ledger": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-work-ledger.js",
     "smoke:agentic-loop": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-loop.js",
     "smoke:agentic-rag": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-rag.js",
+    "smoke:agentic-100k-summary": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-100k-summary.js",
     "smoke:rag-llm-qa": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-llm-qa.js",
     "smoke:rag-chat-40-docs": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-chat-40-docs.js",
     "smoke:rag-upstream-error-fallback": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-rag-upstream-error-fallback.js",

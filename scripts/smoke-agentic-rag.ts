@@ -8,6 +8,7 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -154,6 +155,20 @@ async function main() {
     bodyMarkdown: '# Deep Evidence Target\n\nDeep Evidence Body for agentic RAG smoke tests.',
     tags: ['agentic', 'rag']
   });
+  const longTailMarker = 'LONG_TAIL_RAG_MARKER_6b4d9f1c';
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/long-tail-rag-snippet.md',
+    title: 'Long Tail Rag Snippet',
+    summary: 'Generic long document summary without the tail marker.',
+    bodyMarkdown: [
+      '# Long Tail Rag Snippet',
+      'front matter '.repeat(1400),
+      longTailMarker
+    ].join('\n'),
+    tags: ['agentic', 'rag']
+  });
 
   const upstream = await startAgenticRagUpstream();
   const { provider, providerKey } = startProvider({ upstream, dataRoot });
@@ -187,6 +202,13 @@ async function main() {
     assert(runs[0].events.some((event) => event.tool === 'rag_retrieve'), 'stored trace missing rag_retrieve');
     assert(runs[0].events.some((event) => event.tool === 'wiki_get_doc'), 'stored trace missing wiki_get_doc');
     assert(runs[0].messages.some((message) => message.role === 'tool'), 'stored messages missing tool replay part');
+
+    const registry = createAgenticToolRegistry({ dataRoot, maxOutputChars: 100000, toolsets: 'rag' });
+    const tailRag = await registry.execute('rag_retrieve', { query: longTailMarker, topK: 5 });
+    const tailBody = String(tailRag.results?.[0]?.body || '');
+    assert(tailRag.results?.[0]?.path === 'wiki/concepts/long-tail-rag-snippet.md', 'rag_retrieve should find long tail Wiki doc');
+    assert(tailBody.includes(longTailMarker), 'rag_retrieve should return query-centered snippet for long Wiki docs');
+    assert(tailBody.length <= 2200, 'rag_retrieve query-centered snippet should stay compact');
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, stored_events: runs[0].events.length }));
   } finally {

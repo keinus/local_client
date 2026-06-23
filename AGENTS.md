@@ -6,6 +6,13 @@
 ## 빌드, 테스트, 개발 명령
 의존성 설치와 네이티브 모듈 재빌드는 `npm install`을 사용합니다. 로컬 실행은 `npm run start`이며, 이 과정에서 TypeScript와 렌더러 번들이 먼저 갱신됩니다. 마크다운 뷰어 TSX를 바꿨다면 `npm run build:chat-viewer`를 실행합니다. 패키징은 `npm run dist:win`, `npm run dist:win:portable`, `npm run dist:win:zip`, `npm run dist:linux`를 사용합니다. 전체 검증은 `npm run smoke:all`, 개별 검증은 `npm run smoke:config`, `npm run smoke:electron-security`, `npm run smoke:openwebui:e2e`처럼 목적별 스크립트를 선택합니다.
 
+## 릴리즈 단축 요청
+사용자가 `버전업`이라고 말하면 제안만 하지 말고 즉시 end-to-end 배포 작업으로 처리합니다. 기본 흐름은 `git status --short --branch`로 범위를 확인한 뒤 `npm.cmd version patch --no-git-tag-version`로 패치 버전을 올리고, 변경 사항을 커밋/푸시/머지한 다음 `npm.cmd run dist:win:zip`로 Windows zip을 빌드합니다. 이어서 `node build/scripts/electron-builder-with-native-restore.js --win --dir`로 `dist/win-unpacked/resources/app.asar`를 갱신하고, `app.asar` 하나만 들어 있는 `LocalRag-<version>-app.asar.zip`을 만듭니다. GitHub Release의 태그는 `v<package.json version>`을 사용하고, `dist/LocalRag-<version>-win.zip`과 `LocalRag-<version>-app.asar.zip`을 release asset에 올린 뒤 asset 목록과 `origin/main` 동기화를 확인합니다.
+
+사용자가 `릴리즈`라고 말하면 버전은 올리지 않고 즉시 현재 버전 기준 배포 작업으로 처리합니다. 기본 흐름은 변경 사항을 커밋/푸시/머지하고 `node build/scripts/electron-builder-with-native-restore.js --win --dir`로 빌드한 뒤, `dist/win-unpacked/resources/app.asar`만 단일 파일 zip으로 압축해서 현재 `v<package.json version>` GitHub Release asset에 추가합니다. 이 경우 full Windows zip은 만들거나 업로드하지 않습니다.
+
+두 단축 요청 모두 repo가 이미 `main`에서 `origin/main`을 추적 중이면 사용자가 말한 "머지"는 별도 PR 없이 mainline commit/push/tag/release 흐름으로 해석합니다. 다른 브랜치에 있으면 필요한 경우 `main`으로 병합한 뒤 진행합니다. 작업 트리가 섞여 있고 사용자가 전체 변경을 포함하겠다고 명시하지 않은 경우에는 사용자 변경을 보호하기 위해 커밋 전에 포함 범위만 짧게 확인합니다. 사용자가 `버전업 전체` 또는 `릴리즈 전체`처럼 전체 포함을 명시하면 `git add -A`로 현재 작업 트리 전체를 의도적으로 포함합니다.
+
 ## 코드 스타일 및 네이밍 규칙
 기존 TypeScript 스타일을 따릅니다. CommonJS 모듈, 2칸 들여쓰기, 세미콜론, 작은따옴표를 유지하세요. 함수와 변수는 `camelCase`, React 컴포넌트는 `PascalCase`, 스크립트 파일명은 `scripts/smoke-doc-hybrid.ts`처럼 kebab-case를 사용합니다. `main.ts`에 설정된 Electron 보안 기본값인 `contextIsolation`, `sandbox`, `nodeIntegration: false`, `webSecurity`는 약화하지 않는 것이 원칙입니다.
 

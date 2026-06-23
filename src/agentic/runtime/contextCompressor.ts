@@ -97,6 +97,48 @@ function compactText(value, maxChars) {
   return `${text.slice(0, Math.max(0, limit - 80)).trimEnd()}\n[compressed: ${text.length - limit} chars omitted]`;
 }
 
+function compactTextBalanced(value, maxChars) {
+  const text = String(value || '').trim();
+  const limit = Math.max(200, Math.floor(Number(maxChars) || 200));
+  if (text.length <= limit) return text;
+  if (limit < 520) return compactText(text, limit);
+
+  const render = (headChars, middleChars, tailChars) => {
+    const headEnd = Math.min(headChars, text.length);
+    const middleStart = Math.max(headEnd, Math.floor((text.length - middleChars) / 2));
+    const middleEnd = Math.min(text.length, middleStart + middleChars);
+    const tailStart = Math.max(middleEnd, text.length - tailChars);
+    const omittedBeforeMiddle = Math.max(0, middleStart - headEnd);
+    const omittedBeforeTail = Math.max(0, tailStart - middleEnd);
+
+    return [
+      text.slice(0, headEnd).trimEnd(),
+      `[compressed: ${omittedBeforeMiddle} chars omitted before middle]`,
+      text.slice(middleStart, middleEnd).trim(),
+      `[compressed: ${omittedBeforeTail} chars omitted before tail]`,
+      text.slice(tailStart).trimStart()
+    ].join('\n');
+  };
+
+  let contentBudget = Math.max(300, limit - 180);
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const headChars = Math.max(80, Math.floor(contentBudget * 0.36));
+    const middleChars = Math.max(80, Math.floor(contentBudget * 0.32));
+    const tailChars = Math.max(80, contentBudget - headChars - middleChars);
+    const output = render(headChars, middleChars, tailChars);
+    if (output.length <= limit) return output;
+    contentBudget = Math.max(240, contentBudget - (output.length - limit) - 20);
+  }
+
+  const fallbackBudget = Math.max(180, limit - 180);
+  const fallbackSegment = Math.max(50, Math.floor(fallbackBudget / 3));
+  return render(
+    fallbackSegment,
+    fallbackSegment,
+    Math.max(50, fallbackBudget - (fallbackSegment * 2))
+  );
+}
+
 function compactMessageForSummary(message, maxChars = 2400) {
   const role = String(message?.role || '').trim() || 'message';
   if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
@@ -121,9 +163,12 @@ function compactTailMessages(messages, maxChars) {
   return rows.map((message) => {
     if (!message || typeof message !== 'object') return message;
     if (String(message.role || '') === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) return message;
+    const role = String(message.role || '');
     return {
       ...message,
-      content: compactText(message.content || '', perMessage)
+      content: role === 'user'
+        ? compactTextBalanced(message.content || '', perMessage)
+        : compactText(message.content || '', perMessage)
     };
   });
 }
