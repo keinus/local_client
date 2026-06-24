@@ -275,6 +275,25 @@ function recoveryInstructionWithDetails(instruction, details) {
   ].join('\n');
 }
 
+function todoSnapshotFromToolOutput(output: any = {}) {
+  if (!output || typeof output !== 'object') return null;
+  const todos = Array.isArray(output.todos) ? output.todos : output.todo ? [output.todo] : [];
+  const filtered = todos.filter((todo) => todo && typeof todo === 'object');
+  if (!filtered.length) return null;
+  const summary = output.summary && typeof output.summary === 'object'
+    ? output.summary
+    : {
+        total: filtered.length,
+        pending: filtered.filter((todo) => String(todo.status || 'pending') === 'pending').length,
+        in_progress: filtered.filter((todo) => String(todo.status || '') === 'in_progress').length,
+        completed: filtered.filter((todo) => String(todo.status || '') === 'completed').length,
+        completed_with_evidence: filtered.filter((todo) => String(todo.status || '') === 'completed' && todo.evidence).length,
+        completed_without_evidence: filtered.filter((todo) => String(todo.status || '') === 'completed' && !todo.evidence).length,
+        cancelled: filtered.filter((todo) => String(todo.status || '') === 'cancelled').length
+      };
+  return { todos: filtered, summary };
+}
+
 function recoverAgenticResponse(messages, emit, reason, step, recoveryReasonCounts, options: any = {}, details = []) {
   const repeat = recordRepeatedRecovery(
     recoveryReasonCounts,
@@ -581,6 +600,12 @@ async function runAgenticLoop(options: any = {}) {
           })
         });
         emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: result });
+        if (call.name === 'todo') {
+          const todoSnapshot = todoSnapshotFromToolOutput(result);
+          if (todoSnapshot) {
+            emit({ type: 'todo_snapshot', step, tool: call.name, callId: call.id, output: todoSnapshot });
+          }
+        }
         messages.push(out.replayMode === 'json_fallback'
           ? normalizeFallbackToolMessages(call, { ok: true, result })
           : normalizeToolMessages(call, { ok: true, result }));

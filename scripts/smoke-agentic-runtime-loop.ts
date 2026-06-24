@@ -59,6 +59,47 @@ async function startUpstream() {
     calls.push(body);
     const messages = Array.isArray(body.messages) ? body.messages : [];
     const messageText = messages.map((message) => String(message?.content || '')).join('\n');
+    const todoEvidenceSnapshot = messageText.includes('todo evidence snapshot');
+    if (todoEvidenceSnapshot && !messages.some((message) => message?.role === 'tool')) {
+      assert(Array.isArray(body.tools), 'todo evidence snapshot should send native tools');
+      assert(body.tools.some((tool) => tool?.function?.name === 'todo'), 'todo evidence snapshot should expose todo tool');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        id: `chatcmpl-agentic-runtime-${Date.now()}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: 'smoke-model',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: 'I will update the visible todo list.',
+              tool_calls: [{
+                id: 'call_todo_evidence',
+                type: 'function',
+                function: {
+                  name: 'todo',
+                  arguments: JSON.stringify({
+                    action: 'set',
+                    items: [
+                      { id: 'todo_1', content: 'Record completed todo evidence', status: 'completed', evidence: 'runtime smoke evidence passed' },
+                      { id: 'todo_2', content: 'Keep pending todo visible', status: 'pending' }
+                    ]
+                  })
+                }
+              }]
+            },
+            finish_reason: 'tool_calls'
+          }
+        ]
+      }));
+      return;
+    }
+    if (todoEvidenceSnapshot) {
+      writeStreamTextCompletion(res, body.model || 'smoke-model', 'todo evidence snapshot final');
+      return;
+    }
     const streamNativeToolDuplicate = messageText.includes('stream native tool duplicate');
     if (streamNativeToolDuplicate && !messages.some((message) => message?.role === 'tool')) {
       assert(body.stream === true, 'stream native tool duplicate should request stream=true');
@@ -409,6 +450,42 @@ async function main() {
     assert(nativeStreamOut.finalText === 'private streamed native final', 'native streamed tool final mismatch');
     assert(nativeLiveStepText === 'I will inspect AGENTS.md.', `native streamed step text missing: ${JSON.stringify(nativeLiveStepText)}`);
     assert(nativeReplayedStepText === '', `private runtime should not replay streamed step text: ${JSON.stringify(nativeReplayedStepText)}`);
+
+    const todoEvents = [];
+    const todoRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'todo-evidence-snapshot-session',
+      threadId: 'todo-evidence-snapshot-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'todo evidence snapshot' }],
+      maxSteps: 3,
+      toolsets: ['todo'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => todoEvents.push(event)
+    });
+    const todoOut = await todoRuntime.runConversation();
+    assert(todoOut.finalText === 'todo evidence snapshot final', 'todo evidence final mismatch');
+    const todoSnapshot = todoEvents.find((event) => event.type === 'todo_snapshot');
+    assert(todoSnapshot, 'todo_snapshot event missing after todo tool result');
+    assert(todoSnapshot.output?.todos?.length === 2, `todo_snapshot should include 2 todos, got ${todoSnapshot.output?.todos?.length}`);
+    const completedTodo = todoSnapshot.output.todos.find((todo) => todo.id === 'todo_1');
+    assert(completedTodo?.status === 'completed', 'completed todo status missing from snapshot');
+    assert(completedTodo?.evidence === 'runtime smoke evidence passed', 'completed todo evidence missing from snapshot');
+    assert(Boolean(completedTodo?.completedAt), 'completed todo timestamp missing from snapshot');
+    assert(todoSnapshot.output?.summary?.completed_with_evidence === 1, 'todo snapshot summary should count completed evidence');
 
     const abortController = new AbortController();
     const abortRuntime = new PrivateAgentRuntime({

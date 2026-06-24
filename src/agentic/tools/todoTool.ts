@@ -8,6 +8,7 @@ function toolSpec(name, description, parameters) {
 const VALID_STATUSES = new Set(['pending', 'in_progress', 'completed', 'cancelled']);
 const MAX_TODO_ITEMS = 256;
 const MAX_TODO_CONTENT_CHARS = 4000;
+const MAX_TODO_EVIDENCE_CHARS = 2000;
 
 function normalizeStatus(value) {
   const status = String(value || 'pending').trim().toLowerCase();
@@ -20,11 +21,33 @@ function capTodoContent(value) {
   return `${text.slice(0, MAX_TODO_CONTENT_CHARS - 16).trimEnd()}...[truncated]`;
 }
 
+function capTodoEvidence(value) {
+  const text = String(value || '').trim();
+  if (text.length <= MAX_TODO_EVIDENCE_CHARS) return text;
+  return `${text.slice(0, MAX_TODO_EVIDENCE_CHARS - 16).trimEnd()}...[truncated]`;
+}
+
+function normalizeIsoTimestamp(value, fallback = '') {
+  const text = String(value || '').trim();
+  if (!text) return fallback;
+  const time = Date.parse(text);
+  return Number.isFinite(time) ? new Date(time).toISOString() : fallback;
+}
+
 function normalizeTodoItem(item: any = {}, index = 0) {
+  const status = normalizeStatus(item.status);
+  const updatedAt = normalizeIsoTimestamp(item.updatedAt || item.updated_at, new Date().toISOString());
+  const evidence = capTodoEvidence(item.evidence || item.completionEvidence || item.completion_evidence || '');
+  const completedAt = status === 'completed'
+    ? normalizeIsoTimestamp(item.completedAt || item.completed_at, updatedAt)
+    : '';
   return {
     id: String(item.id || `todo_${index + 1}`).trim() || `todo_${index + 1}`,
     content: capTodoContent(item.content),
-    status: normalizeStatus(item.status)
+    status,
+    ...(evidence ? { evidence } : {}),
+    updatedAt,
+    ...(completedAt ? { completedAt } : {})
   };
 }
 
@@ -55,7 +78,8 @@ function createTodoStore() {
       const item = normalizeTodoItem({
         id: input.id || `todo_${todos.length + 1}`,
         content,
-        status: input.status || 'pending'
+        status: input.status || 'pending',
+        evidence: input.evidence
       }, todos.length);
       todos.push(item);
       if (todos.length > MAX_TODO_ITEMS) todos.splice(MAX_TODO_ITEMS);
@@ -72,11 +96,31 @@ function createTodoStore() {
         return api.add({
           id: id || `todo_${todos.length + 1}`,
           content,
-          status: input.status || 'pending'
+          status: input.status || 'pending',
+          evidence: input.evidence
         });
       }
+      const beforeStatus = item.status;
       if (input.content != null) item.content = capTodoContent(input.content);
+      if (input.evidence != null) {
+        const evidence = capTodoEvidence(input.evidence);
+        if (evidence) item.evidence = evidence;
+        else delete item.evidence;
+      }
       if (input.status != null) item.status = normalizeStatus(input.status);
+      if (
+        input.content != null ||
+        input.evidence != null ||
+        input.status != null
+      ) {
+        item.updatedAt = new Date().toISOString();
+      }
+      if (item.status === 'completed' && (beforeStatus !== 'completed' || !item.completedAt)) {
+        item.completedAt = item.updatedAt || new Date().toISOString();
+      }
+      if (item.status !== 'completed' && item.completedAt) {
+        delete item.completedAt;
+      }
       return item;
     },
     summary() {
@@ -86,6 +130,8 @@ function createTodoStore() {
         pending: rows.filter((item) => item.status === 'pending').length,
         in_progress: rows.filter((item) => item.status === 'in_progress').length,
         completed: rows.filter((item) => item.status === 'completed').length,
+        completed_with_evidence: rows.filter((item) => item.status === 'completed' && item.evidence).length,
+        completed_without_evidence: rows.filter((item) => item.status === 'completed' && !item.evidence).length,
         cancelled: rows.filter((item) => item.status === 'cancelled').length
       };
     },
@@ -131,6 +177,7 @@ function createTodoTools(options: any = {}) {
               properties: {
                 id: { type: 'string' },
                 content: { type: 'string' },
+                evidence: { type: 'string' },
                 status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'cancelled'] }
               },
               required: ['content'],
@@ -139,6 +186,7 @@ function createTodoTools(options: any = {}) {
           },
           id: { type: 'string' },
           content: { type: 'string' },
+          evidence: { type: 'string' },
           status: { type: 'string', enum: ['pending', 'in_progress', 'completed', 'cancelled'] }
         },
         required: ['action'],

@@ -50,7 +50,7 @@ function buildRenderExpression() {
           if (value) return value;
           await wait(stepMs);
         }
-        throw new Error('wait_timeout');
+        throw new Error('wait_timeout:' + String(predicate).replace(/\\s+/g, ' ').slice(0, 220));
       }
       await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
       window.__agenticSmokeRender.renderRun({
@@ -198,12 +198,24 @@ function buildRenderExpression() {
             type: 'tool_result',
             step: 1,
             tool: 'todo',
-            callId: 'call_todo',
+            callId: 'call_todo_old',
             output: {
               ok: true,
               todos: [
-                { id: 'todo_1', content: 'Inspect Admin relocation', status: 'completed' },
-                { id: 'todo_2', content: 'Render sidebar TODO list', status: 'in_progress' }
+                { id: 'todo_old', content: 'Fallback TODO should not win', status: 'pending' }
+              ]
+            }
+          },
+          {
+            type: 'todo_snapshot',
+            step: 1,
+            tool: 'todo',
+            callId: 'call_todo_snapshot',
+            output: {
+              todos: [
+                { id: 'todo_1', content: 'Snapshot TODO with evidence', status: 'completed', evidence: 'smoke evidence passed' },
+                { id: 'todo_2', content: 'Snapshot TODO missing evidence', status: 'completed' },
+                { id: 'todo_3', content: 'Render sidebar TODO list', status: 'in_progress' }
               ]
             }
           }
@@ -212,12 +224,14 @@ function buildRenderExpression() {
       await waitFor(() => {
         const panel = document.querySelector('#view-agentic .agentic-todo-panel');
         const text = panel?.textContent || '';
-        return text.includes('Inspect Admin relocation') && text.includes('Render sidebar TODO list');
+        return text.includes('Snapshot TODO with evidence') && text.includes('smoke evidence passed') && text.includes('완료 근거 없음');
       });
       const todoSnapshot = {
         panelPresent: Boolean(document.querySelector('#view-agentic .agentic-todo-panel')),
         docsPanelPresent: Boolean(document.querySelector('#view-agentic .agentic-docs-card')),
         todoRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-segment-todos li').length,
+        evidenceRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-evidence').length,
+        missingEvidenceRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-evidence.missing').length,
         text: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || ''
       };
       return {
@@ -300,7 +314,11 @@ async function main() {
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
       assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
       assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic sidebar should not render the offline docs panel');
-      assert(result.todoSnapshot?.todoRows === 2, `expected 2 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
+      assert(result.todoSnapshot?.todoRows === 3, `expected 3 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
+      assert(result.todoSnapshot?.evidenceRows === 2, `expected 2 evidence rows, got ${result.todoSnapshot?.evidenceRows}`);
+      assert(result.todoSnapshot?.missingEvidenceRows === 1, `expected 1 missing-evidence row, got ${result.todoSnapshot?.missingEvidenceRows}`);
+      assert(!String(result.todoSnapshot?.text || '').includes('Fallback TODO should not win'), 'sidebar todo panel should prefer todo_snapshot over fallback tool_result');
+      assert(String(result.todoSnapshot?.text || '').includes('smoke evidence passed'), 'sidebar todo panel should include completion evidence');
       assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
       console.log(JSON.stringify(result));
     } finally {

@@ -4757,6 +4757,7 @@ function agenticAlwaysRetainEvent(event) {
   const type = String(event?.type || event?.event || '').trim();
   return [
     'tool_result',
+    'todo_snapshot',
     'approval_required',
     'approval_approved',
     'approval_rejected',
@@ -5273,7 +5274,8 @@ function agenticTodoSummaryFromRows(rows) {
   const parts = [
     counts.in_progress ? `${counts.in_progress} in progress` : '',
     counts.pending ? `${counts.pending} pending` : '',
-    counts.completed ? `${counts.completed} done` : ''
+    counts.completed ? `${counts.completed} done` : '',
+    todos.some((todo) => String(todo?.status || '') === 'completed' && !agenticTodoEvidenceText(todo)) ? 'evidence missing' : ''
   ].filter(Boolean);
   const activeText = agenticInlineSummary(active?.content || '', 120);
   return `${parts.join(', ') || `${todos.length} item${todos.length === 1 ? '' : 's'}`}${activeText ? ` - ${activeText}` : ''}`;
@@ -5281,8 +5283,34 @@ function agenticTodoSummaryFromRows(rows) {
 
 function agenticTodosFromOutput(output) {
   const data = output && typeof output === 'object' ? output : {};
-  const todos = Array.isArray(data.todos) ? data.todos : data.todo ? [data.todo] : [];
+  const todos = Array.isArray(data.todos)
+    ? data.todos
+    : Array.isArray(data.result?.todos)
+      ? data.result.todos
+      : data.todo
+        ? [data.todo]
+        : [];
   return todos.filter((todo) => todo && typeof todo === 'object');
+}
+
+function agenticTodoEvidenceText(todo) {
+  return String(todo?.evidence || todo?.completionEvidence || todo?.completion_evidence || '').trim();
+}
+
+function agenticTodoStatusTone(todo) {
+  const status = String(todo?.status || 'pending').trim();
+  if (status === 'completed') return agenticTodoEvidenceText(todo) ? 'good' : 'warning';
+  if (status === 'in_progress') return 'warning';
+  if (status === 'cancelled') return 'danger';
+  return '';
+}
+
+function agenticTodoStatusLabel(todo) {
+  const status = String(todo?.status || 'pending').trim();
+  if (status === 'completed') return '완료';
+  if (status === 'in_progress') return '진행 중';
+  if (status === 'cancelled') return '취소';
+  return '대기';
 }
 
 function agenticToolInputSummary(tool, input) {
@@ -5349,12 +5377,22 @@ function renderAgenticTodoRows(output) {
   if (!todos.length) return '';
   return `
     <ul class="agentic-segment-todos">
-      ${todos.slice(0, 8).map((todo) => `
-        <li>
-          <span class="pill ${String(todo?.status || '') === 'completed' ? 'good' : String(todo?.status || '') === 'in_progress' ? 'warning' : ''}">${esc(todo?.status || 'pending')}</span>
-          <span>${esc(todo?.content || '')}</span>
-        </li>
-      `).join('')}
+      ${todos.slice(0, 8).map((todo) => {
+        const status = String(todo?.status || 'pending').trim() || 'pending';
+        const evidence = agenticTodoEvidenceText(todo);
+        const completed = status === 'completed';
+        return `
+          <li class="agentic-todo-row" data-agentic-todo-status="${escAttr(status)}" data-agentic-todo-evidence="${evidence ? 'true' : 'false'}">
+            <span class="pill ${agenticTodoStatusTone(todo)}">${esc(agenticTodoStatusLabel(todo))}</span>
+            <span class="agentic-todo-copy">
+              <span class="agentic-todo-content">${esc(todo?.content || '')}</span>
+              ${evidence
+                ? `<span class="agentic-todo-evidence">근거: ${esc(evidence)}</span>`
+                : completed ? '<span class="agentic-todo-evidence missing">완료 근거 없음</span>' : ''}
+            </span>
+          </li>
+        `;
+      }).join('')}
       ${todos.length > 8 ? `<li><span class="pill">${esc(`+${todos.length - 8}`)}</span><span>more todo items</span></li>` : ''}
     </ul>
   `;
@@ -5412,6 +5450,7 @@ function agenticEventNeedsTranscriptRender(type) {
     'tool_call_delta',
     'tool_delta',
     'tool_result',
+    'todo_snapshot',
     'tool_batch_start',
     'context_compression',
     'recovery',
@@ -5431,6 +5470,7 @@ function agenticEventLabel(event) {
     tool_batch_start: '도구 batch 실행',
     tool_call_delta: '도구 호출 준비',
     tool_delta: '도구 출력 수신',
+    todo_snapshot: 'TODO 갱신',
     model_step: 'LLM 응답 수신',
     plan_start: '계획 작성 시작',
     plan_ready: '계획 준비 완료',
@@ -5631,6 +5671,13 @@ function latestAgenticTodoOutput(run) {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
     const type = String(event.type || event.event || '').trim();
+    if (type !== 'todo_snapshot') continue;
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    if (agenticTodosFromOutput(output).length) return output;
+  }
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
+    const type = String(event.type || event.event || '').trim();
     const tool = String(event.tool || event.name || '').trim();
     if (type !== 'tool_result' || tool !== 'todo') continue;
     const output = event.output && typeof event.output === 'object' ? event.output : {};
@@ -5646,13 +5693,16 @@ function renderAgenticTodoPanel() {
   const activeCount = todos.filter((todo) => String(todo.status || '') === 'in_progress').length;
   const pendingCount = todos.filter((todo) => String(todo.status || 'pending') === 'pending').length;
   const completedCount = todos.filter((todo) => String(todo.status || '') === 'completed').length;
-  const statusTone = activeCount ? 'warning' : todos.length && completedCount === todos.length ? 'good' : 'neutral';
+  const completedWithEvidence = todos.filter((todo) => String(todo.status || '') === 'completed' && agenticTodoEvidenceText(todo)).length;
+  const completedWithoutEvidence = todos.filter((todo) => String(todo.status || '') === 'completed' && !agenticTodoEvidenceText(todo)).length;
+  const statusTone = activeCount || completedWithoutEvidence ? 'warning' : todos.length && completedCount === todos.length ? 'good' : 'neutral';
   const statusText = todos.length ? `${formatNumber(todos.length)} items` : 'idle';
   const summary = todos.length
     ? [
         activeCount ? `${formatNumber(activeCount)} active` : '',
         pendingCount ? `${formatNumber(pendingCount)} pending` : '',
-        completedCount ? `${formatNumber(completedCount)} done` : ''
+        completedWithEvidence ? `${formatNumber(completedWithEvidence)} done with evidence` : '',
+        completedWithoutEvidence ? `${formatNumber(completedWithoutEvidence)} done without evidence` : ''
       ].filter(Boolean).join(' · ')
     : 'No todo list has been emitted for this run yet.';
   return `

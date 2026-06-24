@@ -20,6 +20,7 @@ function main() {
   const css = read('renderer/styles.css');
   const agenticLoop = read('src/agentic/agenticLoop.ts');
   const privateRuntime = read('src/agentic/runtime/privateAgentRuntime.ts');
+  const todoTool = read('src/agentic/tools/todoTool.ts');
   const llmClient = read('src/llmClient.ts');
   const openAiToolClient = read('src/agentic/openAiToolClient.ts');
   const toolExecutor = read('src/agentic/runtime/toolExecutor.ts');
@@ -201,6 +202,12 @@ function main() {
   assert(/streamed_text_chars/.test(agenticLoop) && /streamed_text_chars/.test(privateRuntime), 'Agentic runtimes should report streamed text counts in model_step events');
   assert(/tool_calls/.test(agenticLoop) && /tool_calls/.test(privateRuntime), 'Agentic runtimes should report tool call counts in model_step events');
   assert(/input:\s*call\.arguments/.test(agenticLoop) && /input:\s*call\.arguments/.test(privateRuntime), 'Agentic tool_result events should retain original tool input');
+  assert(/evidence:\s*\{\s*type:\s*'string'\s*\}/.test(todoTool), 'Agentic todo tool schema should accept structured completion evidence');
+  assert(/completedAt/.test(todoTool) && /updatedAt/.test(todoTool), 'Agentic todo state should preserve timestamps for left-panel status display');
+  assert(/type:\s*'todo_snapshot'/.test(agenticLoop) && /type:\s*'todo_snapshot'/.test(privateRuntime), 'Agentic runtimes should emit todo_snapshot events after todo updates');
+  assert(/'todo_snapshot'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic renderer should remount the left TODO panel when todo_snapshot arrives');
+  assert(/function\s+latestAgenticTodoOutput/.test(app) && /type\s*!==\s*'todo_snapshot'/.test(app), 'Agentic left TODO panel should prefer todo_snapshot before legacy tool_result fallback');
+  assert(/agenticTodoEvidenceText/.test(app) && /완료 근거 없음/.test(app), 'Agentic left TODO panel should show completion evidence and missing-evidence states');
   assert(/reasoning:\s*reasoningContent/.test(openAiToolClient), 'Agentic transport responses should preserve collected reasoning text');
   assert(/onDelta:\s*\(delta\)\s*=>\s*emitStreamingModelDelta\(emit,\s*step,\s*streamed,\s*delta\)/.test(agenticLoop), 'legacy Agentic loop should wire model stream deltas into Agentic events');
   assert(/onDelta:\s*\(delta\)\s*=>\s*emitStreamingModelDelta\(\(event\)\s*=>\s*this\.emit\(event\),\s*step,\s*streamed,\s*delta\)/.test(privateRuntime), 'private Agentic runtime should wire model stream deltas into Agentic events');

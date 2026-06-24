@@ -863,6 +863,32 @@ select:focus {
   line-height: 1.35;
 }
 
+.agentic-todo-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.agentic-todo-content,
+.agentic-todo-evidence {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.agentic-todo-content {
+  color: var(--text);
+}
+
+.agentic-todo-evidence {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.agentic-todo-evidence.missing {
+  color: var(--warning);
+}
+
 .agentic-live-placeholder {
   margin: 0;
 }

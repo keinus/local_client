@@ -420,6 +420,26 @@ function unwrapToolResult(output) {
   return output;
 }
 
+function todoSnapshotFromToolOutput(output: any = {}) {
+  const value = unwrapToolResult(output);
+  if (!value || typeof value !== 'object') return null;
+  const todos = Array.isArray(value.todos) ? value.todos : value.todo ? [value.todo] : [];
+  const filtered = todos.filter((todo) => todo && typeof todo === 'object');
+  if (!filtered.length) return null;
+  const summary = value.summary && typeof value.summary === 'object'
+    ? value.summary
+    : {
+        total: filtered.length,
+        pending: filtered.filter((todo) => String(todo.status || 'pending') === 'pending').length,
+        in_progress: filtered.filter((todo) => String(todo.status || '') === 'in_progress').length,
+        completed: filtered.filter((todo) => String(todo.status || '') === 'completed').length,
+        completed_with_evidence: filtered.filter((todo) => String(todo.status || '') === 'completed' && todo.evidence).length,
+        completed_without_evidence: filtered.filter((todo) => String(todo.status || '') === 'completed' && !todo.evidence).length,
+        cancelled: filtered.filter((todo) => String(todo.status || '') === 'cancelled').length
+      };
+  return { todos: filtered, summary };
+}
+
 class PrivateAgentRuntime {
   static runtimeName = 'AIAgent';
   options: any;
@@ -1156,6 +1176,18 @@ class PrivateAgentRuntime {
         input: call.arguments,
         output: toolOutput
       });
+      if (result.name === 'todo') {
+        const todoSnapshot = todoSnapshotFromToolOutput(toolOutput);
+        if (todoSnapshot) {
+          this.emit({
+            type: 'todo_snapshot',
+            step,
+            tool: result.name,
+            callId: result.callId,
+            output: todoSnapshot
+          });
+        }
+      }
       this.pushMessage(normalizeToolMessage(call, result.ok
         ? { ok: true, result: result.output }
         : { ok: false, error: result.error }, replayMode));
