@@ -8342,10 +8342,13 @@ select:focus {
 }
 
 #view-agentic .agentic-sidebar {
+  grid-template-rows: auto auto minmax(0, 1fr);
   gap: 0;
+  min-height: 0;
   padding: 10px;
   border-right: 1px solid var(--line);
   background: #ffffff;
+  overflow: hidden;
   scrollbar-width: thin;
 }
 
@@ -8376,13 +8379,23 @@ select:focus {
 }
 
 #view-agentic .agentic-section-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
+}
+
+#view-agentic .agentic-section-head > div {
+  min-width: 0;
 }
 
 #view-agentic .agentic-section-head h3 {
   font-size: 14px;
   line-height: 1.25;
+}
+
+#view-agentic .agentic-section-head .slim-btn {
+  white-space: nowrap;
 }
 
 #view-agentic .agentic-section-head .eyebrow {
@@ -8473,9 +8486,16 @@ select:focus {
 #view-agentic .agentic-run-list {
   gap: 4px;
   min-height: 0;
-  max-height: 248px;
+  max-height: none;
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+#view-agentic .agentic-run-panel {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
 }
 
 #view-agentic .agentic-run-item {
@@ -8497,6 +8517,13 @@ select:focus {
 #view-agentic .agentic-run-item-main strong {
   font-size: 12px;
   line-height: 1.3;
+}
+
+#view-agentic .agentic-run-item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
 }
 
 #view-agentic .agentic-run-item-main span,
@@ -8580,6 +8607,7 @@ select:focus {
   gap: 8px;
   height: 100%;
   min-height: 0;
+  min-width: 0;
 }
 
 #view-agentic .agentic-message-stage {
@@ -8666,6 +8694,7 @@ select:focus {
   gap: 8px;
   padding: 10px 12px;
   border-radius: 8px;
+  min-width: 0;
 }
 
 #view-agentic .agentic-composer-panel textarea {
@@ -8686,8 +8715,14 @@ select:focus {
   }
 
   #view-agentic .agentic-sidebar {
+    grid-template-rows: none;
     border-right: 0;
     border-bottom: 1px solid var(--line);
+    overflow: visible;
+  }
+
+  #view-agentic .agentic-run-list {
+    max-height: 260px;
   }
 
   #view-agentic .agentic-approval-banner {

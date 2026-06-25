@@ -247,6 +247,149 @@ function buildRenderExpression() {
         missingEvidenceRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-evidence.missing').length,
         text: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || ''
       };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-current-thread',
+        selectedRunId: '',
+        activeRunId: '',
+        running: false,
+        runs: [
+          {
+            runId: 'agentic_history_old_run',
+            threadId: 'agentic-old-thread',
+            status: 'completed',
+            prompt: 'old history prompt should stay only in sidebar',
+            finalText: 'old history answer should not render in current conversation'
+          },
+          {
+            runId: 'agentic_history_current_run',
+            threadId: 'agentic-current-thread',
+            status: 'completed',
+            prompt: 'current thread prompt should render',
+            finalText: 'current thread answer should render'
+          }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.innerText || '';
+        return text.includes('current thread answer should render') &&
+          !text.includes('old history answer should not render');
+      });
+      const historyCurrentThreadSnapshot = {
+        messageText: document.getElementById('agenticMessages')?.innerText || '',
+        runListText: document.querySelector('#view-agentic .agentic-run-list')?.textContent || ''
+      };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-new-empty-thread',
+        selectedRunId: '',
+        activeRunId: '',
+        running: false,
+        runs: [
+          {
+            runId: 'agentic_history_old_run',
+            threadId: 'agentic-old-thread',
+            status: 'completed',
+            prompt: 'old history prompt should stay only in sidebar',
+            finalText: 'old history answer should not render in empty new chat'
+          },
+          {
+            runId: 'agentic_history_current_run',
+            threadId: 'agentic-current-thread',
+            status: 'completed',
+            prompt: 'current thread prompt should stay out of empty new chat',
+            finalText: 'current thread answer should stay out of empty new chat'
+          }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const listText = document.querySelector('#view-agentic .agentic-run-list')?.textContent || '';
+        return text.includes('workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.') &&
+          listText.includes('old history prompt should stay only in sidebar') &&
+          listText.includes('current thread prompt should stay out of empty new chat') &&
+          !text.includes('old history answer should not render in empty new chat') &&
+          !text.includes('current thread answer should stay out of empty new chat');
+      });
+      const historyNewChatSnapshot = {
+        messageText: document.getElementById('agenticMessages')?.innerText || '',
+        runListText: document.querySelector('#view-agentic .agentic-run-list')?.textContent || ''
+      };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-new-empty-thread',
+        selectedRunId: 'agentic_history_old_run',
+        activeRunId: '',
+        running: false,
+        runs: [
+          {
+            runId: 'agentic_history_old_run',
+            threadId: 'agentic-old-thread',
+            status: 'completed',
+            prompt: 'selected old history prompt should render',
+            finalText: 'selected old history answer should render'
+          },
+          {
+            runId: 'agentic_history_current_run',
+            threadId: 'agentic-current-thread',
+            status: 'completed',
+            prompt: 'unselected current prompt should stay hidden',
+            finalText: 'unselected current answer should stay hidden'
+          }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.innerText || '';
+        return text.includes('selected old history answer should render') &&
+          !text.includes('unselected current answer should stay hidden');
+      });
+      const historySelectedSnapshot = {
+        messageText: document.getElementById('agenticMessages')?.innerText || '',
+        activeItems: document.querySelectorAll('#view-agentic .agentic-run-item.active').length
+      };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-cancel-thread',
+        selectedRunId: 'agentic_cancel_run',
+        activeRunId: 'agentic_cancel_run',
+        running: true,
+        runs: [
+          {
+            runId: 'agentic_cancel_run',
+            threadId: 'agentic-cancel-thread',
+            status: 'running',
+            prompt: 'cancel preservation prompt',
+            liveOutput: 'partial answer before cancel',
+            liveThinking: 'partial thinking before cancel',
+            agenticEvents: [
+              { type: 'step_start', step: 1, message: 'cancel step started' },
+              { type: 'text_delta', step: 1, text: 'partial answer before cancel' }
+            ]
+          }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.innerText || '';
+        return text.includes('partial answer before cancel');
+      });
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-cancel-thread',
+        selectedRunId: 'agentic_cancel_run',
+        activeRunId: '',
+        running: false,
+        runs: [
+          {
+            runId: 'agentic_cancel_run',
+            threadId: 'agentic-cancel-thread',
+            status: 'cancelled',
+            prompt: 'cancel preservation prompt',
+            error: 'client_disconnected'
+          }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.innerText || '';
+        return text.includes('partial answer before cancel') && text.includes('client_disconnected');
+      });
+      const cancelPreservationSnapshot = {
+        messageText: document.getElementById('agenticMessages')?.innerText || ''
+      };
       return {
         ok: true,
         beforeAppend,
@@ -254,7 +397,11 @@ function buildRenderExpression() {
         debugParitySnapshot,
         completedSnapshot,
         failedSnapshot,
-        todoSnapshot
+        todoSnapshot,
+        historyCurrentThreadSnapshot,
+        historyNewChatSnapshot,
+        historySelectedSnapshot,
+        cancelPreservationSnapshot
       };
     })();
   `;
@@ -341,6 +488,16 @@ async function main() {
       assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
       assert(String(result.todoSnapshot?.text || '').includes('5 more tasks'), 'sidebar todo panel should summarize hidden items');
       assert(!String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'sidebar todo panel should hide overflow item content');
+      assert(String(result.historyCurrentThreadSnapshot?.messageText || '').includes('current thread answer should render'), 'current Agentic thread output should render when no history run is selected');
+      assert(!String(result.historyCurrentThreadSnapshot?.messageText || '').includes('old history answer should not render'), 'global execution history must not be rendered as current conversation output');
+      assert(String(result.historyCurrentThreadSnapshot?.runListText || '').includes('old history prompt should stay only in sidebar'), 'global execution history should remain visible in the run list');
+      assert(String(result.historyNewChatSnapshot?.messageText || '').includes('workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.'), 'new Agentic conversation should show an empty output area');
+      assert(String(result.historyNewChatSnapshot?.runListText || '').includes('old history prompt should stay only in sidebar'), 'new Agentic conversation should keep prior execution history in the sidebar');
+      assert(!String(result.historyNewChatSnapshot?.messageText || '').includes('old history answer should not render in empty new chat'), 'new Agentic conversation should not render prior run output as chat content');
+      assert(String(result.historySelectedSnapshot?.messageText || '').includes('selected old history answer should render'), 'selected execution history item should render its output');
+      assert(result.historySelectedSnapshot?.activeItems === 1, `selected execution history should mark exactly one active item, got ${result.historySelectedSnapshot?.activeItems}`);
+      assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('partial answer before cancel'), 'cancelled Agentic refresh should preserve partial transcript output');
+      assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'cancelled Agentic refresh should keep the terminal disconnect reason without replacing transcript output');
       console.log(JSON.stringify(result));
     } finally {
       client.close();

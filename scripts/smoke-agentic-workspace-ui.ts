@@ -90,6 +90,26 @@ function main() {
   const startRunSource = startRunStart >= 0 && startRunEnd > startRunStart
     ? app.slice(startRunStart, startRunEnd)
     : '';
+  const cancelRunStart = app.indexOf('async function cancelAgenticRun');
+  const cancelRunEnd = app.indexOf('async function runWikiAction', cancelRunStart);
+  const cancelRunSource = cancelRunStart >= 0 && cancelRunEnd > cancelRunStart
+    ? app.slice(cancelRunStart, cancelRunEnd)
+    : '';
+  const refreshRunsStart = app.indexOf('async function refreshAgenticRuns');
+  const refreshRunsEnd = app.indexOf('function startNewAgenticConversation', refreshRunsStart);
+  const refreshRunsSource = refreshRunsStart >= 0 && refreshRunsEnd > refreshRunsStart
+    ? app.slice(refreshRunsStart, refreshRunsEnd)
+    : '';
+  const startNewConversationStart = app.indexOf('function startNewAgenticConversation');
+  const startNewConversationEnd = app.indexOf('function isChatAbortError', startNewConversationStart);
+  const startNewConversationSource = startNewConversationStart >= 0 && startNewConversationEnd > startNewConversationStart
+    ? app.slice(startNewConversationStart, startNewConversationEnd)
+    : '';
+  const conversationRunsStart = app.indexOf('function agenticConversationRuns');
+  const conversationRunsEnd = app.indexOf('function agenticRunMessages', conversationRunsStart);
+  const conversationRunsSource = conversationRunsStart >= 0 && conversationRunsEnd > conversationRunsStart
+    ? app.slice(conversationRunsStart, conversationRunsEnd)
+    : '';
   const bindEventsStart = app.indexOf('function bindEvents');
   const bindEventsEnd = app.indexOf('function boot', bindEventsStart);
   const bindEventsSource = bindEventsStart >= 0 && bindEventsEnd > bindEventsStart
@@ -97,11 +117,6 @@ function main() {
     : '';
   const answerPosition = viewSource.indexOf('${renderAgenticAnswerViewer()}');
   const composerPosition = viewSource.indexOf('agentic-composer-panel');
-  const sidebarStyleStart = css.indexOf('.agentic-sidebar {');
-  const sidebarStyleEnd = css.indexOf('}', sidebarStyleStart);
-  const sidebarStyleSource = sidebarStyleStart >= 0 && sidebarStyleEnd > sidebarStyleStart
-    ? css.slice(sidebarStyleStart, sidebarStyleEnd)
-    : '';
   const legacyToolStepStart = agenticLoop.indexOf("if (out.replayMode === 'json_fallback')");
   const legacyToolStepEnd = agenticLoop.indexOf("emit({ type: 'step_finish', step, finishReason: 'tool-calls' });", legacyToolStepStart);
   const legacyToolStepSource = legacyToolStepStart >= 0 && legacyToolStepEnd > legacyToolStepStart
@@ -157,7 +172,14 @@ function main() {
   assert(/function\s+unmountAgenticMessages/.test(app), 'agentic conversation unmount helper missing');
   assert(/function\s+agenticConversationRuns/.test(app), 'Agentic output should derive messages from the current conversation runs');
   assert(/function\s+agenticRunMessages/.test(app), 'Agentic output should map each run into conversation messages');
-  assert(/agenticConversationRuns\(\)\.flatMap\(agenticRunMessages\)/.test(app), 'Agentic output should show every run in the current conversation until New chat');
+  assert(/agenticConversationRuns\(\)\.flatMap\(agenticRunMessages\)/.test(app), 'Agentic output should derive message rows from selected/current conversation runs');
+  assert(/function\s+agenticRunThreadId/.test(app), 'Agentic run thread helper missing');
+  assert(/function\s+agenticRunMatchesCurrentThread/.test(app), 'Agentic current-thread run helper missing');
+  assert(/state\.agenticSelectedRunId/.test(conversationRunsSource) && /agenticRunThreadId\(run\)\s*===\s*currentThreadId/.test(conversationRunsSource), 'Agentic transcript should not render the global execution history as one conversation');
+  assert(/function\s+mergeAgenticRunPreservingLocal/.test(app), 'Agentic refresh should preserve renderer-local partial run transcript data');
+  assert(/mergeAgenticRunPreservingLocal\(run,\s*localRunById\.get\(agenticRunIdValue\(run\)\)\)/.test(refreshRunsSource), 'Agentic run refresh should merge stored rows with local partial transcript data');
+  assert(!/state\.agenticRuns\s*=\s*\[\]/.test(startNewConversationSource), 'New Agentic conversation must keep global execution history in the sidebar');
+  assert(/refreshAgenticRuns\(\{\s*autoSelect:\s*false\s*\}\)/.test(startNewConversationSource), 'New Agentic conversation should refresh global history without auto-selecting an old run');
   assert(/function\s+agenticEventOutputText/.test(app), 'Agentic progress events should be convertible to visible output text');
   assert(/agenticEventOutputText\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should surface user-visible progress in LLM output');
   assert(/function\s+agenticRunTranscriptSegments/.test(app), 'Agentic output should build renderer-local transcript segments from events');
@@ -290,6 +312,8 @@ function main() {
   assert(/data-agentic-run-id/.test(app), 'run history selection hook missing');
   assert(/streamRequestId:\s*state\.agenticStreamRequestId/.test(app), 'agentic start should request streaming events');
   assert(/threadId:\s*state\.agenticThreadId/.test(app), 'agentic start should use Agentic conversation thread id');
+  assert(/threadId:\s*state\.agenticThreadId/.test(startRunSource) && /thread_id:\s*state\.agenticThreadId/.test(startRunSource), 'Agentic pending/final runs should retain their conversation thread id for filtering');
+  assert(/appendAgenticRunEvent\(runId,\s*cancelEvent\)/.test(cancelRunSource) && /status:\s*'cancelled'/.test(cancelRunSource), 'Agentic cancel should mark the current run cancelled without dropping its transcript events');
   assert(!/threadId:\s*state\.threadId/.test(viewSource), 'Agentic view should not use Workspace chat thread id');
   assert(/stream:\s*true/.test(app), 'agentic start should use provider stream mode');
   assert(/state\.agenticTaskDraft\s*=\s*''/.test(startRunSource), 'Agentic start should clear the task draft after accepting a command');
@@ -337,7 +361,8 @@ function main() {
   assert(/#view-agentic \.agentic-message-stage\s*\{[\s\S]*height:\s*100%;[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic LLM output stage should not create a nested scroll surface');
   assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*min-height:\s*100%;[\s\S]*height:\s*100%;[\s\S]*max-height:\s*none;[\s\S]*overflow-y:\s*auto;[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(css), 'Agentic LLM output should use the message stack as the single full-height scroll surface');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
-  assert(/overflow:\s*auto;/.test(sidebarStyleSource), 'Agentic sidebar should scroll instead of clipping lower panels');
+  assert(/#view-agentic \.agentic-sidebar\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic sidebar should reserve a stable row for execution history');
+  assert(/#view-agentic \.agentic-run-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic run panel should own the execution-history scroll area');
   assert(/\.agentic-section-head/.test(css), 'Agentic section headers should have stable spacing');
   assert(/agentic-message-stage/.test(css), 'Agentic message stage style missing');
   assert(/agentic-output-approval-panel/.test(css), 'Agentic output approval panel style missing');
@@ -350,7 +375,7 @@ function main() {
   assert(/#view-agentic \.agentic-run-item\s*\{[\s\S]*width:\s*100%;[\s\S]*min-width:\s*0;[\s\S]*min-height:\s*0;/.test(css), 'Agentic run items should stay compact when many runs accumulate');
   assert(/agentic-workspace-meta/.test(css), 'Agentic compact workspace meta style missing');
   assert(!/\.agentic-inspector/.test(css), 'Agentic inspector styles should be removed');
-  console.log(JSON.stringify({ ok: true, checks: 194 }));
+  console.log(JSON.stringify({ ok: true, checks: 204 }));
 }
 
 main();
