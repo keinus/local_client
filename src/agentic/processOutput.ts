@@ -1,3 +1,5 @@
+const { TextDecoder } = require('node:util');
+
 function nulCount(buffer, start, length) {
   let count = 0;
   for (let index = start; index < length; index += 2) {
@@ -15,11 +17,31 @@ function looksUtf16Le(buffer) {
   return oddNuls >= Math.max(2, Math.floor(pairCount * 0.25)) && oddNuls > evenNuls * 2;
 }
 
+function replacementCharCount(text) {
+  return (String(text || '').match(/\uFFFD/g) || []).length;
+}
+
+function decodeWithTextDecoder(buffer, encoding) {
+  try {
+    return new TextDecoder(encoding).decode(buffer);
+  } catch {
+    return '';
+  }
+}
+
 function decodeProcessOutputChunk(chunk) {
   if (chunk == null) return '';
   const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
   if (!buffer.length) return '';
-  const decoded = looksUtf16Le(buffer) ? buffer.toString('utf16le') : buffer.toString('utf8');
+  if (looksUtf16Le(buffer)) return buffer.toString('utf16le').replace(/\u0000/g, '');
+  let decoded = buffer.toString('utf8');
+  const utf8ReplacementCount = replacementCharCount(decoded);
+  if (utf8ReplacementCount > 0) {
+    const legacyKorean = decodeWithTextDecoder(buffer, 'euc-kr');
+    if (legacyKorean && replacementCharCount(legacyKorean) < utf8ReplacementCount) {
+      decoded = legacyKorean;
+    }
+  }
   return decoded.replace(/\u0000/g, '');
 }
 

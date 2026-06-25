@@ -863,6 +863,14 @@ select:focus {
   line-height: 1.35;
 }
 
+.agentic-segment-todos.compact {
+  gap: 2px;
+}
+
+.agentic-segment-todos.compact li {
+  align-items: center;
+}
+
 .agentic-todo-copy {
   display: grid;
   gap: 2px;
@@ -887,6 +895,58 @@ select:focus {
 
 .agentic-todo-evidence.missing {
   color: var(--warning);
+}
+
+.agentic-todo-more-row {
+  padding-top: 3px;
+  color: var(--text-faint);
+}
+
+.agentic-todo-more-copy {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agentic-todo-head {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.agentic-todo-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.agentic-todo-title-row h3,
+.agentic-todo-summary-line {
+  margin: 0;
+}
+
+.agentic-todo-title-row h3 {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agentic-todo-summary-line {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .agentic-live-placeholder {
@@ -4549,9 +4609,8 @@ select:focus {
 }
 
 .agentic-todo-panel .agentic-segment-todos {
-  max-height: 220px;
-  overflow: auto;
-  padding-right: 2px;
+  overflow: visible;
+  padding-right: 0;
 }
 
 .wiki-bulk-move-controls {
@@ -8362,6 +8421,53 @@ select:focus {
   background: #ffffff;
   color: var(--text);
   font-size: 12px;
+}
+
+#view-agentic .agentic-todo-panel {
+  gap: 6px;
+}
+
+#view-agentic .agentic-todo-title-row h3 {
+  font-size: 13px;
+  line-height: 1.25;
+}
+
+#view-agentic .agentic-todo-summary-line {
+  font-size: 11px;
+}
+
+#view-agentic .agentic-todo-panel .agentic-segment-todos {
+  max-height: none;
+  overflow: visible;
+}
+
+#view-agentic .agentic-todo-panel .agentic-segment-todos li {
+  grid-template-columns: 54px minmax(0, 1fr);
+  gap: 7px;
+  padding: 4px 0;
+  border-top: 1px solid rgba(226, 232, 240, 0.74);
+  font-size: 11px;
+}
+
+#view-agentic .agentic-todo-panel .agentic-segment-todos li:first-child {
+  border-top: 0;
+}
+
+#view-agentic .agentic-todo-panel .agentic-todo-content {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+#view-agentic .agentic-todo-panel .agentic-todo-evidence {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#view-agentic .agentic-todo-panel .agentic-todo-more-row {
+  border-top-style: dashed;
 }
 
 #view-agentic .agentic-run-list {

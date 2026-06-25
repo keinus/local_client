@@ -1,7 +1,10 @@
+const fs = require('node:fs');
+const crypto = require('node:crypto');
 const { requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { buildAgenticSystemPrompt } = require('../promptBuilder');
 const { createTodoStore } = require('../tools/todoTool');
+const { assertPathAllowed } = require('../toolGuards');
 const {
   appendAgenticMessage,
   appendAgenticToolEvent,
@@ -420,6 +423,17 @@ function unwrapToolResult(output) {
   return output;
 }
 
+function hashArtifactFile(filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return '';
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) return '';
+    return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+  } catch {
+    return '';
+  }
+}
+
 function todoSnapshotFromToolOutput(output: any = {}) {
   const value = unwrapToolResult(output);
   if (!value || typeof value !== 'object') return null;
@@ -455,6 +469,7 @@ class PrivateAgentRuntime {
   compressedOnce: boolean;
   compressionCount: number;
   artifactTargets: any[];
+  artifactBaseline: Map<string, any>;
   fileMutationState: Map<string, any>;
   recoveryReasonCounts: Map<string, number>;
   currentTurnSnapshot: any;
@@ -475,6 +490,7 @@ class PrivateAgentRuntime {
     this.compressedOnce = false;
     this.compressionCount = 0;
     this.artifactTargets = [];
+    this.artifactBaseline = new Map();
     this.fileMutationState = new Map();
     this.recoveryReasonCounts = new Map();
     this.currentTurnSnapshot = null;
@@ -572,6 +588,71 @@ class PrivateAgentRuntime {
       const output = unwrapToolResult(parsed);
       this.recordToolResultForLedger({ name: message.name || '', id: message.tool_call_id || '' }, output);
     }
+  }
+
+  artifactSnapshotForTarget(target: any = {}, input: any = {}) {
+    const workspaceContext = {
+      ...(this.options.workspaceContext || {}),
+      ...(input.workspaceContext || {})
+    };
+    const workspaceRoot = String(workspaceContext.workspaceRoot || workspaceContext.root || '').trim();
+    const policy = workspaceContext.policy || {};
+    const targetPath = String(target.path || '').trim();
+    const snapshot: any = {
+      path: targetPath,
+      exists: false,
+      sha256: '',
+      size: 0,
+      mtimeMs: 0,
+      captured: false,
+      error: ''
+    };
+    if (!workspaceRoot || !targetPath) {
+      snapshot.error = 'workspace_required';
+      return snapshot;
+    }
+    try {
+      const resolved = assertPathAllowed(workspaceRoot, targetPath, policy, 'read');
+      snapshot.captured = true;
+      if (!fs.existsSync(resolved.absolutePath)) return snapshot;
+      const stat = fs.statSync(resolved.absolutePath);
+      if (!stat.isFile()) {
+        snapshot.error = 'not_file';
+        return snapshot;
+      }
+      snapshot.exists = true;
+      snapshot.size = Number(stat.size || 0);
+      snapshot.mtimeMs = Number(stat.mtimeMs || 0);
+      snapshot.sha256 = hashArtifactFile(resolved.absolutePath);
+      return snapshot;
+    } catch (err) {
+      snapshot.error = err?.message || 'snapshot_failed';
+      return snapshot;
+    }
+  }
+
+  snapshotArtifactTargets(input: any = {}) {
+    const next = new Map();
+    for (const target of this.artifactTargets) {
+      const key = target.key || pathKey(target.path);
+      if (!key) continue;
+      next.set(key, this.artifactSnapshotForTarget(target, input));
+    }
+    this.artifactBaseline = next;
+  }
+
+  verifyExternalArtifactChange(target: any = {}): any {
+    const key = target.key || pathKey(target.path);
+    const baseline = key ? this.artifactBaseline.get(key) : null;
+    if (!baseline?.captured) return { ok: false, reason: 'not_written' };
+    const current = this.artifactSnapshotForTarget(target);
+    if (!current.captured) return { ok: false, reason: current.error || 'read_failed' };
+    if (!current.exists) return { ok: false, reason: 'not_written' };
+    if (!baseline.exists) return { ok: true, reason: 'created_since_request', snapshot: current };
+    if (baseline.sha256 && current.sha256 && baseline.sha256 !== current.sha256) {
+      return { ok: true, reason: 'modified_since_request', snapshot: current };
+    }
+    return { ok: false, reason: 'not_written' };
   }
 
   formatWorkStateForInjection() {
@@ -807,6 +888,7 @@ class PrivateAgentRuntime {
     this.persistedIncrementally = state.persistedIncrementally !== false;
     this.activeReplayMode = String(state.activeReplayMode || state.active_replay_mode || this.activeReplayMode || '');
     this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+    this.snapshotArtifactTargets();
     this.rebuildWorkStateFromMessages();
     return this;
   }
@@ -841,6 +923,7 @@ class PrivateAgentRuntime {
     }
     if (turnMessages.length) {
       this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+      this.snapshotArtifactTargets(input);
     }
     return turnMessages;
   }
@@ -952,6 +1035,7 @@ class PrivateAgentRuntime {
       this.persistedIncrementally = false;
       this.activeReplayMode = '';
       this.artifactTargets = [];
+      this.artifactBaseline = new Map();
       this.fileMutationState = new Map();
       this.messages = [];
       this.systemMessage = null;
@@ -1079,6 +1163,7 @@ class PrivateAgentRuntime {
     this.messages = sanitizeHistoryMessages(messages);
     this.systemMessage = systemMessage;
     this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+    this.snapshotArtifactTargets(input);
     this.startSession(input, systemMessage);
     for (const message of this.messages) this.persistMessage(message);
     this.emitSessionPrelude(input);
@@ -1112,7 +1197,28 @@ class PrivateAgentRuntime {
       const key = target.key || pathKey(target.path);
       const state = this.fileMutationState.get(key);
       if (!state?.landed) {
-        const reason = state?.approvalRequired ? 'approval_required' : 'not_written';
+        if (state?.approvalRequired) {
+          const reason = 'approval_required';
+          pending.push({ path: target.path, reason });
+          statuses.push({ path: target.path, ok: false, reason });
+          continue;
+        }
+        const external = this.verifyExternalArtifactChange(target);
+        if (external.ok) {
+          this.fileMutationState.set(key, {
+            ...(state || {}),
+            path: target.path,
+            tool: 'external_artifact',
+            landed: true,
+            verified: true,
+            external: true,
+            sha256: external.snapshot?.sha256 || '',
+            reason: external.reason
+          });
+          statuses.push({ path: target.path, ok: true, reason: external.reason });
+          continue;
+        }
+        const reason = external.reason || 'not_written';
         pending.push({ path: target.path, reason });
         statuses.push({ path: target.path, ok: false, reason });
         continue;

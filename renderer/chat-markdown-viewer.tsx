@@ -1600,7 +1600,41 @@ function MessageAttachments({ attachments = [] }) {
   );
 }
 
-function MessageCard({ message, index, layoutTier, inheritedCitations = {} }) {
+function stablePropSignature(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value || '');
+  }
+}
+
+function messageThinkingSignature(message) {
+  return String(message?.thinking || message?.reasoning || message?.reasoning_content || message?.thinking_content || '').trim();
+}
+
+function messageCardPropsEqual(prev, next) {
+  const prevMessage = prev?.message || {};
+  const nextMessage = next?.message || {};
+  const prevMessageCitationKey = String(prev?.messageCitationKey || stablePropSignature(prevMessage?.citations));
+  const nextMessageCitationKey = String(next?.messageCitationKey || stablePropSignature(nextMessage?.citations));
+  const prevInheritedCitationKey = String(prev?.inheritedCitationKey || stablePropSignature(prev?.inheritedCitations));
+  const nextInheritedCitationKey = String(next?.inheritedCitationKey || stablePropSignature(next?.inheritedCitations));
+  return prev?.index === next?.index &&
+    prev?.layoutTier === next?.layoutTier &&
+    String(prevMessage?.role || '') === String(nextMessage?.role || '') &&
+    String(prevMessage?.id || prevMessage?.message_id || '') === String(nextMessage?.id || nextMessage?.message_id || '') &&
+    String(prevMessage?.created_at || '') === String(nextMessage?.created_at || '') &&
+    String(prevMessage?.content || '') === String(nextMessage?.content || '') &&
+    messageThinkingSignature(prevMessage) === messageThinkingSignature(nextMessage) &&
+    Boolean(prevMessage?.streaming) === Boolean(nextMessage?.streaming) &&
+    stablePropSignature(prevMessage?.attachments) === stablePropSignature(nextMessage?.attachments) &&
+    prevMessageCitationKey === nextMessageCitationKey &&
+    prevInheritedCitationKey === nextInheritedCitationKey;
+}
+
+function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }) {
   const role = message?.role === 'user' ? 'user' : 'assistant';
   const roleName = role === 'user' ? 'You' : 'Assistant';
   const content = String(message?.content || '');
@@ -1669,6 +1703,8 @@ function MessageCard({ message, index, layoutTier, inheritedCitations = {} }) {
   );
 }
 
+const MessageCard = React.memo(MessageCardBase, messageCardPropsEqual);
+
 function ConversationView({ messages, emptyText, layoutTier }) {
   if (!Array.isArray(messages) || !messages.length) {
     return <p className="empty-note">{emptyText || 'No messages yet.'}</p>;
@@ -1680,7 +1716,9 @@ function ConversationView({ messages, emptyText, layoutTier }) {
     const ownCitations = normalizeCitationMap(message?.citations);
     messagesWithCitationCarry.push({
       message,
-      inheritedCitations: carriedCitations
+      inheritedCitations: carriedCitations,
+      inheritedCitationKey: stablePropSignature(carriedCitations),
+      messageCitationKey: stablePropSignature(ownCitations)
     });
     if (message?.role === 'assistant' && Object.keys(ownCitations).length) {
       carriedCitations = {
@@ -1692,13 +1730,15 @@ function ConversationView({ messages, emptyText, layoutTier }) {
 
   return (
     <>
-      {messagesWithCitationCarry.map(({ message, inheritedCitations }, index) => (
+      {messagesWithCitationCarry.map(({ message, inheritedCitations, inheritedCitationKey, messageCitationKey }, index) => (
         <MessageCard
           key={`${message?.created_at || 'msg'}-${index}`}
           message={message}
           index={index}
           layoutTier={layoutTier}
           inheritedCitations={inheritedCitations}
+          inheritedCitationKey={inheritedCitationKey}
+          messageCitationKey={messageCitationKey}
         />
       ))}
     </>

@@ -45,6 +45,11 @@ function main() {
   const streamHandlerSource = streamHandlerStart >= 0 && streamHandlerEnd > streamHandlerStart
     ? app.slice(streamHandlerStart, streamHandlerEnd)
     : '';
+  const chatStreamHandlerStart = app.indexOf('function handleChatStream');
+  const chatStreamHandlerEnd = app.indexOf('function handleAgenticStream', chatStreamHandlerStart);
+  const chatStreamHandlerSource = chatStreamHandlerStart >= 0 && chatStreamHandlerEnd > chatStreamHandlerStart
+    ? app.slice(chatStreamHandlerStart, chatStreamHandlerEnd)
+    : '';
   const appendRunEventStart = app.indexOf('function appendAgenticRunEvent');
   const appendRunEventEnd = app.indexOf('function agenticRunEventList', appendRunEventStart);
   const appendRunEventSource = appendRunEventStart >= 0 && appendRunEventEnd > appendRunEventStart
@@ -141,6 +146,9 @@ function main() {
   assert(/function\s+agenticOutputScrollElement/.test(app), 'Agentic output should resolve the actual inner scroll surface');
   assert(/function\s+scrollAgenticOutputToBottom/.test(app), 'Agentic output should scroll its actual scroll surface to bottom');
   assert(/function\s+handleAgenticStream/.test(app), 'agentic stream handler missing');
+  assert(/function\s+scheduleWorkspaceConversationRender/.test(app), 'workspace chat stream render scheduler missing');
+  assert(/scheduleWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream handler should coalesce conversation renders');
+  assert(/flushWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream completion should flush pending conversation renders');
   assert(/function\s+renderAgenticRunList/.test(app), 'run list renderer missing');
   assert(/function\s+renderAgenticAnswerViewer/.test(app), 'answer viewer renderer missing');
   assert(/function\s+renderAgenticOutputApprovalPanel/.test(app), 'output approval pending renderer missing');
@@ -267,10 +275,12 @@ function main() {
   assert(/updateAgenticRun\(runId,\s*\{\s*status:\s*'running'/.test(streamHandlerSource), 'Agentic progress events should keep active run status running until terminal result arrives');
   assert(/messages chat-messages agentic-messages/.test(answerViewerSource), 'Agentic output should reuse workspace message classes');
   assert(/window\.ChatMarkdownViewer\.renderConversation/.test(renderMessagesSource), 'Agentic output should use shared ChatMarkdownViewer conversation renderer');
-  assert(/appendAgenticLiveOutput\(runId/.test(streamHandlerSource), 'Agentic stream handler should update live output text directly');
+  assert(/function\s+scheduleAgenticMessagesRender/.test(app), 'Agentic stream handler should have a coalesced render scheduler');
+  assert(/scheduleAgenticMessagesRender\(\)/.test(streamHandlerSource), 'Agentic stream handler should schedule coalesced transcript renders');
+  assert(!/appendAgenticLiveOutput\(runId/.test(streamHandlerSource), 'Agentic stream handler should not update live output DOM on every stream event');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(app), 'Agentic structural stream events should trigger transcript remounts');
   assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should remount the step thinking panel immediately');
-  assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*renderAgenticMessages\(\)/.test(streamHandlerSource), 'Agentic structural events should rerender segmented transcript rows live');
+  assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic structural events should request segmented transcript rerenders');
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
   assert(/scrollAgenticOutputToBottom\(box\)/.test(liveAppendSource), 'Agentic live output should auto-scroll the actual output surface to the bottom');
   assert(/afterConversationRender\(\(\)\s*=>\s*scrollAgenticOutputToBottom\(box\),\s*8\)/.test(liveAppendSource), 'Agentic live output should keep bottom sticky across multiple render frames');
@@ -304,9 +314,9 @@ function main() {
   assert(/state\.agenticRunning\s*=\s*true/.test(decideApprovalSource), 'approved Agentic run should return to running state while continuing');
   assert(/승인됨/.test(decideApprovalSource), 'approved continuation should mark output with a Korean continuation message');
   assert(/appendAgenticRunThinking\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning stream should be stored as thinking, not mixed into answer text');
-  assert(/appendAgenticLiveThinking\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning stream should update the visible thinking panel live');
+  assert(/event\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic reasoning stream should request a coalesced visible thinking update');
   assert(/appendAgenticRunThinking\(runId,\s*agentic\.reasoning\)/.test(streamHandlerSource), 'Agentic progress reasoning should be stored as thinking');
-  assert(/appendAgenticLiveThinking\(runId,\s*agentic\.reasoning\)/.test(streamHandlerSource), 'Agentic progress reasoning should update the visible thinking panel live');
+  assert(/agentic\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic progress reasoning should request a coalesced visible thinking update');
   assert(/reasoning_content\s*=\s*appendReadableTextChunk\(String\(pendingAssistant\.reasoning_content\s*\|\|\s*''\),\s*event\.reasoning\)/.test(app), 'Workspace thinking chunks should be joined with a readable boundary');
   assert(!/appendAgenticRunOutput\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning should not be appended as plain answer text');
   assert(/command:\s*commandText/.test(read('src/agentic/tools/terminalTool.ts')) && /cwd,/.test(read('src/agentic/tools/terminalTool.ts')), 'Terminal tool result should retain command and cwd context');

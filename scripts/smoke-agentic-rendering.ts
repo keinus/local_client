@@ -215,7 +215,14 @@ function buildRenderExpression() {
               todos: [
                 { id: 'todo_1', content: 'Snapshot TODO with evidence', status: 'completed', evidence: 'smoke evidence passed' },
                 { id: 'todo_2', content: 'Snapshot TODO missing evidence', status: 'completed' },
-                { id: 'todo_3', content: 'Render sidebar TODO list', status: 'in_progress' }
+                { id: 'todo_3', content: 'Render sidebar TODO list', status: 'in_progress' },
+                { id: 'todo_4', content: 'Keep visible rows compact in the sidebar', status: 'pending' },
+                { id: 'todo_5', content: 'Clamp a deliberately long task title so the sidebar height stays stable while preserving the full text in the title attribute for inspection', status: 'pending' },
+                { id: 'todo_6', content: 'Hidden overflow task 1', status: 'pending' },
+                { id: 'todo_7', content: 'Hidden overflow task 2', status: 'pending' },
+                { id: 'todo_8', content: 'Hidden overflow task 3', status: 'pending' },
+                { id: 'todo_9', content: 'Hidden overflow task 4', status: 'pending' },
+                { id: 'todo_10', content: 'Hidden overflow task 5', status: 'pending' }
               ]
             }
           }
@@ -230,6 +237,12 @@ function buildRenderExpression() {
         panelPresent: Boolean(document.querySelector('#view-agentic .agentic-todo-panel')),
         docsPanelPresent: Boolean(document.querySelector('#view-agentic .agentic-docs-card')),
         todoRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-segment-todos li').length,
+        itemRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-row').length,
+        moreRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-more-row').length,
+        hiddenCount: document.querySelector('#view-agentic .agentic-todo-panel .agentic-todo-more-row')?.dataset?.agenticTodoHiddenCount || '',
+        visibleCount: document.querySelector('#view-agentic .agentic-todo-panel .agentic-segment-todos')?.dataset?.agenticTodoVisibleCount || '',
+        totalCount: document.querySelector('#view-agentic .agentic-todo-panel .agentic-segment-todos')?.dataset?.agenticTodoTotalCount || '',
+        overflowY: getComputedStyle(document.querySelector('#view-agentic .agentic-todo-panel .agentic-segment-todos')).overflowY,
         evidenceRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-evidence').length,
         missingEvidenceRows: document.querySelectorAll('#view-agentic .agentic-todo-panel .agentic-todo-evidence.missing').length,
         text: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || ''
@@ -314,12 +327,20 @@ async function main() {
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
       assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
       assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic sidebar should not render the offline docs panel');
-      assert(result.todoSnapshot?.todoRows === 3, `expected 3 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
+      assert(result.todoSnapshot?.todoRows === 6, `expected 5 sidebar todo rows plus one more row, got ${result.todoSnapshot?.todoRows}`);
+      assert(result.todoSnapshot?.itemRows === 5, `expected 5 visible sidebar todo items, got ${result.todoSnapshot?.itemRows}`);
+      assert(result.todoSnapshot?.moreRows === 1, `expected one sidebar todo more row, got ${result.todoSnapshot?.moreRows}`);
+      assert(result.todoSnapshot?.hiddenCount === '5', `expected 5 hidden sidebar todo items, got ${result.todoSnapshot?.hiddenCount}`);
+      assert(result.todoSnapshot?.visibleCount === '5', `expected visible count 5, got ${result.todoSnapshot?.visibleCount}`);
+      assert(result.todoSnapshot?.totalCount === '10', `expected total count 10, got ${result.todoSnapshot?.totalCount}`);
+      assert(!['auto', 'scroll'].includes(String(result.todoSnapshot?.overflowY || '')), `sidebar todo list should not create its own scroll, got ${result.todoSnapshot?.overflowY}`);
       assert(result.todoSnapshot?.evidenceRows === 2, `expected 2 evidence rows, got ${result.todoSnapshot?.evidenceRows}`);
       assert(result.todoSnapshot?.missingEvidenceRows === 1, `expected 1 missing-evidence row, got ${result.todoSnapshot?.missingEvidenceRows}`);
       assert(!String(result.todoSnapshot?.text || '').includes('Fallback TODO should not win'), 'sidebar todo panel should prefer todo_snapshot over fallback tool_result');
       assert(String(result.todoSnapshot?.text || '').includes('smoke evidence passed'), 'sidebar todo panel should include completion evidence');
       assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
+      assert(String(result.todoSnapshot?.text || '').includes('5 more tasks'), 'sidebar todo panel should summarize hidden items');
+      assert(!String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'sidebar todo panel should hide overflow item content');
       console.log(JSON.stringify(result));
     } finally {
       client.close();

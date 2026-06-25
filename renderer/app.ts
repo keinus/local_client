@@ -347,6 +347,55 @@ const state = {
 };
 
 let jobsPollTimer = null;
+let workspaceConversationRenderFrame = 0;
+let workspaceConversationRenderOptions: any = null;
+let agenticMessagesRenderFrame = 0;
+
+function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
+  return {
+    ...(previous || {}),
+    ...(next || {}),
+    forceScrollToBottom: Boolean(previous?.forceScrollToBottom || next?.forceScrollToBottom),
+    forceScrollFromAnyPosition: Boolean(previous?.forceScrollFromAnyPosition || next?.forceScrollFromAnyPosition)
+  };
+}
+
+function scheduleWorkspaceConversationRender(options: any = {}) {
+  workspaceConversationRenderOptions = mergeWorkspaceConversationRenderOptions(workspaceConversationRenderOptions, options);
+  if (workspaceConversationRenderFrame) return;
+  workspaceConversationRenderFrame = window.requestAnimationFrame(() => {
+    workspaceConversationRenderFrame = 0;
+    const nextOptions = workspaceConversationRenderOptions || {};
+    workspaceConversationRenderOptions = null;
+    renderWorkspaceConversation(nextOptions);
+  });
+}
+
+function flushWorkspaceConversationRender() {
+  if (!workspaceConversationRenderFrame && !workspaceConversationRenderOptions) return;
+  if (workspaceConversationRenderFrame) {
+    window.cancelAnimationFrame(workspaceConversationRenderFrame);
+    workspaceConversationRenderFrame = 0;
+  }
+  const nextOptions = workspaceConversationRenderOptions || {};
+  workspaceConversationRenderOptions = null;
+  renderWorkspaceConversation(nextOptions);
+}
+
+function scheduleAgenticMessagesRender() {
+  if (agenticMessagesRenderFrame) return;
+  agenticMessagesRenderFrame = window.requestAnimationFrame(() => {
+    agenticMessagesRenderFrame = 0;
+    renderAgenticMessages();
+  });
+}
+
+function flushAgenticMessagesRender() {
+  if (!agenticMessagesRenderFrame) return;
+  window.cancelAnimationFrame(agenticMessagesRenderFrame);
+  agenticMessagesRenderFrame = 0;
+  renderAgenticMessages();
+}
 
 function createNewThreadId() {
   return `thread-${Date.now()}`;
@@ -5372,28 +5421,43 @@ function agenticToolResultSummary(tool, output) {
   return data.ok === true ? 'completed' : '';
 }
 
-function renderAgenticTodoRows(output) {
+function renderAgenticTodoRows(output, options: any = {}) {
   const todos = agenticTodosFromOutput(output);
   if (!todos.length) return '';
+  const rawLimit = Number(options?.limit ?? 8);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : todos.length;
+  const visibleTodos = todos.slice(0, limit);
+  const hiddenCount = Math.max(0, todos.length - visibleTodos.length);
+  const listClasses = [
+    'agentic-segment-todos',
+    options?.compact ? 'compact' : '',
+    hiddenCount ? 'has-more' : ''
+  ].filter(Boolean).join(' ');
   return `
-    <ul class="agentic-segment-todos">
-      ${todos.slice(0, 8).map((todo) => {
+    <ul class="${escAttr(listClasses)}" data-agentic-todo-visible-count="${escAttr(visibleTodos.length)}" data-agentic-todo-total-count="${escAttr(todos.length)}">
+      ${visibleTodos.map((todo) => {
         const status = String(todo?.status || 'pending').trim() || 'pending';
         const evidence = agenticTodoEvidenceText(todo);
         const completed = status === 'completed';
+        const content = String(todo?.content || '');
         return `
           <li class="agentic-todo-row" data-agentic-todo-status="${escAttr(status)}" data-agentic-todo-evidence="${evidence ? 'true' : 'false'}">
             <span class="pill ${agenticTodoStatusTone(todo)}">${esc(agenticTodoStatusLabel(todo))}</span>
             <span class="agentic-todo-copy">
-              <span class="agentic-todo-content">${esc(todo?.content || '')}</span>
+              <span class="agentic-todo-content" title="${escAttr(content)}">${esc(content)}</span>
               ${evidence
-                ? `<span class="agentic-todo-evidence">근거: ${esc(evidence)}</span>`
+                ? `<span class="agentic-todo-evidence" title="${escAttr(evidence)}">근거: ${esc(evidence)}</span>`
                 : completed ? '<span class="agentic-todo-evidence missing">완료 근거 없음</span>' : ''}
             </span>
           </li>
         `;
       }).join('')}
-      ${todos.length > 8 ? `<li><span class="pill">${esc(`+${todos.length - 8}`)}</span><span>more todo items</span></li>` : ''}
+      ${hiddenCount ? `
+        <li class="agentic-todo-more-row" data-agentic-todo-hidden-count="${escAttr(hiddenCount)}">
+          <span class="pill">+${esc(formatNumber(hiddenCount))}</span>
+          <span class="agentic-todo-more-copy">${esc(`${formatNumber(hiddenCount)} more tasks`)}</span>
+        </li>
+      ` : ''}
     </ul>
   `;
 }
@@ -5706,16 +5770,15 @@ function renderAgenticTodoPanel() {
       ].filter(Boolean).join(' · ')
     : 'No todo list has been emitted for this run yet.';
   return `
-    <section class="agentic-todo-panel">
-      <div class="agentic-section-head">
-        <div>
-          <p class="eyebrow">TODO</p>
+    <section class="agentic-todo-panel" data-agentic-todo-panel>
+      <div class="agentic-todo-head">
+        <div class="agentic-todo-title-row">
           <h3>Task list</h3>
+          <span class="pill ${statusTone}">${esc(statusText)}</span>
         </div>
-        <span class="pill ${statusTone}">${esc(statusText)}</span>
+        <p class="agentic-todo-summary-line">${esc(summary)}</p>
       </div>
-      <p class="empty-note">${esc(summary)}</p>
-      ${todos.length ? renderAgenticTodoRows({ todos }) : ''}
+      ${todos.length ? renderAgenticTodoRows({ todos }, { limit: 5, compact: true }) : ''}
     </section>
   `;
 }
@@ -6107,14 +6170,17 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   `;
 }
 
-function renderAgenticTranscriptSegments(run, isActive) {
-  const segments = agenticRunTranscriptSegments(run, { active: isActive });
+function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
   const lastOutput = [...segments].reverse().find((segment) => String(segment.kind || '') === 'assistant_text');
   const lastReasoning = [...segments].reverse().find((segment) => String(segment.kind || '') === 'reasoning');
   return segments.map((segment) => renderAgenticTranscriptSegment(segment, run, isActive, {
     liveOutput: isActive && lastOutput?.id === segment.id,
     liveThinking: isActive && lastReasoning?.id === segment.id
   })).join('');
+}
+
+function renderAgenticTranscriptSegments(run, isActive) {
+  return renderAgenticTranscriptSegmentsFromRows(agenticRunTranscriptSegments(run, { active: isActive }), run, isActive);
 }
 
 function unmountAgenticLiveThinkingMarkdownHosts(root) {
@@ -6145,11 +6211,17 @@ function renderAgenticThinkingMarkdownHost(host, thinking) {
 function renderAgenticLiveThinkingMarkdownHosts(root) {
   if (!root) return;
   const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  const segmentCacheByRunId = new Map();
   root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
     const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || '').trim();
     const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
+    const resolvedRunId = agenticRunIdValue(run, runId || 'active');
+    if (!segmentCacheByRunId.has(resolvedRunId)) {
+      segmentCacheByRunId.set(resolvedRunId, agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) }));
+    }
+    const segments = segmentCacheByRunId.get(resolvedRunId) || [];
     const segmentId = String(host.dataset.agenticSegmentId || '').trim();
-    const segment = segmentId ? agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) }).find((row) => String(row.id || '') === segmentId) : null;
+    const segment = segmentId ? segments.find((row) => String(row.id || '') === segmentId) : null;
     const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
     renderAgenticThinkingMarkdownHost(host, segment ? String(segment.text || '') : fallback);
   });
@@ -6192,7 +6264,7 @@ function renderAgenticLiveMessages(box, activeRun) {
             <div class="message-body">
               ${isActive && !segments.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>출력을 기다리는 중입니다...</p>' : ''}
               <div class="agentic-transcript" data-agentic-transcript-run-id="${escAttr(runId)}">
-                ${renderAgenticTranscriptSegments(run, isActive)}
+                ${renderAgenticTranscriptSegmentsFromRows(segments, run, isActive)}
               </div>
               ${approvalHtml}
             </div>
@@ -6242,8 +6314,12 @@ function renderAgenticMessages() {
         }).join('')
       : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
   }
-  afterConversationRender(() => scrollAgenticOutputToBottom(box), messages.some((message) => message.streaming) ? 8 : 2);
-  afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), messages.some((message) => message.streaming) ? 8 : 2);
+  const hasStreamingMessage = messages.some((message) => message.streaming);
+  afterConversationRender(() => scrollAgenticOutputToBottom(box), hasStreamingMessage ? 8 : 2);
+  const find = conversationFindState('agentic');
+  if (find.open && String(find.query || '').trim()) {
+    afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), hasStreamingMessage ? 8 : 2);
+  }
   renderAgenticTodoPanelMount();
 }
 
@@ -6288,7 +6364,10 @@ function appendAgenticLiveOutput(runId, text) {
   }
   scrollAgenticOutputToBottom(box);
   afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
-  afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
+  const find = conversationFindState('agentic');
+  if (find.open && String(find.query || '').trim()) {
+    afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
+  }
   return true;
 }
 
@@ -6315,7 +6394,10 @@ function appendAgenticLiveThinking(runId, text) {
   renderAgenticLiveThinkingMarkdownHosts(box);
   scrollAgenticOutputToBottom(box);
   afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
-  afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
+  const find = conversationFindState('agentic');
+  if (find.open && String(find.query || '').trim()) {
+    afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
+  }
   return true;
 }
 
@@ -6892,7 +6974,10 @@ function renderMessages(options = {}) {
     previousScrollTop,
     scrollFrameCount: hasStreamingMessage ? 8 : 2
   });
-  afterConversationRender(() => syncConversationFindHighlights('workspace', { scroll: false }), hasStreamingMessage ? 8 : 2);
+  const find = conversationFindState('workspace');
+  if (find.open && String(find.query || '').trim()) {
+    afterConversationRender(() => syncConversationFindHighlights('workspace', { scroll: false }), hasStreamingMessage ? 8 : 2);
+  }
 }
 
 function closeChatCitationModal() {
@@ -10742,6 +10827,7 @@ function hasMatchingHistoryMessage(message) {
 }
 
 async function refreshHistoryPreservingPending(options = {}) {
+  flushWorkspaceConversationRender();
   const fallbackMessages = visiblePendingMessages();
   const requestedForceScrollToBottom = Boolean(options.forceScrollToBottom);
   const forceScrollUserToken = state.workspaceChatUserScrollToken;
@@ -10786,6 +10872,7 @@ function releaseActiveChatRequest() {
 }
 
 function finalizeCanceledPendingChat() {
+  flushWorkspaceConversationRender();
   state.activeStreamRequestId = '';
   state.pendingMessages = state.pendingMessages
     .map((msg) => ({ ...msg, streaming: false }))
@@ -10879,6 +10966,7 @@ function handleChatStream(event) {
   }
   if (!event || event.streamRequestId !== state.activeStreamRequestId) return;
   const pendingAssistant = state.pendingMessages.find((msg) => msg.role === 'assistant');
+  let conversationNeedsRender = false;
   if (event.ragTrace) {
     applyRagTraceToDebug(event.ragTrace);
     if (pendingAssistant) {
@@ -10887,7 +10975,7 @@ function handleChatStream(event) {
         rag_trace: event.ragTrace
       };
       pendingAssistant.rag_trace = event.ragTrace;
-      renderWorkspaceConversation();
+      conversationNeedsRender = true;
     }
   }
   if (event.delta && pendingAssistant) {
@@ -10898,7 +10986,7 @@ function handleChatStream(event) {
       showChatNotice('스트리밍 응답을 수신 중입니다...', 'good');
       renderStatusSummary();
     }
-    renderWorkspaceConversation();
+    conversationNeedsRender = true;
   }
   if (event.reasoning && pendingAssistant) {
     pendingAssistant.reasoning_content = appendReadableTextChunk(String(pendingAssistant.reasoning_content || ''), event.reasoning);
@@ -10911,7 +10999,7 @@ function handleChatStream(event) {
       showChatNotice('thinking을 수신 중입니다...', 'neutral');
       renderStatusSummary();
     }
-    renderWorkspaceConversation();
+    conversationNeedsRender = true;
   }
   if (event.agentic && pendingAssistant) {
     const nextEvents = [
@@ -10928,11 +11016,17 @@ function handleChatStream(event) {
       showChatNotice(label, event.agentic?.type === 'tool_result' && event.agentic?.output?.ok === false ? 'warning' : 'neutral');
     }
     state.ragSearching = false;
-    renderWorkspaceConversation();
+    conversationNeedsRender = true;
     renderStatusSummary();
+  }
+  if (conversationNeedsRender) {
+    scheduleWorkspaceConversationRender();
   }
   if (event.error) {
     showChatNotice(`스트림 파싱 경고: ${event.error}`, 'warning');
+  }
+  if (event.done) {
+    flushWorkspaceConversationRender();
   }
 }
 
@@ -10940,6 +11034,7 @@ function handleAgenticStream(event) {
   if (!event || event.streamRequestId !== state.agenticStreamRequestId) return;
   const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
   if (!runId) return;
+  let transcriptNeedsRender = false;
   if (event.agentic) {
     const agentic = event.agentic;
     const agenticError = agenticEventErrorMessage(agentic);
@@ -10953,33 +11048,28 @@ function handleAgenticStream(event) {
       const heading = String(agentic.message || agentic.output?.heading || '').trim();
       const chunk = `${String(selectedAgenticRun()?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
       appendAgenticRunOutput(runId, chunk);
-      appendAgenticLiveOutput(runId, chunk);
     } else if (type === 'section_delta') {
       const chunk = agentic.text || agentic.delta || '';
       appendAgenticRunOutput(runId, chunk);
-      appendAgenticLiveOutput(runId, chunk);
     } else if (type === 'context_compression') {
       const chunk = `\n\n[context 압축 후 재시도]\n\n`;
       appendAgenticRunOutput(runId, chunk);
-      appendAgenticLiveOutput(runId, chunk);
     } else if (agenticEventRequiresApproval(agentic)) {
       const chunk = `\n\n[승인 필요] 계속하려면 대기 중인 승인 요청을 검토하세요.\n\n`;
       appendAgenticRunOutput(runId, chunk);
-      appendAgenticLiveOutput(runId, chunk);
       updateAgenticRun(runId, { status: 'waiting_approval' });
-      renderAgenticMessages();
-      void refreshAgenticApprovals().then(() => renderAgenticMessages());
+      transcriptNeedsRender = true;
+      void refreshAgenticApprovals().then(() => scheduleAgenticMessagesRender());
     } else {
       const chunk = agenticEventOutputText(agentic);
       if (chunk) {
         appendAgenticRunOutput(runId, chunk);
-        appendAgenticLiveOutput(runId, chunk);
         if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') recordAgenticMirroredText(runId, chunk);
       }
     }
     if (agentic.reasoning) {
       appendAgenticRunThinking(runId, agentic.reasoning);
-      appendAgenticLiveThinking(runId, agentic.reasoning);
+      transcriptNeedsRender = true;
     }
     if (!agenticEventRequiresApproval(agentic)) {
       if (agenticError) {
@@ -10990,7 +11080,7 @@ function handleAgenticStream(event) {
       }
     }
     if (agenticEventNeedsTranscriptRender(type)) {
-      renderAgenticMessages();
+      transcriptNeedsRender = true;
     }
   }
   if (event.delta) {
@@ -10998,13 +11088,13 @@ function handleAgenticStream(event) {
     if (visibleDelta) {
       appendAgenticRunEvent(runId, { type: 'text_delta', step: 0, text: visibleDelta });
       appendAgenticRunOutput(runId, visibleDelta);
-      appendAgenticLiveOutput(runId, visibleDelta);
+      transcriptNeedsRender = true;
     }
   }
   if (event.reasoning) {
     appendAgenticRunEvent(runId, { type: 'reasoning_delta', step: 0, reasoning: event.reasoning });
     appendAgenticRunThinking(runId, event.reasoning);
-    appendAgenticLiveThinking(runId, event.reasoning);
+    transcriptNeedsRender = true;
   }
   if (event.error) {
     appendAgenticRunEvent(runId, { type: 'stream_error', message: event.error });
@@ -11014,12 +11104,16 @@ function handleAgenticStream(event) {
     ].slice(-120);
     const chunk = `\n\n[stream 오류] ${String(event.error || '')}\n\n`;
     appendAgenticRunOutput(runId, chunk);
-    appendAgenticLiveOutput(runId, chunk);
     updateAgenticRun(runId, { error: String(event.error || ''), status: 'failed' });
+    transcriptNeedsRender = true;
+  }
+  if (transcriptNeedsRender) {
+    scheduleAgenticMessagesRender();
   }
   if (event.done) {
     state.agenticStreamRequestId = '';
     clearAgenticMirroredText(runId);
+    flushAgenticMessagesRender();
   }
 }
 

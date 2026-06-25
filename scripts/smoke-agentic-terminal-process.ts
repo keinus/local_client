@@ -30,9 +30,18 @@ async function expectReject(promise, code) {
 }
 
 async function main() {
+  const koreanText = '\uD55C\uAE00';
   assert(
     decodeProcessOutputChunk(Buffer.from('wsl: utf16 warning', 'utf16le')) === 'wsl: utf16 warning',
     'terminal output should decode utf16le chunks without NUL separators'
+  );
+  assert(
+    decodeProcessOutputChunk(Buffer.from(koreanText, 'utf8')) === koreanText,
+    'terminal output should preserve utf8 Korean chunks'
+  );
+  assert(
+    decodeProcessOutputChunk(Buffer.from([0xc7, 0xd1, 0xb1, 0xdb])) === koreanText,
+    'terminal output should decode Korean cp949/euc-kr chunks'
   );
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-terminal-'));
   const dataRoot = path.join(tempRoot, 'data');
@@ -89,6 +98,13 @@ async function main() {
     streamEvents.some((event) => event.type === 'tool_delta' && event.output?.stream === 'stdout' && String(event.output?.text || '').includes(workspace.root)),
     'foreground command stdout should stream as tool_delta'
   );
+  if (process.platform === 'win32') {
+    const koreanOut = await allowRegistry.execute('terminal', {
+      command: "$text = [string][char]0xD55C + [string][char]0xAE00; $bytes = [Text.Encoding]::GetEncoding(949).GetBytes($text); [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
+      timeoutMs: 5000
+    });
+    assert(koreanOut.ok === true && String(koreanOut.stdout || '').includes(koreanText), 'foreground command should decode Korean legacy console output');
+  }
 
   const bg = await allowRegistry.execute('terminal', {
     command: process.platform === 'win32' ? 'ping 127.0.0.1 -n 30' : 'printf bg-stream; sleep 30',

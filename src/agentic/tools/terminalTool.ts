@@ -50,9 +50,15 @@ function approvalRequired(dataRoot, workspaceId, sessionId, operation, request, 
 function shellCommandArgs(command) {
   const text = String(command || '');
   if (process.platform === 'win32') {
+    const utf8Preamble = [
+      '$OutputEncoding = New-Object System.Text.UTF8Encoding $false',
+      '[Console]::InputEncoding = $OutputEncoding',
+      '[Console]::OutputEncoding = $OutputEncoding',
+      'try { chcp.com 65001 > $null } catch {}'
+    ].join('; ');
     return {
       command: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', text]
+      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `${utf8Preamble}; ${text}`]
     };
   }
   return {

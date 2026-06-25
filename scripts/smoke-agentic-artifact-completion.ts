@@ -130,6 +130,30 @@ async function startArtifactUpstream(mode) {
       return;
     }
 
+    if (mode === 'terminal-created') {
+      if (callNumber === 1) {
+        res.end(JSON.stringify(completion(JSON.stringify({
+          tool: 'terminal',
+          arguments: {
+            command: "Set-Content -LiteralPath explain.md -Value '# Terminal Artifact' -Encoding UTF8",
+            timeoutMs: 10000
+          }
+        }))));
+        return;
+      }
+      if (callNumber === 2) {
+        assert(/tool result JSON/i.test(messageText), 'terminal result should be replayed before final');
+        res.end(JSON.stringify(completion(JSON.stringify({
+          final: 'terminal artifact complete'
+        }))));
+        return;
+      }
+      res.end(JSON.stringify(completion(JSON.stringify({
+        final: 'terminal artifact recovery should not be needed'
+      }))));
+      return;
+    }
+
     if (callNumber === 1) {
       res.end(JSON.stringify(completion(JSON.stringify({
         tool: 'write_file',
@@ -200,7 +224,7 @@ async function requestAgentic({ provider, providerKey, workspaceId, maxSteps, th
     },
     body: JSON.stringify({
       model: 'llama-3.1-8b-instruct',
-      messages: [{ role: 'user', content: '이 프로젝트에 대한 전체 코드 분석 내용을 explain.md 파일로 작성해' }],
+      messages: [{ role: 'user', content: 'Create explain.md with a short smoke note.' }],
       stream: false,
       metadata: {
         rag: { enabled: false },
@@ -235,10 +259,43 @@ async function runAllowedArtifactCase() {
     });
     const finalText = String(payload.choices?.[0]?.message?.content || '');
     const filePath = path.join(workspaceRoot, 'explain.md');
-    assert(finalText.includes('완료'), 'artifact final answer missing completion text');
+    assert(finalText.includes('완료'), `artifact final answer missing completion text: ${JSON.stringify({ finalText, calls: upstream.calls.length })}`);
     assert(fs.existsSync(filePath), 'requested explain.md was not created');
     assert(fs.readFileSync(filePath, 'utf8').includes('Agentic artifact completion smoke content'), 'requested explain.md content mismatch');
     assert(upstream.calls.length === 3, `artifact final should be blocked until write_file, got ${upstream.calls.length} calls`);
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
+async function runTerminalCreatedArtifactCase() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-artifact-terminal-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  initWiki(dataRoot);
+  let workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  saveWorkspacePolicy(workspaceRoot, { ...workspace.policy, executeMode: 'allow' });
+  workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+
+  const upstream = await startArtifactUpstream('terminal-created');
+  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  await once(provider, 'listening');
+  try {
+    const payload = await requestAgentic({
+      provider,
+      providerKey,
+      workspaceId: workspace.id,
+      maxSteps: 4,
+      threadId: 'agentic-artifact-terminal-smoke'
+    });
+    const finalText = String(payload.choices?.[0]?.message?.content || '');
+    const filePath = path.join(workspaceRoot, 'explain.md');
+    assert(finalText.includes('terminal artifact complete'), 'terminal-created artifact final text mismatch');
+    assert(fs.existsSync(filePath), 'terminal-created explain.md was not created');
+    assert(fs.readFileSync(filePath, 'utf8').includes('Terminal Artifact'), 'terminal-created explain.md content mismatch');
+    assert(upstream.calls.length === 2, `terminal-created artifact should finalize without recovery, got ${upstream.calls.length} calls`);
   } finally {
     provider.close();
     upstream.server.close();
@@ -278,6 +335,7 @@ async function runApprovalArtifactCase() {
 async function main() {
   runArtifactIntentExtractionCase();
   await runAllowedArtifactCase();
+  await runTerminalCreatedArtifactCase();
   await runApprovalArtifactCase();
   console.log(JSON.stringify({ ok: true }));
 }
