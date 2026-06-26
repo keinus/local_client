@@ -248,6 +248,65 @@ function buildRenderExpression() {
         text: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-followup-thread',
+        selectedRunId: 'agentic_followup_second_run',
+        activeRunId: 'agentic_followup_first_run',
+        running: false,
+        runs: [
+          {
+            runId: 'agentic_followup_second_run',
+            threadId: 'agentic-followup-thread',
+            status: 'completed',
+            prompt: 'follow-up instruction with todo add',
+            finalText: 'follow-up answer should render',
+            agenticEvents: [
+              {
+                type: 'todo_snapshot',
+                step: 1,
+                tool: 'todo',
+                callId: 'call_followup_todo',
+                output: {
+                  todos: [
+                    { id: 'todo_followup', content: 'Follow-up TODO should appear in sidebar', status: 'in_progress' }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            runId: 'agentic_followup_first_run',
+            threadId: 'agentic-followup-thread',
+            status: 'completed',
+            prompt: 'first completed instruction',
+            finalText: 'first answer should stay out while follow-up is selected',
+            agenticEvents: [
+              {
+                type: 'todo_snapshot',
+                step: 1,
+                tool: 'todo',
+                callId: 'call_first_todo',
+                output: {
+                  todos: [
+                    { id: 'todo_first', content: 'First-run TODO should not own sidebar after follow-up', status: 'completed', evidence: 'first run done' }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      });
+      await waitFor(() => {
+        const panelText = document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || '';
+        const messageText = document.getElementById('agenticMessages')?.innerText || '';
+        return panelText.includes('Follow-up TODO should appear in sidebar') &&
+          messageText.includes('follow-up answer should render') &&
+          !panelText.includes('First-run TODO should not own sidebar after follow-up');
+      });
+      const todoFollowupSelectionSnapshot = {
+        panelText: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || '',
+        messageText: document.getElementById('agenticMessages')?.innerText || ''
+      };
+      window.__agenticSmokeRender.renderRuns({
         threadId: 'agentic-current-thread',
         selectedRunId: '',
         activeRunId: '',
@@ -450,6 +509,7 @@ function buildRenderExpression() {
         completedSnapshot,
         failedSnapshot,
         todoSnapshot,
+        todoFollowupSelectionSnapshot,
         historyCurrentThreadSnapshot,
         historyNewChatSnapshot,
         historySelectedSnapshot,
@@ -541,6 +601,9 @@ async function main() {
       assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
       assert(String(result.todoSnapshot?.text || '').includes('5 more tasks'), 'sidebar todo panel should summarize hidden items');
       assert(!String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'sidebar todo panel should hide overflow item content');
+      assert(String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('Follow-up TODO should appear in sidebar'), 'selected follow-up Agentic run should own the sidebar task list');
+      assert(!String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('First-run TODO should not own sidebar after follow-up'), 'stale active Agentic run should not own the sidebar task list after follow-up selection');
+      assert(String(result.todoFollowupSelectionSnapshot?.messageText || '').includes('follow-up answer should render'), 'follow-up Agentic run output should render while its task list is selected');
       assert(String(result.historyCurrentThreadSnapshot?.messageText || '').includes('current thread answer should render'), 'current Agentic thread output should render when no history run is selected');
       assert(!String(result.historyCurrentThreadSnapshot?.messageText || '').includes('old history answer should not render'), 'global execution history must not be rendered as current conversation output');
       assert(String(result.historyCurrentThreadSnapshot?.runListText || '').includes('old history prompt should stay only in sidebar'), 'global execution history should remain visible in the run list');

@@ -12,6 +12,8 @@ const {
   pickPageTarget,
   CdpClient
 } = require('./cdp-smoke-utils');
+const { resolveDataRoot, ensureDataLayout } = require('../src/paths');
+const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 
@@ -61,7 +63,34 @@ function createFakeUpstreamServer() {
       if (req.method === 'POST' && String(req.url || '').includes('/v1/chat/completions')) {
         const request = { url: req.url, headers: req.headers, body, raw };
         requests.push(request);
-        while (waiters.length) waiters.shift().resolve(request);
+        for (let index = waiters.length - 1; index >= 0; index -= 1) {
+          const waiter = waiters[index];
+          const expectedCount = Number(waiter.count || 1);
+          if (requests.length < expectedCount) continue;
+          waiters.splice(index, 1);
+          waiter.resolve(requests[expectedCount - 1] || request);
+        }
+        if (body?.stream === true) {
+          const created = Math.floor(Date.now() / 1000);
+          const id = `chatcmpl-smoke-stream-${Date.now()}`;
+          res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+          res.write(`data: ${JSON.stringify({
+            id,
+            object: 'chat.completion.chunk',
+            created,
+            model: body?.model || 'gpt-4o-mini',
+            choices: [{ index: 0, delta: { content: 'agentic image smoke ok' }, finish_reason: null }]
+          })}\n\n`);
+          res.write(`data: ${JSON.stringify({
+            id,
+            object: 'chat.completion.chunk',
+            created,
+            model: body?.model || 'gpt-4o-mini',
+            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+          })}\n\n`);
+          res.end('data: [DONE]\n\n');
+          return;
+        }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({
           id: `chatcmpl-smoke-${Date.now()}`,
@@ -107,6 +136,23 @@ function waitForUpstreamRequest(fakeUpstream, timeoutMs = 30000) {
       reject(new Error('upstream_request_timeout'));
     }, timeoutMs);
     fakeUpstream.waiters.push({
+      count: 1,
+      resolve: (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      }
+    });
+  });
+}
+
+function waitForUpstreamRequestCount(fakeUpstream, count, timeoutMs = 30000) {
+  if (fakeUpstream.requests.length >= count) return Promise.resolve(fakeUpstream.requests[count - 1]);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`upstream_request_timeout:${count}`));
+    }, timeoutMs);
+    fakeUpstream.waiters.push({
+      count,
       resolve: (value) => {
         clearTimeout(timer);
         resolve(value);
@@ -129,7 +175,10 @@ function summarizeUpstreamRequest(request) {
   const payload = request?.body || {};
   const messages = Array.isArray(payload.messages) ? payload.messages : [];
   const userMessages = messages.filter((message) => message && message.role === 'user');
-  const user = userMessages[userMessages.length - 1] || {};
+  const user = [...userMessages].reverse().find((message) => {
+    const content = message?.content;
+    return Array.isArray(content) && content.some((part) => part && part.type === 'image_url');
+  }) || userMessages[userMessages.length - 1] || {};
   const content = user.content;
   const parts = Array.isArray(content) ? content : [{ type: 'text', text: String(content || '') }];
   const text = parts
@@ -143,10 +192,12 @@ function summarizeUpstreamRequest(request) {
     url: String(request?.url || ''),
     model: String(payload.model || ''),
     stream: Boolean(payload.stream),
+    toolCount: Array.isArray(payload.tools) ? payload.tools.length : 0,
     userContentIsArray: Array.isArray(content),
     textPartCount: parts.filter((part) => part && part.type === 'text').length,
     imagePartCount: imageUrls.length,
     hasPrompt: text.includes('Please inspect attachments'),
+    hasAgenticPrompt: text.includes('Please inspect agentic screenshot'),
     hasAttachedBlock: text.includes('<attached_file'),
     hasTextFileName: text.includes('name="paste-smoke.txt"'),
     hasTextMime: text.includes('mime="text/plain"'),
@@ -233,6 +284,14 @@ function buildPasteExpression() {
         image: Boolean(row.querySelector('img')),
         textAttachment: row.classList.contains('text-attachment')
       }));
+      const streamToggleAfterPaste = document.getElementById('sessionStream');
+      if (streamToggleAfterPaste && streamToggleAfterPaste.checked) {
+        streamToggleAfterPaste.click();
+        await waitFor('stream_toggle_off', () => {
+          const toggle = document.getElementById('sessionStream');
+          return toggle && !toggle.checked;
+        });
+      }
       prompt.value = 'Please inspect attachments';
       prompt.dispatchEvent(new Event('input', { bubbles: true }));
       document.getElementById('sendChatBtn')?.click();
@@ -249,16 +308,143 @@ function buildPasteExpression() {
   `;
 }
 
+function buildAgenticPasteExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      async function waitFor(label, predicate, timeoutMs = 30000, stepMs = 100) {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(stepMs);
+        }
+        throw new Error('wait_timeout:' + label);
+      }
+
+      function pasteClipboardFiles(target, files) {
+        const event = new Event('paste', { bubbles: true, cancelable: true });
+        const clipboardData = {
+          files,
+          items: files.map((file) => ({
+            kind: 'file',
+            type: file.type,
+            getAsFile: () => new File([file], file.type.startsWith('image/') ? '' : file.name, {
+              type: file.type,
+              lastModified: Number(file.lastModified || Date.now()) + 1
+            })
+          }))
+        };
+        Object.defineProperty(event, 'clipboardData', {
+          configurable: true,
+          enumerable: true,
+          value: clipboardData
+        });
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+      }
+
+      async function pngFile() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 2;
+        canvas.height = 2;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#8a4bd1';
+        ctx.fillRect(0, 0, 2, 2);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+        if (!blob) throw new Error('agentic_png_blob_failed');
+        return new File([blob], 'agentic-paste-smoke.png', { type: 'image/png', lastModified: Date.now() });
+      }
+
+      await waitFor('app_api', () => window.appApi && typeof window.appApi.saveChatAttachment === 'function' && typeof window.appApi.startAgenticRun === 'function');
+      const agenticNav = await waitFor('agentic_nav', () => [...document.querySelectorAll('[data-view]')].find((button) => button.dataset.view === 'agentic'));
+      agenticNav.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor('agentic_view_active', () => {
+        const view = document.getElementById('view-agentic');
+        return view && !view.classList.contains('hidden');
+      });
+      const prompt = await waitFor('agentic_prompt', () => document.getElementById('agenticTaskPrompt'));
+      await waitFor('agentic_workspace_ready', () => {
+        const currentPrompt = document.getElementById('agenticTaskPrompt');
+        const start = document.getElementById('startAgenticRunBtn');
+        return currentPrompt && !currentPrompt.disabled && start;
+      });
+      const debug = { bubbleCount: 0, targetId: '', fileCount: 0, itemCount: 0, defaultPrevented: false, errors: [] };
+      const errorHandler = (event) => {
+        debug.errors.push(event?.message || String(event?.error || 'window_error'));
+      };
+      window.addEventListener('error', errorHandler);
+      document.getElementById('view-agentic')?.addEventListener('paste', (event) => {
+        debug.bubbleCount += 1;
+        debug.targetId = event.target?.id || '';
+        debug.fileCount = event.clipboardData?.files?.length || 0;
+        debug.itemCount = event.clipboardData?.items?.length || 0;
+        debug.defaultPrevented = event.defaultPrevented;
+      });
+      const nextPrompt = await waitFor('agentic_prompt_connected', () => {
+        const currentPrompt = document.getElementById('agenticTaskPrompt');
+        return currentPrompt && currentPrompt.isConnected && currentPrompt.closest('#view-agentic') ? currentPrompt : null;
+      });
+      const image = await pngFile();
+      const prevented = pasteClipboardFiles(nextPrompt, [image]);
+      try {
+        await waitFor('agentic_image_chip', () => {
+          const chips = document.querySelectorAll('#agenticAttachmentPreview .chat-attachment-chip');
+          const imageChips = document.querySelectorAll('#agenticAttachmentPreview .chat-attachment-chip img');
+          return chips.length === 1 && imageChips.length === 1;
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          prevented,
+          debug,
+          error: err?.message || String(err || 'agentic_chip_timeout'),
+          previewHtml: document.getElementById('agenticAttachmentPreview')?.innerHTML || '',
+          previewHidden: document.getElementById('agenticAttachmentPreview')?.classList.contains('hidden') || false,
+          runEventsText: document.getElementById('agenticTodoPanelMount')?.textContent || '',
+          bodyText: String(document.body?.textContent || '').slice(0, 1200)
+        };
+      }
+      const chips = [...document.querySelectorAll('#agenticAttachmentPreview .chat-attachment-chip')].map((row) => ({
+        text: row.textContent || '',
+        image: Boolean(row.querySelector('img'))
+      }));
+      const runPrompt = await waitFor('agentic_prompt_after_attachment', () => document.getElementById('agenticTaskPrompt'));
+      runPrompt.value = 'Please inspect agentic screenshot';
+      runPrompt.dispatchEvent(new Event('input', { bubbles: true }));
+      await waitFor('agentic_start_enabled', () => {
+        const button = document.getElementById('startAgenticRunBtn');
+        return button && !button.disabled;
+      });
+      document.getElementById('startAgenticRunBtn')?.click();
+      return {
+        ok: true,
+        prevented,
+        chipCount: chips.length,
+        imageChips: chips.filter((row) => row.image).length,
+        chipText: chips.map((row) => row.text).join('\\n')
+      };
+    })();
+  `;
+}
+
 async function main() {
   const port = randomPort();
   const portableDir = tempPortableDir();
+  const smokeEnv = {
+    ...process.env,
+    PORTABLE_EXECUTABLE_DIR: portableDir
+  };
+  const dataRoot = resolveDataRoot({ env: smokeEnv });
+  ensureDataLayout(dataRoot);
+  const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-paste-workspace-'));
+  ensureAgenticWorkspace(dataRoot, workspaceRoot);
   const fakeUpstream: any = await createFakeUpstreamServer();
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
     cwd: rootDir,
     env: {
-      ...process.env,
+      ...smokeEnv,
       ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
-      PORTABLE_EXECUTABLE_DIR: portableDir,
       UPSTREAM_BASE_URL: fakeUpstream.baseUrl,
       UPSTREAM_MODEL: 'gpt-4o-mini'
     },
@@ -300,7 +486,23 @@ async function main() {
       assert(upstreamSummary.hasTextBody === true, `text attachment body missing from upstream payload: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.textIncludesImageUrl === false, `image data URL leaked into upstream text payload: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.imageUrlStartsWithJpeg === true, `image_url part should contain normalized JPEG data URL: ${JSON.stringify(upstreamSummary)}`);
-      console.log(JSON.stringify({ ok: true, result, upstreamSummary }));
+      const agenticResult: any = await client.evaluate(buildAgenticPasteExpression());
+      assert(agenticResult?.ok === true, `expected agentic paste result: ${JSON.stringify(agenticResult)}`);
+      assert(agenticResult.prevented === true, 'agentic paste handler should prevent default when image is attached');
+      assert(agenticResult.chipCount === 1, `expected 1 agentic attachment chip, got ${agenticResult.chipCount}: ${agenticResult.chipText}`);
+      assert(agenticResult.imageChips === 1, `expected 1 agentic pasted image chip, got ${agenticResult.imageChips}: ${agenticResult.chipText}`);
+      const agenticRequest = await waitForUpstreamRequestCount(fakeUpstream, 2, 45000);
+      const agenticSummary = summarizeUpstreamRequest(agenticRequest);
+      assert(agenticSummary.url.includes('/v1/chat/completions'), `expected agentic upstream chat completion request: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.model === 'gpt-4o-mini', `expected agentic smoke model in upstream payload: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.stream === true, `expected agentic stream upstream payload: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.userContentIsArray === true, `agentic image attachment should send multi-part user content: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.textPartCount === 1, `expected one agentic text content part: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.imagePartCount === 1, `expected one agentic image_url content part: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.hasAgenticPrompt === true, `agentic prompt text missing from upstream payload: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.textIncludesImageUrl === false, `agentic image data URL leaked into text payload: ${JSON.stringify(agenticSummary)}`);
+      assert(agenticSummary.imageUrlStartsWithJpeg === true, `agentic image_url part should contain normalized JPEG data URL: ${JSON.stringify(agenticSummary)}`);
+      console.log(JSON.stringify({ ok: true, result, upstreamSummary, agenticResult, agenticSummary }));
     } finally {
       client.close();
     }

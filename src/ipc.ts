@@ -25,7 +25,7 @@ const {
   resetEmbeddingHost
 } = require('./embeddingHost');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
-const { readChatAttachmentDataUrl, saveChatAttachment } = require('./attachmentStore');
+const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
 const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
 const {
   ensureAgenticWorkspace,
@@ -322,6 +322,50 @@ function compactAgenticConversationText(value, maxChars = 12000) {
   ].join('\n');
 }
 
+const AGENTIC_IMAGE_PART_MAX_COUNT = 4;
+const AGENTIC_IMAGE_DATA_URL_MAX_CHARS = 3 * 1024 * 1024;
+
+function isValidAgenticImageDataUrl(value) {
+  const text = String(value || '').trim();
+  if (!text || text.length > AGENTIC_IMAGE_DATA_URL_MAX_CHARS) return false;
+  return /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(text);
+}
+
+function normalizeAgenticUserContentPart(part: any = {}, counters: any = {}) {
+  if (!part || typeof part !== 'object') return null;
+  if (part.type === 'text') {
+    const text = String(part.text || '').slice(0, 20000);
+    return text ? { type: 'text', text } : null;
+  }
+  if (part.type === 'image_url') {
+    if (Number(counters.imageParts || 0) >= AGENTIC_IMAGE_PART_MAX_COUNT) return null;
+    const imageUrl = part.image_url && typeof part.image_url === 'object' ? part.image_url : {};
+    const url = String(imageUrl.url || '').trim();
+    if (!isValidAgenticImageDataUrl(url)) return null;
+    counters.imageParts = Number(counters.imageParts || 0) + 1;
+    return { type: 'image_url', image_url: { url } };
+  }
+  return null;
+}
+
+function normalizeAgenticUserContent(value, fallbackText = '') {
+  const fallback = String(fallbackText || '').trim();
+  if (!Array.isArray(value)) return fallback;
+  const counters = { imageParts: 0 };
+  const parts = value
+    .map((part) => normalizeAgenticUserContentPart(part, counters))
+    .filter(Boolean);
+  if (!parts.length) return fallback;
+  return parts;
+}
+
+function sanitizeAgenticAttachmentList(value) {
+  return (Array.isArray(value) ? value : [])
+    .slice(0, AGENTIC_IMAGE_PART_MAX_COUNT)
+    .map((row) => sanitizeChatAttachmentMetadata(row))
+    .filter((row) => row.id || row.path || row.thumbnailDataUrl || (row.kind === 'text' && row.name && (row.textLength || row.preview)));
+}
+
 function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: any = {}) {
   const currentPrompt = String(prompt || '').trim();
   const normalizedThreadId = String(threadId || '').trim() || 'agentic';
@@ -365,8 +409,9 @@ function buildAgenticConversationMessages(dataRoot, threadId, prompt, options: a
   } catch {
     // Conversation history is best-effort; a corrupt local store should not block a new task.
   }
-  if (currentPrompt) {
-    messages.push({ role: 'user', content: currentPrompt });
+  const currentContent = Array.isArray(options.currentContent) ? options.currentContent : currentPrompt;
+  if (currentPrompt || Array.isArray(currentContent)) {
+    messages.push({ role: 'user', content: currentContent });
   }
   return messages.slice(-maxMessages);
 }
@@ -1639,8 +1684,11 @@ function registerIpc({
       const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
       const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
       const stream = p.stream === true || Boolean(streamRequestId);
+      const requestAttachments = sanitizeAgenticAttachmentList(p.attachments);
+      const currentContent = normalizeAgenticUserContent(p.userContent, prompt);
       const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt, {
-        workspaceRoot: workspace.root
+        workspaceRoot: workspace.root,
+        currentContent
       });
       const body = {
         model,
@@ -1654,7 +1702,8 @@ function registerIpc({
             max_steps: asPositiveInt(p, 'maxSteps', 60, 90)
           },
           thread_id: threadId,
-          client_request_id: runId
+          client_request_id: runId,
+          ...(requestAttachments.length ? { attachments: requestAttachments } : {})
         }
       };
       const persistWorkspaceRun = (result: any = {}, extra: any = {}) => {

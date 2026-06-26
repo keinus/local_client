@@ -52,13 +52,53 @@ function extractTextContent(value) {
   return textFromTextPartsOnly(value ?? '');
 }
 
+function isValidImageDataUrl(value) {
+  const text = String(value || '').trim();
+  if (!text || text.length > 3 * 1024 * 1024) return false;
+  return /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(text);
+}
+
+function sanitizeContentPart(part: any = {}) {
+  if (!part || typeof part !== 'object') return null;
+  if (part.type === 'text' && typeof part.text === 'string') {
+    return part.text ? { type: 'text', text: part.text } : null;
+  }
+  if (part.type === 'image_url') {
+    const imageUrl = part.image_url && typeof part.image_url === 'object' ? part.image_url : {};
+    const url = String(imageUrl.url || '').trim();
+    return isValidImageDataUrl(url) ? { type: 'image_url', image_url: { url } } : null;
+  }
+  return null;
+}
+
+function sanitizeMessageContent(message: any = {}) {
+  const role = String(message?.role || '').trim();
+  const content = message?.content;
+  if (role === 'user' && Array.isArray(content)) {
+    const parts = content.map(sanitizeContentPart).filter(Boolean);
+    if (parts.length) return parts;
+  }
+  return extractTextContent(content ?? '');
+}
+
+function messageContentText(value) {
+  return extractTextContent(value ?? '');
+}
+
+function messageForPersistence(message: any = {}) {
+  return {
+    ...message,
+    content: messageContentText(message?.content)
+  };
+}
+
 function sanitizeMessage(message) {
   if (!message || typeof message !== 'object') return null;
   const role = String(message.role || '').trim();
   if (!['system', 'user', 'assistant', 'tool'].includes(role)) return null;
   const out: any = {
     role,
-    content: extractTextContent(message.content ?? '')
+    content: sanitizeMessageContent({ ...message, role })
   };
   if (message.agenticInternal || message.agentic_internal) {
     out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
@@ -155,7 +195,7 @@ function isAbortError(err) {
 
 function isInternalRecoveryMessage(message: any = {}) {
   if (message.agenticInternal === 'recovery' || message.agentic_internal === 'recovery') return true;
-  const text = String(message.content || '');
+  const text = messageContentText(message.content);
   return /The previous assistant message is only an interim acknowledgement|Invalid tool details:|valid JSON|available tool schema/i.test(text);
 }
 
@@ -308,7 +348,7 @@ function isContextCapacityError(err) {
 
 function contextCompressionRetryMaxChars(err, messages) {
   const rows = Array.isArray(messages) ? messages : [];
-  const totalChars = rows.reduce((sum, message) => sum + String(message?.content || '').length, 0);
+  const totalChars = rows.reduce((sum, message) => sum + messageContentText(message?.content).length, 0);
   const capacity = parseContextCapacityTokens(contextCapacityErrorText(err));
   if (capacity.requestedTokens > 0 && capacity.availableContextTokens > 0 && totalChars > 0) {
     return Math.max(1000, Math.min(60000, Math.floor(totalChars * (capacity.availableContextTokens / capacity.requestedTokens) * 0.72)));
@@ -367,7 +407,7 @@ function agenticRequestEstimateBody(options: any = {}, params: any = {}) {
 
 function contextCompressionMaxCharsForByteBudget(messages, estimatedBytes, budget) {
   const rows = Array.isArray(messages) ? messages : [];
-  const totalChars = rows.reduce((sum, message) => sum + String(message?.content || '').length, 0);
+  const totalChars = rows.reduce((sum, message) => sum + messageContentText(message?.content).length, 0);
   if (!totalChars || !estimatedBytes || !budget?.targetBytes) return 12000;
   const ratio = Math.max(0.05, Math.min(0.8, Number(budget.targetBytes || 0) / Number(estimatedBytes || 1)));
   return Math.max(1000, Math.min(60000, Math.floor(totalChars * ratio * 0.72)));
@@ -380,7 +420,7 @@ function latestUserTaskText(messages) {
   for (let index = rows.length - 1; index >= 0; index -= 1) {
     const message = rows[index];
     if (message?.role === 'user' && !message.agenticInternal && !message.agentic_internal) {
-      return String(message.content || '');
+      return messageContentText(message.content);
     }
   }
   return '';
@@ -817,7 +857,7 @@ class PrivateAgentRuntime {
     if (!this.sessionId || !this.options.dataRoot || !this.persistedIncrementally) return;
     if (message?.role === 'system') return;
     try {
-      appendAgenticMessage(this.options.dataRoot, this.sessionId, message);
+      appendAgenticMessage(this.options.dataRoot, this.sessionId, messageForPersistence(message));
     } catch {
       // Message persistence must not interrupt the agent loop.
     }
@@ -923,6 +963,7 @@ class PrivateAgentRuntime {
     const turnMessages = this.selectTurnMessages(input);
     const hasUserTurn = turnMessages.some((message) => message?.role === 'user' && !message.agenticInternal && !message.agentic_internal);
     if (hasUserTurn) {
+      this.messages = sanitizeHistoryMessages(this.messages.map(messageForPersistence));
       this.resetTurnLocalWorkState();
     }
     for (const message of turnMessages) {
@@ -1078,11 +1119,11 @@ class PrivateAgentRuntime {
         rows = rows.slice(0, -1);
         continue;
       }
-      if (tail?.role === 'assistant' && !hasToolCalls && !String(tail.content || '').trim()) {
+      if (tail?.role === 'assistant' && !hasToolCalls && !messageContentText(tail.content).trim()) {
         rows = rows.slice(0, -1);
         continue;
       }
-      if (tail?.role === 'assistant' && !hasToolCalls && isIntermediateAckOnly(tail.content)) {
+      if (tail?.role === 'assistant' && !hasToolCalls && isIntermediateAckOnly(messageContentText(tail.content))) {
         rows = rows.slice(0, -1);
         continue;
       }
@@ -1369,7 +1410,7 @@ class PrivateAgentRuntime {
     if (this.compressionCount >= maxCompressions) return;
     const threshold = Number(retryOptions.maxChars || options.contextCompressionMaxChars || options.maxContextChars || 0);
     if (!threshold || threshold < 1000) return;
-    const totalChars = this.messages.reduce((sum, message) => sum + String(message.content || '').length, 0);
+    const totalChars = this.messages.reduce((sum, message) => sum + messageContentText(message.content).length, 0);
     if (!retryOptions.force && totalChars <= threshold) return;
     const contextCapacity = retryOptions.contextCapacity && typeof retryOptions.contextCapacity === 'object'
       ? retryOptions.contextCapacity

@@ -2610,6 +2610,13 @@ function hasDuplicateChatAttachment(attachment) {
     .some((row) => chatAttachmentDuplicateKey(row) === key);
 }
 
+function hasDuplicateAgenticAttachment(attachment) {
+  const key = chatAttachmentDuplicateKey(attachment);
+  if (!key) return false;
+  return (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])
+    .some((row) => chatAttachmentDuplicateKey(row) === key);
+}
+
 function buildUserMessageContent(text, attachments = []) {
   const rows = Array.isArray(attachments) ? attachments : [];
   if (!rows.length) return text;
@@ -2830,12 +2837,29 @@ async function addAgenticAttachmentFiles(fileList) {
   const errors = [];
   for (const file of files.slice(0, room)) {
     try {
-      const prepared = await prepareChatTextAttachment(file);
-      state.agenticAttachments.push({
-        ...chatAttachmentMetadata(prepared),
-        text: prepared.text,
-        clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-      });
+      if (isChatImageFile(file)) {
+        if (typeof window.appApi?.saveChatAttachment !== 'function') {
+          throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
+        }
+        const prepared = await prepareChatImageAttachment(file);
+        const saved = await window.appApi.saveChatAttachment(prepared);
+        const nextAttachment = {
+          ...chatAttachmentMetadata(saved),
+          kind: 'image',
+          dataUrl: prepared.dataUrl,
+          thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
+          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+        };
+        if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
+        state.agenticAttachments.push(nextAttachment);
+      } else {
+        const prepared = await prepareChatTextAttachment(file);
+        state.agenticAttachments.push({
+          ...chatAttachmentMetadata(prepared),
+          text: prepared.text,
+          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+        });
+      }
       added += 1;
       renderAgenticAttachmentPreview();
       await nextPaintFrame();
@@ -2849,7 +2873,7 @@ async function addAgenticAttachmentFiles(fileList) {
   if (added || errors.length) {
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
-      ...(added ? [{ type: 'attachment_added', message: `텍스트 파일 ${added}개를 첨부했습니다.` }] : []),
+      ...(added ? [{ type: 'attachment_added', message: `첨부 ${added}개를 추가했습니다.` }] : []),
       ...errors.map((message) => ({ type: 'attachment_error', message }))
     ];
     renderAgenticView();
@@ -2877,15 +2901,22 @@ function renderAgenticAttachmentPreview() {
     return;
   }
   host.innerHTML = attachments.map((attachment, index) => {
-    const label = attachment.name || `Text ${index + 1}`;
+    const kind = String(attachment?.kind || '') === 'text' ? 'text' : 'image';
+    const label = attachment.name || (kind === 'text' ? `Text ${index + 1}` : `Image ${index + 1}`);
+    const src = attachment.thumbnailDataUrl || attachment.dataUrl || '';
     const removeId = attachment.clientId || attachment.id || '';
-    const detail = `${formatBytesCompact(attachment.size)} · ${formatCharsCompact(attachment.textLength)}`;
+    const detail = kind === 'text'
+      ? `${formatBytesCompact(attachment.size)} · ${formatCharsCompact(attachment.textLength)}`
+      : attachment.width && attachment.height ? `${attachment.width}x${attachment.height}` : '';
+    const media = kind === 'text'
+      ? '<span class="chat-attachment-icon" aria-hidden="true">TXT</span>'
+      : `<img src="${escAttr(src)}" alt="${escAttr(label)}" />`;
     return `
-      <figure class="chat-attachment-chip text-attachment">
-        <span class="chat-attachment-icon" aria-hidden="true">TXT</span>
+      <figure class="chat-attachment-chip ${kind === 'text' ? 'text-attachment' : ''}">
+        ${media}
         <figcaption>
           <span class="chat-attachment-name" title="${escAttr(label)}">${esc(label)}</span>
-          <span class="chat-attachment-size">${esc(detail || attachment.mime || 'text')}</span>
+          <span class="chat-attachment-size">${esc(detail || attachment.mime || kind)}</span>
         </figcaption>
         <button type="button" class="chat-attachment-remove" data-agentic-attachment-remove="${escAttr(removeId)}" aria-label="Remove attachment">×</button>
       </figure>
@@ -4778,6 +4809,27 @@ function activeAgenticRun() {
   return (currentId ? runs.find((run) => agenticRunIdValue(run) === currentId) : null) || selectedAgenticRun();
 }
 
+function explicitlySelectedAgenticRun() {
+  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  const selectedId = String(state.agenticSelectedRunId || '').trim();
+  if (!selectedId) return null;
+  return runs.find((run) => agenticRunIdValue(run) === selectedId) || null;
+}
+
+function latestCurrentThreadAgenticRun() {
+  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  const currentThreadId = String(state.agenticThreadId || '').trim();
+  if (!currentThreadId) return null;
+  return runs.find((run) => agenticRunThreadId(run) === currentThreadId) || null;
+}
+
+function agenticTodoPanelRun() {
+  const active = activeAgenticRun();
+  const activeStatus = String(active?.status || '').trim().toLowerCase();
+  if (state.agenticRunning || activeStatus === 'running' || activeStatus === 'waiting_approval') return active;
+  return explicitlySelectedAgenticRun() || latestCurrentThreadAgenticRun() || active;
+}
+
 function updateAgenticRun(runId, patch) {
   const id = String(runId || '').trim();
   if (!id) return;
@@ -5806,7 +5858,7 @@ function latestAgenticTodoOutput(run) {
 }
 
 function renderAgenticTodoPanel() {
-  const run = activeAgenticRun();
+  const run = agenticTodoPanelRun();
   const output = latestAgenticTodoOutput(run);
   const todos = agenticTodosFromOutput(output);
   const activeCount = todos.filter((todo) => String(todo.status || '') === 'in_progress').length;
@@ -6357,8 +6409,9 @@ function renderAgenticMessages() {
   const box = document.getElementById('agenticMessages');
   if (!box) return;
   const run = activeAgenticRun();
-  const messages = agenticConversationMessages();
-  if (shouldRenderAgenticManualMessages(run)) {
+  const rows = agenticConversationRuns();
+  const messages = rows.flatMap(agenticRunMessages);
+  if (rows.length || shouldRenderAgenticManualMessages(run)) {
     if (typeof window.ChatMarkdownViewer?.unmountConversation === 'function') {
       window.ChatMarkdownViewer.unmountConversation(box);
     }
@@ -6568,10 +6621,10 @@ function renderAgenticView() {
             <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
             <div class="composer-input-shell">
               <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
-              <button type="button" id="attachAgenticFileBtn" class="composer-attach-btn" title="Attach text file" aria-label="Attach text file" ${!hasWorkspace || agenticInputBlocked(run) ? 'disabled' : ''}>
+              <button type="button" id="attachAgenticFileBtn" class="composer-attach-btn" title="Attach file" aria-label="Attach file" ${!hasWorkspace || agenticInputBlocked(run) ? 'disabled' : ''}>
                 <span aria-hidden="true">+</span>
               </button>
-              <input id="agenticFileInput" type="file" accept="${CHAT_TEXT_ATTACHMENT_ACCEPT}" multiple hidden />
+              <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
               <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || agenticInputBlocked(run) ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
             </div>
           </label>
@@ -11539,9 +11592,11 @@ async function startAgenticRun() {
   const promptEl = document.getElementById('agenticTaskPrompt');
   const agenticAttachmentsForSend = [...(Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])];
   const rawPrompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
-  const prompt = rawPrompt || (agenticAttachmentsForSend.length ? CHAT_TEXT_DEFAULT_PROMPT : '');
+  const hasTextAttachments = agenticAttachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
+  const prompt = rawPrompt || (agenticAttachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
   const promptWithAttachments = buildPromptWithTextAttachments(prompt, agenticAttachmentsForSend).trim();
-  if (!state.agenticWorkspaceId || !promptWithAttachments) return;
+  const userContent = buildUserMessageContent(prompt, agenticAttachmentsForSend);
+  if (!state.agenticWorkspaceId || (!promptWithAttachments && !agenticAttachmentsForSend.length)) return;
   const startedAt = new Date().toISOString();
   const pendingRunId = `agentic_run_client_${Date.now()}`;
   state.agenticStreamRequestId = `agentic-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -11578,7 +11633,9 @@ async function startAgenticRun() {
       runId: pendingRunId,
       stream: true,
       streamRequestId: state.agenticStreamRequestId,
-      threadId: state.agenticThreadId
+      threadId: state.agenticThreadId,
+      userContent,
+      attachments: chatAttachmentMetadataList(agenticAttachmentsForSend)
     });
     const runId = String(out?.runId || out?.run_id || pendingRunId);
     const status = out?.status || (out?.ok ? 'completed' : 'failed');
@@ -11930,6 +11987,13 @@ function bindEvents() {
       if (state.agenticRunning) return;
       startAgenticRun();
     }
+  });
+  document.getElementById('view-agentic')?.addEventListener('paste', (event) => {
+    if (event.target?.id !== 'agenticTaskPrompt' || state.agenticRunning) return;
+    const files = chatAttachmentFilesFromClipboard(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    void addAgenticAttachmentFiles(files);
   });
 
   document.getElementById('newThreadBtn').addEventListener('click', async () => {

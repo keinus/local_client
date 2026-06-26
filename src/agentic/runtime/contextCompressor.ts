@@ -1,4 +1,5 @@
 const { createAgenticSession, appendAgenticMessage, completeAgenticSession } = require('../sessionDb');
+const { textFromTextPartsOnly } = require('../../thinkingContent');
 
 function clampChars(value, fallback) {
   const n = Number(value);
@@ -10,12 +11,50 @@ function cloneJson(value) {
   return JSON.parse(JSON.stringify(value == null ? null : value));
 }
 
+function isValidImageDataUrl(value) {
+  const text = String(value || '').trim();
+  if (!text || text.length > 3 * 1024 * 1024) return false;
+  return /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=\r\n]+$/i.test(text);
+}
+
+function sanitizeContentPart(part: any = {}) {
+  if (!part || typeof part !== 'object') return null;
+  if (part.type === 'text' && typeof part.text === 'string') {
+    return part.text ? { type: 'text', text: part.text } : null;
+  }
+  if (part.type === 'image_url') {
+    const imageUrl = part.image_url && typeof part.image_url === 'object' ? part.image_url : {};
+    const url = String(imageUrl.url || '').trim();
+    return isValidImageDataUrl(url) ? { type: 'image_url', image_url: { url } } : null;
+  }
+  return null;
+}
+
+function sanitizeMessageContent(message: any = {}) {
+  if (String(message.role || '').trim() === 'user' && Array.isArray(message.content)) {
+    const parts = message.content.map(sanitizeContentPart).filter(Boolean);
+    if (parts.length) return parts;
+  }
+  return textFromTextPartsOnly(message.content ?? '');
+}
+
+function contentText(value) {
+  return textFromTextPartsOnly(value ?? '');
+}
+
+function messageForTextOnly(message: any = {}) {
+  return {
+    ...message,
+    content: contentText(message?.content)
+  };
+}
+
 function normalizeMessage(message: any = {}) {
   const role = String(message.role || '').trim();
   if (!['user', 'assistant', 'tool'].includes(role)) return null;
   const out: any = {
     role,
-    content: typeof message.content === 'string' ? message.content : String(message.content || '')
+    content: sanitizeMessageContent({ ...message, role })
   };
   if (message.agenticInternal || message.agentic_internal) {
     out.agenticInternal = String(message.agenticInternal || message.agentic_internal || '');
@@ -149,15 +188,15 @@ function compactMessageForSummary(message, maxChars = 2400) {
     return `assistant tool_calls: ${compactText(calls, maxChars)}`;
   }
   if (role === 'tool') {
-    return `tool ${message.name || ''} ${message.tool_call_id || ''}: ${compactText(message.content || '', maxChars)}`;
+    return `tool ${message.name || ''} ${message.tool_call_id || ''}: ${compactText(contentText(message.content), maxChars)}`;
   }
-  return `${role}: ${compactText(message?.content || '', maxChars)}`;
+  return `${role}: ${compactText(contentText(message?.content), maxChars)}`;
 }
 
 function compactTailMessages(messages, maxChars) {
   const rows = Array.isArray(messages) ? messages : [];
   const budget = Math.max(800, Math.floor(Number(maxChars) || 800));
-  const total = rows.reduce((sum, message) => sum + String(message?.content || '').length, 0);
+  const total = rows.reduce((sum, message) => sum + contentText(message?.content).length, 0);
   if (total <= budget) return rows;
   const perMessage = Math.max(400, Math.floor(budget / Math.max(1, rows.length)));
   return rows.map((message) => {
@@ -167,8 +206,8 @@ function compactTailMessages(messages, maxChars) {
     return {
       ...message,
       content: role === 'user'
-        ? compactTextBalanced(message.content || '', perMessage)
-        : compactText(message.content || '', perMessage)
+        ? compactTextBalanced(contentText(message.content), perMessage)
+        : compactText(contentText(message.content), perMessage)
     };
   });
 }
@@ -210,8 +249,9 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   const earlier = rows.slice(0, latestUserIndex);
   const rawTail = rows.slice(latestUserIndex);
   const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.42));
-  const retainedTail = compactTailMessages(rawTail, retainedTailBudget);
-  const retainedTailChars = retainedTail.reduce((sum, message) => sum + String(message?.content || '').length, 0);
+  const retainedTail = compactTailMessages(rawTail, retainedTailBudget)
+    .map((message) => Array.isArray(message?.content) ? messageForTextOnly(message) : message);
+  const retainedTailChars = retainedTail.reduce((sum, message) => sum + contentText(message?.content).length, 0);
   const summaryBudget = Math.max(800, maxChars - retainedTailChars - 1600);
   const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');
   const summary = compactText(joined, summaryBudget);
