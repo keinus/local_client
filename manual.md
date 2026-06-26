@@ -1,4 +1,4 @@
-# Local RAG Electron 사용 매뉴얼
+# 사유 기록 (Personal Archive) 사용 매뉴얼
 
 
 - 문서 기준일: `2026-06-10`

@@ -1,7 +1,7 @@
-# QS Test Spec v0.8 - Local RAG Electron
+# QS Test Spec v0.8 - 사유 기록 (Personal Archive)
 
 - 기준일: 2026-06-10
-- 기준 구현: `local-rag-electron 0.5.30`
+- 기준 구현: `personal-archive-desktop 0.6.3`
 - 기준 문서: `prd.md`
 - 목적: 현재 코드와 실제 실행 결과를 기준으로 회귀 범위를 다시 고정한다.
 

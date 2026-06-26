@@ -95,7 +95,7 @@ function writeJson(res, status, payload) {
 
 function requestPathname(url) {
   try {
-    return new URL(String(url || '/'), 'http://localrag.local').pathname;
+    return new URL(String(url || '/'), 'http://personalarchive.local').pathname;
   } catch {
     return String(url || '').split('?')[0] || '/';
   }

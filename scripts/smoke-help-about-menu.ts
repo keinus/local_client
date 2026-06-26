@@ -15,7 +15,7 @@ function main() {
   assert(/function\s+showAboutDialog\s*\(/.test(mainText), 'main process should define showAboutDialog');
   assert(/function\s+installApplicationMenu\s*\(/.test(mainText), 'main process should define installApplicationMenu');
   assert(mainText.includes("label: 'Help'"), 'application menu should include a Help menu');
-  assert(mainText.includes("label: 'About Local RAG'"), 'Help menu should include About Local RAG');
+  assert(mainText.includes('label: `About ${APP_DISPLAY_NAME}`'), 'Help menu should include About app display name');
   assert(mainText.includes('dialog.showMessageBox'), 'About action should open a native dialog');
   assert(mainText.includes('app.getVersion()'), 'About dialog should include the packaged app version');
   assert(mainText.includes('process.versions.electron'), 'About dialog should include Electron version');

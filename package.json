@@ -1,8 +1,8 @@
 {
-  "name": "local-rag-electron",
-  "version": "0.6.2",
+  "name": "personal-archive-desktop",
+  "version": "0.6.3",
   "private": true,
-  "description": "Electron MVP for local RAG provider gateway",
+  "description": "Personal Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
   "scripts": {
     "build": "npm run build:node && npm run build:licenses && npm run build:renderer",
@@ -177,8 +177,8 @@
     "remark-gfm": "^4.0.1"
   },
   "build": {
-    "appId": "com.localrag.electron",
-    "productName": "LocalRag",
+    "appId": "com.personalarchive.desktop",
+    "productName": "PersonalArchive",
     "icon": "renderer/assets/app-icon.png",
     "files": [
       "build/**/*",

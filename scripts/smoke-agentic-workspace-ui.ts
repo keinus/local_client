@@ -134,7 +134,7 @@ function main() {
   assert(/LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(app), 'last agentic workspace storage key missing');
   assert(/function\s+saveStoredAgenticWorkspaceId/.test(app), 'agentic workspace local persistence helper missing');
   assert(/async function\s+restoreAgenticWorkspaceSelection/.test(app), 'agentic workspace restore helper missing');
-  assert(/window\.localStorage\.setItem\(LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(app), 'selected agentic workspace should be saved to localStorage');
+  assert(/writeStoragePreference\(LAST_AGENTIC_WORKSPACE_STORAGE_KEY,\s*LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(app), 'selected agentic workspace should be saved to localStorage with legacy migration');
   assert(/window\.appApi\.listAgenticWorkspaces/.test(app), 'agentic workspace restore should read saved workspaces');
   assert(/restoreAgenticWorkspaceSelection\(\)/.test(app), 'bootstrap should restore the last agentic workspace');
   assert(/workspace\.policy/.test(app), 'workspace policy should be captured from IPC response');
@@ -210,7 +210,9 @@ function main() {
   assert(/liveThinking:\s*isActive\s*&&\s*lastReasoning\?\.id\s*===\s*segment\.id/.test(app), 'Only the latest reasoning segment should be marked as live');
   assert(/function\s+findAgenticLiveThinkingHost/.test(app), 'Agentic live thinking append should target the latest step host');
   assert(/findAgenticLiveThinkingHost\(box,\s*run\)/.test(app), 'Agentic live thinking append should rerender when the latest step host is missing');
-  assert(/local-rag:agentic-smoke-render-hook/.test(app), 'Agentic renderer should expose a guarded smoke render hook');
+  assert(/STORAGE_KEY_PREFIX\s*=\s*'personal-archive'/.test(app), 'Agentic renderer should use the Personal Archive storage prefix');
+  assert(/AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(app), 'Agentic renderer should expose a guarded smoke render hook');
+  assert(/LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(app), 'Agentic renderer should keep the legacy smoke render hook fallback');
   assert(!/renderAgenticLiveThinkingHtml\(run,\s*isActive\)/.test(liveMessagesSource), 'Agentic live messages should not render one run-level thinking block');
   assert(!/thinking:\s*agenticRunThinkingText\(run\)/.test(app), 'Agentic completed messages should not collapse all step reasoning into one thinking block');
   assert(/reasoning_delta/.test(app) && /agenticAppendSegmentText/.test(app), 'Agentic reasoning deltas should append to segment text, not answer text');

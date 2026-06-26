@@ -24,7 +24,7 @@ const ALLOWED_EXTERNAL_ORIGINS = new Set(
     .filter(Boolean)
 );
 
-const APP_DISPLAY_NAME = 'Local RAG';
+const APP_DISPLAY_NAME = '사유 기록';
 const OPEN_SOURCE_LICENSE_NOTICE_PATH = path.join(__dirname, 'open-source-licenses.txt');
 
 function showAboutDialog(ownerWindow = null) {
@@ -155,7 +155,7 @@ function installApplicationMenu() {
       label: 'Help',
       submenu: [
         {
-          label: 'About Local RAG',
+          label: `About ${APP_DISPLAY_NAME}`,
           click: (_menuItem, browserWindow) => {
             showAboutDialog(browserWindow || BrowserWindow.getFocusedWindow());
           }
@@ -280,7 +280,7 @@ async function injectRendererPayload(win, log, isCurrent = () => true) {
       log(`payload_aborted stale_before_script name=${script.name}`);
       return false;
     }
-    await win.webContents.executeJavaScript(`${script.code}\n//# sourceURL=localrag://${script.name}`, true);
+    await win.webContents.executeJavaScript(`${script.code}\n//# sourceURL=personalarchive://${script.name}`, true);
     log(`payload_script_executed name=${script.name}`);
     if (!isCurrent()) {
       log(`payload_aborted stale_after_script name=${script.name}`);
@@ -301,7 +301,7 @@ function diagnosticHtml(title, detail, dataRoot) {
     '<html lang="ko">',
     '<head>',
     '<meta charset="UTF-8" />',
-    '<title>Local RAG Diagnostics</title>',
+    `<title>${APP_DISPLAY_NAME} Diagnostics</title>`,
     '<style>',
     'body{font-family:Segoe UI,Malgun Gothic,sans-serif;margin:0;background:#111827;color:#f9fafb;}',
     'main{max-width:920px;margin:48px auto;padding:28px;border:1px solid #374151;background:#1f2937;}',
@@ -395,7 +395,7 @@ function installRendererDiagnostics(win, dataRoot, logger) {
         log(`payload_inject_done injected=${injected}`);
       } catch (err) {
         log(`payload_inject_failed error=${compactError(err)}`);
-        showDiagnostic('Local RAG renderer payload 실패', compactError(err));
+        showDiagnostic(`${APP_DISPLAY_NAME} renderer payload 실패`, compactError(err));
         return;
       }
       await inspectRenderer('did-finish-load');
@@ -404,16 +404,16 @@ function installRendererDiagnostics(win, dataRoot, logger) {
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     log(`did_fail_load code=${errorCode} desc=${errorDescription} url=${validatedURL} mainFrame=${isMainFrame}`);
     if (isMainFrame) {
-      showDiagnostic('Local RAG 화면 로드 실패', `did-fail-load ${errorCode}: ${errorDescription}\n${validatedURL}`);
+      showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 실패`, `did-fail-load ${errorCode}: ${errorDescription}\n${validatedURL}`);
     }
   });
   win.webContents.on('preload-error', (_event, preloadPath, error) => {
     log(`preload_error path=${preloadPath} error=${compactError(error)}`);
-    showDiagnostic('Local RAG preload 실패', `preload-error\n${preloadPath}\n${compactError(error)}`);
+    showDiagnostic(`${APP_DISPLAY_NAME} preload 실패`, `preload-error\n${preloadPath}\n${compactError(error)}`);
   });
   win.webContents.on('render-process-gone', (_event, details) => {
     log(`render_process_gone details=${JSON.stringify(details || {})}`);
-    showDiagnostic('Local RAG 렌더러 프로세스 종료', JSON.stringify(details || {}, null, 2));
+    showDiagnostic(`${APP_DISPLAY_NAME} 렌더러 프로세스 종료`, JSON.stringify(details || {}, null, 2));
   });
   win.webContents.on('console-message', (_event, level, message, line, sourceId) => {
     log(`console level=${level} source=${sourceId || ''}:${line || 0} message=${String(message || '').slice(0, 1000)}`);
@@ -424,11 +424,11 @@ function installRendererDiagnostics(win, dataRoot, logger) {
       const state = await inspectRenderer('startup-timeout-15s');
       if (diagnosticShown) return;
       if (!domReady || !finishedLoad) {
-        showDiagnostic('Local RAG 화면 로드 지연', `domReady=${domReady} didFinishLoad=${finishedLoad}`);
+        showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 지연`, `domReady=${domReady} didFinishLoad=${finishedLoad}`);
         return;
       }
       if (!state || !state.preloadAvailable || state.menuButtons < 4 || state.workspaceTextLength < 50) {
-        showDiagnostic('Local RAG 화면 초기화 실패', JSON.stringify(state || {}, null, 2));
+        showDiagnostic(`${APP_DISPLAY_NAME} 화면 초기화 실패`, JSON.stringify(state || {}, null, 2));
       }
     })();
   }, 15000);
@@ -453,7 +453,7 @@ function showBootstrapError(dataRoot, err) {
     detail += `\n\n로그 파일: ${path.join(dataRoot, 'logs', 'bootstrap-error.log')}`;
   }
 
-  dialog.showErrorBox('LocalRag 시작 실패', detail);
+  dialog.showErrorBox(`${APP_DISPLAY_NAME} 시작 실패`, detail);
 }
 
 function createWindow(dataRoot, logger) {

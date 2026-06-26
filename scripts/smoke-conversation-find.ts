@@ -189,7 +189,7 @@ async function main() {
     try {
       await client.send('Page.enable');
       await client.send('Runtime.enable');
-      await client.evaluate("window.localStorage.setItem('local-rag:agentic-smoke-render-hook', '1'); true;");
+      await client.evaluate("window.localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.applyFindHighlights)');
       const result: any = await client.evaluate(buildFindExpression());

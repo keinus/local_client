@@ -58,9 +58,16 @@ const workspacePromptResources = {
 let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
 let lastRagCompactionNoticeKey = '';
 
-const LAST_ACTIVE_THREAD_STORAGE_KEY = 'local-rag:last-active-thread-id';
-const LAST_AGENTIC_WORKSPACE_STORAGE_KEY = 'local-rag:last-agentic-workspace-id';
-const LAST_AGENTIC_THREAD_STORAGE_KEY = 'local-rag:last-agentic-thread-id';
+const STORAGE_KEY_PREFIX = 'personal-archive';
+const LEGACY_STORAGE_KEY_PREFIX = 'local-rag';
+const LAST_ACTIVE_THREAD_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-active-thread-id`;
+const LAST_AGENTIC_WORKSPACE_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-agentic-workspace-id`;
+const LAST_AGENTIC_THREAD_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-agentic-thread-id`;
+const AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:agentic-smoke-render-hook`;
+const LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-active-thread-id`;
+const LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-agentic-workspace-id`;
+const LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-agentic-thread-id`;
+const LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:agentic-smoke-render-hook`;
 const BYTES_PER_MB = 1024 * 1024;
 const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
 const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
@@ -405,15 +412,32 @@ function createNewAgenticThreadId() {
   return `agentic-${Date.now()}`;
 }
 
+function readStoragePreference(primaryKey, legacyKey = '') {
+  if (!window.localStorage) return '';
+  const current = String(window.localStorage.getItem(primaryKey) || '').trim();
+  if (current || !legacyKey) return current;
+  const legacy = String(window.localStorage.getItem(legacyKey) || '').trim();
+  if (legacy) {
+    window.localStorage.setItem(primaryKey, legacy);
+  }
+  return legacy;
+}
+
+function writeStoragePreference(primaryKey, legacyKey, value) {
+  if (!window.localStorage) return;
+  const normalized = String(value || '').trim();
+  if (normalized) {
+    window.localStorage.setItem(primaryKey, normalized);
+    if (legacyKey) window.localStorage.setItem(legacyKey, normalized);
+    return;
+  }
+  window.localStorage.removeItem(primaryKey);
+  if (legacyKey) window.localStorage.removeItem(legacyKey);
+}
+
 function saveStoredActiveThreadId(threadId) {
   try {
-    if (!window.localStorage) return;
-    const value = String(threadId || '').trim();
-    if (value) {
-      window.localStorage.setItem(LAST_ACTIVE_THREAD_STORAGE_KEY, value);
-      return;
-    }
-    window.localStorage.removeItem(LAST_ACTIVE_THREAD_STORAGE_KEY);
+    writeStoragePreference(LAST_ACTIVE_THREAD_STORAGE_KEY, LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY, threadId);
   } catch {
     // Best-effort UI preference only.
   }
@@ -421,13 +445,7 @@ function saveStoredActiveThreadId(threadId) {
 
 function saveStoredAgenticThreadId(threadId) {
   try {
-    if (!window.localStorage) return;
-    const value = String(threadId || '').trim();
-    if (value) {
-      window.localStorage.setItem(LAST_AGENTIC_THREAD_STORAGE_KEY, value);
-      return;
-    }
-    window.localStorage.removeItem(LAST_AGENTIC_THREAD_STORAGE_KEY);
+    writeStoragePreference(LAST_AGENTIC_THREAD_STORAGE_KEY, LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY, threadId);
   } catch {
     // Best-effort UI preference only.
   }
@@ -435,13 +453,7 @@ function saveStoredAgenticThreadId(threadId) {
 
 function saveStoredAgenticWorkspaceId(workspaceId) {
   try {
-    if (!window.localStorage) return;
-    const value = String(workspaceId || '').trim();
-    if (value) {
-      window.localStorage.setItem(LAST_AGENTIC_WORKSPACE_STORAGE_KEY, value);
-      return;
-    }
-    window.localStorage.removeItem(LAST_AGENTIC_WORKSPACE_STORAGE_KEY);
+    writeStoragePreference(LAST_AGENTIC_WORKSPACE_STORAGE_KEY, LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY, workspaceId);
   } catch {
     // Best-effort UI preference only.
   }
@@ -449,8 +461,7 @@ function saveStoredAgenticWorkspaceId(workspaceId) {
 
 function loadStoredAgenticThreadId() {
   try {
-    if (!window.localStorage) return '';
-    return String(window.localStorage.getItem(LAST_AGENTIC_THREAD_STORAGE_KEY) || '').trim();
+    return readStoragePreference(LAST_AGENTIC_THREAD_STORAGE_KEY, LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY);
   } catch {
     return '';
   }
@@ -458,8 +469,7 @@ function loadStoredAgenticThreadId() {
 
 function loadStoredAgenticWorkspaceId() {
   try {
-    if (!window.localStorage) return '';
-    return String(window.localStorage.getItem(LAST_AGENTIC_WORKSPACE_STORAGE_KEY) || '').trim();
+    return readStoragePreference(LAST_AGENTIC_WORKSPACE_STORAGE_KEY, LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY);
   } catch {
     return '';
   }
@@ -1045,7 +1055,7 @@ function getAppApi() {
 function showRendererBootstrapWarning(message, tone = 'warning') {
   const text = String(message || '').trim();
   if (!text) return;
-  console.warn(`[LocalRag renderer] ${text}`);
+  console.warn(`[PersonalArchive renderer] ${text}`);
   showAdminNotice(text, tone);
   showChatNotice(text, tone);
 }
@@ -12404,7 +12414,7 @@ function bindEvents() {
         const picked = await window.appApi.selectSaveFile({
           title: 'KB ZIP 내보내기',
           buttonLabel: '내보내기',
-          defaultPath: `localrag-kb-${stamp}.zip`,
+          defaultPath: `personal-archive-kb-${stamp}.zip`,
           filters: [{ name: 'ZIP files', extensions: ['zip'] }]
         });
         if (picked?.canceled || !picked?.path) return;
@@ -13335,7 +13345,10 @@ async function loadPromptResources() {
 
 function agenticSmokeRenderHookEnabled() {
   try {
-    return window.localStorage?.getItem('local-rag:agentic-smoke-render-hook') === '1';
+    return readStoragePreference(
+      AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+      LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY
+    ) === '1';
   } catch {
     return false;
   }
@@ -13431,7 +13444,7 @@ async function bootstrap() {
   const appApi = getAppApi();
   if (!appApi) {
     showRendererBootstrapWarning(
-      'Electron preload bridge is unavailable. 앱을 LocalRag.exe로 실행했는지, 또는 보안 프로그램이 preload script를 차단했는지 확인하세요.',
+      'Electron preload bridge is unavailable. 앱을 PersonalArchive.exe로 실행했는지, 또는 보안 프로그램이 preload script를 차단했는지 확인하세요.',
       'danger'
     );
     return;

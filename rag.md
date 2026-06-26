@@ -1,8 +1,8 @@
-# Local RAG Electron의 RAG 구현 상세 보고서
+# 사유 기록 (Personal Archive)의 RAG 구현 상세 보고서
 
 ## 초록
 
-본 문서는 `local-rag-electron` 저장소의 Wiki 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
+본 문서는 `personal-archive-desktop` 저장소의 Wiki 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
 이 구현의 핵심은 approved Wiki page를 근거 저장소로 삼고, Chat 요청이 들어올 때 마지막 user message를 retrieval query로 사용하여 Wiki 문서를 검색한 뒤, 검색 결과를 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. 검색은 BM25 FTS, trigram FTS, semantic vector search, graph candidate expansion, local reranker를 결합한다. 이후 model context window와 provider body 크기 제한을 모두 고려하여 context를 잘라내거나 생략하고, 필요하면 upstream body 100KB 예산에 맞춰 RAG context와 history를 단계적으로 압축한다.
 
@@ -33,7 +33,7 @@ RAG, Wiki, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packin
 
 ### 1.1 목적
 
-이 보고서의 목적은 Local RAG Electron의 RAG 구현을 재구현 가능한 수준으로 설명하는 것이다. 따라서 단순히 "RAG가 검색 후 context를 붙인다"는 수준에서 멈추지 않고, 다음 질문에 답하도록 구성한다.
+이 보고서의 목적은 사유 기록의 RAG 구현을 재구현 가능한 수준으로 설명하는 것이다. 따라서 단순히 "RAG가 검색 후 context를 붙인다"는 수준에서 멈추지 않고, 다음 질문에 답하도록 구성한다.
 
 - RAG가 어느 HTTP 경로에서 시작되는가.
 - 검색 대상은 어떤 문서 계층인가.
@@ -72,7 +72,7 @@ RAG, Wiki, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packin
 
 ### 2.1 레이어 개요
 
-Local RAG Electron의 RAG는 다음 레이어로 분리되어 있다.
+사유 기록의 RAG는 다음 레이어로 분리되어 있다.
 
 | 레이어 | 주요 파일 | 책임 |
 | --- | --- | --- |
@@ -815,7 +815,7 @@ RAG timeout이나 proxy timeout을 분석할 때는 세 가지 body 크기를 �
 
 ## 결론
 
-Local RAG Electron의 RAG 구현은 단순 검색 주입 방식이 아니라, 로컬 Wiki 저장소, SQLite FTS, trigram, LanceDB semantic search, local reranker, citation-aware context assembler, adaptive token budget, upstream JSON byte budget, deterministic history compaction, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
+사유 기록의 RAG 구현은 단순 검색 주입 방식이 아니라, 로컬 Wiki 저장소, SQLite FTS, trigram, LanceDB semantic search, local reranker, citation-aware context assembler, adaptive token budget, upstream JSON byte budget, deterministic history compaction, LLM context compaction fallback, long-context synthesis가 결합된 다층 파이프라인이다.
 
 이 구조의 핵심 장점은 로컬 환경에서 검색 품질과 운영 안정성을 동시에 추구한다는 점이다. BM25와 trigram은 빠르고 안정적인 lexical recall을 제공하고, semantic vector와 reranker는 의미 기반 precision을 보강한다. context assembler는 citation id를 유지하여 답변 검증과 UI citation modal을 가능하게 한다. prompt budget fitter는 proxy 앞단 운영에서 문제가 되는 대형 upstream body를 RAG context 축소와 history compaction으로 제어한다.
 

@@ -201,7 +201,7 @@ function fallbackModelCatalog(defaultModelId) {
       id: safeId,
       label: safeId,
       description: '',
-      ownedBy: 'localrag',
+      ownedBy: 'personalarchive',
       parameterSize: '',
       quantization: '',
       family: '',
@@ -226,7 +226,7 @@ function modelCatalogPayload(models, defaultModelId) {
       id: row.id,
       object: 'model',
       name: row.label || row.id,
-      owned_by: row.ownedBy || 'localrag',
+      owned_by: row.ownedBy || 'personalarchive',
       description: row.description || undefined,
       context_length: row.contextWindow || undefined,
       max_output_tokens: row.maxOutputTokens || undefined,
@@ -243,6 +243,15 @@ function modelCatalogPayload(models, defaultModelId) {
             output_modalities: Array.isArray(row.outputModalities) && row.outputModalities.length ? row.outputModalities : ['text']
           }
         : undefined,
+      personal_archive_profile: row.profile || {
+        toolCallStrategy: row.toolCallStrategy || undefined,
+        supportsNativeToolCalls: row.supportsNativeToolCalls,
+        supportsJsonMode: row.supportsJsonMode,
+        supportsTemperature: row.supportsTemperature,
+        reasoningMode: row.reasoningMode || undefined,
+        recommendedForAgentic: row.recommendedForAgentic,
+        warnings: row.profileWarnings
+      },
       localrag_profile: row.profile || {
         toolCallStrategy: row.toolCallStrategy || undefined,
         supportsNativeToolCalls: row.supportsNativeToolCalls,
