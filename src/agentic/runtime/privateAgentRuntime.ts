@@ -509,6 +509,15 @@ class PrivateAgentRuntime {
     };
   }
 
+  resetTurnLocalWorkState() {
+    this.activeReplayMode = '';
+    this.artifactTargets = [];
+    this.artifactBaseline = new Map();
+    this.fileMutationState = new Map();
+    this.todoStore = createTodoStore();
+    this.workLedger = this.createEmptyWorkLedger();
+  }
+
   ensureWorkLedgerTask() {
     if (!this.workLedger) this.workLedger = this.createEmptyWorkLedger();
     if (!String(this.workLedger.task || '').trim()) {
@@ -912,6 +921,10 @@ class PrivateAgentRuntime {
       return this.projectApprovalResume(input.approvalResume || input.approval_resume);
     }
     const turnMessages = this.selectTurnMessages(input);
+    const hasUserTurn = turnMessages.some((message) => message?.role === 'user' && !message.agenticInternal && !message.agentic_internal);
+    if (hasUserTurn) {
+      this.resetTurnLocalWorkState();
+    }
     for (const message of turnMessages) {
       if (message.role === 'tool' && message.tool_call_id) {
         for (let index = this.messages.length - 1; index >= 0; index -= 1) {
@@ -921,8 +934,11 @@ class PrivateAgentRuntime {
       }
       this.pushMessage(message);
     }
+    if (hasUserTurn) {
+      this.workLedger.task = latestUserTaskText(this.messages);
+    }
     if (turnMessages.length) {
-      this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
+      this.artifactTargets = extractRequestedArtifactPathsFromMessages(hasUserTurn ? turnMessages : this.messages);
       this.snapshotArtifactTargets(input);
     }
     return turnMessages;
@@ -1593,12 +1609,13 @@ class PrivateAgentRuntime {
         toolsets: options.toolsets || options.toolset || 'private_agent'
       }
     });
-    this.buildRegistry(options);
     if (longLived && (this.messages.length || options.approvalResume || options.approval_resume)) {
       this.appendTurnMessages(options);
+      this.buildRegistry(options);
       this.emitSessionPrelude(options);
       this.updateThreadState('active', options);
     } else {
+      this.buildRegistry(options);
       this.buildInitialMessages(options);
     }
 

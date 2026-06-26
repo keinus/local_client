@@ -487,6 +487,60 @@ async function main() {
     assert(Boolean(completedTodo?.completedAt), 'completed todo timestamp missing from snapshot');
     assert(todoSnapshot.output?.summary?.completed_with_evidence === 1, 'todo snapshot summary should count completed evidence');
 
+    const longLivedTurnRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'long-lived-turn-reset-session',
+      threadId: 'long-lived-turn-reset-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      __longLivedSession: true,
+      toolsets: ['todo']
+    });
+    longLivedTurnRuntime.messages = [
+      { role: 'user', content: 'previous detailed analysis report' },
+      { role: 'assistant', content: 'previous task completed' }
+    ];
+    longLivedTurnRuntime.workLedger = longLivedTurnRuntime.createEmptyWorkLedger();
+    longLivedTurnRuntime.workLedger.task = 'previous detailed analysis report';
+    longLivedTurnRuntime.workLedger.evidence = [
+      { source: 'old-a.ts', summary: 'old evidence a' },
+      { source: 'old-b.ts', summary: 'old evidence b' }
+    ];
+    longLivedTurnRuntime.todoStore.set([
+      { id: 'todo_1', content: 'Finish previous task', status: 'completed', evidence: 'old evidence' }
+    ]);
+    longLivedTurnRuntime.beginTurn({ longLived: true });
+    longLivedTurnRuntime.appendTurnMessages({
+      messages: [{ role: 'user', content: 'new detailed analysis report' }]
+    });
+    longLivedTurnRuntime.buildRegistry({
+      dataRoot,
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      toolsets: ['todo']
+    });
+    const resetTodoList = await longLivedTurnRuntime.registry.execute('todo', { action: 'list' });
+    assert(longLivedTurnRuntime.workLedger.task === 'new detailed analysis report', 'long-lived new user turn should reset work ledger to the latest task');
+    assert(resetTodoList.todos.length === 0, `long-lived new user turn should reset stale completed todos, got ${resetTodoList.todos.length}`);
+    const resetRecovery = longLivedTurnRuntime.finalizationRecoveryInstruction(1, 'short final answer', 1);
+    assert(resetRecovery.includes('no todo/job plan has been created for this broad task'), 'long-lived new user turn should require a fresh todo plan for broad work');
+
     const abortController = new AbortController();
     const abortRuntime = new PrivateAgentRuntime({
       dataRoot,

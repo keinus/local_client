@@ -8342,7 +8342,8 @@ select:focus {
 }
 
 #view-agentic .agentic-sidebar {
-  grid-template-rows: auto auto minmax(0, 1fr);
+  --agentic-run-history-height: 240px;
+  grid-template-rows: auto auto var(--agentic-run-history-height);
   gap: 0;
   min-height: 0;
   padding: 10px;
@@ -8485,6 +8486,8 @@ select:focus {
 
 #view-agentic .agentic-run-list {
   gap: 4px;
+  align-content: start;
+  grid-auto-rows: max-content;
   min-height: 0;
   max-height: none;
   overflow-x: hidden;
@@ -8494,7 +8497,9 @@ select:focus {
 #view-agentic .agentic-run-panel {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
-  min-height: 0;
+  height: var(--agentic-run-history-height);
+  min-height: var(--agentic-run-history-height);
+  max-height: var(--agentic-run-history-height);
   overflow: hidden;
 }
 
@@ -8721,7 +8726,9 @@ select:focus {
     overflow: visible;
   }
 
-  #view-agentic .agentic-run-list {
+  #view-agentic .agentic-run-panel {
+    height: 260px;
+    min-height: 260px;
     max-height: 260px;
   }
 

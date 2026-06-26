@@ -361,8 +361,8 @@ function main() {
   assert(/#view-agentic \.agentic-message-stage\s*\{[\s\S]*height:\s*100%;[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic LLM output stage should not create a nested scroll surface');
   assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*min-height:\s*100%;[\s\S]*height:\s*100%;[\s\S]*max-height:\s*none;[\s\S]*overflow-y:\s*auto;[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(css), 'Agentic LLM output should use the message stack as the single full-height scroll surface');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
-  assert(/#view-agentic \.agentic-sidebar\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic sidebar should reserve a stable row for execution history');
-  assert(/#view-agentic \.agentic-run-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic run panel should own the execution-history scroll area');
+  assert(/#view-agentic \.agentic-sidebar\s*\{[\s\S]*--agentic-run-history-height:\s*240px;[\s\S]*grid-template-rows:\s*auto auto var\(--agentic-run-history-height\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic sidebar should reserve a fixed row for execution history');
+  assert(/#view-agentic \.agentic-run-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);[\s\S]*height:\s*var\(--agentic-run-history-height\);[\s\S]*max-height:\s*var\(--agentic-run-history-height\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic run panel should keep a fixed execution-history size and own the scroll area');
   assert(/\.agentic-section-head/.test(css), 'Agentic section headers should have stable spacing');
   assert(/agentic-message-stage/.test(css), 'Agentic message stage style missing');
   assert(/agentic-output-approval-panel/.test(css), 'Agentic output approval panel style missing');
@@ -371,7 +371,7 @@ function main() {
   assert(/#view-agentic \.agentic-output-approval-list\s*\{[\s\S]*grid-column:\s*1\s*\/\s*-1;[\s\S]*max-height:\s*160px;[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic output approval list should be compact and scroll internally');
   assert(/agentic-messages/.test(css), 'Agentic message list style missing');
   assert(/agentic-run-list/.test(css), 'Agentic run list style missing');
-  assert(/#view-agentic \.agentic-run-list\s*\{[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic run list should scroll internally as history grows');
+  assert(/#view-agentic \.agentic-run-list\s*\{[\s\S]*align-content:\s*start;[\s\S]*grid-auto-rows:\s*max-content;[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic run list should keep item rows compact and scroll internally as history grows');
   assert(/#view-agentic \.agentic-run-item\s*\{[\s\S]*width:\s*100%;[\s\S]*min-width:\s*0;[\s\S]*min-height:\s*0;/.test(css), 'Agentic run items should stay compact when many runs accumulate');
   assert(/agentic-workspace-meta/.test(css), 'Agentic compact workspace meta style missing');
   assert(!/\.agentic-inspector/.test(css), 'Agentic inspector styles should be removed');

@@ -390,6 +390,58 @@ function buildRenderExpression() {
       const cancelPreservationSnapshot = {
         messageText: document.getElementById('agenticMessages')?.innerText || ''
       };
+      const layoutTodos = Array.from({ length: 10 }, (_, index) => ({
+        id: 'layout_todo_' + index,
+        status: index === 0 ? 'in_progress' : index === 1 ? 'done' : 'pending',
+        content: 'Layout TODO row ' + (index + 1) + ' with a moderately long line for sidebar sizing',
+        evidence: index === 1 ? 'layout evidence passed' : ''
+      }));
+      const layoutRuns = Array.from({ length: 16 }, (_, index) => ({
+        runId: 'agentic_layout_run_' + index,
+        threadId: 'agentic-layout-thread',
+        status: index === 0 ? 'running' : 'completed',
+        prompt: 'layout history item ' + String(index + 1).padStart(2, '0') + ' with a long title that should stay in one compact row',
+        finalText: 'layout answer ' + (index + 1),
+        agenticEvents: index === 0 ? [{ type: 'todo_snapshot', output: { todos: layoutTodos } }] : []
+      }));
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-layout-thread',
+        selectedRunId: 'agentic_layout_run_0',
+        activeRunId: 'agentic_layout_run_0',
+        running: true,
+        runs: layoutRuns
+      });
+      await waitFor(() => document.querySelectorAll('#view-agentic .agentic-run-item').length >= layoutRuns.length);
+      const rectSnapshot = (selector) => {
+        const el = document.querySelector(selector);
+        const rect = el?.getBoundingClientRect?.();
+        return rect ? {
+          top: Math.round(rect.top),
+          bottom: Math.round(rect.bottom),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height)
+        } : null;
+      };
+      const runList = document.querySelector('#view-agentic .agentic-run-list');
+      const runPanel = document.querySelector('#view-agentic .agentic-run-panel');
+      const firstRunItem = document.querySelector('#view-agentic .agentic-run-item');
+      const runHistoryLayoutSnapshot = {
+        sidebar: rectSnapshot('#view-agentic .agentic-sidebar'),
+        workspace: rectSnapshot('#view-agentic .agentic-workspace-card'),
+        todo: rectSnapshot('#view-agentic .agentic-todo-panel'),
+        runPanel: rectSnapshot('#view-agentic .agentic-run-panel'),
+        runList: rectSnapshot('#view-agentic .agentic-run-list'),
+        firstRunItem: rectSnapshot('#view-agentic .agentic-run-item'),
+        runPanelHeightStyle: getComputedStyle(runPanel).height,
+        runPanelOverflow: getComputedStyle(runPanel).overflow,
+        runListAlignContent: getComputedStyle(runList).alignContent,
+        runListGridAutoRows: getComputedStyle(runList).gridAutoRows,
+        runListOverflowY: getComputedStyle(runList).overflowY,
+        runListScrollHeight: Math.round(runList?.scrollHeight || 0),
+        runListClientHeight: Math.round(runList?.clientHeight || 0),
+        runItemCount: document.querySelectorAll('#view-agentic .agentic-run-item').length,
+        gridTemplateRows: getComputedStyle(document.querySelector('#view-agentic .agentic-sidebar')).gridTemplateRows
+      };
       return {
         ok: true,
         beforeAppend,
@@ -401,7 +453,8 @@ function buildRenderExpression() {
         historyCurrentThreadSnapshot,
         historyNewChatSnapshot,
         historySelectedSnapshot,
-        cancelPreservationSnapshot
+        cancelPreservationSnapshot,
+        runHistoryLayoutSnapshot
       };
     })();
   `;
@@ -498,6 +551,18 @@ async function main() {
       assert(result.historySelectedSnapshot?.activeItems === 1, `selected execution history should mark exactly one active item, got ${result.historySelectedSnapshot?.activeItems}`);
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('partial answer before cancel'), 'cancelled Agentic refresh should preserve partial transcript output');
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'cancelled Agentic refresh should keep the terminal disconnect reason without replacing transcript output');
+      const layout = result.runHistoryLayoutSnapshot || {};
+      const runPanelHeight = Number(layout.runPanel?.height || 0);
+      assert(runPanelHeight >= 238 && runPanelHeight <= 242, `execution history panel should stay fixed at 240px, got ${runPanelHeight}`);
+      assert(String(layout.runPanelHeightStyle || '').startsWith('240'), `execution history computed height should be 240px, got ${layout.runPanelHeightStyle}`);
+      assert(layout.runPanelOverflow === 'hidden', `execution history panel should clip only its internal scroll surface, got ${layout.runPanelOverflow}`);
+      assert(layout.runListAlignContent === 'start', `execution history rows should not be stretched inside the fixed list, got ${layout.runListAlignContent}`);
+      assert(layout.runListGridAutoRows === 'max-content', `execution history rows should keep content-sized heights, got ${layout.runListGridAutoRows}`);
+      assert(layout.runListOverflowY === 'auto', `execution history list should scroll internally, got ${layout.runListOverflowY}`);
+      assert(Number(layout.runListScrollHeight || 0) > Number(layout.runListClientHeight || 0), `execution history list should overflow internally with many runs, got scrollHeight=${layout.runListScrollHeight} clientHeight=${layout.runListClientHeight}`);
+      assert(Number(layout.runItemCount || 0) === 16, `expected 16 execution history items in layout check, got ${layout.runItemCount}`);
+      assert(Number(layout.firstRunItem?.height || 0) >= 50, `execution history item rows should not collapse, got first item height ${layout.firstRunItem?.height}`);
+      assert(Number(layout.runPanel?.bottom || 0) <= Number(layout.sidebar?.bottom || 0) + 1, `fixed execution history panel should fit inside sidebar, got run bottom ${layout.runPanel?.bottom} sidebar bottom ${layout.sidebar?.bottom}`);
       console.log(JSON.stringify(result));
     } finally {
       client.close();
