@@ -1,0 +1,255 @@
+/* eslint-disable no-console */
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { defaultConfig, saveRuntimeConfig } = require('../src/config');
+const {
+  installMcpManifestPackage,
+  installMcpZipPackage,
+  __test
+} = require('../src/agentic/mcpInstallStore');
+const { createMcpManager } = require('../src/agentic/mcpManager');
+
+function assert(condition, message) {
+  if (!condition) {
+    console.error(`SMOKE FAIL: ${message}`);
+    process.exit(1);
+  }
+}
+
+const crcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buffer) {
+  let c = 0xFFFFFFFF;
+  for (const byte of buffer) c = crcTable[(c ^ byte) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+function writeZip(zipPath, entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const entry of entries) {
+    const name = Buffer.from(entry.name, 'utf8');
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data || ''), 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    locals.push(local, name, data);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(offset, 42);
+    centrals.push(central, name);
+    offset += local.length + name.length + data.length;
+  }
+  const centralStart = offset;
+  const centralBuffer = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuffer.length, 12);
+  eocd.writeUInt32LE(centralStart, 16);
+  fs.mkdirSync(path.dirname(zipPath), { recursive: true });
+  fs.writeFileSync(zipPath, Buffer.concat([...locals, centralBuffer, eocd]));
+}
+
+function nodeCommand() {
+  return process.env.npm_node_execpath || (process.platform === 'win32' ? 'node.exe' : 'node');
+}
+
+function mockServerSource() {
+  return `
+const { McpServer } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/mcp.js'))});
+const { StdioServerTransport } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});
+const { z } = require(${JSON.stringify(require.resolve('zod'))});
+const server = new McpServer({ name: 'mcp-management-smoke', version: '1.0.0' });
+server.registerTool('ping', {
+  title: 'Ping',
+  description: 'Ping smoke tool.',
+  inputSchema: { text: z.string().optional() },
+  annotations: { readOnlyHint: true, destructiveHint: false }
+}, async ({ text }) => ({ content: [{ type: 'text', text: 'pong:' + (text || 'ok') }] }));
+server.connect(new StdioServerTransport()).catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+`;
+}
+
+function packageEntries(version = '1.0.0') {
+  return [
+    {
+      name: 'mock-mcp/mcp-package.json',
+      data: JSON.stringify({
+        id: 'mock_mcp',
+        title: 'Mock MCP',
+        version,
+        server: {
+          id: 'mock_mcp',
+          title: 'Mock MCP',
+          command: nodeCommand(),
+          args: ['{packageRoot}/server.js'],
+          cwd: '{packageRoot}',
+          envFromHost: ['PATH'],
+          autoApproveReadOnly: true
+        }
+      }, null, 2)
+    },
+    { name: 'mock-mcp/server.js', data: mockServerSource() }
+  ];
+}
+
+async function main() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-mcp-management-'));
+  const dataRoot = path.join(root, 'data');
+  fs.mkdirSync(dataRoot, { recursive: true });
+  const zipPath = path.join(root, 'mock-mcp.zip');
+  writeZip(zipPath, packageEntries('1.0.0'));
+
+  const installed = installMcpZipPackage(dataRoot, defaultConfig(), zipPath);
+  assert(installed.ok === true, 'MCP ZIP install should return ok');
+  assert(installed.server.id === 'mock_mcp', 'manifest server id should be used');
+  assert(installed.config.agentic.mcp.enabled === true, 'install should enable MCP');
+  assert(installed.config.agentic.mcp.servers.length === 1, 'install should add one server');
+  assert(String(installed.server.args[0]).includes('server.js'), 'server args should resolve packageRoot template');
+  assert(fs.existsSync(path.join(installed.installation.dir, 'mcp-installation.json')), 'install metadata should be written');
+
+  const saved = saveRuntimeConfig(dataRoot, installed.config);
+  const rawConfig = fs.readFileSync(path.join(dataRoot, 'app-config.json'));
+  assert(rawConfig[0] !== 0xEF, 'saved app-config.json should not start with UTF-8 BOM');
+
+  const manager = createMcpManager({ agenticConfig: saved.agentic });
+  try {
+    const discovery = await manager.discoverServer('mock_mcp', { force: true, probeAll: true });
+    assert(discovery.available === true, `installed mock MCP should discover: ${discovery.error || ''}`);
+    assert(discovery.tools.some((tool) => tool.name === 'ping'), 'installed mock MCP should expose ping tool');
+  } finally {
+    await manager.close();
+  }
+
+  const updateZipPath = path.join(root, 'mock-mcp-update.zip');
+  writeZip(updateZipPath, packageEntries('2.0.0'));
+  const updated = installMcpZipPackage(dataRoot, installed.config, updateZipPath);
+  assert(updated.config.agentic.mcp.servers.length === 1, 'duplicate server id should update instead of duplicating');
+  assert(updated.installation.version === '2.0.0', 'updated package version should be recorded');
+  assert(updated.server.cwd !== installed.server.cwd, 'updated package should get a new managed package dir');
+
+  const shortManifestZipPath = path.join(root, 'short-manifest.zip');
+  writeZip(shortManifestZipPath, [{
+    name: 'short-manifest/mcp-package.json',
+    data: JSON.stringify({
+      'chrome-devtools': {
+        command: 'npx',
+        args: ['-y', 'chrome-devtools-mcp@latest']
+      }
+    }, null, 2)
+  }]);
+  const shortManifest = installMcpZipPackage(dataRoot, defaultConfig(), shortManifestZipPath);
+  assert(shortManifest.server.id === 'chrome-devtools', 'short manifest key should become server id');
+  assert(shortManifest.server.command === 'npx', 'short manifest should preserve command');
+  assert(shortManifest.server.args.join(' ') === '-y chrome-devtools-mcp@latest', 'short manifest should preserve args');
+  assert(shortManifest.server.cwd === shortManifest.installation.dir, 'short manifest should default cwd to package root');
+  assert(shortManifest.installation.packageId === 'chrome-devtools', 'short manifest key should become package id');
+
+  const manifestOnly = installMcpManifestPackage(dataRoot, defaultConfig(), {
+    manifest_only: {
+      command: nodeCommand(),
+      args: ['-e', mockServerSource()],
+      envFromHost: ['PATH'],
+      autoApproveReadOnly: true
+    }
+  });
+  assert(manifestOnly.server.id === 'manifest_only', 'manifest-only install should use object key as server id');
+  assert(fs.existsSync(path.join(manifestOnly.installation.dir, 'mcp-package.json')), 'manifest-only install should persist mcp-package.json');
+  const manifestManager = createMcpManager({ agenticConfig: manifestOnly.config.agentic });
+  try {
+    const discovery = await manifestManager.discoverServer('manifest_only', { force: true, probeAll: true });
+    assert(discovery.available === true, `manifest-only MCP should discover: ${discovery.error || ''}`);
+    assert(discovery.tools.some((tool) => tool.name === 'ping'), 'manifest-only MCP should expose ping tool');
+  } finally {
+    await manifestManager.close();
+  }
+
+  const pythonTemplate = installMcpManifestPackage(dataRoot, defaultConfig(), {
+    id: 'python_template',
+    title: 'Python Template',
+    version: '1.0.0',
+    server: {
+      id: 'python_template',
+      command: '{python}',
+      args: ['-m', 'private_mcp.airgap_docs.server'],
+      cwd: '{packageRoot}',
+      env: {
+        PYTHONPATH: '{packageRoot}',
+        PRIVATE_AIRGAP_DOCS_DB: '{packageRoot}/private_mcp/airgap_docs/seed/docs.sqlite'
+      }
+    }
+  });
+  assert(!String(pythonTemplate.server.command || '').includes('{python}'), 'manifest install should resolve python template');
+  assert(pythonTemplate.server.env.PYTHONPATH === pythonTemplate.installation.dir, 'manifest env should resolve packageRoot template');
+  assert(String(pythonTemplate.server.env.PRIVATE_AIRGAP_DOCS_DB || '').includes('docs.sqlite'), 'manifest env should preserve resolved docs DB path');
+
+  const privateAirgapRoot = path.join(root, 'private-airgap-fixture');
+  fs.mkdirSync(path.join(privateAirgapRoot, 'private_mcp', 'airgap_docs', 'seed'), { recursive: true });
+  fs.writeFileSync(path.join(privateAirgapRoot, 'private_mcp', 'airgap_docs', 'server.py'), 'def main(): pass\n');
+  fs.writeFileSync(path.join(privateAirgapRoot, 'private_mcp', 'airgap_docs', 'seed', 'docs.sqlite'), 'fake');
+  const privateAirgap = __test.detectMcpPackage(privateAirgapRoot);
+  assert(privateAirgap.packageId === 'private_airgap_docs', 'private airgap docs package should be detected without manifest');
+  assert(privateAirgap.server.args.join(' ') === '-m private_mcp.airgap_docs.server', 'private airgap docs package should launch module entrypoint');
+  assert(privateAirgap.server.env.PRIVATE_AIRGAP_DOCS_DB.endsWith(path.join('private_mcp', 'airgap_docs', 'seed', 'docs.sqlite')), 'private airgap docs package should point at docs.sqlite');
+
+  const badZipPath = path.join(root, 'bad.zip');
+  writeZip(badZipPath, [{ name: '../evil.txt', data: 'nope' }]);
+  let unsafeRejected = false;
+  try {
+    installMcpZipPackage(dataRoot, defaultConfig(), badZipPath);
+  } catch (err) {
+    unsafeRejected = String(err?.message || err).includes('mcp_zip_entry_unsafe');
+  }
+  assert(unsafeRejected, 'unsafe ZIP paths should be rejected');
+
+  const playwrightZipPath = path.join(root, 'playwright-fake.zip');
+  writeZip(playwrightZipPath, [
+    { name: 'playwright-pack/node_modules/@playwright/mcp/cli.js', data: 'console.log("fake");\n' },
+    { name: 'playwright-pack/node_modules/@playwright/mcp/package.json', data: JSON.stringify({ version: '0.0.76' }) },
+    { name: 'playwright-pack/node_modules/playwright-core/.local-browsers/chromium-1226/READY', data: 'ok' }
+  ]);
+  const playwright = installMcpZipPackage(dataRoot, defaultConfig(), playwrightZipPath);
+  assert(playwright.server.id === 'playwright', 'Playwright fallback should use playwright server id');
+  assert(/node(?:\.exe)?$/i.test(path.basename(playwright.server.command)), 'Playwright fallback should use node executable');
+  assert(playwright.server.args.some((arg) => String(arg).endsWith('cli.js')), 'Playwright fallback should point at cli.js');
+  assert(playwright.server.env.PLAYWRIGHT_BROWSERS_PATH === '0', 'Playwright fallback should set PLAYWRIGHT_BROWSERS_PATH=0');
+  assert(playwright.server.env.PLAYWRIGHT_SKIP_BROWSER_GC === '1', 'Playwright fallback should set PLAYWRIGHT_SKIP_BROWSER_GC=1');
+
+  console.log(JSON.stringify({ ok: true }));
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err && err.stack ? err.stack : err}`);
+  process.exit(1);
+});

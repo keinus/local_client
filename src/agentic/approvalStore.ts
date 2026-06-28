@@ -8,6 +8,8 @@ const { assertPathAllowed } = require('./toolGuards');
 const { appendAgenticToolEvent, openAgenticSessionDb } = require('./sessionDb');
 const { startBackgroundProcess } = require('./tools/processRegistry');
 const { applyPatches } = require('./patchApply');
+const { loadRuntimeConfig } = require('../config');
+const { createMcpManager } = require('./mcpManager');
 
 function approvalsPath(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).root, 'approvals.json');
@@ -150,6 +152,28 @@ async function executeApprovalReplay(dataRoot, row) {
     executeMode: 'allow'
   };
   const input = replay.input || {};
+
+  if (replay.operation === 'mcp_tool') {
+    const serverId = String(input.serverId || input.server_id || '').trim();
+    const toolName = String(input.toolName || input.tool_name || '').trim();
+    if (!serverId) throw new Error('mcp_server_id_required');
+    if (!toolName) throw new Error('mcp_tool_name_required');
+    const args = input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
+      ? input.arguments
+      : input.args && typeof input.args === 'object' && !Array.isArray(input.args) ? input.args : {};
+    const config = loadRuntimeConfig(dataRoot);
+    const manager = createMcpManager({ agenticConfig: config?.agentic || {} });
+    try {
+      const result = await manager.callTool(serverId, toolName, args);
+      return {
+        operation: replay.operation,
+        sanitizedToolName: String(input.sanitizedToolName || input.sanitized_tool_name || '').trim(),
+        ...result
+      };
+    } finally {
+      await manager.close();
+    }
+  }
 
   if (replay.operation === 'write_file') {
     const target = assertPathAllowed(workspaceRoot, input.path, allowPolicy, 'write');

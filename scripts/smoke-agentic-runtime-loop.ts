@@ -125,6 +125,44 @@ async function startUpstream() {
       writeStreamTextCompletion(res, body.model || 'smoke-model', 'private streamed native final');
       return;
     }
+    const repeatIdenticalToolCall = messageText.includes('repeat identical tool call guard');
+    if (repeatIdenticalToolCall) {
+      if (messageText.includes('repeated_tool_call_skipped')) {
+        writeStreamTextCompletion(res, body.model || 'smoke-model', 'repeat guard final');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        id: `chatcmpl-agentic-runtime-repeat-${Date.now()}`,
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: 'smoke-model',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: 'I will search the same files.',
+              tool_calls: [{
+                id: `call_repeat_search_${calls.length}`,
+                type: 'function',
+                function: {
+                  name: 'search_files',
+                  arguments: JSON.stringify({
+                    query: 'AGENTS',
+                    target: 'files',
+                    path: '.',
+                    limit: 20
+                  })
+                }
+              }]
+            },
+            finish_reason: 'tool_calls'
+          }
+        ]
+      }));
+      return;
+    }
     const alwaysAck = messages.some((message) => String(message?.content || '').includes('always intermediate acknowledgement'));
     if (alwaysAck) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -450,6 +488,42 @@ async function main() {
     assert(nativeStreamOut.finalText === 'private streamed native final', 'native streamed tool final mismatch');
     assert(nativeLiveStepText === 'I will inspect AGENTS.md.', `native streamed step text missing: ${JSON.stringify(nativeLiveStepText)}`);
     assert(nativeReplayedStepText === '', `private runtime should not replay streamed step text: ${JSON.stringify(nativeReplayedStepText)}`);
+
+    const repeatEvents = [];
+    const repeatRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'repeat-tool-call-guard-session',
+      threadId: 'repeat-tool-call-guard-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'repeat identical tool call guard' }],
+      maxSteps: 5,
+      toolsets: ['file'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => repeatEvents.push(event)
+    });
+    const repeatOut = await repeatRuntime.runConversation();
+    assert(repeatOut.finalText === 'repeat guard final', 'repeat tool guard final mismatch');
+    const repeatToolResults = repeatEvents.filter((event) => event.type === 'tool_result' && event.tool === 'search_files');
+    assert(repeatToolResults.length === 3, `repeat tool guard should produce 3 tool results, got ${repeatToolResults.length}`);
+    assert(repeatToolResults[0].output?.ok === true && repeatToolResults[1].output?.ok === true, 'first two identical tool calls should execute successfully');
+    const blockedRepeat = repeatToolResults[2];
+    assert(blockedRepeat.output?.ok === true, 'third identical tool call should be a non-failing skip result');
+    assert(blockedRepeat.output?.reason === 'repeated_tool_call_skipped', 'third identical tool call should be skipped');
+    assert(blockedRepeat.output?.previousSuccessCount === 2, 'skipped repeat should expose previous success count');
+    assert(!repeatEvents.some((event) => event.type === 'runtime_error'), 'skipped repeat should not create a runtime error');
 
     const todoEvents = [];
     const todoRuntime = new PrivateAgentRuntime({

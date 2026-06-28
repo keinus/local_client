@@ -66,10 +66,10 @@ const TOOLSETS = {
     description: 'Dispatcher board tools.',
     tools: ['kanban_show', 'kanban_list', 'kanban_complete', 'kanban_block', 'kanban_heartbeat', 'kanban_comment', 'kanban_create', 'kanban_link', 'kanban_unblock']
   },
-  docs: {
-    name: 'docs',
-    description: 'Offline file-based Agentic documentation tools.',
-    tools: ['docs_list', 'docs_search', 'docs_read']
+  mcp: {
+    name: 'mcp',
+    description: 'Configured MCP resources, prompts, and discovered server tools.',
+    tools: ['mcp_list_resources', 'mcp_read_resource', 'mcp_list_prompts', 'mcp_get_prompt']
   }
 };
 
@@ -78,10 +78,10 @@ const TOOLSET_ALIASES = {
   base: ['rag', 'conversation'],
   workspace: ['file', 'memory', 'session_search'],
   act: ['file', 'terminal'],
-  private_agent: ['rag', 'conversation', 'docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation'],
-  'private-cli': ['docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban'],
-  'private-api-server': ['docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob'],
-  'private-acp': ['docs', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation'],
+  private_agent: ['rag', 'conversation', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
+  'private-cli': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban', 'mcp'],
+  'private-api-server': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'mcp'],
+  'private-acp': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
   files: ['file'],
   session: ['session_search'],
   cron: ['cronjob'],
@@ -95,11 +95,16 @@ function asArray(value) {
   return [value];
 }
 
-function resolveToolsetNames(input) {
+function optionSet(value) {
+  return new Set(asArray(value).map((name) => String(name || '').trim()).filter(Boolean));
+}
+
+function resolveToolsetNames(input, options: any = {}) {
   const requested = asArray(input).map((name) => String(name || '').trim()).filter(Boolean);
   const queue = requested.length ? requested.slice() : ['default'];
   const out = [];
   const seen = new Set();
+  const availableToolsets = optionSet(options.availableToolsets || options.available_toolsets);
   while (queue.length) {
     const name = String(queue.shift() || '').trim();
     if (!name || seen.has(name)) continue;
@@ -108,20 +113,41 @@ function resolveToolsetNames(input) {
       queue.unshift(...TOOLSET_ALIASES[name]);
       continue;
     }
+    if (name.startsWith('mcp:')) {
+      if (availableToolsets.has(name) || options.allowDynamicMcp === true || options.allow_dynamic_mcp === true) {
+        out.push(name);
+        continue;
+      }
+      throw new Error(`unknown_toolset:${name}`);
+    }
     if (!TOOLSETS[name]) throw new Error(`unknown_toolset:${name}`);
     out.push(name);
   }
   return out;
 }
 
-function resolveAllowedToolNames(input, availableToolNames) {
+function resolveAllowedToolNames(input, availableToolNames, options: any = {}) {
   const available = new Set(asArray(availableToolNames).map((name) => String(name || '').trim()).filter(Boolean));
-  const names = resolveToolsetNames(input);
+  const names = resolveToolsetNames(input, options);
+  const toolsetForTool = typeof options.toolsetForTool === 'function' ? options.toolsetForTool : null;
   const allowed = [];
   for (const toolsetName of names) {
-    for (const toolName of TOOLSETS[toolsetName].tools) {
+    const declared = TOOLSETS[toolsetName]?.tools || [];
+    for (const toolName of declared) {
       if (!available.has(toolName) || allowed.includes(toolName)) continue;
       allowed.push(toolName);
+    }
+    if (toolsetForTool && (toolsetName === 'mcp' || toolsetName.startsWith('mcp:'))) {
+      for (const toolName of available) {
+        const entryToolset = toolsetForTool(toolName);
+        if (toolsetName === 'mcp') {
+          if (entryToolset === 'mcp' || String(entryToolset || '').startsWith('mcp:')) {
+            if (!allowed.includes(toolName)) allowed.push(toolName);
+          }
+          continue;
+        }
+        if (entryToolset === toolsetName && !allowed.includes(toolName)) allowed.push(toolName);
+      }
     }
   }
   return allowed;

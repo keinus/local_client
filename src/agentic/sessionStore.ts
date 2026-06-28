@@ -16,7 +16,7 @@ function normalizeMessageForStore(message: any = {}) {
   if (!['user', 'assistant', 'tool'].includes(role)) return null;
   const out: any = {
     role,
-    content: typeof message.content === 'string' ? message.content.slice(0, 120000) : ''
+    content: typeof message.content === 'string' ? message.content : ''
   };
   if (message.name) out.name = String(message.name || '').trim().slice(0, 128);
   if (message.tool_call_id) out.tool_call_id = String(message.tool_call_id || '').trim().slice(0, 256);

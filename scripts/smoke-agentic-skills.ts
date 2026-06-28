@@ -12,6 +12,11 @@ const {
   setBuiltinSkillEnabled,
   readSkillState
 } = require('../src/agentic/skillStore');
+const {
+  skillPackDir,
+  listSkillPacks,
+  listSkillPackSkillRoots
+} = require('../src/agentic/skillPackStore');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -90,6 +95,33 @@ function main() {
   assert(importedRef.content === 'guide text', 'imported reference should be readable');
   expectThrows(() => readSkillContent({ dataRoot, name: 'source-import-skill', origin: 'user', relativePath: '../x' }), 'invalid_skill_relative_path');
 
+  const superpowersDir = skillPackDir(dataRoot, 'superpowers');
+  fs.mkdirSync(path.join(superpowersDir, '.codex-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(superpowersDir, '.codex-plugin', 'plugin.json'), JSON.stringify({
+    name: 'superpowers',
+    version: '6.0.3',
+    description: 'Superpowers smoke pack.',
+    skills: './skills/'
+  }, null, 2), 'utf8');
+  writeSkill(path.join(superpowersDir, 'skills', 'using-superpowers'), [
+    '---',
+    'description: Bootstrap Superpowers smoke skill.',
+    '---',
+    '',
+    '# Using Superpowers',
+    '',
+    'Use the Superpowers bootstrap workflow.'
+  ].join('\n'));
+  writeSkill(path.join(superpowersDir, 'skills', 'test-driven-development'), '# Test Driven Development\n\nPack skill.');
+  const packs = listSkillPacks(dataRoot);
+  const superpowers = packs.find((pack) => pack.id === 'superpowers');
+  assert(superpowers?.installed === true, 'Superpowers pack should be installed from disk');
+  assert(superpowers.skillCount >= 2, 'Superpowers pack should count skill files');
+  assert(listSkillPackSkillRoots(dataRoot).some((row) => row.packId === 'superpowers'), 'Superpowers skill root should be exposed');
+  const packSkill = listSkills({ dataRoot, includeExternal: false }).find((skill) => skill.name === 'using-superpowers');
+  assert(packSkill?.origin === 'pack' && packSkill.packId === 'superpowers', 'Superpowers skill should appear with pack origin');
+  const packSkillContent = readSkillContent({ dataRoot, name: 'using-superpowers', origin: 'pack' });
+  assert(packSkillContent.content.includes('Superpowers bootstrap workflow'), 'pack skill content should be readable');
   saveUserSkill(dataRoot, { name: 'systematic-debugging', overwrite: true, content: '# User Override\n\nOverride.' });
   const effective = listSkills({ dataRoot, includeExternal: false }).find((skill) => skill.name === 'systematic-debugging');
   assert(effective?.origin === 'user', 'user skill should override builtin skill');

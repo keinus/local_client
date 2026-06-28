@@ -3,6 +3,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { resolveAgenticHome, assertInsideAgenticHome } = require('./privateHome');
 const { applyPatches } = require('./patchApply');
+const { listSkillPackSkillRoots } = require('./skillPackStore');
 
 const SKILL_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const EXCLUDED_DIR_NAMES = new Set(['.git', '.github', '.hub', '.archive', 'node_modules']);
@@ -166,7 +167,7 @@ function parseFrontmatterValue(content, key) {
   return String(match[1] || '').trim().replace(/^["']|["']$/g, '');
 }
 
-function readSkillHeader(filePath, root, origin, state) {
+function readSkillHeader(filePath, root, origin, state, extra: any = {}) {
   const content = fs.readFileSync(filePath, 'utf8');
   const dir = path.dirname(filePath);
   const name = normalizeSkillName(path.basename(dir));
@@ -174,12 +175,14 @@ function readSkillHeader(filePath, root, origin, state) {
   const description = parseFrontmatterValue(content, 'description');
   const disabledBuiltins = new Set(state?.disabledBuiltins || []);
   const rel = path.relative(root, dir).replaceAll('\\', '/');
+  const packId = String(extra.packId || '').trim();
   return {
-    id: `${origin}:${name}`,
+    id: packId ? `${origin}:${packId}:${name}` : `${origin}:${name}`,
     name,
     title: titleMatch ? String(titleMatch[1]).trim() : name,
     description,
     origin,
+    packId,
     enabled: origin === 'builtin' ? !disabledBuiltins.has(name) : true,
     editable: origin === 'user',
     deletable: origin === 'user',
@@ -203,7 +206,7 @@ function hasSupportingFiles(dir) {
   return false;
 }
 
-function scanSkillRoot(root, origin, state, out) {
+function scanSkillRoot(root, origin, state, out, extra: any = {}) {
   if (!root || !fs.existsSync(root)) return;
   const stack = [root];
   while (stack.length && out.length < 500) {
@@ -223,7 +226,7 @@ function scanSkillRoot(root, origin, state, out) {
       if (!entry.isFile() || entry.name !== 'SKILL.md') continue;
       if (isMcpSkillPath(next)) continue;
       try {
-        out.push(readSkillHeader(next, root, origin, state));
+        out.push(readSkillHeader(next, root, origin, state, extra));
       } catch {
         // Ignore malformed or unreadable skill files.
       }
@@ -240,11 +243,15 @@ function listAllSkillRecords(options: any = {}) {
   }
   if (options.dataRoot) {
     scanSkillRoot(userSkillsRoot(options.dataRoot), 'user', state, out);
+    for (const pack of listSkillPackSkillRoots(options.dataRoot)) {
+      scanSkillRoot(pack.root, 'pack', state, out, { packId: pack.packId });
+    }
   }
   for (const root of existingResourceSkillRoots()) {
     scanSkillRoot(root, 'builtin', state, out);
   }
   if (options.includeExternal !== false) {
+    scanSkillRoot(path.join(os.homedir(), '.agents', 'skills'), 'external', state, out);
     scanSkillRoot(path.join(os.homedir(), '.codex', 'skills'), 'external', state, out);
     scanSkillRoot(path.join(os.homedir(), '.codex', 'plugins', 'cache'), 'external', state, out);
   }
@@ -266,7 +273,7 @@ function listSkills(options: any = {}) {
 
 function listManageableSkills(dataRoot) {
   return listAllSkillRecords({ dataRoot, includeExternal: false, includeDisabled: true })
-    .filter((skill) => ['user', 'builtin'].includes(skill.origin))
+    .filter((skill) => ['user', 'builtin', 'pack'].includes(skill.origin))
     .sort((a, b) => `${a.name}:${a.origin}`.localeCompare(`${b.name}:${b.origin}`));
 }
 

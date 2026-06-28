@@ -8,7 +8,35 @@ const {
   CdpClient
 } = require('./cdp-smoke-utils');
 
+function mockServerSource() {
+  return `
+const { McpServer } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/mcp.js'))});
+const { StdioServerTransport } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});
+const { z } = require(${JSON.stringify(require.resolve('zod'))});
+const server = new McpServer({ name: 'admin-ui-manifest-smoke', version: '1.0.0' });
+server.registerTool('ping', {
+  title: 'Ping',
+  description: 'Ping smoke tool.',
+  inputSchema: { text: z.string().optional() },
+  annotations: { readOnlyHint: true, destructiveHint: false }
+}, async ({ text }) => ({ content: [{ type: 'text', text: 'pong:' + (text || 'ok') }] }));
+server.connect(new StdioServerTransport()).catch((err) => {
+  console.error(err && err.stack ? err.stack : String(err));
+  process.exit(1);
+});
+`;
+}
+
 function buildExpression() {
+  const mockManifestJson = JSON.stringify({
+    ui_manifest_mcp: {
+      title: 'UI Manifest MCP',
+      command: process.execPath,
+      args: ['-e', mockServerSource()],
+      envFromHost: ['PATH'],
+      autoApproveReadOnly: true
+    }
+  }, null, 2);
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -55,13 +83,77 @@ function buildExpression() {
         mcpVisible: Array.from(document.querySelectorAll('.admin-skill-row')).some((row) => row.textContent.toLowerCase().includes('mcp'))
       };
       click('[data-admin-section="tools"]');
-      await waitFor('admin_tools_opened', () => document.getElementById('adminAgenticDocsFolderPanel'));
+      await waitFor('admin_tools_opened', () => document.querySelector('[data-admin-section-panel="tools"] .admin-agentic-tools-panel'));
       const toolsUi = {
         docsPanel: Boolean(document.getElementById('adminAgenticDocsFolderPanel')),
         docsPicker: Boolean(document.getElementById('agenticDocsFolderPickerBtn')),
         docsRefresh: Boolean(document.getElementById('agenticDocsFolderRefreshBtn')),
         docsClear: Boolean(document.getElementById('agenticDocsFolderClearBtn')),
-        docsInAgentic: Boolean(document.querySelector('#view-agentic .agentic-docs-card'))
+        docsInAgentic: Boolean(document.querySelector('#view-agentic .agentic-docs-card')),
+        primaryMcpPanel: Boolean(document.querySelector('[data-admin-section-panel="tools"] .admin-mcp-layout'))
+      };
+      click('[data-admin-section="mcp"]');
+      await waitFor('admin_mcp_opened', () => document.querySelector('[data-admin-section-panel="mcp"] .admin-mcp-layout'));
+      await waitFor('admin_mcp_json', () => document.getElementById('adminAgenticMcpJson'));
+      const mcpPanel = document.querySelector('[data-admin-section-panel="mcp"] .admin-mcp-layout');
+      const originalMcpJson = document.getElementById('adminAgenticMcpJson')?.value || '';
+      const mcpAdvancedCollapsedByDefault = document.querySelector('.admin-mcp-advanced')?.open !== true;
+      const mcpInstalledText = document.querySelector('.admin-mcp-installed-panel')?.textContent || '';
+      const mcpDetails = document.querySelector('.admin-mcp-details-panel');
+      const mcpDetailsRect = mcpDetails?.getBoundingClientRect();
+      const mcpLayoutRect = mcpPanel?.getBoundingClientRect();
+      const mcpBoundsOk = Boolean(
+        mcpDetailsRect
+        && mcpLayoutRect
+        && mcpLayoutRect.width > 320
+        && mcpDetailsRect.width > 260
+        && mcpDetailsRect.right <= window.innerWidth + 1
+      );
+      document.querySelector('.admin-mcp-advanced')?.setAttribute('open', '');
+      inputValue('#adminAgenticMcpJson', JSON.stringify({
+        enabled: true,
+        servers: [{ id: 'secret-check', command: 'node', env: { API_KEY: 'do-not-save' } }]
+      }, null, 2));
+      await waitFor('admin_mcp_secret_warning', () => {
+        const text = document.querySelector('.admin-mcp-details-panel')?.textContent || '';
+        return text.includes('Secret-like MCP env key');
+      });
+      const mcpSecretWarning = document.querySelector('.admin-mcp-details-panel')?.textContent || '';
+      inputValue('#adminAgenticMcpJson', originalMcpJson);
+      click('[data-admin-mcp-action="toggle-manifest"]');
+      await waitFor('admin_mcp_manifest_opened', () => document.getElementById('adminMcpManifestJson'));
+      const manifestDefault = document.getElementById('adminMcpManifestJson')?.value || '';
+      const manifestPanelOpened = Boolean(document.querySelector('.admin-mcp-manifest-panel'));
+      const manifestInputOpened = Boolean(document.getElementById('adminMcpManifestJson'));
+      inputValue('#adminMcpManifestJson', ${JSON.stringify(mockManifestJson)});
+      click('[data-admin-mcp-action="install-manifest"]');
+      await waitFor('admin_mcp_manifest_installed', () => {
+        const text = document.querySelector('.admin-mcp-installed-panel')?.textContent || '';
+        return text.includes('UI Manifest MCP') && text.includes('available') && text.includes('tools 1');
+      }, 45000);
+      const manifestInstallText = document.querySelector('.admin-mcp-installed-panel')?.textContent || '';
+      const mcpUi = {
+        tabPresent: Boolean(document.querySelector('[data-admin-section="mcp"]')),
+        management: Boolean(mcpPanel),
+        enabledToggle: Boolean(document.getElementById('adminAgenticMcpEnabled')),
+        reloadButton: Boolean(document.querySelector('[data-admin-mcp-action="reload"]')),
+        importZipButton: Boolean(document.querySelector('[data-admin-mcp-action="import-zip"]')),
+        manifestButton: Boolean(document.querySelector('[data-admin-mcp-action="toggle-manifest"]')),
+        manifestPanel: manifestPanelOpened,
+        manifestInput: manifestInputOpened,
+        manifestDefaultIncludesChrome: manifestDefault.includes('chrome-devtools-mcp@latest'),
+        manifestInstallListed: manifestInstallText.includes('UI Manifest MCP'),
+        manifestInstallAvailable: manifestInstallText.includes('available') && manifestInstallText.includes('tools 1'),
+        addStdioButton: Boolean(document.querySelector('[data-admin-mcp-action="toggle-manual"]')),
+        installedPanel: Boolean(document.querySelector('.admin-mcp-installed-panel')),
+        installedListRendered: Boolean(document.querySelector('.admin-mcp-list .admin-mcp-row')) || mcpInstalledText.includes('No MCP servers installed yet.'),
+        installablePanel: Boolean(document.querySelector('.admin-mcp-catalog-panel')),
+        installableHeading: Array.from(document.querySelectorAll('[data-admin-section-panel="mcp"] h2')).some((node) => node.textContent.trim() === 'Installable'),
+        detailsPanel: Boolean(mcpDetails),
+        advancedJson: Boolean(document.getElementById('adminAgenticMcpJson')),
+        advancedCollapsedByDefault: mcpAdvancedCollapsedByDefault,
+        secretWarning: mcpSecretWarning.includes('Prefer envFromHost'),
+        boundsOk: mcpBoundsOk
       };
       click('[data-admin-section="runtime"]');
 
@@ -154,7 +246,8 @@ function buildExpression() {
         sizeHints,
         persistedAfterSave,
         skillsUi,
-        toolsUi
+        toolsUi,
+        mcpUi
       };
     })();
   `;
@@ -193,11 +286,33 @@ async function main() {
     assert(result.skillsUi.newButton === true, 'Admin Skills tab should expose new skill action');
     assert(result.skillsUi.importButton === true, 'Admin Skills tab should expose import action');
     assert(result.skillsUi.mcpVisible === false, 'Admin Skills tab should not expose MCP skills');
-    assert(result.toolsUi.docsPanel === true, 'Admin Tools tab should render offline docs panel');
-    assert(result.toolsUi.docsPicker === true, 'offline docs panel should expose folder picker');
-    assert(result.toolsUi.docsRefresh === true, 'offline docs panel should expose refresh action');
-    assert(result.toolsUi.docsClear === true, 'offline docs panel should expose clear action');
+    assert(result.toolsUi.docsPanel === false, 'Admin Tools tab should not render offline docs panel');
+    assert(result.toolsUi.docsPicker === false, 'offline docs folder picker should be removed');
+    assert(result.toolsUi.docsRefresh === false, 'offline docs refresh action should be removed');
+    assert(result.toolsUi.docsClear === false, 'offline docs clear action should be removed');
     assert(result.toolsUi.docsInAgentic === false, 'offline docs panel should no longer render in Agentic sidebar');
+    assert(result.toolsUi.primaryMcpPanel === false, 'Admin Tools tab should not render the primary MCP panel');
+    assert(result.mcpUi.tabPresent === true, 'Admin MCP tab should exist');
+    assert(result.mcpUi.management === true, 'Admin MCP tab should render management layout');
+    assert(result.mcpUi.enabledToggle === true, 'Admin MCP tab should expose enabled toggle');
+    assert(result.mcpUi.reloadButton === true, 'Admin MCP tab should expose reload action');
+    assert(result.mcpUi.importZipButton === true, 'Admin MCP tab should expose ZIP import action');
+    assert(result.mcpUi.manifestButton === true, 'Admin MCP tab should expose manifest install action');
+    assert(result.mcpUi.manifestPanel === true, 'Admin MCP manifest panel should open');
+    assert(result.mcpUi.manifestInput === true, 'Admin MCP manifest panel should expose JSON input');
+    assert(result.mcpUi.manifestDefaultIncludesChrome === true, 'Admin MCP manifest default should include chrome-devtools example');
+    assert(result.mcpUi.manifestInstallListed === true, 'Admin MCP manifest install should add the server to Installed MCP');
+    assert(result.mcpUi.manifestInstallAvailable === true, 'Admin MCP manifest install should test the server and show tools');
+    assert(result.mcpUi.addStdioButton === true, 'Admin MCP tab should expose manual stdio registration');
+    assert(result.mcpUi.installedPanel === true, 'Admin MCP tab should render installed panel');
+    assert(result.mcpUi.installedListRendered === true, 'Admin MCP installed list should render rows or empty state');
+    assert(result.mcpUi.installablePanel === false, 'Admin MCP tab should not render static installable panel');
+    assert(result.mcpUi.installableHeading === false, 'Admin MCP tab should not render Installable heading');
+    assert(result.mcpUi.detailsPanel === true, 'Admin MCP tab should render details panel');
+    assert(result.mcpUi.advancedJson === true, 'Admin MCP details should keep advanced JSON editor');
+    assert(result.mcpUi.advancedCollapsedByDefault === true, 'Admin MCP advanced JSON should be collapsed by default');
+    assert(result.mcpUi.secretWarning === true, 'Admin MCP JSON should warn on secret-like env keys');
+    assert(result.mcpUi.boundsOk === true, 'Admin MCP rendered layout should fit the viewport');
     assert(result.topKAfterRange.number === '12', 'Top-K number should sync from range');
     assert(result.topKAfterRange.range === '12', 'Top-K range value mismatch');
     assert(result.topKAfterRange.hint.includes('12'), 'Top-K hint should reflect synced value');

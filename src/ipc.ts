@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { BrowserWindow, dialog, ipcMain } = require('electron');
+const { BrowserWindow, dialog, ipcMain, shell } = require('electron');
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
@@ -60,6 +60,14 @@ const {
   removeSkillSupportingFile,
   loadSkillUsage
 } = require('./agentic/skillStore');
+const {
+  listSkillPacks,
+  installSuperpowersSkillPack
+} = require('./agentic/skillPackStore');
+const {
+  resolveAgenticCommand,
+  stripAgenticSlashCommandFromContent
+} = require('./agentic/slashCommand');
 const { saveWorkspacePolicy } = require('./agentic/workspacePolicy');
 const {
   listProcesses,
@@ -70,10 +78,18 @@ const {
 } = require('./agentic/tools/processRegistry');
 const { resolvePython } = require('./agentic/tools/codeExecutionTool');
 const {
-  clearAgenticDocsFolder,
-  getAgenticDocsFolder,
-  setAgenticDocsFolder
-} = require('./agentic/docsFolderStore');
+  getMcpStatus,
+  testMcpServer
+} = require('./agentic/mcpManager');
+const {
+  installMcpManifestPackage,
+  installMcpZipPackage,
+  listMcpInstallations,
+  removeMcpServerConfig,
+  setMcpEnabledConfig,
+  setMcpServerEnabledConfig,
+  upsertMcpServerConfig
+} = require('./agentic/mcpInstallStore');
 const {
   createWikiDoc,
   updateWikiDoc,
@@ -812,6 +828,32 @@ function registerIpc({
     return embeddingRuntimeConfigFingerprint(previousConfig) !== embeddingRuntimeConfigFingerprint(nextConfig);
   }
 
+  function saveMcpRuntimeConfig(nextConfig) {
+    const savedConfig = saveRuntimeConfig(dataRoot, normalizeRuntimeConfig(nextConfig));
+    applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
+    return buildConfigSnapshot(dataRoot, getAppliedConfig());
+  }
+
+  async function testInstalledMcpServer(snapshot, server) {
+    try {
+      return await testMcpServer({
+        agenticConfig: snapshot.saved?.agentic || snapshot.applied?.agentic || defaultConfig().agentic,
+        serverId: server.id
+      });
+    } catch (err) {
+      return {
+        ok: false,
+        server,
+        tools: 0,
+        resources: 0,
+        resourceTemplates: 0,
+        prompts: 0,
+        error: String(err?.message || err || 'mcp_test_failed_after_install'),
+        stderr: ''
+      };
+    }
+  }
+
   function runWikiVectorWorkerOnce(payload: any = {}, options: any = {}) {
     const allowBusyResult = options.allowBusyResult === true;
     if (!claimVectorWorker()) {
@@ -1160,6 +1202,26 @@ function registerIpc({
     return { canceled: false, path: result.filePath };
   });
 
+  ipcMain.handle('app:open-path-in-explorer', async (_event, payload) => {
+    const p = asObject(payload);
+    const rawPath = asString(p, 'path', '', 4096).trim();
+    if (!rawPath) throw new Error('path_required');
+    const targetPath = path.resolve(rawPath);
+    let stat;
+    try {
+      stat = fs.statSync(targetPath);
+    } catch {
+      throw new Error(`path_not_found:${targetPath}`);
+    }
+    if (stat.isDirectory()) {
+      const error = await shell.openPath(targetPath);
+      if (error) throw new Error(`open_path_failed:${targetPath}:${error}`);
+      return { ok: true, path: targetPath };
+    }
+    shell.showItemInFolder(targetPath);
+    return { ok: true, path: targetPath };
+  });
+
   ipcMain.handle('agentic:select-workspace', async (event, payload) => {
     const p = asObject(payload);
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -1218,36 +1280,150 @@ function registerIpc({
         },
         terminal: {
           backend: String(agentic?.terminal?.backend || 'local')
-        },
-        docs: {
-          folder: getAgenticDocsFolder(dataRoot)
         }
       }
     };
   });
 
-  ipcMain.handle('agentic:get-docs-folder', async () => {
-    return {
-      ok: true,
-      folder: getAgenticDocsFolder(dataRoot)
-    };
+  ipcMain.handle('agentic:get-mcp-status', async () => {
+    const cfg = getAppliedConfig();
+    return await getMcpStatus({
+      agenticConfig: cfg?.agentic || defaultConfig().agentic
+    });
   });
 
-  ipcMain.handle('agentic:set-docs-folder', async (_event, payload) => {
+  ipcMain.handle('agentic:list-mcp-installations', async () => {
+    return listMcpInstallations(dataRoot, getAppliedConfig());
+  });
+
+  ipcMain.handle('agentic:install-mcp-zip', async (_event, payload) => {
     const p = asObject(payload);
-    const folderPath = asString(p, 'folderPath', '', 4096).trim() || asString(p, 'folder_path', '', 4096).trim();
-    if (!folderPath) throw new Error('agentic_docs_folder_required');
+    const zipPath = asString(p, 'zipPath', '', 4096).trim() || asString(p, 'zip_path', '', 4096).trim();
+    const installed = installMcpZipPackage(dataRoot, getAppliedConfig(), zipPath);
+    const snapshot = saveMcpRuntimeConfig(installed.config);
+    const test = await testInstalledMcpServer(snapshot, installed.server);
     return {
       ok: true,
-      folder: setAgenticDocsFolder(dataRoot, folderPath)
+      installation: installed.installation,
+      server: installed.server,
+      test,
+      configSnapshot: snapshot,
+      installations: listMcpInstallations(dataRoot, snapshot.applied)
     };
   });
 
-  ipcMain.handle('agentic:clear-docs-folder', async () => {
+  ipcMain.handle('agentic:install-mcp-manifest', async (_event, payload) => {
+    const p = asObject(payload);
+    const manifest = p.manifest && typeof p.manifest === 'object'
+      ? p.manifest
+      : asString(p, 'manifestJson', '', 2 * 1024 * 1024).trim() || asString(p, 'manifest_json', '', 2 * 1024 * 1024).trim();
+    const installed = installMcpManifestPackage(dataRoot, getAppliedConfig(), manifest);
+    const snapshot = saveMcpRuntimeConfig(installed.config);
+    const test = await testInstalledMcpServer(snapshot, installed.server);
     return {
       ok: true,
-      folder: clearAgenticDocsFolder(dataRoot)
+      installation: installed.installation,
+      server: installed.server,
+      test,
+      configSnapshot: snapshot,
+      installations: listMcpInstallations(dataRoot, snapshot.applied)
     };
+  });
+
+  ipcMain.handle('agentic:set-mcp-enabled', async (_event, payload) => {
+    const p = asObject(payload);
+    const snapshot = saveMcpRuntimeConfig(setMcpEnabledConfig(getAppliedConfig(), p.enabled === true));
+    return {
+      ok: true,
+      configSnapshot: snapshot,
+      installations: listMcpInstallations(dataRoot, snapshot.applied)
+    };
+  });
+
+  ipcMain.handle('agentic:save-mcp-server', async (_event, payload) => {
+    const p = asObject(payload);
+    const server = p.server && typeof p.server === 'object' ? p.server : {};
+    const snapshot = saveMcpRuntimeConfig(upsertMcpServerConfig(getAppliedConfig(), server));
+    return {
+      ok: true,
+      configSnapshot: snapshot,
+      installations: listMcpInstallations(dataRoot, snapshot.applied)
+    };
+  });
+
+  ipcMain.handle('agentic:set-mcp-server-enabled', async (_event, payload) => {
+    const p = asObject(payload);
+    const serverId = asString(p, 'serverId', '', 200).trim() || asString(p, 'id', '', 200).trim();
+    const snapshot = saveMcpRuntimeConfig(setMcpServerEnabledConfig(getAppliedConfig(), serverId, p.enabled === true));
+    return {
+      ok: true,
+      configSnapshot: snapshot,
+      installations: listMcpInstallations(dataRoot, snapshot.applied)
+    };
+  });
+
+  ipcMain.handle('agentic:remove-mcp-server', async (_event, payload) => {
+    const p = asObject(payload);
+    const serverId = asString(p, 'serverId', '', 200).trim() || asString(p, 'id', '', 200).trim();
+    const removed = removeMcpServerConfig(dataRoot, getAppliedConfig(), serverId);
+    const snapshot = saveMcpRuntimeConfig(removed.config);
+    let cleanupError = '';
+    let packageDirRemains = false;
+    if (removed.packageDir) {
+      try {
+        fs.rmSync(removed.packageDir, { recursive: true, force: true });
+      } catch (err) {
+        cleanupError = String(err?.message || err || 'mcp_package_cleanup_failed');
+      }
+      try {
+        packageDirRemains = fs.existsSync(removed.packageDir);
+      } catch (err) {
+        packageDirRemains = true;
+        if (!cleanupError) cleanupError = String(err?.message || err || 'mcp_package_cleanup_check_failed');
+      }
+    }
+    const installations = listMcpInstallations(dataRoot, snapshot.applied);
+    if (removed.packageDir && packageDirRemains) {
+      const message = [
+        'MCP server config was removed, but the managed package folder remains.',
+        `Path: ${removed.packageDir}`,
+        cleanupError ? `Error: ${cleanupError}` : ''
+      ].filter(Boolean).join(' ');
+      return {
+        ok: false,
+        removed: serverId,
+        cleanupFailed: true,
+        packageDir: removed.packageDir,
+        error: message,
+        configSnapshot: snapshot,
+        installations
+      };
+    }
+    return {
+      ok: true,
+      removed: serverId,
+      packageDir: removed.packageDir || '',
+      configSnapshot: snapshot,
+      installations
+    };
+  });
+
+  ipcMain.handle('agentic:reload-mcp', async () => {
+    const cfg = getAppliedConfig();
+    return await getMcpStatus({
+      agenticConfig: cfg?.agentic || defaultConfig().agentic,
+      force: true
+    });
+  });
+
+  ipcMain.handle('agentic:test-mcp-server', async (_event, payload) => {
+    const p = asObject(payload);
+    const cfg = getAppliedConfig();
+    return await testMcpServer({
+      agenticConfig: cfg?.agentic || defaultConfig().agentic,
+      serverId: asString(p, 'serverId', '', 200).trim(),
+      server: p.server && typeof p.server === 'object' ? p.server : null
+    });
   });
 
   ipcMain.handle('agentic:list-approvals', async (_event, payload) => {
@@ -1654,11 +1830,13 @@ function registerIpc({
   ipcMain.handle('agentic:start-run', async (event, payload) => {
     const p = asObject(payload);
     const workspaceId = asString(p, 'workspaceId', '', 160).trim();
-    const prompt = asString(p, 'prompt', '', 20000).trim();
+    const rawPrompt = asString(p, 'prompt', '', 20000).trim();
+    const agenticCommand = resolveAgenticCommand(rawPrompt);
+    const prompt = agenticCommand ? agenticCommand.prompt : rawPrompt;
     if (!workspaceId) throw new Error('workspace_required');
     const workspace = getAgenticWorkspace(dataRoot, workspaceId);
     if (!workspace) throw new Error('workspace_unknown');
-    if (!prompt) throw new Error('prompt_required');
+    if (!rawPrompt) throw new Error('prompt_required');
     touchAgenticWorkspace(dataRoot, workspaceId);
     const requestedRunId = asString(p, 'runId', '', 160).trim();
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
@@ -1685,7 +1863,9 @@ function registerIpc({
       const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
       const stream = p.stream === true || Boolean(streamRequestId);
       const requestAttachments = sanitizeAgenticAttachmentList(p.attachments);
-      const currentContent = normalizeAgenticUserContent(p.userContent, prompt);
+      const currentContent = stripAgenticSlashCommandFromContent(
+        normalizeAgenticUserContent(p.userContent, rawPrompt)
+      );
       const messages = buildAgenticConversationMessages(dataRoot, threadId, prompt, {
         workspaceRoot: workspace.root,
         currentContent
@@ -1699,7 +1879,8 @@ function registerIpc({
           agentic: {
             enabled: true,
             workspace_id: workspaceId,
-            max_steps: asPositiveInt(p, 'maxSteps', 60, 90)
+            max_steps: asPositiveInt(p, 'maxSteps', 60, 90),
+            ...(agenticCommand ? { command: agenticCommand } : {})
           },
           thread_id: threadId,
           client_request_id: runId,
@@ -1715,6 +1896,7 @@ function registerIpc({
           workspaceId,
           model,
           prompt,
+          ...(agenticCommand ? { agenticCommand } : {}),
           startedAt: result.startedAt || startedAt,
           completedAt: result.completedAt || new Date().toISOString()
         };
@@ -1991,10 +2173,26 @@ function registerIpc({
         editable: skill.editable,
         deletable: skill.deletable,
         hasReferences: skill.hasReferences,
+        packId: skill.packId || '',
         usage: usage[skill.name] || null,
         pinned: usage[skill.name]?.pinned === true,
         relativeDir: skill.relativeDir
       }))
+    };
+  });
+
+  ipcMain.handle('agentic:list-skill-packs', async () => {
+    return {
+      ok: true,
+      packs: listSkillPacks(dataRoot)
+    };
+  });
+
+  ipcMain.handle('agentic:install-superpowers-skill-pack', async () => {
+    const installed = installSuperpowersSkillPack(dataRoot);
+    return {
+      ...installed,
+      packs: listSkillPacks(dataRoot)
     };
   });
 
@@ -2025,6 +2223,7 @@ function registerIpc({
         editable: skill.editable,
         deletable: skill.deletable,
         hasReferences: skill.hasReferences,
+        packId: skill.packId || '',
         relativePath: skill.relativePath,
         content: skill.content
       }
@@ -2052,6 +2251,7 @@ function registerIpc({
         editable: skill.editable,
         deletable: skill.deletable,
         hasReferences: skill.hasReferences,
+        packId: skill.packId || '',
         content: skill.content
       }
     };
@@ -2075,7 +2275,8 @@ function registerIpc({
         enabled: skill.enabled,
         editable: skill.editable,
         deletable: skill.deletable,
-        hasReferences: skill.hasReferences
+        hasReferences: skill.hasReferences,
+        packId: skill.packId || ''
       }
     };
   });
@@ -2135,7 +2336,8 @@ function registerIpc({
         enabled: skill.enabled,
         editable: skill.editable,
         deletable: skill.deletable,
-        hasReferences: skill.hasReferences
+        hasReferences: skill.hasReferences,
+        packId: skill.packId || ''
       }
     };
   });

@@ -171,6 +171,23 @@ function buildRenderExpression() {
         assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
         text: document.getElementById('agenticMessages')?.innerText || ''
       };
+      const longFinalTail = 'LONG_FINAL_TAIL_MARKER';
+      const longFinalText = 'long final answer line\\n'.repeat(7000) + longFinalTail;
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_long_final_smoke',
+        status: 'completed',
+        prompt: 'long final text render smoke',
+        finalText: longFinalText,
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: longFinalText.slice(0, 120000) }
+        ]
+      });
+      await waitFor(() => (document.getElementById('agenticMessages')?.innerText || '').includes(longFinalTail));
+      const longFinalSnapshot = {
+        textLength: (document.getElementById('agenticMessages')?.innerText || '').length,
+        hasTail: (document.getElementById('agenticMessages')?.innerText || '').includes(longFinalTail)
+      };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_failed_smoke',
         status: 'failed',
@@ -304,6 +321,36 @@ function buildRenderExpression() {
       });
       const todoFollowupSelectionSnapshot = {
         panelText: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || '',
+        messageText: document.getElementById('agenticMessages')?.innerText || ''
+      };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-current-thread-selected',
+        selectedRunId: 'agentic_current_second_run',
+        activeRunId: '',
+        running: false,
+        runs: [
+          {
+            runId: 'agentic_current_first_run',
+            threadId: 'agentic-current-thread-selected',
+            status: 'completed',
+            prompt: 'first current-thread prompt should remain',
+            finalText: 'first current-thread answer should remain after completion'
+          },
+          {
+            runId: 'agentic_current_second_run',
+            threadId: 'agentic-current-thread-selected',
+            status: 'completed',
+            prompt: 'second current-thread prompt should render',
+            finalText: 'second current-thread answer should render'
+          }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.innerText || '';
+        return text.includes('first current-thread answer should remain after completion') &&
+          text.includes('second current-thread answer should render');
+      });
+      const currentThreadSelectedSnapshot = {
         messageText: document.getElementById('agenticMessages')?.innerText || ''
       };
       window.__agenticSmokeRender.renderRuns({
@@ -507,9 +554,11 @@ function buildRenderExpression() {
         ...segmentSnapshot,
         debugParitySnapshot,
         completedSnapshot,
+        longFinalSnapshot,
         failedSnapshot,
         todoSnapshot,
         todoFollowupSelectionSnapshot,
+        currentThreadSelectedSnapshot,
         historyCurrentThreadSnapshot,
         historyNewChatSnapshot,
         historySelectedSnapshot,
@@ -582,6 +631,8 @@ async function main() {
       assert(result.debugParitySnapshot?.hasExpectedReasoning === true, 'debug stream reasoning chunks missing from rendered transcript');
       assert(result.completedSnapshot?.assistantSegments === 1, `duplicate final_text should not add another assistant segment, got ${result.completedSnapshot?.assistantSegments}`);
       assert(String(result.completedSnapshot?.text || '').includes('final answer body'), 'completed run final text missing from transcript');
+      assert(result.longFinalSnapshot?.hasTail === true, 'long final text tail should remain visible');
+      assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);
       assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
       assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
@@ -604,6 +655,8 @@ async function main() {
       assert(String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('Follow-up TODO should appear in sidebar'), 'selected follow-up Agentic run should own the sidebar task list');
       assert(!String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('First-run TODO should not own sidebar after follow-up'), 'stale active Agentic run should not own the sidebar task list after follow-up selection');
       assert(String(result.todoFollowupSelectionSnapshot?.messageText || '').includes('follow-up answer should render'), 'follow-up Agentic run output should render while its task list is selected');
+      assert(String(result.currentThreadSelectedSnapshot?.messageText || '').includes('first current-thread answer should remain after completion'), 'selected current-thread run should keep earlier Agentic conversation turns visible');
+      assert(String(result.currentThreadSelectedSnapshot?.messageText || '').includes('second current-thread answer should render'), 'selected current-thread run should render latest Agentic conversation turn');
       assert(String(result.historyCurrentThreadSnapshot?.messageText || '').includes('current thread answer should render'), 'current Agentic thread output should render when no history run is selected');
       assert(!String(result.historyCurrentThreadSnapshot?.messageText || '').includes('old history answer should not render'), 'global execution history must not be rendered as current conversation output');
       assert(String(result.historyCurrentThreadSnapshot?.runListText || '').includes('old history prompt should stay only in sidebar'), 'global execution history should remain visible in the run list');

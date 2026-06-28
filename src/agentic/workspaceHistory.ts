@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { workspaceAgenticDir } = require('./workspacePolicy');
 
 const HISTORY_VERSION = 1;
-const MAX_TEXT_CHARS = 120000;
+const MAX_TEXT_CHARS = 0;
 const MAX_EVENTS = 400;
 const MAX_MESSAGES = 200;
 const ERROR_EVENT_TYPES = new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']);
@@ -42,7 +42,9 @@ function runFilePath(workspaceRoot, runId) {
 
 function clipText(value, maxChars = MAX_TEXT_CHARS) {
   const text = typeof value === 'string' ? value : String(value || '');
-  const limit = Math.max(1000, Number(maxChars || MAX_TEXT_CHARS));
+  const rawLimit = Number(maxChars || 0);
+  if (!Number.isFinite(rawLimit) || rawLimit <= 0) return text;
+  const limit = Math.max(1000, rawLimit);
   if (text.length <= limit) return text;
   return `${text.slice(0, Math.max(0, limit - 120))}\n\n[...agentic history truncated: ${text.length - limit} chars omitted...]`;
 }
@@ -137,6 +139,91 @@ function normalizeMessage(message: any = {}) {
   return out;
 }
 
+function arrayFromAny(...values) {
+  for (const value of values) {
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+function fingerprintJson(value) {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value || '');
+  }
+}
+
+function mergeJsonRows(existingRows, incomingRows, limit) {
+  const out = [];
+  const seen = new Set();
+  for (const row of [...arrayFromAny(existingRows), ...arrayFromAny(incomingRows)]) {
+    const normalized = normalizeEvent(row);
+    if (!normalized) continue;
+    const key = fingerprintJson(normalized);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(normalized);
+  }
+  return out.slice(-Math.max(1, Number(limit || MAX_EVENTS)));
+}
+
+function chooseLongerText(incoming, existing) {
+  const next = typeof incoming === 'string' ? incoming : String(incoming || '');
+  const previous = typeof existing === 'string' ? existing : String(existing || '');
+  return next.length >= previous.length ? next : previous;
+}
+
+function mergeWorkspaceRunInput(existing: any = {}, incoming: any = {}) {
+  if (!existing || typeof existing !== 'object') return incoming;
+  const merged: any = {
+    ...existing,
+    ...incoming
+  };
+  const events = mergeJsonRows(
+    arrayFromAny(existing.events, existing.agenticEvents, existing.agentic_events),
+    arrayFromAny(incoming.events, incoming.agenticEvents, incoming.agentic_events),
+    MAX_EVENTS
+  );
+  if (events.length) {
+    merged.events = events;
+    merged.agenticEvents = events;
+    merged.agentic_events = events;
+  }
+  const incomingMessages = arrayFromAny(incoming.messages);
+  const existingMessages = arrayFromAny(existing.messages);
+  merged.messages = (incomingMessages.length ? incomingMessages : existingMessages).slice(-MAX_MESSAGES);
+
+  const finalText = chooseLongerText(incoming.finalText || incoming.final_text, existing.finalText || existing.final_text);
+  merged.finalText = finalText;
+  merged.final_text = finalText;
+
+  const liveOutput = chooseLongerText(
+    incoming.liveOutput || incoming.live_output || incoming.finalText || incoming.final_text,
+    existing.liveOutput || existing.live_output || existing.finalText || existing.final_text
+  );
+  merged.liveOutput = liveOutput;
+  merged.live_output = liveOutput;
+
+  const liveThinking = chooseLongerText(
+    incoming.liveThinking || incoming.live_thinking || incoming.thinking || incoming.reasoning,
+    existing.liveThinking || existing.live_thinking || existing.thinking || existing.reasoning
+  );
+  merged.liveThinking = liveThinking;
+  merged.live_thinking = liveThinking;
+
+  const prompt = String(incoming.prompt || incoming.task || existing.prompt || existing.task || '');
+  merged.prompt = prompt;
+  merged.task = prompt;
+
+  const stats = {
+    ...(existing.stats && typeof existing.stats === 'object' ? existing.stats : {}),
+    ...(incoming.stats && typeof incoming.stats === 'object' ? incoming.stats : {})
+  };
+  merged.stats = stats;
+  return merged;
+}
+
 function normalizeRunRecord(input: any = {}) {
   const runId = String(input.runId || input.run_id || '').trim();
   if (!runId) throw new Error('agentic_run_id_required');
@@ -212,8 +299,11 @@ function readJson(filePath) {
 }
 
 function saveWorkspaceAgenticRun(workspaceRoot, input: any = {}) {
-  const record = normalizeRunRecord(input);
-  const filePath = runFilePath(workspaceRoot, record.runId);
+  const runId = String(input.runId || input.run_id || '').trim();
+  if (!runId) throw new Error('agentic_run_id_required');
+  const filePath = runFilePath(workspaceRoot, runId);
+  const existing = readJson(filePath);
+  const record = normalizeRunRecord(mergeWorkspaceRunInput(existing, input));
   writeJsonAtomic(filePath, record);
   return {
     ...record,

@@ -347,6 +347,7 @@ function main() {
   assert(!/appendAgenticRunOutput\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning should not be appended as plain answer text');
   assert(/command:\s*commandText/.test(read('src/agentic/tools/terminalTool.ts')) && /cwd,/.test(read('src/agentic/tools/terminalTool.ts')), 'Terminal tool result should retain command and cwd context');
   assert(/function\s+eventTextField/.test(providerServer), 'Agentic provider stream should preserve text/reasoning whitespace in wire events');
+  assert(/agenticRunIdFromClientRequest\(clientRequestId\)\s*\|\|\s*createAgenticRunId\(\)/.test(providerServer), 'Agentic provider should reuse renderer client request id as run id to avoid duplicate workspace history');
   assert(!/event\.reasoning\)\s*out\.reasoning\s*=\s*compactLogField\(event\.reasoning/.test(providerServer), 'Agentic provider stream must not trim reasoning deltas before renderer receives them');
   assert(!/event\.text\)\s*out\.text\s*=\s*compactLogField\(event\.text/.test(providerServer), 'Agentic provider stream must not trim text deltas before renderer receives them');
   assert(!/agentic-conversation-meta/.test(viewSource), 'Agentic sidebar should not render the raw thread id');

@@ -9,6 +9,7 @@ const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
 const { resolveToolsetNames, resolveAllowedToolNames } = require('../src/agentic/toolsets');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { listSkills } = require('../src/agentic/skillStore');
+const { skillPackDir } = require('../src/agentic/skillPackStore');
 const { initWiki } = require('../src/wikiStore');
 
 function assert(condition, message) {
@@ -48,6 +49,39 @@ function testCanonicalToolsetsAndRegistry() {
   assert(resolveToolsetNames(['private-cli']).includes('file'), 'private-cli should include file toolset');
   const allowed = resolveAllowedToolNames(['private_agent'], names);
   assert(allowed.includes('terminal') && allowed.includes('process'), 'private_agent alias should include terminal tools');
+  const mcpRegistry = createAgenticToolRegistry({
+    dataRoot,
+    agenticConfig: {
+      mcp: {
+        enabled: true,
+        servers: [{
+          id: 'mock_docs',
+          enabled: true,
+          type: 'stdio',
+          command: process.execPath,
+          autoApproveReadOnly: true
+        }]
+      }
+    },
+    toolsets: ['private_agent'],
+    mcpManager: {},
+    mcpDiscoveries: [{
+      available: true,
+      server: { id: 'mock_docs', title: 'Mock Docs', enabled: true, autoApproveReadOnly: true },
+      tools: [{
+        name: 'search',
+        description: 'Search mock MCP docs',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        annotations: { readOnlyHint: true }
+      }],
+      resources: [],
+      resourceTemplates: [],
+      prompts: []
+    }]
+  });
+  const mcpSpecs = mcpRegistry.toolSpecs({ toolsets: ['private_agent'] });
+  assert(mcpSpecs.some((row) => row.function?.name === 'mcp_list_resources'), 'private_agent should include MCP bridge tools when configured');
+  assert(mcpSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__mock_docs__search')), 'private_agent should include discovered MCP tools when configured');
   const specs = registry.toolSpecs({ toolsets: ['private_agent'] });
   const readFile = specs.find((row) => row.function?.name === 'read_file')?.function;
   assert(readFile?.parameters?.properties?.offset, 'read_file should support offset pagination');
@@ -91,6 +125,15 @@ function testCanonicalToolsetsAndRegistry() {
 
 function testPromptBuilderPrivateContext() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-private-parity-prompt-'));
+  const superpowersDir = skillPackDir(dataRoot, 'superpowers');
+  fs.mkdirSync(path.join(superpowersDir, '.codex-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(superpowersDir, '.codex-plugin', 'plugin.json'), JSON.stringify({
+    name: 'superpowers',
+    version: '6.0.3',
+    skills: './skills/'
+  }, null, 2), 'utf8');
+  fs.mkdirSync(path.join(superpowersDir, 'skills', 'using-superpowers'), { recursive: true });
+  fs.writeFileSync(path.join(superpowersDir, 'skills', 'using-superpowers', 'SKILL.md'), '# Using Superpowers\n\nUse the Superpowers bootstrap workflow.\n', 'utf8');
   const workspaceRoot = path.join(dataRoot, 'repo');
   fs.mkdirSync(path.join(workspaceRoot, '.cursor', 'rules'), { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, 'AGENTS.md'), 'Use repo agents instructions.\n', 'utf8');
@@ -120,6 +163,8 @@ function testPromptBuilderPrivateContext() {
   assert(built.systemPrompt.includes('session_search'), 'session search guidance should be injected');
   assert(built.systemPrompt.includes('skill_view'), 'skills guidance should be injected');
   assert(built.systemPrompt.includes('## Skills (mandatory)'), 'skills index should be injected into system prompt');
+  assert(built.systemPrompt.includes('## Bootstrap Skills'), 'bootstrap skill block should be injected into system prompt');
+  assert(built.systemPrompt.includes('Superpowers bootstrap workflow'), 'using-superpowers should be injected as bootstrap guidance');
   assert(
     built.systemPrompt.includes('systematic-debugging') || built.systemPrompt.includes('additional skill(s) omitted from the initial prompt'),
     'available skills should be listed or explicitly capped with skills_list fallback'

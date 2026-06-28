@@ -601,6 +601,45 @@ Provider API로 직접 Agentic을 호출할 때는 `metadata.agentic.enabled: tr
 
 Approval을 승인하면 `agentic:decide-approval`은 승인 결정과 replay 결과를 저장하고, UI는 `agentic:resume-run`으로 같은 session message 흐름에 tool result를 붙여 Agentic 작업을 재개합니다. Background process는 `process` 도구의 `list`, `get`, `logs`, `notifications`, `stdin`, `wait`, `kill`, `close` operation으로 관리합니다.
 
+Admin > Skills의 `Install Superpowers`는 `obra/Superpowers`를 앱 data의 `agentic/skill-packs/superpowers`에 설치하거나 업데이트합니다. 이 기능은 Superpowers를 MCP 서버나 임의 command hook으로 실행하지 않고, `.codex-plugin/plugin.json`의 `skills` 경로만 읽어 Agentic Skills로 노출합니다. 설치된 `using-superpowers` skill은 Agentic session의 bootstrap guidance에 짧게 포함됩니다.
+
+Agentic 작업 입력 첫 줄의 slash command는 해당 turn에만 적용됩니다. `/plan`은 plan/writing-plans 계열 skill, `/구현`은 test-driven-development 계열 skill, `/debug`는 systematic-debugging, `/review`는 requesting-code-review, `/delegate`는 subagent-driven-development를 우선 적용합니다. `/design`은 workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽고 UI, frontend, renderer, CSS, visual, transcript rendering 관련 작업에만 참고합니다. 일반 요청에도 해당 디자인 키워드가 있으면 같은 컨텍스트를 자동 적용합니다.
+
+MCP는 Agentic 전용 기능입니다. Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+
+인터넷에서 찾은 MCP 실행 예시가 아래처럼 command/args만 있다면 그대로 `Install manifest`에 붙여넣을 수 있습니다.
+
+```json
+{
+  "chrome-devtools": {
+    "command": "npx",
+    "args": ["-y", "chrome-devtools-mcp@latest"]
+  }
+}
+```
+
+전체 설정을 직접 다뤄야 할 때는 MCP detail의 `Advanced JSON`을 열어 확인합니다.
+
+```json
+{
+  "enabled": true,
+  "discoveryTimeoutMs": 5000,
+  "callTimeoutMs": 300000,
+  "servers": [
+    {
+      "id": "local_docs",
+      "enabled": true,
+      "type": "stdio",
+      "command": "node",
+      "args": ["tools/mcp-server.js"],
+      "autoApproveReadOnly": true
+    }
+  ]
+}
+```
+
+MCP tool은 `mcp__<serverId>__<toolName>` 형태로 Agentic tool schema에 등록됩니다. Resource와 prompt는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 읽습니다. Mutating 또는 read-only 여부가 불확실한 MCP tool은 approval 요청으로 남고, 승인 후 replay 결과가 기존 tool result처럼 session에 이어집니다. MCP 설정에는 token 값을 직접 넣지 말고 필요한 경우 `envFromHost`로 환경 변수 이름만 전달하세요.
+
 Agentic 출력은 step별로 읽습니다.
 
 - `[step N]` header는 해당 판단/실행 단계가 시작되었음을 먼저 보여줍니다.

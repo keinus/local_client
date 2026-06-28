@@ -138,6 +138,8 @@ Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행�
 
 - workspace-scoped file, patch, terminal, process 도구
 - memory, session search, skills, delegation 도구
+- Admin > Skills에서 설치하는 Superpowers skill pack
+- stdio MCP server의 tools/resources/prompts
 - approval-gated write/execute
 - step-scoped reasoning과 folded command/result transcript
 - recovery, error, approval segment 표시
@@ -157,7 +159,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 - local rerank model과 재정렬 튜닝 설정
 - history review
 - runtime status와 vector status 요약
-- Agentic tool policy, process 상태, approval 기본값
+- Agentic tool policy, MCP server 상태, process 상태, approval 기본값
 - logging level, rotate 정책, reverse packing 고급 설정
 
 ## 지식 모델
@@ -223,6 +225,46 @@ Workspace 폴더에는 portable identity와 policy만 둡니다.
 기본 policy는 `readRoots: ['.']`, `writeMode: 'ask'`, `executeMode: 'ask'`이며 `.env`, `.git`, `node_modules`, `dist`, `build` 같은 경로와 workspace 밖 symlink escape를 차단합니다. File write, patch, terminal/process 실행은 기본적으로 approval 요청으로 남고, policy가 `allow`일 때만 즉시 실행됩니다.
 
 승인이 필요한 write/patch/terminal 작업은 approval record에 `runId`, `sessionId`, `toolCallId`, `toolName`, `arguments`, `cwd`, `workspaceId`, `replayResult`를 남깁니다. Renderer는 `agentic:decide-approval`로 승인 여부만 기록하고, 승인된 작업은 `agentic:resume-run`으로 저장된 session message와 tool result를 이어 붙여 재개합니다.
+
+Agentic Skills는 bundled/user/workspace skill 외에 `data/agentic/skill-packs/<pack-id>/skills`를 읽습니다. Admin > Skills의 `Install Superpowers`는 `obra/Superpowers`를 `data/agentic/skill-packs/superpowers`에 git clone/update하고, `using-superpowers`를 bootstrap skill로 system prompt에 짧게 주입합니다. 1차 구현은 `.codex-plugin/plugin.json`의 `skills` 경로만 해석하며, Superpowers의 session-start command hook은 자동 실행하지 않습니다.
+
+Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다.
+
+Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. 일반 Chat에는 노출하지 않고 Agentic registry에만 붙습니다. 서버가 available이면 MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+
+짧은 manifest는 server id를 key로 둔 아래 형태를 지원합니다.
+
+```json
+{
+  "chrome-devtools": {
+    "command": "npx",
+    "args": ["-y", "chrome-devtools-mcp@latest"]
+  }
+}
+```
+
+고급 설정에서는 전체 MCP JSON을 직접 확인하거나 수정할 수 있습니다.
+
+```json
+{
+  "enabled": true,
+  "discoveryTimeoutMs": 5000,
+  "callTimeoutMs": 300000,
+  "servers": [
+    {
+      "id": "local_docs",
+      "enabled": true,
+      "type": "stdio",
+      "command": "node",
+      "args": ["tools/mcp-server.js"],
+      "autoApproveReadOnly": true,
+      "envFromHost": ["PATH"]
+    }
+  ]
+}
+```
+
+MCP 서버의 `env`, `args`, stderr에는 secret이 섞일 수 있으므로 diagnostics와 event에는 redaction된 public 정보만 표시합니다. Provider key나 upstream token을 MCP 설정에 직접 저장하지 말고 필요한 경우 `envFromHost`로 로컬 환경 변수 이름만 전달하세요.
 
 Agentic 출력은 provider의 `agentic_event`를 renderer에서 step별 transcript segment로 재구성해 표시합니다. Reasoning은 `reasoning_delta`만 모아 step별 Markdown 블록으로 렌더링하고, 일반 답변은 `assistant_text`에만 표시합니다. 모델이 선택한 tool call은 `command`, 실행 로그와 반환값은 `tool_result`로 분리하며 둘 다 기본 folded 상태입니다.
 

@@ -28,6 +28,51 @@ function normalizeStringMap(value) {
   return out;
 }
 
+function normalizeSkillNameArray(value, fallback: string[] = [], max = 50) {
+  return normalizeStringArray(value, fallback, max)
+    .map((name) => name.toLowerCase())
+    .filter((name) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(name));
+}
+
+function normalizeIdentifier(value, fallback = '', max = 64) {
+  const text = String(value || '').trim().slice(0, max);
+  return /^[A-Za-z0-9_-]+$/.test(text) ? text : fallback;
+}
+
+function normalizeMcpServer(value: any = {}, index = 0) {
+  const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  const id = normalizeIdentifier(raw.id || raw.name, `server_${index + 1}`);
+  const type = String(raw.type || raw.transport || 'stdio').trim().toLowerCase();
+  return {
+    id,
+    title: String(raw.title || raw.label || id).trim().slice(0, 128) || id,
+    enabled: raw.enabled === true,
+    type: type || 'stdio',
+    command: String(raw.command || '').trim().slice(0, 1024),
+    args: normalizeStringArray(raw.args, [], 100).map((arg) => arg.slice(0, 2048)),
+    cwd: String(raw.cwd || raw.workingDirectory || raw.working_directory || '').trim().slice(0, 4096),
+    env: normalizeStringMap(raw.env),
+    envFromHost: normalizeStringArray(raw.envFromHost || raw.env_from_host, [], 100),
+    allowTools: normalizeStringArray(raw.allowTools || raw.allow_tools, [], 200),
+    denyTools: normalizeStringArray(raw.denyTools || raw.deny_tools, [], 200),
+    autoApproveReadOnly: raw.autoApproveReadOnly === true || raw.auto_approve_read_only === true
+  };
+}
+
+function normalizeMcpSettings(input: any = {}) {
+  const raw = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const servers = Array.isArray(raw.servers)
+    ? raw.servers.slice(0, 50).map((server, index) => normalizeMcpServer(server, index))
+    : [];
+  return {
+    enabled: raw.enabled === true,
+    discoveryTimeoutMs: clampNumber(raw.discoveryTimeoutMs || raw.discovery_timeout_ms, 5000, 1000, 60000),
+    callTimeoutMs: clampNumber(raw.callTimeoutMs || raw.call_timeout_ms, 300000, 1000, 1800000),
+    cacheTtlMs: clampNumber(raw.cacheTtlMs || raw.cache_ttl_ms, 30000, 1000, 300000),
+    servers
+  };
+}
+
 function defaultAgenticSettings() {
   return {
     toolOutput: {
@@ -69,7 +114,15 @@ function defaultAgenticSettings() {
       skillManageEnabled: true,
       guardMode: 'strict',
       maxSkillBytes: 200000,
-      allowedSubdirs: ['references', 'templates', 'scripts', 'assets']
+      allowedSubdirs: ['references', 'templates', 'scripts', 'assets'],
+      bootstrapSkillNames: ['using-superpowers']
+    },
+    mcp: {
+      enabled: false,
+      discoveryTimeoutMs: 5000,
+      callTimeoutMs: 300000,
+      cacheTtlMs: 30000,
+      servers: []
     }
   };
 }
@@ -82,6 +135,7 @@ function normalizeAgenticSettings(input: any = {}) {
   const terminal = raw.terminal || {};
   const codeExecution = raw.codeExecution || raw.code_execution || {};
   const skills = raw.skills || {};
+  const mcp = raw.mcp || {};
   return {
     toolOutput: {
       maxBytes: clampNumber(toolOutput.maxBytes || toolOutput.max_bytes, defaults.toolOutput.maxBytes, 1000, 10 * 1024 * 1024),
@@ -122,17 +176,32 @@ function normalizeAgenticSettings(input: any = {}) {
       skillManageEnabled: skills.skillManageEnabled !== false && skills.skill_manage_enabled !== false,
       guardMode: normalizeMode(skills.guardMode || skills.guard_mode, ['strict', 'trusted', 'off'], defaults.skills.guardMode),
       maxSkillBytes: clampNumber(skills.maxSkillBytes || skills.max_skill_bytes, defaults.skills.maxSkillBytes, 1000, 10 * 1024 * 1024),
-      allowedSubdirs: normalizeStringArray(skills.allowedSubdirs || skills.allowed_subdirs, defaults.skills.allowedSubdirs, 20)
-    }
+      allowedSubdirs: normalizeStringArray(skills.allowedSubdirs || skills.allowed_subdirs, defaults.skills.allowedSubdirs, 20),
+      bootstrapSkillNames: normalizeSkillNameArray(
+        skills.bootstrapSkillNames || skills.bootstrap_skill_names,
+        defaults.skills.bootstrapSkillNames,
+        20
+      )
+    },
+    mcp: normalizeMcpSettings(mcp)
   };
 }
 
 function validateAgenticSettings(settings) {
-  normalizeAgenticSettings(settings);
+  const normalized = normalizeAgenticSettings(settings);
+  const ids = new Set();
+  for (const server of normalized.mcp.servers) {
+    if (!server.id) throw new Error('invalid_config: agentic.mcp.servers.id must be a non-empty identifier');
+    if (ids.has(server.id)) throw new Error('invalid_config: agentic.mcp.servers.id must be unique');
+    ids.add(server.id);
+    if (server.type !== 'stdio') throw new Error('invalid_config: agentic.mcp.servers.type must be stdio');
+    if (server.enabled && !server.command) throw new Error('invalid_config: agentic.mcp.servers.command is required when enabled');
+  }
 }
 
 module.exports = {
   defaultAgenticSettings,
   normalizeAgenticSettings,
+  normalizeMcpSettings,
   validateAgenticSettings
 };

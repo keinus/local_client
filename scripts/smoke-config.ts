@@ -102,6 +102,10 @@ function main() {
   assert(defaults.wiki.vectorSyncMode === 'manual', 'vector sync should default to manual drain mode');
   assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
   assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
+  assert(Array.isArray(defaults.agentic.skills.bootstrapSkillNames), 'agentic skills bootstrap list should exist');
+  assert(defaults.agentic.skills.bootstrapSkillNames.includes('using-superpowers'), 'using-superpowers should be the default bootstrap skill');
+  assert(defaults.agentic.mcp.enabled === false, 'MCP should default to disabled');
+  assert(Array.isArray(defaults.agentic.mcp.servers) && defaults.agentic.mcp.servers.length === 0, 'MCP servers should default to empty');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiModelCatalogPath'), 'Open WebUI model catalog path should not exist in default apiPaths');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiChatCompletionsPath'), 'Open WebUI chat path should not exist in default apiPaths');
   assert(!Object.prototype.hasOwnProperty.call(defaults.apiPaths, 'upstreamOpenWebUiV1ChatCompletionsPath'), 'Open WebUI v1 chat path should not exist in default apiPaths');
@@ -213,6 +217,33 @@ function main() {
   expectInvalid((c) => { c.rag.upstreamMaxBytes = 1; }, 'rag.upstreamMaxBytes');
   expectInvalid((c) => { c.rag.upstreamMaxBytes = MAX_UPSTREAM_MAX_BYTES + 1; }, 'rag.upstreamMaxBytes');
   expectInvalid((c) => { c.provider.rateLimitRpm = -1; }, 'provider.rateLimitRpm');
+  expectInvalid((c) => {
+    c.agentic = {
+      mcp: {
+        enabled: true,
+        servers: [{ id: 'mock', enabled: true, type: 'http', command: 'node' }]
+      }
+    };
+  }, 'agentic.mcp.servers.type must be stdio');
+  expectInvalid((c) => {
+    c.agentic = {
+      mcp: {
+        enabled: true,
+        servers: [{ id: 'mock', enabled: true, type: 'stdio', command: '' }]
+      }
+    };
+  }, 'agentic.mcp.servers.command is required when enabled');
+  expectInvalid((c) => {
+    c.agentic = {
+      mcp: {
+        enabled: true,
+        servers: [
+          { id: 'mock', enabled: false, type: 'stdio', command: '' },
+          { id: 'mock', enabled: false, type: 'stdio', command: '' }
+        ]
+      }
+    };
+  }, 'agentic.mcp.servers.id must be unique');
   expectInvalid((c) => { c.apiPaths.providerChatCompletionsPath = 'v1/chat/completions'; }, 'apiPaths.providerChatCompletionsPath');
   expectInvalid((c) => { c.apiPaths.upstreamModelCatalogPath = 'https://example.test/v1/models'; }, 'apiPaths.upstreamModelCatalogPath');
   expectInvalid((c) => { c.apiPaths.providerWikiDocsPath = '/v1/wiki/docs?mode=upsert'; }, 'apiPaths.providerWikiDocsPath');

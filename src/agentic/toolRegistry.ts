@@ -4,6 +4,7 @@ const {
   listWikiDocs
 } = require('../wikiStore');
 const {
+  resolveToolsetNames,
   resolveAllowedToolNames,
   getAvailableToolsets
 } = require('./toolsets');
@@ -19,7 +20,7 @@ const { createClarifyTools } = require('./tools/clarifyTool');
 const { createCodeExecutionTools } = require('./tools/codeExecutionTool');
 const { createCronjobTools } = require('./tools/cronjobTool');
 const { createKanbanTools } = require('./tools/kanbanTools');
-const { createDocsTools } = require('./tools/docsTool');
+const { createMcpTools } = require('./tools/mcpTools');
 const { readPersistedToolResult } = require('./toolOutput');
 
 function clampInt(value, fallback, min, max) {
@@ -235,6 +236,9 @@ function createAgenticToolRegistry(options: any = {}) {
   const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
   const workspaceContext = options.workspaceContext && typeof options.workspaceContext === 'object' ? options.workspaceContext : {};
   const workspaceId = String(workspaceContext.workspaceId || workspaceContext.workspace_id || options.workspaceId || '').trim();
+  const mcpDiscoveries = Array.isArray(options.mcpDiscoveries || options.mcpDiscovery)
+    ? (options.mcpDiscoveries || options.mcpDiscovery)
+    : [];
 
   function assertNotAborted(signal) {
     if (signal?.aborted) {
@@ -598,7 +602,17 @@ function createAgenticToolRegistry(options: any = {}) {
   Object.assign(tools, createExtensionStubTools());
   Object.assign(tools, createCronjobTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
   Object.assign(tools, createKanbanTools({ dataRoot, workspaceId, sessionId: options.sessionId || threadId }));
-  Object.assign(tools, createDocsTools({ dataRoot }));
+  Object.assign(tools, createMcpTools({
+    dataRoot,
+    workspaceId,
+    sessionId: options.sessionId || threadId,
+    agenticConfig,
+    signal: options.signal,
+    onEvent: options.onEvent,
+    mcpManager: options.mcpManager,
+    mcpDiscoveries,
+    usedNames: Object.keys(tools)
+  }));
 
   const defaultToolsets = options.toolsets || options.toolset || 'default';
   const registry = createToolRegistry();
@@ -628,8 +642,7 @@ function createAgenticToolRegistry(options: any = {}) {
                           : ['delegate_task', 'delegate'].includes(name) ? 'delegation'
                             : name.startsWith('cron') ? 'cronjob'
                               : name.startsWith('kanban_') ? 'kanban'
-                                : name.startsWith('docs_') ? 'docs'
-                                  : 'misc'
+                                : 'misc'
     );
     registry.register({
       name,
@@ -641,11 +654,16 @@ function createAgenticToolRegistry(options: any = {}) {
       readOnly: item.readOnly === true,
       interactive: item.interactive === true,
       mutates: item.mutates === true,
-      pathArg: item.pathArg || 'path'
+      pathArg: item.pathArg || 'path',
+      metadata: item.metadata || item.meta || (item.mcp ? { mcp: item.mcp } : null)
     });
   }
-  const availableToolNames = () => registry.getAllToolNames().filter((name) => !legacyToolNames.has(name));
-  const selectedToolNames = (selection = defaultToolsets) => resolveAllowedToolNames(selection, availableToolNames());
+  const availableToolNames = () => registry.getAvailableToolNames().filter((name) => !legacyToolNames.has(name));
+  const availableToolsetNames = () => registry.getAvailableToolsets().map((row: any) => row.name);
+  const selectedToolNames = (selection = defaultToolsets) => resolveAllowedToolNames(selection, availableToolNames(), {
+    availableToolsets: availableToolsetNames(),
+    toolsetForTool: (name) => registry.getToolsetForTool(name)
+  });
 
   return {
     toolSpecs(filterOptions: any = {}) {
@@ -659,13 +677,45 @@ function createAgenticToolRegistry(options: any = {}) {
       return selectedToolNames(filterOptions.toolsets || filterOptions.toolset || defaultToolsets);
     },
     getAvailableToolsets() {
-      return getAvailableToolsets(availableToolNames());
+      const declared = getAvailableToolsets(availableToolNames());
+      const declaredByName = new Map(declared.map((row: any) => [row.name, row]));
+      const dynamic = registry.getAvailableToolsets()
+        .filter((row: any) => row.name.startsWith('mcp:') && !declaredByName.has(row.name))
+        .map((row: any) => ({
+          name: row.name,
+          description: `MCP server ${row.name.slice(4)} discovered tools.`,
+          tools: row.tools || [],
+          declaredTools: row.tools || [],
+          available: row.available !== false,
+          requirements: row.requirements || []
+        }));
+      const dynamicNames = new Set(dynamic.map((row: any) => row.name));
+      const unavailable = mcpDiscoveries
+        .filter((discovery: any) => discovery?.server?.id && !dynamicNames.has(`mcp:${discovery.server.id}`))
+        .map((discovery: any) => ({
+          name: `mcp:${discovery.server.id}`,
+          description: `MCP server ${discovery.server.id} discovered tools.`,
+          tools: [],
+          declaredTools: [],
+          available: discovery.available === true,
+          requirements: discovery.available === true ? [] : discovery.error ? [discovery.error] : ['mcp_unavailable'],
+          error: discovery.error || ''
+        }));
+      const mcp: any = declaredByName.get('mcp');
+      if (mcp) {
+        const mcpDynamicTools = dynamic.flatMap((row: any) => row.tools || []);
+        mcp.tools = [...new Set([...(mcp.tools || []), ...mcpDynamicTools])];
+      }
+      return [...declared, ...dynamic, ...unavailable];
     },
     getEntry(name) {
       return registry.getEntry(name);
     },
     getDefinitions(toolNames, filterOptions: any = {}) {
       return registry.getDefinitions(toolNames, filterOptions);
+    },
+    resolveToolsetNames(selection = defaultToolsets) {
+      return resolveToolsetNames(selection, { availableToolsets: availableToolsetNames() });
     },
     registry
   };
@@ -737,11 +787,12 @@ function createToolRegistry() {
         description: String(entry.description || schema.description || ''),
         emoji: String(entry.emoji || ''),
         maxResultSizeChars: entry.maxResultSizeChars || entry.max_result_size_chars || null,
-        dynamicSchemaOverrides: entry.dynamicSchemaOverrides || entry.dynamic_schema_overrides || null,
-        readOnly: entry.readOnly === true,
-        interactive: entry.interactive === true,
-        mutates: entry.mutates === true,
-        pathArg: String(entry.pathArg || 'path')
+      dynamicSchemaOverrides: entry.dynamicSchemaOverrides || entry.dynamic_schema_overrides || null,
+      readOnly: entry.readOnly === true,
+      interactive: entry.interactive === true,
+      mutates: entry.mutates === true,
+      pathArg: String(entry.pathArg || 'path'),
+        metadata: entry.metadata && typeof entry.metadata === 'object' ? entry.metadata : null
       });
       generation += 1;
     },
@@ -759,6 +810,16 @@ function createToolRegistry() {
     },
     getAllToolNames() {
       return [...entries.keys()].sort();
+    },
+    getAvailableToolNames() {
+      return [...entries.values()]
+        .filter((entry) => checkAvailable(entry))
+        .map((entry) => entry.name)
+        .sort();
+    },
+    isToolAvailable(name) {
+      const entry = this.getEntry(name);
+      return entry ? checkAvailable(entry) : false;
     },
     getToolsetForTool(name) {
       return this.getEntry(name)?.toolset || '';
@@ -818,7 +879,8 @@ function registerToolMap(registry, tools, toolset, metadata: any = {}) {
       readOnly: item.readOnly ?? metadata.readOnly,
       interactive: item.interactive ?? metadata.interactive,
       mutates: item.mutates ?? metadata.mutates,
-      pathArg: item.pathArg || metadata.pathArg
+      pathArg: item.pathArg || metadata.pathArg,
+      metadata: item.metadata || item.meta || metadata.metadata || null
     });
   }
 }

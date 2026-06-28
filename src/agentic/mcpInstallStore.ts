@@ -1,0 +1,621 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const zlib = require('node:zlib');
+const { resolvePython } = require('./tools/codeExecutionTool');
+
+const MAX_MCP_ZIP_BYTES = 1024 * 1024 * 1024;
+const MCP_PACKAGE_MANIFEST = 'mcp-package.json';
+const INSTALL_METADATA_FILE = 'mcp-installation.json';
+
+function asObject(value) {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+function asArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function normalizeIdentifier(value, fallback = 'mcp_server') {
+  const text = String(value || '').trim().slice(0, 64);
+  return /^[A-Za-z0-9_-]+$/.test(text) ? text : fallback;
+}
+
+function sanitizePathPart(value, fallback = 'package') {
+  const text = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return text || fallback;
+}
+
+function mcpPackagesRoot(dataRoot) {
+  return path.join(dataRoot, 'mcp', 'packages');
+}
+
+function pathInside(parent, child) {
+  const root = path.resolve(parent);
+  const target = path.resolve(child);
+  return target === root || target.startsWith(root + path.sep);
+}
+
+function ensureInside(parent, child) {
+  const target = path.resolve(child);
+  if (!pathInside(parent, target)) throw new Error('mcp_package_path_unsafe');
+  return target;
+}
+
+function safeZipEntryName(name) {
+  const raw = String(name || '').replaceAll('\\', '/').replace(/^\/+/, '');
+  if (!raw || raw.includes('\0')) throw new Error('mcp_zip_entry_unsafe');
+  if (/^[A-Za-z]:/.test(raw)) throw new Error(`mcp_zip_entry_unsafe:${raw}`);
+  const normalized = path.posix.normalize(raw);
+  if (!normalized || normalized === '.' || normalized.startsWith('../') || normalized === '..') {
+    throw new Error(`mcp_zip_entry_unsafe:${raw}`);
+  }
+  return normalized.replace(/^\/+/, '');
+}
+
+function parseZipEntries(zipPath) {
+  const stat = fs.statSync(zipPath);
+  if (!stat.isFile()) throw new Error('mcp_zip_file_required');
+  if (stat.size <= 0) throw new Error('mcp_zip_empty');
+  if (stat.size > MAX_MCP_ZIP_BYTES) throw new Error('mcp_zip_too_large');
+  const buf = fs.readFileSync(zipPath);
+  let eocd = -1;
+  for (let index = buf.length - 22; index >= Math.max(0, buf.length - 65558); index -= 1) {
+    if (buf.readUInt32LE(index) === 0x06054b50) {
+      eocd = index;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('mcp_zip_invalid:missing_eocd');
+  const totalEntries = buf.readUInt16LE(eocd + 10);
+  let cursor = buf.readUInt32LE(eocd + 16);
+  const entries = [];
+  for (let i = 0; i < totalEntries; i += 1) {
+    if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014b50) {
+      throw new Error('mcp_zip_invalid:central_header');
+    }
+    const method = buf.readUInt16LE(cursor + 10);
+    const compressedSize = buf.readUInt32LE(cursor + 20);
+    const uncompressedSize = buf.readUInt32LE(cursor + 24);
+    const fileNameLength = buf.readUInt16LE(cursor + 28);
+    const extraLength = buf.readUInt16LE(cursor + 30);
+    const commentLength = buf.readUInt16LE(cursor + 32);
+    const localOffset = buf.readUInt32LE(cursor + 42);
+    const rawName = buf.subarray(cursor + 46, cursor + 46 + fileNameLength).toString('utf8');
+    const entryName = safeZipEntryName(rawName);
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error(`mcp_zip_invalid:local_header:${entryName}`);
+    }
+    const localNameLength = buf.readUInt16LE(localOffset + 26);
+    const localExtraLength = buf.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > buf.length) throw new Error(`mcp_zip_invalid:entry_out_of_range:${entryName}`);
+    entries.push({
+      name: entryName,
+      directory: rawName.endsWith('/'),
+      method,
+      uncompressedSize,
+      read: () => {
+        const data = buf.subarray(dataStart, dataEnd);
+        if (method === 0) return data;
+        if (method === 8) return zlib.inflateRawSync(data);
+        throw new Error(`mcp_zip_method_unsupported:${method}`);
+      }
+    });
+    cursor += 46 + fileNameLength + extraLength + commentLength;
+  }
+  return entries;
+}
+
+function commonTopLevel(entries) {
+  const names = entries
+    .map((entry) => entry.name)
+    .filter((name) => name && name !== MCP_PACKAGE_MANIFEST);
+  const topLevels = [...new Set(names.map((name) => name.split('/')[0]).filter(Boolean))];
+  if (topLevels.length !== 1) return '';
+  const top = `${topLevels[0]}/`;
+  const hasRootManifest = entries.some((entry) => entry.name === MCP_PACKAGE_MANIFEST);
+  return hasRootManifest ? '' : top;
+}
+
+function extractZipTo(zipPath, targetDir) {
+  const entries = parseZipEntries(zipPath);
+  if (!entries.length) throw new Error('mcp_zip_empty');
+  const stripPrefix = commonTopLevel(entries);
+  fs.mkdirSync(targetDir, { recursive: true });
+  let fileCount = 0;
+  for (const entry of entries) {
+    let name = entry.name;
+    if (stripPrefix) {
+      if (!name.startsWith(stripPrefix)) continue;
+      name = name.slice(stripPrefix.length);
+    }
+    if (!name) continue;
+    const target = ensureInside(targetDir, path.join(targetDir, ...name.split('/')));
+    if (entry.directory || name.endsWith('/')) {
+      fs.mkdirSync(target, { recursive: true });
+      continue;
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, entry.read());
+    fileCount += 1;
+  }
+  if (!fileCount) throw new Error('mcp_zip_no_files');
+  return { fileCount };
+}
+
+function readJsonFile(filePath) {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    throw new Error(`mcp_json_invalid:${path.basename(filePath)}:${err?.message || err}`);
+  }
+}
+
+function parseManifestInput(input) {
+  if (typeof input === 'string') {
+    try {
+      return JSON.parse(input.replace(/^\uFEFF/, ''));
+    } catch (err) {
+      throw new Error(`mcp_manifest_json_invalid:${err?.message || err}`);
+    }
+  }
+  const raw = asObject(input);
+  if (!Object.keys(raw).length) throw new Error('mcp_manifest_required');
+  return raw;
+}
+
+function findFileByParts(root, parts, depth = 2) {
+  const direct = path.join(root, ...parts);
+  if (fs.existsSync(direct)) return direct;
+  if (depth <= 0) return '';
+  let entries = [];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return '';
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const found = findFileByParts(path.join(root, entry.name), parts, depth - 1);
+    if (found) return found;
+  }
+  return '';
+}
+
+function resolveNodeCommand() {
+  const explicit = String(process.env.npm_node_execpath || '').trim();
+  if (explicit && fs.existsSync(explicit) && /^node(?:\.exe)?$/i.test(path.basename(explicit))) return explicit;
+  const pathExt = process.platform === 'win32' ? '.exe' : '';
+  const candidates = process.platform === 'win32'
+    ? [
+        path.join(process.env.ProgramFiles || 'C:\\Program Files', 'nodejs', 'node.exe'),
+        path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'nodejs', 'node.exe')
+      ]
+    : ['/usr/local/bin/node', '/usr/bin/node'];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    const candidate = path.join(dir, `node${pathExt}`);
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return process.platform === 'win32' ? 'node.exe' : 'node';
+}
+
+function resolvePythonCommand() {
+  const resolved = resolvePython('');
+  if (resolved) return resolved;
+  return process.platform === 'win32' ? 'python.exe' : 'python3';
+}
+
+function templateValue(value, packageRoot) {
+  const text = String(value || '');
+  return text
+    .replaceAll('{packageRoot}', packageRoot)
+    .replaceAll('${packageRoot}', packageRoot)
+    .replaceAll('{node}', resolveNodeCommand())
+    .replaceAll('${node}', resolveNodeCommand())
+    .replaceAll('{python}', resolvePythonCommand())
+    .replaceAll('${python}', resolvePythonCommand());
+}
+
+function templateObjectValues(value, packageRoot) {
+  const raw = asObject(value);
+  const out = {};
+  for (const [key, entry] of Object.entries(raw)) {
+    out[key] = templateValue(entry, packageRoot);
+  }
+  return out;
+}
+
+function detectPlaywrightPackage(packageRoot) {
+  const cliPath = findFileByParts(packageRoot, ['node_modules', '@playwright', 'mcp', 'cli.js'], 3);
+  if (!cliPath) return null;
+  const browserRoot = findFileByParts(packageRoot, ['node_modules', 'playwright-core', '.local-browsers'], 3);
+  if (!browserRoot || !fs.statSync(browserRoot).isDirectory()) {
+    throw new Error('mcp_playwright_browsers_missing');
+  }
+  const pkg = readJsonFile(path.join(path.dirname(cliPath), 'package.json')) || {};
+  return {
+    packageId: 'playwright',
+    title: 'Playwright MCP',
+    version: String(pkg.version || '0.0.0'),
+    kind: 'playwright',
+    server: {
+      id: 'playwright',
+      title: 'Playwright MCP',
+      enabled: true,
+      type: 'stdio',
+      command: resolveNodeCommand(),
+      args: [cliPath, '--browser', 'chromium', '--headless'],
+      cwd: packageRoot,
+      env: {
+        PLAYWRIGHT_BROWSERS_PATH: '0',
+        PLAYWRIGHT_SKIP_BROWSER_GC: '1'
+      },
+      autoApproveReadOnly: false
+    }
+  };
+}
+
+function detectPrivateAirgapDocsPackage(packageRoot) {
+  const serverPath = findFileByParts(packageRoot, ['private_mcp', 'airgap_docs', 'server.py'], 3);
+  if (!serverPath) return null;
+  const dbPath = findFileByParts(packageRoot, ['private_mcp', 'airgap_docs', 'seed', 'docs.sqlite'], 3)
+    || path.join(packageRoot, 'private_mcp', 'airgap_docs', 'seed', 'docs.sqlite');
+  return {
+    packageId: 'private_airgap_docs',
+    title: 'Private Airgap Docs MCP',
+    version: '0.5.22',
+    kind: 'private-airgap-docs',
+    server: {
+      id: 'private_airgap_docs',
+      title: 'Private Airgap Docs MCP',
+      enabled: true,
+      type: 'stdio',
+      command: resolvePythonCommand(),
+      args: ['-m', 'private_mcp.airgap_docs.server'],
+      cwd: packageRoot,
+      env: {
+        PYTHONPATH: packageRoot,
+        PRIVATE_AIRGAP_DOCS_DB: dbPath
+      },
+      envFromHost: ['PATH'],
+      allowTools: ['list_libraries', 'resolve_library_id', 'query_docs'],
+      autoApproveReadOnly: true
+    }
+  };
+}
+
+function titleFromIdentifier(value) {
+  return String(value || '')
+    .trim()
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (char) => char.toUpperCase())
+    .slice(0, 128);
+}
+
+function manifestServerEntries(manifest) {
+  const raw = asObject(manifest);
+  if (raw.server && typeof raw.server === 'object' && !Array.isArray(raw.server)) {
+    return [{
+      packageId: raw.id || raw.packageId || raw.server.id,
+      packageTitle: raw.title,
+      version: raw.version,
+      serverId: raw.server.id || raw.id || raw.packageId,
+      server: raw.server
+    }];
+  }
+  if (raw.command) {
+    return [{
+      packageId: raw.id || raw.packageId,
+      packageTitle: raw.title,
+      version: raw.version,
+      serverId: raw.id || raw.packageId,
+      server: raw
+    }];
+  }
+  const serverMap = asObject(raw.mcpServers || raw.mcp_servers || raw.servers || raw);
+  return Object.entries(serverMap)
+    .map(([id, value]) => ({ id, server: asObject(value) }))
+    .filter(({ server }) => server.command)
+    .map(({ id, server }) => ({
+      packageId: raw.id || raw.packageId || id,
+      packageTitle: raw.title,
+      version: raw.version,
+      serverId: id,
+      server
+    }));
+}
+
+function normalizeManifestPackage(manifest, packageRoot) {
+  const entries = manifestServerEntries(manifest);
+  if (!entries.length) throw new Error('mcp_manifest_server_command_required');
+  if (entries.length > 1) throw new Error('mcp_manifest_multiple_servers_unsupported');
+  const entry = entries[0];
+  const rawServer = asObject(entry.server);
+  const packageId = normalizeIdentifier(entry.packageId || entry.serverId || rawServer.id, 'mcp_package');
+  const serverId = normalizeIdentifier(rawServer.id || entry.serverId || packageId, packageId);
+  const title = String(entry.packageTitle || rawServer.title || titleFromIdentifier(serverId) || serverId).trim().slice(0, 128) || serverId;
+  const version = String(entry.version || '0.0.0').trim().slice(0, 64) || '0.0.0';
+  const command = templateValue(rawServer.command || '', packageRoot).trim();
+  if (!command) throw new Error('mcp_manifest_server_command_required');
+  return {
+    packageId,
+    title,
+    version,
+    kind: 'manifest',
+    server: {
+      id: serverId,
+      title: String(rawServer.title || title).trim().slice(0, 128) || title,
+      enabled: rawServer.enabled !== false,
+      type: 'stdio',
+      command,
+      args: asArray(rawServer.args).map((arg) => templateValue(arg, packageRoot)),
+      cwd: templateValue(rawServer.cwd || packageRoot, packageRoot),
+      env: templateObjectValues(rawServer.env, packageRoot),
+      envFromHost: asArray(rawServer.envFromHost || rawServer.env_from_host).map(String).filter(Boolean),
+      allowTools: asArray(rawServer.allowTools || rawServer.allow_tools).map(String).filter(Boolean),
+      denyTools: asArray(rawServer.denyTools || rawServer.deny_tools).map(String).filter(Boolean),
+      autoApproveReadOnly: rawServer.autoApproveReadOnly === true || rawServer.auto_approve_read_only === true
+    }
+  };
+}
+
+function detectMcpPackage(packageRoot) {
+  const manifest = readJsonFile(path.join(packageRoot, MCP_PACKAGE_MANIFEST));
+  if (manifest) return normalizeManifestPackage(manifest, packageRoot);
+  const privateAirgapDocs = detectPrivateAirgapDocsPackage(packageRoot);
+  if (privateAirgapDocs) return privateAirgapDocs;
+  const playwright = detectPlaywrightPackage(packageRoot);
+  if (playwright) return playwright;
+  throw new Error('mcp_package_manifest_or_playwright_required');
+}
+
+function cloneConfig(config) {
+  return JSON.parse(JSON.stringify(config || {}));
+}
+
+function normalizedMcpConfig(config) {
+  const next = cloneConfig(config);
+  next.agentic = asObject(next.agentic);
+  next.agentic.mcp = {
+    enabled: next.agentic.mcp?.enabled === true,
+    discoveryTimeoutMs: Number(next.agentic.mcp?.discoveryTimeoutMs || next.agentic.mcp?.discovery_timeout_ms || 5000),
+    callTimeoutMs: Number(next.agentic.mcp?.callTimeoutMs || next.agentic.mcp?.call_timeout_ms || 300000),
+    cacheTtlMs: Number(next.agentic.mcp?.cacheTtlMs || next.agentic.mcp?.cache_ttl_ms || 30000),
+    servers: asArray(next.agentic.mcp?.servers)
+  };
+  return next;
+}
+
+function upsertMcpServerConfig(config, server) {
+  const next = normalizedMcpConfig(config);
+  next.agentic.mcp.enabled = true;
+  const id = String(server?.id || '').trim();
+  if (!id) throw new Error('mcp_server_id_required');
+  next.agentic.mcp.servers = [
+    ...asArray(next.agentic.mcp.servers).filter((row) => String(row?.id || row?.name || '').trim() !== id),
+    server
+  ];
+  return next;
+}
+
+function setMcpEnabledConfig(config, enabled) {
+  const next = normalizedMcpConfig(config);
+  next.agentic.mcp.enabled = enabled === true;
+  return next;
+}
+
+function setMcpServerEnabledConfig(config, serverId, enabled) {
+  const id = String(serverId || '').trim();
+  if (!id) throw new Error('mcp_server_id_required');
+  const next = normalizedMcpConfig(config);
+  let found = false;
+  next.agentic.mcp.servers = asArray(next.agentic.mcp.servers).map((server) => {
+    if (String(server?.id || server?.name || '').trim() !== id) return server;
+    found = true;
+    return { ...server, enabled: enabled === true };
+  });
+  if (!found) throw new Error(`mcp_server_not_found:${id}`);
+  return next;
+}
+
+function removeMcpServerConfig(dataRoot, config, serverId) {
+  const id = String(serverId || '').trim();
+  if (!id) throw new Error('mcp_server_id_required');
+  const next = normalizedMcpConfig(config);
+  const previous = asArray(next.agentic.mcp.servers)
+    .find((server) => String(server?.id || server?.name || '').trim() === id) || null;
+  next.agentic.mcp.servers = asArray(next.agentic.mcp.servers)
+    .filter((server) => String(server?.id || server?.name || '').trim() !== id);
+  const packagesRoot = mcpPackagesRoot(dataRoot);
+  const cwd = String(previous?.cwd || '').trim();
+  const packageDir = cwd && pathInside(packagesRoot, cwd) ? cwd : '';
+  return { config: next, packageDir };
+}
+
+function packageRootFromServer(dataRoot, server) {
+  const cwd = String(server?.cwd || '').trim();
+  if (!cwd) return '';
+  const packagesRoot = mcpPackagesRoot(dataRoot);
+  return pathInside(packagesRoot, cwd) ? cwd : '';
+}
+
+function readInstallMetadata(dir) {
+  try {
+    return readJsonFile(path.join(dir, INSTALL_METADATA_FILE)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function listManagedPackages(dataRoot) {
+  const root = mcpPackagesRoot(dataRoot);
+  if (!fs.existsSync(root)) return [];
+  return fs.readdirSync(root, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.tmp-'))
+    .map((entry) => {
+      const dir = path.join(root, entry.name);
+      const metadata = readInstallMetadata(dir) || {};
+      return {
+        id: metadata.packageId || entry.name,
+        title: metadata.title || metadata.packageId || entry.name,
+        version: metadata.version || '',
+        kind: metadata.kind || '',
+        serverId: metadata.serverId || '',
+        dir,
+        installedAt: metadata.installedAt || '',
+        sourceZip: metadata.sourceZip || ''
+      };
+    });
+}
+
+function listMcpInstallations(dataRoot, config) {
+  const mcp = asObject(asObject(config).agentic?.mcp);
+  const servers = asArray(mcp.servers);
+  const packages = listManagedPackages(dataRoot);
+  const installed = servers.map((server) => {
+    const packageRoot = packageRootFromServer(dataRoot, server);
+    const metadata = packageRoot ? readInstallMetadata(packageRoot) : null;
+    return {
+      id: String(server?.id || server?.name || ''),
+      title: String(server?.title || server?.id || ''),
+      enabled: server?.enabled === true,
+      type: String(server?.type || 'stdio'),
+      command: String(server?.command || ''),
+      args: asArray(server?.args).map(String),
+      cwd: String(server?.cwd || ''),
+      envFromHost: asArray(server?.envFromHost || server?.env_from_host).map(String),
+      autoApproveReadOnly: server?.autoApproveReadOnly === true || server?.auto_approve_read_only === true,
+      managed: Boolean(packageRoot),
+      packageId: metadata?.packageId || '',
+      packageVersion: metadata?.version || '',
+      packageRoot
+    };
+  });
+  return {
+    ok: true,
+    enabled: mcp.enabled === true,
+    installed,
+    packages
+  };
+}
+
+function installMcpZipPackage(dataRoot, config, zipPath) {
+  const sourceZip = String(zipPath || '').trim();
+  if (!sourceZip) throw new Error('mcp_zip_path_required');
+  if (!fs.existsSync(sourceZip)) throw new Error('mcp_zip_not_found');
+  const packagesRoot = mcpPackagesRoot(dataRoot);
+  fs.mkdirSync(packagesRoot, { recursive: true });
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(sourceZip)).digest('hex').slice(0, 12);
+  const tempRoot = path.join(packagesRoot, `.tmp-${Date.now()}-${hash}`);
+  try {
+    const extracted = extractZipTo(sourceZip, tempRoot);
+    const preflight = detectMcpPackage(tempRoot);
+    const finalName = [
+      sanitizePathPart(preflight.packageId, 'mcp'),
+      sanitizePathPart(preflight.version, '0.0.0'),
+      hash
+    ].join('-');
+    const finalRoot = path.join(packagesRoot, finalName);
+    if (fs.existsSync(finalRoot)) fs.rmSync(finalRoot, { recursive: true, force: true });
+    fs.renameSync(tempRoot, finalRoot);
+    const detected = detectMcpPackage(finalRoot);
+    const metadata = {
+      packageId: detected.packageId,
+      title: detected.title,
+      version: detected.version,
+      kind: detected.kind,
+      serverId: detected.server.id,
+      installedAt: new Date().toISOString(),
+      sourceZip,
+      hash,
+      files: extracted.fileCount
+    };
+    fs.writeFileSync(path.join(finalRoot, INSTALL_METADATA_FILE), JSON.stringify(metadata, null, 2), 'utf8');
+    return {
+      ok: true,
+      config: upsertMcpServerConfig(config, detected.server),
+      installation: {
+        ...metadata,
+        dir: finalRoot
+      },
+      server: detected.server
+    };
+  } catch (err) {
+    try {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+    throw err;
+  }
+}
+
+function installMcpManifestPackage(dataRoot, config, manifestInput) {
+  const manifest = parseManifestInput(manifestInput);
+  const manifestText = JSON.stringify(manifest, null, 2);
+  const packagesRoot = mcpPackagesRoot(dataRoot);
+  fs.mkdirSync(packagesRoot, { recursive: true });
+  const hash = crypto.createHash('sha256').update(manifestText).digest('hex').slice(0, 12);
+  const preflight = normalizeManifestPackage(manifest, packagesRoot);
+  const finalName = [
+    sanitizePathPart(preflight.packageId, 'mcp'),
+    sanitizePathPart(preflight.version, '0.0.0'),
+    hash
+  ].join('-');
+  const finalRoot = path.join(packagesRoot, finalName);
+  if (fs.existsSync(finalRoot)) fs.rmSync(finalRoot, { recursive: true, force: true });
+  fs.mkdirSync(finalRoot, { recursive: true });
+  fs.writeFileSync(path.join(finalRoot, MCP_PACKAGE_MANIFEST), manifestText, 'utf8');
+  const detected = normalizeManifestPackage(manifest, finalRoot);
+  const metadata = {
+    packageId: detected.packageId,
+    title: detected.title,
+    version: detected.version,
+    kind: 'manifest',
+    serverId: detected.server.id,
+    installedAt: new Date().toISOString(),
+    source: 'manifest',
+    sourceZip: '',
+    hash,
+    files: 1
+  };
+  fs.writeFileSync(path.join(finalRoot, INSTALL_METADATA_FILE), JSON.stringify(metadata, null, 2), 'utf8');
+  return {
+    ok: true,
+    config: upsertMcpServerConfig(config, detected.server),
+    installation: {
+      ...metadata,
+      dir: finalRoot
+    },
+    server: detected.server
+  };
+}
+
+module.exports = {
+  installMcpManifestPackage,
+  installMcpZipPackage,
+  listMcpInstallations,
+  removeMcpServerConfig,
+  setMcpEnabledConfig,
+  setMcpServerEnabledConfig,
+  upsertMcpServerConfig,
+  __test: {
+    detectMcpPackage,
+    installMcpManifestPackage,
+    normalizeManifestPackage,
+    extractZipTo,
+    parseZipEntries,
+    safeZipEntryName
+  }
+};

@@ -63,6 +63,29 @@ function main() {
     }],
     completedAt: '2026-06-19T00:00:01.500Z'
   });
+  const longFinal = `${'long final answer body '.repeat(7000)}tail-marker`;
+  saveWorkspaceAgenticRun(workspaceRoot, {
+    runId: 'agentic-run-long-final',
+    workspaceId: 'ws_file_history',
+    threadId: 'thread-long',
+    prompt: 'long final prompt',
+    finalText: longFinal,
+    liveOutput: longFinal,
+    status: 'running',
+    events: [{ type: 'text_delta', step: 1, text: 'long final answer body ' }],
+    messages: [{ role: 'assistant', content: longFinal }],
+    completedAt: '2026-06-18T00:00:01.000Z'
+  });
+  saveWorkspaceAgenticRun(workspaceRoot, {
+    runId: 'agentic-run-long-final',
+    workspaceId: 'ws_file_history',
+    threadId: 'thread-long',
+    prompt: 'long final prompt',
+    finalText: 'short completion payload',
+    status: 'completed',
+    events: [{ type: 'run_completed', message: 'done' }],
+    completedAt: '2026-06-18T00:00:02.000Z'
+  });
 
   assert(fs.existsSync(workspaceRunDir(workspaceRoot)), 'workspace run directory should exist');
   assert(fs.existsSync(first.filePath), 'run file should be written');
@@ -70,7 +93,7 @@ function main() {
   assert(!path.basename(first.filePath).includes(':') && !path.basename(first.filePath).includes('/'), 'run filename should be filesystem-safe');
 
   const all = listWorkspaceAgenticRuns(workspaceRoot, { limit: 10 });
-  assert(all.length === 3, 'all workspace runs should be listed');
+  assert(all.length === 4, 'all workspace runs should be listed');
   assert(all[0].runId === 'agentic-run-two', 'runs should sort by completion time desc');
 
   const threadA = listWorkspaceAgenticRuns(workspaceRoot, { threadId: 'thread-a', limit: 10 });
@@ -84,6 +107,13 @@ function main() {
   assert(String(failed?.statusDetail || '').includes('terminal_timeout'), 'failed status detail should include error');
   assert(Array.isArray(failed?.errorLog) && failed.errorLog.length >= 1, 'failed run should keep error log rows');
   assert(failed.errorLog.some((row) => row?.output?.code === 'terminal_timeout'), 'error log should retain structured timeout detail');
+  const longRun = getWorkspaceAgenticRun(workspaceRoot, 'agentic-run-long-final');
+  assert(longRun?.status === 'completed', 'long final run should keep latest completed status');
+  assert(longRun?.finalText === longFinal, 'long final text should survive sparse completion overwrite');
+  assert(longRun?.liveOutput === longFinal, 'long live output should survive sparse completion overwrite');
+  assert(!String(longRun?.finalText || '').includes('agentic history truncated'), 'long final text should not be truncated');
+  assert(Array.isArray(longRun?.events) && longRun.events.length === 2, 'same-run event history should merge instead of replacing');
+  assert(Array.isArray(longRun?.messages) && longRun.messages[0]?.content === longFinal, 'same-run messages should be preserved when sparse completion has none');
 
   const defaults = defaultAgenticSettings();
   assert(defaults.approvals.timeoutMs === 300000, 'approval timeout default should be increased');

@@ -124,9 +124,10 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 1. 사용자가 Agentic 화면에서 workspace를 선택한다.
 2. 작업을 요청한다.
 3. Agentic runtime이 필요한 파일 읽기, 검색, terminal command를 계획한다.
-4. write/patch/terminal 작업은 approval을 요청한다.
-5. 사용자가 승인하면 작업이 resume된다.
-6. 결과와 evidence가 session에 남는다.
+4. 설정된 MCP server가 있으면 tools/resources/prompts를 Agentic 도구로 사용할 수 있다.
+5. write/patch/terminal/MCP mutating 작업은 approval을 요청한다.
+6. 사용자가 승인하면 작업이 resume된다.
+7. 결과와 evidence가 session에 남는다.
 
 성공 기준:
 
@@ -196,6 +197,10 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-AGENT-006 | Agentic transcript는 reasoning, command, tool result를 구분해 보여야 한다. | P0 |
 | PRD-AGENT-007 | 파일 산출물 작업은 완료 전 실제 변경 여부를 검증해야 한다. | P0 |
 | PRD-AGENT-008 | broad task는 todo/evidence 기반으로 진행 상태를 보여야 한다. | P1 |
+| PRD-AGENT-009 | Agentic은 Admin에서 등록한 stdio MCP server의 tools/resources/prompts를 사용할 수 있어야 한다. | P1 |
+| PRD-AGENT-010 | MCP mutating 또는 read-only 여부가 불확실한 tool은 approval replay 경로를 통과해야 한다. | P0 |
+| PRD-AGENT-011 | Agentic은 Admin에서 Superpowers를 skill pack으로 설치하고 `using-superpowers`를 bootstrap skill로 사용할 수 있어야 하며, plugin command hook은 자동 실행하지 않아야 한다. | P1 |
+| PRD-AGENT-012 | Agentic은 `/plan`, `/구현`, `/design` 같은 slash command를 turn-scoped workflow 지시로 해석하고, `/design` 또는 디자인 관련 요청에는 `design.md`/`DESIGN.md`를 Project Design Context로 사용해야 한다. | P1 |
 
 ### 7.6 Admin
 
@@ -208,6 +213,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-ADMIN-005 | local rerank 설정과 상태를 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-006 | Agentic tool policy와 process 상태를 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-007 | runtime status와 logging level을 확인/조정할 수 있어야 한다. | P1 |
+| PRD-ADMIN-008 | Agentic MCP JSON 설정, server status, reload/test 기능을 제공해야 한다. | P1 |
 
 ### 7.7 Packaging and release
 

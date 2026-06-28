@@ -829,6 +829,11 @@ function clampAgenticInt(value, fallback, min, max) {
   return Math.max(min, Math.min(max, Math.floor(n)));
 }
 
+function agenticRunIdFromClientRequest(clientRequestId) {
+  const value = String(clientRequestId || '').trim();
+  return /^[A-Za-z0-9_.:-]{1,160}$/.test(value) ? value : '';
+}
+
 function compactAgenticEvent(event: any = {}) {
   const out: any = {
     type: String(event.type || ''),
@@ -2823,7 +2828,7 @@ function startProviderServer(options) {
           requestSignal.addEventListener('abort', abortByRequest, { once: true });
         }
 
-        const runId = createAgenticRunId();
+        const runId = agenticRunIdFromClientRequest(clientRequestId) || createAgenticRunId();
         const runStartedAt = Date.now();
         const streamEvents = [];
         try {
@@ -2853,6 +2858,7 @@ function startProviderServer(options) {
             messages: upstreamBody.messages,
             approvalResume: body?.metadata?.approval_resume || agenticMetadata.approval_resume || null,
             workspaceContext: agenticWorkspaceContext,
+            agenticCommand: agenticMetadata.command || agenticMetadata.slash_command || agenticMetadata.slashCommand || null,
             maxSteps: agenticMaxSteps,
             toolTimeoutMs: agenticToolTimeoutMs,
             toolOutputMaxChars: agenticToolOutputMaxChars,

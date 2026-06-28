@@ -450,11 +450,11 @@ function createAgenticSession(dataRoot, input: any = {}) {
 function normalizeMessage(message: any = {}) {
   return {
     role: String(message.role || '').trim(),
-    content: typeof message.content === 'string' ? message.content.slice(0, 120000) : '',
+    content: typeof message.content === 'string' ? message.content : '',
     name: String(message.name || '').trim().slice(0, 128),
     toolCallId: String(message.tool_call_id || message.toolCallId || '').trim().slice(0, 256),
     toolCallsJson: Array.isArray(message.tool_calls || message.toolCalls) ? asJson(message.tool_calls || message.toolCalls) : '',
-    reasoning: String(message.reasoning || message.reasoning_content || '').slice(0, 120000)
+    reasoning: String(message.reasoning || message.reasoning_content || '')
   };
 }
 
@@ -588,7 +588,7 @@ function recordAgenticRun(dataRoot, run: any = {}) {
       requestId: String(run.requestId || run.request_id || ''),
       model: String(run.model || ''),
       status: String(run.status || 'completed'),
-      finalText: String(run.finalText || run.final_text || '').slice(0, 120000),
+      finalText: String(run.finalText || run.final_text || ''),
       eventsJson: asJson(compactAgenticEventsForStorage(run.events)),
       statsJson: asJson(run.stats && typeof run.stats === 'object' ? run.stats : {}),
       startedAt: String(run.startedAt || run.started_at || run.createdAt || run.created_at || nowIso()),

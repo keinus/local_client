@@ -450,7 +450,6 @@ select:focus {
 }
 
 .agentic-workspace-card,
-.agentic-docs-card,
 .agentic-todo-panel,
 .agentic-task-panel,
 .agentic-timeline-panel,
@@ -580,7 +579,6 @@ select:focus {
 }
 
 .agentic-sidebar .agentic-workspace-card,
-.agentic-sidebar .agentic-docs-card,
 .agentic-sidebar .agentic-todo-panel,
 .agentic-sidebar .agentic-run-panel,
 .agentic-sidebar .agentic-approval-panel {
@@ -1527,6 +1525,36 @@ select:focus {
   margin: 14px 0 10px;
 }
 
+.admin-skill-pack-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(95, 99, 104, 0.14);
+  background: rgba(248, 249, 250, 0.78);
+}
+
+.admin-skill-pack-strip > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.admin-skill-pack-strip strong {
+  color: var(--text);
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.admin-skill-pack-strip span {
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
 .admin-skills-layout {
   display: grid;
   grid-template-columns: minmax(280px, 0.9fr) minmax(360px, 1.1fr);
@@ -1629,6 +1657,11 @@ select:focus {
 
   .admin-skill-list {
     max-height: 360px;
+  }
+
+  .admin-skill-pack-strip {
+    align-items: stretch;
+    flex-direction: column;
   }
 }
 
@@ -7028,6 +7061,25 @@ pre {
     grid-template-columns: 1fr;
   }
 
+  .admin-mcp-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-mcp-control-panel,
+  .admin-mcp-installed-panel,
+  .admin-mcp-catalog-panel,
+  .admin-mcp-manifest-panel,
+  .admin-mcp-manual-panel,
+  .admin-mcp-details-panel {
+    grid-column: 1;
+  }
+
+  .admin-mcp-row,
+  .admin-mcp-catalog-card {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
   .admin-overview-grid {
     grid-template-columns: 1fr;
   }
@@ -8364,7 +8416,6 @@ select:focus {
 }
 
 #view-agentic .agentic-sidebar .agentic-workspace-card,
-#view-agentic .agentic-sidebar .agentic-docs-card,
 #view-agentic .agentic-sidebar .agentic-todo-panel,
 #view-agentic .agentic-sidebar .agentic-run-panel,
 #view-agentic .agentic-sidebar .agentic-approval-panel {
@@ -9763,6 +9814,145 @@ select:focus {
   min-width: 0;
 }
 
+.admin-mcp-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(340px, 0.9fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.admin-mcp-control-panel,
+.admin-mcp-installed-panel,
+.admin-mcp-catalog-panel,
+.admin-mcp-manifest-panel,
+.admin-mcp-manual-panel,
+.admin-mcp-details-panel {
+  min-width: 0;
+}
+
+.admin-mcp-control-panel {
+  grid-column: 1 / -1;
+}
+
+.admin-mcp-installed-panel,
+.admin-mcp-manifest-panel,
+.admin-mcp-manual-panel {
+  grid-column: 1;
+}
+
+.admin-mcp-catalog-panel,
+.admin-mcp-details-panel {
+  grid-column: 2;
+}
+
+.admin-mcp-enabled-field {
+  min-width: 190px;
+}
+
+.admin-mcp-list,
+.admin-mcp-catalog-grid {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.admin-mcp-row,
+.admin-mcp-catalog-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.admin-mcp-row.active {
+  border-color: rgba(43, 127, 111, 0.42);
+  background: #edf8f5;
+}
+
+.admin-mcp-row-main,
+.admin-mcp-catalog-card > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.admin-mcp-row-main > span,
+.admin-mcp-catalog-card span,
+.admin-mcp-row-main small {
+  min-width: 0;
+  color: var(--text-soft);
+  font-size: 12px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.admin-mcp-row-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.admin-mcp-row-title strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.admin-mcp-managed {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(83, 96, 109, 0.1);
+  color: var(--text-soft);
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.admin-mcp-detail-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.admin-mcp-detail-grid span {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: var(--text-soft);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.admin-mcp-detail-grid strong {
+  color: var(--text);
+  font-size: 11px;
+  text-transform: uppercase;
+}
+
+.admin-mcp-advanced {
+  display: grid;
+  gap: 10px;
+}
+
+.admin-mcp-advanced summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 800;
+}
+
 .admin-shell .field.checkbox-field {
   min-height: 44px;
   padding: 9px 10px;
@@ -10172,6 +10362,7 @@ select:focus {
 @media (max-width: 1280px) {
   .admin-command-bar,
   .admin-config-grid,
+  .admin-mcp-layout,
   .admin-history-layout {
     grid-template-columns: 1fr;
   }
@@ -10197,6 +10388,12 @@ select:focus {
 
   .admin-connection-card,
   .admin-endpoint-card,
+  .admin-mcp-control-panel,
+  .admin-mcp-installed-panel,
+  .admin-mcp-catalog-panel,
+  .admin-mcp-manifest-panel,
+  .admin-mcp-manual-panel,
+  .admin-mcp-details-panel,
   .admin-rag-card,
   .admin-token-card {
     grid-column: auto;
@@ -10257,5 +10454,11 @@ select:focus {
 
   .admin-command-side .notice {
     white-space: normal;
+  }
+
+  .admin-mcp-row,
+  .admin-mcp-catalog-card {
+    align-items: stretch;
+    flex-direction: column;
   }
 }

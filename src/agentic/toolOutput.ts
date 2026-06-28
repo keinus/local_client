@@ -79,7 +79,7 @@ function persistTextResult(dataRoot, text, meta: any = {}) {
   };
 }
 
-const PERSIST_EXEMPT_TOOLS = new Set(['read_file', 'docs_read', 'read_tool_result']);
+const PERSIST_EXEMPT_TOOLS = new Set(['read_file', 'read_tool_result']);
 
 function shouldPersistToolResult(toolName, output, limitsInput: any = {}, force = false) {
   if (PERSIST_EXEMPT_TOOLS.has(String(toolName || ''))) return false;

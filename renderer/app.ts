@@ -25,6 +25,7 @@ const WIKI_LIST_FILTER_PAGE_LIMIT = 300;
 const ADMIN_SECTIONS = Object.freeze([
   { key: 'skills', label: 'Skills', detail: 'Built-in and user skills' },
   { key: 'tools', label: 'Agentic Tools', detail: 'Tool policies and processes' },
+  { key: 'mcp', label: 'MCP', detail: 'Servers and packages' },
   { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
   { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
   { key: 'history', label: 'History', detail: '질의와 응답 검토' },
@@ -247,6 +248,8 @@ const state = {
   adminSection: 'runtime',
   adminTokenVisible: false,
   adminSkills: [],
+  adminSkillPacks: [],
+  adminSkillPackBusy: false,
   adminSkillsLoading: false,
   adminSkillsError: '',
   adminSkillFilter: 'all',
@@ -259,6 +262,15 @@ const state = {
   adminAgenticToolError: '',
   adminAgenticProcesses: [],
   adminAgenticProcessError: '',
+  adminAgenticMcpStatus: null,
+  adminAgenticMcpInstallations: null,
+  adminAgenticMcpError: '',
+  adminAgenticMcpBusy: false,
+  adminAgenticMcpJsonDraft: '',
+  adminAgenticMcpSelectedServerId: '',
+  adminAgenticMcpManualOpen: false,
+  adminAgenticMcpManifestOpen: false,
+  adminAgenticMcpManifestDraft: '',
   historyReviewThreadId: '',
   threadQuery: '',
   jobFilter: 'all',
@@ -294,9 +306,6 @@ const state = {
   agenticSelectedRunId: '',
   agenticStreamRequestId: '',
   agenticMirroredTextByRunId: {},
-  agenticDocsFolder: null,
-  agenticDocsFolderLoading: false,
-  agenticDocsFolderError: '',
   uiBusyCount: 0,
   chatDraft: '',
   chatAttachments: [],
@@ -4436,6 +4445,7 @@ function filteredAdminSkills() {
   return (Array.isArray(state.adminSkills) ? state.adminSkills : []).filter((skill) => {
     if (filter === 'builtin' && skill.origin !== 'builtin') return false;
     if (filter === 'user' && skill.origin !== 'user') return false;
+    if (filter === 'pack' && skill.origin !== 'pack') return false;
     if (filter === 'disabled' && skill.enabled !== false) return false;
     if (!query) return true;
     return `${skill.name} ${skill.title} ${skill.description}`.toLowerCase().includes(query);
@@ -4445,7 +4455,7 @@ function filteredAdminSkills() {
 function adminSkillRowHtml(skill) {
   const key = adminSkillKey(skill);
   const selected = key === state.adminSelectedSkillKey ? 'active' : '';
-  const originClass = skill.origin === 'builtin' ? 'builtin' : 'user';
+  const originClass = skill.origin === 'builtin' ? 'builtin' : skill.origin === 'pack' ? 'pack' : 'user';
   const enabledLabel = skill.enabled === false ? 'Disabled' : 'Enabled';
   const usage = skill.usage || {};
   return `
@@ -4455,6 +4465,7 @@ function adminSkillRowHtml(skill) {
         <span>${esc(skill.description || 'No description')}</span>
         <div class="admin-skill-meta">
           <span class="pill subtle ${escAttr(originClass)}">${esc(skill.origin || 'unknown')}</span>
+          ${skill.packId ? `<span class="pill subtle">${esc(skill.packId)}</span>` : ''}
           <span class="pill subtle">${esc(enabledLabel)}</span>
           ${skill.pinned ? '<span class="pill subtle">pinned</span>' : ''}
           ${skill.hasReferences ? '<span class="pill subtle">files</span>' : ''}
@@ -4531,6 +4542,32 @@ function adminSkillEditorHtml() {
   `;
 }
 
+function adminSkillPackSummaryHtml() {
+  const packs = Array.isArray(state.adminSkillPacks) ? state.adminSkillPacks : [];
+  const superpowers = packs.find((pack) => pack.id === 'superpowers') || {
+    id: 'superpowers',
+    name: 'superpowers',
+    installed: false,
+    skillCount: 0,
+    version: '',
+    commit: ''
+  };
+  const installed = superpowers.installed === true;
+  const busy = state.adminSkillPackBusy === true;
+  return `
+    <div class="admin-skill-pack-strip">
+      <div>
+        <p class="eyebrow">SKILL PACK</p>
+        <strong>Superpowers</strong>
+        <span>${installed
+          ? `${formatNumber(superpowers.skillCount || 0)} skills${superpowers.version ? ` · v${esc(superpowers.version)}` : ''}${superpowers.commit ? ` · ${esc(superpowers.commit)}` : ''}`
+          : 'Not installed'}</span>
+      </div>
+      <button type="button" class="secondary" data-admin-skill-action="install-superpowers" ${busy ? 'disabled' : ''}>${installed ? 'Update Superpowers' : 'Install Superpowers'}</button>
+    </div>
+  `;
+}
+
 function adminSkillsHtml() {
   return `
     <section class="panel admin-section-panel admin-skills-panel">
@@ -4545,6 +4582,7 @@ function adminSkillsHtml() {
           <button type="button" data-admin-skill-action="new">New skill</button>
         </div>
       </div>
+      <div id="adminSkillPackMount">${adminSkillPackSummaryHtml()}</div>
       <div class="admin-skill-controls">
         <label class="field compact-field">
           <span>Search</span>
@@ -4553,7 +4591,7 @@ function adminSkillsHtml() {
         <label class="field compact-field">
           <span>Filter</span>
           <select id="adminSkillFilter">
-            ${['all', 'builtin', 'user', 'disabled'].map((value) => `<option value="${value}" ${state.adminSkillFilter === value ? 'selected' : ''}>${value}</option>`).join('')}
+            ${['all', 'builtin', 'user', 'pack', 'disabled'].map((value) => `<option value="${value}" ${state.adminSkillFilter === value ? 'selected' : ''}>${value}</option>`).join('')}
           </select>
         </label>
       </div>
@@ -4572,6 +4610,8 @@ function renderAdminSkills() {
   const notice = document.getElementById('adminSkillsNotice');
   const query = document.getElementById('adminSkillQuery');
   const filter = document.getElementById('adminSkillFilter');
+  const packMount = document.getElementById('adminSkillPackMount');
+  if (packMount) packMount.innerHTML = adminSkillPackSummaryHtml();
   if (query && query.value !== state.adminSkillQuery) query.value = state.adminSkillQuery || '';
   if (filter && filter.value !== state.adminSkillFilter) filter.value = state.adminSkillFilter || 'all';
   if (notice) {
@@ -4585,6 +4625,364 @@ function renderAdminSkills() {
       : '<p class="empty-note">No skills match the current filter.</p>';
   }
   if (editor) editor.innerHTML = adminSkillEditorHtml();
+}
+
+function defaultAgenticMcpSettings() {
+  return {
+    enabled: false,
+    discoveryTimeoutMs: 5000,
+    callTimeoutMs: 300000,
+    cacheTtlMs: 30000,
+    servers: []
+  };
+}
+
+function adminAgenticMcpJson(cfg) {
+  if (state.adminAgenticMcpJsonDraft) return state.adminAgenticMcpJsonDraft;
+  try {
+    return JSON.stringify(cfg?.mcp || defaultAgenticMcpSettings(), null, 2);
+  } catch {
+    return JSON.stringify(defaultAgenticMcpSettings(), null, 2);
+  }
+}
+
+function adminAgenticMcpSecretWarning() {
+  const text = state.adminAgenticMcpJsonDraft || adminAgenticMcpJson(currentConfig()?.agentic || {});
+  try {
+    const parsed = JSON.parse(String(text || '{}'));
+    const servers = Array.isArray(parsed?.servers) ? parsed.servers : [];
+    const secretKeys = [];
+    for (const server of servers) {
+      const id = String(server?.id || server?.name || 'server').trim() || 'server';
+      const env = server?.env && typeof server.env === 'object' && !Array.isArray(server.env) ? server.env : {};
+      for (const key of Object.keys(env)) {
+        if (/(token|secret|password|passwd|api[_-]?key|bearer|credential|auth)/i.test(key)) {
+          secretKeys.push(`${id}.${key}`);
+        }
+      }
+    }
+    return secretKeys.length
+      ? `Secret-like MCP env key: ${secretKeys.slice(0, 4).join(', ')}. Prefer envFromHost.`
+      : '';
+  } catch {
+    return '';
+  }
+}
+
+function updateAdminMcpSecretWarning() {
+  const warning = adminAgenticMcpSecretWarning();
+  const el = document.getElementById('adminAgenticMcpSecretWarning');
+  if (!el) return;
+  el.textContent = warning;
+  el.hidden = !warning;
+  el.classList.toggle('hidden', !warning);
+}
+
+function adminAgenticMcpStatusHtml() {
+  const status = state.adminAgenticMcpStatus || {};
+  const servers = Array.isArray(status.servers) ? status.servers : [];
+  const busyText = state.adminAgenticMcpBusy ? 'MCP 작업 중...' : '';
+  const errorText = state.adminAgenticMcpError || '';
+  const notice = errorText || busyText || (status.enabled ? `${servers.length} MCP server(s)` : 'MCP disabled or not configured');
+  const tone = errorText ? 'danger' : state.adminAgenticMcpBusy ? 'warning' : status.enabled ? 'neutral' : 'warning';
+  return `
+    <div class="admin-mcp-status">
+      <span class="notice ${tone}">${esc(notice)}</span>
+      <div class="admin-skill-list">
+        ${servers.length ? servers.map((server) => `
+          <article class="admin-skill-row">
+            <div class="admin-skill-row-main">
+              <strong>${esc(server.title || server.id || '')}</strong>
+              <span>${esc(server.available ? 'available' : 'unavailable')} · tools ${esc(server.tools || 0)} · resources ${esc(server.resources || 0)} · templates ${esc(server.resourceTemplates || 0)} · prompts ${esc(server.prompts || 0)}</span>
+              ${server.error ? `<small>${esc(server.error)}</small>` : ''}
+              ${server.stderr ? `<small>${esc(server.stderr)}</small>` : ''}
+            </div>
+          </article>
+        `).join('') : '<p class="empty-note">No MCP server status loaded.</p>'}
+      </div>
+    </div>
+  `;
+}
+
+function adminMcpConfig() {
+  return currentConfig()?.agentic?.mcp || defaultAgenticMcpSettings();
+}
+
+function adminMcpServersFromConfig() {
+  return Array.isArray(adminMcpConfig().servers) ? adminMcpConfig().servers : [];
+}
+
+function adminMcpStatusById() {
+  const map = new Map();
+  const servers = Array.isArray(state.adminAgenticMcpStatus?.servers) ? state.adminAgenticMcpStatus.servers : [];
+  servers.forEach((server) => {
+    const id = String(server?.id || '').trim();
+    if (id) map.set(id, server);
+  });
+  return map;
+}
+
+function adminMcpInstalledRows() {
+  const installations = state.adminAgenticMcpInstallations || {};
+  const installed = Array.isArray(installations.installed) ? installations.installed : [];
+  const byId = new Map(installed.map((row) => [String(row.id || ''), row]));
+  const statusById = adminMcpStatusById();
+  const rows = adminMcpServersFromConfig().map((server) => {
+    const id = String(server?.id || server?.name || '').trim();
+    return {
+      ...(byId.get(id) || {}),
+      ...server,
+      id,
+      title: String(server?.title || server?.label || id),
+      status: statusById.get(id) || null
+    };
+  });
+  const seen = new Set(rows.map((row) => row.id).filter(Boolean));
+  installed.forEach((server) => {
+    const id = String(server?.id || server?.name || '').trim();
+    if (!id || seen.has(id)) return;
+    rows.push({
+      ...server,
+      id,
+      title: String(server?.title || server?.label || id),
+      status: statusById.get(id) || null
+    });
+    seen.add(id);
+  });
+  return rows;
+}
+
+function adminMcpStatusLabel(row) {
+  if (state.adminAgenticMcpBusy && (!state.adminAgenticMcpSelectedServerId || state.adminAgenticMcpSelectedServerId === row.id)) {
+    return { text: 'testing', tone: 'warning' };
+  }
+  if (row.enabled !== true) return { text: 'disabled', tone: 'warning' };
+  if (!adminMcpConfig().enabled && state.adminAgenticMcpInstallations?.enabled !== true) return { text: 'registered', tone: 'warning' };
+  if (!row.status) return { text: 'registered', tone: 'neutral' };
+  if (row.status.available === true) return { text: 'available', tone: 'good' };
+  return { text: 'error', tone: 'danger' };
+}
+
+function adminMcpMetricLine(row) {
+  const status = row.status || {};
+  if (status.available === true) {
+    return `tools ${status.tools || 0} · resources ${status.resources || 0} · templates ${status.resourceTemplates || 0} · prompts ${status.prompts || 0}`;
+  }
+  return status.error || (row.enabled === true ? 'Registered, not tested yet' : 'Disabled');
+}
+
+function adminMcpInstalledRowHtml(row) {
+  const status = adminMcpStatusLabel(row);
+  const selected = state.adminAgenticMcpSelectedServerId === row.id;
+  return `
+    <article class="admin-mcp-row ${selected ? 'active' : ''}" data-admin-mcp-row="${escAttr(row.id)}">
+      <div class="admin-mcp-row-main">
+        <div class="admin-mcp-row-title">
+          <strong>${esc(row.title || row.id)}</strong>
+          <span class="admin-overview-badge ${escAttr(status.tone)}">${esc(status.text)}</span>
+          ${row.managed ? '<span class="admin-mcp-managed">managed</span>' : ''}
+        </div>
+        <span>${esc(adminMcpMetricLine(row))}</span>
+        ${row.status?.stderr ? `<small>${esc(row.status.stderr)}</small>` : ''}
+      </div>
+      <div class="toolbar wrap">
+        <button type="button" class="secondary" data-admin-mcp-action="test" data-admin-mcp-server-id="${escAttr(row.id)}">Test</button>
+        <button type="button" class="secondary" data-admin-mcp-action="toggle-server" data-admin-mcp-server-id="${escAttr(row.id)}" data-admin-mcp-enabled="${row.enabled === true ? 'false' : 'true'}">${row.enabled === true ? 'Disable' : 'Enable'}</button>
+        <button type="button" class="secondary" data-admin-mcp-action="details" data-admin-mcp-server-id="${escAttr(row.id)}">Details</button>
+        <button type="button" class="danger" data-admin-mcp-action="remove" data-admin-mcp-server-id="${escAttr(row.id)}">Remove</button>
+      </div>
+    </article>
+  `;
+}
+
+function adminMcpManualFormHtml() {
+  if (!state.adminAgenticMcpManualOpen) return '';
+  return `
+    <section class="panel admin-section-panel admin-mcp-manual-panel">
+      <div class="admin-panel-head">
+        <div>
+          <p class="eyebrow">MANUAL</p>
+          <h2>Generic stdio MCP</h2>
+        </div>
+        <button type="button" class="secondary" data-admin-mcp-action="toggle-manual">Close</button>
+      </div>
+      <div class="field-grid two">
+        <label class="field">
+          <span>Server id</span>
+          <input id="adminMcpManualId" placeholder="local_docs" />
+        </label>
+        <label class="field">
+          <span>Title</span>
+          <input id="adminMcpManualTitle" placeholder="Local Docs MCP" />
+        </label>
+        <label class="field">
+          <span>Command</span>
+          <input id="adminMcpManualCommand" placeholder="node" />
+        </label>
+        <label class="field">
+          <span>CWD</span>
+          <input id="adminMcpManualCwd" placeholder="optional working directory" />
+        </label>
+        <label class="field">
+          <span>Args (one per line)</span>
+          <textarea id="adminMcpManualArgs" rows="4" spellcheck="false" placeholder="tools/mcp-server.js"></textarea>
+        </label>
+        <label class="field">
+          <span>envFromHost (one per line)</span>
+          <textarea id="adminMcpManualEnvFromHost" rows="4" spellcheck="false" placeholder="PATH"></textarea>
+        </label>
+        <label class="field checkbox-field">
+          <span>Auto approve read-only tools</span>
+          <input id="adminMcpManualAutoApprove" type="checkbox" />
+        </label>
+      </div>
+      <div class="toolbar wrap">
+        <button type="button" data-admin-mcp-action="save-manual">Add MCP server</button>
+      </div>
+    </section>
+  `;
+}
+
+function adminMcpManifestFormHtml() {
+  if (!state.adminAgenticMcpManifestOpen) return '';
+  const fallback = JSON.stringify({
+    'chrome-devtools': {
+      command: 'npx',
+      args: ['-y', 'chrome-devtools-mcp@latest']
+    }
+  }, null, 2);
+  return `
+    <section class="panel admin-section-panel admin-mcp-manifest-panel">
+      <div class="admin-panel-head">
+        <div>
+          <p class="eyebrow">MANIFEST</p>
+          <h2>MCP Manifest</h2>
+        </div>
+        <button type="button" class="secondary" data-admin-mcp-action="toggle-manifest">Close</button>
+      </div>
+      <label class="field">
+        <span>Manifest JSON</span>
+        <textarea id="adminMcpManifestJson" rows="8" spellcheck="false">${esc(state.adminAgenticMcpManifestDraft || fallback)}</textarea>
+      </label>
+      <div class="toolbar wrap">
+        <button type="button" data-admin-mcp-action="install-manifest">Install manifest</button>
+      </div>
+    </section>
+  `;
+}
+
+function adminMcpSelectedRow() {
+  const rows = adminMcpInstalledRows();
+  if (!rows.length) return null;
+  const selected = rows.find((row) => row.id === state.adminAgenticMcpSelectedServerId);
+  return selected || rows[0];
+}
+
+function adminMcpRowById(serverId) {
+  const id = String(serverId || '').trim();
+  if (!id) return null;
+  return adminMcpInstalledRows().find((row) => String(row.id || '').trim() === id) || null;
+}
+
+function adminMcpDetailsHtml() {
+  const row = adminMcpSelectedRow();
+  const status = row ? adminMcpStatusLabel(row) : { text: 'none', tone: 'neutral' };
+  return `
+    <section class="panel admin-section-panel admin-mcp-details-panel">
+      <div class="admin-panel-head">
+        <div>
+          <p class="eyebrow">DETAILS</p>
+          <h2>${esc(row ? (row.title || row.id) : 'No MCP selected')}</h2>
+        </div>
+        ${row ? `<span class="admin-overview-badge ${escAttr(status.tone)}">${esc(status.text)}</span>` : ''}
+      </div>
+      ${row ? `
+        <div class="admin-mcp-detail-grid">
+          <span><strong>id</strong>${esc(row.id || '')}</span>
+          <span><strong>command</strong>${esc(row.command || '')}</span>
+          <span><strong>args</strong>${esc((row.args || []).join(' '))}</span>
+          <span><strong>cwd</strong>${esc(row.cwd || '')}</span>
+          <span><strong>envFromHost</strong>${esc((row.envFromHost || row.env_from_host || []).join(', ') || '-')}</span>
+          <span><strong>autoApproveReadOnly</strong>${esc(row.autoApproveReadOnly === true || row.auto_approve_read_only === true ? 'true' : 'false')}</span>
+        </div>
+      ` : '<p class="empty-note">Install or add an MCP server to see details.</p>'}
+      <details class="admin-mcp-advanced">
+        <summary>Advanced JSON</summary>
+        ${(() => {
+          const warning = adminAgenticMcpSecretWarning();
+          return `<span id="adminAgenticMcpSecretWarning" class="admin-field-hint ${warning ? '' : 'hidden'}" ${warning ? '' : 'hidden'}>${esc(warning)}</span>`;
+        })()}
+        <label class="field">
+          <span>MCP JSON</span>
+          <textarea id="adminAgenticMcpJson" rows="14" spellcheck="false">${esc(adminAgenticMcpJson(currentConfig()?.agentic || {}))}</textarea>
+        </label>
+        <div class="toolbar wrap">
+          <button type="button" class="secondary" data-admin-mcp-action="save-json">Save JSON</button>
+        </div>
+      </details>
+    </section>
+  `;
+}
+
+function adminMcpManagementHtml() {
+  const cfg = adminMcpConfig();
+  const rows = adminMcpInstalledRows();
+  const mcpEnabled = cfg.enabled === true || state.adminAgenticMcpInstallations?.enabled === true;
+  const notice = state.adminAgenticMcpError
+    || (state.adminAgenticMcpBusy ? 'MCP 작업 중...' : `${rows.length} installed MCP server(s)`);
+  const tone = state.adminAgenticMcpError ? 'danger' : state.adminAgenticMcpBusy ? 'warning' : 'neutral';
+  return `
+    <div class="admin-mcp-layout">
+      <section class="panel admin-section-panel admin-mcp-control-panel">
+        <div class="admin-panel-head">
+          <div>
+            <p class="eyebrow">MCP</p>
+            <h2>MCP Management</h2>
+          </div>
+          <div class="toolbar wrap">
+            <label class="field checkbox-field admin-mcp-enabled-field">
+              <span>MCP enabled</span>
+              <input id="adminAgenticMcpEnabled" type="checkbox" ${mcpEnabled ? 'checked' : ''} data-admin-mcp-enabled-toggle />
+            </label>
+            <button type="button" class="secondary" data-admin-mcp-action="reload">Reload all</button>
+            <button type="button" class="secondary" data-admin-mcp-action="toggle-manifest">${state.adminAgenticMcpManifestOpen ? 'Hide manifest' : 'Install manifest'}</button>
+            <button type="button" class="secondary" data-admin-mcp-action="toggle-manual">${state.adminAgenticMcpManualOpen ? 'Hide stdio form' : 'Add stdio server'}</button>
+            <button type="button" data-admin-mcp-action="import-zip">Import MCP ZIP</button>
+          </div>
+        </div>
+        <span class="notice ${tone}">${esc(notice)}</span>
+      </section>
+      <section class="panel admin-section-panel admin-mcp-installed-panel">
+        <div class="admin-panel-head">
+          <div>
+            <p class="eyebrow">INSTALLED</p>
+            <h2>Installed MCP</h2>
+          </div>
+          <button type="button" class="secondary" data-admin-mcp-action="refresh">Refresh</button>
+        </div>
+        <div class="admin-mcp-list">
+          ${rows.length ? rows.map(adminMcpInstalledRowHtml).join('') : '<p class="empty-note">No MCP servers installed yet.</p>'}
+        </div>
+      </section>
+      ${adminMcpManifestFormHtml()}
+      ${adminMcpManualFormHtml()}
+      ${adminMcpDetailsHtml()}
+    </div>
+  `;
+}
+
+function renderAdminMcpPanel() {
+  const panel = document.querySelector('[data-admin-section-panel="mcp"]');
+  if (!panel) return;
+  const advancedOpen = Boolean(panel.querySelector('.admin-mcp-advanced')?.open);
+  panel.innerHTML = adminMcpManagementHtml();
+  const advanced = panel.querySelector('.admin-mcp-advanced');
+  if (advanced && advancedOpen) advanced.open = true;
+}
+
+function renderAdminMcpUi() {
+  renderAdminMcpPanel();
+  renderAdminUi();
 }
 
 function adminAgenticToolsHtml() {
@@ -4660,9 +5058,6 @@ function adminAgenticToolsHtml() {
           </label>
         </div>
       </section>
-      <div id="adminAgenticDocsFolderMount">
-        ${renderAdminAgenticDocsFolderPanel()}
-      </div>
       <section class="panel admin-section-panel admin-agentic-process-panel">
         <div class="admin-panel-head">
           <div>
@@ -4855,7 +5250,7 @@ function appendAgenticRunOutput(runId, text) {
   const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
   const previous = String(run?.liveOutput || '');
   updateAgenticRun(id, {
-    liveOutput: `${previous}${chunk}`.slice(-120000),
+    liveOutput: `${previous}${chunk}`,
     updatedAt: new Date().toISOString()
   });
 }
@@ -4867,7 +5262,7 @@ function appendAgenticRunThinking(runId, text) {
   const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
   const previous = String(run?.liveThinking || run?.thinking || run?.reasoning || '');
   updateAgenticRun(id, {
-    liveThinking: appendAgenticReasoningChunk(previous, chunk).slice(-120000),
+    liveThinking: appendAgenticReasoningChunk(previous, chunk),
     updatedAt: new Date().toISOString()
   });
 }
@@ -5005,6 +5400,49 @@ function mergeAgenticFinalEventList(currentEvents, returnedEvents) {
   return rows;
 }
 
+function agenticEventFingerprint(event) {
+  try {
+    return JSON.stringify(event);
+  } catch {
+    return String(event || '');
+  }
+}
+
+function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
+  let rows = Array.isArray(localEvents)
+    ? localEvents.filter((event) => event && typeof event === 'object')
+    : [];
+  const seen = new Set(rows.map(agenticEventFingerprint));
+  const incoming = Array.isArray(remoteEvents)
+    ? remoteEvents.filter((event) => event && typeof event === 'object')
+    : [];
+  for (const event of incoming) {
+    const key = agenticEventFingerprint(event);
+    if (seen.has(key)) continue;
+    rows = mergeAgenticRunEventList(rows, event);
+    seen.add(key);
+  }
+  return rows;
+}
+
+function longerAgenticText(primary, fallback) {
+  const first = typeof primary === 'string' ? primary : String(primary || '');
+  const second = typeof fallback === 'string' ? fallback : String(fallback || '');
+  return first.length >= second.length ? first : second;
+}
+
+function agenticTextLooksTruncated(text) {
+  return /\[\.\.\.agentic history truncated:/i.test(String(text || ''));
+}
+
+function preferredAgenticFinalText(remoteValue, localValue) {
+  const remoteText = typeof remoteValue === 'string' ? remoteValue : String(remoteValue || '');
+  const localText = typeof localValue === 'string' ? localValue : String(localValue || '');
+  if (!remoteText.trim()) return localText;
+  if (agenticTextLooksTruncated(remoteText) && localText.length > remoteText.length) return localText;
+  return remoteText;
+}
+
 function agenticRunEventList(run) {
   if (!run || typeof run !== 'object') return [];
   if (Array.isArray(run.agenticEvents)) return run.agenticEvents;
@@ -5021,6 +5459,10 @@ function mergeAgenticRunPreservingLocal(refreshed, local) {
   const remoteEvents = agenticRunEventList(remote);
   const liveOutput = String(local.liveOutput || local.live_output || '').trim();
   const liveThinking = String(local.liveThinking || local.live_thinking || local.thinking || local.reasoning || '').trim();
+  const remoteLiveOutput = String(remote.liveOutput || remote.live_output || '').trim();
+  const remoteLiveThinking = String(remote.liveThinking || remote.live_thinking || remote.thinking || remote.reasoning || '').trim();
+  const remoteFinalText = String(remote.finalText || remote.final_text || remote.answer || remote.result || '').trim();
+  const localFinalText = String(local.finalText || local.final_text || '').trim();
   const merged = {
     ...local,
     ...remote
@@ -5033,19 +5475,26 @@ function mergeAgenticRunPreservingLocal(refreshed, local) {
     merged.workspaceId = local.workspaceId || local.workspace_id;
     merged.workspace_id = local.workspace_id || local.workspaceId;
   }
-  if (localEvents.length && !remoteEvents.length) {
-    merged.agenticEvents = localEvents;
+  const mergedEvents = mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents);
+  if (mergedEvents.length) {
+    merged.agenticEvents = mergedEvents;
     delete merged.events;
     delete merged.agentic_events;
   }
-  if (liveOutput && !String(remote.liveOutput || remote.live_output || '').trim()) {
-    merged.liveOutput = String(local.liveOutput || local.live_output || '');
+  if (liveOutput || remoteLiveOutput) {
+    merged.liveOutput = longerAgenticText(remote.liveOutput || remote.live_output || '', local.liveOutput || local.live_output || '');
+    merged.live_output = merged.liveOutput;
   }
-  if (liveThinking && !String(remote.liveThinking || remote.live_thinking || remote.thinking || remote.reasoning || '').trim()) {
-    merged.liveThinking = String(local.liveThinking || local.live_thinking || local.thinking || local.reasoning || '');
+  if (liveThinking || remoteLiveThinking) {
+    merged.liveThinking = longerAgenticText(
+      remote.liveThinking || remote.live_thinking || remote.thinking || remote.reasoning || '',
+      local.liveThinking || local.live_thinking || local.thinking || local.reasoning || ''
+    );
+    merged.live_thinking = merged.liveThinking;
   }
-  if (!String(remote.finalText || remote.final_text || remote.answer || remote.result || '').trim() && String(local.finalText || local.final_text || '').trim()) {
-    merged.finalText = local.finalText || local.final_text;
+  if (remoteFinalText || localFinalText) {
+    merged.finalText = preferredAgenticFinalText(remote.finalText || remote.final_text || remote.answer || remote.result || '', local.finalText || local.final_text || '');
+    merged.final_text = merged.finalText;
   }
   return merged;
 }
@@ -5064,7 +5513,7 @@ function agenticSegmentAppendText(segment, chunk) {
   const previous = String(segment.text || '');
   segment.text = (String(segment.kind || '') === 'reasoning'
     ? appendAgenticReasoningChunk(previous, text)
-    : `${previous}${text}`).slice(-120000);
+    : `${previous}${text}`);
   return segment;
 }
 
@@ -5133,7 +5582,7 @@ function agenticFinalTextAlreadyRendered(segments, finalText) {
     const kind = String(segment?.kind || '');
     if (kind !== 'assistant_text' && kind !== 'error') return false;
     const rendered = String(segment?.text || '').trim();
-    return rendered === text || (rendered.length > 80 && text.includes(rendered)) || (text.length > 80 && rendered.includes(text));
+    return rendered === text || (text.length > 80 && rendered.includes(text));
   });
 }
 
@@ -5905,49 +6354,6 @@ function renderAgenticTodoPanelMount() {
   if (mount) mount.innerHTML = renderAgenticTodoPanel();
 }
 
-function renderAdminAgenticDocsFolderPanel() {
-  const folder = state.agenticDocsFolder && typeof state.agenticDocsFolder === 'object' ? state.agenticDocsFolder : {};
-  const configured = folder.configured === true && folder.root;
-  const exists = folder.exists === true;
-  const stats = folder.stats && typeof folder.stats === 'object' ? folder.stats : {};
-  const fileCount = Number(stats.fileCount || 0);
-  const skipped = Number(stats.skippedCount || 0);
-  const statusTone = configured && exists ? 'good' : configured ? 'warning' : 'neutral';
-  const statusText = configured && exists ? 'ready' : configured ? 'missing' : 'not set';
-  const root = configured ? String(folder.root || '') : 'No docs folder selected.';
-  const detail = configured && exists
-    ? `${formatNumber(fileCount)} files${skipped ? `, ${formatNumber(skipped)} skipped` : ''}`
-    : configured ? 'Folder path is unavailable.' : 'Select a local Markdown/Text docs folder.';
-  return `
-    <section class="panel admin-section-panel admin-agentic-docs-panel" id="adminAgenticDocsFolderPanel">
-      <div class="admin-panel-head">
-        <div>
-          <p class="eyebrow">DOCS</p>
-          <h2>Offline docs</h2>
-        </div>
-        <span class="pill ${statusTone}">${esc(statusText)}</span>
-      </div>
-      <p class="agentic-workspace-root">${esc(root)}</p>
-      <p class="empty-note">${esc(state.agenticDocsFolderError || detail)}</p>
-      <div class="toolbar wrap">
-        <button type="button" class="secondary slim-btn" id="agenticDocsFolderPickerBtn" ${state.agenticDocsFolderLoading ? 'disabled' : ''}>Select folder</button>
-        <button type="button" class="secondary slim-btn" id="agenticDocsFolderRefreshBtn" ${state.agenticDocsFolderLoading ? 'disabled' : ''}>Refresh</button>
-        <button type="button" class="secondary slim-btn danger" id="agenticDocsFolderClearBtn" ${!configured || state.agenticDocsFolderLoading ? 'disabled' : ''}>Clear</button>
-      </div>
-    </section>
-  `;
-}
-
-function renderAdminAgenticDocsFolder() {
-  const mount = document.getElementById('adminAgenticDocsFolderMount');
-  if (mount) mount.innerHTML = renderAdminAgenticDocsFolderPanel();
-}
-
-function renderAgenticDocsFolderUi(options = {}) {
-  renderAdminAgenticDocsFolder();
-  if (options.render !== false) renderAgenticView();
-}
-
 function agenticRunAnswerText(run) {
   if (!run) return '';
   const status = String(run.status || 'completed');
@@ -6062,21 +6468,27 @@ function shouldRenderAgenticManualMessages(run) {
 
 function agenticConversationRuns() {
   const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+  const currentThreadId = String(state.agenticThreadId || '').trim();
+  const currentThreadRuns = currentThreadId
+    ? runs.filter((run) => agenticRunThreadId(run) === currentThreadId).reverse()
+    : [];
   const selectedId = String(state.agenticSelectedRunId || '').trim();
   if (selectedId) {
     const selected = runs.find((run) => agenticRunIdValue(run) === selectedId);
+    if (selected && currentThreadId && agenticRunThreadId(selected) === currentThreadId) {
+      return currentThreadRuns.length ? currentThreadRuns : [selected];
+    }
     return selected ? [selected] : [];
   }
   const activeRunId = String(state.agenticRunId || '').trim();
   if (state.agenticRunning && activeRunId) {
     const active = runs.find((run) => agenticRunIdValue(run) === activeRunId);
+    if (active && currentThreadId && agenticRunThreadId(active) === currentThreadId) {
+      return currentThreadRuns.length ? currentThreadRuns : [active];
+    }
     if (active) return [active];
   }
-  const currentThreadId = String(state.agenticThreadId || '').trim();
-  if (!currentThreadId) return [];
-  return runs
-    .filter((run) => agenticRunThreadId(run) === currentThreadId)
-    .reverse();
+  return currentThreadRuns;
 }
 
 function agenticRunMessages(run) {
@@ -6834,6 +7246,9 @@ function renderViews() {
         </section>
         <section class="admin-subpage" data-admin-section-panel="tools">
           ${adminAgenticToolsHtml()}
+        </section>
+        <section class="admin-subpage" data-admin-section-panel="mcp">
+          ${adminMcpManagementHtml()}
         </section>
         <section class="admin-subpage" data-admin-section-panel="history">
           ${adminHistoryReviewHtml()}
@@ -10210,6 +10625,8 @@ function syncConfigForm() {
   setValue('adminAgenticCodeMode', cfg.agentic?.codeExecution?.mode || 'project');
   setChecked('adminAgenticSkillManageEnabled', cfg.agentic?.skills?.skillManageEnabled !== false);
   setValue('adminAgenticSkillGuardMode', cfg.agentic?.skills?.guardMode || 'strict');
+  setValue('adminAgenticMcpJson', adminAgenticMcpJson(cfg.agentic || {}));
+  renderAdminMcpPanel();
   renderAdminUi();
   renderAdminModelCatalog();
   renderAdminOverview();
@@ -10293,6 +10710,14 @@ function readConfigForm() {
     cfg.agentic.codeExecution.mode = document.getElementById('adminAgenticCodeMode').value || 'project';
     cfg.agentic.skills.skillManageEnabled = Boolean(document.getElementById('adminAgenticSkillManageEnabled').checked);
     cfg.agentic.skills.guardMode = document.getElementById('adminAgenticSkillGuardMode').value || 'strict';
+    const mcpEditor = document.getElementById('adminAgenticMcpJson');
+    if (mcpEditor) {
+      try {
+        cfg.agentic.mcp = JSON.parse(String(mcpEditor.value || '{}'));
+      } catch (err) {
+        throw new Error(`MCP JSON 파싱 실패: ${err.message}`);
+      }
+    }
   }
 
   if (Object.prototype.hasOwnProperty.call(cfg.upstream, 'token')) {
@@ -10523,6 +10948,10 @@ async function refreshAdminSkills(options = {}) {
   try {
     const out = await window.appApi.listAgenticSkills();
     state.adminSkills = Array.isArray(out?.skills) ? out.skills : [];
+    if (typeof window.appApi.listAgenticSkillPacks === 'function') {
+      const packOut = await window.appApi.listAgenticSkillPacks();
+      state.adminSkillPacks = Array.isArray(packOut?.packs) ? packOut.packs : [];
+    }
     if (options.selectKey) {
       state.adminSelectedSkillKey = String(options.selectKey || '');
     }
@@ -10534,6 +10963,26 @@ async function refreshAdminSkills(options = {}) {
     state.adminSkillsError = err?.message || String(err || 'skills_load_failed');
   } finally {
     state.adminSkillsLoading = false;
+    renderAdminSkills();
+  }
+}
+
+async function installAdminSuperpowersSkillPack() {
+  if (typeof window.appApi.installSuperpowersSkillPack !== 'function') {
+    showAdminNotice('Superpowers install API is unavailable.', 'danger');
+    return;
+  }
+  state.adminSkillPackBusy = true;
+  renderAdminSkills();
+  try {
+    const out = await window.appApi.installSuperpowersSkillPack();
+    state.adminSkillPacks = Array.isArray(out?.packs) ? out.packs : [];
+    await refreshAdminSkills({ selectKey: 'pack:using-superpowers' });
+    showAdminNotice(out?.updated ? 'Superpowers skill pack updated.' : 'Superpowers skill pack installed.', 'good');
+  } catch (err) {
+    showAdminNotice(`Superpowers install failed: ${err.message}`, 'danger');
+  } finally {
+    state.adminSkillPackBusy = false;
     renderAdminSkills();
   }
 }
@@ -10558,6 +11007,349 @@ async function refreshAdminAgenticTools() {
   } finally {
     state.adminAgenticToolLoading = false;
     renderAdminUi();
+  }
+}
+
+async function refreshAdminAgenticMcp(options = {}) {
+  const force = options.force === true;
+  state.adminAgenticMcpBusy = true;
+  if (!force) state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const [installations, status] = await Promise.all([
+      typeof window.appApi?.listAgenticMcpInstallations === 'function'
+        ? window.appApi.listAgenticMcpInstallations()
+        : Promise.resolve(null),
+      typeof window.appApi?.getAgenticMcpStatus === 'function'
+        ? window.appApi.getAgenticMcpStatus()
+        : Promise.resolve(null)
+    ]);
+    state.adminAgenticMcpInstallations = installations;
+    state.adminAgenticMcpStatus = status;
+    const rows = adminMcpInstalledRows();
+    if (rows.length && !rows.some((row) => row.id === state.adminAgenticMcpSelectedServerId)) {
+      state.adminAgenticMcpSelectedServerId = rows[0].id;
+    }
+    state.adminAgenticMcpError = '';
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_refresh_failed');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+async function reloadAdminAgenticMcp() {
+  if (typeof window.appApi?.reloadAgenticMcp !== 'function') return;
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    state.adminAgenticMcpStatus = await window.appApi.reloadAgenticMcp();
+    if (typeof window.appApi?.listAgenticMcpInstallations === 'function') {
+      state.adminAgenticMcpInstallations = await window.appApi.listAgenticMcpInstallations();
+    }
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_reload_failed');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+async function testAdminAgenticMcpServer(serverIdInput = '') {
+  if (typeof window.appApi?.testAgenticMcpServer !== 'function') return;
+  const serverId = String(serverIdInput || document.getElementById('adminAgenticMcpTestServerId')?.value || state.adminAgenticMcpSelectedServerId || '').trim();
+  const editorText = String(document.getElementById('adminAgenticMcpJson')?.value || state.adminAgenticMcpJsonDraft || '').trim();
+  let draftServer = null;
+  if (editorText) {
+    try {
+      const parsed = JSON.parse(editorText);
+      draftServer = (Array.isArray(parsed?.servers) ? parsed.servers : [])
+        .find((server) => String(server?.id || server?.name || '').trim() === serverId) || null;
+    } catch {
+      // The status panel will surface save-time JSON parse errors; test falls back to saved config.
+    }
+  }
+  if (!serverId) {
+    state.adminAgenticMcpError = 'MCP server id를 입력하세요.';
+    renderAdminMcpUi();
+    return;
+  }
+  state.adminAgenticMcpSelectedServerId = serverId;
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const out = await window.appApi.testAgenticMcpServer({
+      serverId,
+      ...(draftServer ? { server: draftServer } : {})
+    });
+    state.adminAgenticMcpStatus = {
+      ok: out?.ok === true,
+      enabled: true,
+      servers: [{
+        ...(out?.server || { id: serverId, title: serverId }),
+        available: out?.ok === true,
+        tools: out?.tools || 0,
+        resources: out?.resources || 0,
+        resourceTemplates: out?.resourceTemplates || 0,
+        prompts: out?.prompts || 0,
+        error: out?.error || '',
+        stderr: out?.stderr || ''
+      }]
+    };
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_test_failed');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+async function installAdminAgenticMcpZip() {
+  if (typeof window.appApi?.selectFile !== 'function' || typeof window.appApi?.installAgenticMcpZip !== 'function') return;
+  const picked = await window.appApi.selectFile({
+    title: 'Import MCP ZIP',
+    buttonLabel: 'Install',
+    filters: [{ name: 'MCP ZIP', extensions: ['zip'] }]
+  });
+  if (picked?.canceled || !picked?.path) return;
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const out = await window.appApi.installAgenticMcpZip({ zipPath: picked.path });
+    if (out?.configSnapshot) {
+      state.configSnapshot = out.configSnapshot;
+      state.adminAgenticMcpJsonDraft = '';
+      syncChatControls();
+      syncConfigForm();
+    }
+    state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
+    if (out?.test) {
+      state.adminAgenticMcpStatus = {
+        ok: out.test.ok === true,
+        enabled: true,
+        servers: [{
+          ...(out.test.server || out.server || {}),
+          available: out.test.ok === true,
+          tools: out.test.tools || 0,
+          resources: out.test.resources || 0,
+          resourceTemplates: out.test.resourceTemplates || 0,
+          prompts: out.test.prompts || 0,
+          error: out.test.error || '',
+          stderr: out.test.stderr || ''
+        }]
+      };
+    }
+    state.adminAgenticMcpSelectedServerId = String(out?.server?.id || out?.installation?.serverId || '');
+    showAdminNotice(out?.test?.ok === true ? 'MCP ZIP installed and tested.' : 'MCP ZIP installed. Test reported an issue.', out?.test?.ok === true ? 'good' : 'warning');
+    await refreshAdminAgenticMcp({ force: true });
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_install_failed');
+    showAdminNotice(`MCP ZIP install failed: ${state.adminAgenticMcpError}`, 'danger');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+async function setAdminAgenticMcpEnabled(enabled) {
+  if (typeof window.appApi?.setAgenticMcpEnabled !== 'function') return;
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const out = await window.appApi.setAgenticMcpEnabled({ enabled: enabled === true });
+    if (out?.configSnapshot) {
+      state.configSnapshot = out.configSnapshot;
+      state.adminAgenticMcpJsonDraft = '';
+      syncConfigForm();
+    }
+    state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
+    await refreshAdminAgenticMcp({ force: true });
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_toggle_failed');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+async function setAdminAgenticMcpServerEnabled(serverId, enabled) {
+  if (typeof window.appApi?.setAgenticMcpServerEnabled !== 'function') return;
+  const id = String(serverId || '').trim();
+  if (!id) return;
+  state.adminAgenticMcpSelectedServerId = id;
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const out = await window.appApi.setAgenticMcpServerEnabled({ serverId: id, enabled: enabled === true });
+    if (out?.configSnapshot) {
+      state.configSnapshot = out.configSnapshot;
+      state.adminAgenticMcpJsonDraft = '';
+      syncConfigForm();
+    }
+    state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
+    await refreshAdminAgenticMcp({ force: true });
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_server_toggle_failed');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+async function removeAdminAgenticMcpServer(serverId) {
+  if (typeof window.appApi?.removeAgenticMcpServer !== 'function') return;
+  const id = String(serverId || '').trim();
+  if (!id) return;
+  const row = adminMcpRowById(id);
+  const title = String(row?.title || id);
+  const packageRoot = String(row?.packageRoot || '').trim();
+  const confirmText = packageRoot
+    ? `Remove MCP server "${title}"?\n\nThis will remove the server config and delete the managed package folder:\n${packageRoot}`
+    : `Remove MCP server "${title}"?\n\nThis will remove the server config only.`;
+  if (!window.confirm(confirmText)) return;
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const out = await window.appApi.removeAgenticMcpServer({ serverId: id });
+    if (out?.configSnapshot) {
+      state.configSnapshot = out.configSnapshot;
+      state.adminAgenticMcpJsonDraft = '';
+      syncConfigForm();
+    }
+    state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
+    if (state.adminAgenticMcpSelectedServerId === id) state.adminAgenticMcpSelectedServerId = '';
+    if (out?.ok === false) {
+      const cleanupPath = String(out?.packageDir || '').trim();
+      const message = out?.error || (cleanupPath
+        ? `MCP server config was removed, but the managed package folder remains. Path: ${cleanupPath}`
+        : 'MCP server config was removed, but managed package cleanup failed.');
+      await refreshAdminAgenticMcp({ force: true });
+      state.adminAgenticMcpError = message;
+      renderAdminMcpUi();
+      showAdminNotice(message, 'danger');
+      if (cleanupPath && typeof window.appApi?.openPathInExplorer === 'function') {
+        try {
+          await window.appApi.openPathInExplorer({ path: cleanupPath });
+        } catch (openErr) {
+          showAdminNotice(`Explorer open failed: ${openErr?.message || openErr}. Path: ${cleanupPath}`, 'danger');
+        }
+      }
+      return;
+    }
+    showAdminNotice('MCP server removed.', 'good');
+    await refreshAdminAgenticMcp({ force: true });
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_remove_failed');
+    showAdminNotice(`MCP remove failed: ${state.adminAgenticMcpError}`, 'danger');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+function linesFromTextarea(id) {
+  return String(document.getElementById(id)?.value || '')
+    .split(/\r?\n/g)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+async function saveManualAdminAgenticMcpServer() {
+  if (typeof window.appApi?.saveAgenticMcpServer !== 'function') return;
+  const id = String(document.getElementById('adminMcpManualId')?.value || '').trim();
+  const command = String(document.getElementById('adminMcpManualCommand')?.value || '').trim();
+  if (!id || !command) {
+    state.adminAgenticMcpError = 'Server id와 command를 입력하세요.';
+    renderAdminMcpUi();
+    return;
+  }
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const server = {
+      id,
+      title: String(document.getElementById('adminMcpManualTitle')?.value || id).trim() || id,
+      enabled: true,
+      type: 'stdio',
+      command,
+      args: linesFromTextarea('adminMcpManualArgs'),
+      cwd: String(document.getElementById('adminMcpManualCwd')?.value || '').trim(),
+      envFromHost: linesFromTextarea('adminMcpManualEnvFromHost'),
+      autoApproveReadOnly: Boolean(document.getElementById('adminMcpManualAutoApprove')?.checked)
+    };
+    const out = await window.appApi.saveAgenticMcpServer({ server });
+    if (out?.configSnapshot) {
+      state.configSnapshot = out.configSnapshot;
+      state.adminAgenticMcpJsonDraft = '';
+      syncConfigForm();
+    }
+    state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
+    state.adminAgenticMcpSelectedServerId = id;
+    state.adminAgenticMcpManualOpen = false;
+    showAdminNotice('MCP server added.', 'good');
+    await refreshAdminAgenticMcp({ force: true });
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_save_failed');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
+  }
+}
+
+async function installAdminAgenticMcpManifest() {
+  if (typeof window.appApi?.installAgenticMcpManifest !== 'function') return;
+  const manifestJson = String(document.getElementById('adminMcpManifestJson')?.value || state.adminAgenticMcpManifestDraft || '').trim();
+  if (!manifestJson) {
+    state.adminAgenticMcpError = 'Manifest JSON을 입력하세요.';
+    renderAdminMcpUi();
+    return;
+  }
+  state.adminAgenticMcpBusy = true;
+  state.adminAgenticMcpError = '';
+  renderAdminMcpUi();
+  try {
+    const out = await window.appApi.installAgenticMcpManifest({ manifestJson });
+    if (out?.configSnapshot) {
+      state.configSnapshot = out.configSnapshot;
+      state.adminAgenticMcpJsonDraft = '';
+      state.adminAgenticMcpManifestDraft = '';
+      syncConfigForm();
+    }
+    state.adminAgenticMcpInstallations = out?.installations || state.adminAgenticMcpInstallations;
+    state.adminAgenticMcpStatus = out?.test
+      ? {
+          ok: out.test.ok === true,
+          enabled: true,
+          servers: [{
+            ...(out.test.server || out.server || {}),
+            available: out.test.ok === true,
+            tools: out.test.tools || 0,
+            resources: out.test.resources || 0,
+            resourceTemplates: out.test.resourceTemplates || 0,
+            prompts: out.test.prompts || 0,
+            error: out.test.error || '',
+            stderr: out.test.stderr || ''
+          }]
+        }
+      : state.adminAgenticMcpStatus;
+    state.adminAgenticMcpSelectedServerId = String(out?.server?.id || out?.installation?.serverId || '');
+    state.adminAgenticMcpManifestOpen = false;
+    showAdminNotice(out?.test?.ok === true ? 'MCP manifest installed and tested.' : 'MCP manifest installed. Test reported an issue.', out?.test?.ok === true ? 'good' : 'warning');
+    await refreshAdminAgenticMcp({ force: true });
+  } catch (err) {
+    state.adminAgenticMcpError = err?.message || String(err || 'agentic_mcp_manifest_install_failed');
+    showAdminNotice(`MCP manifest install failed: ${state.adminAgenticMcpError}`, 'danger');
+  } finally {
+    state.adminAgenticMcpBusy = false;
+    renderAdminMcpUi();
   }
 }
 
@@ -11038,7 +11830,7 @@ async function refreshAgenticRuns(options = {}) {
   const activeRun = state.agenticRunning ? activeAgenticRun() : null;
   const out = await window.appApi.listAgenticRuns({
     workspaceId: state.agenticWorkspaceId,
-    limit: 40
+    limit: 100
   });
   let runs = Array.isArray(out?.runs) ? out.runs : [];
   runs = runs.map((run) => mergeAgenticRunPreservingLocal(run, localRunById.get(agenticRunIdValue(run))));
@@ -11048,7 +11840,7 @@ async function refreshAgenticRuns(options = {}) {
       runs = [activeRun, ...runs];
     }
   }
-  state.agenticRuns = runs.slice(0, 40);
+  state.agenticRuns = runs.slice(0, 100);
   const activeId = state.agenticRunning ? agenticRunIdValue(activeRun) : '';
   if (activeId && state.agenticRuns.some((run) => agenticRunIdValue(run) === activeId)) {
     state.agenticSelectedRunId = activeId;
@@ -11428,56 +12220,6 @@ async function restoreAgenticWorkspaceSelection() {
   }
 }
 
-async function refreshAgenticDocsFolder(options = {}) {
-  if (typeof window.appApi?.getAgenticDocsFolder !== 'function') return;
-  state.agenticDocsFolderLoading = true;
-  if (!options.keepError) state.agenticDocsFolderError = '';
-  renderAgenticDocsFolderUi(options);
-  try {
-    const out = await window.appApi.getAgenticDocsFolder();
-    state.agenticDocsFolder = out?.folder || null;
-  } catch (err) {
-    state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_load_failed');
-  } finally {
-    state.agenticDocsFolderLoading = false;
-    renderAgenticDocsFolderUi(options);
-  }
-}
-
-async function selectAgenticDocsFolder() {
-  if (typeof window.appApi?.selectDirectory !== 'function' || typeof window.appApi?.setAgenticDocsFolder !== 'function') return;
-  state.agenticDocsFolderError = '';
-  try {
-    const picked = await window.appApi.selectDirectory({ title: 'Agentic docs folder' });
-    if (!picked || picked.canceled || !picked.path) return;
-    state.agenticDocsFolderLoading = true;
-    renderAgenticDocsFolderUi();
-    const out = await window.appApi.setAgenticDocsFolder({ folderPath: picked.path });
-    state.agenticDocsFolder = out?.folder || null;
-  } catch (err) {
-    state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_set_failed');
-  } finally {
-    state.agenticDocsFolderLoading = false;
-    renderAgenticDocsFolderUi();
-  }
-}
-
-async function clearAgenticDocsFolder() {
-  if (typeof window.appApi?.clearAgenticDocsFolder !== 'function') return;
-  state.agenticDocsFolderError = '';
-  state.agenticDocsFolderLoading = true;
-  renderAgenticDocsFolderUi();
-  try {
-    const out = await window.appApi.clearAgenticDocsFolder();
-    state.agenticDocsFolder = out?.folder || null;
-  } catch (err) {
-    state.agenticDocsFolderError = err?.message || String(err || 'agentic_docs_folder_clear_failed');
-  } finally {
-    state.agenticDocsFolderLoading = false;
-    renderAgenticDocsFolderUi();
-  }
-}
-
 async function refreshAgenticApprovals() {
   if (!state.agenticWorkspaceId || typeof window.appApi?.listAgenticApprovals !== 'function') {
     state.agenticApprovals = [];
@@ -11630,7 +12372,7 @@ async function startAgenticRun() {
   state.agenticRunning = true;
   state.agenticRunId = pendingRunId;
   state.agenticSelectedRunId = pendingRunId;
-  state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 20);
+  state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 100);
   state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
   state.agenticTaskDraft = '';
   state.agenticAttachments = [];
@@ -11684,7 +12426,7 @@ async function startAgenticRun() {
         const id = agenticRunIdValue(run);
         return id !== pendingRunId && id !== runId;
       })
-    ].slice(0, 20);
+    ].slice(0, 100);
     await refreshAgenticRuns({ render: false });
   } catch (err) {
     const message = err?.message || String(err || 'agentic_run_failed');
@@ -11704,7 +12446,7 @@ async function startAgenticRun() {
         completedAt: new Date().toISOString()
       },
       ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
-    ].slice(0, 20);
+    ].slice(0, 100);
   } finally {
     state.agenticRunning = false;
     state.agenticStreamRequestId = '';
@@ -11818,6 +12560,7 @@ async function saveAdminConfig() {
       showAdminNotice('WebGPU 임베딩 실행 가능 여부를 테스트한 뒤 설정을 저장합니다.', 'neutral');
     }
     state.configSnapshot = await window.appApi.saveRuntimeConfig({ config });
+    state.adminAgenticMcpJsonDraft = '';
     syncConfigForm();
     setInfo('opsRawConfig', state.configSnapshot);
     const probe = state.configSnapshot?.embeddingDeviceProbe || {};
@@ -13153,24 +13896,42 @@ function bindEvents() {
       state.adminSection = normalizeAdminSection(sectionButton.dataset.adminSection);
       renderAdminUi();
       if (state.adminSection === 'tools') void refreshAdminAgenticTools();
-      return;
-    }
-    if (event.target.closest('#agenticDocsFolderPickerBtn')) {
-      void selectAgenticDocsFolder();
-      return;
-    }
-    if (event.target.closest('#agenticDocsFolderRefreshBtn')) {
-      void refreshAgenticDocsFolder();
-      return;
-    }
-    if (event.target.closest('#agenticDocsFolderClearBtn')) {
-      void clearAgenticDocsFolder();
+      if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
       return;
     }
     const agenticToolButton = event.target.closest('[data-admin-agentic-tool-action]');
     if (agenticToolButton) {
       const action = agenticToolButton.dataset.adminAgenticToolAction || '';
       if (action === 'refresh' || action === 'processes') void refreshAdminAgenticTools();
+      return;
+    }
+    const mcpButton = event.target.closest('[data-admin-mcp-action]');
+    if (mcpButton) {
+      const action = mcpButton.dataset.adminMcpAction || '';
+      const serverId = mcpButton.dataset.adminMcpServerId || '';
+      if (action === 'refresh') void refreshAdminAgenticMcp();
+      if (action === 'reload') void reloadAdminAgenticMcp();
+      if (action === 'import-zip') void installAdminAgenticMcpZip();
+      if (action === 'test') void testAdminAgenticMcpServer(serverId);
+      if (action === 'details') {
+        state.adminAgenticMcpSelectedServerId = serverId;
+        renderAdminMcpUi();
+      }
+      if (action === 'toggle-server') {
+        void setAdminAgenticMcpServerEnabled(serverId, mcpButton.dataset.adminMcpEnabled === 'true');
+      }
+      if (action === 'remove') void removeAdminAgenticMcpServer(serverId);
+      if (action === 'toggle-manual') {
+        state.adminAgenticMcpManualOpen = !state.adminAgenticMcpManualOpen;
+        renderAdminMcpUi();
+      }
+      if (action === 'save-manual') void saveManualAdminAgenticMcpServer();
+      if (action === 'toggle-manifest') {
+        state.adminAgenticMcpManifestOpen = !state.adminAgenticMcpManifestOpen;
+        renderAdminMcpUi();
+      }
+      if (action === 'install-manifest') void installAdminAgenticMcpManifest();
+      if (action === 'save-json') void saveAdminConfig();
       return;
     }
     const processKillButton = event.target.closest('[data-admin-process-kill]');
@@ -13185,6 +13946,7 @@ function bindEvents() {
       if (action === 'refresh') void refreshAdminSkills();
       if (action === 'new') beginNewAdminSkill();
       if (action === 'import') void importAdminSkillFolder();
+      if (action === 'install-superpowers') void installAdminSuperpowersSkillPack();
       if (action === 'view') void openAdminSkill(skillKey, 'view');
       if (action === 'edit') void openAdminSkill(skillKey, 'edit');
       if (action === 'edit-selected') {
@@ -13249,12 +14011,24 @@ function bindEvents() {
         ...state.adminSkillEditor,
         content: String(event.target.value || '')
       };
+      return;
+    }
+    if (event.target?.id === 'adminAgenticMcpJson') {
+      state.adminAgenticMcpJsonDraft = String(event.target.value || '');
+      updateAdminMcpSecretWarning();
+    }
+    if (event.target?.id === 'adminMcpManifestJson') {
+      state.adminAgenticMcpManifestDraft = String(event.target.value || '');
     }
   });
   document.getElementById('view-admin').addEventListener('change', (event) => {
     if (event.target?.id === 'adminSkillFilter') {
       state.adminSkillFilter = String(event.target.value || 'all');
       renderAdminSkills();
+      return;
+    }
+    if (event.target?.matches?.('[data-admin-mcp-enabled-toggle]')) {
+      void setAdminAgenticMcpEnabled(Boolean(event.target.checked));
     }
   });
   [
@@ -13479,7 +14253,7 @@ async function bootstrap() {
     refreshAdminModelCatalog(buildModelCatalogRequestFromForm()),
     refreshAdminSkills(),
     refreshAdminAgenticTools(),
-    refreshAgenticDocsFolder({ render: false }),
+    refreshAdminAgenticMcp(),
     restoreAgenticWorkspaceSelection()
   ]);
   const failed = settled

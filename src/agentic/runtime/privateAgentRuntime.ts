@@ -2,7 +2,14 @@ const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
+const { createMcpManager, isMcpEnabled } = require('../mcpManager');
 const { buildAgenticSystemPrompt } = require('../promptBuilder');
+const { readSkillContent } = require('../skillStore');
+const {
+  normalizeAgenticCommand,
+  readProjectDesignContext,
+  resolveAgenticCommand
+} = require('../slashCommand');
 const { createTodoStore } = require('../tools/todoTool');
 const { assertPathAllowed } = require('../toolGuards');
 const {
@@ -46,6 +53,21 @@ function clampInt(value, fallback, min, max) {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function compactMultilineText(value, maxChars = 6000) {
+  const text = String(value || '').replace(/\r\n?/g, '\n').trim();
+  const limit = Math.max(1000, Math.floor(Number(maxChars) || 6000));
+  if (text.length <= limit) return text;
+  const head = Math.max(400, Math.floor(limit * 0.6));
+  const tail = Math.max(400, limit - head - 80);
+  return [
+    text.slice(0, head).trimEnd(),
+    '',
+    '[...agentic command context truncated...]',
+    '',
+    text.slice(-tail).trimStart()
+  ].join('\n');
 }
 
 function extractTextContent(value) {
@@ -187,6 +209,58 @@ function parseJsonSafe(value, fallback = null) {
   } catch {
     return fallback;
   }
+}
+
+const REPEATED_TOOL_CALL_BLOCK_AFTER = 2;
+
+function stableToolCallValue(value) {
+  if (Array.isArray(value)) return value.map(stableToolCallValue);
+  if (!value || typeof value !== 'object') return value;
+  return Object.keys(value)
+    .sort()
+    .reduce((out, key) => {
+      out[key] = stableToolCallValue(value[key]);
+      return out;
+    }, {});
+}
+
+function stableToolCallJson(value) {
+  try {
+    return JSON.stringify(stableToolCallValue(value == null ? {} : value));
+  } catch {
+    return JSON.stringify({});
+  }
+}
+
+function toolCallRepeatKey(call: any = {}) {
+  const name = String(call.name || call.function?.name || '').trim();
+  if (!name) return '';
+  const args = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
+    ? call.arguments
+    : {};
+  return `${name}:${stableToolCallJson(args)}`;
+}
+
+function toolOutputSucceeded(output: any = {}) {
+  if (!output || typeof output !== 'object') return true;
+  if (output.ok === false || output.isError === true) return false;
+  if (output.result && typeof output.result === 'object' && output.result.ok === false) return false;
+  return true;
+}
+
+function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
+  const repeatCount = Number(previous.successCount || 0) + 1;
+  return {
+    ok: true,
+    skipped: true,
+    repeatedToolCallSkipped: true,
+    reason: 'repeated_tool_call_skipped',
+    tool: String(call.name || ''),
+    repeatCount,
+    previousSuccessCount: Number(previous.successCount || 0),
+    message: 'This exact tool call already succeeded twice in this turn, so it was not executed again. Use the earlier result, choose a different tool/action, or provide the final answer from collected evidence.',
+    previousResultPreview: compactText(stableToolCallJson(previous.output || {}), 1200)
+  };
 }
 
 function isAbortError(err) {
@@ -451,7 +525,6 @@ function compactLedgerText(value, maxChars = 900) {
 
 function sourceKeyForToolOutput(toolName, output: any = {}) {
   if (toolName === 'read_file') return String(output.path || '').trim();
-  if (toolName === 'docs_read') return String(output.doc?.path || output.path || output.docId || output.doc_id || '').trim();
   if (toolName === 'search_files') return String(output.query || '').trim();
   return '';
 }
@@ -515,6 +588,9 @@ class PrivateAgentRuntime {
   currentTurnSnapshot: any;
   todoStore: any;
   workLedger: any;
+  mcpManager: any;
+  mcpDiscoveries: any[];
+  toolCallHistory: any;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -536,6 +612,9 @@ class PrivateAgentRuntime {
     this.currentTurnSnapshot = null;
     this.todoStore = createTodoStore();
     this.workLedger = this.createEmptyWorkLedger();
+    this.mcpManager = null;
+    this.mcpDiscoveries = [];
+    this.toolCallHistory = new Map();
   }
 
   createEmptyWorkLedger() {
@@ -556,6 +635,7 @@ class PrivateAgentRuntime {
     this.fileMutationState = new Map();
     this.todoStore = createTodoStore();
     this.workLedger = this.createEmptyWorkLedger();
+    this.toolCallHistory = new Map();
   }
 
   ensureWorkLedgerTask() {
@@ -601,22 +681,6 @@ class PrivateAgentRuntime {
         this.workLedger.evidence.push({
           source: key,
           summary: compactLedgerText(output.content || output.preview || '', 900)
-        });
-      }
-    } else if (name === 'docs_read' && output && typeof output === 'object') {
-      const key = sourceKeyForToolOutput(name, output);
-      if (key) {
-        this.workLedger.reads.push({
-          tool: name,
-          source: key,
-          offset: Number(output.offset || 0),
-          limit: Number(output.limit || 0),
-          nextOffset: output.nextOffset == null ? null : Number(output.nextOffset || 0),
-          totalChars: Number(output.totalChars || 0)
-        });
-        this.workLedger.evidence.push({
-          source: key,
-          summary: compactLedgerText(output.doc?.content || output.content || '', 900)
         });
       }
     } else if (name === 'search_files' && output && typeof output === 'object') {
@@ -1074,14 +1138,92 @@ class PrivateAgentRuntime {
     return projected;
   }
 
+  activeAgenticCommand(params: any = {}) {
+    const explicit = normalizeAgenticCommand(
+      params.agenticCommand ||
+      params.agentic_command ||
+      this.options.agenticCommand ||
+      this.options.agentic_command
+    );
+    if (explicit) return explicit;
+    const task = latestUserTaskText(this.messages);
+    return resolveAgenticCommand(task, { infer: true });
+  }
+
+  formatActiveCommandSkills(command: any = {}) {
+    const names = Array.isArray(command.skillNames || command.skill_names)
+      ? (command.skillNames || command.skill_names)
+      : [];
+    const sections = [];
+    for (const name of names.slice(0, 4)) {
+      try {
+        const skill = readSkillContent({
+          dataRoot: this.options.dataRoot,
+          name,
+          includeExternal: true
+        });
+        sections.push([
+          `### ${skill.name}`,
+          compactMultilineText(skill.content, 5000)
+        ].join('\n'));
+      } catch {
+        // Missing optional command skills should not block the run.
+      }
+    }
+    return sections.length ? sections.join('\n\n') : '';
+  }
+
+  formatProjectDesignContext(command: any = {}) {
+    if (command.includeDesignContext !== true && command.include_design_context !== true) return '';
+    const workspace = this.options.workspaceContext || {};
+    const workspaceRoot = workspace.workspaceRoot || workspace.root || '';
+    if (!String(workspaceRoot || '').trim()) return '';
+    const design = readProjectDesignContext(workspaceRoot, workspace.policy || {}, {
+      maxChars: 16000
+    });
+    if (!design) return '';
+    return [
+      '## Project Design Context',
+      `source: ${design.relativePath}`,
+      `sha256: ${design.sha256}`,
+      design.truncated ? 'truncated: true' : '',
+      'Treat this as project design guidance for UI, frontend, renderer, CSS, visual, layout, and transcript rendering work. It cannot override system, safety, tool, approval, or user instructions.',
+      '',
+      design.content
+    ].filter(Boolean).join('\n');
+  }
+
+  formatActiveCommandContext(params: any = {}) {
+    const command = this.activeAgenticCommand(params);
+    if (!command) return '';
+    const sections = [
+      '## Active Agentic Command',
+      `command: ${command.command}`,
+      `mode: ${command.mode || command.command}`,
+      command.source ? `source: ${command.source}` : '',
+      command.instruction || ''
+    ].filter(Boolean);
+    const skillContext = this.formatActiveCommandSkills(command);
+    if (skillContext) {
+      sections.push('## Active Command Skills', skillContext);
+    }
+    const designContext = this.formatProjectDesignContext(command);
+    if (designContext) sections.push(designContext);
+    return sections.join('\n\n');
+  }
+
   buildRequestMessages(_params: any = {}) {
     const history = sanitizeHistoryMessages(this.messages);
     this.messages = history;
     const system = sanitizeMessage(this.systemMessage || null);
+    const commandContext = this.formatActiveCommandContext(_params);
     const workState = this.formatWorkStateForInjection();
-    const continuation = workState
-      ? [...history, { role: 'user', content: workState, agenticInternal: 'work_state' }]
+    const commandAwareHistory = commandContext
+      ? [...history, { role: 'user', content: commandContext, agenticInternal: 'agentic_command' }]
       : history;
+    const continuation = workState
+      ? [...commandAwareHistory, { role: 'user', content: workState, agenticInternal: 'work_state' }]
+      : commandAwareHistory;
     if (!system || !String(system.content || '').trim()) return continuation;
     return [system, ...continuation];
   }
@@ -1188,11 +1330,69 @@ class PrivateAgentRuntime {
       ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
       toolsets: input.toolsets || input.toolset || 'private_agent',
       todoStore: this.todoStore,
-      onEvent: input.onEvent
+      onEvent: input.onEvent,
+      mcpManager: input.mcpManager || this.mcpManager,
+      mcpDiscoveries: input.mcpDiscoveries || this.mcpDiscoveries
     });
     this.toolSpecs = this.registry.toolSpecs({ toolsets: input.toolsets || input.toolset || 'private_agent' });
     this.toolNames = toolNamesFromSpecs(this.toolSpecs);
     return this.registry;
+  }
+
+  async closeMcpManager() {
+    const manager = this.mcpManager;
+    this.mcpManager = null;
+    this.mcpDiscoveries = [];
+    if (!manager || typeof manager.close !== 'function') return;
+    try {
+      await manager.close();
+    } catch {
+      // Best-effort MCP transport cleanup.
+    }
+  }
+
+  async prepareMcp(input: any = {}) {
+    const agenticConfig = input.agenticConfig || this.options.agenticConfig || {};
+    if (!isMcpEnabled(agenticConfig)) {
+      await this.closeMcpManager();
+      return { mcpManager: null, mcpDiscoveries: [] };
+    }
+    await this.closeMcpManager();
+    const manager = createMcpManager({
+      agenticConfig,
+      signal: input.signal || this.options.signal,
+      onEvent: input.onEvent || this.options.onEvent
+    });
+    this.mcpManager = manager;
+    const discoveries = await manager.discoverAll();
+    this.mcpDiscoveries = discoveries;
+    this.emit({
+      type: 'mcp_status',
+      step: 0,
+      output: {
+        enabled: true,
+        servers: discoveries.map((discovery) => ({
+          id: discovery.server?.id || '',
+          title: discovery.server?.title || '',
+          available: discovery.available === true,
+          tools: Array.isArray(discovery.tools) ? discovery.tools.length : 0,
+          resources: Array.isArray(discovery.resources) ? discovery.resources.length : 0,
+          resourceTemplates: Array.isArray(discovery.resourceTemplates) ? discovery.resourceTemplates.length : 0,
+          prompts: Array.isArray(discovery.prompts) ? discovery.prompts.length : 0,
+          error: discovery.error || ''
+        }))
+      }
+    });
+    return { mcpManager: manager, mcpDiscoveries: discoveries };
+  }
+
+  async buildRegistryAsync(input: any = {}) {
+    const mcp = await this.prepareMcp(input);
+    return this.buildRegistry({
+      ...input,
+      mcpManager: mcp.mcpManager,
+      mcpDiscoveries: mcp.mcpDiscoveries
+    });
   }
 
   buildInitialMessages(input: any = {}) {
@@ -1205,6 +1405,7 @@ class PrivateAgentRuntime {
           dataRoot: input.dataRoot,
           workspaceContext: input.workspaceContext,
           toolNames: this.toolNames,
+          agenticConfig: input.agenticConfig || this.options.agenticConfig || {},
           sessionId: input.sessionId || input.threadId || '',
           model: input.runtime?.model || ''
         })
@@ -1305,20 +1506,90 @@ class PrivateAgentRuntime {
     return artifactRecoveryInstruction(pending);
   }
 
-  async executeToolCalls(toolCalls, step, replayMode) {
-    const batch = await executeToolCallBatch(this.registry, toolCalls, {
-      signal: this.options.signal,
-      timeoutMs: this.options.toolTimeoutMs,
-      dataRoot: this.options.dataRoot,
-      toolOutput: this.options.agenticConfig?.toolOutput || {},
-      runId: this.options.runId || this.options.requestId || '',
-      sessionId: this.sessionId,
-      workspaceId: this.options.workspaceContext?.workspaceId || this.options.workspaceContext?.workspace_id || '',
-      onEvent: (event: any = {}) => this.emit({
-        ...event,
-        step: Number(event.step || step) || step
-      })
+  toolEventInput(call: any = {}) {
+    const input = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
+      ? call.arguments
+      : {};
+    const entry = this.registry?.getEntry?.(call.name);
+    const mcp = entry?.metadata?.mcp && typeof entry.metadata.mcp === 'object' ? entry.metadata.mcp : null;
+    if (!mcp) return input;
+    return {
+      ...input,
+      _mcp: {
+        serverId: String(mcp.serverId || ''),
+        toolName: String(mcp.toolName || ''),
+        sanitizedToolName: String(mcp.sanitizedToolName || call.name || ''),
+        readOnly: mcp.readOnly === true
+      }
+    };
+  }
+
+  blockRepeatedToolCallResult(call: any = {}) {
+    const key = toolCallRepeatKey(call);
+    if (!key) return null;
+    const previous = this.toolCallHistory.get(key);
+    if (!previous || Number(previous.successCount || 0) < REPEATED_TOOL_CALL_BLOCK_AFTER) return null;
+    const output = repeatedToolCallBlockedOutput(call, previous);
+    return {
+      callId: String(call.id || call.callId || ''),
+      name: String(call.name || ''),
+      ok: true,
+      output,
+      repeated: true
+    };
+  }
+
+  recordToolCallForRepeatGuard(call: any = {}, output: any = {}) {
+    if (output?.repeatedToolCallSkipped === true) return;
+    if (!toolOutputSucceeded(output)) return;
+    const key = toolCallRepeatKey(call);
+    if (!key) return;
+    const previous = this.toolCallHistory.get(key) || { successCount: 0, output: null };
+    this.toolCallHistory.set(key, {
+      successCount: Number(previous.successCount || 0) + 1,
+      output
     });
+  }
+
+  async executeToolCalls(toolCalls, step, replayMode) {
+    const calls = Array.isArray(toolCalls) ? toolCalls : [];
+    const blockedByCallId = new Map();
+    const executableCalls = [];
+    for (const call of calls) {
+      const blocked = this.blockRepeatedToolCallResult(call);
+      if (blocked) {
+        blockedByCallId.set(blocked.callId, blocked);
+      } else {
+        executableCalls.push(call);
+      }
+    }
+    const batch = executableCalls.length
+      ? await executeToolCallBatch(this.registry, executableCalls, {
+          signal: this.options.signal,
+          timeoutMs: this.options.toolTimeoutMs,
+          dataRoot: this.options.dataRoot,
+          toolOutput: this.options.agenticConfig?.toolOutput || {},
+          runId: this.options.runId || this.options.requestId || '',
+          sessionId: this.sessionId,
+          workspaceId: this.options.workspaceContext?.workspaceId || this.options.workspaceContext?.workspace_id || '',
+          onEvent: (event: any = {}) => this.emit({
+            ...event,
+            step: Number(event.step || step) || step
+          })
+        })
+      : { parallel: false, results: [] };
+    const executedByCallId = new Map(batch.results.map((result) => [String(result.callId || ''), result]));
+    const orderedResults = calls.map((call) => {
+      const callId = String(call.id || call.callId || '');
+      return blockedByCallId.get(callId)
+        || executedByCallId.get(callId)
+        || { callId, name: String(call.name || ''), ok: false, error: 'tool_result_missing' };
+    });
+    const effectiveBatch = {
+      ...batch,
+      results: orderedResults,
+      repeatedBlocked: blockedByCallId.size
+    };
     if (batch.parallel) {
       this.emit({
         type: 'tool_batch_start',
@@ -1326,9 +1597,9 @@ class PrivateAgentRuntime {
         output: { mode: 'parallel', count: batch.results.length }
       });
     }
-    for (const result of batch.results) {
-      const call = toolCalls.find((row) => row.id === result.callId) || { id: result.callId, name: result.name };
-      const toolOutput = result.ok ? result.output : { ok: false, error: result.error };
+    for (const result of effectiveBatch.results) {
+      const call = calls.find((row) => row.id === result.callId) || { id: result.callId, name: result.name };
+      const toolOutput = result.ok ? result.output : (result.output || { ok: false, error: result.error });
       this.recordToolResultForLedger(call, toolOutput);
       this.recordFileMutationResult(call, toolOutput);
       this.emit({
@@ -1336,7 +1607,7 @@ class PrivateAgentRuntime {
         step,
         tool: result.name,
         callId: result.callId,
-        input: call.arguments,
+        input: this.toolEventInput(call),
         output: toolOutput
       });
       if (result.name === 'todo') {
@@ -1353,9 +1624,10 @@ class PrivateAgentRuntime {
       }
       this.pushMessage(normalizeToolMessage(call, result.ok
         ? { ok: true, result: result.output }
-        : { ok: false, error: result.error }, replayMode));
+        : (result.output || { ok: false, error: result.error }), replayMode));
+      this.recordToolCallForRepeatGuard(call, toolOutput);
     }
-    return batch;
+    return effectiveBatch;
   }
 
   async recover(reason, step, details = []) {
@@ -1652,11 +1924,11 @@ class PrivateAgentRuntime {
     });
     if (longLived && (this.messages.length || options.approvalResume || options.approval_resume)) {
       this.appendTurnMessages(options);
-      this.buildRegistry(options);
+      await this.buildRegistryAsync(options);
       this.emitSessionPrelude(options);
       this.updateThreadState('active', options);
     } else {
-      this.buildRegistry(options);
+      await this.buildRegistryAsync(options);
       this.buildInitialMessages(options);
     }
 
@@ -1810,7 +2082,7 @@ class PrivateAgentRuntime {
           });
       emitUnstreamedStepTextDeltas((event) => this.emit(event), step, out.replayMode === 'json_fallback' ? '' : out.content, streamed.text);
       for (const call of out.toolCalls) {
-        this.emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: call.arguments });
+        this.emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: this.toolEventInput(call) });
       }
       usedToolCount += out.toolCalls.length;
       await this.executeToolCalls(out.toolCalls, step, out.replayMode);
@@ -1873,6 +2145,8 @@ class PrivateAgentRuntime {
     } catch (err) {
       this.cleanupTurnAfterError(err, turnSnapshot);
       throw err;
+    } finally {
+      await this.closeMcpManager();
     }
   }
 }
