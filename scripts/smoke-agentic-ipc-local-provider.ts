@@ -132,6 +132,7 @@ async function main() {
     const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
     const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
     const { requestApproval } = require('../src/agentic/approvalStore');
+    const { getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
     provider = await startDelayedProvider();
     const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
     createAgenticSessionStore(dataRoot).appendRun({
@@ -188,7 +189,7 @@ async function main() {
       }
     }, {
       workspaceId: workspace.id,
-      prompt: 'Run the IPC delayed provider smoke.',
+      prompt: '/plan Run the IPC delayed provider smoke.',
       runId: requestedRunId,
       stream: true,
       streamRequestId: 'agentic-stream-smoke',
@@ -208,7 +209,14 @@ async function main() {
     assert(providerMessages[1]?.role === 'assistant' && providerMessages[1]?.content === 'Prior analysis found the project has an Electron renderer and IPC layer.', 'prior assistant final answer not forwarded');
     assert(providerMessages[2]?.role === 'user' && providerMessages[2]?.content === 'Run the IPC delayed provider smoke.', 'current user prompt not appended last');
     assert(provider.calls[0].body?.metadata?.agentic?.workspace_id === workspace.id, 'workspace id not forwarded');
+    assert(provider.calls[0].body?.metadata?.agentic?.command?.command === 'plan', 'slash command metadata not forwarded');
+    assert(Array.isArray(provider.calls[0].body?.metadata?.agentic?.skill_names) && provider.calls[0].body.metadata.agentic.skill_names.includes('writing-plans'), 'slash command skill names not forwarded');
     assert(provider.calls[0].body?.metadata?.client_request_id === requestedRunId, 'client request id not forwarded');
+    assert(out.agenticCommand?.command === 'plan', 'agentic IPC result should include command metadata');
+    const storedRun = getWorkspaceAgenticRun(workspaceRoot, requestedRunId);
+    assert(storedRun?.prompt === 'Run the IPC delayed provider smoke.', 'workspace history should store slash-stripped prompt');
+    assert(storedRun?.rawPrompt === '/plan Run the IPC delayed provider smoke.', 'workspace history should store raw slash prompt');
+    assert(storedRun?.agenticCommand?.command === 'plan', 'workspace history should store command metadata');
     assert(sentStreamEvents.some((event) => event.channel === 'provider:chat-stream' && event.payload?.agentic?.type === 'section_delta'), 'agentic stream event not forwarded');
     assert(sentStreamEvents.some((event) => event.payload?.delta === 'stream final answer'), 'agentic stream delta not forwarded');
     assert(sentStreamEvents.some((event) => event.payload?.done === true), 'agentic stream done not forwarded');

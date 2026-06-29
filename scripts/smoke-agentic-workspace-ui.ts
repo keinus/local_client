@@ -25,6 +25,8 @@ function main() {
   const openAiToolClient = read('src/agentic/openAiToolClient.ts');
   const toolExecutor = read('src/agentic/runtime/toolExecutor.ts');
   const providerServer = read('src/providerServer.ts');
+  const ipc = read('src/ipc.ts');
+  const workspaceHistory = read('src/agentic/workspaceHistory.ts');
   const answerViewerStart = app.indexOf('function renderAgenticAnswerViewer');
   const answerViewerEnd = app.indexOf('function renderAgenticView', answerViewerStart);
   const answerViewerSource = answerViewerStart >= 0 && answerViewerEnd > answerViewerStart
@@ -145,6 +147,11 @@ function main() {
   assert(/실행/.test(app), 'workspace summary should show execute mode');
   assert(/agenticSelectedRunId:\s*''/.test(app), 'selected run state missing');
   assert(/agenticThreadId:\s*loadStoredAgenticThreadId\(\)\s*\|\|\s*createNewAgenticThreadId\(\)/.test(app), 'Agentic conversation thread state missing');
+  assert(/agenticCommandMenuOpen:\s*false/.test(app), 'Agentic command menu state missing');
+  assert(/AGENTIC_COMMAND_MENU_ITEMS/.test(app), 'Agentic command menu definition missing');
+  assert(/function\s+agenticCommandFromPrompt/.test(app), 'Agentic renderer command parser missing');
+  assert(/function\s+renderAgenticCommandBadge/.test(app), 'Agentic command badge renderer missing');
+  assert(/function\s+renderAgenticCommandMenu/.test(app), 'Agentic plus command menu renderer missing');
   assert(/LAST_AGENTIC_THREAD_STORAGE_KEY/.test(app), 'last agentic conversation storage key missing');
   assert(/function\s+saveStoredAgenticThreadId/.test(app), 'agentic conversation local persistence helper missing');
   assert(/function\s+startNewAgenticConversation/.test(app), 'new Agentic conversation helper missing');
@@ -155,7 +162,7 @@ function main() {
   assert(/function\s+appendAgenticRunOutput/.test(app), 'agentic live output appender missing');
   assert(/function\s+appendAgenticRunThinking/.test(app), 'agentic thinking appender missing');
   assert(/function\s+appendReadableTextChunk/.test(app), 'readable text chunk join helper missing');
-  assert(/liveThinking:\s*appendAgenticReasoningChunk\(previous,\s*chunk\)\.slice\(-120000\)/.test(app), 'Agentic thinking chunks should be joined with a readable boundary');
+  assert(/liveThinking:\s*appendAgenticReasoningChunk\(previous,\s*chunk\)/.test(app), 'Agentic thinking chunks should be joined with a readable boundary');
   assert(/function\s+appendAgenticLiveOutput/.test(app), 'agentic DOM live output appender missing');
   assert(/function\s+appendAgenticLiveThinking/.test(app), 'agentic DOM live thinking appender missing');
   assert(/function\s+agenticOutputScrollElement/.test(app), 'Agentic output should resolve the actual inner scroll surface');
@@ -181,6 +188,8 @@ function main() {
   assert(!/state\.agenticRuns\s*=\s*\[\]/.test(startNewConversationSource), 'New Agentic conversation must keep global execution history in the sidebar');
   assert(/refreshAgenticRuns\(\{\s*autoSelect:\s*false\s*\}\)/.test(startNewConversationSource), 'New Agentic conversation should refresh global history without auto-selecting an old run');
   assert(/function\s+agenticEventOutputText/.test(app), 'Agentic progress events should be convertible to visible output text');
+  assert(/function\s+agenticRecoveryOutputLine/.test(app), 'Agentic recovery output should use reason-specific renderer text');
+  assert(!/조정된 지시로 다시 시도합니다/.test(app), 'Agentic recovery output should not use the ambiguous generic retry phrase');
   assert(/agenticEventOutputText\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should surface user-visible progress in LLM output');
   assert(/function\s+agenticRunTranscriptSegments/.test(app), 'Agentic output should build renderer-local transcript segments from events');
   assert(/function\s+appendAgenticRunEvent/.test(app), 'Agentic stream handler should persist events on the active run for segmented rendering');
@@ -206,8 +215,11 @@ function main() {
   assert(/<details class="message-think-details"\$\{streaming\s*\?\s*' open'\s*:\s*''\}>/.test(app), 'Agentic reasoning should open only while it is the live thinking segment');
   assert(/<details class="agentic-segment-details"\$\{openAttr\}>/.test(app), 'Agentic command/stream/result details should use live-aware open state');
   assert(/renderAgenticTranscriptSegments/.test(liveMessagesSource), 'Agentic live messages should render segmented transcripts');
-  assert(/const\s+lastReasoning\s*=\s*\[\.\.\.segments\]\.reverse\(\)\.find\(\(segment\)\s*=>\s*String\(segment\.kind\s*\|\|\s*''\)\s*===\s*'reasoning'\)/.test(app), 'Agentic live output should identify the latest reasoning segment');
-  assert(/liveThinking:\s*isActive\s*&&\s*lastReasoning\?\.id\s*===\s*segment\.id/.test(app), 'Only the latest reasoning segment should be marked as live');
+  assert(/const\s+lastSegment\s*=\s*\[\.\.\.segments\]\.reverse\(\)\.find\(\(segment\)\s*=>\s*String\(segment\.kind\s*\|\|\s*''\)\.trim\(\)\)/.test(app), 'Agentic live output should identify the latest transcript segment');
+  assert(/const\s+liveReasoning\s*=\s*String\(lastSegment\?\.kind\s*\|\|\s*''\)\s*===\s*'reasoning'\s*\?\s*lastSegment\s*:\s*null/.test(app), 'Agentic reasoning should stay open only while it is the latest segment');
+  assert(/const\s+liveCommand\s*=\s*String\(lastSegment\?\.kind\s*\|\|\s*''\)\s*===\s*'command'\s*\?\s*lastSegment\s*:\s*null/.test(app), 'Agentic commands should stay open only while they are the latest segment');
+  assert(/liveThinking:\s*isActive\s*&&\s*liveReasoning\?\.id\s*===\s*segment\.id/.test(app), 'Only the current reasoning segment should be marked as live');
+  assert(/liveCommand:\s*isActive\s*&&\s*liveCommand\?\.id\s*===\s*segment\.id/.test(app), 'Only the current command segment should be marked as live');
   assert(/function\s+findAgenticLiveThinkingHost/.test(app), 'Agentic live thinking append should target the latest step host');
   assert(/findAgenticLiveThinkingHost\(box,\s*run\)/.test(app), 'Agentic live thinking append should rerender when the latest step host is missing');
   assert(/STORAGE_KEY_PREFIX\s*=\s*'personal-archive'/.test(app), 'Agentic renderer should use the Personal Archive storage prefix');
@@ -233,7 +245,7 @@ function main() {
   assert(/event\?\.type\s*===\s*'reasoning_delta'/.test(privateRuntime), 'private Agentic runtime should not persist streaming reasoning fragments as durable tool events');
   assert(/streamed_text_chars/.test(agenticLoop) && /streamed_text_chars/.test(privateRuntime), 'Agentic runtimes should report streamed text counts in model_step events');
   assert(/tool_calls/.test(agenticLoop) && /tool_calls/.test(privateRuntime), 'Agentic runtimes should report tool call counts in model_step events');
-  assert(/input:\s*call\.arguments/.test(agenticLoop) && /input:\s*call\.arguments/.test(privateRuntime), 'Agentic tool_result events should retain original tool input');
+  assert(/input:\s*call\.arguments/.test(agenticLoop) && /input:\s*this\.toolEventInput\(call\)/.test(privateRuntime), 'Agentic tool_result events should retain original tool input');
   assert(/evidence:\s*\{\s*type:\s*'string'\s*\}/.test(todoTool), 'Agentic todo tool schema should accept structured completion evidence');
   assert(/completedAt/.test(todoTool) && /updatedAt/.test(todoTool), 'Agentic todo state should preserve timestamps for left-panel status display');
   assert(/type:\s*'todo_snapshot'/.test(agenticLoop) && /type:\s*'todo_snapshot'/.test(privateRuntime), 'Agentic runtimes should emit todo_snapshot events after todo updates');
@@ -261,6 +273,7 @@ function main() {
   assert(/consumeAgenticMirroredDelta\(runId,\s*event\.delta\)/.test(streamHandlerSource), 'Agentic normal content deltas should pass through duplicate suppression');
   assert(/runtime_error/.test(app), 'Agentic runtime errors should be recognized by the renderer');
   assert(/recovery_limit/.test(app), 'Agentic repeated recovery limit should be recognized by the renderer');
+  assert(/recovery_partial_final/.test(app), 'Agentic partial recovery final should be recognized by the renderer');
   assert(/Agentic 오류/.test(app), 'Agentic runtime errors should be rendered in the visible Agentic output');
   assert(/\[복구:/.test(app), 'Agentic recovery output should show the recovery reason');
   assert(/agenticEventErrorMessage\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should mark runtime errors as failed runs');
@@ -276,7 +289,16 @@ function main() {
   assert(answerPosition < composerPosition, 'Agentic output should render above the bottom chat composer');
   assert(/placeholder="작업 내용을 입력하세요\. Enter 전송, Shift\+Enter 줄바꿈"/.test(viewSource), 'Agentic composer should explain Enter versus Shift+Enter behavior');
   assert(/composer-shell agentic-composer-panel/.test(viewSource), 'Agentic composer should reuse workspace composer shell structure');
+  assert(/renderAgenticCommandMenu\(!hasWorkspace\s*\|\|\s*agenticInputBlocked\(run\)\)/.test(viewSource), 'Agentic plus button should open the command menu instead of direct-only file attach');
+  assert(/data-agentic-command-menu-action="attach"/.test(app), 'Agentic command menu should include file attachment action');
+  assert(/data-agentic-command-menu-action="command"/.test(app), 'Agentic command menu should include command actions');
+  assert(/data-agentic-command="\$\{escAttr\(item\.command\)\}"/.test(app), 'Agentic command menu items should carry command ids');
+  assert(/플랜/.test(app) && /디자인/.test(app) && /리뷰/.test(app) && /디버그/.test(app) && /분담/.test(app), 'Agentic command menu labels missing');
+  assert(/applyAgenticCommandDraft\(commandMenuItem\.getAttribute\('data-agentic-command'\)\)/.test(bindEventsSource), 'Agentic command menu selection should write the slash token into the draft');
+  assert(/state\.agenticCommandMenuOpen\s*=\s*!state\.agenticCommandMenuOpen/.test(bindEventsSource), 'Agentic plus button should toggle the command menu');
   assert(/id="agenticMessages"/.test(answerViewerSource), 'Agentic output should have a dedicated message host');
+  assert(/renderAgenticCommandBadge\(run\)/.test(answerViewerSource), 'Agentic output header should render the command badge');
+  assert(/renderAgenticCommandBadge\(run,\s*\{\s*compact:\s*true\s*\}\)/.test(runListSource), 'Agentic run history should render compact command badges');
   assert(/data-agentic-output-approval-panel/.test(app), 'Agentic output should include approval pending panel');
   assert(!/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(answerViewerSource), 'Agentic approval should not render outside the message scroll area');
   assert(/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(liveMessagesSource), 'Agentic approval controls should render inside the assistant message body');
@@ -301,9 +323,12 @@ function main() {
   assert(/window\.ChatMarkdownViewer\.renderConversation/.test(renderMessagesSource), 'Agentic output should use shared ChatMarkdownViewer conversation renderer');
   assert(/function\s+scheduleAgenticMessagesRender/.test(app), 'Agentic stream handler should have a coalesced render scheduler');
   assert(/scheduleAgenticMessagesRender\(\)/.test(streamHandlerSource), 'Agentic stream handler should schedule coalesced transcript renders');
-  assert(!/appendAgenticLiveOutput\(runId/.test(streamHandlerSource), 'Agentic stream handler should not update live output DOM on every stream event');
+  assert(/function\s+agenticEventCanPatchLiveTranscript/.test(app), 'Agentic stream handler should distinguish patchable text deltas from structural events');
+  assert(/appendAgenticLiveOutput\(runId,\s*chunk\)/.test(streamHandlerSource), 'Agentic text deltas should append to the live output host without remounting the full transcript');
+  assert(/appendAgenticLiveOutput\(runId,\s*visibleDelta\)/.test(streamHandlerSource), 'Agentic final mirrored stream deltas should patch the live output host');
+  assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(streamHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(app), 'Agentic structural stream events should trigger transcript remounts');
-  assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should remount the step thinking panel immediately');
+  assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should be classified for immediate transcript visibility');
   assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic structural events should request segmented transcript rerenders');
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
   assert(/scrollAgenticOutputToBottom\(box\)/.test(liveAppendSource), 'Agentic live output should auto-scroll the actual output surface to the bottom');
@@ -319,6 +344,10 @@ function main() {
   assert(!/threadId:\s*state\.threadId/.test(viewSource), 'Agentic view should not use Workspace chat thread id');
   assert(/stream:\s*true/.test(app), 'agentic start should use provider stream mode');
   assert(/state\.agenticTaskDraft\s*=\s*''/.test(startRunSource), 'Agentic start should clear the task draft after accepting a command');
+  assert(/const\s+promptCommand\s*=\s*agenticCommandFromPrompt\(prompt\)/.test(startRunSource), 'Agentic start should derive command metadata for the pending run');
+  assert(/prompt:\s*displayPrompt/.test(startRunSource), 'Agentic pending/final runs should show slash-stripped prompts');
+  assert(/rawPrompt:\s*prompt/.test(startRunSource), 'Agentic pending/final runs should retain the raw slash prompt');
+  assert(/agenticCommand:\s*promptCommand/.test(startRunSource) || /agenticCommand:\s*completedCommand/.test(startRunSource), 'Agentic pending/final runs should retain command metadata for badges');
   assert(/promptEl\.value\s*=\s*''/.test(startRunSource), 'Agentic start should clear the visible task textarea after accepting a command');
   assert(/agenticTaskPrompt[\s\S]*keydown/.test(bindEventsSource), 'Agentic composer should listen for keyboard submission');
   assert(/event\.key\s*===\s*'Enter'\s*&&\s*!event\.shiftKey/.test(bindEventsSource), 'Agentic Enter should submit without Shift');
@@ -363,6 +392,8 @@ function main() {
   assert(/#view-agentic \.agentic-answer-viewer\s*\{[\s\S]*height:\s*100%;/.test(css), 'Agentic LLM output should fill the available main area above the composer');
   assert(/#view-agentic \.agentic-message-stage\s*\{[\s\S]*height:\s*100%;[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic LLM output stage should not create a nested scroll surface');
   assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*min-height:\s*100%;[\s\S]*height:\s*100%;[\s\S]*max-height:\s*none;[\s\S]*overflow-y:\s*auto;[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(css), 'Agentic LLM output should use the message stack as the single full-height scroll surface');
+  assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*gap:\s*10px;[\s\S]*padding:\s*12px\s+14px\s+10px;/.test(css), 'Agentic messages should use compact conversation spacing');
+  assert(/#view-agentic \.agentic-messages \.message-meta\s*\{[\s\S]*margin-bottom:\s*4px;/.test(css), 'Agentic message metadata should use compact spacing');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
   assert(/#view-agentic \.agentic-sidebar\s*\{[\s\S]*--agentic-run-history-height:\s*240px;[\s\S]*grid-template-rows:\s*auto auto var\(--agentic-run-history-height\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic sidebar should reserve a fixed row for execution history');
   assert(/#view-agentic \.agentic-run-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);[\s\S]*height:\s*var\(--agentic-run-history-height\);[\s\S]*max-height:\s*var\(--agentic-run-history-height\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic run panel should keep a fixed execution-history size and own the scroll area');
@@ -371,6 +402,8 @@ function main() {
   assert(/agentic-output-approval-panel/.test(css), 'Agentic output approval panel style missing');
   assert(/agentic-approval-banner/.test(css), 'Agentic compact approval banner style missing');
   assert(/agentic-approval-content/.test(css), 'Agentic compact approval row style missing');
+  assert(/agentic-command-badge/.test(css), 'Agentic command badge style missing');
+  assert(/agentic-command-menu/.test(css), 'Agentic plus command menu style missing');
   assert(/#view-agentic \.agentic-output-approval-list\s*\{[\s\S]*grid-column:\s*1\s*\/\s*-1;[\s\S]*max-height:\s*160px;[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic output approval list should be compact and scroll internally');
   assert(/agentic-messages/.test(css), 'Agentic message list style missing');
   assert(/agentic-run-list/.test(css), 'Agentic run list style missing');
@@ -378,7 +411,11 @@ function main() {
   assert(/#view-agentic \.agentic-run-item\s*\{[\s\S]*width:\s*100%;[\s\S]*min-width:\s*0;[\s\S]*min-height:\s*0;/.test(css), 'Agentic run items should stay compact when many runs accumulate');
   assert(/agentic-workspace-meta/.test(css), 'Agentic compact workspace meta style missing');
   assert(!/\.agentic-inspector/.test(css), 'Agentic inspector styles should be removed');
-  console.log(JSON.stringify({ ok: true, checks: 204 }));
+  assert(/skill_names:\s*agenticSkillNames/.test(ipc), 'Agentic IPC metadata should expose command skill names');
+  assert(/rawPrompt/.test(ipc) && /agentic_command/.test(ipc), 'Agentic IPC should persist raw prompt and command metadata');
+  assert(/function\s+normalizeAgenticCommandRecord/.test(workspaceHistory), 'workspace history should normalize agentic command metadata');
+  assert(/record\.agenticCommand\s*=\s*agenticCommand/.test(workspaceHistory), 'workspace history should retain agentic command metadata for refresh badges');
+  console.log(JSON.stringify({ ok: true, checks: 225 }));
 }
 
 main();

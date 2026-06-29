@@ -1833,6 +1833,9 @@ function registerIpc({
     const rawPrompt = asString(p, 'prompt', '', 20000).trim();
     const agenticCommand = resolveAgenticCommand(rawPrompt);
     const prompt = agenticCommand ? agenticCommand.prompt : rawPrompt;
+    const agenticSkillNames = agenticCommand && Array.isArray(agenticCommand.skillNames)
+      ? agenticCommand.skillNames
+      : [];
     if (!workspaceId) throw new Error('workspace_required');
     const workspace = getAgenticWorkspace(dataRoot, workspaceId);
     if (!workspace) throw new Error('workspace_unknown');
@@ -1880,7 +1883,12 @@ function registerIpc({
             enabled: true,
             workspace_id: workspaceId,
             max_steps: asPositiveInt(p, 'maxSteps', 60, 90),
-            ...(agenticCommand ? { command: agenticCommand } : {})
+            ...(agenticCommand ? {
+              command: agenticCommand,
+              command_name: agenticCommand.command,
+              mode: agenticCommand.mode,
+              skill_names: agenticSkillNames
+            } : {})
           },
           thread_id: threadId,
           client_request_id: runId,
@@ -1896,7 +1904,16 @@ function registerIpc({
           workspaceId,
           model,
           prompt,
-          ...(agenticCommand ? { agenticCommand } : {}),
+          rawPrompt,
+          raw_prompt: rawPrompt,
+          ...(agenticCommand ? {
+            agenticCommand,
+            agentic_command: agenticCommand,
+            commandName: agenticCommand.command,
+            command_name: agenticCommand.command,
+            skillNames: agenticSkillNames,
+            skill_names: agenticSkillNames
+          } : {}),
           startedAt: result.startedAt || startedAt,
           completedAt: result.completedAt || new Date().toISOString()
         };
@@ -1905,7 +1922,11 @@ function registerIpc({
         } catch {
           // Workspace-local history must not break the agent run result.
         }
-        return result;
+        return agenticCommand ? {
+          ...result,
+          agenticCommand,
+          agentic_command: agenticCommand
+        } : result;
       };
       if (stream) {
         const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
@@ -2040,6 +2061,16 @@ function registerIpc({
             threadId: asString(p, 'threadId', 'agentic', 256).trim() || 'agentic',
             workspaceId,
             prompt,
+            rawPrompt,
+            raw_prompt: rawPrompt,
+            ...(agenticCommand ? {
+              agenticCommand,
+              agentic_command: agenticCommand,
+              commandName: agenticCommand.command,
+              command_name: agenticCommand.command,
+              skillNames: agenticSkillNames,
+              skill_names: agenticSkillNames
+            } : {}),
             status: 'cancelled',
             error: 'agentic_run_cancelled',
             startedAt,
@@ -2054,6 +2085,10 @@ function registerIpc({
           workspaceId,
           status: 'cancelled',
           error: 'agentic_run_cancelled',
+          ...(agenticCommand ? {
+            agenticCommand,
+            agentic_command: agenticCommand
+          } : {}),
           startedAt,
           completedAt: new Date().toISOString()
         };
@@ -2082,6 +2117,16 @@ function registerIpc({
           threadId,
           workspaceId,
           prompt,
+          rawPrompt,
+          raw_prompt: rawPrompt,
+          ...(agenticCommand ? {
+            agenticCommand,
+            agentic_command: agenticCommand,
+            commandName: agenticCommand.command,
+            command_name: agenticCommand.command,
+            skillNames: agenticSkillNames,
+            skill_names: agenticSkillNames
+          } : {}),
           status: 'failed',
           error: errorMessage,
           events: [errorEvent],
@@ -2099,6 +2144,10 @@ function registerIpc({
         status: 'failed',
         error: errorMessage,
         events: [errorEvent],
+        ...(agenticCommand ? {
+          agenticCommand,
+          agentic_command: agenticCommand
+        } : {}),
         startedAt,
         completedAt
       };

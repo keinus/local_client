@@ -270,7 +270,7 @@ function isAbortError(err) {
 function isInternalRecoveryMessage(message: any = {}) {
   if (message.agenticInternal === 'recovery' || message.agentic_internal === 'recovery') return true;
   const text = messageContentText(message.content);
-  return /The previous assistant message is only an interim acknowledgement|Invalid tool details:|valid JSON|available tool schema/i.test(text);
+  return /The previous assistant message is only an interim acknowledgement|Recovery details:|Invalid tool details:|valid JSON|available tool schema/i.test(text);
 }
 
 function normalizeToolMessage(toolCall, result, replayMode) {
@@ -409,7 +409,7 @@ function recoveryInstructionWithDetails(instruction, details) {
   return [
     instruction,
     '',
-    'Invalid tool details:',
+    'Recovery details:',
     ...rows.map((row) => `- ${row}`)
   ].join('\n');
 }
@@ -523,9 +523,42 @@ function compactLedgerText(value, maxChars = 900) {
   return compactText(String(value || '').replace(/\s+/g, ' ').trim(), maxChars);
 }
 
-function sourceKeyForToolOutput(toolName, output: any = {}) {
+function contentArrayText(content) {
+  return (Array.isArray(content) ? content : [])
+    .map((item) => {
+      if (typeof item === 'string') return item;
+      if (!item || typeof item !== 'object') return '';
+      if (typeof item.text === 'string') return item.text;
+      if (typeof item.content === 'string') return item.content;
+      if (typeof item.value === 'string') return item.value;
+      return '';
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function firstStringValue(...values) {
+  for (const value of values) {
+    const text = String(value || '').trim();
+    if (text) return text;
+  }
+  return '';
+}
+
+function sourceKeyForToolOutput(toolName, output: any = {}, call: any = {}) {
   if (toolName === 'read_file') return String(output.path || '').trim();
   if (toolName === 'search_files') return String(output.query || '').trim();
+  if (String(toolName || '').startsWith('mcp__')) {
+    const url = firstStringValue(
+      output.url,
+      output.currentUrl,
+      output.current_url,
+      output.structuredContent?.url,
+      output.structuredContent?.currentUrl,
+      call.arguments?.url
+    );
+    return url ? `${toolName}:${url}` : toolName;
+  }
   return '';
 }
 
@@ -534,6 +567,20 @@ function unwrapToolResult(output) {
     return output.result;
   }
   return output;
+}
+
+function mcpObservationSummary(output: any = {}) {
+  const structured = output.structuredContent && typeof output.structuredContent === 'object'
+    ? output.structuredContent
+    : {};
+  const parts = [
+    firstStringValue(output.url, output.currentUrl, output.current_url, structured.url, structured.currentUrl),
+    firstStringValue(output.title, structured.title),
+    firstStringValue(output.status, output.statusText, output.status_text, structured.status, structured.statusText),
+    contentArrayText(output.content),
+    Object.keys(structured).length ? stableToolCallJson(structured) : ''
+  ].filter(Boolean);
+  return compactLedgerText(parts.join(' | '), 1200);
 }
 
 function hashArtifactFile(filePath) {
@@ -667,7 +714,7 @@ class PrivateAgentRuntime {
       return;
     }
     if (name === 'read_file' && output && typeof output === 'object') {
-      const key = sourceKeyForToolOutput(name, output);
+      const key = sourceKeyForToolOutput(name, output, call);
       if (key) {
         this.workLedger.reads.push({
           tool: name,
@@ -685,6 +732,18 @@ class PrivateAgentRuntime {
       }
     } else if (name === 'search_files' && output && typeof output === 'object') {
       this.workLedger.notes.push(`search_files "${String(output.query || call.arguments?.query || '').slice(0, 120)}" returned ${Array.isArray(output.results) ? output.results.length : 0} result(s)`);
+    } else if (output?.repeatedToolCallSkipped === true) {
+      this.workLedger.notes.push(`${name} skipped exact repeat after ${Number(output.previousSuccessCount || 0)} prior success(es)`);
+    } else if (String(name || '').startsWith('mcp__') && output && typeof output === 'object' && toolOutputSucceeded(output)) {
+      const summary = mcpObservationSummary(output);
+      if (summary) {
+        this.workLedger.evidence.push({
+          source: sourceKeyForToolOutput(name, output, call) || name,
+          summary
+        });
+      } else {
+        this.workLedger.notes.push(`${name} completed with no compact observation text`);
+      }
     }
     this.workLedger.reads = this.workLedger.reads.slice(-24);
     this.workLedger.evidence = this.workLedger.evidence.slice(-16);
@@ -794,6 +853,47 @@ class PrivateAgentRuntime {
       notes.length ? 'runtime_notes:' : '',
       ...notes.map((note) => `- ${compactLedgerText(note, 300)}`),
       'Use this as a compact checklist only. The latest real user request and fresh tool results win; re-read exact source sections before making precise claims.'
+    ].filter(Boolean).join('\n');
+  }
+
+  partialFinalForRecoveryLimit(reason, usedToolCount = 0) {
+    const safeReason = String(reason || '').trim();
+    if (!['empty_response', 'intermediate_ack'].includes(safeReason)) return '';
+    if (Number(usedToolCount || 0) <= 0) return '';
+    if (Array.isArray(this.artifactTargets) && this.artifactTargets.length) return '';
+    const ledger = this.workLedger || {};
+    const evidence = Array.isArray(ledger.evidence) ? ledger.evidence.slice(-8) : [];
+    const reads = Array.isArray(ledger.reads) ? ledger.reads.slice(-8) : [];
+    const stored = Array.isArray(ledger.storedResults) ? ledger.storedResults.slice(-6) : [];
+    const notes = Array.isArray(ledger.notes) ? ledger.notes.slice(-8) : [];
+    if (!evidence.length && !reads.length && !stored.length && !notes.length) return '';
+    const toolCounts = Object.entries(ledger.toolCalls || {})
+      .filter(([, count]) => Number(count || 0) > 0)
+      .slice(-12)
+      .map(([tool, count]) => `- ${tool}: ${Number(count || 0)}회`);
+    const activeTodos = typeof this.todoStore?.active === 'function' ? this.todoStore.active() : [];
+    return [
+      '모델이 최종 답변 또는 다음 도구 호출 없이 반복해서 멈춰, 런타임이 지금까지 수집한 증거만으로 부분 결과를 정리합니다.',
+      '',
+      '## 복구 상태',
+      `- 반복 복구 원인: ${safeReason}`,
+      '- 이 답변은 수집된 도구 결과에 근거한 부분 결과이며, 확인되지 않은 결론은 포함하지 않습니다.',
+      '',
+      toolCounts.length ? '## 실행된 도구' : '',
+      ...toolCounts,
+      evidence.length ? '## 수집된 근거' : '',
+      ...evidence.map((row) => `- ${row.source}: ${compactLedgerText(row.summary, 700)}`),
+      reads.length ? '## 읽기 범위' : '',
+      ...reads.map((row) => {
+        const next = row.nextOffset == null ? 'complete' : `next=${row.nextOffset}`;
+        return `- ${row.source} offset=${row.offset} limit=${row.limit} ${next}`.trim();
+      }),
+      stored.length ? '## 저장된 큰 도구 결과' : '',
+      ...stored.map((row) => `- ${row.tool}:${row.resultId} bytes=${row.bytes}`),
+      notes.length ? '## 런타임 메모' : '',
+      ...notes.map((note) => `- ${compactLedgerText(note, 500)}`),
+      activeTodos.length ? '## 남은 TODO' : '',
+      ...activeTodos.map((item) => `- ${item.id}: ${item.content} (${item.status})`)
     ].filter(Boolean).join('\n');
   }
 
@@ -1630,7 +1730,7 @@ class PrivateAgentRuntime {
     return effectiveBatch;
   }
 
-  async recover(reason, step, details = []) {
+  async recover(reason, step, details = [], recoveryOptions: any = {}) {
     const repeat = recordRepeatedRecovery(
       this.recoveryReasonCounts,
       reason,
@@ -1650,17 +1750,24 @@ class PrivateAgentRuntime {
       }
     });
     if (repeat.limited) {
+      const limitOutput: any = {
+        ok: false,
+        reason: repeat.reason,
+        count: repeat.count,
+        max: repeat.max,
+        message: repeat.message
+      };
+      if (recoveryOptions.partialFinalAvailable === true) {
+        limitOutput.ok = true;
+        limitOutput.partialFinal = true;
+        limitOutput.message = `${repeat.message} 수집된 증거를 부분 결과로 반환합니다.`;
+      }
       this.emit({
         type: 'recovery_limit',
         step,
-        output: {
-          ok: false,
-          reason: repeat.reason,
-          count: repeat.count,
-          max: repeat.max,
-          message: repeat.message
-        }
+        output: limitOutput
       });
+      if (recoveryOptions.returnLimit === true) return { limited: true, repeat };
       throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
     }
     this.pushMessage({
@@ -1668,6 +1775,7 @@ class PrivateAgentRuntime {
       content: recoveryInstructionWithDetails(instruction, detailRows),
       agenticInternal: 'recovery'
     });
+    return { limited: false, repeat };
   }
 
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
@@ -2000,13 +2108,61 @@ class PrivateAgentRuntime {
         const failure = classifyAgenticResponseFailure({
           finishReason,
           content: finalText,
-          toolCalls: out.toolCalls
+          toolCalls: out.toolCalls,
+          reasoning: out.reasoning || streamed.reasoning
         });
         if (failure.recoverable && step < maxSteps) {
+          const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
+          if (failure.reasoningOnly && this.activeReplayMode !== 'json_fallback') {
+            this.activeReplayMode = 'json_fallback';
+            failureDetails.push('Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
+          }
           if (failure.reason === 'intermediate_ack' && finalText) {
             this.pushMessage({ role: 'assistant', content: finalText });
           }
-          await this.recover(failure.reason, step);
+          const partialFinal = this.partialFinalForRecoveryLimit(failure.reason, usedToolCount);
+          const recovered = await this.recover(failure.reason, step, failureDetails, {
+            returnLimit: Boolean(partialFinal),
+            partialFinalAvailable: Boolean(partialFinal)
+          });
+          if (recovered?.limited && partialFinal) {
+            finalText = partialFinal;
+            finishReason = `${failure.reason}_partial_final`;
+            this.emit({
+              type: 'recovery_partial_final',
+              step,
+              output: {
+                reason: failure.reason,
+                toolCalls: usedToolCount
+              }
+            });
+            this.pushMessage({ role: 'assistant', content: finalText });
+            emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, streamed.text);
+            this.emit({ type: 'final_text', step, text: finalText, finishReason });
+            this.emit({ type: 'step_finish', step, finishReason });
+            this.emit({ type: 'done', step });
+            this.emit({
+              type: 'private_runtime_done',
+              step,
+              output: { finishReason, toolCalls: usedToolCount }
+            });
+            this.completeSession('completed', finishReason);
+            return {
+              finalText,
+              finishReason,
+              steps: step,
+              toolCalls: usedToolCount,
+              events: this.events,
+              messages: this.messages,
+              systemMessage: this.systemMessage,
+              systemPrompt: this.systemMessage?.content || '',
+              sessionId: this.sessionId,
+              persistedIncrementally: this.persistedIncrementally,
+              keepSessionOpen: longLived,
+              longLivedSession: longLived
+            };
+          }
+          if (recovered?.limited) throw createRepeatedRecoveryError(recovered.repeat.reason, recovered.repeat.count, recovered.repeat.max);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
@@ -2034,7 +2190,20 @@ class PrivateAgentRuntime {
               max: repeat.max
             }
           });
-          if (repeat.limited) throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
+          if (repeat.limited) {
+            this.emit({
+              type: 'recovery_limit',
+              step,
+              output: {
+                ok: false,
+                reason: repeat.reason,
+                count: repeat.count,
+                max: repeat.max,
+                message: repeat.message
+              }
+            });
+            throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
+          }
           this.pushMessage({ role: 'user', content: workRecovery, agenticInternal: 'recovery' });
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;

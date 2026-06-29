@@ -54,6 +54,30 @@ function buildRenderExpression() {
       }
       await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
       window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_command_ui_smoke',
+        status: 'completed',
+        prompt: 'slash command badge render smoke',
+        rawPrompt: '/plan slash command badge render smoke',
+        agenticCommand: { command: 'plan', mode: 'planning', skillNames: ['plan', 'writing-plans'], token: '/plan' },
+        finalText: 'command badge answer'
+      });
+      await waitFor(() => {
+        const text = document.querySelector('#view-agentic .agentic-command-badge')?.textContent || '';
+        return text.includes('플랜');
+      });
+      document.getElementById('attachAgenticFileBtn')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => document.getElementById('agenticCommandMenu'));
+      const menuLabels = [...document.querySelectorAll('#agenticCommandMenu [role="menuitem"]')].map((row) => row.textContent || '');
+      document.querySelector('#agenticCommandMenu [data-agentic-command="design"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => String(document.getElementById('agenticTaskPrompt')?.value || '').startsWith('/design '));
+      const commandUiSnapshot = {
+        badgeText: document.querySelector('#view-agentic .agentic-command-badge')?.textContent || '',
+        runListBadgeText: document.querySelector('#view-agentic .agentic-run-item .agentic-command-badge')?.textContent || '',
+        menuLabels: menuLabels.join('|'),
+        draft: document.getElementById('agenticTaskPrompt')?.value || '',
+        menuClosed: !document.getElementById('agenticCommandMenu')
+      };
+      window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_smoke',
         status: 'running',
         prompt: 'step reasoning render smoke',
@@ -95,6 +119,7 @@ function buildRenderExpression() {
         reasoningSegments: hosts.length,
         liveThinkingHosts: live.length,
         liveThinkingSegmentId: live[0]?.dataset?.agenticSegmentId || '',
+        reasoningDetailOpenStates: hosts.map((host) => Boolean(host.closest('[data-agentic-segment-kind="reasoning"]')?.querySelector('details')?.open)),
         step1Text: step1?.textContent || '',
         step2Text: step2?.textContent || '',
         step3Text: step3?.textContent || '',
@@ -113,7 +138,10 @@ function buildRenderExpression() {
         resultText: document.querySelector('[data-agentic-segment-kind="tool_result"]')?.textContent || '',
         foldedCommandSegments: [...document.querySelectorAll('[data-agentic-segment-kind="command"] details.agentic-segment-details')].map((row) => row.open),
         foldedConsoleSegments: [...document.querySelectorAll('.agentic-segment-console details.agentic-segment-details')].map((row) => row.open),
-        foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open)
+        foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open),
+        messageGap: getComputedStyle(document.getElementById('agenticMessages')).gap,
+        messagePaddingTop: getComputedStyle(document.getElementById('agenticMessages')).paddingTop,
+        messageMetaMarginBottom: getComputedStyle(document.querySelector('#agenticMessages .message-meta')).marginBottom
       };
       const debugExpectedReasoning = '### Debug Stream Reasoning\\n\\n- reason chunk 1\\n- reason chunk 2';
       const debugExpectedAnswer = '## Debug Stream Answer\\n\\n- content chunk 1\\n- content chunk 2';
@@ -187,6 +215,34 @@ function buildRenderExpression() {
       const longFinalSnapshot = {
         textLength: (document.getElementById('agenticMessages')?.innerText || '').length,
         hasTail: (document.getElementById('agenticMessages')?.innerText || '').includes(longFinalTail)
+      };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_live_delta_perf_smoke',
+        status: 'running',
+        prompt: 'live delta performance smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 }
+        ]
+      });
+      const livePerfBefore = window.__agenticSmokeRender.snapshot();
+      const livePerfTail = 'LIVE_DELTA_TAIL_MARKER';
+      const livePerfChunks = Array.from({ length: 120 }, (_, index) => {
+        const suffix = index === 119 ? livePerfTail : '';
+        return '## Live Delta Stream\\n\\n' + String(index).padStart(3, '0') + ' ' + 'stream chunk body '.repeat(8) + suffix + '\\n';
+      });
+      for (const chunk of livePerfChunks) {
+        window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 1, text: chunk });
+      }
+      await waitFor(() => (document.getElementById('agenticMessages')?.innerText || '').includes(livePerfTail));
+      const livePerfHost = document.querySelector('[data-agentic-live-output="true"]');
+      const livePerfAfter = window.__agenticSmokeRender.snapshot();
+      const liveDeltaPerformanceSnapshot = {
+        chunkCount: livePerfChunks.length,
+        fullRenderDelta: Number(livePerfAfter.fullRenderCount || 0) - Number(livePerfBefore.fullRenderCount || 0),
+        liveAppendDelta: Number(livePerfAfter.liveOutputAppendCount || 0) - Number(livePerfBefore.liveOutputAppendCount || 0),
+        hasTail: (document.getElementById('agenticMessages')?.innerText || '').includes(livePerfTail),
+        liveHostPlain: Boolean(livePerfHost) && !Boolean(livePerfHost.querySelector('h2')),
+        textLength: (document.getElementById('agenticMessages')?.innerText || '').length
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_failed_smoke',
@@ -555,6 +611,7 @@ function buildRenderExpression() {
         debugParitySnapshot,
         completedSnapshot,
         longFinalSnapshot,
+        liveDeltaPerformanceSnapshot,
         failedSnapshot,
         todoSnapshot,
         todoFollowupSelectionSnapshot,
@@ -563,6 +620,7 @@ function buildRenderExpression() {
         historyNewChatSnapshot,
         historySelectedSnapshot,
         cancelPreservationSnapshot,
+        commandUiSnapshot,
         runHistoryLayoutSnapshot
       };
     })();
@@ -598,6 +656,12 @@ async function main() {
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       const result: any = await client.evaluate(buildRenderExpression());
       assert(result?.ok === true, 'expected render result');
+      assert(String(result.commandUiSnapshot?.badgeText || '').includes('플랜'), `command badge should render plan label, got ${result.commandUiSnapshot?.badgeText}`);
+      assert(String(result.commandUiSnapshot?.runListBadgeText || '').includes('플랜'), `run list command badge should render plan label, got ${result.commandUiSnapshot?.runListBadgeText}`);
+      assert(String(result.commandUiSnapshot?.menuLabels || '').includes('파일 첨부'), `command menu should include file attach, got ${result.commandUiSnapshot?.menuLabels}`);
+      assert(String(result.commandUiSnapshot?.menuLabels || '').includes('디자인'), `command menu should include design, got ${result.commandUiSnapshot?.menuLabels}`);
+      assert(String(result.commandUiSnapshot?.draft || '').startsWith('/design '), `design menu item should write /design draft, got ${result.commandUiSnapshot?.draft}`);
+      assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
       assert(result.reasoningSegments === 3, `expected 3 reasoning segments, got ${result.reasoningSegments}`);
       assert(result.beforeAppend?.reasoningSegments === 2, `expected 2 reasoning segments before append, got ${result.beforeAppend?.reasoningSegments}`);
       assert(result.beforeAppend?.liveThinkingHosts === 1, `expected one live thinking host before append, got ${result.beforeAppend?.liveThinkingHosts}`);
@@ -606,8 +670,12 @@ async function main() {
       assert(String(result.liveThinkingSegmentId || '').includes(':3:reasoning:'), `latest live thinking host should be step 3, got ${result.liveThinkingSegmentId}`);
       assert(result.step2HasHeading === true && result.step2HasList === true, 'step 2 reasoning should render as markdown');
       assert(result.step3HasHeading === true && result.step3HasList === true, 'step 3 reasoning should render as markdown');
+      assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, true]), `past reasoning details should be folded and only the live reasoning should open, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
+      assert(String(result.messageGap || '') === '10px', `Agentic message gap should be compact at 10px, got ${result.messageGap}`);
+      assert(String(result.messagePaddingTop || '') === '12px', `Agentic message padding should be compact, got ${result.messagePaddingTop}`);
+      assert(String(result.messageMetaMarginBottom || '') === '4px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);
       assert(String(result.modelText || '').includes('tool call'), 'model status summary should include tool call count');
@@ -620,7 +688,7 @@ async function main() {
       assert(result.foldedCommandSegments?.length === 1, `expected folded command details, got ${result.foldedCommandSegments?.length}`);
       assert(result.foldedConsoleSegments?.length === 1, `expected folded console details, got ${result.foldedConsoleSegments?.length}`);
       assert(result.foldedResultSegments?.length === 1, `expected folded result details, got ${result.foldedResultSegments?.length}`);
-      assert(result.foldedCommandSegments[0] === true, 'active command segment should be open while the run is live');
+      assert(result.foldedCommandSegments[0] === false, 'past command segment should be folded once later output exists');
       assert(result.foldedConsoleSegments[0] === true, 'active console stream segment should be open while the run is live');
       assert(result.foldedResultSegments[0] === false, 'tool result segment should be collapsed by default');
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
@@ -633,6 +701,10 @@ async function main() {
       assert(String(result.completedSnapshot?.text || '').includes('final answer body'), 'completed run final text missing from transcript');
       assert(result.longFinalSnapshot?.hasTail === true, 'long final text tail should remain visible');
       assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);
+      assert(result.liveDeltaPerformanceSnapshot?.hasTail === true, 'live delta stream tail should remain visible');
+      assert(result.liveDeltaPerformanceSnapshot?.liveHostPlain === true, 'live assistant output should stay in plain streaming mode instead of reparsing markdown per delta');
+      assert(Number(result.liveDeltaPerformanceSnapshot?.fullRenderDelta || 0) <= 2, `live text deltas should not trigger full transcript renders per chunk, got ${result.liveDeltaPerformanceSnapshot?.fullRenderDelta}`);
+      assert(Number(result.liveDeltaPerformanceSnapshot?.liveAppendDelta || 0) >= Number(result.liveDeltaPerformanceSnapshot?.chunkCount || 0) - 2, `live text deltas should append to the live output host, got ${result.liveDeltaPerformanceSnapshot?.liveAppendDelta} appends for ${result.liveDeltaPerformanceSnapshot?.chunkCount} chunks`);
       assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
       assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');

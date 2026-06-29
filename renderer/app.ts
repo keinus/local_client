@@ -189,6 +189,54 @@ const CHAT_IMAGE_MAX_EDGE = 1536;
 const CHAT_IMAGE_THUMB_MAX_EDGE = 320;
 const CHAT_IMAGE_DEFAULT_PROMPT = '첨부한 이미지에 대해 답변해줘.';
 const CHAT_TEXT_DEFAULT_PROMPT = '첨부 파일 내용을 검토해줘.';
+const AGENTIC_COMMAND_LABELS = Object.freeze({
+  plan: '플랜',
+  implement: '구현',
+  debug: '디버그',
+  review: '리뷰',
+  delegate: '분담',
+  design: '디자인'
+});
+const AGENTIC_COMMAND_TOKENS = Object.freeze({
+  plan: '/plan',
+  implement: '/구현',
+  debug: '/debug',
+  review: '/review',
+  delegate: '/delegate',
+  design: '/design'
+});
+const AGENTIC_COMMAND_ALIASES = Object.freeze({
+  plan: 'plan',
+  planning: 'plan',
+  '계획': 'plan',
+  implement: 'implement',
+  implementation: 'implement',
+  impl: 'implement',
+  '구현': 'implement',
+  debug: 'debug',
+  debugging: 'debug',
+  '디버그': 'debug',
+  review: 'review',
+  '리뷰': 'review',
+  delegate: 'delegate',
+  delegation: 'delegate',
+  '분담': 'delegate',
+  design: 'design',
+  ui: 'design',
+  ux: 'design',
+  frontend: 'design',
+  'front-end': 'design',
+  visual: 'design',
+  '디자인': 'design'
+});
+const AGENTIC_COMMAND_MENU_ITEMS = Object.freeze([
+  { action: 'attach', label: '파일 첨부' },
+  { command: 'plan', label: '플랜' },
+  { command: 'design', label: '디자인' },
+  { command: 'review', label: '리뷰' },
+  { command: 'debug', label: '디버그' },
+  { command: 'delegate', label: '분담' }
+]);
 const CHAT_TEXT_MAX_SOURCE_BYTES = 1 * BYTES_PER_MB;
 const CHAT_TEXT_PREVIEW_MAX_CHARS = 1200;
 const MAX_CONTEXT_BUDGET_CHARS = 1000000;
@@ -296,6 +344,7 @@ const state = {
   agenticWorkspacePolicy: null,
   agenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId(),
   agenticTaskDraft: '',
+  agenticCommandMenuOpen: false,
   agenticAttachments: [],
   agenticRuns: [],
   agenticRunEvents: [],
@@ -366,6 +415,9 @@ let jobsPollTimer = null;
 let workspaceConversationRenderFrame = 0;
 let workspaceConversationRenderOptions: any = null;
 let agenticMessagesRenderFrame = 0;
+let agenticMessagesFullRenderCount = 0;
+let agenticLiveOutputAppendCount = 0;
+let agenticLiveThinkingPatchCount = 0;
 
 function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
   return {
@@ -3052,6 +3104,7 @@ function agenticEventErrorMessage(event) {
   const type = String(event.type || event.event || '').trim();
   if (!new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
   const output = event.output && typeof event.output === 'object' ? event.output : {};
+  if (type === 'recovery_limit' && output.partialFinal === true) return '';
   return String(event.message || output.error || output.message || event.error || type).trim();
 }
 
@@ -3079,6 +3132,7 @@ function agenticEventLabel(event) {
     private_runtime_done: 'agent 실행 완료',
     recovery: '복구 재시도',
     recovery_limit: '복구 반복 중단',
+    recovery_partial_final: '부분 결과 반환',
     run_start: '실행 시작',
     run_completed: '실행 완료',
     run_failed: '실행 실패',
@@ -5163,10 +5217,132 @@ function agenticStatusTone(status) {
   return 'subtle';
 }
 
+function canonicalAgenticCommandName(value) {
+  const key = String(value || '').trim().toLowerCase();
+  return AGENTIC_COMMAND_ALIASES[key] || '';
+}
+
+function agenticCommandFromPrompt(value) {
+  const raw = String(value || '');
+  const trimmed = raw.trimStart();
+  if (!trimmed.startsWith('/')) return null;
+  const match = trimmed.match(/^\/([A-Za-z0-9_-]+|[\u3131-\uD79D]+)(?:\s+([\s\S]*))?$/);
+  if (!match) return null;
+  const command = canonicalAgenticCommandName(match[1]);
+  if (!command) return null;
+  return {
+    command,
+    label: AGENTIC_COMMAND_LABELS[command] || command,
+    token: `/${match[1]}`,
+    prompt: String(match[2] || '').trim()
+  };
+}
+
+function normalizeAgenticCommandForDisplay(value) {
+  if (!value) return null;
+  if (typeof value === 'string') {
+    const command = canonicalAgenticCommandName(value) || String(value || '').trim().toLowerCase();
+    if (!AGENTIC_COMMAND_LABELS[command]) return null;
+    return {
+      command,
+      label: AGENTIC_COMMAND_LABELS[command],
+      token: AGENTIC_COMMAND_TOKENS[command] || ''
+    };
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) return null;
+  const command = canonicalAgenticCommandName(value.command || value.name || value.mode);
+  if (!command) return null;
+  return {
+    ...value,
+    command,
+    label: AGENTIC_COMMAND_LABELS[command] || command,
+    token: value.token || AGENTIC_COMMAND_TOKENS[command] || ''
+  };
+}
+
+function agenticCommandFromRun(run) {
+  if (!run || typeof run !== 'object') return null;
+  const explicit = normalizeAgenticCommandForDisplay(
+    run.agenticCommand ||
+    run.agentic_command ||
+    run.slashCommand ||
+    run.slash_command ||
+    run.metadata?.agentic?.command ||
+    run.command
+  );
+  if (explicit) return explicit;
+  return agenticCommandFromPrompt(run.prompt || run.task || run.rawPrompt || run.raw_prompt);
+}
+
+function agenticRunDisplayPrompt(run) {
+  if (!run || typeof run !== 'object') return '';
+  const prompt = String(run.prompt || run.task || '').trim();
+  const parsed = agenticCommandFromPrompt(prompt);
+  return parsed ? parsed.prompt : prompt;
+}
+
+function renderAgenticCommandBadge(run, options: any = {}) {
+  const command = normalizeAgenticCommandForDisplay(run) || agenticCommandFromRun(run);
+  if (!command) return '';
+  const label = command.label || command.command;
+  const token = command.token || AGENTIC_COMMAND_TOKENS[command.command] || '';
+  const compact = options.compact === true ? ' compact' : '';
+  const title = token ? `${label} ${token}` : label;
+  return `<span class="agentic-command-badge${compact}" title="${escAttr(title)}">${esc(label)}</span>`;
+}
+
+function renderAgenticCommandMenu(disabled) {
+  const isDisabled = disabled === true;
+  const open = state.agenticCommandMenuOpen === true && !isDisabled;
+  const menu = open ? `
+    <div id="agenticCommandMenu" class="agentic-command-menu" role="menu" aria-label="Agentic command menu">
+      ${AGENTIC_COMMAND_MENU_ITEMS.map((item) => {
+        if (item.action === 'attach') {
+          return `<button type="button" role="menuitem" data-agentic-command-menu-action="attach">${esc(item.label)}</button>`;
+        }
+        const token = AGENTIC_COMMAND_TOKENS[item.command] || '';
+        return `<button type="button" role="menuitem" data-agentic-command-menu-action="command" data-agentic-command="${escAttr(item.command)}"><span>${esc(item.label)}</span><small>${esc(token)}</small></button>`;
+      }).join('')}
+    </div>
+  ` : '';
+  return `
+    <button type="button" id="attachAgenticFileBtn" class="composer-attach-btn" title="작업 메뉴" aria-label="작업 메뉴" aria-haspopup="menu" aria-expanded="${open ? 'true' : 'false'}" ${isDisabled ? 'disabled' : ''}>
+      <span aria-hidden="true">+</span>
+    </button>
+    ${menu}
+  `;
+}
+
+function applyAgenticCommandDraft(commandName) {
+  const command = canonicalAgenticCommandName(commandName);
+  const token = AGENTIC_COMMAND_TOKENS[command];
+  if (!token || state.agenticRunning) return;
+  const promptEl = document.getElementById('agenticTaskPrompt');
+  const current = String(promptEl?.value || state.agenticTaskDraft || '');
+  const parsed = agenticCommandFromPrompt(current);
+  const body = String(parsed ? parsed.prompt : current).trimStart();
+  const next = body ? `${token} ${body}` : `${token} `;
+  state.agenticTaskDraft = next;
+  state.agenticCommandMenuOpen = false;
+  renderAgenticView();
+  setTimeout(() => {
+    const nextPromptEl: any = document.getElementById('agenticTaskPrompt');
+    if (!nextPromptEl) return;
+    nextPromptEl.focus();
+    nextPromptEl.value = next;
+    const end = next.length;
+    if (typeof nextPromptEl.setSelectionRange === 'function') {
+      nextPromptEl.setSelectionRange(end, end);
+    }
+  }, 0);
+}
+
 function agenticRunTitle(run) {
   if (!run || typeof run !== 'object') return '제목 없는 실행';
-  const prompt = String(run.prompt || run.task || '').trim();
+  const prompt = agenticRunDisplayPrompt(run);
   if (prompt) return clipConversationText(prompt.replace(/\s+/g, ' '), 86);
+  const command = agenticCommandFromRun(run);
+  if (command?.label) return `${command.label} 작업`;
   const answer = String(run.finalText || run.summary || '').trim();
   if (answer) return clipConversationText(answer.replace(/\s+/g, ' '), 86);
   return '제목 없는 실행';
@@ -6069,6 +6245,7 @@ function clearAgenticMirroredText(runId) {
 function agenticEventNeedsTranscriptRender(type) {
   return [
     'step_start',
+    'section_start',
     'reasoning_delta',
     'step_finish',
     'model_step',
@@ -6083,10 +6260,15 @@ function agenticEventNeedsTranscriptRender(type) {
     'run_cancel_error',
     'recovery',
     'recovery_limit',
+    'recovery_partial_final',
     'stream_error',
     'runtime_error',
     'private_runtime_done'
   ].includes(String(type || '').trim());
+}
+
+function agenticEventCanPatchLiveTranscript(type) {
+  return ['text_delta', 'step_text_delta', 'section_delta', 'reasoning_delta'].includes(String(type || '').trim());
 }
 
 function agenticEventLabel(event) {
@@ -6114,6 +6296,7 @@ function agenticEventLabel(event) {
     private_runtime_done: 'agent 실행 완료',
     recovery: '복구 재시도',
     recovery_limit: '복구 반복 중단',
+    recovery_partial_final: '부분 결과 반환',
     run_start: '실행 시작',
     run_completed: '실행 완료',
     run_failed: '실행 실패',
@@ -6155,6 +6338,7 @@ function agenticEventLabel(event) {
     private_runtime_done: 'agent 실행 완료',
     recovery: '복구 재시도',
     recovery_limit: '복구 반복 중단',
+    recovery_partial_final: '부분 결과 반환',
     run_start: '실행 시작',
     run_completed: '실행 완료',
     run_failed: '실행 실패',
@@ -6200,12 +6384,14 @@ function renderAgenticRunList() {
         const active = selected && agenticRunIdValue(selected) === runId;
         const time = agenticRunTimeLabel(run?.completedAt || run?.startedAt || run?.createdAt);
         const currentThread = agenticRunMatchesCurrentThread(run);
+        const commandBadge = renderAgenticCommandBadge(run, { compact: true });
         return `
           <button type="button" class="agentic-run-item ${active ? 'active' : ''}" data-agentic-run-id="${escAttr(runId)}">
             <span class="agentic-run-item-main">
               <strong>${esc(agenticRunTitle(run))}</strong>
             </span>
             <span class="agentic-run-item-meta">
+              ${commandBadge}
               <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
               ${currentThread ? '<span class="pill subtle">현재 대화</span>' : ''}
               ${time ? `<span>${esc(time)}</span>` : ''}
@@ -6372,6 +6558,30 @@ function agenticRunThinkingText(run) {
   return String(run?.liveThinking || run?.thinking || run?.reasoning || run?.reasoning_content || '').trim();
 }
 
+function agenticRecoveryReasonMessage(reason, output: any = {}) {
+  const value = String(reason || '').trim();
+  if (output.partialFinal === true) return '복구 한도에 도달해 수집된 증거를 부분 결과로 정리합니다.';
+  const labels = {
+    empty_response: '모델이 최종 답변/도구 호출 없이 멈춰 복구합니다.',
+    truncation: '응답 길이 초과로 끊긴 부분부터 이어갑니다.',
+    intermediate_ack: '중간 확인 답변이라 실제 작업을 계속합니다.',
+    invalid_tool: '지원하지 않는 도구 호출을 고쳐 다시 시도합니다.',
+    invalid_json: '잘못된 tool JSON을 고쳐 다시 시도합니다.',
+    insufficient_work_coverage: '근거/작업 커버리지가 부족해 계속 진행합니다.',
+    artifact_incomplete: '요청 산출물 검증이 끝나지 않아 계속 진행합니다.'
+  };
+  return labels[value] || '복구 지시를 추가해 다시 시도합니다.';
+}
+
+function agenticRecoveryOutputLine(event) {
+  const output = event?.output && typeof event.output === 'object' ? event.output : {};
+  const reason = String(output.reason || '').trim() || 'unknown';
+  const count = Number(output.count || 0);
+  const max = Number(output.max || 0);
+  const countLabel = count > 0 && max > 0 ? ` ${count}/${max}` : '';
+  return `[복구: ${reason}${countLabel}] ${agenticRecoveryReasonMessage(reason, output)}`;
+}
+
 function agenticEventOutputText(event) {
   if (!event || typeof event !== 'object') return '';
   const error = agenticEventErrorMessage(event);
@@ -6395,12 +6605,10 @@ function agenticEventOutputText(event) {
     return `[${tool || 'tool'}] ${event.output?.ok === false ? '실패' : '완료'}`;
   }
   if (type === 'recovery') {
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    const reason = String(output.reason || '').trim() || 'unknown';
-    const count = Number(output.count || 0);
-    const max = Number(output.max || 0);
-    const countLabel = count > 0 && max > 0 ? ` ${count}/${max}` : '';
-    return `[복구: ${reason}${countLabel}] 조정된 지시로 다시 시도합니다.`;
+    return agenticRecoveryOutputLine(event);
+  }
+  if (type === 'recovery_partial_final') {
+    return '[복구] 수집된 증거를 바탕으로 부분 결과를 반환합니다.';
   }
   if (type === 'context_compression') {
     const output = event.output && typeof event.output === 'object' ? event.output : {};
@@ -6431,12 +6639,10 @@ function agenticEventOutputText(event) {
   }
   if (type === 'text_delta' || type === 'step_text_delta') return String(event.text || '');
   if (type === 'recovery') {
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    const reason = String(output.reason || '').trim() || 'unknown';
-    const count = Number(output.count || 0);
-    const max = Number(output.max || 0);
-    const countLabel = count > 0 && max > 0 ? ` ${count}/${max}` : '';
-    return `\n\n[복구: ${reason}${countLabel}] 조정된 지시로 다시 시도합니다.\n\n`;
+    return `\n\n${agenticRecoveryOutputLine(event)}\n\n`;
+  }
+  if (type === 'recovery_partial_final') {
+    return '\n\n[복구] 수집된 증거를 바탕으로 부분 결과를 반환합니다.\n\n';
   }
   if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] LLM 판단: 다음 행동을 결정합니다. 도구 호출 또는 최종 답변을 선택하는 단계입니다.\n\n`;
   if (type === 'step_finish') return `\n\n[step ${Number(event.step || 0) || ''}] 완료\n\n`;
@@ -6495,7 +6701,7 @@ function agenticRunMessages(run) {
   if (!run) return [];
   const runId = agenticRunIdValue(run, 'pending');
   const status = String(run.status || 'completed');
-  const prompt = String(run.prompt || run.task || '').trim();
+  const prompt = agenticRunDisplayPrompt(run);
   const content = agenticRunAnswerText(run);
   const messages = [];
   if (prompt) {
@@ -6602,7 +6808,7 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   if (kind === 'command') {
     const inputText = agenticSegmentDataText(segment.input);
     const summary = agenticToolInputSummary(segment.tool, segment.input);
-    const openAttr = isActive && String(segment.status || '') === 'running' ? ' open' : '';
+    const openAttr = options.liveCommand === true ? ' open' : '';
     return `
       <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
         <details class="agentic-segment-details"${openAttr}>
@@ -6715,10 +6921,13 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
 
 function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
   const lastOutput = [...segments].reverse().find((segment) => String(segment.kind || '') === 'assistant_text');
-  const lastReasoning = [...segments].reverse().find((segment) => String(segment.kind || '') === 'reasoning');
+  const lastSegment = [...segments].reverse().find((segment) => String(segment.kind || '').trim()) || null;
+  const liveReasoning = String(lastSegment?.kind || '') === 'reasoning' ? lastSegment : null;
+  const liveCommand = String(lastSegment?.kind || '') === 'command' ? lastSegment : null;
   return segments.map((segment) => renderAgenticTranscriptSegment(segment, run, isActive, {
     liveOutput: isActive && lastOutput?.id === segment.id,
-    liveThinking: isActive && lastReasoning?.id === segment.id
+    liveThinking: isActive && liveReasoning?.id === segment.id,
+    liveCommand: isActive && liveCommand?.id === segment.id
   })).join('');
 }
 
@@ -6766,7 +6975,15 @@ function renderAgenticLiveThinkingMarkdownHosts(root) {
     const segmentId = String(host.dataset.agenticSegmentId || '').trim();
     const segment = segmentId ? segments.find((row) => String(row.id || '') === segmentId) : null;
     const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
-    renderAgenticThinkingMarkdownHost(host, segment ? String(segment.text || '') : fallback);
+    const content = segment ? String(segment.text || '') : fallback;
+    if (host.dataset.agenticLiveOutput === 'true' && isAgenticRunLive(run)) {
+      if (window.ChatMarkdownViewer?.unmountMarkdown) {
+        window.ChatMarkdownViewer.unmountMarkdown(host);
+      }
+      if (String(host.textContent || '') !== content) host.textContent = content;
+      return;
+    }
+    renderAgenticThinkingMarkdownHost(host, content);
   });
 }
 
@@ -6830,6 +7047,7 @@ function unmountAgenticMessages() {
 function renderAgenticMessages() {
   const box = document.getElementById('agenticMessages');
   if (!box) return;
+  agenticMessagesFullRenderCount += 1;
   const run = activeAgenticRun();
   const rows = agenticConversationRuns();
   const messages = rows.flatMap(agenticRunMessages);
@@ -6900,11 +7118,12 @@ function appendAgenticLiveOutput(runId, text) {
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
   if (placeholder) placeholder.remove();
   if (!renderedFromState) {
-    if (window.ChatMarkdownViewer?.renderMarkdown) {
-      renderAgenticLiveThinkingMarkdownHosts(box);
-    } else {
-      output.textContent = `${output.textContent || ''}${chunk}`;
+    if (window.ChatMarkdownViewer?.unmountMarkdown && output.dataset.agenticLivePlain !== 'true') {
+      window.ChatMarkdownViewer.unmountMarkdown(output);
+      output.dataset.agenticLivePlain = 'true';
     }
+    output.textContent = `${output.textContent || ''}${chunk}`;
+    agenticLiveOutputAppendCount += 1;
   }
   scrollAgenticOutputToBottom(box);
   afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
@@ -6935,7 +7154,9 @@ function appendAgenticLiveThinking(runId, text) {
   }
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
   if (placeholder) placeholder.remove();
-  renderAgenticLiveThinkingMarkdownHosts(box);
+  const latest = agenticLatestReasoningSegment(run);
+  renderAgenticThinkingMarkdownHost(output, latest ? String(latest.text || '') : agenticRunThinkingText(run));
+  agenticLiveThinkingPatchCount += 1;
   scrollAgenticOutputToBottom(box);
   afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
   const find = conversationFindState('agentic');
@@ -6968,6 +7189,7 @@ function renderAgenticAnswerViewer() {
 
   const status = String(run.status || 'completed');
   const finishedAt = agenticRunTimeLabel(run.completedAt || run.updatedAt || run.startedAt);
+  const commandBadge = renderAgenticCommandBadge(run);
 
   return `
     <section class="agentic-answer-viewer">
@@ -6978,6 +7200,7 @@ function renderAgenticAnswerViewer() {
         </div>
         <div class="agentic-answer-actions">
           ${conversationFindToolbarHtml('agentic')}
+          ${commandBadge}
           <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
         </div>
       </div>
@@ -7043,9 +7266,7 @@ function renderAgenticView() {
             <div id="agenticAttachmentPreview" class="chat-attachment-preview hidden"></div>
             <div class="composer-input-shell">
               <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
-              <button type="button" id="attachAgenticFileBtn" class="composer-attach-btn" title="Attach file" aria-label="Attach file" ${!hasWorkspace || agenticInputBlocked(run) ? 'disabled' : ''}>
-                <span aria-hidden="true">+</span>
-              </button>
+              ${renderAgenticCommandMenu(!hasWorkspace || agenticInputBlocked(run))}
               <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
               <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || agenticInputBlocked(run) ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
             </div>
@@ -11862,6 +12083,7 @@ function startNewAgenticConversation() {
   const threadId = createNewAgenticThreadId();
   state.agenticThreadId = threadId;
   state.agenticTaskDraft = '';
+  state.agenticCommandMenuOpen = false;
   state.agenticAttachments = [];
   state.agenticRunEvents = [{ type: 'conversation_new', message: threadId }];
   state.agenticRunId = '';
@@ -11974,6 +12196,7 @@ function handleAgenticStream(event) {
   if (event.agentic) {
     const agentic = event.agentic;
     const agenticError = agenticEventErrorMessage(agentic);
+    let liveTranscriptPatched = false;
     appendAgenticRunEvent(runId, agentic);
     state.agenticRunEvents = [
       ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
@@ -11984,12 +12207,19 @@ function handleAgenticStream(event) {
       const heading = String(agentic.message || agentic.output?.heading || '').trim();
       const chunk = `${String(selectedAgenticRun()?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
       appendAgenticRunOutput(runId, chunk);
+      transcriptNeedsRender = true;
     } else if (type === 'section_delta') {
       const chunk = agentic.text || agentic.delta || '';
       appendAgenticRunOutput(runId, chunk);
+      if (chunk) {
+        recordAgenticMirroredText(runId, chunk);
+        liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
+        if (!liveTranscriptPatched) transcriptNeedsRender = true;
+      }
     } else if (type === 'context_compression') {
       const chunk = `\n\n[context 압축 후 재시도]\n\n`;
       appendAgenticRunOutput(runId, chunk);
+      transcriptNeedsRender = true;
     } else if (agenticEventRequiresApproval(agentic)) {
       const chunk = `\n\n[승인 필요] 계속하려면 대기 중인 승인 요청을 검토하세요.\n\n`;
       appendAgenticRunOutput(runId, chunk);
@@ -12000,12 +12230,18 @@ function handleAgenticStream(event) {
       const chunk = agenticEventOutputText(agentic);
       if (chunk) {
         appendAgenticRunOutput(runId, chunk);
-        if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') recordAgenticMirroredText(runId, chunk);
+        if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
+          recordAgenticMirroredText(runId, chunk);
+          liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
+          if (!liveTranscriptPatched) transcriptNeedsRender = true;
+        }
       }
     }
     if (agentic.reasoning) {
       appendAgenticRunThinking(runId, agentic.reasoning);
-      transcriptNeedsRender = true;
+      const thinkingPatched = appendAgenticLiveThinking(runId, agentic.reasoning);
+      liveTranscriptPatched = thinkingPatched || liveTranscriptPatched;
+      if (!thinkingPatched) transcriptNeedsRender = true;
     }
     if (!agenticEventRequiresApproval(agentic)) {
       if (agenticError) {
@@ -12015,7 +12251,7 @@ function handleAgenticStream(event) {
         updateAgenticRun(runId, { status: 'running' });
       }
     }
-    if (agenticEventNeedsTranscriptRender(type)) {
+    if (agenticEventNeedsTranscriptRender(type) && !(agenticEventCanPatchLiveTranscript(type) && liveTranscriptPatched)) {
       transcriptNeedsRender = true;
     }
   }
@@ -12024,13 +12260,13 @@ function handleAgenticStream(event) {
     if (visibleDelta) {
       appendAgenticRunEvent(runId, { type: 'text_delta', step: 0, text: visibleDelta });
       appendAgenticRunOutput(runId, visibleDelta);
-      transcriptNeedsRender = true;
+      if (!appendAgenticLiveOutput(runId, visibleDelta)) transcriptNeedsRender = true;
     }
   }
   if (event.reasoning) {
     appendAgenticRunEvent(runId, { type: 'reasoning_delta', step: 0, reasoning: event.reasoning });
     appendAgenticRunThinking(runId, event.reasoning);
-    transcriptNeedsRender = true;
+    if (!appendAgenticLiveThinking(runId, event.reasoning)) transcriptNeedsRender = true;
   }
   if (event.error) {
     appendAgenticRunEvent(runId, { type: 'stream_error', message: event.error });
@@ -12049,7 +12285,11 @@ function handleAgenticStream(event) {
   if (event.done) {
     state.agenticStreamRequestId = '';
     clearAgenticMirroredText(runId);
-    flushAgenticMessagesRender();
+    if (agenticMessagesRenderFrame) {
+      flushAgenticMessagesRender();
+    } else {
+      renderAgenticMessages();
+    }
   }
 }
 
@@ -12346,6 +12586,8 @@ async function startAgenticRun() {
   const rawPrompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
   const hasTextAttachments = agenticAttachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
   const prompt = rawPrompt || (agenticAttachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
+  const promptCommand = agenticCommandFromPrompt(prompt);
+  const displayPrompt = promptCommand ? promptCommand.prompt : prompt;
   const promptWithAttachments = buildPromptWithTextAttachments(prompt, agenticAttachmentsForSend).trim();
   const userContent = buildUserMessageContent(prompt, agenticAttachmentsForSend);
   if (!state.agenticWorkspaceId || (!promptWithAttachments && !agenticAttachmentsForSend.length)) return;
@@ -12362,7 +12604,10 @@ async function startAgenticRun() {
     workspaceId: state.agenticWorkspaceId,
     workspace_id: state.agenticWorkspaceId,
     status: 'running',
-    prompt,
+    prompt: displayPrompt,
+    rawPrompt: prompt,
+    raw_prompt: prompt,
+    ...(promptCommand ? { agenticCommand: promptCommand, agentic_command: promptCommand } : {}),
     finalText: '',
     liveOutput: '',
     liveThinking: '',
@@ -12375,6 +12620,7 @@ async function startAgenticRun() {
   state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 100);
   state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
   state.agenticTaskDraft = '';
+  state.agenticCommandMenuOpen = false;
   state.agenticAttachments = [];
   if (promptEl) promptEl.value = '';
   renderAgenticView();
@@ -12392,6 +12638,7 @@ async function startAgenticRun() {
     const runId = String(out?.runId || out?.run_id || pendingRunId);
     const status = out?.status || (out?.ok ? 'completed' : 'failed');
     const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
+    const completedCommand = out?.agenticCommand || out?.agentic_command || currentRun?.agenticCommand || currentRun?.agentic_command || promptCommand;
     const errorText = String(out?.error || out?.body?.error?.message || out?.body?.message?.error || '').trim();
     const finalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || currentRun?.liveOutput || (status === 'failed' ? errorText : ''));
     const finalEvents = mergeAgenticFinalEventList(
@@ -12413,7 +12660,10 @@ async function startAgenticRun() {
         workspaceId: state.agenticWorkspaceId,
         workspace_id: state.agenticWorkspaceId,
         status,
-        prompt,
+        prompt: displayPrompt,
+        rawPrompt: prompt,
+        raw_prompt: prompt,
+        ...(completedCommand ? { agenticCommand: completedCommand, agentic_command: completedCommand } : {}),
         finalText,
         liveOutput: currentRun?.liveOutput || finalText || errorText,
         liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
@@ -12704,9 +12954,25 @@ function bindEvents() {
       startNewAgenticConversation();
       return;
     }
+    const commandMenuItem = target?.closest?.('[data-agentic-command-menu-action]');
+    if (commandMenuItem) {
+      const action = String(commandMenuItem.getAttribute('data-agentic-command-menu-action') || '');
+      state.agenticCommandMenuOpen = false;
+      if (action === 'attach') {
+        if (state.agenticRunning) return;
+        renderAgenticView();
+        setTimeout(() => document.getElementById('agenticFileInput')?.click(), 0);
+        return;
+      }
+      if (action === 'command') {
+        applyAgenticCommandDraft(commandMenuItem.getAttribute('data-agentic-command'));
+        return;
+      }
+    }
     if (target?.closest?.('#attachAgenticFileBtn')) {
       if (state.agenticRunning) return;
-      document.getElementById('agenticFileInput')?.click();
+      state.agenticCommandMenuOpen = !state.agenticCommandMenuOpen;
+      renderAgenticView();
       return;
     }
     const removeAttachmentButton = target?.closest?.('[data-agentic-attachment-remove]');
@@ -12720,6 +12986,11 @@ function bindEvents() {
     }
     if (target?.closest?.('#cancelAgenticRunBtn')) {
       cancelAgenticRun();
+      return;
+    }
+    if (state.agenticCommandMenuOpen && !target?.closest?.('#agenticCommandMenu')) {
+      state.agenticCommandMenuOpen = false;
+      renderAgenticView();
     }
   });
   document.getElementById('view-agentic')?.addEventListener('input', (event) => {
@@ -12735,6 +13006,12 @@ function bindEvents() {
     }
   });
   document.getElementById('view-agentic')?.addEventListener('keydown', (event) => {
+    if (state.agenticCommandMenuOpen && event.key === 'Escape') {
+      event.preventDefault();
+      state.agenticCommandMenuOpen = false;
+      renderAgenticView();
+      return;
+    }
     if (event.target?.id === 'agenticTaskPrompt' && event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       if (state.agenticRunning) return;
@@ -14173,6 +14450,12 @@ function installAgenticSmokeRenderHook() {
           thread_id: itemThreadId,
           status: item.status || 'running',
           prompt: item.prompt || item.task || 'Agentic smoke render',
+          rawPrompt: item.rawPrompt || item.raw_prompt || '',
+          raw_prompt: item.rawPrompt || item.raw_prompt || '',
+          ...(item.agenticCommand || item.agentic_command ? {
+            agenticCommand: item.agenticCommand || item.agentic_command,
+            agentic_command: item.agentic_command || item.agenticCommand
+          } : {}),
           liveOutput: item.liveOutput || '',
           liveThinking: item.liveThinking || '',
           finalText: item.finalText || item.final_text || '',
@@ -14189,10 +14472,23 @@ function installAgenticSmokeRenderHook() {
     },
     appendEvent(event) {
       const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
+      const type = String(event?.type || '').trim();
+      let patched = false;
       appendAgenticRunEvent(runId, event);
-      if (event?.reasoning) appendAgenticRunThinking(runId, event.reasoning);
-      if (event?.text || event?.delta) appendAgenticRunOutput(runId, event.text || event.delta);
-      renderAgenticMessages();
+      if (event?.reasoning) {
+        appendAgenticRunThinking(runId, event.reasoning);
+        patched = appendAgenticLiveThinking(runId, event.reasoning) || patched;
+      }
+      if (event?.text || event?.delta) {
+        const chunk = event.text || event.delta;
+        appendAgenticRunOutput(runId, chunk);
+        if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
+          patched = appendAgenticLiveOutput(runId, chunk) || patched;
+        }
+      }
+      if (!patched || !agenticEventCanPatchLiveTranscript(type)) {
+        renderAgenticMessages();
+      }
       return this.snapshot();
     },
     snapshot() {
@@ -14201,6 +14497,9 @@ function installAgenticSmokeRenderHook() {
         reasoningSegments: box ? box.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length : 0,
         liveThinkingHosts: box ? box.querySelectorAll('[data-agentic-live-thinking="true"]').length : 0,
         liveThinkingSegmentId: box?.querySelector('[data-agentic-live-thinking="true"]')?.dataset?.agenticSegmentId || '',
+        fullRenderCount: agenticMessagesFullRenderCount,
+        liveOutputAppendCount: agenticLiveOutputAppendCount,
+        liveThinkingPatchCount: agenticLiveThinkingPatchCount,
         text: box?.innerText || ''
       };
     }

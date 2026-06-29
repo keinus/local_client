@@ -37,8 +37,18 @@ function classifyAgenticResponseFailure(input: any = {}) {
   const finishReason = String(input.finishReason || input.finish_reason || '').trim();
   const content = String(input.content || '');
   const toolCalls = Array.isArray(input.toolCalls) ? input.toolCalls : [];
+  const reasoning = String(input.reasoning || input.reasoningContent || input.reasoning_content || input.streamedReasoning || input.streamed_reasoning || '').trim();
   if (finishReason === 'length') return { recoverable: true, reason: 'truncation' };
-  if (!content.trim() && toolCalls.length === 0) return { recoverable: true, reason: 'empty_response' };
+  if (!content.trim() && toolCalls.length === 0) {
+    return {
+      recoverable: true,
+      reason: 'empty_response',
+      reasoningOnly: Boolean(reasoning),
+      details: reasoning
+        ? ['The model returned reasoning only, with no assistant content and no tool calls.']
+        : ['The model returned no assistant content and no tool calls.']
+    };
+  }
   if (toolCalls.length === 0 && isIntermediateAckOnly(content)) return { recoverable: true, reason: 'intermediate_ack' };
   if (input.invalidTool) return { recoverable: true, reason: 'invalid_tool' };
   if (input.invalidJson) return { recoverable: true, reason: 'invalid_json' };
@@ -91,7 +101,7 @@ function createRepeatedRecoveryError(reason, count, max) {
 function recoveryInstruction(reason) {
   const value = String(reason || '').trim();
   if (value === 'truncation') return '마지막으로 완성된 단계 다음부터 이어서 누락된 결과를 작성하세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';
-  if (value === 'empty_response') return '유효한 tool call을 반환하거나, 도구 호출이 필요 없으면 한국어 최종 답변을 반환하세요. 추가 정보가 필요하면 한국어 질문을 하세요.';
+  if (value === 'empty_response') return '이전 응답은 assistant content와 tool call 없이 종료되었습니다. reasoning만 출력하지 말고, 유효한 tool call을 반환하거나 도구 호출이 필요 없으면 한국어 최종 답변을 assistant content에 반환하세요. 추가 정보가 필요하면 한국어 질문을 하세요.';
   if (value === 'intermediate_ack') return 'The previous assistant message is only an interim acknowledgement, not a final answer. Continue now in the same agentic run. Execute the required tool calls or provide a verified final answer only after the requested work is actually complete.';
   if (value === 'invalid_tool') return 'available tool schema에 나열된 도구만 사용하세요. 사용자-facing 질문, 설명, 최종 답변은 한국어로 작성하세요.';
   if (value === 'invalid_json') return '요청된 tool call format에 맞는 valid JSON을 반환하세요. final을 반환해야 한다면 한국어 최종 답변 또는 한국어 질문을 담으세요.';

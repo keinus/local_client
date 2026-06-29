@@ -78,6 +78,7 @@ function errorMessageFromEvent(event: any = {}) {
   const type = String(event.type || event.event || '').trim();
   const output = event.output && typeof event.output === 'object' ? event.output : {};
   const failedTool = type === 'tool_result' && output.ok === false;
+  if (type === 'recovery_limit' && output.partialFinal === true) return '';
   if (!ERROR_EVENT_TYPES.has(type) && !failedTool) return '';
   return String(
     event.message ||
@@ -137,6 +138,45 @@ function normalizeMessage(message: any = {}) {
     out.tool_calls = cloneJson(message.tool_calls || message.toolCalls);
   }
   return out;
+}
+
+function normalizeSkillNames(value) {
+  return (Array.isArray(value) ? value : [])
+    .map((name) => String(name || '').trim().toLowerCase())
+    .filter((name) => /^[a-z0-9][a-z0-9._-]{0,63}$/.test(name))
+    .slice(0, 6);
+}
+
+function normalizeAgenticCommandRecord(input: any = {}) {
+  const raw = input.agenticCommand ||
+    input.agentic_command ||
+    input.slashCommand ||
+    input.slash_command ||
+    input.command ||
+    input.commandName ||
+    input.command_name;
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    const command = raw.trim().toLowerCase();
+    if (!command) return null;
+    return {
+      command,
+      skillNames: normalizeSkillNames(input.skillNames || input.skill_names),
+      skill_names: normalizeSkillNames(input.skillNames || input.skill_names)
+    };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const cloned = cloneJson(raw);
+  if (!cloned || typeof cloned !== 'object') return null;
+  const command = String(cloned.command || cloned.name || cloned.mode || '').trim().toLowerCase();
+  if (!command) return null;
+  const skillNames = normalizeSkillNames(cloned.skillNames || cloned.skill_names || input.skillNames || input.skill_names);
+  return {
+    ...cloned,
+    command,
+    skillNames,
+    skill_names: skillNames
+  };
 }
 
 function arrayFromAny(...values) {
@@ -216,6 +256,22 @@ function mergeWorkspaceRunInput(existing: any = {}, incoming: any = {}) {
   merged.prompt = prompt;
   merged.task = prompt;
 
+  const rawPrompt = String(incoming.rawPrompt || incoming.raw_prompt || existing.rawPrompt || existing.raw_prompt || '');
+  if (rawPrompt) {
+    merged.rawPrompt = rawPrompt;
+    merged.raw_prompt = rawPrompt;
+  }
+
+  const agenticCommand = normalizeAgenticCommandRecord(merged);
+  if (agenticCommand) {
+    merged.agenticCommand = agenticCommand;
+    merged.agentic_command = agenticCommand;
+    merged.commandName = agenticCommand.command;
+    merged.command_name = agenticCommand.command;
+    merged.skillNames = agenticCommand.skillNames;
+    merged.skill_names = agenticCommand.skillNames;
+  }
+
   const stats = {
     ...(existing.stats && typeof existing.stats === 'object' ? existing.stats : {}),
     ...(incoming.stats && typeof incoming.stats === 'object' ? incoming.stats : {})
@@ -244,7 +300,9 @@ function normalizeRunRecord(input: any = {}) {
   const firstError = errorLog.find((row) => String(row?.message || row?.error || '').trim()) || null;
   const error = clipText(input.error || input.body?.error?.message || firstError?.message || firstError?.error || '');
   const statusDetail = clipText(input.statusDetail || input.status_detail || error || status);
-  return {
+  const agenticCommand = normalizeAgenticCommandRecord(input);
+  const skillNames = agenticCommand ? agenticCommand.skillNames : normalizeSkillNames(input.skillNames || input.skill_names);
+  const record: any = {
     version: HISTORY_VERSION,
     runId,
     run_id: runId,
@@ -260,6 +318,8 @@ function normalizeRunRecord(input: any = {}) {
     status_detail: statusDetail,
     prompt: clipText(input.prompt || input.task || ''),
     task: clipText(input.task || input.prompt || ''),
+    rawPrompt: clipText(input.rawPrompt || input.raw_prompt || ''),
+    raw_prompt: clipText(input.rawPrompt || input.raw_prompt || ''),
     finalText: clipText(input.finalText || input.final_text || ''),
     final_text: clipText(input.finalText || input.final_text || ''),
     liveOutput: clipText(input.liveOutput || input.live_output || input.finalText || input.final_text || ''),
@@ -281,6 +341,15 @@ function normalizeRunRecord(input: any = {}) {
     updatedAt: String(input.updatedAt || input.updated_at || completedAt),
     updated_at: String(input.updatedAt || input.updated_at || completedAt)
   };
+  if (agenticCommand) {
+    record.agenticCommand = agenticCommand;
+    record.agentic_command = agenticCommand;
+    record.commandName = agenticCommand.command;
+    record.command_name = agenticCommand.command;
+    record.skillNames = skillNames;
+    record.skill_names = skillNames;
+  }
+  return record;
 }
 
 function writeJsonAtomic(filePath, value) {

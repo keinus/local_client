@@ -51,6 +51,36 @@ function writeStreamTextCompletion(res, model, content) {
   res.end('data: [DONE]\n\n');
 }
 
+function writeStreamEmptyCompletion(res, model) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  writeStreamChunk(res, model, {}, 'stop');
+  res.end('data: [DONE]\n\n');
+}
+
+function writeStreamReasoningOnlyCompletion(res, model, reasoning) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  writeStreamChunk(res, model, { reasoning_content: reasoning }, null);
+  writeStreamChunk(res, model, {}, 'stop');
+  res.end('data: [DONE]\n\n');
+}
+
+function writeStreamToolCall(res, model, id, name, args) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+  writeStreamChunk(res, model, {
+    tool_calls: [{
+      index: 0,
+      id,
+      type: 'function',
+      function: {
+        name,
+        arguments: JSON.stringify(args)
+      }
+    }]
+  }, null);
+  writeStreamChunk(res, model, {}, 'tool_calls');
+  res.end('data: [DONE]\n\n');
+}
+
 async function startUpstream() {
   const calls = [];
   const ackAttempts = new Map();
@@ -123,6 +153,29 @@ async function startUpstream() {
     }
     if (streamNativeToolDuplicate) {
       writeStreamTextCompletion(res, body.model || 'smoke-model', 'private streamed native final');
+      return;
+    }
+    const reasoningOnlyFallback = messageText.includes('reasoning-only fallback recovery');
+    if (reasoningOnlyFallback) {
+      if (!messageText.includes('Native tool-call mode produced reasoning only')) {
+        writeStreamReasoningOnlyCompletion(res, body.model || 'smoke-model', 'reasoning without assistant content');
+        return;
+      }
+      assert(messageText.includes('When local evidence is needed, return {"tool":"tool_name","arguments":{...}}'), 'reasoning-only retry should switch to JSON fallback instructions');
+      writeStreamTextCompletion(res, body.model || 'smoke-model', '{"final":"reasoning-only recovered final"}');
+      return;
+    }
+    const partialFinalRecovery = messageText.includes('partial final after repeated empty response with evidence');
+    if (partialFinalRecovery) {
+      if (!messages.some((message) => message?.role === 'tool')) {
+        writeStreamToolCall(res, body.model || 'smoke-model', 'call_partial_read', 'read_file', {
+          path: 'AGENTS.md',
+          offset: 1,
+          limit: 20
+        });
+        return;
+      }
+      writeStreamEmptyCompletion(res, body.model || 'smoke-model');
       return;
     }
     const repeatIdenticalToolCall = messageText.includes('repeat identical tool call guard');
@@ -488,6 +541,72 @@ async function main() {
     assert(nativeStreamOut.finalText === 'private streamed native final', 'native streamed tool final mismatch');
     assert(nativeLiveStepText === 'I will inspect AGENTS.md.', `native streamed step text missing: ${JSON.stringify(nativeLiveStepText)}`);
     assert(nativeReplayedStepText === '', `private runtime should not replay streamed step text: ${JSON.stringify(nativeReplayedStepText)}`);
+
+    const reasoningOnlyEvents = [];
+    const reasoningOnlyCallStart = upstream.calls.length;
+    const reasoningOnlyRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'reasoning-only-fallback-session',
+      threadId: 'reasoning-only-fallback-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'reasoning-only fallback recovery' }],
+      maxSteps: 4,
+      toolsets: ['file'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => reasoningOnlyEvents.push(event)
+    });
+    const reasoningOnlyOut = await reasoningOnlyRuntime.runConversation();
+    const reasoningOnlyCalls = upstream.calls.slice(reasoningOnlyCallStart);
+    const reasoningRecovery = reasoningOnlyEvents.find((event) => event.type === 'recovery' && event.output?.reason === 'empty_response');
+    assert(reasoningOnlyOut.finalText === 'reasoning-only recovered final', 'reasoning-only fallback final mismatch');
+    assert(reasoningRecovery?.output?.details?.some((row) => /reasoning only/i.test(String(row || ''))), 'reasoning-only recovery should expose detail');
+    assert(reasoningOnlyCalls.some((body) => (body.messages || []).some((message) => String(message?.content || '').includes('When local evidence is needed, return {"tool":"tool_name","arguments":{...}}'))), 'reasoning-only retry should use JSON fallback request');
+
+    const partialEvents = [];
+    const partialRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'partial-final-recovery-session',
+      threadId: 'partial-final-recovery-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'partial final after repeated empty response with evidence' }],
+      maxSteps: 6,
+      toolsets: ['file'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => partialEvents.push(event)
+    });
+    const partialOut = await partialRuntime.runConversation();
+    assert(partialOut.finishReason === 'empty_response_partial_final', `partial finish reason mismatch: ${partialOut.finishReason}`);
+    assert(partialOut.finalText.includes('부분 결과'), 'partial final should be clearly labeled');
+    assert(partialOut.finalText.includes('AGENTS.md'), 'partial final should include collected read evidence');
+    assert(partialEvents.some((event) => event.type === 'recovery_limit' && event.output?.partialFinal === true), 'partial final should expose partial recovery limit event');
+    assert(partialEvents.some((event) => event.type === 'recovery_partial_final'), 'partial final event missing');
+    assert(!partialEvents.some((event) => event.type === 'runtime_error'), 'partial final should not emit runtime error');
 
     const repeatEvents = [];
     const repeatRuntime = new PrivateAgentRuntime({

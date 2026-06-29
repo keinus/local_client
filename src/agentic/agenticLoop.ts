@@ -270,7 +270,7 @@ function recoveryInstructionWithDetails(instruction, details) {
   return [
     instruction,
     '',
-    'Invalid tool details:',
+    'Recovery details:',
     ...rows.map((row) => `- ${row}`)
   ].join('\n');
 }
@@ -542,13 +542,19 @@ async function runAgenticLoop(options: any = {}) {
       const failure = classifyAgenticResponseFailure({
         finishReason,
         content: finalText,
-        toolCalls: out.toolCalls
+        toolCalls: out.toolCalls,
+        reasoning: out.reasoning || streamed.reasoning
       });
       if (failure.recoverable && step < maxSteps) {
+        const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
+        if (failure.reasoningOnly && activeReplayMode !== 'json_fallback') {
+          activeReplayMode = 'json_fallback';
+          failureDetails.push('Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
+        }
         if (failure.reason === 'intermediate_ack' && finalText) {
           messages.push({ role: 'assistant', content: finalText });
         }
-        recoverAgenticResponse(messages, emit, failure.reason, step, recoveryReasonCounts, options);
+        recoverAgenticResponse(messages, emit, failure.reason, step, recoveryReasonCounts, options, failureDetails);
         emit({ type: 'step_finish', step, finishReason: 'recovery' });
         continue;
       }

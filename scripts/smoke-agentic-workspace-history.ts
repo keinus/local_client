@@ -27,6 +27,14 @@ function main() {
     threadId: 'thread-a',
     model: 'smoke-model',
     prompt: 'first workspace-local prompt',
+    rawPrompt: '/plan first workspace-local prompt',
+    agenticCommand: {
+      command: 'plan',
+      mode: 'planning',
+      skillNames: ['plan', 'writing-plans'],
+      source: 'slash',
+      token: '/plan'
+    },
     finalText: 'first workspace-local answer',
     status: 'completed',
     events: [{ type: 'run_completed', message: 'done' }],
@@ -100,6 +108,9 @@ function main() {
   assert(threadA.length === 2, 'thread filter should narrow runs');
   const firstThreadRun = threadA.find((row) => row.runId === 'agentic:run/one');
   assert(firstThreadRun?.prompt === 'first workspace-local prompt', 'prompt should round-trip');
+  assert(firstThreadRun?.rawPrompt === '/plan first workspace-local prompt', 'raw slash prompt should round-trip');
+  assert(firstThreadRun?.agenticCommand?.command === 'plan', 'agentic command should round-trip');
+  assert(Array.isArray(firstThreadRun?.skillNames) && firstThreadRun.skillNames.includes('writing-plans'), 'agentic skill names should round-trip');
   assert(firstThreadRun?.finalText === 'first workspace-local answer', 'final text should round-trip');
   assert(Array.isArray(firstThreadRun?.events) && firstThreadRun.events.length === 1, 'events should round-trip');
   const failed = all.find((row) => row.runId === 'agentic-run-error');
