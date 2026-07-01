@@ -39,6 +39,22 @@ function main() {
   assert(mistralMessages[1].tool_call_id === 'calllongb', 'mistral tool result id should match scrubbed call id');
   assert(mistralMessages[2].role === 'assistant' && mistralMessages[2].content === 'Done.', 'mistral tool/user bridge should be inserted');
 
+  const qwen = resolveOpenAiModelProfile('Qwen/Qwen3.6-35B-A3B');
+  const qwenMessages = transformMessagesForModel([
+    { role: 'assistant', content: null, reasoning_content: 'qwen hidden reasoning' },
+    { role: 'user', content: 'continue' }
+  ], qwen);
+  assert(qwenMessages[0].content === '', 'qwen reasoning-only assistant content should be empty string');
+  assert(qwenMessages[0].reasoning === 'qwen hidden reasoning', 'qwen reasoning_content should mirror to reasoning');
+  assert(qwenMessages[0].reasoning_content === 'qwen hidden reasoning', 'qwen reasoning_content should be preserved');
+
+  const nonQwen = resolveOpenAiModelProfile('gpt-4o');
+  const nonQwenMessages = transformMessagesForModel([
+    { role: 'assistant', content: null, reasoning_content: 'do not mirror' }
+  ], nonQwen);
+  assert(nonQwenMessages[0].content === null, 'non-qwen content should remain unchanged');
+  assert(nonQwenMessages[0].reasoning == null, 'non-qwen reasoning should not be mirrored');
+
   console.log(JSON.stringify({ ok: true }));
 }
 

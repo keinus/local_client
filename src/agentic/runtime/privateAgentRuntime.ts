@@ -37,6 +37,10 @@ const {
 const { formatPrompt } = require('../../promptResources');
 const { textFromTextPartsOnly } = require('../../thinkingContent');
 const {
+  collectQwenProviderToolCallIdsFromMessages,
+  isQwenAgenticProfile
+} = require('../../qwenAgenticSupport');
+const {
   fileMutationApprovalRequired,
   fileMutationResultLanded,
   fileMutationTargetPath,
@@ -131,6 +135,13 @@ function sanitizeMessage(message) {
   }
   if (role === 'assistant' && Array.isArray(message.tool_calls)) {
     out.tool_calls = message.tool_calls;
+  }
+  if (role === 'assistant') {
+    const reasoning = String(message.reasoning_content || message.reasoning || '').trim();
+    if (reasoning) {
+      out.reasoning_content = reasoning;
+      if (!out.reasoning) out.reasoning = reasoning;
+    }
   }
   if (role === 'system' && message.promptSnapshotHash) {
     out.promptSnapshotHash = String(message.promptSnapshotHash || '');
@@ -638,6 +649,7 @@ class PrivateAgentRuntime {
   mcpManager: any;
   mcpDiscoveries: any[];
   toolCallHistory: any;
+  handledQwenProviderToolCallIds: any;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -662,6 +674,7 @@ class PrivateAgentRuntime {
     this.mcpManager = null;
     this.mcpDiscoveries = [];
     this.toolCallHistory = new Map();
+    this.handledQwenProviderToolCallIds = new Set();
   }
 
   createEmptyWorkLedger() {
@@ -683,6 +696,7 @@ class PrivateAgentRuntime {
     this.todoStore = createTodoStore();
     this.workLedger = this.createEmptyWorkLedger();
     this.toolCallHistory = new Map();
+    this.handledQwenProviderToolCallIds = new Set();
   }
 
   ensureWorkLedgerTask() {
@@ -1651,12 +1665,41 @@ class PrivateAgentRuntime {
     });
   }
 
+  rebuildHandledQwenProviderToolCallIds(modelProfile: any = {}) {
+    this.handledQwenProviderToolCallIds = isQwenAgenticProfile(modelProfile)
+      ? collectQwenProviderToolCallIdsFromMessages(this.messages)
+      : new Set();
+  }
+
+  blockDuplicateQwenProviderToolCallResult(call: any = {}) {
+    const providerToolCallId = String(call.providerToolCallId || '').trim();
+    if (!providerToolCallId || !this.handledQwenProviderToolCallIds?.has?.(providerToolCallId)) return null;
+    return {
+      callId: String(call.id || call.callId || ''),
+      name: String(call.name || ''),
+      ok: true,
+      output: {
+        ok: true,
+        skipped: true,
+        duplicateProviderToolCallSkipped: true,
+        providerToolCallId,
+        message: `Duplicate provider tool call id "${providerToolCallId}" was already handled. The duplicate tool call was ignored and not executed again.`
+      },
+      duplicateProviderToolCallSkipped: true
+    };
+  }
+
+  recordQwenProviderToolCallHandled(call: any = {}) {
+    const providerToolCallId = String(call.providerToolCallId || '').trim();
+    if (providerToolCallId) this.handledQwenProviderToolCallIds.add(providerToolCallId);
+  }
+
   async executeToolCalls(toolCalls, step, replayMode) {
     const calls = Array.isArray(toolCalls) ? toolCalls : [];
     const blockedByCallId = new Map();
     const executableCalls = [];
     for (const call of calls) {
-      const blocked = this.blockRepeatedToolCallResult(call);
+      const blocked = this.blockDuplicateQwenProviderToolCallResult(call) || this.blockRepeatedToolCallResult(call);
       if (blocked) {
         blockedByCallId.set(blocked.callId, blocked);
       } else {
@@ -1726,6 +1769,7 @@ class PrivateAgentRuntime {
         ? { ok: true, result: result.output }
         : (result.output || { ok: false, error: result.error }), replayMode));
       this.recordToolCallForRepeatGuard(call, toolOutput);
+      this.recordQwenProviderToolCallHandled(call);
     }
     return effectiveBatch;
   }
@@ -2045,6 +2089,7 @@ class PrivateAgentRuntime {
     let finishReason = '';
     let usedToolCount = 0;
     const modelProfile = options.modelProfile || runtime.modelProfile || null;
+    this.rebuildHandledQwenProviderToolCallIds(modelProfile);
     if (modelProfile) {
       this.emit({
         type: 'model_profile',
@@ -2242,11 +2287,15 @@ class PrivateAgentRuntime {
         };
       }
 
+      const qwenReasoning = isQwenAgenticProfile(modelProfile)
+        ? String(out.reasoning || streamed.reasoning || '').trim()
+        : '';
       this.pushMessage(out.replayMode === 'json_fallback'
         ? { role: 'assistant', content: String(out.rawContent || out.content || '') }
         : {
             role: 'assistant',
             content: String(out.content || ''),
+            ...(qwenReasoning ? { reasoning_content: qwenReasoning, reasoning: qwenReasoning } : {}),
             tool_calls: out.toolCalls.map((call) => call.raw)
           });
       emitUnstreamedStepTextDeltas((event) => this.emit(event), step, out.replayMode === 'json_fallback' ? '' : out.content, streamed.text);

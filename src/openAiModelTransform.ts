@@ -1,4 +1,5 @@
 const { OUTPUT_TOKEN_MAX, resolveOpenAiModelProfile } = require('./openAiModelProfile');
+const { QWEN_AGENTIC_OUTPUT_TOKENS, isQwenAgenticProfile } = require('./qwenAgenticSupport');
 const { transformMessagesForModel, hasToolCallHistory } = require('./openAiMessageTransform');
 const { transformToolSpecsForModel } = require('./openAiToolSchemaTransform');
 
@@ -54,7 +55,8 @@ function resolveTopK(profile: any = {}) {
 function resolveMaxOutputTokens(profile: any = {}, requested = undefined) {
   const requestedNum = Number(requested || 0);
   const modelLimit = Number(profile.limit?.output || OUTPUT_TOKEN_MAX) || OUTPUT_TOKEN_MAX;
-  const cap = Math.min(modelLimit, OUTPUT_TOKEN_MAX);
+  const hardCap = isQwenAgenticProfile(profile) ? QWEN_AGENTIC_OUTPUT_TOKENS : OUTPUT_TOKEN_MAX;
+  const cap = Math.min(modelLimit, hardCap);
   if (Number.isFinite(requestedNum) && requestedNum > 0) return Math.min(Math.floor(requestedNum), cap);
   return undefined;
 }

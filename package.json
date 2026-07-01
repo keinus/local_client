@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "private": true,
   "description": "Personal Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -111,6 +111,7 @@
     "smoke:agentic-error-surface": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-error-surface.js",
     "smoke:local-http-json-client": "npm run build && node build/scripts/smoke-local-http-json-client.js",
     "smoke:llm-client-delayed-json": "npm run build && node build/scripts/smoke-llm-client-delayed-json.js",
+    "smoke:llm-client-qwen-stream": "npm run build && node build/scripts/smoke-llm-client-qwen-stream.js",
     "smoke:openai-model-profile": "npm run build && node build/scripts/smoke-openai-model-profile.js",
     "smoke:openai-schema-transform": "npm run build && node build/scripts/smoke-openai-schema-transform.js",
     "smoke:openai-message-transform": "npm run build && node build/scripts/smoke-openai-message-transform.js",

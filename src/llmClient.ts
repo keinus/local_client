@@ -2,6 +2,12 @@ const { buildChatCompletionUrls } = require('./modelCatalog');
 const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
 const { shouldUseThinkParam } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
+const {
+  QwenStreamingToolCallParser,
+  createStreamingTextDeltaState,
+  isQwenAgenticProfile,
+  normalizeStreamingTextDelta
+} = require('./qwenAgenticSupport');
 const { formatPrompt } = require('./promptResources');
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { extractJsonFromText: extractJson } = require('./jsonParsing');
@@ -169,6 +175,26 @@ async function completionStreamText(resp, options: any = {}) {
   let reasoningContent = '';
   let finishReason = '';
   const toolCallsByKey = new Map();
+  const qwenAgentic = isQwenAgenticProfile(options.profile);
+  const qwenTextState = qwenAgentic ? createStreamingTextDeltaState() : null;
+  const qwenReasoningState = qwenAgentic ? createStreamingTextDeltaState() : null;
+  const qwenToolParser = qwenAgentic ? new QwenStreamingToolCallParser() : null;
+  let qwenToolCalls = [];
+  let qwenToolCallsFinalized = false;
+
+  const finalizeQwenToolCalls = () => {
+    if (!qwenToolParser || qwenToolCallsFinalized) return;
+    if (qwenToolParser.hasIncompleteToolCalls()) finishReason = 'length';
+    qwenToolCalls = qwenToolParser.getCompletedToolCalls().map((call) => ({
+      id: String(call.id || `call_qwen_${call.index + 1}`).trim(),
+      type: 'function',
+      function: {
+        name: String(call.name || '').trim(),
+        arguments: JSON.stringify(call.args || {})
+      }
+    })).filter((call) => call.function.name);
+    qwenToolCallsFinalized = true;
+  };
 
   const consumeEvent = (eventText) => {
     const dataLines = String(eventText || '')
@@ -187,8 +213,14 @@ async function completionStreamText(resp, options: any = {}) {
       }
       const choice = payload?.choices?.[0] || {};
       const delta = choice.delta || choice.message || {};
-      const deltaContent = textFromContent(delta.content || '');
-      const deltaReasoning = completionReasoningText({ choices: [{ delta }] });
+      const rawDeltaContent = textFromContent(delta.content || '');
+      const rawDeltaReasoning = completionReasoningText({ choices: [{ delta }] });
+      const deltaContent = qwenAgentic
+        ? normalizeStreamingTextDelta(rawDeltaContent, qwenTextState)
+        : rawDeltaContent;
+      const deltaReasoning = qwenAgentic
+        ? normalizeStreamingTextDelta(rawDeltaReasoning, qwenReasoningState)
+        : rawDeltaReasoning;
       const deltaToolCalls = Array.isArray(delta.tool_calls)
         ? delta.tool_calls
         : Array.isArray(delta.toolCalls) ? delta.toolCalls : [];
@@ -201,10 +233,30 @@ async function completionStreamText(resp, options: any = {}) {
         options.onDelta?.({ reasoning: deltaReasoning });
       }
       for (const callDelta of deltaToolCalls) {
+        if (qwenToolParser) {
+          const fn = callDelta?.function && typeof callDelta.function === 'object' ? callDelta.function : {};
+          const index = Number.isInteger(Number(callDelta?.index)) && Number(callDelta.index) >= 0 ? Number(callDelta.index) : 0;
+          const argsDelta = typeof fn.arguments === 'string'
+            ? fn.arguments
+            : callDelta?.arguments != null
+              ? (typeof callDelta.arguments === 'string' ? callDelta.arguments : JSON.stringify(callDelta.arguments))
+              : '';
+          qwenToolParser.addChunk(index, argsDelta, callDelta?.id, fn.name || callDelta?.name);
+          options.onDelta?.({
+            toolCallDelta: {
+              index,
+              id: String(callDelta?.id || '').trim(),
+              name: String(fn.name || callDelta?.name || '').trim(),
+              argumentsDelta: argsDelta
+            }
+          });
+          continue;
+        }
         const merged = mergeToolCallStreamDelta(toolCallsByKey, callDelta);
         if (merged) options.onDelta?.({ toolCallDelta: merged });
       }
       finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
+      if (qwenToolParser && finishReason) finalizeQwenToolCalls();
     }
   };
 
@@ -218,13 +270,14 @@ async function completionStreamText(resp, options: any = {}) {
   }
   buffer += decoder.decode();
   if (buffer.trim()) consumeEvent(buffer);
+  if (qwenToolParser) finalizeQwenToolCalls();
 
   const parts = assistantPartsFromMessage({ content, reasoning_content: reasoningContent }, { preserveWhitespace: true });
   return {
     content: parts.content || (options.reasoningAsContent === false ? '' : parts.reasoning),
     reasoningContent: parts.reasoning,
     finishReason,
-    toolCalls: orderedToolCalls(toolCallsByKey)
+    toolCalls: qwenToolParser ? qwenToolCalls : orderedToolCalls(toolCallsByKey)
   };
 }
 
@@ -546,7 +599,15 @@ async function runPagedText(options: any = {}) {
     if (options.stream) {
       const completion = await completionStreamText(result.resp, {
         onDelta: options.onDelta,
-        reasoningAsContent
+        reasoningAsContent,
+        profile: transformChatBodyForModel({
+          model: String(runtime.model || ''),
+          messages,
+          stream: true
+        }, {
+          modelMeta: runtime.modelMeta || {},
+          modelOverrides: runtime.modelOverrides || {}
+        }).profile
       });
       content = completion.content;
       reasoningContent = completion.reasoningContent || '';

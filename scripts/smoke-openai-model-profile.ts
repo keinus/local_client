@@ -25,6 +25,29 @@ function main() {
   assert(qwen.toolCallStrategy === 'native_then_json_fallback', 'qwen should use native_then_json_fallback');
   assert(qwen.limit.output === 32000, 'output limit should be clamped to local cap');
 
+  const qwen36 = resolveOpenAiModelProfile('Qwen/Qwen3.6-35B-A3B', { ownedBy: 'ollama' });
+  assert(qwen36.family === 'qwen', `qwen3.6 family should be qwen, got ${qwen36.family}`);
+  assert(qwen36.capabilities.qwenAgentic === true, 'qwen3.6 should enable qwenAgentic profile');
+  assert(qwen36.capabilities.reasoning === true, 'qwen3.6 should be reasoning-capable');
+  assert(qwen36.toolCallStrategy === 'native_then_json_fallback', `qwen3.6 should prefer native_then_json_fallback, got ${qwen36.toolCallStrategy}`);
+  assert(qwen36.limit.context === 1000000, `qwen3.6 should default to 1M context, got ${qwen36.limit.context}`);
+  assert(qwen36.limit.output === 65536, `qwen3.6 should allow 64K output, got ${qwen36.limit.output}`);
+  assert(qwen36.options.defaultExtraBody.think === true, 'local qwen3.6 should still enable local think by default');
+
+  const qwen35 = resolveOpenAiModelProfile('qwen3.5-plus', {
+    supportedParameters: ['tools', 'temperature'],
+    contextWindow: 128000,
+    maxOutputTokens: 100000
+  });
+  assert(qwen35.capabilities.qwenAgentic === true, 'qwen3.5 should enable qwenAgentic profile');
+  assert(qwen35.limit.context === 1000000, 'qwen3.5 should use qwen agentic 1M context profile');
+  assert(qwen35.limit.output === 65536, 'qwen3.5 output should be capped at 64K');
+
+  const coderAlias = resolveOpenAiModelProfile('coder-model');
+  assert(coderAlias.family === 'qwen', 'coder-model should be treated as qwen');
+  assert(coderAlias.capabilities.qwenAgentic === true, 'coder-model should enable qwenAgentic profile');
+  assert(coderAlias.limit.output === 65536, 'coder-model should use 64K output');
+
   const localThinking = resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' });
   assert(localThinking.capabilities.reasoning === true, 'local qwen3 should be recognized as reasoning-capable');
   assert(localThinking.options.defaultExtraBody.think === true, 'local qwen3 should enable Open WebUI/Ollama think by default');

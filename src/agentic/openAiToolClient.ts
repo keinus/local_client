@@ -4,6 +4,7 @@ const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
 const { normalizeAgenticTransportResponse } = require('./runtime/transport');
+const { isQwenAgenticProfile, normalizeQwenAgenticToolCalls } = require('../qwenAgenticSupport');
 
 function normalizeToolArguments(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
@@ -75,9 +76,12 @@ function summarizeToolForPrompt(tool) {
   };
 }
 
-function fallbackSystemMessage(tools, toolChoice) {
+function fallbackSystemMessage(tools, toolChoice, profile: any = {}) {
   const rows = (Array.isArray(tools) ? tools : []).map(summarizeToolForPrompt).filter((tool) => tool.name);
   const noTools = toolChoice === 'none' || rows.length === 0;
+  const qwenGuidance = isQwenAgenticProfile(profile)
+    ? '\n\nQwen tool-call fallback rule: return exactly one raw JSON object in assistant content. Do not emit reasoning-only content, Markdown fences, XML tags, or text outside the JSON object.'
+    : '';
   return {
     role: 'system',
     content: formatPrompt('agentic/json-fallback.system.md', {
@@ -85,13 +89,13 @@ function fallbackSystemMessage(tools, toolChoice) {
         ? 'Return {"final":"..."} with the final answer. Do not request tools.'
         : 'When local evidence is needed, return {"tool":"tool_name","arguments":{...}}. When ready to answer, return {"final":"..."}',
       availableToolsLine: noTools ? '' : `Available tools JSON: ${JSON.stringify(rows)}`
-    }).replace(/\n{3,}/g, '\n\n').trim()
+    }).replace(/\n{3,}/g, '\n\n').trim() + qwenGuidance
   };
 }
 
-function prependFallbackInstruction(messages, tools, toolChoice) {
+function prependFallbackInstruction(messages, tools, toolChoice, profile: any = {}) {
   const rows = Array.isArray(messages) ? messages : [];
-  const instruction = fallbackSystemMessage(tools, toolChoice);
+  const instruction = fallbackSystemMessage(tools, toolChoice, profile);
   if (rows[0]?.role === 'system') return [rows[0], instruction, ...rows.slice(1)];
   return [instruction, ...rows];
 }
@@ -312,7 +316,7 @@ function buildToolRequest(options: any = {}) {
     model: String(options.model || runtime.model || ''),
     stream: Boolean(options.stream === true),
     messages: fallbackMode
-      ? prependFallbackInstruction(messages, options.tools, options.toolChoice)
+      ? prependFallbackInstruction(messages, options.tools, options.toolChoice, profile)
       : messages
   };
   if (options.temperature != null) body.temperature = Number(options.temperature);
@@ -373,7 +377,8 @@ async function requestToolChatOnce(options: any = {}) {
       onDelta: built.strategy === 'json_fallback'
         ? createJsonFallbackDeltaHandler(options.onDelta)
         : options.onDelta,
-      reasoningAsContent: false
+      reasoningAsContent: false,
+      profile: built.profile
     });
     content = String(streamed.content || '').trim();
     finishReason = streamed.finishReason;
@@ -420,7 +425,9 @@ async function requestToolChatOnce(options: any = {}) {
     ? nativeRawCalls.map(normalizeToolCall).filter(Boolean)
     : [];
   const fallbackCalls = fallbackToolCallFromContent(content);
-  const rawToolCalls = nativeCalls.length ? nativeCalls : fallbackCalls;
+  const rawToolCalls = nativeCalls.length
+    ? (isQwenAgenticProfile(built.profile) ? normalizeQwenAgenticToolCalls(nativeCalls, options.messages) : nativeCalls)
+    : fallbackCalls;
   const validated = filterValidToolCalls(rawToolCalls, options.tools);
   const fallbackFinal = finalTextFromFallbackContent(content);
   return normalizeAgenticTransportResponse({

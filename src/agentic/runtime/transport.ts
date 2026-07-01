@@ -9,7 +9,10 @@ function normalizeToolCall(call: any = {}, index = 0) {
     id: String(call.id || raw?.id || `call_${index}`),
     name,
     arguments: args,
-    raw
+    raw,
+    ...(call.providerToolCallId || raw?.providerToolCallId || raw?.provider_tool_call_id
+      ? { providerToolCallId: String(call.providerToolCallId || raw?.providerToolCallId || raw?.provider_tool_call_id || '').trim() }
+      : {})
   };
 }
 

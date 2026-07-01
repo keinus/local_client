@@ -1,4 +1,5 @@
 const { textFromContentValue: messageContentToText } = require('./thinkingContent');
+const { isQwenAgenticProfile } = require('./qwenAgenticSupport');
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value == null ? [] : value));
@@ -91,6 +92,23 @@ function insertMistralToolBridge(messages) {
   return out;
 }
 
+function normalizeQwenAssistantReasoningMessages(messages) {
+  return (Array.isArray(messages) ? messages : []).map((message) => {
+    if (message?.role !== 'assistant') return message;
+    const next: any = { ...message };
+    const reasoning = typeof next.reasoning_content === 'string'
+      ? next.reasoning_content
+      : typeof next.reasoning === 'string' ? next.reasoning : '';
+    if (reasoning && typeof next.reasoning !== 'string') {
+      next.reasoning = reasoning;
+    }
+    if (reasoning && (next.content === null || next.content === undefined)) {
+      next.content = '';
+    }
+    return next;
+  });
+}
+
 function normalizeSystemMessagesAtStart(messages) {
   const rows = Array.isArray(messages) ? messages : [];
   const systemMessages = [];
@@ -125,6 +143,7 @@ function transformMessagesForModel(messages, profile: any = {}) {
   let out = normalizeSystemMessagesAtStart(clone(Array.isArray(messages) ? messages : []));
   const isClaudeLike = text.includes('claude') || text.includes('anthropic');
   const isMistralLike = text.includes('mistral') || text.includes('mixtral') || text.includes('devstral') || text.includes('ministral');
+  const isQwenAgentic = isQwenAgenticProfile(profile);
 
   if (isClaudeLike) {
     out = out.map(normalizeContentPartsForClaude).filter(Boolean);
@@ -135,6 +154,10 @@ function transformMessagesForModel(messages, profile: any = {}) {
   if (isMistralLike) {
     out = remapToolIds(out, scrubMistralToolId);
     out = insertMistralToolBridge(out);
+  }
+
+  if (isQwenAgentic) {
+    out = normalizeQwenAssistantReasoningMessages(out);
   }
 
   if (profile.capabilities?.interleaved && typeof profile.capabilities.interleaved === 'object') {
@@ -162,6 +185,7 @@ function hasToolCallHistory(messages) {
 module.exports = {
   hasToolCallHistory,
   normalizeSystemMessagesAtStart,
+  normalizeQwenAssistantReasoningMessages,
   transformMessagesForModel,
   scrubClaudeToolId,
   scrubMistralToolId
