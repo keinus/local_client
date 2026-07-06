@@ -1754,7 +1754,8 @@ function MarkdownDocumentView({ content, emptyText, layoutTier, citations = {}, 
     [layoutTier, citationMap, messageKey]
   );
   if (!markdown.trim()) {
-    return <p className="empty-note">{emptyText || 'No content.'}</p>;
+    const resolvedEmptyText = emptyText == null ? 'No content.' : String(emptyText);
+    return resolvedEmptyText ? <p className="empty-note">{resolvedEmptyText}</p> : null;
   }
 
   return (

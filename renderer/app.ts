@@ -5756,11 +5756,16 @@ function agenticSegmentTextFromEvent(event) {
 function agenticFinalTextAlreadyRendered(segments, finalText) {
   const text = String(finalText || '').trim();
   if (!text) return true;
+  const normalizedText = text.replace(/\s+/g, ' ');
   return (Array.isArray(segments) ? segments : []).some((segment) => {
     const kind = String(segment?.kind || '');
     if (kind !== 'assistant_text' && kind !== 'error') return false;
     const rendered = String(segment?.text || '').trim();
-    return rendered === text || (text.length > 80 && rendered.includes(text));
+    const normalizedRendered = rendered.replace(/\s+/g, ' ');
+    return rendered === text ||
+      normalizedRendered === normalizedText ||
+      (text.length >= 24 && normalizedRendered.endsWith(normalizedText)) ||
+      (text.length > 80 && normalizedRendered.includes(normalizedText));
   });
 }
 
@@ -6770,8 +6775,162 @@ function renderAgenticLiveThinkingHtml(run, isActive) {
   `;
 }
 
+const AGENTIC_STEP_ACTIVITY_KINDS = ['model_status', 'command', 'tool_stream', 'tool_result'];
+
+function agenticSegmentKind(segment) {
+  return String(segment?.kind || '').trim();
+}
+
+function agenticIsStepActivitySegment(segment) {
+  return AGENTIC_STEP_ACTIVITY_KINDS.includes(agenticSegmentKind(segment));
+}
+
+function agenticSegmentTitle(segment) {
+  const kind = agenticSegmentKind(segment);
+  const step = Number(segment?.step || 0) || 0;
+  const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
+  const streamName = String(output.stream || '').trim();
+  const tool = String(segment?.tool || '').trim();
+  const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
+  if (kind === 'step_header') return `Step ${step || ''}`;
+  if (kind === 'reasoning') return `Reasoning${step ? ` - step ${step}` : ''}`;
+  if (kind === 'command') return `Command${tool ? ` - ${tool}` : ''}`;
+  if (kind === 'tool_result') return `Result${tool ? ` - ${tool}` : ''}`;
+  if (kind === 'tool_stream') return `${consoleStream ? 'Console' : 'Stream'}${streamName ? ` ${streamName}` : ''}`;
+  if (kind === 'model_status') return 'LLM result';
+  if (kind === 'approval') return 'Approval required';
+  if (kind === 'error') return 'Error';
+  if (kind === 'recovery') return 'Recovery';
+  return `Output${step ? ` - step ${step}` : ''}`;
+}
+
+function agenticSegmentSummary(segment) {
+  const kind = agenticSegmentKind(segment);
+  if (kind === 'command') return agenticToolInputSummary(segment?.tool, segment?.input);
+  if (kind === 'tool_result') return agenticToolResultSummary(segment?.tool, segment?.output);
+  if (kind === 'tool_stream') {
+    const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
+    const text = String(output.text || segment?.text || '').trim();
+    return agenticInlineSummary(text, 180);
+  }
+  if (kind === 'model_status') return segment?.text || agenticModelStepSummary(segment?.output);
+  return agenticInlineSummary(segment?.text || '', 180);
+}
+
+function agenticStepActivitySummary(segments) {
+  const rows = Array.isArray(segments) ? segments : [];
+  const counts = rows.reduce((acc, segment) => {
+    const kind = agenticSegmentKind(segment);
+    acc[kind] = Number(acc[kind] || 0) + 1;
+    return acc;
+  }, {});
+  const countParts = [
+    counts.command ? `${counts.command} command${counts.command === 1 ? '' : 's'}` : '',
+    counts.tool_stream ? `${counts.tool_stream} stream${counts.tool_stream === 1 ? '' : 's'}` : '',
+    counts.tool_result ? `${counts.tool_result} result${counts.tool_result === 1 ? '' : 's'}` : '',
+    counts.model_status ? 'LLM status' : ''
+  ].filter(Boolean);
+  const detailParts = rows
+    .map((segment) => agenticSegmentSummary(segment))
+    .filter(Boolean)
+    .slice(0, 2);
+  return agenticInlineSummary([...countParts, ...detailParts].join(' | '), 260);
+}
+
+function agenticStepActivityTone(segments, isActive) {
+  const rows = Array.isArray(segments) ? segments : [];
+  if (rows.some((segment) => String(segment?.status || '') === 'failed')) return 'danger';
+  if (isActive && rows.some((segment) => ['running', 'streaming'].includes(String(segment?.status || '')))) return 'warning';
+  return 'good';
+}
+
+function renderAgenticStepActivityItem(segment, run, isActive, options: any = {}) {
+  const kind = agenticSegmentKind(segment);
+  const runId = agenticRunIdValue(run);
+  const tool = String(segment?.tool || '').trim();
+  const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
+  const streamName = String(output.stream || '').trim();
+  const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
+  const liveSegment = isActive && options.liveActivityId === segment?.id;
+  const title = agenticSegmentTitle(segment);
+  const summary = agenticSegmentSummary(segment);
+  const inputText = kind === 'command' ? agenticSegmentDataText(segment?.input) : '';
+  const outputText = kind === 'model_status' || kind === 'tool_result'
+    ? agenticSegmentDataText(segment?.output)
+    : kind === 'tool_stream'
+      ? String(output.text || segment?.text || '')
+      : '';
+  const todoRows = kind === 'tool_result' ? renderAgenticTodoRows(segment?.output) : '';
+  const streamTone = streamName === 'stderr' ? 'warning' : '';
+  const statusTone = kind === 'tool_result'
+    ? (segment?.status === 'failed' ? 'danger' : 'good')
+    : kind === 'tool_stream'
+      ? streamTone
+      : kind === 'command' && liveSegment
+        ? 'warning'
+        : '';
+  const pillText = kind === 'model_status'
+    ? 'llm'
+    : kind === 'command'
+      ? (liveSegment ? 'running' : (tool || 'tool'))
+      : kind === 'tool_stream'
+        ? (liveSegment ? 'streaming' : (streamName || 'stream'))
+        : String(segment?.status || 'completed');
+  const attrs = `data-agentic-segment-id="${escAttr(segment?.id)}" data-agentic-segment-kind="${escAttr(kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''} data-agentic-segment-run-id="${escAttr(runId)}"`;
+  const classes = [
+    'agentic-step-activity-item',
+    `agentic-step-activity-${kind.replace(/_/g, '-')}`,
+    consoleStream ? 'agentic-segment-console' : ''
+  ].filter(Boolean).join(' ');
+  return `
+    <article class="${escAttr(classes)}" ${attrs}>
+      <div class="agentic-step-activity-item-head">
+        <span class="agentic-segment-summary-copy">
+          <span class="agentic-segment-title">${esc(title)}</span>
+          ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+        </span>
+        <span class="pill ${escAttr(statusTone)}">${esc(pillText)}</span>
+      </div>
+      ${todoRows}
+      ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
+      ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+    </article>
+  `;
+}
+
+function renderAgenticStepActivityGroup(segments, run, isActive, options: any = {}) {
+  const rows = Array.isArray(segments) ? segments : [];
+  if (!rows.length) return '';
+  const step = Number(rows[0]?.step || 0) || 0;
+  const title = `Step ${step || ''} activity`;
+  const summary = agenticStepActivitySummary(rows);
+  const liveActivity = rows.some((segment) => String(segment?.id || '') === String(options.liveActivityId || ''));
+  const hasFailure = rows.some((segment) => String(segment?.status || '') === 'failed');
+  const openAttr = (liveActivity || hasFailure) ? ' open' : '';
+  const tone = agenticStepActivityTone(rows, liveActivity);
+  const attrs = `data-agentic-step-activity="${escAttr(step || '0')}"${liveActivity ? ' data-agentic-segment-live="true"' : ''}`;
+  return `
+    <section class="agentic-transcript-segment agentic-step-activity-group" ${attrs}>
+      <details class="agentic-segment-details agentic-step-activity-details"${openAttr}>
+        <summary class="agentic-segment-summary">
+          <span class="agentic-segment-summary-row">
+            <span class="agentic-segment-summary-copy">
+              <span class="agentic-segment-title">${esc(title)}</span>
+              ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+            </span>
+            <span class="pill ${escAttr(tone)}">${esc(`${rows.length} event${rows.length === 1 ? '' : 's'}`)}</span>
+          </span>
+        </summary>
+        <div class="agentic-step-activity-list">
+          ${rows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, options)).join('')}
+        </div>
+      </details>
+    </section>
+  `;
+}
+
 function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {}) {
-  const kind = String(segment?.kind || 'assistant_text');
+  const kind = agenticSegmentKind(segment) || 'assistant_text';
   const runId = agenticRunIdValue(run);
   const step = Number(segment?.step || 0) || 0;
   const tool = String(segment?.tool || '').trim();
@@ -6781,25 +6940,7 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   const liveSegment = options.liveOutput === true ||
     options.liveThinking === true ||
     (isActive && ['running', 'streaming'].includes(String(segment?.status || '').trim()));
-  const title = kind === 'step_header'
-    ? `Step ${step || ''}`
-    : kind === 'reasoning'
-      ? `Reasoning${step ? ` - step ${step}` : ''}`
-      : kind === 'command'
-        ? `Command${step ? ` - step ${step}` : ''}`
-        : kind === 'tool_result'
-          ? `Result${step ? ` - step ${step}` : ''}`
-          : kind === 'tool_stream'
-            ? `${consoleStream ? 'Console' : 'Stream'}${streamName ? ` ${streamName}` : ''}${step ? ` - step ${step}` : ''}`
-            : kind === 'model_status'
-              ? `LLM result${step ? ` - step ${step}` : ''}`
-              : kind === 'approval'
-                ? 'Approval required'
-                : kind === 'error'
-                  ? 'Error'
-                  : kind === 'recovery'
-                    ? 'Recovery'
-                    : `Output${step ? ` - step ${step}` : ''}`;
+  const title = agenticSegmentTitle(segment);
   const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''}`;
   if (kind === 'step_header') {
     return `
@@ -6943,15 +7084,33 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
 }
 
 function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
-  const lastOutput = [...segments].reverse().find((segment) => String(segment.kind || '') === 'assistant_text');
   const lastSegment = [...segments].reverse().find((segment) => String(segment.kind || '').trim()) || null;
   const liveReasoning = String(lastSegment?.kind || '') === 'reasoning' ? lastSegment : null;
-  const liveCommand = String(lastSegment?.kind || '') === 'command' ? lastSegment : null;
-  return segments.map((segment) => renderAgenticTranscriptSegment(segment, run, isActive, {
-    liveOutput: isActive && lastOutput?.id === segment.id,
-    liveThinking: isActive && liveReasoning?.id === segment.id,
-    liveCommand: isActive && liveCommand?.id === segment.id
-  })).join('');
+  const liveOutput = String(lastSegment?.kind || '') === 'assistant_text' ? lastSegment : null;
+  const liveActivity = agenticIsStepActivitySegment(lastSegment) ? lastSegment : null;
+  const rows = Array.isArray(segments) ? segments : [];
+  const html = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const segment = rows[index];
+    if (agenticIsStepActivitySegment(segment)) {
+      const step = Number(segment?.step || 0) || 0;
+      const activityRows = [];
+      while (index < rows.length && agenticIsStepActivitySegment(rows[index]) && (Number(rows[index]?.step || 0) || 0) === step) {
+        activityRows.push(rows[index]);
+        index += 1;
+      }
+      index -= 1;
+      html.push(renderAgenticStepActivityGroup(activityRows, run, isActive, {
+        liveActivityId: isActive ? liveActivity?.id : ''
+      }));
+      continue;
+    }
+    html.push(renderAgenticTranscriptSegment(segment, run, isActive, {
+      liveOutput: isActive && liveOutput?.id === segment.id,
+      liveThinking: isActive && liveReasoning?.id === segment.id
+    }));
+  }
+  return html.join('');
 }
 
 function renderAgenticTranscriptSegments(run, isActive) {

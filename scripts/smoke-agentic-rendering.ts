@@ -67,6 +67,9 @@ function buildRenderExpression() {
       });
       document.getElementById('attachAgenticFileBtn')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
       await waitFor(() => document.getElementById('agenticCommandMenu'));
+      const menuEl = document.getElementById('agenticCommandMenu');
+      const menuRect = menuEl?.getBoundingClientRect();
+      const navScrimStyle = window.getComputedStyle(document.getElementById('navScrim'));
       const menuLabels = [...document.querySelectorAll('#agenticCommandMenu [role="menuitem"]')].map((row) => row.textContent || '');
       document.querySelector('#agenticCommandMenu [data-agentic-command="design"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
       await waitFor(() => String(document.getElementById('agenticTaskPrompt')?.value || '').startsWith('/design '));
@@ -74,6 +77,9 @@ function buildRenderExpression() {
         badgeText: document.querySelector('#view-agentic .agentic-command-badge')?.textContent || '',
         runListBadgeText: document.querySelector('#view-agentic .agentic-run-item .agentic-command-badge')?.textContent || '',
         menuLabels: menuLabels.join('|'),
+        menuWidth: Math.round(menuRect?.width || 0),
+        viewportWidth: Math.round(window.innerWidth || 0),
+        navScrimBackground: navScrimStyle.backgroundColor || '',
         draft: document.getElementById('agenticTaskPrompt')?.value || '',
         menuClosed: !document.getElementById('agenticCommandMenu')
       };
@@ -132,13 +138,14 @@ function buildRenderExpression() {
         consoleSegments: document.querySelectorAll('.agentic-segment-console').length,
         resultSegments: document.querySelectorAll('[data-agentic-segment-kind="tool_result"]').length,
         recoverySegments: document.querySelectorAll('[data-agentic-segment-kind="recovery"]').length,
+        activityGroups: document.querySelectorAll('.agentic-step-activity-group').length,
+        activityOpenStates: [...document.querySelectorAll('.agentic-step-activity-group details.agentic-step-activity-details')].map((row) => row.open),
+        activityText: document.querySelector('.agentic-step-activity-group')?.textContent || '',
+        activityItemKinds: [...document.querySelectorAll('.agentic-step-activity-group [data-agentic-segment-kind]')].map((row) => row.getAttribute('data-agentic-segment-kind')).join('|'),
         commandText: document.querySelector('[data-agentic-segment-kind="command"]')?.textContent || '',
         modelText: document.querySelector('[data-agentic-segment-kind="model_status"]')?.textContent || '',
         consoleText: document.querySelector('.agentic-segment-console')?.textContent || '',
         resultText: document.querySelector('[data-agentic-segment-kind="tool_result"]')?.textContent || '',
-        foldedCommandSegments: [...document.querySelectorAll('[data-agentic-segment-kind="command"] details.agentic-segment-details')].map((row) => row.open),
-        foldedConsoleSegments: [...document.querySelectorAll('.agentic-segment-console details.agentic-segment-details')].map((row) => row.open),
-        foldedResultSegments: [...document.querySelectorAll('[data-agentic-segment-kind="tool_result"] details.agentic-segment-details')].map((row) => row.open),
         messageGap: getComputedStyle(document.getElementById('agenticMessages')).gap,
         messagePaddingTop: getComputedStyle(document.getElementById('agenticMessages')).paddingTop,
         messageMetaMarginBottom: getComputedStyle(document.querySelector('#agenticMessages .message-meta')).marginBottom
@@ -198,6 +205,21 @@ function buildRenderExpression() {
       const completedSnapshot = {
         assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
         text: document.getElementById('agenticMessages')?.innerText || ''
+      };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_empty_markdown_smoke',
+        status: 'running',
+        prompt: 'empty markdown host smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'reasoning_delta', step: 1, reasoning: '' }
+        ]
+      });
+      await wait(180);
+      const emptyMarkdownSnapshot = {
+        noContentTextVisible: (document.getElementById('agenticMessages')?.innerText || '').includes('No content.'),
+        noContentBoxes: [...document.querySelectorAll('#agenticMessages .empty-note')].filter((row) => String(row.textContent || '').includes('No content')).length,
+        reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length
       };
       const longFinalTail = 'LONG_FINAL_TAIL_MARKER';
       const longFinalText = 'long final answer line\\n'.repeat(7000) + longFinalTail;
@@ -614,6 +636,7 @@ function buildRenderExpression() {
         ...segmentSnapshot,
         debugParitySnapshot,
         completedSnapshot,
+        emptyMarkdownSnapshot,
         longFinalSnapshot,
         liveDeltaPerformanceSnapshot,
         failedSnapshot,
@@ -664,6 +687,9 @@ async function main() {
       assert(String(result.commandUiSnapshot?.runListBadgeText || '').includes('플랜'), `run list command badge should render plan label, got ${result.commandUiSnapshot?.runListBadgeText}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('파일 첨부'), `command menu should include file attach, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('디자인'), `command menu should include design, got ${result.commandUiSnapshot?.menuLabels}`);
+      assert(Number(result.commandUiSnapshot?.menuWidth || 0) > 0 && Number(result.commandUiSnapshot?.menuWidth || 0) <= 240, `command menu should stay compact instead of covering the viewport, got width ${result.commandUiSnapshot?.menuWidth}`);
+      assert(Number(result.commandUiSnapshot?.menuWidth || 0) < Number(result.commandUiSnapshot?.viewportWidth || 0), `command menu should not span the full viewport, got menu=${result.commandUiSnapshot?.menuWidth} viewport=${result.commandUiSnapshot?.viewportWidth}`);
+      assert(String(result.commandUiSnapshot?.navScrimBackground || '').includes('0.12'), `nav scrim should remain a light dismissal layer, got ${result.commandUiSnapshot?.navScrimBackground}`);
       assert(String(result.commandUiSnapshot?.draft || '').startsWith('/design '), `design menu item should write /design draft, got ${result.commandUiSnapshot?.draft}`);
       assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
       assert(result.reasoningSegments === 3, `expected 3 reasoning segments, got ${result.reasoningSegments}`);
@@ -677,9 +703,9 @@ async function main() {
       assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, true]), `past reasoning details should be folded and only the live reasoning should open, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
-      assert(String(result.messageGap || '') === '10px', `Agentic message gap should be compact at 10px, got ${result.messageGap}`);
+      assert(String(result.messageGap || '') === '8px', `Agentic message gap should be compact at 8px, got ${result.messageGap}`);
       assert(String(result.messagePaddingTop || '') === '12px', `Agentic message padding should be compact, got ${result.messagePaddingTop}`);
-      assert(String(result.messageMetaMarginBottom || '') === '4px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
+      assert(String(result.messageMetaMarginBottom || '') === '3px', `Agentic message meta margin should be compact, got ${result.messageMetaMarginBottom}`);
       assert(result.commandSegments === 1, `expected command segment, got ${result.commandSegments}`);
       assert(result.modelSegments === 1, `expected model status segment, got ${result.modelSegments}`);
       assert(String(result.modelText || '').includes('tool call'), 'model status summary should include tool call count');
@@ -689,12 +715,10 @@ async function main() {
       assert(String(result.commandText || '').includes('prd.md'), 'command summary should include target path');
       assert(String(result.resultText || '').includes('text'), 'tool result summary should include output summary');
       assert(result.recoverySegments === 1, `expected recovery segment, got ${result.recoverySegments}`);
-      assert(result.foldedCommandSegments?.length === 1, `expected folded command details, got ${result.foldedCommandSegments?.length}`);
-      assert(result.foldedConsoleSegments?.length === 1, `expected folded console details, got ${result.foldedConsoleSegments?.length}`);
-      assert(result.foldedResultSegments?.length === 1, `expected folded result details, got ${result.foldedResultSegments?.length}`);
-      assert(result.foldedCommandSegments[0] === false, 'past command segment should be folded once later output exists');
-      assert(result.foldedConsoleSegments[0] === true, 'active console stream segment should be open while the run is live');
-      assert(result.foldedResultSegments[0] === false, 'tool result segment should be collapsed by default');
+      assert(result.activityGroups === 1, `expected one folded step activity group, got ${result.activityGroups}`);
+      assert(JSON.stringify(result.activityOpenStates || []) === JSON.stringify([false]), `completed step activity should collapse by default, got ${JSON.stringify(result.activityOpenStates)}`);
+      assert(String(result.activityText || '').includes('Step 1 activity'), 'step activity group title missing');
+      assert(String(result.activityItemKinds || '') === 'model_status|command|tool_stream|tool_result', `step activity group should combine model, command, stream, and result rows, got ${result.activityItemKinds}`);
       assert(result.debugParitySnapshot?.assistantSegments === 1, `debug stream text should render as one assistant segment, got ${result.debugParitySnapshot?.assistantSegments}`);
       assert(result.debugParitySnapshot?.assistantMarkdownHosts === 1, `debug stream text should expose one assistant markdown host, got ${result.debugParitySnapshot?.assistantMarkdownHosts}`);
       assert(result.debugParitySnapshot?.reasoningSegments === 1, `debug stream reasoning should render as one reasoning segment, got ${result.debugParitySnapshot?.reasoningSegments}`);
@@ -703,6 +727,9 @@ async function main() {
       assert(result.debugParitySnapshot?.hasExpectedReasoning === true, 'debug stream reasoning chunks missing from rendered transcript');
       assert(result.completedSnapshot?.assistantSegments === 1, `duplicate final_text should not add another assistant segment, got ${result.completedSnapshot?.assistantSegments}`);
       assert(String(result.completedSnapshot?.text || '').includes('final answer body'), 'completed run final text missing from transcript');
+      assert(result.emptyMarkdownSnapshot?.reasoningSegments === 1, `empty reasoning should still preserve its foldable segment, got ${result.emptyMarkdownSnapshot?.reasoningSegments}`);
+      assert(result.emptyMarkdownSnapshot?.noContentTextVisible === false, 'empty Agentic markdown hosts should not render a No content placeholder');
+      assert(result.emptyMarkdownSnapshot?.noContentBoxes === 0, `empty Agentic markdown hosts should not render No content boxes, got ${result.emptyMarkdownSnapshot?.noContentBoxes}`);
       assert(result.longFinalSnapshot?.hasTail === true, 'long final text tail should remain visible');
       assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);
       assert(result.liveDeltaPerformanceSnapshot?.hasTail === true, 'live delta stream tail should remain visible');
@@ -745,8 +772,8 @@ async function main() {
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'cancelled Agentic refresh should keep the terminal disconnect reason without replacing transcript output');
       const layout = result.runHistoryLayoutSnapshot || {};
       const runPanelHeight = Number(layout.runPanel?.height || 0);
-      assert(runPanelHeight >= 238 && runPanelHeight <= 242, `execution history panel should stay fixed at 240px, got ${runPanelHeight}`);
-      assert(String(layout.runPanelHeightStyle || '').startsWith('240'), `execution history computed height should be 240px, got ${layout.runPanelHeightStyle}`);
+      assert(runPanelHeight >= 300 && runPanelHeight <= 560, `execution history panel should use the responsive history height, got ${runPanelHeight}`);
+      assert(!String(layout.runPanelHeightStyle || '').startsWith('240'), `execution history computed height should no longer be fixed at 240px, got ${layout.runPanelHeightStyle}`);
       assert(layout.runPanelOverflow === 'hidden', `execution history panel should clip only its internal scroll surface, got ${layout.runPanelOverflow}`);
       assert(layout.runListAlignContent === 'start', `execution history rows should not be stretched inside the fixed list, got ${layout.runListAlignContent}`);
       assert(layout.runListGridAutoRows === 'max-content', `execution history rows should keep content-sized heights, got ${layout.runListGridAutoRows}`);
