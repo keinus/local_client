@@ -26,6 +26,7 @@ function main() {
   const toolExecutor = read('src/agentic/runtime/toolExecutor.ts');
   const providerServer = read('src/providerServer.ts');
   const ipc = read('src/ipc.ts');
+  const preload = read('preload.ts');
   const workspaceHistory = read('src/agentic/workspaceHistory.ts');
   const answerViewerStart = app.indexOf('function renderAgenticAnswerViewer');
   const answerViewerEnd = app.indexOf('function renderAgenticView', answerViewerStart);
@@ -142,6 +143,10 @@ function main() {
   assert(/workspace\.policy/.test(app), 'workspace policy should be captured from IPC response');
   assert(/function\s+renderAgenticWorkspaceScopeSummary/.test(app), 'compact workspace scope summary renderer missing');
   assert(/agentic-workspace-meta/.test(app), 'workspace card should own the compact scope summary');
+  assert(/function\s+renderAgenticWorkspaceActions/.test(app), 'workspace card should render the action button row');
+  assert(/data-agentic-workspace-action="explorer"/.test(app), 'workspace card should expose an Explorer open icon action');
+  assert(/data-agentic-workspace-action="vscode"/.test(app), 'workspace card should expose a VS Code open icon action');
+  assert(/function\s+openSelectedAgenticWorkspace/.test(app), 'workspace open action handler missing');
   assert(/읽기 root/.test(app), 'workspace summary should show read roots');
   assert(/쓰기/.test(app), 'workspace summary should show write mode');
   assert(/실행/.test(app), 'workspace summary should show execute mode');
@@ -410,12 +415,18 @@ function main() {
   assert(/#view-agentic \.agentic-run-list\s*\{[\s\S]*align-content:\s*start;[\s\S]*grid-auto-rows:\s*max-content;[\s\S]*min-height:\s*0;[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic run list should keep item rows compact and scroll internally as history grows');
   assert(/#view-agentic \.agentic-run-item\s*\{[\s\S]*width:\s*100%;[\s\S]*min-width:\s*0;[\s\S]*min-height:\s*0;/.test(css), 'Agentic run items should stay compact when many runs accumulate');
   assert(/agentic-workspace-meta/.test(css), 'Agentic compact workspace meta style missing');
+  assert(/agentic-workspace-actions/.test(css), 'Agentic workspace action row style missing');
+  assert(/agentic-workspace-open-btn/.test(css), 'Agentic workspace icon button style missing');
+  assert(/openAgenticWorkspaceInExplorer/.test(preload), 'preload should expose Explorer workspace open API');
+  assert(/openAgenticWorkspaceInVSCode/.test(preload), 'preload should expose VS Code workspace open API');
+  assert(/agentic:open-workspace-in-explorer/.test(ipc), 'IPC should open selected Agentic workspace in Explorer');
+  assert(/agentic:open-workspace-in-vscode/.test(ipc), 'IPC should open selected Agentic workspace in VS Code');
   assert(!/\.agentic-inspector/.test(css), 'Agentic inspector styles should be removed');
   assert(/skill_names:\s*agenticSkillNames/.test(ipc), 'Agentic IPC metadata should expose command skill names');
   assert(/rawPrompt/.test(ipc) && /agentic_command/.test(ipc), 'Agentic IPC should persist raw prompt and command metadata');
   assert(/function\s+normalizeAgenticCommandRecord/.test(workspaceHistory), 'workspace history should normalize agentic command metadata');
   assert(/record\.agenticCommand\s*=\s*agenticCommand/.test(workspaceHistory), 'workspace history should retain agentic command metadata for refresh badges');
-  console.log(JSON.stringify({ ok: true, checks: 225 }));
+  console.log(JSON.stringify({ ok: true, checks: 236 }));
 }
 
 main();

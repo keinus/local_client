@@ -8401,7 +8401,8 @@ select:focus {
   padding: 10px;
   border-right: 1px solid var(--line);
   background: #ffffff;
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: auto;
   scrollbar-width: thin;
 }
 
@@ -8477,8 +8478,17 @@ select:focus {
   font-size: 10px;
 }
 
+#view-agentic .agentic-workspace-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+}
+
 #view-agentic #agenticWorkspacePickerBtn {
   width: fit-content;
+  flex: 0 1 auto;
   min-height: 32px;
   padding: 0 10px;
   border-color: var(--line);
@@ -8486,6 +8496,26 @@ select:focus {
   background: #ffffff;
   color: var(--text);
   font-size: 12px;
+}
+
+#view-agentic .agentic-workspace-open-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+#view-agentic .agentic-workspace-open-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+#view-agentic .agentic-workspace-open-btn:disabled {
+  cursor: not-allowed;
 }
 
 #view-agentic .agentic-todo-panel {

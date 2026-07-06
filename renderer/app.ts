@@ -3142,6 +3142,8 @@ function agenticEventLabel(event) {
     run_waiting_approval: '승인 대기',
     stream_error: 'stream 오류',
     workspace_selected: 'workspace 선택',
+    workspace_opened: 'workspace 열기',
+    workspace_open_error: 'workspace 열기 오류',
     workspace_error: 'workspace 오류',
     conversation_new: '새 대화'
   };
@@ -6162,7 +6164,7 @@ function agenticToolResultSummary(tool, output) {
 function renderAgenticTodoRows(output, options: any = {}) {
   const todos = agenticTodosFromOutput(output);
   if (!todos.length) return '';
-  const rawLimit = Number(options?.limit ?? 8);
+  const rawLimit = Number(options?.limit);
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit) : todos.length;
   const visibleTodos = todos.slice(0, limit);
   const hiddenCount = Math.max(0, todos.length - visibleTodos.length);
@@ -6306,6 +6308,8 @@ function agenticEventLabel(event) {
     run_waiting_approval: '승인 대기',
     stream_error: 'stream 오류',
     workspace_selected: 'workspace 선택',
+    workspace_opened: 'workspace 열기',
+    workspace_open_error: 'workspace 열기 오류',
     workspace_error: 'workspace 오류',
     conversation_new: '새 대화'
   };
@@ -6482,6 +6486,25 @@ function renderAgenticWorkspaceScopeSummary() {
   `;
 }
 
+function agenticWorkspaceActionIcon(name) {
+  if (name === 'vscode') {
+    return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><path d="M14 2v6h6"></path><path d="m10 13-2 2 2 2"></path><path d="m14 17 2-2-2-2"></path></svg>';
+  }
+  return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"></path></svg>';
+}
+
+function renderAgenticWorkspaceActions(hasWorkspace) {
+  const disabled = hasWorkspace ? '' : ' disabled';
+  const openDisabledReason = hasWorkspace ? '' : 'workspace를 먼저 선택하세요';
+  return `
+    <div class="agentic-workspace-actions" aria-label="workspace 동작">
+      <button type="button" id="agenticWorkspacePickerBtn" class="agentic-workspace-picker-btn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
+      <button type="button" class="secondary agentic-workspace-open-btn" data-agentic-workspace-action="explorer" title="${escAttr(openDisabledReason || '탐색기로 열기')}" aria-label="탐색기로 workspace 열기"${disabled}>${agenticWorkspaceActionIcon('explorer')}</button>
+      <button type="button" class="secondary agentic-workspace-open-btn" data-agentic-workspace-action="vscode" title="${escAttr(openDisabledReason || 'VS Code로 열기')}" aria-label="VS Code로 workspace 열기"${disabled}>${agenticWorkspaceActionIcon('vscode')}</button>
+    </div>
+  `;
+}
+
 function latestAgenticTodoOutput(run) {
   const events = agenticRunEventList(run);
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -6530,7 +6553,7 @@ function renderAgenticTodoPanel() {
         </div>
         <p class="agentic-todo-summary-line">${esc(summary)}</p>
       </div>
-      ${todos.length ? renderAgenticTodoRows({ todos }, { limit: 5, compact: true }) : ''}
+      ${todos.length ? renderAgenticTodoRows({ todos }, { compact: true }) : ''}
     </section>
   `;
 }
@@ -7237,7 +7260,7 @@ function renderAgenticView() {
           </div>
           <p class="agentic-workspace-root">${esc(workspaceRoot)}</p>
           ${renderAgenticWorkspaceScopeSummary()}
-          <button type="button" id="agenticWorkspacePickerBtn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
+          ${renderAgenticWorkspaceActions(hasWorkspace)}
         </section>
 
         <div id="agenticTodoPanelMount">
@@ -12439,6 +12462,35 @@ async function selectAgenticWorkspace() {
   }
 }
 
+function addAgenticWorkspaceOpenEvent(type, message) {
+  state.agenticRunEvents = [
+    ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+    { type, message }
+  ].slice(-120);
+  renderAgenticView();
+}
+
+async function openSelectedAgenticWorkspace(action) {
+  const mode = action === 'vscode' ? 'vscode' : 'explorer';
+  const targetLabel = mode === 'vscode' ? 'VS Code' : '탐색기';
+  if (!state.agenticWorkspaceId) {
+    addAgenticWorkspaceOpenEvent('workspace_open_error', 'workspace를 먼저 선택하세요.');
+    return;
+  }
+  const apiName = mode === 'vscode' ? 'openAgenticWorkspaceInVSCode' : 'openAgenticWorkspaceInExplorer';
+  const opener = window.appApi?.[apiName];
+  if (typeof opener !== 'function') {
+    addAgenticWorkspaceOpenEvent('workspace_open_error', `${targetLabel} 열기 API를 사용할 수 없습니다.`);
+    return;
+  }
+  try {
+    await opener({ workspaceId: state.agenticWorkspaceId });
+    addAgenticWorkspaceOpenEvent('workspace_opened', `${targetLabel}로 workspace를 열었습니다.`);
+  } catch (err) {
+    addAgenticWorkspaceOpenEvent('workspace_open_error', `${targetLabel}로 열기 실패: ${err?.message || err}`);
+  }
+}
+
 async function restoreAgenticWorkspaceSelection() {
   if (state.agenticWorkspaceId || typeof window.appApi?.listAgenticWorkspaces !== 'function') return;
   try {
@@ -12944,6 +12996,14 @@ function bindEvents() {
     if (runButton) {
       state.agenticSelectedRunId = String(runButton.getAttribute('data-agentic-run-id') || '');
       renderAgenticView();
+      return;
+    }
+    const workspaceActionButton = target?.closest?.('[data-agentic-workspace-action]');
+    if (workspaceActionButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (workspaceActionButton.disabled) return;
+      openSelectedAgenticWorkspace(String(workspaceActionButton.getAttribute('data-agentic-workspace-action') || ''));
       return;
     }
     if (target?.closest?.('#agenticWorkspacePickerBtn')) {

@@ -586,6 +586,7 @@ function buildRenderExpression() {
       };
       const runList = document.querySelector('#view-agentic .agentic-run-list');
       const runPanel = document.querySelector('#view-agentic .agentic-run-panel');
+      const sidebar = document.querySelector('#view-agentic .agentic-sidebar');
       const firstRunItem = document.querySelector('#view-agentic .agentic-run-item');
       const runHistoryLayoutSnapshot = {
         sidebar: rectSnapshot('#view-agentic .agentic-sidebar'),
@@ -601,8 +602,11 @@ function buildRenderExpression() {
         runListOverflowY: getComputedStyle(runList).overflowY,
         runListScrollHeight: Math.round(runList?.scrollHeight || 0),
         runListClientHeight: Math.round(runList?.clientHeight || 0),
+        sidebarOverflowY: getComputedStyle(sidebar).overflowY,
+        sidebarScrollHeight: Math.round(sidebar?.scrollHeight || 0),
+        sidebarClientHeight: Math.round(sidebar?.clientHeight || 0),
         runItemCount: document.querySelectorAll('#view-agentic .agentic-run-item').length,
-        gridTemplateRows: getComputedStyle(document.querySelector('#view-agentic .agentic-sidebar')).gridTemplateRows
+        gridTemplateRows: getComputedStyle(sidebar).gridTemplateRows
       };
       return {
         ok: true,
@@ -710,11 +714,11 @@ async function main() {
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
       assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
       assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic sidebar should not render the offline docs panel');
-      assert(result.todoSnapshot?.todoRows === 6, `expected 5 sidebar todo rows plus one more row, got ${result.todoSnapshot?.todoRows}`);
-      assert(result.todoSnapshot?.itemRows === 5, `expected 5 visible sidebar todo items, got ${result.todoSnapshot?.itemRows}`);
-      assert(result.todoSnapshot?.moreRows === 1, `expected one sidebar todo more row, got ${result.todoSnapshot?.moreRows}`);
-      assert(result.todoSnapshot?.hiddenCount === '5', `expected 5 hidden sidebar todo items, got ${result.todoSnapshot?.hiddenCount}`);
-      assert(result.todoSnapshot?.visibleCount === '5', `expected visible count 5, got ${result.todoSnapshot?.visibleCount}`);
+      assert(result.todoSnapshot?.todoRows === 10, `expected all 10 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
+      assert(result.todoSnapshot?.itemRows === 10, `expected all 10 sidebar todo items, got ${result.todoSnapshot?.itemRows}`);
+      assert(result.todoSnapshot?.moreRows === 0, `expected no sidebar todo more row, got ${result.todoSnapshot?.moreRows}`);
+      assert(result.todoSnapshot?.hiddenCount === '', `expected no hidden sidebar todo items, got ${result.todoSnapshot?.hiddenCount}`);
+      assert(result.todoSnapshot?.visibleCount === '10', `expected visible count 10, got ${result.todoSnapshot?.visibleCount}`);
       assert(result.todoSnapshot?.totalCount === '10', `expected total count 10, got ${result.todoSnapshot?.totalCount}`);
       assert(!['auto', 'scroll'].includes(String(result.todoSnapshot?.overflowY || '')), `sidebar todo list should not create its own scroll, got ${result.todoSnapshot?.overflowY}`);
       assert(result.todoSnapshot?.evidenceRows === 2, `expected 2 evidence rows, got ${result.todoSnapshot?.evidenceRows}`);
@@ -722,8 +726,8 @@ async function main() {
       assert(!String(result.todoSnapshot?.text || '').includes('Fallback TODO should not win'), 'sidebar todo panel should prefer todo_snapshot over fallback tool_result');
       assert(String(result.todoSnapshot?.text || '').includes('smoke evidence passed'), 'sidebar todo panel should include completion evidence');
       assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
-      assert(String(result.todoSnapshot?.text || '').includes('5 more tasks'), 'sidebar todo panel should summarize hidden items');
-      assert(!String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'sidebar todo panel should hide overflow item content');
+      assert(!String(result.todoSnapshot?.text || '').includes('more tasks'), 'sidebar todo panel should not summarize hidden items');
+      assert(String(result.todoSnapshot?.text || '').includes('Hidden overflow task 1'), 'sidebar todo panel should show overflow item content');
       assert(String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('Follow-up TODO should appear in sidebar'), 'selected follow-up Agentic run should own the sidebar task list');
       assert(!String(result.todoFollowupSelectionSnapshot?.panelText || '').includes('First-run TODO should not own sidebar after follow-up'), 'stale active Agentic run should not own the sidebar task list after follow-up selection');
       assert(String(result.todoFollowupSelectionSnapshot?.messageText || '').includes('follow-up answer should render'), 'follow-up Agentic run output should render while its task list is selected');
@@ -750,7 +754,12 @@ async function main() {
       assert(Number(layout.runListScrollHeight || 0) > Number(layout.runListClientHeight || 0), `execution history list should overflow internally with many runs, got scrollHeight=${layout.runListScrollHeight} clientHeight=${layout.runListClientHeight}`);
       assert(Number(layout.runItemCount || 0) === 16, `expected 16 execution history items in layout check, got ${layout.runItemCount}`);
       assert(Number(layout.firstRunItem?.height || 0) >= 50, `execution history item rows should not collapse, got first item height ${layout.firstRunItem?.height}`);
-      assert(Number(layout.runPanel?.bottom || 0) <= Number(layout.sidebar?.bottom || 0) + 1, `fixed execution history panel should fit inside sidebar, got run bottom ${layout.runPanel?.bottom} sidebar bottom ${layout.sidebar?.bottom}`);
+      const runPanelFitsSidebar = Number(layout.runPanel?.bottom || 0) <= Number(layout.sidebar?.bottom || 0) + 1;
+      const sidebarCanScroll = Number(layout.sidebarScrollHeight || 0) > Number(layout.sidebarClientHeight || 0);
+      assert(runPanelFitsSidebar || sidebarCanScroll, `full sidebar content should either fit or scroll, got run bottom ${layout.runPanel?.bottom} sidebar bottom ${layout.sidebar?.bottom} scrollHeight=${layout.sidebarScrollHeight} clientHeight=${layout.sidebarClientHeight}`);
+      if (!runPanelFitsSidebar) {
+        assert(layout.sidebarOverflowY === 'auto', `full sidebar content should scroll in the sidebar, got overflow-y ${layout.sidebarOverflowY}`);
+      }
       console.log(JSON.stringify(result));
     } finally {
       client.close();

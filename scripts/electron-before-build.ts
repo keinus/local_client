@@ -32,12 +32,92 @@ function pickLanceNativePackage(platform, arch) {
   return null;
 }
 
+const RIPGREP_TARGETS = new Set([
+  '@vscode/ripgrep-darwin-arm64',
+  '@vscode/ripgrep-darwin-x64',
+  '@vscode/ripgrep-linux-arm',
+  '@vscode/ripgrep-linux-arm64',
+  '@vscode/ripgrep-linux-ia32',
+  '@vscode/ripgrep-linux-ppc64',
+  '@vscode/ripgrep-linux-riscv64',
+  '@vscode/ripgrep-linux-s390x',
+  '@vscode/ripgrep-linux-x64',
+  '@vscode/ripgrep-win32-arm64',
+  '@vscode/ripgrep-win32-ia32',
+  '@vscode/ripgrep-win32-x64'
+]);
+
+function pickRipgrepPackage(platform, arch) {
+  const pkg = `@vscode/ripgrep-${platform}-${arch}`;
+  return RIPGREP_TARGETS.has(pkg) ? pkg : null;
+}
+
+function ripgrepBinaryName(platform) {
+  return platform === 'win32' ? 'rg.exe' : 'rg';
+}
+
 function runNpm(args, options) {
   if (process.platform === 'win32') {
     execFileSync('cmd.exe', ['/d', '/s', '/c', 'npm.cmd', ...args], options);
     return;
   }
   execFileSync('npm', args, options);
+}
+
+function readJson(filePath) {
+  try {
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function ripgrepTargetVersion(appDir, rootPkg, pkg) {
+  const wrapperPkg = readJson(path.join(appDir, 'node_modules', '@vscode', 'ripgrep', 'package.json'));
+  const optionalVersion = wrapperPkg?.optionalDependencies?.[pkg];
+  if (optionalVersion) return String(optionalVersion);
+  const rawVersion = rootPkg.dependencies && rootPkg.dependencies['@vscode/ripgrep'];
+  return String(rawVersion || '').replace(/^[~^]/, '') || 'latest';
+}
+
+function ensureTargetRipgrepPackage(appDir, rootPkg, platform, arch) {
+  const pkg = pickRipgrepPackage(platform, arch);
+  if (!pkg) {
+    console.log(`[ripgrep] skip: unsupported target ${platform}/${arch}`);
+    return;
+  }
+
+  const binaryPath = path.join(appDir, 'node_modules', ...pkg.split('/'), 'bin', ripgrepBinaryName(platform));
+  if (fs.existsSync(binaryPath)) {
+    console.log(`[ripgrep] target=${platform}/${arch} reuse-installed=${pkg}`);
+    return;
+  }
+
+  const version = ripgrepTargetVersion(appDir, rootPkg, pkg);
+  const targetPkg = `${pkg}@${version}`;
+  console.log(`[ripgrep] target=${platform}/${arch} install=${targetPkg}`);
+  runNpm(['install', '--no-save', '--ignore-scripts', '--force', targetPkg], { cwd: appDir, stdio: 'inherit' });
+}
+
+function ensureTargetLancePackage(appDir, rootPkg, platform, arch) {
+  const pkg = pickLanceNativePackage(platform, arch);
+  if (!pkg) {
+    console.log(`[lancedb] skip: unsupported target ${platform}/${arch}`);
+    return;
+  }
+
+  const rawVersion = rootPkg.dependencies && rootPkg.dependencies['@lancedb/lancedb'];
+  const version = String(rawVersion || '').replace(/^[~^]/, '') || 'latest';
+  const targetPkg = `${pkg}@${version}`;
+  const installedPkgJson = path.join(appDir, 'node_modules', ...pkg.split('/'), 'package.json');
+
+  if (fs.existsSync(installedPkgJson)) {
+    console.log(`[lancedb] target=${platform}/${arch} reuse-installed=${pkg}`);
+    return;
+  }
+
+  console.log(`[lancedb] target=${platform}/${arch} install=${targetPkg}`);
+  runNpm(['install', '--no-save', '--ignore-scripts', '--force', targetPkg], { cwd: appDir, stdio: 'inherit' });
 }
 
 module.exports = async function beforeBuild(context) {
@@ -50,26 +130,9 @@ module.exports = async function beforeBuild(context) {
     stdio: 'inherit'
   });
 
-  const pkg = pickLanceNativePackage(platform, arch);
-  if (!pkg) {
-    console.log(`[lancedb] skip: unsupported target ${platform}/${arch}`);
-    return true;
-  }
-
   const rootPkg = require(path.join(appDir, 'package.json'));
-  const rawVersion = rootPkg.dependencies && rootPkg.dependencies['@lancedb/lancedb'];
-  const version = String(rawVersion || '').replace(/^[~^]/, '') || 'latest';
-  const targetPkg = `${pkg}@${version}`;
-  const installedPkgJson = path.join(appDir, 'node_modules', ...pkg.split('/'), 'package.json');
-
-  if (fs.existsSync(installedPkgJson)) {
-    console.log(`[lancedb] target=${platform}/${arch} reuse-installed=${pkg}`);
-    return true;
-  }
-
-  console.log(`[lancedb] target=${platform}/${arch} install=${targetPkg}`);
-
-  runNpm(['install', '--no-save', '--ignore-scripts', '--force', targetPkg], { cwd: appDir, stdio: 'inherit' });
+  ensureTargetRipgrepPackage(appDir, rootPkg, platform, arch);
+  ensureTargetLancePackage(appDir, rootPkg, platform, arch);
 
   return true;
 };

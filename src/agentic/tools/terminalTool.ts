@@ -4,6 +4,7 @@ const { assertPathAllowed } = require('../toolGuards');
 const { detectDangerousCommand, isCommandAllowlisted, normalizeCommand } = require('../dangerousCommand');
 const { limitText } = require('../toolOutput');
 const { decodeProcessOutputChunk } = require('../processOutput');
+const { withBundledRipgrepOnPath } = require('../ripgrepRuntime');
 const {
   startBackgroundProcess,
   listProcesses,
@@ -100,7 +101,12 @@ function emitToolDelta(ctx: any = {}, stream, text, extra: any = {}) {
 function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
   return new Promise((resolve, reject) => {
     const shell = shellCommandArgs(commandText);
-    const child = spawn(shell.command, shell.args, { cwd, shell: false, windowsHide: true });
+    const child = spawn(shell.command, shell.args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      env: withBundledRipgrepOnPath()
+    });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -269,6 +275,7 @@ function createTerminalTools(options: any = {}) {
             command: shellCommandArgs(commandText).command,
             args: shellCommandArgs(commandText).args,
             cwd,
+            env: withBundledRipgrepOnPath(),
             notifyOnComplete,
             watchPatterns,
             onEvent: typeof eventCtx.onEvent === 'function'

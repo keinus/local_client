@@ -246,6 +246,18 @@ function asString(input, key, defaultValue = '', maxLen = 4096) {
   return value;
 }
 
+function vscodeFileUriForPath(targetPath) {
+  const normalized = path.resolve(targetPath).replace(/\\/g, '/');
+  const encodedPath = normalized
+    .split('/')
+    .map((segment, index) => {
+      if (index === 0 && /^[A-Za-z]:$/.test(segment)) return segment;
+      return encodeURIComponent(segment);
+    })
+    .join('/');
+  return `vscode://file/${encodedPath}`;
+}
+
 function streamDeltaParts(parsed) {
   const delta = parsed?.choices?.[0]?.delta;
   const content = typeof delta?.content === 'string' ? delta.content : '';
@@ -695,6 +707,23 @@ function registerIpc({
 
   function getUpstreamToken() {
     return String(runtimeState?.upstreamToken || '');
+  }
+
+  function agenticWorkspaceRootFromPayload(payload) {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (!workspaceId) throw new Error('workspace_required');
+    const workspace = getAgenticWorkspace(dataRoot, workspaceId);
+    if (!workspace?.root) throw new Error('workspace_unknown');
+    const targetPath = path.resolve(workspace.root);
+    let stat;
+    try {
+      stat = fs.statSync(targetPath);
+    } catch {
+      throw new Error(`workspace_not_found:${targetPath}`);
+    }
+    if (!stat.isDirectory()) throw new Error(`workspace_not_directory:${targetPath}`);
+    return targetPath;
   }
 
   function buildRagWorkerUpstreamConfig() {
@@ -1219,6 +1248,20 @@ function registerIpc({
       return { ok: true, path: targetPath };
     }
     shell.showItemInFolder(targetPath);
+    return { ok: true, path: targetPath };
+  });
+
+  ipcMain.handle('agentic:open-workspace-in-explorer', async (_event, payload) => {
+    const targetPath = agenticWorkspaceRootFromPayload(payload);
+    const error = await shell.openPath(targetPath);
+    if (error) throw new Error(`open_path_failed:${targetPath}:${error}`);
+    return { ok: true, path: targetPath };
+  });
+
+  ipcMain.handle('agentic:open-workspace-in-vscode', async (_event, payload) => {
+    const targetPath = agenticWorkspaceRootFromPayload(payload);
+    const uri = vscodeFileUriForPath(targetPath);
+    await shell.openExternal(uri);
     return { ok: true, path: targetPath };
   });
 

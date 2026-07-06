@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('appApi', {
   selectFile: (payload) => ipcRenderer.invoke('app:select-file', payload),
   selectSaveFile: (payload) => ipcRenderer.invoke('app:select-save-file', payload),
   openPathInExplorer: (payload) => ipcRenderer.invoke('app:open-path-in-explorer', payload),
+  openAgenticWorkspaceInExplorer: (payload) => ipcRenderer.invoke('agentic:open-workspace-in-explorer', payload),
+  openAgenticWorkspaceInVSCode: (payload) => ipcRenderer.invoke('agentic:open-workspace-in-vscode', payload),
   previewHtmlSnippet: (payload) => ipcRenderer.invoke('app:preview-html-snippet', payload),
   selectAgenticWorkspace: (payload) => ipcRenderer.invoke('agentic:select-workspace', payload),
   listAgenticWorkspaces: () => ipcRenderer.invoke('agentic:list-workspaces'),

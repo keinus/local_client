@@ -58,7 +58,8 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
   const child = spawn(String(input.command || ''), Array.isArray(input.args) ? input.args.map(String) : [], {
     cwd: String(input.cwd || ''),
     shell: false,
-    windowsHide: true
+    windowsHide: true,
+    env: input.env && typeof input.env === 'object' ? input.env : process.env
   });
   const logs = [];
   const notifications = [];

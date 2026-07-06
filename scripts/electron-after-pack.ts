@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 
 const ARCH_BY_CODE = {
   0: 'ia32',
@@ -28,6 +29,30 @@ function pickLanceNativePackage(platform, arch) {
   if (platform === 'linux' && arch === 'x64') return '@lancedb/lancedb-linux-x64-gnu';
   if (platform === 'linux' && arch === 'arm64') return '@lancedb/lancedb-linux-arm64-gnu';
   return null;
+}
+
+const RIPGREP_TARGETS = new Set([
+  '@vscode/ripgrep-darwin-arm64',
+  '@vscode/ripgrep-darwin-x64',
+  '@vscode/ripgrep-linux-arm',
+  '@vscode/ripgrep-linux-arm64',
+  '@vscode/ripgrep-linux-ia32',
+  '@vscode/ripgrep-linux-ppc64',
+  '@vscode/ripgrep-linux-riscv64',
+  '@vscode/ripgrep-linux-s390x',
+  '@vscode/ripgrep-linux-x64',
+  '@vscode/ripgrep-win32-arm64',
+  '@vscode/ripgrep-win32-ia32',
+  '@vscode/ripgrep-win32-x64'
+]);
+
+function pickRipgrepPackage(platform, arch) {
+  const pkg = `@vscode/ripgrep-${platform}-${arch}`;
+  return RIPGREP_TARGETS.has(pkg) ? pkg : null;
+}
+
+function ripgrepBinaryName(platform) {
+  return platform === 'win32' ? 'rg.exe' : 'rg';
 }
 
 function findOnnxRuntimePackageDirs(rootDir) {
@@ -176,6 +201,39 @@ function verifyLanceDbRuntimeDeps(appOutDir) {
   console.log('[lancedb] afterPack verified apache-arrow runtime deps');
 }
 
+function verifyBundledRipgrep(appOutDir, platform, arch) {
+  const pkg = pickRipgrepPackage(platform, arch);
+  if (!pkg) {
+    console.log(`[ripgrep] afterPack skip: unsupported target ${platform}/${arch}`);
+    return;
+  }
+
+  const binaryPath = path.join(
+    appOutDir,
+    'resources',
+    'app.asar.unpacked',
+    'node_modules',
+    ...pkg.split('/'),
+    'bin',
+    ripgrepBinaryName(platform)
+  );
+  if (!fs.existsSync(binaryPath)) {
+    throw new Error(`[ripgrep] bundled executable missing in artifact: ${path.relative(appOutDir, binaryPath)}`);
+  }
+
+  if (platform === process.platform && arch === process.arch) {
+    const result = spawnSync(binaryPath, ['--version'], { encoding: 'utf8', windowsHide: true });
+    if (result.status !== 0) {
+      throw new Error(`[ripgrep] bundled executable failed: ${String(result.stderr || result.error?.message || '').trim()}`);
+    }
+    const firstLine = String(result.stdout || '').split(/\r?\n/).find(Boolean) || 'ripgrep';
+    console.log(`[ripgrep] afterPack verified bundled executable: ${firstLine}`);
+    return;
+  }
+
+  console.log(`[ripgrep] afterPack verified bundled executable exists for ${platform}/${arch}`);
+}
+
 module.exports = async function afterPack(context) {
   const platform = normalizePlatform(context.platform, context.electronPlatformName);
   const arch = normalizeArch(context.arch);
@@ -183,6 +241,7 @@ module.exports = async function afterPack(context) {
   verifyE5EmbeddingModel(context.appOutDir);
   verifyGteRerankerModel(context.appOutDir);
   verifyLanceDbRuntimeDeps(context.appOutDir);
+  verifyBundledRipgrep(context.appOutDir, platform, arch);
 
   const keepPkg = pickLanceNativePackage(platform, arch);
   if (!keepPkg) {

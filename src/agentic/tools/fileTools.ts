@@ -7,6 +7,7 @@ const { assertPathAllowed } = require('../toolGuards');
 const { byteLength, limitText, normalizeLimits } = require('../toolOutput');
 const { normalizePatchList, applyPatches, parseV4aPatch } = require('../patchApply');
 const { extractDocumentText, isExtractableDocument } = require('../documentExtract');
+const { resolveRipgrepExecutable, withBundledRipgrepOnPath } = require('../ripgrepRuntime');
 
 const BINARY_EXTENSIONS = new Set([
   '.7z', '.avi', '.bin', '.bmp', '.class', '.dll', '.doc', '.docx', '.dylib', '.exe',
@@ -176,7 +177,11 @@ function createApprovalRequired(dataRoot, workspaceId, sessionId, operation, req
 
 function rgAvailable() {
   try {
-    return spawnSync('rg', ['--version'], { encoding: 'utf8', windowsHide: true }).status === 0;
+    return spawnSync(resolveRipgrepExecutable(), ['--version'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: withBundledRipgrepOnPath()
+    }).status === 0;
   } catch {
     return false;
   }
@@ -187,7 +192,13 @@ function runRgContent(root, query, glob, limit, offset, context) {
   if (context > 0) args.push('-C', String(context));
   if (glob) args.push('-g', glob);
   args.push(String(query || ''), '.');
-  const result = spawnSync('rg', args, { cwd: root, encoding: 'utf8', windowsHide: true, maxBuffer: 5 * 1024 * 1024 });
+  const result = spawnSync(resolveRipgrepExecutable(), args, {
+    cwd: root,
+    encoding: 'utf8',
+    windowsHide: true,
+    maxBuffer: 5 * 1024 * 1024,
+    env: withBundledRipgrepOnPath()
+  });
   if (![0, 1].includes(Number(result.status))) throw new Error('rg_search_failed');
   const lines = String(result.stdout || '').split(/\r?\n/).filter(Boolean);
   return lines.slice(offset, offset + limit).map((line) => {

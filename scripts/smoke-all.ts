@@ -61,6 +61,7 @@ const suites = [
   electronScript('smoke-agentic-runtime-loop'),
   electronScript('smoke-agentic-artifact-completion'),
   electronScript('smoke-agentic-file-tools'),
+  nodeScript('smoke-agentic-bundled-ripgrep'),
   electronScript('smoke-agentic-terminal-process'),
   electronScript('smoke-agentic-context-compression'),
   electronScript('smoke-agentic-delegation'),

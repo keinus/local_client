@@ -10,6 +10,7 @@ const { startBackgroundProcess } = require('./tools/processRegistry');
 const { applyPatches } = require('./patchApply');
 const { loadRuntimeConfig } = require('../config');
 const { createMcpManager } = require('./mcpManager');
+const { withBundledRipgrepOnPath } = require('./ripgrepRuntime');
 
 function approvalsPath(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).root, 'approvals.json');
@@ -82,7 +83,12 @@ function applyPatchInput(original, input: any = {}) {
 
 function runForeground(command, args, cwd, timeoutMs) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, shell: false, windowsHide: true });
+    const child = spawn(command, args, {
+      cwd,
+      shell: false,
+      windowsHide: true,
+      env: withBundledRipgrepOnPath()
+    });
     let stdout = '';
     let stderr = '';
     let settled = false;
@@ -221,6 +227,7 @@ async function executeApprovalReplay(dataRoot, row) {
         command: shell.command,
         args: shell.args,
         cwd,
+        env: withBundledRipgrepOnPath(),
         notifyOnComplete: input.notifyOnComplete === true || input.notify_on_complete === true,
         watchPatterns: Array.isArray(input.watchPatterns || input.watch_patterns)
           ? (input.watchPatterns || input.watch_patterns).map(String)
