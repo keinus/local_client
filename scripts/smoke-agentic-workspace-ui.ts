@@ -200,6 +200,7 @@ function main() {
   assert(/function\s+appendAgenticRunEvent/.test(app), 'Agentic stream handler should persist events on the active run for segmented rendering');
   assert(/appendAgenticRunEvent\(runId,\s*agentic\)/.test(streamHandlerSource), 'Agentic stream handler should append each agentic event to the active run');
   assert(/function\s+appendAgenticReasoningChunk/.test(app), 'Agentic reasoning should use a dedicated readable chunk joiner');
+  assert(/function\s+normalizeAgenticAssistantDisplayText/.test(app), 'Agentic assistant display text should trim excessive vertical whitespace');
   assert(/function\s+mergeAgenticRunEventList/.test(app), 'Agentic streaming deltas should be coalesced before event retention caps are applied');
   assert(/function\s+trimAgenticEventRows/.test(app) && /function\s+agenticAlwaysRetainEvent/.test(app), 'Agentic event retention should preserve important result/status events before trimming');
   assert(/mergeAgenticRunEventList\([\s\S]*event[\s\S]*\)/.test(appendRunEventSource), 'Agentic run event appender should merge streaming delta events');
@@ -318,6 +319,9 @@ function main() {
   assert(/window\.ChatMarkdownViewer\?\.renderMarkdown/.test(app), 'Agentic live markdown hosts should use shared markdown renderer');
   assert(/renderAgenticLiveThinkingMarkdownHosts\(box\)/.test(liveMessagesSource), 'Agentic live thinking should render markdown after manual message HTML is mounted');
   assert(/renderAgenticLiveThinkingMarkdownHosts\(box\)/.test(app), 'Agentic live thinking deltas should refresh step reasoning markdown hosts');
+  assert(/normalizeAgenticAssistantDisplayText\(rawContent\)/.test(app), 'Agentic completed assistant markdown should render without excessive edge whitespace');
+  assert(/normalizeAgenticAssistantDisplayText\(`\$\{output\.textContent \|\| ''\}\$\{chunk\}`,\s*\{\s*preserveTrailingInlineSpace:\s*true\s*\}\)/.test(app), 'Agentic live assistant output should render without excessive edge whitespace while preserving token spaces');
+  assert(/return `<article class="agentic-transcript-segment agentic-segment-text"/.test(app), 'Agentic assistant text segment should not render whitespace text nodes around its content');
   assert(!/<pre\s+data-agentic-live-thinking/.test(app), 'Agentic live thinking should not render as escaped preformatted text');
   assert(/agenticRunEventList\(run\)\.length\s*>\s*0/.test(app), 'Agentic completed runs with events should use segmented rendering instead of shared run-level thinking');
   assert(/function\s+agenticApprovalRowsForRun/.test(app), 'Agentic approval UI should synthesize compact rows from approval_required events');
@@ -398,8 +402,12 @@ function main() {
   assert(/#view-agentic \.agentic-answer-viewer\s*\{[\s\S]*height:\s*100%;/.test(css), 'Agentic LLM output should fill the available main area above the composer');
   assert(/#view-agentic \.agentic-message-stage\s*\{[\s\S]*height:\s*100%;[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic LLM output stage should not create a nested scroll surface');
   assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*min-height:\s*100%;[\s\S]*height:\s*100%;[\s\S]*max-height:\s*none;[\s\S]*overflow-y:\s*auto;[\s\S]*display:\s*flex;[\s\S]*flex-direction:\s*column;/.test(css), 'Agentic LLM output should use the message stack as the single full-height scroll surface');
-  assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*gap:\s*8px;[\s\S]*padding:\s*12px\s+14px\s+10px;[\s\S]*--chat-block-gap:\s*4px;/.test(css), 'Agentic messages should use compact conversation spacing');
+  assert(/#view-agentic \.agentic-messages\s*\{[\s\S]*gap:\s*8px;[\s\S]*padding:\s*12px\s+14px\s+10px;[\s\S]*--chat-block-gap:\s*2px\s*!important;[\s\S]*--chat-prose-line-height:\s*1\.42\s*!important;/.test(css), 'Agentic messages should use compact conversation spacing');
   assert(/#view-agentic \.agentic-messages \.message-meta\s*\{[\s\S]*margin-bottom:\s*3px;/.test(css), 'Agentic message metadata should use compact spacing');
+  assert(/#view-agentic \.message-think-details:not\(\[open\]\)\s*>\s*\.message-think-body\s*\{[\s\S]*display:\s*none;/.test(css), 'Collapsed Agentic reasoning should not reserve body space');
+  assert(/#view-agentic \.agentic-live-output\s*\{[\s\S]*line-height:\s*1\.42;/.test(css), 'Agentic assistant text output should use compact line height');
+  assert(/\.agentic-transcript\s*\{[\s\S]*align-content:\s*start;[\s\S]*grid-auto-rows:\s*max-content;/.test(css), 'Agentic transcript rows should fit their content instead of stretching');
+  assert(/\.agentic-transcript-segment\s*\{[\s\S]*align-self:\s*start;/.test(css), 'Agentic transcript items should not stretch inside grid rows');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
   assert(/#view-agentic \.agentic-sidebar\s*\{[\s\S]*--agentic-run-history-height:\s*clamp\(320px,\s*36vh,\s*560px\);[\s\S]*grid-template-rows:\s*auto auto var\(--agentic-run-history-height\);[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic sidebar should reserve a responsive row for execution history');
   assert(/#view-agentic \.agentic-run-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);[\s\S]*height:\s*var\(--agentic-run-history-height\);[\s\S]*max-height:\s*var\(--agentic-run-history-height\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic run panel should keep a responsive execution-history size and own the scroll area');
@@ -410,6 +418,8 @@ function main() {
   assert(/agentic-approval-content/.test(css), 'Agentic compact approval row style missing');
   assert(/agentic-command-badge/.test(css), 'Agentic command badge style missing');
   assert(/agentic-command-menu/.test(css), 'Agentic plus command menu style missing');
+  assert(/\.nav-scrim\s*\{[\s\S]*background:\s*transparent;[\s\S]*box-shadow:\s*none;[\s\S]*transform:\s*none;/.test(css), 'mobile nav scrim should not paint the viewport');
+  assert(/\.nav-scrim:hover,\s*\.nav-scrim:focus-visible,\s*\.nav-scrim:active\s*\{[\s\S]*background:\s*transparent;[\s\S]*transform:\s*none;/.test(css), 'mobile nav scrim hover/focus states should not inherit button styling');
   assert(/#view-agentic \.agentic-output-approval-list\s*\{[\s\S]*grid-column:\s*1\s*\/\s*-1;[\s\S]*max-height:\s*160px;[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic output approval list should be compact and scroll internally');
   assert(/agentic-messages/.test(css), 'Agentic message list style missing');
   assert(/agentic-run-list/.test(css), 'Agentic run list style missing');

@@ -2139,6 +2139,24 @@ function appendAgenticReasoningChunk(previous, chunk) {
   return appendReadableTextChunk(before, next);
 }
 
+function normalizeAgenticAssistantDisplayText(text, options: any = {}) {
+  const raw = String(text || '').replace(/\r\n?/g, '\n');
+  if (!raw.trim()) return '';
+  let display = raw.replace(/^(?:[ \t]*\n)+/, '');
+  const trailingMatch = display.match(/[ \t]*(?:\n[ \t]*)+$/);
+  if (trailingMatch) {
+    const trailing = trailingMatch[0];
+    const newlineCount = (trailing.match(/\n/g) || []).length;
+    const maxTrailingNewlines = Math.max(0, Number(options.maxTrailingNewlines ?? 2) || 0);
+    const keep = Math.min(newlineCount, maxTrailingNewlines);
+    display = `${display.slice(0, display.length - trailing.length).replace(/[ \t]+$/, '')}${'\n'.repeat(keep)}`;
+  }
+  if (options.preserveTrailingInlineSpace !== true) {
+    display = display.replace(/[ \t]+$/, '');
+  }
+  return display;
+}
+
 function clipConversationText(text, maxChars) {
   const normalized = compactConversationText(text);
   const safeMax = Math.max(1, Number(maxChars || 0));
@@ -7076,11 +7094,7 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
       </article>
     `;
   }
-  return `
-    <article class="agentic-transcript-segment agentic-segment-text" ${attrs}>
-      <div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(segment.text || '')}</div>
-    </article>
-  `;
+  return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(normalizeAgenticAssistantDisplayText(segment.text || '', { preserveTrailingInlineSpace: options.liveOutput === true }))}</div></article>`;
 }
 
 function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
@@ -7126,11 +7140,14 @@ function unmountAgenticLiveThinkingMarkdownHosts(root) {
 
 function renderAgenticThinkingMarkdownHost(host, thinking) {
   if (!host) return false;
-  const content = String(thinking || '');
+  const rawContent = String(thinking || '');
+  const segmentKind = String(host.dataset.agenticSegmentMarkdown || (host.dataset.agenticLiveThinking ? 'thinking' : 'segment')).trim() || 'segment';
+  const content = segmentKind === 'assistant'
+    ? normalizeAgenticAssistantDisplayText(rawContent)
+    : rawContent;
   if (window.ChatMarkdownViewer?.renderMarkdown) {
     const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
     const segmentId = String(host.dataset.agenticSegmentId || '').trim();
-    const segmentKind = String(host.dataset.agenticSegmentMarkdown || (host.dataset.agenticLiveThinking ? 'thinking' : 'segment')).trim() || 'segment';
     window.ChatMarkdownViewer.renderMarkdown(host, {
       content,
       emptyText: '',
@@ -7158,14 +7175,17 @@ function renderAgenticLiveThinkingMarkdownHosts(root) {
     const segment = segmentId ? segments.find((row) => String(row.id || '') === segmentId) : null;
     const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
     const content = segment ? String(segment.text || '') : fallback;
+    const displayContent = String(host.dataset.agenticSegmentMarkdown || '') === 'assistant'
+      ? normalizeAgenticAssistantDisplayText(content, { preserveTrailingInlineSpace: host.dataset.agenticLiveOutput === 'true' })
+      : content;
     if (host.dataset.agenticLiveOutput === 'true' && isAgenticRunLive(run)) {
       if (window.ChatMarkdownViewer?.unmountMarkdown) {
         window.ChatMarkdownViewer.unmountMarkdown(host);
       }
-      if (String(host.textContent || '') !== content) host.textContent = content;
+      if (String(host.textContent || '') !== displayContent) host.textContent = displayContent;
       return;
     }
-    renderAgenticThinkingMarkdownHost(host, content);
+    renderAgenticThinkingMarkdownHost(host, displayContent);
   });
 }
 
@@ -7304,7 +7324,7 @@ function appendAgenticLiveOutput(runId, text) {
       window.ChatMarkdownViewer.unmountMarkdown(output);
       output.dataset.agenticLivePlain = 'true';
     }
-    output.textContent = `${output.textContent || ''}${chunk}`;
+    output.textContent = normalizeAgenticAssistantDisplayText(`${output.textContent || ''}${chunk}`, { preserveTrailingInlineSpace: true });
     agenticLiveOutputAppendCount += 1;
   }
   scrollAgenticOutputToBottom(box);

@@ -152,12 +152,27 @@ select:focus {
 .nav-scrim {
   position: fixed;
   inset: 0;
+  padding: 0;
   border: 0;
-  background: rgba(15, 23, 42, 0.12);
+  border-radius: 0;
+  background: transparent;
+  color: transparent;
   opacity: 0;
   pointer-events: none;
   z-index: 20;
+  box-shadow: none;
+  transform: none;
   transition: opacity 160ms ease;
+}
+
+.nav-scrim:hover,
+.nav-scrim:focus-visible,
+.nav-scrim:active {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
+  transform: none;
 }
 
 .app-shell {
@@ -725,13 +740,30 @@ select:focus {
   word-break: break-word;
 }
 
+#view-agentic .agentic-live-output {
+  margin: 0;
+  min-height: 0;
+  line-height: 1.42;
+}
+
 .agentic-transcript {
   display: grid;
   gap: 5px;
+  align-content: start;
+  grid-auto-rows: max-content;
+}
+
+#view-agentic .agentic-transcript {
+  gap: 4px;
 }
 
 .agentic-transcript-segment {
+  align-self: start;
   min-width: 0;
+}
+
+#view-agentic .agentic-transcript-segment {
+  margin: 0;
 }
 
 .agentic-segment-step-header {
@@ -2535,6 +2567,10 @@ select:focus {
 
 #view-agentic .message-think-body {
   padding: 0 10px 10px;
+}
+
+#view-agentic .message-think-details:not([open]) > .message-think-body {
+  display: none;
 }
 
 #view-agentic .message-think-toolbar {
@@ -8773,8 +8809,8 @@ select:focus {
   flex-direction: column;
   gap: 8px;
   padding: 12px 14px 10px;
-  --chat-block-gap: 4px;
-  --chat-prose-line-height: 1.46;
+  --chat-block-gap: 2px !important;
+  --chat-prose-line-height: 1.42 !important;
 }
 
 #view-agentic .agentic-messages .message-meta {

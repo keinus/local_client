@@ -150,6 +150,55 @@ function buildRenderExpression() {
         messagePaddingTop: getComputedStyle(document.getElementById('agenticMessages')).paddingTop,
         messageMetaMarginBottom: getComputedStyle(document.querySelector('#agenticMessages .message-meta')).marginBottom
       };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_spacing_smoke',
+        status: 'running',
+        prompt: 'assistant text spacing smoke',
+        agenticEvents: [
+          { type: 'text_delta', step: 1, text: '\\n\\n프로젝트 코드 분석을 시작하겠습니다. 먼저 프로젝트 구조를 파악하겠습니다.\\n\\n\\n\\n' },
+          { type: 'model_step', step: 1, output: { tool_call_strategy: 'native', replay_mode: 'native', finish_reason: 'tool_calls', tool_calls: 1 } },
+          { type: 'tool_start', step: 1, tool: 'list_files', callId: 'call_spacing', input: { path: 'D:\\\\study\\\\local_client' } },
+          { type: 'tool_result', step: 1, tool: 'list_files', callId: 'call_spacing', output: { ok: true, content: 'package.json README.md src renderer' } },
+          { type: 'step_start', step: 2 },
+          { type: 'reasoning_delta', step: 2, reasoning: 'spacing reasoning' },
+          { type: 'text_delta', step: 3, text: '\\n\\n프로젝트 구조와 package.json을 확인했습니다. 이제 src 디렉터리 구조와 기존 README.md를 확인하겠습니다.\\n\\n\\n\\n' }
+        ]
+      });
+      await waitFor(() => document.querySelectorAll('#view-agentic [data-agentic-segment-kind="assistant_text"]').length === 2);
+      await waitFor(() => document.querySelector('#view-agentic .agentic-step-activity-group') && document.querySelector('#view-agentic [data-agentic-segment-kind="reasoning"]'));
+      const spacingTranscript = document.querySelector('#view-agentic [data-agentic-transcript-run-id="agentic_spacing_smoke"]');
+      const spacingRows = [...(spacingTranscript?.querySelectorAll(':scope > .agentic-transcript-segment') || [])]
+        .map((row) => {
+          const rect = row.getBoundingClientRect();
+          return {
+            kind: row.getAttribute('data-agentic-segment-kind') || (row.getAttribute('data-agentic-step-activity') ? 'activity' : ''),
+            top: Math.round(rect.top),
+            bottom: Math.round(rect.bottom),
+            height: Math.round(rect.height)
+          };
+        });
+      const spacingTextRows = spacingRows.filter((row) => row.kind === 'assistant_text');
+      const spacingActivityRow = spacingRows.find((row) => row.kind === 'activity');
+      const spacingReasoningRow = spacingRows.find((row) => row.kind === 'reasoning');
+      const spacingHosts = [...(spacingTranscript?.querySelectorAll('[data-agentic-segment-markdown="assistant"]') || [])];
+      const liveSpacingHost = spacingTranscript?.querySelector('[data-agentic-live-output="true"]');
+      const liveSpacingText = liveSpacingHost?.textContent || '';
+      const liveSpacingLineHeight = parseFloat(getComputedStyle(liveSpacingHost || document.body).lineHeight || '0') || 20;
+      const liveSpacingRect = liveSpacingHost?.getBoundingClientRect();
+      const trailingNewlineMatch = liveSpacingText.match(/\\n+$/);
+      const spacingSnapshot = {
+        hostCount: spacingHosts.length,
+        firstAssistantText: spacingHosts[0]?.textContent || '',
+        liveAssistantText: liveSpacingText,
+        liveAssistantLeadingBlank: /^\\s*\\n/.test(liveSpacingText),
+        liveAssistantTrailingNewlines: trailingNewlineMatch ? trailingNewlineMatch[0].length : 0,
+        liveAssistantHeight: Math.round(liveSpacingRect?.height || 0),
+        liveAssistantRowHeight: spacingTextRows[1]?.height || 0,
+        liveAssistantLineHeight: liveSpacingLineHeight,
+        gapAfterFirstText: spacingTextRows[0] && spacingActivityRow ? spacingActivityRow.top - spacingTextRows[0].bottom : null,
+        gapBeforeLiveText: spacingReasoningRow && spacingTextRows[1] ? spacingTextRows[1].top - spacingReasoningRow.bottom : null,
+        rows: spacingRows
+      };
       const debugExpectedReasoning = '### Debug Stream Reasoning\\n\\n- reason chunk 1\\n- reason chunk 2';
       const debugExpectedAnswer = '## Debug Stream Answer\\n\\n- content chunk 1\\n- content chunk 2';
       window.__agenticSmokeRender.renderRun({
@@ -637,6 +686,7 @@ function buildRenderExpression() {
         debugParitySnapshot,
         completedSnapshot,
         emptyMarkdownSnapshot,
+        spacingSnapshot,
         longFinalSnapshot,
         liveDeltaPerformanceSnapshot,
         failedSnapshot,
@@ -649,6 +699,53 @@ function buildRenderExpression() {
         cancelPreservationSnapshot,
         commandUiSnapshot,
         runHistoryLayoutSnapshot
+      };
+    })();
+  `;
+}
+
+function buildMobileNavExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      async function waitFor(predicate, timeoutMs = 10000, stepMs = 80) {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(stepMs);
+        }
+        throw new Error('wait_timeout:' + String(predicate).replace(/\\s+/g, ' ').slice(0, 220));
+      }
+      await waitFor(() => document.readyState !== 'loading' && document.getElementById('openNavBtn') && document.getElementById('navScrim') && document.getElementById('sideNav'));
+      document.body.classList.remove('nav-open');
+      const button = document.getElementById('openNavBtn');
+      const scrim = document.getElementById('navScrim');
+      const sideNav = document.getElementById('sideNav');
+      button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      await waitFor(() => document.body.classList.contains('nav-open') && window.getComputedStyle(scrim).pointerEvents === 'auto');
+      await waitFor(() => Number(window.getComputedStyle(scrim).opacity || 0) >= 0.99);
+      scrim?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, clientX: Math.max(0, window.innerWidth - 10), clientY: 10, view: window }));
+      scrim?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: Math.max(0, window.innerWidth - 10), clientY: 10, view: window }));
+      const scrimStyle = window.getComputedStyle(scrim);
+      const sideNavRect = sideNav?.getBoundingClientRect();
+      const snapshot = {
+        viewportWidth: Math.round(window.innerWidth || 0),
+        navOpen: document.body.classList.contains('nav-open'),
+        openButtonDisplay: window.getComputedStyle(button).display,
+        scrimBackground: scrimStyle.backgroundColor || '',
+        scrimOpacity: scrimStyle.opacity || '',
+        scrimPointerEvents: scrimStyle.pointerEvents || '',
+        scrimTransform: scrimStyle.transform || '',
+        sideNavWidth: Math.round(sideNavRect?.width || 0),
+        sideNavLeft: Math.round(sideNavRect?.left || 0),
+        sideNavRight: Math.round(sideNavRect?.right || 0)
+      };
+      scrim?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      await waitFor(() => !document.body.classList.contains('nav-open'));
+      return {
+        ...snapshot,
+        closedAfterScrimClick: !document.body.classList.contains('nav-open')
       };
     })();
   `;
@@ -682,14 +779,31 @@ async function main() {
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       const result: any = await client.evaluate(buildRenderExpression());
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width: 860,
+        height: 760,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      const mobileNavResult: any = await evaluateWithRetry(client, buildMobileNavExpression());
+      await client.send('Emulation.clearDeviceMetricsOverride');
       assert(result?.ok === true, 'expected render result');
+      assert(Number(mobileNavResult?.viewportWidth || 0) === 860, `mobile nav smoke should run at half-width viewport, got ${mobileNavResult?.viewportWidth}`);
+      assert(mobileNavResult?.navOpen === true, 'mobile nav menu should open from the menu button');
+      assert(String(mobileNavResult?.openButtonDisplay || '') !== 'none', `menu button should be visible at half width, got ${mobileNavResult?.openButtonDisplay}`);
+      assert(String(mobileNavResult?.scrimBackground || '') === 'rgba(0, 0, 0, 0)', `mobile nav scrim should stay transparent instead of turning green, got ${mobileNavResult?.scrimBackground}`);
+      assert(String(mobileNavResult?.scrimOpacity || '') === '1', `mobile nav scrim should become clickable while open, got opacity ${mobileNavResult?.scrimOpacity}`);
+      assert(String(mobileNavResult?.scrimPointerEvents || '') === 'auto', `mobile nav scrim should accept dismissal clicks, got ${mobileNavResult?.scrimPointerEvents}`);
+      assert(String(mobileNavResult?.scrimTransform || '') === 'none', `mobile nav scrim should not inherit button hover transform, got ${mobileNavResult?.scrimTransform}`);
+      assert(Number(mobileNavResult?.sideNavWidth || 0) > 0 && Number(mobileNavResult?.sideNavWidth || 0) < Number(mobileNavResult?.viewportWidth || 0), `mobile nav should be a side drawer, got width=${mobileNavResult?.sideNavWidth} viewport=${mobileNavResult?.viewportWidth}`);
+      assert(mobileNavResult?.closedAfterScrimClick === true, 'mobile nav scrim should still close the drawer');
       assert(String(result.commandUiSnapshot?.badgeText || '').includes('플랜'), `command badge should render plan label, got ${result.commandUiSnapshot?.badgeText}`);
       assert(String(result.commandUiSnapshot?.runListBadgeText || '').includes('플랜'), `run list command badge should render plan label, got ${result.commandUiSnapshot?.runListBadgeText}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('파일 첨부'), `command menu should include file attach, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('디자인'), `command menu should include design, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(Number(result.commandUiSnapshot?.menuWidth || 0) > 0 && Number(result.commandUiSnapshot?.menuWidth || 0) <= 240, `command menu should stay compact instead of covering the viewport, got width ${result.commandUiSnapshot?.menuWidth}`);
       assert(Number(result.commandUiSnapshot?.menuWidth || 0) < Number(result.commandUiSnapshot?.viewportWidth || 0), `command menu should not span the full viewport, got menu=${result.commandUiSnapshot?.menuWidth} viewport=${result.commandUiSnapshot?.viewportWidth}`);
-      assert(String(result.commandUiSnapshot?.navScrimBackground || '').includes('0.12'), `nav scrim should remain a light dismissal layer, got ${result.commandUiSnapshot?.navScrimBackground}`);
+      assert(String(result.commandUiSnapshot?.navScrimBackground || '') === 'rgba(0, 0, 0, 0)', `nav scrim should remain transparent, got ${result.commandUiSnapshot?.navScrimBackground}`);
       assert(String(result.commandUiSnapshot?.draft || '').startsWith('/design '), `design menu item should write /design draft, got ${result.commandUiSnapshot?.draft}`);
       assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
       assert(result.reasoningSegments === 3, `expected 3 reasoning segments, got ${result.reasoningSegments}`);
@@ -730,6 +844,14 @@ async function main() {
       assert(result.emptyMarkdownSnapshot?.reasoningSegments === 1, `empty reasoning should still preserve its foldable segment, got ${result.emptyMarkdownSnapshot?.reasoningSegments}`);
       assert(result.emptyMarkdownSnapshot?.noContentTextVisible === false, 'empty Agentic markdown hosts should not render a No content placeholder');
       assert(result.emptyMarkdownSnapshot?.noContentBoxes === 0, `empty Agentic markdown hosts should not render No content boxes, got ${result.emptyMarkdownSnapshot?.noContentBoxes}`);
+      assert(result.spacingSnapshot?.hostCount === 2, `spacing smoke should render two assistant text hosts, got ${result.spacingSnapshot?.hostCount}`);
+      assert(String(result.spacingSnapshot?.firstAssistantText || '').startsWith('프로젝트 코드 분석'), 'completed assistant text should not start with a blank line');
+      assert(result.spacingSnapshot?.liveAssistantLeadingBlank === false, 'live assistant text should not start with a blank line');
+      assert(Number(result.spacingSnapshot?.liveAssistantTrailingNewlines || 0) <= 2, `live assistant text should keep at most one blank line at the bottom, got ${result.spacingSnapshot?.liveAssistantTrailingNewlines} trailing newlines`);
+      assert(Number(result.spacingSnapshot?.liveAssistantHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantLineHeight || 20) * 3.25, `live assistant text should not reserve excessive vertical whitespace, got height=${result.spacingSnapshot?.liveAssistantHeight} lineHeight=${result.spacingSnapshot?.liveAssistantLineHeight}`);
+      assert(Number(result.spacingSnapshot?.liveAssistantRowHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantHeight || 0) + 8, `assistant transcript row should fit its text content, got row=${result.spacingSnapshot?.liveAssistantRowHeight} text=${result.spacingSnapshot?.liveAssistantHeight}`);
+      assert(Number(result.spacingSnapshot?.gapAfterFirstText || 0) <= 24, `assistant text should sit close to the following activity block, got gap ${result.spacingSnapshot?.gapAfterFirstText}`);
+      assert(Number(result.spacingSnapshot?.gapBeforeLiveText || 0) <= 24, `assistant text should sit close to the previous component block, got gap ${result.spacingSnapshot?.gapBeforeLiveText}`);
       assert(result.longFinalSnapshot?.hasTail === true, 'long final text tail should remain visible');
       assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);
       assert(result.liveDeltaPerformanceSnapshot?.hasTail === true, 'live delta stream tail should remain visible');
