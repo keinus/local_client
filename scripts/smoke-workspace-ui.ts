@@ -54,6 +54,35 @@ function buildDesktopExpression() {
         return el;
       }
 
+      function parseCssColor(value) {
+        const match = String(value || '').match(/rgba?\\(([^)]+)\\)/i);
+        if (!match) return null;
+        const parts = match[1].split(',').map((part) => Number(String(part).trim()));
+        if (parts.length < 3 || parts.slice(0, 3).some((part) => Number.isNaN(part))) return null;
+        return {
+          r: Math.max(0, Math.min(255, parts[0])),
+          g: Math.max(0, Math.min(255, parts[1])),
+          b: Math.max(0, Math.min(255, parts[2])),
+          a: parts.length >= 4 && !Number.isNaN(parts[3]) ? Math.max(0, Math.min(1, parts[3])) : 1
+        };
+      }
+
+      function relativeLuminance(color) {
+        if (!color) return 0;
+        const values = [color.r, color.g, color.b].map((channel) => {
+          const value = channel / 255;
+          return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+        });
+        return (0.2126 * values[0]) + (0.7152 * values[1]) + (0.0722 * values[2]);
+      }
+
+      function contrastRatio(foreground, background) {
+        if (!foreground || !background) return 0;
+        const first = relativeLuminance(foreground);
+        const second = relativeLuminance(background);
+        return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+      }
+
       await waitFor(() => window.appApi && typeof window.appApi.getStatus === 'function');
       document.querySelector('[data-view="workspace"]')?.click();
       await waitFor(() => document.getElementById('chatPrompt'));
@@ -111,6 +140,14 @@ function buildDesktopExpression() {
       if (window.ChatMarkdownViewer?.renderConversation) {
         window.ChatMarkdownViewer.renderConversation(document.getElementById('chatMessages'), {
           messages: [{
+            role: 'user',
+            content: [
+              '| Input | Value |',
+              '| --- | --- |',
+              '| pasted [markdown](https://example.com) | \`white check\` |'
+            ].join('\\n'),
+            created_at: Date.now() - 1
+          }, {
             role: 'assistant',
             content: [
               '# Workspace markdown',
@@ -147,6 +184,11 @@ function buildDesktopExpression() {
       const markdownTableWrap = document.querySelector('#chatMessages .message.assistant .markdown-table-wrap');
       const markdownTableCell = document.querySelector('#chatMessages .message.assistant .markdown-viewer td');
       const markdownTableHeader = document.querySelector('#chatMessages .message.assistant .markdown-viewer th');
+      const userMarkdownTableWrap = document.querySelector('#chatMessages .message.user .markdown-table-wrap');
+      const userMarkdownTableCell = document.querySelector('#chatMessages .message.user .markdown-viewer td');
+      const userMarkdownTableHeader = document.querySelector('#chatMessages .message.user .markdown-viewer th');
+      const userMarkdownTableLink = document.querySelector('#chatMessages .message.user .markdown-table-wrap a');
+      const userMarkdownInlineCode = document.querySelector('#chatMessages .message.user .markdown-table-wrap .markdown-inline-code');
       const citationButton = document.querySelector('#chatMessages .message.assistant .markdown-citation-btn[data-rag-citation-id="D1"]');
       let citationClicked = false;
       window.addEventListener('chat:citation-click', (event) => {
@@ -160,6 +202,17 @@ function buildDesktopExpression() {
       const tableWrapStyle = markdownTableWrap ? window.getComputedStyle(markdownTableWrap) : null;
       const tableCellStyle = markdownTableCell ? window.getComputedStyle(markdownTableCell) : null;
       const tableHeaderStyle = markdownTableHeader ? window.getComputedStyle(markdownTableHeader) : null;
+      const userTableWrapStyle = userMarkdownTableWrap ? window.getComputedStyle(userMarkdownTableWrap) : null;
+      const userTableCellStyle = userMarkdownTableCell ? window.getComputedStyle(userMarkdownTableCell) : null;
+      const userTableHeaderStyle = userMarkdownTableHeader ? window.getComputedStyle(userMarkdownTableHeader) : null;
+      const userTableLinkStyle = userMarkdownTableLink ? window.getComputedStyle(userMarkdownTableLink) : null;
+      const userInlineCodeStyle = userMarkdownInlineCode ? window.getComputedStyle(userMarkdownInlineCode) : null;
+      const userTableBackground = userTableWrapStyle?.backgroundColor || '';
+      const userTableTextColor = userTableCellStyle?.color || '';
+      const userTableHeaderTextColor = userTableHeaderStyle?.color || '';
+      const userTableLinkColor = userTableLinkStyle?.color || '';
+      const userInlineCodeColor = userInlineCodeStyle?.color || '';
+      const userInlineCodeBackground = userInlineCodeStyle?.backgroundColor || '';
 
       return {
         ok: true,
@@ -201,6 +254,16 @@ function buildDesktopExpression() {
         markdownTableCellBorderBottom: tableCellStyle?.borderBottomStyle || '',
         markdownTableCellBorderRightWidth: parseFloat(tableCellStyle?.borderRightWidth || '0'),
         markdownTableHeaderBorderRightWidth: parseFloat(tableHeaderStyle?.borderRightWidth || '0'),
+        userMarkdownTableBackground: userTableBackground,
+        userMarkdownTableTextColor: userTableTextColor,
+        userMarkdownTableHeaderTextColor: userTableHeaderTextColor,
+        userMarkdownTableCellContrast: contrastRatio(parseCssColor(userTableTextColor), parseCssColor(userTableBackground)),
+        userMarkdownTableHeaderContrast: contrastRatio(parseCssColor(userTableHeaderTextColor), parseCssColor(userTableBackground)),
+        userMarkdownTableLinkColor: userTableLinkColor,
+        userMarkdownTableLinkContrast: contrastRatio(parseCssColor(userTableLinkColor), parseCssColor(userTableBackground)),
+        userMarkdownInlineCodeColor: userInlineCodeColor,
+        userMarkdownInlineCodeBackground: userInlineCodeBackground,
+        userMarkdownInlineCodeContrast: contrastRatio(parseCssColor(userInlineCodeColor), parseCssColor(userInlineCodeBackground)),
         citationButtonExists: Boolean(citationButton),
         citationButtonDisabled: Boolean(citationButton?.disabled),
         citationClicked,
@@ -303,6 +366,10 @@ async function main() {
     assert(desktop.markdownTableCellBorderBottom === 'solid', `workspace markdown table rows should be separated, got ${desktop.markdownTableCellBorderBottom}`);
     assert(desktop.markdownTableCellBorderRightWidth > 0, `workspace markdown table columns should be separated, got ${desktop.markdownTableCellBorderRightWidth}`);
     assert(desktop.markdownTableHeaderBorderRightWidth > 0, `workspace markdown table headers should be column-separated, got ${desktop.markdownTableHeaderBorderRightWidth}`);
+    assert(desktop.userMarkdownTableCellContrast >= 4.5, `user markdown table cells should be readable on their background, got contrast ${desktop.userMarkdownTableCellContrast} (${desktop.userMarkdownTableTextColor} on ${desktop.userMarkdownTableBackground})`);
+    assert(desktop.userMarkdownTableHeaderContrast >= 4.5, `user markdown table headers should be readable on their background, got contrast ${desktop.userMarkdownTableHeaderContrast} (${desktop.userMarkdownTableHeaderTextColor} on ${desktop.userMarkdownTableBackground})`);
+    assert(desktop.userMarkdownTableLinkContrast >= 4.5, `user markdown table links should be readable on their background, got contrast ${desktop.userMarkdownTableLinkContrast} (${desktop.userMarkdownTableLinkColor} on ${desktop.userMarkdownTableBackground})`);
+    assert(desktop.userMarkdownInlineCodeContrast >= 4.5, `user markdown table inline code should be readable, got contrast ${desktop.userMarkdownInlineCodeContrast} (${desktop.userMarkdownInlineCodeColor} on ${desktop.userMarkdownInlineCodeBackground})`);
     assert(desktop.citationButtonExists === true, 'workspace markdown citation should render as a clickable button');
     assert(desktop.citationButtonDisabled === false, 'workspace markdown citation button should be enabled when citation metadata exists');
     assert(desktop.citationClicked === true, 'workspace markdown citation click should dispatch citation detail');

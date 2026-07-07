@@ -2790,6 +2790,22 @@ select:focus {
   background: #ffffff;
 }
 
+.message.user .markdown-viewer th,
+.message.user .markdown-viewer td {
+  border-color: rgba(95, 99, 104, 0.18);
+  color: var(--text);
+}
+
+.message.user .markdown-table-wrap a {
+  color: #0f7c63;
+  border-bottom-color: rgba(15, 124, 99, 0.28);
+}
+
+.message.user .markdown-table-wrap .markdown-inline-code {
+  background: var(--surface-muted);
+  color: #24485f;
+}
+
 .markdown-blockquote {
   margin: 0 0 var(--chat-block-gap);
   padding: calc(var(--chat-block-padding) - 4px) var(--chat-block-padding);
