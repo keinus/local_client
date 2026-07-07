@@ -12,6 +12,15 @@ const {
   extractRequestedArtifactPathsFromMessages,
   extractRequestedArtifactPathsFromText
 } = require('../src/agentic/artifactCompletion');
+const {
+  appendAgenticMessage,
+  createAgenticSession,
+  upsertAgenticThread
+} = require('../src/agentic/sessionDb');
+const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
+const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
+const { decideApproval, listPendingApprovals } = require('../src/agentic/approvalStore');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -184,6 +193,23 @@ async function startArtifactUpstream(mode) {
   };
 }
 
+async function startFinalOnlyUpstream(finalText) {
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body: any = await readJson(req);
+    calls.push(body);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify(completion(String(finalText || 'artifact final'))));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
 function startProvider({ upstream, dataRoot }) {
   const providerKey = 'provider-smoke-key';
   const provider = startProviderServer({
@@ -303,6 +329,127 @@ async function runTerminalCreatedArtifactCase() {
   }
 }
 
+async function runApprovedTerminalArtifactCase() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-artifact-terminal-approval-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  initWiki(dataRoot);
+  const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  const threadId = 'agentic-artifact-terminal-approval-smoke';
+  const sessionId = 'session_terminal_artifact_approval';
+  const runId = 'run_terminal_artifact_approval';
+  const command = "Set-Content -LiteralPath explain.md -Value '# Approved Terminal Artifact' -Encoding UTF8";
+  const toolCallId = 'terminal_artifact_call_1';
+
+  const registry = createAgenticToolRegistry({
+    dataRoot,
+    wikiConfig: {},
+    threadId,
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    toolsets: ['terminal']
+  });
+  const batch = await executeToolCalls(registry, [
+    { id: toolCallId, name: 'terminal', arguments: { command, timeoutMs: 10000 } }
+  ], {
+    dataRoot,
+    runId,
+    sessionId,
+    workspaceId: workspace.id
+  });
+  const output = batch.results[0].output;
+  assert(output.approval_required === true, 'terminal should request approval before creating artifact');
+  const pending = listPendingApprovals(dataRoot, workspace.id).find((row) => row.id === output.approvalId);
+  assert(pending, 'pending terminal approval should be stored');
+  const decided = await decideApproval(dataRoot, output.approvalId, { approved: true, decidedBy: 'smoke' });
+  assert(decided.decision?.execution?.ok === true, 'approved terminal replay should succeed');
+  const filePath = path.join(workspaceRoot, 'explain.md');
+  assert(fs.existsSync(filePath), 'approved terminal replay should create explain.md');
+  assert(fs.readFileSync(filePath, 'utf8').includes('Approved Terminal Artifact'), 'approved terminal artifact content mismatch');
+
+  createAgenticSession(dataRoot, {
+    id: sessionId,
+    workspaceId: workspace.id,
+    threadId,
+    model: 'llama-3.1-8b-instruct',
+    systemPrompt: 'Agentic artifact terminal approval smoke system'
+  });
+  appendAgenticMessage(dataRoot, sessionId, {
+    role: 'user',
+    content: 'Create explain.md with a short smoke note.'
+  });
+  appendAgenticMessage(dataRoot, sessionId, {
+    role: 'assistant',
+    content: '',
+    tool_calls: [{
+      id: toolCallId,
+      type: 'function',
+      function: { name: 'terminal', arguments: JSON.stringify({ command, timeoutMs: 10000 }) }
+    }]
+  });
+  appendAgenticMessage(dataRoot, sessionId, {
+    role: 'tool',
+    tool_call_id: toolCallId,
+    name: 'terminal',
+    content: JSON.stringify({ ok: true, result: output })
+  });
+  appendAgenticMessage(dataRoot, sessionId, {
+    role: 'assistant',
+    content: 'Approval is required before I can continue.'
+  });
+  upsertAgenticThread(dataRoot, {
+    threadId,
+    workspaceId: workspace.id,
+    activeSessionId: sessionId,
+    systemPrompt: 'Agentic artifact terminal approval smoke system',
+    promptSnapshotHash: 'artifact-terminal-approval-smoke-hash',
+    status: 'active'
+  });
+
+  const upstream = await startFinalOnlyUpstream('approved terminal artifact final');
+  try {
+    const manager = new AgenticSessionManager();
+    const resumed = await manager.runTurn({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'llama-3.1-8b-instruct'
+      },
+      threadId,
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'placeholder should not be appended during approval resume' }],
+      approvalResume: {
+        approvalId: decided.id,
+        operation: decided.operation,
+        toolCallId: decided.toolCallId,
+        toolName: decided.toolName,
+        arguments: decided.arguments,
+        replayResult: decided.decision.execution
+      },
+      maxSteps: 1,
+      toolsets: ['conversation']
+    });
+    const verification = resumed.events.find((event) => event.type === 'artifact_verification');
+    assert(resumed.finalText === 'approved terminal artifact final', `approved terminal artifact final mismatch: ${resumed.finalText}`);
+    assert(
+      verification?.output?.targets?.some((target) => target.path === 'explain.md' && target.reason === 'terminal_artifact_exists'),
+      `approved terminal artifact should verify via terminal_artifact_exists: ${JSON.stringify(verification)}`
+    );
+  } finally {
+    upstream.server.close();
+    await once(upstream.server, 'close');
+  }
+}
+
 async function runApprovalArtifactCase() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-artifact-approval-'));
   const workspaceRoot = path.join(dataRoot, 'repo');
@@ -336,6 +483,7 @@ async function main() {
   runArtifactIntentExtractionCase();
   await runAllowedArtifactCase();
   await runTerminalCreatedArtifactCase();
+  await runApprovedTerminalArtifactCase();
   await runApprovalArtifactCase();
   console.log(JSON.stringify({ ok: true }));
 }

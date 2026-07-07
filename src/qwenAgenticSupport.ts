@@ -18,8 +18,9 @@ function isQwenAgenticModelId(modelId) {
 }
 
 function isQwenAgenticProfile(profile: any = {}) {
-  return profile?.capabilities?.qwenAgentic === true ||
-    isQwenAgenticModelId(profile.id || profile.rawId || profile.model);
+  const value = profile && typeof profile === 'object' ? profile : {};
+  return value?.capabilities?.qwenAgentic === true ||
+    isQwenAgenticModelId(value.id || value.rawId || value.model);
 }
 
 function createStreamingTextDeltaState() {

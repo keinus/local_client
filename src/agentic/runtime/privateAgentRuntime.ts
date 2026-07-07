@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const { requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
@@ -580,6 +581,36 @@ function unwrapToolResult(output) {
   return output;
 }
 
+function toolOutputVerified(output: any = {}) {
+  const value = unwrapToolResult(output);
+  if (!value || typeof value !== 'object') return false;
+  if (value.verified === true) return true;
+  if (Array.isArray(value.files)) return value.files.some((row) => row && typeof row === 'object' && row.verified === true);
+  return false;
+}
+
+function toolCallName(call: any = {}) {
+  return String(call.name || call.function?.name || '').trim();
+}
+
+function toolCallArguments(call: any = {}) {
+  const raw = call.arguments != null ? call.arguments : call.function?.arguments;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  return parseJsonSafe(raw, {});
+}
+
+function normalizedPathNeedles(value) {
+  const text = String(value || '').replaceAll('\\', '/').replace(/^\.\/+/, '').trim().toLowerCase();
+  const base = path.posix.basename(text);
+  return [text, base].filter(Boolean);
+}
+
+function commandMentionsArtifactTarget(command, targetPath) {
+  const haystack = String(command || '').replaceAll('\\', '/').toLowerCase();
+  if (!haystack.trim()) return false;
+  return normalizedPathNeedles(targetPath).some((needle) => haystack.includes(needle));
+}
+
 function mcpObservationSummary(output: any = {}) {
   const structured = output.structuredContent && typeof output.structuredContent === 'object'
     ? output.structuredContent
@@ -839,6 +870,45 @@ class PrivateAgentRuntime {
       return { ok: true, reason: 'modified_since_request', snapshot: current };
     }
     return { ok: false, reason: 'not_written' };
+  }
+
+  findAssistantToolCall(toolCallId) {
+    const id = String(toolCallId || '').trim();
+    if (!id) return null;
+    for (let index = this.messages.length - 1; index >= 0; index -= 1) {
+      const row = this.messages[index];
+      if (row?.role !== 'assistant' || !Array.isArray(row.tool_calls)) continue;
+      const found = row.tool_calls.find((call) => String(call?.id || '').trim() === id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  successfulTerminalMutationMentionsTarget(target: any = {}) {
+    const targetPath = String(target.path || '').trim();
+    if (!targetPath) return false;
+    const approvalResume = this.options.approvalResume || this.options.approval_resume || {};
+    const approvalToolCallId = String(approvalResume.toolCallId || approvalResume.tool_call_id || '').trim();
+    if (!approvalToolCallId) return false;
+    for (const message of this.messages) {
+      if (message?.role !== 'tool') continue;
+      if (String(message.tool_call_id || '').trim() !== approvalToolCallId) continue;
+      const toolName = String(message.name || '').trim();
+      const parsed = parseJsonSafe(message.content, {});
+      const output = unwrapToolResult(parsed);
+      const operation = String(output?.operation || parsed?.operation || '').trim();
+      if (toolName !== 'terminal' || operation !== 'terminal') continue;
+      if (!toolOutputSucceeded(parsed)) continue;
+      const call = this.findAssistantToolCall(message.tool_call_id);
+      if (call && toolCallName(call) !== 'terminal') continue;
+      const args = toolCallArguments(call || {});
+      const command = String(args.command || '').trim();
+      const workdir = String(args.workdir || args.cwd || '').trim();
+      if (commandMentionsArtifactTarget(command, targetPath) || commandMentionsArtifactTarget(workdir, targetPath)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   formatWorkStateForInjection() {
@@ -1550,12 +1620,13 @@ class PrivateAgentRuntime {
     const previous = this.fileMutationState.get(key) || { path: targetPath, landed: false, verified: false };
     const landed = fileMutationResultLanded(call.name, output);
     const approvalRequired = fileMutationApprovalRequired(call.name, output);
+    const verified = landed && toolOutputVerified(output);
     this.fileMutationState.set(key, {
       ...previous,
       path: previous.path || targetPath,
       tool: call.name,
       landed: previous.landed === true || landed,
-      verified: landed ? false : previous.verified === true,
+      verified: previous.verified === true || verified,
       approvalRequired: approvalRequired || previous.approvalRequired === true,
       error: output?.error || previous.error || ''
     });
@@ -1588,6 +1659,21 @@ class PrivateAgentRuntime {
             reason: external.reason
           });
           statuses.push({ path: target.path, ok: true, reason: external.reason });
+          continue;
+        }
+        const current = this.artifactSnapshotForTarget(target);
+        if (current.exists && this.successfulTerminalMutationMentionsTarget(target)) {
+          this.fileMutationState.set(key, {
+            ...(state || {}),
+            path: target.path,
+            tool: 'terminal',
+            landed: true,
+            verified: true,
+            external: true,
+            sha256: current.sha256 || '',
+            reason: 'terminal_artifact_exists'
+          });
+          statuses.push({ path: target.path, ok: true, reason: 'terminal_artifact_exists' });
           continue;
         }
         const reason = external.reason || 'not_written';
