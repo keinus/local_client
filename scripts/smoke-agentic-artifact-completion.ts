@@ -93,6 +93,26 @@ function runArtifactIntentExtractionCase() {
     'source document mentioned in a read prompt must not become a required artifact'
   );
   assert(
+    extractRequestedArtifactPathsFromText('Review README.md update').length === 0,
+    'passive update review must not treat README.md as a required artifact'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText('README.md update\uAC00 \uB410\uB294\uC9C0 \uD655\uC778\uD574\uC918').length === 0,
+    'passive mixed-language update check must not treat README.md as a required artifact'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText('README.md\uB97C \uC5C5\uB370\uC774\uD2B8\uD574\uC918').includes('README.md'),
+    'Korean update request should extract README.md'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText('README.md\uC5D0 \uB0B4\uC6A9\uC744 \uCD94\uAC00\uD574\uC918').includes('README.md'),
+    'Korean add request should extract README.md'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText('README.md update\uD574\uC918').includes('README.md'),
+    'mixed-language update request should extract README.md'
+  );
+  assert(
     extractRequestedArtifactPathsFromMessages([
       {
         role: 'user',

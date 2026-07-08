@@ -342,6 +342,16 @@ const state = {
   agenticWorkspaceRootLabel: '',
   agenticWorkspaceDisplayName: '',
   agenticWorkspacePolicy: null,
+  agenticGitStatus: null,
+  agenticGitDiff: null,
+  agenticGitWorktrees: [],
+  agenticGitScope: 'unstaged',
+  agenticGitDiffPath: '',
+  agenticGitBusy: false,
+  agenticGitError: '',
+  agenticGitCommitMessage: '',
+  agenticGitWorktreeName: '',
+  agenticGitWorktreeBase: '',
   agenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId(),
   agenticTaskDraft: '',
   agenticCommandMenuOpen: false,
@@ -6528,6 +6538,282 @@ function renderAgenticWorkspaceActions(hasWorkspace) {
   `;
 }
 
+function agenticGitStatusLabel(status) {
+  if (!state.agenticWorkspaceId) return 'No workspace';
+  if (state.agenticGitBusy) return 'Refreshing';
+  if (state.agenticGitError) return 'Error';
+  if (!status) return 'Not loaded';
+  if (status.isRepo === false) return 'No repo';
+  if (status.clean) return 'Clean';
+  const counts = status.counts || {};
+  return `${formatNumber(Number(counts.dirty || 0))} changed`;
+}
+
+function agenticGitStatusTone(status) {
+  if (!state.agenticWorkspaceId) return 'warning';
+  if (state.agenticGitError || status?.ok === false) return status?.code === 'git_repo_required' ? 'warning' : 'danger';
+  if (state.agenticGitBusy) return 'neutral';
+  return status?.clean ? 'good' : 'warning';
+}
+
+function agenticGitCountSummary(status) {
+  const counts = status?.counts || {};
+  return [
+    `${formatNumber(Number(counts.staged || 0))} staged`,
+    `${formatNumber(Number(counts.unstaged || 0))} unstaged`,
+    `${formatNumber(Number(counts.untracked || 0))} untracked`
+  ].join(' / ');
+}
+
+function renderAgenticGitScopeButtons(disabled) {
+  const scopes = [
+    ['unstaged', 'Worktree'],
+    ['staged', 'Staged'],
+    ['branch', 'Branch'],
+    ['last_run', 'Last run']
+  ];
+  return scopes.map(([scope, label]) => `
+    <button type="button" class="secondary slim-btn ${state.agenticGitScope === scope ? 'active' : ''}" data-agentic-git-scope="${escAttr(scope)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>
+  `).join('');
+}
+
+function renderAgenticGitFileRows(status) {
+  const files = Array.isArray(status?.files) ? status.files.slice(0, 12) : [];
+  if (!files.length) return '<p class="empty-note agentic-git-empty">No changed files.</p>';
+  return `
+    <div class="agentic-git-file-list">
+      ${files.map((file) => {
+        const filePath = String(file?.path || '');
+        const selected = filePath && state.agenticGitDiffPath === filePath;
+        const canStage = file.unstaged || file.untracked || !file.staged;
+        const canUnstage = file.staged;
+        const canRevert = file.unstaged && !file.untracked;
+        return `
+          <div class="agentic-git-file-row ${selected ? 'active' : ''}">
+            <button type="button" class="agentic-git-file-path" data-agentic-git-file="${escAttr(filePath)}" title="${escAttr(filePath)}">
+              <span>${esc(file.xy || '')}</span>
+              <strong>${esc(filePath)}</strong>
+            </button>
+            <div class="agentic-git-file-actions">
+              <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-path="${escAttr(filePath)}" ${canStage ? '' : 'disabled'}>+</button>
+              <button type="button" class="secondary slim-btn" data-agentic-git-action="unstage" data-agentic-git-path="${escAttr(filePath)}" ${canUnstage ? '' : 'disabled'}>-</button>
+              <button type="button" class="secondary slim-btn danger" data-agentic-git-action="revert" data-agentic-git-path="${escAttr(filePath)}" ${canRevert ? '' : 'disabled'}>x</button>
+            </div>
+          </div>
+        `;
+      }).join('')}
+      ${(Array.isArray(status?.files) ? status.files.length : 0) > files.length ? `<p class="empty-note agentic-git-more">+${esc(formatNumber(status.files.length - files.length))} more files</p>` : ''}
+    </div>
+  `;
+}
+
+function renderAgenticGitWorktrees() {
+  const worktrees = Array.isArray(state.agenticGitWorktrees) ? state.agenticGitWorktrees : [];
+  if (!worktrees.length) return '<p class="empty-note agentic-git-empty">No worktrees.</p>';
+  return `
+    <div class="agentic-git-worktree-list">
+      ${worktrees.slice(0, 4).map((row) => {
+        const targetPath = String(row?.path || '');
+        const managed = /[\\/]agentic[\\/]worktrees[\\/]/i.test(targetPath);
+        return `
+          <div class="agentic-git-worktree-row">
+            <span title="${escAttr(targetPath)}">${esc(row?.branch || row?.head || targetPath)}</span>
+            <button type="button" class="secondary slim-btn danger" data-agentic-git-action="remove_worktree" data-agentic-git-target="${escAttr(targetPath)}" ${managed ? '' : 'disabled'}>Remove</button>
+          </div>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function renderAgenticGitPanel(hasWorkspace) {
+  const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
+  const disabled = !hasWorkspace || state.agenticGitBusy;
+  const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
+  const diffText = repoReady && state.agenticGitDiff?.diff
+    ? String(state.agenticGitDiff.diff || '').slice(0, 12000)
+    : '';
+  const diffNotice = repoReady
+    ? state.agenticGitDiffPath
+      ? `${state.agenticGitScope} diff for ${state.agenticGitDiffPath}`
+      : `${state.agenticGitScope} diff`
+    : 'Diff is available after Git repository detection.';
+  return `
+    <section class="agentic-git-panel" data-agentic-git-panel>
+      <div class="agentic-section-head">
+        <div>
+          <p class="eyebrow">GIT</p>
+          <h3>${esc(status?.branch || 'Repository')}</h3>
+        </div>
+        <span class="pill ${agenticGitStatusTone(status)}">${esc(agenticGitStatusLabel(status))}</span>
+      </div>
+      ${hasWorkspace ? `
+        <div class="agentic-git-meta">
+          <span>${esc(status?.sha || 'no HEAD')}</span>
+          <span>${esc(status?.upstream || 'no upstream')}</span>
+          <span>${esc(agenticGitCountSummary(status))}</span>
+        </div>
+        <div class="agentic-git-toolbar">
+          <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${state.agenticGitBusy ? 'disabled' : ''}>Refresh</button>
+          ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Init</button>' : ''}
+        </div>
+        ${state.agenticGitError ? `<p class="notice danger agentic-git-notice">${esc(state.agenticGitError)}</p>` : ''}
+        ${!status ? '<p class="empty-note agentic-git-empty">Git status has not been loaded yet.</p>' : status?.isRepo === false || status?.ok === false ? `
+          <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git executable is not available on this system path.' : 'This workspace is not a Git repository. Initialization requires an explicit user command.'}</p>
+        ` : `
+          <div class="agentic-git-toolbar wrap">
+            ${renderAgenticGitScopeButtons(disabled)}
+          </div>
+          <div class="agentic-git-actions">
+            <button type="button" class="secondary slim-btn" data-agentic-git-action="stage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Stage all</button>
+            <button type="button" class="secondary slim-btn" data-agentic-git-action="unstage" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Unstage all</button>
+            <button type="button" class="secondary slim-btn danger" data-agentic-git-action="revert" data-agentic-git-all="true" ${disabled ? 'disabled' : ''}>Revert all</button>
+            <button type="button" class="secondary slim-btn" data-agentic-git-action="push" ${disabled ? 'disabled' : ''}>Push</button>
+            <button type="button" class="secondary slim-btn" data-agentic-git-action="create_pr" ${disabled ? 'disabled' : ''}>PR</button>
+          </div>
+          <div class="agentic-git-commit-row">
+            <input id="agenticGitCommitMessage" type="text" value="${escAttr(state.agenticGitCommitMessage || '')}" placeholder="Commit message" ${disabled ? 'disabled' : ''} />
+            <button type="button" class="secondary slim-btn" data-agentic-git-action="commit" ${disabled ? 'disabled' : ''}>Commit</button>
+          </div>
+          ${renderAgenticGitFileRows(status)}
+          <div class="agentic-git-diff-head">
+            <span>${esc(diffNotice)}</span>
+            ${state.agenticGitDiffPath ? '<button type="button" class="secondary slim-btn" data-agentic-git-file="">All files</button>' : ''}
+          </div>
+          <pre class="agentic-git-diff">${esc(diffText || 'No diff for this scope.')}</pre>
+          <div class="agentic-git-worktree-create">
+            <input id="agenticGitWorktreeName" type="text" value="${escAttr(state.agenticGitWorktreeName || '')}" placeholder="Worktree name" ${disabled ? 'disabled' : ''} />
+            <input id="agenticGitWorktreeBase" type="text" value="${escAttr(state.agenticGitWorktreeBase || '')}" placeholder="Base ref" ${disabled ? 'disabled' : ''} />
+            <button type="button" class="secondary slim-btn" data-agentic-git-action="create_worktree" ${disabled ? 'disabled' : ''}>Add worktree</button>
+          </div>
+          ${renderAgenticGitWorktrees()}
+        `}
+      ` : '<p class="empty-note agentic-git-empty">Select a workspace to inspect Git state.</p>'}
+    </section>
+  `;
+}
+
+async function refreshAgenticGit(options = {}) {
+  if (!state.agenticWorkspaceId || typeof window.appApi?.getAgenticGitStatus !== 'function') {
+    state.agenticGitStatus = null;
+    state.agenticGitDiff = null;
+    state.agenticGitWorktrees = [];
+    state.agenticGitError = '';
+    return;
+  }
+  const shouldRender = options.render !== false;
+  state.agenticGitBusy = true;
+  state.agenticGitError = '';
+  if (shouldRender) renderAgenticView();
+  try {
+    const status = await window.appApi.getAgenticGitStatus({ workspaceId: state.agenticWorkspaceId });
+    state.agenticGitStatus = status;
+    if (status?.isRepo === false || status?.ok === false) {
+      state.agenticGitDiff = null;
+      state.agenticGitWorktrees = [];
+      state.agenticGitDiffPath = '';
+      state.agenticGitError = status?.code && status.code !== 'git_repo_required' ? String(status.code) : '';
+      return;
+    }
+    if (typeof window.appApi?.getAgenticGitDiff === 'function') {
+      state.agenticGitDiff = await window.appApi.getAgenticGitDiff({
+        workspaceId: state.agenticWorkspaceId,
+        scope: state.agenticGitScope || 'unstaged',
+        path: state.agenticGitDiffPath || '',
+        maxChars: 40000
+      });
+    }
+    if (typeof window.appApi?.listAgenticGitWorktrees === 'function') {
+      const worktrees = await window.appApi.listAgenticGitWorktrees({ workspaceId: state.agenticWorkspaceId });
+      state.agenticGitWorktrees = Array.isArray(worktrees?.worktrees) ? worktrees.worktrees : [];
+    }
+  } catch (err) {
+    state.agenticGitError = err?.message || String(err || 'git_refresh_failed');
+  } finally {
+    state.agenticGitBusy = false;
+    if (shouldRender) renderAgenticView();
+  }
+}
+
+async function runSelectedAgenticGitAction(button) {
+  if (!button || !state.agenticWorkspaceId || state.agenticGitBusy) return;
+  if (typeof window.appApi?.runAgenticGitAction !== 'function') {
+    addAgenticWorkspaceOpenEvent('git_error', 'Git action API is not available.');
+    return;
+  }
+  const action = String(button.getAttribute('data-agentic-git-action') || '').trim();
+  if (!action) return;
+  const pathValue = String(button.getAttribute('data-agentic-git-path') || '').trim();
+  const targetPath = String(button.getAttribute('data-agentic-git-target') || '').trim();
+  const all = button.getAttribute('data-agentic-git-all') === 'true';
+  if ((action === 'revert' && all) && !window.confirm('Discard all tracked working-tree changes?')) return;
+  if (action === 'remove_worktree' && !window.confirm('Remove this managed worktree?')) return;
+  const payload: any = {
+    workspaceId: state.agenticWorkspaceId,
+    action,
+    ...(pathValue ? { path: pathValue } : {}),
+    ...(targetPath ? { targetPath } : {}),
+    ...(all ? { all: true } : {})
+  };
+  if (action === 'commit') {
+    payload.message = String(state.agenticGitCommitMessage || '').trim();
+    if (!payload.message) {
+      addAgenticWorkspaceOpenEvent('git_error', 'Commit message is required.');
+      return;
+    }
+  }
+  if (action === 'create_worktree') {
+    payload.name = String(state.agenticGitWorktreeName || '').trim();
+    payload.base = String(state.agenticGitWorktreeBase || '').trim() || 'HEAD';
+  }
+  state.agenticGitBusy = true;
+  renderAgenticView();
+  try {
+    const out = await window.appApi.runAgenticGitAction(payload);
+    if (out?.ok === false) throw new Error(out.error || out.stderr || out.code || 'git_action_failed');
+    if (action === 'commit') state.agenticGitCommitMessage = '';
+    if (action === 'create_worktree') {
+      state.agenticGitWorktreeName = '';
+      state.agenticGitWorktreeBase = '';
+    }
+    addAgenticWorkspaceOpenEvent('git_action', `${action}: ok`);
+    await refreshAgenticGit({ render: false });
+  } catch (err) {
+    state.agenticGitError = err?.message || String(err || 'git_action_failed');
+    addAgenticWorkspaceOpenEvent('git_error', state.agenticGitError);
+  } finally {
+    state.agenticGitBusy = false;
+    renderAgenticView();
+  }
+}
+
+async function initSelectedAgenticGitRepository() {
+  if (!state.agenticWorkspaceId || state.agenticGitBusy) return;
+  if (typeof window.appApi?.initAgenticGitRepository !== 'function') {
+    addAgenticWorkspaceOpenEvent('git_error', 'Git init API is not available.');
+    return;
+  }
+  if (!window.confirm('Run git init in the selected workspace?')) return;
+  state.agenticGitBusy = true;
+  renderAgenticView();
+  try {
+    const out = await window.appApi.initAgenticGitRepository({
+      workspaceId: state.agenticWorkspaceId,
+      explicit: true,
+      confirmation: 'git init'
+    });
+    if (out?.ok === false) throw new Error(out.error || out.stderr || 'git_init_failed');
+    addAgenticWorkspaceOpenEvent('git_init', 'git init completed.');
+    await refreshAgenticGit({ render: false });
+  } catch (err) {
+    state.agenticGitError = err?.message || String(err || 'git_init_failed');
+    addAgenticWorkspaceOpenEvent('git_error', state.agenticGitError);
+  } finally {
+    state.agenticGitBusy = false;
+    renderAgenticView();
+  }
+}
+
 function latestAgenticTodoOutput(run) {
   const events = agenticRunEventList(run);
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -7441,6 +7727,8 @@ function renderAgenticView() {
           ${renderAgenticWorkspaceScopeSummary()}
           ${renderAgenticWorkspaceActions(hasWorkspace)}
         </section>
+
+        ${renderAgenticGitPanel(hasWorkspace)}
 
         <div id="agenticTodoPanelMount">
           ${renderAgenticTodoPanel()}
@@ -12235,6 +12523,14 @@ function applyAgenticWorkspaceSelection(workspace, options = {}) {
   state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
   state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
   state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
+  state.agenticGitStatus = null;
+  state.agenticGitDiff = null;
+  state.agenticGitWorktrees = [];
+  state.agenticGitDiffPath = '';
+  state.agenticGitError = '';
+  state.agenticGitCommitMessage = '';
+  state.agenticGitWorktreeName = '';
+  state.agenticGitWorktreeBase = '';
   saveStoredAgenticWorkspaceId(workspaceId);
   if (options.event !== false) {
     state.agenticRunEvents = [{ type: 'workspace_selected', message: state.agenticWorkspaceDisplayName }];
@@ -12631,6 +12927,7 @@ async function selectAgenticWorkspace() {
     applyAgenticWorkspaceSelection(workspace);
     await refreshAgenticApprovals();
     await refreshAgenticRuns({ render: false });
+    await refreshAgenticGit({ render: false });
     renderAgenticView();
   } catch (err) {
     state.agenticRunEvents = [{
@@ -12684,6 +12981,7 @@ async function restoreAgenticWorkspaceSelection() {
     if (applyAgenticWorkspaceSelection(workspace, { event: false })) {
       await refreshAgenticApprovals();
       await refreshAgenticRuns({ render: false });
+      await refreshAgenticGit({ render: false });
       renderAgenticView();
     }
   } catch {
@@ -12798,6 +13096,7 @@ async function decideAgenticApproval(approvalId, approved) {
       state.agenticRunning = false;
       state.agenticStreamRequestId = '';
     }
+    await refreshAgenticGit({ render: false });
   }
   renderAgenticView();
 }
@@ -12932,6 +13231,7 @@ async function startAgenticRun() {
     state.agenticRunning = false;
     state.agenticStreamRequestId = '';
     await refreshAgenticApprovals();
+    await refreshAgenticGit({ render: false });
     renderAgenticView();
   }
 }
@@ -13185,6 +13485,47 @@ function bindEvents() {
       openSelectedAgenticWorkspace(String(workspaceActionButton.getAttribute('data-agentic-workspace-action') || ''));
       return;
     }
+    const gitRefreshButton = target?.closest?.('[data-agentic-git-refresh]');
+    if (gitRefreshButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (gitRefreshButton.disabled) return;
+      void refreshAgenticGit({ render: true });
+      return;
+    }
+    const gitInitButton = target?.closest?.('[data-agentic-git-init]');
+    if (gitInitButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (gitInitButton.disabled) return;
+      void initSelectedAgenticGitRepository();
+      return;
+    }
+    const gitScopeButton = target?.closest?.('[data-agentic-git-scope]');
+    if (gitScopeButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (gitScopeButton.disabled) return;
+      state.agenticGitScope = String(gitScopeButton.getAttribute('data-agentic-git-scope') || 'unstaged');
+      void refreshAgenticGit({ render: true });
+      return;
+    }
+    const gitFileButton = target?.closest?.('[data-agentic-git-file]');
+    if (gitFileButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      state.agenticGitDiffPath = String(gitFileButton.getAttribute('data-agentic-git-file') || '').trim();
+      void refreshAgenticGit({ render: true });
+      return;
+    }
+    const gitActionButton = target?.closest?.('[data-agentic-git-action]');
+    if (gitActionButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (gitActionButton.disabled) return;
+      void runSelectedAgenticGitAction(gitActionButton);
+      return;
+    }
     if (target?.closest?.('#agenticWorkspacePickerBtn')) {
       selectAgenticWorkspace();
       return;
@@ -13235,6 +13576,12 @@ function bindEvents() {
   document.getElementById('view-agentic')?.addEventListener('input', (event) => {
     if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
+    } else if (event.target?.id === 'agenticGitCommitMessage') {
+      state.agenticGitCommitMessage = String(event.target.value || '');
+    } else if (event.target?.id === 'agenticGitWorktreeName') {
+      state.agenticGitWorktreeName = String(event.target.value || '');
+    } else if (event.target?.id === 'agenticGitWorktreeBase') {
+      state.agenticGitWorktreeBase = String(event.target.value || '');
     }
   });
   document.getElementById('view-agentic')?.addEventListener('change', (event) => {

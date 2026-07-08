@@ -70,6 +70,13 @@ const {
 } = require('./agentic/slashCommand');
 const { saveWorkspacePolicy } = require('./agentic/workspacePolicy');
 const {
+  getGitStatus,
+  getGitDiff,
+  executeGitAction,
+  listGitWorktrees,
+  initGitRepository
+} = require('./agentic/gitService');
+const {
   listProcesses,
   getProcess,
   processLogs,
@@ -1306,6 +1313,39 @@ function registerIpc({
         policy
       })
     };
+  });
+
+  ipcMain.handle('agentic:git-status', async (_event, payload) => {
+    const targetPath = agenticWorkspaceRootFromPayload(payload);
+    return await getGitStatus(targetPath);
+  });
+
+  ipcMain.handle('agentic:git-diff', async (_event, payload) => {
+    const p = asObject(payload);
+    const targetPath = agenticWorkspaceRootFromPayload(p);
+    return await getGitDiff(targetPath, p);
+  });
+
+  ipcMain.handle('agentic:git-worktrees', async (_event, payload) => {
+    const targetPath = agenticWorkspaceRootFromPayload(payload);
+    return await listGitWorktrees(targetPath);
+  });
+
+  ipcMain.handle('agentic:git-action', async (_event, payload) => {
+    const p = asObject(payload);
+    const workspaceId = asString(p, 'workspaceId', '', 160).trim();
+    if (!workspaceId) throw new Error('workspace_required');
+    const targetPath = agenticWorkspaceRootFromPayload(p);
+    return await executeGitAction(targetPath, p, { dataRoot, workspaceId });
+  });
+
+  ipcMain.handle('agentic:git-init', async (_event, payload) => {
+    const p = asObject(payload);
+    const targetPath = agenticWorkspaceRootFromPayload(p);
+    return await initGitRepository(targetPath, {
+      explicit: p.explicit === true,
+      confirmation: asString(p, 'confirmation', '', 32).trim()
+    });
   });
 
   ipcMain.handle('agentic:get-tool-config', async () => {

@@ -242,6 +242,14 @@ function createTerminalTools(options: any = {}) {
         const commandText = commandTextFromInput(input);
         const cwd = resolveCwd(input);
         const decision = approvalDecision(input, commandText, cwd);
+        if (decision.dangerous?.key === 'git_init') {
+          return {
+            ok: false,
+            blocked: true,
+            error: 'git_init_requires_explicit_user_command',
+            operation: 'terminal'
+          };
+        }
         const background = input.background === true;
         const notifyOnComplete = input.notify_on_complete === true || input.notifyOnComplete === true;
         const watchPatterns = normalizeWatchPatterns(input);

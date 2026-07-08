@@ -2,7 +2,7 @@ const path = require('node:path');
 const { pathKey } = require('./toolResultClassification');
 
 const ARTIFACT_PATH_RE = /((?:[A-Za-z0-9_.-]+[\\/])*[A-Za-z0-9_.-]+\.(?:md|markdown|html|htm|txt|json|csv|tsv|js|jsx|ts|tsx|css|scss|py|ps1|sh|yml|yaml|xml|toml|ini|log|sql))/g;
-const WRITE_INTENT_RE = new RegExp('\\b(write|create|generate|save|make|build|implement|modify|edit|update)\\b|\\uC791\\uC131|\\uC0DD\\uC131|\\uB9CC\\uB4E4|\\uC800\\uC7A5|\\uAD6C\\uD604|\\uC218\\uC815|\\uACE0\\uCCD0|\\uC368', 'iu');
+const WRITE_INTENT_RE = new RegExp('\\b(write|create|generate|save|make|build|implement|modify|edit|update|add|append)\\b|\\uC791\\uC131|\\uC0DD\\uC131|\\uB9CC\\uB4E4|\\uC800\\uC7A5|\\uAD6C\\uD604|\\uC218\\uC815|\\uACE0\\uCCD0|\\uC368|\\uC5C5\\uB370\\uC774\\uD2B8|\\uCD94\\uAC00', 'iu');
 const PASSIVE_OR_REVIEW_RE = new RegExp('\\b(read|review|check|inspect|analy[sz]e|compare|summari[sz]e|audit|verify)\\b|\\uC77D|\\uAC80\\uD1A0|\\uBD84\\uC11D|\\uD655\\uC778|\\uB300\\uC870|\\uBE44\\uAD50|\\uC694\\uC57D|\\uAC10\\uC0AC', 'iu');
 const PASSIVE_WRITE_RE = new RegExp('\\b(written|already\\s+written)\\b|\\uC791\\uC131\\uB418|\\uC791\\uC131\\uB410|\\uC791\\uC131\\uB41C|\\uC791\\uC131\\uB418\\uC5C8', 'iu');
 const APPROVAL_STATUS_RE = new RegExp('\\b(approval|approve|permission|waiting|required|pending)\\b|\\uC2B9\\uC778|\\uD5C8\\uAC00|\\uB300\\uAE30|\\uD544\\uC694', 'u');
@@ -30,16 +30,19 @@ function looksLikeArtifactTarget(text, match) {
 
   if (PASSIVE_WRITE_RE.test(before) || PASSIVE_WRITE_RE.test(after)) return false;
 
-  if (/(?:write|create|generate|save|make|build|implement|modify|edit|update)\s+(?:a\s+|the\s+)?(?:new\s+)?(?:file\s+)?(?:to\s+|as\s+|at\s+|in\s+)?$/i.test(before)) {
+  if (/(?:write|create|generate|save|make|build|implement|modify|edit|update|add|append)\s+(?:a\s+|the\s+)?(?:new\s+)?(?:file\s+)?(?:to\s+|as\s+|at\s+|in\s+)?$/i.test(before)) {
     return true;
   }
-  if (/(?:\uC791\uC131|\uC0DD\uC131|\uB9CC\uB4E4|\uC800\uC7A5|\uAD6C\uD604|\uC218\uC815|\uACE0\uCCD0|\uC368)[^\r\n.!?]{0,32}$/iu.test(before)) {
+  if (/(?:\uC791\uC131|\uC0DD\uC131|\uB9CC\uB4E4|\uC800\uC7A5|\uAD6C\uD604|\uC218\uC815|\uACE0\uCCD0|\uC368|\uC5C5\uB370\uC774\uD2B8|\uCD94\uAC00)[^\r\n.!?]{0,32}$/iu.test(before)) {
     return true;
   }
-  if (/^\s*(?:file|\uD30C\uC77C)?\s*(?:\uB85C|\uC73C\uB85C|\uC5D0|\uC744|\uB97C)\s*(?:\uC791\uC131|\uC0DD\uC131|\uB9CC\uB4E4|\uC800\uC7A5|\uAD6C\uD604|\uC218\uC815|\uACE0\uCCD0|\uC368)/iu.test(after)) {
+  if (/^\s*(?:file|\uD30C\uC77C)?\s*(?:\uB85C|\uC73C\uB85C|\uC5D0|\uC744|\uB97C)\s*(?:\uC791\uC131|\uC0DD\uC131|\uB9CC\uB4E4|\uC800\uC7A5|\uAD6C\uD604|\uC218\uC815|\uACE0\uCCD0|\uC368|\uC5C5\uB370\uC774\uD2B8|\uCD94\uAC00)/iu.test(after)) {
     return true;
   }
-  if (/^\s*(?:file\s+)?(?:to\s+)?(?:write|create|generate|save|make|build|implement|modify|edit|update)\b/i.test(after)) {
+  if (/^\s*(?:file\s+)?to\s+(?:write|create|generate|save|make|build|implement|modify|edit|update|add|append)\b/i.test(after)) {
+    return true;
+  }
+  if (/^\s*(?:write|create|generate|save|make|build|implement|modify|edit|update|add|append)\s*(?:\uD574|\uD574\uC918|\uD574\uC8FC|\uD558\uB77C|\uD558\uC138\uC694|\uD574\uB77C)/iu.test(after)) {
     return true;
   }
   if (!PASSIVE_OR_REVIEW_RE.test(value) && WRITE_INTENT_RE.test(value)) {

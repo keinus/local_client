@@ -11,6 +11,7 @@ const DANGEROUS_PATTERNS = [
   { re: /:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, key: 'fork_bomb', description: 'fork bomb pattern' },
   { re: />>?\s*["']?\.env(?:\.[^"'\s]+)?["']?(?:\s|$)/i, key: 'env_overwrite', description: 'write redirection to environment secret file' },
   { re: /\b(tee|cp|mv|install)\b.*["']?\.env(?:\.[^"'\s]+)?["']?/i, key: 'env_overwrite', description: 'overwrite or copy into environment secret file' },
+  { re: /\bgit(?:\.exe)?\s+init\b/i, key: 'git_init', description: 'Git repository initialization requires an explicit user command' },
   { re: /python(?:3|\.exe)?\s+<<\s*['"]?\w+['"]?/i, key: 'heredoc_python', description: 'inline Python heredoc execution' },
   { re: /node(?:\.exe)?\s+<<\s*['"]?\w+['"]?/i, key: 'heredoc_node', description: 'inline Node heredoc execution' }
 ];

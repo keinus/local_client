@@ -21,6 +21,7 @@ const { createCodeExecutionTools } = require('./tools/codeExecutionTool');
 const { createCronjobTools } = require('./tools/cronjobTool');
 const { createKanbanTools } = require('./tools/kanbanTools');
 const { createMcpTools } = require('./tools/mcpTools');
+const { createGitTools } = require('./tools/gitTool');
 const { readPersistedToolResult } = require('./toolOutput');
 
 function clampInt(value, fallback, min, max) {
@@ -567,6 +568,12 @@ function createAgenticToolRegistry(options: any = {}) {
     agenticConfig,
     onEvent: options.onEvent
   }));
+  Object.assign(tools, createGitTools({
+    dataRoot,
+    workspaceId,
+    workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',
+    sessionId: options.sessionId || threadId
+  }));
   Object.assign(tools, createDelegateTools({
     dataRoot,
     wikiConfig,
@@ -642,6 +649,7 @@ function createAgenticToolRegistry(options: any = {}) {
                           : ['delegate_task', 'delegate'].includes(name) ? 'delegation'
                             : name.startsWith('cron') ? 'cronjob'
                               : name.startsWith('kanban_') ? 'kanban'
+                                : name.startsWith('git_') ? 'git'
                                 : 'misc'
     );
     registry.register({

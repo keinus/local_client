@@ -409,7 +409,11 @@ function main() {
   assert(/\.agentic-transcript\s*\{[\s\S]*align-content:\s*start;[\s\S]*grid-auto-rows:\s*max-content;/.test(css), 'Agentic transcript rows should fit their content instead of stretching');
   assert(/\.agentic-transcript-segment\s*\{[\s\S]*align-self:\s*start;/.test(css), 'Agentic transcript items should not stretch inside grid rows');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
-  assert(/#view-agentic \.agentic-sidebar\s*\{[\s\S]*--agentic-run-history-height:\s*clamp\(320px,\s*36vh,\s*560px\);[\s\S]*grid-template-rows:\s*auto auto var\(--agentic-run-history-height\);[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic sidebar should reserve a responsive row for execution history');
+  assert(/renderAgenticGitPanel\(hasWorkspace\)/.test(viewSource), 'Agentic sidebar should render the Git management panel');
+  assert(/data-agentic-git-action/.test(app) && /data-agentic-git-refresh/.test(app), 'Agentic Git panel action hooks missing');
+  assert(/getAgenticGitStatus/.test(preload) && /runAgenticGitAction/.test(preload), 'preload should expose Agentic Git APIs');
+  assert(/agentic:git-status/.test(ipc) && /agentic:git-action/.test(ipc), 'IPC should expose Agentic Git status and action handlers');
+  assert(/#view-agentic \.agentic-sidebar\s*\{[\s\S]*--agentic-run-history-height:\s*clamp\(320px,\s*36vh,\s*560px\);[\s\S]*grid-template-rows:\s*auto auto auto var\(--agentic-run-history-height\);[\s\S]*overflow-y:\s*auto;/.test(css), 'Agentic sidebar should reserve responsive rows for Git, todos, and execution history');
   assert(/#view-agentic \.agentic-run-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);[\s\S]*height:\s*var\(--agentic-run-history-height\);[\s\S]*max-height:\s*var\(--agentic-run-history-height\);[\s\S]*overflow:\s*hidden;/.test(css), 'Agentic run panel should keep a responsive execution-history size and own the scroll area');
   assert(/\.agentic-section-head/.test(css), 'Agentic section headers should have stable spacing');
   assert(/agentic-message-stage/.test(css), 'Agentic message stage style missing');

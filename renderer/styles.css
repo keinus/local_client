@@ -8486,7 +8486,7 @@ select:focus {
 
 #view-agentic .agentic-sidebar {
   --agentic-run-history-height: clamp(320px, 36vh, 560px);
-  grid-template-rows: auto auto var(--agentic-run-history-height);
+  grid-template-rows: auto auto auto var(--agentic-run-history-height);
   gap: 0;
   min-height: 0;
   padding: 10px;
@@ -8508,6 +8508,7 @@ select:focus {
 }
 
 #view-agentic .agentic-sidebar .agentic-workspace-card,
+#view-agentic .agentic-sidebar .agentic-git-panel,
 #view-agentic .agentic-sidebar .agentic-todo-panel,
 #view-agentic .agentic-sidebar .agentic-run-panel,
 #view-agentic .agentic-sidebar .agentic-approval-panel {
@@ -8607,6 +8608,170 @@ select:focus {
 
 #view-agentic .agentic-workspace-open-btn:disabled {
   cursor: not-allowed;
+}
+
+#view-agentic .agentic-git-panel {
+  display: grid;
+  gap: 8px;
+}
+
+#view-agentic .agentic-git-meta {
+  display: grid;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: var(--text-soft);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
+#view-agentic .agentic-git-meta span,
+#view-agentic .agentic-git-diff-head span,
+#view-agentic .agentic-git-worktree-row span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#view-agentic .agentic-git-toolbar,
+#view-agentic .agentic-git-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+
+#view-agentic .agentic-git-toolbar .active {
+  border-color: #134e4a;
+  background: #ccfbf1;
+  color: #134e4a;
+}
+
+#view-agentic .agentic-git-notice {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+#view-agentic .agentic-git-commit-row,
+#view-agentic .agentic-git-worktree-create {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+
+#view-agentic .agentic-git-worktree-create {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
+}
+
+#view-agentic .agentic-git-worktree-create button {
+  grid-column: 1 / -1;
+}
+
+#view-agentic .agentic-git-commit-row input,
+#view-agentic .agentic-git-worktree-create input {
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+#view-agentic .agentic-git-file-list,
+#view-agentic .agentic-git-worktree-list {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+#view-agentic .agentic-git-file-row,
+#view-agentic .agentic-git-worktree-row,
+#view-agentic .agentic-git-diff-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+}
+
+#view-agentic .agentic-git-file-row {
+  padding: 4px 0;
+  border-top: 1px solid rgba(226, 232, 240, 0.74);
+}
+
+#view-agentic .agentic-git-file-row.active .agentic-git-file-path {
+  background: #f0fdfa;
+}
+
+#view-agentic .agentic-git-file-path {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 5px;
+  align-items: center;
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  box-shadow: none;
+}
+
+#view-agentic .agentic-git-file-path span {
+  color: var(--text-soft);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+}
+
+#view-agentic .agentic-git-file-path strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+#view-agentic .agentic-git-file-actions {
+  display: flex;
+  gap: 3px;
+}
+
+#view-agentic .agentic-git-file-actions .slim-btn {
+  width: 28px;
+  min-width: 28px;
+  padding: 0;
+}
+
+#view-agentic .agentic-git-diff-head {
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+#view-agentic .agentic-git-diff {
+  max-height: 180px;
+  min-height: 84px;
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: pre;
+}
+
+#view-agentic .agentic-git-empty,
+#view-agentic .agentic-git-more {
+  margin: 0;
+  font-size: 11px;
 }
 
 #view-agentic .agentic-todo-panel {

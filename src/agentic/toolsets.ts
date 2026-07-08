@@ -66,6 +66,11 @@ const TOOLSETS = {
     description: 'Dispatcher board tools.',
     tools: ['kanban_show', 'kanban_list', 'kanban_complete', 'kanban_block', 'kanban_heartbeat', 'kanban_comment', 'kanban_create', 'kanban_link', 'kanban_unblock']
   },
+  git: {
+    name: 'git',
+    description: 'Workspace Git status, diff, commit, push, PR, and managed worktree tools. Repository initialization is intentionally not exposed.',
+    tools: ['git_status', 'git_diff', 'git_log', 'git_stage', 'git_unstage', 'git_revert', 'git_commit', 'git_push', 'git_pr_create', 'git_worktree_list', 'git_worktree_create', 'git_worktree_remove']
+  },
   mcp: {
     name: 'mcp',
     description: 'Configured MCP resources, prompts, and discovered server tools.',
@@ -78,10 +83,10 @@ const TOOLSET_ALIASES = {
   base: ['rag', 'conversation'],
   workspace: ['file', 'memory', 'session_search'],
   act: ['file', 'terminal'],
-  private_agent: ['rag', 'conversation', 'file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
-  'private-cli': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban', 'mcp'],
-  'private-api-server': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'mcp'],
-  'private-acp': ['file', 'terminal', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
+  private_agent: ['rag', 'conversation', 'file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
+  'private-cli': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban', 'mcp'],
+  'private-api-server': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'mcp'],
+  'private-acp': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
   files: ['file'],
   session: ['session_search'],
   cron: ['cronjob'],

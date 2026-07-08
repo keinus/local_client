@@ -11,6 +11,7 @@ const { applyPatches } = require('./patchApply');
 const { loadRuntimeConfig } = require('../config');
 const { createMcpManager } = require('./mcpManager');
 const { withBundledRipgrepOnPath } = require('./ripgrepRuntime');
+const { executeGitAction } = require('./gitService');
 
 function approvalsPath(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).root, 'approvals.json');
@@ -216,6 +217,7 @@ async function executeApprovalReplay(dataRoot, row) {
   if (replay.operation === 'terminal') {
     const command = String(input.command || '').trim();
     if (!command) throw new Error('command_required');
+    if (/\bgit(?:\.exe)?\s+init\b/i.test(command)) throw new Error('git_init_requires_explicit_user_command');
     const shell = Array.isArray(input.args) && input.args.length
       ? { command, args: input.args.map(String) }
       : shellCommandArgs(command);
@@ -246,6 +248,17 @@ async function executeApprovalReplay(dataRoot, row) {
     return {
       operation: replay.operation,
       ...result
+    };
+  }
+
+  if (replay.operation === 'git_action') {
+    return {
+      operation: replay.operation,
+      ...await executeGitAction(workspaceRoot, input, {
+        dataRoot,
+        workspaceId: row.workspaceId,
+        approved: true
+      })
     };
   }
 
