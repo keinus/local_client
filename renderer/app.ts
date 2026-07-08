@@ -429,6 +429,7 @@ let agenticMessagesRenderFrame = 0;
 let agenticMessagesFullRenderCount = 0;
 let agenticLiveOutputAppendCount = 0;
 let agenticLiveThinkingPatchCount = 0;
+let agenticLazyCodeByKey = new Map();
 
 function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
   return {
@@ -1183,8 +1184,8 @@ function workspaceChatControlsExpanded() {
 }
 
 function workspacePromptMaxHeight() {
-  const viewportLimit = Math.round((Number(window.innerHeight || 0) || 0) * 0.3);
-  return Math.max(150, Math.min(280, viewportLimit || 280));
+  const viewportLimit = Math.round((Number(window.innerHeight || 0) || 0) * 0.42);
+  return Math.max(180, Math.min(400, viewportLimit || 400));
 }
 
 function resizeWorkspacePrompt() {
@@ -1193,6 +1194,7 @@ function resizeWorkspacePrompt() {
 
   promptEl.style.height = 'auto';
   const maxHeight = workspacePromptMaxHeight();
+  promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
   const nextHeight = Math.max(88, Math.min(promptEl.scrollHeight || 0, maxHeight));
   promptEl.style.height = `${nextHeight}px`;
   promptEl.style.overflowY = (promptEl.scrollHeight || 0) > maxHeight ? 'auto' : 'hidden';
@@ -6046,9 +6048,78 @@ function agenticSegmentDataText(value) {
   }
 }
 
+function agenticLazyCodeValueHasContent(value) {
+  if (value == null) return false;
+  if (typeof value === 'string') return Boolean(value.trim());
+  if (typeof value === 'number' || typeof value === 'boolean') return true;
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === 'object') return Object.keys(value).length > 0;
+  return Boolean(String(value || '').trim());
+}
+
+function agenticLazyCodeKey(runId, segmentId, part) {
+  return [runId || 'run', segmentId || 'segment', part || 'body'].join('::');
+}
+
+function resetAgenticLazyCodeRegistry() {
+  agenticLazyCodeByKey = new Map();
+}
+
+function registerAgenticLazyCode(key, value) {
+  if (!key || !agenticLazyCodeValueHasContent(value)) return false;
+  agenticLazyCodeByKey.set(String(key), { value, text: '' });
+  return true;
+}
+
+function agenticLazyCodeText(key) {
+  const row = agenticLazyCodeByKey.get(String(key || ''));
+  if (!row) return '';
+  if (!row.text) {
+    row.text = agenticSegmentDataText(row.value);
+  }
+  return row.text;
+}
+
+function renderAgenticLazyCodeBlock(value, key, options: any = {}) {
+  if (!registerAgenticLazyCode(key, value)) return '';
+  if (options.renderNow === true) {
+    return `<pre class="agentic-segment-code">${esc(agenticLazyCodeText(key))}</pre>`;
+  }
+  return `<div class="agentic-segment-code-slot" data-agentic-lazy-code-host="${escAttr(key)}"></div>`;
+}
+
+function hydrateAgenticLazyCodeHosts(root) {
+  if (!root) return;
+  root.querySelectorAll?.('[data-agentic-lazy-code-host]')?.forEach((host) => {
+    const key = String(host.getAttribute('data-agentic-lazy-code-host') || '').trim();
+    if (!key || host.querySelector?.('.agentic-segment-code')) return;
+    const text = agenticLazyCodeText(key);
+    host.innerHTML = text ? `<pre class="agentic-segment-code">${esc(text)}</pre>` : '';
+  });
+}
+
+function clearAgenticLazyCodeHosts(root) {
+  if (!root) return;
+  root.querySelectorAll?.('[data-agentic-lazy-code-host]')?.forEach((host) => {
+    host.innerHTML = '';
+  });
+}
+
+function handleAgenticLazyDetailsToggle(event) {
+  const details = event?.target;
+  if (!details?.matches?.('.agentic-segment-details, .agentic-step-activity-details')) return;
+  if (!details.querySelector?.('[data-agentic-lazy-code-host]')) return;
+  if (details.open) hydrateAgenticLazyCodeHosts(details);
+  else clearAgenticLazyCodeHosts(details);
+}
+
 function agenticInlineSummary(value, maxChars = 180) {
-  const text = String(value == null ? '' : value).replace(/\s+/g, ' ').trim();
   const limit = Math.max(20, Number(maxChars || 180));
+  const raw = String(value == null ? '' : value);
+  const sampled = raw.length > limit * 6
+    ? `${raw.slice(0, limit * 4)} ${raw.slice(-Math.max(20, limit))}`
+    : raw;
+  const text = sampled.replace(/\s+/g, ' ').trim();
   if (text.length <= limit) return text;
   return `${text.slice(0, Math.max(1, limit - 3)).trimEnd()}...`;
 }
@@ -7201,12 +7272,12 @@ function renderAgenticStepActivityItem(segment, run, isActive, options: any = {}
   const liveSegment = isActive && options.liveActivityId === segment?.id;
   const title = agenticSegmentTitle(segment);
   const summary = agenticSegmentSummary(segment);
-  const inputText = kind === 'command' ? agenticSegmentDataText(segment?.input) : '';
-  const outputText = kind === 'model_status' || kind === 'tool_result'
-    ? agenticSegmentDataText(segment?.output)
+  const inputValue = kind === 'command' ? segment?.input : null;
+  const outputValue = kind === 'model_status' || kind === 'tool_result'
+    ? segment?.output
     : kind === 'tool_stream'
       ? String(output.text || segment?.text || '')
-      : '';
+      : null;
   const todoRows = kind === 'tool_result' ? renderAgenticTodoRows(segment?.output) : '';
   const streamTone = streamName === 'stderr' ? 'warning' : '';
   const statusTone = kind === 'tool_result'
@@ -7229,6 +7300,9 @@ function renderAgenticStepActivityItem(segment, run, isActive, options: any = {}
     `agentic-step-activity-${kind.replace(/_/g, '-')}`,
     consoleStream ? 'agentic-segment-console' : ''
   ].filter(Boolean).join(' ');
+  const renderDetailsNow = options.groupOpen === true;
+  const inputHtml = renderAgenticLazyCodeBlock(inputValue, agenticLazyCodeKey(runId, segment?.id, 'input'), { renderNow: renderDetailsNow });
+  const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment?.id, 'output'), { renderNow: renderDetailsNow });
   return `
     <article class="${escAttr(classes)}" ${attrs}>
       <div class="agentic-step-activity-item-head">
@@ -7239,8 +7313,8 @@ function renderAgenticStepActivityItem(segment, run, isActive, options: any = {}
         <span class="pill ${escAttr(statusTone)}">${esc(pillText)}</span>
       </div>
       ${todoRows}
-      ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
-      ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+      ${inputHtml}
+      ${outputHtml}
     </article>
   `;
 }
@@ -7269,7 +7343,10 @@ function renderAgenticStepActivityGroup(segments, run, isActive, options: any = 
           </span>
         </summary>
         <div class="agentic-step-activity-list">
-          ${rows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, options)).join('')}
+          ${rows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, {
+            ...options,
+            groupOpen: Boolean(openAttr)
+          })).join('')}
         </div>
       </details>
     </section>
@@ -7317,9 +7394,9 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     `;
   }
   if (kind === 'command') {
-    const inputText = agenticSegmentDataText(segment.input);
     const summary = agenticToolInputSummary(segment.tool, segment.input);
     const openAttr = options.liveCommand === true ? ' open' : '';
+    const inputHtml = renderAgenticLazyCodeBlock(segment.input, agenticLazyCodeKey(runId, segment.id, 'input'), { renderNow: Boolean(openAttr) });
     return `
       <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
         <details class="agentic-segment-details"${openAttr}>
@@ -7332,14 +7409,14 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
               <span class="pill ${isActive ? 'warning' : ''}">${esc(isActive && segment.status === 'running' ? 'running' : (segment.tool || 'tool'))}</span>
             </span>
           </summary>
-          ${inputText ? `<pre class="agentic-segment-code">${esc(inputText)}</pre>` : ''}
+          ${inputHtml}
         </details>
       </article>
     `;
   }
   if (kind === 'model_status') {
-    const outputText = agenticSegmentDataText(segment.output);
     const summary = segment.text || agenticModelStepSummary(segment.output);
+    const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'));
     return `
       <article class="agentic-transcript-segment agentic-segment-model" ${attrs}>
         <details class="agentic-segment-details">
@@ -7352,16 +7429,16 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
               <span class="pill">llm</span>
             </span>
           </summary>
-          ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+          ${outputHtml}
         </details>
       </article>
     `;
   }
   if (kind === 'tool_result') {
-    const outputText = agenticSegmentDataText(segment.output);
     const summary = agenticToolResultSummary(segment.tool, segment.output);
     const todoRows = renderAgenticTodoRows(segment.output);
     const openAttr = isActive && segment.status === 'failed' ? ' open' : '';
+    const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'), { renderNow: Boolean(openAttr) });
     return `
       <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
         <details class="agentic-segment-details"${openAttr}>
@@ -7375,15 +7452,16 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
             </span>
           </summary>
           ${todoRows}
-          ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+          ${outputHtml}
         </details>
       </article>
     `;
   }
   if (kind === 'tool_stream') {
-    const outputText = String(output.text || segment.text || '');
     const openAttr = isActive ? ' open' : '';
     const streamTone = streamName === 'stderr' ? 'warning' : '';
+    const outputValue = String(output.text || segment.text || '');
+    const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment.id, 'output'), { renderNow: Boolean(openAttr) });
     return `
       <article class="agentic-transcript-segment agentic-segment-result ${consoleStream ? 'agentic-segment-console' : ''}" ${attrs}>
         <details class="agentic-segment-details"${openAttr}>
@@ -7396,7 +7474,7 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
               <span class="pill ${streamTone}">${esc(isActive ? 'streaming' : (streamName || 'stream'))}</span>
             </span>
           </summary>
-          ${outputText ? `<pre class="agentic-segment-code">${esc(outputText)}</pre>` : ''}
+          ${outputHtml}
         </details>
       </article>
     `;
@@ -7529,6 +7607,7 @@ function findAgenticLiveThinkingHost(box, run) {
 function renderAgenticLiveMessages(box, activeRun) {
   const activeRunId = agenticRunIdValue(activeRun, 'pending');
   const rows = agenticConversationRuns();
+  resetAgenticLazyCodeRegistry();
   unmountAgenticLiveThinkingMarkdownHosts(box);
   box.innerHTML = rows.length
     ? rows.map((run) => {
@@ -13502,6 +13581,7 @@ function bindEvents() {
     if (!input) return;
     updateConversationFindQuery(input.dataset.conversationFindInput, input.value || '');
   });
+  document.getElementById('view-agentic')?.addEventListener('toggle', handleAgenticLazyDetailsToggle, true);
 
   document.querySelectorAll('[data-quick-view]').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.quickView));

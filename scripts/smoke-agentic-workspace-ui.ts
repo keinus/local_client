@@ -341,6 +341,10 @@ function main() {
   assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should be classified for immediate transcript visibility');
   assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic structural events should request segmented transcript rerenders');
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
+  assert(/function\s+renderAgenticLazyCodeBlock/.test(app), 'Agentic folded command/result details should use lazy code rendering');
+  assert(/data-agentic-lazy-code-host/.test(app), 'Agentic folded detail bodies should render lightweight lazy hosts');
+  assert(/handleAgenticLazyDetailsToggle/.test(app), 'Agentic lazy detail bodies should hydrate when details are opened');
+  assert(/resetAgenticLazyCodeRegistry\(\)/.test(liveMessagesSource), 'Agentic lazy detail registry should reset with each transcript render');
   assert(/scrollAgenticOutputToBottom\(box\)/.test(liveAppendSource), 'Agentic live output should auto-scroll the actual output surface to the bottom');
   assert(/afterConversationRender\(\(\)\s*=>\s*scrollAgenticOutputToBottom\(box\),\s*8\)/.test(liveAppendSource), 'Agentic live output should keep bottom sticky across multiple render frames');
   assert(/afterConversationRender\(\(\)\s*=>\s*scrollAgenticOutputToBottom\(box\)/.test(renderMessagesSource), 'Agentic LLM output should force bottom scroll after each render');
@@ -408,6 +412,8 @@ function main() {
   assert(/#view-agentic \.agentic-live-output\s*\{[\s\S]*line-height:\s*1\.42;/.test(css), 'Agentic assistant text output should use compact line height');
   assert(/\.agentic-transcript\s*\{[\s\S]*align-content:\s*start;[\s\S]*grid-auto-rows:\s*max-content;/.test(css), 'Agentic transcript rows should fit their content instead of stretching');
   assert(/\.agentic-transcript-segment\s*\{[\s\S]*align-self:\s*start;/.test(css), 'Agentic transcript items should not stretch inside grid rows');
+  assert(/#view-agentic \.agentic-transcript-segment\s*\{[\s\S]*content-visibility:\s*auto;/.test(css), 'Agentic offscreen transcript segments should use native render skipping');
+  assert(/#view-agentic \.agentic-messages > \.message\s*\{[\s\S]*content-visibility:\s*auto;/.test(css), 'Agentic offscreen messages should use native render skipping');
   assert(/#view-agentic \.agentic-messages\s*>\s*:[\s\S]*first-child\s*\{[\s\S]*margin-top:\s*auto;/.test(css), 'Agentic LLM output should stay sticky at the bottom when content is short');
   assert(/renderAgenticGitPanel\(hasWorkspace\)/.test(viewSource), 'Agentic sidebar should render the Git management panel');
   assert(/data-agentic-git-action/.test(app) && /data-agentic-git-refresh/.test(app), 'Agentic Git panel action hooks missing');

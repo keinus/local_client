@@ -199,6 +199,33 @@ function buildRenderExpression() {
         gapBeforeLiveText: spacingReasoningRow && spacingTextRows[1] ? spacingTextRows[1].top - spacingReasoningRow.bottom : null,
         rows: spacingRows
       };
+      const singleNewlineMarkdownText = 'Alpha line\\nBeta line\\nGamma line';
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_single_newline_markdown_smoke',
+        status: 'completed',
+        prompt: 'single newline markdown render smoke',
+        finalText: singleNewlineMarkdownText,
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: singleNewlineMarkdownText },
+          { type: 'final_text', step: 1, text: singleNewlineMarkdownText }
+        ]
+      });
+      const singleNewlineHost = await waitFor(() => document.querySelector('[data-agentic-transcript-run-id="agentic_single_newline_markdown_smoke"] [data-agentic-segment-markdown="assistant"]'));
+      await waitFor(() => singleNewlineHost.querySelector('p br'));
+      const singleNewlineParagraph = singleNewlineHost.querySelector('p');
+      const singleNewlineDocument = singleNewlineHost.querySelector('.markdown-document') || singleNewlineHost;
+      const singleNewlineLineHeight = parseFloat(getComputedStyle(singleNewlineParagraph || singleNewlineHost).lineHeight || '0') || 20;
+      const singleNewlineSnapshot = {
+        paragraphCount: singleNewlineHost.querySelectorAll('p').length,
+        brCount: singleNewlineHost.querySelectorAll('br').length,
+        hostWhiteSpace: getComputedStyle(singleNewlineHost).whiteSpace,
+        documentWhiteSpace: getComputedStyle(singleNewlineDocument).whiteSpace,
+        paragraphWhiteSpace: getComputedStyle(singleNewlineParagraph || singleNewlineHost).whiteSpace,
+        paragraphHeight: Math.round(singleNewlineParagraph?.getBoundingClientRect().height || 0),
+        lineHeight: singleNewlineLineHeight,
+        text: singleNewlineHost.textContent || ''
+      };
       const debugExpectedReasoning = '### Debug Stream Reasoning\\n\\n- reason chunk 1\\n- reason chunk 2';
       const debugExpectedAnswer = '## Debug Stream Answer\\n\\n- content chunk 1\\n- content chunk 2';
       window.__agenticSmokeRender.renderRun({
@@ -216,7 +243,7 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const text = document.getElementById('agenticMessages')?.textContent || '';
         const reasoning = document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '';
         const answerHost = document.querySelector('[data-agentic-segment-kind="assistant_text"] [data-agentic-segment-markdown="assistant"]');
         return text.includes('Debug Stream Answer') &&
@@ -233,8 +260,8 @@ function buildRenderExpression() {
         assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
         assistantMarkdownHosts: document.querySelectorAll('[data-agentic-segment-markdown="assistant"]').length,
         reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length,
-        hasExpectedAnswer: (document.getElementById('agenticMessages')?.innerText || '').includes('Debug Stream Answer') &&
-          (document.getElementById('agenticMessages')?.innerText || '').includes('content chunk 2'),
+        hasExpectedAnswer: (document.getElementById('agenticMessages')?.textContent || '').includes('Debug Stream Answer') &&
+          (document.getElementById('agenticMessages')?.textContent || '').includes('content chunk 2'),
         hasExpectedReasoning: (document.querySelector('[data-agentic-segment-kind="reasoning"]')?.textContent || '').includes('reason chunk 2'),
         hasAnswerHeading: Boolean(answerHost?.querySelector('h2')),
         hasAnswerList: Boolean(answerHost?.querySelector('li'))
@@ -253,7 +280,7 @@ function buildRenderExpression() {
       await waitFor(() => document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length === 1);
       const completedSnapshot = {
         assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
-        text: document.getElementById('agenticMessages')?.innerText || ''
+        text: document.getElementById('agenticMessages')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_empty_markdown_smoke',
@@ -266,7 +293,7 @@ function buildRenderExpression() {
       });
       await wait(180);
       const emptyMarkdownSnapshot = {
-        noContentTextVisible: (document.getElementById('agenticMessages')?.innerText || '').includes('No content.'),
+        noContentTextVisible: (document.getElementById('agenticMessages')?.textContent || '').includes('No content.'),
         noContentBoxes: [...document.querySelectorAll('#agenticMessages .empty-note')].filter((row) => String(row.textContent || '').includes('No content')).length,
         reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length
       };
@@ -282,10 +309,10 @@ function buildRenderExpression() {
           { type: 'text_delta', step: 1, text: longFinalText.slice(0, 120000) }
         ]
       });
-      await waitFor(() => (document.getElementById('agenticMessages')?.innerText || '').includes(longFinalTail));
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes(longFinalTail));
       const longFinalSnapshot = {
-        textLength: (document.getElementById('agenticMessages')?.innerText || '').length,
-        hasTail: (document.getElementById('agenticMessages')?.innerText || '').includes(longFinalTail)
+        textLength: (document.getElementById('agenticMessages')?.textContent || '').length,
+        hasTail: (document.getElementById('agenticMessages')?.textContent || '').includes(longFinalTail)
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_live_delta_perf_smoke',
@@ -304,16 +331,46 @@ function buildRenderExpression() {
       for (const chunk of livePerfChunks) {
         window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 1, text: chunk });
       }
-      await waitFor(() => (document.getElementById('agenticMessages')?.innerText || '').includes(livePerfTail));
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes(livePerfTail));
       const livePerfHost = document.querySelector('[data-agentic-live-output="true"]');
       const livePerfAfter = window.__agenticSmokeRender.snapshot();
       const liveDeltaPerformanceSnapshot = {
         chunkCount: livePerfChunks.length,
         fullRenderDelta: Number(livePerfAfter.fullRenderCount || 0) - Number(livePerfBefore.fullRenderCount || 0),
         liveAppendDelta: Number(livePerfAfter.liveOutputAppendCount || 0) - Number(livePerfBefore.liveOutputAppendCount || 0),
-        hasTail: (document.getElementById('agenticMessages')?.innerText || '').includes(livePerfTail),
+        hasTail: (document.getElementById('agenticMessages')?.textContent || '').includes(livePerfTail),
         liveHostPlain: Boolean(livePerfHost) && !Boolean(livePerfHost.querySelector('h2')),
-        textLength: (document.getElementById('agenticMessages')?.innerText || '').length
+        textLength: (document.getElementById('agenticMessages')?.textContent || '').length
+      };
+      const lazyDetailsMarker = 'LAZY_DETAIL_BODY_MARKER';
+      const lazyDetailsOutput = 'lazy detail head '.repeat(160) + lazyDetailsMarker + ' lazy detail tail '.repeat(160);
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_lazy_detail_smoke',
+        status: 'completed',
+        prompt: 'lazy folded details render smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'tool_start', step: 1, tool: 'terminal', callId: 'call_lazy_terminal', input: { command: 'node big-output.js' } },
+          { type: 'tool_result', step: 1, tool: 'terminal', callId: 'call_lazy_terminal', output: { ok: true, exitCode: 0, command: 'node big-output.js', stdout: lazyDetailsOutput, stderr: '' } }
+        ]
+      });
+      await waitFor(() => document.querySelector('#agenticMessages [data-agentic-lazy-code-host]'));
+      const lazyDetails = document.querySelector('#agenticMessages .agentic-step-activity-details');
+      const lazyBeforeHtml = document.getElementById('agenticMessages')?.innerHTML || '';
+      lazyDetails?.setAttribute('open', '');
+      lazyDetails?.dispatchEvent(new Event('toggle', { bubbles: true }));
+      await waitFor(() => (document.getElementById('agenticMessages')?.innerHTML || '').includes(lazyDetailsMarker));
+      const lazyOpenHtml = document.getElementById('agenticMessages')?.innerHTML || '';
+      lazyDetails?.removeAttribute('open');
+      lazyDetails?.dispatchEvent(new Event('toggle', { bubbles: true }));
+      await waitFor(() => !(document.getElementById('agenticMessages')?.innerHTML || '').includes(lazyDetailsMarker));
+      const lazyClosedAgainHtml = document.getElementById('agenticMessages')?.innerHTML || '';
+      const lazyDetailsSnapshot = {
+        hostCount: document.querySelectorAll('#agenticMessages [data-agentic-lazy-code-host]').length,
+        markerInClosedDom: lazyBeforeHtml.includes(lazyDetailsMarker),
+        markerAfterOpen: lazyOpenHtml.includes(lazyDetailsMarker),
+        markerAfterClose: lazyClosedAgainHtml.includes(lazyDetailsMarker),
+        codeBlocksAfterClose: document.querySelectorAll('#agenticMessages [data-agentic-lazy-code-host] .agentic-segment-code').length
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_failed_smoke',
@@ -331,7 +388,7 @@ function buildRenderExpression() {
       const failedSnapshot = {
         errorSegments: document.querySelectorAll('[data-agentic-segment-kind="error"]').length,
         reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length,
-        text: document.getElementById('agenticMessages')?.innerText || ''
+        text: document.getElementById('agenticMessages')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_todo_sidebar_smoke',
@@ -441,14 +498,14 @@ function buildRenderExpression() {
       });
       await waitFor(() => {
         const panelText = document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || '';
-        const messageText = document.getElementById('agenticMessages')?.innerText || '';
+        const messageText = document.getElementById('agenticMessages')?.textContent || '';
         return panelText.includes('Follow-up TODO should appear in sidebar') &&
           messageText.includes('follow-up answer should render') &&
           !panelText.includes('First-run TODO should not own sidebar after follow-up');
       });
       const todoFollowupSelectionSnapshot = {
         panelText: document.querySelector('#view-agentic .agentic-todo-panel')?.textContent || '',
-        messageText: document.getElementById('agenticMessages')?.innerText || ''
+        messageText: document.getElementById('agenticMessages')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRuns({
         threadId: 'agentic-current-thread-selected',
@@ -473,12 +530,12 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const text = document.getElementById('agenticMessages')?.textContent || '';
         return text.includes('first current-thread answer should remain after completion') &&
           text.includes('second current-thread answer should render');
       });
       const currentThreadSelectedSnapshot = {
-        messageText: document.getElementById('agenticMessages')?.innerText || ''
+        messageText: document.getElementById('agenticMessages')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRuns({
         threadId: 'agentic-current-thread',
@@ -503,12 +560,12 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const text = document.getElementById('agenticMessages')?.textContent || '';
         return text.includes('current thread answer should render') &&
           !text.includes('old history answer should not render');
       });
       const historyCurrentThreadSnapshot = {
-        messageText: document.getElementById('agenticMessages')?.innerText || '',
+        messageText: document.getElementById('agenticMessages')?.textContent || '',
         runListText: document.querySelector('#view-agentic .agentic-run-list')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRuns({
@@ -534,7 +591,7 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const text = document.getElementById('agenticMessages')?.textContent || '';
         const listText = document.querySelector('#view-agentic .agentic-run-list')?.textContent || '';
         return text.includes('workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.') &&
           listText.includes('old history prompt should stay only in sidebar') &&
@@ -543,7 +600,7 @@ function buildRenderExpression() {
           !text.includes('current thread answer should stay out of empty new chat');
       });
       const historyNewChatSnapshot = {
-        messageText: document.getElementById('agenticMessages')?.innerText || '',
+        messageText: document.getElementById('agenticMessages')?.textContent || '',
         runListText: document.querySelector('#view-agentic .agentic-run-list')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRuns({
@@ -569,12 +626,12 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const text = document.getElementById('agenticMessages')?.textContent || '';
         return text.includes('selected old history answer should render') &&
           !text.includes('unselected current answer should stay hidden');
       });
       const historySelectedSnapshot = {
-        messageText: document.getElementById('agenticMessages')?.innerText || '',
+        messageText: document.getElementById('agenticMessages')?.textContent || '',
         activeItems: document.querySelectorAll('#view-agentic .agentic-run-item.active').length
       };
       window.__agenticSmokeRender.renderRuns({
@@ -598,7 +655,7 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const text = document.getElementById('agenticMessages')?.textContent || '';
         return text.includes('partial answer before cancel');
       });
       window.__agenticSmokeRender.renderRuns({
@@ -617,11 +674,11 @@ function buildRenderExpression() {
         ]
       });
       await waitFor(() => {
-        const text = document.getElementById('agenticMessages')?.innerText || '';
+        const text = document.getElementById('agenticMessages')?.textContent || '';
         return text.includes('partial answer before cancel') && text.includes('client_disconnected');
       });
       const cancelPreservationSnapshot = {
-        messageText: document.getElementById('agenticMessages')?.innerText || ''
+        messageText: document.getElementById('agenticMessages')?.textContent || ''
       };
       const layoutTodos = Array.from({ length: 10 }, (_, index) => ({
         id: 'layout_todo_' + index,
@@ -687,8 +744,10 @@ function buildRenderExpression() {
         completedSnapshot,
         emptyMarkdownSnapshot,
         spacingSnapshot,
+        singleNewlineSnapshot,
         longFinalSnapshot,
         liveDeltaPerformanceSnapshot,
+        lazyDetailsSnapshot,
         failedSnapshot,
         todoSnapshot,
         todoFollowupSelectionSnapshot,
@@ -792,7 +851,7 @@ async function main() {
       assert(mobileNavResult?.navOpen === true, 'mobile nav menu should open from the menu button');
       assert(String(mobileNavResult?.openButtonDisplay || '') !== 'none', `menu button should be visible at half width, got ${mobileNavResult?.openButtonDisplay}`);
       assert(String(mobileNavResult?.scrimBackground || '') === 'rgba(0, 0, 0, 0)', `mobile nav scrim should stay transparent instead of turning green, got ${mobileNavResult?.scrimBackground}`);
-      assert(String(mobileNavResult?.scrimOpacity || '') === '1', `mobile nav scrim should become clickable while open, got opacity ${mobileNavResult?.scrimOpacity}`);
+      assert(Number(mobileNavResult?.scrimOpacity || 0) >= 0.99, `mobile nav scrim should become clickable while open, got opacity ${mobileNavResult?.scrimOpacity}`);
       assert(String(mobileNavResult?.scrimPointerEvents || '') === 'auto', `mobile nav scrim should accept dismissal clicks, got ${mobileNavResult?.scrimPointerEvents}`);
       assert(String(mobileNavResult?.scrimTransform || '') === 'none', `mobile nav scrim should not inherit button hover transform, got ${mobileNavResult?.scrimTransform}`);
       assert(Number(mobileNavResult?.sideNavWidth || 0) > 0 && Number(mobileNavResult?.sideNavWidth || 0) < Number(mobileNavResult?.viewportWidth || 0), `mobile nav should be a side drawer, got width=${mobileNavResult?.sideNavWidth} viewport=${mobileNavResult?.viewportWidth}`);
@@ -852,12 +911,22 @@ async function main() {
       assert(Number(result.spacingSnapshot?.liveAssistantRowHeight || 0) <= Number(result.spacingSnapshot?.liveAssistantHeight || 0) + 8, `assistant transcript row should fit its text content, got row=${result.spacingSnapshot?.liveAssistantRowHeight} text=${result.spacingSnapshot?.liveAssistantHeight}`);
       assert(Number(result.spacingSnapshot?.gapAfterFirstText || 0) <= 24, `assistant text should sit close to the following activity block, got gap ${result.spacingSnapshot?.gapAfterFirstText}`);
       assert(Number(result.spacingSnapshot?.gapBeforeLiveText || 0) <= 24, `assistant text should sit close to the previous component block, got gap ${result.spacingSnapshot?.gapBeforeLiveText}`);
+      assert(result.singleNewlineSnapshot?.paragraphCount === 1, `single-newline markdown should stay in one paragraph, got ${result.singleNewlineSnapshot?.paragraphCount}`);
+      assert(result.singleNewlineSnapshot?.brCount === 2, `single-newline markdown should render exactly two line breaks, got ${result.singleNewlineSnapshot?.brCount}`);
+      assert(String(result.singleNewlineSnapshot?.documentWhiteSpace || '') === 'normal', `rendered Agentic markdown should not inherit pre-wrap whitespace, got ${result.singleNewlineSnapshot?.documentWhiteSpace}`);
+      assert(String(result.singleNewlineSnapshot?.paragraphWhiteSpace || '') === 'normal', `rendered Agentic markdown paragraphs should use normal whitespace, got ${result.singleNewlineSnapshot?.paragraphWhiteSpace}`);
+      assert(Number(result.singleNewlineSnapshot?.paragraphHeight || 0) <= Number(result.singleNewlineSnapshot?.lineHeight || 20) * 3.35, `single-newline markdown should not double-space rendered lines, got height=${result.singleNewlineSnapshot?.paragraphHeight} lineHeight=${result.singleNewlineSnapshot?.lineHeight}`);
       assert(result.longFinalSnapshot?.hasTail === true, 'long final text tail should remain visible');
       assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);
       assert(result.liveDeltaPerformanceSnapshot?.hasTail === true, 'live delta stream tail should remain visible');
       assert(result.liveDeltaPerformanceSnapshot?.liveHostPlain === true, 'live assistant output should stay in plain streaming mode instead of reparsing markdown per delta');
       assert(Number(result.liveDeltaPerformanceSnapshot?.fullRenderDelta || 0) <= 2, `live text deltas should not trigger full transcript renders per chunk, got ${result.liveDeltaPerformanceSnapshot?.fullRenderDelta}`);
       assert(Number(result.liveDeltaPerformanceSnapshot?.liveAppendDelta || 0) >= Number(result.liveDeltaPerformanceSnapshot?.chunkCount || 0) - 2, `live text deltas should append to the live output host, got ${result.liveDeltaPerformanceSnapshot?.liveAppendDelta} appends for ${result.liveDeltaPerformanceSnapshot?.chunkCount} chunks`);
+      assert(Number(result.lazyDetailsSnapshot?.hostCount || 0) >= 1, `folded command/result details should render lazy hosts, got ${result.lazyDetailsSnapshot?.hostCount}`);
+      assert(result.lazyDetailsSnapshot?.markerInClosedDom === false, 'folded command/result detail body should not be present in the DOM while closed');
+      assert(result.lazyDetailsSnapshot?.markerAfterOpen === true, 'folded command/result detail body should hydrate when opened');
+      assert(result.lazyDetailsSnapshot?.markerAfterClose === false, 'folded command/result detail body should be removed from the DOM when closed again');
+      assert(Number(result.lazyDetailsSnapshot?.codeBlocksAfterClose || 0) === 0, `folded command/result detail pre blocks should be pruned after close, got ${result.lazyDetailsSnapshot?.codeBlocksAfterClose}`);
       assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
       assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');

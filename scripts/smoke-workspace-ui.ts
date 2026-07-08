@@ -96,19 +96,23 @@ function buildDesktopExpression() {
       await waitFor(() => (document.getElementById('workspaceComposerLabel')?.textContent || '').trim().length > 0);
 
       const prompt = document.getElementById('chatPrompt');
+      const visibleHeight = (el) => Math.round(el?.getBoundingClientRect?.().height || 0);
       setValue('#chatPrompt', 'short input');
       await wait(80);
-      const beforeHeight = Math.max(
-        Math.round(prompt.getBoundingClientRect().height || 0),
-        Number(prompt.scrollHeight || 0)
-      );
-      const longInput = Array.from({ length: 14 }, (_, index) => 'long input line ' + (index + 1)).join('\\n');
+      const beforeHeight = visibleHeight(prompt);
+      const beforeScrollHeight = Number(prompt.scrollHeight || 0);
+      const longInput = Array.from({ length: 24 }, (_, index) => 'long input line ' + (index + 1)).join('\\n');
       setValue('#chatPrompt', longInput);
       await wait(120);
-      const afterHeight = Math.max(
-        Math.round(prompt.getBoundingClientRect().height || 0),
-        Number(prompt.scrollHeight || 0)
-      );
+      const afterHeight = visibleHeight(prompt);
+      const afterScrollHeight = Number(prompt.scrollHeight || 0);
+      const promptMaxHeight = parseFloat(window.getComputedStyle(prompt).maxHeight || '0');
+      const veryLongInput = Array.from({ length: 60 }, (_, index) => 'capped input line ' + (index + 1)).join('\\n');
+      setValue('#chatPrompt', veryLongInput);
+      await wait(120);
+      const cappedHeight = visibleHeight(prompt);
+      const cappedScrollHeight = Number(prompt.scrollHeight || 0);
+      const cappedOverflowY = window.getComputedStyle(prompt).overflowY;
 
       setRange('#sessionDocTopKRange', 17);
       await wait(80);
@@ -217,7 +221,13 @@ function buildDesktopExpression() {
       return {
         ok: true,
         beforeHeight,
+        beforeScrollHeight,
         afterHeight,
+        afterScrollHeight,
+        promptMaxHeight,
+        cappedHeight,
+        cappedScrollHeight,
+        cappedOverflowY,
         promptOverflowY: window.getComputedStyle(prompt).overflowY,
         sendInsideComposer: Boolean(document.querySelector('.composer-input-shell #sendChatBtn')),
         composerLabel: document.getElementById('workspaceComposerLabel')?.textContent?.trim() || '',
@@ -340,6 +350,11 @@ async function main() {
     assert(desktop && desktop.ok === true, 'expected desktop result');
     assert(desktop.sendInsideComposer === true, 'send button should live inside composer input shell');
     assert(desktop.afterHeight > desktop.beforeHeight, `textarea should grow (${desktop.beforeHeight} -> ${desktop.afterHeight})`);
+    assert(Number(desktop.promptMaxHeight || 0) >= 390, `textarea should allow a practical expanded height near 400px, got max ${desktop.promptMaxHeight}`);
+    assert(Number(desktop.afterHeight || 0) >= Math.min(360, Number(desktop.promptMaxHeight || 0) - 8), `textarea should visibly expand for multi-line prompts, got height ${desktop.afterHeight} max ${desktop.promptMaxHeight}`);
+    assert(Number(desktop.cappedHeight || 0) <= Number(desktop.promptMaxHeight || 0) + 2, `textarea should cap at its max height (${desktop.cappedHeight} > ${desktop.promptMaxHeight})`);
+    assert(Number(desktop.cappedScrollHeight || 0) > Number(desktop.cappedHeight || 0) + 8, `textarea should keep long prompts scrollable after the cap (${desktop.cappedScrollHeight} <= ${desktop.cappedHeight})`);
+    assert(String(desktop.cappedOverflowY || '') === 'auto', `textarea should switch to vertical scrolling after the cap, got ${desktop.cappedOverflowY}`);
     assert(desktop.docTopKNumber === '17', `doc top-k number should sync from range, got ${desktop.docTopKNumber}`);
     assert(desktop.docTopKRange === '17', `doc top-k range mismatch ${desktop.docTopKRange}`);
     assert(desktop.modelOptions > 0, 'workspace model selector should contain models');

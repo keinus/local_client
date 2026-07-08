@@ -735,15 +735,22 @@ select:focus {
 }
 
 .agentic-live-output {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.agentic-live-output[data-agentic-live-output="true"] {
+  white-space: pre-wrap;
 }
 
 #view-agentic .agentic-live-output {
   margin: 0;
   min-height: 0;
   line-height: 1.42;
+}
+
+#view-agentic .agentic-live-output .markdown-document {
+  white-space: normal;
 }
 
 .agentic-transcript {
@@ -764,6 +771,19 @@ select:focus {
 
 #view-agentic .agentic-transcript-segment {
   margin: 0;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 40px;
+}
+
+#view-agentic .agentic-messages > .message {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 160px;
+}
+
+.agentic-step-activity-item,
+.agentic-segment-code-slot {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 44px;
 }
 
 .agentic-segment-step-header {
@@ -8396,6 +8416,10 @@ select:focus {
   max-height: 180px;
   padding-left: 52px;
   padding-right: 108px;
+}
+
+#chatPrompt {
+  max-height: var(--workspace-prompt-max-height, 400px);
 }
 
 .composer-send-btn,
