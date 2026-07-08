@@ -245,6 +245,17 @@ function createFileTools(options: any = {}) {
     return policy.writeMode !== 'allow' && alwaysAllow !== true;
   }
 
+  function normalizedPatchReplayInput(input: any = {}, relativePath) {
+    return {
+      path: relativePath,
+      patches: normalizePatchList(input).map((patch) => ({
+        old_string: patch.oldString,
+        new_string: patch.newString,
+        replace_all: patch.replaceAll
+      }))
+    };
+  }
+
   const patchTool = {
     toolset: 'file',
     mutates: true,
@@ -254,11 +265,15 @@ function createFileTools(options: any = {}) {
       properties: {
         path: { type: 'string' },
         expectedHash: { type: 'string' },
+        expected_hash: { type: 'string' },
         v4aPatch: { type: 'string' },
         v4a_patch: { type: 'string' },
         old_string: { type: 'string' },
+        oldString: { type: 'string' },
         new_string: { type: 'string' },
+        newString: { type: 'string' },
         replace_all: { type: 'boolean' },
+        replaceAll: { type: 'boolean' },
         find: { type: 'string' },
         replace: { type: 'string' },
         patches: {
@@ -267,10 +282,13 @@ function createFileTools(options: any = {}) {
             type: 'object',
             properties: {
               old_string: { type: 'string' },
+              oldString: { type: 'string' },
               new_string: { type: 'string' },
+              newString: { type: 'string' },
               find: { type: 'string' },
               replace: { type: 'string' },
-              replace_all: { type: 'boolean' }
+              replace_all: { type: 'boolean' },
+              replaceAll: { type: 'boolean' }
             },
             additionalProperties: false
           }
@@ -321,7 +339,8 @@ function createFileTools(options: any = {}) {
       if (!String(input.path || '').trim()) throw new Error('path_required');
       const target = assertPathAllowed(workspaceRoot, input.path, policy, 'write');
       assertTextFile(target.absolutePath);
-      if (input.expectedHash && String(input.expectedHash || '') !== hashFile(target.absolutePath)) {
+      const expectedHash = String(input.expectedHash || input.expected_hash || '').trim();
+      if (expectedHash && expectedHash !== hashFile(target.absolutePath)) {
         throw new Error('stale_file');
       }
       const original = fs.readFileSync(target.absolutePath, 'utf8');
@@ -336,20 +355,12 @@ function createFileTools(options: any = {}) {
           replay: {
             operation: 'patch',
             expectedHash: hashFile(target.absolutePath),
-            input: {
-              path: target.relativePath,
-              old_string: input.old_string,
-              new_string: input.new_string,
-              find: input.find,
-              replace: input.replace,
-              replace_all: input.replace_all,
-              patches: Array.isArray(input.patches) ? input.patches : undefined
-            }
+            input: normalizedPatchReplayInput(input, target.relativePath)
           }
         }, ctx);
       }
       fs.writeFileSync(target.absolutePath, patched.next, 'utf8');
-      const verified = fs.existsSync(target.absolutePath) && hashFile(target.absolutePath) === hashFile(target.absolutePath);
+      const verified = fs.existsSync(target.absolutePath) && fs.readFileSync(target.absolutePath, 'utf8') === patched.next;
       return { ok: true, path: target.relativePath, replacements: patched.replacements, strategies: patched.strategies, verified };
     }
   };
@@ -443,10 +454,11 @@ function createFileTools(options: any = {}) {
           file_glob: { type: 'string' },
           context: { type: 'integer', minimum: 0, maximum: 10 },
           contextLines: { type: 'integer', minimum: 0, maximum: 10 },
+          context_lines: { type: 'integer', minimum: 0, maximum: 10 },
           limit: { type: 'integer', minimum: 1, maximum: 200 },
-          offset: { type: 'integer', minimum: 0 }
+          offset: { type: 'integer', minimum: 0 },
+          fileGlob: { type: 'string' }
         },
-        required: ['query'],
         additionalProperties: false
       }),
       async execute(input: any = {}) {
@@ -455,7 +467,7 @@ function createFileTools(options: any = {}) {
         if (!query) throw new Error('query_required');
         const searchRoot = assertPathAllowed(workspaceRoot, input.path || '.', policy, 'read');
         const targetMode = String(input.target || 'content').trim() || 'content';
-        const glob = input.file_glob || input.glob || '';
+        const glob = input.file_glob || input.fileGlob || input.glob || '';
         const context = Math.max(0, Math.min(10, Number(input.context ?? input.contextLines ?? input.context_lines ?? 0)));
         const { offset, limit } = normalizeSearchPagination(input);
         if (targetMode === 'files') {

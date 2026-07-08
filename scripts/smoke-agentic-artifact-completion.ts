@@ -21,6 +21,7 @@ const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
 const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
 const { decideApproval, listPendingApprovals } = require('../src/agentic/approvalStore');
+const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -261,8 +262,14 @@ function startProvider({ upstream, dataRoot }) {
 }
 
 async function requestAgentic({ provider, providerKey, workspaceId, maxSteps, threadId }) {
+  const resp = await requestAgenticResponse({ provider, providerKey, workspaceId, maxSteps, threadId });
+  assert(resp.status === 200, `agentic artifact status ${resp.status}`);
+  return await resp.json();
+}
+
+async function requestAgenticResponse({ provider, providerKey, workspaceId, maxSteps, threadId }) {
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
-  const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
+  return await fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -279,8 +286,6 @@ async function requestAgentic({ provider, providerKey, workspaceId, maxSteps, th
       }
     })
   });
-  assert(resp.status === 200, `agentic artifact status ${resp.status}`);
-  return await resp.json();
 }
 
 async function runAllowedArtifactCase() {
@@ -499,12 +504,53 @@ async function runApprovalArtifactCase() {
   }
 }
 
+async function runArtifactRecoveryLimitCase() {
+  const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-artifact-limit-'));
+  const workspaceRoot = path.join(dataRoot, 'repo');
+  fs.mkdirSync(workspaceRoot, { recursive: true });
+  initWiki(dataRoot);
+  const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
+  const threadId = 'agentic-artifact-limit-smoke';
+
+  const upstream = await startFinalOnlyUpstream('explain.md is complete');
+  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  await once(provider, 'listening');
+  try {
+    const resp = await requestAgenticResponse({
+      provider,
+      providerKey,
+      workspaceId: workspace.id,
+      maxSteps: 8,
+      threadId
+    });
+    assert(resp.status === 502, `repeated artifact recovery should fail fast with 502, got ${resp.status}`);
+    const payload = await resp.json();
+    const message = String(payload?.error?.message || '');
+    assert(/artifact_incomplete/.test(message), 'failure message should include repeated artifact recovery reason');
+    assert(upstream.calls.length === 3, `artifact recovery should stop after 3 finalization recoveries, got ${upstream.calls.length} model calls`);
+
+    const runs = createAgenticSessionStore(dataRoot).listRuns(threadId, 1, { includeEvents: true });
+    assert(runs.length === 1, 'stored artifact recovery-limit run missing');
+    assert(runs[0].status === 'failed', `stored artifact recovery-limit run should be failed, got ${runs[0].status}`);
+    const events = runs[0].events || [];
+    const recoveryEvents = events.filter((event) => event.type === 'recovery' && event.output?.reason === 'artifact_incomplete');
+    assert(recoveryEvents.length === 3, `expected 3 artifact recovery events, got ${recoveryEvents.length}`);
+    assert(recoveryEvents[2].output?.count === 3, 'third artifact recovery should expose repeat count');
+    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.reason === 'artifact_incomplete'), 'artifact recovery limit event missing');
+  } finally {
+    provider.close();
+    upstream.server.close();
+    await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
+  }
+}
+
 async function main() {
   runArtifactIntentExtractionCase();
   await runAllowedArtifactCase();
   await runTerminalCreatedArtifactCase();
   await runApprovedTerminalArtifactCase();
   await runApprovalArtifactCase();
+  await runArtifactRecoveryLimitCase();
   console.log(JSON.stringify({ ok: true }));
 }
 

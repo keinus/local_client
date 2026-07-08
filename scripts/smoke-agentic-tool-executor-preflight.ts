@@ -59,6 +59,12 @@ async function main() {
   assert(ok.results[0].ok === true, 'valid tool call should execute');
   assert(handlerCalls === 1, 'handler should run exactly once for valid call');
 
+  const rawJsonArgs = await executeToolCalls(registry, [
+    { id: 'call_raw_json', function: { name: 'write_file', arguments: '{"path":"raw.txt","content":"raw"}' } }
+  ]);
+  assert(rawJsonArgs.results[0].ok === true, `raw OpenAI function arguments should execute: ${rawJsonArgs.results[0].error}`);
+  assert(handlerCalls === 2, 'handler should run for raw JSON string arguments');
+
   assert(() => {
     try {
       registry.register({ name: 'write_file', toolset: 'file', schema: { name: 'write_file' }, handler: async () => ({ ok: true }) });

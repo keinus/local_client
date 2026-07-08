@@ -1,12 +1,13 @@
 function normalizePatchList(input: any = {}) {
-  const oldString = input.old_string != null ? input.old_string : input.find;
-  const newString = input.new_string != null ? input.new_string : input.replace;
+  const oldString = input.old_string != null ? input.old_string : input.oldString != null ? input.oldString : input.find;
+  const newString = input.new_string != null ? input.new_string : input.newString != null ? input.newString : input.replace;
+  const replaceAll = input.replace_all === true || input.replaceAll === true;
   const patches = Array.isArray(input.patches) && input.patches.length
     ? input.patches
-    : [{ old_string: oldString, new_string: newString, replace_all: input.replace_all }];
+    : [{ old_string: oldString, new_string: newString, replace_all: replaceAll }];
   return patches.map((patch) => ({
-    oldString: String(patch?.old_string != null ? patch.old_string : patch?.find || ''),
-    newString: String(patch?.new_string != null ? patch.new_string : patch?.replace || ''),
+    oldString: String(patch?.old_string != null ? patch.old_string : patch?.oldString != null ? patch.oldString : patch?.find || ''),
+    newString: String(patch?.new_string != null ? patch.new_string : patch?.newString != null ? patch.newString : patch?.replace || ''),
     replaceAll: patch?.replace_all === true || patch?.replaceAll === true
   }));
 }

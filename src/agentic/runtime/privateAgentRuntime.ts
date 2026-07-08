@@ -1908,6 +1908,40 @@ class PrivateAgentRuntime {
     return { limited: false, repeat };
   }
 
+  recoverFinalization(reason, instruction, step) {
+    const repeat = recordRepeatedRecovery(
+      this.recoveryReasonCounts,
+      reason,
+      this.options.recoveryRepeatLimit || this.options.maxRepeatedRecoveryReason || this.options.agenticConfig?.runtime?.maxRepeatedRecoveryReason
+    );
+    this.emit({
+      type: 'recovery',
+      step,
+      output: {
+        reason: repeat.reason,
+        instruction,
+        count: repeat.count,
+        max: repeat.max
+      }
+    });
+    if (repeat.limited) {
+      this.emit({
+        type: 'recovery_limit',
+        step,
+        output: {
+          ok: false,
+          reason: repeat.reason,
+          count: repeat.count,
+          max: repeat.max,
+          message: repeat.message
+        }
+      });
+      throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
+    }
+    this.pushMessage({ role: 'user', content: instruction, agenticInternal: 'recovery' });
+    return repeat;
+  }
+
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
     const allowRepeated = retryOptions.allowRepeated === true || retryOptions.allow_repeated === true;
     const maxCompressions = clampInt(
@@ -2299,43 +2333,13 @@ class PrivateAgentRuntime {
         }
         const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(step, finalText);
         if (artifactRecovery && step < maxSteps) {
-          this.emit({ type: 'recovery', step, output: { reason: 'artifact_incomplete', instruction: artifactRecovery } });
-          this.pushMessage({ role: 'user', content: artifactRecovery, agenticInternal: 'recovery' });
+          this.recoverFinalization('artifact_incomplete', artifactRecovery, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
         const workRecovery = this.finalizationRecoveryInstruction(step, finalText, usedToolCount);
         if (workRecovery && step < maxSteps) {
-          const repeat = recordRepeatedRecovery(
-            this.recoveryReasonCounts,
-            'insufficient_work_coverage',
-            options.recoveryRepeatLimit || options.maxRepeatedRecoveryReason || options.agenticConfig?.runtime?.maxRepeatedRecoveryReason
-          );
-          this.emit({
-            type: 'recovery',
-            step,
-            output: {
-              reason: repeat.reason,
-              instruction: workRecovery,
-              count: repeat.count,
-              max: repeat.max
-            }
-          });
-          if (repeat.limited) {
-            this.emit({
-              type: 'recovery_limit',
-              step,
-              output: {
-                ok: false,
-                reason: repeat.reason,
-                count: repeat.count,
-                max: repeat.max,
-                message: repeat.message
-              }
-            });
-            throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
-          }
-          this.pushMessage({ role: 'user', content: workRecovery, agenticInternal: 'recovery' });
+          this.recoverFinalization('insufficient_work_coverage', workRecovery, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }

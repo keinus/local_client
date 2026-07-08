@@ -2,8 +2,10 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
 const { decideApproval, listPendingApprovals } = require('../src/agentic/approvalStore');
 const { initWiki } = require('../src/wikiStore');
 
@@ -140,6 +142,16 @@ async function main() {
   const search = await registry.execute('search_files', { query: 'file tool', glob: 'src/*.txt', contextLines: 1, limit: 5 });
   assert(search.results.some((row) => row.path === 'src/note.txt'), 'search_files should find workspace file');
   assert(search.results[0].line >= 1, 'search_files should include line numbers');
+  const patternOnlySearch = await executeToolCalls(registry, [
+    { id: 'call_pattern_search', name: 'search_files', arguments: { pattern: 'file tool', fileGlob: 'src/*.txt', context_lines: 1, limit: 5 } }
+  ], { dataRoot });
+  assert(patternOnlySearch.results[0].ok === true, `search_files pattern alias should pass preflight: ${patternOnlySearch.results[0].error}`);
+  assert(patternOnlySearch.results[0].output.results.some((row) => row.path === 'src/note.txt'), 'search_files pattern alias should find workspace file');
+  const rawReadCall = await executeToolCalls(registry, [
+    { id: 'call_raw_read', function: { name: 'read_file', arguments: '{"path":"src/note.txt","offset":1,"limit":2}' } }
+  ], { dataRoot });
+  assert(rawReadCall.results[0].ok === true, `raw read_file JSON arguments should pass preflight: ${rawReadCall.results[0].error}`);
+  assert(rawReadCall.results[0].output.content.includes('1|alpha file tool target'), 'raw read_file JSON arguments should execute');
   await expectReject(registry.execute('read_file', { path: '../outside.txt' }), 'workspace_path_escape');
   await expectReject(registry.execute('read_file', { path: '.env' }), 'path_not_allowed:read');
   await expectReject(registry.execute('read_file', { path: 'binary.bin' }), 'binary_file_not_readable');
@@ -163,6 +175,17 @@ async function main() {
   const approvedPatch = await decideApproval(dataRoot, pendingPatch.approvalId, { approved: true, decidedBy: 'smoke' });
   assert(approvedPatch.decision?.execution?.ok === true, 'approved patch should execute stored replay operation');
   assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'approval-jsx.tsx'), 'utf8').includes('data-fixed="approval"'), 'approved JSX patch content mismatch');
+
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'approval-camel.txt'), 'camel approval target\n', 'utf8');
+  const pendingCamelPatch = await registry.execute('patch', {
+    path: 'src/approval-camel.txt',
+    oldString: 'camel approval target',
+    newString: 'camel approval fixed'
+  });
+  assert(pendingCamelPatch.approval_required === true, 'camelCase patch should request approval by default');
+  const approvedCamelPatch = await decideApproval(dataRoot, pendingCamelPatch.approvalId, { approved: true, decidedBy: 'smoke' });
+  assert(approvedCamelPatch.decision?.execution?.ok === true, 'approved camelCase patch should execute stored replay operation');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'approval-camel.txt'), 'utf8').includes('camel approval fixed'), 'approved camelCase patch content mismatch');
 
   const adminAllowRegistry = createAgenticToolRegistry({
     dataRoot,
@@ -198,6 +221,24 @@ async function main() {
     patches: [{ find: 'patched', replace: 'multi' }]
   });
   assert(multiPatched.ok === true && multiPatched.replacements === 1, 'patch should support patches array');
+
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'camel.txt'), 'camel direct target\n', 'utf8');
+  const camelHash = crypto.createHash('sha256').update(fs.readFileSync(path.join(workspaceRoot, 'src', 'camel.txt'))).digest('hex');
+  const camelPatched = await executeToolCalls(allowRegistry, [
+    {
+      id: 'call_camel_patch',
+      name: 'patch',
+      arguments: {
+        path: 'src/camel.txt',
+        expected_hash: camelHash,
+        oldString: 'camel direct target',
+        newString: 'camel direct fixed'
+      }
+    }
+  ], { dataRoot });
+  assert(camelPatched.results[0].ok === true, `camelCase patch aliases should pass preflight: ${camelPatched.results[0].error}`);
+  assert(camelPatched.results[0].output.verified === true, 'camelCase patch should verify written content');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'camel.txt'), 'utf8').includes('camel direct fixed'), 'camelCase patch alias content mismatch');
 
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'numbered.txt'), 'first numbered line\nsecond numbered line\nthird numbered line\n', 'utf8');
   const numberedRead = await allowRegistry.execute('read_file', { path: 'src/numbered.txt', offset: 1, limit: 3 });

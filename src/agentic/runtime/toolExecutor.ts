@@ -55,12 +55,22 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
 }
 
 function normalizeCall(call: any = {}, index = 0) {
+  const rawArguments = call.arguments ?? call.function?.arguments ?? call.input;
+  let args = {};
+  if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
+    args = rawArguments;
+  } else if (typeof rawArguments === 'string' && rawArguments.trim()) {
+    try {
+      const parsed = JSON.parse(rawArguments);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed;
+    } catch {
+      args = {};
+    }
+  }
   return {
     id: String(call.id || call.callId || `call_${index}`),
     name: String(call.name || call.function?.name || '').trim(),
-    arguments: call.arguments && typeof call.arguments === 'object'
-      ? call.arguments
-      : {}
+    arguments: args
   };
 }
 
