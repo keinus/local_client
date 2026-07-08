@@ -347,6 +347,7 @@ const state = {
   agenticGitWorktrees: [],
   agenticGitScope: 'unstaged',
   agenticGitDiffPath: '',
+  agenticGitModalOpen: false,
   agenticGitBusy: false,
   agenticGitError: '',
   agenticGitCommitMessage: '',
@@ -6630,6 +6631,45 @@ function renderAgenticGitPanel(hasWorkspace) {
   const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
   const disabled = !hasWorkspace || state.agenticGitBusy;
   const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
+  const counts = status?.counts || {};
+  return `
+    <section class="agentic-git-panel compact" data-agentic-git-panel>
+      <div class="agentic-section-head">
+        <div>
+          <p class="eyebrow">GIT</p>
+          <h3>${esc(status?.branch || 'Repository')}</h3>
+        </div>
+        <span class="pill ${agenticGitStatusTone(status)}">${esc(agenticGitStatusLabel(status))}</span>
+      </div>
+      ${hasWorkspace ? `
+        <div class="agentic-git-compact-meta">
+          <span>${esc(status?.sha || 'no HEAD')}</span>
+          <span>${esc(status?.upstream || 'no upstream')}</span>
+        </div>
+        <div class="agentic-git-counts" aria-label="Git change counts">
+          <span><strong>${esc(formatNumber(Number(counts.staged || 0)))}</strong> staged</span>
+          <span><strong>${esc(formatNumber(Number(counts.unstaged || 0)))}</strong> unstaged</span>
+          <span><strong>${esc(formatNumber(Number(counts.untracked || 0)))}</strong> untracked</span>
+        </div>
+        <div class="agentic-git-toolbar compact">
+          <button type="button" class="secondary slim-btn agentic-git-small-btn" data-agentic-git-refresh ${state.agenticGitBusy ? 'disabled' : ''}>Refresh</button>
+          ${repoReady ? `<button type="button" class="secondary slim-btn agentic-git-small-btn" data-agentic-git-details ${disabled ? 'disabled' : ''}>Details</button>` : ''}
+          ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger agentic-git-small-btn" data-agentic-git-init>Init</button>' : ''}
+        </div>
+        ${state.agenticGitError ? `<p class="notice danger agentic-git-notice">${esc(state.agenticGitError)}</p>` : ''}
+        ${!status ? '<p class="empty-note agentic-git-empty">Git status has not been loaded.</p>' : status?.isRepo === false || status?.ok === false ? `
+          <p class="notice ${status?.code === 'git_unavailable' ? 'danger' : 'warning'} agentic-git-notice">${status?.code === 'git_unavailable' ? 'Git executable is not available.' : 'Not a Git repository.'}</p>
+        ` : ''}
+      ` : '<p class="empty-note agentic-git-empty">Select a workspace to inspect Git state.</p>'}
+    </section>
+  `;
+}
+
+function renderAgenticGitModal(hasWorkspace) {
+  if (!state.agenticGitModalOpen) return '';
+  const status = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
+  const disabled = !hasWorkspace || state.agenticGitBusy;
+  const repoReady = hasWorkspace && Boolean(status) && status?.isRepo !== false && status?.ok !== false;
   const diffText = repoReady && state.agenticGitDiff?.diff
     ? String(state.agenticGitDiff.diff || '').slice(0, 12000)
     : '';
@@ -6639,20 +6679,22 @@ function renderAgenticGitPanel(hasWorkspace) {
       : `${state.agenticGitScope} diff`
     : 'Diff is available after Git repository detection.';
   return `
-    <section class="agentic-git-panel" data-agentic-git-panel>
-      <div class="agentic-section-head">
-        <div>
-          <p class="eyebrow">GIT</p>
-          <h3>${esc(status?.branch || 'Repository')}</h3>
+    <div class="agentic-git-modal-backdrop" data-agentic-git-modal-backdrop>
+      <section class="agentic-git-modal" role="dialog" aria-modal="true" aria-label="Git management">
+        <div class="agentic-git-modal-head">
+          <div>
+            <p class="eyebrow">GIT</p>
+            <h3>${esc(status?.branch || 'Repository')}</h3>
+            <span>${esc(agenticGitCountSummary(status))}</span>
+          </div>
+          <button type="button" class="secondary slim-btn" data-agentic-git-modal-close>Close</button>
         </div>
-        <span class="pill ${agenticGitStatusTone(status)}">${esc(agenticGitStatusLabel(status))}</span>
-      </div>
-      ${hasWorkspace ? `
-        <div class="agentic-git-meta">
-          <span>${esc(status?.sha || 'no HEAD')}</span>
-          <span>${esc(status?.upstream || 'no upstream')}</span>
-          <span>${esc(agenticGitCountSummary(status))}</span>
-        </div>
+        ${hasWorkspace ? `
+          <div class="agentic-git-meta">
+            <span>${esc(status?.sha || 'no HEAD')}</span>
+            <span>${esc(status?.upstream || 'no upstream')}</span>
+            <span>${esc(agenticGitStatusLabel(status))}</span>
+          </div>
         <div class="agentic-git-toolbar">
           <button type="button" class="secondary slim-btn" data-agentic-git-refresh ${state.agenticGitBusy ? 'disabled' : ''}>Refresh</button>
           ${status?.isRepo === false && status?.canInit !== false ? '<button type="button" class="secondary slim-btn danger" data-agentic-git-init>Init</button>' : ''}
@@ -6689,7 +6731,8 @@ function renderAgenticGitPanel(hasWorkspace) {
           ${renderAgenticGitWorktrees()}
         `}
       ` : '<p class="empty-note agentic-git-empty">Select a workspace to inspect Git state.</p>'}
-    </section>
+      </section>
+    </div>
   `;
 }
 
@@ -7772,6 +7815,7 @@ function renderAgenticView() {
         </div>
       </main>
     </div>
+    ${renderAgenticGitModal(hasWorkspace)}
   `;
   renderAgenticAttachmentPreview();
   renderAgenticMessages();
@@ -12527,6 +12571,7 @@ function applyAgenticWorkspaceSelection(workspace, options = {}) {
   state.agenticGitDiff = null;
   state.agenticGitWorktrees = [];
   state.agenticGitDiffPath = '';
+  state.agenticGitModalOpen = false;
   state.agenticGitError = '';
   state.agenticGitCommitMessage = '';
   state.agenticGitWorktreeName = '';
@@ -13485,6 +13530,23 @@ function bindEvents() {
       openSelectedAgenticWorkspace(String(workspaceActionButton.getAttribute('data-agentic-workspace-action') || ''));
       return;
     }
+    const gitModalClose = target?.closest?.('[data-agentic-git-modal-close]');
+    if (gitModalClose || target?.getAttribute?.('data-agentic-git-modal-backdrop') != null) {
+      event.preventDefault();
+      event.stopPropagation();
+      state.agenticGitModalOpen = false;
+      renderAgenticView();
+      return;
+    }
+    const gitDetailsButton = target?.closest?.('[data-agentic-git-details]');
+    if (gitDetailsButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (gitDetailsButton.disabled) return;
+      state.agenticGitModalOpen = true;
+      renderAgenticView();
+      return;
+    }
     const gitRefreshButton = target?.closest?.('[data-agentic-git-refresh]');
     if (gitRefreshButton) {
       event.preventDefault();
@@ -13592,6 +13654,12 @@ function bindEvents() {
     }
   });
   document.getElementById('view-agentic')?.addEventListener('keydown', (event) => {
+    if (state.agenticGitModalOpen && event.key === 'Escape') {
+      event.preventDefault();
+      state.agenticGitModalOpen = false;
+      renderAgenticView();
+      return;
+    }
     if (state.agenticCommandMenuOpen && event.key === 'Escape') {
       event.preventDefault();
       state.agenticCommandMenuOpen = false;

@@ -8610,22 +8610,27 @@ select:focus {
   cursor: not-allowed;
 }
 
-#view-agentic .agentic-git-panel {
+#view-agentic .agentic-git-panel,
+#view-agentic .agentic-git-modal {
   display: grid;
   gap: 8px;
 }
 
+#view-agentic .agentic-git-panel.compact {
+  gap: 7px;
+}
+
+#view-agentic .agentic-git-compact-meta,
 #view-agentic .agentic-git-meta {
-  display: grid;
-  gap: 4px;
-  padding: 7px 8px;
-  border-radius: 6px;
-  background: #f8fafc;
+  display: flex;
+  gap: 6px;
+  min-width: 0;
   color: var(--text-soft);
   font-size: 10px;
   line-height: 1.35;
 }
 
+#view-agentic .agentic-git-compact-meta span,
 #view-agentic .agentic-git-meta span,
 #view-agentic .agentic-git-diff-head span,
 #view-agentic .agentic-git-worktree-row span {
@@ -8635,12 +8640,48 @@ select:focus {
   white-space: nowrap;
 }
 
+#view-agentic .agentic-git-counts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+#view-agentic .agentic-git-counts span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  padding: 6px 5px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: var(--text-soft);
+  font-size: 10px;
+  line-height: 1.15;
+  text-align: center;
+}
+
+#view-agentic .agentic-git-counts strong {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1;
+}
+
 #view-agentic .agentic-git-toolbar,
 #view-agentic .agentic-git-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
   align-items: center;
+}
+
+#view-agentic .agentic-git-toolbar.compact {
+  justify-content: flex-end;
+}
+
+#view-agentic .agentic-git-small-btn {
+  min-height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
 }
 
 #view-agentic .agentic-git-toolbar .active {
@@ -8653,6 +8694,47 @@ select:focus {
   margin: 0;
   font-size: 11px;
   line-height: 1.4;
+}
+
+#view-agentic .agentic-git-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: rgba(15, 23, 42, 0.42);
+}
+
+#view-agentic .agentic-git-modal {
+  width: min(940px, calc(100vw - 36px));
+  max-height: min(760px, calc(100vh - 36px));
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #ffffff;
+  box-shadow: 0 28px 80px rgba(15, 23, 42, 0.24);
+}
+
+#view-agentic .agentic-git-modal-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+#view-agentic .agentic-git-modal-head h3 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.25;
+}
+
+#view-agentic .agentic-git-modal-head span {
+  color: var(--text-soft);
+  font-size: 11px;
 }
 
 #view-agentic .agentic-git-commit-row,
@@ -8754,8 +8836,8 @@ select:focus {
 }
 
 #view-agentic .agentic-git-diff {
-  max-height: 180px;
-  min-height: 84px;
+  max-height: min(340px, 36vh);
+  min-height: 120px;
   margin: 0;
   padding: 8px;
   overflow: auto;

@@ -152,6 +152,18 @@ async function main() {
   assert(approved.decision?.execution?.ok === true, 'approved write should execute stored replay operation');
   assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'new.txt'), 'utf8') === 'new content\n', 'approved write content mismatch');
 
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'approval-jsx.tsx'), 'export function ApprovalPanel() {\n  return <button aria-label={`Open ${label}`}>{label ?? \"Untitled\"}</button>;\n}\n', 'utf8');
+  const approvalJsxRead = await registry.execute('read_file', { path: 'src/approval-jsx.tsx', offset: 1, limit: 20 });
+  const pendingPatch = await registry.execute('patch', {
+    path: 'src/approval-jsx.tsx',
+    old_string: `\`\`\`tsx\n${approvalJsxRead.content}\n\`\`\``,
+    new_string: 'export function ApprovalPanel() {\n  return <button data-fixed="approval">Approved</button>;\n}\n'
+  });
+  assert(pendingPatch.approval_required === true, 'patch should request approval by default');
+  const approvedPatch = await decideApproval(dataRoot, pendingPatch.approvalId, { approved: true, decidedBy: 'smoke' });
+  assert(approvedPatch.decision?.execution?.ok === true, 'approved patch should execute stored replay operation');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'approval-jsx.tsx'), 'utf8').includes('data-fixed="approval"'), 'approved JSX patch content mismatch');
+
   const adminAllowRegistry = createAgenticToolRegistry({
     dataRoot,
     wikiConfig: {},
@@ -206,6 +218,93 @@ async function main() {
   });
   assert(longPatched.ok === true && longPatched.strategies.includes('indentation'), 'patch should fuzzy-match long multiline old_string beyond 80 lines');
   assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'long-multiline.txt'), 'utf8') === 'long multiline replacement\n', 'long multiline patch content mismatch');
+
+  const jsxBlock = [
+    'export function ComplexPanel({ item, onOpen }) {',
+    '  const label = item.title ?? "Untitled";',
+    '  return (',
+    '    <section className="panel" data-kind={item.enabled ? `kind-${item.kind}` : \'empty\'}>',
+    '      <button',
+    '        type="button"',
+    '        aria-label={`Open ${label}`}',
+    '        onClick={() => onOpen?.({ id: item.id, title: label, path: item.path ?? "" })}',
+    '      >',
+    '        <span>{label.includes("|") ? label : `${label} | ${item.id}`}</span>',
+    '        <span>{`$${item.price?.toFixed(2) ?? \'0.00\'}`}</span>',
+    '      </button>',
+    '    </section>',
+    '  );',
+    '}',
+    ''
+  ].join('\n');
+  const jsxPath = path.join(workspaceRoot, 'src', 'complex-panel.tsx');
+  fs.writeFileSync(jsxPath, jsxBlock, 'utf8');
+  const jsxRead = await allowRegistry.execute('read_file', { path: 'src/complex-panel.tsx', offset: 1, limit: 80 });
+  const fencedNumberedPatch = await allowRegistry.execute('patch', {
+    path: 'src/complex-panel.tsx',
+    old_string: `\`\`\`tsx title="ComplexPanel"\n${jsxRead.content}\n\`\`\``,
+    new_string: 'export function ComplexPanel() {\n  return <section data-fixed="fenced-numbered" />;\n}\n'
+  });
+  assert(fencedNumberedPatch.ok === true && fencedNumberedPatch.strategies.some((row) => String(row).startsWith('code_fence_line_numbers:')), 'patch should tolerate fenced read_file JSX old_string');
+  assert(fs.readFileSync(jsxPath, 'utf8').includes('data-fixed="fenced-numbered"'), 'fenced numbered JSX patch mismatch');
+
+  fs.writeFileSync(jsxPath, jsxBlock, 'utf8');
+  const htmlEntityOldString = jsxBlock
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+    .replaceAll('`', '&#96;');
+  const htmlPatched = await allowRegistry.execute('patch', {
+    path: 'src/complex-panel.tsx',
+    old_string: htmlEntityOldString,
+    new_string: 'export function ComplexPanel() {\n  return <section data-fixed="html-entities" />;\n}\n'
+  });
+  assert(htmlPatched.ok === true && htmlPatched.strategies.includes('html_entities:exact'), 'patch should decode HTML-entity JSX old_string fallback');
+  assert(fs.readFileSync(jsxPath, 'utf8').includes('data-fixed="html-entities"'), 'HTML entity JSX patch mismatch');
+
+  fs.writeFileSync(jsxPath, jsxBlock, 'utf8');
+  const jsonStringPatched = await allowRegistry.execute('patch', {
+    path: 'src/complex-panel.tsx',
+    old_string: JSON.stringify(jsxRead.content),
+    new_string: 'export function ComplexPanel() {\n  return <section data-fixed="json-string" />;\n}\n'
+  });
+  assert(jsonStringPatched.ok === true && jsonStringPatched.strategies.some((row) => String(row).startsWith('json_string_line_numbers:')), 'patch should tolerate JSON string read_file JSX old_string');
+  assert(fs.readFileSync(jsxPath, 'utf8').includes('data-fixed="json-string"'), 'JSON string JSX patch mismatch');
+
+  fs.writeFileSync(jsxPath, jsxBlock, 'utf8');
+  const jsonContentPatched = await allowRegistry.execute('patch', {
+    path: 'src/complex-panel.tsx',
+    old_string: JSON.stringify({ ok: true, content: jsxRead.content }),
+    new_string: 'export function ComplexPanel() {\n  return <section data-fixed="json-content" />;\n}\n'
+  });
+  assert(jsonContentPatched.ok === true && jsonContentPatched.strategies.some((row) => String(row).startsWith('json_content_line_numbers:')), 'patch should tolerate JSON content read_file JSX old_string');
+  assert(fs.readFileSync(jsxPath, 'utf8').includes('data-fixed="json-content"'), 'JSON content JSX patch mismatch');
+
+  const repeatedJsxLine = '        <span>{label.includes("|") ? label : `${label} | ${item.id}`}</span>';
+  fs.writeFileSync(jsxPath, `${repeatedJsxLine}\n${repeatedJsxLine}\n`, 'utf8');
+  const replaceAllPatched = await allowRegistry.execute('patch', {
+    path: 'src/complex-panel.tsx',
+    old_string: `77|${repeatedJsxLine}`,
+    new_string: '        <span data-fixed="replace-all">{label}</span>',
+    replace_all: true
+  });
+  assert(replaceAllPatched.ok === true && replaceAllPatched.replacements === 2 && replaceAllPatched.strategies.includes('line_numbers:exact_all'), 'replace_all should use normalized JSX old_string candidates');
+  assert((fs.readFileSync(jsxPath, 'utf8').match(/data-fixed="replace-all"/g) || []).length === 2, 'replace_all JSX patch mismatch');
+
+  let diagnosticMessage = '';
+  try {
+    await allowRegistry.execute('patch', {
+      path: 'src/complex-panel.tsx',
+      old_string: '```tsx\n77|<missing>...\n```',
+      new_string: 'missing'
+    });
+  } catch (err) {
+    diagnosticMessage = String(err.message || '');
+  }
+  assert(diagnosticMessage.includes('patch_old_string_not_found'), 'patch miss should keep stable not_found code');
+  assert(diagnosticMessage.includes('code_fence') && diagnosticMessage.includes('read_file_line_numbers') && diagnosticMessage.includes('possibly_truncated'), 'patch miss should include actionable old_string shape hints');
 
   console.log(JSON.stringify({ ok: true, approvals: listPendingApprovals(dataRoot, workspace.id).length }));
 }

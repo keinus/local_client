@@ -15,12 +15,16 @@ function normalizeWhitespace(value) {
   return String(value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/[ \t]+/g, ' ').trim();
 }
 
+function normalizeLineEndings(value) {
+  return String(value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
 function countLines(value) {
-  return String(value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n').length;
+  return normalizeLineEndings(value).split('\n').length;
 }
 
 function stripReadFileLineNumbers(value) {
-  const lines = String(value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const lines = normalizeLineEndings(value).split('\n');
   const stripped = [];
   let expected = null;
   let matched = 0;
@@ -41,10 +45,53 @@ function stripReadFileLineNumbers(value) {
   return matched ? stripped.join('\n') : '';
 }
 
+function stripMarkdownCodeFence(value) {
+  const text = normalizeLineEndings(value).trim();
+  const lines = text.split('\n');
+  if (lines.length < 3) return '';
+  if (!/^```[^`]*$/.test(lines[0] || '')) return '';
+  if (!/^```[ \t]*$/.test(lines[lines.length - 1] || '')) return '';
+  return lines.slice(1, -1).join('\n');
+}
+
 function decodeEscapedLineBreaks(value) {
   const text = String(value || '');
   if (text.includes('\n') || !/\\[rn]/.test(text)) return '';
   return text.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\r/g, '\n');
+}
+
+function decodeJsonString(value) {
+  const text = String(value || '').trim();
+  if (!/^"(?:[\s\S]*)"$/.test(text)) return '';
+  try {
+    const parsed = JSON.parse(text);
+    return typeof parsed === 'string' ? parsed : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractJsonContentString(value) {
+  const text = String(value || '').trim();
+  if (!text.startsWith('{') || !text.endsWith('}')) return '';
+  try {
+    const parsed = JSON.parse(text);
+    return parsed && typeof parsed.content === 'string' ? parsed.content : '';
+  } catch {
+    return '';
+  }
+}
+
+function decodeHtmlEntities(value) {
+  const text = String(value || '');
+  if (!/&(?:amp|lt|gt|quot|apos|#39|#x27|#96|#x60);/i.test(text)) return '';
+  return text
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&#96;|&#x60;/gi, '`')
+    .replace(/&amp;/gi, '&');
 }
 
 function findLineWindow(lines, normalizedTarget, maxCandidateLines, normalizeCandidate, strategy) {
@@ -61,6 +108,43 @@ function findLineWindow(lines, normalizedTarget, maxCandidateLines, normalizeCan
     charStart += lines[start].length + 1;
   }
   return { index: -1, length: 0, strategy: '' };
+}
+
+function createPatchCandidates(oldString) {
+  const transforms = [
+    { name: 'json_string', fn: decodeJsonString },
+    { name: 'json_content', fn: extractJsonContentString },
+    { name: 'escaped_newlines', fn: decodeEscapedLineBreaks },
+    { name: 'code_fence', fn: stripMarkdownCodeFence },
+    { name: 'line_numbers', fn: stripReadFileLineNumbers },
+    { name: 'html_entities', fn: decodeHtmlEntities }
+  ];
+  const candidates = [];
+  const seen = new Set();
+  const queue = [{ value: String(oldString || ''), strategies: [] }];
+
+  for (let index = 0; index < queue.length; index += 1) {
+    const current = queue[index];
+    const key = current.value;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    candidates.push({
+      value: current.value,
+      strategyPrefix: current.strategies.join('_')
+    });
+    if (current.strategies.length >= 4) continue;
+    for (const transform of transforms) {
+      if (current.strategies.includes(transform.name)) continue;
+      const next = transform.fn(current.value);
+      if (next && next !== current.value && !seen.has(next)) {
+        queue.push({
+          value: next,
+          strategies: [...current.strategies, transform.name]
+        });
+      }
+    }
+  }
+  return candidates;
 }
 
 function fuzzyFind(original, needle) {
@@ -93,24 +177,7 @@ function fuzzyFind(original, needle) {
 }
 
 function findPatchMatch(original, oldString) {
-  const candidates = [{ value: oldString, strategyPrefix: '' }];
-  const stripped = stripReadFileLineNumbers(oldString);
-  if (stripped && stripped !== oldString) {
-    candidates.push({ value: stripped, strategyPrefix: 'line_numbers' });
-  }
-  const escaped = decodeEscapedLineBreaks(oldString);
-  if (escaped && escaped !== oldString) {
-    candidates.push({ value: escaped, strategyPrefix: 'escaped_newlines' });
-    const escapedStripped = stripReadFileLineNumbers(escaped);
-    if (escapedStripped && escapedStripped !== escaped) {
-      candidates.push({ value: escapedStripped, strategyPrefix: 'escaped_newlines_line_numbers' });
-    }
-  }
-
-  const seen = new Set();
-  for (const candidate of candidates) {
-    if (seen.has(candidate.value)) continue;
-    seen.add(candidate.value);
+  for (const candidate of createPatchCandidates(oldString)) {
     const match = fuzzyFind(original, candidate.value);
     if (match.index >= 0) {
       return {
@@ -122,20 +189,51 @@ function findPatchMatch(original, oldString) {
   return { index: -1, length: 0, strategy: '' };
 }
 
+function findExactAllPatch(original, oldString, newString) {
+  for (const candidate of createPatchCandidates(oldString)) {
+    let next = String(original || '');
+    let replacements = 0;
+    while (next.includes(candidate.value)) {
+      next = next.replace(candidate.value, newString);
+      replacements += 1;
+    }
+    if (replacements) {
+      return {
+        next,
+        replacements,
+        strategy: candidate.strategyPrefix ? `${candidate.strategyPrefix}:exact_all` : 'exact_all'
+      };
+    }
+  }
+  return null;
+}
+
+function createPatchNotFoundError(original, oldString) {
+  const text = String(oldString || '');
+  const hints = [];
+  if (/```/.test(text)) hints.push('code_fence');
+  if (/^\d+\|/m.test(text)) hints.push('read_file_line_numbers');
+  if (/\\[rn]/.test(text)) hints.push('escaped_newlines');
+  if (/&(?:amp|lt|gt|quot|apos|#39|#x27|#96|#x60);/i.test(text)) hints.push('html_entities');
+  if (/\.\.\.|…/.test(text)) hints.push('possibly_truncated');
+  const parts = [
+    `old_lines=${countLines(text)}`,
+    `file_lines=${countLines(original)}`,
+    `candidates=${createPatchCandidates(text).length}`
+  ];
+  if (hints.length) parts.push(`hints=${hints.join(',')}`);
+  return new Error(`patch_old_string_not_found:${parts.join(';')}`);
+}
+
 function applyOnePatch(original, patch) {
   if (!patch.oldString) throw new Error('patch_old_string_required');
   if (patch.replaceAll) {
-    let next = String(original || '');
-    let replacements = 0;
-    while (next.includes(patch.oldString)) {
-      next = next.replace(patch.oldString, patch.newString);
-      replacements += 1;
-    }
-    if (!replacements) throw new Error('patch_old_string_not_found');
-    return { next, replacements, strategy: 'exact_all' };
+    const result = findExactAllPatch(original, patch.oldString, patch.newString);
+    if (!result) throw createPatchNotFoundError(original, patch.oldString);
+    return result;
   }
   const match = findPatchMatch(original, patch.oldString);
-  if (match.index < 0) throw new Error('patch_old_string_not_found');
+  if (match.index < 0) throw createPatchNotFoundError(original, patch.oldString);
   return {
     next: `${original.slice(0, match.index)}${patch.newString}${original.slice(match.index + match.length)}`,
     replacements: 1,
