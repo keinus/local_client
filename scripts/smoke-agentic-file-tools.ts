@@ -187,6 +187,26 @@ async function main() {
   });
   assert(multiPatched.ok === true && multiPatched.replacements === 1, 'patch should support patches array');
 
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'numbered.txt'), 'first numbered line\nsecond numbered line\nthird numbered line\n', 'utf8');
+  const numberedRead = await allowRegistry.execute('read_file', { path: 'src/numbered.txt', offset: 1, limit: 3 });
+  const numberedPatched = await allowRegistry.execute('patch', {
+    path: 'src/numbered.txt',
+    old_string: numberedRead.content,
+    new_string: 'numbered replacement'
+  });
+  assert(numberedPatched.ok === true && numberedPatched.strategies.some((row) => String(row).startsWith('line_numbers:')), 'patch should tolerate read_file line-numbered old_string');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'numbered.txt'), 'utf8') === 'numbered replacement\n', 'line-numbered patch content mismatch');
+
+  const longLines = Array.from({ length: 120 }, (_row, index) => `  long multiline item ${index + 1}`);
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'long-multiline.txt'), `${longLines.join('\n')}\n`, 'utf8');
+  const longPatched = await allowRegistry.execute('patch', {
+    path: 'src/long-multiline.txt',
+    old_string: longLines.map((line) => line.trim()).join('\n'),
+    new_string: 'long multiline replacement'
+  });
+  assert(longPatched.ok === true && longPatched.strategies.includes('indentation'), 'patch should fuzzy-match long multiline old_string beyond 80 lines');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'long-multiline.txt'), 'utf8') === 'long multiline replacement\n', 'long multiline patch content mismatch');
+
   console.log(JSON.stringify({ ok: true, approvals: listPendingApprovals(dataRoot, workspace.id).length }));
 }
 
