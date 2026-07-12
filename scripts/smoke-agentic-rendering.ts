@@ -963,10 +963,9 @@ async function main() {
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'cancelled Agentic refresh should keep the terminal disconnect reason without replacing transcript output');
       const layout = result.runHistoryLayoutSnapshot || {};
       const runPanelHeight = Number(layout.runPanel?.height || 0);
-      assert(runPanelHeight >= 300 && runPanelHeight <= 560, `execution history panel should use the responsive history height, got ${runPanelHeight}`);
-      assert(!String(layout.runPanelHeightStyle || '').startsWith('240'), `execution history computed height should no longer be fixed at 240px, got ${layout.runPanelHeightStyle}`);
-      assert(layout.runPanelOverflow === 'hidden', `execution history panel should clip only its internal scroll surface, got ${layout.runPanelOverflow}`);
-      assert(layout.runListAlignContent === 'start', `execution history rows should not be stretched inside the fixed list, got ${layout.runListAlignContent}`);
+      assert(runPanelHeight > 0, `expanded execution history panel should be measurable, got ${runPanelHeight}`);
+      assert(layout.runPanelOverflow === 'visible', `collapsible execution history panel should delegate scrolling to its list, got ${layout.runPanelOverflow}`);
+      assert(layout.runListAlignContent === 'start', `execution history rows should not be stretched inside the bounded list, got ${layout.runListAlignContent}`);
       assert(layout.runListGridAutoRows === 'max-content', `execution history rows should keep content-sized heights, got ${layout.runListGridAutoRows}`);
       assert(layout.runListOverflowY === 'auto', `execution history list should scroll internally, got ${layout.runListOverflowY}`);
       assert(Number(layout.runListScrollHeight || 0) > Number(layout.runListClientHeight || 0), `execution history list should overflow internally with many runs, got scrollHeight=${layout.runListScrollHeight} clientHeight=${layout.runListClientHeight}`);

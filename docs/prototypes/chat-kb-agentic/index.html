@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>사유 기록 UI 개선 프로토타입</title>
+    <link rel="icon" href="assets/app-icon.png" />
+    <link rel="stylesheet" href="styles.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside id="primaryNav" class="primary-nav" aria-label="주요 화면">
+        <div class="brand-block">
+          <img src="assets/app-icon.png" alt="" class="brand-mark" />
+          <div>
+            <strong>사유 기록</strong>
+            <span>Personal Archive</span>
+          </div>
+        </div>
+
+        <nav class="nav-list" aria-label="제품 영역">
+          <button type="button" class="nav-item" data-view="chat">
+            <span>Chat</span>
+            <small>대화와 근거 탐색</small>
+          </button>
+          <button type="button" class="nav-item" data-view="agentic">
+            <span>Agentic</span>
+            <small>workspace 기반 자동 작업</small>
+          </button>
+          <button type="button" class="nav-item" data-view="knowledge">
+            <span>Knowledge</span>
+            <small>LLM Wiki 관리</small>
+          </button>
+          <button type="button" class="nav-item" disabled aria-disabled="true" title="프로토타입 범위 밖">
+            <span>Admin</span>
+            <small>런타임 설정</small>
+          </button>
+        </nav>
+
+        <section class="nav-glance" aria-labelledby="glanceTitle">
+          <h2 id="glanceTitle">At a glance</h2>
+          <dl>
+            <div>
+              <dt>Upstream</dt>
+              <dd><span class="status-dot warning" aria-hidden="true"></span>Setup</dd>
+            </div>
+            <div>
+              <dt>Wiki</dt>
+              <dd><strong>12</strong>개 문서</dd>
+            </div>
+            <div>
+              <dt>Jobs</dt>
+              <dd><strong>3</strong>개 실행 중</dd>
+            </div>
+          </dl>
+        </section>
+
+        <div class="nav-footer">
+          <div class="connection-state"><span class="status-dot" aria-hidden="true"></span>로컬 연결됨</div>
+          <button type="button" class="nav-footer-button" data-action="prototype-info">프로토타입 안내</button>
+        </div>
+      </aside>
+
+      <button type="button" id="navScrim" class="nav-scrim" aria-label="메뉴 닫기" hidden></button>
+
+      <main class="product-main">
+        <header class="mobile-header">
+          <button type="button" id="mobileMenuButton" class="quiet-button" aria-controls="primaryNav" aria-expanded="false">메뉴</button>
+          <strong>사유 기록</strong>
+          <button type="button" id="mobileContextButton" class="text-button" aria-expanded="false">대화 목록</button>
+        </header>
+        <div id="viewRoot" class="view-root"></div>
+      </main>
+    </div>
+
+    <dialog id="detailDialog" class="detail-dialog" aria-labelledby="dialogTitle">
+      <div class="dialog-head">
+        <div>
+          <p class="eyebrow">SOURCE DETAIL</p>
+          <h2 id="dialogTitle">근거 문서</h2>
+        </div>
+        <button type="button" class="quiet-button" data-action="close-dialog">닫기</button>
+      </div>
+      <div id="dialogBody" class="dialog-body"></div>
+    </dialog>
+
+    <div id="liveRegion" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+  </body>
+</html>

@@ -7,7 +7,9 @@ const {
   addRawSource,
   replaceRawSource,
   createWikiDoc,
+  updateWikiDoc,
   getWikiDoc,
+  listWikiRevisions,
   exportKbZip,
   importKbZip
 } = require('../src/wikiStore');
@@ -146,6 +148,7 @@ function main() {
   assert(fs.existsSync(zipPath), 'KB ZIP file should be written');
   const names = readZipEntryNames(zipPath);
   assert(names.includes('kb-export.json'), 'KB ZIP should include manifest');
+  assert(names.includes('schema.md'), 'KB ZIP should include schema.md and its revision history');
   assert(names.includes('raw/export-source.md'), 'KB ZIP should include raw markdown');
   assert(names.includes('wiki/sources/export-source.md'), 'KB ZIP should include wiki markdown');
 
@@ -178,14 +181,49 @@ function main() {
   const updatedWiki = getWikiDoc(restoreRoot, 'wiki/sources/export-source.md');
   assert(Number(updatedRaw.source_revision || 0) > previousRevision, 'raw overwrite should create a new revision');
   assert(
-    updatedWiki.source_links?.[0]?.raw_hash === updatedRaw.content_hash,
-    `wiki source link should point to updated raw hash: ${JSON.stringify({
+    updatedWiki.source_links?.[0]?.raw_hash === raw.content_hash,
+    `stale Wiki source link should preserve the exported provenance instead of being rebound: ${JSON.stringify({
       link: updatedWiki.source_links?.[0] || null,
       rawRevision: updatedRaw.source_revision,
       rawHash: updatedRaw.content_hash,
       evidence: updatedWiki.evidence || []
     })}`
   );
+  assert(updatedWiki.source_links?.[0]?.raw_hash !== updatedRaw.content_hash, 'stale source link should remain older than the imported current raw');
+  assert(updatedWiki.evidence?.[0]?.source_hash === raw.content_hash, 'stale evidence hash should preserve the exported raw revision');
+  assert(updatedWiki.freshness_status === 'needs_refresh', 'stale export/import should remain visibly needs_refresh');
+
+  const locallyCurated = updateWikiDoc(restoreRoot, updatedWiki.id, {
+    bodyMarkdown: '# Locally Curated Wiki\n\nDo not overwrite on skip.\n',
+    summary: 'Local skip policy content.',
+    claims: [{ claimId: 'local-claim', claimText: 'Local claim.', claimType: 'assertion' }],
+    evidence: [{
+      claimId: 'local-claim',
+      evidenceId: 'local-evidence',
+      sourcePath: updatedRaw.path,
+      sourceRevision: updatedRaw.source_revision,
+      sourceHash: updatedRaw.content_hash,
+      locator: 'body',
+      quote: 'Updated for overwrite import.'
+    }],
+    sourceLinks: [{
+      sourcePath: updatedRaw.path,
+      sourceRevision: updatedRaw.source_revision,
+      sourceHash: updatedRaw.content_hash
+    }],
+    changeSummary: 'local skip-policy guard'
+  });
+  const beforeSkip = getWikiDoc(restoreRoot, locallyCurated.id);
+  const revisionsBeforeSkip = listWikiRevisions(restoreRoot, { path: locallyCurated.path });
+  const skipped = importKbZip(restoreRoot, { zipPath: overwriteZipPath, conflictPolicy: 'skip' });
+  const afterSkip = getWikiDoc(restoreRoot, locallyCurated.id);
+  const revisionsAfterSkip = listWikiRevisions(restoreRoot, { path: locallyCurated.path });
+  assert(skipped.stats.skipped >= 3, 'skip import should skip schema, raw, and Wiki conflicts');
+  assert(afterSkip.body_markdown === beforeSkip.body_markdown, 'skip import must preserve the local body');
+  assert(JSON.stringify(afterSkip.claims) === JSON.stringify(beforeSkip.claims), 'skip import must preserve local claims');
+  assert(JSON.stringify(afterSkip.evidence) === JSON.stringify(beforeSkip.evidence), 'skip import must preserve local evidence');
+  assert(JSON.stringify(afterSkip.source_links) === JSON.stringify(beforeSkip.source_links), 'skip import must preserve local source links');
+  assert(JSON.stringify(revisionsAfterSkip) === JSON.stringify(revisionsBeforeSkip), 'skip import must preserve revision history exactly');
 
   const missingManifestZip = path.join(exportDir, 'missing-manifest.zip');
   fs.writeFileSync(missingManifestZip, createTestZip([{ name: 'raw/only.md', data: '# Only\n' }]));

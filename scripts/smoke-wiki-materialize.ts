@@ -5,9 +5,11 @@ const {
   initWiki,
   wikiDbPath,
   addRawSource,
+  replaceRawSource,
   createWikiDoc,
   getWikiDoc,
   listWikiDocs,
+  listWikiChangeSets,
   materializeRawSourceWithLlm
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
@@ -92,6 +94,9 @@ async function main() {
   });
 
   assert(materialized.provider === 'fixture', 'fixture provider should be reported');
+  assert(Array.isArray(materialized.documents) && materialized.documents.length === 1, 'materialize should return a reviewable document list');
+  assert(materialized.changeSet?.status === 'draft', 'materialize should persist a draft change set for review');
+  assert(materialized.changeSet?.documents?.[0]?.targetPath === 'wiki/sources/llm-source.md', 'change set should retain the proposed target');
   assert(materialized.document.targetPath === 'wiki/sources/llm-source.md', 'target path mismatch');
   assert(materialized.document.bodyMarkdown.includes('editable Wiki document'), 'materialized body missing');
   assert(!getWikiDoc(dataRoot, materialized.document.targetPath), 'materialize must not save wiki doc automatically');
@@ -323,8 +328,103 @@ async function main() {
   assert(knownUnsupportedBodies.length === 1, 'known plain-text model should not need a JSON retry');
   assert(!knownUnsupportedBodies[0]?.response_format, 'known plain-text model should omit response_format on the first request');
 
-  assert(!tableNames().has('wiki_draft_sets'), 'materialize must not create backend draft table');
-  assert(!tableNames().has('wiki_draft_changes'), 'materialize must not create backend draft changes table');
+  const raceRawV1 = addRawSource(dataRoot, {
+    title: 'Materialize Race Source',
+    path: 'raw/materialize-race.md',
+    bodyMarkdown: '# Materialize Race Source\n\nRevision one race evidence.\n'
+  });
+  let raceError = null;
+  try {
+    await materializeRawSourceWithLlm(dataRoot, { path: raceRawV1.path }, {}, {
+      baseUrl: 'http://materialize-race.local/v1/chat/completions',
+      model: 'materialize-race-model',
+      fetchImpl: async () => {
+        replaceRawSource(dataRoot, {
+          path: raceRawV1.path,
+          bodyMarkdown: '# Materialize Race Source\n\nRevision two changed during the LLM call.\n',
+          expectedSourceRevision: raceRawV1.source_revision,
+          baseContentHash: raceRawV1.content_hash
+        });
+        const response = JSON.stringify({
+          changes: [{
+            path: 'wiki/sources/materialize-race.md',
+            title: 'Materialize Race Wiki',
+            type: 'source_summary',
+            category: 'sources',
+            summary: 'Revision one response.',
+            bodyMarkdown: '# Materialize Race Wiki\n\nRevision one response.\n'
+          }]
+        });
+        return streamCompletionResponse([sseChunk(response, 'stop'), 'data: [DONE]\n\n']);
+      }
+    });
+  } catch (err) {
+    raceError = err;
+  }
+  assert(String(raceError?.message || '').includes('wiki_materialize_source_conflict'), 'materialize must revalidate raw revision/hash after the LLM call');
+  assert(listWikiChangeSets(dataRoot, { sourcePath: raceRawV1.path }).length === 0, 'source race must not persist a misattributed draft');
+  assert(!getWikiDoc(dataRoot, 'wiki/sources/materialize-race.md'), 'source race must not write the proposed Wiki page');
+
+  const lateMarker = 'LATE_CHUNK_FACT_OMEGA_92731';
+  const longBody = `# Long Budget Source\n\nEARLY_CHUNK_FACT_ALPHA_1042\n\n${'x'.repeat(38400)}\n\n${lateMarker}\n`;
+  const longRaw = addRawSource(dataRoot, {
+    title: 'Long Budget Source',
+    path: 'raw/long-budget-source.md',
+    bodyMarkdown: longBody
+  });
+  let chunkExtractCalls = 0;
+  let chunkMergeCalls = 0;
+  let maxRequestBytes = 0;
+  const chunked = await materializeRawSourceWithLlm(dataRoot, { path: longRaw.path }, {}, {
+    baseUrl: 'http://materialize-chunk.local/v1/chat/completions',
+    model: 'materialize-chunk-model',
+    upstreamMaxBytes: 32768,
+    fetchImpl: async (_url, options) => {
+      const requestText = String(options?.body || '');
+      const requestBytes = Buffer.byteLength(requestText, 'utf8');
+      maxRequestBytes = Math.max(maxRequestBytes, requestBytes);
+      assert(requestBytes <= 32768, `chunk materialize request exceeded upstream cap: ${requestBytes}`);
+      let response;
+      if (requestText.includes('chunk_merge')) {
+        chunkMergeCalls += 1;
+        response = {
+          summary: 'Merged early and late chunk facts.',
+          changes: [{
+            path: 'wiki/sources/long-budget-source.md',
+            title: 'Long Budget Source Wiki',
+            type: 'source_summary',
+            category: 'sources',
+            summary: 'Merged early and late facts.',
+            bodyMarkdown: `# Long Budget Source Wiki\n\nEARLY_CHUNK_FACT_ALPHA_1042\n\n${lateMarker}\n`
+          }]
+        };
+      } else {
+        chunkExtractCalls += 1;
+        response = {
+          summary: `Chunk extraction ${chunkExtractCalls}`,
+          changes: [{
+            path: `wiki/concepts/chunk-${chunkExtractCalls}.md`,
+            title: `Chunk ${chunkExtractCalls}`,
+            type: 'concept',
+            category: 'concepts',
+            summary: `Chunk ${chunkExtractCalls} extracted.`,
+            bodyMarkdown: `# Chunk ${chunkExtractCalls}\n`
+          }]
+        };
+      }
+      return streamCompletionResponse([
+        sseChunk(JSON.stringify(response), 'stop'),
+        'data: [DONE]\n\n'
+      ]);
+    }
+  });
+  assert(chunkExtractCalls > 1 && chunked.chunkCount === chunkExtractCalls, 'oversized raw source should use multiple chunk extraction calls');
+  assert(chunkMergeCalls === 1, 'chunk extraction should finish with exactly one merge call');
+  assert(chunked.document.bodyMarkdown.includes(lateMarker), 'chunk merge must preserve information from the end of the raw source');
+  assert(maxRequestBytes <= 32768, 'all chunk and merge requests must stay within upstreamMaxBytes');
+
+  assert(tableNames().has('wiki_change_sets'), 'materialize schema should persist reviewable change sets');
+  assert(tableNames().has('wiki_change_set_items'), 'materialize schema should persist per-document change-set items');
   db.close();
 
   const saved = createWikiDoc(dataRoot, {

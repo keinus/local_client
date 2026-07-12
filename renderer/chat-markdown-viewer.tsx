@@ -1671,8 +1671,6 @@ function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }
         <span className="message-role">{roleName}</span>
         <span>{formatTime(message?.created_at)}</span>
         {message?.streaming ? <span className="message-streaming">streaming</span> : null}
-        <span className="message-meta-spacer"></span>
-        <CopyButton text={copyContent} className="message-action" />
       </div>
       <div className="message-body markdown-viewer">
         <MessageAttachments attachments={attachments} />

@@ -5,6 +5,19 @@ const zlib = require('node:zlib');
 const esbuild = require('esbuild');
 const { buildChatMarkdown } = require('./build-chat-markdown');
 
+const RENDERER_STYLE_FILES = [
+  '00-tokens.css',
+  '10-base.css',
+  '20-primitives.css',
+  '30-shell.css',
+  '40-chat.css',
+  '50-agentic.css',
+  '60-knowledge.css',
+  '70-admin.css',
+  '80-markdown.css',
+  '90-responsive.css'
+];
+
 async function findRepoRoot(startDir) {
   let dir = startDir;
   while (dir && dir !== path.dirname(dir)) {
@@ -70,6 +83,18 @@ async function copyRendererStatic(rootDir) {
   await copyDir(path.join(rendererDir, 'assets'), path.join(outDir, 'assets'));
 }
 
+async function readRendererStyles(rootDir) {
+  const rendererDir = path.join(rootDir, 'renderer');
+  const legacyStyles = await fs.readFile(path.join(rendererDir, 'styles.css'), 'utf8');
+  const structuredStyles = await Promise.all(
+    RENDERER_STYLE_FILES.map(async (fileName) => {
+      const source = await fs.readFile(path.join(rendererDir, 'styles-v3', fileName), 'utf8');
+      return `/* styles-v3/${fileName} */\n${source.trim()}`;
+    })
+  );
+  return [legacyStyles.trim(), ...structuredStyles].join('\n\n');
+}
+
 function compressedTextPayload(name, text) {
   const source = String(text || '');
   const raw = Buffer.from(source, 'utf8');
@@ -125,7 +150,7 @@ async function build() {
   await copyScriptFixtures(rootDir);
   await copyPromptResources(rootDir);
   await copySkillResources(rootDir);
-  const styles = await fs.readFile(path.join(rootDir, 'renderer', 'styles.css'), 'utf8');
+  const styles = await readRendererStyles(rootDir);
   const app = await buildRendererApp(rootDir);
   const chatMarkdownViewer = await buildChatMarkdown({ rootDir, write: false });
   await writeRendererPayload(rootDir, { styles, app, chatMarkdownViewer });

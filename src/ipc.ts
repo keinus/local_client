@@ -101,6 +101,7 @@ const {
   createWikiDoc,
   updateWikiDoc,
   moveWikiDoc,
+  moveAndUpdateWikiDoc,
   moveWikiDocs,
   reorderWikiDocs,
   deleteWikiDoc,
@@ -117,6 +118,15 @@ const {
   replaceRawSource,
   suggestSplit,
   materializeRawSourceWithLlm,
+  draftWikiEditWithLlm,
+  createWikiChangeSet,
+  listWikiChangeSets,
+  getWikiChangeSet,
+  applyWikiChangeSet,
+  rejectWikiChangeSet,
+  listWikiRevisions,
+  restoreWikiRevision,
+  runWikiLint,
   searchWikiDocs,
   queryWiki,
   relatedWikiDocs,
@@ -340,6 +350,17 @@ function asStringArray(input, key, maxItems = 64, maxLen = 256) {
     .slice(0, maxItems)
     .map((v) => String(v || ''))
     .map((v) => v.slice(0, maxLen));
+}
+
+function asObjectArray(input, key, maxItems = 1000, maxJsonChars = 2 * 1024 * 1024) {
+  const obj = asObject(input);
+  const raw = obj[key];
+  if (raw == null) return undefined;
+  if (!Array.isArray(raw)) throw new Error(`invalid_payload:${key}`);
+  const rows = raw.slice(0, maxItems).map((row) => asObject(row));
+  const json = JSON.stringify(rows);
+  if (json.length > maxJsonChars) throw new Error(`invalid_payload:${key}_too_large`);
+  return JSON.parse(json);
 }
 
 function compactAgenticConversationText(value, maxChars = 12000) {
@@ -3041,7 +3062,7 @@ function registerIpc({
   ipcMain.handle('wiki:create-doc', async (_event, payload) => {
     const p = asObject(payload);
     ensureWikiInitialized();
-    return createWikiDoc(dataRoot, {
+    const input: any = {
       layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
       type: asString(p, 'type', 'concept', 64).trim() || 'concept',
       path: asString(p, 'path', '', 1024).trim(),
@@ -3055,8 +3076,21 @@ function registerIpc({
       tags: asStringArray(p, 'tags', 32, 128) || [],
       sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
       sourceRevision: asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000),
-      sourceHash: asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim()
-    }, getAppliedConfig());
+      sourceHash: asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim(),
+      managementMode: asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim() || 'hybrid',
+      editOrigin: asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim() || 'human',
+      changeSummary: asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim() || 'create'
+    };
+    if (hasPayloadKey(p, 'claims') || hasPayloadKey(p, 'wiki_claims')) {
+      input.claims = asObjectArray(p, hasPayloadKey(p, 'claims') ? 'claims' : 'wiki_claims', 2000);
+    }
+    if (hasPayloadKey(p, 'evidence') || hasPayloadKey(p, 'wiki_evidence')) {
+      input.evidence = asObjectArray(p, hasPayloadKey(p, 'evidence') ? 'evidence' : 'wiki_evidence', 4000);
+    }
+    if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
+      input.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
+    }
+    return createWikiDoc(dataRoot, input, getAppliedConfig());
   });
 
   ipcMain.handle('wiki:update-doc', async (_event, payload) => {
@@ -3087,6 +3121,35 @@ function registerIpc({
     } else if (hasPayloadKey(p, 'sort_order')) {
       patch.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
     }
+    if (hasPayloadKey(p, 'managementMode') || hasPayloadKey(p, 'management_mode')) {
+      patch.managementMode = asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim();
+    }
+    if (hasPayloadKey(p, 'editOrigin') || hasPayloadKey(p, 'edit_origin')) {
+      patch.editOrigin = asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim();
+    }
+    if (hasPayloadKey(p, 'changeSummary') || hasPayloadKey(p, 'change_summary')) {
+      patch.changeSummary = asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim();
+    }
+    if (hasPayloadKey(p, 'expectedRevision') || hasPayloadKey(p, 'expected_revision')) {
+      patch.expectedRevision = hasPayloadKey(p, 'expectedRevision')
+        ? asPositiveInt(p, 'expectedRevision', 0, 1000000)
+        : asPositiveInt(p, 'expected_revision', 0, 1000000);
+    }
+    if (hasPayloadKey(p, 'baseContentHash') || hasPayloadKey(p, 'base_content_hash')) {
+      patch.baseContentHash = asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim();
+    }
+    if (hasPayloadKey(p, 'expectedPath') || hasPayloadKey(p, 'expected_path')) {
+      patch.expectedPath = asString(p, 'expectedPath', '', 1024).trim() || asString(p, 'expected_path', '', 1024).trim();
+    }
+    if (hasPayloadKey(p, 'claims') || hasPayloadKey(p, 'wiki_claims')) {
+      patch.claims = asObjectArray(p, hasPayloadKey(p, 'claims') ? 'claims' : 'wiki_claims', 2000);
+    }
+    if (hasPayloadKey(p, 'evidence') || hasPayloadKey(p, 'wiki_evidence')) {
+      patch.evidence = asObjectArray(p, hasPayloadKey(p, 'evidence') ? 'evidence' : 'wiki_evidence', 4000);
+    }
+    if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
+      patch.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
+    }
     return updateWikiDoc(dataRoot, id, patch, getAppliedConfig());
   });
 
@@ -3107,6 +3170,42 @@ function registerIpc({
       input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
     }
     return moveWikiDoc(dataRoot, id, input, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:move-and-update-doc', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    const input: any = {
+      newPath: asString(p, 'newPath', '', 1024).trim() || asString(p, 'new_path', '', 1024).trim() || id,
+      expectedPath: asString(p, 'expectedPath', '', 1024).trim() || asString(p, 'expected_path', '', 1024).trim() || id,
+      expectedRevision: asPositiveInt(p, 'expectedRevision', 0, 1000000) || asPositiveInt(p, 'expected_revision', 0, 1000000),
+      baseContentHash: asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim(),
+      title: asString(p, 'title', '', 512).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
+      tags: asStringArray(p, 'tags', 32, 128) || [],
+      status: asString(p, 'status', 'active', 64).trim() || 'active',
+      type: asString(p, 'type', '', 64).trim(),
+      category: asString(p, 'category', '', 128).trim(),
+      sortOrder: hasPayloadKey(p, 'sortOrder')
+        ? asNonNegativeInt(p, 'sortOrder', 0, 100000)
+        : asNonNegativeInt(p, 'sort_order', 0, 100000),
+      managementMode: asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim(),
+      editOrigin: asString(p, 'editOrigin', 'human_edit', 64).trim() || 'human_edit',
+      changeSummary: asString(p, 'changeSummary', 'direct wiki edit', 1024).trim() || 'direct wiki edit'
+    };
+    if (hasPayloadKey(p, 'claims') || hasPayloadKey(p, 'wiki_claims')) {
+      input.claims = asObjectArray(p, hasPayloadKey(p, 'claims') ? 'claims' : 'wiki_claims', 2000);
+    }
+    if (hasPayloadKey(p, 'evidence') || hasPayloadKey(p, 'wiki_evidence')) {
+      input.evidence = asObjectArray(p, hasPayloadKey(p, 'evidence') ? 'evidence' : 'wiki_evidence', 4000);
+    }
+    if (hasPayloadKey(p, 'sourceLinks') || hasPayloadKey(p, 'source_links')) {
+      input.sourceLinks = asObjectArray(p, hasPayloadKey(p, 'sourceLinks') ? 'sourceLinks' : 'source_links', 1000);
+    }
+    return moveAndUpdateWikiDoc(dataRoot, id, input, getAppliedConfig());
   });
 
   ipcMain.handle('wiki:bulk-move-docs', async (_event, payload) => {
@@ -3177,14 +3276,25 @@ function registerIpc({
     const sourcePath = asString(p, 'path', '', 1024).trim();
     if (!sourcePath) throw new Error('source_path_required');
     ensureWikiInitialized();
-    return replaceRawSource(dataRoot, {
+    const input: any = {
       path: sourcePath,
       title: asString(p, 'title', '', 512).trim(),
       sourceUri: asString(p, 'sourceUri', '', 4096).trim() || asString(p, 'source_uri', '', 4096).trim(),
       summary: asString(p, 'summary', '', 4096),
       bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024) || asString(p, 'text', '', 2 * 1024 * 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || []
-    }, getAppliedConfig());
+      tags: asStringArray(p, 'tags', 32, 128) || [],
+      editOrigin: asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim() || 'human',
+      changeSummary: asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim() || 'source revision'
+    };
+    if (hasPayloadKey(p, 'expectedSourceRevision') || hasPayloadKey(p, 'expected_source_revision')) {
+      input.expectedSourceRevision = hasPayloadKey(p, 'expectedSourceRevision')
+        ? asPositiveInt(p, 'expectedSourceRevision', 1, 1000000)
+        : asPositiveInt(p, 'expected_source_revision', 1, 1000000);
+    }
+    if (hasPayloadKey(p, 'baseContentHash') || hasPayloadKey(p, 'base_content_hash')) {
+      input.baseContentHash = asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim();
+    }
+    return replaceRawSource(dataRoot, input, getAppliedConfig());
   });
 
   ipcMain.handle('wiki:suggest-split', async (_event, payload) => {
@@ -3227,6 +3337,167 @@ function registerIpc({
       }
       throw err;
     }
+  });
+
+  ipcMain.handle('wiki:draft-edit-with-llm', async (event, payload) => {
+    const p = asObject(payload);
+    const docPath = asString(p, 'path', '', 1024).trim() || asString(p, 'id', '', 1024).trim();
+    const instruction = asString(p, 'instruction', '', 16000).trim();
+    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
+    if (!docPath) throw new Error('wiki_doc_id_required');
+    if (!instruction) throw new Error('wiki_edit_instruction_required');
+    ensureWikiInitialized();
+    const upstreamConfig = {
+      ...buildRagWorkerUpstreamConfig(),
+      onDelta: streamRequestId
+        ? (delta) => {
+            event.sender.send('wiki:materialize-stream', {
+              streamRequestId,
+              path: docPath,
+              operation: 'wiki_edit',
+              ...asObject(delta)
+            });
+          }
+        : undefined
+    };
+    try {
+      const out = await draftWikiEditWithLlm(dataRoot, {
+        ...p,
+        path: docPath,
+        instruction
+      }, getAppliedConfig(), upstreamConfig);
+      if (streamRequestId) {
+        event.sender.send('wiki:materialize-stream', {
+          streamRequestId,
+          path: docPath,
+          operation: 'wiki_edit',
+          done: true
+        });
+      }
+      return out;
+    } catch (err) {
+      if (streamRequestId) {
+        event.sender.send('wiki:materialize-stream', {
+          streamRequestId,
+          path: docPath,
+          operation: 'wiki_edit',
+          error: String(err?.message || err || 'wiki_edit_failed'),
+          done: true
+        });
+      }
+      throw err;
+    }
+  });
+
+  ipcMain.handle('wiki:create-change-set', async (_event, payload) => {
+    const p = asObject(payload);
+    const documents = asObjectArray(p, 'documents', 100, 4 * 1024 * 1024) || [];
+    if (!documents.length) throw new Error('wiki_change_set_documents_required');
+    ensureWikiInitialized();
+    return createWikiChangeSet(dataRoot, {
+      title: asString(p, 'title', '', 512).trim(),
+      summary: asString(p, 'summary', '', 4096),
+      sourceRawDocId: asString(p, 'sourceRawDocId', '', 256).trim() || asString(p, 'source_raw_doc_id', '', 256).trim(),
+      sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
+      sourceRevision: asPositiveInt(p, 'sourceRevision', 1, 1000000) || asPositiveInt(p, 'source_revision', 1, 1000000),
+      sourceHash: asString(p, 'sourceHash', '', 128).trim() || asString(p, 'source_hash', '', 128).trim(),
+      provider: asString(p, 'provider', 'manual', 64).trim() || 'manual',
+      model: asString(p, 'model', '', 256).trim(),
+      instruction: asString(p, 'instruction', '', 4096),
+      documents
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:list-change-sets', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return listWikiChangeSets(dataRoot, {
+      status: asString(p, 'status', '', 64).trim(),
+      sourcePath: asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim(),
+      targetPath: asString(p, 'targetPath', '', 1024).trim() || asString(p, 'target_path', '', 1024).trim(),
+      limit: asPositiveInt(p, 'limit', 50, 500)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:get-change-set', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'changeSetId', '', 256).trim()
+      || asString(p, 'change_set_id', '', 256).trim()
+      || asString(p, 'id', '', 256).trim();
+    if (!id) throw new Error('wiki_change_set_id_required');
+    ensureWikiInitialized();
+    return getWikiChangeSet(dataRoot, id, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:apply-change-set', async (_event, payload) => {
+    const p = asObject(payload);
+    const changeSetId = asString(p, 'changeSetId', '', 256).trim()
+      || asString(p, 'change_set_id', '', 256).trim()
+      || asString(p, 'id', '', 256).trim();
+    if (!changeSetId) throw new Error('wiki_change_set_id_required');
+    ensureWikiInitialized();
+    return applyWikiChangeSet(dataRoot, {
+      changeSetId,
+      includedItemIds: asStringArray(p, 'includedItemIds', 500, 256)
+        || asStringArray(p, 'included_item_ids', 500, 256),
+      reviewNote: asString(p, 'reviewNote', '', 4096) || asString(p, 'review_note', '', 4096),
+      editOrigin: 'human_review'
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:reject-change-set', async (_event, payload) => {
+    const p = asObject(payload);
+    const changeSetId = asString(p, 'changeSetId', '', 256).trim()
+      || asString(p, 'change_set_id', '', 256).trim()
+      || asString(p, 'id', '', 256).trim();
+    if (!changeSetId) throw new Error('wiki_change_set_id_required');
+    ensureWikiInitialized();
+    return rejectWikiChangeSet(dataRoot, {
+      changeSetId,
+      reason: asString(p, 'reason', '', 4096)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:list-revisions', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    if (!id) throw new Error('wiki_doc_id_required');
+    ensureWikiInitialized();
+    return listWikiRevisions(dataRoot, {
+      id,
+      path: id,
+      limit: asPositiveInt(p, 'limit', 100, 1000)
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:restore-revision', async (_event, payload) => {
+    const p = asObject(payload);
+    const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
+    const revision = asPositiveInt(p, 'revision', 0, 1000000);
+    if (!id) throw new Error('wiki_doc_id_required');
+    if (!revision) throw new Error('wiki_revision_required');
+    ensureWikiInitialized();
+    return restoreWikiRevision(dataRoot, {
+      id,
+      path: id,
+      revision,
+      baseContentHash: asString(p, 'baseContentHash', '', 128).trim()
+        || asString(p, 'base_content_hash', '', 128).trim(),
+      editOrigin: 'human_restore',
+      changeSummary: asString(p, 'changeSummary', '', 1024).trim()
+        || asString(p, 'change_summary', '', 1024).trim()
+        || `restore revision ${revision}`
+    }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:run-lint', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    return runWikiLint(dataRoot, {
+      persist: asBoolean(p, 'persist', true),
+      layer: asString(p, 'layer', 'wiki', 64).trim() || 'wiki',
+      paths: asStringArray(p, 'paths', 1000, 1024)
+    }, getAppliedConfig());
   });
 
   ipcMain.handle('wiki:search', async (_event, payload) => {

@@ -28,6 +28,14 @@ function main() {
     'wiki:replace-raw-source',
     'wiki:suggest-split',
     'wiki:materialize-raw-source',
+    'wiki:list-change-sets',
+    'wiki:get-change-set',
+    'wiki:apply-change-set',
+    'wiki:reject-change-set',
+    'wiki:list-revisions',
+    'wiki:restore-revision',
+    'wiki:run-lint',
+    'wiki:draft-edit-with-llm',
     'wiki:query',
     'wiki:search',
     'wiki:related',
@@ -49,6 +57,14 @@ function main() {
     'wikiReplaceRawSource',
     'wikiSuggestSplit',
     'wikiMaterializeRawSource',
+    'wikiListChangeSets',
+    'wikiGetChangeSet',
+    'wikiApplyChangeSet',
+    'wikiRejectChangeSet',
+    'wikiListRevisions',
+    'wikiRestoreRevision',
+    'wikiRunLint',
+    'wikiDraftEditWithLlm',
     'wikiSearch',
     'wikiRelated',
     'wikiQuery',
@@ -62,12 +78,13 @@ function main() {
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_docs'), 'wiki_docs schema missing');
   assert(storeText.includes('CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_fts'), 'wiki FTS schema missing');
   assert(storeText.includes('CREATE TABLE IF NOT EXISTS vector_sync_queue'), 'vector outbox schema missing');
-  assert(!storeText.includes('CREATE TABLE IF NOT EXISTS wiki_draft_sets'), 'draft set table schema should be removed');
-  assert(!storeText.includes('CREATE TABLE IF NOT EXISTS wiki_draft_changes'), 'draft change table schema should be removed');
+  assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_change_sets'), 'reviewable Wiki change-set schema missing');
+  assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_change_set_items'), 'per-document Wiki change-set item schema missing');
+  assert(storeText.includes('CREATE TABLE IF NOT EXISTS wiki_lint_findings'), 'Wiki lint finding schema missing');
+  assert(storeText.includes('origin TEXT NOT NULL'), 'Wiki revisions should retain change provenance');
+  assert(storeText.includes('management_mode TEXT NOT NULL'), 'Wiki pages should retain their management policy');
+  assert(storeText.includes('freshness_status TEXT NOT NULL'), 'Wiki pages should expose source freshness');
   assert(!storeText.includes('requireApprovalForWikiWrites'), 'approval config should be removed');
-  ['materializeDraftForRaw', 'materializeDraftForRawWithLlm', 'listDraftSets', 'getWikiDraft', 'updateDraftChange', 'approveDraft', 'rejectDraft'].forEach((name) => {
-    assert(!storeText.includes(name), `draft store API should be removed: ${name}`);
-  });
   assert(!/require\(['"].\/(doc|code|kb|knowledge)/.test(storeText), 'wikiStore should not depend on legacy KB modules');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => {
     assert(!storeText.includes(`CREATE TABLE IF NOT EXISTS ${name}`), `wikiStore must not recreate chunk table ${name}`);
@@ -93,12 +110,8 @@ function main() {
   });
   assert(!appText.includes('data-knowledge-tab="lint"'), 'Knowledge UI should not expose lint tab');
   assert(!appText.includes('data-knowledge-tab="drafts"'), 'Knowledge UI should not expose draft tab');
-  ['wiki:create-materialize-draft', 'wiki:list-drafts', 'wiki:get-draft', 'wiki:update-draft-change', 'wiki:approve-draft', 'wiki:reject-draft'].forEach((channel) => {
-    assert(!ipcText.includes(`'${channel}'`) && !ipcText.includes(`"${channel}"`), `removed draft IPC still exposed ${channel}`);
-  });
-  ['wikiCreateMaterializeDraft', 'wikiListDrafts', 'wikiGetDraft', 'wikiUpdateDraftChange', 'wikiApproveDraft', 'wikiRejectDraft'].forEach((method) => {
-    assert(!preloadText.includes(`${method}:`), `removed draft preload method remains ${method}`);
-  });
+  assert(appText.includes('data-wiki-run-lint'), 'Knowledge UI should expose schema/lint findings');
+  assert(appText.includes('data-wiki-change-set-item'), 'Knowledge UI should expose multi-document change-set review');
   ['overview', 'query', 'schema', 'index', 'log', 'graph', 'health'].forEach((tab) => {
     assert(!appText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI should not expose legacy tab ${tab}`);
   });

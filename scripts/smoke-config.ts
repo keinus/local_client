@@ -45,6 +45,7 @@ function baseConfig() {
       bm25Limit: 20,
       semanticLimit: 20,
       semanticSearchEnabled: true,
+      includeNeedsRefreshInRag: false,
       semanticScoreThreshold: 0.7,
       embeddingProvider: 'local_transformers',
       embeddingModel: 'intfloat/multilingual-e5-small',
@@ -93,6 +94,7 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionTargetChars'), 'context compaction target chars option should not exist');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionMaxDocs'), 'context compaction max docs option should not exist');
   assert(defaults.wiki.semanticSearchEnabled === true, 'semantic vector search should be enabled by default');
+  assert(defaults.wiki.includeNeedsRefreshInRag === false, 'stale Wiki pages should be excluded from RAG by default');
   assert(defaults.wiki.databaseMode === 'file', 'wiki sqlite database should default to file mode');
   assert(defaults.wiki.embeddingProvider === 'local_transformers', 'default embedding provider should be local_transformers');
   assert(defaults.wiki.embeddingModel === 'intfloat/multilingual-e5-small', 'default embedding model should be multilingual-e5-small');
@@ -255,6 +257,7 @@ function main() {
   expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');
   expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');
   expectInvalid((c) => { c.wiki.semanticSearchEnabled = 'yes'; }, 'wiki.semanticSearchEnabled');
+  expectInvalid((c) => { c.wiki.includeNeedsRefreshInRag = 'yes'; }, 'wiki.includeNeedsRefreshInRag');
   expectInvalid((c) => { c.wiki.semanticScoreThreshold = 1.1; }, 'wiki.semanticScoreThreshold');
   expectInvalid((c) => { c.wiki.embeddingProvider = 'local_hash'; }, 'wiki.embeddingProvider');
   const localEmbeddingConfig = baseConfig();

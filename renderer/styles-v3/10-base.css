@@ -1,0 +1,224 @@
+/* Base document and control behavior. */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  min-height: 100%;
+  margin: 0;
+}
+
+html {
+  background: var(--v3-bg);
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  overflow: hidden;
+  color: var(--v3-text);
+  background: var(--v3-bg);
+  font-family: var(--v3-font-ui);
+  font-size: var(--v3-text-md);
+  line-height: var(--v3-leading-normal);
+  letter-spacing: -0.005em;
+}
+
+body :is(h1, h2, h3, h4, h5, h6, .brand-title, .menu-item-label) {
+  font-family: var(--v3-font-ui);
+}
+
+button,
+input,
+textarea,
+select,
+summary {
+  font: inherit;
+}
+
+button,
+input,
+textarea,
+select {
+  min-width: 0;
+  border-radius: var(--v3-radius-sm);
+}
+
+button {
+  min-height: var(--v3-control-height);
+  border: 1px solid var(--v3-accent);
+  padding: 8px 12px;
+  color: #ffffff;
+  background: var(--v3-accent);
+  box-shadow: none;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.2;
+  cursor: pointer;
+  transform: none;
+  transition:
+    color var(--v3-motion-fast) var(--v3-ease),
+    background-color var(--v3-motion-fast) var(--v3-ease),
+    border-color var(--v3-motion-fast) var(--v3-ease),
+    box-shadow var(--v3-motion-fast) var(--v3-ease),
+    transform var(--v3-motion-fast) var(--v3-ease);
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--v3-accent-strong);
+  background: var(--v3-accent-strong);
+  transform: none;
+}
+
+button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.52;
+  transform: none;
+}
+
+button.secondary,
+button.ghost-btn-soft {
+  border-color: var(--v3-line);
+  color: var(--v3-text);
+  background: var(--v3-surface);
+}
+
+button.secondary:hover:not(:disabled),
+button.ghost-btn-soft:hover:not(:disabled) {
+  border-color: rgba(63, 131, 123, 0.44);
+  color: var(--v3-accent-strong);
+  background: var(--v3-accent-soft);
+}
+
+button.danger,
+button.secondary.danger {
+  border-color: rgba(170, 67, 63, 0.3);
+  color: var(--v3-danger);
+  background: var(--v3-danger-soft);
+}
+
+button.danger:hover:not(:disabled),
+button.secondary.danger:hover:not(:disabled) {
+  border-color: var(--v3-danger);
+  color: #ffffff;
+  background: var(--v3-danger);
+}
+
+input,
+textarea,
+select,
+pre {
+  width: 100%;
+  border: 1px solid var(--v3-line);
+  padding: 9px 11px;
+  color: var(--v3-text);
+  background: var(--v3-surface);
+  box-shadow: none;
+}
+
+input,
+select {
+  min-height: var(--v3-control-height);
+}
+
+textarea {
+  min-height: 76px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: #87949b;
+}
+
+select {
+  color-scheme: light;
+}
+
+pre,
+code,
+kbd,
+samp {
+  font-family: var(--v3-font-mono);
+}
+
+pre {
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+:where(a) {
+  color: var(--v3-accent-strong);
+}
+
+:where(button, input, textarea, select, summary, a[href], [tabindex]):focus {
+  outline: none;
+}
+
+:where(button, input, textarea, select, summary, a[href], [tabindex]):focus-visible {
+  outline: 2px solid transparent;
+  border-color: var(--v3-accent);
+  box-shadow: var(--v3-focus-ring);
+}
+
+::selection {
+  color: var(--v3-text);
+  background: rgba(63, 131, 123, 0.22);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #b8c5ca transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+
+*::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: #b8c5ca;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #91a2a9;
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.ambient {
+  display: none !important;
+}
+
+.hidden,
+[hidden] {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  clip-path: inset(50%) !important;
+  white-space: nowrap !important;
+}

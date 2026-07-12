@@ -72,6 +72,7 @@ function defaultConfig() {
       bm25Limit: 20,
       semanticLimit: 20,
       semanticSearchEnabled: true,
+      includeNeedsRefreshInRag: false,
       semanticScoreThreshold: 0.7,
       embeddingProvider: DEFAULT_LOCAL_EMBEDDING_PROVIDER,
       embeddingModel: DEFAULT_LOCAL_EMBEDDING_MODEL,
@@ -301,6 +302,9 @@ function validateRuntimeConfig(config) {
   assertPositiveNumber(config.wiki.semanticLimit, 'wiki.semanticLimit');
   if (typeof config.wiki.semanticSearchEnabled !== 'boolean') {
     throw new Error('invalid_config: wiki.semanticSearchEnabled must be boolean');
+  }
+  if (typeof config.wiki.includeNeedsRefreshInRag !== 'boolean') {
+    throw new Error('invalid_config: wiki.includeNeedsRefreshInRag must be boolean');
   }
   const semanticScoreThreshold = Number(config.wiki.semanticScoreThreshold);
   if (!Number.isFinite(semanticScoreThreshold) || semanticScoreThreshold < 0 || semanticScoreThreshold > 1) {

@@ -17,7 +17,7 @@
 
 제품의 핵심은 세 가지 분리다.
 
-1. **원본과 근거의 분리**: raw source는 미검토 원본이고, Chat RAG와 Agentic RAG는 기본적으로 active Wiki page를 근거로 사용한다.
+1. **원본과 근거의 분리**: raw source는 미검토 원본이고, Chat RAG와 Agentic RAG는 기본적으로 `active + current` Wiki page만 근거로 사용한다.
 2. **로컬 상태와 upstream 추론의 분리**: 자료, 설정, history, vector index, agentic state는 로컬 `data/` 아래에 남고, upstream 모델 서버는 추론만 맡는다.
 3. **대화와 작업의 분리**: Chat은 citation 기반 대화, Agentic은 workspace와 approval policy가 있는 실행 작업을 담당한다.
 
@@ -185,11 +185,11 @@ Knowledge는 raw source와 Wiki page를 함께 관리하지만, 둘의 역할은
 | 타입 | 의미 | RAG 기본 포함 여부 |
 | --- | --- | --- |
 | raw source | 사용자가 넣은 미검토 원본 | 제외 |
-| Wiki page | 검토되었거나 materialize된 정리 지식 | 포함 |
+| Wiki page | 검토되었거나 materialize된 정리 지식 | `active + current`일 때 포함 |
 | source link | Wiki page와 raw source의 연결 | 간접 참조 |
 | Wiki asset | 문서에 연결된 local asset | 문서 렌더링과 보관 |
 
-raw source는 직접 Wiki page로 저장하거나 LLM materialize, chunk materialize를 거쳐 Wiki layer에 들어간다. 이 처리 후 Chat RAG와 Agentic RAG 도구의 근거가 된다.
+raw source는 직접 승격 change set 또는 LLM materialize/chunk materialize를 거쳐 Wiki layer에 들어간다. 사용자가 diff를 적용하고 source revision/hash가 `current`가 된 뒤에만 Chat RAG와 Agentic RAG 도구의 기본 근거가 된다.
 
 ## 10. Wiki 검색 로직
 

@@ -13,7 +13,7 @@ const MENU = [
 ];
 const WIKI_TAB_DEFS = Object.freeze([
   { id: 'wiki', label: 'Wiki' },
-  { id: 'raw', label: 'Raw' }
+  { id: 'raw', label: 'Sources' }
 ]);
 const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
 const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'source_summary', 'uncategorized']);
@@ -23,11 +23,11 @@ const WIKI_TREE_NODE_PAGE_RENDER_LIMIT = 300;
 const WIKI_LIST_FILTER_PAGE_LIMIT = 300;
 
 const ADMIN_SECTIONS = Object.freeze([
+  { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
+  { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
   { key: 'skills', label: 'Skills', detail: 'Built-in and user skills' },
   { key: 'tools', label: 'Agentic Tools', detail: 'Tool policies and processes' },
   { key: 'mcp', label: 'MCP', detail: 'Servers and packages' },
-  { key: 'runtime', label: '연결', detail: 'Upstream 모델과 토큰' },
-  { key: 'retrieval', label: 'RAG', detail: '검색 기본값과 vector' },
   { key: 'history', label: 'History', detail: '질의와 응답 검토' },
   { key: 'advanced', label: '고급', detail: '세부 튜닝' }
 ]);
@@ -334,6 +334,14 @@ const state = {
   workspaceChatProgrammaticScrollToken: 0,
   workspaceChatProgrammaticScrollUntil: 0,
   workspaceChatProgrammaticScrollTargetTop: 0,
+  agenticPinnedToBottom: true,
+  agenticScrollTop: 0,
+  agenticScrollRestoreToken: 0,
+  agenticContextPanels: {
+    git: false,
+    tasks: true,
+    runs: true
+  },
   conversationFind: {
     workspace: createConversationFindState(),
     agentic: createConversationFindState()
@@ -391,15 +399,31 @@ const state = {
   wikiDocDetails: {},
   wikiEditorMode: 'view',
   wikiEditingPath: '',
+  wikiEditorBaselineKey: '',
+  wikiEditorBaselinePayload: '',
+  wikiEditorDraftKey: '',
+  wikiEditorDraftPayload: null,
+  wikiEditorDraftFolder: '',
   wikiMaterializingPath: '',
   wikiMaterializeStreamRequestId: '',
   wikiMaterializeStreamDrafts: {},
   wikiMaterializeStreamRenderQueued: false,
   wikiMaterializedDocs: {},
+  wikiSourceDrafts: {},
+  wikiChangeSets: [],
+  wikiChangeSetCurrentDocs: {},
+  wikiChangeSetIncludedById: {},
+  wikiAiDrafts: {},
+  wikiRevisionsByPath: {},
+  wikiRevisionLoadingPaths: {},
+  wikiLintByPath: {},
+  wikiLintLoadingPaths: {},
+  chatWikiDraft: null,
   wikiCreateDraft: null,
   wikiFolderDraft: null,
   wikiFolderMoveDraft: null,
   wikiMoveSelectedPaths: [],
+  wikiSelectionModeByLayer: { wiki: false, raw: false },
   wikiBulkMoveTargetByLayer: { wiki: 'wiki', raw: 'raw' },
   wikiRawTitle: '',
   wikiRawTags: '',
@@ -660,6 +684,183 @@ function updateWikiRawBodySizeMeter(textarea) {
   meter.outerHTML = renderWikiRawBodySizeMeter(textarea.value || '');
 }
 
+const WIKI_FRESHNESS_META = Object.freeze({
+  current: { label: '최신', tone: 'good' },
+  synced: { label: '최신', tone: 'good' },
+  needs_refresh: { label: '갱신 필요', tone: 'warning' },
+  draft_ready: { label: '초안 준비', tone: 'accent' },
+  conflict: { label: '충돌', tone: 'danger' }
+});
+
+const WIKI_MANAGEMENT_META = Object.freeze({
+  llm_managed: { label: 'LLM 관리', tone: 'accent' },
+  human_curated: { label: '사람 관리', tone: 'neutral' },
+  hybrid: { label: '혼합 관리', tone: 'good' },
+  source: { label: 'Source', tone: 'neutral' }
+});
+
+function wikiDocFreshnessStatus(doc) {
+  const value = String(doc?.freshness_status || doc?.freshnessStatus || '').trim().toLowerCase();
+  if (value === 'current' || value === 'synced') return 'current';
+  if (Object.prototype.hasOwnProperty.call(WIKI_FRESHNESS_META, value)) return value;
+  if (doc?.has_conflict || doc?.conflict) return 'conflict';
+  if (doc?.draft_ready || doc?.pending_change_set_id || doc?.pendingChangeSetId) return 'draft_ready';
+  if (doc?.needs_refresh || doc?.stale) return 'needs_refresh';
+  return 'current';
+}
+
+function wikiDocManagementMode(doc) {
+  const value = String(doc?.management_mode || doc?.managementMode || '').trim().toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(WIKI_MANAGEMENT_META, value)) return value;
+  if (doc?.layer === 'raw') return 'source';
+  return Number(doc?.source_link_count || doc?.linked_raw_paths?.length || doc?.source_links?.length || 0) > 0
+    ? 'llm_managed'
+    : 'human_curated';
+}
+
+function renderWikiFreshnessBadge(doc, options = {}) {
+  if (!doc) return '';
+  const status = wikiDocFreshnessStatus(doc);
+  const meta = WIKI_FRESHNESS_META[status] || WIKI_FRESHNESS_META.current;
+  const compact = options.compact ? ' compact' : '';
+  return `<span class="wiki-status-badge freshness ${escAttr(meta.tone)}${compact}" data-wiki-freshness="${escAttr(status)}">${esc(meta.label)}</span>`;
+}
+
+function renderWikiManagementBadge(doc, options = {}) {
+  if (!doc) return '';
+  const mode = wikiDocManagementMode(doc);
+  const meta = WIKI_MANAGEMENT_META[mode] || WIKI_MANAGEMENT_META.human_curated;
+  const compact = options.compact ? ' compact' : '';
+  return `<span class="wiki-status-badge management ${escAttr(meta.tone)}${compact}" data-wiki-management-mode="${escAttr(mode)}">${esc(meta.label)}</span>`;
+}
+
+function wikiSourceDraftState(rawPath) {
+  const key = String(rawPath || '').trim();
+  if (!key || !state.wikiSourceDrafts || typeof state.wikiSourceDrafts !== 'object') return null;
+  return state.wikiSourceDrafts[key] || null;
+}
+
+function wikiSourceDraftValue(doc) {
+  const draft = wikiSourceDraftState(doc?.path);
+  return draft ? String(draft.value || '') : String(doc?.body_markdown || doc?.bodyMarkdown || '');
+}
+
+function wikiSourceDraftIsDirty(rawPath) {
+  return Boolean(wikiSourceDraftState(rawPath)?.dirty);
+}
+
+function hasDirtyWikiSourceDrafts() {
+  return Object.values(state.wikiSourceDrafts || {}).some((draft) => Boolean(draft?.dirty));
+}
+
+function wikiEditorSessionKey() {
+  const mode = String(state.wikiEditorMode || 'view');
+  if (!['edit', 'create', 'createRaw'].includes(mode)) return '';
+  return `${mode}:${String(state.wikiEditingPath || state.wikiSelectedPath || 'new')}`;
+}
+
+function serializedWikiEditorPayload(payload) {
+  const row = payload && typeof payload === 'object' ? payload : {};
+  return JSON.stringify({
+    path: String(row.path || ''),
+    title: String(row.title || ''),
+    type: String(row.type || ''),
+    category: String(row.category || ''),
+    managementMode: String(row.managementMode || ''),
+    sortOrder: Number(row.sortOrder || 0),
+    summary: String(row.summary || ''),
+    tags: Array.isArray(row.tags) ? row.tags.map((tag) => String(tag || '')) : [],
+    bodyMarkdown: String(row.bodyMarkdown || '')
+  });
+}
+
+function captureWikiEditorBaseline() {
+  const key = wikiEditorSessionKey();
+  if (!key || state.wikiEditorBaselineKey === key || !document.getElementById('wikiDetailBody')) return;
+  state.wikiEditorBaselineKey = key;
+  state.wikiEditorBaselinePayload = serializedWikiEditorPayload(wikiDetailFormPayload());
+}
+
+function wikiEditorFormIsDirty() {
+  const key = wikiEditorSessionKey();
+  if (!key || state.wikiEditorBaselineKey !== key || !document.getElementById('wikiDetailBody')) return false;
+  return serializedWikiEditorPayload(wikiDetailFormPayload()) !== String(state.wikiEditorBaselinePayload || '');
+}
+
+function rememberWikiEditorDraftFromForm() {
+  const key = wikiEditorSessionKey();
+  if (!key || !document.getElementById('wikiDetailBody')) return;
+  state.wikiEditorDraftKey = key;
+  state.wikiEditorDraftPayload = wikiDetailFormPayload();
+  state.wikiEditorDraftFolder = document.getElementById('wikiDetailFolder')?.value?.trim() || '';
+}
+
+function clearWikiEditorBaseline() {
+  state.wikiEditorBaselineKey = '';
+  state.wikiEditorBaselinePayload = '';
+  state.wikiEditorDraftKey = '';
+  state.wikiEditorDraftPayload = null;
+  state.wikiEditorDraftFolder = '';
+}
+
+function rememberWikiSourceDraft(rawPath, value) {
+  const key = String(rawPath || '').trim();
+  if (!key) return null;
+  const doc = wikiDocByPath(key);
+  const existing = wikiSourceDraftState(key);
+  const baseline = existing ? String(existing.baseline || '') : String(doc?.body_markdown || doc?.bodyMarkdown || '');
+  const next = {
+    baseline,
+    value: String(value || ''),
+    dirty: String(value || '') !== baseline,
+    updatedAt: Date.now()
+  };
+  state.wikiSourceDrafts = { ...(state.wikiSourceDrafts || {}), [key]: next };
+  return next;
+}
+
+function clearWikiSourceDraft(rawPath) {
+  const key = String(rawPath || '').trim();
+  if (!key || !state.wikiSourceDrafts || typeof state.wikiSourceDrafts !== 'object') return;
+  delete state.wikiSourceDrafts[key];
+}
+
+function syncWikiSourceDirtyUi(rawPath) {
+  const key = String(rawPath || '').trim();
+  if (!key) return;
+  const dirty = wikiSourceDraftIsDirty(key);
+  Array.from(document.querySelectorAll('[data-wiki-source-dirty]')).filter((badge) => String(badge.dataset.wikiSourceDirty || '') === key).forEach((badge) => {
+    badge.hidden = !dirty;
+    badge.classList.toggle('hidden', !dirty);
+  });
+  Array.from(document.querySelectorAll('[data-wiki-save-source-body]')).filter((button) => String(button.dataset.wikiSaveSourceBody || '') === key).forEach((button) => {
+    button.disabled = !dirty;
+  });
+  Array.from(document.querySelectorAll('[data-wiki-save-and-materialize]')).filter((button) => String(button.dataset.wikiSaveAndMaterialize || '') === key).forEach((button) => {
+    const doc = wikiDocByPath(key);
+    const linkCount = Number(doc?.wiki_link_count || doc?.linked_wiki_paths?.length || 0);
+    button.textContent = linkCount > 0 ? '저장하고 연결 Wiki 갱신' : '저장하고 Wiki 초안 만들기';
+  });
+}
+
+function discardWikiSourceDraft(rawPath) {
+  clearWikiSourceDraft(rawPath);
+  syncWikiSourceDirtyUi(rawPath);
+}
+
+function confirmWikiSourceNavigation(nextPath = '', options = {}) {
+  const currentPath = String(options.path || state.wikiSelectedPath || '').trim();
+  const samePath = String(nextPath || '').trim() === currentPath && !options.force;
+  const sourceDirty = Boolean(currentPath && wikiSourceDraftIsDirty(currentPath) && !(samePath && state.wikiEditorMode === 'view'));
+  const editorDirty = Boolean(wikiEditorFormIsDirty());
+  if (!sourceDirty && !editorDirty) return true;
+  const label = sourceDirty && editorDirty ? 'Source와 편집 폼' : sourceDirty ? 'Source' : 'Wiki 편집 폼';
+  const ok = window.confirm(`저장하지 않은 ${label} 내용이 있습니다. 변경을 버리고 이동할까요?`);
+  if (ok && sourceDirty) discardWikiSourceDraft(currentPath);
+  if (ok && editorDirty) clearWikiEditorBaseline();
+  return ok;
+}
+
 function formatBytesCompact(value) {
   const num = Number(value);
   if (!Number.isFinite(num) || num <= 0) return '-';
@@ -775,7 +976,7 @@ function adminSubnavHtml() {
     <section class="panel admin-subnav-panel" aria-label="Admin 하위 메뉴">
       <div class="admin-subnav" role="tablist" aria-label="Admin settings">
         ${ADMIN_SECTIONS.map((section) => `
-          <button type="button" class="secondary" data-admin-section="${escAttr(section.key)}" role="tab">
+          <button type="button" class="secondary" id="admin-tab-${escAttr(section.key)}" data-admin-section="${escAttr(section.key)}" role="tab" aria-controls="admin-panel-${escAttr(section.key)}">
             <span class="admin-subnav-label">${esc(section.label)}</span>
             <span class="admin-subnav-detail">${esc(section.detail)}</span>
           </button>
@@ -1180,7 +1381,7 @@ function isCompactWorkspaceViewport() {
 }
 
 function workspaceChatControlsExpanded() {
-  return !isCompactWorkspaceViewport() || Boolean(state.workspaceChatControlsExpanded);
+  return Boolean(state.workspaceChatControlsExpanded);
 }
 
 function workspacePromptMaxHeight() {
@@ -1444,6 +1645,7 @@ function syncConversationFindHighlights(surface, options: any = {}) {
     renderConversationFindControls(key);
     return;
   }
+  if (key === 'agentic') revealAgenticLazyFindMatches(container, query);
   const result = api.applyFindHighlights(container, {
     namespace: key,
     query,
@@ -3829,10 +4031,19 @@ function filteredJobs() {
   return [...state.jobs];
 }
 
+function setPrimaryNavigationOpen(open) {
+  const expanded = Boolean(open);
+  document.body.classList.toggle('nav-open', expanded);
+  document.getElementById('openNavBtn')?.setAttribute('aria-expanded', String(expanded));
+}
+
 function setView(view) {
   const nextView = view === 'operations' ? 'admin' : view;
+  if (state.view === 'knowledge' && nextView !== 'knowledge' && !confirmWikiSourceNavigation('', { force: true })) {
+    return;
+  }
   state.view = Object.prototype.hasOwnProperty.call(VIEW_META, nextView) ? nextView : 'workspace';
-  document.body.classList.remove('nav-open');
+  setPrimaryNavigationOpen(false);
   updateView();
 }
 
@@ -3868,6 +4079,7 @@ function renderAdminUi() {
     const active = button.dataset.adminSection === state.adminSection;
     button.classList.toggle('active', active);
     button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
   });
   document.querySelectorAll('[data-admin-section-panel]').forEach((panel) => {
     const active = panel.dataset.adminSectionPanel === state.adminSection;
@@ -4263,15 +4475,41 @@ function renderSidebarSummary() {
   ].join('');
 }
 
+function navIconHtml(key) {
+  const paths = {
+    workspace: `
+      <path d="M7.5 18.5 3.75 21v-5.25A8.25 8.25 0 1 1 7.5 18.5Z" />
+      <path d="M8 9.25h8M8 13h5.5" />
+    `,
+    agentic: `
+      <rect x="4" y="5" width="16" height="14" rx="4" />
+      <path d="M9 12h.01M15 12h.01M9 16h6M12 5V2.5M9.5 2.5h5" />
+    `,
+    knowledge: `
+      <path d="M3.75 5.5A3.5 3.5 0 0 1 7.25 2H11v17.5H7.25a3.5 3.5 0 0 0-3.5 3V5.5Z" />
+      <path d="M20.25 5.5A3.5 3.5 0 0 0 16.75 2H13v17.5h3.75a3.5 3.5 0 0 1 3.5 3V5.5Z" />
+    `,
+    admin: `
+      <path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6" />
+      <circle cx="14" cy="7" r="2" /><circle cx="6" cy="17" r="2" />
+    `
+  };
+  const body = paths[key] || paths.workspace;
+  return `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+}
+
 function renderMenu() {
   const container = document.getElementById('menu');
   if (!container) return;
   container.innerHTML = MENU.map((item) => {
     const active = state.view === item.key ? 'active' : '';
     return `
-      <button type="button" class="menu-item ${active}" data-view="${item.key}">
-        <span class="menu-item-label">${esc(item.label)}</span>
-        <span class="menu-item-detail">${esc(item.detail)}</span>
+      <button type="button" class="menu-item ${active}" data-view="${item.key}" ${active ? 'aria-current="page"' : ''}>
+        <span class="menu-item-icon">${navIconHtml(item.key)}</span>
+        <span class="menu-item-copy">
+          <span class="menu-item-label">${esc(item.label)}</span>
+          <span class="menu-item-detail">${esc(item.detail)}</span>
+        </span>
       </button>
     `;
   }).join('');
@@ -4285,18 +4523,13 @@ function renderMenu() {
 
 function adminCommandBarHtml() {
   return `
-      <section class="panel admin-sticky-actions admin-command-bar">
-        <div class="admin-title-stack">
-          <p class="eyebrow">ADMIN</p>
-          <h2>Admin</h2>
-        </div>
-        <div class="admin-command-side">
-          <span id="adminNotice" class="notice neutral">설정을 불러오는 중입니다.</span>
-          <div class="toolbar wrap">
-            <button type="button" id="loadConfigBtn" class="secondary">다시 읽기</button>
-            <button type="button" id="resetConfigDraftBtn" class="secondary">폼 되돌리기</button>
-            <button type="button" id="saveConfigBtn">설정 저장</button>
-          </div>
+      <section class="panel admin-sticky-actions admin-command-bar" aria-labelledby="adminPageTitle">
+        <h1 id="adminPageTitle" class="admin-command-title">Admin</h1>
+        <span id="adminNotice" class="notice neutral" role="status" aria-live="polite">설정을 불러오는 중입니다.</span>
+        <div class="toolbar wrap admin-command-actions" aria-label="설정 작업">
+          <button type="button" id="loadConfigBtn" class="secondary">다시 읽기</button>
+          <button type="button" id="resetConfigDraftBtn" class="secondary">폼 되돌리기</button>
+          <button type="button" id="saveConfigBtn">설정 저장</button>
         </div>
       </section>
   `;
@@ -4462,6 +4695,10 @@ function adminVectorSettingsHtml() {
             <label class="field checkbox-field two-col">
               <span>Semantic search</span>
               <input id="adminWikiSemanticSearchEnabled" type="checkbox" disabled />
+            </label>
+            <label class="field checkbox-field two-col">
+              <span>갱신 필요 Wiki도 RAG에 포함 (위험)</span>
+              <input id="adminWikiIncludeNeedsRefreshInRag" type="checkbox" />
             </label>
             <label class="field">
               <span>Score cutoff</span>
@@ -6105,6 +6342,18 @@ function clearAgenticLazyCodeHosts(root) {
   });
 }
 
+function revealAgenticLazyFindMatches(root, query) {
+  const needle = String(query || '').trim().toLocaleLowerCase();
+  if (!root || !needle) return;
+  root.querySelectorAll?.('[data-agentic-lazy-code-host]')?.forEach((host) => {
+    const key = String(host.getAttribute('data-agentic-lazy-code-host') || '').trim();
+    if (!key || !agenticLazyCodeText(key).toLocaleLowerCase().includes(needle)) return;
+    const details = host.closest?.('.agentic-segment-details, .agentic-step-activity-details');
+    if (details instanceof HTMLDetailsElement) details.open = true;
+    hydrateAgenticLazyCodeHosts(details || host.parentElement || host);
+  });
+}
+
 function handleAgenticLazyDetailsToggle(event) {
   const details = event?.target;
   if (!details?.matches?.('.agentic-segment-details, .agentic-step-activity-details')) return;
@@ -6495,7 +6744,7 @@ function renderAgenticRunList() {
         const currentThread = agenticRunMatchesCurrentThread(run);
         const commandBadge = renderAgenticCommandBadge(run, { compact: true });
         return `
-          <button type="button" class="agentic-run-item ${active ? 'active' : ''}" data-agentic-run-id="${escAttr(runId)}">
+          <button type="button" class="agentic-run-item ${active ? 'active' : ''}" data-agentic-run-id="${escAttr(runId)}" ${active ? 'aria-current="true"' : ''}>
             <span class="agentic-run-item-main">
               <strong>${esc(agenticRunTitle(run))}</strong>
             </span>
@@ -6611,14 +6860,14 @@ function renderAgenticWorkspaceActions(hasWorkspace) {
 }
 
 function agenticGitStatusLabel(status) {
-  if (!state.agenticWorkspaceId) return 'No workspace';
-  if (state.agenticGitBusy) return 'Refreshing';
-  if (state.agenticGitError) return 'Error';
-  if (!status) return 'Not loaded';
-  if (status.isRepo === false) return 'No repo';
-  if (status.clean) return 'Clean';
+  if (!state.agenticWorkspaceId) return 'workspace 없음';
+  if (state.agenticGitBusy) return '새로고침 중';
+  if (state.agenticGitError) return '오류';
+  if (!status) return '불러오지 않음';
+  if (status.isRepo === false) return 'Git 아님';
+  if (status.clean) return '변경 없음';
   const counts = status.counts || {};
-  return `${formatNumber(Number(counts.dirty || 0))} changed`;
+  return `${formatNumber(Number(counts.dirty || 0))}개 변경`;
 }
 
 function agenticGitStatusTone(status) {
@@ -6958,20 +7207,20 @@ function renderAgenticTodoPanel() {
   const completedWithEvidence = todos.filter((todo) => String(todo.status || '') === 'completed' && agenticTodoEvidenceText(todo)).length;
   const completedWithoutEvidence = todos.filter((todo) => String(todo.status || '') === 'completed' && !agenticTodoEvidenceText(todo)).length;
   const statusTone = activeCount || completedWithoutEvidence ? 'warning' : todos.length && completedCount === todos.length ? 'good' : 'neutral';
-  const statusText = todos.length ? `${formatNumber(todos.length)} items` : 'idle';
+  const statusText = todos.length ? `${formatNumber(todos.length)}개` : '대기';
   const summary = todos.length
     ? [
-        activeCount ? `${formatNumber(activeCount)} active` : '',
-        pendingCount ? `${formatNumber(pendingCount)} pending` : '',
-        completedWithEvidence ? `${formatNumber(completedWithEvidence)} done with evidence` : '',
-        completedWithoutEvidence ? `${formatNumber(completedWithoutEvidence)} done without evidence` : ''
+        activeCount ? `${formatNumber(activeCount)}개 진행 중` : '',
+        pendingCount ? `${formatNumber(pendingCount)}개 대기` : '',
+        completedWithEvidence ? `${formatNumber(completedWithEvidence)}개 근거와 함께 완료` : '',
+        completedWithoutEvidence ? `${formatNumber(completedWithoutEvidence)}개 근거 없이 완료` : ''
       ].filter(Boolean).join(' · ')
-    : 'No todo list has been emitted for this run yet.';
+    : '아직 이 실행의 작업 목록이 없습니다.';
   return `
     <section class="agentic-todo-panel" data-agentic-todo-panel>
       <div class="agentic-todo-head">
         <div class="agentic-todo-title-row">
-          <h3>Task list</h3>
+          <h3>작업 목록</h3>
           <span class="pill ${statusTone}">${esc(statusText)}</span>
         </div>
         <p class="agentic-todo-summary-line">${esc(summary)}</p>
@@ -7657,6 +7906,11 @@ function unmountAgenticMessages() {
 function renderAgenticMessages() {
   const box = document.getElementById('agenticMessages');
   if (!box) return;
+  const scrollEl = agenticOutputScrollElement(box);
+  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
+  const previousScrollTop = Number.isFinite(Number(state.agenticScrollTop))
+    ? Number(state.agenticScrollTop)
+    : Number(scrollEl?.scrollTop || 0);
   agenticMessagesFullRenderCount += 1;
   const run = activeAgenticRun();
   const rows = agenticConversationRuns();
@@ -7687,7 +7941,11 @@ function renderAgenticMessages() {
       : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
   }
   const hasStreamingMessage = messages.some((message) => message.streaming);
-  afterConversationRender(() => scrollAgenticOutputToBottom(box), hasStreamingMessage ? 8 : 2);
+  restoreAgenticOutputAfterMutation(scrollEl, {
+    shouldStickToBottom,
+    previousScrollTop,
+    frameCount: hasStreamingMessage ? 8 : 2
+  });
   const find = conversationFindState('agentic');
   if (find.open && String(find.query || '').trim()) {
     afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), hasStreamingMessage ? 8 : 2);
@@ -7702,7 +7960,62 @@ function agenticOutputScrollElement(box = null) {
 function scrollAgenticOutputToBottom(box = null) {
   const scrollEl = agenticOutputScrollElement(box);
   if (!scrollEl) return;
+  state.agenticScrollRestoreToken += 1;
   scrollScrollableToBottom(scrollEl);
+  state.agenticPinnedToBottom = true;
+  state.agenticScrollTop = Number(scrollEl.scrollTop || 0);
+  syncAgenticJumpToLatestButton();
+}
+
+function syncAgenticJumpToLatestButton() {
+  const button = document.getElementById('agenticJumpToLatestBtn');
+  if (!button) return;
+  const pinned = Boolean(state.agenticPinnedToBottom);
+  button.hidden = pinned;
+  button.classList.toggle('hidden', pinned);
+}
+
+function resetAgenticOutputScrollState() {
+  state.agenticPinnedToBottom = true;
+  state.agenticScrollTop = 0;
+  state.agenticScrollRestoreToken += 1;
+  syncAgenticJumpToLatestButton();
+}
+
+function rememberAgenticOutputScroll(scrollEl) {
+  if (!scrollEl) return;
+  state.agenticScrollRestoreToken += 1;
+  state.agenticScrollTop = Number(scrollEl.scrollTop || 0);
+  state.agenticPinnedToBottom = shouldKeepScrollAtBottom(scrollEl, 24);
+  syncAgenticJumpToLatestButton();
+}
+
+function restoreAgenticOutputAfterMutation(scrollEl, options = {}) {
+  if (!scrollEl) return;
+  const shouldStickToBottom = Boolean(options.shouldStickToBottom);
+  const previousScrollTop = Number(options.previousScrollTop || 0);
+  const frameCount = Math.max(1, Math.min(12, Number(options.frameCount || 2)));
+  const restoreToken = state.agenticScrollRestoreToken + 1;
+  state.agenticScrollRestoreToken = restoreToken;
+  afterConversationRender(() => {
+    if (state.agenticScrollRestoreToken !== restoreToken) return;
+    const target = agenticOutputScrollElement(document.getElementById('agenticMessages')) || scrollEl;
+    if (shouldStickToBottom) {
+      scrollAgenticOutputToBottom(target);
+    } else {
+      restoreScrollablePosition(target, previousScrollTop);
+      rememberAgenticOutputScroll(target);
+    }
+  }, frameCount);
+}
+
+function bindAgenticOutputScroll() {
+  const scrollEl = agenticOutputScrollElement(document.getElementById('agenticMessages'));
+  if (!scrollEl) return;
+  scrollEl.addEventListener('scroll', () => rememberAgenticOutputScroll(scrollEl), { passive: true });
+  const jumpButton = document.getElementById('agenticJumpToLatestBtn');
+  jumpButton?.addEventListener('click', () => scrollAgenticOutputToBottom(scrollEl));
+  syncAgenticJumpToLatestButton();
 }
 
 function appendAgenticLiveOutput(runId, text) {
@@ -7713,6 +8026,9 @@ function appendAgenticLiveOutput(runId, text) {
   if (!run || agenticRunIdValue(run) !== id) return false;
   const box = document.getElementById('agenticMessages');
   if (!box) return false;
+  const scrollEl = agenticOutputScrollElement(box);
+  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
+  const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
   let output = box.querySelector('[data-agentic-live-output]');
   let renderedFromState = false;
   if (!output) {
@@ -7721,8 +8037,7 @@ function appendAgenticLiveOutput(runId, text) {
     renderedFromState = true;
   }
   if (!output) {
-    scrollAgenticOutputToBottom(box);
-    afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
+    restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
     return true;
   }
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
@@ -7735,8 +8050,7 @@ function appendAgenticLiveOutput(runId, text) {
     output.textContent = normalizeAgenticAssistantDisplayText(`${output.textContent || ''}${chunk}`, { preserveTrailingInlineSpace: true });
     agenticLiveOutputAppendCount += 1;
   }
-  scrollAgenticOutputToBottom(box);
-  afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
+  restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
   const find = conversationFindState('agentic');
   if (find.open && String(find.query || '').trim()) {
     afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
@@ -7752,14 +8066,16 @@ function appendAgenticLiveThinking(runId, text) {
   if (!run || agenticRunIdValue(run) !== id) return false;
   const box = document.getElementById('agenticMessages');
   if (!box) return false;
+  const scrollEl = agenticOutputScrollElement(box);
+  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
+  const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
   let output = findAgenticLiveThinkingHost(box, run);
   if (!output) {
     renderAgenticMessages();
     output = findAgenticLiveThinkingHost(box, run);
   }
   if (!output) {
-    scrollAgenticOutputToBottom(box);
-    afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
+    restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
     return true;
   }
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
@@ -7767,13 +8083,42 @@ function appendAgenticLiveThinking(runId, text) {
   const latest = agenticLatestReasoningSegment(run);
   renderAgenticThinkingMarkdownHost(output, latest ? String(latest.text || '') : agenticRunThinkingText(run));
   agenticLiveThinkingPatchCount += 1;
-  scrollAgenticOutputToBottom(box);
-  afterConversationRender(() => scrollAgenticOutputToBottom(box), 8);
+  restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
   const find = conversationFindState('agentic');
   if (find.open && String(find.query || '').trim()) {
     afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
   }
   return true;
+}
+
+function agenticContextPanelOpen(key) {
+  return state.agenticContextPanels?.[key] !== false;
+}
+
+function renderAgenticContextPanel(key, label, meta, content) {
+  const open = agenticContextPanelOpen(key);
+  return `
+    <details class="agentic-context-panel" data-agentic-context-panel="${escAttr(key)}" ${open ? 'open' : ''}>
+      <summary class="agentic-context-summary">
+        <span>${esc(label)}</span>
+        ${meta ? `<span class="agentic-context-meta">${esc(meta)}</span>` : ''}
+      </summary>
+      <div class="agentic-context-body">${content}</div>
+    </details>
+  `;
+}
+
+function bindAgenticContextPanels(host) {
+  host?.querySelectorAll('[data-agentic-context-panel]').forEach((panel) => {
+    panel.addEventListener('toggle', () => {
+      const key = String(panel.getAttribute('data-agentic-context-panel') || '').trim();
+      if (!key) return;
+      state.agenticContextPanels = {
+        ...(state.agenticContextPanels || {}),
+        [key]: Boolean(panel.open)
+      };
+    });
+  });
 }
 
 function renderAgenticAnswerViewer() {
@@ -7784,14 +8129,15 @@ function renderAgenticAnswerViewer() {
         <div class="agentic-section-head">
           <div>
             <p class="eyebrow">답변</p>
-            <h3>LLM 출력</h3>
+            <h3>새 작업</h3>
           </div>
           <div class="agentic-answer-actions">
+            <button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>
             ${conversationFindToolbarHtml('agentic')}
           </div>
         </div>
         <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
-          <div id="agenticMessages" class="messages chat-messages agentic-messages"></div>
+          <div id="agenticMessages" class="messages chat-messages agentic-messages" role="log" aria-label="Agentic 실행 대화" aria-live="polite"></div>
         </div>
       </section>
     `;
@@ -7806,16 +8152,18 @@ function renderAgenticAnswerViewer() {
       <div class="agentic-section-head">
         <div>
           <p class="eyebrow">답변</p>
-          <h3>LLM 출력</h3>
+          <h3>${esc(agenticRunTitle(run))}</h3>
+          <p class="agentic-answer-subtitle">LLM 출력</p>
         </div>
         <div class="agentic-answer-actions">
+          <button type="button" class="secondary slim-btn agentic-jump-latest hidden" id="agenticJumpToLatestBtn" hidden>최신으로 이동</button>
           ${conversationFindToolbarHtml('agentic')}
           ${commandBadge}
           <span class="pill ${agenticStatusTone(status)}">${esc(status)}</span>
         </div>
       </div>
       <div class="chat-scroll-wrap workspace-message-stage agentic-message-stage">
-        <div id="agenticMessages" class="messages chat-messages agentic-messages"></div>
+        <div id="agenticMessages" class="messages chat-messages agentic-messages" role="log" aria-label="Agentic 실행 대화" aria-live="polite"></div>
       </div>
       ${finishedAt ? `<div class="agentic-answer-meta"><span>${esc(finishedAt)}</span></div>` : ''}
     </section>
@@ -7832,6 +8180,10 @@ function renderAgenticView() {
   const runStatus = String(run?.status || '').trim().toLowerCase();
   const inputBlocked = agenticInputBlocked(run);
   const runButtonLabel = runStatus === 'waiting_approval' ? '승인 대기' : inputBlocked ? '실행 중' : '실행';
+  const gitStatus = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
+  const todoOutput = latestAgenticTodoOutput(agenticTodoPanelRun());
+  const todoCount = agenticTodosFromOutput(todoOutput).length;
+  const runCount = Array.isArray(state.agenticRuns) ? state.agenticRuns.length : 0;
 
   unmountAgenticMessages();
   host.innerHTML = `
@@ -7850,22 +8202,23 @@ function renderAgenticView() {
           ${renderAgenticWorkspaceActions(hasWorkspace)}
         </section>
 
-        ${renderAgenticGitPanel(hasWorkspace)}
+        ${renderAgenticContextPanel('git', 'Git', agenticGitStatusLabel(gitStatus), renderAgenticGitPanel(hasWorkspace))}
 
-        <div id="agenticTodoPanelMount">
-          ${renderAgenticTodoPanel()}
-        </div>
-
-        <section class="agentic-run-panel">
-          <div class="agentic-section-head">
-            <div>
-              <p class="eyebrow">대화</p>
-              <h3>실행 기록</h3>
-            </div>
-            <button type="button" class="secondary slim-btn" id="newAgenticConversationBtn" ${inputBlocked ? 'disabled' : ''}>새 대화</button>
+        ${renderAgenticContextPanel('tasks', '진행 단계', todoCount ? `${formatNumber(todoCount)}개` : '없음', `
+          <div id="agenticTodoPanelMount">
+            ${renderAgenticTodoPanel()}
           </div>
-          ${renderAgenticRunList()}
-        </section>
+        `)}
+
+        ${renderAgenticContextPanel('runs', '실행 기록', `${formatNumber(runCount)}개`, `
+          <section class="agentic-run-panel">
+            <div class="agentic-run-panel-toolbar">
+              <span>이전 실행을 선택해 결과를 다시 볼 수 있습니다.</span>
+              <button type="button" class="secondary slim-btn" id="newAgenticConversationBtn" ${inputBlocked ? 'disabled' : ''}>새 대화</button>
+            </div>
+            ${renderAgenticRunList()}
+          </section>
+        `)}
 
       </aside>
 
@@ -7898,6 +8251,8 @@ function renderAgenticView() {
   `;
   renderAgenticAttachmentPreview();
   renderAgenticMessages();
+  bindAgenticContextPanels(host);
+  bindAgenticOutputScroll();
 }
 
 function renderViews() {
@@ -7908,7 +8263,32 @@ function renderViews() {
 
   workspace.innerHTML = `
     <div class="workspace-shell workspace-console-shell">
-      <section class="panel workspace-session-panel">
+      <aside class="panel workspace-conversation-rail nav-thread-panel" aria-labelledby="workspaceSidebarSectionLabel">
+        <div class="workspace-rail-header">
+          <div class="workspace-rail-heading">
+            <p class="eyebrow">CHAT HISTORY</p>
+            <div class="workspace-rail-title-row nav-thread-head">
+              <h2 id="workspaceSidebarSectionLabel">대화</h2>
+              <span class="pill subtle" id="threadCountPill">0개</span>
+            </div>
+          </div>
+          <div class="nav-actions workspace-rail-actions">
+            <button id="newThreadBtn" class="ghost-btn workspace-new-thread-btn" type="button">+ 새 대화</button>
+          </div>
+        </div>
+        <label class="field compact-field nav-thread-search workspace-rail-search">
+          <span id="workspaceSidebarSearchLabel">대화 검색</span>
+          <input id="threadSearch" type="search" autocomplete="off" placeholder="대화 검색" />
+        </label>
+        <div class="nav-thread-current workspace-rail-current">
+          <span class="nav-thread-current-label" id="workspaceSidebarCurrentLabel">현재 대화</span>
+          <span class="pill subtle" id="currentThreadPill">default</span>
+        </div>
+        <nav id="threadList" class="thread-list nav-thread-list workspace-rail-list" aria-label="저장된 대화"></nav>
+      </aside>
+
+      <div class="workspace-main-canvas">
+        <section class="panel workspace-session-panel" aria-label="현재 대화 설정">
         <div class="workspace-session-header">
           <div class="workspace-session-title-block">
             <p class="eyebrow">WIKI RAG</p>
@@ -7916,44 +8296,43 @@ function renderViews() {
           </div>
         </div>
         <div id="workspaceChatControls" class="workspace-mode-panel workspace-runtime-strip">
-          <div class="workspace-mode-panel-head workspace-controls-mobile-head">
-            <div class="workspace-mode-panel-actions">
-              <button type="button" class="secondary slim-btn workspace-chat-controls-toggle" id="toggleWorkspaceChatControlsBtn" aria-expanded="true">설정 숨기기</button>
+          <div class="workspace-runtime-primary-bar">
+            <label class="field compact-field workspace-session-model-field model-select-field workspace-primary-model-field">
+              <span>모델</span>
+              <select id="workspaceModelSelect" aria-label="대화 모델"></select>
+            </label>
+            <div class="workspace-primary-presets" aria-label="Wiki RAG 프리셋">
+              ${Object.keys(SESSION_PRESETS)
+                .map(
+                  (key) =>
+                    `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
+                )
+                .join('')}
             </div>
+            <button type="button" class="secondary slim-btn workspace-chat-controls-toggle" id="toggleWorkspaceChatControlsBtn" aria-expanded="false" aria-controls="workspaceChatControlsPanel">세부 설정</button>
           </div>
-          <section id="workspaceChatControlsPanel" class="workspace-chat-controls-panel">
-            <div class="workspace-chat-controls-grid">
+          <section id="workspaceChatControlsPanel" class="workspace-chat-controls-panel" hidden>
+            <div class="workspace-chat-controls-grid workspace-runtime-secondary-grid">
               <section class="workspace-runtime-card workspace-runtime-model-card">
-                <span class="workspace-runtime-label">모델</span>
-                <label class="field compact-field workspace-session-model-field model-select-field">
-                  <span>모델</span>
-                  <div class="workspace-session-model-inline">
-                    <select id="workspaceModelSelect"></select>
-                    <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
-                  </div>
-                </label>
-                <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
+                <span class="workspace-runtime-label">모델 관리</span>
+                <div class="workspace-model-maintenance">
+                  <button type="button" class="secondary slim-btn" id="refreshModelListBtn">모델 새로고침</button>
+                  <span id="workspaceModelNotice" class="notice neutral workspace-session-notice">모델 목록을 준비 중입니다.</span>
+                </div>
               </section>
               <section class="workspace-runtime-card workspace-runtime-tuning-card workspace-runtime-controls-block">
                 <div class="workspace-runtime-tuning-row workspace-runtime-tuning-head">
-                  <span class="workspace-runtime-label">Wiki RAG 설정</span>
-                  <div class="preset-row workspace-runtime-presets">
-                  ${Object.keys(SESSION_PRESETS)
-                    .map(
-                      (key) =>
-                        `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
-                    )
-                    .join('')}
-                  </div>
+                  <span class="workspace-runtime-label">응답 방식</span>
+                  <span class="workspace-runtime-help">현재 대화에만 적용됩니다.</span>
                 </div>
                 <div class="workspace-runtime-tuning-row workspace-runtime-tuning-controls">
                   <div class="workspace-runtime-inline-controls">
                     <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                      <span>RAG</span>
+                      <span>Wiki RAG</span>
                       <input id="sessionRagEnabled" type="checkbox" />
                     </label>
                     <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                      <span>Stream</span>
+                      <span>실시간 응답</span>
                       <input id="sessionStream" type="checkbox" />
                     </label>
                   </div>
@@ -7961,8 +8340,8 @@ function renderViews() {
                     <label class="field compact-field workspace-range-field">
                       <span>Wiki Top-K</span>
                       <div class="workspace-range-control">
-                        <input id="sessionDocTopK" type="number" min="1" max="50" />
-                        <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" />
+                        <input id="sessionDocTopK" type="number" min="1" max="50" aria-label="Wiki Top-K 값" />
+                        <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" aria-label="Wiki Top-K 범위" />
                       </div>
                     </label>
                   </div>
@@ -7971,9 +8350,9 @@ function renderViews() {
             </div>
           </section>
         </div>
-      </section>
+        </section>
 
-      <section class="panel conversation-panel chat-stage-panel workspace-chat-layout">
+        <section class="panel conversation-panel chat-stage-panel workspace-chat-layout" aria-labelledby="workspaceConversationTitle">
         <div class="conversation-stage-head">
           <div>
             <p id="workspaceConversationEyebrow" class="eyebrow">대화</p>
@@ -7986,7 +8365,7 @@ function renderViews() {
           </div>
         </div>
         <div class="chat-scroll-wrap workspace-message-stage">
-          <div id="chatMessages" class="messages chat-messages"></div>
+          <div id="chatMessages" class="messages chat-messages" role="log" aria-label="대화 메시지" aria-live="polite"></div>
         </div>
 
         <div class="composer-shell" data-workspace-mode="chat">
@@ -8012,7 +8391,8 @@ function renderViews() {
             </div>
           </div>
         </div>
-      </section>
+        </section>
+      </div>
 
     </div>
   `;
@@ -8062,32 +8442,36 @@ function renderViews() {
       </section>
       ${adminSubnavHtml()}
       <div class="admin-section-host">
-        <section class="admin-subpage" data-admin-section-panel="runtime">
-          <div class="admin-config-grid admin-runtime-grid">
-            ${adminConnectionSettingsHtml()}
-            ${adminEndpointSettingsHtml()}
-            ${adminTokenSettingsHtml()}
+        <section class="admin-subpage" id="admin-panel-runtime" data-admin-section-panel="runtime" role="tabpanel" aria-labelledby="admin-tab-runtime">
+          <div class="admin-config-grid admin-runtime-grid admin-runtime-layout">
+            <div class="admin-runtime-upstream">
+              ${adminConnectionSettingsHtml()}
+            </div>
+            <div class="admin-runtime-support">
+              ${adminEndpointSettingsHtml()}
+              ${adminTokenSettingsHtml()}
+            </div>
           </div>
         </section>
-        <section class="admin-subpage" data-admin-section-panel="retrieval">
+        <section class="admin-subpage" id="admin-panel-retrieval" data-admin-section-panel="retrieval" role="tabpanel" aria-labelledby="admin-tab-retrieval">
           <div class="admin-config-grid">
             ${adminRagSettingsHtml()}
             ${adminVectorSettingsHtml()}
           </div>
         </section>
-        <section class="admin-subpage" data-admin-section-panel="skills">
+        <section class="admin-subpage" id="admin-panel-skills" data-admin-section-panel="skills" role="tabpanel" aria-labelledby="admin-tab-skills">
           ${adminSkillsHtml()}
         </section>
-        <section class="admin-subpage" data-admin-section-panel="tools">
+        <section class="admin-subpage" id="admin-panel-tools" data-admin-section-panel="tools" role="tabpanel" aria-labelledby="admin-tab-tools">
           ${adminAgenticToolsHtml()}
         </section>
-        <section class="admin-subpage" data-admin-section-panel="mcp">
+        <section class="admin-subpage" id="admin-panel-mcp" data-admin-section-panel="mcp" role="tabpanel" aria-labelledby="admin-tab-mcp">
           ${adminMcpManagementHtml()}
         </section>
-        <section class="admin-subpage" data-admin-section-panel="history">
+        <section class="admin-subpage" id="admin-panel-history" data-admin-section-panel="history" role="tabpanel" aria-labelledby="admin-tab-history">
           ${adminHistoryReviewHtml()}
         </section>
-        <section class="admin-subpage" data-admin-section-panel="advanced">
+        <section class="admin-subpage" id="admin-panel-advanced" data-admin-section-panel="advanced" role="tabpanel" aria-labelledby="admin-tab-advanced">
           ${adminAdvancedSettingsHtml()}
         </section>
       </div>
@@ -8234,7 +8618,7 @@ function renderThreadList() {
       const preview = latestThreadPreview(row.messages);
       const time = formatTime(row.updatedAt);
       return `
-        <button type="button" class="thread-item ${active}" data-thread-id="${escAttr(row.threadId)}" title="${escAttr(`${title} · ${preview} · ${row.threadId}`)}">
+        <button type="button" class="thread-item ${active}" data-thread-id="${escAttr(row.threadId)}" title="${escAttr(`${title} · ${preview} · ${row.threadId}`)}" ${active ? 'aria-current="true"' : ''}>
           <span class="thread-item-title-row">
             <span class="thread-item-title">${esc(title)}</span>
             <span class="thread-item-time">${esc(time || '-')}</span>
@@ -8263,11 +8647,263 @@ function renderWorkspaceSidebar() {
   if (!workspaceViewActive) return;
   if (currentRow) currentRow.classList.toggle('hidden', false);
   if (newButton) newButton.textContent = '+ 새 대화';
-  if (sectionLabel) sectionLabel.textContent = 'CONVERSATIONS';
+  if (sectionLabel) sectionLabel.textContent = '대화';
   if (searchLabel) searchLabel.textContent = '대화 검색';
-  if (currentLabel) currentLabel.textContent = '현재 스레드';
+  if (currentLabel) currentLabel.textContent = '현재 대화';
   if (searchInput) searchInput.placeholder = '대화 검색';
   renderThreadList();
+}
+
+function mountChatWikiSaveActions(box, messages) {
+  if (!box) return;
+  if (!box.__chatWikiActionObserver && typeof MutationObserver === 'function') {
+    const observer = new MutationObserver(() => {
+      if (box.__chatWikiActionFrame) return;
+      box.__chatWikiActionFrame = window.requestAnimationFrame(() => {
+        box.__chatWikiActionFrame = 0;
+        mountChatWikiSaveActions(box, [...state.messages, ...state.pendingMessages]);
+      });
+    });
+    observer.observe(box, { childList: true, subtree: true });
+    box.__chatWikiActionObserver = observer;
+  }
+  const articles = Array.from(box.querySelectorAll('article.message'));
+  (Array.isArray(messages) ? messages : []).forEach((message, index) => {
+    if (message?.role !== 'assistant' || message?.streaming || !String(message?.content || '').trim()) return;
+    const article = articles[index];
+    if (!article) return;
+    let footer = article.querySelector('.message-footer');
+    if (!footer) {
+      footer = document.createElement('div');
+      footer.className = 'message-footer';
+      article.appendChild(footer);
+    }
+    if (!article.querySelector('[data-chat-save-wiki]')) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'message-action chat-save-wiki-action';
+      button.dataset.chatSaveWiki = String(index);
+      button.textContent = 'Wiki에 저장';
+      footer.prepend(button);
+    }
+    if (!article.querySelector('[data-chat-source-strip]')) {
+      const citations = Object.values(buildRagCitationMap(messageRagTrace(message)));
+      if (citations.length) {
+        const strip = document.createElement('section');
+        strip.className = 'chat-source-strip';
+        strip.dataset.chatSourceStrip = String(index);
+        strip.setAttribute('aria-label', `답변 근거 ${citations.length}개`);
+        const label = document.createElement('span');
+        label.className = 'chat-source-strip-label';
+        label.textContent = `근거 ${citations.length}개`;
+        const list = document.createElement('div');
+        list.className = 'chat-source-strip-list';
+        citations.forEach((citation) => {
+          const citationId = normalizeRagCitationId(citation?.citation_id);
+          if (!citationId) return;
+          const sourceButton = document.createElement('button');
+          sourceButton.type = 'button';
+          sourceButton.className = 'message-source-chip';
+          sourceButton.textContent = `${citationId} · ${citation?.title || citation?.wiki_path || 'Wiki 근거'}`;
+          sourceButton.title = citation?.wiki_path || citation?.section_path || citation?.title || citationId;
+          sourceButton.addEventListener('click', () => {
+            window.dispatchEvent(new CustomEvent('chat:citation-click', {
+              detail: { citationId, citation }
+            }));
+          });
+          list.appendChild(sourceButton);
+        });
+        strip.append(label, list);
+        article.insertBefore(strip, footer);
+      }
+    }
+  });
+}
+
+function chatWikiDraftTitle(message) {
+  const content = String(message?.content || '').trim();
+  const heading = content.match(/^#{1,3}\s+(.+)$/m)?.[1]?.trim();
+  if (heading) return heading.slice(0, 100);
+  const firstLine = content.split(/\r?\n/).map((line) => line.replace(/^[-*>#\s]+/, '').trim()).find(Boolean) || 'Chat Wiki';
+  return firstLine.slice(0, 100);
+}
+
+function closeChatWikiDraftModal() {
+  document.getElementById('chatWikiDraftModal')?.remove();
+  state.chatWikiDraft = null;
+}
+
+async function buildChatWikiDraft(message) {
+  const citationMap = buildRagCitationMap(messageRagTrace(message));
+  const citations = Object.values(citationMap);
+  const citationDocs = await Promise.all(citations.map(async (citation) => {
+    const pathValue = String(citation?.wiki_path || wikiPathFromCitation(citation)).trim();
+    if (!pathValue || typeof window.appApi?.wikiGetDoc !== 'function') return { citation, doc: null };
+    try {
+      return { citation, doc: await window.appApi.wikiGetDoc({ path: pathValue }) };
+    } catch {
+      return { citation, doc: null };
+    }
+  }));
+  const sources = [];
+  citationDocs.forEach(({ citation, doc }) => {
+    const wikiPath = String(doc?.path || citation?.wiki_path || '').trim();
+    const rawLinks = wikiDocSourceLinks(doc);
+    if (rawLinks.length) {
+      rawLinks.forEach((link) => sources.push({
+        key: `raw:${link.raw_path}`,
+        path: link.raw_path,
+        title: link.title || link.raw_path,
+        kind: 'raw',
+        sourceRevision: Number(link.raw_revision || link.source_revision || link.raw?.source_revision || 1),
+        sourceHash: String(link.raw_hash || link.source_hash || link.raw?.content_hash || ''),
+        citationId: citation?.citation_id || '',
+        wikiPath
+      }));
+    } else if (wikiPath) {
+      sources.push({
+        key: `wiki:${wikiPath}`,
+        path: wikiPath,
+        title: doc?.title || citation?.title || wikiPath,
+        kind: 'wiki',
+        citationId: citation?.citation_id || '',
+        wikiPath
+      });
+    }
+  });
+  const uniqueSources = [...new Map(sources.map((source) => [source.key, source])).values()];
+  const title = chatWikiDraftTitle(message);
+  const citationRefs = [...new Map(uniqueSources
+    .filter((source) => source.wikiPath)
+    .map((source) => [source.wikiPath, source])).values()]
+    .map((source) => `- [[${source.wikiPath}|${source.title || source.wikiPath}]]${source.citationId ? ` (${source.citationId})` : ''}`);
+  const answerBody = String(message?.content || '').trim();
+  return {
+    title,
+    path: `wiki/chat/${slugifyClient(title, `chat-${Date.now()}`)}.md`,
+    bodyMarkdown: citationRefs.length ? `${answerBody}\n\n## 근거 Wiki\n\n${citationRefs.join('\n')}` : answerBody,
+    summary: title,
+    tags: ['chat-filing'],
+    managementMode: 'hybrid',
+    sources: uniqueSources
+  };
+}
+
+async function showChatWikiDraftModal(message) {
+  closeChatWikiDraftModal();
+  try {
+    const draft = await buildChatWikiDraft(message);
+    state.chatWikiDraft = draft;
+    const modal = document.createElement('div');
+    modal.id = 'chatWikiDraftModal';
+    modal.className = 'knowledge-modal-backdrop chat-wiki-draft-backdrop';
+    modal.innerHTML = `
+      <section class="knowledge-modal-card chat-wiki-draft-card" role="dialog" aria-modal="true" aria-label="Chat 답변을 Wiki에 저장" tabindex="-1">
+        <header class="chat-wiki-draft-head">
+          <div><p class="eyebrow">선택적 Wiki filing</p><h2>Chat 답변을 Wiki에 저장</h2><p class="panel-copy">자동 저장하지 않습니다. 제목, 경로, 본문과 연결할 citation Source를 검토하세요.</p></div>
+          <button type="button" class="secondary" data-chat-wiki-draft-close>닫기</button>
+        </header>
+        <div class="knowledge-modal-body chat-wiki-draft-body">
+          <div class="field-grid two">
+            <label class="field"><span>제목</span><input id="chatWikiDraftTitle" value="${escAttr(draft.title)}" /></label>
+            <label class="field"><span>Wiki Path</span><input id="chatWikiDraftPath" value="${escAttr(draft.path)}" /></label>
+            <label class="field"><span>요약</span><input id="chatWikiDraftSummary" value="${escAttr(draft.summary)}" /></label>
+            <label class="field"><span>관리 방식</span><select id="chatWikiDraftManagement"><option value="hybrid" selected>혼합 관리</option><option value="human_curated">사람 관리</option><option value="llm_managed">LLM 관리</option></select></label>
+          </div>
+          <section class="chat-wiki-source-review">
+            <div class="knowledge-markdown-head"><span>연결 citation Source</span><span class="pill subtle">${esc(formatNumber(draft.sources.length))}</span></div>
+            ${draft.sources.length ? `<div class="chat-wiki-source-list">${draft.sources.map((source, index) => `
+              <label class="chat-wiki-source-row">
+                <input type="checkbox" data-chat-wiki-source="${escAttr(String(index))}" checked />
+                <span><strong>${esc(source.title)}</strong><small>${esc([source.citationId, source.kind, source.path].filter(Boolean).join(' · '))}</small></span>
+              </label>
+            `).join('')}</div>` : '<p class="empty-note compact">이 답변에는 연결 가능한 citation Source가 없습니다. 독립 Wiki로 저장할 수 있습니다.</p>'}
+          </section>
+          <label class="field knowledge-modal-editor-field"><span>본문 Markdown</span><textarea id="chatWikiDraftBody" spellcheck="false">${esc(draft.bodyMarkdown)}</textarea></label>
+        </div>
+        <footer class="toolbar wrap chat-wiki-draft-actions">
+          <button type="button" class="secondary" data-chat-wiki-draft-close>취소</button>
+          <button type="button" data-chat-wiki-draft-save>검토한 내용으로 Wiki 저장</button>
+        </footer>
+      </section>
+    `;
+    document.body.appendChild(modal);
+    modal.querySelector('.chat-wiki-draft-card')?.focus();
+    modal.addEventListener('click', (event) => {
+      if (event.target.closest('[data-chat-wiki-draft-close]')) {
+        closeChatWikiDraftModal();
+        return;
+      }
+      if (event.target.closest('[data-chat-wiki-draft-save]')) {
+        const title = document.getElementById('chatWikiDraftTitle')?.value?.trim() || '';
+        const pathValue = document.getElementById('chatWikiDraftPath')?.value?.trim() || '';
+        const summary = document.getElementById('chatWikiDraftSummary')?.value || '';
+        const bodyMarkdown = document.getElementById('chatWikiDraftBody')?.value || '';
+        const managementMode = document.getElementById('chatWikiDraftManagement')?.value || 'hybrid';
+        const selectedSources = Array.from(modal.querySelectorAll('[data-chat-wiki-source]:checked'))
+          .map((checkbox) => draft.sources[Number(checkbox.dataset.chatWikiSource || -1)])
+          .filter(Boolean);
+        if (!title || !pathValue || !bodyMarkdown.trim()) {
+          showChatNotice('제목, Wiki Path, 본문을 확인하세요.', 'warning');
+          return;
+        }
+        const saveButton = modal.querySelector('[data-chat-wiki-draft-save]');
+        if (saveButton) saveButton.disabled = true;
+        void (async () => {
+          try {
+            const rawSources = selectedSources.filter((source) => source.kind === 'raw');
+            const out = await window.appApi.wikiCreateDoc({
+              layer: 'wiki',
+              path: pathValue,
+              title,
+              type: wikiTypeFromPath(pathValue),
+              category: wikiTypeFromPath(pathValue),
+              summary,
+              tags: draft.tags,
+              bodyMarkdown,
+              status: 'active',
+              managementMode,
+              management_mode: managementMode,
+              editOrigin: 'chat_filing',
+              changeSummary: 'file reviewed assistant answer',
+              sourcePath: rawSources[0]?.path || '',
+              sourceRevision: rawSources[0]?.sourceRevision || 1,
+              sourceHash: rawSources[0]?.sourceHash || '',
+              sourcePaths: rawSources.map((source) => source.path),
+              sourceLinks: rawSources.map((source) => ({
+                sourcePath: source.path,
+                sourceRevision: source.sourceRevision || 1,
+                sourceHash: source.sourceHash || '',
+                citationId: source.citationId,
+                wikiPath: source.wikiPath
+              })),
+              citationSources: selectedSources
+            });
+            if (out?.status === 'split_required') {
+              throw new Error('Wiki 본문이 너무 큽니다. 답변을 나누어 저장하세요.');
+            }
+            closeChatWikiDraftModal();
+            await refreshWikiState();
+            state.knowledgeTab = 'wiki';
+            state.wikiSelectedPath = out?.path || pathValue;
+            clearWikiEditorMode();
+            setView('knowledge');
+            if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+            renderKnowledgeWorkbench();
+            showIngestNotice('Chat 답변을 검토한 내용으로 Wiki에 저장했습니다.', 'good');
+          } catch (err) {
+            showChatNotice(`Wiki 저장 실패: ${err.message}`, 'danger');
+            if (saveButton) saveButton.disabled = false;
+          }
+        })();
+      }
+    });
+    modal.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeChatWikiDraftModal();
+    });
+  } catch (err) {
+    showChatNotice(`Wiki draft 생성 실패: ${err.message}`, 'danger');
+  }
 }
 
 function renderMessages(options = {}) {
@@ -8348,6 +8984,9 @@ function renderMessages(options = {}) {
       })
       .join('');
   }
+
+  mountChatWikiSaveActions(box, combined);
+  afterConversationRender(() => mountChatWikiSaveActions(box, combined), hasStreamingMessage ? 8 : 2);
 
   restoreWorkspaceChatScrollAfterRender(workspaceChatScrollElement(box), {
     forceScrollToBottom,
@@ -8491,7 +9130,6 @@ function renderKnowledgeSummary() {
 }
 
 function renderWorkspaceModeUi() {
-  const compactViewport = isCompactWorkspaceViewport();
   const chatControlsExpanded = workspaceChatControlsExpanded();
   const chatControls = document.getElementById('workspaceChatControls');
   const chatControlsPanel = document.getElementById('workspaceChatControlsPanel');
@@ -8515,8 +9153,8 @@ function renderWorkspaceModeUi() {
     chatControlsPanel.classList.toggle('hidden', !chatControlsExpanded);
   }
   if (chatToggle) {
-    chatToggle.hidden = !compactViewport;
-    chatToggle.textContent = chatControlsExpanded ? '설정 숨기기' : '설정 보기';
+    chatToggle.hidden = false;
+    chatToggle.textContent = chatControlsExpanded ? '세부 설정 닫기' : '세부 설정';
     chatToggle.setAttribute('aria-expanded', String(chatControlsExpanded));
   }
   if (eyebrow) eyebrow.textContent = '대화';
@@ -8734,11 +9372,12 @@ function isAdminWikiSystemPath(pathValue) {
 }
 
 function isGeneratedWikiPath(pathValue) {
-  return ['log.md'].includes(String(pathValue || '').trim());
+  return ['index.md', 'log.md'].includes(String(pathValue || '').trim());
 }
 
 function canEditWikiDoc(doc) {
   if (!doc) return false;
+  if (isGeneratedWikiPath(doc.path)) return false;
   if (doc.layer === 'raw') return true;
   if (doc.layer === 'wiki') return true;
   if (doc.path === 'schema.md') return true;
@@ -8747,13 +9386,14 @@ function canEditWikiDoc(doc) {
 
 function canDeleteWikiDoc(doc) {
   if (!doc) return false;
-  return !isGeneratedWikiPath(doc.path) && doc.path !== 'schema.md';
+  return doc.layer !== 'system' && !isGeneratedWikiPath(doc.path) && doc.path !== 'schema.md';
 }
 
 function clearWikiEditorMode() {
   state.wikiEditorMode = 'view';
   state.wikiEditingPath = '';
   state.wikiCreateDraft = null;
+  clearWikiEditorBaseline();
 }
 
 function wikiDocDetailCache() {
@@ -9332,6 +9972,132 @@ function activeMaterializeStreamForRaw(rawPath) {
   return state.wikiMaterializeStreamDrafts[key] || null;
 }
 
+function normalizeWikiChangeSetItem(item, index = 0) {
+  const row = item && typeof item === 'object' ? item : {};
+  const targetPath = String(row.targetPath || row.target_path || row.path || '').trim();
+  return {
+    ...row,
+    itemId: String(row.itemId || row.item_id || row.id || `item-${index + 1}`),
+    targetDocId: String(row.targetDocId || row.target_doc_id || row.docId || row.doc_id || ''),
+    targetPath,
+    changeType: String(row.changeType || row.change_type || (row.baseContentHash || row.base_content_hash ? 'update' : 'create')).trim() || 'update',
+    baseContentHash: String(row.baseContentHash || row.base_content_hash || ''),
+    baseRevision: Number(row.baseRevision || row.base_revision || row.base?.revision || row.baseSnapshot?.revision || row.base_snapshot?.revision || 0),
+    basePath: String(row.basePath || row.base_path || row.base?.path || row.baseSnapshot?.path || row.base_snapshot?.path || targetPath),
+    baseSnapshot: row.base || row.baseSnapshot || row.base_snapshot || null,
+    baseBodyMarkdown: String(row.baseBodyMarkdown || row.base_body_markdown || row.base?.bodyMarkdown || row.base?.body_markdown || row.baseSnapshot?.bodyMarkdown || row.baseSnapshot?.body_markdown || row.base_snapshot?.bodyMarkdown || row.base_snapshot?.body_markdown || ''),
+    title: String(row.title || targetPath || `Wiki ${index + 1}`),
+    type: String(row.type || wikiTypeFromPath(targetPath)),
+    category: String(row.category || row.type || wikiTypeFromPath(targetPath)),
+    summary: String(row.summary || ''),
+    tags: Array.isArray(row.tags) ? row.tags.filter(Boolean) : [],
+    bodyMarkdown: String(row.bodyMarkdown || row.body_markdown || row.content || ''),
+    claims: Array.isArray(row.claims) ? row.claims : [],
+    evidence: Array.isArray(row.evidence) ? row.evidence : [],
+    sourcePath: String(row.sourcePath || row.source_path || ''),
+    sourceRevision: Number(row.sourceRevision || row.source_revision || 0),
+    sourceHash: String(row.sourceHash || row.source_hash || '')
+  };
+}
+
+function normalizeWikiChangeSet(value) {
+  const candidate = value?.changeSet || value?.change_set || value;
+  if (!candidate || typeof candidate !== 'object') return null;
+  const rawItems = Array.isArray(candidate.items)
+    ? candidate.items
+    : Array.isArray(value?.documents)
+      ? value.documents
+      : [];
+  const items = rawItems.map(normalizeWikiChangeSetItem).filter((item) => item.targetPath);
+  const id = String(candidate.id || candidate.changeSetId || candidate.change_set_id || '');
+  if (!items.length && !id) return null;
+  return {
+    ...candidate,
+    id,
+    status: String(candidate.status || 'draft'),
+    summary: String(candidate.summary || value?.summary || ''),
+    sourcePath: String(candidate.sourcePath || candidate.source_path || items[0]?.sourcePath || ''),
+    createdAt: candidate.createdAt || candidate.created_at || '',
+    items
+  };
+}
+
+function rememberWikiChangeSet(changeSet) {
+  const normalized = normalizeWikiChangeSet(changeSet);
+  if (!normalized) return null;
+  const key = normalized.id || `${normalized.sourcePath}:${normalized.createdAt || Date.now()}`;
+  const rows = Array.isArray(state.wikiChangeSets) ? state.wikiChangeSets : [];
+  state.wikiChangeSets = [normalized, ...rows.filter((row) => String(row?.id || '') !== String(normalized.id || ''))].slice(0, 50);
+  if (!state.wikiChangeSetIncludedById?.[key]) {
+    state.wikiChangeSetIncludedById = {
+      ...(state.wikiChangeSetIncludedById || {}),
+      [key]: Object.fromEntries(normalized.items.map((item) => [item.itemId, true]))
+    };
+  }
+  return normalized;
+}
+
+function wikiChangeSetSelectionKey(changeSet) {
+  return String(changeSet?.id || `${changeSet?.sourcePath || 'change-set'}:${changeSet?.createdAt || ''}`);
+}
+
+function wikiChangeSetItemIncluded(changeSet, itemId) {
+  const key = wikiChangeSetSelectionKey(changeSet);
+  return state.wikiChangeSetIncludedById?.[key]?.[String(itemId || '')] !== false;
+}
+
+function setWikiChangeSetItemIncluded(changeSet, itemId, included) {
+  const key = wikiChangeSetSelectionKey(changeSet);
+  state.wikiChangeSetIncludedById = {
+    ...(state.wikiChangeSetIncludedById || {}),
+    [key]: {
+      ...(state.wikiChangeSetIncludedById?.[key] || {}),
+      [String(itemId || '')]: Boolean(included)
+    }
+  };
+}
+
+function includedWikiChangeSetItemIds(changeSet) {
+  return (changeSet?.items || [])
+    .filter((item) => wikiChangeSetItemIncluded(changeSet, item.itemId))
+    .map((item) => item.itemId);
+}
+
+async function hydrateWikiChangeSetCurrentDocs(changeSet, options = {}) {
+  const normalized = normalizeWikiChangeSet(changeSet);
+  if (!normalized || typeof window.appApi?.wikiGetDoc !== 'function') return;
+  const paths = [...new Set(normalized.items.map((item) => item.targetPath).filter(Boolean))];
+  const rows = await Promise.all(paths.map(async (targetPath) => {
+    const cached = options.force ? null : wikiDocByPath(targetPath);
+    if (cached?.body_markdown != null || cached?.bodyMarkdown != null) return [targetPath, cached];
+    try {
+      return [targetPath, await window.appApi.wikiGetDoc({ path: targetPath })];
+    } catch {
+      return [targetPath, null];
+    }
+  }));
+  state.wikiChangeSetCurrentDocs = {
+    ...(state.wikiChangeSetCurrentDocs || {}),
+    ...Object.fromEntries(rows)
+  };
+}
+
+async function refreshWikiChangeSets() {
+  if (typeof window.appApi?.wikiListChangeSets !== 'function') return [];
+  try {
+    const out = await window.appApi.wikiListChangeSets({ limit: 50 });
+    const rows = Array.isArray(out) ? out : Array.isArray(out?.changeSets) ? out.changeSets : Array.isArray(out?.change_sets) ? out.change_sets : [];
+    const refreshed = rows.map(normalizeWikiChangeSet).filter((row) => row && ['draft', 'draft_ready', 'conflict', 'pending'].includes(String(row.status || 'draft').toLowerCase()));
+    const refreshedIds = new Set(refreshed.map((row) => String(row.id || '')));
+    const localConflicts = (state.wikiChangeSets || []).filter((row) => String(row?.status || '').toLowerCase() === 'conflict' && !refreshedIds.has(String(row?.id || '')));
+    state.wikiChangeSets = [...refreshed, ...localConflicts].slice(0, 50);
+    state.wikiChangeSets.forEach(rememberWikiChangeSet);
+    return state.wikiChangeSets;
+  } catch {
+    return [];
+  }
+}
+
 function resetToRawSourceDetail(rawPath) {
   const path = String(rawPath || '').trim();
   state.knowledgeTab = 'raw';
@@ -9358,17 +10124,19 @@ function slugifyClient(text, fallback = 'source') {
 }
 
 function wikiDirectCreateDraftFromSource(raw) {
+  const linkedPath = String(Array.isArray(raw?.linked_wiki_paths) ? raw.linked_wiki_paths.find(Boolean) || '' : '').trim();
+  const linkedWiki = linkedPath ? wikiDocByPath(linkedPath) : null;
   const explicitTitle = String(raw?.title || '').trim();
-  const title = explicitTitle || wikiSourceDisplayTitle(raw) || 'Source Wiki';
+  const title = explicitTitle || String(linkedWiki?.title || wikiSourceDisplayTitle(raw) || 'Source Wiki');
   const slug = slugifyClient(title || raw?.path || 'source');
   const rawPath = String(raw?.path || '').trim();
   const body = String(raw?.body_markdown || raw?.bodyMarkdown || '').trim();
   return {
     layer: 'wiki',
-    type: 'source_summary',
-    category: 'source_summary',
-    sort_order: nextWikiSortOrderForCategory('source_summary'),
-    path: `wiki/sources/${slug}.md`,
+    type: linkedWiki?.type || 'source_summary',
+    category: linkedWiki?.category || 'source_summary',
+    sort_order: linkedWiki?.sort_order || nextWikiSortOrderForCategory('source_summary'),
+    path: linkedPath || `wiki/sources/${slug}.md`,
     title,
     summary: String(raw?.summary || title || '').trim(),
     tags: Array.isArray(raw?.tags) ? raw.tags : [],
@@ -9719,7 +10487,7 @@ function wikiFolderParentPath(folderPath, layer = 'wiki') {
 }
 
 function canMoveWikiDoc(doc) {
-  return Boolean(doc?.path) && !isGeneratedWikiPath(doc.path) && doc.path !== 'schema.md';
+  return Boolean(doc?.path) && doc?.layer !== 'system' && !isGeneratedWikiPath(doc.path) && doc.path !== 'schema.md';
 }
 
 function wikiMoveSelectionSet() {
@@ -9781,6 +10549,32 @@ function openWikiFolderDraft(mode, options = {}) {
   };
 }
 
+function wikiDirectSourceProvenance(raw, draft) {
+  const rawPath = String(raw?.path || '').trim();
+  const sourceRevision = Number(raw?.source_revision || raw?.sourceRevision || 1);
+  const sourceHash = String(raw?.content_hash || raw?.contentHash || '');
+  const rawBody = String(raw?.body_markdown || raw?.bodyMarkdown || '');
+  const quote = rawBody.slice(0, 280);
+  const claimId = `claim-${slugifyClient(rawPath || draft?.title || 'source')}-summary`;
+  const claimText = String(raw?.summary || draft?.summary || draft?.title || 'Source summary').trim();
+  return {
+    claims: [{ claimId, text: claimText, type: 'summary', confidence: 1, status: 'active' }],
+    evidence: [{
+      claimId,
+      evidenceId: `evidence-${slugifyClient(rawPath || draft?.title || 'source')}-${sourceRevision}`,
+      sourcePath: rawPath,
+      sourceRevision,
+      sourceHash,
+      locator: 'body',
+      quoteOffset: 0,
+      quoteLength: quote.length,
+      quote,
+      confidence: 1
+    }],
+    sourceLinks: [{ sourcePath: rawPath, sourceRevision, sourceHash, linkType: 'source' }]
+  };
+}
+
 function openWikiFolderMoveDraft(options = {}) {
   const layer = wikiTreeLayer(options.layer || (String(options.path || '').startsWith('raw') ? 'raw' : 'wiki'));
   const pathValue = normalizeWikiTreeParentPath(layer, options.path || layer);
@@ -9827,6 +10621,52 @@ function rewriteWikiPathPrefix(value, oldPrefix, nextPrefix) {
   if (text === oldText) return nextText;
   if (text.startsWith(`${oldText}/`)) return `${nextText}${text.slice(oldText.length)}`;
   return text;
+}
+
+function rewriteWikiTreeCollapsedPathPrefix(oldPrefix, nextPrefix) {
+  const nextState: Record<string, any> = {};
+  Object.entries(state.wikiTreeCollapsedPaths || {}).forEach(([pathValue, collapsed]) => {
+    const rewritten = rewriteWikiPathPrefix(pathValue, oldPrefix, nextPrefix);
+    if (rewritten) nextState[rewritten] = collapsed;
+  });
+  state.wikiTreeCollapsedPaths = nextState;
+}
+
+function removeWikiTreeCollapsedPathPrefix(pathPrefix) {
+  const prefix = String(pathPrefix || '').replace(/\/+$/g, '');
+  if (!prefix) return;
+  state.wikiTreeCollapsedPaths = Object.fromEntries(
+    Object.entries(state.wikiTreeCollapsedPaths || {})
+      .filter(([pathValue]) => pathValue !== prefix && !pathValue.startsWith(`${prefix}/`))
+  );
+}
+
+function rewriteWikiClientPathState(oldPrefix, nextPrefix) {
+  rewriteWikiTreeCollapsedPathPrefix(oldPrefix, nextPrefix);
+  state.wikiSelectedPath = rewriteWikiPathPrefix(state.wikiSelectedPath, oldPrefix, nextPrefix);
+  state.wikiEditingPath = rewriteWikiPathPrefix(state.wikiEditingPath, oldPrefix, nextPrefix);
+  state.wikiMaterializingPath = rewriteWikiPathPrefix(state.wikiMaterializingPath, oldPrefix, nextPrefix);
+  state.wikiMoveSelectedPaths = (Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : [])
+    .map((pathValue) => rewriteWikiPathPrefix(pathValue, oldPrefix, nextPrefix));
+  state.wikiBulkMoveTargetByLayer = Object.fromEntries(
+    Object.entries(state.wikiBulkMoveTargetByLayer || {})
+      .map(([layer, pathValue]) => [layer, rewriteWikiPathPrefix(pathValue, oldPrefix, nextPrefix)])
+  );
+}
+
+function removeWikiClientPathState(pathPrefix) {
+  const prefix = String(pathPrefix || '').replace(/\/+$/g, '');
+  if (!prefix) return;
+  removeWikiTreeCollapsedPathPrefix(prefix);
+  const isWithin = (pathValue) => {
+    const value = String(pathValue || '').trim();
+    return value === prefix || value.startsWith(`${prefix}/`);
+  };
+  if (isWithin(state.wikiSelectedPath)) state.wikiSelectedPath = '';
+  if (isWithin(state.wikiEditingPath)) state.wikiEditingPath = '';
+  if (isWithin(state.wikiMaterializingPath)) state.wikiMaterializingPath = '';
+  state.wikiMoveSelectedPaths = (Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : [])
+    .filter((pathValue) => !isWithin(pathValue));
 }
 
 function focusInputById(id, options = {}) {
@@ -10031,6 +10871,47 @@ function renderWikiBulkMoveBar(layer) {
   `;
 }
 
+function wikiSelectionModeEnabled(layer) {
+  return Boolean(state.wikiSelectionModeByLayer?.[wikiTreeLayer(layer)]);
+}
+
+function renderWikiSelectionModeToggle(layer) {
+  const layerValue = wikiTreeLayer(layer);
+  const active = wikiSelectionModeEnabled(layerValue);
+  return `<button type="button" class="secondary slim-btn wiki-selection-mode-toggle ${active ? 'active' : ''}" data-wiki-toggle-selection-mode="${escAttr(layerValue)}" aria-pressed="${active ? 'true' : 'false'}">${active ? '선택 종료' : '여러 항목'}</button>`;
+}
+
+function renderWikiTreeDocActions(row) {
+  const pathValue = String(row?.path || '').trim();
+  if (!pathValue) return '';
+  const editable = canEditWikiDoc(row);
+  const moveable = canMoveWikiDoc(row);
+  const deletable = canDeleteWikiDoc(row);
+  const reorderable = editable && wikiPathLayer(pathValue, row.layer || 'wiki') === 'wiki';
+  if (!editable && !moveable && !deletable) return '';
+  return `
+    <details class="wiki-tree-action-menu wiki-tree-doc-actions">
+      <summary aria-label="${escAttr(`${wikiTreeLeafTitle(row)} 관리`)}">관리</summary>
+      <div class="wiki-tree-action-popover" role="group" aria-label="문서 작업">
+        ${editable ? `<button type="button" class="secondary slim-btn" data-wiki-edit-doc="${escAttr(pathValue)}">이름·내용 편집</button>` : ''}
+        ${moveable ? `
+          <label class="wiki-tree-action-field">
+            <span>폴더 이동</span>
+            ${renderWikiMoveControl(row)}
+          </label>
+        ` : ''}
+        ${reorderable ? `
+          <div class="wiki-tree-reorder-actions" aria-label="Wiki 순서 변경">
+            <button type="button" class="secondary slim-btn" data-wiki-reorder-doc="${escAttr(pathValue)}" data-wiki-reorder-dir="-1">위로</button>
+            <button type="button" class="secondary slim-btn" data-wiki-reorder-doc="${escAttr(pathValue)}" data-wiki-reorder-dir="1">아래로</button>
+          </div>
+        ` : ''}
+        ${deletable ? `<button type="button" class="danger slim-btn" data-wiki-delete-doc="${escAttr(pathValue)}">삭제</button>` : ''}
+      </div>
+    </details>
+  `;
+}
+
 function renderWikiTreeLeaf(row, depth) {
   const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
   const active = String(row.path || '') === String(state.wikiSelectedPath || '');
@@ -10038,19 +10919,38 @@ function renderWikiTreeLeaf(row, depth) {
   const title = wikiTreeLeafTitle(row);
   const moveable = canMoveWikiDoc(row);
   const checked = isWikiMoveDocSelected(row.path);
+  const selectionMode = checked || wikiSelectionModeEnabled(row.layer || wikiPathLayer(row.path));
   return `
-    <div class="wiki-tree-row wiki-tree-page-shell depth-${leafDepth}">
-      <label class="wiki-tree-select-box" title="move selection">
-        <input type="checkbox" data-wiki-select-move-doc="${escAttr(row.path || '')}" data-wiki-select-move-layer="${escAttr(row.layer || wikiPathLayer(row.path))}" ${checked ? 'checked' : ''} ${moveable ? '' : 'disabled'} />
+    <div class="wiki-tree-row wiki-tree-page-shell ${selectionMode ? 'selection-mode' : ''} depth-${leafDepth}">
+      <label class="wiki-tree-select-box" title="여러 항목 선택">
+        <input type="checkbox" aria-label="${escAttr(`${title} 여러 항목 선택`)}" data-wiki-select-move-doc="${escAttr(row.path || '')}" data-wiki-select-move-layer="${escAttr(row.layer || wikiPathLayer(row.path))}" ${checked ? 'checked' : ''} ${moveable ? '' : 'disabled'} />
       </label>
-      <button type="button" class="wiki-tree-page ${active ? 'active' : ''}" data-wiki-select-doc="${escAttr(row.path || '')}" role="treeitem" aria-selected="${active ? 'true' : 'false'}">
+      <button type="button" class="wiki-tree-page ${active ? 'active' : ''}" data-wiki-select-doc="${escAttr(row.path || '')}" role="treeitem" aria-selected="${active ? 'true' : 'false'}" aria-label="${escAttr(`${title} 열기`)}">
         <span class="wiki-tree-page-icon" aria-hidden="true">#</span>
         <span class="wiki-tree-page-copy" title="${escAttr(row.path || '')}">
           <strong>${esc(title)}</strong>
+          <span class="wiki-tree-status-row">${renderWikiFreshnessBadge(row, { compact: true })}${renderWikiManagementBadge(row, { compact: true })}</span>
         </span>
         ${sourceCount ? `<span class="wiki-tree-page-badge">${esc(String(sourceCount))}</span>` : ''}
       </button>
+      ${renderWikiTreeDocActions(row)}
     </div>
+  `;
+}
+
+function renderWikiTreeFolderActions(folderPath, layer, rootFolder) {
+  return `
+    <details class="wiki-tree-action-menu wiki-tree-folder-actions">
+      <summary aria-label="${escAttr(`${folderPath} 폴더 관리`)}">관리</summary>
+      <div class="wiki-tree-action-popover" role="group" aria-label="폴더 작업">
+        <button type="button" class="secondary slim-btn" data-wiki-add-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layer)}">하위 폴더 추가</button>
+        ${rootFolder ? '' : `
+          <button type="button" class="secondary slim-btn" data-wiki-rename-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layer)}">이름 변경</button>
+          <button type="button" class="secondary slim-btn" data-wiki-move-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layer)}">이동</button>
+          <button type="button" class="danger slim-btn" data-wiki-delete-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layer)}">삭제</button>
+        `}
+      </div>
+    </details>
   `;
 }
 
@@ -10159,21 +11059,14 @@ function renderLazyWikiFolder(folder, depth, layer) {
       ].join('')
     : '';
   return `
-    <section class="wiki-tree-folder depth-${folderDepth}" role="group">
-      <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escAttr(folderPath)}" aria-expanded="${expanded ? 'true' : 'false'}">
+    <section class="wiki-tree-folder depth-${folderDepth}" role="none">
+      <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escAttr(folderPath)}" role="treeitem" aria-expanded="${expanded ? 'true' : 'false'}">
         <span class="wiki-tree-caret" aria-hidden="true">${expanded ? 'v' : '>'}</span>
         <span class="wiki-tree-folder-name">${esc(folder.name || fallbackName)}</span>
         <span class="wiki-tree-count">${esc(`${formatNumber(childDocCount)}개`)}</span>
       </button>
-      <span class="wiki-tree-folder-actions">
-        <button type="button" class="slim-btn secondary" data-wiki-add-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">+</button>
-        ${rootFolder ? '' : `
-          <button type="button" class="slim-btn secondary" data-wiki-rename-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">이름</button>
-          <button type="button" class="slim-btn secondary" data-wiki-move-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">이동</button>
-          <button type="button" class="slim-btn danger" data-wiki-delete-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layerValue)}">삭제</button>
-        `}
-      </span>
-      <div class="wiki-tree-children ${expanded ? '' : 'collapsed'}">
+      ${renderWikiTreeFolderActions(folderPath, layerValue, rootFolder)}
+      <div class="wiki-tree-children ${expanded ? '' : 'collapsed'}" role="group">
         ${childHtml}
       </div>
     </section>
@@ -10190,7 +11083,7 @@ function renderLazyWikiTree(layer) {
   if (!root) return '<p class="empty-note">목록을 불러오지 않았습니다.</p>';
   const docs = Array.isArray(root.docs) ? root.docs : [];
   const folders = Array.isArray(root.folders) ? root.folders : [];
-  if (!docs.length && !folders.length) return `<p class="empty-note">${layerValue === 'raw' ? 'source가 없습니다.' : 'wiki page가 없습니다.'}</p>`;
+  if (!docs.length && !folders.length) return `<p class="empty-note">${layerValue === 'raw' ? 'Source가 없습니다.' : 'Wiki가 없습니다.'}</p>`;
   return `
     <div class="wiki-tree-list" role="tree" aria-label="Wiki tree">
       ${docs.map((row) => renderWikiTreeLeaf(row, 0)).join('')}
@@ -10224,21 +11117,14 @@ function renderWikiTreeNode(node, depth = 0, context = {}) {
   const layer = node.parts[0] === 'raw' ? 'raw' : 'wiki';
   const rootFolder = nodeKey === 'raw' || nodeKey === 'wiki';
   return `
-    <section class="wiki-tree-folder depth-${folderDepth}" role="group">
-      <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escAttr(nodeKey)}" aria-expanded="${expanded ? 'true' : 'false'}">
+    <section class="wiki-tree-folder depth-${folderDepth}" role="none">
+      <button type="button" class="wiki-tree-folder-head" data-wiki-toggle-tree="${escAttr(nodeKey)}" role="treeitem" aria-expanded="${expanded ? 'true' : 'false'}">
         <span class="wiki-tree-caret" aria-hidden="true">${expanded ? '▾' : '▸'}</span>
         <span class="wiki-tree-folder-name">${esc(node.name)}</span>
         <span class="wiki-tree-count">${esc(`${childDocCount}개`)}</span>
       </button>
-      <span class="wiki-tree-folder-actions">
-        <button type="button" class="slim-btn secondary" data-wiki-add-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">+</button>
-        ${rootFolder ? '' : `
-          <button type="button" class="slim-btn secondary" data-wiki-rename-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">이름</button>
-          <button type="button" class="slim-btn secondary" data-wiki-move-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">이동</button>
-          <button type="button" class="slim-btn danger" data-wiki-delete-folder="${escAttr(nodeKey)}" data-wiki-folder-layer="${escAttr(layer)}">삭제</button>
-        `}
-      </span>
-      <div class="wiki-tree-children ${expanded ? '' : 'collapsed'}">
+      ${renderWikiTreeFolderActions(nodeKey, layer, rootFolder)}
+      <div class="wiki-tree-children ${expanded ? '' : 'collapsed'}" role="group">
         ${pagesHtml}${overflowHtml}${childrenHtml}
       </div>
     </section>
@@ -10254,7 +11140,7 @@ function renderWikiStructureList(rows, options = {}) {
   if (filterError && !list.length) return renderWikiTreeErrorRow(filterError, 0);
   const context = createWikiTreeRenderContext(list, layer);
   context.filterActive = Boolean(options.filterActive);
-  if (!list.length && !wikiFolders(layer).length) return `<p class="empty-note">${layer === 'raw' ? 'source가 없습니다.' : 'wiki page가 없습니다.'}</p>`;
+  if (!list.length && !wikiFolders(layer).length) return `<p class="empty-note">${layer === 'raw' ? 'Source가 없습니다.' : 'Wiki가 없습니다.'}</p>`;
   return `
     <div class="wiki-tree-list" role="tree" aria-label="Wiki tree">
       ${renderWikiTreeNode(context.tree, 0, context)}
@@ -10339,11 +11225,11 @@ function renderWikiRawToolbar() {
       <div class="panel-head compact knowledge-section-head">
         <div>
           <p class="eyebrow">SOURCES</p>
-          <h3>원본 관리</h3>
+          <h3>원본 탐색기</h3>
         </div>
         <div class="toolbar wrap">
-          <button type="button" class="secondary" data-wiki-add-folder="raw" data-wiki-folder-layer="raw">폴더</button>
-          <button type="button" data-wiki-new-raw="1">추가</button>
+          <button type="button" class="secondary" data-wiki-add-folder="raw" data-wiki-folder-layer="raw">새 폴더</button>
+          <button type="button" data-wiki-new-raw="1">새 Source</button>
         </div>
       </div>
     </section>
@@ -10367,7 +11253,7 @@ function wikiSaveCancelButtonsHtml(doc, options = {}) {
   const saveButton = createMode
     ? raw
       ? '<button type="button" data-wiki-create-raw="1">원본 저장</button>'
-      : ''
+      : '<button type="button" data-wiki-create-doc="1">Wiki 저장</button>'
     : `<button type="button" data-wiki-save-doc="${escAttr(doc.path)}">저장</button>`;
   return `
     ${saveButton}
@@ -10397,8 +11283,8 @@ function renderWikiDocActionStrip(doc, options = {}) {
   }
   if (raw) {
     const materializing = String(state.wikiMaterializingPath || '') === String(doc.path || '');
-    const wikiLinkCount = Number(doc.wiki_link_count || 0);
     const linkedWikiPaths = Array.isArray(doc.linked_wiki_paths) ? doc.linked_wiki_paths.filter(Boolean) : [];
+    const wikiLinkCount = Number(doc.wiki_link_count || linkedWikiPaths.length || 0);
     const linkedWikiActions = linkedWikiPaths.length > 1
       ? `
         <select class="wiki-linked-page-select" data-wiki-linked-page-select="${escAttr(doc.path || '')}" aria-label="연결된 Wiki">
@@ -10413,9 +11299,10 @@ function renderWikiDocActionStrip(doc, options = {}) {
       <section class="knowledge-action-strip wiki-source-command-strip">
         <div class="toolbar wrap knowledge-action-buttons">
           ${wikiLinkCount > 0 ? `<span class="knowledge-record-flag good">${esc(wikiLinkCount === 1 ? 'Wiki 추가됨' : `${wikiLinkCount}개 Wiki`)}</span>` : ''}
-          <button type="button" class="secondary" data-wiki-save-source-body="${escAttr(doc.path)}">원본 저장</button>
-          <button type="button" data-wiki-materialize="${escAttr(doc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM 정리 중' : wikiLinkCount > 0 ? 'LLM으로 다시 정리' : 'LLM으로 정리'}</button>
-          <button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(doc.path)}">${wikiLinkCount > 0 ? 'Wiki 업데이트' : 'Wiki로 직접 추가'}</button>
+          <span class="wiki-source-dirty-badge ${wikiSourceDraftIsDirty(doc.path) ? '' : 'hidden'}" data-wiki-source-dirty="${escAttr(doc.path)}" ${wikiSourceDraftIsDirty(doc.path) ? '' : 'hidden'}>저장 안 됨</span>
+          <button type="button" data-wiki-save-and-materialize="${escAttr(doc.path)}" data-wiki-materialize="${escAttr(doc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM 정리 중' : wikiLinkCount > 0 ? '저장하고 연결 Wiki 갱신' : '저장하고 Wiki 초안 만들기'}</button>
+          <button type="button" class="secondary" data-wiki-save-source-body="${escAttr(doc.path)}" ${wikiSourceDraftIsDirty(doc.path) ? '' : 'disabled'}>Source만 저장</button>
+          <button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(doc.path)}">${wikiLinkCount > 0 ? 'Wiki 갱신안 만들기' : 'Wiki 변경안 만들기'}</button>
           ${renderWikiMoveControl(doc)}
           ${linkedWikiActions}
           ${wikiEditButtonHtml(doc, { className: 'secondary', requirePermission: false })}
@@ -10444,12 +11331,13 @@ function renderWikiDocBody(doc, options = {}) {
   const editable = Boolean(options.editable);
   const raw = doc?.layer === 'raw';
   const label = raw ? '원본 본문' : 'Markdown 본문';
-  const rawBodySizeMeter = raw ? renderWikiRawBodySizeMeter(doc?.body_markdown || '') : '';
+  const bodyMarkdown = raw ? wikiSourceDraftValue(doc) : String(doc?.body_markdown || '');
+  const rawBodySizeMeter = raw ? renderWikiRawBodySizeMeter(bodyMarkdown) : '';
   if (editable) {
     return `
       <label class="field knowledge-body-field knowledge-flex-field">
         <span>${esc(label)}</span>
-        <textarea id="wikiDetailBody">${esc(doc?.body_markdown || '')}</textarea>
+        <textarea id="wikiDetailBody">${esc(bodyMarkdown)}</textarea>
         ${rawBodySizeMeter}
       </label>
     `;
@@ -10461,7 +11349,7 @@ function renderWikiDocBody(doc, options = {}) {
           <span>${esc(label)}</span>
           <span class="pill subtle">Markdown</span>
         </div>
-        <textarea data-wiki-source-body="${escAttr(doc?.path || '')}" spellcheck="false">${esc(doc?.body_markdown || '')}</textarea>
+        <textarea data-wiki-source-body="${escAttr(doc?.path || '')}" spellcheck="false">${esc(bodyMarkdown)}</textarea>
         ${rawBodySizeMeter}
       </section>
     `;
@@ -10512,6 +11400,131 @@ function setKnowledgeDetailHtml(detail, html) {
   renderWikiMarkdownHosts(detail);
 }
 
+function wikiChangeBodyPreview(value, maxChars = 24000) {
+  const text = String(value || '');
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, maxChars).trimEnd()}\n\n... ${formatNumber(text.length - maxChars)} chars omitted ...`;
+}
+
+function wikiChangeLineStats(beforeValue, afterValue) {
+  const before = String(beforeValue || '').split(/\r?\n/);
+  const after = String(afterValue || '').split(/\r?\n/);
+  const beforeSet = new Set(before);
+  const afterSet = new Set(after);
+  const added = after.filter((line) => !beforeSet.has(line)).length;
+  const removed = before.filter((line) => !afterSet.has(line)).length;
+  return { added, removed };
+}
+
+function renderWikiChangeSetReview(materialized, options = {}) {
+  const changeSet = normalizeWikiChangeSet(materialized);
+  if (!changeSet?.id || !changeSet.items.length) return '';
+  const status = String(changeSet.status || 'draft').toLowerCase();
+  const sourcePath = String(changeSet.sourcePath || options.sourcePath || '').trim();
+  const itemsHtml = changeSet.items.map((item) => {
+    const current = state.wikiChangeSetCurrentDocs?.[item.targetPath] || null;
+    const currentBody = String(current?.body_markdown || current?.bodyMarkdown || '');
+    const baseBody = String(item.baseBodyMarkdown || '');
+    const showThreeWay = status === 'conflict' && item.changeType !== 'create' && Boolean(item.baseSnapshot || item.baseRevision || item.baseContentHash);
+    const beforeBody = showThreeWay ? baseBody : currentBody;
+    const afterBody = String(item.bodyMarkdown || '');
+    const stats = wikiChangeLineStats(beforeBody, afterBody);
+    const included = wikiChangeSetItemIncluded(changeSet, item.itemId);
+    return `
+      <article class="wiki-change-set-item ${included ? 'included' : 'excluded'}" data-wiki-change-set-item="${escAttr(item.itemId)}" data-wiki-change-set-id="${escAttr(changeSet.id)}">
+        <header class="wiki-change-set-item-head">
+          <label class="wiki-change-set-include-label">
+            <input type="checkbox" data-wiki-change-set-include="${escAttr(item.itemId)}" data-wiki-change-set-id="${escAttr(changeSet.id)}" ${included ? 'checked' : ''} />
+            <span>이번 적용에 포함</span>
+          </label>
+          <div class="wiki-change-set-item-title">
+            <strong>${esc(item.title || item.targetPath)}</strong>
+            <code>${esc(item.targetPath)}</code>
+          </div>
+          <div class="toolbar wrap wiki-change-set-item-meta">
+            <span class="wiki-status-badge neutral compact">${esc(item.changeType)}</span>
+            <span class="wiki-diff-stat added">+${esc(formatNumber(stats.added))}</span>
+            <span class="wiki-diff-stat removed">-${esc(formatNumber(stats.removed))}</span>
+            ${item.claims.length ? `<span class="pill subtle">claims ${esc(formatNumber(item.claims.length))}</span>` : ''}
+            ${item.evidence.length ? `<span class="pill subtle">evidence ${esc(formatNumber(item.evidence.length))}</span>` : ''}
+          </div>
+        </header>
+        <div class="wiki-change-compare ${showThreeWay ? 'three-way' : ''}" role="group" aria-label="${escAttr(`${item.title || item.targetPath} 변경 비교`)}">
+          <section class="wiki-change-version current">
+            <div class="wiki-change-version-head"><span>${showThreeWay ? '초안 기준 Wiki' : '기존 Wiki'}</span><span class="pill subtle">${esc(showThreeWay ? `revision ${item.baseRevision || '?'}` : current ? `revision ${current.revision || 1}` : '새 문서')}</span></div>
+            <pre>${esc(wikiChangeBodyPreview(beforeBody || '(기존 문서 없음)'))}</pre>
+          </section>
+          ${showThreeWay ? `<section class="wiki-change-version latest">
+            <div class="wiki-change-version-head"><span>현재 Wiki</span><span class="pill warning">revision ${esc(formatNumber(current?.revision || 0))}</span></div>
+            <pre>${esc(wikiChangeBodyPreview(currentBody || '(현재 문서 없음)'))}</pre>
+          </section>` : ''}
+          <section class="wiki-change-version proposed">
+            <div class="wiki-change-version-head"><span>제안 Wiki</span><span class="pill accent">LLM draft</span></div>
+            <pre>${esc(wikiChangeBodyPreview(afterBody || '(빈 제안)'))}</pre>
+          </section>
+        </div>
+      </article>
+    `;
+  }).join('');
+  const statusTone = status === 'conflict' ? 'danger' : status === 'applied' ? 'good' : 'accent';
+  return `
+    <section class="wiki-materialize-pane wiki-change-set-review" data-wiki-change-set-review="${escAttr(changeSet.id)}">
+      <div class="wiki-materialize-head">
+        <div>
+          <p class="eyebrow">변경 검토</p>
+          <h3>${esc(changeSet.summary || `${changeSet.items.length}개 Wiki 변경`)}</h3>
+          ${sourcePath ? `<p class="panel-copy">Source: ${esc(sourcePath)}</p>` : ''}
+        </div>
+        <span class="wiki-status-badge ${escAttr(statusTone)}" data-wiki-freshness="${escAttr(status === 'conflict' ? 'conflict' : 'draft_ready')}">${esc(status === 'conflict' ? '충돌' : '초안 준비')}</span>
+      </div>
+      <div class="wiki-change-set-items">${itemsHtml}</div>
+      <div class="wiki-change-set-footer">
+        <p class="panel-copy">${status === 'conflict' ? '기준 revision이 달라 적용할 수 없습니다. 3-way 차이를 확인한 뒤 이 초안을 거절하고 Source 또는 AI 편집에서 새 초안을 만드세요.' : '선택한 문서만 원자적으로 적용합니다. Wiki 경로는 연결된 target을 그대로 사용합니다.'}</p>
+        <div class="toolbar wrap wiki-materialize-actions">
+          <button type="button" class="secondary danger-outline" data-wiki-reject-change-set="${escAttr(changeSet.id)}">전체 거절</button>
+          <button type="button" data-wiki-apply-change-set="${escAttr(changeSet.id)}" ${status === 'conflict' ? 'disabled' : ''}>${status === 'conflict' ? '새 초안 필요' : '변경 적용'}</button>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderWikiPendingChangeSetsPanel() {
+  const rows = (Array.isArray(state.wikiChangeSets) ? state.wikiChangeSets : [])
+    .filter((row) => ['draft', 'draft_ready', 'conflict', 'pending'].includes(String(row?.status || 'draft').toLowerCase()))
+    .slice(0, 8);
+  if (!rows.length) return '';
+  return `
+    <details class="knowledge-rail-panel wiki-pending-change-sets">
+      <summary><span>변경 검토</span><span class="wiki-status-badge accent compact">${esc(formatNumber(rows.length))}</span></summary>
+      <div class="wiki-pending-change-list">
+        ${rows.map((row) => `
+          <button type="button" class="wiki-pending-change-link" data-wiki-open-change-set="${escAttr(row.id || '')}">
+            <strong>${esc(row.summary || `${row.items?.length || 0}개 Wiki 변경`)}</strong>
+            <span>${esc(row.sourcePath || row.items?.[0]?.targetPath || '')}</span>
+          </button>
+        `).join('')}
+      </div>
+    </details>
+  `;
+}
+
+function renderWikiSystemMaintenancePanel() {
+  const selected = wikiDocByPath(state.wikiSelectedPath);
+  const lintPath = selected?.layer === 'wiki' ? selected.path : '';
+  return `
+    <details class="knowledge-rail-panel knowledge-utility-drawer wiki-system-maintenance-panel">
+      <summary><span>유지보수</span><span class="pill subtle">system</span></summary>
+      <div class="toolbar wrap wiki-system-doc-actions knowledge-utility-actions">
+        <button type="button" class="secondary slim-btn" data-wiki-edit-schema="1">Schema 편집</button>
+        <button type="button" class="secondary slim-btn" data-wiki-open-system-doc="index.md">Index 보기</button>
+        <button type="button" class="secondary slim-btn" data-wiki-open-system-doc="log.md">Log 보기</button>
+        <button type="button" class="secondary slim-btn" data-wiki-run-lint="${escAttr(lintPath)}" ${lintPath ? '' : 'disabled'}>선택 Wiki lint</button>
+      </div>
+    </details>
+  `;
+}
+
 function renderMaterializedDocEditor(materialized, options = {}) {
   const materializing = Boolean(options.materializing);
   if (materializing) {
@@ -10553,6 +11566,8 @@ function renderMaterializedDocEditor(materialized, options = {}) {
       </section>
     `;
   }
+  const changeSetReview = renderWikiChangeSetReview(materialized, { sourcePath: materialized?.document?.sourcePath || '' });
+  if (changeSetReview) return changeSetReview;
   if (!materialized?.document) {
     return `
       <section class="wiki-materialize-pane muted">
@@ -10580,7 +11595,7 @@ function renderMaterializedDocEditor(materialized, options = {}) {
         <div class="field-grid two">
           <label class="field">
             <span>Wiki Path</span>
-            <input class="wiki-materialize-target" value="${escAttr(doc.targetPath || '')}" placeholder="wiki/sources/topic.md" />
+            <input class="wiki-materialize-target" value="${escAttr(doc.targetPath || '')}" readonly placeholder="wiki/sources/topic.md" />
           </label>
           <label class="field">
             <span>제목</span>
@@ -10631,6 +11646,8 @@ function renderWikiSourceReadHeader(doc) {
         </div>
       </div>
       <div class="toolbar wrap wiki-source-read-meta">
+        ${renderWikiFreshnessBadge(doc)}
+        ${renderWikiManagementBadge(doc)}
         <span class="pill subtle">${esc(doc.path || '-')}</span>
         <span class="pill subtle">${esc(`revision ${doc.revision || doc.source_revision || 1}`)}</span>
         <span class="pill subtle">${esc(safeDateLabel(doc.updated_at))}</span>
@@ -10664,6 +11681,7 @@ function renderWikiDocContextPanel(doc) {
         <button type="button" class="wiki-inspector-link" data-wiki-open-source="${escAttr(link.raw_path)}">
           <strong>${esc(link.title || link.raw_path)}</strong>
           <span>${esc([link.raw_path, link.raw_revision ? `rev ${link.raw_revision}` : ''].filter(Boolean).join(' / '))}</span>
+          <span class="wiki-inspector-statuses">${renderWikiFreshnessBadge(link.raw || link, { compact: true })}</span>
         </button>
       `).join('')}</div>`
     : '<p class="empty-note compact">No source links</p>';
@@ -10694,6 +11712,8 @@ function renderWikiDocContextPanel(doc) {
       <dt>Category</dt><dd>${esc(wikiPageCategory(doc))}</dd>
       <dt>Type</dt><dd>${esc(doc.type || '-')}</dd>
       <dt>Revision</dt><dd>${esc(String(doc.revision || 1))}</dd>
+      <dt>Freshness</dt><dd>${esc(WIKI_FRESHNESS_META[wikiDocFreshnessStatus(doc)]?.label || wikiDocFreshnessStatus(doc))}</dd>
+      <dt>Management</dt><dd>${esc(WIKI_MANAGEMENT_META[wikiDocManagementMode(doc)]?.label || wikiDocManagementMode(doc))}</dd>
       <dt>Updated</dt><dd>${esc(safeDateLabel(doc.updated_at))}</dd>
     </dl>
   `;
@@ -10720,6 +11740,101 @@ function renderWikiDocContextPanel(doc) {
   `;
 }
 
+function normalizedWikiRevisionsForPath(docPath) {
+  const entry = state.wikiRevisionsByPath?.[String(docPath || '')];
+  const rows = Array.isArray(entry) ? entry : Array.isArray(entry?.revisions) ? entry.revisions : [];
+  return rows.map((row, index) => ({
+    ...row,
+    revision: Number(row?.revision || row?.revision_number || row?.rev || index + 1),
+    sourceRevision: Number(row?.sourceRevision || row?.source_revision || row?.revision || index + 1),
+    revisionId: String(row?.revisionId || row?.revision_id || row?.id || ''),
+    updatedAt: row?.updatedAt || row?.updated_at || row?.created_at || '',
+    title: String(row?.title || ''),
+    summary: String(row?.summary || ''),
+    managementMode: String(row?.managementMode || row?.management_mode || '')
+  })).sort((a, b) => b.revision - a.revision);
+}
+
+function renderWikiRevisionPanel(doc) {
+  const pathValue = String(doc?.path || '').trim();
+  if (!pathValue) return '';
+  const rows = normalizedWikiRevisionsForPath(pathValue);
+  const loading = Boolean(state.wikiRevisionLoadingPaths?.[pathValue]);
+  const loaded = Object.prototype.hasOwnProperty.call(state.wikiRevisionsByPath || {}, pathValue);
+  const body = loading
+    ? '<p class="empty-note compact">revision을 불러오는 중입니다.</p>'
+    : rows.length
+      ? `<div class="wiki-revision-list">${rows.map((row) => `
+          <article class="wiki-revision-row">
+            <div>
+              <strong>${doc.layer === 'raw' ? 'source revision' : 'revision'} ${esc(formatNumber(doc.layer === 'raw' ? row.sourceRevision || row.revision || 0 : row.revision || 0))}</strong>
+              <span>${esc([safeDateLabel(row.updatedAt), row.managementMode ? WIKI_MANAGEMENT_META[row.managementMode]?.label || row.managementMode : ''].filter(Boolean).join(' · '))}</span>
+              ${row.summary ? `<small>${esc(row.summary)}</small>` : ''}
+            </div>
+            <button type="button" class="secondary slim-btn" data-wiki-restore-revision="${escAttr(pathValue)}" data-wiki-revision="${escAttr(String(row.revision || ''))}" data-wiki-revision-id="${escAttr(row.revisionId)}" ${Number(row.revision || 0) === Number(doc.revision || doc.source_revision || 0) ? 'disabled' : ''}>복원</button>
+          </article>
+        `).join('')}</div>`
+      : loaded
+        ? '<p class="empty-note compact">저장된 revision이 없습니다.</p>'
+        : '<p class="empty-note compact">필요할 때 revision 기록을 불러옵니다.</p>';
+  return `
+    <details class="wiki-maintenance-panel wiki-revision-panel" ${loaded ? 'open' : ''}>
+      <summary><span>Revision history</span><span class="pill subtle">${esc(loaded ? formatNumber(rows.length) : 'load')}</span></summary>
+      <div class="wiki-maintenance-panel-body">
+        <div class="toolbar wrap"><button type="button" class="secondary slim-btn" data-wiki-show-revisions="${escAttr(pathValue)}" ${loading ? 'disabled' : ''}>${loading ? '불러오는 중' : '기록 새로고침'}</button></div>
+        ${body}
+      </div>
+    </details>
+  `;
+}
+
+function wikiLintFindings(result) {
+  return Array.isArray(result?.findings)
+    ? result.findings
+    : Array.isArray(result?.issues)
+      ? result.issues
+      : [];
+}
+
+function wikiLintSummaryText(result, findings) {
+  if (!result) return 'Source 연결, freshness, schema, evidence와 끊어진 링크를 점검합니다.';
+  if (typeof result.summary === 'string' && result.summary.trim()) return result.summary.trim();
+  if (result.summary && typeof result.summary === 'object') {
+    const parts = Object.entries(result.summary)
+      .filter(([, value]) => Number(value) > 0)
+      .map(([key, value]) => `${key} ${formatNumber(value)}`);
+    if (parts.length) return parts.join(' · ');
+  }
+  return findings.length ? `${findings.length}개 점검 항목` : '문제를 찾지 못했습니다.';
+}
+
+function renderWikiLintPanel(doc) {
+  const pathValue = String(doc?.path || '').trim();
+  if (!pathValue) return '';
+  const result = state.wikiLintByPath?.[pathValue] || null;
+  const findings = wikiLintFindings(result);
+  const loading = Boolean(state.wikiLintLoadingPaths?.[pathValue]);
+  const summary = wikiLintSummaryText(result, findings);
+  return `
+    <details class="wiki-maintenance-panel wiki-lint-panel" ${result ? 'open' : ''}>
+      <summary><span>Wiki lint</span>${result ? `<span class="wiki-status-badge ${findings.length ? 'warning' : 'good'} compact">${esc(findings.length ? `${findings.length} findings` : 'clean')}</span>` : ''}</summary>
+      <div class="wiki-maintenance-panel-body">
+        <div class="wiki-maintenance-head">
+          <p class="panel-copy">${esc(summary)}</p>
+          <button type="button" class="secondary slim-btn" data-wiki-run-lint="${escAttr(pathValue)}" ${loading ? 'disabled' : ''}>${loading ? '검사 중' : 'Lint 실행'}</button>
+        </div>
+        ${findings.length ? `<div class="wiki-lint-findings">${findings.map((finding, index) => {
+          const severity = String(finding?.severity || finding?.level || 'warning').toLowerCase();
+          const message = String(finding?.message || finding?.title || finding?.code || `Finding ${index + 1}`);
+          const detail = String(finding?.detail || finding?.description || finding?.path || '');
+          const findingPath = String(finding?.path || finding?.targetPath || finding?.target_path || '').trim();
+          return `<article class="wiki-lint-finding ${escAttr(severity)}"><div><strong>${esc(message)}</strong>${detail ? `<span>${esc(detail)}</span>` : ''}</div>${findingPath ? `<button type="button" class="secondary slim-btn" data-wiki-open-lint-finding="${escAttr(findingPath)}">문서 열기</button>` : ''}</article>`;
+        }).join('')}</div>` : ''}
+      </div>
+    </details>
+  `;
+}
+
 function renderWikiReadDetail(doc) {
   const sourceLinks = wikiDocSourceLinks(doc);
   const canEdit = canEditWikiDoc(doc);
@@ -10731,7 +11846,9 @@ function renderWikiReadDetail(doc) {
       ? `<button type="button" class="secondary" data-wiki-open-source="${escAttr(sourceLinks[0].raw_path)}">첫 Source 보기</button>`
       : '';
   const actionsHtml = [
-    canEdit ? `<button type="button" data-wiki-edit-doc="${escAttr(doc.path)}">수정</button>` : '',
+    canEdit ? `<button type="button" data-wiki-ai-edit="${escAttr(doc.path)}">AI로 수정</button>` : '',
+    canEdit ? `<button type="button" class="secondary" data-wiki-direct-edit="${escAttr(doc.path)}" data-wiki-edit-doc="${escAttr(doc.path)}">직접 편집</button>` : '',
+    `<button type="button" class="secondary" data-wiki-new-page="1">새 Wiki</button>`,
     renderWikiMoveControl(doc),
     sourceAction,
     canDelete ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(doc.path)}">삭제</button>` : ''
@@ -10748,12 +11865,18 @@ function renderWikiReadDetail(doc) {
                 ${doc.summary ? `<p class="panel-copy">${esc(doc.summary)}</p>` : ''}
               </div>
             </div>
+            <div class="toolbar wrap wiki-page-header-badges">${renderWikiFreshnessBadge(doc)}${renderWikiManagementBadge(doc)}</div>
           </header>
           ${actionsHtml ? `<section class="knowledge-action-strip wiki-page-command-strip"><div class="toolbar wrap wiki-page-actions">${actionsHtml}</div></section>` : ''}
           <section class="knowledge-markdown-section wiki-page-markdown-section" aria-label="Wiki 본문">
             <div class="wiki-markdown-render-host" data-wiki-markdown-doc="${escAttr(doc.path || '')}"></div>
           </section>
+          ${state.wikiAiDrafts?.[doc.path] ? renderWikiChangeSetReview(state.wikiAiDrafts[doc.path], { sourcePath: wikiDocSourceLinks(doc)[0]?.raw_path || '' }) : ''}
           ${renderWikiDocContextPanel(doc)}
+          ${isGeneratedWikiPath(doc.path) ? '' : `<div class="wiki-maintenance-grid">
+            ${renderWikiRevisionPanel(doc)}
+            ${renderWikiLintPanel(doc)}
+          </div>`}
         </main>
       </div>
     </article>
@@ -10768,13 +11891,19 @@ function renderWikiDocDetail(doc, options = {}) {
       <div class="knowledge-empty-state">
         <p class="eyebrow">LLM WIKI</p>
         <h2>항목을 선택하세요</h2>
+        <p class="panel-copy">${esc(state.knowledgeTab === 'raw' ? 'Source를 선택하거나 새 Source를 추가하세요.' : 'Wiki를 선택하거나 새 Wiki를 직접 작성하세요.')}</p>
+        <div class="toolbar wrap">
+          ${state.knowledgeTab === 'raw'
+            ? '<button type="button" data-wiki-new-raw="1">새 Source</button>'
+            : '<button type="button" data-wiki-new-page="1">새 Wiki</button>'}
+        </div>
       </div>
     `;
   }
   const createDraft = createMode && !rawCreateMode && state.wikiCreateDraft && typeof state.wikiCreateDraft === 'object'
     ? state.wikiCreateDraft
     : null;
-  const currentDoc = doc || createDraft || {
+  let currentDoc = doc || createDraft || {
     layer: rawCreateMode ? 'raw' : 'wiki',
     type: rawCreateMode ? 'source' : 'concept',
     category: rawCreateMode ? '' : state.wikiCategoryFilter !== 'all' ? state.wikiCategoryFilter : 'concept',
@@ -10786,6 +11915,23 @@ function renderWikiDocDetail(doc, options = {}) {
     body_markdown: '',
     revision: 1
   };
+  const editorDraft = state.wikiEditorDraftKey === wikiEditorSessionKey() && state.wikiEditorDraftPayload
+    ? state.wikiEditorDraftPayload
+    : null;
+  if (editorDraft) {
+    currentDoc = {
+      ...currentDoc,
+      path: editorDraft.path || currentDoc.path,
+      title: editorDraft.title,
+      type: editorDraft.type || currentDoc.type,
+      category: editorDraft.category,
+      management_mode: editorDraft.managementMode || currentDoc.management_mode,
+      sort_order: editorDraft.sortOrder,
+      summary: editorDraft.summary,
+      tags: editorDraft.tags,
+      body_markdown: editorDraft.bodyMarkdown
+    };
+  }
   const editable = Boolean(options.editable);
   const raw = currentDoc.layer === 'raw';
   if (!raw && !editable && !createMode) {
@@ -10794,6 +11940,7 @@ function renderWikiDocDetail(doc, options = {}) {
   const canMovePath = editable && currentDoc.layer === 'wiki' && !isGeneratedWikiPath(currentDoc.path) && !isAdminWikiSystemPath(currentDoc.path);
   const canEditPath = createMode || canMovePath;
   const categoryValue = wikiPageCategory(currentDoc);
+  const managementModeValue = wikiDocManagementMode(currentDoc);
   const currentPath = String(currentDoc.path || '').trim();
   const materializing = raw && !createMode && Boolean(currentPath) && String(state.wikiMaterializingPath || '') === currentPath;
   const materializedDoc = raw && !createMode ? activeMaterializedDocForRaw(currentDoc.path) : null;
@@ -10808,7 +11955,7 @@ function renderWikiDocDetail(doc, options = {}) {
           <label class="field">
             <span>폴더</span>
             <select id="wikiDetailFolder">
-              ${renderWikiFolderOptions('raw', 'raw')}
+              ${renderWikiFolderOptions('raw', state.wikiEditorDraftFolder || wikiParentFolderPathForDoc(currentDoc.path, 'raw') || 'raw')}
             </select>
           </label>
         ` : ''}
@@ -10838,6 +11985,14 @@ function renderWikiDocDetail(doc, options = {}) {
             <span>Sidebar 순서</span>
             <input id="wikiDetailSortOrder" type="number" min="0" step="1" value="${escAttr(String(wikiSortOrder(currentDoc)))}" ${editable ? '' : 'readonly'} />
           </label>
+          <label class="field">
+            <span>관리 방식</span>
+            <select id="wikiDetailManagementMode" ${editable ? '' : 'disabled'}>
+              <option value="llm_managed" ${managementModeValue === 'llm_managed' ? 'selected' : ''}>LLM 관리</option>
+              <option value="human_curated" ${managementModeValue === 'human_curated' ? 'selected' : ''}>사람 관리</option>
+              <option value="hybrid" ${managementModeValue === 'hybrid' ? 'selected' : ''}>혼합 관리</option>
+            </select>
+          </label>
         `}
         <label class="field">
           <span>태그</span>
@@ -10849,6 +12004,13 @@ function renderWikiDocDetail(doc, options = {}) {
         <input id="wikiDetailSummary" value="${escAttr(currentDoc.summary || '')}" ${editable ? '' : 'readonly'} />
       </label>
     ` : ''}
+    ${currentDoc.path === 'schema.md' ? renderWikiRevisionPanel(currentDoc) : ''}
+    ${!raw && editable ? `
+      <aside class="wiki-human-edit-notice" data-wiki-human-edit-notice>
+        <strong>직접 편집</strong>
+        <span>저장된 claim/evidence와 Source 연결은 유지됩니다. 사실을 바꾸는 편집이라면 Source도 함께 갱신하고 관리 방식을 혼합 관리로 두는 것을 권장합니다.</span>
+      </aside>
+    ` : ''}
     ${renderWikiDocBody(currentDoc, { editable })}
   `;
   const sourceSplit = raw && !createMode && (materializing || materializedDoc);
@@ -10858,6 +12020,7 @@ function renderWikiDocDetail(doc, options = {}) {
       <div class="wiki-source-body-content">
         ${renderWikiSourceReadHeader(currentDoc)}
         ${renderWikiDocActionStrip(currentDoc, { editable, createMode })}
+        ${renderWikiRevisionPanel(currentDoc)}
         ${fieldsHtml}
       </div>
     `
@@ -10872,6 +12035,7 @@ function renderWikiDocDetail(doc, options = {}) {
               <h3>${esc(wikiSourceDisplayTitle(currentDoc))}</h3>
             </div>
           </div>
+          ${renderWikiRevisionPanel(currentDoc)}
           ${fieldsHtml}
         </section>
         ${renderMaterializedDocEditor(materializedDoc, {
@@ -10906,6 +12070,8 @@ function renderWikiDocDetail(doc, options = {}) {
           }
           ${raw ? '' : `
             <div class="knowledge-detail-meta-row">
+              ${renderWikiFreshnessBadge(currentDoc)}
+              ${renderWikiManagementBadge(currentDoc)}
               <span class="knowledge-meta-pill">${esc(currentDoc.layer || '-')}</span>
               <span class="knowledge-meta-pill">${esc(currentDoc.type || '-')}</span>
               <span class="knowledge-meta-pill">${esc(categoryValue)}</span>
@@ -10914,7 +12080,7 @@ function renderWikiDocDetail(doc, options = {}) {
               <span class="knowledge-meta-pill">${esc(createMode ? 'new' : safeDateLabel(currentDoc.updated_at))}</span>
             </div>
           `}
-          ${rawReadMode && !sourceSplit ? '' : renderWikiDocActionStrip(currentDoc, { editable, createMode })}
+          ${rawReadMode && !sourceSplit ? '' : !raw && (editable || createMode) ? '' : renderWikiDocActionStrip(currentDoc, { editable, createMode })}
           ${detailBodyHtml}
         </div>
         ${rawReadMode ? '' : `<div class="toolbar wrap knowledge-detail-actions knowledge-sticky-actions">
@@ -10922,14 +12088,14 @@ function renderWikiDocDetail(doc, options = {}) {
             createMode
               ? raw
                 ? '<button type="button" data-wiki-create-raw="1">원본 저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>'
-                : '<button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>'
+                : '<button type="button" data-wiki-create-doc="1">Wiki 저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>'
               : editable
                 ? `<button type="button" data-wiki-save-doc="${escAttr(currentDoc.path)}">저장</button><button type="button" class="secondary" data-wiki-cancel-edit="1">취소</button>`
                 : canEditWikiDoc(currentDoc)
                   ? `<button type="button" data-wiki-edit-doc="${escAttr(currentDoc.path)}">수정</button>`
                   : ''
           }
-          ${!createMode && raw && !editable ? `<button type="button" data-wiki-materialize="${escAttr(currentDoc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM 정리 중' : 'LLM으로 정리'}</button><button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(currentDoc.path)}">Wiki로 직접 추가</button>` : ''}
+          ${!createMode && raw && !editable ? `<button type="button" data-wiki-materialize="${escAttr(currentDoc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM 정리 중' : 'LLM으로 정리'}</button><button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(currentDoc.path)}">Wiki 변경안 만들기</button>` : ''}
           ${!createMode && canDeleteWikiDoc(currentDoc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(currentDoc.path)}">삭제</button>` : ''}
         </div>`}
       </div>
@@ -10980,6 +12146,7 @@ function wikiDetailFormPayload() {
     title,
     type: document.getElementById('wikiDetailType')?.value?.trim() || '',
     category: document.getElementById('wikiDetailCategory')?.value?.trim() || '',
+    managementMode: document.getElementById('wikiDetailManagementMode')?.value || 'human_curated',
     sortOrder: Number.isFinite(sortRaw) ? Math.max(0, Math.floor(sortRaw)) : 0,
     summary: document.getElementById('wikiDetailSummary')?.value || '',
     tags: parseTags(document.getElementById('wikiDetailTags')?.value || ''),
@@ -11111,20 +12278,18 @@ function renderKbZipPanel() {
   const latestJob = activeJob || latestWikiKbImportJob();
   const running = Boolean(activeJob);
   return `
-    <section class="knowledge-rail-panel knowledge-library-panel kb-portability-panel">
-      <div class="panel-head compact knowledge-section-head">
-        <div>
-          <p class="eyebrow">KB PORTABILITY</p>
-        </div>
-        <div id="kbZipStatusPillMount">${renderKbZipStatusPillHtml(latestJob)}</div>
-      </div>
-      <div class="toolbar wrap kb-portability-actions">
+    <details class="knowledge-rail-panel knowledge-library-panel knowledge-utility-drawer kb-portability-panel" ${running ? 'open' : ''}>
+      <summary>
+        <span>KB 가져오기·내보내기</span>
+        <span id="kbZipStatusPillMount">${renderKbZipStatusPillHtml(latestJob)}</span>
+      </summary>
+      <div class="toolbar wrap kb-portability-actions knowledge-utility-actions">
         <button type="button" class="secondary slim-btn" data-kb-export-zip ${running ? 'disabled' : ''}>내보내기</button>
         <button type="button" class="slim-btn" data-kb-import-zip ${running ? 'disabled' : ''}>가져오기</button>
         ${running ? `<button type="button" class="danger" data-job-cancel="${escAttr(activeJob.job_id)}">취소</button>` : ''}
       </div>
       <div id="kbZipStatusMount">${renderKbZipStatusHtml(latestJob)}</div>
-    </section>
+    </details>
   `;
 }
 
@@ -11230,12 +12395,16 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
         <section class="knowledge-rail-panel knowledge-library-panel wiki-source-library-panel">
           <div class="wiki-source-library-compact-head">
             <strong>원본 목록</strong>
-            <span class="pill subtle">${esc(`${rows.length}개`)}</span>
+            <span class="wiki-tree-list-tools">
+              <span class="pill subtle">${esc(`${rows.length}개`)}</span>
+              ${renderWikiSelectionModeToggle('raw')}
+            </span>
           </div>
           <label class="field knowledge-search-field">
             <span>Raw 검색</span>
             <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearch)}" placeholder="제목, 내용, 태그 검색" />
           </label>
+          <p class="wiki-selection-hint">체크박스로 여러 Source를 선택해 폴더를 이동할 수 있습니다.</p>
         </section>
         ${renderWikiBulkMoveBar('raw')}
         <section class="knowledge-collection knowledge-list-section wiki-source-tree-section">
@@ -11254,7 +12423,11 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
     const filterActive = wikiFilterModeActive('wiki');
     if (filterActive) ensureWikiFilterDocs('wiki');
     const rows = filteredWikiPages();
-    const selected = selectedWikiDocForTab('wiki', rows);
+    const systemPath = String(state.wikiEditingPath || state.wikiSelectedPath || '');
+    const specialEditingDoc = ['schema.md', 'index.md', 'log.md'].includes(systemPath)
+      ? wikiDocByPath(systemPath)
+      : null;
+    const selected = specialEditingDoc || selectedWikiDocForTab('wiki', rows);
     activeSelectedDoc = selected;
     sidebar.innerHTML = `
       <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${activeWikiFolderDraft('wiki') || activeWikiFolderMoveDraft('wiki') ? 'has-folder-draft' : ''}">
@@ -11262,25 +12435,30 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           <div class="panel-head compact knowledge-section-head">
             <div>
               <p class="eyebrow">WIKI</p>
-              <h3>Wiki 관리</h3>
+              <h3>Wiki 탐색기</h3>
             </div>
             <div class="toolbar wrap">
-              <button type="button" class="secondary" data-wiki-add-folder="wiki" data-wiki-folder-layer="wiki">폴더</button>
-              <span class="pill subtle">Source에서 생성</span>
+              <button type="button" class="secondary" data-wiki-add-folder="wiki" data-wiki-folder-layer="wiki">새 폴더</button>
+              <button type="button" data-wiki-new-page="1">새 Wiki</button>
             </div>
           </div>
         </section>
+        ${renderWikiPendingChangeSetsPanel()}
         ${renderWikiFolderDraftPanel('wiki')}
         ${renderWikiFolderMovePanel('wiki')}
         <section class="knowledge-rail-panel knowledge-library-panel wiki-navigator-search-panel">
           <div class="wiki-source-library-compact-head">
             <strong>지식 구조</strong>
-            <span class="pill subtle">${esc(`${rows.length}개`)}</span>
+            <span class="wiki-tree-list-tools">
+              <span class="pill subtle">${esc(`${rows.length}개`)}</span>
+              ${renderWikiSelectionModeToggle('wiki')}
+            </span>
           </div>
           <label class="field knowledge-search-field">
             <span>Wiki 검색</span>
             <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearch)}" placeholder="Wiki 제목, 본문, 태그 검색" />
           </label>
+          <p class="wiki-selection-hint">체크박스로 여러 Wiki를 선택해 이동하거나 삭제할 수 있습니다.</p>
           ${renderWikiNavigatorFilters(rows)}
         </section>
         ${renderWikiBulkMoveBar('wiki')}
@@ -11290,6 +12468,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
             filterActive
           })}</div>
         </section>
+        ${renderWikiSystemMaintenancePanel()}
         ${renderKbZipPanel()}
       </div>
     `;
@@ -11319,6 +12498,7 @@ function renderKnowledgeWorkbench() {
   }
   renderWikiKnowledgeWorkbench(sidebar, detail);
   restoreKnowledgeListScroll(listScrollSnapshot);
+  captureWikiEditorBaseline();
 }
 
 function renderOpsSummary() {
@@ -11437,6 +12617,7 @@ function syncConfigForm() {
   setValue('adminUpstreamMaxBytes', cfg.rag?.upstreamMaxBytes || DEFAULT_UPSTREAM_MAX_BYTES);
   setChecked('adminReversePacking', cfg.rag?.reversePacking ?? true);
   setChecked('adminWikiSemanticSearchEnabled', cfg.wiki?.semanticSearchEnabled !== false);
+  setChecked('adminWikiIncludeNeedsRefreshInRag', cfg.wiki?.includeNeedsRefreshInRag === true);
   setValue('adminWikiSemanticScoreThreshold', cfg.wiki?.semanticScoreThreshold ?? 0.7);
   setValue('adminWikiEmbeddingTimeoutMs', cfg.wiki?.embeddingTimeoutMs || 60000);
   setValue('adminWikiRerankCandidateLimit', cfg.wiki?.rerankCandidateLimit || 24);
@@ -11509,6 +12690,7 @@ function readConfigForm() {
   );
   cfg.rag.reversePacking = Boolean(document.getElementById('adminReversePacking').checked);
   cfg.wiki.semanticSearchEnabled = true;
+  cfg.wiki.includeNeedsRefreshInRag = Boolean(document.getElementById('adminWikiIncludeNeedsRefreshInRag')?.checked);
   cfg.wiki.semanticScoreThreshold = ensureUnitNumber(document.getElementById('adminWikiSemanticScoreThreshold').value, 'Semantic Score Cutoff', 0.7);
   cfg.wiki.embeddingProvider = 'local_transformers';
   cfg.wiki.embeddingModel = 'intfloat/multilingual-e5-small';
@@ -12348,13 +13530,36 @@ async function refreshStatus() {
   renderAdminVectorStatus();
 }
 
+function expandedWikiTreePaths(layer) {
+  const layerValue = wikiTreeLayer(layer);
+  return Object.entries(state.wikiTreeCollapsedPaths || {})
+    .filter(([pathValue, collapsed]) => collapsed === false && wikiPathLayer(pathValue, layerValue) === layerValue)
+    .map(([pathValue]) => normalizeWikiTreeParentPath(layerValue, pathValue))
+    .filter((pathValue) => pathValue !== layerValue)
+    .sort((left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right, 'ko'));
+}
+
+async function rehydrateExpandedWikiTreePaths() {
+  for (const layer of ['wiki', 'raw']) {
+    for (const pathValue of expandedWikiTreePaths(layer)) {
+      try {
+        await loadWikiTreeChildren(layer, pathValue, { force: true, skipRender: true });
+      } catch {
+        removeWikiTreeCollapsedPathPrefix(pathValue);
+      }
+    }
+  }
+}
+
 async function refreshWikiState() {
   if (typeof window.appApi?.wikiInit !== 'function') return;
+  const selectedPathBeforeRefresh = String(state.wikiSelectedPath || '').trim();
   await window.appApi.wikiInit();
   const stats = await window.appApi.wikiStats();
   state.wikiStats = stats || null;
   state.wikiDocs = [];
   state.wikiFolders = [];
+  state.wikiDocDetails = {};
   state.wikiTreeChildrenByPath = {};
   state.wikiTreeLoadingPaths = {};
   state.wikiTreeErrorByPath = {};
@@ -12363,12 +13568,22 @@ async function refreshWikiState() {
   state.wikiFilterErrorByKey = {};
   await Promise.all([
     loadWikiTreeChildren('wiki', 'wiki', { force: true, skipRender: true }),
-    loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true })
+    loadWikiTreeChildren('raw', 'raw', { force: true, skipRender: true }),
+    refreshWikiChangeSets()
   ]);
+  await rehydrateExpandedWikiTreePaths();
   if (state.wikiCategoryFilter !== 'all' && !wikiAvailableCategories().includes(state.wikiCategoryFilter)) {
     state.wikiCategoryFilter = 'all';
   }
 
+  if (selectedPathBeforeRefresh && !wikiDocByPath(selectedPathBeforeRefresh)) {
+    try {
+      const selectedDetail = await loadWikiDocDetail(selectedPathBeforeRefresh);
+      if (selectedDetail?.path) mergeWikiDocs([selectedDetail]);
+    } catch {
+      // The selected item may have been deleted by the action that triggered this refresh.
+    }
+  }
   if (!wikiDocByPath(state.wikiSelectedPath)) {
     state.wikiSelectedPath = state.wikiDocs[0]?.path || '';
   }
@@ -12712,6 +13927,7 @@ function startNewAgenticConversation() {
   state.agenticSelectedRunId = '';
   state.agenticStreamRequestId = '';
   state.agenticMirroredTextByRunId = {};
+  resetAgenticOutputScrollState();
   saveStoredAgenticThreadId(threadId);
   renderAgenticView();
   void refreshAgenticRuns({ autoSelect: false });
@@ -13271,6 +14487,7 @@ async function startAgenticRun() {
   state.agenticRunning = true;
   state.agenticRunId = pendingRunId;
   state.agenticSelectedRunId = pendingRunId;
+  resetAgenticOutputScrollState();
   state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 100);
   state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
   state.agenticTaskDraft = '';
@@ -13414,7 +14631,7 @@ async function runWikiAction(fn, successMessage = 'LLM Wiki 작업이 완료되�
       renderWorkspaceSidebar();
       return out;
     } catch (err) {
-      showIngestNotice(`오류: ${err.message}`, 'danger');
+      showIngestNotice(friendlyWikiErrorMessage(err), 'danger');
       setInfo('ingestResult', `오류: ${err.message}`);
       return null;
     }
@@ -13436,6 +14653,10 @@ function friendlyWikiErrorMessage(err) {
     return `Open WebUI가 모델 백엔드에 연결하지 못했습니다. 모델 이름과 실행 상태를 확인한 뒤 다시 시도하세요. 상세: ${message}`;
   }
   if (message.includes('materialize_llm_request_failed')) return `LLM 요청이 실패했습니다: ${message}`;
+  if (message.includes('wiki_change_set_conflict') || message.includes('materialized_doc_conflict')) return 'Wiki가 초안 생성 후 변경되었습니다. 최신 내용을 불러와 변경 초안을 다시 검토하세요.';
+  if (message.includes('raw_source_conflict')) return 'Source가 편집을 시작한 뒤 다른 작업에서 변경되었습니다. 최신 Source를 다시 불러온 뒤 수정 내용을 합쳐주세요.';
+  if (message.includes('wiki_update_conflict')) return 'Wiki가 편집을 시작한 뒤 다른 작업에서 변경되었습니다. 최신 revision을 다시 연 뒤 수정 내용을 합쳐주세요.';
+  if (message.includes('wiki_revision_conflict')) return '문서가 revision 목록을 연 뒤 변경되었습니다. 최신 문서를 불러온 다음 다시 복원하세요.';
   return `오류: ${message}`;
 }
 
@@ -13538,15 +14759,310 @@ async function cancelSelectedJob(jobId) {
   }
 }
 
+function mergeWikiDocIntoState(doc, previousPath = '') {
+  if (!doc?.path) return doc || null;
+  const oldPath = String(previousPath || doc.path);
+  const rows = wikiDocs().filter((row) => ![oldPath, String(doc.path)].includes(String(row?.path || '')));
+  state.wikiDocs = [...rows, doc];
+  if (oldPath !== String(doc.path)) delete wikiDocDetailCache()[oldPath];
+  cacheWikiDocDetail(doc);
+  return doc;
+}
+
+function wikiSourceEditorValue(rawPath) {
+  const key = String(rawPath || '').trim();
+  const editor = Array.from(document.querySelectorAll('[data-wiki-source-body]'))
+    .find((node) => String(node.dataset.wikiSourceBody || '') === key);
+  const detailEditor = document.getElementById('wikiDetailBody');
+  const draft = wikiSourceDraftState(key);
+  if (editor) return String(editor.value || '');
+  if (detailEditor && String(state.wikiEditingPath || state.wikiSelectedPath || '') === key) return String(detailEditor.value || '');
+  if (draft) return String(draft.value || '');
+  return String(wikiDocByPath(key)?.body_markdown || '');
+}
+
+async function saveWikiRawSourceEditor(rawPath, options = {}) {
+  const key = String(rawPath || '').trim();
+  const doc = wikiDocByPath(key);
+  if (!doc || doc.layer !== 'raw') throw new Error('저장할 Source를 찾을 수 없습니다.');
+  if (!wikiSourceDraftIsDirty(key) && !options.force) return doc;
+  const bodyMarkdown = Object.prototype.hasOwnProperty.call(options, 'bodyMarkdown')
+    ? String(options.bodyMarkdown || '')
+    : wikiSourceEditorValue(key);
+  const out = await window.appApi.wikiReplaceRawSource({
+    path: key,
+    title: Object.prototype.hasOwnProperty.call(options, 'title') ? options.title : doc.title || wikiSourceDisplayTitle(doc),
+    summary: Object.prototype.hasOwnProperty.call(options, 'summary') ? options.summary : doc.summary || '',
+    tags: Object.prototype.hasOwnProperty.call(options, 'tags') ? options.tags : Array.isArray(doc.tags) ? doc.tags : [],
+    bodyMarkdown,
+    expectedSourceRevision: Number(doc.source_revision || doc.sourceRevision || 1),
+    baseContentHash: String(doc.content_hash || doc.contentHash || ''),
+    editOrigin: options.editOrigin || 'human',
+    changeSummary: options.changeSummary || 'source editor save'
+  });
+  if (out?.status === 'split_required') throw new Error('원본이 너무 큽니다. 본문을 나눠서 저장하세요.');
+  const responseDoc = out?.document && typeof out.document === 'object'
+    ? out.document
+    : out?.doc && typeof out.doc === 'object'
+      ? out.doc
+      : { ...out, body_markdown: bodyMarkdown };
+  let savedDoc = { ...doc, ...responseDoc };
+  const savedPath = String(savedDoc?.path || out?.path || key).trim() || key;
+  savedDoc.path = savedPath;
+  if (typeof window.appApi?.wikiGetDoc === 'function') {
+    try {
+      const refreshed = await window.appApi.wikiGetDoc({ path: savedPath });
+      if (refreshed) savedDoc = { ...savedDoc, ...refreshed };
+    } catch {
+      // Preserve the saved row plus the pre-save relationship metadata until the next refresh.
+    }
+  }
+  mergeWikiDocIntoState(savedDoc, key);
+  clearWikiSourceDraft(key);
+  if (savedPath !== key) clearWikiSourceDraft(savedPath);
+  state.wikiSelectedPath = savedPath;
+  return savedDoc;
+}
+
+async function materializeWikiRawSource(rawPath) {
+  const originalPath = String(rawPath || '').trim();
+  if (!originalPath || state.wikiMaterializingPath) return null;
+  return withUiBusy(async () => {
+    let docPath = originalPath;
+    try {
+      if (wikiSourceDraftIsDirty(originalPath)) {
+        showIngestNotice('Source 편집본을 저장한 뒤 Wiki 변경 초안을 만듭니다.', 'warning');
+        const saved = await saveWikiRawSourceEditor(originalPath);
+        docPath = String(saved?.path || originalPath);
+      }
+      resetToRawSourceDetail(docPath);
+      const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      state.wikiMaterializingPath = docPath;
+      state.wikiMaterializeStreamRequestId = streamRequestId;
+      state.wikiMaterializeStreamDrafts = {
+        ...(state.wikiMaterializeStreamDrafts || {}),
+        [docPath]: { streamRequestId, content: '', reasoning: '', startedAt: Date.now() }
+      };
+      showIngestNotice('LLM으로 정리 중입니다. 기존 Wiki와 Source 변경분을 비교해 변경 초안을 만들고 있습니다.', 'warning');
+      renderKnowledgeWorkbench();
+      const out = await window.appApi.wikiMaterializeRawSource({ path: docPath, streamRequestId });
+      setInfo('ingestResult', out);
+      const normalizedChangeSet = rememberWikiChangeSet(out);
+      if (normalizedChangeSet) await hydrateWikiChangeSetCurrentDocs(normalizedChangeSet);
+      if (out?.document || Array.isArray(out?.documents) || normalizedChangeSet) {
+        state.wikiMaterializedDocs = { ...(state.wikiMaterializedDocs || {}), [docPath]: out };
+        delete state.wikiMaterializeStreamDrafts?.[docPath];
+        showIngestNotice(normalizedChangeSet ? 'Wiki 변경 초안이 준비됐습니다. 항목별 차이를 검토해 승인하세요.' : 'LLM 정리본을 생성했습니다. 검토한 뒤 Wiki로 저장하세요.', 'good');
+      }
+      return out;
+    } catch (err) {
+      showIngestNotice(friendlyWikiErrorMessage(err), 'danger');
+      setInfo('ingestResult', `오류: ${err.message}`);
+      return null;
+    } finally {
+      state.wikiMaterializingPath = '';
+      state.wikiMaterializeStreamRequestId = '';
+      renderKnowledgeSummary();
+      renderKnowledgeWorkbench();
+    }
+  });
+}
+
+function findWikiChangeSet(changeSetId) {
+  const id = String(changeSetId || '').trim();
+  if (!id) return null;
+  const candidates = [
+    ...(state.wikiChangeSets || []),
+    ...Object.values(state.wikiMaterializedDocs || {}).map(normalizeWikiChangeSet).filter(Boolean),
+    ...Object.values(state.wikiAiDrafts || {}).map(normalizeWikiChangeSet).filter(Boolean)
+  ];
+  return candidates.find((row) => String(row?.id || '') === id) || null;
+}
+
+async function openWikiChangeSet(changeSetId) {
+  const id = String(changeSetId || '').trim();
+  if (!id) return;
+  let changeSet = findWikiChangeSet(id);
+  if (typeof window.appApi?.wikiGetChangeSet === 'function') {
+    try {
+      changeSet = normalizeWikiChangeSet(await window.appApi.wikiGetChangeSet({ changeSetId: id })) || changeSet;
+    } catch {
+      // Keep the summary row when the full read is temporarily unavailable.
+    }
+  }
+  changeSet = rememberWikiChangeSet(changeSet);
+  if (!changeSet) {
+    showIngestNotice('변경 세트를 찾을 수 없습니다.', 'warning');
+    return;
+  }
+  await hydrateWikiChangeSetCurrentDocs(changeSet);
+  const sourcePath = String(changeSet.sourcePath || changeSet.items[0]?.sourcePath || '').trim();
+  if (sourcePath && wikiDocByPath(sourcePath)?.layer === 'raw') {
+    state.wikiMaterializedDocs = {
+      ...(state.wikiMaterializedDocs || {}),
+      [sourcePath]: { changeSet, documents: changeSet.items, document: changeSet.items[0] }
+    };
+    state.knowledgeTab = 'raw';
+    state.wikiSelectedPath = sourcePath;
+  } else {
+    const targetPath = changeSet.items[0]?.targetPath || '';
+    state.wikiAiDrafts = {
+      ...(state.wikiAiDrafts || {}),
+      [targetPath]: { changeSet, documents: changeSet.items, document: changeSet.items[0] }
+    };
+    state.knowledgeTab = 'wiki';
+    state.wikiSelectedPath = targetPath;
+  }
+  clearWikiEditorMode();
+  if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+  renderKnowledgeWorkbench();
+}
+
+async function applyWikiChangeSet(changeSetId) {
+  const changeSet = findWikiChangeSet(changeSetId);
+  if (!changeSet || typeof window.appApi?.wikiApplyChangeSet !== 'function') {
+    showIngestNotice('적용할 변경 세트를 찾을 수 없습니다.', 'warning');
+    return;
+  }
+  const includedItemIds = includedWikiChangeSetItemIds(changeSet);
+  if (!includedItemIds.length) {
+    showIngestNotice('적용할 Wiki 항목을 하나 이상 선택하세요.', 'warning');
+    return;
+  }
+  await runWikiAction(async () => {
+    let out = null;
+    try {
+      out = await window.appApi.wikiApplyChangeSet({ changeSetId: changeSet.id, includedItemIds });
+    } catch (err) {
+      const message = String(err?.message || err || '');
+      if (!message.includes('wiki_change_set_conflict') && !message.includes('materialized_doc_conflict')) throw err;
+      changeSet.status = 'conflict';
+      await hydrateWikiChangeSetCurrentDocs(changeSet, { force: true });
+      showIngestNotice('Wiki가 초안 생성 후 변경되어 적용이 중단됐습니다. 최신 Wiki와 차이를 다시 검토하세요.', 'danger');
+      return { ok: false, status: 'conflict', conflicts: [{ message }] };
+    }
+    const conflicts = Array.isArray(out?.conflicts) ? out.conflicts : [];
+    if (conflicts.length || String(out?.status || '').toLowerCase() === 'conflict') {
+      changeSet.status = 'conflict';
+      await hydrateWikiChangeSetCurrentDocs(changeSet, { force: true });
+      showIngestNotice(`충돌 ${formatNumber(conflicts.length || 1)}건이 있어 적용하지 못했습니다. 현재 Wiki와 다시 비교하세요.`, 'danger');
+      return out;
+    }
+    state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
+    Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
+      if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
+    });
+    Object.keys(state.wikiAiDrafts || {}).forEach((key) => {
+      if (normalizeWikiChangeSet(state.wikiAiDrafts[key])?.id === changeSet.id) delete state.wikiAiDrafts[key];
+    });
+    const appliedDocs = Array.isArray(out?.appliedDocs) ? out.appliedDocs : Array.isArray(out?.applied_docs) ? out.applied_docs : [];
+    const appliedPath = String(appliedDocs[0]?.path || appliedDocs[0]?.targetPath || changeSet.items.find((item) => includedItemIds.includes(item.itemId))?.targetPath || '');
+    state.knowledgeTab = 'wiki';
+    state.wikiSelectedPath = appliedPath;
+    clearWikiEditorMode();
+    return out;
+  }, (out) => String(out?.status || '').toLowerCase() === 'conflict' || Array.isArray(out?.conflicts) && out.conflicts.length ? '' : `Wiki ${formatNumber(includedItemIds.length)}개 변경을 적용했습니다.`);
+}
+
+async function rejectWikiChangeSet(changeSetId) {
+  const changeSet = findWikiChangeSet(changeSetId);
+  if (!changeSet || typeof window.appApi?.wikiRejectChangeSet !== 'function') {
+    showIngestNotice('거절할 변경 세트를 찾을 수 없습니다.', 'warning');
+    return;
+  }
+  if (!window.confirm('이 Wiki 변경 초안 전체를 거절할까요?')) return;
+  await runWikiAction(async () => {
+    const out = await window.appApi.wikiRejectChangeSet({ changeSetId: changeSet.id });
+    state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
+    Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
+      if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
+    });
+    Object.keys(state.wikiAiDrafts || {}).forEach((key) => {
+      if (normalizeWikiChangeSet(state.wikiAiDrafts[key])?.id === changeSet.id) delete state.wikiAiDrafts[key];
+    });
+    return out;
+  }, 'Wiki 변경 초안을 거절했습니다.');
+}
+
+async function draftWikiEditWithLlm(docPath) {
+  const pathValue = String(docPath || '').trim();
+  const instruction = window.prompt('이 Wiki를 어떻게 수정할까요?\n현재 Wiki와 연결 Source를 함께 읽고 변경 초안을 만듭니다.', 'Source의 최신 내용에 맞게 정확성과 구조를 개선해줘.');
+  if (!instruction?.trim()) return;
+  if (typeof window.appApi?.wikiDraftEditWithLlm !== 'function') {
+    showIngestNotice('AI Wiki 수정 API를 사용할 수 없습니다.', 'danger');
+    return;
+  }
+  await withUiBusy(async () => {
+    try {
+      showIngestNotice('기존 Wiki와 Source를 바탕으로 AI 변경 초안을 만들고 있습니다.', 'warning');
+      const out = await window.appApi.wikiDraftEditWithLlm({ path: pathValue, instruction: instruction.trim() });
+      const changeSet = rememberWikiChangeSet(out);
+      if (!changeSet) throw new Error('AI가 적용 가능한 변경 세트를 반환하지 않았습니다.');
+      await hydrateWikiChangeSetCurrentDocs(changeSet);
+      state.wikiAiDrafts = { ...(state.wikiAiDrafts || {}), [pathValue]: out };
+      showIngestNotice('AI 수정 초안이 준비됐습니다. 기존 Wiki와 비교해 승인하세요.', 'good');
+      renderKnowledgeWorkbench();
+    } catch (err) {
+      showIngestNotice(friendlyWikiErrorMessage(err), 'danger');
+    }
+  });
+}
+
+async function loadWikiRevisions(docPath) {
+  const pathValue = String(docPath || '').trim();
+  if (!pathValue || typeof window.appApi?.wikiListRevisions !== 'function') return;
+  state.wikiRevisionLoadingPaths = { ...(state.wikiRevisionLoadingPaths || {}), [pathValue]: true };
+  renderKnowledgeWorkbench();
+  try {
+    const out = await window.appApi.wikiListRevisions({ path: pathValue });
+    state.wikiRevisionsByPath = { ...(state.wikiRevisionsByPath || {}), [pathValue]: out };
+  } catch (err) {
+    showIngestNotice(`Revision 기록을 불러오지 못했습니다: ${err.message}`, 'danger');
+  } finally {
+    delete state.wikiRevisionLoadingPaths[pathValue];
+    renderKnowledgeWorkbench();
+  }
+}
+
+async function runWikiLint(docPath) {
+  const pathValue = String(docPath || '').trim();
+  if (!pathValue || typeof window.appApi?.wikiRunLint !== 'function') return;
+  state.wikiLintLoadingPaths = { ...(state.wikiLintLoadingPaths || {}), [pathValue]: true };
+  renderKnowledgeWorkbench();
+  try {
+    const doc = wikiDocByPath(pathValue);
+    const out = await window.appApi.wikiRunLint({
+      path: pathValue,
+      paths: [pathValue],
+      layer: doc?.layer === 'raw' ? 'raw' : 'wiki'
+    });
+    state.wikiLintByPath = { ...(state.wikiLintByPath || {}), [pathValue]: out };
+    const count = wikiLintFindings(out).length;
+    showIngestNotice(count ? `Wiki lint에서 ${formatNumber(count)}개 항목을 찾았습니다.` : 'Wiki lint를 통과했습니다.', count ? 'warning' : 'good');
+  } catch (err) {
+    showIngestNotice(`Wiki lint 실패: ${err.message}`, 'danger');
+  } finally {
+    delete state.wikiLintLoadingPaths[pathValue];
+    renderKnowledgeWorkbench();
+  }
+}
+
 function bindEvents() {
   document.getElementById('openNavBtn').addEventListener('click', () => {
-    document.body.classList.add('nav-open');
+    setPrimaryNavigationOpen(true);
   });
   document.getElementById('closeNavBtn').addEventListener('click', () => {
-    document.body.classList.remove('nav-open');
+    setPrimaryNavigationOpen(false);
+    document.getElementById('openNavBtn')?.focus();
   });
   document.getElementById('navScrim').addEventListener('click', () => {
-    document.body.classList.remove('nav-open');
+    setPrimaryNavigationOpen(false);
+    document.getElementById('openNavBtn')?.focus();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !document.body.classList.contains('nav-open')) return;
+    setPrimaryNavigationOpen(false);
+    document.getElementById('openNavBtn')?.focus();
   });
 
   document.addEventListener('keydown', handleConversationFindKeydown);
@@ -13599,6 +15115,7 @@ function bindEvents() {
     const runButton = target?.closest?.('[data-agentic-run-id]');
     if (runButton) {
       state.agenticSelectedRunId = String(runButton.getAttribute('data-agentic-run-id') || '');
+      resetAgenticOutputScrollState();
       renderAgenticView();
       return;
     }
@@ -13760,21 +15277,23 @@ function bindEvents() {
     void addAgenticAttachmentFiles(files);
   });
 
-  document.getElementById('newThreadBtn').addEventListener('click', async () => {
-    state.threadId = createNewThreadId();
-    state.messages = [];
-    state.chatDraft = '';
-    state.chatAttachments = [];
-    clearPendingStream();
-    renderWorkspaceSidebar();
-    renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-    renderStatusSummary();
-    showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
-    await persistActiveThreadId(state.threadId);
-  });
+  const workspaceViewHost = document.getElementById('view-workspace');
+  workspaceViewHost.addEventListener('click', async (event) => {
+    if (event.target.closest('#newThreadBtn')) {
+      state.threadId = createNewThreadId();
+      state.messages = [];
+      state.chatDraft = '';
+      state.chatAttachments = [];
+      clearPendingStream();
+      renderWorkspaceSidebar();
+      renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
+      renderStatusSummary();
+      showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
+      await persistActiveThreadId(state.threadId);
+      return;
+    }
 
-  document.getElementById('threadList').addEventListener('click', async (event) => {
-    const button = event.target.closest('[data-thread-id]');
+    const button = event.target.closest('#threadList [data-thread-id]');
     if (!button) return;
     const nextThreadId = String(button.dataset.threadId || '').trim();
     if (!nextThreadId || nextThreadId === state.threadId) return;
@@ -13788,7 +15307,8 @@ function bindEvents() {
     renderStatusSummary();
     await persistActiveThreadId(state.threadId);
   });
-  document.getElementById('threadSearch').addEventListener('input', (event) => {
+  workspaceViewHost.addEventListener('input', (event) => {
+    if (event.target?.id !== 'threadSearch') return;
     state.threadQuery = event.target.value || '';
     renderWorkspaceSidebar();
   });
@@ -13892,12 +15412,29 @@ function bindEvents() {
   document.getElementById('chatMessages').addEventListener('scroll', () => {
     rememberWorkspaceChatScroll(workspaceChatScrollElement());
   }, { passive: true });
+  document.getElementById('chatMessages').addEventListener('click', (event) => {
+    const saveWikiButton = event.target.closest('[data-chat-save-wiki]');
+    if (!saveWikiButton) return;
+    const index = Number(saveWikiButton.dataset.chatSaveWiki || -1);
+    const combined = [...state.messages, ...state.pendingMessages];
+    const message = Number.isFinite(index) && index >= 0 ? combined[index] : null;
+    if (!message || message.role !== 'assistant' || message.streaming) {
+      showChatNotice('Wiki에 저장할 완료된 Assistant 답변을 찾을 수 없습니다.', 'warning');
+      return;
+    }
+    void showChatWikiDraftModal(message);
+  });
   document.getElementById('view-workspace').addEventListener('scroll', () => {
     rememberWorkspaceChatScroll(workspaceChatScrollElement());
   }, { passive: true });
   window.addEventListener('resize', () => {
     renderWorkspaceModeUi();
     resizeWorkspacePrompt();
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (!hasDirtyWikiSourceDrafts() && !wikiEditorFormIsDirty()) return;
+    event.preventDefault();
+    event.returnValue = '';
   });
   window.addEventListener('chat:citation-click', (event) => {
     void handleChatCitationClick(event);
@@ -13908,6 +15445,13 @@ function bindEvents() {
 
   const knowledgeView = document.getElementById('view-knowledge');
   knowledgeView.addEventListener('scroll', handleKnowledgeTreeScroll, { passive: true, capture: true });
+  knowledgeView.addEventListener('toggle', (event) => {
+    const menu = event.target?.closest?.('.wiki-tree-action-menu');
+    if (!menu?.open) return;
+    knowledgeView.querySelectorAll('.wiki-tree-action-menu[open]').forEach((other) => {
+      if (other !== menu) other.open = false;
+    });
+  }, true);
   knowledgeView.addEventListener('input', (event) => {
     if (event.target.id === 'wikiFolderDraftName') {
       state.wikiFolderDraft = {
@@ -13921,6 +15465,19 @@ function bindEvents() {
     if (event.target.matches?.('[data-wiki-source-body], #wikiDetailBody, #wikiRawBody')) {
       updateWikiRawBodySizeMeter(event.target);
     }
+    const sourceBodyEditor = event.target.closest?.('[data-wiki-source-body]');
+    if (sourceBodyEditor) {
+      const rawPath = String(sourceBodyEditor.dataset.wikiSourceBody || '').trim();
+      rememberWikiSourceDraft(rawPath, sourceBodyEditor.value || '');
+      syncWikiSourceDirtyUi(rawPath);
+    } else if (event.target.id === 'wikiDetailBody') {
+      const editingDoc = wikiDocByPath(state.wikiEditingPath || state.wikiSelectedPath);
+      if (editingDoc?.layer === 'raw' && editingDoc?.path) {
+        rememberWikiSourceDraft(editingDoc.path, event.target.value || '');
+        syncWikiSourceDirtyUi(editingDoc.path);
+      }
+    }
+    if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
     const wikiFieldMap = {
       wikiRawSearch: 'wikiRawSearch',
       wikiDocSearch: 'wikiDocSearch',
@@ -13954,6 +15511,7 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('change', (event) => {
+    if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
     if (![
       'wikiSearchScope',
       'wikiCategoryFilter',
@@ -13975,10 +15533,27 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('change', (event) => {
+    const changeSetCheckbox = event.target.closest?.('[data-wiki-change-set-include]');
+    if (!changeSetCheckbox) return;
+    const changeSetId = String(changeSetCheckbox.dataset.wikiChangeSetId || '').trim();
+    const changeSet = (state.wikiChangeSets || []).find((row) => String(row?.id || '') === changeSetId)
+      || Object.values(state.wikiMaterializedDocs || {}).map(normalizeWikiChangeSet).find((row) => String(row?.id || '') === changeSetId)
+      || Object.values(state.wikiAiDrafts || {}).map(normalizeWikiChangeSet).find((row) => String(row?.id || '') === changeSetId);
+    if (!changeSet) return;
+    setWikiChangeSetItemIncluded(changeSet, changeSetCheckbox.dataset.wikiChangeSetInclude || '', changeSetCheckbox.checked);
+    changeSetCheckbox.closest('[data-wiki-change-set-item]')?.classList.toggle('excluded', !changeSetCheckbox.checked);
+    changeSetCheckbox.closest('[data-wiki-change-set-item]')?.classList.toggle('included', changeSetCheckbox.checked);
+  });
+
+  knowledgeView.addEventListener('change', (event) => {
     const select = event.target.closest('[data-wiki-linked-page-select]');
     if (!select) return;
     const wikiPath = String(select.value || '').trim();
     if (!wikiPath) return;
+    if (!confirmWikiSourceNavigation(wikiPath)) {
+      select.value = '';
+      return;
+    }
     state.knowledgeTab = 'wiki';
     state.wikiSelectedPath = wikiPath;
     clearWikiEditorMode();
@@ -14052,6 +15627,41 @@ function bindEvents() {
       }
       return;
     }
+    const treeItem = event.target.closest?.('.wiki-tree-list [role="treeitem"]');
+    if (treeItem) {
+      const tree = treeItem.closest('.wiki-tree-list');
+      const visibleItems = [...(tree?.querySelectorAll('[role="treeitem"]') || [])]
+        .filter((item) => item.getClientRects().length > 0);
+      const index = visibleItems.indexOf(treeItem);
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+        event.preventDefault();
+        const nextIndex = event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? visibleItems.length - 1
+            : Math.max(0, Math.min(visibleItems.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+        visibleItems[nextIndex]?.focus();
+        return;
+      }
+      if (event.key === 'ArrowRight' && treeItem.matches('[data-wiki-toggle-tree]')) {
+        event.preventDefault();
+        if (treeItem.getAttribute('aria-expanded') === 'false') {
+          treeItem.click();
+        } else {
+          treeItem.closest('.wiki-tree-folder')?.querySelector('.wiki-tree-children [role="treeitem"]')?.focus();
+        }
+        return;
+      }
+      if (event.key === 'ArrowLeft' && treeItem.matches('[data-wiki-toggle-tree]')) {
+        event.preventDefault();
+        if (treeItem.getAttribute('aria-expanded') === 'true') {
+          treeItem.click();
+        } else {
+          treeItem.closest('.wiki-tree-children')?.closest('.wiki-tree-folder')?.querySelector(':scope > .wiki-tree-folder-head')?.focus();
+        }
+        return;
+      }
+    }
     const editor = event.target.closest('.knowledge-chip-editor');
     if (!editor) return;
     if (event.key !== 'Enter' && event.key !== ',') return;
@@ -14084,6 +15694,26 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('click', (event) => {
+    if (!event.target.closest?.('.wiki-tree-action-menu')) {
+      knowledgeView.querySelectorAll('.wiki-tree-action-menu[open]').forEach((menu) => {
+        menu.open = false;
+      });
+    }
+    const wikiSelectionModeButton = event.target.closest('[data-wiki-toggle-selection-mode]');
+    if (wikiSelectionModeButton) {
+      const layer = wikiTreeLayer(wikiSelectionModeButton.dataset.wikiToggleSelectionMode || state.knowledgeTab);
+      const active = !wikiSelectionModeEnabled(layer);
+      state.wikiSelectionModeByLayer = {
+        ...(state.wikiSelectionModeByLayer || {}),
+        [layer]: active
+      };
+      if (!active) {
+        state.wikiMoveSelectedPaths = (Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : [])
+          .filter((pathValue) => wikiPathLayer(pathValue, layer) !== layer);
+      }
+      renderKnowledgeWorkbench();
+      return;
+    }
     const wikiTreeLoadMoreButton = event.target.closest('[data-wiki-tree-load-more]');
     if (wikiTreeLoadMoreButton) {
       void loadMoreWikiTreeDocs(
@@ -14095,7 +15725,147 @@ function bindEvents() {
 
     const wikiRefreshButton = event.target.closest('[data-wiki-refresh]');
     if (wikiRefreshButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
       void runWikiAction(async () => ({ ok: true, ...(await refreshWikiState()) }), 'LLM Wiki 상태를 새로고침했습니다.');
+      return;
+    }
+
+    const wikiNewPageButton = event.target.closest('[data-wiki-new-page]');
+    if (wikiNewPageButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      state.knowledgeTab = 'wiki';
+      state.wikiEditorMode = 'create';
+      state.wikiEditingPath = '';
+      clearWikiEditorBaseline();
+      state.wikiCreateDraft = {
+        layer: 'wiki',
+        type: 'concept',
+        category: 'concept',
+        path: 'wiki/',
+        title: '',
+        summary: '',
+        tags: [],
+        body_markdown: '# 새 Wiki\n\n',
+        management_mode: 'human_curated',
+        revision: 1
+      };
+      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+      renderKnowledgeWorkbench();
+      return;
+    }
+
+    const wikiEditSchemaButton = event.target.closest('[data-wiki-edit-schema]');
+    if (wikiEditSchemaButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      void withUiBusy(async () => {
+        const schema = await loadWikiDocDetail('schema.md');
+        if (!schema) throw new Error('schema.md를 찾을 수 없습니다.');
+        state.knowledgeTab = 'wiki';
+        state.wikiSelectedPath = 'schema.md';
+        state.wikiEditorMode = 'edit';
+        state.wikiEditingPath = 'schema.md';
+        clearWikiEditorBaseline();
+        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+        renderKnowledgeWorkbench();
+      }).catch((err) => showIngestNotice(`Schema 열기 실패: ${err.message}`, 'danger'));
+      return;
+    }
+
+    const wikiOpenSystemDocButton = event.target.closest('[data-wiki-open-system-doc]');
+    if (wikiOpenSystemDocButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      const systemPath = String(wikiOpenSystemDocButton.dataset.wikiOpenSystemDoc || '').trim();
+      if (!['index.md', 'log.md'].includes(systemPath)) return;
+      void withUiBusy(async () => {
+        const doc = await loadWikiDocDetail(systemPath);
+        if (!doc) throw new Error(`${systemPath}를 찾을 수 없습니다.`);
+        state.knowledgeTab = 'wiki';
+        state.wikiSelectedPath = systemPath;
+        clearWikiEditorMode();
+        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+        renderKnowledgeWorkbench();
+      }).catch((err) => showIngestNotice(`System 문서 열기 실패: ${err.message}`, 'danger'));
+      return;
+    }
+
+    const wikiOpenChangeSetButton = event.target.closest('[data-wiki-open-change-set]');
+    if (wikiOpenChangeSetButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
+      void openWikiChangeSet(wikiOpenChangeSetButton.dataset.wikiOpenChangeSet || '');
+      return;
+    }
+
+    const wikiApplyChangeSetButton = event.target.closest('[data-wiki-apply-change-set]');
+    if (wikiApplyChangeSetButton) {
+      void applyWikiChangeSet(wikiApplyChangeSetButton.dataset.wikiApplyChangeSet || '');
+      return;
+    }
+
+    const wikiRejectChangeSetButton = event.target.closest('[data-wiki-reject-change-set]');
+    if (wikiRejectChangeSetButton) {
+      void rejectWikiChangeSet(wikiRejectChangeSetButton.dataset.wikiRejectChangeSet || '');
+      return;
+    }
+
+    const wikiAiEditButton = event.target.closest('[data-wiki-ai-edit]');
+    if (wikiAiEditButton) {
+      void draftWikiEditWithLlm(wikiAiEditButton.dataset.wikiAiEdit || '');
+      return;
+    }
+
+    const wikiShowRevisionsButton = event.target.closest('[data-wiki-show-revisions]');
+    if (wikiShowRevisionsButton) {
+      void loadWikiRevisions(wikiShowRevisionsButton.dataset.wikiShowRevisions || '');
+      return;
+    }
+
+    const wikiRestoreRevisionButton = event.target.closest('[data-wiki-restore-revision]');
+    if (wikiRestoreRevisionButton) {
+      const pathValue = String(wikiRestoreRevisionButton.dataset.wikiRestoreRevision || '').trim();
+      const revision = Number(wikiRestoreRevisionButton.dataset.wikiRevision || 0);
+      const revisionId = String(wikiRestoreRevisionButton.dataset.wikiRevisionId || '').trim();
+      if (!pathValue || (!revision && !revisionId) || typeof window.appApi?.wikiRestoreRevision !== 'function') return;
+      if (!confirmWikiSourceNavigation('', { force: true, path: pathValue })) return;
+      if (!window.confirm(`${pathValue}를 revision ${revision || revisionId} 상태로 복원할까요? 현재 내용도 새 revision으로 보존됩니다.`)) return;
+      void runWikiAction(async () => {
+        let currentDoc = wikiDocByPath(pathValue);
+        if (!String(currentDoc?.content_hash || currentDoc?.contentHash || '')) {
+          currentDoc = await loadWikiDocDetail(pathValue) || currentDoc;
+        }
+        const out = await window.appApi.wikiRestoreRevision({
+          path: pathValue,
+          revision,
+          revisionId,
+          baseContentHash: String(currentDoc?.content_hash || currentDoc?.contentHash || ''),
+          changeSummary: `restore ${currentDoc?.layer === 'raw' ? 'source ' : ''}revision ${revision || revisionId}`
+        });
+        delete state.wikiRevisionsByPath?.[pathValue];
+        state.wikiSelectedPath = out?.path || pathValue;
+        clearWikiEditorMode();
+        return out;
+      }, `revision ${revision || revisionId}을 복원했습니다.`);
+      return;
+    }
+
+    const wikiOpenLintFindingButton = event.target.closest('[data-wiki-open-lint-finding]');
+    if (wikiOpenLintFindingButton) {
+      const findingPath = String(wikiOpenLintFindingButton.dataset.wikiOpenLintFinding || '').trim();
+      if (!findingPath || !confirmWikiSourceNavigation(findingPath)) return;
+      void withUiBusy(async () => {
+        const findingDoc = await loadWikiDocDetail(findingPath);
+        if (!findingDoc) throw new Error(`문서를 찾을 수 없습니다: ${findingPath}`);
+        state.knowledgeTab = findingDoc.layer === 'raw' ? 'raw' : 'wiki';
+        state.wikiSelectedPath = findingPath;
+        clearWikiEditorMode();
+        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+        renderKnowledgeWorkbench();
+      }).catch((err) => showIngestNotice(`Lint 문서 열기 실패: ${err.message}`, 'danger'));
+      return;
+    }
+
+    const wikiRunLintButton = event.target.closest('[data-wiki-run-lint]');
+    if (wikiRunLintButton) {
+      void runWikiLint(wikiRunLintButton.dataset.wikiRunLint || '');
       return;
     }
 
@@ -14381,6 +16151,9 @@ function bindEvents() {
               name
             });
         state.wikiFolderDraft = null;
+        if (mode === 'rename') {
+          rewriteWikiClientPathState(draft.path, nextPath);
+        }
         state.wikiTreeCollapsedPaths = {
           ...(state.wikiTreeCollapsedPaths || {}),
           [nextPath]: false
@@ -14417,14 +16190,11 @@ function bindEvents() {
           targetParentPath: draft.targetParentPath
         });
         state.wikiFolderMoveDraft = null;
+        rewriteWikiClientPathState(oldPath, nextPath);
         state.wikiTreeCollapsedPaths = {
           ...(state.wikiTreeCollapsedPaths || {}),
           [nextPath]: false
         };
-        const selected = String(state.wikiSelectedPath || '');
-        if (selected === oldPath || selected.startsWith(`${oldPath}/`)) {
-          state.wikiSelectedPath = rewriteWikiPathPrefix(selected, oldPath, nextPath);
-        }
         return out;
       }, '폴더를 이동했습니다.');
       return;
@@ -14450,11 +16220,8 @@ function bindEvents() {
       void runWikiAction(
         async () => {
           const out = await window.appApi.wikiDeleteFolder({ layer, path: pathValue });
-          const selected = String(state.wikiSelectedPath || '');
-          if (selected.startsWith(`${String(pathValue).replace(/\/+$/g, '')}/`)) {
-            state.wikiSelectedPath = '';
-            clearWikiEditorMode();
-          }
+          removeWikiClientPathState(pathValue);
+          clearWikiEditorMode();
           return out;
         },
         (out) => `폴더를 삭제했습니다. 문서 ${formatNumber(out?.deletedDocs || 0)}개 삭제됨.`
@@ -14466,6 +16233,7 @@ function bindEvents() {
     if (wikiOpenSourceButton) {
       const rawPath = wikiOpenSourceButton.dataset.wikiOpenSource || '';
       if (!rawPath) return;
+      if (!confirmWikiSourceNavigation(rawPath)) return;
       state.knowledgeTab = 'raw';
       state.wikiSelectedPath = rawPath;
       clearWikiEditorMode();
@@ -14481,6 +16249,7 @@ function bindEvents() {
     if (wikiOpenLinkedWikiButton) {
       const wikiPath = wikiOpenLinkedWikiButton.dataset.wikiOpenLinkedWiki || '';
       if (!wikiPath) return;
+      if (!confirmWikiSourceNavigation(wikiPath)) return;
       state.knowledgeTab = 'wiki';
       state.wikiSelectedPath = wikiPath;
       clearWikiEditorMode();
@@ -14521,7 +16290,9 @@ function bindEvents() {
 
     const wikiSelectDocButton = event.target.closest('[data-wiki-select-doc]');
     if (wikiSelectDocButton) {
-      state.wikiSelectedPath = wikiSelectDocButton.dataset.wikiSelectDoc || '';
+      const nextPath = wikiSelectDocButton.dataset.wikiSelectDoc || '';
+      if (!confirmWikiSourceNavigation(nextPath)) return;
+      state.wikiSelectedPath = nextPath;
       clearWikiEditorMode();
       if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
       renderKnowledgeWorkbench();
@@ -14533,10 +16304,12 @@ function bindEvents() {
 
     const wikiNewRawButton = event.target.closest('[data-wiki-new-raw]');
     if (wikiNewRawButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
       state.knowledgeTab = 'raw';
       state.wikiEditorMode = 'createRaw';
       state.wikiEditingPath = '';
       state.wikiCreateDraft = null;
+      clearWikiEditorBaseline();
       if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
       renderKnowledgeWorkbench();
       return;
@@ -14568,53 +16341,81 @@ function bindEvents() {
     const wikiDirectPageFromSourceButton = event.target.closest('[data-wiki-direct-page-from-source]');
     if (wikiDirectPageFromSourceButton) {
       const rawPath = wikiDirectPageFromSourceButton.dataset.wikiDirectPageFromSource || '';
-      const raw = wikiDocByPath(rawPath);
-      if (!raw || raw.layer !== 'raw') {
+      const rawDoc = wikiDocByPath(rawPath);
+      if (!rawDoc || rawDoc.layer !== 'raw') {
         showIngestNotice('Wiki로 추가할 원본을 찾을 수 없습니다.', 'warning');
         return;
       }
-      const draft = wikiDirectCreateDraftFromSource(raw);
       void runWikiAction(async () => {
-        const existing = wikiDocByPath(draft.path);
-        const payload = {
-          layer: 'wiki',
+        if (typeof window.appApi?.wikiCreateChangeSet !== 'function') throw new Error('Wiki 변경 세트 API를 사용할 수 없습니다.');
+        const savedRaw = wikiSourceDraftIsDirty(rawPath) ? await saveWikiRawSourceEditor(rawPath) : rawDoc;
+        const raw = await loadWikiDocDetail(savedRaw.path || rawPath).catch(() => null) || savedRaw;
+        if (!String(raw.body_markdown || raw.bodyMarkdown || '').trim()) throw new Error('본문이 비어 있는 Source는 Wiki 변경안으로 만들 수 없습니다.');
+        const draft = wikiDirectCreateDraftFromSource(raw);
+        let existing = wikiDocByPath(draft.path);
+        if (existing?.path && typeof window.appApi?.wikiGetDoc === 'function') {
+          existing = await loadWikiDocDetail(existing.path).catch(() => existing) || existing;
+        }
+        const provenance = wikiDirectSourceProvenance(raw, draft);
+        const out = await window.appApi.wikiCreateChangeSet({
+          title: existing ? `Source 기반 Wiki 갱신: ${draft.title}` : `Source 기반 Wiki 생성: ${draft.title}`,
+          summary: 'LLM 호출 없이 현재 Source revision으로 만든 검토용 변경안입니다.',
+          sourceRawDocId: raw.id || '',
+          sourcePath: raw.path,
+          sourceRevision: raw.source_revision || raw.sourceRevision || 1,
+          sourceHash: raw.content_hash || raw.contentHash || '',
+          provider: 'manual',
+          instruction: 'Promote the reviewed Source revision into a Wiki change set.',
+          documents: [{
+          targetDocId: existing?.id || '',
+          targetPath: draft.path,
+          changeType: existing ? 'update' : 'create',
           type: draft.type || wikiTypeFromPath(draft.path),
-          path: draft.path,
           category: draft.category || draft.type || 'source_summary',
           sortOrder: draft.sort_order,
           title: draft.title,
           summary: draft.summary,
           tags: draft.tags,
           bodyMarkdown: draft.body_markdown,
-          sourcePath: raw.path,
-          sourceRevision: raw.source_revision || raw.sourceRevision || 1,
-          sourceHash: raw.content_hash || raw.contentHash || ''
+          managementMode: existing ? wikiDocManagementMode(existing) : 'hybrid',
+          claims: provenance.claims,
+          evidence: provenance.evidence,
+          sourceLinks: provenance.sourceLinks
+          }]
+        });
+        const changeSet = rememberWikiChangeSet(out);
+        if (!changeSet) throw new Error('검토 가능한 Wiki 변경 세트를 만들지 못했습니다.');
+        await hydrateWikiChangeSetCurrentDocs(changeSet);
+        resetToRawSourceDetail(raw.path);
+        state.wikiMaterializedDocs = {
+          ...(state.wikiMaterializedDocs || {}),
+          [raw.path]: { changeSet, documents: changeSet.items, document: changeSet.items[0] }
         };
-        const out = existing?.layer === 'wiki'
-          ? await window.appApi.wikiUpdateDoc(payload)
-          : await window.appApi.wikiCreateDoc(payload);
-        resetToRawSourceDetail(rawPath);
         return out;
-      }, '원본 내용을 Wiki로 추가했습니다.');
+      }, 'Source 기반 Wiki 변경안이 준비됐습니다. 차이를 검토한 뒤 적용하세요.');
       return;
     }
 
-    const wikiEditDocButton = event.target.closest('[data-wiki-edit-doc]');
+    const wikiEditDocButton = event.target.closest('[data-wiki-direct-edit], [data-wiki-edit-doc]');
     if (wikiEditDocButton) {
-      const docPath = wikiEditDocButton.dataset.wikiEditDoc || '';
-      state.wikiSelectedPath = docPath;
-      state.wikiEditorMode = 'edit';
-      state.wikiEditingPath = docPath;
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      void loadWikiDocDetail(docPath)
-        .catch(() => null)
-        .then(() => renderKnowledgeWorkbench());
+      const docPath = wikiEditDocButton.dataset.wikiDirectEdit || wikiEditDocButton.dataset.wikiEditDoc || '';
+      if (!confirmWikiSourceNavigation(docPath)) return;
+      void withUiBusy(async () => {
+        const detailDoc = await loadWikiDocDetail(docPath);
+        if (!detailDoc) throw new Error('편집할 Wiki를 찾을 수 없습니다.');
+        state.wikiSelectedPath = docPath;
+        state.wikiEditorMode = 'edit';
+        state.wikiEditingPath = docPath;
+        clearWikiEditorBaseline();
+        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+        renderKnowledgeWorkbench();
+      }).catch((err) => showIngestNotice(`Wiki 편집 열기 실패: ${err.message}`, 'danger'));
       return;
     }
 
     const wikiCancelEditButton = event.target.closest('[data-wiki-cancel-edit]');
     if (wikiCancelEditButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
       clearWikiEditorMode();
       renderKnowledgeWorkbench();
       return;
@@ -14625,6 +16426,7 @@ function bindEvents() {
       void runWikiAction(async () => {
         const payload = wikiDetailFormPayload();
         const out = await window.appApi.wikiAddRawSource({
+          path: payload.path,
           title: payload.title,
           summary: payload.summary,
           tags: payload.tags,
@@ -14641,29 +16443,53 @@ function bindEvents() {
       return;
     }
 
+    const wikiCreateDocButton = event.target.closest('[data-wiki-create-doc]');
+    if (wikiCreateDocButton) {
+      void runWikiAction(async () => {
+        const payload = wikiDetailFormPayload();
+        if (!payload.path || payload.path === 'wiki/' || !payload.title || !payload.bodyMarkdown.trim()) {
+          throw new Error('Wiki path, 제목, 본문을 입력하세요.');
+        }
+        const out = await window.appApi.wikiCreateDoc({
+          layer: 'wiki',
+          path: payload.path,
+          title: payload.title,
+          type: payload.type || wikiTypeFromPath(payload.path),
+          category: payload.category || payload.type || wikiTypeFromPath(payload.path),
+          sortOrder: payload.sortOrder,
+          summary: payload.summary,
+          tags: payload.tags,
+          bodyMarkdown: payload.bodyMarkdown,
+          status: 'active',
+          managementMode: payload.managementMode || 'human_curated',
+          management_mode: payload.managementMode || 'human_curated',
+          editOrigin: 'human_create',
+          changeSummary: 'create wiki from editor',
+          claims: [],
+          evidence: []
+        });
+        if (out?.status === 'split_required') {
+          throw new Error('Wiki 본문이 너무 큽니다. 내용을 나누거나 Source로 추가한 뒤 LLM 정리를 사용하세요.');
+        }
+        state.knowledgeTab = 'wiki';
+        state.wikiSelectedPath = out?.path || payload.path;
+        clearWikiEditorMode();
+        return out;
+      }, '새 Wiki를 저장했습니다.');
+      return;
+    }
+
     const wikiSaveSourceBodyButton = event.target.closest('[data-wiki-save-source-body]');
     if (wikiSaveSourceBodyButton) {
       const rawPath = wikiSaveSourceBodyButton.dataset.wikiSaveSourceBody || '';
-      const editor = Array.from(document.querySelectorAll('[data-wiki-source-body]'))
-        .find((node) => String(node.dataset.wikiSourceBody || '') === String(rawPath));
       void runWikiAction(async () => {
-        const doc = wikiDocByPath(rawPath);
-        if (!doc || doc.layer !== 'raw' || !editor) {
-          throw new Error('저장할 원본을 찾을 수 없습니다.');
-        }
-        const out = await window.appApi.wikiReplaceRawSource({
-          path: rawPath,
-          title: doc.title || wikiSourceDisplayTitle(doc),
-          summary: doc.summary || '',
-          tags: Array.isArray(doc.tags) ? doc.tags : [],
-          bodyMarkdown: editor.value || ''
-        });
+        const out = await saveWikiRawSourceEditor(rawPath, { force: true });
         if (out?.path) {
           state.wikiSelectedPath = out.path;
           clearWikiEditorMode();
         }
         return out;
-      }, (out) => (out?.status === 'split_required' ? '' : '원본을 저장했습니다.'));
+      }, 'Source를 저장했습니다. 연결된 Wiki는 갱신 필요 상태로 유지됩니다.');
       return;
     }
 
@@ -14675,38 +16501,52 @@ function bindEvents() {
         const payload = wikiDetailFormPayload();
         let out = null;
         if (doc?.layer === 'raw') {
-          out = await window.appApi.wikiReplaceRawSource({
-            path: docPath,
+          out = await saveWikiRawSourceEditor(docPath, {
+            force: true,
             title: payload.title,
             summary: payload.summary,
             tags: payload.tags,
-            bodyMarkdown: payload.bodyMarkdown
+            bodyMarkdown: payload.bodyMarkdown,
+            editOrigin: 'human',
+            changeSummary: 'direct source edit'
           });
         } else {
           const nextPath = payload.path || docPath;
-          let targetPath = docPath;
-          if (nextPath && nextPath !== docPath) {
-            const moved = await window.appApi.wikiMoveDoc({
-              path: docPath,
-              newPath: nextPath,
-              title: payload.title,
-              type: payload.type || wikiTypeFromPath(nextPath),
-              category: payload.category || 'uncategorized',
-              sortOrder: payload.sortOrder
-            });
-            targetPath = moved?.path || nextPath;
+          if (nextPath !== docPath && wikiDocByPath(nextPath)) {
+            throw new Error(`이미 존재하는 Wiki path입니다: ${nextPath}`);
           }
-          out = await window.appApi.wikiUpdateDoc({
-            path: targetPath,
+          const updatePayload: any = {
+            path: docPath,
+            id: doc?.id || '',
+            newPath: nextPath,
+            expectedPath: docPath,
+            expectedRevision: Number(doc?.revision || 1),
+            baseContentHash: String(doc?.content_hash || doc?.contentHash || ''),
             title: payload.title,
-            type: payload.type || wikiTypeFromPath(targetPath),
+            type: payload.type || wikiTypeFromPath(nextPath),
             category: payload.category || 'uncategorized',
             sortOrder: payload.sortOrder,
             summary: payload.summary,
             tags: payload.tags,
             bodyMarkdown: payload.bodyMarkdown,
-            status: 'active'
-          });
+            status: 'active',
+            managementMode: payload.managementMode || wikiDocManagementMode(doc),
+            management_mode: payload.managementMode || wikiDocManagementMode(doc),
+            editOrigin: 'human_edit',
+            changeSummary: 'direct wiki edit'
+          };
+          if (Array.isArray(doc?.claims)) updatePayload.claims = doc.claims;
+          if (Array.isArray(doc?.evidence)) updatePayload.evidence = doc.evidence;
+          if (Array.isArray(doc?.source_links)) updatePayload.sourceLinks = doc.source_links;
+          if (docPath === 'schema.md') {
+            out = await window.appApi.wikiUpdateDoc(updatePayload);
+          } else {
+            if (typeof window.appApi?.wikiMoveAndUpdateDoc !== 'function') throw new Error('원자적 Wiki 편집 API를 사용할 수 없습니다.');
+            out = await window.appApi.wikiMoveAndUpdateDoc(updatePayload);
+          }
+          if (out?.status === 'split_required') {
+            throw new Error('Wiki 본문이 너무 큽니다. 저장하지 않았습니다. 내용을 여러 Wiki로 나눠주세요.');
+          }
         }
         if (out?.path) {
           state.wikiSelectedPath = out.path;
@@ -14737,49 +16577,11 @@ function bindEvents() {
       return;
     }
 
-    const wikiMaterializeButton = event.target.closest('[data-wiki-materialize]');
+    const wikiMaterializeButton = event.target.closest('[data-wiki-save-and-materialize], [data-wiki-materialize]');
     if (wikiMaterializeButton) {
-      const docPath = wikiMaterializeButton.dataset.wikiMaterialize || '';
+      const docPath = wikiMaterializeButton.dataset.wikiSaveAndMaterialize || wikiMaterializeButton.dataset.wikiMaterialize || '';
       if (!docPath || state.wikiMaterializingPath) return;
-      void withUiBusy(async () => {
-        resetToRawSourceDetail(docPath);
-        const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        state.wikiMaterializingPath = docPath;
-        state.wikiMaterializeStreamRequestId = streamRequestId;
-        state.wikiMaterializeStreamDrafts = {
-          ...(state.wikiMaterializeStreamDrafts || {}),
-          [docPath]: {
-            streamRequestId,
-            content: '',
-            reasoning: '',
-            startedAt: Date.now()
-          }
-        };
-        showIngestNotice('LLM으로 정리 중입니다. 완료되면 오른쪽에 편집 가능한 정리본이 표시됩니다.', 'warning');
-        renderKnowledgeWorkbench();
-        try {
-          const out = await window.appApi.wikiMaterializeRawSource({ path: docPath, streamRequestId });
-          setInfo('ingestResult', out);
-          if (out?.document) {
-            state.wikiMaterializedDocs = {
-              ...(state.wikiMaterializedDocs || {}),
-              [docPath]: out
-            };
-            delete state.wikiMaterializeStreamDrafts?.[docPath];
-            showIngestNotice('LLM 정리본을 생성했습니다. 오른쪽에서 수정한 뒤 Wiki로 저장하세요.', 'good');
-          }
-        } catch (err) {
-          showIngestNotice(friendlyWikiErrorMessage(err), 'danger');
-          setInfo('ingestResult', `오류: ${err.message}`);
-        } finally {
-          state.wikiMaterializingPath = '';
-          if (state.wikiMaterializeStreamRequestId === streamRequestId) {
-            state.wikiMaterializeStreamRequestId = '';
-          }
-          renderKnowledgeSummary();
-          renderKnowledgeWorkbench();
-        }
-      });
+      void materializeWikiRawSource(docPath);
       return;
     }
 
@@ -14805,7 +16607,12 @@ function bindEvents() {
           status: 'active',
           sourcePath: rawPath,
           sourceRevision: materialized?.document?.sourceRevision || 1,
-          sourceHash: materialized?.document?.sourceHash || ''
+          sourceHash: materialized?.document?.sourceHash || '',
+          managementMode: materialized?.document?.managementMode || materialized?.document?.management_mode || 'llm_managed',
+          editOrigin: 'llm_materialize',
+          changeSummary: 'apply legacy materialized draft',
+          claims: Array.isArray(materialized?.document?.claims) ? materialized.document.claims : [],
+          evidence: Array.isArray(materialized?.document?.evidence) ? materialized.document.evidence : []
         };
         let saved = null;
         if (existing?.layer === 'wiki') {
@@ -14828,7 +16635,9 @@ function bindEvents() {
 
     const tabButton = event.target.closest('[data-knowledge-tab]');
     if (tabButton) {
-      state.knowledgeTab = tabButton.dataset.knowledgeTab || 'raw';
+      const nextTab = tabButton.dataset.knowledgeTab || 'raw';
+      if (nextTab !== state.knowledgeTab && !confirmWikiSourceNavigation('', { force: true })) return;
+      state.knowledgeTab = nextTab;
       clearWikiEditorMode();
       setKnowledgeMobilePane('list');
       renderKnowledgeWorkbench();
@@ -14837,6 +16646,7 @@ function bindEvents() {
 
     const mobileBackButton = event.target.closest('[data-knowledge-mobile-back]');
     if (mobileBackButton) {
+      if (!confirmWikiSourceNavigation('', { force: true })) return;
       setKnowledgeMobilePane('list');
       renderKnowledgeWorkbench();
       return;
@@ -14900,6 +16710,25 @@ function bindEvents() {
   });
   document.getElementById('adminModelSelect').addEventListener('change', () => {
     renderAdminModelCatalog();
+  });
+  document.getElementById('view-admin').addEventListener('keydown', (event) => {
+    const sectionButton = event.target.closest('[data-admin-section]');
+    if (!sectionButton || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(document.querySelectorAll('[data-admin-section]'));
+    const currentIndex = buttons.indexOf(sectionButton);
+    if (currentIndex < 0 || !buttons.length) return;
+    event.preventDefault();
+    const nextIndex = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? buttons.length - 1
+        : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+    const nextButton = buttons[nextIndex];
+    state.adminSection = normalizeAdminSection(nextButton.dataset.adminSection);
+    renderAdminUi();
+    nextButton.focus();
+    if (state.adminSection === 'tools') void refreshAdminAgenticTools();
+    if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
   });
   document.getElementById('view-admin').addEventListener('click', (event) => {
     const sectionButton = event.target.closest('[data-admin-section]');
@@ -15072,6 +16901,7 @@ function bindEvents() {
     'adminContextDocsMaxChars',
     'adminUpstreamMaxBytes',
     'adminWikiSemanticSearchEnabled',
+    'adminWikiIncludeNeedsRefreshInRag',
     'adminWikiEmbeddingTimeoutMs',
     'adminWikiRerankCandidateLimit',
     'adminWikiRerankBatchSize',

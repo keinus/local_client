@@ -97,19 +97,23 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 1. 사용자가 Knowledge에서 raw source를 추가한다.
 2. 앱은 raw source를 원본 보관층으로 저장한다.
-3. 사용자는 source를 확인하고 Wiki page로 승격한다.
-4. 필요하면 LLM materialize로 긴 문서를 정리한다.
-5. KB ZIP으로 archive를 백업할 수 있다.
+3. source 수정은 같은 identity 아래 새 revision으로 남고, 연결 Wiki의 freshness가 갱신된다.
+4. 사용자는 source를 확인하고 Wiki change set을 만든다.
+5. 필요하면 LLM materialize가 현재 Wiki, 관련 source와 schema를 읽어 여러 page의 변경안을 만든다.
+6. 사용자는 문서별 diff를 검토해 적용하거나 거부한다.
+7. KB ZIP으로 archive를 백업할 수 있다.
 
 성공 기준:
 
 - raw source가 곧바로 Chat 근거로 쓰이지 않는다는 점이 명확하다.
 - 사용자는 어떤 Wiki page가 어떤 source에서 왔는지 추적할 수 있다.
+- source 변경 후 오래된 Wiki가 `최신`으로 오인되지 않는다.
+- 사용자의 직접 Wiki 편집은 이후 LLM 갱신에서 조용히 유실되지 않는다.
 
 ### 6.3 근거 기반 질문
 
 1. 사용자가 Chat에서 질문한다.
-2. Wiki RAG가 active Wiki page를 검색한다.
+2. Wiki RAG가 `active`이면서 freshness가 `current`인 Wiki page를 검색한다.
 3. 답변이 citation과 함께 표시된다.
 4. 사용자는 citation modal과 RAG trace를 확인한다.
 5. thread history가 저장된다.
@@ -159,19 +163,31 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-KB-006 | Wiki page는 folder, tag, category, source link, evidence를 관리해야 한다. | P0 |
 | PRD-KB-007 | Markdown folder import와 Wiki Markdown export를 지원해야 한다. | P0 |
 | PRD-KB-008 | KB ZIP export/import로 archive를 백업하고 복원할 수 있어야 한다. | P0 |
+| PRD-KB-009 | raw source 교체는 source identity와 source link를 유지하고 새 revision을 추가해야 한다. | P0 |
+| PRD-KB-010 | 연결 Wiki는 마지막 반영 source revision/hash를 기준으로 `최신`, `갱신 필요`, `충돌` freshness를 표시해야 한다. | P0 |
+| PRD-KB-011 | source 저장과 LLM 갱신을 하나의 사용자 작업으로 실행할 수 있어야 한다. | P0 |
+| PRD-KB-012 | materialize는 현재 Wiki, 관련 source, source 변경분과 schema를 context로 사용하고 여러 Wiki page의 change set을 만들 수 있어야 한다. | P0 |
+| PRD-KB-013 | change set은 문서별 diff 검토, 적용, 거부를 지원하고 base revision 충돌 시 원자적으로 적용을 중단해야 한다. | P0 |
+| PRD-KB-014 | change set 적용 시 Wiki 본문, claim, evidence, source link revision/hash와 vector revision을 일관되게 갱신해야 한다. | P0 |
+| PRD-KB-015 | 사용자는 Wiki를 직접 편집하거나 AI 변경안을 만들 수 있고, human/AI provenance가 revision history에 보존되어야 한다. | P0 |
+| PRD-KB-016 | 사용자는 Wiki revision을 조회하고 이전 내용을 새 revision으로 복원할 수 있어야 한다. | P1 |
+| PRD-KB-017 | schema/lint는 stale claim, evidence 누락, orphan page, 끊어진 source link와 schema 위반을 finding으로 보고해야 한다. | P1 |
+| PRD-KB-018 | Wiki는 `llm_managed`, `human_curated`, `hybrid` 관리 방식을 제공하고 revision마다 origin과 변경 요약을 남겨야 한다. | P1 |
+| PRD-KB-019 | assistant 답변은 자동 저장하지 않고, 사용자가 명시적으로 선택할 때만 편집 가능한 Wiki draft와 citation Source 검토를 거쳐 저장해야 한다. | P1 |
 
 ### 7.3 Chat and RAG
 
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
 | PRD-RAG-001 | Chat은 Wiki RAG on/off와 Top-K 조정을 제공해야 한다. | P0 |
-| PRD-RAG-002 | 기본 RAG corpus는 active Wiki page여야 한다. | P0 |
+| PRD-RAG-002 | 기본 RAG corpus는 `active`이면서 freshness가 `current`인 Wiki page여야 한다. | P0 |
 | PRD-RAG-003 | 답변에는 `[D#]` citation을 표시할 수 있어야 한다. | P0 |
 | PRD-RAG-004 | 사용자는 citation modal에서 근거 문서를 확인할 수 있어야 한다. | P0 |
 | PRD-RAG-005 | RAG trace는 검색, 포함, 생략, budget 정보를 제공해야 한다. | P1 |
 | PRD-RAG-006 | semantic vector가 실패해도 BM25/trigram 검색은 계속 동작해야 한다. | P0 |
 | PRD-RAG-007 | rerank가 실패해도 검색 전체가 실패하면 안 된다. | P0 |
 | PRD-RAG-008 | upstream body budget 초과 시 context/history fitting을 수행해야 한다. | P0 |
+| PRD-RAG-009 | 기본 검색과 RAG는 freshness가 `current`인 Wiki만 사용하고 `needs_refresh` 또는 충돌 page는 검토·적용 전까지 후보에서 제외해야 한다. | P0 |
 
 ### 7.4 Provider gateway
 

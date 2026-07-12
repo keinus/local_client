@@ -305,17 +305,19 @@ function deleteOldWikiRevisions(db, keepLatestPerDoc) {
   if (!tableExists(db, 'wiki_revisions')) return 0;
   if (!Number.isFinite(keepLatestPerDoc) || keepLatestPerDoc < 1) return 0;
   const before = countRows(db, 'wiki_revisions');
+  const hasWikiDocs = tableExists(db, 'wiki_docs');
   db.prepare(
     `DELETE FROM wiki_revisions
      WHERE id IN (
        SELECT id
        FROM (
-         SELECT id,
+         SELECT r.id,
                 ROW_NUMBER() OVER (
-                  PARTITION BY doc_id
-                  ORDER BY revision DESC, created_at DESC
+                  PARTITION BY r.doc_id
+                  ORDER BY r.revision DESC, r.created_at DESC
                 ) AS rn
-         FROM wiki_revisions
+         FROM wiki_revisions r
+         ${hasWikiDocs ? "LEFT JOIN wiki_docs d ON d.id = r.doc_id WHERE COALESCE(d.layer, '') != 'raw'" : ''}
        )
        WHERE rn > ?
      )`

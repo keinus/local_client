@@ -146,7 +146,11 @@ function main() {
   assert(!docByPath(afterDeleteRows, 'wiki/guides/nested/gamma.md'), 'folder delete should remove nested child docs');
   const afterFolders = listWikiFolders(dataRoot, { layer: 'wiki' });
   assert(!afterFolders.some((row) => String(row.path || '').startsWith('wiki/guides')), 'folder delete should remove nested folder rows');
-  assert(!getWikiDoc(dataRoot, 'index.md'), 'folder delete should not recreate index catalog');
+  const indexAfterDelete = getWikiDoc(dataRoot, 'index.md');
+  assert(indexAfterDelete?.layer === 'system' && indexAfterDelete?.type === 'index', 'folder delete should preserve the deterministic system index');
+  assert(!indexAfterDelete.body_markdown.includes('wiki/guides/alpha.md'), 'folder delete should remove deleted paths from the deterministic index');
+  assert(!indexAfterDelete.body_markdown.includes('wiki/guides/beta-renamed.md'), 'folder delete should remove renamed deleted paths from the deterministic index');
+  assert(!indexAfterDelete.body_markdown.includes('wiki/guides/nested/gamma.md'), 'folder delete should remove nested deleted paths from the deterministic index');
 
   console.log(JSON.stringify({ ok: true, moved: moved.path, reordered: reordered.length, deletedDocs: deleted.deletedDocs }));
 }

@@ -161,6 +161,18 @@ Citation audit는 다음을 요약합니다.
 
 이 audit는 문장 수준의 엄밀한 검증이 아니라 휴리스틱 기반 점검입니다.
 
+### Chat 답변을 Wiki에 선택적으로 저장
+
+재사용할 가치가 있는 assistant 답변은 해당 답변의 `Wiki에 저장`을 눌러 Wiki draft로 열 수 있습니다. 이 기능은 답변을 자동 저장하지 않습니다.
+
+1. assistant 답변에서 `Wiki에 저장`을 선택합니다.
+2. draft의 제목, Wiki path, 요약과 Markdown 본문을 검토·편집합니다.
+3. 답변 citation에서 찾은 raw source 또는 Wiki 연결 후보를 확인하고 필요한 항목만 선택합니다.
+4. 관리 방식(`hybrid`, `human_curated`, `llm_managed`)을 선택합니다.
+5. `검토한 내용으로 Wiki 저장`을 눌러 명시적으로 저장합니다.
+
+저장 전에는 Knowledge DB가 바뀌지 않습니다. citation Source가 없는 답변도 독립 Wiki로 저장할 수 있지만, 사실성 lint와 source 연결은 사용자가 별도로 보완해야 합니다.
+
 ### 응답 중단
 
 응답 중에는 중단 버튼으로 provider request를 abort할 수 있습니다. streaming 중단 시 이미 표시된 내용은 pending message로 정리되고, 완료된 응답은 history에 저장됩니다.
@@ -242,7 +254,7 @@ Wiki tab에서는 정리된 문서를 관리합니다.
 - 문서 검색
 - 문서 상세 보기
 - 새 Wiki page 생성
-- 문서 수정
+- 문서 직접 수정 또는 `AI로 수정`
 - 문서 이동
 - 문서 삭제
 - folder 생성, 이름 변경, 삭제
@@ -251,8 +263,12 @@ Wiki tab에서는 정리된 문서를 관리합니다.
 - source 연결 확인
 - link와 backlink 확인
 - claim과 evidence 확인
+- freshness badge 확인
+- 변경 세트 diff 검토, 적용, 거부
+- revision 목록 확인과 이전 revision 복원
+- schema/lint 실행과 finding 확인
 
-Workspace RAG는 기본적으로 active 상태의 Wiki page를 검색합니다.
+Workspace RAG는 기본적으로 `active`이면서 freshness가 `current`인 Wiki page만 검색합니다.
 
 ### Sources tab
 
@@ -261,30 +277,70 @@ Sources tab은 raw source를 관리합니다.
 가능한 작업:
 
 - raw source 추가
-- raw source 본문 교체
+- raw source 본문을 새 revision으로 저장
 - raw source 삭제
-- raw source에서 직접 Wiki page 생성
-- LLM materialize 실행
+- raw source에서 직접 Wiki 변경안 생성
+- `저장하고 Wiki 갱신`으로 source 저장과 LLM materialize를 연속 실행
 - raw source와 연결된 Wiki page 확인
+- 연결된 Wiki의 `최신`, `갱신 필요`, `충돌` 상태 확인
 
 raw source는 미검토 자료입니다. `raw_search_sources` agentic tool은 raw-only 검색을 할 수 있지만, 결과에는 `not_approved_for_answer: true` 성격이 붙습니다.
 
+### Source revision과 freshness
+
+raw source를 수정해 저장하면 기존 source row를 삭제하지 않고 같은 source identity 아래 `source_revision`이 증가합니다. 이전 본문은 revision history에 남고, 기존 `source link`도 유지됩니다. 연결된 Wiki가 마지막으로 반영한 source revision/hash와 현재 값이 다르면 freshness가 `갱신 필요`로 바뀝니다.
+
+`저장하고 Wiki 갱신`은 화면에 입력한 source 본문을 먼저 새 revision으로 저장한 뒤, 연결된 Wiki와 관련 source를 포함한 LLM 변경 세트를 만듭니다. 저장 전 화면 값이 누락되거나 오래된 DB 본문으로 materialize되지 않습니다.
+
+freshness 의미:
+
+| 상태 | 의미 | 권장 작업 |
+| --- | --- | --- |
+| `최신` | Wiki의 source link revision/hash가 현재 source와 일치함 | evidence lint가 clean이면 그대로 사용 |
+| `갱신 필요` | source가 Wiki 반영 이후 변경됨 | 변경 세트 생성 후 검토 |
+| `충돌` | change set의 base Wiki revision과 현재 revision이 다름 | 최신 내용을 기준으로 다시 생성하거나 수동 병합 |
+
+기본 Wiki 검색과 Workspace RAG는 `최신` page만 사용합니다. `갱신 필요` 또는 `충돌` page는 화면에서 열어 검토할 수 있지만, 오래된 사실이 답변 근거로 섞이지 않도록 change set을 적용하기 전까지 검색/query 후보에서 제외됩니다. 고급 호환 옵션 `wiki.includeNeedsRefreshInRag=true`로 예외를 허용할 수 있지만 기본값은 `false`이며 일반 사용에는 권장하지 않습니다.
+
 ### 직접 Wiki page 만들기
 
-raw source를 선택한 뒤 직접 Wiki로 추가할 수 있습니다. 이 방식은 raw 본문을 바탕으로 기본 Wiki page draft를 만들고, 사용자가 제목, 요약, tag, body를 조정해서 저장하는 흐름입니다.
+raw source를 선택한 뒤 LLM 호출 없이 기본 Wiki 변경안을 만들 수 있습니다. 현재 source revision/hash와 간단한 claim/evidence를 포함한 body diff를 검토해 적용하거나 거절하며, 더 세밀한 제목·요약·tag 편집은 적용 후 `직접 편집`에서 할 수 있습니다. 새 page도 즉시 게시되지 않고 change set을 거치므로 LLM materialize와 같은 충돌·revision 규칙을 사용합니다.
 
 ### LLM materialize
 
-LLM materialize는 raw source를 하나의 Wiki 문서로 정리합니다.
+LLM materialize는 raw source를 기존 Wiki 구조에 통합할 변경 세트로 컴파일합니다. 한 source가 기존 page 여러 개를 수정하거나 새 page를 제안할 수 있습니다.
 
 동작 방식:
 
-- 짧은 문서는 single pass로 처리합니다.
-- 긴 문서는 chunk로 나누어 fragment를 생성한 뒤 하나의 문서로 합칩니다.
-- 결과 path는 기본적으로 `wiki/sources/<slug>.md`를 선호합니다.
-- source coverage, claim, evidence metadata를 함께 만들 수 있습니다.
+- 짧은 문서는 single pass로, 긴 문서는 chunk와 merge 단계로 읽습니다.
+- 현재 연결 Wiki, 관련 source, source revision 변경분과 `schema.md`를 LLM context에 포함합니다.
+- LLM은 여러 page의 create/update 제안과 claim/evidence/source link metadata를 하나의 change set으로 반환할 수 있습니다.
+- 기존 연결 Wiki는 stable id로 고정해 제목 변경이나 page 이동이 중복 page 생성을 유발하지 않게 합니다.
+- 결과는 즉시 저장하지 않고 `변경 검토` 화면에서 문서별 diff를 확인합니다.
 
 materialize에는 upstream model이 필요합니다. 설정이 없거나 호출에 실패하면 오류가 표시됩니다.
+
+### 변경 검토와 충돌
+
+change set은 생성 시점의 Wiki `base revision`을 기억합니다. 적용할 때 현재 Wiki revision이 base와 같아야 하며, 다르면 전체 change set을 적용하지 않고 `충돌`로 남깁니다. 적용은 문서 본문, claim, evidence, source link revision/hash와 vector sync revision을 하나의 트랜잭션에서 갱신합니다. 거부한 change set은 Wiki를 바꾸지 않고 거부 상태와 검토 이력만 남깁니다.
+
+### Wiki 직접 편집과 AI 편집
+
+Wiki page는 `직접 편집`과 `AI로 수정`을 모두 지원합니다.
+
+- 오탈자, 표현, 레이아웃은 직접 편집할 수 있습니다.
+- source에 근거한 사실 변경은 source를 먼저 수정하고 `저장하고 Wiki 갱신`을 사용하는 것이 기본입니다.
+- 새로운 사실을 Wiki에 직접 추가하면 revision `origin=manual`과 변경 요약이 남습니다.
+- `AI로 수정`은 사용자의 지시, 현재 Wiki와 연결 source를 읽어 change set을 만들며 바로 덮어쓰지 않습니다.
+- 이후 source materialize는 사용자가 직접 편집한 base revision을 확인하므로, 중간 편집이 있으면 충돌을 표시하고 3-way 검토를 요구합니다.
+
+page의 관리 방식은 `llm_managed`, `human_curated`, `hybrid` 중 하나이며 일반 Wiki의 기본값은 `hybrid`입니다. raw source와 system page는 각각 `source`, `system`으로 구분합니다. Revision origin은 생성·직접 편집·LLM 적용·복원 등의 변경 경로를 기록하므로, 본문만 보고 작성 주체를 추측할 필요가 없습니다.
+
+### Revision 복원과 lint
+
+Wiki 상세의 revision 목록에서 이전 revision의 본문과 provenance를 확인하고 복원할 수 있습니다. 복원도 과거 row를 덮어쓰는 대신 새 revision을 추가하므로 감사 이력이 유지됩니다.
+
+`lint`는 schema 규칙과 현재 source/Wiki graph를 검사합니다. 대표 finding은 stale dependency, source revision 불일치, evidence 없는 claim, orphan Wiki page, 끊어진 source link, schema 위반입니다. `최신` badge는 source link revision/hash 동기화를 뜻하고 evidence 완전성은 lint가 별도로 판정합니다. 선택 문서 lint는 해당 path로 범위를 제한하며, finding의 `문서 열기`로 이동해 직접 수정하거나 AI 변경 세트를 만들 수 있습니다.
 
 ### Markdown folder import
 
@@ -307,9 +363,9 @@ Import job은 worker thread에서 실행되고 가져오기 상태 패널에 표
 
 ### KB ZIP export/import
 
-KB 패널의 `KB ZIP 내보내기`는 raw source와 Wiki Markdown 지식을 하나의 `.zip` 파일로 저장합니다. ZIP에는 `kb-export.json` manifest와 `raw/**/*.md`, `wiki/**/*.md` 문서가 들어갑니다.
+KB 패널의 `KB ZIP 내보내기`는 raw source와 Wiki Markdown 지식을 하나의 `.zip` 파일로 저장합니다. ZIP에는 `kb-export.json` manifest, `raw/**/*.md`, `wiki/**/*.md` 문서와 raw/Wiki revision history가 들어갑니다.
 
-`KB ZIP 가져오기`는 manifest가 있는 ZIP만 복원합니다. 기본 충돌 정책은 overwrite이며, Wiki 문서는 갱신하고 raw source는 immutable 원칙을 유지하기 위해 새 revision으로 교체합니다. 가져오기 후 Wiki source link와 evidence는 복원된 raw source의 최신 revision/hash를 기준으로 다시 연결됩니다.
+`KB ZIP 가져오기`는 manifest가 있는 ZIP만 복원합니다. 기본 충돌 정책은 overwrite이며, Wiki 문서는 갱신하고 raw source는 immutable 원칙을 유지하기 위해 새 revision으로 교체합니다. Wiki source link와 evidence는 manifest에 기록된 revision/hash provenance를 그대로 복원하므로, export 당시 `갱신 필요`였던 관계가 import만으로 `최신`으로 위조되지 않습니다. `skip`은 기존 본문뿐 아니라 claim, evidence, source link와 revision도 변경하지 않습니다.
 
 Markdown folder import는 일반 `.md`를 Wiki page로 가져오는 기능이고, KB ZIP import는 raw/wiki 계층과 주요 metadata를 복원하는 기능입니다.
 
@@ -349,6 +405,7 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 | `contextDocsMaxChars` | `52000` | 문서 context 문자 budget |
 | `docTopKDefault` | `20` | 기본 Wiki Top-K이자 최종 context chunk 수 |
 | `reversePacking` | `true` | 최종 rendering 순서 |
+| `wiki.includeNeedsRefreshInRag` | `false` | `갱신 필요`/충돌 Wiki를 RAG에 포함하는 고급 호환 옵션. 일반 사용에는 권장하지 않음 |
 
 ### Context compaction
 
@@ -400,7 +457,7 @@ Semantic vector는 기본 ON이며 bundled multilingual E5 local embedding을 �
 | embedding device | `auto` |
 | embedding dtype | `q8` |
 | semantic limit | `20` |
-| vector sync mode | `after_commit` |
+| vector sync mode | `manual` |
 
 Vector relevance는 cosine distance를 `1 / (1 + distance)`로 변환합니다. `semanticScoreThreshold` 미만의 vector hit는 제거됩니다. 값을 `0`으로 두면 cutoff를 끕니다.
 
@@ -791,6 +848,8 @@ Wiki와 RAG:
 
 ```bash
 npm run smoke:wiki-store
+npm run smoke:wiki-materialize
+npm run smoke:wiki-lifecycle
 npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
 npm run smoke:wiki-rag-worker

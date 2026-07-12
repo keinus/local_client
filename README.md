@@ -24,7 +24,8 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 사유 기록은 다음 원칙을 우선합니다.
 
 - **내 자료는 내 쪽에 둔다.** 런타임 데이터는 저장소가 아니라 실행 파일 기준 `data/` 아래에 저장됩니다.
-- **원본과 근거를 섞지 않는다.** raw source는 원본 보관층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
+- **원본과 근거를 섞지 않는다.** raw source는 revision이 남는 원본 보관층이고, 답변 근거는 검토된 Wiki page가 맡습니다.
+- **정리 지식은 원본을 따라간다.** source가 바뀌면 연결된 Wiki를 `갱신 필요`로 표시하고 기본 검색/RAG에서 제외합니다. LLM 변경 세트를 검토·적용해 claim과 evidence를 함께 최신화하면 다시 답변 근거가 됩니다. 고급 호환 옵션 `wiki.includeNeedsRefreshInRag`의 기본값은 `false`입니다.
 - **답변에는 출처가 남아야 한다.** Chat 답변은 `[D1]`, `[D2]` 형식 citation과 trace를 통해 어떤 문서가 쓰였는지 드러냅니다.
 - **로컬 검색을 기본값으로 삼는다.** SQLite FTS, trigram, local embedding, local rerank를 조합해 개인 지식 저장소를 검색합니다.
 - **자동 작업은 통제 가능해야 한다.** Agentic 실행은 workspace policy와 approval gate를 거쳐 file, patch, terminal, process 작업을 수행합니다.
@@ -33,11 +34,11 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 
 ### 1. 보관한다
 
-Knowledge에서 raw source를 추가하고, Markdown folder를 가져오고, KB ZIP으로 내보내거나 복원합니다. 원본은 그대로 남기고, 필요한 자료만 Wiki page로 승격합니다.
+Knowledge에서 raw source를 추가하고, Markdown folder를 가져오고, KB ZIP으로 내보내거나 복원합니다. Source의 고정 identity와 이전 revision은 유지되고, 필요한 자료만 Wiki page로 승격합니다.
 
 ### 2. 정리한다
 
-raw source를 직접 Wiki page로 만들거나 LLM materialize로 정리합니다. Wiki page는 folder, tag, category, source link, backlink, evidence와 함께 관리됩니다.
+raw source를 직접 Wiki page로 만들거나 LLM materialize로 정리합니다. 한 source가 여러 Wiki page의 추가·수정 제안을 만들 수 있으며, 사용자는 변경 diff를 검토한 뒤 적용하거나 거부합니다. Wiki page는 직접 편집하거나 `AI로 수정`할 수도 있고, folder, tag, category, source link, backlink, claim, evidence, revision과 함께 관리됩니다.
 
 ### 3. 묻는다
 
@@ -85,11 +86,11 @@ Base URL에는 endpoint를 제외한 upstream 서버 기준 URL을 입력합니�
 Knowledge에서 자료를 넣는 방법은 네 가지입니다.
 
 - `Sources`에서 raw source를 직접 추가합니다.
-- raw source를 선택해 직접 Wiki page로 저장합니다.
+- raw source를 선택해 직접 Wiki page 변경안을 만들고 검토 후 적용합니다.
 - Markdown folder import로 `.md` 파일들을 Wiki page로 가져옵니다.
 - KB ZIP export/import로 raw source, Wiki Markdown, metadata, source link를 백업하고 복원합니다.
 
-raw source는 원본 보관층입니다. Chat의 기본 RAG 답변에 곧바로 들어가지 않으므로, 답변 근거로 쓰려면 Wiki page로 정리해야 합니다.
+raw source는 원본 보관층입니다. 본문을 바꾸면 같은 source identity 아래 새 revision이 생기고 연결된 Wiki는 `갱신 필요`가 됩니다. Chat의 기본 RAG 답변에 곧바로 들어가지 않으므로, 변경안을 검토해 Wiki page에 반영해야 답변 근거로 쓰입니다.
 
 ### 5. 질문하기
 
@@ -105,6 +106,7 @@ Chat은 Wiki RAG 기반 대화와 history를 담당합니다.
 - RAG on/off, Wiki Top-K 조정
 - `Balanced`, `Deep Wiki`, `Fast` preset
 - citation, citation modal, RAG trace 확인
+- 가치 있는 assistant 답변을 편집 가능한 Wiki draft로 열어 citation Source를 검토한 뒤 명시적으로 저장
 - 대화 thread 저장과 최근 thread 복원
 - 실행 중 채팅 또는 job 취소
 
@@ -121,12 +123,16 @@ Preset 기본값:
 Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 
 - Wiki page 목록, 검색, 상세 보기
-- Wiki page 생성, 수정, 이동, 삭제, 정렬
+- Wiki page 생성, 직접 수정, AI 수정, 이동, 삭제, 정렬
 - folder 생성, 이름 변경, 삭제
 - tag, category, source 기준 필터
-- raw source 추가, 교체, 삭제
-- raw source에서 직접 Wiki page 생성
-- LLM materialize로 raw source를 Wiki 문서로 변환
+- raw source 추가, revision 교체, 삭제
+- source freshness와 연결 Wiki의 `최신`/`갱신 필요`/`충돌` 상태 확인
+- raw source에서 직접 Wiki 변경안 생성
+- LLM materialize로 여러 Wiki 문서의 변경 세트 생성
+- 변경 diff 검토, 적용, 거부와 충돌 감지
+- Wiki revision 목록 확인과 이전 revision 복원
+- schema/lint로 stale claim, orphan page, 누락된 source link 점검
 - 긴 문서 chunk materialize
 - Markdown folder import
 - KB ZIP export/import
@@ -154,6 +160,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 - 모델 catalog 동기화와 모델 profile 확인
 - Provider API timeout 설정
 - RAG context budget, Wiki Top-K 설정
+- `갱신 필요` Wiki를 기본 RAG에 포함할지 결정하는 명시적 고급 옵션(기본 off)
 - semantic vector 상태와 내장 embedding runtime 확인
 - vector drain, repair resync, explicit full rebuild
 - local rerank model과 재정렬 튜닝 설정
@@ -168,12 +175,17 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 
 | 층 | 의미 | 기본 역할 |
 | --- | --- | --- |
-| raw source | 아직 검토되지 않은 원본 자료 | 보관, 변환 후보 |
-| Wiki page | 사용자가 검토하거나 앱이 생성한 정리 지식 | RAG 답변 근거 |
+| raw source | 아직 검토되지 않은 원본 자료와 revision history | 보관, 변환 후보 |
+| Wiki change set | LLM이나 직접 승격 흐름이 제안한 하나 이상의 Wiki diff | 적용 전 검토·충돌 확인 |
+| Wiki page | 사용자가 검토·적용하거나 직접 편집한 정리 지식 | RAG 답변 근거 |
 | citation context | 질문마다 선택된 Wiki 문서 조각 | 답변에 들어가는 근거 |
 | thread history | 질문, 답변, trace, citation 기록 | 재사용 가능한 작업 맥락 |
 
-이 구조는 원본을 곧바로 답변에 섞는 방식보다 느릴 수 있습니다. 대신 어떤 자료가 답변에 쓰였는지, 사용자가 검토한 지식과 미검토 원본이 어디서 갈라지는지 더 분명합니다.
+이 구조는 원본을 곧바로 답변에 섞는 방식보다 느릴 수 있습니다. 대신 source revision과 Wiki revision을 연결해 어떤 자료가 답변에 쓰였는지, 사용자가 검토한 지식과 미검토 원본이 어디서 갈라지는지 더 분명합니다.
+
+Source를 수정하면 기존 row를 삭제·재생성하지 않고 같은 source identity에 revision을 추가합니다. 연결된 Wiki는 마지막으로 반영한 source revision/hash와 현재 revision/hash를 비교해 freshness를 계산합니다. LLM은 현재 Wiki, 관련 source, schema와 source 변경분을 함께 읽고 다중 문서 change set을 만들며, 적용 시 Wiki 본문·claim·evidence·source link revision이 한 트랜잭션에서 갱신됩니다. Wiki를 직접 편집한 기록은 provenance와 revision에 남고, 이후 AI 변경은 그 편집을 조용히 덮어쓰지 않고 base revision 충돌로 검토를 요구합니다.
+
+Chat 답변은 자동으로 지식이 되지 않습니다. 사용자가 답변의 `Wiki에 저장`을 선택한 경우에만 제목, path, Markdown 본문과 citation Source가 들어 있는 draft를 열고, 사용자가 검토·편집한 뒤 저장합니다.
 
 ## 검색과 RAG
 
@@ -454,6 +466,7 @@ npm run smoke:electron-security
 npm run smoke:history
 npm run smoke:context
 npm run smoke:wiki-store
+npm run smoke:wiki-lifecycle
 npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
 npm run smoke:wiki-rag-worker
@@ -527,7 +540,7 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### Wiki 검색 결과가 부족합니다
 
-먼저 Wiki page가 active 상태인지 확인하고 `npm run smoke:wiki-query`를 실행합니다. semantic vector는 기본 ON이므로 bundled multilingual E5 모델 파일, LanceDB index 상태, vector repair/full rebuild 상태도 확인합니다.
+먼저 Wiki page가 `active`이고 freshness가 `current`인지 확인한 다음 `npm run smoke:wiki-query`를 실행합니다. semantic vector는 기본 ON이므로 bundled multilingual E5 모델 파일, LanceDB index 상태, vector repair/full rebuild 상태도 확인합니다.
 
 ### Semantic vector가 동작하지 않습니다
 

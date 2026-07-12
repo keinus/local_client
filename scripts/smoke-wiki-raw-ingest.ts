@@ -32,7 +32,7 @@ function main() {
     bodyMarkdown: `${sampleRawMarkdown('Karpathy Notes')}\nAdditional edited source text.\n`
   });
   assert(replaced.path === raw.path, 'replace should keep path');
-  assert(replaced.id !== raw.id, 'replace should create a new row id');
+  assert(replaced.id === raw.id, 'replace should preserve the stable raw source id');
   assert(Number(replaced.source_revision) === 2, 'replace should increment source_revision');
 
   const split = suggestSplit({ bodyMarkdown: '# A\n\nbody\n\n## B\n\nbody' });

@@ -114,13 +114,19 @@ function buildDesktopExpression() {
       const cappedScrollHeight = Number(prompt.scrollHeight || 0);
       const cappedOverflowY = window.getComputedStyle(prompt).overflowY;
 
-      setRange('#sessionDocTopKRange', 17);
-      await wait(80);
-
       const modelSelect = document.getElementById('workspaceModelSelect');
       const modelNotice = document.getElementById('workspaceModelNotice')?.textContent?.trim() || '';
       const controlsPanel = document.getElementById('workspaceChatControlsPanel');
       const toggle = document.getElementById('toggleWorkspaceChatControlsBtn');
+      const desktopInitiallyHidden = Boolean(controlsPanel?.hidden);
+      const desktopInitialExpanded = String(toggle?.getAttribute('aria-expanded') || '');
+      const desktopToggleVisible = Boolean(toggle) && window.getComputedStyle(toggle).display !== 'none';
+      if (controlsPanel?.hidden) {
+        toggle?.click();
+        await waitFor(() => controlsPanel && !controlsPanel.hidden);
+      }
+      setRange('#sessionDocTopKRange', 17);
+      await wait(80);
       const modelCard = document.querySelector('.workspace-runtime-model-card');
       const tuningCard = document.querySelector('.workspace-runtime-tuning-card');
       const tuningHead = document.querySelector('.workspace-runtime-tuning-head');
@@ -237,6 +243,12 @@ function buildDesktopExpression() {
         modelOptions: document.querySelectorAll('#workspaceModelSelect option').length,
         modelNotice,
         chatControlsToggleVisible: !!toggle && window.getComputedStyle(toggle).display !== 'none',
+        desktopInitiallyHidden,
+        desktopInitialExpanded,
+        desktopToggleVisible,
+        desktopExpandedAfterClick: !controlsPanel?.hidden,
+        primaryBarPresent: Boolean(document.querySelector('.workspace-runtime-primary-bar')),
+        primaryPresetCount: document.querySelectorAll('.workspace-primary-presets .session-preset').length,
         chatControlCards: document.querySelectorAll('#workspaceChatControlsPanel .workspace-runtime-card').length,
         runtimeSummaryExists: Boolean(document.getElementById('workspaceChatControlsNotice')),
         modelCardHeight,
@@ -359,7 +371,13 @@ async function main() {
     assert(desktop.docTopKRange === '17', `doc top-k range mismatch ${desktop.docTopKRange}`);
     assert(desktop.modelOptions > 0, 'workspace model selector should contain models');
     assert(String(desktop.modelValue || '').trim().length > 0, 'workspace model selector should have a value');
-    assert(desktop.chatControlCards === 2, `chat controls should render 2 main cards, got ${desktop.chatControlCards}`);
+    assert(desktop.primaryBarPresent === true, 'workspace should render the compact primary model/preset bar');
+    assert(desktop.primaryPresetCount === 3, `workspace primary bar should render 3 presets, got ${desktop.primaryPresetCount}`);
+    assert(desktop.desktopToggleVisible === true, 'chat details toggle should be visible on wide layout');
+    assert(desktop.desktopInitiallyHidden === true, 'chat details should start collapsed on wide layout');
+    assert(desktop.desktopInitialExpanded === 'false', 'chat details toggle should start aria-collapsed on wide layout');
+    assert(desktop.desktopExpandedAfterClick === true, 'chat details should expand on wide layout');
+    assert(desktop.chatControlCards === 2, `expanded chat details should render 2 cards, got ${desktop.chatControlCards}`);
     assert(desktop.runtimeSummaryExists === false, 'workspace should not render duplicate top runtime summary');
     assert(desktop.tuningRows === 2, `wiki RAG settings should render 2 layout rows, got ${desktop.tuningRows}`);
     assert(desktop.tuningCardGridTracks === 1, `wiki RAG settings should use one stacked grid column, got ${desktop.tuningCardGridTracks}`);
@@ -390,7 +408,7 @@ async function main() {
     assert(desktop.citationClicked === true, 'workspace markdown citation click should dispatch citation detail');
     assert(desktop.modeNoticeExists === false, 'workspace mode notice should be removed');
     assert(desktop.statusPanelExists === false, 'workspace status panel should be removed');
-    assert(desktop.chatControlsToggleVisible === false, 'chat controls toggle should stay hidden on wide layout');
+    assert(desktop.chatControlsToggleVisible === true, 'chat controls toggle should remain available on wide layout');
     assert(/wiki/i.test(String(desktop.knowledgeSummary || '')), 'workspace should render knowledge/RAG summary content');
 
     await client.send('Emulation.setDeviceMetricsOverride', {

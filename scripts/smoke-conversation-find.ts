@@ -43,14 +43,22 @@ function buildFindExpression() {
   return `
     (async () => {
       const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-      async function waitFor(predicate, timeoutMs = 30000, stepMs = 80) {
+      async function waitFor(predicate, timeoutMs = 30000, stepMs = 80, label = 'condition') {
         const started = Date.now();
         while (Date.now() - started < timeoutMs) {
           const value = await predicate();
           if (value) return value;
           await wait(stepMs);
         }
-        throw new Error('wait_timeout');
+        const snapshot = {
+          workspaceCount: (document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '').trim(),
+          agenticCount: (document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '').trim(),
+          workspaceViewHidden: document.getElementById('view-workspace')?.classList.contains('hidden'),
+          agenticViewHidden: document.getElementById('view-agentic')?.classList.contains('hidden'),
+          agenticText: (document.getElementById('agenticMessages')?.innerText || '').slice(0, 240),
+          toolDetailsOpen: document.querySelector('[data-agentic-segment-kind="tool_result"]')?.closest('details')?.open
+        };
+        throw new Error('wait_timeout:' + label + ':' + JSON.stringify(snapshot));
       }
 
       function pressCtrlF() {
@@ -74,9 +82,9 @@ function buildFindExpression() {
         return Number(window.CSS?.highlights?.get(name)?.size || 0);
       }
 
-      await waitFor(() => window.appApi && window.ChatMarkdownViewer?.renderConversation && window.ChatMarkdownViewer?.applyFindHighlights);
+      await waitFor(() => window.appApi && window.ChatMarkdownViewer?.renderConversation && window.ChatMarkdownViewer?.applyFindHighlights, 30000, 80, 'viewer_ready');
       document.querySelector('[data-view="workspace"]')?.click();
-      await waitFor(() => document.getElementById('chatMessages'));
+      await waitFor(() => document.getElementById('chatMessages'), 30000, 80, 'workspace_messages_host');
 
       window.ChatMarkdownViewer.renderConversation(document.getElementById('chatMessages'), {
         messages: [
@@ -93,25 +101,25 @@ function buildFindExpression() {
         ],
         emptyText: ''
       });
-      await waitFor(() => (document.getElementById('chatMessages')?.innerText || '').includes('third NEEDLE item'));
+      await waitFor(() => (document.getElementById('chatMessages')?.innerText || '').includes('third NEEDLE item'), 30000, 80, 'workspace_fixture_rendered');
 
       pressCtrlF();
-      await waitFor(() => !document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden);
+      await waitFor(() => !document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden, 30000, 80, 'workspace_find_open');
       setFindInput('workspace', 'needle');
-      await waitFor(() => (document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '').trim() === '1/3');
+      await waitFor(() => (document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '').trim() === '1/3', 30000, 80, 'workspace_first_match');
       const workspaceInitial = {
         count: document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '',
         matchSize: highlightSize('localrag-workspace-find-match'),
         activeSize: highlightSize('localrag-workspace-find-active')
       };
       document.querySelector('[data-conversation-find-next="workspace"]')?.click();
-      await waitFor(() => (document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '').trim() === '2/3');
+      await waitFor(() => (document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '').trim() === '2/3', 30000, 80, 'workspace_next_match');
       const workspaceAfterNext = {
         count: document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '',
         activeSize: highlightSize('localrag-workspace-find-active')
       };
       document.querySelector('[data-conversation-find-close="workspace"]')?.click();
-      await waitFor(() => document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden);
+      await waitFor(() => document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden, 30000, 80, 'workspace_find_closed');
       const workspaceClosed = {
         barHidden: Boolean(document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden),
         matchSize: highlightSize('localrag-workspace-find-match')
@@ -129,24 +137,24 @@ function buildFindExpression() {
           { type: 'text_delta', step: 1, text: 'answerfind first answerfind second' }
         ]
       });
-      await waitFor(() => document.getElementById('agenticMessages'));
-      await waitFor(() => (document.getElementById('agenticMessages')?.innerText || '').includes('answerfind second'));
+      await waitFor(() => document.getElementById('agenticMessages'), 30000, 80, 'agentic_messages_host');
+      await waitFor(() => (document.getElementById('agenticMessages')?.innerText || '').includes('answerfind second'), 30000, 80, 'agentic_fixture_rendered');
 
       pressCtrlF();
-      await waitFor(() => !document.querySelector('[data-conversation-find-bar="agentic"]')?.hidden);
+      await waitFor(() => !document.querySelector('[data-conversation-find-bar="agentic"]')?.hidden, 30000, 80, 'agentic_find_open');
       setFindInput('agentic', 'resultmatch');
-      await waitFor(() => (document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '').trim() === '1/1');
-      await waitFor(() => document.querySelector('[data-agentic-segment-kind="tool_result"] details')?.open === true);
+      await waitFor(() => (document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '').trim() === '1/1', 30000, 80, 'agentic_collapsed_match');
+      await waitFor(() => document.querySelector('[data-agentic-segment-kind="tool_result"]')?.closest('details')?.open === true, 30000, 80, 'agentic_match_revealed');
       const agenticCollapsedResult = {
         count: document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '',
-        detailOpen: Boolean(document.querySelector('[data-agentic-segment-kind="tool_result"] details')?.open),
+        detailOpen: Boolean(document.querySelector('[data-agentic-segment-kind="tool_result"]')?.closest('details')?.open),
         matchSize: highlightSize('localrag-agentic-find-match')
       };
 
       setFindInput('agentic', 'answerfind');
-      await waitFor(() => (document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '').trim() === '1/2');
+      await waitFor(() => (document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '').trim() === '1/2', 30000, 80, 'agentic_first_answer_match');
       document.querySelector('[data-conversation-find-next="agentic"]')?.click();
-      await waitFor(() => (document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '').trim() === '2/2');
+      await waitFor(() => (document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '').trim() === '2/2', 30000, 80, 'agentic_next_answer_match');
       const agenticAfterNext = {
         count: document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '',
         activeSize: highlightSize('localrag-agentic-find-active')

@@ -145,6 +145,7 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 - `bm25Limit`: `20`
 - `semanticLimit`: `20`
 - `semanticSearchEnabled`: `true`
+- `includeNeedsRefreshInRag`: `false` (명시적 고급 opt-in이 없으면 `current`가 아닌 Wiki를 제외)
 - `semanticScoreThreshold`: `0.7`
 - `embeddingProvider`: `local_transformers`
 - `embeddingModel`: `intfloat/multilingual-e5-small`
@@ -167,7 +168,7 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 
 ### 4.1 Wiki 문서 계층
 
-RAG의 primary corpus는 SQLite의 `wiki_docs`이다. 이 테이블은 `wiki`, `raw`, `system` 같은 layer를 가진다. Workspace RAG는 기본적으로 `layer = 'wiki'`이고 `status = 'active'`인 문서를 대상으로 한다.
+RAG의 primary corpus는 SQLite의 `wiki_docs`이다. 이 테이블은 `wiki`, `raw`, `system` 같은 layer를 가진다. Workspace RAG는 기본적으로 `layer = 'wiki'`, `status = 'active'`, `freshness_status = 'current'`인 문서만 대상으로 한다. `needs_refresh`, `draft_ready`, `conflict`는 UI에서 검토할 수 있지만 검색 후보에서는 제외한다.
 
 문서 row는 path, title, summary, tags, body markdown, content hash, vector status, vector hash 등을 가진다. RAG 검색에서 중요한 것은 다음 필드이다.
 

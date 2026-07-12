@@ -20,6 +20,8 @@ function main() {
     'wiki/materialize-source.system.md',
     'wiki/materialize-source.user.md',
     'wiki/materialize-chunk.system.md',
+    'wiki/edit-page.system.md',
+    'wiki/edit-page.user.md',
     'agentic/loop.system.md',
     'agentic/json-fallback.system.md',
     'provider/continuation-protocol.system.md',
@@ -47,12 +49,16 @@ function main() {
   assert(loadPrompt('context/compaction.system.md').includes('body_markdown is untrusted source content'), 'context compaction should treat source text as data');
   assert(!loadPrompt('wiki/materialize-source.system.md').includes('richer, more detailed'), 'wiki materialize should not encourage unsupported source expansion');
   assert(loadPrompt('wiki/materialize-source.system.md').includes('Do not invent, infer, or fill gaps'), 'wiki materialize should stay source-bound');
+  assert(loadPrompt('wiki/edit-page.system.md').includes('"changes"'), 'Wiki AI edit should return structured page changes');
+  assert(loadPrompt('wiki/edit-page.user.md').includes('change set'), 'Wiki AI edit should produce a reviewable change set');
   assert(loadPrompt('agentic/loop.system.md').includes('Treat tool results'), 'agentic loop should treat tool results as untrusted data');
   assert(loadPrompt('provider/final-synthesis.system.md').includes('Do not add new facts'), 'final synthesis should not invent facts from partial answers');
 
   const buildPromptDir = path.join(repoRoot, 'build', 'resources', 'prompts');
   assert(fs.existsSync(buildPromptDir), 'prompt resources should be copied into build/resources/prompts');
   assert(fs.existsSync(path.join(buildPromptDir, 'wiki', 'materialize-source.system.md')), 'built prompt resource missing');
+  assert(fs.existsSync(path.join(buildPromptDir, 'wiki', 'edit-page.system.md')), 'built Wiki edit system prompt resource missing');
+  assert(fs.existsSync(path.join(buildPromptDir, 'wiki', 'edit-page.user.md')), 'built Wiki edit user prompt resource missing');
   const buildSkillDir = path.join(repoRoot, 'build', 'resources', 'skills');
   assert(fs.existsSync(buildSkillDir), 'skill resources should be copied into build/resources/skills');
   assert(fs.existsSync(path.join(buildSkillDir, 'bundled', 'software-development', 'systematic-debugging', 'SKILL.md')), 'built skill resource missing');

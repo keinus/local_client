@@ -54,6 +54,10 @@ function main() {
   }
 
   db.exec(`
+CREATE TABLE wiki_docs (
+  id TEXT PRIMARY KEY,
+  layer TEXT NOT NULL
+);
 CREATE TABLE wiki_revisions (
   id TEXT PRIMARY KEY,
   doc_id TEXT NOT NULL,
@@ -91,12 +95,20 @@ CREATE TABLE history_messages (
   FOREIGN KEY(thread_id) REFERENCES history_threads(thread_id) ON DELETE CASCADE
 );
 `);
+  db.prepare("INSERT INTO wiki_docs(id, layer) VALUES ('doc-a', 'wiki'), ('raw-a', 'raw')").run();
   const revInsert = db.prepare(
     `INSERT INTO wiki_revisions(id, doc_id, revision, body_markdown, created_at)
      VALUES (?, 'doc-a', ?, ?, ?)`
   );
   for (let index = 1; index <= 12; index += 1) {
     revInsert.run(`rev-${index}`, index, 'x'.repeat(index), new Date(Date.UTC(2026, 0, index)).toISOString());
+  }
+  const rawRevInsert = db.prepare(
+    `INSERT INTO wiki_revisions(id, doc_id, revision, body_markdown, created_at)
+     VALUES (?, 'raw-a', ?, ?, ?)`
+  );
+  for (let index = 1; index <= 12; index += 1) {
+    rawRevInsert.run(`raw-rev-${index}`, index, `raw-${index}`, new Date(Date.UTC(2026, 1, index)).toISOString());
   }
   const eventInsert = db.prepare(
     `INSERT INTO wiki_events(id, event_type, message, meta_json, created_at)
@@ -139,8 +151,9 @@ CREATE TABLE history_messages (
   assert(maintenance.deletedEvents === 6, `expected 6 deleted events, got ${maintenance.deletedEvents}`);
   assert(maintenance.deletedHistoryThreads === 1, `expected 1 deleted history thread, got ${maintenance.deletedHistoryThreads}`);
   assert(maintenance.deletedHistoryMessages >= 3, `expected at least 3 deleted history messages, got ${maintenance.deletedHistoryMessages}`);
-  assert(db.prepare('SELECT COUNT(*) AS n FROM wiki_revisions').get().n === 3, 'revision retention should keep latest 3');
-  assert(db.prepare('SELECT MIN(revision) AS n FROM wiki_revisions').get().n === 10, 'revision retention should keep newest revisions');
+  assert(db.prepare("SELECT COUNT(*) AS n FROM wiki_revisions WHERE doc_id = 'doc-a'").get().n === 3, 'revision retention should keep latest 3 Wiki revisions');
+  assert(db.prepare("SELECT MIN(revision) AS n FROM wiki_revisions WHERE doc_id = 'doc-a'").get().n === 10, 'revision retention should keep newest Wiki revisions');
+  assert(db.prepare("SELECT COUNT(*) AS n FROM wiki_revisions WHERE doc_id = 'raw-a'").get().n === 12, 'raw revision history must remain append-only and bypass retention pruning');
   assert(db.prepare('SELECT COUNT(*) AS n FROM wiki_events').get().n === 2, 'event retention should keep newest minimum rows');
   assert(db.prepare('SELECT COUNT(*) AS n FROM history_threads').get().n === 1, 'history retention should prune old threads');
   assert(db.prepare('SELECT COUNT(*) AS n FROM history_messages WHERE thread_id = ?').get('new-thread').n === 2, 'history message cap should keep latest rows');

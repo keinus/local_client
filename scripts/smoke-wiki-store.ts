@@ -22,20 +22,18 @@ const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 function assertLegacyIndexCleanup() {
   const legacyRoot = tempDataRoot('local-rag-wiki-store-legacy-index');
   initWiki(legacyRoot);
-  createWikiDoc(legacyRoot, {
-    layer: 'system',
-    type: 'index',
-    path: 'index.md',
-    title: 'Index',
-    summary: 'Legacy catalog',
-    bodyMarkdown: '# Index\n\n- [[wiki/concepts/legacy.md]]'
-  });
-  assert(getWikiDoc(legacyRoot, 'index.md'), 'legacy setup should contain index catalog before cleanup');
   closeAppDb(legacyRoot);
+  const Database = require('better-sqlite3');
+  const db = new Database(wikiDbPath(legacyRoot));
+  db.prepare("UPDATE wiki_docs SET title = 'Index', summary = 'Legacy catalog', body_markdown = '# Index\\n\\n- [[wiki/concepts/legacy.md]]', body_text = 'Index legacy' WHERE path = 'index.md'").run();
+  db.close();
   delete require.cache[require.resolve('../src/wikiStore')];
   const freshWikiStore = require('../src/wikiStore');
   freshWikiStore.initWiki(legacyRoot);
-  assert(!freshWikiStore.getWikiDoc(legacyRoot, 'index.md'), 'wiki init should remove legacy index catalog');
+  const rebuilt = freshWikiStore.getWikiDoc(legacyRoot, 'index.md');
+  assert(rebuilt?.layer === 'system' && rebuilt?.type === 'index', 'wiki init should retain a deterministic system index');
+  assert(rebuilt.body_markdown.startsWith('# Wiki Index'), 'wiki init should rebuild legacy index content deterministically');
+  assert(!rebuilt.body_markdown.includes('wiki/concepts/legacy.md'), 'wiki init should remove stale legacy index links');
 }
 
 function assertLargeWikiListSupportsKnowledgeTree() {
@@ -43,16 +41,37 @@ function assertLargeWikiListSupportsKnowledgeTree() {
   const bulkConfig = { wiki: { semanticSearchEnabled: false, embeddingProvider: 'disabled' } };
   initWiki(bulkRoot, bulkConfig);
   const bulkCount = 1205;
-  for (let index = 0; index < bulkCount; index += 1) {
-    createWikiDoc(bulkRoot, {
-      layer: 'wiki',
-      type: 'concept',
-      path: `wiki/bulk/page-${String(index).padStart(4, '0')}.md`,
-      title: `Bulk Page ${index}`,
-      summary: `Bulk summary ${index}`,
-      bodyMarkdown: `# Bulk Page ${index}\n\n${'x'.repeat(600)}\n`
-    }, bulkConfig);
-  }
+  closeAppDb(bulkRoot);
+  const SeedDatabase = require('better-sqlite3');
+  const seedDb = new SeedDatabase(wikiDbPath(bulkRoot, bulkConfig));
+  const seedNow = new Date().toISOString();
+  const insertSeed = seedDb.prepare(
+    `INSERT INTO wiki_docs(
+      id, layer, type, path, category, sort_order, title, source_uri, mime_type, output_format,
+      body_markdown, body_text, summary, tags_json, tags_text, status, immutable, content_hash,
+      source_revision, vector_hash, vector_status, vector_updated_at, vector_indexed_revision, revision, created_at, updated_at
+    ) VALUES (
+      @id, 'wiki', 'concept', @path, 'bulk', 0, @title, '', 'text/markdown', 'markdown',
+      @body, @bodyText, @summary, '[]', '', 'active', 0, @hash,
+      1, '', 'skipped', '', 0, 1, @now, @now
+    )`
+  );
+  seedDb.transaction(() => {
+    for (let index = 0; index < bulkCount; index += 1) {
+      const body = `# Bulk Page ${index}\n\n${'x'.repeat(600)}\n`;
+      insertSeed.run({
+        id: `doc_bulk_${index}`,
+        path: `wiki/bulk/page-${String(index).padStart(4, '0')}.md`,
+        title: `Bulk Page ${index}`,
+        body,
+        bodyText: `Bulk Page ${index} ${'x'.repeat(600)}`,
+        summary: `Bulk summary ${index}`,
+        hash: `seed-hash-${index}`,
+        now: seedNow
+      });
+    }
+  })();
+  seedDb.close();
   const rows = listWikiDocs(bulkRoot, {
     layer: 'wiki',
     status: 'active',
@@ -231,13 +250,14 @@ function main() {
     'wiki_assets',
     'wiki_events',
     'wiki_revisions',
+    'wiki_change_sets',
+    'wiki_change_set_items',
+    'wiki_lint_findings',
     'wiki_folders',
     'vector_sync_queue'
   ].forEach((name) => assert(tables.has(name), `missing table ${name}`));
   assert(ftsColumns.includes('body_markdown'), 'wiki FTS should index body_markdown');
   assert(indexes.has('idx_wiki_docs_tree'), 'wiki tree index should exist');
-  ['wiki_draft_sets', 'wiki_draft_changes'].forEach((name) => assert(!tables.has(name), `removed table should not exist: ${name}`));
-  assert(!tables.has('wiki_lint_findings'), 'removed table should not exist: wiki_lint_findings');
   ['doc_chunks', 'doc_parents', 'parents'].forEach((name) => assert(!tables.has(name), `chunk table should not exist: ${name}`));
 
   const docs = listWikiDocs(dataRoot, { limit: 100 });
@@ -245,7 +265,10 @@ function main() {
   assert(paths.has('schema.md'), 'schema seed missing');
   assert(paths.has('log.md'), 'log seed missing');
   assert(!paths.has('wiki/overview.md'), 'overview seed should be removed');
-  assert(!paths.has('index.md'), 'index catalog seed should be removed');
+  assert(paths.has('index.md'), 'deterministic Wiki index seed missing');
+  const deterministicIndex = getWikiDoc(dataRoot, 'index.md');
+  assert(deterministicIndex.layer === 'system' && deterministicIndex.type === 'index', 'index should remain a system-owned derived page');
+  assert(deterministicIndex.body_markdown.startsWith('# Wiki Index'), 'index should use deterministic Wiki Index content');
   assert(slugify('한글 테스트', 'fallback') === '한글-테스트', 'slugify should preserve Hangul syllables');
   assert(slugify('Café 한글', 'fallback') === 'cafe-한글', 'slugify should preserve Hangul and strip Latin accents');
 
@@ -268,7 +291,7 @@ function main() {
     tags: ['schema', 'evidence']
   });
   assert(page.path === 'wiki/concepts/evidence.md', 'created wiki page path mismatch');
-  assert(!getWikiDoc(dataRoot, 'index.md'), 'creating wiki pages should not recreate index catalog');
+  assert(getWikiDoc(dataRoot, 'index.md')?.body_markdown.includes(`[[${page.path}|`), 'creating wiki pages should refresh the deterministic index');
 
   const koreanAutoPath = createWikiDoc(dataRoot, {
     layer: 'wiki',

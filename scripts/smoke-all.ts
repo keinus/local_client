@@ -89,6 +89,7 @@ const suites = [
   electronScript('smoke-wiki-assets'),
   electronScript('smoke-wiki-raw-ingest'),
   electronScript('smoke-wiki-materialize'),
+  electronScript('smoke-wiki-lifecycle'),
   electronScript('smoke-wiki-query'),
   nodeScript('smoke-reranker-bundled-model'),
   electronScript('smoke-wiki-vector-sync'),
@@ -109,6 +110,7 @@ const suites = [
   electronScript('smoke-wiki-import-folder'),
   electronScript('smoke-wiki-rest-api'),
   nodeScript('smoke-knowledge-wiki-ui'),
+  nodeScript('smoke-knowledge-kb-lifecycle-ui'),
   nodeScript('smoke-admin-diagnostics-ui'),
   electronScript('smoke-worker-cancel')
 ];

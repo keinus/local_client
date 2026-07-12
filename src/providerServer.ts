@@ -566,6 +566,45 @@ function validateWikiRestDocBody(body): any {
   if (body.sourceUri != null || body.source_uri != null) {
     docInput.sourceUri = String(body.sourceUri || body.source_uri || '').trim();
   }
+  if (body.sourcePath != null || body.source_path != null) {
+    docInput.sourcePath = String(body.sourcePath || body.source_path || '').trim();
+  }
+  if (body.sourceRevision != null || body.source_revision != null) {
+    const sourceRevision = Number(body.sourceRevision ?? body.source_revision);
+    if (!Number.isInteger(sourceRevision) || sourceRevision <= 0) {
+      return { ok: false, status: 400, message: 'sourceRevision must be a positive integer', code: 'invalid_source_revision' };
+    }
+    docInput.sourceRevision = sourceRevision;
+  }
+  if (body.sourceHash != null || body.source_hash != null) {
+    docInput.sourceHash = String(body.sourceHash || body.source_hash || '').trim().slice(0, 128);
+  }
+  if (body.managementMode != null || body.management_mode != null) {
+    docInput.managementMode = String(body.managementMode || body.management_mode || '').trim().slice(0, 64);
+  }
+  if (body.claims != null || body.wiki_claims != null) {
+    const claims = body.claims ?? body.wiki_claims;
+    if (!Array.isArray(claims)) {
+      return { ok: false, status: 400, message: 'claims must be an array', code: 'invalid_claims' };
+    }
+    docInput.claims = claims.slice(0, 2000).map((row) => ({ ...(row && typeof row === 'object' ? row : {}) }));
+  }
+  if (body.evidence != null || body.wiki_evidence != null) {
+    const evidence = body.evidence ?? body.wiki_evidence;
+    if (!Array.isArray(evidence)) {
+      return { ok: false, status: 400, message: 'evidence must be an array', code: 'invalid_evidence' };
+    }
+    docInput.evidence = evidence.slice(0, 4000).map((row) => ({ ...(row && typeof row === 'object' ? row : {}) }));
+  }
+  if (body.sourceLinks != null || body.source_links != null) {
+    const sourceLinks = body.sourceLinks ?? body.source_links;
+    if (!Array.isArray(sourceLinks)) {
+      return { ok: false, status: 400, message: 'sourceLinks must be an array', code: 'invalid_source_links' };
+    }
+    docInput.sourceLinks = sourceLinks.slice(0, 1000).map((row) => ({ ...(row && typeof row === 'object' ? row : {}) }));
+  }
+  docInput.editOrigin = 'api';
+  docInput.changeSummary = String(body.changeSummary || body.change_summary || 'REST Wiki write').trim().slice(0, 1024);
   return {
     ok: true,
     mode,

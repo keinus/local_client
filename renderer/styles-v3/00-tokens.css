@@ -1,0 +1,97 @@
+/* Personal Archive UI v3: semantic design tokens and legacy token bridge. */
+:root {
+  color-scheme: light;
+
+  --v3-bg: #eef2f4;
+  --v3-surface: #ffffff;
+  --v3-surface-soft: #f6f8f9;
+  --v3-surface-strong: #edf2f3;
+  --v3-nav: #111722;
+  --v3-nav-soft: #1a2530;
+  --v3-line: #d8e0e4;
+  --v3-line-strong: #bac6cb;
+  --v3-text: #182229;
+  --v3-text-soft: #53636b;
+  --v3-text-faint: #687981;
+  --v3-nav-text: #f7f9fa;
+  --v3-nav-muted: #aebbc2;
+  --v3-accent: #3f837b;
+  --v3-accent-strong: #2f6f68;
+  --v3-accent-soft: #e8f3f1;
+  --v3-success: #26785e;
+  --v3-success-soft: #e7f5ee;
+  --v3-warning: #8a6118;
+  --v3-warning-soft: #fff6df;
+  --v3-danger: #aa433f;
+  --v3-danger-soft: #fff0ef;
+
+  --v3-font-ui: 'Pretendard Variable', 'Noto Sans KR', 'Malgun Gothic', 'Segoe UI', sans-serif;
+  --v3-font-mono: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  --v3-text-xs: 11px;
+  --v3-text-sm: 12px;
+  --v3-text-md: 14px;
+  --v3-text-lg: 16px;
+  --v3-text-xl: 20px;
+  --v3-leading-tight: 1.3;
+  --v3-leading-normal: 1.5;
+  --v3-leading-prose: 1.72;
+
+  --v3-space-1: 4px;
+  --v3-space-2: 8px;
+  --v3-space-3: 12px;
+  --v3-space-4: 16px;
+  --v3-space-5: 20px;
+  --v3-space-6: 24px;
+  --v3-space-8: 32px;
+
+  --v3-radius-xs: 5px;
+  --v3-radius-sm: 7px;
+  --v3-radius-md: 10px;
+  --v3-radius-lg: 12px;
+  --v3-shadow-raised: 0 8px 24px rgba(22, 34, 41, 0.09);
+  --v3-shadow-dialog: 0 18px 45px rgba(22, 34, 41, 0.16);
+  --v3-focus-ring: 0 0 0 3px rgba(63, 131, 123, 0.26);
+  --v3-control-height: 38px;
+  --v3-nav-width: 246px;
+  --v3-chat-rail-width: 292px;
+  --v3-agentic-rail-width: 306px;
+  --v3-knowledge-rail-width: 310px;
+  --v3-content-width: 980px;
+  --v3-motion-fast: 140ms;
+  --v3-motion-medium: 180ms;
+  --v3-ease: cubic-bezier(0.2, 0, 0, 1);
+  --v3-z-nav: 40;
+  --v3-z-scrim: 35;
+  --v3-z-popover: 70;
+  --v3-z-dialog: 100;
+
+  /* Existing renderer rules continue to consume these names. */
+  --bg: var(--v3-bg);
+  --bg-subtle: var(--v3-surface-strong);
+  --surface: var(--v3-surface);
+  --surface-muted: var(--v3-surface-soft);
+  --surface-dark: var(--v3-nav);
+  --surface-dark-soft: var(--v3-nav-soft);
+  --line: var(--v3-line);
+  --line-strong: var(--v3-line-strong);
+  --text: var(--v3-text);
+  --text-main: var(--v3-text);
+  --text-soft: var(--v3-text-soft);
+  --text-faint: var(--v3-text-faint);
+  --muted: var(--v3-text-soft);
+  --nav-text: var(--v3-nav-text);
+  --nav-soft: var(--v3-nav-muted);
+  --accent: var(--v3-accent);
+  --accent-soft: var(--v3-accent-soft);
+  --danger: var(--v3-danger);
+  --danger-soft: var(--v3-danger-soft);
+  --warning: var(--v3-warning);
+  --warning-soft: var(--v3-warning-soft);
+  --shadow-sm: none;
+  --shadow-md: var(--v3-shadow-dialog);
+  --radius-xl: var(--v3-radius-lg);
+  --radius-lg: var(--v3-radius-md);
+  --radius-md: var(--v3-radius-sm);
+  --radius-sm: var(--v3-radius-xs);
+  --workspace-prompt-max-height: 400px;
+}
