@@ -2,7 +2,7 @@ const { spawn } = require('node:child_process');
 const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
 const { detectDangerousCommand, isCommandAllowlisted, normalizeCommand } = require('../dangerousCommand');
-const { limitText } = require('../toolOutput');
+const { appendBoundedText, limitText, normalizeLimits } = require('../toolOutput');
 const { decodeProcessOutputChunk } = require('../processOutput');
 const { withBundledRipgrepOnPath } = require('../ripgrepRuntime');
 const {
@@ -109,6 +109,7 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
     });
     let stdout = '';
     let stderr = '';
+    const liveOutputMaxBytes = normalizeLimits(limits).maxBytes;
     let settled = false;
     const timer = setTimeout(() => {
       if (settled) return;
@@ -124,12 +125,12 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
       const text = decodeProcessOutputChunk(chunk);
-      stdout += text;
+      stdout = appendBoundedText(stdout, text, liveOutputMaxBytes);
       emitToolDelta(ctx, 'stdout', text);
     });
     child.stderr?.on('data', (chunk) => {
       const text = decodeProcessOutputChunk(chunk);
-      stderr += text;
+      stderr = appendBoundedText(stderr, text, liveOutputMaxBytes);
       emitToolDelta(ctx, 'stderr', text);
     });
     child.on('error', (err) => {

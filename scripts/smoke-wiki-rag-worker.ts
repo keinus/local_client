@@ -4,11 +4,11 @@ const {
   createWikiDoc,
   addRawSource
 } = require('../src/wikiStore');
-const { buildRagResult } = require('../src/workers/ragWorker');
+const { runRagWorkerOnce } = require('../src/ragWorkerRunner');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
 function runWorker(workerData): Promise<any> {
-  return buildRagResult(workerData);
+  return runRagWorkerOnce({ workerData });
 }
 
 async function main() {
@@ -202,6 +202,10 @@ async function main() {
     maxOutputTokens: 8192
   });
   assert(adaptiveResult.ragTrace?.adaptive_context_window === true, 'worker should use model context window budgeting');
+  assert(
+    Number(adaptiveResult.ragTrace?.search_candidate_counts?.rerank || 0) > 0,
+    `real RAG worker should apply reranking, got ${JSON.stringify(adaptiveResult.ragTrace?.search_candidate_counts || {})}`
+  );
   assert(adaptiveResult.ragTrace?.context_window_fit === true, 'adaptive context should fit the model window');
   assert(
     adaptiveResult.ragTrace?.included_count === 3,

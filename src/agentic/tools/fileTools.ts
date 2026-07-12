@@ -300,34 +300,70 @@ function createFileTools(options: any = {}) {
       requireWorkspace();
       const v4aPatch = String(input.v4aPatch || input.v4a_patch || '').trim();
       if (v4aPatch) {
+        const plannedByPath = new Map();
+        for (const item of parseV4aPatch(v4aPatch)) {
+          const target = assertPathAllowed(workspaceRoot, item.path, policy, 'write');
+          const key = process.platform === 'win32' ? target.absolutePath.toLowerCase() : target.absolutePath;
+          let planned: any = plannedByPath.get(key);
+          if (!planned) {
+            assertTextFile(target.absolutePath);
+            const original = fs.readFileSync(target.absolutePath, 'utf8');
+            planned = {
+              target,
+              expectedHash: hashFile(target.absolutePath),
+              original,
+              next: original,
+              replacements: 0,
+              strategies: []
+            };
+            plannedByPath.set(key, planned);
+          }
+          const patched = applyPatches(planned.next, item);
+          planned.next = patched.next;
+          planned.replacements += patched.replacements;
+          planned.strategies.push(...patched.strategies);
+        }
+        const planned: any[] = [...plannedByPath.values()];
         if (requiresWriteApproval()) {
           return createApprovalRequired(dataRoot, workspaceId, sessionId, 'patch', {
-            path: '',
+            path: planned.map((row) => row.target.relativePath).join(', '),
             oldPreview: compactText(v4aPatch, 800),
             newPreview: compactText(v4aPatch, 800),
             replay: {
               operation: 'patch',
               input: {
-                v4aPatch
+                v4aPatch,
+                files: planned.map((row) => ({
+                  path: row.target.relativePath,
+                  expectedExists: true,
+                  expectedHash: row.expectedHash
+                }))
               }
             }
           }, ctx);
         }
-        const patches = parseV4aPatch(v4aPatch);
-        const results = [];
-        for (const item of patches) {
-          const target = assertPathAllowed(workspaceRoot, item.path, policy, 'write');
-          assertTextFile(target.absolutePath);
-          const original = fs.readFileSync(target.absolutePath, 'utf8');
-          const patched = applyPatches(original, item);
-          fs.writeFileSync(target.absolutePath, patched.next, 'utf8');
-          results.push({
-            path: target.relativePath,
-            replacements: patched.replacements,
-            strategies: patched.strategies,
-            verified: fs.readFileSync(target.absolutePath, 'utf8') === patched.next
-          });
+        const written = [];
+        try {
+          for (const row of planned) {
+            fs.writeFileSync(row.target.absolutePath, row.next, 'utf8');
+            written.push(row);
+          }
+        } catch (err) {
+          for (const row of written.reverse()) {
+            try {
+              fs.writeFileSync(row.target.absolutePath, row.original, 'utf8');
+            } catch {
+              // Preserve the original write error; rollback is best-effort.
+            }
+          }
+          throw err;
         }
+        const results = planned.map((row) => ({
+            path: row.target.relativePath,
+            replacements: row.replacements,
+            strategies: row.strategies,
+            verified: fs.readFileSync(row.target.absolutePath, 'utf8') === row.next
+          }));
         return {
           ok: true,
           format: 'v4a',
@@ -351,10 +387,12 @@ function createFileTools(options: any = {}) {
           oldPreview: compactText(normalizePatchList(input).map((patch) => patch.oldString).join('\n---\n'), 800),
           newPreview: compactText(normalizePatchList(input).map((patch) => patch.newString).join('\n---\n'), 800),
           expectedHash: hashFile(target.absolutePath),
+          expectedExists: true,
           strategies: patched.strategies,
           replay: {
             operation: 'patch',
             expectedHash: hashFile(target.absolutePath),
+            expectedExists: true,
             input: normalizedPatchReplayInput(input, target.relativePath)
           }
         }, ctx);
@@ -557,14 +595,17 @@ function createFileTools(options: any = {}) {
         requireWorkspace();
         const target = assertPathAllowed(workspaceRoot, input.path, policy, 'write');
         if (requiresWriteApproval()) {
+          const expectedExists = fs.existsSync(target.absolutePath);
           const expectedHash = hashFile(target.absolutePath);
           return createApprovalRequired(dataRoot, workspaceId, sessionId, 'write_file', {
             path: target.relativePath,
             contentPreview: compactText(input.content, 1200),
             expectedHash,
+            expectedExists,
             replay: {
               operation: 'write_file',
               expectedHash,
+              expectedExists,
               input: {
                 path: target.relativePath,
                 content: String(input.content || '')

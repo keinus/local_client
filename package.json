@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.10",
+  "version": "0.6.11",
   "private": true,
   "description": "Personal Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -30,6 +30,7 @@
     "smoke:help-about-menu": "npm run build && node build/scripts/smoke-help-about-menu.js",
     "smoke:open-source-license-notice": "npm run build && node build/scripts/smoke-open-source-license-notice.js",
     "smoke:markdown-copy-placement": "npm run build:chat-viewer && node build/scripts/smoke-markdown-copy-placement.js",
+    "smoke:markdown-security": "npm run build:chat-viewer && node build/scripts/smoke-markdown-security.js",
     "smoke:html-preview": "npm run build && node build/scripts/smoke-html-preview.js",
     "smoke:history": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-history.js",
     "smoke:sqlite-memory": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-sqlite-memory.js",
@@ -103,6 +104,7 @@
     "smoke:agentic-openai-native-then-fallback": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-openai-native-then-fallback.js",
     "smoke:agentic-hermes-parity": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-hermes-parity.js",
     "smoke:agentic-approval-resume": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-approval-resume.js",
+    "smoke:agentic-approval-safety": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-approval-safety.js",
     "smoke:agentic-tool-executor-preflight": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-tool-executor-preflight.js",
     "smoke:agentic-file-staleness": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-file-staleness.js",
     "smoke:agentic-v4a-patch": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-v4a-patch.js",
@@ -163,8 +165,9 @@
   "devDependencies": {
     "@types/node": "^20.19.33",
     "@types/react": "^19.2.14",
-    "electron": "^33.2.1",
-    "electron-builder": "^24.13.3",
+    "electron": "^41.10.1",
+    "electron-builder": "^26.15.3",
+    "esbuild": "^0.28.1",
     "typescript": "^5.9.3"
   },
   "dependencies": {
@@ -173,9 +176,9 @@
     "@modelcontextprotocol/sdk": "^1.29.0",
     "@vscode/ripgrep": "^1.18.0",
     "apache-arrow": "^18.1.0",
-    "better-sqlite3": "^11.8.1",
-    "esbuild": "^0.27.4",
-    "mermaid": "^11.13.0",
+    "better-sqlite3": "^12.11.1",
+    "dompurify": "^3.4.11",
+    "mermaid": "^11.16.0",
     "onnxruntime-node": "^1.24.3",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
@@ -187,6 +190,10 @@
     "rehype-slug": "^6.0.0",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1"
+  },
+  "overrides": {
+    "lodash-es": "4.18.1",
+    "uuid": "14.0.1"
   },
   "build": {
     "appId": "com.personalarchive.desktop",

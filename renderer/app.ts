@@ -3365,7 +3365,7 @@ function agenticEventErrorMessage(event) {
   return String(event.message || output.error || output.message || event.error || type).trim();
 }
 
-function agenticEventLabel(event) {
+function agenticPreludeEventLabel(event) {
   const error = agenticEventErrorMessage(event);
   if (error) return `Agentic 오류: ${error}`;
   const type = String(event?.type || '');
@@ -3423,7 +3423,7 @@ function agenticEventLabel(event) {
 }
 
 function agenticPrelude(message) {
-  const rows = [...new Set(messageAgenticEvents(message).map(agenticEventLabel).filter(Boolean))].slice(0, 6);
+  const rows = [...new Set(messageAgenticEvents(message).map(agenticPreludeEventLabel).filter(Boolean))].slice(0, 6);
   return rows.length ? `> Agentic: ${rows.join(' · ')}\n\n` : '';
 }
 

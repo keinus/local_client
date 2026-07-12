@@ -478,7 +478,7 @@ async function rerankWikiDocs(dataRoot, query, docs, config: any = {}) {
     return rerankWikiDocsInProcess(dataRoot, query, docs, config);
   }
   if (isNestedRagWorkerContext()) {
-    throw new Error('wiki_rerank_nested_worker_unsupported');
+    return withTimeout(rerankWikiDocsInProcess(dataRoot, query, docs, config), cfg.timeoutMs);
   }
   if (isMainThread || !Worker) {
     return withTimeout(rerankWikiDocsInProcess(dataRoot, query, docs, config), cfg.timeoutMs);

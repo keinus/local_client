@@ -9,6 +9,7 @@ import rehypeSlug from 'rehype-slug';
 import rehypeAutolinkHeadings from 'rehype-autolink-headings';
 import rehypeHighlight from 'rehype-highlight';
 import mermaid from 'mermaid';
+import DOMPurify from 'dompurify';
 
 const { parseThinkTaggedContent } = require('../src/thinkingContent');
 const viewers = new WeakMap();
@@ -369,9 +370,40 @@ function initMermaid() {
     securityLevel: 'strict',
     theme: 'neutral',
     suppressErrorRendering: true,
+    flowchart: { htmlLabels: false },
     fontFamily: 'Noto Sans KR, Noto Sans CJK KR, Malgun Gothic, Segoe UI, sans-serif'
   });
   mermaidInitialized = true;
+}
+
+function sanitizeMermaidSvg(value) {
+  const source = String(value || '');
+  const parser = new DOMParser();
+  const sourceDocument = parser.parseFromString(source, 'image/svg+xml');
+  if (sourceDocument.querySelector('parsererror')) throw new Error('mermaid_svg_parse_failed');
+  const sanitizedLabels = Array.from(sourceDocument.querySelectorAll('foreignObject')).map((foreignObject) => (
+    DOMPurify.sanitize(foreignObject.innerHTML, {
+      ALLOWED_TAGS: ['div', 'span', 'p', 'br'],
+      ALLOWED_ATTR: ['class', 'xmlns'],
+      ALLOW_UNKNOWN_PROTOCOLS: false
+    })
+  ));
+  const sanitized = DOMPurify.sanitize(source, {
+    ADD_TAGS: ['foreignObject'],
+    ADD_ATTR: ['xmlns'],
+    FORBID_TAGS: ['script', 'iframe', 'object', 'embed'],
+    ALLOW_UNKNOWN_PROTOCOLS: false
+  });
+  if (!/<svg(?:\s|>)/i.test(sanitized)) throw new Error('mermaid_svg_sanitization_failed');
+  const sanitizedDocument = parser.parseFromString(sanitized, 'image/svg+xml');
+  if (sanitizedDocument.querySelector('parsererror')) throw new Error('mermaid_svg_sanitization_failed');
+  Array.from(sanitizedDocument.querySelectorAll('foreignObject')).forEach((foreignObject, index) => {
+    const template = document.createElement('template');
+    template.innerHTML = sanitizedLabels[index] || '';
+    const fragment = sanitizedDocument.importNode(template.content, true);
+    foreignObject.replaceChildren(fragment);
+  });
+  return new XMLSerializer().serializeToString(sanitizedDocument.documentElement);
 }
 
 function cacheMermaidRender(key, value) {
@@ -1248,7 +1280,7 @@ function MermaidBlock({ source, layoutTier, language = 'mermaid' }) {
         const rendered = await mermaid.render(graphId, compat.code || '');
         if (cancelled) return;
         bindFunctionsRef.current = rendered.bindFunctions || null;
-        const nextSvg = rendered.svg || '';
+        const nextSvg = sanitizeMermaidSvg(rendered.svg || '');
         cacheMermaidRender(renderCacheKey, { svg: nextSvg, error: '' });
         setSvg(nextSvg);
       } catch (err) {

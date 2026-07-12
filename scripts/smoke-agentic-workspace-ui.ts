@@ -338,6 +338,8 @@ function main() {
   assert(/appendAgenticLiveOutput\(runId,\s*visibleDelta\)/.test(streamHandlerSource), 'Agentic final mirrored stream deltas should patch the live output host');
   assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(streamHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(app), 'Agentic structural stream events should trigger transcript remounts');
+  assert((app.match(/function\s+agenticEventLabel\s*\(/g) || []).length === 1, 'Agentic renderer should have only one transcript event label implementation');
+  assert(/function\s+agenticPreludeEventLabel/.test(app) && /map\(agenticPreludeEventLabel\)/.test(app), 'Agentic message prelude should use its own filtered event label implementation');
   assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should be classified for immediate transcript visibility');
   assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic structural events should request segmented transcript rerenders');
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');

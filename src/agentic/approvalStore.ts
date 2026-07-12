@@ -7,11 +7,14 @@ const { getAgenticWorkspace } = require('./workspaceRegistry');
 const { assertPathAllowed } = require('./toolGuards');
 const { appendAgenticToolEvent, openAgenticSessionDb } = require('./sessionDb');
 const { startBackgroundProcess } = require('./tools/processRegistry');
-const { applyPatches } = require('./patchApply');
+const { applyPatches, parseV4aPatch } = require('./patchApply');
+const { appendBoundedText } = require('./toolOutput');
 const { loadRuntimeConfig } = require('../config');
 const { createMcpManager } = require('./mcpManager');
 const { withBundledRipgrepOnPath } = require('./ripgrepRuntime');
 const { executeGitAction } = require('./gitService');
+
+const approvalDecisionChains = new Map();
 
 function approvalsPath(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).root, 'approvals.json');
@@ -46,6 +49,26 @@ function hashFile(filePath) {
   }
 }
 
+function replayExpectedExists(replay, request) {
+  const value = replay.expectedExists ?? replay.expected_exists ?? request.expectedExists ?? request.expected_exists;
+  return typeof value === 'boolean' ? value : null;
+}
+
+function assertReplayTargetUnchanged(targetPath, expectedHash, expectedExists = null) {
+  const exists = fs.existsSync(targetPath);
+  if (typeof expectedExists === 'boolean' && exists !== expectedExists) {
+    throw new Error('approval_target_changed');
+  }
+  if (expectedHash && expectedHash !== hashFile(targetPath)) {
+    throw new Error('approval_target_changed');
+  }
+}
+
+function replayPathKey(value) {
+  const normalized = String(value || '').replaceAll('\\', '/').replace(/^\.\//, '');
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
 function compactText(value, maxChars = 1200) {
   const text = String(value || '');
   if (text.length <= maxChars) return text;
@@ -58,7 +81,8 @@ function normalizeReplay(row) {
   return {
     operation: String(replay.operation || row?.operation || '').trim(),
     input: replay.input && typeof replay.input === 'object' ? replay.input : {},
-    expectedHash: String(replay.expectedHash || request.expectedHash || '').trim()
+    expectedHash: String(replay.expectedHash || request.expectedHash || '').trim(),
+    expectedExists: replayExpectedExists(replay, request)
   };
 }
 
@@ -106,10 +130,10 @@ function runForeground(command, args, cwd, timeoutMs) {
       reject(err);
     }, timeoutMs);
     child.stdout?.on('data', (chunk) => {
-      stdout += String(chunk || '');
+      stdout = appendBoundedText(stdout, String(chunk || ''), 60000);
     });
     child.stderr?.on('data', (chunk) => {
-      stderr += String(chunk || '');
+      stderr = appendBoundedText(stderr, String(chunk || ''), 60000);
     });
     child.on('error', (err) => {
       if (settled) return;
@@ -143,6 +167,68 @@ function shellCommandArgs(command) {
   return {
     command: '/bin/sh',
     args: ['-lc', text]
+  };
+}
+
+function replayV4aPatch(workspaceRoot, allowPolicy, input: any = {}) {
+  const v4aPatch = String(input.v4aPatch || input.v4a_patch || '').trim();
+  if (!v4aPatch) throw new Error('v4a_patch_required');
+  const expectedFiles = Array.isArray(input.files) ? input.files : [];
+  if (!expectedFiles.length) throw new Error('approval_replay_missing_file_state');
+  const expectedByPath: Map<string, any> = new Map(expectedFiles.map((row) => [replayPathKey(row?.path), row]));
+  const plannedByPath: Map<string, any> = new Map();
+  for (const item of parseV4aPatch(v4aPatch)) {
+    const key = replayPathKey(item.path);
+    let planned = plannedByPath.get(key);
+    if (!planned) {
+      const expected = expectedByPath.get(key);
+      if (!expected) throw new Error(`approval_replay_missing_file_state:${item.path}`);
+      const target = assertPathAllowed(workspaceRoot, item.path, allowPolicy, 'write');
+      assertReplayTargetUnchanged(
+        target.absolutePath,
+        String(expected.expectedHash || expected.expected_hash || '').trim(),
+        expected.expectedExists ?? expected.expected_exists ?? true
+      );
+      if (!fs.statSync(target.absolutePath).isFile()) throw new Error(`approval_target_not_file:${target.relativePath}`);
+      const original = fs.readFileSync(target.absolutePath, 'utf8');
+      planned = { target, original, next: original, replacements: 0, strategies: [] };
+      plannedByPath.set(key, planned);
+    }
+    const patched = applyPatches(planned.next, item);
+    planned.next = patched.next;
+    planned.replacements += patched.replacements;
+    planned.strategies.push(...patched.strategies);
+  }
+  const planned = [...plannedByPath.values()];
+  const written = [];
+  try {
+    for (const item of planned) {
+      fs.writeFileSync(item.target.absolutePath, item.next, 'utf8');
+      written.push(item);
+    }
+  } catch (err) {
+    for (const item of written.reverse()) {
+      try {
+        fs.writeFileSync(item.target.absolutePath, item.original, 'utf8');
+      } catch {
+        // Preserve the original write error; rollback is best-effort.
+      }
+    }
+    throw err;
+  }
+  const files = planned.map((item) => ({
+    path: item.target.relativePath,
+    replacements: item.replacements,
+    strategies: item.strategies,
+    verified: fs.readFileSync(item.target.absolutePath, 'utf8') === item.next
+  }));
+  return {
+    ok: true,
+    operation: 'patch',
+    format: 'v4a',
+    files,
+    replacements: files.reduce((sum, row) => sum + Number(row.replacements || 0), 0),
+    verified: files.every((row) => row.verified === true)
   };
 }
 
@@ -184,9 +270,7 @@ async function executeApprovalReplay(dataRoot, row) {
 
   if (replay.operation === 'write_file') {
     const target = assertPathAllowed(workspaceRoot, input.path, allowPolicy, 'write');
-    if (replay.expectedHash && replay.expectedHash !== hashFile(target.absolutePath)) {
-      throw new Error('approval_target_changed');
-    }
+    assertReplayTargetUnchanged(target.absolutePath, replay.expectedHash, replay.expectedExists);
     const content = String(input.content || '');
     fs.mkdirSync(path.dirname(target.absolutePath), { recursive: true });
     fs.writeFileSync(target.absolutePath, content, 'utf8');
@@ -199,10 +283,11 @@ async function executeApprovalReplay(dataRoot, row) {
   }
 
   if (replay.operation === 'patch') {
-    const target = assertPathAllowed(workspaceRoot, input.path, allowPolicy, 'write');
-    if (replay.expectedHash && replay.expectedHash !== hashFile(target.absolutePath)) {
-      throw new Error('approval_target_changed');
+    if (String(input.v4aPatch || input.v4a_patch || '').trim()) {
+      return replayV4aPatch(workspaceRoot, allowPolicy, input);
     }
+    const target = assertPathAllowed(workspaceRoot, input.path, allowPolicy, 'write');
+    assertReplayTargetUnchanged(target.absolutePath, replay.expectedHash, replay.expectedExists);
     const original = fs.readFileSync(target.absolutePath, 'utf8');
     const patched = applyPatchInput(original, input);
     fs.writeFileSync(target.absolutePath, patched.next, 'utf8');
@@ -337,13 +422,34 @@ function requestApproval(dataRoot, input: any = {}) {
   return row;
 }
 
+function withApprovalStateLock(dataRoot, fn) {
+  const key = approvalsPath(dataRoot);
+  const previous = approvalDecisionChains.get(key) || Promise.resolve();
+  const next = previous.catch(() => {}).then(fn);
+  const stored = next.catch(() => {}).finally(() => {
+    if (approvalDecisionChains.get(key) === stored) approvalDecisionChains.delete(key);
+  });
+  approvalDecisionChains.set(key, stored);
+  return next;
+}
+
 async function decideApproval(dataRoot, approvalId, decision: any = {}) {
-  const state = readState(dataRoot);
   const id = String(approvalId || '').trim();
-  const pending = state.approvals.find((row) => row.id === id);
-  if (!pending) throw new Error('approval_not_found');
-  if (pending.status !== 'pending') throw new Error('approval_already_decided');
-  let found = null;
+  const pending: any = await withApprovalStateLock(dataRoot, () => {
+    const state = readState(dataRoot);
+    const row = state.approvals.find((item) => item.id === id);
+    if (!row) throw new Error('approval_not_found');
+    if (row.status !== 'pending') throw new Error('approval_already_decided');
+    const executing = {
+      ...row,
+      status: decision.approved === true ? 'executing' : 'rejecting',
+      decision: { ...decision, startedAt: new Date().toISOString() }
+    };
+    state.approvals = state.approvals.map((item) => item.id === id ? executing : item);
+    writeState(dataRoot, state);
+    persistApprovalDb(dataRoot, executing);
+    return executing;
+  });
   let execution = null;
   let executionError = '';
   if (decision.approved === true) {
@@ -353,25 +459,31 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
       executionError = err?.message || String(err || 'approval_execution_failed');
     }
   }
-  state.approvals = state.approvals.map((row) => {
-    if (row.id !== id) return row;
-    const replayResult = execution || (executionError ? { ok: false, error: executionError } : null);
-    const enrichedDecision = {
-      ...decision,
-      ...(execution ? { execution } : {}),
-      ...(executionError ? { execution: { ok: false, error: executionError } } : {})
-    };
-    found = {
-      ...row,
-      status: decision.approved === true ? 'approved' : 'rejected',
-      decision: enrichedDecision,
-      replayResult,
-      decidedAt: new Date().toISOString()
-    };
-    return found;
+  const found: any = await withApprovalStateLock(dataRoot, () => {
+    const state = readState(dataRoot);
+    let updated = null;
+    state.approvals = state.approvals.map((row) => {
+      if (row.id !== id) return row;
+      const replayResult = execution || (executionError ? { ok: false, error: executionError } : null);
+      const enrichedDecision = {
+        ...decision,
+        ...(execution ? { execution } : {}),
+        ...(executionError ? { execution: { ok: false, error: executionError } } : {})
+      };
+      updated = {
+        ...row,
+        status: decision.approved === true ? 'approved' : 'rejected',
+        decision: enrichedDecision,
+        replayResult,
+        decidedAt: new Date().toISOString()
+      };
+      return updated;
+    });
+    if (!updated) throw new Error('approval_not_found');
+    writeState(dataRoot, state);
+    persistApprovalDb(dataRoot, updated);
+    return updated;
   });
-  writeState(dataRoot, state);
-  persistApprovalDb(dataRoot, found);
   if (found.sessionId && found.operation) {
     try {
       appendAgenticToolEvent(dataRoot, {
