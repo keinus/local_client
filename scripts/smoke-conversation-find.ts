@@ -103,6 +103,7 @@ function buildFindExpression() {
       });
       await waitFor(() => (document.getElementById('chatMessages')?.innerText || '').includes('third NEEDLE item'), 30000, 80, 'workspace_fixture_rendered');
 
+      document.getElementById('chatPrompt')?.focus();
       pressCtrlF();
       await waitFor(() => !document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden, 30000, 80, 'workspace_find_open');
       setFindInput('workspace', 'needle');
@@ -112,6 +113,19 @@ function buildFindExpression() {
         matchSize: highlightSize('localrag-workspace-find-match'),
         activeSize: highlightSize('localrag-workspace-find-active')
       };
+      const workspaceFindInput = document.querySelector('[data-conversation-find-input="workspace"]');
+      const workspaceComposingEnter = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true
+      });
+      workspaceFindInput.dispatchEvent(workspaceComposingEnter);
+      await wait(40);
+      const workspaceIme = {
+        defaultPrevented: workspaceComposingEnter.defaultPrevented,
+        count: document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || ''
+      };
       document.querySelector('[data-conversation-find-next="workspace"]')?.click();
       await waitFor(() => (document.querySelector('[data-conversation-find-count="workspace"]')?.textContent || '').trim() === '2/3', 30000, 80, 'workspace_next_match');
       const workspaceAfterNext = {
@@ -120,9 +134,11 @@ function buildFindExpression() {
       };
       document.querySelector('[data-conversation-find-close="workspace"]')?.click();
       await waitFor(() => document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden, 30000, 80, 'workspace_find_closed');
+      await waitFor(() => document.activeElement?.id === 'chatPrompt', 30000, 80, 'workspace_prompt_focus_restored');
       const workspaceClosed = {
         barHidden: Boolean(document.querySelector('[data-conversation-find-bar="workspace"]')?.hidden),
-        matchSize: highlightSize('localrag-workspace-find-match')
+        matchSize: highlightSize('localrag-workspace-find-match'),
+        promptFocused: document.activeElement?.id === 'chatPrompt'
       };
 
       window.__agenticSmokeRender.renderRun({
@@ -140,6 +156,7 @@ function buildFindExpression() {
       await waitFor(() => document.getElementById('agenticMessages'), 30000, 80, 'agentic_messages_host');
       await waitFor(() => (document.getElementById('agenticMessages')?.innerText || '').includes('answerfind second'), 30000, 80, 'agentic_fixture_rendered');
 
+      document.getElementById('agenticTaskPrompt')?.focus();
       pressCtrlF();
       await waitFor(() => !document.querySelector('[data-conversation-find-bar="agentic"]')?.hidden, 30000, 80, 'agentic_find_open');
       setFindInput('agentic', 'resultmatch');
@@ -159,15 +176,24 @@ function buildFindExpression() {
         count: document.querySelector('[data-conversation-find-count="agentic"]')?.textContent || '',
         activeSize: highlightSize('localrag-agentic-find-active')
       };
+      document.querySelector('[data-conversation-find-close="agentic"]')?.click();
+      await waitFor(() => document.querySelector('[data-conversation-find-bar="agentic"]')?.hidden, 30000, 80, 'agentic_find_closed');
+      await waitFor(() => document.activeElement?.id === 'agenticTaskPrompt', 30000, 80, 'agentic_prompt_focus_restored');
+      const agenticClosed = {
+        barHidden: Boolean(document.querySelector('[data-conversation-find-bar="agentic"]')?.hidden),
+        promptFocused: document.activeElement?.id === 'agenticTaskPrompt'
+      };
 
       return {
         ok: true,
         supported: Boolean(window.CSS?.highlights && window.Highlight),
         workspaceInitial,
+        workspaceIme,
         workspaceAfterNext,
         workspaceClosed,
         agenticCollapsedResult,
-        agenticAfterNext
+        agenticAfterNext,
+        agenticClosed
       };
     })();
   `;
@@ -206,14 +232,19 @@ async function main() {
       assert(result.workspaceInitial?.count === '1/3', `workspace initial count mismatch: ${result.workspaceInitial?.count}`);
       assert(result.workspaceInitial?.matchSize === 3, `workspace match highlight should contain 3 ranges, got ${result.workspaceInitial?.matchSize}`);
       assert(result.workspaceInitial?.activeSize === 1, `workspace active highlight should contain 1 range, got ${result.workspaceInitial?.activeSize}`);
+      assert(result.workspaceIme?.defaultPrevented === false, 'workspace find should ignore composing Enter without preventing default');
+      assert(result.workspaceIme?.count === '1/3', `composing Enter should not move the active workspace match, got ${result.workspaceIme?.count}`);
       assert(result.workspaceAfterNext?.count === '2/3', `workspace next count mismatch: ${result.workspaceAfterNext?.count}`);
       assert(result.workspaceClosed?.barHidden === true, 'workspace find bar should close');
       assert(result.workspaceClosed?.matchSize === 0, `workspace highlights should clear on close, got ${result.workspaceClosed?.matchSize}`);
+      assert(result.workspaceClosed?.promptFocused === true, 'closing workspace find should restore chat prompt focus');
       assert(result.agenticCollapsedResult?.count === '1/1', `agentic collapsed count mismatch: ${result.agenticCollapsedResult?.count}`);
       assert(result.agenticCollapsedResult?.detailOpen === true, 'agentic collapsed details should open for active match');
       assert(result.agenticCollapsedResult?.matchSize === 1, `agentic result match highlight should contain 1 range, got ${result.agenticCollapsedResult?.matchSize}`);
       assert(result.agenticAfterNext?.count === '2/2', `agentic next count mismatch: ${result.agenticAfterNext?.count}`);
       assert(result.agenticAfterNext?.activeSize === 1, `agentic active highlight should contain 1 range, got ${result.agenticAfterNext?.activeSize}`);
+      assert(result.agenticClosed?.barHidden === true, 'agentic find bar should close');
+      assert(result.agenticClosed?.promptFocused === true, 'closing agentic find should restore agentic prompt focus');
       console.log(JSON.stringify(result));
     } finally {
       client.close();

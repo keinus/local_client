@@ -102,6 +102,7 @@ contextBridge.exposeInMainWorld('appApi', {
   wikiQuery: (payload) => ipcRenderer.invoke('wiki:query', payload),
   wikiExportMarkdown: (payload) => ipcRenderer.invoke('wiki:export-markdown', payload),
   wikiExportKbZip: (payload) => ipcRenderer.invoke('wiki:export-kb-zip', payload),
+  wikiPrewarmEmbedding: (payload) => ipcRenderer.invoke('wiki:prewarm-embedding', payload),
   wikiRetryVectorSync: (payload) => ipcRenderer.invoke('wiki:retry-vector-sync', payload),
   wikiRebuildVectorIndex: (payload) => ipcRenderer.invoke('wiki:rebuild-vector-index', payload),
   upstreamTokenMeta: (payload) => ipcRenderer.invoke('upstream:token-meta', payload),

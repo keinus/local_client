@@ -28,7 +28,27 @@ function main() {
   assert(!/limit:\s*positiveInt\(payload\.limit,\s*1,\s*1000\)/.test(workerText), 'vector drain worker must not cap retry jobs at 1000 docs');
 
   const wikiStoreText = fs.readFileSync(path.join(repoRoot, 'src', 'wikiStore.ts'), 'utf8');
-  assert(wikiStoreText.includes('LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX = 8'), 'WebGPU local vector sync batch cap should remain 8');
+  assert(wikiStoreText.includes('LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 32'), 'local vector write batch cap should be 32 docs');
+  assert(wikiStoreText.includes('LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX = 32'), 'WebGPU vector write batch cap should be 32 docs');
+  assert(wikiStoreText.includes('VECTOR_WRITE_BODY_CHARS_MAX = 512 * 1024'), 'vector write batches should be bounded by body chars');
+  assert(
+    wikiStoreText.includes('idx_vector_sync_queue_created ON vector_sync_queue(created_at, id)'),
+    'vector queue should index the created_at drain order'
+  );
+  assert(wikiStoreText.includes('LEFT JOIN wiki_docs d ON d.id = q.doc_id'), 'vector queue drain should join queued rows to wiki docs');
+  assert(wikiStoreText.includes('createVectorSyncStatusWriter'), 'vector queue drain should reuse prepared status statements');
+  assert(wikiStoreText.includes('finalizeWikiVectorWrites'), 'vector queue drain should finalize deferred vector writes once');
+  assert(wikiStoreText.includes('docsPerSecond'), 'vector queue progress should include throughput metrics');
+
+  const wikiVectorStoreText = fs.readFileSync(path.join(repoRoot, 'src', 'wikiVectorStore.ts'), 'utf8');
+  assert(
+    wikiVectorStoreText.includes('LOCAL_TRANSFORMERS_CPU_EMBEDDING_TEXT_BATCH_MAX = 4'),
+    'CPU embedding RPC text batches should remain capped at 4'
+  );
+  assert(
+    wikiVectorStoreText.includes('LOCAL_TRANSFORMERS_WEBGPU_EMBEDDING_TEXT_BATCH_MAX = 8'),
+    'WebGPU embedding RPC text batches should remain capped at 8'
+  );
 
   console.log(JSON.stringify({ ok: true }));
 }

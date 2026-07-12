@@ -37,8 +37,14 @@ function createFakeE5Root() {
 }
 
 function tokenIdsFor(text) {
-  const tokens = String(text || '').trim().split(/\s+/).filter(Boolean);
+  const tokens = String(text || '').match(
+    /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu
+  ) || [];
   return Array.from({ length: Math.max(1, tokens.length) }, (_, index) => index + 1);
+}
+
+function trackedTokenCount(text) {
+  return tokenIdsFor(String(text || '')).length;
 }
 
 function installTransformersMock() {
@@ -50,8 +56,14 @@ function installTransformersMock() {
           from_pretrained: async (model) => {
             assert(model === 'intfloat/multilingual-e5-small', `unexpected tokenizer model ${model}`);
             return async (text) => {
-              tokenizerCalls.push(String(text || ''));
-              return { input_ids: tokenIdsFor(text) };
+              const rows = (Array.isArray(text) ? text : [text]).map((row) => String(row || ''));
+              tokenizerCalls.push(...rows);
+              const inputIds = rows.map((row) => tokenIdsFor(row));
+              if (rows.length === 1) return { input_ids: inputIds[0] };
+              return {
+                input_ids: inputIds,
+                attention_mask: inputIds.map((row) => row.map(() => 1))
+              };
             };
           }
         },
@@ -96,7 +108,157 @@ async function lanceRows(dataRoot, config) {
   assert(support.ok, `vector support required: ${(support.errors || []).join(' | ')}`);
   const db = await lancedb.connect(wikiVectorDir(dataRoot));
   const table = await db.openTable(support.tableName);
-  return table.query().limit(100).toArray();
+  return table.query().limit(1000).toArray();
+}
+
+async function runChunkQualitySmoke(config) {
+  const dataRoot = tempDataRoot('local-rag-wiki-vector-chunk-quality');
+  const boundaryPrefix = `# Boundary Crossing\n\n${'ordinary filler tokens for verified chunk windows. '.repeat(38)}`;
+  const boundaryBody = [
+    boundaryPrefix,
+    'boundary_left_anchor',
+    '',
+    '## Boundary Crossing Section',
+    '',
+    'boundary_right_anchor appears immediately after the selected Markdown boundary.',
+    '',
+    'The overlap must retain both unique anchors for retrieval.',
+    '',
+    'tail content '.repeat(220)
+  ].join('\n');
+  const fixtures = [
+    {
+      path: 'wiki/chunk-fixtures/multilingual.md',
+      title: 'Multilingual boundary fixture',
+      summary: '\uD55C\uAE00 English \u65E5\u672C\u8A9E verified chunk fixture.',
+      bodyMarkdown: Array.from({ length: 55 }, (_, index) => [
+        `## \uB2E4\uAD6D\uC5B4 \uC139\uC158 ${index}`,
+        '',
+        `\uD55C\uAE00\uBB38\uC7A5${index}\uC5D0\uB294 \uAC80\uC0C9 \uACBD\uACC4\uAC00 \uD3EC\uD568\uB429\uB2C8\uB2E4. English sentence ${index} keeps punctuation! \u65E5\u672C\u8A9E${index}\u3067\u3059.`,
+        '',
+        `- \uD56D\uBAA9 ${index}`,
+        `- item:${index}/alpha?beta=gamma`
+      ].join('\n')).join('\n\n')
+    },
+    {
+      path: 'wiki/chunk-fixtures/punctuation.md',
+      title: 'Punctuation boundary fixture',
+      summary: 'Markdown punctuation and code-like token boundaries.',
+      bodyMarkdown: Array.from({ length: 100 }, (_, index) => [
+        `### API-${index}: /v1/items/${index}?alpha=beta&gamma=delta`,
+        '',
+        `call(foo_${index}, { value: "x:y/z", flags: [a,b,c] }); -> result::${index};`
+      ].join('\n')).join('\n\n')
+    },
+    {
+      path: 'wiki/chunk-fixtures/long-whitespace.md',
+      title: 'Long whitespace boundary fixture',
+      summary: 'Sparse tokens separated by long whitespace runs.',
+      bodyMarkdown: `# Long whitespace\n\n${Array.from({ length: 1100 }, (_, index) =>
+        `term_${String(index).padStart(4, '0')}${' '.repeat(24)}`).join('')}`
+    },
+    {
+      path: 'wiki/chunk-fixtures/boundary-retrieval.md',
+      title: 'Boundary retrieval fixture',
+      summary: 'Unique terms straddle a preferred Markdown boundary.',
+      bodyMarkdown: boundaryBody
+    }
+  ];
+  const extractorStart = extractorInputs.length;
+  try {
+    initWiki(dataRoot, config);
+    const docs = fixtures.map((fixture) => createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: fixture.path,
+      title: fixture.title,
+      summary: fixture.summary,
+      bodyMarkdown: fixture.bodyMarkdown
+    }, config));
+    const retry = await retryVectorSyncQueue(dataRoot, { limit: 100 }, config);
+    assert(retry.ok, `chunk quality vector sync failed: ${JSON.stringify(retry.errors || [])}`);
+    const rows = await lanceRows(dataRoot, config);
+    const offsetsByDoc = new Map();
+    let minOverlapTokens = Number.MAX_SAFE_INTEGER;
+    let maxOverlapTokens = 0;
+    let markdownBoundaries = 0;
+    for (const doc of docs) {
+      const boundaries = rows
+        .filter((row) => row.doc_id === doc.id)
+        .sort((a, b) => Number(a.chunk_index || 0) - Number(b.chunk_index || 0))
+        .map((row) => ({ start: Number(row.start_offset || 0), end: Number(row.end_offset || 0) }));
+      offsetsByDoc.set(doc.id, boundaries);
+      assert(boundaries.length > 0, `chunk quality fixture should produce rows for ${doc.path}`);
+      for (let index = 0; index < boundaries.length; index += 1) {
+        const boundary = boundaries[index];
+        assert(boundary.start >= 0 && boundary.end > boundary.start && boundary.end <= doc.body_markdown.length,
+          `chunk offsets should stay inside original source for ${doc.path}: ${boundary.start}-${boundary.end}`);
+        assert(trackedTokenCount(doc.body_markdown.slice(boundary.start, boundary.end)) <= 384,
+          `chunk body should stay within 384 tokens for ${doc.path}`);
+        if (index < boundaries.length - 1 && doc.body_markdown.slice(0, boundary.end).endsWith('\n\n')) markdownBoundaries += 1;
+        if (index > 0) {
+          const overlap = doc.body_markdown.slice(boundary.start, boundaries[index - 1].end);
+          const overlapTokens = trackedTokenCount(overlap);
+          const previousTokens = trackedTokenCount(doc.body_markdown.slice(boundaries[index - 1].start, boundaries[index - 1].end));
+          assert(overlapTokens <= 64, `chunk overlap should stay within 64 tokens for ${doc.path}: ${overlapTokens}`);
+          if (previousTokens > 64) assert(overlapTokens >= 48, `chunk overlap should retain at least 48 tokens for ${doc.path}: ${overlapTokens}`);
+          minOverlapTokens = Math.min(minOverlapTokens, overlapTokens);
+          maxOverlapTokens = Math.max(maxOverlapTokens, overlapTokens);
+        }
+      }
+    }
+    assert(markdownBoundaries > 0, 'verified chunking should retain Markdown paragraph boundary preference');
+
+    const passageInputs = extractorInputs.slice(extractorStart).flat().filter((text) => text.startsWith('passage: '));
+    assert(passageInputs.length === rows.length, `each quality chunk should produce one passage input: ${passageInputs.length}/${rows.length}`);
+    assert(passageInputs.every((text) => trackedTokenCount(text) <= 512),
+      'final quality passage inputs should stay within 512 tokens including metadata and prefix');
+
+    const boundaryDoc = docs.find((doc) => doc.path.endsWith('/boundary-retrieval.md'));
+    const boundaryRows = offsetsByDoc.get(boundaryDoc.id) || [];
+    assert(boundaryRows.some((boundary) => {
+      const source = boundaryDoc.body_markdown.slice(boundary.start, boundary.end);
+      return source.includes('boundary_left_anchor') && source.includes('boundary_right_anchor');
+    }), 'verified overlap should preserve terms crossing a preferred Markdown boundary');
+    const search = await searchWikiDocs(dataRoot, {
+      query: 'boundary_left_anchor boundary_right_anchor',
+      limit: 10,
+      semanticScoreThreshold: 0,
+      debug: true
+    }, config);
+    const boundaryHit = search.hits.find((row) => row.id === boundaryDoc.id);
+    assert(boundaryHit, 'boundary-crossing semantic query should return the source document');
+    const hitSource = boundaryDoc.body_markdown.slice(
+      Number(boundaryHit.semantic_start_offset || 0),
+      Number(boundaryHit.semantic_end_offset || 0)
+    );
+    assert(hitSource.includes('boundary_left_anchor') && hitSource.includes('boundary_right_anchor'),
+      'boundary-crossing semantic hit should point to a chunk containing both anchors');
+
+    updateWikiDoc(dataRoot, boundaryDoc.id, {
+      bodyMarkdown: boundaryDoc.body_markdown,
+      summary: boundaryDoc.summary
+    }, config);
+    const deterministicRetry = await retryVectorSyncQueue(dataRoot, { limit: 1 }, config);
+    assert(deterministicRetry.ok, `deterministic chunk retry failed: ${JSON.stringify(deterministicRetry.errors || [])}`);
+    const deterministicRows = (await lanceRows(dataRoot, config))
+      .filter((row) => row.doc_id === boundaryDoc.id)
+      .sort((a, b) => Number(a.chunk_index || 0) - Number(b.chunk_index || 0))
+      .map((row) => ({ start: Number(row.start_offset || 0), end: Number(row.end_offset || 0) }));
+    assert(JSON.stringify(deterministicRows) === JSON.stringify(boundaryRows),
+      'verified chunk offsets should remain deterministic across identical revisions');
+
+    return {
+      fixtures: docs.length,
+      chunks: rows.length,
+      minOverlapTokens: minOverlapTokens === Number.MAX_SAFE_INTEGER ? 0 : minOverlapTokens,
+      maxOverlapTokens,
+      markdownBoundaries,
+      boundaryHit: true
+    };
+  } finally {
+    await closeWikiVectorDbs(dataRoot);
+  }
 }
 
 async function main() {
@@ -165,7 +327,8 @@ async function main() {
     rows = await lanceRows(dataRoot, config);
     assert(rows.every((row) => Number(row.indexed_revision || 0) === Number(updated.revision || 0)), 'all chunk rows should be replaced with latest revision');
 
-    console.log(JSON.stringify({ ok: true, chunks: rows.length, extractorCalls: extractorInputs.length }));
+    const chunkQuality = await runChunkQualitySmoke(config);
+    console.log(JSON.stringify({ ok: true, chunks: rows.length, extractorCalls: extractorInputs.length, chunkQuality }));
   } finally {
     await closeWikiVectorDbs(dataRoot);
     await closeLocalEmbeddingRuntimes();

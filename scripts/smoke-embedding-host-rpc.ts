@@ -1,6 +1,8 @@
 /* eslint-disable no-console */
 const path = require('node:path');
 const fs = require('node:fs');
+const Module = require('node:module');
+const { EventEmitter } = require('node:events');
 const { Worker } = require('node:worker_threads');
 const {
   initWiki,
@@ -52,6 +54,136 @@ function makeLongMarkdown() {
   return `# Long Embedding Host RPC\n\n${sections.join('\n\n')}`;
 }
 
+async function smokeEmbeddingHostTelemetry() {
+  const originalLoad = Module._load;
+  let installedRunner: any = null;
+  let installedStatusProvider: any = null;
+
+  class FakeEmbeddingWorker extends EventEmitter {
+    static instances: any[] = [];
+    messages: any[] = [];
+    warmed = false;
+
+    constructor() {
+      super();
+      FakeEmbeddingWorker.instances.push(this);
+      setImmediate(() => this.emit('message', { type: 'ready' }));
+    }
+
+    postMessage(message) {
+      if (message?.type === 'shutdown') {
+        setImmediate(() => this.emit('exit', 0));
+        return;
+      }
+      if (message?.type !== 'embed') return;
+      this.messages.push(message);
+      const texts = Array.isArray(message.texts) ? message.texts.map((text) => String(text || '')) : [];
+      const coldStart = !this.warmed;
+      this.warmed = true;
+      const runtimeMs = coldStart ? 20 : 4;
+      const delayMs = texts[0] === 'active-index' ? 40 : 2;
+      setTimeout(() => {
+        this.emit('message', {
+          type: 'embedded',
+          requestId: message.requestId,
+          vectors: texts.map((text, index) => [text.length, index]),
+          statusKey: 'test-embedding-runtime',
+          timings: {
+            runtimeMs,
+            workerTotalMs: runtimeMs + 1,
+            coldStart,
+            modelLoadMs: coldStart ? null : 0,
+            inferenceMs: coldStart ? null : runtimeMs,
+            coldStartRuntimeMs: coldStart ? runtimeMs : null
+          },
+          runtimeStatus: {
+            runtimeDevice: 'cpu',
+            fallbackReason: ''
+          }
+        });
+      }, delayMs);
+    }
+
+    terminate() {
+      setImmediate(() => this.emit('exit', 0));
+      return Promise.resolve(0);
+    }
+  }
+
+  Module._load = function patchedLoad(request, parent, isMain) {
+    const parentFile = String(parent?.filename || '');
+    const fromEmbeddingHost = /embeddingHost\.js$/i.test(parentFile);
+    if (fromEmbeddingHost && request === 'node:worker_threads') {
+      return { Worker: FakeEmbeddingWorker };
+    }
+    if (fromEmbeddingHost && request === './wikiVectorStore') {
+      return {
+        localEmbeddingRuntimeStatusKey: () => 'test-embedding-runtime',
+        setLocalEmbeddingRunner: (runner) => { installedRunner = runner; },
+        setLocalEmbeddingRuntimeStatusProvider: (provider) => { installedStatusProvider = provider; }
+      };
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+
+  let embeddingHost;
+  try {
+    embeddingHost = require('../src/embeddingHost');
+  } finally {
+    Module._load = originalLoad;
+  }
+
+  const config = {
+    semanticSearchEnabled: true,
+    embeddingProvider: 'local_transformers',
+    embeddingModel: 'intfloat/multilingual-e5-small',
+    embeddingDimensions: 384,
+    embeddingDevice: 'cpu',
+    embeddingDtype: 'q8'
+  };
+
+  assert(FakeEmbeddingWorker.instances.length === 0, 'embedding host import must not allocate a worker or GPU runtime');
+  const prewarmed = await embeddingHost.prewarmEmbeddingHost(config);
+  assert(prewarmed.ok && prewarmed.warmed && !prewarmed.alreadyWarm, `explicit prewarm should run once: ${JSON.stringify(prewarmed)}`);
+  assert(FakeEmbeddingWorker.instances.length === 1, `explicit prewarm should allocate one worker, got ${FakeEmbeddingWorker.instances.length}`);
+  assert(typeof installedRunner === 'function', 'explicit prewarm should install the shared embedding runner');
+  assert(typeof installedStatusProvider === 'function', 'explicit prewarm should install the runtime status provider');
+  const fakeWorker = FakeEmbeddingWorker.instances[0];
+  assert(fakeWorker.messages.length === 1, `explicit prewarm should send one request, got ${fakeWorker.messages.length}`);
+  assert(fakeWorker.messages[0].priority === 'probe', `prewarm should retain probe priority, got ${fakeWorker.messages[0].priority}`);
+  assert(fakeWorker.messages[0].options?.inputType === 'query', `prewarm should use query input type, got ${JSON.stringify(fakeWorker.messages[0].options)}`);
+  assert(prewarmed.telemetry?.coldStart === true, `prewarm telemetry should identify the cold start: ${JSON.stringify(prewarmed.telemetry)}`);
+  assert(prewarmed.telemetry?.coldStartRuntimeMs === 20, `prewarm should report combined cold runtime, got ${prewarmed.telemetry?.coldStartRuntimeMs}`);
+  assert(prewarmed.telemetry?.modelLoadMs == null && prewarmed.telemetry?.inferenceMs == null, 'cold runtime must not claim an exact model-load/inference split');
+
+  const alreadyWarm = await embeddingHost.prewarmEmbeddingHost(config);
+  assert(alreadyWarm.ok && alreadyWarm.alreadyWarm && !alreadyWarm.warmed, `second prewarm should skip the warm runtime: ${JSON.stringify(alreadyWarm)}`);
+  assert(fakeWorker.messages.length === 1, 'second prewarm should not enqueue another embedding');
+
+  const active = embeddingHost.embedTextsWithHost(['active-index'], config, { inputType: 'document', priority: 'index' });
+  await new Promise((resolve) => setImmediate(resolve));
+  const queuedIndex = embeddingHost.embedTextsWithHost(['queued-index'], config, { inputType: 'document', priority: 'index' });
+  const queuedQuery = embeddingHost.embedTextsWithHost(['queued-query'], config, { inputType: 'query', priority: 'query' });
+  const [activeVectors, queuedIndexVectors, queuedQueryVectors] = await Promise.all([active, queuedIndex, queuedQuery]);
+  assert(activeVectors[0][0] === 'active-index'.length, 'telemetry must not alter active embedding vectors');
+  assert(queuedIndexVectors[0][0] === 'queued-index'.length, 'telemetry must not alter queued index vectors');
+  assert(queuedQueryVectors[0][0] === 'queued-query'.length, 'telemetry must not alter queued query vectors');
+  assert(
+    JSON.stringify(fakeWorker.messages.slice(1).map((message) => message.texts[0])) === JSON.stringify(['active-index', 'queued-query', 'queued-index']),
+    `host priority order should remain active, query, index: ${JSON.stringify(fakeWorker.messages.map((message) => message.texts[0]))}`
+  );
+
+  const telemetry = embeddingHost.getEmbeddingHostTelemetry(config);
+  assert(telemetry?.summary?.completedCount === 4, `telemetry should record four completed requests, got ${JSON.stringify(telemetry?.summary)}`);
+  const recent = telemetry.recent.slice(-3);
+  assert(JSON.stringify(recent.map((entry) => entry.priority)) === JSON.stringify(['index', 'query', 'index']), `telemetry priority history mismatch: ${JSON.stringify(recent)}`);
+  assert(Number(recent[1].queueWaitMs) >= 20, `queued query should report host wait, got ${recent[1].queueWaitMs}`);
+  assert(Number(recent[2].queueWaitMs) >= Number(recent[1].queueWaitMs), `queued index should wait at least as long as the prioritized query: ${JSON.stringify(recent)}`);
+  assert(recent.every((entry) => entry.coldStart === false && entry.modelLoadMs === 0 && entry.inferenceMs === 4), `warm inference timing mismatch: ${JSON.stringify(recent)}`);
+  assert(embeddingHost.getEmbeddingHostRuntimeStatus(config)?.runtimeDevice === 'cpu', 'runtime status should remain available after telemetry recording');
+  await embeddingHost.closeEmbeddingHost();
+}
+
 function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
   const workerFile = path.join(__dirname, '..', 'src', 'workers', 'wikiVectorSyncWorker.js');
   return new Promise((resolve, reject) => {
@@ -99,6 +231,7 @@ function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
 }
 
 async function main() {
+  await smokeEmbeddingHostTelemetry();
   const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
   process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeE5Root();
   const dataRoot = tempDataRoot('local-rag-embedding-host-rpc');

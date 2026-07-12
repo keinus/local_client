@@ -527,7 +527,7 @@
 
 .composer-shell textarea:focus-visible {
   border-color: transparent;
-  box-shadow: none;
+  box-shadow: var(--v3-focus-ring);
 }
 
 #chatPrompt {

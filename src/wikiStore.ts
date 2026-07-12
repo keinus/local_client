@@ -7,6 +7,7 @@ const {
   upsertWikiVectorDocs,
   deleteWikiVectorDocs,
   resetWikiVectorIndex,
+  finalizeWikiVectorWrites,
   wikiVectorTableExists,
   getWikiVectorSupportStatus,
   isWikiEmbeddingEnabled,
@@ -73,8 +74,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS wiki_docs_trigram_fts USING fts5(
 const FTS_REBUILD_BATCH_SIZE = 500;
 const DEFERRED_FTS_REBUILD_BATCH_SIZE = 100;
 const DEFERRED_FTS_REBUILD_DELAY_MS = 1000;
-const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 4;
-const LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX = 8;
+const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 32;
+const LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX = 32;
+const VECTOR_WRITE_BODY_CHARS_MAX = 512 * 1024;
 const KB_ZIP_SCHEMA_VERSION = 2;
 const WIKI_LIST_DOCS_DEFAULT_LIMIT = 500;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
@@ -798,6 +800,7 @@ function ensureVectorSyncQueueIndexes(db) {
   dedupeVectorSyncQueue(db);
   db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_vector_sync_queue_doc_id ON vector_sync_queue(doc_id)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_updated ON vector_sync_queue(updated_at)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_created ON vector_sync_queue(created_at, id)');
 }
 
 function initSchema(db, options: any = {}) {
@@ -2738,6 +2741,31 @@ function vectorSyncBatchSizeFor(input: any = {}, cfg: any = {}) {
   return clampVectorSyncBatchSize(input.batchSize ?? input.batch_size ?? cfg.vectorSyncBatchSize, fallback, maxBatchSize);
 }
 
+function vectorWriteBodyChars(item) {
+  const doc = item?.doc || {};
+  return String(doc.body_markdown || doc.body_text || '').length;
+}
+
+function splitVectorWriteGroups(items, maxDocs, maxBodyChars = VECTOR_WRITE_BODY_CHARS_MAX) {
+  const groups = [];
+  const docLimit = Math.max(1, Math.floor(Number(maxDocs || 1)));
+  const charLimit = Math.max(1, Math.floor(Number(maxBodyChars || VECTOR_WRITE_BODY_CHARS_MAX)));
+  let current = [];
+  let currentChars = 0;
+  for (const item of Array.isArray(items) ? items : []) {
+    const itemChars = Math.max(0, vectorWriteBodyChars(item));
+    if (current.length > 0 && (current.length >= docLimit || currentChars + itemChars > charLimit)) {
+      groups.push(current);
+      current = [];
+      currentChars = 0;
+    }
+    current.push(item);
+    currentChars += itemChars;
+  }
+  if (current.length > 0) groups.push(current);
+  return groups;
+}
+
 function emitVectorSyncProgress(input: any = {}, progress: any = {}) {
   if (typeof input.onProgress !== 'function') return;
   try {
@@ -2749,6 +2777,10 @@ function emitVectorSyncProgress(input: any = {}, progress: any = {}) {
       failed: 0,
       skipped: 0,
       remaining: 0,
+      elapsedMs: 0,
+      docsPerSecond: 0,
+      etaMs: 0,
+      writeBatches: 0,
       ...progress
     });
   } catch {
@@ -2891,7 +2923,7 @@ function withVectorRetryLock(dataRoot, config, fn) {
   const key = vectorDrainKey(dataRoot, config);
   const previous = vectorRetryLocks.get(key) || Promise.resolve();
   const next = previous.catch(() => {}).then(fn);
-  const stored = next.finally(() => {
+  const stored = next.catch(() => {}).finally(() => {
     if (vectorRetryLocks.get(key) === stored) vectorRetryLocks.delete(key);
   });
   vectorRetryLocks.set(key, stored);
@@ -7014,6 +7046,25 @@ function restoreSourceLinksForDoc(db, doc, rows, rawByPath) {
   }
 }
 
+function vectorSyncTiming(startedAt, current, remaining, writeBatches) {
+  const normalizedStartedAt = Number(startedAt);
+  const elapsedMs = Number.isFinite(normalizedStartedAt) && normalizedStartedAt > 0
+    ? Math.max(0, Date.now() - normalizedStartedAt)
+    : 0;
+  const touched = Math.max(0, Number(current || 0));
+  const rawRate = elapsedMs > 0 ? (touched * 1000) / elapsedMs : 0;
+  const docsPerSecond = Number.isFinite(rawRate) && rawRate > 0 ? Number(rawRate.toFixed(2)) : 0;
+  const rawEtaMs = Number.isFinite(rawRate) && rawRate > 0
+    ? (Math.max(0, Number(remaining || 0)) / rawRate) * 1000
+    : 0;
+  return {
+    elapsedMs,
+    docsPerSecond,
+    etaMs: Number.isFinite(rawEtaMs) && rawEtaMs > 0 ? Math.round(rawEtaMs) : 0,
+    writeBatches: Math.max(0, Math.floor(Number(writeBatches || 0)))
+  };
+}
+
 function restoreKbRevisionHistory(db, rows, allowedPaths) {
   const grouped = groupedByDocPath(rows);
   let restored = 0;
@@ -7250,85 +7301,199 @@ async function retryVectorSyncQueue(dataRoot, input: any = {}, config = {}) {
   return withVectorRetryLock(dataRoot, cfg, () => retryVectorSyncQueueUnlocked(dataRoot, input, cfg));
 }
 
-function markVectorSyncProcessed(db, row, processed) {
-  db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-  processed.push(row.id);
+function vectorSyncQueueItemFromJoinedRow(joined: any = {}) {
+  const {
+    queue_id: queueId,
+    queue_doc_id: queueDocId,
+    queue_op: queueOp,
+    queue_attempts: queueAttempts,
+    queue_last_error: queueLastError,
+    queue_created_at: queueCreatedAt,
+    queue_updated_at: queueUpdatedAt,
+    ...docRow
+  } = joined || {};
+  return {
+    row: {
+      id: String(queueId || ''),
+      doc_id: String(queueDocId || ''),
+      op: String(queueOp || 'upsert'),
+      attempts: Number(queueAttempts || 0),
+      last_error: String(queueLastError || ''),
+      created_at: String(queueCreatedAt || ''),
+      updated_at: String(queueUpdatedAt || '')
+    },
+    doc: String(docRow.id || '').trim() ? docRow : null
+  };
 }
 
-function markVectorSyncFailed(db, row, err, failed) {
-  const message = err && err.message ? err.message : String(err || 'vector_sync_failed');
-  db.prepare(
+function createVectorSyncQueueReader(db) {
+  const selectColumns = `SELECT
+      q.id AS queue_id,
+      q.doc_id AS queue_doc_id,
+      q.op AS queue_op,
+      q.attempts AS queue_attempts,
+      q.last_error AS queue_last_error,
+      q.created_at AS queue_created_at,
+      q.updated_at AS queue_updated_at,
+      d.*
+    FROM vector_sync_queue q
+    LEFT JOIN wiki_docs d ON d.id = q.doc_id`;
+  const selectPreferred = db.prepare(`${selectColumns} WHERE q.doc_id = ? LIMIT 1`);
+  const selectAfterPreferred = db.prepare(
+    `${selectColumns} WHERE q.doc_id != ? ORDER BY q.created_at, q.id LIMIT ?`
+  );
+  const selectOldest = db.prepare(`${selectColumns} ORDER BY q.created_at, q.id LIMIT ?`);
+  return {
+    read(preferDocId, limit) {
+      const preferred = String(preferDocId || '').trim();
+      const preferredRows = preferred ? [selectPreferred.get(preferred)].filter(Boolean) : [];
+      const remainingLimit = Math.max(0, Number(limit || 0) - preferredRows.length);
+      const otherRows = remainingLimit <= 0
+        ? []
+        : preferred
+          ? selectAfterPreferred.all(preferred, remainingLimit)
+          : selectOldest.all(remainingLimit);
+      return [...preferredRows, ...otherRows]
+        .slice(0, Math.max(0, Number(limit || 0)))
+        .map(vectorSyncQueueItemFromJoinedRow);
+    }
+  };
+}
+
+function createVectorSyncStatusWriter(db) {
+  const deleteQueue = db.prepare('DELETE FROM vector_sync_queue WHERE id = ?');
+  const updateFailure = db.prepare(
     `UPDATE vector_sync_queue
      SET attempts = attempts + 1, last_error = ?, updated_at = ?
      WHERE id = ?`
-  ).run(message.slice(0, 1000), isoNow(), row.id);
-  if (row.op !== 'delete') {
-    db.prepare("UPDATE wiki_docs SET vector_status = 'failed', updated_at = ? WHERE id = ?").run(isoNow(), row.doc_id);
-  }
-  failed.push({ id: row.id, error: message });
-}
-
-function markDocVectorSkipped(db, doc) {
-  if (doc && doc.layer === 'wiki') {
-    db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = 0 WHERE id = ?")
-      .run(isoNow(), doc.id);
-  }
-}
-
-async function retryVectorDeleteBatch(dataRoot, cfg, db, items, processed, failed) {
-  if (!items.length) return;
-  try {
-    await deleteWikiVectorDocs(dataRoot, items.map((item) => item.row.doc_id), cfg);
+  );
+  const updateDocFailed = db.prepare("UPDATE wiki_docs SET vector_status = 'failed', updated_at = ? WHERE id = ?");
+  const updateDocSkipped = db.prepare(
+    "UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = 0 WHERE id = ?"
+  );
+  const updateDocSynced = db.prepare(
+    "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = ? WHERE id = ?"
+  );
+  const removeRows = db.transaction((rows) => {
+    for (const row of rows) deleteQueue.run(row.id);
+  });
+  const markSkipped = db.transaction((items, now) => {
     for (const item of items) {
-      markDocVectorSkipped(db, item.doc);
-      markVectorSyncProcessed(db, item.row, processed);
+      if (item.doc && item.doc.layer === 'wiki') updateDocSkipped.run(now, item.doc.id);
+      deleteQueue.run(item.row.id);
+    }
+  });
+  const markSynced = db.transaction((items, indexedRevisions, now) => {
+    for (const item of items) {
+      const indexedRevision = Number(indexedRevisions[item.doc.id] ?? item.doc.revision ?? 0) || 0;
+      updateDocSynced.run(now, indexedRevision, item.doc.id);
+      deleteQueue.run(item.row.id);
+    }
+  });
+  const markFailed = db.transaction((row, message, now) => {
+    updateFailure.run(message.slice(0, 1000), now, row.id);
+    if (row.op !== 'delete') updateDocFailed.run(now, row.doc_id);
+  });
+  return {
+    remove(rows) {
+      if (rows.length) removeRows(rows);
+    },
+    skipped(items) {
+      if (items.length) markSkipped(items, isoNow());
+    },
+    synced(items, indexedRevisions) {
+      if (items.length) markSynced(items, indexedRevisions || {}, isoNow());
+    },
+    failed(row, err) {
+      const message = err && err.message ? err.message : String(err || 'vector_sync_failed');
+      markFailed(row, message, isoNow());
+      return { id: row.id, error: message };
+    }
+  };
+}
+
+function vectorSyncRemainingAfter(input, db, removed) {
+  const estimate = Number(input.remainingEstimate);
+  if (Number.isFinite(estimate) && estimate >= 0) {
+    return Math.max(0, Math.floor(estimate) - Math.max(0, Number(removed || 0)));
+  }
+  return pendingVectorSyncCount(db);
+}
+
+async function retryVectorDeleteBatch(dataRoot, cfg, items, processed, failed, statusWriter, writeStats) {
+  if (!items.length) return;
+  let out;
+  try {
+    out = await deleteWikiVectorDocs(dataRoot, items.map((item) => item.row.doc_id), cfg);
+    if (!out?.skipped) {
+      writeStats.batches += 1;
+      writeStats.docs += items.length;
+      writeStats.maxDocs = Math.max(writeStats.maxDocs, items.length);
     }
   } catch (err) {
     if (items.length <= 1) {
-      markVectorSyncFailed(db, items[0].row, err, failed);
+      failed.push(statusWriter.failed(items[0].row, err));
       return;
     }
     const midpoint = Math.ceil(items.length / 2);
-    await retryVectorDeleteBatch(dataRoot, cfg, db, items.slice(0, midpoint), processed, failed);
-    await retryVectorDeleteBatch(dataRoot, cfg, db, items.slice(midpoint), processed, failed);
+    await retryVectorDeleteBatch(dataRoot, cfg, items.slice(0, midpoint), processed, failed, statusWriter, writeStats);
+    await retryVectorDeleteBatch(dataRoot, cfg, items.slice(midpoint), processed, failed, statusWriter, writeStats);
+    return;
   }
+  statusWriter.skipped(items);
+  processed.push(...items.map((item) => item.row.id));
 }
 
-async function retryVectorUpsertBatch(dataRoot, cfg, db, items, processed, failed) {
+async function retryVectorUpsertBatch(dataRoot, cfg, items, processed, failed, statusWriter, writeOptions, writeStats) {
   if (!items.length) return;
+  let out;
   try {
-    const out = await upsertWikiVectorDocs(dataRoot, items.map((item) => item.doc), cfg);
-    const indexedRevisions = out.indexed_revisions || {};
-    for (const item of items) {
-      db.prepare(
-        "UPDATE wiki_docs SET vector_status = 'synced', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = ? WHERE id = ?"
-      ).run(isoNow(), Number(indexedRevisions[item.doc.id] || item.doc.revision || 0) || 0, item.doc.id);
-      markVectorSyncProcessed(db, item.row, processed);
-    }
+    out = await upsertWikiVectorDocs(dataRoot, items.map((item) => item.doc), cfg, writeOptions);
+    writeStats.batches += 1;
+    writeStats.docs += items.length;
+    writeStats.maxDocs = Math.max(writeStats.maxDocs, items.length);
   } catch (err) {
     if (items.length <= 1) {
-      markVectorSyncFailed(db, items[0].row, err, failed);
+      failed.push(statusWriter.failed(items[0].row, err));
       return;
     }
     const midpoint = Math.ceil(items.length / 2);
-    await retryVectorUpsertBatch(dataRoot, cfg, db, items.slice(0, midpoint), processed, failed);
-    await retryVectorUpsertBatch(dataRoot, cfg, db, items.slice(midpoint), processed, failed);
+    await retryVectorUpsertBatch(
+      dataRoot,
+      cfg,
+      items.slice(0, midpoint),
+      processed,
+      failed,
+      statusWriter,
+      writeOptions,
+      writeStats
+    );
+    await retryVectorUpsertBatch(
+      dataRoot,
+      cfg,
+      items.slice(midpoint),
+      processed,
+      failed,
+      statusWriter,
+      writeOptions,
+      writeStats
+    );
+    return;
   }
+  const indexedRevisions = out.indexed_revisions || {};
+  statusWriter.synced(items, indexedRevisions);
+  processed.push(...items.map((item) => item.row.id));
 }
 
 async function retryVectorSyncQueueBatchUnlocked(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const limit = clampVectorSyncLimit(input.limit || 1000, 1000, 1000);
   const preferDocId = String(input.preferDocId || input.docId || '').trim();
-  const db = openWikiDb(dataRoot, cfg);
-  const preferredRows = preferDocId
-    ? db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id = ? LIMIT 1').all(preferDocId)
-    : [];
-  const rows = [
-    ...preferredRows,
-    ...db.prepare('SELECT * FROM vector_sync_queue WHERE doc_id != ? ORDER BY created_at LIMIT ?')
-      .all(preferDocId, Math.max(0, limit - preferredRows.length))
-  ].slice(0, limit);
+  const db = input.db || openWikiDb(dataRoot, cfg);
+  const queueReader = input.queueReader || createVectorSyncQueueReader(db);
+  const statusWriter = input.statusWriter || createVectorSyncStatusWriter(db);
+  const items = queueReader.read(preferDocId, limit);
+  const rows = items.map((item) => item.row);
   const support = getWikiVectorSupportStatus(cfg);
   if (!support.ok) {
     if (support.reason !== 'embedding_disabled') {
@@ -7338,26 +7503,25 @@ async function retryVectorSyncQueueBatchUnlocked(dataRoot, input: any = {}, conf
         failed: 0,
         reason: support.reason || 'wiki_vector_unavailable',
         support,
-        remaining: rows.length,
+        remaining: vectorSyncRemainingAfter(input, db, 0),
+        selected: rows.length,
+        writeBatches: 0,
+        writtenDocs: 0,
         errors: (support.errors || []).map((error) => ({ id: '', error }))
       };
     }
-    for (const row of rows) {
-      const doc = getDocById(db, row.doc_id);
-      if (doc && doc.layer === 'wiki') {
-        db.prepare("UPDATE wiki_docs SET vector_status = 'skipped', vector_updated_at = ?, vector_hash = '', vector_indexed_revision = 0 WHERE id = ?")
-          .run(isoNow(), doc.id);
-      }
-      db.prepare('DELETE FROM vector_sync_queue WHERE id = ?').run(row.id);
-    }
+    statusWriter.skipped(items);
     return {
       ok: true,
-      processed: rows.length,
+      processed: 0,
       failed: 0,
       skipped: rows.length,
       support,
       reason: 'embedding_disabled',
-      remaining: pendingVectorSyncCount(db),
+      remaining: vectorSyncRemainingAfter(input, db, rows.length),
+      selected: rows.length,
+      writeBatches: 0,
+      writtenDocs: 0,
       errors: []
     };
   }
@@ -7365,45 +7529,86 @@ async function retryVectorSyncQueueBatchUnlocked(dataRoot, input: any = {}, conf
   const failed = [];
   const deleteItems = [];
   const upsertItems = [];
-  for (const row of rows) {
+  const alreadySyncedRows = [];
+  for (const item of items) {
+    const { row, doc } = item;
     try {
-      const doc = getDocById(db, row.doc_id);
       if (row.op === 'delete' || !doc || doc.status !== 'active' || doc.layer !== 'wiki') {
-        deleteItems.push({ row, doc });
+        deleteItems.push(item);
         continue;
       }
       if (String(doc.vector_status || '') === 'synced' && Number(doc.vector_indexed_revision || 0) === Number(doc.revision || 0)) {
-        markVectorSyncProcessed(db, row, processed);
+        alreadySyncedRows.push(row);
         continue;
       }
-      upsertItems.push({ row, doc });
+      upsertItems.push(item);
     } catch (err) {
-      markVectorSyncFailed(db, row, err, failed);
+      failed.push(statusWriter.failed(row, err));
     }
   }
-  await retryVectorDeleteBatch(dataRoot, cfg, db, deleteItems, processed, failed);
-  await retryVectorUpsertBatch(dataRoot, cfg, db, upsertItems, processed, failed);
+  statusWriter.remove(alreadySyncedRows);
+  processed.push(...alreadySyncedRows.map((row) => row.id));
+  const writeOptions = {
+    mode: String(input.vectorWriteMode || input.writeMode || 'incremental'),
+    appendOnly: input.appendOnly === true,
+    deferIndexes: input.deferIndexes !== false
+  };
+  const writeStats = input.writeStats || { batches: 0, docs: 0, maxDocs: 0 };
+  const writeBatchesBefore = writeStats.batches;
+  const writtenDocsBefore = writeStats.docs;
+  const upsertGroups = splitVectorWriteGroups(upsertItems, limit);
+  const writeBatchSize = Math.max(
+    deleteItems.length,
+    ...upsertGroups.map((group) => group.length),
+    0
+  );
+  await retryVectorDeleteBatch(dataRoot, cfg, deleteItems, processed, failed, statusWriter, writeStats);
+  for (const group of upsertGroups) {
+    await retryVectorUpsertBatch(
+      dataRoot,
+      cfg,
+      group,
+      processed,
+      failed,
+      statusWriter,
+      writeOptions,
+      writeStats
+    );
+  }
   return {
     ok: failed.length === 0,
     processed: processed.length,
     failed: failed.length,
     skipped: 0,
     support: getWikiVectorSupportStatus(cfg),
-    remaining: pendingVectorSyncCount(db),
+    remaining: vectorSyncRemainingAfter(input, db, processed.length),
+    selected: rows.length,
+    writeBatches: writeStats.batches - writeBatchesBefore,
+    writtenDocs: writeStats.docs - writtenDocsBefore,
+    writeBatchSize,
     errors: failed
   };
 }
 
 async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
+  const startedAt = Date.now();
   const totalLimit = clampVectorSyncLimit(input.limit || 1000, 1000);
   const batchSize = Math.min(totalLimit, vectorSyncBatchSizeFor(input, cfg));
   const progressTotal = Math.max(0, Number(input.progressTotal ?? input.total ?? totalLimit) || 0);
+  const db = openWikiDb(dataRoot, cfg);
+  const queueReader = createVectorSyncQueueReader(db);
+  const statusWriter = createVectorSyncStatusWriter(db);
+  const writeStats = { batches: 0, docs: 0, maxDocs: 0 };
+  let remainingEstimate = pendingVectorSyncCount(db);
   const aggregate: any = {
     ok: true,
     processed: 0,
     failed: 0,
     skipped: 0,
+    writeBatches: 0,
+    writtenDocs: 0,
+    maxWriteBatchSize: 0,
     support: getWikiVectorSupportStatus(cfg),
     errors: []
   };
@@ -7415,45 +7620,111 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
     failed: 0,
     skipped: 0,
     remaining: progressTotal,
-    batchSize
+    batchSize,
+    ...vectorSyncTiming(startedAt, 0, progressTotal, 0)
   };
   let preferDocId = String(input.preferDocId || input.docId || '').trim();
-  while (aggregate.processed + aggregate.failed + aggregate.skipped < totalLimit) {
-    const remainingLimit = totalLimit - aggregate.processed - aggregate.failed - aggregate.skipped;
-    const batch = await retryVectorSyncQueueBatchUnlocked(dataRoot, {
-      ...input,
-      limit: Math.min(batchSize, remainingLimit),
-      preferDocId
-    }, cfg);
-    const processed = Number(batch.processed || 0);
-    const failed = Number(batch.failed || 0);
-    const skipped = Number(batch.skipped || 0);
-    aggregate.processed += processed;
-    aggregate.failed += failed;
-    aggregate.skipped += skipped;
-    aggregate.support = batch.support || aggregate.support;
-    aggregate.remaining = Number(batch.remaining || 0);
-    if (batch.reason) aggregate.reason = batch.reason;
-    if (Array.isArray(batch.errors)) aggregate.errors.push(...batch.errors);
-    preferDocId = '';
-    const touched = processed + failed + skipped;
-    lastProgress = {
-      phase: batch.ok ? 'syncing' : 'failed',
-      current: aggregate.processed + aggregate.failed + aggregate.skipped,
-      total: progressTotal,
-      processed: aggregate.processed,
-      failed: aggregate.failed,
-      skipped: aggregate.skipped,
-      remaining: aggregate.remaining,
-      batchSize
-    };
-    emitVectorSyncProgress(input, lastProgress);
-    throwIfVectorSyncCanceled(input);
-    if (!batch.ok || failed > 0) {
-      aggregate.ok = false;
-      break;
+  let primaryError: any = null;
+  try {
+    while (aggregate.processed + aggregate.failed + aggregate.skipped < totalLimit) {
+      const remainingLimit = totalLimit - aggregate.processed - aggregate.failed - aggregate.skipped;
+      const batch = await retryVectorSyncQueueBatchUnlocked(dataRoot, {
+        ...input,
+        db,
+        queueReader,
+        statusWriter,
+        writeStats,
+        remainingEstimate,
+        limit: Math.min(batchSize, remainingLimit),
+        preferDocId
+      }, cfg);
+      const processed = Number(batch.processed || 0);
+      const failed = Number(batch.failed || 0);
+      const skipped = Number(batch.skipped || 0);
+      aggregate.processed += processed;
+      aggregate.failed += failed;
+      aggregate.skipped += skipped;
+      aggregate.writeBatches = writeStats.batches;
+      aggregate.writtenDocs = writeStats.docs;
+      aggregate.maxWriteBatchSize = Math.max(
+        aggregate.maxWriteBatchSize,
+        Math.max(0, Number(batch.writeBatchSize || 0))
+      );
+      aggregate.support = batch.support || aggregate.support;
+      aggregate.remaining = Number(batch.remaining || 0);
+      remainingEstimate = aggregate.remaining;
+      if (batch.reason) aggregate.reason = batch.reason;
+      if (Array.isArray(batch.errors)) aggregate.errors.push(...batch.errors);
+      preferDocId = '';
+      const touched = processed + failed + skipped;
+      lastProgress = {
+        phase: batch.ok ? 'syncing' : 'failed',
+        current: aggregate.processed + aggregate.failed + aggregate.skipped,
+        total: progressTotal,
+        processed: aggregate.processed,
+        failed: aggregate.failed,
+        skipped: aggregate.skipped,
+        remaining: aggregate.remaining,
+        batchSize: Math.max(0, Number(batch.writeBatchSize || 0)),
+        ...vectorSyncTiming(
+          startedAt,
+          aggregate.processed + aggregate.failed + aggregate.skipped,
+          aggregate.remaining,
+          aggregate.writeBatches
+        )
+      };
+      emitVectorSyncProgress(input, lastProgress);
+      throwIfVectorSyncCanceled(input);
+      if (!batch.ok || failed > 0) {
+        aggregate.ok = false;
+        break;
+      }
+      if (touched === 0 || aggregate.remaining <= 0) break;
     }
-    if (touched === 0 || aggregate.remaining <= 0) break;
+  } catch (err) {
+    primaryError = err;
+  }
+  aggregate.writeBatches = writeStats.batches;
+  aggregate.writtenDocs = writeStats.docs;
+  aggregate.maxWriteBatchSize = Math.max(aggregate.maxWriteBatchSize, writeStats.maxDocs);
+
+  let finalizeResult: any = null;
+  let finalizeError: any = null;
+  if (aggregate.writeBatches > 0 && typeof finalizeWikiVectorWrites === 'function') {
+    try {
+      finalizeResult = await finalizeWikiVectorWrites(dataRoot, cfg, {
+        mode: String(input.vectorWriteMode || input.writeMode || 'incremental'),
+        appendOnly: input.appendOnly === true,
+        deferIndexes: input.deferIndexes !== false,
+        writeBatches: aggregate.writeBatches,
+        processed: aggregate.processed,
+        writtenDocs: aggregate.writtenDocs,
+        maxWriteBatchSize: aggregate.maxWriteBatchSize
+      });
+    } catch (err) {
+      finalizeError = err;
+    }
+  }
+
+  aggregate.remaining = pendingVectorSyncCount(db);
+  lastProgress = {
+    ...lastProgress,
+    remaining: aggregate.remaining,
+    ...vectorSyncTiming(
+      startedAt,
+      aggregate.processed + aggregate.failed + aggregate.skipped,
+      aggregate.remaining,
+      aggregate.writeBatches
+    )
+  };
+  if (primaryError) throw primaryError;
+  if (finalizeError) {
+    const message = finalizeError && finalizeError.message
+      ? finalizeError.message
+      : String(finalizeError || 'wiki_vector_finalize_failed');
+    aggregate.ok = false;
+    aggregate.reason = 'wiki_vector_finalize_failed';
+    aggregate.errors.push({ id: '', error: message });
   }
   return {
     ok: aggregate.ok && aggregate.failed === 0,
@@ -7464,6 +7735,13 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
     reason: aggregate.reason,
     remaining: aggregate.remaining || 0,
     progress: lastProgress,
+    writeBatches: aggregate.writeBatches,
+    writtenDocs: aggregate.writtenDocs,
+    maxWriteBatchSize: aggregate.maxWriteBatchSize,
+    elapsedMs: Number(lastProgress.elapsedMs || 0),
+    docsPerSecond: Number(lastProgress.docsPerSecond || 0),
+    etaMs: Number(lastProgress.etaMs || 0),
+    finalize: finalizeResult,
     errors: aggregate.errors
   };
 }
@@ -7521,36 +7799,45 @@ function skipVectorIndexWhenEmbeddingDisabled(dataRoot, input: any = {}, cfg: an
 
 function queueVectorRepairCandidates(dataRoot, cfg: any = {}) {
   return withDb(dataRoot, cfg, (db) => {
-    const stats = {
-      scanned: 0,
-      queued: 0,
-      alreadySynced: 0,
-      queueBefore: pendingVectorSyncCount(db),
-      queueAfter: 0
-    };
-    const repairDocIds = [];
-    const updatePending = db.prepare("UPDATE wiki_docs SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0 WHERE id = ?");
-    const rows = db.prepare(
-      `SELECT *
+    const candidateWhere = `status = 'active'
+      AND layer = 'wiki'
+      AND NOT (vector_status = 'synced' AND vector_indexed_revision = revision)`;
+    const countActive = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'");
+    const countCandidates = db.prepare(`SELECT COUNT(*) AS n FROM wiki_docs WHERE ${candidateWhere}`);
+    const queueCandidates = db.prepare(
+      `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
+       SELECT 'vsq_' || lower(hex(randomblob(16))), id, 'upsert', 0, '', @created_at, @updated_at
        FROM wiki_docs
-       WHERE status = 'active' AND layer = 'wiki'
-       ORDER BY updated_at ASC`
-    ).iterate();
-    for (const doc of rows) {
-      stats.scanned += 1;
-      if (String(doc.vector_status || '') === 'synced' && Number(doc.vector_indexed_revision || 0) === Number(doc.revision || 0)) {
-        stats.alreadySynced += 1;
-        continue;
+       WHERE ${candidateWhere}
+       ON CONFLICT(doc_id) DO UPDATE SET
+         op = CASE WHEN vector_sync_queue.op = 'delete' THEN 'delete' ELSE 'upsert' END,
+         attempts = 0,
+         last_error = '',
+         updated_at = excluded.updated_at`
+    );
+    const updatePending = db.prepare(
+      `UPDATE wiki_docs
+       SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0
+       WHERE ${candidateWhere}`
+    );
+    const tx = db.transaction(() => {
+      const queueBefore = pendingVectorSyncCount(db);
+      const scanned = Number(countActive.get().n || 0);
+      const queued = Number(countCandidates.get().n || 0);
+      const now = isoNow();
+      if (queued > 0) {
+        queueCandidates.run({ created_at: now, updated_at: now });
+        updatePending.run();
       }
-      repairDocIds.push(String(doc.id || ''));
-    }
-    for (const docId of repairDocIds) {
-      queueVectorSync(db, docId, 'upsert');
-      updatePending.run(docId);
-      stats.queued += 1;
-    }
-    stats.queueAfter = pendingVectorSyncCount(db);
-    return stats;
+      return {
+        scanned,
+        queued,
+        alreadySynced: Math.max(0, scanned - queued),
+        queueBefore,
+        queueAfter: pendingVectorSyncCount(db)
+      };
+    });
+    return tx();
   });
 }
 
@@ -7571,17 +7858,20 @@ async function fullRebuildVectorIndexUnlocked(dataRoot, input: any = {}, cfg: an
     }
   }
   const queued = withDb(dataRoot, cfg, (db) => {
-    const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
-    const now = isoNow();
-    db.prepare('DELETE FROM vector_sync_queue').run();
-    db.prepare(
-      `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
-       SELECT 'vsq_' || lower(hex(randomblob(16))), id, 'upsert', 0, '', @created_at, @updated_at
-       FROM wiki_docs
-       WHERE status = 'active' AND layer = 'wiki'`
-    ).run({ created_at: now, updated_at: now });
-    db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END, vector_hash = '', vector_indexed_revision = 0 WHERE status = 'active'").run();
-    return Number(row.n || 0);
+    const tx = db.transaction(() => {
+      const row = db.prepare("SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki'").get();
+      const now = isoNow();
+      db.prepare('DELETE FROM vector_sync_queue').run();
+      db.prepare(
+        `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
+         SELECT 'vsq_' || lower(hex(randomblob(16))), id, 'upsert', 0, '', @created_at, @updated_at
+         FROM wiki_docs
+         WHERE status = 'active' AND layer = 'wiki'`
+      ).run({ created_at: now, updated_at: now });
+      db.prepare("UPDATE wiki_docs SET vector_status = CASE WHEN layer = 'wiki' THEN 'pending' ELSE 'skipped' END, vector_hash = '', vector_indexed_revision = 0 WHERE status = 'active'").run();
+      return Number(row.n || 0);
+    });
+    return tx();
   });
   emitVectorSyncProgress(input, {
     phase: 'queued',
@@ -7598,7 +7888,10 @@ async function fullRebuildVectorIndexUnlocked(dataRoot, input: any = {}, cfg: an
   const out = await retryVectorSyncQueueUnlocked(dataRoot, {
     ...input,
     limit: queued,
-    progressTotal: queued
+    progressTotal: queued,
+    vectorWriteMode: 'full_rebuild',
+    appendOnly: true,
+    deferIndexes: true
   }, cfg);
   const current = Number(out.processed || 0) + Number(out.failed || 0) + Number(out.skipped || 0);
   const progress = {
@@ -7610,7 +7903,7 @@ async function fullRebuildVectorIndexUnlocked(dataRoot, input: any = {}, cfg: an
     failed: Number(out.failed || 0),
     skipped: Number(out.skipped || 0),
     remaining: Number(out.remaining || 0),
-    batchSize: vectorSyncBatchSizeFor(input, cfg),
+    batchSize: Math.max(0, Number(out.progress?.batchSize || 0)),
     mode: 'full_rebuild'
   };
   emitVectorSyncProgress(input, progress);
@@ -7636,7 +7929,7 @@ async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {
       failed: 0,
       skipped: 0,
       remaining: dbStats.activeWiki,
-      batchSize: vectorSyncBatchSizeFor(input, cfg),
+      batchSize: 0,
       mode: 'repair'
     };
     emitVectorSyncProgress(input, progress);
@@ -7679,7 +7972,7 @@ async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {
       failed: 0,
       skipped: Number(repairStats.alreadySynced || 0),
       remaining: 0,
-      batchSize: vectorSyncBatchSizeFor(input, cfg),
+      batchSize: 0,
       mode: 'repair',
       scanned: Number(repairStats.scanned || 0),
       queued: 0
@@ -7700,7 +7993,10 @@ async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {
   const out = await retryVectorSyncQueueUnlocked(dataRoot, {
     ...input,
     limit: total,
-    progressTotal: total
+    progressTotal: total,
+    vectorWriteMode: 'incremental',
+    appendOnly: false,
+    deferIndexes: true
   }, cfg);
   const current = Number(out.processed || 0) + Number(out.failed || 0) + Number(out.skipped || 0);
   const progress = {
@@ -7712,7 +8008,7 @@ async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {
     failed: Number(out.failed || 0),
     skipped: Number(out.skipped || 0),
     remaining: Number(out.remaining || 0),
-    batchSize: vectorSyncBatchSizeFor(input, cfg),
+    batchSize: Math.max(0, Number(out.progress?.batchSize || 0)),
     mode: 'repair',
     scanned: Number(repairStats.scanned || 0),
     queued: Number(repairStats.queued || 0)

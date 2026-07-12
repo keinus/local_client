@@ -329,12 +329,35 @@ function buildCompactExpression() {
       toggle.click();
       await waitFor(() => panel && !panel.hidden);
 
+      const prompt = document.getElementById('chatPrompt');
+      const promptRect = prompt.getBoundingClientRect();
+      const promptPoint = {
+        x: promptRect.left + (promptRect.width / 2),
+        y: promptRect.top + (promptRect.height / 2)
+      };
+      document.getElementById('openNavBtn')?.click();
+      await waitFor(() => document.body.classList.contains('nav-open'));
+      const hitBeforeDismiss = document.elementFromPoint(promptPoint.x, promptPoint.y);
+      const scrim = document.getElementById('navScrim');
+      scrim.dispatchEvent(new MouseEvent('click', {
+        bubbles: true,
+        cancelable: true,
+        clientX: promptPoint.x,
+        clientY: promptPoint.y,
+        detail: 1
+      }));
+      await waitFor(() => !document.body.classList.contains('nav-open'));
+      await wait(80);
+
       return {
         ok: true,
         toggleVisible,
         initiallyHidden,
         initialExpanded,
-        expandedAfterClick: !panel.hidden
+        expandedAfterClick: !panel.hidden,
+        scrimHitBeforeDismiss: hitBeforeDismiss?.id || '',
+        scrimTabIndex: Number(scrim?.tabIndex),
+        activeAfterScrimDismiss: document.activeElement?.id || ''
       };
     })();
   `;
@@ -425,6 +448,9 @@ async function main() {
     assert(compact.initiallyHidden === true, 'chat controls should start collapsed on compact layout');
     assert(compact.initialExpanded === 'false', 'chat controls toggle aria-expanded should start false');
     assert(compact.expandedAfterClick === true, 'chat controls should expand after clicking toggle');
+    assert(compact.scrimHitBeforeDismiss === 'navScrim', `compact nav scrim should cover the composer before dismissal, got ${compact.scrimHitBeforeDismiss}`);
+    assert(compact.scrimTabIndex === -1, `compact nav scrim should stay out of the tab order, got ${compact.scrimTabIndex}`);
+    assert(compact.activeAfterScrimDismiss === 'chatPrompt', `dismissing compact nav over the composer should focus the live prompt, got ${compact.activeAfterScrimDismiss}`);
 
     console.log(JSON.stringify({ desktop, compact }));
   } finally {

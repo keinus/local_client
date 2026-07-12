@@ -37,6 +37,7 @@ function killElectron(child) {
 function createFakeUpstreamServer() {
   const requests = [];
   const waiters = [];
+  const heldStreams = [];
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && String(req.url || '').includes('/v1/models')) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -71,6 +72,9 @@ function createFakeUpstreamServer() {
           waiter.resolve(requests[expectedCount - 1] || request);
         }
         if (body?.stream === true) {
+          const requestText = JSON.stringify(body?.messages || []);
+          const focusProbe = requestText.includes('Workspace focus probe');
+          const responseText = focusProbe ? 'workspace focus smoke ok' : 'agentic image smoke ok';
           const created = Math.floor(Date.now() / 1000);
           const id = `chatcmpl-smoke-stream-${Date.now()}`;
           res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
@@ -79,7 +83,7 @@ function createFakeUpstreamServer() {
             object: 'chat.completion.chunk',
             created,
             model: body?.model || 'gpt-4o-mini',
-            choices: [{ index: 0, delta: { content: 'agentic image smoke ok' }, finish_reason: null }]
+            choices: [{ index: 0, delta: { content: responseText }, finish_reason: null }]
           })}\n\n`);
           res.write(`data: ${JSON.stringify({
             id,
@@ -88,7 +92,12 @@ function createFakeUpstreamServer() {
             model: body?.model || 'gpt-4o-mini',
             choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
           })}\n\n`);
-          res.end('data: [DONE]\n\n');
+          res.write('data: [DONE]\n\n');
+          if (focusProbe) {
+            heldStreams.push(res);
+          } else {
+            res.end();
+          }
           return;
         }
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -123,9 +132,17 @@ function createFakeUpstreamServer() {
         server,
         requests,
         waiters,
+        heldStreams,
         baseUrl: `http://127.0.0.1:${address.port}`
       });
     });
+  });
+}
+
+function releaseHeldStreams(fakeUpstream) {
+  const streams = Array.isArray(fakeUpstream?.heldStreams) ? fakeUpstream.heldStreams.splice(0) : [];
+  streams.forEach((response) => {
+    if (!response.writableEnded) response.end();
   });
 }
 
@@ -163,6 +180,7 @@ function waitForUpstreamRequestCount(fakeUpstream, count, timeoutMs = 30000) {
 
 function closeFakeUpstreamServer(fakeUpstream) {
   return new Promise((resolve) => {
+    releaseHeldStreams(fakeUpstream);
     if (!fakeUpstream?.server?.listening) {
       resolve(null);
       return;
@@ -197,6 +215,7 @@ function summarizeUpstreamRequest(request) {
     textPartCount: parts.filter((part) => part && part.type === 'text').length,
     imagePartCount: imageUrls.length,
     hasPrompt: text.includes('Please inspect attachments'),
+    hasFocusPrompt: text.includes('Workspace focus probe'),
     hasAgenticPrompt: text.includes('Please inspect agentic screenshot'),
     hasAttachedBlock: text.includes('<attached_file'),
     hasTextFileName: text.includes('name="paste-smoke.txt"'),
@@ -308,6 +327,140 @@ function buildPasteExpression() {
   `;
 }
 
+function buildWorkspaceFocusExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      async function waitFor(label, predicate, timeoutMs = 30000, stepMs = 50) {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(stepMs);
+        }
+        throw new Error('wait_timeout:' + label);
+      }
+
+      await waitFor('workspace_ready', () => {
+        const prompt = document.getElementById('chatPrompt');
+        const send = document.getElementById('sendChatBtn');
+        return prompt && send && send.textContent?.trim() === '보내기';
+      });
+      document.querySelector('[data-view="workspace"]')?.click();
+      const streamToggle = document.getElementById('sessionStream');
+      if (streamToggle && !streamToggle.checked) {
+        streamToggle.checked = true;
+        streamToggle.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      document.getElementById('clearChatPromptBtn')?.click();
+      const prompt = await waitFor('focus_prompt', () => document.getElementById('chatPrompt'));
+      const composingEnter = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true
+      });
+      prompt.dispatchEvent(composingEnter);
+      prompt.focus();
+      prompt.value = 'Workspace focus probe';
+      prompt.dispatchEvent(new Event('input', { bubbles: true }));
+      const sendButton = document.getElementById('sendChatBtn');
+      sendButton.focus();
+      sendButton.click();
+
+      await waitFor('stream_visible_before_eof', () => (
+        document.getElementById('chatMessages')?.textContent || ''
+      ).includes('workspace focus smoke ok'));
+      const duringPrompt = document.getElementById('chatPrompt');
+      duringPrompt.focus();
+      const during = {
+        sameNode: duringPrompt === prompt,
+        connected: Boolean(duringPrompt?.isConnected),
+        activeId: document.activeElement?.id || '',
+        disabled: Boolean(duringPrompt?.disabled),
+        readOnly: Boolean(duringPrompt?.readOnly),
+        sendLabel: document.getElementById('sendChatBtn')?.textContent?.trim() || ''
+      };
+
+      duringPrompt.value = 'draft while response finishes';
+      duringPrompt.dispatchEvent(new Event('input', { bubbles: true }));
+      sendButton.focus();
+      return {
+        ok: true,
+        composingDefaultPrevented: composingEnter.defaultPrevented,
+        during
+      };
+    })();
+  `;
+}
+
+function buildWorkspaceFocusAfterExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const started = Date.now();
+      while (Date.now() - started < 30000) {
+        if (document.getElementById('sendChatBtn')?.textContent?.trim() === '보내기') break;
+        await wait(50);
+      }
+      await wait(100);
+      const prompt = document.getElementById('chatPrompt');
+      return {
+        ok: document.getElementById('sendChatBtn')?.textContent?.trim() === '보내기',
+        connected: Boolean(prompt?.isConnected),
+        activeId: document.activeElement?.id || '',
+        disabled: Boolean(prompt?.disabled),
+        readOnly: Boolean(prompt?.readOnly),
+        value: prompt?.value || '',
+        boxShadow: prompt ? window.getComputedStyle(prompt).boxShadow : ''
+      };
+    })();
+  `;
+}
+
+function buildResponsiveScrimSetupExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const started = Date.now();
+      document.querySelector('[data-view="workspace"]')?.click();
+      document.querySelector('[data-workspace-mode="chat"]')?.click();
+      while (Date.now() - started < 30000 && !document.getElementById('chatPrompt')) await wait(50);
+      document.body.classList.remove('nav-open');
+      document.getElementById('openNavBtn')?.click();
+      while (Date.now() - started < 30000 && !document.body.classList.contains('nav-open')) await wait(50);
+      const prompt = document.getElementById('chatPrompt');
+      const rect = prompt?.getBoundingClientRect();
+      if (!rect) return { ok: false, reason: 'missing_chat_prompt' };
+      const x = Math.round(rect.left + (rect.width / 2));
+      const y = Math.round(rect.top + (rect.height / 2));
+      const scrim = document.getElementById('navScrim');
+      return {
+        ok: document.body.classList.contains('nav-open'),
+        x,
+        y,
+        hitId: document.elementFromPoint(x, y)?.id || '',
+        scrimTabIndex: Number(scrim?.tabIndex)
+      };
+    })();
+  `;
+}
+
+function buildResponsiveScrimAfterExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const started = Date.now();
+      while (Date.now() - started < 5000 && document.body.classList.contains('nav-open')) await wait(25);
+      await wait(50);
+      return {
+        navClosed: !document.body.classList.contains('nav-open'),
+        activeId: document.activeElement?.id || ''
+      };
+    })();
+  `;
+}
+
 function buildAgenticPasteExpression() {
   return `
     (async () => {
@@ -385,8 +538,45 @@ function buildAgenticPasteExpression() {
         const currentPrompt = document.getElementById('agenticTaskPrompt');
         return currentPrompt && currentPrompt.isConnected && currentPrompt.closest('#view-agentic') ? currentPrompt : null;
       });
+      nextPrompt.value = '';
+      nextPrompt.dispatchEvent(new Event('input', { bubbles: true }));
+      const composingEnter = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+        isComposing: true
+      });
+      nextPrompt.dispatchEvent(composingEnter);
+      nextPrompt.value = 'menu focus draft';
+      nextPrompt.dispatchEvent(new Event('input', { bubbles: true }));
+      nextPrompt.focus();
+      nextPrompt.setSelectionRange(2, 8, 'forward');
+      document.getElementById('attachAgenticFileBtn')?.click();
+      await waitFor('agentic_command_menu_open', () => document.getElementById('agenticCommandMenu'));
+      const menuPrompt = await waitFor('agentic_prompt_after_menu_open', () => document.getElementById('agenticTaskPrompt'));
+      const menuOpenFocus = {
+        oldConnected: nextPrompt.isConnected,
+        active: document.activeElement === menuPrompt,
+        value: menuPrompt.value || '',
+        start: Number(menuPrompt.selectionStart || 0),
+        end: Number(menuPrompt.selectionEnd || 0)
+      };
+      menuPrompt.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      const menuClosedPrompt = await waitFor('agentic_prompt_after_menu_close', () => {
+        const currentPrompt = document.getElementById('agenticTaskPrompt');
+        return !document.getElementById('agenticCommandMenu') && currentPrompt?.isConnected
+          ? currentPrompt
+          : null;
+      });
+      const menuCloseFocus = {
+        oldConnected: menuPrompt.isConnected,
+        active: document.activeElement === menuClosedPrompt,
+        value: menuClosedPrompt.value || '',
+        start: Number(menuClosedPrompt.selectionStart || 0),
+        end: Number(menuClosedPrompt.selectionEnd || 0)
+      };
       const image = await pngFile();
-      const prevented = pasteClipboardFiles(nextPrompt, [image]);
+      const prevented = pasteClipboardFiles(menuClosedPrompt, [image]);
       try {
         await waitFor('agentic_image_chip', () => {
           const chips = document.querySelectorAll('#agenticAttachmentPreview .chat-attachment-chip');
@@ -410,6 +600,13 @@ function buildAgenticPasteExpression() {
         image: Boolean(row.querySelector('img'))
       }));
       const runPrompt = await waitFor('agentic_prompt_after_attachment', () => document.getElementById('agenticTaskPrompt'));
+      const attachmentFocus = {
+        oldConnected: menuClosedPrompt.isConnected,
+        active: document.activeElement === runPrompt,
+        value: runPrompt.value || '',
+        start: Number(runPrompt.selectionStart || 0),
+        end: Number(runPrompt.selectionEnd || 0)
+      };
       runPrompt.value = 'Please inspect agentic screenshot';
       runPrompt.dispatchEvent(new Event('input', { bubbles: true }));
       await waitFor('agentic_start_enabled', () => {
@@ -420,6 +617,10 @@ function buildAgenticPasteExpression() {
       return {
         ok: true,
         prevented,
+        composingDefaultPrevented: composingEnter.defaultPrevented,
+        menuOpenFocus,
+        menuCloseFocus,
+        attachmentFocus,
         chipCount: chips.length,
         imageChips: chips.filter((row) => row.image).length,
         chipText: chips.map((row) => row.text).join('\\n')
@@ -486,12 +687,53 @@ async function main() {
       assert(upstreamSummary.hasTextBody === true, `text attachment body missing from upstream payload: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.textIncludesImageUrl === false, `image data URL leaked into upstream text payload: ${JSON.stringify(upstreamSummary)}`);
       assert(upstreamSummary.imageUrlStartsWithJpeg === true, `image_url part should contain normalized JPEG data URL: ${JSON.stringify(upstreamSummary)}`);
+      const focusDuring: any = await client.evaluate(buildWorkspaceFocusExpression());
+      assert(focusDuring?.ok === true, `expected workspace focus result: ${JSON.stringify(focusDuring)}`);
+      assert(focusDuring.composingDefaultPrevented === false, 'composing Enter should not submit or prevent default in Workspace Chat');
+      assert(focusDuring.during?.sameNode === true && focusDuring.during?.connected === true, `workspace prompt should remain connected during streaming: ${JSON.stringify(focusDuring)}`);
+      assert(focusDuring.during?.activeId === 'chatPrompt', `workspace prompt should stay focused between [DONE] and EOF: ${JSON.stringify(focusDuring)}`);
+      assert(focusDuring.during?.disabled === false && focusDuring.during?.readOnly === false, `workspace prompt should stay editable between [DONE] and EOF: ${JSON.stringify(focusDuring)}`);
+      assert(focusDuring.during?.sendLabel === '중지', `request should still be active during the EOF hold: ${JSON.stringify(focusDuring)}`);
+      const focusRequest = await waitForUpstreamRequestCount(fakeUpstream, 2, 30000);
+      const focusSummary = summarizeUpstreamRequest(focusRequest);
+      assert(focusSummary.stream === true && focusSummary.hasFocusPrompt === true, `expected focus probe stream request: ${JSON.stringify(focusSummary)}`);
+      releaseHeldStreams(fakeUpstream);
+      const focusAfter: any = await client.evaluate(buildWorkspaceFocusAfterExpression());
+      const focusResult = { ...focusDuring, after: focusAfter };
+      assert(focusAfter?.ok === true && focusAfter.connected === true, `workspace prompt should remain connected after request release: ${JSON.stringify(focusResult)}`);
+      assert(focusAfter.activeId === 'chatPrompt', `workspace prompt focus should survive request release: ${JSON.stringify(focusResult)}`);
+      assert(focusAfter.disabled === false && focusAfter.readOnly === false, `workspace prompt should be editable after request release: ${JSON.stringify(focusResult)}`);
+      assert(focusAfter.value === 'draft while response finishes', `workspace draft should survive history refresh: ${JSON.stringify(focusResult)}`);
+      assert(String(focusAfter.boxShadow || '') !== '' && String(focusAfter.boxShadow || '') !== 'none', `focused workspace prompt should expose a visible focus ring: ${JSON.stringify(focusResult)}`);
+      await client.send('Emulation.setDeviceMetricsOverride', {
+        width: 900,
+        height: 800,
+        deviceScaleFactor: 1,
+        mobile: false
+      });
+      const responsiveBefore: any = await client.evaluate(buildResponsiveScrimSetupExpression());
+      assert(responsiveBefore?.ok === true, `responsive nav should open over Workspace Chat: ${JSON.stringify(responsiveBefore)}`);
+      assert(responsiveBefore.hitId === 'navScrim', `responsive prompt click point should be covered by navScrim: ${JSON.stringify(responsiveBefore)}`);
+      assert(responsiveBefore.scrimTabIndex === -1, `navScrim should stay outside keyboard tab order: ${JSON.stringify(responsiveBefore)}`);
+      await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: responsiveBefore.x, y: responsiveBefore.y });
+      await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: responsiveBefore.x, y: responsiveBefore.y, button: 'left', clickCount: 1 });
+      await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: responsiveBefore.x, y: responsiveBefore.y, button: 'left', clickCount: 1 });
+      const responsiveAfter: any = await client.evaluate(buildResponsiveScrimAfterExpression());
+      await client.send('Emulation.clearDeviceMetricsOverride');
+      const responsiveResult = { before: responsiveBefore, after: responsiveAfter };
+      assert(responsiveAfter?.navClosed === true, `first physical scrim click should close responsive nav: ${JSON.stringify(responsiveResult)}`);
+      assert(responsiveAfter.activeId === 'chatPrompt', `first physical scrim click over the composer should focus chatPrompt: ${JSON.stringify(responsiveResult)}`);
       const agenticResult: any = await client.evaluate(buildAgenticPasteExpression());
       assert(agenticResult?.ok === true, `expected agentic paste result: ${JSON.stringify(agenticResult)}`);
       assert(agenticResult.prevented === true, 'agentic paste handler should prevent default when image is attached');
+      assert(agenticResult.composingDefaultPrevented === false, 'composing Enter should not submit or prevent default in Agentic Chat');
+      assert(agenticResult.menuCloseFocus?.active === true, `Agentic prompt should preserve focus when the command menu closes: ${JSON.stringify(agenticResult)}`);
+      assert(agenticResult.menuCloseFocus?.value === 'menu focus draft' && agenticResult.menuCloseFocus?.start === 2 && agenticResult.menuCloseFocus?.end === 8, `Agentic prompt should preserve draft selection after menu dismissal: ${JSON.stringify(agenticResult)}`);
+      assert(agenticResult.attachmentFocus?.active === true, `Agentic attachment rerender should restore the live prompt focus: ${JSON.stringify(agenticResult)}`);
+      assert(agenticResult.attachmentFocus?.value === 'menu focus draft' && agenticResult.attachmentFocus?.start === 2 && agenticResult.attachmentFocus?.end === 8, `Agentic attachment rerender should preserve draft selection: ${JSON.stringify(agenticResult)}`);
       assert(agenticResult.chipCount === 1, `expected 1 agentic attachment chip, got ${agenticResult.chipCount}: ${agenticResult.chipText}`);
       assert(agenticResult.imageChips === 1, `expected 1 agentic pasted image chip, got ${agenticResult.imageChips}: ${agenticResult.chipText}`);
-      const agenticRequest = await waitForUpstreamRequestCount(fakeUpstream, 2, 45000);
+      const agenticRequest = await waitForUpstreamRequestCount(fakeUpstream, 3, 45000);
       const agenticSummary = summarizeUpstreamRequest(agenticRequest);
       assert(agenticSummary.url.includes('/v1/chat/completions'), `expected agentic upstream chat completion request: ${JSON.stringify(agenticSummary)}`);
       assert(agenticSummary.model === 'gpt-4o-mini', `expected agentic smoke model in upstream payload: ${JSON.stringify(agenticSummary)}`);
@@ -502,7 +744,7 @@ async function main() {
       assert(agenticSummary.hasAgenticPrompt === true, `agentic prompt text missing from upstream payload: ${JSON.stringify(agenticSummary)}`);
       assert(agenticSummary.textIncludesImageUrl === false, `agentic image data URL leaked into text payload: ${JSON.stringify(agenticSummary)}`);
       assert(agenticSummary.imageUrlStartsWithJpeg === true, `agentic image_url part should contain normalized JPEG data URL: ${JSON.stringify(agenticSummary)}`);
-      console.log(JSON.stringify({ ok: true, result, upstreamSummary, agenticResult, agenticSummary }));
+      console.log(JSON.stringify({ ok: true, result, upstreamSummary, focusResult, focusSummary, responsiveResult, agenticResult, agenticSummary }));
     } finally {
       client.close();
     }

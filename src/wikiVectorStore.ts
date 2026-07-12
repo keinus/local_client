@@ -5,7 +5,7 @@ const { resolveTransformersModelRoot } = require('./paths');
 
 const WIKI_VECTOR_SCHEMA_VERSION = 'wiki-e5-chunk-embedding-v3';
 const WIKI_VECTOR_TEXT_VERSION = 'e5-title-summary-tags-markdown-chunk-v1';
-const WIKI_VECTOR_CHUNK_VERSION = 'markdown-token-384-overlap-64-max512-v1';
+const WIKI_VECTOR_CHUNK_VERSION = 'markdown-verified-1800-token384-overlap64-max512-v2';
 const WIKI_VECTOR_DISTANCE_TYPE = 'cosine';
 const WIKI_VECTOR_INDEX_MIN_ROWS = 4096;
 const WIKI_VECTOR_INDEX_NPROBES = 16;
@@ -420,6 +420,61 @@ async function tokenizerTokenCount(tokenizer, text) {
   return countTokenizerInputIds(tokens?.input_ids || tokens?.inputIds || tokens);
 }
 
+function createTokenizerTextCounter(tokenizer) {
+  const cache = new Map();
+  return async (value) => {
+    const text = String(value || '');
+    if (!cache.has(text)) {
+      const pending = tokenizerTokenCount(tokenizer, text).catch((err) => {
+        cache.delete(text);
+        throw err;
+      });
+      cache.set(text, pending);
+    }
+    return cache.get(text);
+  };
+}
+
+function tokenizerTensorRows(value, expectedRows) {
+  if (!value) return null;
+  if (Array.isArray(value)) {
+    if (Array.isArray(value[0])) return value.slice(0, expectedRows).map((row) => row.map(Number));
+    return expectedRows === 1 ? [value.map(Number)] : null;
+  }
+  const dims = Array.isArray(value.dims) ? value.dims.map(Number) : [];
+  const data = ArrayBuffer.isView(value.data) || Array.isArray(value.data) ? Array.from(value.data, Number) : [];
+  if (dims.length < 2 || !data.length) return null;
+  const rows = Math.max(0, Number(dims[0]) || 0);
+  const width = Math.max(0, Number(dims[dims.length - 1]) || 0);
+  if (rows !== expectedRows || width <= 0 || data.length < rows * width) return null;
+  return Array.from({ length: rows }, (_, index) => data.slice(index * width, (index + 1) * width));
+}
+
+function tokenizerBatchTokenCounts(tokens, expectedRows) {
+  const attentionRows = tokenizerTensorRows(tokens?.attention_mask || tokens?.attentionMask, expectedRows);
+  if (attentionRows) {
+    return attentionRows.map((row) => row.reduce((sum, value) => sum + (Number(value) > 0 ? 1 : 0), 0));
+  }
+  const inputRows = tokenizerTensorRows(tokens?.input_ids || tokens?.inputIds || tokens, expectedRows);
+  if (!inputRows) return null;
+  return inputRows.map((row) => row.length);
+}
+
+async function tokenizerTokenCounts(tokenizer, texts) {
+  const cleanTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => String(text || ''));
+  if (!cleanTexts.length || typeof tokenizer !== 'function') return [];
+  const tokens = await tokenizer(cleanTexts, {
+    add_special_tokens: false,
+    padding: true,
+    truncation: false
+  });
+  const counts = tokenizerBatchTokenCounts(tokens, cleanTexts.length);
+  if (counts && counts.length === cleanTexts.length) return counts;
+  const fallback = [];
+  for (const text of cleanTexts) fallback.push(await tokenizerTokenCount(tokenizer, text));
+  return fallback;
+}
+
 function passageMetadataText(doc) {
   return [
     doc?.title,
@@ -448,59 +503,110 @@ function preferredChunkEnd(text, start, maxEnd) {
   return maxEnd;
 }
 
-async function maxEndForTokenBudget(tokenizer, text, start, tokenBudget) {
-  if (start >= text.length) return text.length;
+async function inspectChunkTokenBudget(tokenizer, text, start, end, doc) {
+  const body = text.slice(start, end);
+  const passage = e5Prompt(passageChunkText(doc, body), 'document');
+  const [bodyTokens, passageTokens] = await tokenizerTokenCounts(tokenizer, [body, passage]);
+  return {
+    ok: bodyTokens <= E5_BODY_TARGET_TOKENS && passageTokens <= E5_MAX_TOKENS,
+    bodyTokens,
+    passageTokens
+  };
+}
+
+function proportionalChunkEnd(start, end, budget) {
+  const ratios = [];
+  if (budget.bodyTokens > E5_BODY_TARGET_TOKENS) ratios.push(E5_BODY_TARGET_TOKENS / budget.bodyTokens);
+  if (budget.passageTokens > E5_MAX_TOKENS) ratios.push(E5_MAX_TOKENS / budget.passageTokens);
+  const ratio = Math.max(0.05, Math.min(0.98, ...(ratios.length ? ratios : [0.98])) * 0.98);
+  return Math.max(start + 1, Math.min(end - 1, start + Math.floor((end - start) * ratio)));
+}
+
+async function fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, doc) {
+  let end = candidateEnd;
+  let lastBudget: any = null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    lastBudget = await inspectChunkTokenBudget(tokenizer, text, start, end, doc);
+    if (lastBudget.ok) return end;
+    if (attempt >= 2) break;
+    const proportionalEnd = proportionalChunkEnd(start, end, lastBudget);
+    const preferredEnd = preferredChunkEnd(text, start, proportionalEnd);
+    end = preferredEnd > start + 1 ? preferredEnd : proportionalEnd;
+  }
+
   let low = start + 1;
-  let high = text.length;
-  let best = low;
+  let high = end - 1;
+  let best = start;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const count = await tokenizerTokenCount(tokenizer, text.slice(start, mid));
-    if (count <= tokenBudget) {
+    const budget = await inspectChunkTokenBudget(tokenizer, text, start, mid, doc);
+    if (budget.ok) {
       best = mid;
       low = mid + 1;
     } else {
       high = mid - 1;
     }
   }
-  return Math.min(text.length, Math.max(start + 1, best));
+  if (best <= start) {
+    throw new Error(`wiki_vector_chunk_token_budget_exceeded:${lastBudget?.bodyTokens || 0}:${lastBudget?.passageTokens || 0}`);
+  }
+  return best;
 }
 
-async function overlapStartForTokenBudget(tokenizer, text, start, end, overlapTokens) {
-  if (end <= start + 1 || overlapTokens <= 0) return end;
-  let low = start;
+async function verifiedOverlapStart(tokenizer, text, chunkStart, end, countTextTokens) {
+  const availableSpan = Math.max(0, end - Math.min(end, chunkStart + 1));
+  const maxSpan = Math.min(
+    availableSpan,
+    Math.max(WIKI_VECTOR_CHUNK_OVERLAP_CHARS, Math.floor((end - chunkStart) * 0.5))
+  );
+  if (maxSpan <= 0) return end;
+  const minStart = end - maxSpan;
+  let span = Math.min(WIKI_VECTOR_CHUNK_OVERLAP_CHARS, maxSpan);
+  let candidate = end - span;
+  let count = await countTextTokens(text.slice(candidate, end));
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (count <= E5_BODY_OVERLAP_TOKENS && (count >= 48 || candidate <= minStart)) return candidate;
+    const targetTokens = count > E5_BODY_OVERLAP_TOKENS ? 60 : 56;
+    const ratio = targetTokens / Math.max(1, count);
+    let nextSpan = Math.max(1, Math.min(maxSpan, Math.round(span * ratio)));
+    if (nextSpan === span) nextSpan = Math.max(1, Math.min(maxSpan, span + (count < 48 ? 1 : -1)));
+    span = nextSpan;
+    candidate = end - span;
+    count = await countTextTokens(text.slice(candidate, end));
+  }
+
+  if (count <= E5_BODY_OVERLAP_TOKENS && (count >= 48 || candidate <= minStart)) return candidate;
+  let low = minStart;
   let high = end - 1;
   let best = end;
   while (low <= high) {
     const mid = Math.floor((low + high) / 2);
-    const count = await tokenizerTokenCount(tokenizer, text.slice(mid, end));
-    if (count <= overlapTokens) {
+    const tokens = await countTextTokens(text.slice(mid, end));
+    if (tokens <= E5_BODY_OVERLAP_TOKENS) {
       best = mid;
       high = mid - 1;
     } else {
       low = mid + 1;
     }
   }
-  return Math.max(start + 1, Math.min(end, best));
+  return best;
 }
 
 async function tokenChunkBoundaries(markdown, tokenizer, doc) {
   const text = String(markdown || '');
   if (!text.trim() || typeof tokenizer !== 'function') return [];
-  const metadata = passageMetadataText(doc);
-  const metadataTokens = metadata
-    ? await tokenizerTokenCount(tokenizer, `passage: ${metadata}\n\n`)
-    : await tokenizerTokenCount(tokenizer, 'passage: ');
-  const bodyBudget = Math.max(96, Math.min(E5_BODY_TARGET_TOKENS, E5_MAX_TOKENS - metadataTokens - 8));
+  const countTextTokens = createTokenizerTextCounter(tokenizer);
   const out = [];
   let start = 0;
   while (start < text.length) {
-    const maxEnd = await maxEndForTokenBudget(tokenizer, text, start, bodyBudget);
-    let end = preferredChunkEnd(text, start, maxEnd);
-    if (end <= start + 1) end = maxEnd;
+    const maxEnd = Math.min(text.length, start + WIKI_VECTOR_CHUNK_TARGET_CHARS);
+    let candidateEnd = preferredChunkEnd(text, start, maxEnd);
+    if (candidateEnd <= start + 1) candidateEnd = maxEnd;
+    const end = await fitVerifiedChunkEnd(tokenizer, text, start, candidateEnd, doc);
     out.push({ start, end });
     if (end >= text.length) break;
-    const overlapStart = await overlapStartForTokenBudget(tokenizer, text, start, end, E5_BODY_OVERLAP_TOKENS);
+    const overlapStart = await verifiedOverlapStart(tokenizer, text, start, end, countTextTokens);
     start = Math.max(start + 1, Math.min(overlapStart, end));
   }
   return out;
@@ -1288,13 +1394,22 @@ async function rowsForDocs(docs, config: any = {}) {
 }
 
 function docIdDeleteFilter(docIds) {
-  const ids = (Array.isArray(docIds) ? docIds : [docIds]).map((id) => String(id || '').trim()).filter(Boolean);
+  const ids = [
+    ...new Set(
+      (Array.isArray(docIds) ? docIds : [docIds])
+        .map((id) => String(id || '').trim())
+        .filter(Boolean)
+    )
+  ];
   if (!ids.length) return '';
   return ids.map((id) => `doc_id = '${escapeSqlString(id)}'`).join(' OR ');
 }
 
-async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}) {
+async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}, options: any = {}) {
   const cfg = normalizeWikiEmbeddingConfig(config);
+  const writeOptions = asObject(options);
+  const appendOnly = writeOptions.appendOnly === true;
+  const deferIndexes = writeOptions.deferIndexes === true;
   const support = getWikiVectorSupportStatus(cfg);
   if (!support.ok) {
     throw new Error(vectorUnavailableError(support));
@@ -1304,22 +1419,62 @@ async function upsertWikiVectorDocs(dataRoot, docs, config: any = {}) {
   const state = await openWikiVectorTableWithState(dataRoot, cfg, { createRows: rows });
   const table = state.table;
   if (!table) throw new Error('wiki_lancedb_table_unavailable');
-  if (!state.created && typeof table.delete === 'function') {
+  if (!state.created && !appendOnly && typeof table.delete === 'function') {
     await table.delete(docIdDeleteFilter(rows.map((row) => row.doc_id)));
   }
   if (!state.created && typeof table.add !== 'function') {
     throw new Error('wiki_lancedb_add_unavailable');
   }
   if (!state.created) await table.add(rows);
-  await ensureWikiVectorTableIndexes(table).catch(() => null);
+  if (!deferIndexes) await ensureWikiVectorTableIndexes(table).catch(() => null);
   clearWikiVectorSearchCache(dataRoot);
   clearWikiVectorTableExistsCache(dataRoot);
   return {
     ok: true,
     count: rows.length,
+    mode: String(writeOptions.mode || 'incremental'),
+    append_only: appendOnly,
+    deferred_indexes: deferIndexes,
     doc_ids: [...new Set(rows.map((row) => row.doc_id))],
     indexed_revisions: Object.fromEntries(rows.map((row) => [row.doc_id, row.indexed_revision])),
     vector_hashes: Object.fromEntries(rows.map((row) => [row.doc_id, '']))
+  };
+}
+
+async function finalizeWikiVectorWrites(dataRoot, config: any = {}, options: any = {}) {
+  const cfg = normalizeWikiEmbeddingConfig(config);
+  const writeOptions = asObject(options);
+  const mode = String(writeOptions.mode || 'incremental');
+  const writeBatches = Math.max(0, Math.floor(Number(writeOptions.writeBatches || 0)));
+  if (!wikiVectorDirExists(dataRoot)) {
+    return { ok: true, skipped: true, reason: 'vector_dir_missing', mode, writeBatches };
+  }
+  const table = await openWikiVectorTable(dataRoot, cfg, null);
+  if (!table) {
+    return { ok: true, skipped: true, reason: 'vector_table_missing', mode, writeBatches };
+  }
+  const shouldOptimize = mode === 'full_rebuild' || writeBatches >= 20;
+  let optimized = false;
+  if (shouldOptimize && typeof table.optimize === 'function') {
+    await table.optimize();
+    optimized = true;
+  }
+  const indexes = await ensureWikiVectorTableIndexes(table);
+  const indexFailures = [indexes.docId, indexes.vector]
+    .filter((result) => result && result.created === false && result.skipped === false)
+    .map((result) => String(result.reason || 'index_create_failed'));
+  if (indexFailures.length > 0) {
+    throw new Error(`wiki_vector_finalize_index_failed:${indexFailures.join(' | ')}`);
+  }
+  clearWikiVectorSearchCache(dataRoot);
+  clearWikiVectorTableExistsCache(dataRoot);
+  return {
+    ok: true,
+    skipped: false,
+    mode,
+    writeBatches,
+    optimized,
+    indexes
   };
 }
 
@@ -1508,6 +1663,7 @@ module.exports = {
   embedTexts,
   embedTextsDirect,
   upsertWikiVectorDocs,
+  finalizeWikiVectorWrites,
   deleteWikiVectorDocs,
   deleteWikiVectorDoc,
   resetWikiVectorIndex,

@@ -254,7 +254,8 @@ function createConversationFindState() {
     open: false,
     query: '',
     activeIndex: 0,
-    matchCount: 0
+    matchCount: 0,
+    returnFocusId: ''
   };
 }
 
@@ -1368,6 +1369,16 @@ function workspacePromptElement() {
   return document.getElementById('chatPrompt');
 }
 
+function focusElementWithoutScroll(element) {
+  if (!element || typeof element.focus !== 'function' || element.disabled) return false;
+  try {
+    element.focus({ preventScroll: true });
+  } catch {
+    element.focus();
+  }
+  return document.activeElement === element;
+}
+
 function setActiveWorkspacePromptValue(value) {
   state.chatDraft = String(value || '');
 }
@@ -1677,6 +1688,7 @@ function openConversationFind(surface) {
   const key = normalizeConversationFindSurface(surface);
   if (!key) return;
   const find = conversationFindState(key);
+  if (!find.open) find.returnFocusId = document.activeElement?.id || '';
   find.open = true;
   renderConversationFindControls(key);
   syncConversationFindHighlights(key, { scroll: Boolean(String(find.query || '').trim()) });
@@ -1687,12 +1699,22 @@ function closeConversationFind(surface) {
   const key = normalizeConversationFindSurface(surface);
   if (!key) return;
   const find = conversationFindState(key);
+  const returnFocusId = String(find.returnFocusId || '');
+  find.returnFocusId = '';
   find.open = false;
   renderConversationFindControls(key);
   const container = conversationFindContainer(key);
   if (container && window.ChatMarkdownViewer?.clearFindHighlights) {
     window.ChatMarkdownViewer.clearFindHighlights(container, { namespace: key });
   }
+  afterConversationRender(() => {
+    const fallbackSelector = `[data-conversation-find-open="${key}"]`;
+    const target = returnFocusId
+      ? document.getElementById(returnFocusId)
+      : document.querySelector(fallbackSelector);
+    const fallbackPrompt = document.getElementById(key === 'agentic' ? 'agenticTaskPrompt' : 'chatPrompt');
+    if (!focusElementWithoutScroll(target)) focusElementWithoutScroll(fallbackPrompt);
+  }, 1);
 }
 
 function updateConversationFindQuery(surface, query) {
@@ -1734,6 +1756,7 @@ function handleConversationFindKeydown(event) {
   if (input) {
     const key = normalizeConversationFindSurface(input.dataset.conversationFindInput);
     if (event.key === 'Enter') {
+      if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
       moveConversationFind(key, event.shiftKey ? -1 : 1);
       return;
@@ -2226,10 +2249,11 @@ function syncChatComposerState() {
 
   if (promptEl) {
     if (promptEl.value !== state.chatDraft) promptEl.value = state.chatDraft;
-    promptEl.disabled = state.sending;
-    promptEl.readOnly = state.sending;
+    promptEl.disabled = false;
+    promptEl.readOnly = false;
+    promptEl.setAttribute('aria-busy', String(Boolean(state.sending)));
     promptEl.placeholder = state.sending
-      ? '응답 생성 중입니다. 중지 버튼으로 현재 요청을 멈출 수 있습니다.'
+      ? '응답 생성 중입니다. 다음 메시지를 미리 입력할 수 있습니다. 전송은 응답 완료 후 가능합니다.'
       : '메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈';
   }
 
@@ -2256,7 +2280,7 @@ function syncChatComposerState() {
     cancelBtn.classList.remove('danger');
   }
   if (metaEl) {
-    metaEl.textContent = '';
+    metaEl.textContent = state.sending ? '응답 중에도 다음 메시지를 작성할 수 있습니다.' : '';
   }
   if (composerLabel) {
     composerLabel.textContent = '질문';
@@ -3674,6 +3698,57 @@ function formatJobProgress(progress) {
   return '';
 }
 
+function formatCompactJobDuration(value) {
+  const milliseconds = Number(value);
+  if (!Number.isFinite(milliseconds) || milliseconds < 0) return '';
+  const totalSeconds = Math.max(0, Math.ceil(milliseconds / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}s`;
+  const totalMinutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  if (totalMinutes < 60) return `${totalMinutes}m${seconds ? ` ${seconds}s` : ''}`;
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${hours}h${minutes ? ` ${minutes}m` : ''}`;
+}
+
+function vectorJobMetric(sources, key) {
+  for (const source of sources) {
+    if (!source || typeof source !== 'object' || !Object.prototype.hasOwnProperty.call(source, key)) continue;
+    const value = Number(source[key]);
+    if (Number.isFinite(value) && value >= 0) return value;
+  }
+  return null;
+}
+
+function formatVectorJobThroughput(job) {
+  const progress = job?.progress && typeof job.progress === 'object' ? job.progress : null;
+  const result = job?.result && typeof job.result === 'object' ? job.result : null;
+  const resultProgress = result?.progress && typeof result.progress === 'object' ? result.progress : null;
+  const sources = [progress, resultProgress, result];
+  const elapsedMs = vectorJobMetric(sources, 'elapsedMs');
+  const processed = Number(progress?.processed ?? resultProgress?.processed ?? result?.processed ?? job?.stats?.processed ?? 0);
+  const remaining = Number(progress?.remaining ?? resultProgress?.remaining ?? result?.remaining ?? job?.stats?.remaining ?? 0);
+  const reportedRate = vectorJobMetric(sources, 'docsPerSecond');
+  const docsPerSecond = reportedRate && reportedRate > 0
+    ? reportedRate
+    : elapsedMs && elapsedMs > 0 && processed > 0
+      ? (processed * 1000) / elapsedMs
+      : 0;
+  const reportedEtaMs = vectorJobMetric(sources, 'etaMs');
+  const etaMs = reportedEtaMs && reportedEtaMs > 0
+    ? reportedEtaMs
+    : docsPerSecond > 0 && remaining > 0
+      ? (remaining / docsPerSecond) * 1000
+      : 0;
+  const writeBatches = vectorJobMetric(sources, 'writeBatches');
+  return [
+    docsPerSecond > 0 ? `${formatNumber(Math.round(docsPerSecond * 100) / 100)} docs/s` : '',
+    elapsedMs != null ? `elapsed=${formatCompactJobDuration(elapsedMs)}` : '',
+    etaMs > 0 ? `ETA=${formatCompactJobDuration(etaMs)}` : '',
+    writeBatches != null ? `write batches=${formatNumber(Math.floor(writeBatches))}` : ''
+  ].filter(Boolean).join(' · ');
+}
+
 function parseWikiImportError(value) {
   let message = String(value?.message || value || '').trim();
   const explicitCode = String(value?.code || '').trim();
@@ -4204,6 +4279,10 @@ function renderAdminVectorStatus() {
   const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
   const vectorQueue = stats.vectorQueue && typeof stats.vectorQueue === 'object' ? stats.vectorQueue : {};
   const vectorReindex = stats.vectorReindex && typeof stats.vectorReindex === 'object' ? stats.vectorReindex : {};
+  const embeddingTelemetry = state.status?.embeddingHostTelemetry || stats.embeddingHostTelemetry || {};
+  const lastEmbedding = embeddingTelemetry.last && typeof embeddingTelemetry.last === 'object'
+    ? embeddingTelemetry.last
+    : null;
   const pending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);
   const failed = Number(stats.vectorFailed || 0);
   const tableName = String(support.tableName || '').trim();
@@ -4235,6 +4314,12 @@ function renderAdminVectorStatus() {
     ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
     ${adminMiniStatHtml('Rows', formatNumber(support.rowCount || 0), support.vectorIndexReady ? 'vector_idx ready' : 'vector_idx pending', support.vectorIndexReady ? 'good' : '')}
     ${adminMiniStatHtml('Doc index', support.docIdIndexReady ? 'Ready' : 'Pending', 'doc_id_idx', support.docIdIndexReady ? 'good' : '')}
+    ${lastEmbedding ? adminMiniStatHtml(
+      'Embedding last',
+      formatCompactJobDuration(Number(lastEmbedding.hostTotalMs || 0)),
+      `${formatNumber(lastEmbedding.textCount || 0)} texts · queue ${formatCompactJobDuration(Number(lastEmbedding.queueWaitMs || 0))}${lastEmbedding.coldStart ? ' · cold' : ' · warm'}`,
+      lastEmbedding.outcome === 'completed' ? 'good' : 'warning'
+    ) : ''}
     ${support.embeddingDeviceFallbackReason ? adminMiniStatHtml('Fallback', 'CPU', support.embeddingDeviceFallbackReason, 'warning') : ''}
     ${vectorReasonRowsHtml('adminVectorQueueReasons', 'Queue reasons', vectorQueue.reasons || [])}
     ${vectorReasonRowsHtml('adminVectorReindexReasons', vectorReindex.needed ? 'Reindex/drain needed' : 'Reindex/drain', vectorReindex.reasons || [])}
@@ -4256,11 +4341,13 @@ function renderAdminVectorProgress() {
   const rebuildButton = document.getElementById('adminRebuildVectorIndexBtn');
   const fullRebuildButton = document.getElementById('adminFullRebuildVectorIndexBtn');
   const drainButton = document.getElementById('adminDrainVectorSyncBtn');
+  const prewarmButton = document.getElementById('adminPrewarmEmbeddingBtn');
   const job = currentVectorJob();
   const active = Boolean(job && !TERMINAL_JOB_STATUSES.has(String(job.status || '')));
   if (rebuildButton) rebuildButton.disabled = active;
   if (fullRebuildButton) fullRebuildButton.disabled = active;
   if (drainButton) drainButton.disabled = active;
+  if (prewarmButton) prewarmButton.disabled = active;
   if (!mount) return;
   if (!job) {
     mount.hidden = true;
@@ -4270,6 +4357,7 @@ function renderAdminVectorProgress() {
   const status = String(job.status || 'queued');
   const phase = String(job.phase || '').trim();
   const progressText = formatJobProgress(job.progress);
+  const throughputText = formatVectorJobThroughput(job);
   const stats = job.stats && typeof job.stats === 'object' ? job.stats : {};
   const failed = Number(stats.failed || job.result?.failed || 0);
   const remaining = Number(stats.remaining || job.result?.remaining || 0);
@@ -4277,6 +4365,7 @@ function renderAdminVectorProgress() {
   const kind = String(job.kind || '') === 'wiki_vector_drain' ? 'Vector drain' : 'Vector 재색인';
   const details = [
     progressText,
+    throughputText,
     processed ? `processed=${formatNumber(processed)}` : '',
     remaining ? `remaining=${formatNumber(remaining)}` : '',
     failed ? `failed=${formatNumber(failed)}` : ''
@@ -4686,6 +4775,7 @@ function adminVectorSettingsHtml() {
               <h2>Semantic Vector</h2>
             </div>
             <div class="toolbar wrap">
+              <button type="button" class="secondary" id="adminPrewarmEmbeddingBtn">Warm embedding</button>
               <button type="button" class="secondary" id="adminDrainVectorSyncBtn">Drain 시작</button>
               <button type="button" class="secondary" id="adminRebuildVectorIndexBtn">Repair resync</button>
               <button type="button" id="adminFullRebuildVectorIndexBtn">Full rebuild</button>
@@ -8170,9 +8260,39 @@ function renderAgenticAnswerViewer() {
   `;
 }
 
+function captureAgenticPromptFocus(host) {
+  const promptEl = document.getElementById('agenticTaskPrompt');
+  if (!promptEl || document.activeElement !== promptEl || !host.contains(promptEl)) return null;
+  return {
+    start: Number(promptEl.selectionStart || 0),
+    end: Number(promptEl.selectionEnd || promptEl.selectionStart || 0),
+    direction: promptEl.selectionDirection || 'none',
+    scrollTop: Number(promptEl.scrollTop || 0),
+    scrollLeft: Number(promptEl.scrollLeft || 0)
+  };
+}
+
+function restoreAgenticPromptFocus(host, snapshot) {
+  if (!snapshot || state.agenticGitModalOpen || host.classList.contains('hidden')) return;
+  const promptEl = document.getElementById('agenticTaskPrompt');
+  if (!promptEl || !promptEl.isConnected || promptEl.disabled) return;
+  const active = document.activeElement;
+  if (active && ![document.body, document.documentElement, host].includes(active) && active.isConnected) return;
+  if (!focusElementWithoutScroll(promptEl)) return;
+  const length = String(promptEl.value || '').length;
+  const start = Math.max(0, Math.min(length, Number(snapshot.start || 0)));
+  const end = Math.max(start, Math.min(length, Number(snapshot.end || start)));
+  if (typeof promptEl.setSelectionRange === 'function') {
+    promptEl.setSelectionRange(start, end, snapshot.direction || 'none');
+  }
+  promptEl.scrollTop = Math.max(0, Number(snapshot.scrollTop || 0));
+  promptEl.scrollLeft = Math.max(0, Number(snapshot.scrollLeft || 0));
+}
+
 function renderAgenticView() {
   const host = document.getElementById('view-agentic');
   if (!host) return;
+  const promptFocus = captureAgenticPromptFocus(host);
   const hasWorkspace = Boolean(state.agenticWorkspaceId);
   const workspaceTitle = state.agenticWorkspaceDisplayName || '선택된 workspace 없음';
   const workspaceRoot = state.agenticWorkspaceRootLabel || 'private agent를 실행하기 전에 project folder를 선택하세요.';
@@ -8253,6 +8373,7 @@ function renderAgenticView() {
   renderAgenticMessages();
   bindAgenticContextPanels(host);
   bindAgenticOutputScroll();
+  restoreAgenticPromptFocus(host, promptFocus);
 }
 
 function renderViews() {
@@ -13835,13 +13956,33 @@ function beginPendingStream(promptText, streamEnabled, clientRequestId = '', att
   renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
 }
 
-function releaseActiveChatRequest() {
+function restoreWorkspacePromptFocusAfterRequest(requestThreadId) {
+  const expectedThreadId = String(requestThreadId || '').trim();
+  if (state.view !== 'workspace' || (expectedThreadId && expectedThreadId !== String(state.threadId || '').trim())) return;
+  const active = document.activeElement;
+  const promptEl = workspacePromptElement();
+  const sendBtn = document.getElementById('sendChatBtn');
+  if (!promptEl || ![null, document.body, document.documentElement, promptEl, sendBtn].includes(active)) return;
+  window.requestAnimationFrame(() => {
+    if (state.view !== 'workspace' || state.sending || document.body.classList.contains('nav-open')) return;
+    if (expectedThreadId && expectedThreadId !== String(state.threadId || '').trim()) return;
+    if (document.querySelector('.knowledge-modal-backdrop, .agentic-git-modal-backdrop')) return;
+    const currentPrompt = workspacePromptElement();
+    const currentActive = document.activeElement;
+    const currentSendBtn = document.getElementById('sendChatBtn');
+    if (![null, document.body, document.documentElement, currentPrompt, currentSendBtn].includes(currentActive)) return;
+    focusElementWithoutScroll(currentPrompt);
+  });
+}
+
+function releaseActiveChatRequest(options: any = {}) {
   state.activeChatRequestId = '';
   state.activeStreamRequestId = '';
   state.sending = false;
   state.cancelingChat = false;
   state.ragSearching = false;
   syncChatComposerState();
+  restoreWorkspacePromptFocusAfterRequest(options.requestThreadId);
 }
 
 function finalizeCanceledPendingChat() {
@@ -14181,6 +14322,7 @@ async function sendChat() {
   if (state.sending) return;
   const promptEl = workspacePromptElement();
   if (!promptEl) return;
+  const requestThreadId = String(state.threadId || '').trim();
   const attachmentsForSend = [...(Array.isArray(state.chatAttachments) ? state.chatAttachments : [])];
   const rawText = String(state.chatDraft || promptEl.value || '').trim();
   const hasTextAttachments = attachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
@@ -14251,7 +14393,7 @@ async function sendChat() {
       showChatNotice(`오류: ${err.message}`, 'danger');
     }
   } finally {
-    releaseActiveChatRequest();
+    releaseActiveChatRequest({ requestThreadId });
   }
 }
 
@@ -14711,6 +14853,35 @@ async function saveAdminConfig() {
   }
 }
 
+async function prewarmAdminEmbedding() {
+  const button = document.getElementById('adminPrewarmEmbeddingBtn');
+  if (button) button.disabled = true;
+  showAdminNotice('Embedding model을 미리 준비하고 있습니다.', 'neutral');
+  try {
+    const out = await window.appApi.wikiPrewarmEmbedding({});
+    const stats = await window.appApi.wikiStats();
+    state.wikiStats = stats || null;
+    await refreshStatus();
+    renderAdminVectorStatus();
+    const runtime = String(out?.runtimeStatus?.runtimeDevice || '').trim();
+    const elapsed = Number(out?.telemetry?.hostTotalMs || out?.telemetry?.coldStartRuntimeMs || 0);
+    const detail = [
+      runtime ? `runtime=${runtime}` : '',
+      elapsed > 0 ? `elapsed=${formatCompactJobDuration(elapsed)}` : ''
+    ].filter(Boolean).join(' · ');
+    showAdminNotice(
+      out?.alreadyWarm
+        ? `Embedding model이 이미 준비되어 있습니다.${detail ? ` ${detail}` : ''}`
+        : `Embedding model 준비가 완료됐습니다.${detail ? ` ${detail}` : ''}`,
+      'good'
+    );
+  } catch (err) {
+    showAdminNotice(`Embedding model 준비 실패: ${err.message}`, 'danger');
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
+
 async function rebuildAdminVectorIndex(forceFullRebuild = false) {
   const button = document.getElementById(forceFullRebuild ? 'adminFullRebuildVectorIndexBtn' : 'adminRebuildVectorIndexBtn');
   if (button) button.disabled = true;
@@ -15055,9 +15226,20 @@ function bindEvents() {
     setPrimaryNavigationOpen(false);
     document.getElementById('openNavBtn')?.focus();
   });
-  document.getElementById('navScrim').addEventListener('click', () => {
+  document.getElementById('navScrim').addEventListener('click', (event) => {
+    const clientX = Number(event.clientX || 0);
+    const clientY = Number(event.clientY || 0);
+    const pointerDismiss = Number(event.detail || 0) > 0 && clientX > 0 && clientY > 0;
     setPrimaryNavigationOpen(false);
-    document.getElementById('openNavBtn')?.focus();
+    if (!pointerDismiss) {
+      focusElementWithoutScroll(document.getElementById('openNavBtn'));
+      return;
+    }
+    window.requestAnimationFrame(() => {
+      const hit = document.elementFromPoint(clientX, clientY);
+      const prompt = hit?.closest?.('#chatPrompt, #agenticTaskPrompt');
+      if (!focusElementWithoutScroll(prompt)) focusElementWithoutScroll(document.getElementById('openNavBtn'));
+    });
   });
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || !document.body.classList.contains('nav-open')) return;
@@ -15264,6 +15446,7 @@ function bindEvents() {
       return;
     }
     if (event.target?.id === 'agenticTaskPrompt' && event.key === 'Enter' && !event.shiftKey) {
+      if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
       if (state.agenticRunning) return;
       startAgenticRun();
@@ -15289,6 +15472,7 @@ function bindEvents() {
       renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
       renderStatusSummary();
       showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
+      focusElementWithoutScroll(workspacePromptElement());
       await persistActiveThreadId(state.threadId);
       return;
     }
@@ -15397,6 +15581,7 @@ function bindEvents() {
   });
   document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
+      if (event.isComposing || Number(event.keyCode) === 229) return;
       event.preventDefault();
       if (state.sending) return;
       sendChat();
@@ -16838,6 +17023,11 @@ function bindEvents() {
     const drainVectorButton = event.target.closest('#adminDrainVectorSyncBtn');
     if (drainVectorButton) {
       void startAdminVectorDrain();
+      return;
+    }
+    const prewarmEmbeddingButton = event.target.closest('#adminPrewarmEmbeddingBtn');
+    if (prewarmEmbeddingButton) {
+      void prewarmAdminEmbedding();
     }
   });
   document.getElementById('view-admin').addEventListener('input', (event) => {

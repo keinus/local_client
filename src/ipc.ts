@@ -22,6 +22,8 @@ const {
   installEmbeddingHost,
   embedTextsWithHost,
   getEmbeddingHostRuntimeStatus,
+  getEmbeddingHostTelemetry,
+  prewarmEmbeddingHost,
   resetEmbeddingHost
 } = require('./embeddingHost');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
@@ -1131,6 +1133,9 @@ function registerIpc({
     const wikiVectorSupport = typeof getWikiVectorDiagnostics === 'function'
       ? await getWikiVectorDiagnostics(dataRoot, appliedConfig).catch(() => wikiVectorSupportBase)
       : wikiVectorSupportBase;
+    const embeddingHostTelemetry = typeof getEmbeddingHostTelemetry === 'function'
+      ? getEmbeddingHostTelemetry(appliedConfig)
+      : null;
     return {
       providerHost: appliedConfig.provider.listenHost,
       providerPort: appliedConfig.provider.port,
@@ -1142,6 +1147,7 @@ function registerIpc({
       lanceEnabled: wikiVectorSupport.lanceOk,
       lanceStatus: wikiVectorSupport,
       wikiVectorSupport,
+      embeddingHostTelemetry,
       disable_reason: wikiVectorSupport.ok ? '' : String(wikiVectorSupport.errors?.[0] || ''),
       pendingRestart: configSnapshot.restartRequired,
       upstream: {
@@ -2962,7 +2968,13 @@ function registerIpc({
 
   ipcMain.handle('wiki:stats', async () => {
     ensureWikiInitialized();
-    return wikiStats(dataRoot, getAppliedConfig());
+    const appliedConfig = getAppliedConfig();
+    return {
+      ...wikiStats(dataRoot, appliedConfig),
+      embeddingHostTelemetry: typeof getEmbeddingHostTelemetry === 'function'
+        ? getEmbeddingHostTelemetry(appliedConfig)
+        : null
+    };
   });
 
   ipcMain.handle('wiki:list-docs', async (_event, payload) => {
@@ -3546,6 +3558,18 @@ function registerIpc({
     if (!zipPath) throw new Error('zip_path_required');
     ensureWikiInitialized();
     return exportKbZip(dataRoot, { zipPath }, getAppliedConfig());
+  });
+
+  ipcMain.handle('wiki:prewarm-embedding', async (_event, payload) => {
+    const p = asObject(payload);
+    ensureWikiInitialized();
+    if (typeof prewarmEmbeddingHost !== 'function') {
+      return { ok: false, skipped: true, reason: 'embedding_host_prewarm_unavailable', warmed: false };
+    }
+    return prewarmEmbeddingHost(wikiVectorWorkerConfig(), {
+      force: p.force === true,
+      timeoutMs: asPositiveInt(p, 'timeoutMs', 60000, 10 * 60 * 1000)
+    });
   });
 
   ipcMain.handle('wiki:retry-vector-sync', async (_event, payload) => {

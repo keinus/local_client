@@ -131,6 +131,7 @@ function main() {
     'selectFile',
     'selectSaveFile',
     'wikiExportKbZip',
+    'wikiPrewarmEmbedding',
     'startWikiImportJob',
     'startWikiKbImportJob',
     'startWikiVectorRebuildJob'
@@ -508,11 +509,23 @@ function main() {
   assert(appText.includes('function vectorRebuildJobs'), 'renderer should track vector rebuild jobs');
   assert(appText.includes('function vectorDrainJobs'), 'renderer should track vector drain jobs');
   assert(appText.includes('function renderAdminVectorProgress'), 'Admin should render vector drain/rebuild job progress');
+  assert(appText.includes('function formatVectorJobThroughput'), 'Admin should format optional vector throughput metrics');
+  for (const metric of ['elapsedMs', 'docsPerSecond', 'etaMs', 'writeBatches']) {
+    assert(appText.includes(`vectorJobMetric(sources, '${metric}')`), `Vector progress should read optional ${metric}`);
+  }
+  const vectorProgressStart = appText.indexOf('function renderAdminVectorProgress');
+  const vectorProgressEnd = appText.indexOf('function renderSessionPresetButtons', vectorProgressStart);
+  assert(vectorProgressStart >= 0 && vectorProgressEnd > vectorProgressStart, 'Admin vector progress renderer block missing');
+  const vectorProgressBlock = appText.slice(vectorProgressStart, vectorProgressEnd);
+  assert(vectorProgressBlock.includes('formatVectorJobThroughput(job)'), 'Admin vector progress should append throughput details when available');
   assert(appText.includes('.startWikiVectorRebuildJob'), 'Vector rebuild should start through the background job API');
   assert(appText.includes('.startWikiVectorDrainJob'), 'Vector drain should start through the background job API');
   assert(!appText.includes('adminWikiEmbeddingDevice'), 'Admin should not expose local embedding device selection');
   assert(!appText.includes('adminWikiEmbeddingDtype'), 'Admin should not expose local embedding dtype selection');
   assert(appText.includes('adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild separate from repair resync');
+  assert(appText.includes('adminPrewarmEmbeddingBtn'), 'Admin should expose an explicit embedding warmup action');
+  assert(appText.includes('async function prewarmAdminEmbedding'), 'Admin embedding warmup handler missing');
+  assert(ipcText.includes("ipcMain.handle('wiki:prewarm-embedding'"), 'Embedding warmup IPC handler missing');
   assert(appText.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
   assert(appText.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');
   assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
