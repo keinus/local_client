@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const nodeCrypto = require('node:crypto');
 const { DEFAULT_API_PATHS, normalizeApiPaths, validateApiPaths } = require('./apiPaths');
 const {
   MAX_UPSTREAM_MAX_BYTES,
@@ -207,26 +208,85 @@ function validatePlainJsonValue(value, pathLabel, depth = 0) {
 }
 
 function loadJsonConfig(filePath) {
-  if (!fs.existsSync(filePath)) return null;
+  let serialized;
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    serialized = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { exists: false, value: null };
+    throw new Error(`config_read_failed: ${filePath}: ${err?.message || err}`);
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(serialized);
+  } catch (err) {
+    throw new Error(`config_parse_failed: ${filePath}: ${err?.message || err}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`config_parse_failed: ${filePath}: root must be a JSON object`);
+  }
+  return { exists: true, value: parsed };
+}
+
+function syncParentDirectory(filePath) {
+  let directoryFd = null;
+  try {
+    directoryFd = fs.openSync(path.dirname(filePath), 'r');
+    fs.fsyncSync(directoryFd);
   } catch {
-    return null;
+    // Some platforms do not support opening or syncing directory handles.
+  } finally {
+    if (directoryFd != null) {
+      try {
+        fs.closeSync(directoryFd);
+      } catch {
+        // Directory syncing is a best-effort durability step.
+      }
+    }
+  }
+}
+
+function writeJsonConfigAtomic(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${nodeCrypto.randomUUID()}`;
+  let fd = null;
+  try {
+    fd = fs.openSync(tmpPath, 'wx', 0o600);
+    fs.writeFileSync(fd, JSON.stringify(value, null, 2), 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmpPath, filePath);
+    syncParentDirectory(filePath);
+  } catch (err) {
+    if (fd != null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Preserve the original write error.
+      }
+    }
+    try {
+      fs.rmSync(tmpPath, { force: true });
+    } catch {
+      // Preserve the original write error.
+    }
+    throw err;
   }
 }
 
 function loadRuntimeConfig(dataRoot) {
   const filePath = configPath(dataRoot);
   const defaults = defaultConfig();
-  const raw = loadJsonConfig(filePath);
-  if (raw == null) {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(stripPersistedSecrets(defaults), null, 2), 'utf8');
+  const loaded = loadJsonConfig(filePath);
+  if (!loaded.exists) {
+    writeJsonConfigAtomic(filePath, stripPersistedSecrets(defaults));
     migrateAlwaysOnLocalEmbedding(defaults);
     validateRuntimeConfig(defaults);
     return defaults;
   }
 
+  const raw = loaded.value;
   const merged = mergeConfig(defaults, stripPersistedSecrets(raw));
   validateRuntimeConfig(merged);
   return merged;
@@ -238,8 +298,7 @@ function saveRuntimeConfig(dataRoot, rawConfig) {
   const persisted = stripPersistedSecrets(merged);
 
   const filePath = configPath(dataRoot);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, JSON.stringify(persisted, null, 2), 'utf8');
+  writeJsonConfigAtomic(filePath, persisted);
   return loadRuntimeConfig(dataRoot);
 }
 

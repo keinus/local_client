@@ -460,17 +460,36 @@ async function requestToolChat(options: any = {}) {
   if (strategy === 'json_fallback') {
     return await requestToolChatOnce({ ...options, profile, strategy, forceJsonFallback: true });
   }
+  const canAttemptFallback = strategy === 'native_then_json_fallback' && Array.isArray(options.tools) && options.tools.length > 0;
+  const bufferedNativeDeltas = [];
+  const nativeOptions = canAttemptFallback
+    ? {
+        ...options,
+        onDelta: (delta) => {
+          options.onActivity?.({ phase: 'native_stream', delta });
+          bufferedNativeDeltas.push(delta);
+        }
+      }
+    : options;
+  const flushNativeDeltas = () => {
+    if (typeof options.onDelta !== 'function') return;
+    for (const delta of bufferedNativeDeltas) options.onDelta(delta);
+  };
   try {
-    const out = await requestToolChatOnce({ ...options, profile, strategy });
+    const out = await requestToolChatOnce({ ...nativeOptions, profile, strategy });
     if (strategy === 'native_then_json_fallback' && out.invalidToolCallErrors.length && !out.toolCalls.length && Array.isArray(options.tools) && options.tools.length) {
       return await requestToolChatOnce({ ...options, profile, strategy: 'json_fallback', forceJsonFallback: true });
     }
+    flushNativeDeltas();
     return out;
   } catch (err) {
     const canFallback = strategy === 'native_then_json_fallback'
       && isNativeToolFallbackError(err)
       && !isContextCapacityRequestError(err);
-    if (!canFallback) throw err;
+    if (!canFallback) {
+      flushNativeDeltas();
+      throw err;
+    }
     return await requestToolChatOnce({ ...options, profile, strategy: 'json_fallback', forceJsonFallback: true });
   }
 }

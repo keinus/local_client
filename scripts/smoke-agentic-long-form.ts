@@ -52,26 +52,38 @@ async function startLongFormUpstream() {
     const body: any = await readJson(req);
     calls.push(body);
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    if (Array.isArray(body.tools)) {
+    if (Array.isArray(body.tools) && body.tools.length) {
       const toolNames = body.tools.map((tool) => tool?.function?.name).filter(Boolean);
       assert(toolNames.includes('todo'), 'private long-form request should expose todo');
       assert(toolNames.includes('search_files'), 'private long-form request should expose search_files');
       assert(toolNames.includes('read_file'), 'private long-form request should expose read_file');
       assert(toolNames.includes('write_file'), 'private long-form request should expose write_file');
+      const toolText = Array.isArray(body.messages) ? body.messages.map((msg) => String(msg.content || '')).join('\n') : '';
+      if (toolText.includes('Fallback Target')) {
+        res.end(JSON.stringify(completion('I can\'t provide such a long answer in one response.')));
+        return;
+      }
       res.end(JSON.stringify(completion('Private tool loop handled the long-form request.')));
       return;
     }
     const text = Array.isArray(body.messages) ? body.messages.map((msg) => String(msg.content || '')).join('\n') : '';
-    if (text.includes('Create a research and writing plan')) {
+    if (text.includes('Create a research and writing plan') || text.includes('조사와 작성 계획')) {
+      const genericTopic = text.includes('재생 에너지 저장 전략');
       res.end(JSON.stringify(completion(JSON.stringify({
-        title: 'ATT&CK Mitigation Agentic Chat Client 보고서',
-        sections: [
-          { heading: '목표와 범위', objective: '목표 정의', queries: ['ATT&CK mitigation agentic client goal'] },
-          { heading: 'Mitigation 지식 모델', objective: '지식 모델', queries: ['ATT&CK mitigation knowledge model'] },
-          { heading: 'Agentic RAG 아키텍처', objective: '아키텍처', queries: ['agentic RAG architecture mitigation'] },
-          { heading: '플래닝과 도구 호출', objective: '플래닝', queries: ['agent planning tool calling RAG'] },
-          { heading: '검증과 운영', objective: '검증', queries: ['mitigation validation operations'] }
-        ]
+        title: genericTopic ? '재생 에너지 저장 전략 보고서' : 'ATT&CK Mitigation Agentic Chat Client 보고서',
+        sections: genericTopic
+          ? [
+              { heading: '목표와 범위', objective: '에너지 저장 목표 정의', queries: ['재생 에너지 저장 목표'] },
+              { heading: '기술 대안', objective: '저장 기술 비교', queries: ['배터리 양수 저장 기술 비교'] },
+              { heading: '실행 로드맵', objective: '단계별 실행 계획', queries: ['재생 에너지 저장 실행 로드맵'] }
+            ]
+          : [
+              { heading: '목표와 범위', objective: '목표 정의', queries: ['ATT&CK mitigation agentic client goal'] },
+              { heading: 'Mitigation 지식 모델', objective: '지식 모델', queries: ['ATT&CK mitigation knowledge model'] },
+              { heading: 'Agentic RAG 아키텍처', objective: '아키텍처', queries: ['agentic RAG architecture mitigation'] },
+              { heading: '플래닝과 도구 호출', objective: '플래닝', queries: ['agent planning tool calling RAG'] },
+              { heading: '검증과 운영', objective: '검증', queries: ['mitigation validation operations'] }
+            ]
       }))));
       return;
     }
@@ -82,6 +94,10 @@ async function startLongFormUpstream() {
     }
     const heading = sectionMatch ? sectionMatch[1] : `섹션 ${calls.length}`;
     assert(text.includes('Local evidence JSON'), 'section draft should include evidence');
+    if (text.includes('재생 에너지 저장 전략')) {
+      res.end(JSON.stringify(completion(`## ${heading}\n\n${heading} 본문입니다. wiki/concepts/renewable-energy-storage.md 근거를 사용해 한국어 보고서 섹션을 작성합니다.\n\n- 핵심 근거: 저장 기술과 실행 여건을 연결합니다.`)));
+      return;
+    }
     res.end(JSON.stringify(completion(`## ${heading}\n\n${heading} 본문입니다. wiki/concepts/attack-mitigation-agentic.md 근거를 사용해 한국어 보고서 섹션을 작성합니다.\n\n- 핵심 근거: ATT&CK mitigation과 agentic RAG를 연결합니다.`)));
   });
   server.listen(0, '127.0.0.1');
@@ -138,6 +154,15 @@ async function main() {
     bodyMarkdown: '# ATT&CK Mitigation Agentic Client\n\nAgentic RAG uses planning, evidence retrieval, section drafting, and validation for ATT&CK mitigation reports.',
     tags: ['attack', 'mitigation', 'agentic']
   });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/renewable-energy-storage.md',
+    title: '재생 에너지 저장 전략',
+    summary: '배터리와 양수 저장을 비교하고 단계별 실행 로드맵을 설계한다.',
+    bodyMarkdown: '# 재생 에너지 저장 전략\n\n저장 기술은 비용, 지속 시간, 입지 조건을 함께 비교해야 한다.',
+    tags: ['energy', 'storage', 'roadmap']
+  });
 
   const upstream = await startLongFormUpstream();
   const { provider, providerKey } = startProvider({ upstream, dataRoot });
@@ -165,9 +190,19 @@ async function main() {
     assert(resp.status === 200, `long-form status ${resp.status}`);
     const payload = await resp.json();
     const answer = String(payload.choices?.[0]?.message?.content || '');
-    assert(answer.includes('Private tool loop handled'), 'private tool loop final answer missing');
-    assert(upstream.calls.length === 1, `long-form request should use one private loop call in this smoke, got ${upstream.calls.length}`);
-    assert(Array.isArray(upstream.calls[0]?.tools), 'long-form request should send private-agent tools');
+    assert(
+      answer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'),
+      `private long-form planner report title missing: status=${resp.status} calls=${upstream.calls.length} answer=${answer.slice(0, 500)}`
+    );
+    assert(answer.includes('## 목표와 범위'), 'private long-form planner section missing');
+    assert(answer.includes('ATT&CK mitigation agentic chat client를 전체적으로 자세히'), 'planned report should preserve the real user request');
+    assert(!answer.includes('[Agentic working state - runtime maintained]'), 'runtime work-state injection must not replace the long-form user request');
+    assert(upstream.calls.length === 6, `long-form request should use one plan plus five section calls, got ${upstream.calls.length}`);
+    assert(!upstream.calls[0]?.tools?.length, 'long-form plan request should not expose native tools');
+    assert(
+      upstream.calls.slice(1).every((call) => !call?.tools?.length),
+      'long-form section drafting should use no-tools synthesis requests'
+    );
 
     const fallbackResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -189,9 +224,39 @@ async function main() {
     assert(fallbackResp.status === 200, `fallback status ${fallbackResp.status}`);
     const fallbackPayload = await fallbackResp.json();
     const fallbackAnswer = String(fallbackPayload.choices?.[0]?.message?.content || '');
-    assert(fallbackAnswer.includes('Private tool loop handled'), 'fallback private tool loop answer missing');
-    assert(upstream.calls.length === 2, `expected two private loop calls, got ${upstream.calls.length}`);
-    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, chars: answer.length, fallback_chars: fallbackAnswer.length }));
+    assert(
+      fallbackAnswer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'),
+      `refusal fallback should return a planned report: calls=${upstream.calls.length} answer=${fallbackAnswer.slice(0, 500)}`
+    );
+    assert(upstream.calls.length === 13, `expected normal refusal plus plan and five section retries, got ${upstream.calls.length}`);
+
+    const genericCallStart = upstream.calls.length;
+    const genericResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model: 'smoke-model',
+        messages: [{ role: 'user', content: '재생 에너지 저장 전략을 기술 대안과 실행 로드맵으로 나눠 상세 보고서로 작성해줘.' }],
+        stream: false,
+        metadata: {
+          rag: { enabled: true },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 5 },
+          thread_id: 'agentic-long-form-generic-smoke'
+        }
+      })
+    });
+    assert(genericResp.status === 200, `generic long-form status ${genericResp.status}`);
+    const genericPayload = await genericResp.json();
+    const genericAnswer = String(genericPayload.choices?.[0]?.message?.content || '');
+    assert(genericAnswer.includes('# 재생 에너지 저장 전략 보고서'), 'generic long-form title missing');
+    assert(genericAnswer.includes('## 결론'), 'generic long-form conclusion missing');
+    assert(!genericAnswer.includes('ATT&CK'), 'generic long-form report must not leak ATT&CK-specific wording');
+    assert(!genericAnswer.includes('mitigation'), 'generic long-form report must not leak mitigation-specific wording');
+    assert(upstream.calls.length - genericCallStart === 4, `generic long-form request should use one plan plus three sections, got ${upstream.calls.length - genericCallStart}`);
+    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, chars: answer.length, fallback_chars: fallbackAnswer.length, generic_chars: genericAnswer.length }));
   } finally {
     provider.close();
     upstream.server.close();

@@ -14,6 +14,7 @@ const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { postJsonFetch } = require('./localHttpJsonClient');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
 const { assistantPartsFromMessage, messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const {
@@ -36,6 +37,8 @@ const MAX_RAG_DOC_TOP_K = 100;
 const MAX_EMPTY_CHAT_RETRIES = 2;
 const MAX_CHAT_IMAGE_PARTS = 4;
 const MAX_CHAT_IMAGE_DATA_URL_CHARS = 3 * 1024 * 1024;
+const PROVIDER_SHUTDOWN_GRACE_MS = 250;
+const PROVIDER_SHUTDOWN_FORCE_SETTLE_MS = 100;
 const RAG_WORKER_KEEP_ALIVE = true;
 const RAG_PRELOAD_MODULES = Object.freeze([
   './contextAssembler',
@@ -354,7 +357,8 @@ function validateRequestBody(body) {
     if (!msg || !['system', 'user', 'assistant', 'tool'].includes(msg.role)) {
       return { ok: false, status: 400, message: 'invalid role', code: 'invalid_role' };
     }
-    if (typeof msg.content !== 'string' && !Array.isArray(msg.content)) {
+    const assistantToolCallWithNullContent = msg.role === 'assistant' && msg.content == null && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+    if (!assistantToolCallWithNullContent && typeof msg.content !== 'string' && !Array.isArray(msg.content)) {
       return { ok: false, status: 400, message: 'invalid content', code: 'invalid_messages' };
     }
     if (Array.isArray(msg.content)) {
@@ -1007,9 +1011,59 @@ async function writeCompletionTextStream(res, model, text, onStreamEvent, option
   res.end();
 }
 
+function relayJsonCompletionTextAsSse(text, res, onStreamEvent, options: any = {}) {
+  const payload = parseJsonSafe(text);
+  if (!payload || typeof payload !== 'object') {
+    const err: any = new Error('invalid_upstream_json_completion');
+    err.code = 'invalid_upstream_json_completion';
+    throw err;
+  }
+  const model = String(payload?.model || options.model || 'model');
+  const parts = extractAssistantPartsFromCompletionPayload(payload, { preserveWhitespace: true });
+  const sentinel = String(options.continuationSentinel || '').trim();
+  const stripped = stripContinuationSentinel(parts.content, sentinel);
+  const finishReason = completionFinishReason(payload);
+  const message = payload?.choices?.[0]?.message || {};
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  if (!res.headersSent) writeSseHeaders(res);
+  const writePayload = (value) => {
+    const raw = `data: ${JSON.stringify(value)}\n\n`;
+    res.write(raw);
+    onStreamEvent?.(raw);
+  };
+  writePayload(createChunk(model, { role: 'assistant' }, null));
+  if (parts.reasoning) writePayload(createChunk(model, { reasoning_content: parts.reasoning }, null));
+  if (stripped.text) writePayload(createChunk(model, { content: stripped.text }, null));
+  if (toolCalls.length) writePayload(createChunk(model, { tool_calls: toolCalls }, null));
+  if (finishReason && !(options.suppressLengthFinish && isLengthFinishReason(finishReason)) && !stripped.found) {
+    writePayload(createChunk(model, {}, finishReason));
+  }
+  if (!options.suppressDone) {
+    const doneRaw = 'data: [DONE]\n\n';
+    res.write(doneRaw);
+    onStreamEvent?.(doneRaw);
+  }
+  if (options.end !== false) res.end();
+  return {
+    doneSeen: true,
+    assistantText: stripped.text,
+    reasoningText: parts.reasoning,
+    finishReason,
+    sentinelFound: stripped.found
+  };
+}
+
+async function relayJsonCompletionAsSse(upstreamResp, res, onStreamEvent, options: any = {}) {
+  return relayJsonCompletionTextAsSse(await upstreamResp.text(), res, onStreamEvent, options);
+}
+
 async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: any = {}) {
   if (!upstreamResp.body) {
     throw new Error('upstream_stream_missing_body');
+  }
+  const contentType = String(upstreamResp?.headers?.get?.('content-type') || '').toLowerCase();
+  if (contentType && !contentType.includes('event-stream')) {
+    return relayJsonCompletionAsSse(upstreamResp, res, onStreamEvent, options);
   }
   const onActivity = typeof options.onActivity === 'function' ? options.onActivity : null;
   const suppressDone = Boolean(options.suppressDone);
@@ -1017,15 +1071,63 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
   const continuationSentinel = String(options.continuationSentinel || '').trim();
   const sentinelFilter = createSentinelTextFilter(continuationSentinel);
   const defaultModel = String(options.model || 'model');
-  if (!res.headersSent) writeSseHeaders(res);
   const reader = upstreamResp.body.getReader();
   const decoder = new TextDecoder();
+  let prefetchedText = '';
+  let prefetchDone = false;
+  if (!contentType) {
+    try {
+      while (!prefetchDone && !prefetchedText.trimStart()) {
+        const { done, value } = await reader.read();
+        prefetchDone = done;
+        if (!done && value) {
+          onActivity?.();
+          prefetchedText += decoder.decode(value, { stream: true });
+        }
+      }
+      const firstBodyChar = prefetchedText.trimStart().charAt(0);
+      if (firstBodyChar === '{' || firstBodyChar === '[') {
+        while (!prefetchDone) {
+          const { done, value } = await reader.read();
+          prefetchDone = done;
+          if (!done && value) {
+            onActivity?.();
+            prefetchedText += decoder.decode(value, { stream: true });
+          }
+        }
+        prefetchedText += decoder.decode();
+        try {
+          return relayJsonCompletionTextAsSse(prefetchedText, res, onStreamEvent, options);
+        } finally {
+          try {
+            reader.releaseLock?.();
+          } catch {
+            // Ignore release races after EOF/error.
+          }
+        }
+      }
+    } catch (err) {
+      try {
+        await reader.cancel(err);
+      } catch {
+        // Ignore cancellation failures on an already errored stream.
+      }
+      try {
+        reader.releaseLock?.();
+      } catch {
+        // Ignore release races after cancel/error.
+      }
+      throw err;
+    }
+  }
+  if (!res.headersSent) writeSseHeaders(res);
   let doneSeen = false;
-  let carry = '';
+  let carry = prefetchedText;
   let assistantText = '';
   let reasoningText = '';
   let finishReason = '';
   let sentinelFound = false;
+  let terminalSeen = false;
 
   const writeRaw = (raw) => {
     res.write(raw);
@@ -1059,6 +1161,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     if (!continuationSentinel) return;
     const flushed = sentinelFilter.flush();
     sentinelFound = sentinelFound || flushed.found;
+    if (flushed.found) terminalSeen = true;
     writeContent(flushed.text, sourcePayload);
   };
   const writeNonContentDelta = (payload, choice, delta) => {
@@ -1086,19 +1189,20 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
   };
 
   const handleFrame = (frame) => {
-    if (!frame.trim()) return;
+    if (!frame.trim()) return false;
     const dataLines = extractSseDataLines(frame);
     if (dataLines.length === 0) {
       writeRaw(`${frame}\n\n`);
-      return;
+      return false;
     }
 
     const data = dataLines.join('\n');
     if (data === '[DONE]') {
       doneSeen = true;
+      terminalSeen = true;
       flushSentinelFilter();
       if (!suppressDone) writeRaw(`${frame}\n\n`);
-      return;
+      return true;
     }
 
     const parsed = parseJsonSafe(data);
@@ -1111,14 +1215,17 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
     const reasoningDelta = reasoningTextFromDelta(delta);
     const deltaText = visibleDeltaText(delta);
     const reason = String(choice.finish_reason || choice.finishReason || '').trim();
-    if (reason) finishReason = reason;
+    if (reason) {
+      finishReason = reason;
+      terminalSeen = true;
+    }
 
     if (!continuationSentinel) {
       if (contentDelta) assistantText += contentDelta;
       if (reasoningDelta) reasoningText += reasoningDelta;
-      if (suppressLengthFinish && isLengthFinishReason(reason) && !deltaText) return;
+      if (suppressLengthFinish && isLengthFinishReason(reason) && !deltaText) return terminalSeen;
       writeRaw(`${frame}\n\n`);
-      return;
+      return terminalSeen;
     }
 
     if (reasoningDelta) reasoningText += reasoningDelta;
@@ -1126,6 +1233,7 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
       writeNonContentDelta(parsed, choice, delta);
       const filtered = sentinelFilter.push(deltaText);
       sentinelFound = sentinelFound || filtered.found;
+      if (filtered.found) terminalSeen = true;
       writeContent(filtered.text, normalizeVisibleDeltaPayload(parsed, choice, delta, deltaText));
     } else {
       flushSentinelFilter(parsed);
@@ -1133,13 +1241,14 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
 
     if (!reason) {
       if (typeof deltaText !== 'string') writeRaw(`${frame}\n\n`);
-      return;
+      return terminalSeen;
     }
 
     flushSentinelFilter(parsed);
-    if (suppressLengthFinish && isLengthFinishReason(reason)) return;
-    if (sentinelFound) return;
+    if (suppressLengthFinish && isLengthFinishReason(reason)) return true;
+    if (sentinelFound) return true;
     writeFinish(reason, parsed);
+    return true;
   };
 
   const attachPartialStreamState = (err) => {
@@ -1153,7 +1262,15 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
   };
 
   try {
-    while (true) {
+    readLoop: while (true) {
+      if (carry) {
+        const shifted = shiftSseFrames(carry);
+        carry = shifted.remaining;
+        for (const frame of shifted.frames) {
+          if (handleFrame(frame)) break readLoop;
+        }
+      }
+      if (prefetchDone) break;
       const { done, value } = await reader.read();
       if (done) break;
       onActivity?.();
@@ -1161,29 +1278,49 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
       const shifted = shiftSseFrames(carry);
       carry = shifted.remaining;
       for (const frame of shifted.frames) {
-        handleFrame(frame);
+        if (handleFrame(frame)) break readLoop;
       }
     }
 
-    carry += decoder.decode();
-    const flushed = shiftSseFrames(carry);
-    carry = flushed.remaining;
-    for (const frame of flushed.frames) {
-      handleFrame(frame);
+    if (terminalSeen) {
+      try {
+        await reader.cancel(doneSeen ? 'sse_done' : 'sse_finish_reason');
+      } catch {
+        // The upstream may have already closed after the terminal frame.
+      }
+    } else {
+      carry += decoder.decode();
+      const flushed = shiftSseFrames(carry);
+      carry = flushed.remaining;
+      for (const frame of flushed.frames) {
+        if (handleFrame(frame)) break;
+      }
+      const tail = carry.trim();
+      if (tail && !terminalSeen) handleFrame(tail);
     }
     flushSentinelFilter();
 
-    const tail = carry.trim();
-    if (tail) {
-      onStreamEvent(`stream_tail=${tail}`);
-    }
-    if (!doneSeen) {
+    if (!terminalSeen) {
       onStreamEvent('stream_truncated');
+      const err: any = new Error('provider_stream_terminated');
+      err.code = 'provider_stream_terminated';
+      throw err;
     }
     if (options.end !== false) res.end();
     return { doneSeen, assistantText, reasoningText, finishReason, sentinelFound };
   } catch (err) {
+    try {
+      await reader.cancel(err);
+    } catch {
+      // Ignore cancellation failures on an already errored stream.
+    }
     throw attachPartialStreamState(err);
+  } finally {
+    try {
+      reader.releaseLock?.();
+    } catch {
+      // Ignore release races after cancel/error.
+    }
   }
 }
 
@@ -1342,6 +1479,13 @@ function prepareBudgetedAttemptBody(requestBody, { modelProfile, ragConfig }: an
     trace: {}
   });
   if (budgeted.error) throw localUpstreamInputTooLarge(budgeted.error);
+  const contextState = contextWindowState({
+    body: budgeted.body,
+    model: budgeted.body?.model,
+    modelProfile,
+    autoCompactThreshold: ragConfig?.autoCompactThreshold
+  });
+  if (contextState.hard) throw contextWindowTooLargeError(contextState);
   return budgeted.body;
 }
 
@@ -1567,7 +1711,28 @@ function buildUpstreamBody(body, ragEnabled, opts: any = {}) {
     stream: Boolean(body.stream)
   };
 
-  for (const key of ['temperature', 'top_p', 'max_tokens', 'stop']) {
+  const forwardKeys = [
+    'temperature',
+    'top_p',
+    'max_tokens',
+    'max_completion_tokens',
+    'stop',
+    'n',
+    'presence_penalty',
+    'frequency_penalty',
+    'logit_bias',
+    'user',
+    'seed',
+    'response_format',
+    'tools',
+    'tool_choice',
+    'parallel_tool_calls',
+    'logprobs',
+    'top_logprobs',
+    'service_tier',
+    'stream_options'
+  ];
+  for (const key of forwardKeys) {
     if (body[key] != null) forwarded[key] = body[key];
   }
 
@@ -2851,7 +3016,10 @@ function startProviderServer(options) {
         let timer: any = null;
         const armUpstreamTimeout = () => {
           clearTimeout(timer);
-          timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
+          timer = setTimeout(() => {
+            abortReason = 'upstream_timeout';
+            controller.abort('upstream_timeout');
+          }, live.upstreamTimeoutMs);
         };
         armUpstreamTimeout();
         const abortByRequest = () => {
@@ -3084,7 +3252,10 @@ function startProviderServer(options) {
         let timer: any = null;
         const armUpstreamTimeout = () => {
           clearTimeout(timer);
-          timer = setTimeout(() => controller.abort('upstream_timeout'), live.upstreamTimeoutMs);
+          timer = setTimeout(() => {
+            abortReason = 'upstream_timeout';
+            controller.abort('upstream_timeout');
+          }, live.upstreamTimeoutMs);
         };
         armUpstreamTimeout();
         const abortByRequest = () => {
@@ -3382,7 +3553,7 @@ function startProviderServer(options) {
           ...extra
         });
       };
-      const isAbortLike = err?.name === 'AbortError' || requestSignal.aborted || String(err?.message || '').includes('client_disconnected');
+      const isAbortLike = err?.name === 'AbortError' || requestSignal.aborted || abortReason === 'upstream_timeout' || /(client_disconnected|upstream_timeout)/.test(String(err?.message || ''));
       if (isAbortLike) {
         const reason = String(err?.cause || '').trim() || String(err?.reason || '').trim() || '';
         const normalized = reason ? reason : (String(err?.message || '').includes('client_disconnected') ? 'client_disconnected' : '');
@@ -3413,6 +3584,14 @@ function startProviderServer(options) {
         }
         return;
       }
+      if (err?.code === 'context_window_input_too_large' || String(err?.message || '').includes('context_window_input_too_large')) {
+        if (!res.headersSent) {
+          jsonError(res, 413, err?.message || 'Request exceeds model context window', 'context_window_input_too_large', 'invalid_request_error');
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
       if (res.headersSent && (partialAssistantText || partialReasoningText)) {
         persistPartialStreamHistory();
       }
@@ -3422,6 +3601,12 @@ function startProviderServer(options) {
         res.end();
       }
     }
+  });
+
+  const activeSockets = new Set<any>();
+  server.on('connection', (socket) => {
+    activeSockets.add(socket);
+    socket.once('close', () => activeSockets.delete(socket));
   });
 
   server.on('close', () => {
@@ -3438,9 +3623,69 @@ function startProviderServer(options) {
     }
   }
 
-  server.listen(port, host, () => {
-    onLog(`provider_listen ${host}:${port}`);
+  let resolveReady: any = null;
+  let rejectReady: any = null;
+  const ready = new Promise((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
   });
+  const handleListenError = (err) => {
+    server.removeListener('listening', handleListening);
+    rejectReady(err);
+  };
+  const handleListening = () => {
+    server.removeListener('error', handleListenError);
+    onLog(`provider_listen ${host}:${port}`);
+    resolveReady(server);
+  };
+  server.once('error', handleListenError);
+  server.once('listening', handleListening);
+  server.ready = ready;
+  const requestedShutdownGraceMs = Number(options?.shutdownGraceMs);
+  const shutdownGraceMs = Number.isFinite(requestedShutdownGraceMs) && requestedShutdownGraceMs >= 0
+    ? Math.min(5000, Math.floor(requestedShutdownGraceMs))
+    : PROVIDER_SHUTDOWN_GRACE_MS;
+  let closePromise: Promise<void> | null = null;
+  server.closeAsync = () => {
+    if (closePromise) return closePromise;
+    closePromise = new Promise<void>((resolve, reject) => {
+      if (!server.listening) {
+        for (const socket of activeSockets) socket.destroy();
+        resolve();
+        return;
+      }
+
+      let settled = false;
+      let forceTimer: any = null;
+      let forceSettleTimer: any = null;
+      const settle = (err = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(forceTimer);
+        clearTimeout(forceSettleTimer);
+        if (err) reject(err);
+        else resolve();
+      };
+      const forceClose = () => {
+        forceSettleTimer = setTimeout(() => settle(), PROVIDER_SHUTDOWN_FORCE_SETTLE_MS);
+        server.closeAllConnections?.();
+        for (const socket of activeSockets) socket.destroy();
+      };
+
+      forceTimer = setTimeout(forceClose, shutdownGraceMs);
+      try {
+        server.close((err) => settle(err || null));
+        server.closeIdleConnections?.();
+      } catch (err) {
+        if (err?.code === 'ERR_SERVER_NOT_RUNNING') settle();
+        else settle(err);
+      }
+    });
+    return closePromise;
+  };
+  void ready.catch(() => {});
+
+  server.listen(port, host);
 
   return server;
 }

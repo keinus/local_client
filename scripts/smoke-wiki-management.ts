@@ -13,6 +13,7 @@ const {
   reorderWikiDocs,
   deleteWikiDocs
 } = require('../src/wikiStore');
+const { getAppDb } = require('../src/sqliteDb');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
 function docByPath(rows, path) {
@@ -61,6 +62,11 @@ function main() {
   assert(Number(moved.sort_order) === 30, 'move should update sort order');
   assert(getWikiDoc(dataRoot, 'wiki/guides/alpha.md').body_markdown.includes('[[wiki/guides/beta-renamed.md]]'), 'move should rewrite wiki links');
 
+  const db = getAppDb(dataRoot);
+  db.prepare("UPDATE wiki_docs SET vector_status = 'synced', vector_indexed_revision = revision WHERE id IN (?, ?)")
+    .run(alpha.id, beta.id);
+  db.prepare('DELETE FROM vector_sync_queue WHERE doc_id IN (?, ?)').run(alpha.id, beta.id);
+
   const reordered = reorderWikiDocs(dataRoot, {
     items: [
       { path: 'wiki/guides/beta-renamed.md', category: 'guides', sortOrder: 10 },
@@ -68,11 +74,53 @@ function main() {
     ]
   });
   assert(reordered.length === 2, 'reorder should update two docs');
+  const reorderedVectorRows = db.prepare(
+    'SELECT id, vector_status, vector_indexed_revision FROM wiki_docs WHERE id IN (?, ?) ORDER BY id'
+  ).all(alpha.id, beta.id);
+  assert(reorderedVectorRows.every((row) => row.vector_status === 'pending'), 'reorder should mark vectors pending');
+  assert(reorderedVectorRows.every((row) => Number(row.vector_indexed_revision || 0) === 0), 'reorder should clear indexed revision');
+  assert(
+    Number(db.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue WHERE doc_id IN (?, ?)').get(alpha.id, beta.id).n || 0) === 2,
+    'reorder should queue both docs for vector sync'
+  );
 
   const rows = listWikiDocs(dataRoot, { layer: 'wiki', limit: 100 });
   assert(Number(docByPath(rows, 'wiki/guides/beta-renamed.md').sort_order) === 10, 'beta sort order should be persisted');
   assert(Number(docByPath(rows, 'wiki/guides/alpha.md').sort_order) === 20, 'alpha sort order should be persisted');
   assert(docByPath(rows, 'wiki/guides/alpha.md').category === 'guides', 'category should survive reorder');
+
+  const recreateTarget = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/recreate-target.md',
+    title: 'Recreate Target',
+    bodyMarkdown: '# Recreate Target\n'
+  });
+  const recreateSource = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/recreate-source.md',
+    title: 'Recreate Source',
+    bodyMarkdown: '# Recreate Source\n\n[[wiki/concepts/recreate-target.md]]\n'
+  });
+  assert(
+    db.prepare('SELECT to_doc_id FROM wiki_links WHERE from_doc_id = ?').get(recreateSource.id)?.to_doc_id === recreateTarget.id,
+    'link should initially resolve to the target id'
+  );
+  deleteWikiDocs(dataRoot, { paths: [recreateTarget.path] });
+  const recreatedTarget = createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: recreateTarget.path,
+    title: 'Recreated Target',
+    bodyMarkdown: '# Recreated Target\n'
+  });
+  const survivingLink = db.prepare('SELECT to_doc_id, target_path FROM wiki_links WHERE from_doc_id = ?').get(recreateSource.id);
+  assert(survivingLink?.to_doc_id === '', 'deleting a target should clear stale incoming to_doc_id');
+  const graphTarget = db.prepare(
+    "SELECT d.id FROM wiki_links l JOIN wiki_docs d ON d.id = l.to_doc_id OR (l.to_doc_id = '' AND d.path = l.target_path) WHERE l.from_doc_id = ?"
+  ).get(recreateSource.id);
+  assert(graphTarget?.id === recreatedTarget.id, 'recreated path should resolve through the graph fallback');
 
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/bulk-target', name: 'bulk-target' });
   createWikiDoc(dataRoot, {

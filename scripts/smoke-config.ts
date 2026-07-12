@@ -86,6 +86,16 @@ function expectInvalid(mutator, expectedText) {
   assert(ok, `expected invalid config containing "${expectedText}"`);
 }
 
+function expectFailure(fn, expectedText) {
+  let failed = false;
+  try {
+    fn();
+  } catch (err) {
+    failed = String(err?.message || err).includes(expectedText);
+  }
+  assert(failed, `expected failure containing "${expectedText}"`);
+}
+
 function main() {
   const defaults = defaultConfig();
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
@@ -120,6 +130,61 @@ function main() {
   const freshPersisted = JSON.parse(fs.readFileSync(path.join(freshRoot, 'app-config.json'), 'utf8'));
   assert(freshConfig.rag.upstreamMaxBytes === 100000, 'fresh config should load default upstreamMaxBytes');
   assert(freshPersisted.rag.upstreamMaxBytes === 100000, 'fresh persisted config should write upstreamMaxBytes');
+
+  const corruptRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-corrupt-'));
+  const corruptPath = path.join(corruptRoot, 'app-config.json');
+  const corruptBytes = '{"upstream":{"baseUrl":"http://keep-me"}';
+  fs.writeFileSync(corruptPath, corruptBytes, 'utf8');
+  expectFailure(() => loadRuntimeConfig(corruptRoot), 'config_parse_failed');
+  assert(fs.readFileSync(corruptPath, 'utf8') === corruptBytes, 'corrupt config should not be replaced with defaults');
+
+  const readErrorRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-read-error-'));
+  const readErrorPath = path.join(readErrorRoot, 'app-config.json');
+  const readErrorBytes = JSON.stringify(defaultConfig(), null, 2);
+  fs.writeFileSync(readErrorPath, readErrorBytes, 'utf8');
+  const originalReadFileSync = fs.readFileSync;
+  fs.readFileSync = (target, ...args) => {
+    if (path.resolve(String(target)) === path.resolve(readErrorPath)) {
+      const err: any = new Error('simulated access denied');
+      err.code = 'EACCES';
+      throw err;
+    }
+    return originalReadFileSync.call(fs, target, ...args);
+  };
+  try {
+    expectFailure(() => loadRuntimeConfig(readErrorRoot), 'config_read_failed');
+  } finally {
+    fs.readFileSync = originalReadFileSync;
+  }
+  assert(fs.readFileSync(readErrorPath, 'utf8') === readErrorBytes, 'unreadable config should not be replaced with defaults');
+
+  const atomicRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-atomic-'));
+  loadRuntimeConfig(atomicRoot);
+  const atomicPath = path.join(atomicRoot, 'app-config.json');
+  const atomicOriginal = fs.readFileSync(atomicPath, 'utf8');
+  const atomicNext = defaultConfig();
+  atomicNext.provider.port = 18484;
+  const originalRenameSync = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (path.resolve(String(to)) === path.resolve(atomicPath)) {
+      const err: any = new Error('simulated rename failure');
+      err.code = 'EACCES';
+      throw err;
+    }
+    return originalRenameSync.call(fs, from, to);
+  };
+  try {
+    expectFailure(() => saveRuntimeConfig(atomicRoot, atomicNext), 'simulated rename failure');
+  } finally {
+    fs.renameSync = originalRenameSync;
+  }
+  assert(fs.readFileSync(atomicPath, 'utf8') === atomicOriginal, 'failed atomic save should preserve the prior config');
+  assert(
+    !fs.readdirSync(atomicRoot).some((name) => name.startsWith('app-config.json.tmp-')),
+    'failed atomic save should clean up its temporary file'
+  );
+  assert(saveRuntimeConfig(atomicRoot, atomicNext).provider.port === 18484, 'atomic config save should replace the file after recovery');
+
   const migratedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-migrate-'));
   const persisted = defaultConfig();
   persisted.wiki.databaseMode = 'memory';

@@ -109,15 +109,29 @@ function normalizePlan(raw, userText, fallbackSections) {
   };
 }
 
+function isAttackFrameworkRequest(userText) {
+  return /(?:mitre\s+)?att\s*(?:&|＆)\s*ck/i.test(String(userText || ''));
+}
+
 function defaultPlan(userText) {
-  return normalizePlan(null, userText, [
-    '문제 정의와 목표',
-    'ATT&CK mitigation 지식 구조',
-    'Agentic RAG 아키텍처',
-    '질의 계획과 근거 수집 흐름',
-    '구현 절차와 운영 고려사항',
-    '검증과 개선 방향'
-  ]);
+  const fallbackSections = isAttackFrameworkRequest(userText)
+    ? [
+        '문제 정의와 목표',
+        'ATT&CK mitigation 지식 구조',
+        'Agentic RAG 아키텍처',
+        '질의 계획과 근거 수집 흐름',
+        '구현 절차와 운영 고려사항',
+        '검증과 개선 방향'
+      ]
+    : [
+        '문제 정의와 목표',
+        '핵심 개념과 배경',
+        '분석 구조와 주요 관점',
+        '근거와 사례',
+        '실행 절차와 운영 고려사항',
+        '검증과 개선 방향'
+      ];
+  return normalizePlan(null, userText, fallbackSections);
 }
 
 async function buildLongFormPlan({ runtime, messages, userText: inputUserText, signal, fetchImpl, extraBody, temperature, modelProfile, ragConfig, onActivity }) {
@@ -265,8 +279,23 @@ function composeReport({ title, sections, sectionTexts, userText }) {
     }
     parts.push('');
   });
-  parts.push('## 결론', '', '위 구조는 ATT&CK mitigation 지식을 단순 검색 결과로 붙이는 방식이 아니라, 계획 수립, 근거 조회, 섹션별 합성, 최종 보고서 조립으로 나누어 긴 답변을 안정적으로 생성하는 방식이다.');
+  const conclusion = isAttackFrameworkRequest(userText)
+    ? '위 구조는 ATT&CK mitigation 지식을 단순 검색 결과로 붙이는 방식이 아니라, 계획 수립, 근거 조회, 섹션별 합성, 최종 보고서 조립으로 나누어 긴 답변을 안정적으로 생성하는 방식이다.'
+    : '위 보고서는 요청 주제를 단순 검색 결과로 나열하지 않고, 계획 수립, 근거 조회, 섹션별 합성, 최종 조립으로 나누어 핵심 내용과 실행 방향을 일관되게 정리한다.';
+  parts.push('## 결론', '', conclusion);
   return parts.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function assertPlannerToolAccess(allowedToolNames) {
+  if (allowedToolNames == null) return;
+  const allowed = new Set((Array.isArray(allowedToolNames) ? allowedToolNames : [allowedToolNames])
+    .map((name) => String(name || '').trim())
+    .filter(Boolean));
+  if (allowed.has('rag_retrieve')) return;
+  const err: any = new Error('long_form_planner_tool_not_allowed:rag_retrieve');
+  err.code = 'long_form_planner_tool_not_allowed';
+  err.tool = 'rag_retrieve';
+  throw err;
 }
 
 async function runLongFormPlanner(options: any = {}) {
@@ -281,8 +310,10 @@ async function runLongFormPlanner(options: any = {}) {
     temperature,
     modelProfile,
     ragConfig,
-    onActivity
+    onActivity,
+    allowedToolNames
   } = options;
+  assertPlannerToolAccess(allowedToolNames);
   const userText = compactLongFormInput(latestUserText(messages));
   emit({ type: 'plan_start', step: 0, message: 'long_form_plan' });
   let plan;

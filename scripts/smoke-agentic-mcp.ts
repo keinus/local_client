@@ -21,10 +21,12 @@ function assert(condition, message) {
 function writeMockMcpServer(dir) {
   const filePath = path.join(dir, 'mock-mcp-server.js');
   const source = `
+const fs = require('node:fs');
 const { McpServer, ResourceTemplate } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/mcp.js'))});
 const { StdioServerTransport } = require(${JSON.stringify(require.resolve('@modelcontextprotocol/sdk/server/stdio.js'))});
 const { z } = require(${JSON.stringify(require.resolve('zod'))});
 
+if (process.env.MCP_START_LOG) fs.appendFileSync(process.env.MCP_START_LOG, process.pid + '\\n');
 const server = new McpServer({ name: 'agentic-mcp-smoke', version: '1.0.0' });
 console.error('token=super-secret-mcp-token');
 
@@ -125,8 +127,194 @@ server.connect(new StdioServerTransport()).catch((err) => {
   return filePath;
 }
 
+function writeHangingMcpServer(dir) {
+  const filePath = path.join(dir, 'hanging-mcp-server.js');
+  const source = `
+const fs = require('node:fs');
+if (process.env.MCP_START_LOG) fs.appendFileSync(process.env.MCP_START_LOG, process.pid + '\\n');
+process.stdin.on('end', () => process.exit(0));
+process.stdin.resume();
+setInterval(() => {}, 1000);
+`;
+  fs.writeFileSync(filePath, source, 'utf8');
+  return filePath;
+}
+
+function startedPids(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  return fs.readFileSync(filePath, 'utf8')
+    .split(/\r?\n/)
+    .map((line) => Number(line.trim()))
+    .filter((pid) => Number.isSafeInteger(pid) && pid > 0);
+}
+
+function pidAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function waitForPids(filePath, count, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const pids = startedPids(filePath);
+    if (pids.length >= count) return pids;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`timed out waiting for ${count} MCP processes`);
+}
+
+async function waitForProcessesToExit(pids, timeoutMs = 5000) {
+  const unique = [...new Set(pids)];
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (unique.every((pid) => !pidAlive(pid))) return;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`MCP processes still running: ${unique.filter(pidAlive).join(',')}`);
+}
+
+async function withTimeout(promise, timeoutMs, error) {
+  let timer;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(error)), timeoutMs);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function nodeCommand() {
   return process.env.npm_node_execpath || (process.platform === 'win32' ? 'node.exe' : 'node');
+}
+
+async function smokeConnectionLifecycle(config, dataRoot, serverPath, hangingServerPath) {
+  const dedupeLog = path.join(dataRoot, 'mcp-dedupe-starts.log');
+  const dedupeServer = {
+    id: 'dedupe',
+    title: 'Dedupe',
+    enabled: true,
+    type: 'stdio',
+    command: nodeCommand(),
+    args: [serverPath],
+    env: { MCP_START_LOG: dedupeLog }
+  };
+  const dedupeManager = createMcpManager({
+    agenticConfig: {
+      ...config.agentic,
+      mcp: {
+        enabled: true,
+        discoveryTimeoutMs: 5000,
+        callTimeoutMs: 5000,
+        servers: [dedupeServer]
+      }
+    }
+  });
+  try {
+    const server = dedupeManager.getServer('dedupe');
+    const rows = await Promise.all([
+      dedupeManager.connectServer(server),
+      dedupeManager.connectServer(server),
+      dedupeManager.connectServer(server)
+    ]);
+    const pids = await waitForPids(dedupeLog, 1);
+    assert(new Set(pids).size === 1, `concurrent MCP connects should start one process, got ${pids.length}`);
+    assert(rows.every((row) => row === rows[0]), 'concurrent MCP connects should share one connection result');
+    const echo = await dedupeManager.callTool('dedupe', 'echo_text', { text: 'dedupe control' });
+    assert(echo.ok === true && echo.content[0]?.text === 'echo:dedupe control', 'deduped MCP connection should remain usable');
+  } finally {
+    await dedupeManager.close();
+    await waitForProcessesToExit(startedPids(dedupeLog));
+  }
+
+  const failureLog = path.join(dataRoot, 'mcp-failure-starts.log');
+  const retryLog = path.join(dataRoot, 'mcp-failure-retry-starts.log');
+  const failureServer = {
+    id: 'failure_cleanup',
+    title: 'Failure Cleanup',
+    enabled: true,
+    type: 'stdio',
+    command: nodeCommand(),
+    args: [hangingServerPath],
+    env: { MCP_START_LOG: failureLog }
+  };
+  const failureManager = createMcpManager({
+    agenticConfig: {
+      ...config.agentic,
+      mcp: {
+        enabled: true,
+        discoveryTimeoutMs: 1000,
+        callTimeoutMs: 5000,
+        servers: [failureServer]
+      }
+    }
+  });
+  try {
+    let failure = '';
+    try {
+      await failureManager.connectServer(failureManager.getServer('failure_cleanup'));
+    } catch (err) {
+      failure = String(err?.message || err || '');
+    }
+    assert(failure.startsWith('mcp_connect_failed:failure_cleanup:'), 'failed MCP initialization should reject');
+    const failedPids = await waitForPids(failureLog, 1);
+    await waitForProcessesToExit(failedPids);
+
+    const retryServer = {
+      ...failureManager.getServer('failure_cleanup'),
+      args: [serverPath],
+      env: { MCP_START_LOG: retryLog }
+    };
+    await failureManager.connectServer(retryServer);
+    const retry = await failureManager.callTool('failure_cleanup', 'echo_text', { text: 'retry control' });
+    assert(retry.ok === true && retry.content[0]?.text === 'echo:retry control', 'failed MCP connection should clean up and allow retry');
+  } finally {
+    await failureManager.close();
+    await waitForProcessesToExit([...startedPids(failureLog), ...startedPids(retryLog)]);
+  }
+
+  const closeLog = path.join(dataRoot, 'mcp-close-starts.log');
+  const closeServers = ['close_a', 'close_b'].map((id) => ({
+    id,
+    title: id,
+    enabled: true,
+    type: 'stdio',
+    command: nodeCommand(),
+    args: [hangingServerPath],
+    env: { MCP_START_LOG: closeLog }
+  }));
+  const closeManager = createMcpManager({
+    agenticConfig: {
+      ...config.agentic,
+      mcp: {
+        enabled: true,
+        discoveryTimeoutMs: 60000,
+        callTimeoutMs: 5000,
+        servers: closeServers
+      }
+    }
+  });
+  const pending = closeServers.map((server) => closeManager.connectServer(server).then(
+    () => ({ ok: true, error: '' }),
+    (err) => ({ ok: false, error: String(err?.message || err || '') })
+  ));
+  try {
+    const pids = await waitForPids(closeLog, 2);
+    assert(new Set(pids).size === 2, 'close regression should start two independent transports');
+    await withTimeout(closeManager.close(), 5000, 'MCP close did not settle in-flight connections');
+    const outcomes = await withTimeout(Promise.all(pending), 1000, 'in-flight MCP connects did not settle after close');
+    assert(outcomes.every((row) => row.ok === false && row.error === 'mcp_manager_closed'), 'close should reject every in-flight MCP connect');
+    await waitForProcessesToExit(pids);
+  } finally {
+    await closeManager.close();
+  }
 }
 
 async function main() {
@@ -136,6 +324,7 @@ async function main() {
   initWiki(dataRoot);
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
   const serverPath = writeMockMcpServer(dataRoot);
+  const hangingServerPath = writeHangingMcpServer(dataRoot);
   const mcpConfig = {
     enabled: true,
     discoveryTimeoutMs: 5000,
@@ -159,6 +348,8 @@ async function main() {
       mcp: mcpConfig
     }
   });
+
+  await smokeConnectionLifecycle(config, dataRoot, serverPath, hangingServerPath);
 
   const manager = createMcpManager({ agenticConfig: { ...config.agentic, mcp: mcpConfig } });
   try {

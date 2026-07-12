@@ -10,7 +10,8 @@ const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { saveWorkspacePolicy } = require('../src/agentic/workspacePolicy');
 const {
   extractRequestedArtifactPathsFromMessages,
-  extractRequestedArtifactPathsFromText
+  extractRequestedArtifactPathsFromText,
+  isApprovalStatusFinal
 } = require('../src/agentic/artifactCompletion');
 const {
   appendAgenticMessage,
@@ -97,6 +98,17 @@ function runArtifactIntentExtractionCase() {
     extractRequestedArtifactPathsFromText('Review README.md update').length === 0,
     'passive update review must not treat README.md as a required artifact'
   );
+  for (const prompt of [
+    'Review the update to README.md',
+    'Analyze how to update README.md',
+    'Explain how to create report.md',
+    'Check the plan to edit manual.md'
+  ]) {
+    assert(
+      extractRequestedArtifactPathsFromText(prompt).length === 0,
+      `indirect write wording must remain review-only: ${prompt}`
+    );
+  }
   assert(
     extractRequestedArtifactPathsFromText('README.md update\uAC00 \uB410\uB294\uC9C0 \uD655\uC778\uD574\uC918').length === 0,
     'passive mixed-language update check must not treat README.md as a required artifact'
@@ -112,6 +124,22 @@ function runArtifactIntentExtractionCase() {
   assert(
     extractRequestedArtifactPathsFromText('README.md update\uD574\uC918').includes('README.md'),
     'mixed-language update request should extract README.md'
+  );
+  assert(
+    extractRequestedArtifactPathsFromText('Read README.md and update it').includes('README.md'),
+    'a direct write action after the path should still extract README.md'
+  );
+  assert(
+    isApprovalStatusFinal('Approval required; the file has not been created.') === true,
+    'negated English completion wording should remain a valid approval-pending final'
+  );
+  assert(
+    isApprovalStatusFinal('\uC2B9\uC778\uC774 \uD544\uC694\uD558\uBA70 \uC544\uC9C1 \uC644\uB8CC\uB418\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4.') === true,
+    'negated Korean completion wording should remain a valid approval-pending final'
+  );
+  assert(
+    isApprovalStatusFinal('Approval pending; the file was created.') === false,
+    'a positive completion claim must not be accepted as approval-only status'
   );
   assert(
     extractRequestedArtifactPathsFromMessages([

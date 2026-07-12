@@ -11,14 +11,16 @@ function main() {
   const geminiSchema = transformToolSchemaForModel({
     type: 'object',
     properties: {
-      mode: { type: 'integer', enum: [1, 2] },
+      mode: { enum: [1, 2], type: 'integer' },
       items: { type: 'array' },
-      label: { type: 'string', properties: { bad: { type: 'string' } }, required: ['bad'] }
+      label: { type: 'string', properties: { bad: { type: 'string' } }, required: ['bad'] },
+      state: { type: 'string', enum: ['ready', 'done'] }
     },
     required: ['mode', 'missing']
   }, gemini);
   assert(geminiSchema.properties.mode.type === 'string', 'gemini integer enum should become string enum');
   assert(geminiSchema.properties.mode.enum[0] === '1', 'gemini enum values should become strings');
+  assert(geminiSchema.properties.state.type === 'string' && geminiSchema.properties.state.enum[0] === 'ready', 'gemini string enum control should remain unchanged');
   assert(geminiSchema.required.length === 1 && geminiSchema.required[0] === 'mode', 'gemini required should be filtered');
   assert(geminiSchema.properties.items.items.type === 'string', 'gemini array items should default');
   assert(!geminiSchema.properties.label.properties, 'gemini non-object properties should be removed');

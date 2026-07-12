@@ -567,6 +567,19 @@ function completeAgenticSession(dataRoot, sessionId, input: any = {}) {
   }
 }
 
+function reactivateAgenticSession(dataRoot, sessionId) {
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    db.prepare(`
+      UPDATE sessions
+      SET status = 'running', ended_at = '', end_reason = ''
+      WHERE id = ?
+    `).run(String(sessionId || '').trim());
+  } finally {
+    db.close();
+  }
+}
+
 function recordAgenticRun(dataRoot, run: any = {}) {
   const db = openAgenticSessionDb(dataRoot);
   try {
@@ -655,8 +668,12 @@ function getAgenticRun(dataRoot, runId, options: any = {}) {
 function listAgenticSessionMessages(dataRoot, sessionId, limit = 200) {
   const db = openAgenticSessionDb(dataRoot);
   try {
-    const rows = db.prepare('SELECT * FROM messages WHERE session_id = ? ORDER BY seq ASC LIMIT ?')
-      .all(String(sessionId || ''), Math.max(1, Math.min(1000, Number(limit || 200))));
+    const rows = db.prepare(`
+      SELECT * FROM (
+        SELECT * FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?
+      ) recent
+      ORDER BY seq ASC
+    `).all(String(sessionId || ''), Math.max(1, Math.min(1000, Number(limit || 200))));
     return rows.map((row) => ({
       id: row.id,
       session_id: row.session_id,
@@ -784,6 +801,7 @@ module.exports = {
   truncateAgenticSessionMessages,
   appendAgenticToolEvent,
   completeAgenticSession,
+  reactivateAgenticSession,
   compactAgenticEventsForStorage,
   recordAgenticRun,
   getAgenticRun,

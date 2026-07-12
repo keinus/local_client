@@ -263,11 +263,11 @@ function parseV4aPatch(input) {
   let current = null;
   let oldLines = [];
   let newLines = [];
-  const flush = () => {
-    if (!current) return;
+  let currentHunks = 0;
+  const flushHunk = () => {
+    if (!current || (!oldLines.length && !newLines.length)) return false;
     const oldString = oldLines.join('\n');
     const newString = newLines.join('\n');
-    if (!oldString && !newString) throw new Error('v4a_patch_hunk_required');
     files.push({
       path: current,
       old_string: oldString,
@@ -275,15 +275,27 @@ function parseV4aPatch(input) {
     });
     oldLines = [];
     newLines = [];
+    currentHunks += 1;
+    return true;
+  };
+  const finishFile = () => {
+    if (!current) return;
+    flushHunk();
+    if (!currentHunks) throw new Error('v4a_patch_hunk_required');
+    currentHunks = 0;
   };
   for (const line of lines) {
     const update = line.match(/^\*\*\* Update File:\s+(.+)$/);
     if (update) {
-      flush();
+      finishFile();
       current = String(update[1] || '').trim();
       continue;
     }
-    if (!current || line === '@@' || line.startsWith('@@ ')) continue;
+    if (!current) continue;
+    if (line === '@@' || line.startsWith('@@ ')) {
+      flushHunk();
+      continue;
+    }
     if (line.startsWith('-')) {
       oldLines.push(line.slice(1));
       continue;
@@ -297,7 +309,7 @@ function parseV4aPatch(input) {
       newLines.push(line.slice(1));
     }
   }
-  flush();
+  finishFile();
   if (!files.length) throw new Error('v4a_patch_file_required');
   return files;
 }

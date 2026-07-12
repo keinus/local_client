@@ -188,6 +188,48 @@ async function main() {
   assert(markerContent.includes('omitted before tail'), 'latest user compression should explain omitted tail gap');
   assert(markerContent.length <= 800, 'latest user compression should stay within retained tail budget');
 
+  const recoveryCompacted = compactMessagesForContinuation([
+    { role: 'user', content: `old context ${'o'.repeat(5000)}` },
+    { role: 'assistant', content: 'old answer' },
+    { role: 'user', content: 'REAL_USER_TASK_MUST_SURVIVE' },
+    { role: 'assistant', content: 'interim acknowledgement' },
+    { role: 'user', content: 'INTERNAL_RECOVERY_ONLY', agenticInternal: 'recovery' }
+  ], { maxChars: 1200, parentSessionId: 'parent-session' });
+  assert(recoveryCompacted.metadata.latest_user_index === 2, 'internal recovery must not replace the latest real user boundary');
+  assert(
+    recoveryCompacted.retainedTail.some((message) => String(message.content || '').includes('REAL_USER_TASK_MUST_SURVIVE')),
+    'latest real user task should survive compression before internal recovery'
+  );
+
+  const multimodalCompacted = compactMessagesForContinuation([
+    {
+      role: 'user',
+      content: [
+        { type: 'text', text: 'inspect the attached image' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }
+      ]
+    }
+  ], { maxChars: 1200, parentSessionId: 'parent-session' });
+  const multimodalTail = multimodalCompacted.retainedTail[0]?.content;
+  assert(Array.isArray(multimodalTail), 'latest multimodal user content should remain structured');
+  assert(multimodalTail.some((part) => part?.type === 'image_url'), 'context compression must preserve the latest image_url part');
+
+  const largeToolArgs = JSON.stringify({ path: 'large.txt', content: 'z'.repeat(5000) });
+  const toolArgsCompacted = compactMessagesForContinuation([
+    { role: 'user', content: 'write a large file' },
+    {
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'large-call', type: 'function', function: { name: 'write_file', arguments: largeToolArgs } }]
+    },
+    { role: 'tool', tool_call_id: 'large-call', name: 'write_file', content: '{"ok":true}' }
+  ], { maxChars: 1200, parentSessionId: 'parent-session' });
+  const compactedToolCall = toolArgsCompacted.retainedTail.find((message) => Array.isArray(message.tool_calls))?.tool_calls?.[0];
+  assert(
+    String(compactedToolCall?.function?.arguments || '').length < 1000,
+    'large completed tool-call arguments should be compacted before continuation'
+  );
+
   createAgenticSession(dataRoot, {
     id: 'todo-parent-session',
     workspaceId: workspace.id,
@@ -242,6 +284,56 @@ async function main() {
   assert(sanitized.metadata.dangling_tool_call_messages_removed === 1, 'tool sanitizer should remove dangling assistant tool calls');
   assert(sanitized.metadata.duplicate_tool_results_removed === 1, 'tool sanitizer should remove duplicate tool results');
   assert(sanitized.messages.some((message) => message.role === 'assistant' && message.tool_calls?.[0]?.id === 'ok'), 'tool sanitizer should keep complete tool pair');
+
+  createAgenticSession(dataRoot, {
+    id: 'unpersisted-cancel-parent',
+    workspaceId: workspace.id,
+    threadId: 'unpersisted-cancel-thread',
+    model: 'smoke-model'
+  });
+  const cancelledCompressionRuntime = new PrivateAgentRuntime({
+    dataRoot,
+    sessionId: 'unpersisted-cancel-parent',
+    threadId: 'unpersisted-cancel-thread',
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    runtime: { baseUrl: 'http://cancelled-compression.invalid', model: 'smoke-model' }
+  });
+  cancelledCompressionRuntime.messages = [
+    { role: 'user', content: `pre-turn context ${'p'.repeat(3000)}` },
+    { role: 'assistant', content: 'pre-turn answer' }
+  ];
+  cancelledCompressionRuntime.persistedIncrementally = false;
+  const cancelledCompressionSnapshot = cancelledCompressionRuntime.beginTurn({ longLived: true });
+  cancelledCompressionRuntime.appendTurnMessages({
+    messages: [{ role: 'user', content: `CANCELLED_AFTER_COMPRESSION ${'c'.repeat(3000)}` }]
+  });
+  const cancelledCompressionApplied = cancelledCompressionRuntime.maybeCompressContext({
+    dataRoot,
+    threadId: 'unpersisted-cancel-thread',
+    runtime: { model: 'smoke-model' },
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    }
+  }, 1, { force: true, maxChars: 1200 });
+  assert(cancelledCompressionApplied === true, 'cancel regression should enter context compression');
+  assert(cancelledCompressionRuntime.persistedIncrementally === true, 'context compression should temporarily enable child-session persistence');
+  const cancelledCompressionError: any = new Error('cancel_after_context_compression');
+  cancelledCompressionError.name = 'AbortError';
+  cancelledCompressionRuntime.cleanupTurnAfterError(cancelledCompressionError, cancelledCompressionSnapshot);
+  assert(cancelledCompressionRuntime.sessionId === 'unpersisted-cancel-parent', 'cancel rollback should restore the parent session id');
+  assert(cancelledCompressionRuntime.persistedIncrementally === false, 'cancel rollback should restore an explicit pre-turn persistedIncrementally=false');
+  assert(
+    !cancelledCompressionRuntime.messages.some((message) => String(message.content || '').includes('CANCELLED_AFTER_COMPRESSION')),
+    'cancel rollback should restore the pre-compression transcript'
+  );
 
   const upstream = await startUpstream();
   try {

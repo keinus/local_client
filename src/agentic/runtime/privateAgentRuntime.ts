@@ -18,6 +18,7 @@ const {
   appendAgenticToolEvent,
   completeAgenticSession,
   createAgenticSession,
+  reactivateAgenticSession,
   truncateAgenticSessionMessages,
   upsertAgenticThread
 } = require('../sessionDb');
@@ -53,6 +54,7 @@ const {
   isApprovalStatusFinal
 } = require('../artifactCompletion');
 const { estimateJsonBytes, normalizeUpstreamMaxBudget } = require('../../ragPromptBudget');
+const { createIterationBudget } = require('./iterationBudget');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -73,6 +75,14 @@ function compactMultilineText(value, maxChars = 6000) {
     '',
     text.slice(-tail).trimStart()
   ].join('\n');
+}
+
+function cloneSerializable(value, fallback) {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return fallback;
+  }
 }
 
 function extractTextContent(value) {
@@ -224,6 +234,15 @@ function parseJsonSafe(value, fallback = null) {
 }
 
 const REPEATED_TOOL_CALL_BLOCK_AFTER = 2;
+const REPEAT_GUARD_DYNAMIC_TOOLS = new Set([
+  'process',
+  'read_file',
+  'read_tool_result',
+  'search_files',
+  'session_search',
+  'rag_retrieve',
+  'wiki_get_doc'
+]);
 
 function stableToolCallValue(value) {
   if (Array.isArray(value)) return value.map(stableToolCallValue);
@@ -247,6 +266,7 @@ function stableToolCallJson(value) {
 function toolCallRepeatKey(call: any = {}) {
   const name = String(call.name || call.function?.name || '').trim();
   if (!name) return '';
+  if (REPEAT_GUARD_DYNAMIC_TOOLS.has(name) || name.startsWith('mcp__')) return '';
   const args = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
     ? call.arguments
     : {};
@@ -1107,7 +1127,10 @@ class PrivateAgentRuntime {
     try {
       appendAgenticMessage(this.options.dataRoot, this.sessionId, messageForPersistence(message));
     } catch {
-      // Message persistence must not interrupt the agent loop.
+      // Force the run store to rebuild the transcript from the in-memory copy.
+      // Continuing to claim incremental persistence would permanently hide the
+      // missing row on restart.
+      this.persistedIncrementally = false;
     }
   }
 
@@ -1431,7 +1454,10 @@ class PrivateAgentRuntime {
     this.recoveryReasonCounts = new Map();
     this.currentTurnSnapshot = {
       sessionId: this.sessionId,
-      messageCount: this.messages.length
+      messageCount: this.messages.length,
+      messages: cloneSerializable(this.messages, this.messages.slice()),
+      systemMessage: cloneSerializable(this.systemMessage, this.systemMessage),
+      persistedIncrementally: this.persistedIncrementally
     };
     return this.currentTurnSnapshot;
   }
@@ -1461,7 +1487,52 @@ class PrivateAgentRuntime {
   cleanupTurnAfterError(err, snapshot: any = null) {
     const start = snapshot || this.currentTurnSnapshot || { messageCount: this.messages.length };
     if (isAbortError(err)) {
-      this.messages = this.messages.slice(0, Math.max(0, Number(start.messageCount || 0)));
+      const abortedSessionId = this.sessionId;
+      const persistedAtFailure = this.persistedIncrementally;
+      const restoreSessionId = String(start.sessionId || '').trim();
+      if (
+        abortedSessionId &&
+        restoreSessionId &&
+        abortedSessionId !== restoreSessionId &&
+        this.options.dataRoot
+      ) {
+        try {
+          completeAgenticSession(this.options.dataRoot, abortedSessionId, {
+            status: 'cancelled',
+            endReason: 'turn_cancelled_after_compression'
+          });
+        } catch {
+          // Rollback should continue even if child-session bookkeeping fails.
+        }
+      }
+      this.sessionId = restoreSessionId || this.sessionId;
+      this.messages = Array.isArray(start.messages)
+        ? cloneSerializable(start.messages, start.messages.slice())
+        : this.messages.slice(0, Math.max(0, Number(start.messageCount || 0)));
+      this.systemMessage = cloneSerializable(start.systemMessage, start.systemMessage || this.systemMessage);
+      this.persistedIncrementally = Object.prototype.hasOwnProperty.call(start, 'persistedIncrementally')
+        ? start.persistedIncrementally === true
+        : persistedAtFailure;
+      if (
+        !this.persistedIncrementally &&
+        persistedAtFailure &&
+        abortedSessionId &&
+        abortedSessionId === this.sessionId &&
+        this.options.dataRoot
+      ) {
+        try {
+          truncateAgenticSessionMessages(this.options.dataRoot, this.sessionId, this.messages.length);
+        } catch {
+          // The in-memory rollback remains authoritative if DB cleanup fails.
+        }
+      }
+      if (this.sessionId && this.options.dataRoot && this.persistedIncrementally) {
+        try {
+          reactivateAgenticSession(this.options.dataRoot, this.sessionId);
+        } catch {
+          this.persistedIncrementally = false;
+        }
+      }
     } else {
       this.cleanupTrailingScaffolding();
     }
@@ -1798,6 +1869,12 @@ class PrivateAgentRuntime {
           timeoutMs: this.options.toolTimeoutMs,
           dataRoot: this.options.dataRoot,
           toolOutput: this.options.agenticConfig?.toolOutput || {},
+          maxConcurrency:
+            this.options.maxParallelToolCalls ??
+            this.options.max_parallel_tool_calls ??
+            this.options.agenticConfig?.runtime?.maxParallelToolCalls ??
+            this.options.agenticConfig?.runtime?.max_parallel_tool_calls ??
+            4,
           runId: this.options.runId || this.options.requestId || '',
           sessionId: this.sessionId,
           workspaceId: this.options.workspaceContext?.workspaceId || this.options.workspaceContext?.workspace_id || '',
@@ -2063,9 +2140,11 @@ class PrivateAgentRuntime {
   }
 
   async runPlannedSynthesis(options: any = {}) {
+    const plannerMessages = sanitizeHistoryMessages(this.messages)
+      .filter((message) => !message.agenticInternal && !message.agentic_internal);
     const planned = await runLongFormPlanner({
       runtime: options.runtime,
-      messages: this.buildRequestMessages(options),
+      messages: plannerMessages,
       registry: this.registry,
       signal: options.signal,
       emit: (event) => this.emit(event),
@@ -2074,7 +2153,8 @@ class PrivateAgentRuntime {
       temperature: options.temperature,
       modelProfile: options.modelProfile,
       ragConfig: options.ragConfig || this.options.ragConfig || this.options.rag,
-      onActivity: options.onActivity
+      onActivity: options.onActivity,
+      allowedToolNames: this.toolNames
     });
     const finalText = String(planned.finalText || '').trim();
     const step = Math.max(1, planned.sections.length);
@@ -2209,6 +2289,15 @@ class PrivateAgentRuntime {
     let finishReason = '';
     let usedToolCount = 0;
     const modelProfile = options.modelProfile || runtime.modelProfile || null;
+    const iterationBudget = createIterationBudget({
+      maxSteps,
+      maxToolCalls:
+        options.maxToolCalls ??
+        options.max_tool_calls ??
+        options.agenticConfig?.runtime?.maxToolCalls ??
+        options.agenticConfig?.runtime?.max_tool_calls ??
+        maxSteps * 8
+    });
     this.rebuildHandledQwenProviderToolCallIds(modelProfile);
     if (modelProfile) {
       this.emit({
@@ -2224,7 +2313,20 @@ class PrivateAgentRuntime {
       });
     }
 
+    if (
+      !this.artifactTargets.length &&
+      this.toolNames.includes('rag_retrieve') &&
+      shouldUseLongFormPlanning(this.messages, { longForm: options.longForm ?? options.long_form })
+    ) {
+      return await this.runPlannedSynthesis({
+        ...options,
+        runtime,
+        modelProfile
+      });
+    }
+
     for (let step = 1; step <= maxSteps; step += 1) {
+      iterationBudget.nextStep();
       this.assertNotAborted();
       this.emit({ type: 'step_start', step });
       const streamed = { text: '', reasoning: '' };
@@ -2241,6 +2343,7 @@ class PrivateAgentRuntime {
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         stream: true,
+        onActivity: options.onActivity,
         onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), step, streamed, delta)
       }, step);
       finishReason = out.finishReason;
@@ -2270,13 +2373,21 @@ class PrivateAgentRuntime {
 
       if (!out.toolCalls.length) {
         finalText = String(out.content || '').trim();
+        if (!this.artifactTargets.length && this.toolNames.includes('rag_retrieve') && isLongFormRefusalText(finalText)) {
+          this.emit({ type: 'plan_start', step, message: 'length_refusal_retry' });
+          return await this.runPlannedSynthesis({
+            ...options,
+            runtime,
+            modelProfile
+          });
+        }
         const failure = classifyAgenticResponseFailure({
           finishReason,
           content: finalText,
           toolCalls: out.toolCalls,
           reasoning: out.reasoning || streamed.reasoning
         });
-        if (failure.recoverable && step < maxSteps) {
+        if (failure.recoverable) {
           const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
           if (failure.reasoningOnly && this.activeReplayMode !== 'json_fallback') {
             this.activeReplayMode = 'json_fallback';
@@ -2329,7 +2440,8 @@ class PrivateAgentRuntime {
           }
           if (recovered?.limited) throw createRepeatedRecoveryError(recovered.repeat.reason, recovered.repeat.count, recovered.repeat.max);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
-          continue;
+          if (step < maxSteps) continue;
+          break;
         }
         const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(step, finalText);
         if (artifactRecovery && step < maxSteps) {
@@ -2380,6 +2492,24 @@ class PrivateAgentRuntime {
       const qwenReasoning = isQwenAgenticProfile(modelProfile)
         ? String(out.reasoning || streamed.reasoning || '').trim()
         : '';
+      const budgetBeforeBatch = iterationBudget.snapshot();
+      if (budgetBeforeBatch.toolCalls + out.toolCalls.length > budgetBeforeBatch.maxToolCalls) {
+        const err: any = new Error('agentic_tool_budget_exceeded');
+        err.code = 'agentic_tool_budget_exceeded';
+        err.maxToolCalls = budgetBeforeBatch.maxToolCalls;
+        err.attemptedToolCalls = budgetBeforeBatch.toolCalls + out.toolCalls.length;
+        this.emit({
+          type: 'tool_budget_exceeded',
+          step,
+          output: {
+            ok: false,
+            maxToolCalls: err.maxToolCalls,
+            attemptedToolCalls: err.attemptedToolCalls
+          }
+        });
+        throw err;
+      }
+      for (const _call of out.toolCalls) iterationBudget.nextToolCall();
       this.pushMessage(out.replayMode === 'json_fallback'
         ? { role: 'assistant', content: String(out.rawContent || out.content || '') }
         : {
@@ -2413,10 +2543,34 @@ class PrivateAgentRuntime {
       signal: options.signal,
       fetchImpl: options.fetchImpl,
       stream: true,
+      onActivity: options.onActivity,
       onDelta: (delta) => emitStreamingModelDelta((event) => this.emit(event), maxSteps + 1, streamed, delta)
     }, maxSteps + 1);
     finalText = String(out.content || '').trim();
     finishReason = out.finishReason || 'stop';
+    const terminalFailure = classifyAgenticResponseFailure({
+      finishReason,
+      content: finalText,
+      toolCalls: out.toolCalls,
+      reasoning: out.reasoning || streamed.reasoning
+    });
+    if (terminalFailure.recoverable) {
+      const err: any = new Error(`agentic_final_response_invalid:${terminalFailure.reason}`);
+      err.code = 'agentic_final_response_invalid';
+      err.recoveryReason = terminalFailure.reason;
+      err.partialFinal = finalText;
+      this.emit({
+        type: 'recovery_limit',
+        step: maxSteps + 1,
+        output: {
+          ok: false,
+          reason: terminalFailure.reason,
+          message: err.message,
+          partialFinalAvailable: Boolean(finalText)
+        }
+      });
+      throw err;
+    }
     const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(maxSteps + 1, finalText);
     const workRecovery = this.finalizationRecoveryInstruction(maxSteps + 1, finalText, usedToolCount);
     if (artifactRecovery) {

@@ -177,14 +177,42 @@ function createSdk() {
   return { Client, StdioClientTransport, getDefaultEnvironment };
 }
 
+function makeCloseOnce(transport) {
+  if (!transport || typeof transport.close !== 'function') return transport;
+  const close = transport.close.bind(transport);
+  let closePromise = null;
+  transport.close = () => {
+    if (!closePromise) closePromise = Promise.resolve().then(() => close());
+    return closePromise;
+  };
+  return transport;
+}
+
+async function closeConnection(row) {
+  try {
+    await row?.client?.close?.();
+  } catch {
+    // Continue to the transport fallback when the client cleanup fails.
+  }
+  try {
+    await row?.transport?.close?.();
+  } catch {
+    // Best-effort transport shutdown.
+  }
+}
+
 class AgenticMcpManager {
   options: any;
   agenticConfig: any;
   mcpConfig: any;
   servers: any[];
   clients: Map<string, any>;
+  connecting: Map<string, Promise<any>>;
+  connectionAttempts: Set<any>;
   discoveryCache: Map<string, any>;
   stderrBuffers: Map<string, string>;
+  closed: boolean;
+  closePromise: Promise<void> | null;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -192,8 +220,12 @@ class AgenticMcpManager {
     this.mcpConfig = this.agenticConfig.mcp && typeof this.agenticConfig.mcp === 'object' ? this.agenticConfig.mcp : {};
     this.servers = normalizeServerList(this.agenticConfig);
     this.clients = new Map();
+    this.connecting = new Map();
+    this.connectionAttempts = new Set();
     this.discoveryCache = new Map();
     this.stderrBuffers = new Map();
+    this.closed = false;
+    this.closePromise = null;
   }
 
   enabled() {
@@ -234,6 +266,7 @@ class AgenticMcpManager {
   }
 
   async connectServer(server) {
+    if (this.closed) throw new Error('mcp_manager_closed');
     if (!this.enabled()) throw new Error('mcp_disabled');
     if (!server) throw new Error('mcp_server_not_found');
     if (server.enabled !== true) throw new Error(`mcp_server_disabled:${server.id}`);
@@ -242,15 +275,32 @@ class AgenticMcpManager {
     const existing = this.clients.get(server.id);
     if (existing?.client) return existing;
 
+    const inFlight = this.connecting.get(server.id);
+    if (inFlight) return inFlight;
+
+    const connectionPromise = this.openConnection(server);
+    this.connecting.set(server.id, connectionPromise);
+    try {
+      return await connectionPromise;
+    } finally {
+      if (this.connecting.get(server.id) === connectionPromise) {
+        this.connecting.delete(server.id);
+      }
+    }
+  }
+
+  async openConnection(server) {
     const { Client, StdioClientTransport } = createSdk();
     const client = new Client({ name: 'localrag-agentic', version: '1.0.0' });
-    const transport = new StdioClientTransport({
+    const transport = makeCloseOnce(new StdioClientTransport({
       command: server.command,
       args: asArray(server.args).map(String),
       cwd: server.cwd || undefined,
       env: this.buildEnv(server),
       stderr: 'pipe'
-    });
+    }));
+    const row = { client, transport, server, connectedAt: '' };
+    this.connectionAttempts.add(row);
     transport.stderr?.on?.('data', (chunk) => {
       const previous = this.stderrBuffers.get(server.id) || '';
       const next = `${previous}${String(chunk || '')}`.slice(-8000);
@@ -268,15 +318,14 @@ class AgenticMcpManager {
     });
     try {
       await client.connect(transport, requestOptions(this.discoveryTimeoutMs(), this.options.signal));
-      const row = { client, transport, server, connectedAt: new Date().toISOString() };
+      if (this.closed) throw new Error('mcp_manager_closed');
+      row.connectedAt = new Date().toISOString();
       this.clients.set(server.id, row);
       return row;
     } catch (err) {
-      try {
-        await client.close();
-      } catch {
-        // Ignore cleanup failure after connection failure.
-      }
+      await closeConnection(row);
+      this.connectionAttempts.delete(row);
+      if (this.closed) throw new Error('mcp_manager_closed');
       throw new Error(`mcp_connect_failed:${server.id}:${compactError(err)}`);
     }
   }
@@ -528,15 +577,22 @@ class AgenticMcpManager {
   }
 
   async close() {
-    const rows = [...this.clients.values()];
-    this.clients.clear();
-    await Promise.all(rows.map(async (row) => {
-      try {
-        await row.client?.close?.();
-      } catch {
-        // Best-effort shutdown.
-      }
-    }));
+    if (this.closePromise) return this.closePromise;
+    this.closed = true;
+    this.closePromise = (async () => {
+      const pending = [...this.connecting.values()];
+      const rows = new Set([...this.connectionAttempts, ...this.clients.values()]);
+      this.clients.clear();
+      await Promise.all([...rows].map((row) => closeConnection(row)));
+      await Promise.allSettled(pending);
+
+      const remaining = new Set([...this.connectionAttempts, ...this.clients.values()]);
+      this.clients.clear();
+      await Promise.all([...remaining].map((row) => closeConnection(row)));
+      this.connectionAttempts.clear();
+      this.connecting.clear();
+    })();
+    return this.closePromise;
   }
 }
 

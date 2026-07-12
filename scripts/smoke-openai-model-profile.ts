@@ -13,6 +13,42 @@ function main() {
   assert(gpt5.maxOutputTokensParam === 'omit', 'gpt-5 max_tokens should be omitted for compatibility');
   assert(gpt5.limit.context === 128000, `missing context metadata should default to 128K, got ${gpt5.limit.context}`);
 
+  const advertisedCompletionTokens = resolveOpenAiModelProfile('provider/reasoning-model', {
+    supportedParameters: ['max_completion_tokens'],
+    maxOutputTokens: 16000
+  });
+  assert(advertisedCompletionTokens.maxOutputTokensParam === 'max_completion_tokens', 'advertised max_completion_tokens should select the matching request parameter');
+  const advertisedCompletionBody = transformChatBodyForModel({
+    model: 'provider/reasoning-model',
+    messages: [{ role: 'user', content: 'token parameter smoke' }],
+    max_tokens: 12000
+  }, { profile: advertisedCompletionTokens }).body;
+  assert(advertisedCompletionBody.max_tokens == null, 'max_tokens should be removed when max_completion_tokens is advertised');
+  assert(advertisedCompletionBody.max_completion_tokens === 12000, 'requested output tokens should move to max_completion_tokens');
+  const advertisedLegacyTokens = resolveOpenAiModelProfile('provider/legacy-model', {
+    supportedParameters: ['max_tokens']
+  });
+  assert(advertisedLegacyTokens.maxOutputTokensParam === 'max_tokens', 'advertised max_tokens control should keep the legacy parameter');
+
+  const oSeries = resolveOpenAiModelProfile('openai/o3-mini');
+  assert(oSeries.maxOutputTokensParam === 'max_completion_tokens', `o-series should use max_completion_tokens, got ${oSeries.maxOutputTokensParam}`);
+  const oSeriesBody = transformChatBodyForModel({
+    model: 'openai/o3-mini',
+    messages: [{ role: 'user', content: 'o-series token smoke' }],
+    max_tokens: 4000
+  }, { profile: oSeries }).body;
+  assert(oSeriesBody.max_completion_tokens === 4000 && oSeriesBody.max_tokens == null, 'o-series request should emit only max_completion_tokens');
+
+  const nativeDisabled = resolveOpenAiModelProfile('gpt-4o', {}, {
+    'gpt-4o': { supportsNativeToolCalls: false }
+  });
+  assert(nativeDisabled.capabilities.toolcall === false, 'native tool override should update capability');
+  assert(nativeDisabled.toolCallStrategy === 'json_fallback', `native tool disable override should recompute strategy, got ${nativeDisabled.toolCallStrategy}`);
+  const explicitStrategy = resolveOpenAiModelProfile('gpt-4o', {}, {
+    'gpt-4o': { supportsNativeToolCalls: false, toolCallStrategy: 'disabled' }
+  });
+  assert(explicitStrategy.toolCallStrategy === 'disabled', 'explicit tool strategy override should remain authoritative');
+
   const llama = resolveOpenAiModelProfile('llama-3.1-8b-instruct');
   assert(llama.toolCallStrategy === 'json_fallback', `llama should use json fallback, got ${llama.toolCallStrategy}`);
 

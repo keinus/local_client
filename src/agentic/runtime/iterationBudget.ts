@@ -1,6 +1,11 @@
 function createIterationBudget(input: any = {}) {
-  const maxSteps = Math.max(1, Math.min(50, Number(input.maxSteps || input.max_steps || 5)));
-  const maxToolCalls = Math.max(1, Math.min(200, Number(input.maxToolCalls || input.max_tool_calls || maxSteps * 8)));
+  const clamp = (value, fallback, max) => {
+    const parsed = Number(value);
+    const safe = Number.isFinite(parsed) ? parsed : fallback;
+    return Math.max(1, Math.min(max, Math.floor(safe)));
+  };
+  const maxSteps = clamp(input.maxSteps ?? input.max_steps, 5, 90);
+  const maxToolCalls = clamp(input.maxToolCalls ?? input.max_tool_calls, maxSteps * 8, 200);
   let steps = 0;
   let toolCalls = 0;
   return {
@@ -15,7 +20,14 @@ function createIterationBudget(input: any = {}) {
       return toolCalls;
     },
     snapshot() {
-      return { steps, toolCalls, maxSteps, maxToolCalls };
+      return {
+        steps,
+        toolCalls,
+        maxSteps,
+        maxToolCalls,
+        remainingSteps: Math.max(0, maxSteps - steps),
+        remainingToolCalls: Math.max(0, maxToolCalls - toolCalls)
+      };
     }
   };
 }

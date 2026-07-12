@@ -42,11 +42,12 @@ function contentText(value) {
   return textFromTextPartsOnly(value ?? '');
 }
 
-function messageForTextOnly(message: any = {}) {
-  return {
-    ...message,
-    content: contentText(message?.content)
-  };
+function serializedChars(value) {
+  try {
+    return JSON.stringify(value == null ? null : value).length;
+  } catch {
+    return String(value || '').length;
+  }
 }
 
 function normalizeMessage(message: any = {}) {
@@ -193,16 +194,79 @@ function compactMessageForSummary(message, maxChars = 2400) {
   return `${role}: ${compactText(contentText(message?.content), maxChars)}`;
 }
 
+function compactToolCallArguments(value, maxChars) {
+  const raw = typeof value === 'string' ? value : JSON.stringify(value == null ? {} : value);
+  const limit = Math.max(240, Math.floor(Number(maxChars) || 240));
+  if (raw.length <= limit) return raw;
+  let parsed = null;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    parsed = null;
+  }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const compacted: any = {};
+    const keys = Object.keys(parsed).slice(0, 20);
+    const perValue = Math.max(80, Math.floor((limit - 160) / Math.max(1, keys.length)));
+    for (const key of keys) {
+      const item = parsed[key];
+      compacted[key] = typeof item === 'string'
+        ? compactTextBalanced(item, perValue)
+        : item;
+    }
+    compacted._agentic_compressed = true;
+    const json = JSON.stringify(compacted);
+    if (json.length <= limit) return json;
+  }
+  return JSON.stringify({
+    _agentic_compressed: true,
+    preview: compactTextBalanced(raw, Math.max(120, Math.floor(limit * 0.55)))
+  });
+}
+
+function compactAssistantToolCalls(message: any = {}, maxChars = 1200) {
+  const calls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  if (!calls.length) return calls;
+  const perCall = Math.max(240, Math.floor(Number(maxChars || 1200) / calls.length));
+  return calls.map((call) => {
+    if (!call || typeof call !== 'object') return call;
+    const fn = call.function && typeof call.function === 'object' ? call.function : {};
+    return {
+      ...call,
+      function: {
+        ...fn,
+        arguments: compactToolCallArguments(fn.arguments, perCall)
+      }
+    };
+  });
+}
+
+function messageBudgetChars(message: any = {}) {
+  return contentText(message?.content).length + serializedChars(message?.tool_calls || []);
+}
+
 function compactTailMessages(messages, maxChars) {
   const rows = Array.isArray(messages) ? messages : [];
   const budget = Math.max(800, Math.floor(Number(maxChars) || 800));
-  const total = rows.reduce((sum, message) => sum + contentText(message?.content).length, 0);
+  const total = rows.reduce((sum, message) => sum + messageBudgetChars(message), 0);
   if (total <= budget) return rows;
   const perMessage = Math.max(400, Math.floor(budget / Math.max(1, rows.length)));
   return rows.map((message) => {
     if (!message || typeof message !== 'object') return message;
-    if (String(message.role || '') === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) return message;
     const role = String(message.role || '');
+    if (role === 'user' && Array.isArray(message.content)) {
+      // The current multimodal turn cannot be semantically compressed. Preserve it
+      // intact and let the upstream byte guard return an explicit size error rather
+      // than silently dropping image_url parts.
+      return message;
+    }
+    if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      return {
+        ...message,
+        content: compactText(contentText(message.content), Math.max(200, Math.floor(perMessage * 0.2))),
+        tool_calls: compactAssistantToolCalls(message, Math.max(240, Math.floor(perMessage * 0.8)))
+      };
+    }
     return {
       ...message,
       content: role === 'user'
@@ -242,6 +306,13 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   const rows = sanitized.messages;
   const latestUserIndex = (() => {
     for (let index = rows.length - 1; index >= 0; index -= 1) {
+      if (
+        rows[index]?.role === 'user' &&
+        !rows[index]?.agenticInternal &&
+        !rows[index]?.agentic_internal
+      ) return index;
+    }
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
       if (rows[index]?.role === 'user') return index;
     }
     return rows.length ? Math.max(0, rows.length - 6) : 0;
@@ -249,9 +320,8 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   const earlier = rows.slice(0, latestUserIndex);
   const rawTail = rows.slice(latestUserIndex);
   const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.42));
-  const retainedTail = compactTailMessages(rawTail, retainedTailBudget)
-    .map((message) => Array.isArray(message?.content) ? messageForTextOnly(message) : message);
-  const retainedTailChars = retainedTail.reduce((sum, message) => sum + contentText(message?.content).length, 0);
+  const retainedTail = compactTailMessages(rawTail, retainedTailBudget);
+  const retainedTailChars = retainedTail.reduce((sum, message) => sum + messageBudgetChars(message), 0);
   const summaryBudget = Math.max(800, maxChars - retainedTailChars - 1600);
   const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');
   const summary = compactText(joined, summaryBudget);

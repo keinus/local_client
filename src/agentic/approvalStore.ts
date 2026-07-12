@@ -1,12 +1,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
 const { ensureAgenticHome } = require('./privateHome');
 const { getAgenticWorkspace } = require('./workspaceRegistry');
 const { assertPathAllowed } = require('./toolGuards');
 const { appendAgenticToolEvent, openAgenticSessionDb } = require('./sessionDb');
-const { startBackgroundProcess } = require('./tools/processRegistry');
+const {
+  startBackgroundProcess,
+  spawnProcessTree,
+  terminateProcessTree
+} = require('./tools/processRegistry');
 const { applyPatches, parseV4aPatch } = require('./patchApply');
 const { appendBoundedText } = require('./toolOutput');
 const { loadRuntimeConfig } = require('../config');
@@ -15,6 +18,9 @@ const { withBundledRipgrepOnPath } = require('./ripgrepRuntime');
 const { executeGitAction } = require('./gitService');
 
 const approvalDecisionChains = new Map();
+const activeApprovalExecutions = new Set();
+const DEFAULT_APPROVAL_EXECUTION_LEASE_MS = 6 * 60 * 1000;
+const MAX_APPROVAL_EXECUTION_LEASE_MS = 35 * 60 * 1000;
 
 function approvalsPath(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).root, 'approvals.json');
@@ -24,9 +30,60 @@ function readState(dataRoot) {
   const filePath = approvalsPath(dataRoot);
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return {
+    const state = {
       approvals: Array.isArray(parsed.approvals) ? parsed.approvals : []
     };
+    const now = Date.now();
+    const reconciledAt = new Date(now).toISOString();
+    let changed = false;
+    const reconciledRows = [];
+    state.approvals = state.approvals.map((row) => {
+      const status = String(row?.status || '');
+      if (!['executing', 'rejecting'].includes(status) || activeApprovalExecutions.has(row?.id)) return row;
+      const startedAt = Date.parse(row?.executionLease?.startedAt || row?.decision?.startedAt || row?.createdAt || '');
+      const explicitExpiry = Date.parse(row?.executionLease?.expiresAt || row?.decision?.leaseExpiresAt || '');
+      const expiresAt = Number.isFinite(explicitExpiry)
+        ? explicitExpiry
+        : (Number.isFinite(startedAt) ? startedAt : now) + DEFAULT_APPROVAL_EXECUTION_LEASE_MS;
+      if (expiresAt > now) return row;
+      changed = true;
+      if (status === 'rejecting') {
+        const reconciled = {
+          ...row,
+          status: 'rejected',
+          executionLease: null,
+          decision: { ...(row.decision || {}), reconciledAt, interrupted: true },
+          decidedAt: row.decidedAt || reconciledAt
+        };
+        reconciledRows.push(reconciled);
+        return reconciled;
+      }
+      const replayResult = { ok: false, error: 'approval_execution_interrupted' };
+      const reconciled = {
+        ...row,
+        status: 'failed',
+        executionLease: null,
+        decision: {
+          ...(row.decision || {}),
+          execution: replayResult,
+          reconciledAt,
+          interrupted: true
+        },
+        replayResult,
+        decidedAt: row.decidedAt || reconciledAt
+      };
+      reconciledRows.push(reconciled);
+      return reconciled;
+    });
+    if (changed) {
+      try {
+        writeState(dataRoot, state);
+      } catch {
+        // Return the reconciled view even if the compatibility JSON cannot be rewritten yet.
+      }
+      for (const row of reconciledRows) persistApprovalDb(dataRoot, row);
+    }
+    return state;
   } catch {
     return { approvals: [] };
   }
@@ -106,9 +163,16 @@ function applyPatchInput(original, input: any = {}) {
   return applyPatches(original, input);
 }
 
-function runForeground(command, args, cwd, timeoutMs) {
+function runForeground(command, args, cwd, timeoutMs, options: any = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
+    if (options.signal?.aborted) {
+      const err: any = new Error(String(options.signal.reason || 'agentic_tool_aborted'));
+      err.name = 'AbortError';
+      err.code = 'agentic_tool_aborted';
+      reject(err);
+      return;
+    }
+    const child = spawnProcessTree(command, args, {
       cwd,
       shell: false,
       windowsHide: true,
@@ -117,18 +181,48 @@ function runForeground(command, args, cwd, timeoutMs) {
     let stdout = '';
     let stderr = '';
     let settled = false;
-    const timer = setTimeout(() => {
+    let stopping = false;
+    let timer: any = null;
+    let abortHandler: any = null;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      if (abortHandler) options.signal?.removeEventListener?.('abort', abortHandler);
+    };
+    const stopAndReject = async (err) => {
+      if (settled || stopping) return;
+      stopping = true;
+      cleanup();
+      let termination;
+      try {
+        termination = await terminateProcessTree(child);
+      } catch {
+        termination = { exited: false, forced: true };
+      }
       if (settled) return;
       settled = true;
-      child.kill();
+      err.processTreeExited = termination.exited === true;
+      err.forced = termination.forced === true;
+      err.stdout = stdout.slice(-60000);
+      err.stderr = stderr.slice(-60000);
+      reject(err);
+    };
+    timer = setTimeout(() => {
       const err: any = new Error('terminal_timeout');
       err.code = 'terminal_timeout';
       err.status = 'failed';
       err.timeoutMs = timeoutMs;
-      err.stdout = stdout.slice(-60000);
-      err.stderr = stderr.slice(-60000);
-      reject(err);
+      void stopAndReject(err);
     }, timeoutMs);
+    if (options.signal) {
+      abortHandler = () => {
+        const err: any = new Error(String(options.signal.reason || 'agentic_tool_aborted'));
+        err.name = 'AbortError';
+        err.code = 'agentic_tool_aborted';
+        err.status = 'failed';
+        void stopAndReject(err);
+      };
+      options.signal.addEventListener?.('abort', abortHandler, { once: true });
+    }
     child.stdout?.on('data', (chunk) => {
       stdout = appendBoundedText(stdout, String(chunk || ''), 60000);
     });
@@ -136,15 +230,15 @@ function runForeground(command, args, cwd, timeoutMs) {
       stderr = appendBoundedText(stderr, String(chunk || ''), 60000);
     });
     child.on('error', (err) => {
-      if (settled) return;
+      if (settled || stopping) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(err);
     });
     child.on('close', (code, signal) => {
-      if (settled) return;
+      if (settled || stopping) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       resolve({
         ok: code === 0,
         exitCode: code,
@@ -168,6 +262,16 @@ function shellCommandArgs(command) {
     command: '/bin/sh',
     args: ['-lc', text]
   };
+}
+
+function approvalExecutionLeaseMs(row) {
+  const replay = normalizeReplay(row);
+  const input = replay.input || {};
+  const requested = Number(input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : 0));
+  const base = Number.isFinite(requested) && requested > 0
+    ? requested + 60000
+    : DEFAULT_APPROVAL_EXECUTION_LEASE_MS;
+  return Math.max(60000, Math.min(MAX_APPROVAL_EXECUTION_LEASE_MS, base));
 }
 
 function replayV4aPatch(workspaceRoot, allowPolicy, input: any = {}) {
@@ -232,7 +336,7 @@ function replayV4aPatch(workspaceRoot, allowPolicy, input: any = {}) {
   };
 }
 
-async function executeApprovalReplay(dataRoot, row) {
+async function executeApprovalReplay(dataRoot, row, options: any = {}) {
   const replay = normalizeReplay(row);
   if (!replay.operation) return { ok: false, reason: 'approval_replay_missing' };
   const workspace = getAgenticWorkspace(dataRoot, row.workspaceId);
@@ -255,7 +359,7 @@ async function executeApprovalReplay(dataRoot, row) {
       ? input.arguments
       : input.args && typeof input.args === 'object' && !Array.isArray(input.args) ? input.args : {};
     const config = loadRuntimeConfig(dataRoot);
-    const manager = createMcpManager({ agenticConfig: config?.agentic || {} });
+    const manager = createMcpManager({ agenticConfig: config?.agentic || {}, signal: options.signal });
     try {
       const result = await manager.callTool(serverId, toolName, args);
       return {
@@ -315,6 +419,7 @@ async function executeApprovalReplay(dataRoot, row) {
         args: shell.args,
         cwd,
         env: withBundledRipgrepOnPath(),
+        signal: options.signal,
         notifyOnComplete: input.notifyOnComplete === true || input.notify_on_complete === true,
         watchPatterns: Array.isArray(input.watchPatterns || input.watch_patterns)
           ? (input.watchPatterns || input.watch_patterns).map(String)
@@ -329,7 +434,7 @@ async function executeApprovalReplay(dataRoot, row) {
       };
     }
     const timeoutMs = Math.max(100, Math.min(1800000, Number(input.timeoutMs || 300000)));
-    const result: any = await runForeground(shell.command, shell.args, cwd, timeoutMs);
+    const result: any = await runForeground(shell.command, shell.args, cwd, timeoutMs, { signal: options.signal });
     return {
       operation: replay.operation,
       ...result
@@ -435,15 +540,25 @@ function withApprovalStateLock(dataRoot, fn) {
 
 async function decideApproval(dataRoot, approvalId, decision: any = {}) {
   const id = String(approvalId || '').trim();
+  const decisionSignal = decision?.signal || null;
+  const persistedDecision = { ...(decision && typeof decision === 'object' ? decision : {}) };
+  delete persistedDecision.signal;
   const pending: any = await withApprovalStateLock(dataRoot, () => {
     const state = readState(dataRoot);
     const row = state.approvals.find((item) => item.id === id);
     if (!row) throw new Error('approval_not_found');
     if (row.status !== 'pending') throw new Error('approval_already_decided');
+    const startedAt = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + approvalExecutionLeaseMs(row)).toISOString();
     const executing = {
       ...row,
-      status: decision.approved === true ? 'executing' : 'rejecting',
-      decision: { ...decision, startedAt: new Date().toISOString() }
+      status: persistedDecision.approved === true ? 'executing' : 'rejecting',
+      executionLease: {
+        owner: `pid-${process.pid}-${crypto.randomUUID()}`,
+        startedAt,
+        expiresAt
+      },
+      decision: { ...persistedDecision, startedAt, leaseExpiresAt: expiresAt }
     };
     state.approvals = state.approvals.map((item) => item.id === id ? executing : item);
     writeState(dataRoot, state);
@@ -452,11 +567,14 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
   });
   let execution = null;
   let executionError = '';
-  if (decision.approved === true) {
+  if (persistedDecision.approved === true) {
+    activeApprovalExecutions.add(id);
     try {
-      execution = await executeApprovalReplay(dataRoot, pending);
+      execution = await executeApprovalReplay(dataRoot, pending, { signal: decisionSignal });
     } catch (err) {
       executionError = err?.message || String(err || 'approval_execution_failed');
+    } finally {
+      activeApprovalExecutions.delete(id);
     }
   }
   const found: any = await withApprovalStateLock(dataRoot, () => {
@@ -466,13 +584,14 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
       if (row.id !== id) return row;
       const replayResult = execution || (executionError ? { ok: false, error: executionError } : null);
       const enrichedDecision = {
-        ...decision,
+        ...persistedDecision,
         ...(execution ? { execution } : {}),
         ...(executionError ? { execution: { ok: false, error: executionError } } : {})
       };
       updated = {
         ...row,
-        status: decision.approved === true ? 'approved' : 'rejected',
+        status: persistedDecision.approved === true ? 'approved' : 'rejected',
+        executionLease: null,
         decision: enrichedDecision,
         replayResult,
         decidedAt: new Date().toISOString()
@@ -488,7 +607,7 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
     try {
       appendAgenticToolEvent(dataRoot, {
         sessionId: found.sessionId,
-        type: decision.approved === true ? 'approval_approved' : 'approval_rejected',
+        type: persistedDecision.approved === true ? 'approval_approved' : 'approval_rejected',
         tool: found.operation,
         callId: found.request?.toolCallId || '',
         input: found.request,

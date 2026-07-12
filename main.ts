@@ -1,7 +1,7 @@
 const path = require('node:path');
 const fs = require('node:fs');
 const zlib = require('node:zlib');
-const { app, BrowserWindow, shell, dialog, Menu } = require('electron');
+const { app, BrowserWindow, shell, dialog, Menu, screen } = require('electron');
 const { resolveDataRoot, assertInstallDirWritable, ensureDataLayout } = require('./src/paths');
 const { loadRuntimeConfig } = require('./src/config');
 const { loadOrCreateProviderKey } = require('./src/secretStore');
@@ -17,16 +17,128 @@ const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHos
 const { scheduleWikiRerankerPrewarm } = require('./src/wikiReranker');
 
 let providerServer;
-let closingApp = false;
+
+function normalizeExternalOrigin(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
 const ALLOWED_EXTERNAL_ORIGINS = new Set(
   String(process.env.ALLOWED_EXTERNAL_ORIGINS || '')
     .split(',')
-    .map((v) => v.trim().toLowerCase())
+    .map(normalizeExternalOrigin)
     .filter(Boolean)
 );
 
 const APP_DISPLAY_NAME = '사유 기록';
 const OPEN_SOURCE_LICENSE_NOTICE_PATH = path.join(__dirname, 'open-source-licenses.txt');
+
+function initialWindowBounds(workAreaSize: any = {}) {
+  const availableWidth = Math.max(1, Math.floor(Number(workAreaSize.width) || 1680));
+  const availableHeight = Math.max(1, Math.floor(Number(workAreaSize.height) || 1050));
+  const width = Math.min(1680, availableWidth);
+  const height = Math.min(1050, availableHeight);
+  return {
+    width,
+    height,
+    minWidth: Math.min(1080, width),
+    minHeight: Math.min(700, height)
+  };
+}
+
+async function openExternalSafely(shellRef, url, onError = (_err: any) => {}) {
+  try {
+    await shellRef.openExternal(url);
+    return true;
+  } catch (err) {
+    try {
+      onError(err);
+    } catch {
+      // External launch failures must never become a main-process rejection.
+    }
+    return false;
+  }
+}
+
+async function loadRendererFile(win, filePath, onError = (_err: any) => {}) {
+  try {
+    await win.loadFile(filePath);
+    return true;
+  } catch (err) {
+    try {
+      onError(err);
+    } catch {
+      // The original load rejection is already handled even if diagnostics fail.
+    }
+    return false;
+  }
+}
+
+function shouldShowRendererLoadFailure(errorCode, isMainFrame) {
+  return isMainFrame === true && Number(errorCode) !== -3;
+}
+
+async function closeProviderServer(server) {
+  if (!server) return;
+  if (typeof server.closeAsync === 'function') {
+    await server.closeAsync();
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
+function createBeforeQuitHandler({
+  appRef,
+  getProviderServer,
+  closeProviderServerFn,
+  closeEmbeddingHostFn,
+  closeWikiVectorDbsFn,
+  closeAllAppDbsFn,
+  onError = (_errors: any[]) => {}
+}) {
+  let state = 'idle';
+  return function handleBeforeQuit(event) {
+    if (state === 'complete') return;
+    event.preventDefault();
+    if (state === 'in_progress') return;
+    state = 'in_progress';
+    void (async () => {
+      const errors: any[] = [];
+      const steps = [
+        () => closeProviderServerFn(getProviderServer()),
+        () => closeEmbeddingHostFn(),
+        () => closeWikiVectorDbsFn(),
+        () => closeAllAppDbsFn()
+      ];
+      for (const step of steps) {
+        try {
+          await step();
+        } catch (err) {
+          errors.push(err);
+        }
+      }
+      if (errors.length) {
+        try {
+          onError(errors);
+        } catch {
+          // Shutdown must still reach the final quit if diagnostics cannot be written.
+        }
+      }
+      state = 'complete';
+      appRef.quit();
+    })();
+  };
+}
 
 function showAboutDialog(ownerWindow = null) {
   const detail = [
@@ -347,7 +459,8 @@ function installRendererDiagnostics(win, dataRoot, logger) {
     if (diagnosticShown || win.isDestroyed()) return;
     diagnosticShown = true;
     log(`show_diagnostic title=${title} detail=${String(detail || '').slice(0, 500)}`);
-    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(diagnosticHtml(title, detail, dataRoot))}`);
+    void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(diagnosticHtml(title, detail, dataRoot))}`)
+      .catch((err) => log(`diagnostic_load_failed error=${compactError(err)}`));
   };
 
   const inspectRenderer = async (label) => {
@@ -404,7 +517,7 @@ function installRendererDiagnostics(win, dataRoot, logger) {
   });
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     log(`did_fail_load code=${errorCode} desc=${errorDescription} url=${validatedURL} mainFrame=${isMainFrame}`);
-    if (isMainFrame) {
+    if (shouldShowRendererLoadFailure(errorCode, isMainFrame)) {
       showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 실패`, `did-fail-load ${errorCode}: ${errorDescription}\n${validatedURL}`);
     }
   });
@@ -433,13 +546,18 @@ function installRendererDiagnostics(win, dataRoot, logger) {
       }
     })();
   }, 15000);
+  return { showDiagnostic };
 }
 
 function showBootstrapError(dataRoot, err) {
   const rawMessage = String(err && err.message ? err.message : err || 'unknown_error');
   let detail = `앱 초기화에 실패했습니다.\n\n오류: ${rawMessage}`;
 
-  if (rawMessage.includes('lancedb_not_installed')) {
+  if (rawMessage.includes('EADDRINUSE')) {
+    detail += '\n\nProvider 포트가 이미 사용 중입니다. 실행 중인 다른 PersonalArchive 창을 종료하거나 Admin 설정의 provider port를 변경한 뒤 다시 실행하세요.';
+  } else if (rawMessage.includes('EACCES') && rawMessage.includes('listen')) {
+    detail += '\n\nProvider 포트를 열 권한이 없습니다. 다른 포트를 선택하거나 로컬 보안 정책을 확인하세요.';
+  } else if (rawMessage.includes('lancedb_not_installed')) {
     detail += '\n\nLanceDB 네이티브 모듈 로드에 실패했습니다. 현재 플랫폼용 패키지가 포함된 빌드를 사용하세요.';
   } else if (
     rawMessage.includes('secret_decrypt_failed') ||
@@ -458,12 +576,9 @@ function showBootstrapError(dataRoot, err) {
 }
 
 function createWindow(dataRoot, logger) {
+  const bounds = initialWindowBounds(screen.getPrimaryDisplay()?.workAreaSize);
   const win = new BrowserWindow({
-    width: 1680,
-    height: 1050,
-    minWidth: 1080,
-    minHeight: 1050,
-    useContentSize: true,
+    ...bounds,
     icon: path.join(__dirname, 'renderer', 'assets', 'app-icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -483,21 +598,24 @@ function createWindow(dataRoot, logger) {
     }
     const origin = parsed.origin.toLowerCase();
     if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && ALLOWED_EXTERNAL_ORIGINS.has(origin)) {
-      shell.openExternal(url);
+      void openExternalSafely(shell, url, (err) => {
+        appendRendererDiagnostic(dataRoot, `external_open_failed origin=${origin} error=${compactError(err)}`);
+      });
     }
     return { action: 'deny' };
   });
 
-  win.webContents.on('will-navigate', (event, url) => {
-    if (String(url || '').startsWith('data:text/html')) return;
+  win.webContents.on('will-navigate', (event) => {
     event.preventDefault();
   });
 
-  installRendererDiagnostics(win, dataRoot, logger);
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const diagnostics = installRendererDiagnostics(win, dataRoot, logger);
+  void loadRendererFile(win, path.join(__dirname, 'renderer', 'index.html'), (err) => {
+    diagnostics.showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 실패`, compactError(err));
+  });
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   const dataRoot = resolveDataRoot();
   try {
     assertInstallDirWritable(dataRoot);
@@ -525,6 +643,7 @@ app.whenReady().then(() => {
       onLog: logger.log,
       historyStore
     });
+    await providerServer.ready;
 
     registerIpc({
       runtimeState,
@@ -551,18 +670,25 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', (event) => {
-  if (closingApp) return;
-  closingApp = true;
-  event.preventDefault();
-  if (providerServer) {
-    providerServer.close();
+app.on('before-quit', createBeforeQuitHandler({
+  appRef: app,
+  getProviderServer: () => providerServer,
+  closeProviderServerFn: closeProviderServer,
+  closeEmbeddingHostFn: closeEmbeddingHost,
+  closeWikiVectorDbsFn: closeWikiVectorDbs,
+  closeAllAppDbsFn: closeAllAppDbs,
+  onError: (errors) => {
+    process.stderr.write(`[${new Date().toISOString()}] shutdown_error ${errors.map(compactError).join(' | ')}\n`);
   }
-  Promise.resolve()
-    .then(() => closeEmbeddingHost())
-    .then(() => closeWikiVectorDbs())
-    .finally(() => {
-      closeAllAppDbs();
-      app.quit();
-    });
-});
+}));
+
+module.exports = {
+  __test: {
+    createBeforeQuitHandler,
+    initialWindowBounds,
+    loadRendererFile,
+    normalizeExternalOrigin,
+    openExternalSafely,
+    shouldShowRendererLoadFailure
+  }
+};

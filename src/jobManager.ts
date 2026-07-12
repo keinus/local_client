@@ -113,9 +113,12 @@ function createJobManager() {
 
   function trimOldJobs() {
     if (jobs.size < MAX_JOBS) return;
-    const ordered = [...jobs.values()].sort((a, b) => a.created_at - b.created_at);
+    const terminal = new Set(['completed', 'failed', 'canceled']);
+    const ordered = [...jobs.values()]
+      .filter((row) => terminal.has(String(row.status || '')))
+      .sort((a, b) => a.created_at - b.created_at);
     const over = jobs.size - MAX_JOBS + 1;
-    for (let i = 0; i < over; i += 1) {
+    for (let i = 0; i < Math.min(over, ordered.length); i += 1) {
       jobs.delete(ordered[i].job_id);
     }
   }

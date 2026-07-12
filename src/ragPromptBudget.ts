@@ -77,6 +77,13 @@ function lastUserMessageIndex(messages) {
   return messages.length ? messages.length - 1 : -1;
 }
 
+function recentAtomicHistorySuffix(messages, preserveCount) {
+  if (!Array.isArray(messages) || preserveCount <= 0) return [];
+  let start = Math.max(0, messages.length - preserveCount);
+  while (start > 0 && messages[start]?.role !== 'user') start -= 1;
+  return messages.slice(start);
+}
+
 function compactHistorySummary(messages, maxChars) {
   const limit = Math.max(0, Number(maxChars || 0));
   if (!messages.length || limit <= HISTORY_SUMMARY_HEADER.length + 32) return '';
@@ -172,23 +179,24 @@ function fitHistoryToByteBudget({
       : oversizedCurrentInputResult({ body, trace, budget, originalBytes, ratiosTried, streamReplay });
   }
 
-  const currentMessage = messages[currentIndex];
-  const systemMessages = messages.filter((message) => message?.role === 'system');
-  const historyMessages = messages.filter((message, index) => index !== currentIndex && message?.role !== 'system');
+  const prefixMessages = messages.slice(0, currentIndex);
+  const currentSuffix = messages.slice(currentIndex);
+  const systemMessages = prefixMessages.filter((message) => message?.role === 'system');
+  const historyMessages = prefixMessages.filter((message) => message?.role !== 'system');
   const preserveVariants = [4, 2, 0];
   const summaryVariants = [4000, 2400, 1200, 600, 0];
   let best: any = null;
 
   for (const preserveCount of preserveVariants) {
-    const recent = preserveCount > 0 ? historyMessages.slice(-preserveCount) : [];
-    const older = preserveCount > 0 ? historyMessages.slice(0, Math.max(0, historyMessages.length - preserveCount)) : historyMessages;
+    const recent = recentAtomicHistorySuffix(historyMessages, preserveCount);
+    const older = recent.length > 0 ? historyMessages.slice(0, historyMessages.length - recent.length) : historyMessages;
     for (const summaryMaxChars of summaryVariants) {
       const summary = compactHistorySummary(older, summaryMaxChars);
       const compactedMessages = [
         ...systemMessages,
         ...(summary ? [{ role: HISTORY_SUMMARY_ROLE, content: summary }] : []),
         ...recent,
-        currentMessage
+        ...currentSuffix
       ];
       const candidateBody = {
         ...(body || {}),
@@ -222,7 +230,7 @@ function fitHistoryToByteBudget({
 
   const currentOnlyBody = {
     ...(body || {}),
-    messages: [...systemMessages, currentMessage]
+    messages: [...systemMessages, ...currentSuffix]
   };
   const currentOnlyBytes = estimateJsonBytes(currentOnlyBody);
   if (currentOnlyBytes <= budget.maxBytes) {

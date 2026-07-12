@@ -1,0 +1,196 @@
+/* eslint-disable no-console */
+const http = require('node:http');
+const { once } = require('node:events');
+const { chatCompletion, completionStreamText } = require('../src/llmClient');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function readJson(req): Promise<any> {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => resolve(raw ? JSON.parse(raw) : {}));
+    req.on('error', reject);
+  });
+}
+
+function chunk(model, delta, finishReason = null) {
+  return JSON.stringify({
+    id: `chatcmpl-${model}`,
+    object: 'chat.completion.chunk',
+    model,
+    choices: [{ index: 0, delta, finish_reason: finishReason }]
+  });
+}
+
+async function startUpstream() {
+  const closed = new Map();
+  const calls = [];
+  const server = http.createServer(async (req, res) => {
+    const body = await readJson(req);
+    const model = String(body.model || 'unknown');
+    calls.push(model);
+    closed.set(model, false);
+    res.on('close', () => closed.set(model, true));
+
+    if (model === 'no-header-json') {
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        model,
+        choices: [{ index: 0, message: { role: 'assistant', content: 'NO HEADER JSON' }, finish_reason: 'stop' }]
+      }));
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    if (model === 'truncated') {
+      res.end(`data: ${chunk(model, { content: 'partial' })}\n\n`);
+      return;
+    }
+    if (model === 'multi-data') {
+      res.end([
+        'data: {"choices":[{"delta":{"content":"MULTI"}',
+        'data: ,"finish_reason":"stop"}]}',
+        '',
+        'data: [DONE]',
+        ''
+      ].join('\n'));
+      return;
+    }
+    if (model === 'done-open') {
+      res.write(`data: ${chunk(model, { content: 'DONE OPEN' })}\n\n`);
+      res.write(`data: ${chunk(model, {}, 'stop')}\n\n`);
+      res.write('data: [DONE]\n\n');
+      const timer = setInterval(() => {
+        if (!res.destroyed) res.write(': keepalive\n\n');
+      }, 25);
+      res.on('close', () => clearInterval(timer));
+      return;
+    }
+    if (model === 'malformed') {
+      res.write('data: {not-json}\n\n');
+      const timer = setInterval(() => {
+        if (!res.destroyed) res.write(': keepalive\n\n');
+      }, 25);
+      res.on('close', () => clearInterval(timer));
+      return;
+    }
+
+    res.write(`data: ${chunk(model, { content: 'first' })}\n\n`);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return {
+    server,
+    calls,
+    closed,
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions`
+  };
+}
+
+async function requestStream(baseUrl, model, options: any = {}) {
+  const result = await chatCompletion({
+    runtime: {
+      baseUrl,
+      model,
+      timeoutMs: options.timeoutMs || 2000
+    },
+    timeoutCode: options.timeoutCode || 'smoke_stream_timeout',
+    signal: options.signal,
+    body: {
+      model,
+      stream: true,
+      messages: [{ role: 'user', content: 'stream resilience smoke' }]
+    }
+  });
+  return completionStreamText(result.resp, { reasoningAsContent: false });
+}
+
+async function expectError(promise, code) {
+  let actual = '';
+  try {
+    await promise;
+  } catch (err) {
+    actual = String(err?.code || err?.message || '');
+  }
+  assert(actual === code, `expected ${code}, got ${actual || 'no error'}`);
+}
+
+async function waitFor(condition, timeoutMs, label) {
+  const startedAt = Date.now();
+  while (!condition()) {
+    if (Date.now() - startedAt >= timeoutMs) throw new Error(`timeout:${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function main() {
+  const upstream: any = await startUpstream();
+  try {
+    const callsBeforePreflight = upstream.calls.length;
+    await expectError(chatCompletion({
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'small-context',
+        modelMeta: { contextWindow: 4096, maxOutputTokens: 512 },
+        timeoutMs: 2000
+      },
+      body: {
+        model: 'small-context',
+        stream: false,
+        messages: [{ role: 'user', content: `preflight ${'x'.repeat(17000)}` }]
+      }
+    }), 'context_window_input_too_large');
+    assert(upstream.calls.length === callsBeforePreflight, 'llm context preflight should reject before fetch');
+
+    await expectError(requestStream(upstream.baseUrl, 'header-timeout', {
+      timeoutMs: 100,
+      timeoutCode: 'smoke_stream_timeout'
+    }), 'smoke_stream_timeout');
+    await waitFor(() => upstream.closed.get('header-timeout') === true, 1000, 'header_timeout_close');
+
+    const controller = new AbortController();
+    const cancelRequest = requestStream(upstream.baseUrl, 'header-cancel', {
+      timeoutMs: 2000,
+      signal: controller.signal
+    });
+    setTimeout(() => controller.abort('smoke_user_cancel'), 75);
+    await expectError(cancelRequest, 'smoke_user_cancel');
+    await waitFor(() => upstream.closed.get('header-cancel') === true, 1000, 'header_cancel_close');
+
+    await expectError(requestStream(upstream.baseUrl, 'truncated'), 'provider_stream_terminated');
+
+    const doneStartedAt = Date.now();
+    const done = await requestStream(upstream.baseUrl, 'done-open');
+    assert(done.content === 'DONE OPEN', `DONE-open content mismatch: ${done.content}`);
+    assert(done.finishReason === 'stop', `DONE-open finish mismatch: ${done.finishReason}`);
+    assert(Date.now() - doneStartedAt < 500, 'DONE-open should finish without waiting for EOF');
+    await waitFor(() => upstream.closed.get('done-open') === true, 1000, 'done_open_close');
+
+    await expectError(requestStream(upstream.baseUrl, 'malformed'), 'invalid_upstream_sse_json');
+    await waitFor(() => upstream.closed.get('malformed') === true, 1000, 'malformed_close');
+
+    const noHeader = await requestStream(upstream.baseUrl, 'no-header-json');
+    assert(noHeader.content === 'NO HEADER JSON', `no-header JSON mismatch: ${noHeader.content}`);
+
+    const multi = await requestStream(upstream.baseUrl, 'multi-data');
+    assert(multi.content === 'MULTI', `multi-data content mismatch: ${multi.content}`);
+    assert(multi.finishReason === 'stop', `multi-data finish mismatch: ${multi.finishReason}`);
+
+    console.log(JSON.stringify({ ok: true, checks: 15 }));
+  } finally {
+    upstream.server.closeAllConnections?.();
+    upstream.server.close();
+    await once(upstream.server, 'close');
+  }
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

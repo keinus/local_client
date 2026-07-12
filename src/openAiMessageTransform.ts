@@ -1,3 +1,4 @@
+const { createHash } = require('crypto');
 const { textFromContentValue: messageContentToText } = require('./thinkingContent');
 const { isQwenAgenticProfile } = require('./qwenAgenticSupport');
 
@@ -13,14 +14,27 @@ function scrubClaudeToolId(value) {
   return String(value || '').replace(/[^a-zA-Z0-9_-]/g, '_') || 'tool_call';
 }
 
-function scrubMistralToolId(value) {
-  const raw = String(value || '').replace(/[^a-zA-Z0-9]/g, '');
-  return raw.slice(0, 9).padEnd(9, '0') || '000000000';
+function scrubMistralToolId(value, salt = 0) {
+  const raw = String(value || 'tool_call');
+  if (salt === 0 && /^[a-zA-Z0-9]{9}$/.test(raw)) return raw;
+  const source = salt > 0 ? `${raw}\u0000${salt}` : raw;
+  return createHash('sha256').update(source, 'utf8').digest('hex').slice(0, 9);
+}
+
+function hasAssistantPayloadWithoutContent(message) {
+  if (message?.role !== 'assistant') return false;
+  if (Array.isArray(message.tool_calls) && message.tool_calls.length > 0) return true;
+  if (message.function_call && typeof message.function_call === 'object') return true;
+  return ['reasoning', 'reasoning_content', 'reasoning_details'].some((key) => {
+    const value = message[key];
+    return value != null && (typeof value !== 'string' || value.length > 0);
+  });
 }
 
 function normalizeContentPartsForClaude(message) {
   if (typeof message.content === 'string') {
-    return message.content === '' ? null : message;
+    if (message.content !== '') return message;
+    return hasAssistantPayloadWithoutContent(message) ? { ...message, content: null } : null;
   }
   if (!Array.isArray(message.content)) return message;
   const filtered = message.content.filter((part) => {
@@ -28,19 +42,42 @@ function normalizeContentPartsForClaude(message) {
     if (part.type === 'text' || part.type === 'reasoning') return String(part.text || '') !== '';
     return true;
   });
-  if (!filtered.length) return null;
+  if (!filtered.length) return hasAssistantPayloadWithoutContent(message) ? { ...message, content: null } : null;
   return { ...message, content: filtered };
 }
 
-function remapToolIds(messages, scrub) {
+function collisionSafeToolIdMap(messages, scrub) {
+  const rawIds = new Set();
+  for (const message of messages) {
+    for (const call of Array.isArray(message?.tool_calls) ? message.tool_calls : []) {
+      rawIds.add(String(call?.id || ''));
+    }
+    if (message?.tool_call_id != null) rawIds.add(String(message.tool_call_id));
+  }
   const idMap = new Map();
+  const used = new Set();
+  for (const rawId of [...rawIds].sort()) {
+    let salt = 0;
+    let safeId = scrub(rawId, salt);
+    while (used.has(safeId)) {
+      salt += 1;
+      safeId = scrub(rawId, salt);
+    }
+    idMap.set(rawId, safeId);
+    used.add(safeId);
+  }
+  return idMap;
+}
+
+function remapToolIds(messages, scrub, options: any = {}) {
+  const idMap = options.collisionSafe ? collisionSafeToolIdMap(messages, scrub) : new Map();
   const out = messages.map((message) => {
     if (!message || typeof message !== 'object') return message;
     const next: any = { ...message };
     if (Array.isArray(next.tool_calls)) {
       next.tool_calls = next.tool_calls.map((call) => {
         const rawId = String(call?.id || '');
-        const safeId = scrub(rawId);
+        const safeId = idMap.get(rawId) || scrub(rawId);
         if (rawId) idMap.set(rawId, safeId);
         return {
           ...call,
@@ -152,7 +189,7 @@ function transformMessagesForModel(messages, profile: any = {}) {
   }
 
   if (isMistralLike) {
-    out = remapToolIds(out, scrubMistralToolId);
+    out = remapToolIds(out, scrubMistralToolId, { collisionSafe: true });
     out = insertMistralToolBridge(out);
   }
 

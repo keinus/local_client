@@ -32,7 +32,30 @@ function main() {
   assert(Array.isArray(row.history) && row.history.length >= 3, 'history should be recorded');
   assert(row.history.some((h) => h.result_set === true), 'result_set history missing');
 
-  console.log(JSON.stringify({ ok: true, job_id: jobId, history: row.history.length }));
+  const activeJobs = createJobManager();
+  const oldestActiveId = activeJobs.startJob('long_running', {});
+  activeJobs.setStatus(oldestActiveId, 'running');
+  for (let index = 0; index < 500; index += 1) {
+    activeJobs.startJob('queued_followup', { index });
+  }
+  assert(activeJobs.getJob(oldestActiveId)?.status === 'running', 'active job must not be evicted at the retention cap');
+  assert(activeJobs.cancelJob(oldestActiveId) === true, 'retained active job should remain cancelable');
+
+  const terminalJobs = createJobManager();
+  const terminalId = terminalJobs.startJob('old_terminal', {});
+  terminalJobs.setStatus(terminalId, 'completed');
+  for (let index = 0; index < 500; index += 1) {
+    terminalJobs.startJob('queued_followup', { index });
+  }
+  assert(terminalJobs.getJob(terminalId) === null, 'old terminal job should be evicted at the retention cap');
+
+  console.log(JSON.stringify({
+    ok: true,
+    job_id: jobId,
+    history: row.history.length,
+    active_retained: true,
+    terminal_evicted: true
+  }));
 }
 
 try {

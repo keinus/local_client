@@ -12,7 +12,9 @@ function has(text, snippet) {
 
 function main() {
   const mainPath = path.join(__dirname, '..', '..', 'main.ts');
+  const ipcPath = path.join(__dirname, '..', '..', 'src', 'ipc.ts');
   const text = fs.readFileSync(mainPath, 'utf8');
+  const ipcText = fs.readFileSync(ipcPath, 'utf8');
 
   assert(has(text, 'contextIsolation: true'), 'contextIsolation must be true');
   assert(has(text, 'nodeIntegration: false'), 'nodeIntegration must be false');
@@ -20,8 +22,19 @@ function main() {
   assert(has(text, 'webSecurity: true'), 'webSecurity must be true');
   assert(has(text, "win.webContents.on('will-navigate'"), 'will-navigate guard missing');
   assert(has(text, 'event.preventDefault();'), 'will-navigate should prevent default');
+  assert(!has(text, "startsWith('data:text/html')"), 'main renderer must not allow arbitrary data URL navigation');
   assert(has(text, 'setWindowOpenHandler'), 'window open handler missing');
   assert(has(text, 'ALLOWED_EXTERNAL_ORIGINS'), 'external origin allowlist missing');
+  assert(has(text, '.map(normalizeExternalOrigin)'), 'external origins should be URL-normalized');
+  assert(has(text, 'openExternalSafely(shell, url'), 'external URL launch rejection must be handled');
+  assert(has(text, 'shouldShowRendererLoadFailure(errorCode, isMainFrame)'), 'aborted renderer loads should not replace the app with diagnostics');
+  assert(has(text, 'initialWindowBounds(screen.getPrimaryDisplay()?.workAreaSize)'), 'window size should clamp to the current work area');
+  assert(has(text, 'loadRendererFile(win,'), 'initial renderer load rejection must be handled');
+  assert(has(text, 'await providerServer.ready'), 'bootstrap should wait for provider listen readiness');
+  assert(has(text, "rawMessage.includes('EADDRINUSE')"), 'provider port conflicts should have a user-facing startup explanation');
+  assert(has(ipcText, 'createTrustedIpcMain'), 'IPC handlers should share a trusted sender boundary');
+  assert(has(ipcText, 'if (event?.senderFrame)') && has(ipcText, 'event.senderFrame.url'), 'IPC sender validation should use senderFrame URL');
+  assert(has(ipcText, "throw new Error('ipc_sender_not_trusted')"), 'untrusted IPC senders should fail closed');
 
   console.log(JSON.stringify({ ok: true }));
 }

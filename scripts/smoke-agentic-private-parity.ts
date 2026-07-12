@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { runLongFormPlanner } = require('../src/agentic/longFormPlanner');
 const { createAgenticToolRegistry, createToolRegistry } = require('../src/agentic/toolRegistry');
 const { buildAgenticSystemPrompt } = require('../src/agentic/promptBuilder');
 const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
@@ -207,6 +208,38 @@ async function testToolExecutorParallelPolicy() {
     { id: 'd', name: 'patch', arguments: { path: 'same.txt' } }
   ], { timeoutMs: 5000 });
   assert(sequential.parallel === false, 'conflicting file writes should not run concurrently');
+
+  const mixed = await executeToolCalls(registry, [
+    { id: 'e', name: 'read_file', arguments: { path: 'same.txt' } },
+    { id: 'f', name: 'write_file', arguments: { path: 'same.txt' } }
+  ], { timeoutMs: 5000 });
+  assert(mixed.parallel === false, 'same-target read/write calls must not race');
+
+  let active = 0;
+  let maxActive = 0;
+  const boundedRegistry = {
+    getEntry(name) {
+      return { name, readOnly: true, interactive: false };
+    },
+    async execute() {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      active -= 1;
+      return { ok: true };
+    }
+  };
+  const bounded = await executeToolCalls(
+    boundedRegistry,
+    Array.from({ length: 10 }, (_value, index) => ({
+      id: `bounded-${index}`,
+      name: 'read_file',
+      arguments: { path: `${index}.txt` }
+    })),
+    { timeoutMs: 5000, maxConcurrency: 3 }
+  );
+  assert(bounded.parallel === true && bounded.results.length === 10, 'bounded read batch should still preserve all results');
+  assert(maxActive <= 3, `parallel tool fanout should respect maxConcurrency=3, got ${maxActive}`);
 }
 
 async function testTodoUpdateMissingIsRecoverable() {
@@ -229,12 +262,36 @@ async function testTodoUpdateMissingIsRecoverable() {
   assert(listed.todos.some((item) => item.id === 'missing-id' && item.status === 'in_progress'), 'upserted todo should be listed');
 }
 
+async function testLongFormPlannerToolBoundary() {
+  let ragCalls = 0;
+  let rejected = null;
+  try {
+    await runLongFormPlanner({
+      runtime: { baseUrl: 'http://planner-must-not-run.invalid', model: 'smoke-model' },
+      messages: [{ role: 'user', content: '파일만 사용해서 상세 분석 보고서를 작성해줘.' }],
+      registry: {
+        async execute() {
+          ragCalls += 1;
+          return { results: [] };
+        }
+      },
+      allowedToolNames: ['read_file', 'search_files'],
+      emit: () => {}
+    });
+  } catch (err) {
+    rejected = err;
+  }
+  assert(rejected?.code === 'long_form_planner_tool_not_allowed', 'long-form planner should reject a runtime allowlist without rag_retrieve');
+  assert(ragCalls === 0, 'long-form planner must reject before invoking a disallowed rag_retrieve');
+}
+
 async function main() {
   await testRuntimeOwnsKernel();
   testCanonicalToolsetsAndRegistry();
   testPromptBuilderPrivateContext();
   await testToolExecutorParallelPolicy();
   await testTodoUpdateMissingIsRecoverable();
+  await testLongFormPlannerToolBoundary();
   console.log(JSON.stringify({ ok: true }));
 }
 

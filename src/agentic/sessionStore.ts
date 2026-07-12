@@ -7,7 +7,8 @@ const {
   getAgenticRun,
   recordAgenticRun,
   listAgenticRuns,
-  listAgenticSessionMessages
+  listAgenticSessionMessages,
+  truncateAgenticSessionMessages
 } = require('./sessionDb');
 const { agenticStateDbPath } = require('./privateHome');
 
@@ -67,6 +68,10 @@ function createAgenticSessionStore(dataRoot) {
       startedAt: run.createdAt || run.created_at || Date.now()
     });
     if (run.persistedIncrementally !== true) {
+      // A mid-run SQLite failure can leave a partially persisted prefix. Rebuild
+      // the non-system transcript atomically enough for the next restore instead
+      // of appending the full in-memory transcript and duplicating that prefix.
+      truncateAgenticSessionMessages(dataRoot, sessionId, 0);
       for (const message of messages) {
         appendAgenticMessage(dataRoot, sessionId, message);
       }

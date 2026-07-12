@@ -3,11 +3,12 @@ const os = require('node:os');
 const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const { assertPathAllowed } = require('../toolGuards');
-const { limitText } = require('../toolOutput');
+const { appendBoundedText, limitText } = require('../toolOutput');
 const { createFileTools } = require('./fileTools');
 const { createTerminalTools } = require('./terminalTool');
+const { attachAbortListener, spawnProcessTree, terminateProcessTree } = require('./processRegistry');
 
 const DEFAULT_ALLOWED_TOOLS = ['read_file', 'write_file', 'search_files', 'patch', 'terminal'];
 
@@ -255,31 +256,96 @@ function buildHandlers(options, allowedTools) {
   return handlers;
 }
 
-function executePython(code, options: any = {}, config: any = {}) {
-  return new Promise(async (resolve, reject) => {
-    const python = resolvePython(config.pythonPath || '');
-    if (!python) {
-      reject(new Error('execute_code_python_unavailable'));
-      return;
+async function executePython(code, options: any = {}, config: any = {}) {
+  const python = resolvePython(config.pythonPath || '');
+  if (!python) throw new Error('execute_code_python_unavailable');
+  const workspaceRoot = String(options.workspaceRoot || '').trim();
+  if (!workspaceRoot) throw new Error('workspace_required');
+  if (options.signal?.aborted) {
+    const err: any = new Error(String(options.signal.reason || 'agentic_tool_aborted'));
+    err.name = 'AbortError';
+    err.code = 'agentic_tool_aborted';
+    throw err;
+  }
+
+  const fsImpl = options.fsImpl || fs;
+  const startRpcServerImpl = options.startRpcServer || startRpcServer;
+  const timeoutMs = Math.max(1000, Math.min(1800000, Number(config.timeoutMs || 300000)));
+  const stdoutMaxBytes = Math.max(1000, Math.min(10 * 1024 * 1024, Number(config.stdoutMaxBytes || 50000)));
+  let cwd = '';
+  let tmpdir = '';
+  let rpc: any = null;
+  let child: any = null;
+  let timer: any = null;
+  let abortCleanup: any = null;
+  let cleanupPromise: any = null;
+  let termination = { exited: true, forced: false };
+
+  const closeRpcServer = async () => {
+    if (!rpc?.server) return;
+    await new Promise((resolve) => {
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(closeTimer);
+        resolve(null);
+      };
+      const closeTimer = setTimeout(finish, 1000);
+      try {
+        rpc.server.close(finish);
+      } catch {
+        finish();
+      }
+    });
+  };
+  const removeDir = (dir) => {
+    if (!dir) return;
+    try {
+      fsImpl.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // Cleanup is best-effort and must not strand the caller promise.
     }
-    const workspaceRoot = String(options.workspaceRoot || '').trim();
-    if (!workspaceRoot) {
-      reject(new Error('workspace_required'));
-      return;
-    }
-    const cwd = config.mode === 'strict'
-      ? fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-python-cwd-'))
+  };
+  const cleanup = (terminate = false) => {
+    if (cleanupPromise) return cleanupPromise;
+    cleanupPromise = (async () => {
+      if (timer) clearTimeout(timer);
+      abortCleanup?.();
+      if (terminate && child) {
+        try {
+          termination = await terminateProcessTree(child);
+        } catch {
+          termination = { exited: false, forced: true };
+        }
+      }
+      await closeRpcServer();
+      removeDir(tmpdir);
+      if (config.mode === 'strict') removeDir(cwd);
+    })();
+    return cleanupPromise;
+  };
+
+  try {
+    cwd = config.mode === 'strict'
+      ? fsImpl.mkdtempSync(path.join(os.tmpdir(), 'agentic-python-cwd-'))
       : assertPathAllowed(workspaceRoot, '.', options.policy || {}, 'execute').absolutePath;
-    const tmpdir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-exec-'));
+    tmpdir = fsImpl.mkdtempSync(path.join(os.tmpdir(), 'agentic-exec-'));
     const token = crypto.randomBytes(24).toString('hex');
     const allowedTools = normalizeAllowedTools(config.allowedTools);
     const handlers = buildHandlers(options, allowedTools);
     const maxToolCalls = Math.max(1, Math.min(500, Number(config.maxToolCalls || 50)));
-    const rpc: any = await startRpcServer(handlers, token, options.agenticConfig?.toolOutput || {}, maxToolCalls);
+    rpc = await startRpcServerImpl(handlers, token, options.agenticConfig?.toolOutput || {}, maxToolCalls);
+    if (options.signal?.aborted) {
+      const err: any = new Error(String(options.signal.reason || 'agentic_tool_aborted'));
+      err.name = 'AbortError';
+      err.code = 'agentic_tool_aborted';
+      throw err;
+    }
     const modulePath = path.join(tmpdir, 'private_tools.py');
     const scriptPath = path.join(tmpdir, 'script.py');
-    fs.writeFileSync(modulePath, generatePrivateToolsModule(allowedTools), 'utf8');
-    fs.writeFileSync(scriptPath, String(code || ''), 'utf8');
+    fsImpl.writeFileSync(modulePath, generatePrivateToolsModule(allowedTools), 'utf8');
+    fsImpl.writeFileSync(scriptPath, String(code || ''), 'utf8');
 
     const env = {
       PATH: process.env.PATH || '',
@@ -292,68 +358,89 @@ function executePython(code, options: any = {}, config: any = {}) {
       PRIVATE_TOOLS_PORT: String(rpc.port),
       PRIVATE_TOOLS_TOKEN: token
     };
-    const timeoutMs = Math.max(1000, Math.min(1800000, Number(config.timeoutMs || 300000)));
-    const stdoutMaxBytes = Math.max(1000, Math.min(10 * 1024 * 1024, Number(config.stdoutMaxBytes || 50000)));
-    const child = spawn(python, [scriptPath], { cwd, env, shell: false, windowsHide: true });
+    if (options.signal?.aborted) {
+      const err: any = new Error(String(options.signal.reason || 'agentic_tool_aborted'));
+      err.name = 'AbortError';
+      err.code = 'agentic_tool_aborted';
+      throw err;
+    }
+    child = spawnProcessTree(python, [scriptPath], { cwd, env, shell: false, windowsHide: true });
     let stdout = '';
     let stderr = '';
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      child.kill();
-      rpc.server.close();
-      fs.rmSync(tmpdir, { recursive: true, force: true });
-      if (config.mode === 'strict') fs.rmSync(cwd, { recursive: true, force: true });
-      resolve({
-        ok: false,
-        status: 'timeout',
-        error: `Script timed out after ${timeoutMs}ms and was killed.`,
-        output: limitText(redactSecrets(stdout), { maxBytes: stdoutMaxBytes }),
-        stderr: limitText(redactSecrets(stderr), { maxBytes: stdoutMaxBytes }),
-        toolCallsMade: rpc.calls,
-        toolCallLog: rpc.callLog
+
+    return await new Promise((resolve, reject) => {
+      let settling = false;
+      const finish = async (kind, payload: any = {}) => {
+        if (settling) return;
+        settling = true;
+        const terminate = kind === 'timeout' || kind === 'abort';
+        await cleanup(terminate);
+        const common = {
+          output: limitText(redactSecrets(stdout), { maxBytes: stdoutMaxBytes }),
+          stdout: limitText(redactSecrets(stdout), { maxBytes: stdoutMaxBytes }),
+          stderr: limitText(redactSecrets(stderr), { maxBytes: stdoutMaxBytes }),
+          toolCallsMade: rpc?.calls || 0,
+          toolCallLog: rpc?.callLog || []
+        };
+        if (kind === 'abort') {
+          const err: any = payload.error || new Error('agentic_tool_aborted');
+          err.name = 'AbortError';
+          err.code = err.code || 'agentic_tool_aborted';
+          err.processTreeExited = termination.exited === true;
+          err.forced = termination.forced === true;
+          reject(err);
+          return;
+        }
+        if (kind === 'error') {
+          reject(payload.error);
+          return;
+        }
+        if (kind === 'timeout') {
+          resolve({
+            ok: false,
+            status: 'timeout',
+            error: `Script timed out after ${timeoutMs}ms and was killed.`,
+            processTreeExited: termination.exited === true,
+            forced: termination.forced === true,
+            ...common
+          });
+          return;
+        }
+        resolve({
+          ok: payload.code === 0,
+          status: payload.code === 0 ? 'completed' : 'failed',
+          exitCode: payload.code,
+          signal: payload.signal || '',
+          ...common
+        });
+      };
+
+      child.stdout?.on('data', (chunk) => {
+        const text = String(chunk || '');
+        stdout = appendBoundedText(stdout, text, stdoutMaxBytes);
+        emitExecutionDelta(options, 'stdout', text);
       });
-    }, timeoutMs);
-    child.stdout?.on('data', (chunk) => {
-      const text = String(chunk || '');
-      stdout += text;
-      emitExecutionDelta(options, 'stdout', text);
-    });
-    child.stderr?.on('data', (chunk) => {
-      const text = String(chunk || '');
-      stderr += text;
-      emitExecutionDelta(options, 'stderr', text);
-    });
-    child.on('error', (err) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rpc.server.close();
-      fs.rmSync(tmpdir, { recursive: true, force: true });
-      if (config.mode === 'strict') fs.rmSync(cwd, { recursive: true, force: true });
-      reject(err);
-    });
-    child.on('exit', (codeValue, signal) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      rpc.server.close();
-      fs.rmSync(tmpdir, { recursive: true, force: true });
-      if (config.mode === 'strict') fs.rmSync(cwd, { recursive: true, force: true });
-      resolve({
-        ok: codeValue === 0,
-        status: codeValue === 0 ? 'completed' : 'failed',
-        exitCode: codeValue,
-        signal: signal || '',
-        output: limitText(redactSecrets(stdout), { maxBytes: stdoutMaxBytes }),
-        stdout: limitText(redactSecrets(stdout), { maxBytes: stdoutMaxBytes }),
-        stderr: limitText(redactSecrets(stderr), { maxBytes: stdoutMaxBytes }),
-        toolCallsMade: rpc.calls,
-        toolCallLog: rpc.callLog
+      child.stderr?.on('data', (chunk) => {
+        const text = String(chunk || '');
+        stderr = appendBoundedText(stderr, text, stdoutMaxBytes);
+        emitExecutionDelta(options, 'stderr', text);
       });
+      child.once('error', (err) => void finish('error', { error: err }));
+      child.once('close', (codeValue, signal) => void finish('close', { code: codeValue, signal }));
+      timer = setTimeout(() => void finish('timeout'), timeoutMs);
+      if (options.signal) {
+        abortCleanup = attachAbortListener(options.signal, () => {
+          const err: any = new Error(String(options.signal.reason || 'agentic_tool_aborted'));
+          err.name = 'AbortError';
+          err.code = 'agentic_tool_aborted';
+          void finish('abort', { error: err });
+        });
+      }
     });
-  });
+  } catch (err) {
+    await cleanup(Boolean(child));
+    throw err;
+  }
 }
 
 function buildDescription(config: any = {}) {
@@ -399,6 +486,7 @@ function createCodeExecutionTools(options: any = {}) {
         if (!code.trim()) throw new Error('execute_code_required');
         return await executePython(code, {
           ...options,
+          signal: ctx.signal || options.signal,
           onEvent: ctx.onEvent || options.onEvent,
           toolCallId: ctx.toolCallId || '',
           toolName: ctx.toolName || 'execute_code'

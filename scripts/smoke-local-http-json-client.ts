@@ -53,6 +53,55 @@ async function startNeverRespondingServer() {
   return { server, closed, url: `http://127.0.0.1:${server.address().port}/json` };
 }
 
+async function startDripJsonServer(intervalMs = 30) {
+  let resolveClosed: any = null;
+  const closed = new Promise((resolve) => {
+    resolveClosed = resolve;
+  });
+  const server = http.createServer(async (req, res) => {
+    await readBody(req);
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    const parts = ['{"', 'ok', '":', 'true', '}'];
+    let index = 0;
+    const timer = setInterval(() => {
+      if (res.destroyed || index >= parts.length) {
+        clearInterval(timer);
+        if (!res.destroyed) res.end();
+        return;
+      }
+      res.write(parts[index]);
+      index += 1;
+    }, intervalMs);
+    res.on('close', () => {
+      clearInterval(timer);
+      resolveClosed(true);
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, closed, url: `http://127.0.0.1:${server.address().port}/json` };
+}
+
+async function startOversizedServer(declaredLength) {
+  let resolveClosed: any = null;
+  const closed = new Promise((resolve) => {
+    resolveClosed = resolve;
+  });
+  const server = http.createServer(async (req, res) => {
+    await readBody(req);
+    const payload = 'x'.repeat(4096);
+    res.on('close', () => resolveClosed(true));
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...(declaredLength ? { 'Content-Length': String(Buffer.byteLength(payload)) } : {})
+    });
+    res.end(payload);
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  return { server, closed, url: `http://127.0.0.1:${server.address().port}/json` };
+}
+
 async function withTimeout(promise, timeoutMs, label) {
   let timer: any = null;
   return Promise.race([
@@ -110,10 +159,51 @@ async function main() {
   } finally {
     aborting.server.close();
     await once(aborting.server, 'close');
-    global.fetch = originalFetch;
   }
 
-  console.log(JSON.stringify({ ok: true, checks: 8 }));
+  const drip = await startDripJsonServer();
+  try {
+    const startedAt = Date.now();
+    let timeoutMessage = '';
+    try {
+      await postJson(drip.url, {
+        body: { drip: true },
+        timeoutMs: 50
+      });
+    } catch (err) {
+      timeoutMessage = String(err?.message || '');
+    }
+    assert(timeoutMessage === 'local_provider_timeout', `drip response should hit wall deadline, got ${timeoutMessage}`);
+    assert(Date.now() - startedAt < 160, 'wall deadline should not extend for response activity');
+    await withTimeout(drip.closed, 2000, 'drip_socket_close');
+  } finally {
+    drip.server.close();
+    await once(drip.server, 'close');
+  }
+
+  for (const declaredLength of [true, false]) {
+    const oversized = await startOversizedServer(declaredLength);
+    try {
+      let code = '';
+      try {
+        await postJson(oversized.url, {
+          body: { oversized: true },
+          timeoutMs: 2000,
+          maxResponseBytes: 1024
+        });
+      } catch (err) {
+        code = String(err?.code || '');
+      }
+      assert(code === 'response_too_large', `${declaredLength ? 'declared' : 'chunked'} overflow should reject, got ${code}`);
+      await withTimeout(oversized.closed, 2000, `${declaredLength ? 'declared' : 'chunked'}_overflow_close`);
+    } finally {
+      oversized.server.close();
+      await once(oversized.server, 'close');
+    }
+  }
+  global.fetch = originalFetch;
+
+  console.log(JSON.stringify({ ok: true, checks: 14 }));
 }
 
 main().catch((err) => {

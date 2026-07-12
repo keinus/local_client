@@ -6,6 +6,145 @@ const { ensureAgenticHome } = require('../privateHome');
 const { decodeProcessOutputChunk } = require('../processOutput');
 
 const activeProcesses = new Map();
+const DEFAULT_TERMINATION_GRACE_MS = 750;
+const DEFAULT_TERMINATION_FORCE_WAIT_MS = 3000;
+
+function createAbortError(reason = 'agentic_process_aborted') {
+  const err: any = new Error(String(reason || 'agentic_process_aborted'));
+  err.name = 'AbortError';
+  err.code = 'agentic_process_aborted';
+  return err;
+}
+
+function attachAbortListener(signal, listener) {
+  if (!signal || typeof listener !== 'function') return () => {};
+  let listening = false;
+  let handled = false;
+  const cleanup = () => {
+    if (!listening) return;
+    listening = false;
+    try {
+      signal.removeEventListener?.('abort', onAbort);
+    } catch {
+      // Abort listener cleanup is best-effort for signal-compatible objects.
+    }
+  };
+  const onAbort = () => {
+    if (handled) return;
+    handled = true;
+    cleanup();
+    listener(signal.reason);
+  };
+  if (typeof signal.addEventListener === 'function') {
+    listening = true;
+    try {
+      signal.addEventListener('abort', onAbort, { once: true });
+    } catch (err) {
+      listening = false;
+      throw err;
+    }
+  }
+  // AbortSignal does not replay an abort event to listeners added after it fired.
+  // Rechecking after registration closes the pre-check/registration race.
+  if (signal.aborted) onAbort();
+  return cleanup;
+}
+
+function spawnProcessTree(command, args, options: any = {}) {
+  return spawn(command, Array.isArray(args) ? args : [], {
+    ...options,
+    detached: process.platform !== 'win32'
+  });
+}
+
+function childHasExited(child) {
+  return !child || child.exitCode != null || child.signalCode != null;
+}
+
+function waitForChildExit(child, timeoutMs = DEFAULT_TERMINATION_FORCE_WAIT_MS) {
+  if (childHasExited(child)) return Promise.resolve(true);
+  const timeout = Math.max(0, Math.floor(Number(timeoutMs) || 0));
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer: any = null;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      child.removeListener?.('close', onExit);
+      child.removeListener?.('error', onExit);
+    };
+    const finish = (exited) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(exited === true);
+    };
+    const onExit = () => finish(true);
+    child.once?.('close', onExit);
+    child.once?.('error', onExit);
+    timer = setTimeout(() => finish(childHasExited(child)), timeout);
+  });
+}
+
+function runTaskkill(pid, force = false) {
+  return new Promise((resolve) => {
+    let killer;
+    try {
+      const args = ['/PID', String(pid), '/T'];
+      if (force) args.push('/F');
+      killer = spawn('taskkill.exe', args, {
+        shell: false,
+        windowsHide: true,
+        stdio: 'ignore'
+      });
+    } catch {
+      resolve(false);
+      return;
+    }
+    killer.once('error', () => resolve(false));
+    killer.once('close', (code) => resolve(code === 0));
+  });
+}
+
+function signalPosixProcessTree(child, signal) {
+  const pid = Number(child?.pid || 0);
+  if (!pid) return false;
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    try {
+      return child.kill(signal) === true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+async function terminateProcessTree(child, options: any = {}) {
+  if (!child) return { exited: true, forced: false };
+  if (childHasExited(child)) return { exited: true, forced: false };
+  const graceMs = Math.max(0, Math.min(30000, Number(options.graceMs ?? DEFAULT_TERMINATION_GRACE_MS)));
+  const forceWaitMs = Math.max(100, Math.min(30000, Number(options.forceWaitMs ?? DEFAULT_TERMINATION_FORCE_WAIT_MS)));
+  const pid = Number(child.pid || 0);
+
+  if (process.platform === 'win32') {
+    const exitWait = waitForChildExit(child, forceWaitMs);
+    const signaled = pid ? await runTaskkill(pid, true) : false;
+    if (!signaled) {
+      try {
+        child.kill();
+      } catch {
+        // The process may have exited between checks.
+      }
+    }
+    return { exited: await exitWait, forced: true };
+  }
+
+  signalPosixProcessTree(child, 'SIGTERM');
+  if (await waitForChildExit(child, graceMs)) return { exited: true, forced: false };
+  signalPosixProcessTree(child, 'SIGKILL');
+  return { exited: await waitForChildExit(child, forceWaitMs), forced: true };
+}
 
 function registryFile(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).processesDir, 'processes.json');
@@ -14,7 +153,29 @@ function registryFile(dataRoot) {
 function readState(dataRoot) {
   try {
     const parsed = JSON.parse(fs.readFileSync(registryFile(dataRoot), 'utf8'));
-    return { processes: Array.isArray(parsed.processes) ? parsed.processes : [] };
+    const state = { processes: Array.isArray(parsed.processes) ? parsed.processes : [] };
+    let changed = false;
+    const reconciledAt = new Date().toISOString();
+    state.processes = state.processes.map((row) => {
+      if (!['running', 'killing'].includes(String(row?.status || '')) || activeProcesses.has(row?.id)) return row;
+      changed = true;
+      return {
+        ...row,
+        status: 'interrupted',
+        error: row?.error || 'process_interrupted_before_completion',
+        reconciledAt,
+        endedAt: row?.endedAt || reconciledAt,
+        updatedAt: reconciledAt
+      };
+    });
+    if (changed) {
+      try {
+        writeState(dataRoot, state);
+      } catch {
+        // Return the reconciled in-memory view even if persistence is temporarily unavailable.
+      }
+    }
+    return state;
   } catch {
     return { processes: [] };
   }
@@ -49,13 +210,15 @@ function updateProcess(dataRoot, processId, patch) {
 }
 
 function startBackgroundProcess(dataRoot, input: any = {}) {
+  if (input.signal?.aborted) throw createAbortError(input.signal.reason);
   const id = String(input.id || `process_${crypto.randomUUID()}`);
   const startedAt = new Date().toISOString();
   const watchPatterns = Array.isArray(input.watchPatterns || input.watch_patterns)
     ? (input.watchPatterns || input.watch_patterns).map((item) => String(item || '')).filter(Boolean).slice(0, 20)
     : [];
   const notifyOnComplete = input.notifyOnComplete === true || input.notify_on_complete === true;
-  const child = spawn(String(input.command || ''), Array.isArray(input.args) ? input.args.map(String) : [], {
+  if (input.signal?.aborted) throw createAbortError(input.signal.reason);
+  const child = spawnProcessTree(String(input.command || ''), Array.isArray(input.args) ? input.args.map(String) : [], {
     cwd: String(input.cwd || ''),
     shell: false,
     windowsHide: true,
@@ -118,7 +281,16 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
     updatedAt: startedAt,
     logs: []
   });
-  activeProcesses.set(id, { child, logs, notifications });
+  const active: any = { child, logs, notifications, abortCleanup: null, stopReason: '', terminationPromise: null };
+  activeProcesses.set(id, active);
+  let finalized = false;
+  const finalize = (patch) => {
+    if (finalized) return;
+    finalized = true;
+    active.abortCleanup?.();
+    updateProcess(dataRoot, id, patch);
+    activeProcesses.delete(id);
+  };
   child.on('close', (code, signal) => {
     if (notifyOnComplete) {
       notifications.push({
@@ -128,25 +300,54 @@ function startBackgroundProcess(dataRoot, input: any = {}) {
         at: new Date().toISOString()
       });
     }
-    updateProcess(dataRoot, id, {
-      status: 'exited',
+    finalize({
+      status: active.stopReason ? 'killed' : 'exited',
       exitCode: code,
       signal: signal || '',
       logs: logs.slice(-200),
-      notifications: notifications.slice(-100)
+      notifications: notifications.slice(-100),
+      ...(active.stopReason ? { stopReason: active.stopReason } : {}),
+      endedAt: new Date().toISOString()
     });
-    activeProcesses.delete(id);
   });
   child.on('error', (err) => {
-    updateProcess(dataRoot, id, {
+    finalize({
       status: 'error',
       error: err?.message || String(err),
       logs: logs.slice(-200),
-      notifications: notifications.slice(-100)
+      notifications: notifications.slice(-100),
+      endedAt: new Date().toISOString()
     });
-    activeProcesses.delete(id);
   });
+  let abortedDuringStart = false;
+  if (input.signal) {
+    active.abortCleanup = attachAbortListener(input.signal, (reason) => {
+      abortedDuringStart = true;
+      active.stopReason = String(reason || 'agentic_process_aborted');
+      void stopActiveProcess(dataRoot, id, active.stopReason);
+    });
+  }
+  if (abortedDuringStart) throw createAbortError(input.signal.reason);
   return row;
+}
+
+async function stopActiveProcess(dataRoot, processId, reason = 'process_killed') {
+  const active = activeProcesses.get(processId);
+  if (!active) return { ok: false, reason: 'process_not_running' };
+  active.stopReason = String(reason || 'process_killed');
+  if (!active.terminationPromise) {
+    updateProcess(dataRoot, processId, { status: 'killing', stopReason: active.stopReason });
+    active.terminationPromise = terminateProcessTree(active.child).finally(() => {
+      active.terminationPromise = null;
+    });
+  }
+  const termination = await active.terminationPromise;
+  return {
+    ok: termination.exited === true,
+    processId,
+    forced: termination.forced === true,
+    ...(termination.exited === true ? {} : { reason: 'process_tree_termination_timeout' })
+  };
 }
 
 function listProcesses(dataRoot, workspaceId = '') {
@@ -155,7 +356,12 @@ function listProcesses(dataRoot, workspaceId = '') {
     .filter((row) => !id || row.workspaceId === id)
     .map((row) => {
       const active = activeProcesses.get(row.id);
-      return active ? { ...row, status: 'running', logs: active.logs.slice(-50), notifications: active.notifications.slice(-50) } : row;
+      return active ? {
+        ...row,
+        status: row.status === 'killing' ? 'killing' : 'running',
+        logs: active.logs.slice(-50),
+        notifications: active.notifications.slice(-50)
+      } : row;
     });
 }
 
@@ -195,26 +401,31 @@ function waitProcess(dataRoot, processId, timeoutMs = 300000) {
   if (!active) return Promise.resolve({ ok: true, process: getProcess(dataRoot, processId) });
   const timeout = Math.max(100, Math.min(1800000, Number(timeoutMs || 300000)));
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      resolve({ ok: false, reason: 'process_wait_timeout', process: getProcess(dataRoot, processId) });
+    let settled = false;
+    let timer: any = null;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      active.child.removeListener('close', onClose);
+      active.child.removeListener('error', onError);
+    };
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+    const onClose = () => finish({ ok: true, process: getProcess(dataRoot, processId) });
+    const onError = () => finish({ ok: false, reason: 'process_error', process: getProcess(dataRoot, processId) });
+    active.child.once('close', onClose);
+    active.child.once('error', onError);
+    timer = setTimeout(() => {
+      finish({ ok: false, reason: 'process_wait_timeout', process: getProcess(dataRoot, processId) });
     }, timeout);
-    active.child.once('close', () => {
-      clearTimeout(timer);
-      resolve({ ok: true, process: getProcess(dataRoot, processId) });
-    });
-    active.child.once('error', () => {
-      clearTimeout(timer);
-      resolve({ ok: false, reason: 'process_error', process: getProcess(dataRoot, processId) });
-    });
   });
 }
 
-function killProcess(dataRoot, processId) {
-  const active = activeProcesses.get(processId);
-  if (!active) return { ok: false, reason: 'process_not_running' };
-  active.child.kill();
-  updateProcess(dataRoot, processId, { status: 'killing' });
-  return { ok: true, processId };
+async function killProcess(dataRoot, processId) {
+  return await stopActiveProcess(dataRoot, processId, 'process_killed');
 }
 
 function closeProcess(dataRoot, processId) {
@@ -238,5 +449,9 @@ module.exports = {
   waitProcess,
   killProcess,
   processNotifications,
-  closeProcess
+  closeProcess,
+  spawnProcessTree,
+  attachAbortListener,
+  terminateProcessTree,
+  waitForChildExit
 };

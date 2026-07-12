@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { decideApproval } = require('../src/agentic/approvalStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { initWiki } = require('../src/wikiStore');
@@ -17,6 +18,8 @@ async function main() {
   fs.mkdirSync(path.join(workspaceRoot, 'src'), { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'a.txt'), 'alpha\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'src', 'b.txt'), 'one\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'multi.txt'), 'first old\nunchanged between\nsecond old\n', 'utf8');
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'stale.txt'), 'left old\nmiddle\nright old\n', 'utf8');
   initWiki(dataRoot);
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
   const registry = createAgenticToolRegistry({
@@ -51,7 +54,58 @@ async function main() {
   assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'a.txt'), 'utf8') === 'beta\n', 'first file mismatch');
   assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'b.txt'), 'utf8') === 'two\n', 'second file mismatch');
 
-  console.log(JSON.stringify({ ok: true, files: result.files.length }));
+  const multiResult = await registry.execute('patch', {
+    v4aPatch: [
+      '*** Begin Patch',
+      '*** Update File: src/multi.txt',
+      '@@',
+      '-first old',
+      '+first new',
+      '@@',
+      '-second old',
+      '+second new',
+      '*** End Patch'
+    ].join('\n')
+  });
+  assert(multiResult.ok === true && multiResult.files.length === 1, 'multiple hunks should update one file');
+  assert(multiResult.replacements === 2 && multiResult.verified === true, 'multiple hunks should apply independently');
+  assert(
+    fs.readFileSync(path.join(workspaceRoot, 'src', 'multi.txt'), 'utf8') === 'first new\nunchanged between\nsecond new\n',
+    'multiple hunk content mismatch'
+  );
+
+  const askRegistry = createAgenticToolRegistry({
+    dataRoot,
+    wikiConfig: {},
+    threadId: 'v4a-patch-stale',
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    toolsets: ['file']
+  });
+  const stalePending = await askRegistry.execute('patch', {
+    v4aPatch: [
+      '*** Begin Patch',
+      '*** Update File: src/stale.txt',
+      '@@',
+      '-left old',
+      '+left new',
+      '@@',
+      '-right old',
+      '+right new',
+      '*** End Patch'
+    ].join('\n')
+  });
+  assert(stalePending.approval_required === true, 'multiple hunk patch should preserve approval gating');
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'stale.txt'), 'external edit\n', 'utf8');
+  const staleDecision = await decideApproval(dataRoot, stalePending.approvalId, { approved: true, decidedBy: 'smoke' });
+  assert(staleDecision.replayResult?.error === 'approval_target_changed', 'multiple hunk replay should reject stale files');
+  assert(fs.readFileSync(path.join(workspaceRoot, 'src', 'stale.txt'), 'utf8') === 'external edit\n', 'stale replay must not overwrite the file');
+
+  console.log(JSON.stringify({ ok: true, files: result.files.length, multiHunkReplacements: multiResult.replacements }));
 }
 
 main().catch((err) => {

@@ -1,4 +1,3 @@
-const { spawn } = require('node:child_process');
 const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
 const { detectDangerousCommand, isCommandAllowlisted, normalizeCommand } = require('../dangerousCommand');
@@ -14,7 +13,10 @@ const {
   writeProcessStdin,
   waitProcess,
   killProcess,
-  closeProcess
+  closeProcess,
+  spawnProcessTree,
+  attachAbortListener,
+  terminateProcessTree
 } = require('./processRegistry');
 
 function toolSpec(name, description, parameters) {
@@ -83,6 +85,18 @@ function commandTextFromInput(input: any = {}) {
   return [quoteArg(command), ...args.map(quoteArg)].join(' ');
 }
 
+function structuredProcessSpecFromInput(input: any = {}) {
+  const args = Array.isArray(input.args) ? input.args.map(String) : [];
+  if (!args.length) return null;
+  const command = String(input.command || '').trim();
+  if (!command) return null;
+  if (process.platform === 'win32') {
+    const normalized = command.replaceAll('\\', '/').split('/').pop()?.toLowerCase() || '';
+    if (/\.(?:cmd|bat|ps1)$/.test(normalized) || ['npm', 'npx', 'pnpm', 'yarn'].includes(normalized)) return null;
+  }
+  return { command, args };
+}
+
 function emitToolDelta(ctx: any = {}, stream, text, extra: any = {}) {
   const chunk = limitText(text, { maxBytes: 4000, maxLines: 120, maxLineLength: 1000 });
   if (!chunk || typeof ctx.onEvent !== 'function') return;
@@ -98,10 +112,28 @@ function emitToolDelta(ctx: any = {}, stream, text, extra: any = {}) {
   });
 }
 
-function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
+function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}, processSpec: any = null) {
   return new Promise((resolve, reject) => {
-    const shell = shellCommandArgs(commandText);
-    const child = spawn(shell.command, shell.args, {
+    if (ctx.signal?.aborted) {
+      const err: any = new Error(String(ctx.signal.reason || 'agentic_tool_aborted'));
+      err.name = 'AbortError';
+      err.code = 'agentic_tool_aborted';
+      err.status = 'failed';
+      reject(err);
+      return;
+    }
+    const shell = processSpec?.command
+      ? { command: String(processSpec.command), args: Array.isArray(processSpec.args) ? processSpec.args.map(String) : [] }
+      : shellCommandArgs(commandText);
+    if (ctx.signal?.aborted) {
+      const err: any = new Error(String(ctx.signal.reason || 'agentic_tool_aborted'));
+      err.name = 'AbortError';
+      err.code = 'agentic_tool_aborted';
+      err.status = 'failed';
+      reject(err);
+      return;
+    }
+    const child = spawnProcessTree(shell.command, shell.args, {
       cwd,
       shell: false,
       windowsHide: true,
@@ -111,18 +143,31 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
     let stderr = '';
     const liveOutputMaxBytes = normalizeLimits(limits).maxBytes;
     let settled = false;
-    const timer = setTimeout(() => {
+    let stopping = false;
+    let timer: any = null;
+    let abortCleanup: any = null;
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      abortCleanup?.();
+    };
+    const stopAndReject = async (err) => {
+      if (settled || stopping) return;
+      stopping = true;
+      cleanup();
+      let termination;
+      try {
+        termination = await terminateProcessTree(child);
+      } catch {
+        termination = { exited: false, forced: true };
+      }
       if (settled) return;
       settled = true;
-      child.kill();
-      const err: any = new Error('terminal_timeout');
-      err.code = 'terminal_timeout';
-      err.status = 'failed';
-      err.timeoutMs = timeoutMs;
+      err.processTreeExited = termination.exited === true;
+      err.forced = termination.forced === true;
       err.stdout = limitText(stdout, limits);
       err.stderr = limitText(stderr, limits);
       reject(err);
-    }, timeoutMs);
+    };
     child.stdout?.on('data', (chunk) => {
       const text = decodeProcessOutputChunk(chunk);
       stdout = appendBoundedText(stdout, text, liveOutputMaxBytes);
@@ -134,15 +179,15 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
       emitToolDelta(ctx, 'stderr', text);
     });
     child.on('error', (err) => {
-      if (settled) return;
+      if (settled || stopping) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(err);
     });
     child.on('close', (code, signal) => {
-      if (settled) return;
+      if (settled || stopping) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       resolve({
         ok: code === 0,
         exitCode: code,
@@ -153,6 +198,22 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}) {
         stderr: limitText(stderr, limits)
       });
     });
+    timer = setTimeout(() => {
+      const err: any = new Error('terminal_timeout');
+      err.code = 'terminal_timeout';
+      err.status = 'failed';
+      err.timeoutMs = timeoutMs;
+      void stopAndReject(err);
+    }, timeoutMs);
+    if (ctx.signal) {
+      abortCleanup = attachAbortListener(ctx.signal, () => {
+        const err: any = new Error(String(ctx.signal.reason || 'agentic_tool_aborted'));
+        err.name = 'AbortError';
+        err.code = 'agentic_tool_aborted';
+        err.status = 'failed';
+        void stopAndReject(err);
+      });
+    }
   });
 }
 
@@ -241,6 +302,7 @@ function createTerminalTools(options: any = {}) {
         };
         assertBackendAvailable();
         const commandText = commandTextFromInput(input);
+        const processSpec = structuredProcessSpecFromInput(input);
         const cwd = resolveCwd(input);
         const decision = approvalDecision(input, commandText, cwd);
         if (decision.dangerous?.key === 'git_init') {
@@ -267,7 +329,8 @@ function createTerminalTools(options: any = {}) {
             replay: {
               operation: 'terminal',
               input: {
-                command: commandText,
+                command: processSpec?.command || commandText,
+                ...(processSpec ? { args: processSpec.args } : {}),
                 workdir: input.workdir || input.cwd || '.',
                 background,
                 timeoutMs: input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : undefined),
@@ -278,15 +341,17 @@ function createTerminalTools(options: any = {}) {
           }, ctx);
         }
         if (background) {
+          const invocation = processSpec || shellCommandArgs(commandText);
           const row = startBackgroundProcess(dataRoot, {
             workspaceId,
             sessionId,
-            command: shellCommandArgs(commandText).command,
-            args: shellCommandArgs(commandText).args,
+            command: invocation.command,
+            args: invocation.args,
             cwd,
             env: withBundledRipgrepOnPath(),
             notifyOnComplete,
             watchPatterns,
+            signal: eventCtx.signal,
             onEvent: typeof eventCtx.onEvent === 'function'
               ? (event: any = {}) => eventCtx.onEvent({
                   ...event,
@@ -311,7 +376,7 @@ function createTerminalTools(options: any = {}) {
             Number(input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : terminalConfig.defaultTimeoutMs || 300000))
           )
         );
-        return await runForeground(commandText, cwd, timeoutMs, outputLimits, eventCtx);
+        return await runForeground(commandText, cwd, timeoutMs, outputLimits, eventCtx, processSpec);
       }
     },
     process: {

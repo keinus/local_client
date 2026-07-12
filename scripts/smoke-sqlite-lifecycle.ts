@@ -34,10 +34,21 @@ function main() {
   const sqliteText = read('src/sqliteDb.ts');
   assert(countMatches(mainText, /\binitializeAppDb\(/g) === 1, 'main should initialize sqlite once');
   assert(countMatches(mainText, /\binitWiki\(/g) === 1, 'main should initialize wiki once');
-  assert(countMatches(mainText, /\bcloseAllAppDbs\(/g) === 1, 'main should close/flush sqlite once');
-  assert(countMatches(mainText, /\bcloseWikiVectorDbs\(/g) === 1, 'main should close LanceDB handles once');
+  assert(
+    countMatches(mainText, /\bcloseAllAppDbsFn\(\)/g) === 1 &&
+      countMatches(mainText, /closeAllAppDbsFn:\s*closeAllAppDbs/g) === 1,
+    'main should close/flush sqlite once through the lifecycle handler'
+  );
+  assert(
+    countMatches(mainText, /\bcloseWikiVectorDbsFn\(\)/g) === 1 &&
+      countMatches(mainText, /closeWikiVectorDbsFn:\s*closeWikiVectorDbs/g) === 1,
+    'main should close LanceDB handles once through the lifecycle handler'
+  );
   assert(mainText.indexOf('initializeAppDb(') < mainText.indexOf('initWiki('), 'wiki init should run after sqlite init');
-  assert(mainText.indexOf('closeWikiVectorDbs(') < mainText.indexOf('closeAllAppDbs('), 'LanceDB handles should close before sqlite handles');
+  assert(
+    mainText.indexOf('closeWikiVectorDbsFn()') < mainText.indexOf('closeAllAppDbsFn()'),
+    'LanceDB handles should close before sqlite handles'
+  );
 
   assert(wikiStoreText.includes('FTS_REBUILD_BATCH_SIZE'), 'wiki FTS rebuild should use a named batch size');
   assert(!wikiStoreText.includes("const docs = db.prepare('SELECT * FROM wiki_docs').all();"), 'wiki FTS rebuild should not load every doc at once');

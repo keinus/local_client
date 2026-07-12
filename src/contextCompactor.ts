@@ -1,5 +1,5 @@
 const { modelJsonChat, canUseModelRuntime } = require('./analysisModel');
-const { tokenizeForSearch } = require('./textNormalization');
+const { buildCenteredExcerpt, buildSearchFingerprint, findBestMatchOffsets, tokenizeForSearch } = require('./textNormalization');
 const { formatPrompt } = require('./promptResources');
 
 function clampInt(value, fallback, min, max) {
@@ -39,13 +39,32 @@ function clipPreservingLines(text, maxChars) {
   return source.slice(0, maxChars).trim();
 }
 
+function compactSourceForPrompt(hit, query, maxChars = 50000) {
+  const matched = String(hit?.matched_child_text || hit?.matched_child_excerpt || '').trim();
+  const source = String(hit?.raw_body_text || hit?.text || '').trim();
+  if (matched) {
+    if (!source || matched.length >= maxChars) return matched.slice(0, maxChars);
+    const remaining = Math.max(0, maxChars - matched.length - 32);
+    if (!remaining) return matched.slice(0, maxChars);
+    const offsets = findBestMatchOffsets(source, buildSearchFingerprint(query || matched, { maxTokens: 24 }));
+    const surrounding = buildCenteredExcerpt(source, offsets, remaining);
+    return [`Matched retrieval passage:\n${matched}`, surrounding ? `Surrounding document excerpt:\n${surrounding}` : '']
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, maxChars);
+  }
+  if (!source) return '';
+  const offsets = findBestMatchOffsets(source, buildSearchFingerprint(query, { maxTokens: 24 }));
+  return buildCenteredExcerpt(source, offsets, maxChars);
+}
+
 function buildCompactPrompts({ hit, query, targetChars }) {
   const payload = {
     query: String(query || ''),
     target_chars: Number(targetChars || 0),
     source_uri: String(hit?.source_uri || ''),
     title: String(hit?.title || ''),
-    body_markdown: String(hit?.raw_body_text || hit?.matched_child_text || hit?.text || '').slice(0, 50000)
+    body_markdown: compactSourceForPrompt(hit, query, 50000)
   };
   return {
     systemPrompt: formatPrompt('context/compaction.system.md'),
@@ -171,6 +190,7 @@ async function compactHitsForContext(hits, options: any = {}) {
 }
 
 module.exports = {
+  compactSourceForPrompt,
   normalizeCompactionSettings,
   compactHitForContext,
   compactHitsForContext

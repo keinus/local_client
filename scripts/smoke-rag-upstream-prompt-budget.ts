@@ -172,6 +172,39 @@ function main() {
     'chat history compaction should preserve current user message'
   );
 
+  const atomicToolSuffixResult = fitChatBodyToByteBudget({
+    body: {
+      model: 'chat-budget-model',
+      messages: [
+        { role: 'system', content: 'Keep tool calls protocol-valid.' },
+        { role: 'user', content: `Old question ${'u'.repeat(60000)}` },
+        { role: 'assistant', content: `Old answer ${'a'.repeat(30000)}` },
+        { role: 'user', content: 'Current tool request must stay before its tool exchange.' },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'call_atomic', type: 'function', function: { name: 'inspect', arguments: JSON.stringify({ payload: 't'.repeat(10000) }) } }]
+        },
+        { role: 'tool', tool_call_id: 'call_atomic', content: JSON.stringify({ ok: true }) }
+      ],
+      stream: false
+    },
+    ragConfig: {
+      upstreamMaxBytes: 100000
+    },
+    trace: {}
+  });
+  assert(!atomicToolSuffixResult.error, `atomic tool suffix compaction should fit: ${JSON.stringify(atomicToolSuffixResult.error || {})}`);
+  assert(atomicToolSuffixResult.trace.history_compaction_applied === true, 'atomic tool suffix regression must exercise history compaction');
+  assert(estimateJsonBytes(atomicToolSuffixResult.body) <= 100000, 'atomic tool suffix result should remain within the hard byte cap');
+  const atomicRoles = atomicToolSuffixResult.body.messages.slice(-3).map((message) => message.role);
+  assert(atomicRoles.join(',') === 'user,assistant,tool', `atomic tool suffix order changed during compaction: ${atomicRoles.join(',')}`);
+  const atomicAssistant = atomicToolSuffixResult.body.messages[atomicToolSuffixResult.body.messages.length - 2];
+  const atomicTool = atomicToolSuffixResult.body.messages[atomicToolSuffixResult.body.messages.length - 1];
+  assert(atomicAssistant.tool_calls?.[0]?.id === 'call_atomic', 'atomic assistant tool call should be preserved intact');
+  assert(JSON.parse(atomicAssistant.tool_calls[0].function.arguments).payload.length === 10000, 'atomic assistant tool arguments should not be clipped');
+  assert(atomicTool.tool_call_id === 'call_atomic', 'atomic tool result should remain paired with its assistant call');
+
   let rejectedOversizedBody = false;
   try {
     prepareUpstreamJsonBody({

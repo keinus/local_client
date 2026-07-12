@@ -46,6 +46,18 @@ function resetVectorStats() {
 }
 
 Module._load = function patchedLoad(request, parent, isMain) {
+  if (request === 'fake-lance') {
+    return {
+      connect: async () => ({
+        tableNames: async () => vectorTableExists ? [supportTableName] : [],
+        openTable: async () => ({
+          countRows: async () => 1,
+          close: async () => {}
+        }),
+        close: async () => {}
+      })
+    };
+  }
   if (request === './wikiVectorStore' || String(request || '').endsWith('/wikiVectorStore')) {
     return {
       wikiVectorHash: (doc) => `hash:${doc.id}`,
@@ -109,7 +121,14 @@ Module._load = function patchedLoad(request, parent, isMain) {
                 reason: 'lancedb_unavailable',
                 errors: ['transient_lancedb_unavailable']
               }
-            : { ok: true, embeddingEnabled: true, tableName: supportTableName, reason: '', errors: [] };
+            : {
+                ok: true,
+                embeddingEnabled: true,
+                loadedName: 'fake-lance',
+                tableName: supportTableName,
+                reason: '',
+                errors: []
+              };
       },
       isWikiEmbeddingEnabled: (config: any = {}) => {
         const wiki = config?.wiki && typeof config.wiki === 'object' ? config.wiki : config;

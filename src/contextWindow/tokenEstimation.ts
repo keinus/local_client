@@ -4,7 +4,30 @@ const DEFAULT_IMAGE_TOKEN_ESTIMATE = 1600;
 const TOKEN_TO_CHAR_RATIO = 4;
 
 function estimateTextTokens(text) {
-  return Math.ceil(String(text || '').length / TOKEN_TO_CHAR_RATIO);
+  const value = String(text || '');
+  if (!value) return 0;
+  let ascii = 0;
+  let cjk = 0;
+  let other = 0;
+  for (const char of value) {
+    const code = char.codePointAt(0) || 0;
+    if (/\s/.test(char)) {
+      ascii += 0.25;
+    } else if (
+      (code >= 0x1100 && code <= 0x11ff) ||
+      (code >= 0x3130 && code <= 0x318f) ||
+      (code >= 0xac00 && code <= 0xd7af) ||
+      (code >= 0x3040 && code <= 0x30ff) ||
+      (code >= 0x3400 && code <= 0x9fff)
+    ) {
+      cjk += 1;
+    } else if (code < 0x80) {
+      ascii += 1;
+    } else {
+      other += 1;
+    }
+  }
+  return Math.ceil((ascii / TOKEN_TO_CHAR_RATIO) + (cjk / 1.7) + (other / 2));
 }
 
 function sanitizedMime(value) {
@@ -47,7 +70,21 @@ function estimateContentChars(content, imageTokenEstimate = DEFAULT_IMAGE_TOKEN_
 }
 
 function estimateContentTokens(content, imageTokenEstimate = DEFAULT_IMAGE_TOKEN_ESTIMATE) {
-  return Math.ceil(estimateContentChars(content, imageTokenEstimate) / TOKEN_TO_CHAR_RATIO);
+  if (typeof content === 'string') return estimateTextTokens(content);
+  if (Array.isArray(content)) {
+    return content.reduce((sum, part) => {
+      if (part && typeof part === 'object') {
+        if (typeof part.text === 'string') return sum + estimateTextTokens(part.text);
+        if (typeof part.content === 'string') return sum + estimateTextTokens(part.content);
+        if (part.type === 'image_url' || part.image_url || part.inlineData || part.fileData) {
+          return sum + imageTokenEstimate;
+        }
+      }
+      return sum + estimateTextTokens(JSON.stringify(part || {}));
+    }, 0);
+  }
+  if (content && typeof content === 'object') return estimateTextTokens(JSON.stringify(content));
+  return 0;
 }
 
 function estimateMessageTokens(message: any = {}, options: any = {}) {
@@ -89,28 +126,24 @@ function estimateChatBodyTokens(body: any = {}, options: any = {}) {
 }
 
 function resolveContextWindowTokens({ model, modelProfile, fallback = DEFAULT_TOKEN_LIMIT }: any = {}) {
-  return Math.max(
-    1,
-    Number(
-      modelProfile?.limit?.context ||
-        modelProfile?.contextWindow ||
-        modelProfile?.context_window ||
-        tokenLimit(model || modelProfile?.id || modelProfile?.rawId || '', 'input') ||
-        fallback
-    )
+  const resolved = Number(
+    modelProfile?.limit?.context ||
+      modelProfile?.contextWindow ||
+      modelProfile?.context_window ||
+      tokenLimit(model || modelProfile?.id || modelProfile?.rawId || '', 'input') ||
+      fallback
   );
+  return Number.isFinite(resolved) && resolved > 0 ? Math.floor(resolved) : Math.max(1, Math.floor(Number(fallback || DEFAULT_TOKEN_LIMIT)));
 }
 
 function resolveOutputTokenLimit({ model, modelProfile, fallback = 32_000 }: any = {}) {
-  return Math.max(
-    1,
-    Number(
-      modelProfile?.limit?.output ||
-        modelProfile?.maxOutputTokens ||
-        tokenLimit(model || modelProfile?.id || modelProfile?.rawId || '', 'output') ||
-        fallback
-    )
+  const resolved = Number(
+    modelProfile?.limit?.output ||
+      modelProfile?.maxOutputTokens ||
+      tokenLimit(model || modelProfile?.id || modelProfile?.rawId || '', 'output') ||
+      fallback
   );
+  return Number.isFinite(resolved) && resolved > 0 ? Math.floor(resolved) : Math.max(1, Math.floor(Number(fallback || 32_000)));
 }
 
 module.exports = {

@@ -2,36 +2,60 @@ const { enforceToolResultTurnBudget, maybePersistToolResult } = require('../tool
 
 function anySignal(signals) {
   const controller = new AbortController();
+  const listeners = [];
   const abort = (reason) => {
     if (!controller.signal.aborted) controller.abort(reason || 'aborted');
   };
   for (const signal of Array.isArray(signals) ? signals : []) {
     if (!signal) continue;
     if (signal.aborted) abort(signal.reason);
-    signal.addEventListener?.('abort', () => abort(signal.reason), { once: true });
+    const listener = () => abort(signal.reason);
+    signal.addEventListener?.('abort', listener, { once: true });
+    listeners.push({ signal, listener });
   }
-  return controller.signal;
+  return {
+    signal: controller.signal,
+    cleanup() {
+      for (const row of listeners) row.signal.removeEventListener?.('abort', row.listener);
+    }
+  };
+}
+
+function abortError(reason) {
+  const value = String(reason || 'agentic_loop_aborted');
+  const err: any = new Error(value);
+  err.name = 'AbortError';
+  if (value === 'agentic_tool_timeout') err.code = 'agentic_tool_timeout';
+  return err;
 }
 
 async function executeToolWithTimeout(registry, call, options: any = {}) {
   const timeoutMs = Math.max(100, Math.min(1800000, Number(options.timeoutMs || 300000)));
   const controller = new AbortController();
+  const linked = anySignal([options.signal, controller.signal]);
   let timer: any = null;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      controller.abort('agentic_tool_timeout');
       const err: any = new Error('agentic_tool_timeout');
       err.name = 'AbortError';
       err.code = 'agentic_tool_timeout';
       err.timeoutMs = timeoutMs;
       err.status = 'failed';
       reject(err);
+      controller.abort('agentic_tool_timeout');
     }, timeoutMs);
+  });
+  const aborted = new Promise((_, reject) => {
+    if (linked.signal.aborted) {
+      reject(abortError(linked.signal.reason));
+      return;
+    }
+    linked.signal.addEventListener('abort', () => reject(abortError(linked.signal.reason)), { once: true });
   });
   try {
     return await Promise.race([
       registry.execute(call.name, call.arguments || {}, {
-        signal: anySignal([options.signal, controller.signal]),
+        signal: linked.signal,
         runId: options.runId || options.run_id || '',
         sessionId: options.sessionId || options.session_id || '',
         workspaceId: options.workspaceId || options.workspace_id || '',
@@ -47,10 +71,12 @@ async function executeToolWithTimeout(registry, call, options: any = {}) {
           });
         }
       }),
-      timeout
+      timeout,
+      aborted
     ]);
   } finally {
     clearTimeout(timer);
+    linked.cleanup();
   }
 }
 
@@ -135,18 +161,39 @@ function shouldParallelizeToolBatch(registry, calls) {
   const rows = (Array.isArray(calls) ? calls : []).map(normalizeCall).filter((call) => call.name);
   if (rows.length <= 1) return false;
   const targets = new Set();
+  let hasReadOnly = false;
+  let hasWrite = false;
   for (const call of rows) {
     const entry = typeof registry.getEntry === 'function' ? registry.getEntry(call.name) : null;
     if (!entry) return false;
     if (entry.interactive === true) return false;
-    if (entry.readOnly === true) continue;
-    if (['read_file', 'search_files', 'session_search', 'skills_list', 'skill_view'].includes(call.name)) continue;
+    if (entry.readOnly === true || ['read_file', 'search_files', 'session_search', 'skills_list', 'skill_view'].includes(call.name)) {
+      hasReadOnly = true;
+      continue;
+    }
+    hasWrite = true;
     if (!['write_file', 'patch', 'patch_file'].includes(call.name)) return false;
     const target = fileTargetForCall(call);
     if (!target || targets.has(target)) return false;
     targets.add(target);
   }
+  if (hasReadOnly && hasWrite) return false;
   return true;
+}
+
+async function executeWithConcurrency(rows, limit, execute) {
+  const results = new Array(rows.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < rows.length) {
+      const index = cursor;
+      cursor += 1;
+      results[index] = await execute(rows[index]);
+    }
+  };
+  const count = Math.max(1, Math.min(rows.length, Math.floor(Number(limit) || 1)));
+  await Promise.all(Array.from({ length: count }, () => worker()));
+  return results;
 }
 
 async function executeOne(registry, call, options: any = {}) {
@@ -184,7 +231,11 @@ async function executeToolCalls(registry, calls, options: any = {}) {
   const rows = (Array.isArray(calls) ? calls : []).map(normalizeCall).filter((call) => call.name);
   const parallel = shouldParallelizeToolBatch(registry, rows);
   if (parallel) {
-    const results = await Promise.all(rows.map((call) => executeOne(registry, call, options)));
+    const requestedConcurrency = Number(options.maxConcurrency || options.max_concurrency || 4);
+    const maxConcurrency = Number.isFinite(requestedConcurrency)
+      ? Math.max(1, Math.min(16, Math.floor(requestedConcurrency)))
+      : 4;
+    const results = await executeWithConcurrency(rows, maxConcurrency, (call) => executeOne(registry, call, options));
     return { parallel: true, results: enforceToolResultTurnBudget(options.dataRoot, results, options.toolOutput || {}) };
   }
   const results = [];

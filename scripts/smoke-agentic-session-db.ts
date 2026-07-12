@@ -141,6 +141,33 @@ function main() {
   assert(truncatedMessages.filter((row) => row.role !== 'system').length === 2, 'truncate should count only conversation history rows');
   assert(searchAgenticMessages(dataRoot, 'truncate-target', { workspaceId: 'ws_session_smoke' }).length === 0, 'truncate should remove FTS rows');
 
+  const tailSession = createAgenticSession(dataRoot, {
+    id: 'session_tail_restore_smoke',
+    source: 'agentic',
+    workspaceId: 'ws_session_smoke',
+    threadId: 'thread-tail-smoke',
+    model: 'smoke-model'
+  });
+  const tailDb = openAgenticSessionDb(dataRoot);
+  try {
+    const insert = tailDb.prepare(`
+      INSERT INTO messages (id, session_id, seq, role, content, name, tool_call_id, tool_calls_json, reasoning, created_at)
+      VALUES (?, ?, ?, 'user', ?, '', '', '', '', ?)
+    `);
+    const insertMany = tailDb.transaction(() => {
+      for (let seq = 1; seq <= 1005; seq += 1) {
+        insert.run(`tail-message-${seq}`, tailSession, seq, `tail marker ${seq}`, new Date(1700000000000 + seq).toISOString());
+      }
+    });
+    insertMany();
+  } finally {
+    tailDb.close();
+  }
+  const restoredTail = listAgenticSessionMessages(dataRoot, tailSession, 1000);
+  assert(restoredTail.length === 1000, 'tail restore should enforce the requested 1000-row limit');
+  assert(restoredTail[0]?.seq === 6, `tail restore should start at seq 6, got ${restoredTail[0]?.seq}`);
+  assert(restoredTail[restoredTail.length - 1]?.content === 'tail marker 1005', 'tail restore should include the newest message');
+
   const runs = listAgenticRuns(dataRoot, 'thread-smoke', 5, { includeEvents: true });
   assert(runs.length === 1 && runs[0].final_text === 'done', 'run should be listed');
 
@@ -187,6 +214,21 @@ function main() {
   assert(store.listRuns('thread-wrapper', 1)[0].final_text === 'wrapper done', 'wrapper listRuns should use db');
   assert(store.listMessages('thread-wrapper', 10).some((row) => row.content === 'wrapper user'), 'wrapper listMessages should use db');
   assert(!store.listMessages('thread-wrapper', 10).some((row) => row.role === 'system'), 'wrapper should not store system prompt as a message row');
+  store.appendRun({
+    runId: 'run_wrapper',
+    sessionId: 'run_wrapper',
+    threadId: 'thread-wrapper',
+    model: 'smoke-model',
+    finalText: 'wrapper reconciled',
+    persistedIncrementally: false,
+    messages: [
+      { role: 'user', content: 'wrapper user reconciled' },
+      { role: 'assistant', content: 'wrapper reconciled' }
+    ]
+  });
+  const reconciledMessages = listAgenticSessionMessages(dataRoot, 'run_wrapper', 10);
+  assert(reconciledMessages.length === 2, `non-incremental reconciliation should replace partial rows, got ${reconciledMessages.length}`);
+  assert(reconciledMessages[0]?.content === 'wrapper user reconciled', 'non-incremental reconciliation should keep the current transcript');
 
   console.log(JSON.stringify({ ok: true, dbPath: agenticStateDbPath(dataRoot) }));
 }

@@ -1,6 +1,6 @@
 const { buildChatCompletionUrls } = require('./modelCatalog');
 const { normalizeSystemMessagesAtStart } = require('./openAiMessageTransform');
-const { shouldUseThinkParam } = require('./openAiModelProfile');
+const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const {
   QwenStreamingToolCallParser,
@@ -12,6 +12,8 @@ const { formatPrompt } = require('./promptResources');
 const { assistantPartsFromMessage, textFromContentValue: textFromContent } = require('./thinkingContent');
 const { extractJsonFromText: extractJson } = require('./jsonParsing');
 const { postJsonFetch } = require('./localHttpJsonClient');
+const { shiftSseFrames, extractSseDataLines } = require('./sse');
+const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
 const { prepareUpstreamJsonBody } = require('./ragPromptBudget');
 const { TextDecoder } = require('node:util');
 
@@ -147,33 +149,59 @@ function buildRuntime(input: any = {}) {
   };
 }
 
+function streamTerminationError(content, reasoningContent, finishReason = '') {
+  const err: any = new Error('provider_stream_terminated');
+  err.code = 'provider_stream_terminated';
+  err.partialAssistantText = String(content || '');
+  err.partialReasoningText = String(reasoningContent || '');
+  err.streamDoneSeen = false;
+  err.streamFinishReason = String(finishReason || '');
+  return err;
+}
+
+function completionFromPayload(payload) {
+  return {
+    content: completionText(payload),
+    reasoningContent: completionReasoningText(payload),
+    finishReason: completionFinishReason(payload),
+    toolCalls: completionToolCalls(payload)
+  };
+}
+
+function looksLikeJsonStart(value) {
+  const text = String(value || '').replace(/^\uFEFF/, '').trimStart();
+  return text.startsWith('{') || text.startsWith('[');
+}
+
+async function cancelReader(reader, reason) {
+  try {
+    await reader?.cancel?.(reason);
+  } catch {
+    // The stream may already be errored or closed.
+  }
+}
+
 async function completionStreamText(resp, options: any = {}) {
   const contentType = String(resp?.headers?.get?.('content-type') || '').toLowerCase();
   if (contentType && !contentType.includes('event-stream')) {
     const payload = await resp.json();
-    return {
-      content: completionText(payload),
-      reasoningContent: completionReasoningText(payload),
-      finishReason: completionFinishReason(payload),
-      toolCalls: completionToolCalls(payload)
-    };
+    return completionFromPayload(payload);
   }
   const reader = resp?.body?.getReader?.();
   if (!reader) {
     const payload = await resp.json();
-    return {
-      content: completionText(payload),
-      reasoningContent: completionReasoningText(payload),
-      finishReason: completionFinishReason(payload),
-      toolCalls: completionToolCalls(payload)
-    };
+    return completionFromPayload(payload);
   }
 
   const decoder = new TextDecoder();
   let buffer = '';
+  let rawJson = '';
+  let mode = contentType.includes('event-stream') ? 'sse' : '';
   let content = '';
   let reasoningContent = '';
   let finishReason = '';
+  let doneSeen = false;
+  let terminalSeen = false;
   const toolCallsByKey = new Map();
   const qwenAgentic = isQwenAgenticProfile(options.profile);
   const qwenTextState = qwenAgentic ? createStreamingTextDeltaState() : null;
@@ -197,79 +225,129 @@ async function completionStreamText(resp, options: any = {}) {
   };
 
   const consumeEvent = (eventText) => {
-    const dataLines = String(eventText || '')
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).trim())
-      .filter(Boolean);
-    for (const data of dataLines) {
-      if (data === '[DONE]') continue;
-      let payload;
-      try {
-        payload = JSON.parse(data);
-      } catch {
+    const dataLines = extractSseDataLines(eventText);
+    if (!dataLines.length) return false;
+    const data = dataLines.join('\n');
+    if (data === '[DONE]') {
+      doneSeen = true;
+      terminalSeen = true;
+      return true;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(data);
+    } catch {
+      const err: any = new Error('invalid_upstream_sse_json');
+      err.code = 'invalid_upstream_sse_json';
+      throw err;
+    }
+    const choice = payload?.choices?.[0] || {};
+    const delta = choice.delta || choice.message || {};
+    const rawDeltaContent = textFromContent(delta.content || '');
+    const rawDeltaReasoning = completionReasoningText({ choices: [{ delta }] });
+    const deltaContent = qwenAgentic
+      ? normalizeStreamingTextDelta(rawDeltaContent, qwenTextState)
+      : rawDeltaContent;
+    const deltaReasoning = qwenAgentic
+      ? normalizeStreamingTextDelta(rawDeltaReasoning, qwenReasoningState)
+      : rawDeltaReasoning;
+    const deltaToolCalls = Array.isArray(delta.tool_calls)
+      ? delta.tool_calls
+      : Array.isArray(delta.toolCalls) ? delta.toolCalls : [];
+    if (deltaContent) {
+      content += deltaContent;
+      options.onDelta?.({ delta: deltaContent });
+    }
+    if (deltaReasoning) {
+      reasoningContent += deltaReasoning;
+      options.onDelta?.({ reasoning: deltaReasoning });
+    }
+    for (const callDelta of deltaToolCalls) {
+      if (qwenToolParser) {
+        const fn = callDelta?.function && typeof callDelta.function === 'object' ? callDelta.function : {};
+        const index = Number.isInteger(Number(callDelta?.index)) && Number(callDelta.index) >= 0 ? Number(callDelta.index) : 0;
+        const argsDelta = typeof fn.arguments === 'string'
+          ? fn.arguments
+          : callDelta?.arguments != null
+            ? (typeof callDelta.arguments === 'string' ? callDelta.arguments : JSON.stringify(callDelta.arguments))
+            : '';
+        qwenToolParser.addChunk(index, argsDelta, callDelta?.id, fn.name || callDelta?.name);
+        options.onDelta?.({
+          toolCallDelta: {
+            index,
+            id: String(callDelta?.id || '').trim(),
+            name: String(fn.name || callDelta?.name || '').trim(),
+            argumentsDelta: argsDelta
+          }
+        });
         continue;
       }
-      const choice = payload?.choices?.[0] || {};
-      const delta = choice.delta || choice.message || {};
-      const rawDeltaContent = textFromContent(delta.content || '');
-      const rawDeltaReasoning = completionReasoningText({ choices: [{ delta }] });
-      const deltaContent = qwenAgentic
-        ? normalizeStreamingTextDelta(rawDeltaContent, qwenTextState)
-        : rawDeltaContent;
-      const deltaReasoning = qwenAgentic
-        ? normalizeStreamingTextDelta(rawDeltaReasoning, qwenReasoningState)
-        : rawDeltaReasoning;
-      const deltaToolCalls = Array.isArray(delta.tool_calls)
-        ? delta.tool_calls
-        : Array.isArray(delta.toolCalls) ? delta.toolCalls : [];
-      if (deltaContent) {
-        content += deltaContent;
-        options.onDelta?.({ delta: deltaContent });
-      }
-      if (deltaReasoning) {
-        reasoningContent += deltaReasoning;
-        options.onDelta?.({ reasoning: deltaReasoning });
-      }
-      for (const callDelta of deltaToolCalls) {
-        if (qwenToolParser) {
-          const fn = callDelta?.function && typeof callDelta.function === 'object' ? callDelta.function : {};
-          const index = Number.isInteger(Number(callDelta?.index)) && Number(callDelta.index) >= 0 ? Number(callDelta.index) : 0;
-          const argsDelta = typeof fn.arguments === 'string'
-            ? fn.arguments
-            : callDelta?.arguments != null
-              ? (typeof callDelta.arguments === 'string' ? callDelta.arguments : JSON.stringify(callDelta.arguments))
-              : '';
-          qwenToolParser.addChunk(index, argsDelta, callDelta?.id, fn.name || callDelta?.name);
-          options.onDelta?.({
-            toolCallDelta: {
-              index,
-              id: String(callDelta?.id || '').trim(),
-              name: String(fn.name || callDelta?.name || '').trim(),
-              argumentsDelta: argsDelta
-            }
-          });
-          continue;
-        }
-        const merged = mergeToolCallStreamDelta(toolCallsByKey, callDelta);
-        if (merged) options.onDelta?.({ toolCallDelta: merged });
-      }
-      finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
-      if (qwenToolParser && finishReason) finalizeQwenToolCalls();
+      const merged = mergeToolCallStreamDelta(toolCallsByKey, callDelta);
+      if (merged) options.onDelta?.({ toolCallDelta: merged });
     }
+    finishReason = String(choice.finish_reason || choice.finishReason || finishReason || '').trim();
+    if (finishReason) terminalSeen = true;
+    if (qwenToolParser && finishReason) finalizeQwenToolCalls();
+    return terminalSeen;
   };
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const events = buffer.split(/\r?\n\r?\n/);
-    buffer = events.pop() || '';
-    events.forEach(consumeEvent);
+  try {
+    readLoop: while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const decoded = decoder.decode(value, { stream: true });
+      if (!mode) {
+        buffer += decoded;
+        const sniffed = buffer.replace(/^\uFEFF/, '').trimStart();
+        if (!sniffed) continue;
+        mode = looksLikeJsonStart(sniffed) && !sniffed.startsWith('data:') ? 'json' : 'sse';
+        if (mode === 'json') {
+          rawJson = buffer;
+          buffer = '';
+          continue;
+        }
+      } else if (mode === 'json') {
+        rawJson += decoded;
+        continue;
+      } else {
+        buffer += decoded;
+      }
+
+      const shifted = shiftSseFrames(buffer);
+      buffer = shifted.remaining;
+      for (const event of shifted.frames) {
+        if (consumeEvent(event)) break readLoop;
+      }
+    }
+
+    if (terminalSeen) {
+      await cancelReader(reader, doneSeen ? 'sse_done' : 'sse_finish_reason');
+    } else if (mode === 'json') {
+      rawJson += decoder.decode();
+      const payload = JSON.parse(rawJson.replace(/^\uFEFF/, ''));
+      return completionFromPayload(payload);
+    } else {
+      buffer += decoder.decode();
+      const tail = buffer.trim();
+      if (tail) consumeEvent(tail);
+      if (!terminalSeen) throw streamTerminationError(content, reasoningContent, finishReason);
+    }
+  } catch (err) {
+    await cancelReader(reader, err);
+    if (err && typeof err === 'object') {
+      if (err.partialAssistantText == null) err.partialAssistantText = String(content || '');
+      if (err.partialReasoningText == null) err.partialReasoningText = String(reasoningContent || '');
+      if (err.streamDoneSeen == null) err.streamDoneSeen = doneSeen;
+      if (err.streamFinishReason == null) err.streamFinishReason = finishReason;
+    }
+    throw err;
+  } finally {
+    try {
+      reader.releaseLock?.();
+    } catch {
+      // Ignore release races after cancel/error.
+    }
   }
-  buffer += decoder.decode();
-  if (buffer.trim()) consumeEvent(buffer);
   if (qwenToolParser) finalizeQwenToolCalls();
 
   const parts = assistantPartsFromMessage({ content, reasoning_content: reasoningContent }, { preserveWhitespace: true });
@@ -281,18 +359,110 @@ async function completionStreamText(resp, options: any = {}) {
   };
 }
 
+function responseAbortError(signal, fallbackError = null) {
+  if (!signal?.aborted) return fallbackError;
+  const reason = String(signal.reason || 'aborted');
+  const err: any = new Error(reason);
+  err.name = 'AbortError';
+  err.code = reason;
+  err.reason = reason;
+  err.cause = reason;
+  return err;
+}
+
+function wrapReaderLifecycle(reader, cleanup, signal) {
+  if (!reader || typeof reader !== 'object') return reader;
+  return new Proxy(reader, {
+    get(target, property) {
+      if (property === 'read') {
+        return async (...args) => {
+          try {
+            const result = await target.read(...args);
+            if (result?.done) cleanup();
+            return result;
+          } catch (err) {
+            cleanup();
+            throw responseAbortError(signal, err);
+          }
+        };
+      }
+      if (property === 'cancel') {
+        return async (...args) => {
+          try {
+            return await target.cancel(...args);
+          } finally {
+            cleanup();
+          }
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    }
+  });
+}
+
+function wrapBodyLifecycle(body, cleanup, signal) {
+  if (!body || typeof body !== 'object') return body;
+  return new Proxy(body, {
+    get(target, property) {
+      if (property === 'getReader') {
+        return (...args) => wrapReaderLifecycle(target.getReader(...args), cleanup, signal);
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    }
+  });
+}
+
+function wrapResponseLifecycle(resp, cleanup, signal) {
+  if (!resp || typeof resp !== 'object') {
+    cleanup();
+    return resp;
+  }
+  const wrappedBody = wrapBodyLifecycle(resp.body, cleanup, signal);
+  const consumingMethods = new Set(['arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text']);
+  return new Proxy(resp, {
+    get(target, property) {
+      if (property === 'body') return wrappedBody;
+      const value = Reflect.get(target, property, target);
+      if (typeof property === 'string' && consumingMethods.has(property) && typeof value === 'function') {
+        return async (...args) => {
+          try {
+            return await value.apply(target, args);
+          } catch (err) {
+            throw responseAbortError(signal, err);
+          } finally {
+            cleanup();
+          }
+        };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    }
+  });
+}
+
 function canUseModelRuntime(runtime: any = {}) {
   return Boolean(String(runtime.baseUrl || '').trim() && String(runtime.model || '').trim());
 }
 
 async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 60000, timeoutCode = 'request_timeout', externalSignal, fetchImpl = fetch) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(timeoutCode), Math.max(1, Number(timeoutMs || 60000)));
-  const abortByExternal = () => {
-    if (!controller.signal.aborted) {
-      controller.abort(externalSignal?.reason || 'aborted');
-    }
+  let cleaned = false;
+  let timer: any = null;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timer);
+    externalSignal?.removeEventListener?.('abort', abortByExternal);
   };
+  const abort = (reason) => {
+    if (!controller.signal.aborted) controller.abort(reason);
+    cleanup();
+  };
+  const abortByExternal = () => {
+    abort(externalSignal?.reason || 'aborted');
+  };
+  timer = setTimeout(() => abort(timeoutCode), Math.max(1, Number(timeoutMs || 60000)));
 
   if (externalSignal?.aborted) {
     abortByExternal();
@@ -301,23 +471,26 @@ async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 600
   }
 
   try {
-    return await fetchImpl(url, {
+    const resp = await fetchImpl(url, {
       ...options,
       signal: controller.signal,
       timeoutMs,
       timeoutCode
     });
+    return wrapResponseLifecycle(resp, cleanup, controller.signal);
   } catch (err) {
+    cleanup();
     if (controller.signal.aborted) {
       const reason = String(controller.signal.reason || timeoutCode || 'request_timeout');
-      const out = new Error(reason);
-      out.name = reason === 'aborted' ? 'AbortError' : err?.name || 'Error';
+      const out: any = new Error(reason);
+      out.name = 'AbortError';
+      out.code = reason;
+      out.reason = reason;
+      out.cause = reason;
+      out.timeoutMs = Math.max(1, Number(timeoutMs || 60000));
       throw out;
     }
     throw err;
-  } finally {
-    clearTimeout(timer);
-    externalSignal?.removeEventListener?.('abort', abortByExternal);
   }
 }
 
@@ -329,6 +502,18 @@ async function chatCompletion(options: any = {}): Promise<any> {
   const body = options.body && typeof options.body === 'object' ? options.body : {};
   const url = urls[0];
   const fetchImpl = options.fetchImpl || (body.stream ? fetch : postJsonFetch);
+  const modelProfile = options.modelProfile || resolveOpenAiModelProfile(
+    body.model || runtime.model,
+    runtime.modelMeta,
+    runtime.modelOverrides
+  );
+  const contextState = contextWindowState({
+    body,
+    model: body.model || runtime.model,
+    modelProfile,
+    autoCompactThreshold: options.autoCompactThreshold
+  });
+  if (contextState.hard) throw contextWindowTooLargeError(contextState);
   const prepared = prepareUpstreamJsonBody(body, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
   options.onAttempt?.(url);
   const resp = await fetchWithTimeoutAndSignal(

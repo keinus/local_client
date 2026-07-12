@@ -146,6 +146,7 @@ function inferToolCallStrategy(id, capabilities, meta: any = {}) {
   }
   if (capabilities.qwenAgentic) return capabilities.toolcall ? 'native_then_json_fallback' : 'json_fallback';
   if (localProxyOwner(meta)) return 'json_fallback';
+  if (!capabilities.toolcall) return 'json_fallback';
   if (includesAny(id, ['gpt', 'codex']) || id.startsWith('o1') || id.startsWith('o3') || id.startsWith('o4')) return 'native';
   if (includesAny(id, ['llama', 'gemma', 'mistral', 'mixtral', 'phi'])) return 'json_fallback';
   if (includesAny(id, ['qwen', 'glm', 'kimi', 'moonshot', 'deepseek', 'minimax', 'mimo']) || isLingModel(id)) {
@@ -155,7 +156,10 @@ function inferToolCallStrategy(id, capabilities, meta: any = {}) {
   return 'json_fallback';
 }
 
-function inferMaxOutputTokensParam(id) {
+function inferMaxOutputTokensParam(id, supportedParameters = []) {
+  if (supportedParameters.includes('max_completion_tokens')) return 'max_completion_tokens';
+  if (supportedParameters.includes('max_tokens')) return 'max_tokens';
+  if (/(^|[/:])o\d+(?=$|[-_.:/])/.test(id)) return 'max_completion_tokens';
   if (id.includes('gpt-5') && !id.includes('gpt-5-chat')) return 'omit';
   return 'max_tokens';
 }
@@ -187,7 +191,7 @@ function buildDefaultExtraBody(id, family, meta: any = {}) {
   return out;
 }
 
-function mergeOverrides(profile, overrides: any = {}) {
+function mergeOverrides(profile, overrides: any = {}, meta: any = {}) {
   const override = asObject(overrides[profile.id]) || asObject(overrides[profile.rawId]) || {};
   if (!Object.keys(override).length) return profile;
   const next: any = {
@@ -202,10 +206,14 @@ function mergeOverrides(profile, overrides: any = {}) {
     variants: { ...profile.variants },
     warnings: [...profile.warnings]
   };
-  if (override.toolCallStrategy) next.toolCallStrategy = String(override.toolCallStrategy);
+  const hasToolCallStrategyOverride = Boolean(override.toolCallStrategy);
+  if (hasToolCallStrategyOverride) next.toolCallStrategy = String(override.toolCallStrategy);
   if (override.maxOutputTokensParam) next.maxOutputTokensParam = String(override.maxOutputTokensParam);
   if (Object.prototype.hasOwnProperty.call(override, 'supportsNativeToolCalls')) {
     next.capabilities.toolcall = Boolean(override.supportsNativeToolCalls);
+    if (!hasToolCallStrategyOverride) {
+      next.toolCallStrategy = inferToolCallStrategy(lowerId(next.id), next.capabilities, meta);
+    }
   }
   if (Object.prototype.hasOwnProperty.call(override, 'supportsTemperature')) {
     next.capabilities.temperature = Boolean(override.supportsTemperature);
@@ -216,6 +224,8 @@ function mergeOverrides(profile, overrides: any = {}) {
   if (override.defaultExtraBody && typeof override.defaultExtraBody === 'object' && !Array.isArray(override.defaultExtraBody)) {
     next.options.defaultExtraBody = { ...(next.options.defaultExtraBody || {}), ...override.defaultExtraBody };
   }
+  next.warnings = next.warnings.filter((warning) => warning !== 'native_tool_calls_not_assumed');
+  if (next.toolCallStrategy === 'json_fallback') next.warnings.push('native_tool_calls_not_assumed');
   next.overrideApplied = true;
   return next;
 }
@@ -283,14 +293,14 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
     },
     variants: asObject(meta.variants),
     toolCallStrategy: inferToolCallStrategy(id, capabilities, meta),
-    maxOutputTokensParam: inferMaxOutputTokensParam(id),
+    maxOutputTokensParam: inferMaxOutputTokensParam(id, supportedParameters),
     warnings: []
   };
   if (!capabilities.output.text) profile.warnings.push('non_text_output_not_recommended_for_agentic');
   if (!hasSupportedParams) profile.warnings.push('model_capabilities_inferred_from_id');
   if (profile.toolCallStrategy === 'json_fallback') profile.warnings.push('native_tool_calls_not_assumed');
   if (profile.maxOutputTokensParam === 'omit') profile.warnings.push('max_tokens_omitted_for_gpt5_compatibility');
-  return mergeOverrides(profile, overrides);
+  return mergeOverrides(profile, overrides, meta);
 }
 
 function compactOpenAiModelProfile(profile: any = {}) {

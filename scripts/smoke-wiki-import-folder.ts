@@ -78,7 +78,7 @@ function main() {
     folderPath: sourceRoot,
     targetMode: 'folder_name',
     conflictPolicy: 'skip'
-  }, { maxWikiPageChars: 32 });
+  });
   assert(first.ok, 'folder import should succeed');
   assert(first.baseWikiPath === baseWikiPath, 'folder_name target path should use selected folder name');
   assert(first.stats.scanned === 3, 'should scan md files recursively');
@@ -99,7 +99,17 @@ function main() {
   assert(api.body_markdown.includes(`[[${baseWikiPath}/intro.md|Intro]]`), 'relative markdown links should become wiki links');
 
   const large = getWikiDoc(dataRoot, `${baseWikiPath}/large.md`);
-  assert(large.body_markdown.length > 100, 'import should not apply wiki page size split limits');
+  assert(large.body_markdown.length > 100, 'default import limit should accept the large fixture');
+
+  const cappedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'markdown-capped-folder-'));
+  const cappedPath = `wiki/${path.basename(cappedRoot)}/too-large.md`;
+  writeText(path.join(cappedRoot, 'too-large.md'), `${'# Too Large\n\n'}${'x'.repeat(256)}`);
+  assertThrows(() => importMarkdownFolder(dataRoot, {
+    folderPath: cappedRoot,
+    targetMode: 'folder_name',
+    conflictPolicy: 'skip'
+  }, { maxWikiPageChars: 32 }), 'markdown_import_doc_too_large', 'import should enforce wiki page size limits');
+  assert(!getWikiDoc(dataRoot, cappedPath), 'oversized import should roll back without creating the doc');
 
   writeText(path.join(sourceRoot, 'intro.md'), [
     '---',

@@ -6,6 +6,7 @@ const originalLoad = Module._load;
 let resetCalls = 0;
 let upsertCalls = 0;
 let upsertedDocIds: string[] = [];
+const physicalRevisions = new Map<string, number>();
 
 function resetStats() {
   resetCalls = 0;
@@ -19,6 +20,22 @@ function hashForDoc(doc, config: any = {}) {
 }
 
 Module._load = function patchedLoad(request, parent, isMain) {
+  if (request === 'fake-lance') {
+    return {
+      connect: async () => ({
+        tableNames: async () => ['wiki_docs_fake-embedding'],
+        openTable: async () => ({
+          countRows: async (filter) => {
+            const id = String(filter || '').match(/doc_id = '([^']+)'/)?.[1] || '';
+            const revision = Number(String(filter || '').match(/indexed_revision = (\d+)/)?.[1] || 0);
+            return physicalRevisions.get(id) === revision ? 1 : 0;
+          },
+          close: async () => {}
+        }),
+        close: async () => {}
+      })
+    };
+  }
   if (request === './wikiVectorStore' || String(request || '').endsWith('/wikiVectorStore')) {
     return {
       wikiVectorHash: hashForDoc,
@@ -26,6 +43,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
         const batch = Array.isArray(docs) ? docs : [];
         upsertCalls += 1;
         upsertedDocIds.push(...batch.map((doc) => String(doc.id || '')));
+        batch.forEach((doc) => physicalRevisions.set(String(doc.id || ''), Number(doc.revision || 0)));
         return {
           ok: true,
           count: batch.length,
@@ -35,13 +53,14 @@ Module._load = function patchedLoad(request, parent, isMain) {
         };
       },
       finalizeWikiVectorWrites: async () => ({ ok: true, finalized: true }),
-      deleteWikiVectorDocs: async (_dataRoot, docIds) => ({
-        ok: true,
-        count: Array.isArray(docIds) ? docIds.length : 1,
-        skipped: false
-      }),
+      deleteWikiVectorDocs: async (_dataRoot, docIds) => {
+        const ids = Array.isArray(docIds) ? docIds : [docIds];
+        ids.forEach((id) => physicalRevisions.delete(String(id || '')));
+        return { ok: true, count: ids.length, skipped: false };
+      },
       resetWikiVectorIndex: async () => {
         resetCalls += 1;
+        physicalRevisions.clear();
         return { ok: true, dropped: true };
       },
       wikiVectorTableExists: async (_dataRoot, config) => {
@@ -52,6 +71,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
         const wiki = config?.wiki || config || {};
         return {
           ok: true,
+          loadedName: 'fake-lance',
           reason: '',
           errors: [],
           tableName: `wiki_docs_${wiki.embeddingModel || 'fake-embedding'}`,
@@ -72,6 +92,8 @@ const {
   createWikiDoc,
   updateWikiDoc,
   rebuildVectorIndex,
+  pauseBackgroundVectorDrains,
+  resumeBackgroundVectorDrains,
   wikiStats
 } = require('../src/wikiStore');
 
@@ -89,6 +111,15 @@ function configForModel(model) {
       vectorSyncBatchSize: 64
     }
   };
+}
+
+async function waitFor(predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error('timed out waiting for background vector drain');
 }
 
 async function main() {
@@ -122,6 +153,16 @@ async function main() {
   assert(upsertCalls === 0, `repair resync must skip already synced docs, got ${upsertCalls} upsert calls`);
   assert(Number(noChange.processed || 0) === 0, `repair resync should process zero docs, got ${noChange.processed}`);
 
+  physicalRevisions.delete(second.id);
+  resetStats();
+  const physicalRepair = await rebuildVectorIndex(dataRoot, { batchSize: 64 }, config);
+  assert(physicalRepair.ok, `physical row repair should succeed: ${JSON.stringify(physicalRepair.errors || [])}`);
+  assert(
+    upsertedDocIds.length === 1 && upsertedDocIds[0] === second.id,
+    `repair should restore only the physically missing doc, got ${JSON.stringify(upsertedDocIds)}`
+  );
+  assert(physicalRevisions.get(second.id) === Number(second.revision || 0), 'physical repair should restore current revision');
+
   updateWikiDoc(dataRoot, first.path, {
     bodyMarkdown: '# Repair First\n\nChanged vector content.'
   }, config);
@@ -143,7 +184,34 @@ async function main() {
     `model mismatch should explain the reason, got ${JSON.stringify(changedModel.reasons || [])}`
   );
 
-  console.log(JSON.stringify({ ok: true, fullProcessed: full.processed, changedDoc: first.id, untouchedDoc: second.id }));
+  const backgroundRoot = tempDataRoot('local-rag-wiki-vector-background-pause');
+  const backgroundConfig = configForModel('fake-embedding');
+  backgroundConfig.wiki.vectorSyncMode = 'after_commit';
+  initWiki(backgroundRoot, backgroundConfig);
+  await pauseBackgroundVectorDrains(backgroundRoot, backgroundConfig);
+  resetStats();
+  const pausedDoc = createWikiDoc(backgroundRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/paused-background.md',
+    title: 'Paused Background',
+    bodyMarkdown: '# Paused Background\n\nQueue this write while the drain is paused.'
+  }, backgroundConfig);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert(upsertCalls === 0, 'paused background drain must not write vectors');
+  assert(Number(wikiStats(backgroundRoot, backgroundConfig).vectorPending || 0) === 1, 'paused write should remain queued');
+  const resumed = resumeBackgroundVectorDrains(backgroundRoot, backgroundConfig);
+  assert(resumed.resumed === true, 'background vector drain should resume');
+  await waitFor(() => Number(wikiStats(backgroundRoot, backgroundConfig).vectorPending || 0) === 0);
+  assert(upsertedDocIds.includes(pausedDoc.id), 'resumed background drain should process the queued doc');
+
+  console.log(JSON.stringify({
+    ok: true,
+    fullProcessed: full.processed,
+    changedDoc: first.id,
+    untouchedDoc: second.id,
+    pausedDoc: pausedDoc.id
+  }));
 }
 
 main().catch((err) => {

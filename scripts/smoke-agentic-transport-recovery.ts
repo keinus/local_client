@@ -83,6 +83,7 @@ async function assertGatewayTimeoutFallsBackToJson() {
 
 async function assertTerminatedStreamFallsBackToJson() {
   const calls = [];
+  const visibleDeltas = [];
   const fetchImpl = async (url, options: any = {}) => {
     const body = JSON.parse(String(options.body || '{}'));
     calls.push(body);
@@ -90,7 +91,15 @@ async function assertTerminatedStreamFallsBackToJson() {
       assert(Array.isArray(body.tools) && body.tools.length === 1, 'terminated first request should use native tools');
       return new Response(new ReadableStream({
         start(controller) {
-          controller.error(new TypeError('terminated'));
+          const chunk = {
+            id: 'partial-native-attempt',
+            object: 'chat.completion.chunk',
+            created: Math.floor(Date.now() / 1000),
+            model: 'qwen3-coder',
+            choices: [{ index: 0, delta: { content: 'PARTIAL_NATIVE_MUST_BE_DISCARDED' }, finish_reason: null }]
+          };
+          controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\n`));
+          setTimeout(() => controller.error(new TypeError('terminated')), 5);
         }
       }), {
         status: 200,
@@ -132,11 +141,16 @@ async function assertTerminatedStreamFallsBackToJson() {
     ],
     toolChoice: 'auto',
     fetchImpl,
-    stream: true
+    stream: true,
+    onDelta: (delta) => visibleDeltas.push(delta)
   });
   assert(calls.length === 2, `expected terminated native request plus JSON fallback, got ${calls.length}`);
   assert(result.replayMode === 'json_fallback', `unexpected terminated replay mode ${result.replayMode}`);
   assert(result.content === 'Recovered after terminated stream.', `unexpected terminated fallback content ${result.content}`);
+  assert(
+    !visibleDeltas.some((delta) => String(delta?.delta || delta?.content || delta?.text || '').includes('PARTIAL_NATIVE_MUST_BE_DISCARDED')),
+    'partial deltas from the failed native attempt must not leak before fallback output'
+  );
 }
 
 async function main() {

@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const crypto = require('node:crypto');
-const { BrowserWindow, dialog, ipcMain, shell } = require('electron');
+const { BrowserWindow, dialog, ipcMain: electronIpcMain, shell } = require('electron');
 const path = require('node:path');
+const { fileURLToPath, pathToFileURL } = require('node:url');
 const { Worker } = require('node:worker_threads');
 const { createJobManager } = require('./jobManager');
 const { saveOpenWebUiToken, hasOpenWebUiToken, loadOpenWebUiToken, tokenFilename } = require('./secretStore');
@@ -138,13 +139,105 @@ const {
   importMarkdownFolder,
   wikiStats,
   vectorSyncBatchSizeFor,
-  scheduleVectorSyncDrain
+  scheduleVectorSyncDrain,
+  pauseBackgroundVectorDrains,
+  resumeBackgroundVectorDrains
 } = require('./wikiStore');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
 const MAX_RAG_DOC_TOP_K = 100;
 const HTML_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
+
+function trustedRendererPath() {
+  return path.resolve(__dirname, '..', 'renderer', 'index.html');
+}
+
+function comparableFilePath(value) {
+  const resolved = path.resolve(String(value || ''));
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function trustedRendererUrl() {
+  return pathToFileURL(trustedRendererPath()).href;
+}
+
+function isTrustedRendererUrl(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl || ''));
+    if (parsed.protocol !== 'file:') return false;
+    return comparableFilePath(fileURLToPath(parsed)) === comparableFilePath(trustedRendererPath());
+  } catch {
+    return false;
+  }
+}
+
+function ipcSenderUrl(event) {
+  if (event?.senderFrame) return String(event.senderFrame.url || '').trim();
+  return String(event?.sender?.getURL?.() || '').trim();
+}
+
+function assertTrustedIpcSender(event, options: any = {}) {
+  const senderUrl = ipcSenderUrl(event);
+  const allowMissingSenderUrl = options.allowMissingSenderUrl === true;
+  if (!senderUrl && allowMissingSenderUrl) return;
+  if (!isTrustedRendererUrl(senderUrl)) throw new Error('ipc_sender_not_trusted');
+}
+
+function createTrustedIpcMain(delegate, options: any = {}) {
+  const allowMissingSenderUrl = options.allowMissingSenderUrl === true;
+  return {
+    handle(channel, listener) {
+      return delegate.handle.call(delegate, channel, (event, ...args) => {
+        assertTrustedIpcSender(event, { allowMissingSenderUrl });
+        return listener(event, ...args);
+      });
+    }
+  };
+}
+
+function createVectorWorkerCoordinator({ getAppliedConfig, pause, resume }) {
+  let active = false;
+
+  function busyError() {
+    const err = new Error('vector_worker_busy');
+    (err as any).code = 'vector_worker_busy';
+    return err;
+  }
+
+  async function begin() {
+    const appliedConfig = getAppliedConfig();
+    await pause(appliedConfig);
+    let claimed = false;
+    let finalized = false;
+    const finalize = () => {
+      if (finalized) return;
+      finalized = true;
+      if (claimed) active = false;
+      resume(appliedConfig);
+    };
+    try {
+      if (active) throw busyError();
+      active = true;
+      claimed = true;
+      return { appliedConfig, finalize };
+    } catch (err) {
+      finalize();
+      throw err;
+    }
+  }
+
+  async function run(task) {
+    const coordination = await begin();
+    try {
+      return await task(coordination.appliedConfig);
+    } finally {
+      coordination.finalize();
+    }
+  }
+
+  return { begin, run };
+}
 
 function isAllowedHtmlPreviewUrl(rawUrl) {
   let parsed;
@@ -737,6 +830,9 @@ function registerIpc({
   logFile,
   historyStore
 }) {
+  const ipcMain = createTrustedIpcMain(electronIpcMain, {
+    allowMissingSenderUrl: (process as any).type !== 'browser'
+  });
   installEmbeddingHost();
 
   function getAppliedConfig() {
@@ -818,26 +914,14 @@ function registerIpc({
   const activeWorkerByJobId = new Map();
   const activeChatRequestById = new Map();
   const activeAgenticRuns = new Map();
-  let vectorWorkerActive = false;
+  const vectorWorkerCoordinator = createVectorWorkerCoordinator({
+    getAppliedConfig,
+    pause: (appliedConfig) => pauseBackgroundVectorDrains(dataRoot, appliedConfig),
+    resume: (appliedConfig) => resumeBackgroundVectorDrains(dataRoot, appliedConfig)
+  });
   const workerExtras = (value, result, msg) => {
     return typeof value === 'function' ? value(result, msg) : value || null;
   };
-
-  function vectorWorkerBusyError() {
-    const err = new Error('vector_worker_busy');
-    (err as any).code = 'vector_worker_busy';
-    return err;
-  }
-
-  function claimVectorWorker() {
-    if (vectorWorkerActive) return false;
-    vectorWorkerActive = true;
-    return true;
-  }
-
-  function releaseVectorWorker() {
-    vectorWorkerActive = false;
-  }
 
   function handleWorkerEmbeddingRequest(worker, msg) {
     if (!msg || typeof msg !== 'object' || msg.type !== 'embedding_request') return false;
@@ -926,27 +1010,11 @@ function registerIpc({
   }
 
   function runWikiVectorWorkerOnce(payload: any = {}, options: any = {}) {
-    const allowBusyResult = options.allowBusyResult === true;
-    if (!claimVectorWorker()) {
-      if (allowBusyResult) {
-        return Promise.resolve({
-          ok: true,
-          processed: 0,
-          failed: 0,
-          skipped: 0,
-          remaining: 1,
-          reason: 'vector_worker_busy'
-        });
-      }
-      return Promise.reject(vectorWorkerBusyError());
-    }
-
     return new Promise((resolve, reject) => {
       let settled = false;
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
-        releaseVectorWorker();
         fn(value);
       };
       let worker;
@@ -3611,15 +3679,15 @@ function registerIpc({
     const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
       ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 1, 256)
       : 0;
-    return runWikiVectorWorkerOnce({
+    return vectorWorkerCoordinator.run((appliedConfig) => runWikiVectorWorkerOnce({
       mode: 'retry',
       dataRoot,
-      wikiConfig: wikiVectorWorkerConfig(),
+      wikiConfig: wikiVectorWorkerConfig(appliedConfig),
       limit: asPositiveInt(p, 'limit', 1000, 1000),
       ...(batchSize ? { batchSize } : {}),
       preferDocId: asString(p, 'preferDocId', '', 128).trim() || asString(p, 'docId', '', 128).trim(),
       progressTotal: asPositiveInt(p, 'limit', 1000, 1000)
-    });
+    }));
   });
 
   ipcMain.handle('wiki:rebuild-vector-index', async (_event, payload) => {
@@ -3628,74 +3696,80 @@ function registerIpc({
     const batchSize = hasPayloadKey(p, 'batchSize') || hasPayloadKey(p, 'batch_size')
       ? asPositiveInt(p, hasPayloadKey(p, 'batchSize') ? 'batchSize' : 'batch_size', 64, 256)
       : 0;
-    return runWikiVectorWorkerOnce({
+    return vectorWorkerCoordinator.run((appliedConfig) => runWikiVectorWorkerOnce({
       mode: 'rebuild',
       dataRoot,
-      wikiConfig: wikiVectorWorkerConfig(),
+      wikiConfig: wikiVectorWorkerConfig(appliedConfig),
       ...(batchSize ? { batchSize } : {}),
       forceFullRebuild: p.forceFullRebuild === true || p.force_full_rebuild === true,
       progressIntervalMs: 500
-    });
+    }));
   });
 
   ipcMain.handle('job:start-wiki-vector-drain', async () => {
     ensureWikiInitialized();
-    const stats = wikiStats(dataRoot, getAppliedConfig());
-    const queueTotal = Math.max(0, Math.floor(Number(stats?.vectorQueue?.total ?? stats?.vectorPending ?? 0) || 0));
-    if (queueTotal <= 0) {
-      return { ok: true, skipped: true, reason: 'queue_empty', job_id: '' };
-    }
-    if (!claimVectorWorker()) throw vectorWorkerBusyError();
-    const batchSize = wikiVectorWorkerBatchSize();
-    return startManagedWorkerJob({
-      kind: 'wiki_vector_drain',
-      payload: {
+    const coordination = await vectorWorkerCoordinator.begin();
+    try {
+      const stats = wikiStats(dataRoot, coordination.appliedConfig);
+      const queueTotal = Math.max(0, Math.floor(Number(stats?.vectorQueue?.total ?? stats?.vectorPending ?? 0) || 0));
+      if (queueTotal <= 0) {
+        coordination.finalize();
+        return { ok: true, skipped: true, reason: 'queue_empty', job_id: '' };
+      }
+      const batchSize = wikiVectorWorkerBatchSize(coordination.appliedConfig);
+      return startManagedWorkerJob({
         kind: 'wiki_vector_drain',
-        limit: queueTotal,
-        batchSize
-      },
-      initialStatus: 'running',
-      initialExtras: {
-        phase: 'queued',
-        progress: { current: 0, total: queueTotal, unit: 'docs', batchSize },
-        stats: { processed: 0, failed: 0, skipped: 0, remaining: queueTotal }
-      },
-      startWorker: startWikiVectorSyncWorker,
-      workerData: (jobId) => ({
-        mode: 'retry',
-        dataRoot,
-        wikiConfig: wikiVectorWorkerConfig(),
-        jobId,
-        limit: queueTotal,
-        batchSize,
-        progressTotal: queueTotal,
-        progressIntervalMs: 500
-      }),
-      onStatus: applyDetailedWorkerStatus,
-      completedExtras: (result) => ({
-        phase: 'completed',
-        progress: result?.progress || null,
-        stats: {
-          processed: Number(result?.processed || 0),
-          failed: Number(result?.failed || 0),
-          skipped: Number(result?.skipped || 0),
-          remaining: Number(result?.remaining || 0)
-        }
-      }),
-      canceledExtras: () => ({
-        phase: 'canceled'
-      }),
-      failedExtras: (_result, msg) => ({
-        phase: 'failed',
-        meta: {
-          error: msg?.error && msg.error.message ? msg.error.message : String(msg?.error || '')
-        }
-      }),
-      onFinalize: releaseVectorWorker,
-      errorCode: 'wiki_vector_drain_failed',
-      workerErrorFallback: 'wiki_vector_drain_worker_error',
-      exitFallback: 'wiki_vector_drain_worker_exited_without_result'
-    });
+        payload: {
+          kind: 'wiki_vector_drain',
+          limit: queueTotal,
+          batchSize
+        },
+        initialStatus: 'running',
+        initialExtras: {
+          phase: 'queued',
+          progress: { current: 0, total: queueTotal, unit: 'docs', batchSize },
+          stats: { processed: 0, failed: 0, skipped: 0, remaining: queueTotal }
+        },
+        startWorker: startWikiVectorSyncWorker,
+        workerData: (jobId) => ({
+          mode: 'retry',
+          dataRoot,
+          wikiConfig: wikiVectorWorkerConfig(coordination.appliedConfig),
+          jobId,
+          limit: queueTotal,
+          batchSize,
+          progressTotal: queueTotal,
+          progressIntervalMs: 500
+        }),
+        onStatus: applyDetailedWorkerStatus,
+        completedExtras: (result) => ({
+          phase: 'completed',
+          progress: result?.progress || null,
+          stats: {
+            processed: Number(result?.processed || 0),
+            failed: Number(result?.failed || 0),
+            skipped: Number(result?.skipped || 0),
+            remaining: Number(result?.remaining || 0)
+          }
+        }),
+        canceledExtras: () => ({
+          phase: 'canceled'
+        }),
+        failedExtras: (_result, msg) => ({
+          phase: 'failed',
+          meta: {
+            error: msg?.error && msg.error.message ? msg.error.message : String(msg?.error || '')
+          }
+        }),
+        onFinalize: coordination.finalize,
+        errorCode: 'wiki_vector_drain_failed',
+        workerErrorFallback: 'wiki_vector_drain_worker_error',
+        exitFallback: 'wiki_vector_drain_worker_exited_without_result'
+      });
+    } catch (err) {
+      coordination.finalize();
+      throw err;
+    }
   });
 
   ipcMain.handle('job:start-wiki-vector-rebuild', async (_event, payload) => {
@@ -3709,51 +3783,56 @@ function registerIpc({
       batchSize: batchSize || undefined,
       forceFullRebuild: p.forceFullRebuild === true || p.force_full_rebuild === true
     };
-    if (!claimVectorWorker()) throw vectorWorkerBusyError();
-    return startManagedWorkerJob({
-      kind: 'wiki_vector_rebuild',
-      payload: jobPayload,
-      initialStatus: 'running',
-      initialExtras: {
-        phase: 'queued',
-        progress: { current: 0, total: 0, unit: 'docs' },
-        stats: { processed: 0, failed: 0, skipped: 0, remaining: 0 }
-      },
-      startWorker: startWikiVectorSyncWorker,
-      workerData: (jobId) => ({
-        mode: 'rebuild',
-        dataRoot,
-        wikiConfig: wikiVectorWorkerConfig(),
-        jobId,
-        ...(batchSize ? { batchSize } : {}),
-        forceFullRebuild: jobPayload.forceFullRebuild,
-        progressIntervalMs: 500
-      }),
-      onStatus: applyDetailedWorkerStatus,
-      completedExtras: (result) => ({
-        phase: 'completed',
-        progress: result?.progress || null,
-        stats: {
-          processed: Number(result?.processed || 0),
-          failed: Number(result?.failed || 0),
-          skipped: Number(result?.skipped || 0),
-          remaining: Number(result?.remaining || 0)
-        }
-      }),
-      canceledExtras: () => ({
-        phase: 'canceled'
-      }),
-      failedExtras: (_result, msg) => ({
-        phase: 'failed',
-        meta: {
-          error: msg?.error && msg.error.message ? msg.error.message : String(msg?.error || '')
-        }
-      }),
-      onFinalize: releaseVectorWorker,
-      errorCode: 'wiki_vector_rebuild_failed',
-      workerErrorFallback: 'wiki_vector_rebuild_worker_error',
-      exitFallback: 'wiki_vector_rebuild_worker_exited_without_result'
-    });
+    const coordination = await vectorWorkerCoordinator.begin();
+    try {
+      return startManagedWorkerJob({
+        kind: 'wiki_vector_rebuild',
+        payload: jobPayload,
+        initialStatus: 'running',
+        initialExtras: {
+          phase: 'queued',
+          progress: { current: 0, total: 0, unit: 'docs' },
+          stats: { processed: 0, failed: 0, skipped: 0, remaining: 0 }
+        },
+        startWorker: startWikiVectorSyncWorker,
+        workerData: (jobId) => ({
+          mode: 'rebuild',
+          dataRoot,
+          wikiConfig: wikiVectorWorkerConfig(coordination.appliedConfig),
+          jobId,
+          ...(batchSize ? { batchSize } : {}),
+          forceFullRebuild: jobPayload.forceFullRebuild,
+          progressIntervalMs: 500
+        }),
+        onStatus: applyDetailedWorkerStatus,
+        completedExtras: (result) => ({
+          phase: 'completed',
+          progress: result?.progress || null,
+          stats: {
+            processed: Number(result?.processed || 0),
+            failed: Number(result?.failed || 0),
+            skipped: Number(result?.skipped || 0),
+            remaining: Number(result?.remaining || 0)
+          }
+        }),
+        canceledExtras: () => ({
+          phase: 'canceled'
+        }),
+        failedExtras: (_result, msg) => ({
+          phase: 'failed',
+          meta: {
+            error: msg?.error && msg.error.message ? msg.error.message : String(msg?.error || '')
+          }
+        }),
+        onFinalize: coordination.finalize,
+        errorCode: 'wiki_vector_rebuild_failed',
+        workerErrorFallback: 'wiki_vector_rebuild_worker_error',
+        exitFallback: 'wiki_vector_rebuild_worker_exited_without_result'
+      });
+    } catch (err) {
+      coordination.finalize();
+      throw err;
+    }
   });
 
   ipcMain.handle('job:start-wiki-import', async (_event, payload) => {
@@ -3961,5 +4040,11 @@ function registerIpc({
 }
 
 module.exports = {
-  registerIpc
+  registerIpc,
+  __test: {
+    createVectorWorkerCoordinator,
+    createTrustedIpcMain,
+    isTrustedRendererUrl,
+    trustedRendererUrl
+  }
 };

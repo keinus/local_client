@@ -207,16 +207,39 @@ function buildRerankerFeeds(ort, session, inputs) {
 }
 
 function compactForRerank(doc, maxChars = 3000) {
-  const parts = [
+  const limit = Math.max(512, Math.floor(Number(maxChars || 3000)));
+  const metadata = [
     doc?.title ? `Title: ${doc.title}` : '',
     doc?.path ? `Path: ${doc.path}` : '',
     doc?.summary ? `Summary: ${doc.summary}` : '',
-    doc?.tags_text ? `Tags: ${doc.tags_text}` : '',
-    doc?.body_markdown || doc?.body_text || ''
-  ].filter(Boolean);
-  const text = parts.join('\n\n').replace(/\s+/g, ' ').trim();
-  if (text.length <= maxChars) return text;
-  return text.slice(0, maxChars);
+    doc?.tags_text ? `Tags: ${doc.tags_text}` : ''
+  ].filter(Boolean).join('\n\n').replace(/\s+/g, ' ').trim().slice(0, Math.min(900, Math.floor(limit / 3)));
+  const body = String(doc?.body_markdown || doc?.body_text || '');
+  const separatorLength = metadata && body ? 2 : 0;
+  const bodyBudget = Math.max(256, limit - metadata.length - separatorLength);
+  let bodyWindow = body;
+  if (body.length > bodyBudget) {
+    const matchStart = Number(doc?.semantic_start_offset ?? doc?.match_offsets?.start);
+    const matchEnd = Number(doc?.semantic_end_offset ?? doc?.match_offsets?.end);
+    if (Number.isFinite(matchStart) && matchStart >= 0) {
+      const safeStart = Math.max(0, Math.min(body.length, Math.floor(matchStart)));
+      const safeEnd = Number.isFinite(matchEnd) && matchEnd > safeStart
+        ? Math.max(safeStart + 1, Math.min(body.length, Math.floor(matchEnd)))
+        : Math.min(body.length, safeStart + 1);
+      const matchLength = Math.max(1, safeEnd - safeStart);
+      const before = Math.max(0, Math.floor((bodyBudget - Math.min(bodyBudget, matchLength)) / 2));
+      let start = Math.max(0, safeStart - before);
+      let end = Math.min(body.length, start + bodyBudget);
+      if (end < safeEnd) {
+        end = Math.min(body.length, safeEnd);
+        start = Math.max(0, end - bodyBudget);
+      }
+      bodyWindow = `${start > 0 ? '…' : ''}${body.slice(start, end)}${end < body.length ? '…' : ''}`;
+    } else {
+      bodyWindow = `${body.slice(0, Math.max(1, bodyBudget - 1))}…`;
+    }
+  }
+  return [metadata, bodyWindow].filter(Boolean).join('\n\n').replace(/\s+/g, ' ').trim().slice(0, limit);
 }
 
 function sigmoid(value) {
@@ -507,6 +530,7 @@ module.exports = {
   normalizeWikiRerankConfig,
   isWikiRerankEnabled,
   rerankWikiDocs,
+  compactForRerank,
   prewarmWikiReranker,
   scheduleWikiRerankerPrewarm
 };

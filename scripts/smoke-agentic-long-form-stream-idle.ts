@@ -98,7 +98,7 @@ async function startSlowStreamingUpstream() {
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
-    if (Array.isArray(body.tools)) {
+    if (Array.isArray(body.tools) && body.tools.length) {
       const toolNames = body.tools.map((tool) => tool?.function?.name).filter(Boolean);
       assert(toolNames.includes('todo'), 'private request should expose todo');
       assert(toolNames.includes('search_files'), 'private request should expose search_files');
@@ -109,7 +109,7 @@ async function startSlowStreamingUpstream() {
       return;
     }
     const text = Array.isArray(body.messages) ? body.messages.map((msg) => String(msg.content || '')).join('\n') : '';
-    const isPlan = text.includes('Create a research and writing plan');
+    const isPlan = text.includes('Create a research and writing plan') || text.includes('조사와 작성 계획');
     const isSection = !isPlan && text.includes('Local evidence JSON');
     const content = isPlan
       ? planJson()
@@ -209,13 +209,16 @@ async function main() {
       `provider status ${resp.status}: ${JSON.stringify(payload?.error || payload).slice(0, 200)} calls=${JSON.stringify(upstream.calls.map((call) => ({ stream: call.stream, messages: call.messages?.length || 0 })))} logs=${logs.slice(-10).join(' | ')}`
     );
     const answer = String(payload.choices?.[0]?.message?.content || '');
-    assert(answer.includes('Private tool loop completed'), 'private tool loop final text missing');
-    assert(upstream.calls.length === 1, `expected one private loop call, got ${upstream.calls.length}`);
-    assert(Array.isArray(upstream.calls[0]?.tools), 'private loop should send tool definitions');
+    assert(answer.includes('# Streaming Idle Timeout Report'), `planned report title missing: ${answer.slice(0, 300)}`);
+    assert(answer.includes('## Streaming section'), 'streamed long-form section missing');
+    assert(upstream.calls.length === 2, `expected one plan and one section call, got ${upstream.calls.length}`);
+    assert(upstream.calls.every((call) => !call?.tools?.length), 'long-form synthesis calls should not send tool definitions');
     const runs = createAgenticSessionStore(dataRoot).listRuns('agentic-long-form-stream-idle-smoke', 1, { includeEvents: true });
     assert(runs.length === 1, 'stored agentic private loop run missing');
     const events = Array.isArray(runs[0].events) ? runs[0].events : [];
     assert(events.some((event) => event?.type === 'private_runtime_start'), 'private runtime event missing');
+    assert(events.some((event) => event?.type === 'plan_start'), 'private long-form plan event missing');
+    assert(events.some((event) => event?.type === 'section_delta'), 'slow section stream should remain visible as section deltas');
     assert(events.every((event) => !String(event?.text || event?.message || '').includes('[object Object]')), 'agentic events should not serialize objects as text');
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, chars: answer.length }));

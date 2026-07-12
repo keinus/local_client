@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const nodeCrypto = require('node:crypto');
 const { appDbPath, getAppDb, registerAppDbInitializer } = require('./sqliteDb');
 
 function nowMs() {
@@ -173,7 +173,7 @@ function findExistingMessage(db, { threadId, role, metadata }) {
 
 function insertMessage(db, { threadId, role, content, metadata }, createdAt = nowMs()) {
   const row = {
-    message_id: crypto.randomUUID(),
+    message_id: nodeCrypto.randomUUID(),
     thread_id: normalizedThreadId(threadId),
     role: String(role || ''),
     content: String(content || ''),
@@ -188,19 +188,208 @@ function insertMessage(db, { threadId, role, content, metadata }, createdAt = no
   return row;
 }
 
-function deleteLegacyHistoryFile(dataRoot) {
-  fs.rmSync(legacyHistoryPath(dataRoot), { force: true });
+function legacyTimestamp(value, fallback) {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric >= 0 ? Math.floor(numeric) : fallback;
+}
+
+function legacyMessageMetadata(message) {
+  if (message?.metadata_json && typeof message.metadata_json === 'object' && !Array.isArray(message.metadata_json)) {
+    return message.metadata_json;
+  }
+  if (message?.metadata && typeof message.metadata === 'object' && !Array.isArray(message.metadata)) {
+    return message.metadata;
+  }
+  if (typeof message?.metadata_json === 'string') {
+    return parseMetadataJson(message.metadata_json);
+  }
+  return {};
+}
+
+function stableLegacyMessageId(message, index) {
+  const existingId = String(message?.message_id || '').trim();
+  if (existingId) return existingId;
+  const identity = JSON.stringify({
+    index,
+    thread_id: normalizedThreadId(message?.thread_id),
+    role: String(message?.role || ''),
+    content: String(message?.content || ''),
+    created_at: Number(message?.created_at || 0),
+    metadata_json: legacyMessageMetadata(message)
+  });
+  return `legacy-${nodeCrypto.createHash('sha256').update(identity).digest('hex')}`;
+}
+
+function parseLegacyHistory(filePath) {
+  let serialized;
+  try {
+    serialized = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw new Error(`history_migration_read_failed: ${filePath}: ${err?.message || err}`);
+  }
+
+  let raw;
+  try {
+    raw = JSON.parse(serialized);
+  } catch (err) {
+    throw new Error(`history_migration_parse_failed: ${filePath}: ${err?.message || err}`);
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`history_migration_parse_failed: ${filePath}: root must be a JSON object`);
+  }
+  if (raw.threads != null && (typeof raw.threads !== 'object' || Array.isArray(raw.threads))) {
+    throw new Error(`history_migration_parse_failed: ${filePath}: threads must be an object`);
+  }
+  if (raw.messages != null && !Array.isArray(raw.messages)) {
+    throw new Error(`history_migration_parse_failed: ${filePath}: messages must be an array`);
+  }
+  if (raw.ui != null && (typeof raw.ui !== 'object' || Array.isArray(raw.ui))) {
+    throw new Error(`history_migration_parse_failed: ${filePath}: ui must be an object`);
+  }
+  return {
+    serialized,
+    threads: raw.threads || {},
+    messages: raw.messages || [],
+    ui: raw.ui || {},
+    fallbackTimestamp: legacyTimestamp(fs.statSync(filePath).mtimeMs, nowMs())
+  };
+}
+
+function archiveLegacyHistory(filePath) {
+  const baseArchivePath = `${filePath}.migrated.bak`;
+  let archivePath = baseArchivePath;
+  let suffix = 1;
+  while (fs.existsSync(archivePath)) {
+    archivePath = `${filePath}.migrated-${suffix}.bak`;
+    suffix += 1;
+  }
+  try {
+    fs.renameSync(filePath, archivePath);
+  } catch (err) {
+    throw new Error(`history_migration_archive_failed: ${filePath}: ${err?.message || err}`);
+  }
+  return archivePath;
+}
+
+function migrateLegacyHistory(db, dataRoot) {
+  const filePath = legacyHistoryPath(dataRoot);
+  const legacy = parseLegacyHistory(filePath);
+  if (!legacy) return null;
+
+  const threadRows = new Map();
+  for (const [threadKey, value] of Object.entries(legacy.threads)) {
+    const row: any = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const threadId = normalizedThreadId(row.thread_id || threadKey);
+    const createdAt = legacyTimestamp(row.created_at, legacy.fallbackTimestamp);
+    threadRows.set(threadId, {
+      thread_id: threadId,
+      title: String(row.title || ''),
+      model_id: String(row.model_id || 'local-mvp-model'),
+      kb_id: String(row.kb_id || ''),
+      rag_enabled: Boolean(row.rag_enabled) ? 1 : 0,
+      created_at: createdAt,
+      updated_at: legacyTimestamp(row.updated_at, createdAt)
+    });
+  }
+
+  const seenMessageIds = new Set();
+  const messageRows = legacy.messages.map((value, index) => {
+    const message: any = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    const threadId = normalizedThreadId(message.thread_id);
+    const metadata = legacyMessageMetadata(message);
+    let messageId = stableLegacyMessageId(message, index);
+    if (seenMessageIds.has(messageId)) {
+      messageId = `${messageId}-legacy-${index}`;
+    }
+    seenMessageIds.add(messageId);
+    const createdAt = legacyTimestamp(message.created_at, legacy.fallbackTimestamp + index);
+    if (!threadRows.has(threadId)) {
+      threadRows.set(threadId, {
+        thread_id: threadId,
+        title: '',
+        model_id: 'local-mvp-model',
+        kb_id: '',
+        rag_enabled: 0,
+        created_at: createdAt,
+        updated_at: createdAt
+      });
+    } else {
+      const thread = threadRows.get(threadId);
+      thread.created_at = Math.min(thread.created_at, createdAt);
+      thread.updated_at = Math.max(thread.updated_at, createdAt);
+    }
+    return {
+      message_id: messageId,
+      thread_id: threadId,
+      role: String(message.role || ''),
+      content: String(message.content || ''),
+      created_at: createdAt,
+      metadata_json: metadataJson(metadata),
+      client_request_id: messageClientRequestId(metadata)
+    };
+  });
+
+  const migrate = db.transaction(() => {
+    const upsertThread = db.prepare(
+      `INSERT INTO history_threads(thread_id, title, model_id, kb_id, rag_enabled, created_at, updated_at)
+       VALUES (@thread_id, @title, @model_id, @kb_id, @rag_enabled, @created_at, @updated_at)
+       ON CONFLICT(thread_id) DO UPDATE SET
+         title = CASE WHEN excluded.updated_at >= history_threads.updated_at THEN excluded.title ELSE history_threads.title END,
+         model_id = CASE WHEN excluded.updated_at >= history_threads.updated_at THEN excluded.model_id ELSE history_threads.model_id END,
+         kb_id = CASE WHEN excluded.updated_at >= history_threads.updated_at THEN excluded.kb_id ELSE history_threads.kb_id END,
+         rag_enabled = CASE WHEN excluded.updated_at >= history_threads.updated_at THEN excluded.rag_enabled ELSE history_threads.rag_enabled END,
+         created_at = min(history_threads.created_at, excluded.created_at),
+         updated_at = max(history_threads.updated_at, excluded.updated_at)`
+    );
+    const upsertMessage = db.prepare(
+      `INSERT INTO history_messages(message_id, thread_id, role, content, created_at, metadata_json, client_request_id)
+       VALUES (@message_id, @thread_id, @role, @content, @created_at, @metadata_json, @client_request_id)
+       ON CONFLICT(message_id) DO NOTHING`
+    );
+    const findClientRequestOwner = db.prepare(
+      `SELECT message_id
+       FROM history_messages
+       WHERE thread_id = ? AND role = ? AND client_request_id = ?
+       LIMIT 1`
+    );
+    const upsertUi = db.prepare(
+      `INSERT INTO history_ui(key, value)
+       VALUES (?, ?)
+       ON CONFLICT(key) DO NOTHING`
+    );
+
+    for (const row of threadRows.values()) upsertThread.run(row);
+    for (const row of messageRows) {
+      if (row.client_request_id) {
+        const owner = findClientRequestOwner.get(row.thread_id, row.role, row.client_request_id);
+        if (owner && owner.message_id !== row.message_id) row.client_request_id = '';
+      }
+      upsertMessage.run(row);
+    }
+    for (const [key, value] of Object.entries(legacy.ui)) {
+      const serializedValue = typeof value === 'string' ? value : JSON.stringify(value);
+      upsertUi.run(String(key), serializedValue == null ? '' : serializedValue);
+    }
+  });
+  try {
+    migrate();
+  } catch (err) {
+    throw new Error(`history_migration_failed: ${filePath}: ${err?.message || err}`);
+  }
+
+  return archiveLegacyHistory(filePath);
 }
 
 function createHistoryStore(dataRoot, config: any = {}) {
-  deleteLegacyHistoryFile(dataRoot);
   const db = getAppDb(dataRoot, config);
+  migrateLegacyHistory(db, dataRoot);
 
-  function appendMessage({ threadId, role, content, model, ragEnabled, kbId, metadata }) {
+  function appendMessageInTransaction({ threadId, role, content, model, ragEnabled, kbId, metadata }, timestamp = nowMs()) {
     const id = normalizedThreadId(threadId);
     const nextMetadata = normalizedMetadata(metadata);
     ensureThread(db, id, model || 'local-mvp-model', ragEnabled, kbId);
-    touchThread(db, id);
+    touchThread(db, id, timestamp);
 
     const existing = findExistingMessage(db, {
       threadId: id,
@@ -229,8 +418,13 @@ function createHistoryStore(dataRoot, config: any = {}) {
       role,
       content,
       metadata: nextMetadata
-    });
+    }, timestamp);
     return true;
+  }
+
+  function appendMessage(params) {
+    const tx = db.transaction(() => appendMessageInTransaction(params));
+    return tx();
   }
 
   function appendTurn({ threadId, userContent, assistantContent, model, ragEnabled, kbId, metadata, userMetadata, assistantMetadata }) {
@@ -239,8 +433,9 @@ function createHistoryStore(dataRoot, config: any = {}) {
     const assistantText = String(assistantContent || '').trim();
     const assistantHasThinking = hasThinkingMetadata(assistantMetadata || metadata);
     if (!userText || (!assistantText && !assistantHasThinking)) return false;
-    if (messageClientRequestId(metadata)) {
-      appendMessage({
+    const timestamp = nowMs();
+    const tx = db.transaction(() => {
+      appendMessageInTransaction({
         threadId: id,
         role: 'user',
         content: userText,
@@ -251,8 +446,8 @@ function createHistoryStore(dataRoot, config: any = {}) {
           ...normalizedMetadata(metadata),
           ...normalizedMetadata(userMetadata)
         }
-      });
-      appendMessage({
+      }, timestamp);
+      appendMessageInTransaction({
         threadId: id,
         role: 'assistant',
         content: assistantText,
@@ -263,25 +458,6 @@ function createHistoryStore(dataRoot, config: any = {}) {
           ...normalizedMetadata(metadata),
           ...normalizedMetadata(assistantMetadata)
         }
-      });
-      return true;
-    }
-
-    const timestamp = nowMs();
-    const tx = db.transaction(() => {
-      ensureThread(db, id, model || 'local-mvp-model', ragEnabled, kbId);
-      touchThread(db, id, timestamp);
-      insertMessage(db, {
-        threadId: id,
-        role: 'user',
-        content: userText,
-        metadata: userMetadata || metadata || {}
-      }, timestamp);
-      insertMessage(db, {
-        threadId: id,
-        role: 'assistant',
-        content: assistantText,
-        metadata: assistantMetadata || metadata || {}
       }, timestamp + 1);
     });
     tx();

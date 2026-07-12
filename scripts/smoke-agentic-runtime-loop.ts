@@ -200,12 +200,10 @@ async function startUpstream() {
                 id: `call_repeat_search_${calls.length}`,
                 type: 'function',
                 function: {
-                  name: 'search_files',
+                  name: 'write_file',
                   arguments: JSON.stringify({
-                    query: 'AGENTS',
-                    target: 'files',
-                    path: '.',
-                    limit: 20
+                    path: 'repeat-guard.txt',
+                    content: 'stable repeated write'
                   })
                 }
               }]
@@ -464,6 +462,45 @@ async function main() {
     assert(restartSystem === firstSystem, 'restart manager should restore cached system prompt from db');
     assert(upstream.calls[2].messages.some((msg) => msg?.role === 'user' && String(msg.content || '').includes('Continue in the same runtime thread.')), 'restart manager should restore previous thread history');
 
+    const fileOnlyLongFormCallStart = upstream.calls.length;
+    const fileOnlyLongFormEvents = [];
+    const fileOnlyLongFormRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'file-only-long-form-session',
+      threadId: 'file-only-long-form-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'Use the file-only runtime and answer directly.' }],
+      maxSteps: 1,
+      longForm: true,
+      toolsets: ['file'],
+      onEvent: (event) => fileOnlyLongFormEvents.push(event)
+    });
+    const fileOnlyLongFormOut = await fileOnlyLongFormRuntime.runConversation();
+    assert(fileOnlyLongFormOut.finalText.includes('private runtime final'), 'file-only long-form request should stay on the normal private runtime loop');
+    const fileOnlyLongFormCalls = upstream.calls.slice(fileOnlyLongFormCallStart);
+    assert(fileOnlyLongFormCalls.length === 1, `file-only long-form request should make one normal model call, got ${fileOnlyLongFormCalls.length}`);
+    const fileOnlyToolNames = (Array.isArray(fileOnlyLongFormCalls[0]?.tools) ? fileOnlyLongFormCalls[0].tools : [])
+      .map((tool) => String(tool?.function?.name || ''));
+    assert(fileOnlyToolNames.includes('read_file'), 'file-only runtime should expose allowed file tools');
+    assert(!fileOnlyToolNames.includes('rag_retrieve'), 'file-only runtime must not expose rag_retrieve');
+    assert(
+      !fileOnlyLongFormCalls[0]?.messages?.some((message) => String(message?.content || '').includes('Create a research and writing plan')),
+      'file-only long-form request must not enter the RAG planner'
+    );
+    assert(
+      !fileOnlyLongFormEvents.some((event) => event?.tool === 'rag_retrieve'),
+      'file-only long-form request must not invoke rag_retrieve through the registry'
+    );
+
     const recoveryManager = new AgenticSessionManager();
     const recoveryOut = await recoveryManager.runTurn({
       dataRoot,
@@ -635,7 +672,7 @@ async function main() {
     });
     const repeatOut = await repeatRuntime.runConversation();
     assert(repeatOut.finalText === 'repeat guard final', 'repeat tool guard final mismatch');
-    const repeatToolResults = repeatEvents.filter((event) => event.type === 'tool_result' && event.tool === 'search_files');
+    const repeatToolResults = repeatEvents.filter((event) => event.type === 'tool_result' && event.tool === 'write_file');
     assert(repeatToolResults.length === 3, `repeat tool guard should produce 3 tool results, got ${repeatToolResults.length}`);
     assert(repeatToolResults[0].output?.ok === true && repeatToolResults[1].output?.ok === true, 'first two identical tool calls should execute successfully');
     const blockedRepeat = repeatToolResults[2];
@@ -643,6 +680,41 @@ async function main() {
     assert(blockedRepeat.output?.reason === 'repeated_tool_call_skipped', 'third identical tool call should be skipped');
     assert(blockedRepeat.output?.previousSuccessCount === 2, 'skipped repeat should expose previous success count');
     assert(!repeatEvents.some((event) => event.type === 'runtime_error'), 'skipped repeat should not create a runtime error');
+
+    let processObservation = 0;
+    const dynamicRuntime = new PrivateAgentRuntime({});
+    dynamicRuntime.registry = {
+      getEntry() {
+        return {
+          interactive: true,
+          readOnly: false,
+          schema: {
+            parameters: {
+              type: 'object',
+              properties: {
+                operation: { type: 'string' },
+                processId: { type: 'string' }
+              },
+              required: ['operation']
+            }
+          }
+        };
+      },
+      async execute() {
+        processObservation += 1;
+        return { ok: true, status: processObservation >= 3 ? 'exited' : 'running' };
+      }
+    };
+    let latestProcessResult = null;
+    for (let index = 0; index < 3; index += 1) {
+      latestProcessResult = await dynamicRuntime.executeToolCalls([{
+        id: `process-observation-${index}`,
+        name: 'process',
+        arguments: { operation: 'get', processId: 'process-smoke' }
+      }], index + 1, 'native');
+    }
+    assert(processObservation === 3, 'stateful process observation must not be blocked as an exact repeat');
+    assert(latestProcessResult.results[0]?.output?.status === 'exited', 'third process observation should see changed state');
 
     const todoEvents = [];
     const todoRuntime = new PrivateAgentRuntime({
@@ -772,6 +844,84 @@ async function main() {
       abortDb.close();
     }
 
+    const compressedCancelRuntime = new PrivateAgentRuntime({});
+    compressedCancelRuntime.messages = [
+      { role: 'user', content: `old turn ${'o'.repeat(3000)}` },
+      { role: 'assistant', content: 'old answer' }
+    ];
+    const compressedCancelSnapshot = compressedCancelRuntime.beginTurn({ longLived: true });
+    compressedCancelRuntime.appendTurnMessages({
+      messages: [{ role: 'user', content: `CANCELLED_COMPRESSED_TURN ${'x'.repeat(3000)}` }]
+    });
+    compressedCancelRuntime.maybeCompressContext({
+      workspaceContext: { workspaceId: workspace.id, workspaceRoot: workspace.root }
+    }, 1, { force: true, maxChars: 1200 });
+    const compressedCancelError: any = new Error('compressed_cancel');
+    compressedCancelError.name = 'AbortError';
+    compressedCancelRuntime.cleanupTurnAfterError(compressedCancelError, compressedCancelSnapshot);
+    assert(
+      !compressedCancelRuntime.messages.some((message) => String(message.content || '').includes('CANCELLED_COMPRESSED_TURN')),
+      'abort after context compression should restore the pre-turn transcript'
+    );
+
+    let lastStepCalls = 0;
+    const lastStepRuntime = new PrivateAgentRuntime({
+      runtime: { baseUrl: 'http://last-step.invalid/v1/chat/completions', model: 'smoke-model' },
+      fetchImpl: async () => {
+        lastStepCalls += 1;
+        const content = lastStepCalls === 1 ? '' : 'last-step recovered final';
+        return new Response(JSON.stringify({
+          choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      },
+      messages: [{ role: 'user', content: 'last step empty response recovery' }],
+      maxSteps: 1,
+      toolsets: ['conversation']
+    });
+    const lastStepOut = await lastStepRuntime.runConversation();
+    assert(lastStepCalls === 2, `last-step empty response should receive one finalization retry, got ${lastStepCalls}`);
+    assert(lastStepOut.finalText === 'last-step recovered final', 'last-step recovery should not accept an empty successful final');
+
+    const budgetRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: { baseUrl: 'http://tool-budget.invalid/v1/chat/completions', model: 'gpt-4o-mini' },
+      fetchImpl: async () => new Response(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: '',
+            tool_calls: [0, 1, 2].map((index) => ({
+              id: `budget-call-${index}`,
+              type: 'function',
+              function: { name: 'read_file', arguments: JSON.stringify({ path: 'AGENTS.md' }) }
+            }))
+          },
+          finish_reason: 'tool_calls'
+        }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      sessionId: 'tool-budget-session',
+      threadId: 'tool-budget-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: 'tool budget probe' }],
+      maxSteps: 1,
+      maxToolCalls: 2,
+      toolsets: ['file']
+    });
+    let budgetThrown = false;
+    try {
+      await budgetRuntime.runConversation();
+    } catch (err) {
+      budgetThrown = true;
+      assert(err.code === 'agentic_tool_budget_exceeded', `unexpected tool budget error: ${err.code || err.message}`);
+    }
+    assert(budgetThrown, 'tool-call fanout over the turn budget should fail before execution');
+    assert(budgetRuntime.events.some((event) => event.type === 'tool_budget_exceeded'), 'tool budget event missing');
+
     const failedRuntime = new PrivateAgentRuntime({
       dataRoot,
       runtime: {
@@ -801,6 +951,66 @@ async function main() {
     assert(failedThrown, 'failed cleanup should throw');
     assert(failedRuntime.messages.length === 1 && failedRuntime.messages[0].role === 'user', 'failed cleanup should keep only the submitted user turn');
     assert(!failedRuntime.messages.some((message) => String(message.content || '').includes('I will check')), 'failed cleanup should remove trailing interim acknowledgements');
+
+    const evictionManager = new AgenticSessionManager({ maxRuntimes: 4 });
+    for (let index = 0; index < 4; index += 1) {
+      const key = `workspace:eviction-${index}`;
+      evictionManager.runtimes.set(key, { closeMcpManager: async () => {} });
+      evictionManager.touchRuntime(key);
+    }
+    evictionManager.evictIdleRuntimeForInsert('workspace:eviction-new');
+    evictionManager.runtimes.set('workspace:eviction-new', { closeMcpManager: async () => {} });
+    evictionManager.touchRuntime('workspace:eviction-new');
+    assert(evictionManager.runtimes.size === 4, `runtime cache should remain bounded, got ${evictionManager.runtimes.size}`);
+    assert(!evictionManager.runtimes.has('workspace:eviction-0'), 'runtime cache should evict the least-recently-used idle thread');
+
+    const burstManager = new AgenticSessionManager({ maxRuntimes: 4 });
+    const burstReleases = new Map();
+    let burstCloseCount = 0;
+    burstManager.restoreRuntime = function restoreBurstRuntime(options: any = {}) {
+      const threadId = String(options.threadId || 'default');
+      const workspaceId = String(options.workspaceId || 'workspace');
+      const key = `${workspaceId}:${threadId}`;
+      let release = null;
+      const completion = new Promise((resolve) => {
+        release = resolve;
+      });
+      const runtime = {
+        sessionId: `session-${threadId}`,
+        async runConversation() {
+          await completion;
+          return { finalText: `completed-${threadId}` };
+        },
+        async closeMcpManager() {
+          burstCloseCount += 1;
+        }
+      };
+      this.evictIdleRuntimeForInsert(key);
+      this.runtimes.set(key, runtime);
+      this.touchRuntime(key);
+      burstReleases.set(key, release);
+      return runtime;
+    };
+    const burstRuns = Array.from({ length: 6 }, (_, index) => burstManager.runTurn({
+      threadId: `burst-${index}`,
+      workspaceId: 'burst-workspace'
+    }));
+    assert(burstManager.running.size === 6, `all burst runtimes should be running, got ${burstManager.running.size}`);
+    assert(burstManager.runtimes.size === 6, `running burst may temporarily exceed the cache cap, got ${burstManager.runtimes.size}`);
+    for (const key of burstManager.running) {
+      assert(burstManager.runtimes.has(key), `running runtime must not be evicted: ${key}`);
+    }
+    for (let index = 0; index < burstRuns.length; index += 1) {
+      const key = `burst-workspace:burst-${index}`;
+      burstReleases.get(key)();
+      await burstRuns[index];
+      for (const runningKey of burstManager.running) {
+        assert(burstManager.runtimes.has(runningKey), `running runtime must survive idle eviction: ${runningKey}`);
+      }
+    }
+    assert(burstManager.running.size === 0, 'burst runtimes should all leave the running set');
+    assert(burstManager.runtimes.size === 4, `runtime cache should converge to the configured cap, got ${burstManager.runtimes.size}`);
+    assert(burstCloseCount === 2, `only overflow idle runtimes should close, got ${burstCloseCount}`);
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, events: events.length }));
   } finally {

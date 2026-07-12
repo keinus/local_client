@@ -2,12 +2,72 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { ensureAgenticHome } = require('../src/agentic/privateHome');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { createCodeExecutionTools, resolvePython } = require('../src/agentic/tools/codeExecutionTool');
+const { listProcesses } = require('../src/agentic/tools/processRegistry');
 const { initWiki } = require('../src/wikiStore');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
+}
+
+function delay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function createAbortRegistrationRaceSignal(reason) {
+  const controller = new AbortController();
+  let tripped = false;
+  return {
+    signal: {
+      get aborted() {
+        return controller.signal.aborted;
+      },
+      get reason() {
+        return controller.signal.reason;
+      },
+      addEventListener(type, listener, options) {
+        if (!tripped) {
+          tripped = true;
+          controller.abort(reason);
+        }
+        controller.signal.addEventListener(type, listener, options);
+      },
+      removeEventListener(type, listener) {
+        controller.signal.removeEventListener(type, listener);
+      }
+    },
+    get tripped() {
+      return tripped;
+    }
+  };
+}
+
+async function waitForFile(filePath, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(filePath)) return;
+    await delay(25);
+  }
+  throw new Error(`timed out waiting for ${filePath}`);
+}
+
+function pythonTreeCode(markerPath, readyPath, markerDelaySeconds = 2) {
+  const childCode = [
+    'import time',
+    'from pathlib import Path',
+    `time.sleep(${markerDelaySeconds})`,
+    `Path(${JSON.stringify(markerPath)}).write_text('descendant-survived', encoding='utf-8')`
+  ].join('\n');
+  return [
+    'import subprocess, sys, time',
+    'from pathlib import Path',
+    `subprocess.Popen([sys.executable, '-c', ${JSON.stringify(childCode)}])`,
+    `Path(${JSON.stringify(readyPath)}).write_text('ready', encoding='utf-8')`,
+    'time.sleep(30)'
+  ].join('\n');
 }
 
 async function main() {
@@ -48,7 +108,146 @@ async function main() {
   const closed = await registry.execute('process', { operation: 'close', processId: bg.processId });
   assert(closed.ok === true, 'process close should mark an exited process closed');
 
-  console.log(JSON.stringify({ ok: true, processId: bg.processId }));
+  const waitLeak = await registry.execute('terminal', {
+    command: process.execPath,
+    args: ['-e', 'setTimeout(() => process.exit(0), 30000)'],
+    background: true
+  });
+  const warnings = [];
+  const onWarning = (warning) => warnings.push(String(warning?.name || warning));
+  process.on('warning', onWarning);
+  try {
+    for (let index = 0; index < 12; index += 1) {
+      const timedOut = await registry.execute('process', {
+        operation: 'wait',
+        processId: waitLeak.processId,
+        timeoutMs: 100
+      });
+      assert(timedOut.ok === false && timedOut.reason === 'process_wait_timeout', 'process wait fixture should time out');
+    }
+    await delay(25);
+  } finally {
+    process.removeListener('warning', onWarning);
+    await registry.execute('process', { operation: 'kill', processId: waitLeak.processId });
+  }
+  assert(!warnings.includes('MaxListenersExceededWarning'), 'timed-out process waits should remove close/error listeners');
+
+  const reconcileDataRoot = path.join(tempRoot, 'reconcile-data');
+  const reconcileHome = ensureAgenticHome(reconcileDataRoot);
+  fs.mkdirSync(reconcileHome.processesDir, { recursive: true });
+  fs.writeFileSync(path.join(reconcileHome.processesDir, 'processes.json'), JSON.stringify({
+    processes: [{
+      id: 'process_stale_running',
+      workspaceId: workspace.id,
+      status: 'running',
+      pid: 999999,
+      startedAt: new Date(Date.now() - 60000).toISOString(),
+      updatedAt: new Date(Date.now() - 60000).toISOString()
+    }]
+  }, null, 2), 'utf8');
+  const reconciled = listProcesses(reconcileDataRoot, workspace.id);
+  assert(reconciled[0]?.status === 'interrupted', 'persisted running process without a live handle should reconcile to interrupted');
+
+  let codeExecutionChecked = false;
+  if (resolvePython('')) {
+    codeExecutionChecked = true;
+    const codeOptions = {
+      dataRoot,
+      workspaceId: workspace.id,
+      workspaceRoot: workspace.root,
+      policy: { ...workspace.policy, executeMode: 'allow' },
+      agenticConfig: {
+        codeExecution: {
+          mode: 'project',
+          timeoutMs: 10000,
+          stdoutMaxBytes: 4096,
+          allowedTools: ['read_file']
+        }
+      }
+    };
+    const codeTools = createCodeExecutionTools(codeOptions);
+    const control = await codeTools.execute_code.execute({ code: "print('code-execution-control')" });
+    assert(control.ok === true && String(control.stdout || '').includes('code-execution-control'), 'execute_code normal control should complete');
+
+    const noisy = await codeTools.execute_code.execute({ code: "print('x' * 200000)" });
+    assert(Buffer.byteLength(String(noisy.stdout || ''), 'utf8') <= 4096, 'execute_code stdout should remain bounded while running');
+    assert(String(noisy.stdout || '').includes('Output truncated while process was running'), 'execute_code bounded output should disclose truncation');
+
+    const registrationRaceMarker = path.join(tempRoot, 'code-exec-abort-registration-race.txt');
+    const registrationRace = createAbortRegistrationRaceSignal('execute_code_abort_registration_race');
+    let registrationRaceError = '';
+    try {
+      await codeTools.execute_code.execute({
+        code: [
+          'import time',
+          'from pathlib import Path',
+          'time.sleep(1)',
+          `Path(${JSON.stringify(registrationRaceMarker)}).write_text('missed-abort', encoding='utf-8')`
+        ].join('\n')
+      }, { signal: registrationRace.signal });
+    } catch (err) {
+      registrationRaceError = String(err?.message || err);
+    }
+    assert(registrationRace.tripped, 'execute_code race fixture should abort immediately before listener registration');
+    assert(registrationRaceError.includes('execute_code_abort_registration_race'), 'execute_code abort registration race should reject with its reason');
+    await delay(1200);
+    assert(!fs.existsSync(registrationRaceMarker), 'execute_code abort registration race should terminate the spawned process');
+
+    const failingFs = new Proxy(fs, {
+      get(target, property) {
+        if (property === 'mkdtempSync') return () => { throw new Error('synthetic_temp_failure'); };
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+    });
+    const failingTools = createCodeExecutionTools({ ...codeOptions, fsImpl: failingFs });
+    let setupError = '';
+    await Promise.race([
+      failingTools.execute_code.execute({ code: "print('never')" }).then(
+        () => { throw new Error('execute_code setup failure unexpectedly resolved'); },
+        (err) => { setupError = String(err?.message || err); }
+      ),
+      delay(3000).then(() => { throw new Error('execute_code setup failure remained pending'); })
+    ]);
+    assert(setupError.includes('synthetic_temp_failure'), 'execute_code setup failure should reject instead of remaining pending');
+
+    const timeoutMarker = path.join(tempRoot, 'code-exec-timeout-marker.txt');
+    const timeoutReady = path.join(tempRoot, 'code-exec-timeout-ready.txt');
+    const timeoutTools = createCodeExecutionTools({
+      ...codeOptions,
+      agenticConfig: {
+        ...codeOptions.agenticConfig,
+        codeExecution: { ...codeOptions.agenticConfig.codeExecution, timeoutMs: 1000 }
+      }
+    });
+    const timeoutResult = await timeoutTools.execute_code.execute({
+      code: pythonTreeCode(timeoutMarker, timeoutReady)
+    });
+    assert(timeoutResult.status === 'timeout' && timeoutResult.processTreeExited === true, 'execute_code timeout should wait for process-tree termination');
+    assert(fs.existsSync(timeoutReady), 'execute_code timeout fixture should start its descendant');
+    await delay(2400);
+    assert(!fs.existsSync(timeoutMarker), 'execute_code timeout should prevent descendant marker writes');
+
+    const abortMarker = path.join(tempRoot, 'code-exec-abort-marker.txt');
+    const abortReady = path.join(tempRoot, 'code-exec-abort-ready.txt');
+    const abortController = new AbortController();
+    const abortRun = codeTools.execute_code.execute({
+      code: pythonTreeCode(abortMarker, abortReady)
+    }, { signal: abortController.signal });
+    await waitForFile(abortReady);
+    abortController.abort('execute_code_abort_smoke');
+    let abortError = '';
+    try {
+      await abortRun;
+    } catch (err) {
+      abortError = String(err?.message || err);
+    }
+    assert(abortError.includes('execute_code_abort_smoke'), 'execute_code abort should reject with the abort reason');
+    await delay(2400);
+    assert(!fs.existsSync(abortMarker), 'execute_code abort should prevent descendant marker writes');
+  }
+
+  console.log(JSON.stringify({ ok: true, processId: bg.processId, codeExecutionChecked }));
 }
 
 main().catch((err) => {

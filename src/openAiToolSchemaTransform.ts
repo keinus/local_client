@@ -60,10 +60,12 @@ function sanitizeGeminiSchema(node) {
   for (const [key, value] of Object.entries(node)) {
     if (key === 'enum' && Array.isArray(value)) {
       result[key] = value.map((item) => String(item));
-      if (result.type === 'integer' || result.type === 'number') result.type = 'string';
       continue;
     }
     result[key] = sanitizeGeminiSchema(value);
+  }
+  if (Array.isArray(result.enum) && (result.type === 'integer' || result.type === 'number')) {
+    result.type = 'string';
   }
   if (result.type === 'object' && result.properties && Array.isArray(result.required)) {
     result.required = result.required.filter((field) => Object.prototype.hasOwnProperty.call(result.properties, field));

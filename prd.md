@@ -203,10 +203,12 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 
 ### 7.5 Agentic workspace
 
+Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home에 저장한다. 각 workspace의 실행 경계는 `.agentic/policy.json`으로 제한하며 write/patch/terminal/process 도구는 approval-gated로 실행한다.
+
 | ID | 요구사항 | 우선순위 |
 | --- | --- | --- |
 | PRD-AGENT-001 | Agentic 실행 전 workspace 폴더를 선택해야 한다. | P0 |
-| PRD-AGENT-002 | Provider 요청은 절대 경로 대신 workspace id를 사용해야 한다. | P0 |
+| PRD-AGENT-002 | Provider 요청은 절대 경로 대신 `metadata.agentic.workspace_id`를 사용해야 하며, 누락되거나 registry에 없는 ID는 거부해야 한다. | P0 |
 | PRD-AGENT-003 | workspace policy는 read/write/execute 범위를 제한해야 한다. | P0 |
 | PRD-AGENT-004 | write/patch/terminal/process 실행은 approval gate를 거쳐야 한다. | P0 |
 | PRD-AGENT-005 | 승인 후 resume run으로 작업을 이어갈 수 있어야 한다. | P0 |

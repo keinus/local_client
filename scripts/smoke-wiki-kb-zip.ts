@@ -42,6 +42,7 @@ function createTestZip(entries) {
     const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data || ''), 'utf8');
     const compressed = zlib.deflateRawSync(data);
     const crc = crc32(data);
+    const declaredSize = Number.isFinite(Number(entry.declaredSize)) ? Number(entry.declaredSize) : data.length;
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034B50, 0);
     local.writeUInt16LE(20, 4);
@@ -49,7 +50,7 @@ function createTestZip(entries) {
     local.writeUInt16LE(8, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(compressed.length, 18);
-    local.writeUInt32LE(data.length, 22);
+    local.writeUInt32LE(declaredSize, 22);
     local.writeUInt16LE(name.length, 26);
     localParts.push(local, name, compressed);
 
@@ -61,7 +62,7 @@ function createTestZip(entries) {
     central.writeUInt16LE(8, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(compressed.length, 20);
-    central.writeUInt32LE(data.length, 24);
+    central.writeUInt32LE(declaredSize, 24);
     central.writeUInt16LE(name.length, 28);
     central.writeUInt32LE(offset, 42);
     centralParts.push(central, name);
@@ -96,9 +97,9 @@ function readZipEntryNames(zipPath) {
   return names;
 }
 
-function expectImportError(zipPath, expected) {
+function expectImportError(zipPath, expected, input = {}, config = {}) {
   try {
-    importKbZip(tempDataRoot('local-rag-kb-zip-invalid-target'), { zipPath });
+    importKbZip(tempDataRoot('local-rag-kb-zip-invalid-target'), { zipPath, ...input }, config);
   } catch (err) {
     const text = String(err?.code || err?.message || err || '');
     assert(text.includes(expected), `expected ${expected}, got ${text}`);
@@ -165,6 +166,33 @@ function main() {
   assert(restoredWiki.source_links?.[0]?.raw_path === restoredRaw.path, 'restored wiki should link to raw source');
   assert(restoredWiki.source_links?.[0]?.raw_hash === restoredRaw.content_hash, 'source link hash should match restored raw hash');
   assert(restoredWiki.evidence?.[0]?.source_hash === restoredRaw.content_hash, 'evidence hash should match restored raw hash');
+
+  const metadataBody = '# Metadata Only\n\nBody remains identical.';
+  addRawSource(sourceRoot, {
+    path: 'raw/metadata-only.md',
+    title: 'Archive Metadata Title',
+    summary: 'Archive metadata summary',
+    tags: ['archive-metadata'],
+    sourceUri: 'file:///archive/metadata-only.md',
+    bodyMarkdown: metadataBody
+  });
+  addRawSource(restoreRoot, {
+    path: 'raw/metadata-only.md',
+    title: 'Local Metadata Title',
+    summary: 'Local metadata summary',
+    tags: ['local-metadata'],
+    sourceUri: 'file:///local/metadata-only.md',
+    bodyMarkdown: metadataBody
+  });
+  const metadataZipPath = path.join(exportDir, 'kb-metadata-only.zip');
+  exportKbZip(sourceRoot, { zipPath: metadataZipPath });
+  const metadataOverwrite = importKbZip(restoreRoot, { zipPath: metadataZipPath });
+  assert(metadataOverwrite.stats.rawUpdated === 1, 'metadata-only overwrite should update the existing raw source');
+  const metadataRestored = getWikiDoc(restoreRoot, 'raw/metadata-only.md');
+  assert(metadataRestored.title === 'Archive Metadata Title', 'metadata-only overwrite should restore title');
+  assert(metadataRestored.summary === 'Archive metadata summary', 'metadata-only overwrite should restore summary');
+  assert(metadataRestored.tags.includes('archive-metadata'), 'metadata-only overwrite should restore tags');
+  assert(metadataRestored.source_uri === 'file:///archive/metadata-only.md', 'metadata-only overwrite should restore source URI');
 
   const previousRevision = Number(restoredRaw.source_revision || 0);
   replaceRawSource(sourceRoot, {
@@ -242,6 +270,29 @@ function main() {
     { name: '../evil.md', data: '# Evil\n' }
   ]));
   expectImportError(traversalZip, 'kb_zip_entry_unsafe');
+
+  const oversizedDocZip = path.join(exportDir, 'oversized-doc.zip');
+  fs.writeFileSync(oversizedDocZip, createTestZip([
+    {
+      name: 'kb-export.json',
+      data: JSON.stringify({
+        schemaVersion: 2,
+        docs: [{ path: 'wiki/too-large.md', layer: 'wiki', title: 'Too Large' }]
+      })
+    },
+    { name: 'wiki/too-large.md', data: `# Too Large\n\n${'x'.repeat(256)}` }
+  ]));
+  expectImportError(oversizedDocZip, 'kb_zip_doc_too_large', {}, { maxWikiPageChars: 32 });
+
+  const oversizedEntryZip = path.join(exportDir, 'oversized-entry.zip');
+  fs.writeFileSync(oversizedEntryZip, createTestZip([{
+    name: 'kb-export.json',
+    data: JSON.stringify({ schemaVersion: 2, docs: [] }),
+    declaredSize: (16 * 1024 * 1024) + 1
+  }]));
+  expectImportError(oversizedEntryZip, 'kb_zip_entry_too_large');
+
+  expectImportError(zipPath, 'job_canceled', { shouldCancel: () => true });
 
   console.log(JSON.stringify({ ok: true, exported: exported.fileCount, imported: imported.stats }));
 }

@@ -45,15 +45,53 @@ function normalizeStoredMessage(message: any = {}) {
 class AgenticSessionManager {
   runtimes: Map<string, any>;
   running: Set<string>;
+  runtimeAccess: Map<string, number>;
+  maxRuntimes: number;
+  accessClock: number;
 
-  constructor() {
+  constructor(options: any = {}) {
     this.runtimes = new Map();
     this.running = new Set();
+    this.runtimeAccess = new Map();
+    const configuredMax = Number(options.maxRuntimes || options.max_runtimes || 32);
+    this.maxRuntimes = Number.isFinite(configuredMax)
+      ? Math.max(4, Math.min(256, Math.floor(configuredMax)))
+      : 32;
+    this.accessClock = 0;
   }
 
   clear() {
+    for (const runtime of this.runtimes.values()) {
+      Promise.resolve(runtime?.closeMcpManager?.()).catch(() => {});
+    }
     this.runtimes.clear();
     this.running.clear();
+    this.runtimeAccess.clear();
+  }
+
+  touchRuntime(key) {
+    this.accessClock += 1;
+    this.runtimeAccess.set(key, this.accessClock);
+  }
+
+  evictIdleRuntimesToLimit(limit = this.maxRuntimes, protectedKey = '') {
+    const normalizedLimit = Number.isFinite(Number(limit))
+      ? Math.max(0, Math.floor(Number(limit)))
+      : this.maxRuntimes;
+    while (this.runtimes.size > normalizedLimit) {
+      const candidate = [...this.runtimes.keys()]
+        .filter((key) => key !== protectedKey && !this.running.has(key))
+        .sort((left, right) => Number(this.runtimeAccess.get(left) || 0) - Number(this.runtimeAccess.get(right) || 0))[0];
+      if (!candidate) return;
+      const runtime = this.runtimes.get(candidate);
+      this.runtimes.delete(candidate);
+      this.runtimeAccess.delete(candidate);
+      Promise.resolve(runtime?.closeMcpManager?.()).catch(() => {});
+    }
+  }
+
+  evictIdleRuntimeForInsert(protectedKey = '') {
+    this.evictIdleRuntimesToLimit(this.maxRuntimes - 1, protectedKey);
   }
 
   restoreRuntime(options: any = {}) {
@@ -98,7 +136,9 @@ class AgenticSessionManager {
         persistedIncrementally: true
       });
     }
+    this.evictIdleRuntimeForInsert(key);
     this.runtimes.set(key, runtime);
+    this.touchRuntime(key);
     return runtime;
   }
 
@@ -134,6 +174,7 @@ class AgenticSessionManager {
       throw err;
     }
     const runtime = this.runtimes.get(key) || this.restoreRuntime(options);
+    this.touchRuntime(key);
     const sessionId = String(runtime.sessionId || '').trim() || createStableSessionId();
     runtime.sessionId = sessionId;
     const runOptions = {
@@ -157,6 +198,8 @@ class AgenticSessionManager {
       throw err;
     } finally {
       this.running.delete(key);
+      this.touchRuntime(key);
+      this.evictIdleRuntimesToLimit();
     }
   }
 }

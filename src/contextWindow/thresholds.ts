@@ -13,14 +13,15 @@ function normalizeAutoCompactThreshold(value, fallback = DEFAULT_AUTO_COMPACT_TH
   return n;
 }
 
-function computeThresholds(windowTokens, pct = DEFAULT_AUTO_COMPACT_THRESHOLD) {
+function computeThresholds(windowTokens, pct = DEFAULT_AUTO_COMPACT_THRESHOLD, reserveTokens = SUMMARY_RESERVE) {
   const window = Math.max(0, Math.floor(Number(windowTokens || 0)));
   const effectivePct = normalizeAutoCompactThreshold(pct);
-  const effectiveWindow = Math.max(0, window - SUMMARY_RESERVE);
-  const auto = Math.max(effectivePct * window, effectiveWindow - AUTOCOMPACT_BUFFER);
+  const reserve = Math.max(0, Math.min(window, Math.floor(Number(reserveTokens || 0))));
+  const effectiveWindow = Math.max(0, window - reserve);
+  const auto = Math.min(effectiveWindow, Math.max(effectivePct * effectiveWindow, effectiveWindow - AUTOCOMPACT_BUFFER));
   const warn = Math.max(0, Math.max((effectivePct - WARN_PCT_OFFSET) * window, auto - WARN_BUFFER));
-  const hard = Math.min(window, Math.max(effectiveWindow - HARD_BUFFER, auto + HARD_BUFFER));
-  return { warn, auto, hard, effectiveWindow };
+  const hard = Math.min(effectiveWindow, Math.max(0, Math.max(effectiveWindow - HARD_BUFFER, Math.min(effectiveWindow, auto + HARD_BUFFER))));
+  return { warn: Math.min(warn, hard), auto, hard, effectiveWindow, reserve };
 }
 
 module.exports = {

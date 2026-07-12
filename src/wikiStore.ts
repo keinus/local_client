@@ -78,6 +78,10 @@ const LOCAL_TRANSFORMERS_VECTOR_SYNC_BATCH_MAX = 32;
 const LOCAL_TRANSFORMERS_WEBGPU_VECTOR_SYNC_BATCH_MAX = 32;
 const VECTOR_WRITE_BODY_CHARS_MAX = 512 * 1024;
 const KB_ZIP_SCHEMA_VERSION = 2;
+const KB_ZIP_MAX_ARCHIVE_BYTES = 512 * 1024 * 1024;
+const KB_ZIP_MAX_ENTRY_BYTES = 16 * 1024 * 1024;
+const KB_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES = 512 * 1024 * 1024;
+const KB_ZIP_MAX_ENTRIES = 100000;
 const WIKI_LIST_DOCS_DEFAULT_LIMIT = 500;
 const WIKI_LIST_DOCS_LIMIT_MAX = 100000;
 const WIKI_LIST_DOCS_METADATA_COLUMN_NAMES = [
@@ -168,6 +172,24 @@ function maxWikiPageChars(cfg, options: any = {}) {
   const base = Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_WIKI_CONFIG.maxWikiPageChars;
   if (!options.materialize) return base;
   return Math.max(base, MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS);
+}
+
+function maxRawSourceChars(cfg) {
+  const configured = Number(cfg.maxRawSourceChars || DEFAULT_WIKI_CONFIG.maxRawSourceChars);
+  return Number.isFinite(configured) && configured > 0 ? configured : DEFAULT_WIKI_CONFIG.maxRawSourceChars;
+}
+
+function importBodyLimit(layer, cfg) {
+  return String(layer || '') === 'raw' ? maxRawSourceChars(cfg) : maxWikiPageChars(cfg);
+}
+
+function assertImportBodySize(bodyMarkdown, layer, cfg, errorCode, detail = '') {
+  const bodyLength = String(bodyMarkdown || '').length;
+  const limit = importBodyLimit(layer, cfg);
+  if (bodyLength <= limit) return;
+  const err: any = new Error(`${errorCode}:${detail}:${bodyLength}:${limit}`);
+  err.code = errorCode;
+  throw err;
 }
 
 function wikiDbPath(dataRoot, config: any = {}) {
@@ -637,8 +659,8 @@ CREATE TABLE IF NOT EXISTS wiki_source_links (
 );
 CREATE TABLE IF NOT EXISTS wiki_assets (
   id TEXT PRIMARY KEY,
-  owner_doc_id TEXT,
-  path TEXT NOT NULL UNIQUE,
+  owner_doc_id TEXT NOT NULL DEFAULT '',
+  path TEXT NOT NULL,
   source_uri TEXT NOT NULL DEFAULT '',
   mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
   role TEXT NOT NULL DEFAULT 'attachment',
@@ -646,7 +668,8 @@ CREATE TABLE IF NOT EXISTS wiki_assets (
   content_hash TEXT NOT NULL DEFAULT '',
   local_path TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  UNIQUE(owner_doc_id, path)
 );
 CREATE TABLE IF NOT EXISTS wiki_folders (
   id TEXT PRIMARY KEY,
@@ -820,8 +843,45 @@ function ensureVectorSyncQueueIndexes(db) {
   db.exec('CREATE INDEX IF NOT EXISTS idx_vector_sync_queue_ready ON vector_sync_queue(finalize_pending, created_at, id)');
 }
 
+function ensureWikiAssetsOwnerScope(db) {
+  const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'wiki_assets'").get();
+  const sql = String(row?.sql || '');
+  const ownerScoped = /UNIQUE\s*\(\s*owner_doc_id\s*,\s*path\s*\)/i.test(sql);
+  if (!ownerScoped) {
+    const migrate = db.transaction(() => {
+      db.exec('ALTER TABLE wiki_assets RENAME TO wiki_assets_legacy_owner_scope');
+      db.exec(`CREATE TABLE wiki_assets (
+        id TEXT PRIMARY KEY,
+        owner_doc_id TEXT NOT NULL DEFAULT '',
+        path TEXT NOT NULL,
+        source_uri TEXT NOT NULL DEFAULT '',
+        mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+        role TEXT NOT NULL DEFAULT 'attachment',
+        byte_size INTEGER NOT NULL DEFAULT 0,
+        content_hash TEXT NOT NULL DEFAULT '',
+        local_path TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(owner_doc_id, path)
+      )`);
+      db.exec(`INSERT INTO wiki_assets(
+        id, owner_doc_id, path, source_uri, mime_type, role, byte_size,
+        content_hash, local_path, created_at, updated_at
+      )
+      SELECT id, COALESCE(owner_doc_id, ''), path, source_uri, mime_type, role, byte_size,
+             content_hash, local_path, created_at, updated_at
+      FROM wiki_assets_legacy_owner_scope`);
+      db.exec('DROP TABLE wiki_assets_legacy_owner_scope');
+    });
+    migrate();
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_assets_path ON wiki_assets(path)');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_wiki_assets_owner ON wiki_assets(owner_doc_id)');
+}
+
 function initSchema(db, options: any = {}) {
   db.exec(createSchemaSql());
+  ensureWikiAssetsOwnerScope(db);
   ensureTableColumn(db, 'wiki_vector_state', 'generation', 'INTEGER NOT NULL DEFAULT 0');
   ensureTableColumn(db, 'wiki_vector_state', 'indexed_table_name', "TEXT NOT NULL DEFAULT ''");
   db.prepare(
@@ -1364,10 +1424,16 @@ function rebuildClaimsAndEvidence(db, doc, claimsInput, evidenceInput) {
 
 function upsertAssets(db, doc) {
   const now = isoNow();
+  db.prepare('DELETE FROM wiki_assets WHERE owner_doc_id = ?').run(doc.id);
   const insert = db.prepare(
     `INSERT INTO wiki_assets(id, owner_doc_id, path, source_uri, mime_type, role, byte_size, content_hash, local_path, created_at, updated_at)
      VALUES (@id, @owner_doc_id, @path, @source_uri, @mime_type, @role, @byte_size, @content_hash, @local_path, @created_at, @updated_at)
-     ON CONFLICT(path) DO UPDATE SET owner_doc_id = excluded.owner_doc_id, updated_at = excluded.updated_at`
+     ON CONFLICT(owner_doc_id, path) DO UPDATE SET
+       source_uri = excluded.source_uri,
+       mime_type = excluded.mime_type,
+       role = excluded.role,
+       local_path = excluded.local_path,
+       updated_at = excluded.updated_at`
   );
   for (const assetPath of extractAssets(doc.body_markdown)) {
     const mimeType = guessAssetMimeType(assetPath);
@@ -1742,6 +1808,9 @@ function createDocDeleteStatements(db) {
   return {
     ...createFtsStatements(db),
     deleteLinks: db.prepare('DELETE FROM wiki_links WHERE from_doc_id = ?'),
+    clearIncomingLinks: db.prepare("UPDATE wiki_links SET to_doc_id = '' WHERE to_doc_id = ?"),
+    clearEvidenceSourceDoc: db.prepare("UPDATE wiki_evidence SET source_doc_id = '' WHERE source_doc_id = ?"),
+    clearRawSourceDoc: db.prepare("UPDATE wiki_source_links SET raw_doc_id = '' WHERE raw_doc_id = ?"),
     deleteClaims: db.prepare('DELETE FROM wiki_claims WHERE doc_id = ?'),
     deleteEvidence: db.prepare('DELETE FROM wiki_evidence WHERE doc_id = ?'),
     deleteSourceLinksForWiki: db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ?'),
@@ -1766,6 +1835,9 @@ function deleteDocRow(db, idOrPath, hardDelete = true, options: any = {}) {
   }
   const deleteStatements = options.deleteStatements || createDocDeleteStatements(db);
   deleteStatements.deleteLinks.run(existing.id);
+  deleteStatements.clearIncomingLinks.run(existing.id);
+  deleteStatements.clearEvidenceSourceDoc.run(existing.id);
+  deleteStatements.clearRawSourceDoc.run(existing.id);
   deleteStatements.deleteClaims.run(existing.id);
   deleteStatements.deleteEvidence.run(existing.id);
   if (existing.layer === 'raw') {
@@ -2604,6 +2676,13 @@ function importMarkdownFolder(dataRoot, input: any = {}, config = {}) {
         const rawMarkdown = fs.readFileSync(item.sourcePath, 'utf8');
         const parsed = parseMarkdownFrontmatter(rawMarkdown);
         const bodyMarkdown = rewriteImportedMarkdownLinks(parsed.bodyMarkdown, item.sourcePath, sourceToWikiPath);
+        assertImportBodySize(
+          bodyMarkdown,
+          'wiki',
+          cfg,
+          'markdown_import_doc_too_large',
+          item.relativePath || item.sourcePath
+        );
         const metadata: any = parsed.metadata || {};
         const docType = wikiTypeForImportedPath(item.targetPath, metadata);
         const docInput = {
@@ -3039,14 +3118,20 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
   let state = backgroundVectorDrains.get(key);
   if (!state) {
     state = {
+      dataRoot,
+      config: cfg,
       timer: null,
       running: false,
+      activePromise: null,
       pending: false,
+      pauseCount: 0,
       retryCount: 0,
       request: requested
     };
     backgroundVectorDrains.set(key, state);
   } else {
+    state.dataRoot = dataRoot;
+    state.config = cfg;
     state.request = {
       limit: Math.max(Number(state.request?.limit || 0), requested.limit),
       batchSize: requested.batchSize || Number(state.request?.batchSize || 0),
@@ -3056,37 +3141,45 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
   state.pending = true;
 
   const arm = (delayMs) => {
-    if (state.timer || state.running) return;
+    if (state.timer || state.running || Number(state.pauseCount || 0) > 0) return;
     state.timer = setTimeout(async () => {
       state.timer = null;
+      if (Number(state.pauseCount || 0) > 0) return;
       state.running = true;
       state.pending = false;
       const request = state.request;
-      state.request = requested;
-      try {
-        const result = await retryVectorSyncQueue(dataRoot, request, cfg);
-        const completed = Number(result?.processed || 0) + Number(result?.skipped || 0);
-        if (result?.ok) {
-          state.retryCount = 0;
-          if (Number(result?.remaining || 0) > 0 && completed > 0) state.pending = true;
-        } else if (state.retryCount < 3) {
-          state.retryCount += 1;
-          state.pending = true;
+      state.request = { limit: 100, batchSize: 0, preferDocId: '' };
+      const runConfig = state.config;
+      const runDataRoot = state.dataRoot;
+      const task = (async () => {
+        try {
+          const result = await retryVectorSyncQueue(runDataRoot, request, runConfig);
+          const completed = Number(result?.processed || 0) + Number(result?.skipped || 0);
+          if (result?.ok) {
+            state.retryCount = 0;
+            if (Number(result?.remaining || 0) > 0 && completed > 0) state.pending = true;
+          } else if (state.retryCount < 3) {
+            state.retryCount += 1;
+            state.pending = true;
+          }
+        } catch {
+          if (state.retryCount < 3) {
+            state.retryCount += 1;
+            state.pending = true;
+          }
+        } finally {
+          state.running = false;
+          state.activePromise = null;
+          if (state.pending && Number(state.pauseCount || 0) === 0) {
+            const retryDelay = state.retryCount > 0 ? Math.min(30000, 1000 * (2 ** (state.retryCount - 1))) : 25;
+            arm(retryDelay);
+          } else if (!state.pending && Number(state.pauseCount || 0) === 0) {
+            backgroundVectorDrains.delete(key);
+          }
         }
-      } catch {
-        if (state.retryCount < 3) {
-          state.retryCount += 1;
-          state.pending = true;
-        }
-      } finally {
-        state.running = false;
-        if (state.pending) {
-          const retryDelay = state.retryCount > 0 ? Math.min(30000, 1000 * (2 ** (state.retryCount - 1))) : 25;
-          arm(retryDelay);
-        } else {
-          backgroundVectorDrains.delete(key);
-        }
-      }
+      })();
+      state.activePromise = task;
+      await task;
     }, Math.max(0, Math.min(60000, Number(delayMs || 0))));
     if (typeof state.timer?.unref === 'function') state.timer.unref();
   };
@@ -3099,6 +3192,47 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
     mode,
     requested: state.request
   };
+}
+
+async function pauseBackgroundVectorDrains(dataRoot, config: any = {}) {
+  const key = vectorDrainKey(dataRoot, normalizeConfig(config));
+  let state = backgroundVectorDrains.get(key);
+  if (!state) {
+    state = {
+      dataRoot,
+      config: normalizeConfig(config),
+      timer: null,
+      running: false,
+      activePromise: null,
+      pending: false,
+      pauseCount: 0,
+      retryCount: 0,
+      request: { limit: 100, batchSize: 0, preferDocId: '' }
+    };
+    backgroundVectorDrains.set(key, state);
+  }
+  state.pauseCount = Math.max(0, Number(state.pauseCount || 0)) + 1;
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  const active = state.activePromise;
+  if (active) await active.catch(() => {});
+  return { ok: true, paused: true, key };
+}
+
+function resumeBackgroundVectorDrains(dataRoot, config: any = {}) {
+  const key = vectorDrainKey(dataRoot, normalizeConfig(config));
+  const state = backgroundVectorDrains.get(key);
+  if (!state) return { ok: true, resumed: false };
+  state.pauseCount = Math.max(0, Number(state.pauseCount || 0) - 1);
+  if (state.pauseCount > 0) return { ok: true, resumed: false, nested: true };
+  if (state.pending) {
+    scheduleVectorSyncDrain(state.dataRoot, { ...state.request, delayMs: 0 }, state.config);
+  } else if (!state.running) {
+    backgroundVectorDrains.delete(key);
+  }
+  return { ok: true, resumed: true };
 }
 
 function scheduleVectorSyncAfterWrite(dataRoot, config: any = {}, rowOrResult: any = {}) {
@@ -3422,8 +3556,10 @@ function moveWikiDocs(dataRoot, input: any = {}, config = {}) {
 }
 
 function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
+  const cfg = normalizeConfig(config);
+  const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
   const items = Array.isArray(input.items) ? input.items : [];
-  return withDb(dataRoot, config, (db) => {
+  const out = withDb(dataRoot, cfg, (db) => {
     const tx = db.transaction(() => {
       const updated = [];
       for (const item of items) {
@@ -3440,11 +3576,19 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
           category,
           sort_order: Number.isFinite(sortOrder) ? Math.max(0, Math.floor(sortOrder)) : 0,
           revision: Number(existing.revision || 1) + 1,
+          vector_status: vectorSyncEnabled ? 'pending' : 'skipped',
+          vector_hash: '',
+          vector_indexed_revision: 0,
           updated_at: isoNow()
         };
         db.prepare(
-          'UPDATE wiki_docs SET category = @category, sort_order = @sort_order, revision = @revision, updated_at = @updated_at WHERE id = @id'
+          `UPDATE wiki_docs
+           SET category = @category, sort_order = @sort_order, revision = @revision,
+               vector_status = @vector_status, vector_hash = @vector_hash,
+               vector_indexed_revision = @vector_indexed_revision, updated_at = @updated_at
+           WHERE id = @id`
         ).run(row);
+        if (vectorSyncEnabled) queueVectorSync(db, row.id, 'upsert');
         recordDocRevision(db, row, {
           revision: row.revision,
           changeSummary: 'reorder wiki page',
@@ -3460,6 +3604,7 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
         updated.push(getDocById(db, existing.id));
       }
       if (updated.length) {
+        if (!vectorSyncEnabled) markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
         rebuildWikiIndex(db);
         appendLog(db, 'edit', 'Wiki reorder', [`Reordered ${updated.length} Wiki pages.`]);
       }
@@ -3467,6 +3612,10 @@ function reorderWikiDocs(dataRoot, input: any = {}, config = {}) {
     });
     return tx();
   });
+  if (vectorSyncEnabled && out.length > 0) {
+    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, out.length + 1), delayMs: 25 }, cfg);
+  }
+  return out;
 }
 
 function deleteWikiDoc(dataRoot, id, config: any = {}) {
@@ -6936,18 +7085,32 @@ function findZipEndOfCentralDirectory(buffer) {
   throw kbZipError('kb_zip_invalid', 'missing_eocd');
 }
 
-function readZipArchive(zipPath) {
+function readZipArchive(zipPath, options: any = {}) {
   const sourcePath = String(zipPath || '').trim();
   if (!sourcePath) throw new Error('zip_path_required');
+  const shouldCancel = typeof options.shouldCancel === 'function' ? options.shouldCancel : null;
+  assertNotKbImportCanceled(shouldCancel);
+  const archiveBytes = fs.statSync(sourcePath).size;
+  const maxArchiveBytes = Math.max(1, Number(options.maxArchiveBytes || KB_ZIP_MAX_ARCHIVE_BYTES));
+  if (archiveBytes > maxArchiveBytes) {
+    throw kbZipError('kb_zip_archive_too_large', `${archiveBytes}:${maxArchiveBytes}`);
+  }
   const buffer = fs.readFileSync(sourcePath);
+  assertNotKbImportCanceled(shouldCancel);
   const eocd = findZipEndOfCentralDirectory(buffer);
   const entryCount = buffer.readUInt16LE(eocd + 10);
+  const maxEntries = Math.max(1, Number(options.maxEntries || KB_ZIP_MAX_ENTRIES));
+  if (entryCount > maxEntries) throw kbZipError('kb_zip_too_many_entries', `${entryCount}:${maxEntries}`);
   const centralSize = buffer.readUInt32LE(eocd + 12);
   const centralOffset = buffer.readUInt32LE(eocd + 16);
   if (centralOffset + centralSize > buffer.length) throw kbZipError('kb_zip_invalid', 'central_directory_out_of_range');
   const entries = new Map();
   let offset = centralOffset;
+  let totalUncompressedBytes = 0;
+  const maxEntryBytes = Math.max(1, Number(options.maxEntryBytes || KB_ZIP_MAX_ENTRY_BYTES));
+  const maxTotalBytes = Math.max(1, Number(options.maxTotalBytes || KB_ZIP_MAX_TOTAL_UNCOMPRESSED_BYTES));
   for (let index = 0; index < entryCount; index += 1) {
+    assertNotKbImportCanceled(shouldCancel);
     if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014B50) {
       throw kbZipError('kb_zip_invalid', 'central_header_invalid');
     }
@@ -6955,6 +7118,12 @@ function readZipArchive(zipPath) {
     const expectedCrc = buffer.readUInt32LE(offset + 16);
     const compressedSize = buffer.readUInt32LE(offset + 20);
     const uncompressedSize = buffer.readUInt32LE(offset + 24);
+    if (uncompressedSize > maxEntryBytes) {
+      throw kbZipError('kb_zip_entry_too_large', `${index}:${uncompressedSize}:${maxEntryBytes}`);
+    }
+    if (totalUncompressedBytes + uncompressedSize > maxTotalBytes) {
+      throw kbZipError('kb_zip_total_too_large', `${totalUncompressedBytes + uncompressedSize}:${maxTotalBytes}`);
+    }
     const nameLength = buffer.readUInt16LE(offset + 28);
     const extraLength = buffer.readUInt16LE(offset + 30);
     const commentLength = buffer.readUInt16LE(offset + 32);
@@ -6976,11 +7145,22 @@ function readZipArchive(zipPath) {
     if (method === 0) {
       data = compressed;
     } else if (method === 8) {
-      data = zlib.inflateRawSync(compressed);
+      try {
+        data = zlib.inflateRawSync(compressed, { maxOutputLength: maxEntryBytes });
+      } catch (err) {
+        if (String(err?.code || '').includes('BUFFER_TOO_LARGE') || String(err?.message || '').includes('maxOutputLength')) {
+          throw kbZipError('kb_zip_entry_too_large', `${entryName}:${maxEntryBytes}`);
+        }
+        throw err;
+      }
     } else {
       throw kbZipError('kb_zip_compression_unsupported', `${entryName}:${method}`);
     }
     if (data.length !== uncompressedSize) throw kbZipError('kb_zip_invalid', `size_mismatch:${entryName}`);
+    totalUncompressedBytes += data.length;
+    if (totalUncompressedBytes > maxTotalBytes) {
+      throw kbZipError('kb_zip_total_too_large', `${totalUncompressedBytes}:${maxTotalBytes}`);
+    }
     if (crc32(data) !== expectedCrc) throw kbZipError('kb_zip_invalid', `crc_mismatch:${entryName}`);
     entries.set(entryName, data);
   }
@@ -7161,6 +7341,34 @@ function importKbDocInput(doc, bodyMarkdown) {
     revision: Math.max(1, Number(doc?.revision || 1) || 1),
     bodyMarkdown
   };
+}
+
+function kbImportDocMatchesExisting(existing, inputDoc, manifestDoc: any = {}) {
+  if (!existing) return false;
+  const bodyMarkdown = String(inputDoc?.bodyMarkdown || inputDoc?.body_markdown || '');
+  const expectedTags = Array.isArray(inputDoc?.tags) ? inputDoc.tags.map((tag) => String(tag || '').trim()).filter(Boolean) : [];
+  const existingTags = tagsFromRow(existing);
+  const importedSourceRevision = Math.max(
+    1,
+    Number(manifestDoc?.sourceRevision || manifestDoc?.source_revision || inputDoc?.sourceRevision || 1) || 1
+  );
+  return (
+    existing.body_markdown === bodyMarkdown &&
+    existing.content_hash === sha256(bodyMarkdown) &&
+    String(existing.type || '') === String(inputDoc?.type || '') &&
+    String(existing.category || '') === String(inputDoc?.category || '') &&
+    Number(existing.sort_order || 0) === Number(inputDoc?.sortOrder || 0) &&
+    String(existing.title || '') === String(inputDoc?.title || '') &&
+    String(existing.source_uri || '') === String(inputDoc?.sourceUri || '') &&
+    String(existing.mime_type || '') === String(inputDoc?.mimeType || '') &&
+    String(existing.output_format || '') === String(inputDoc?.outputFormat || '') &&
+    String(existing.summary || '') === String(inputDoc?.summary || '') &&
+    String(existing.status || '') === String(inputDoc?.status || '') &&
+    String(existing.management_mode || '') === String(inputDoc?.managementMode || '') &&
+    String(existing.freshness_status || '') === String(inputDoc?.freshnessStatus || '') &&
+    JSON.stringify(existingTags) === JSON.stringify(expectedTags) &&
+    importedSourceRevision <= Number(existing.source_revision || 1)
+  );
 }
 
 function createKbImportStats() {
@@ -7384,7 +7592,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
   const conflictPolicy = normalizeKbImportConflictPolicy(input);
   const shouldCancel = typeof input.shouldCancel === 'function' ? input.shouldCancel : null;
   const onStatus = typeof input.onStatus === 'function' ? input.onStatus : null;
-  const entries = readZipArchive(zipPath);
+  const entries = readZipArchive(zipPath, { shouldCancel });
   const manifest = parseKbZipManifest(entries);
   validateKbZipEntries(entries, manifest);
   const stats = createKbImportStats();
@@ -7408,6 +7616,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         current += 1;
         const docPath = kbManifestDocPath(doc);
         const bodyMarkdown = entries.get(docPath).toString('utf8');
+        assertImportBodySize(bodyMarkdown, 'schema', cfg, 'kb_zip_doc_too_large', docPath);
         const inputDoc = importKbDocInput(doc, bodyMarkdown);
         const existing = getDocByPath(db, docPath);
         let row;
@@ -7447,6 +7656,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         current += 1;
         const docPath = kbManifestDocPath(doc);
         const bodyMarkdown = entries.get(docPath).toString('utf8');
+        assertImportBodySize(bodyMarkdown, 'raw', cfg, 'kb_zip_doc_too_large', docPath);
         const inputDoc = importKbDocInput(doc, bodyMarkdown);
         const existing = getDocByPath(db, docPath);
         let row;
@@ -7455,7 +7665,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
           if (conflictPolicy === 'skip') {
             stats.skipped += 1;
             row = existing;
-          } else if (existing.body_markdown === bodyMarkdown && existing.content_hash === sha256(bodyMarkdown)) {
+          } else if (kbImportDocMatchesExisting(existing, inputDoc, doc)) {
             stats.skipped += 1;
             row = existing;
           } else {
@@ -7501,6 +7711,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
         current += 1;
         const docPath = kbManifestDocPath(doc);
         const bodyMarkdown = entries.get(docPath).toString('utf8');
+        assertImportBodySize(bodyMarkdown, 'wiki', cfg, 'kb_zip_doc_too_large', docPath);
         const inputDoc = importKbDocInput(doc, bodyMarkdown);
         const claims = normalizeKbClaims(claimsByPath.get(docPath));
         const evidence = normalizeKbEvidence(db, evidenceByPath.get(docPath), rawByPath);
@@ -8674,7 +8885,82 @@ function skipVectorIndexWhenEmbeddingDisabled(dataRoot, input: any = {}, cfg: an
   };
 }
 
-function queueVectorRepairCandidates(dataRoot, cfg: any = {}) {
+function escapeVectorFilterValue(value) {
+  return String(value || '').replace(/'/g, "''");
+}
+
+async function findPhysicalVectorMismatches(dataRoot, cfg: any = {}, support: any = {}) {
+  const docs = withDb(dataRoot, cfg, (db) => db.prepare(
+    `SELECT id, revision
+     FROM wiki_docs
+     WHERE status = 'active' AND layer = 'wiki'
+       AND vector_status = 'synced' AND vector_indexed_revision = revision
+     ORDER BY id`
+  ).all());
+  if (!docs.length) return { checked: 0, mismatchedDocIds: [], verified: true };
+  const moduleName = String(support.loadedName || '').trim();
+  const tableName = String(support.tableName || '').trim();
+  if (!moduleName || !tableName) {
+    return { checked: 0, mismatchedDocIds: [], verified: false, reason: 'vector_physical_verifier_unavailable' };
+  }
+
+  let db = null;
+  let table = null;
+  try {
+    // eslint-disable-next-line import/no-dynamic-require, global-require
+    const lanceModule = require(moduleName);
+    const connect = lanceModule?.connect || lanceModule?.default?.connect;
+    if (typeof connect !== 'function') {
+      return { checked: 0, mismatchedDocIds: [], verified: false, reason: 'vector_physical_connect_unavailable' };
+    }
+    db = await connect(path.join(String(dataRoot || ''), 'lancedb', 'wiki_vectors'));
+    const names = typeof db?.tableNames === 'function' ? await db.tableNames() : [];
+    if (!Array.isArray(names) || !names.includes(tableName)) {
+      return {
+        checked: docs.length,
+        mismatchedDocIds: docs.map((doc) => String(doc.id || '')).filter(Boolean),
+        verified: true,
+        reason: 'vector_table_missing'
+      };
+    }
+    table = await db.openTable(tableName);
+    if (!table || typeof table.countRows !== 'function') {
+      return { checked: 0, mismatchedDocIds: [], verified: false, reason: 'vector_physical_count_unavailable' };
+    }
+    const mismatchedDocIds = [];
+    for (let offset = 0; offset < docs.length; offset += 16) {
+      const batch = docs.slice(offset, offset + 16);
+      const counts = await Promise.all(batch.map((doc) => table.countRows(
+        `doc_id = '${escapeVectorFilterValue(doc.id)}' AND indexed_revision = ${Math.max(0, Number(doc.revision || 0))}`
+      )));
+      counts.forEach((count, index) => {
+        if (Math.max(0, Number(count || 0)) === 0) mismatchedDocIds.push(String(batch[index].id || ''));
+      });
+    }
+    return { checked: docs.length, mismatchedDocIds, verified: true };
+  } catch (err) {
+    return {
+      checked: 0,
+      mismatchedDocIds: [],
+      verified: false,
+      reason: 'vector_physical_verify_failed',
+      error: err?.message ? err.message : String(err || 'vector_physical_verify_failed')
+    };
+  } finally {
+    if (table && typeof table.close === 'function') {
+      try {
+        await table.close();
+      } catch {}
+    }
+    if (db && typeof db.close === 'function') {
+      try {
+        await db.close();
+      } catch {}
+    }
+  }
+}
+
+function queueVectorRepairCandidates(dataRoot, cfg: any = {}, physicalMismatchDocIds = []) {
   return withDb(dataRoot, cfg, (db) => {
     const candidateWhere = `status = 'active'
       AND layer = 'wiki'
@@ -8719,6 +9005,15 @@ function queueVectorRepairCandidates(dataRoot, cfg: any = {}) {
        WHERE ${candidateWhere}`
     );
     const tx = db.transaction(() => {
+      const physicalIds = uniqueStrings(physicalMismatchDocIds);
+      for (const idBatch of chunks(physicalIds, 900)) {
+        const marks = sqlPlaceholders(idBatch);
+        db.prepare(
+          `UPDATE wiki_docs
+           SET vector_status = 'pending', vector_hash = '', vector_indexed_revision = 0
+           WHERE id IN (${marks}) AND status = 'active' AND layer = 'wiki'`
+        ).run(...idBatch);
+      }
       const queueBefore = pendingVectorSyncCount(db);
       const scanned = Number(countActive.get().n || 0);
       const queued = Number(countCandidates.get().n || 0);
@@ -8952,7 +9247,42 @@ async function repairVectorIndexUnlocked(dataRoot, input: any = {}, cfg: any = {
     };
   }
 
-  const repairStats = queueVectorRepairCandidates(dataRoot, cfg);
+  const physicalVerification = await findPhysicalVectorMismatches(dataRoot, cfg, support);
+  if (!physicalVerification.verified) {
+    const message = String(
+      physicalVerification.error || physicalVerification.reason || 'vector_physical_verify_failed'
+    );
+    const progress = {
+      phase: 'failed',
+      current: 0,
+      total: dbStats.activeWiki,
+      processed: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: dbStats.queueTotal,
+      batchSize: 0,
+      mode: 'repair'
+    };
+    emitVectorSyncProgress(input, progress);
+    return {
+      ok: false,
+      processed: 0,
+      failed: 0,
+      skipped: 0,
+      remaining: dbStats.queueTotal,
+      support,
+      progress,
+      reason: 'vector_physical_verify_failed',
+      physicalVerification,
+      errors: [{ id: '', error: message }]
+    };
+  }
+  const repairStats: any = queueVectorRepairCandidates(
+    dataRoot,
+    cfg,
+    physicalVerification.mismatchedDocIds
+  );
+  repairStats.physicalVerification = physicalVerification;
   const total = Math.max(0, Number(repairStats.queueAfter || 0));
   emitVectorSyncProgress(input, {
     phase: 'queued',
@@ -9395,6 +9725,8 @@ module.exports = {
   rebuildVectorIndex,
   vectorSyncBatchSizeFor,
   scheduleVectorSyncDrain,
+  pauseBackgroundVectorDrains,
+  resumeBackgroundVectorDrains,
   wikiStats,
   slugify,
   sha256

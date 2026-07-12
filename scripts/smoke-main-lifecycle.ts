@@ -1,0 +1,139 @@
+/* eslint-disable no-console */
+const Module = require('node:module');
+const path = require('node:path');
+
+function assert(cond, message) {
+  if (!cond) throw new Error(message);
+}
+
+async function waitFor(predicate, timeoutMs = 2000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('wait_timeout');
+}
+
+function loadMainTestHooks() {
+  const originalLoad = Module._load;
+  const pendingReady = new Promise(() => {});
+  Module._load = function patchedLoad(request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        app: {
+          whenReady: () => pendingReady,
+          on: () => {},
+          quit: () => {}
+        },
+        BrowserWindow: {},
+        shell: {},
+        dialog: {},
+        Menu: {},
+        screen: {}
+      };
+    }
+    return originalLoad.apply(this, [request, parent, isMain]);
+  };
+  try {
+    return require(path.join(__dirname, '..', 'main.js')).__test;
+  } finally {
+    Module._load = originalLoad;
+  }
+}
+
+async function main() {
+  const hooks = loadMainTestHooks();
+  assert(typeof hooks?.createBeforeQuitHandler === 'function', 'before-quit lifecycle test hook missing');
+  assert(typeof hooks?.initialWindowBounds === 'function', 'window bounds test hook missing');
+  assert(typeof hooks?.loadRendererFile === 'function', 'renderer load test hook missing');
+  assert(typeof hooks?.normalizeExternalOrigin === 'function', 'external origin test hook missing');
+  assert(typeof hooks?.openExternalSafely === 'function', 'external launch test hook missing');
+  assert(typeof hooks?.shouldShowRendererLoadFailure === 'function', 'renderer failure classification hook missing');
+
+  assert(hooks.normalizeExternalOrigin('https://Example.com/path') === 'https://example.com', 'external origin should discard path and normalize host casing');
+  assert(hooks.normalizeExternalOrigin('https://example.com:443/') === 'https://example.com', 'external origin should normalize default ports');
+  assert(hooks.normalizeExternalOrigin('data:text/html,blocked') === '', 'non-http external origins must be rejected');
+
+  const normalBounds = hooks.initialWindowBounds({ width: 1440, height: 852 });
+  assert(normalBounds.width === 1440 && normalBounds.height === 852, 'initial window should clamp to work area');
+  assert(normalBounds.minWidth === 1080 && normalBounds.minHeight === 700, 'normal minimum window size mismatch');
+  const smallBounds = hooks.initialWindowBounds({ width: 800, height: 600 });
+  assert(smallBounds.width === 800 && smallBounds.height === 600, 'small work area should remain usable');
+  assert(smallBounds.minWidth === 800 && smallBounds.minHeight === 600, 'minimum size must not exceed a small work area');
+
+  const externalErrors: string[] = [];
+  const externalOpened = await hooks.openExternalSafely({
+    openExternal: async () => {
+      throw new Error('shell_execute_blocked');
+    }
+  }, 'https://example.test', (err) => externalErrors.push(err?.message || String(err)));
+  assert(externalOpened === false, 'external launch failure should return false');
+  assert(externalErrors.join(',') === 'shell_execute_blocked', 'external launch failure should be reported once');
+
+  const rendererLoadErrors: string[] = [];
+  const rendererLoaded = await hooks.loadRendererFile({
+    loadFile: async () => {
+      throw new Error('renderer_missing');
+    }
+  }, 'missing.html', (err) => rendererLoadErrors.push(err?.message || String(err)));
+  assert(rendererLoaded === false, 'renderer load failure should return false');
+  assert(rendererLoadErrors.join(',') === 'renderer_missing', 'renderer load failure should reach diagnostics');
+  assert(hooks.shouldShowRendererLoadFailure(-3, true) === false, 'ERR_ABORTED should remain non-fatal');
+  assert(hooks.shouldShowRendererLoadFailure(-2, true) === true, 'real main-frame load failures should remain fatal');
+  assert(hooks.shouldShowRendererLoadFailure(-2, false) === false, 'subframe load failures should not replace the main renderer');
+
+  const calls = [];
+  let releaseProviderClose;
+  const providerClose = new Promise((resolve) => {
+    releaseProviderClose = resolve;
+  });
+  let quitCount = 0;
+  const handler = hooks.createBeforeQuitHandler({
+    appRef: {
+      quit: () => {
+        calls.push('quit');
+        quitCount += 1;
+      }
+    },
+    getProviderServer: () => ({ id: 'provider' }),
+    closeProviderServerFn: async (server) => {
+      assert(server?.id === 'provider', 'shutdown should close the active provider server');
+      calls.push('provider:start');
+      await providerClose;
+      calls.push('provider:done');
+    },
+    closeEmbeddingHostFn: async () => calls.push('embedding'),
+    closeWikiVectorDbsFn: async () => calls.push('wiki-vector'),
+    closeAllAppDbsFn: () => calls.push('sqlite'),
+    onError: () => calls.push('error')
+  });
+
+  let firstPrevented = 0;
+  handler({ preventDefault: () => { firstPrevented += 1; } });
+  let secondPrevented = 0;
+  handler({ preventDefault: () => { secondPrevented += 1; } });
+  await waitFor(() => calls.includes('provider:start'));
+  assert(firstPrevented === 1, 'first quit request must be prevented during cleanup');
+  assert(secondPrevented === 1, 'repeated quit request must remain prevented during cleanup');
+  assert(calls.join(',') === 'provider:start', 'dependent cleanup must wait for provider close');
+
+  releaseProviderClose();
+  await waitFor(() => quitCount === 1);
+  assert(
+    calls.join(',') === 'provider:start,provider:done,embedding,wiki-vector,sqlite,quit',
+    `shutdown order mismatch: ${calls.join(',')}`
+  );
+
+  let finalPrevented = 0;
+  handler({ preventDefault: () => { finalPrevented += 1; } });
+  assert(finalPrevented === 0, 'internally initiated final quit must be allowed');
+  assert(quitCount === 1, 'final quit should only be initiated once');
+
+  console.log(JSON.stringify({ ok: true, calls, normalBounds, smallBounds }));
+}
+
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err.message}`);
+  process.exit(1);
+});

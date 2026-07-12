@@ -169,10 +169,32 @@ async function run() {
     targetChars: 600,
     compactAll: true
   });
+  const tailMarker = 'TAIL_COMPACTION_EVIDENCE_7f31';
+  await compactHitsForContext([
+    {
+      source_uri: 'tail-evidence.txt',
+      title: 'Tail Evidence',
+      text: `${'irrelevant '.repeat(7000)}${tailMarker}`,
+      raw_body_text: `${'irrelevant '.repeat(7000)}${tailMarker}`,
+      matched_child_text: tailMarker,
+      score: 1
+    }
+  ], {
+    query: tailMarker,
+    upstreamConfig: {
+      baseUrl: llmServer.baseUrl,
+      model: 'compact-smoke-model',
+      timeoutMs: 5000
+    },
+    targetChars: 600,
+    compactAll: true
+  });
   await llmServer.close();
   assert(balancedHits.every((hit) => hit.context_compacted === true), 'balanced compaction should mark every selected hit compacted');
   assert(balancedHits.every((hit) => hit.compact_mode === 'llm'), 'balanced compaction should use LLM for every selected hit');
-  assert(llmServer.requests.length === 3, `LLM compaction should process all top-k hits, got ${llmServer.requests.length}`);
+  assert(llmServer.requests.length === 4, `LLM compaction should process all top-k hits plus tail evidence, got ${llmServer.requests.length}`);
+  const tailRequest = llmServer.requests[llmServer.requests.length - 1]?.body || '';
+  assert((tailRequest.match(new RegExp(tailMarker, 'g')) || []).length >= 2, 'tail marker should appear in both query and compaction body');
   assert(balancedHits.every((hit) => String(hit.text || '').length <= 600), 'balanced compaction should fit every hit target');
   const balancedBudgeted = buildContextPackage({
     docHits: balancedHits,

@@ -1,6 +1,8 @@
 const http = require('node:http');
 const https = require('node:https');
 
+const DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+
 function createAbortError(reason = 'aborted') {
   const err: any = new Error(String(reason || 'aborted'));
   err.name = 'AbortError';
@@ -46,6 +48,20 @@ function bodyBuffer(input) {
   return Buffer.from(JSON.stringify(input), 'utf8');
 }
 
+function positiveInt(value, fallback) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.max(1, Math.floor(n));
+}
+
+function responseTooLargeError(bytes, maxBytes) {
+  const err: any = new Error(`response_too_large:${bytes}:${maxBytes}`);
+  err.code = 'response_too_large';
+  err.bytes = Number(bytes || 0);
+  err.maxBytes = Number(maxBytes || 0);
+  return err;
+}
+
 function postJson(url, options: any = {}) {
   return new Promise((resolve, reject) => {
     const signal = options.signal;
@@ -74,12 +90,15 @@ function postJson(url, options: any = {}) {
       ...normalizeHeaders(options.headers),
       'Content-Length': String(payload.length)
     };
-    const timeoutMs = Math.max(1, Number(options.timeoutMs || 600000));
+    const timeoutMs = positiveInt(options.timeoutMs, 600000);
     const timeoutCode = String(options.timeoutCode || 'local_provider_timeout');
+    const maxResponseBytes = positiveInt(options.maxResponseBytes, DEFAULT_MAX_RESPONSE_BYTES);
     let settled = false;
     let req: any = null;
+    let deadlineTimer: any = null;
 
     const cleanup = () => {
+      clearTimeout(deadlineTimer);
       signal?.removeEventListener?.('abort', abortBySignal);
     };
     const finishReject = (err) => {
@@ -111,18 +130,41 @@ function postJson(url, options: any = {}) {
       },
       (res) => {
         const chunks = [];
-        res.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+        let responseBytes = 0;
+        res.on('error', finishReject);
+        res.on('aborted', () => finishReject(new Error('response_aborted')));
+        res.on('close', () => {
+          if (!settled && res.complete !== true) finishReject(new Error('response_closed_before_end'));
+        });
+        const declaredBytes = Number(res.headers?.['content-length'] || 0);
+        if (Number.isFinite(declaredBytes) && declaredBytes > maxResponseBytes) {
+          const err = responseTooLargeError(declaredBytes, maxResponseBytes);
+          finishReject(err);
+          res.destroy(err);
+          return;
+        }
+        res.on('data', (chunk) => {
+          if (settled) return;
+          const buffer = Buffer.from(chunk);
+          responseBytes += buffer.length;
+          if (responseBytes > maxResponseBytes) {
+            const err = responseTooLargeError(responseBytes, maxResponseBytes);
+            finishReject(err);
+            res.destroy(err);
+            req?.destroy?.(err);
+            return;
+          }
+          chunks.push(buffer);
+        });
         res.on('end', () => {
+          if (settled) return;
           const text = Buffer.concat(chunks).toString('utf8');
           finishResolve(responsePayload(Number(res.statusCode || 0), res.headers || {}, text));
         });
-        res.on('error', finishReject);
       }
     );
 
-    req.setTimeout(timeoutMs, () => {
-      req.destroy(new Error(timeoutCode));
-    });
+    deadlineTimer = setTimeout(() => req?.destroy?.(new Error(timeoutCode)), timeoutMs);
     req.on('error', (err) => {
       if (signal?.aborted) {
         finishReject(createAbortError(signal.reason || 'aborted'));
@@ -132,6 +174,10 @@ function postJson(url, options: any = {}) {
     });
 
     signal?.addEventListener?.('abort', abortBySignal, { once: true });
+    if (signal?.aborted) {
+      abortBySignal();
+      return;
+    }
     req.write(payload);
     req.end();
   });
@@ -147,11 +193,13 @@ function postJsonFetch(url, options: any = {}) {
     body: options.body,
     signal: options.signal,
     timeoutMs: options.timeoutMs,
-    timeoutCode: options.timeoutCode
+    timeoutCode: options.timeoutCode,
+    maxResponseBytes: options.maxResponseBytes
   });
 }
 
 module.exports = {
+  DEFAULT_MAX_RESPONSE_BYTES,
   postJson,
   postJsonFetch
 };
