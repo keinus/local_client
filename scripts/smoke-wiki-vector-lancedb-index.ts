@@ -11,16 +11,10 @@ const {
 } = require('../src/wikiVectorStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
 
-function createFakeE5Root() {
-  const root = tempDataRoot('local-rag-index-models');
-  const modelDir = path.join(root, 'intfloat', 'multilingual-e5-small');
-  fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
-  fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'tokenizer_config.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'special_tokens_map.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'onnx', 'model.onnx'), 'fake', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx'), 'fake', 'utf8');
+function bundledE5Root() {
+  const root = path.resolve(process.cwd(), 'resources', 'models', 'transformers');
+  const tokenizerPath = path.join(root, 'intfloat', 'multilingual-e5-small', 'tokenizer.json');
+  assert(fs.existsSync(tokenizerPath), `bundled E5 tokenizer is required: ${tokenizerPath}`);
   return root;
 }
 
@@ -90,7 +84,7 @@ async function waitForIndexes(dataRoot, config, timeoutMs = 120000) {
 
 async function main() {
   const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
-  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeE5Root();
+  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = bundledE5Root();
   setLocalEmbeddingRunner(async (texts) => texts.map((text) => denseVector(text, 384)));
   const config = e5Config();
   const dataRoot = tempDataRoot('local-rag-vector-index');

@@ -142,6 +142,7 @@ function recordEmbeddingHostTelemetry(request, outcome, workerTimings: any = {},
   const hostOverheadMs = measuredWorkerMs == null
     ? null
     : roundedDurationMs(Math.max(0, hostTotalMs - queueWaitMs - measuredWorkerMs), 0);
+  const coldStartMeasured = workerTimings.coldStart === true || workerTimings.coldStart === false;
   const entry = {
     requestId: String(request.id || ''),
     kind: String(request.kind || 'embed'),
@@ -157,7 +158,7 @@ function recordEmbeddingHostTelemetry(request, outcome, workerTimings: any = {},
     modelLoadMs,
     inferenceMs,
     coldStartRuntimeMs,
-    coldStart: workerTimings.coldStart === true,
+    coldStart: coldStartMeasured ? workerTimings.coldStart === true : null,
     outcome: String(outcome || 'unknown'),
     error: error ? String(error?.message || error).slice(0, 500) : ''
   };
@@ -165,7 +166,7 @@ function recordEmbeddingHostTelemetry(request, outcome, workerTimings: any = {},
   state.requestCount += 1;
   if (entry.outcome === 'completed') state.completedCount += 1;
   else state.failedCount += 1;
-  if (entry.coldStart) state.coldStartCount += 1;
+  if (entry.coldStart === true) state.coldStartCount += 1;
   state.totalQueueWaitMs += queueWaitMs;
   state.totalHostMs += hostTotalMs;
   state.maxQueueWaitMs = Math.max(state.maxQueueWaitMs, queueWaitMs);

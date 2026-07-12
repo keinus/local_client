@@ -22,6 +22,7 @@ const originalLoad = Module._load;
 let extractorInputs: string[][] = [];
 let extractorOptions: any[] = [];
 let tokenizerCalls: string[] = [];
+let tokenizerCallOptions: any[] = [];
 
 function createFakeE5Root() {
   const root = tempDataRoot('local-rag-e5-chunk-models');
@@ -36,15 +37,39 @@ function createFakeE5Root() {
   return root;
 }
 
-function tokenIdsFor(text) {
+function rawTokenIdsFor(text) {
   const tokens = String(text || '').match(
     /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]|[\p{L}\p{N}_]+|[^\s\p{L}\p{N}_]/gu
   ) || [];
-  return Array.from({ length: Math.max(1, tokens.length) }, (_, index) => index + 1);
+  return Array.from({ length: tokens.length }, (_, index) => index + 1);
 }
 
-function trackedTokenCount(text) {
-  return tokenIdsFor(String(text || '')).length;
+function tokenIdsFor(text, addSpecialTokens = false) {
+  const tokenIds = rawTokenIdsFor(text);
+  return addSpecialTokens ? [0, ...tokenIds, tokenIds.length + 1] : tokenIds;
+}
+
+function trackedContentTokenCount(text) {
+  return tokenIdsFor(String(text || ''), false).length;
+}
+
+function trackedModelInputTokenCount(text) {
+  return tokenIdsFor(String(text || ''), true).length;
+}
+
+function hasLoneSurrogate(value) {
+  const text = String(value || '');
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xD800 && code <= 0xDBFF) {
+      const next = text.charCodeAt(index + 1);
+      if (!(next >= 0xDC00 && next <= 0xDFFF)) return true;
+      index += 1;
+    } else if (code >= 0xDC00 && code <= 0xDFFF) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function installTransformersMock() {
@@ -55,10 +80,21 @@ function installTransformersMock() {
         AutoTokenizer: {
           from_pretrained: async (model) => {
             assert(model === 'intfloat/multilingual-e5-small', `unexpected tokenizer model ${model}`);
-            return async (text) => {
+            return async (text, options: any = {}) => {
               const rows = (Array.isArray(text) ? text : [text]).map((row) => String(row || ''));
               tokenizerCalls.push(...rows);
-              const inputIds = rows.map((row) => tokenIdsFor(row));
+              tokenizerCallOptions.push(...rows.map(() => ({ ...options })));
+              const addSpecialTokens = options?.add_special_tokens === true;
+              const inputIds = rows.map((row) => tokenIdsFor(row, addSpecialTokens));
+              const jagged = new Set(inputIds.map((row) => row.length)).size > 1;
+              const overBudget = inputIds.some((row) => row.length > 512);
+              if (rows.length > 1 && jagged && overBudget && (
+                options?.padding !== false ||
+                options?.truncation !== false ||
+                options?.return_tensor !== false
+              )) {
+                throw new Error('fake_tokenizer_jagged_tensor_creation_failed');
+              }
               if (rows.length === 1) return { input_ids: inputIds[0] };
               return {
                 input_ids: inputIds,
@@ -78,6 +114,9 @@ function installTransformersMock() {
             extractorOptions.push(callOptions || {});
             const data: number[] = [];
             for (const row of rows) {
+              assert(!hasLoneSurrogate(row), 'extractor input should not contain a split Unicode surrogate pair');
+              assert(trackedModelInputTokenCount(row) <= Number(callOptions?.max_length || 0),
+                `extractor input should fit without truncation: ${trackedModelInputTokenCount(row)}/${callOptions?.max_length}`);
               data.push(...smokeEmbeddingVector(row, 384));
             }
             return { data: Float32Array.from(data), dims: [rows.length, 384] };
@@ -158,13 +197,39 @@ async function runChunkQualitySmoke(config) {
         `term_${String(index).padStart(4, '0')}${' '.repeat(24)}`).join('')}`
     },
     {
+      path: 'wiki/chunk-fixtures/supplementary-unicode.md',
+      title: 'Supplementary Unicode boundary fixture',
+      summary: 'Emoji and supplementary Han must remain intact at every boundary.',
+      bodyMarkdown: `# Supplementary Unicode\n\n${Array.from({ length: 700 }, (_, index) =>
+        `😀𠮷token_${index}`).join(' ')}`
+    },
+    {
+      path: 'wiki/chunk-fixtures/dense-cjk.md',
+      title: 'Dense CJK over-budget fixture',
+      summary: 'A single 1,800-character candidate intentionally exceeds the E5 token limit.',
+      bodyMarkdown: `# Dense CJK\n\n${'漢字가나다라마바사아자차카타파하'.repeat(80)}`
+    },
+    {
       path: 'wiki/chunk-fixtures/boundary-retrieval.md',
       title: 'Boundary retrieval fixture',
       summary: 'Unique terms straddle a preferred Markdown boundary.',
       bodyMarkdown: boundaryBody
+    },
+    {
+      path: 'wiki/chunk-fixtures/metadata-heavy.md',
+      title: 'Metadata-heavy body fixture',
+      summary: Array.from({ length: 900 }, (_, index) => `metadata_term_${index}`).join(' '),
+      bodyMarkdown: `# Metadata-heavy body\n\n${Array.from({ length: 1200 }, (_, index) => `body_term_${index}`).join(' ')}`
+    },
+    {
+      path: 'wiki/chunk-fixtures/metadata-only.md',
+      title: 'Metadata-only fixture',
+      summary: Array.from({ length: 900 }, (_, index) => `empty_body_metadata_${index}`).join(' '),
+      bodyMarkdown: ''
     }
   ];
   const extractorStart = extractorInputs.length;
+  const tokenizerStart = tokenizerCalls.length;
   try {
     initWiki(dataRoot, config);
     const docs = fixtures.map((fixture) => createWikiDoc(dataRoot, {
@@ -175,6 +240,9 @@ async function runChunkQualitySmoke(config) {
       summary: fixture.summary,
       bodyMarkdown: fixture.bodyMarkdown
     }, config));
+    const denseCjkDoc = docs.find((doc) => doc?.path?.endsWith('/dense-cjk.md'));
+    assert(denseCjkDoc && denseCjkDoc.body_markdown.length > 1000,
+      `dense CJK fixture should be created intact: ${JSON.stringify(docs.map((doc) => doc?.path || doc?.status || 'missing'))}`);
     const retry = await retryVectorSyncQueue(dataRoot, { limit: 100 }, config);
     assert(retry.ok, `chunk quality vector sync failed: ${JSON.stringify(retry.errors || [])}`);
     const rows = await lanceRows(dataRoot, config);
@@ -189,17 +257,36 @@ async function runChunkQualitySmoke(config) {
         .map((row) => ({ start: Number(row.start_offset || 0), end: Number(row.end_offset || 0) }));
       offsetsByDoc.set(doc.id, boundaries);
       assert(boundaries.length > 0, `chunk quality fixture should produce rows for ${doc.path}`);
+      if (doc.body_markdown.length > 0) {
+        assert(boundaries[0].start === 0, `chunk coverage should start at source offset zero for ${doc.path}`);
+        assert(boundaries[boundaries.length - 1].end === doc.body_markdown.length,
+          `chunk coverage should end at the source length for ${doc.path}`);
+      }
       for (let index = 0; index < boundaries.length; index += 1) {
         const boundary = boundaries[index];
-        assert(boundary.start >= 0 && boundary.end > boundary.start && boundary.end <= doc.body_markdown.length,
-          `chunk offsets should stay inside original source for ${doc.path}: ${boundary.start}-${boundary.end}`);
-        assert(trackedTokenCount(doc.body_markdown.slice(boundary.start, boundary.end)) <= 384,
-          `chunk body should stay within 384 tokens for ${doc.path}`);
-        if (index < boundaries.length - 1 && doc.body_markdown.slice(0, boundary.end).endsWith('\n\n')) markdownBoundaries += 1;
+        if (doc.body_markdown.length > 0) {
+          assert(boundary.start >= 0 && boundary.end > boundary.start && boundary.end <= doc.body_markdown.length,
+            `chunk offsets should stay inside original source for ${doc.path}: ${boundary.start}-${boundary.end}`);
+          const chunkSource = doc.body_markdown.slice(boundary.start, boundary.end);
+          assert(!hasLoneSurrogate(chunkSource), `chunk boundary should not split a Unicode surrogate pair for ${doc.path}`);
+          assert(trackedContentTokenCount(chunkSource) <= 384,
+            `chunk body should stay within 384 content tokens for ${doc.path}`);
+        } else {
+          assert(boundary.start === 0 && boundary.end === 0,
+            `metadata-only chunk offsets should remain zero: ${boundary.start}-${boundary.end}`);
+        }
+        if (index < boundaries.length - 1 && (
+          doc.body_markdown.slice(0, boundary.end).endsWith('\n\n')
+          || /^\n#{1,6}\s+/.test(doc.body_markdown.slice(boundary.end))
+        )) markdownBoundaries += 1;
         if (index > 0) {
+          const previous = boundaries[index - 1];
+          assert(boundary.start > previous.start && boundary.end > previous.end,
+            `chunk offsets should make strict forward progress for ${doc.path}`);
+          assert(boundary.start <= previous.end, `chunk offsets should not leave a source gap for ${doc.path}`);
           const overlap = doc.body_markdown.slice(boundary.start, boundaries[index - 1].end);
-          const overlapTokens = trackedTokenCount(overlap);
-          const previousTokens = trackedTokenCount(doc.body_markdown.slice(boundaries[index - 1].start, boundaries[index - 1].end));
+          const overlapTokens = trackedContentTokenCount(overlap);
+          const previousTokens = trackedContentTokenCount(doc.body_markdown.slice(boundaries[index - 1].start, boundaries[index - 1].end));
           assert(overlapTokens <= 64, `chunk overlap should stay within 64 tokens for ${doc.path}: ${overlapTokens}`);
           if (previousTokens > 64) assert(overlapTokens >= 48, `chunk overlap should retain at least 48 tokens for ${doc.path}: ${overlapTokens}`);
           minOverlapTokens = Math.min(minOverlapTokens, overlapTokens);
@@ -209,10 +296,36 @@ async function runChunkQualitySmoke(config) {
     }
     assert(markdownBoundaries > 0, 'verified chunking should retain Markdown paragraph boundary preference');
 
+    const qualityTokenizerCalls = tokenizerCalls.slice(tokenizerStart);
+    const qualityTokenizerOptions = tokenizerCallOptions.slice(tokenizerStart);
+    const overBudgetBatchIndex = qualityTokenizerCalls.findIndex((text, index) => (
+      trackedModelInputTokenCount(text) > 512 &&
+      qualityTokenizerOptions[index]?.return_tensor === false
+    ));
+    assert(overBudgetBatchIndex >= 0, 'dense CJK fixture should exercise an over-budget jagged tokenizer batch');
+    const overBudgetBatchOptions = qualityTokenizerOptions[overBudgetBatchIndex];
+    assert(
+      overBudgetBatchOptions?.padding === false &&
+      overBudgetBatchOptions?.truncation === false &&
+      overBudgetBatchOptions?.return_tensor === false,
+      `over-budget token counting should disable tensor padding: ${JSON.stringify(overBudgetBatchOptions)}`
+    );
+
     const passageInputs = extractorInputs.slice(extractorStart).flat().filter((text) => text.startsWith('passage: '));
     assert(passageInputs.length === rows.length, `each quality chunk should produce one passage input: ${passageInputs.length}/${rows.length}`);
-    assert(passageInputs.every((text) => trackedTokenCount(text) <= 512),
-      'final quality passage inputs should stay within 512 tokens including metadata and prefix');
+    assert(passageInputs.every((text) => trackedModelInputTokenCount(text) <= 512),
+      'final quality passage inputs should stay within 512 actual model tokens including specials');
+
+    const metadataHeavyDoc = docs.find((doc) => doc.path.endsWith('/metadata-heavy.md'));
+    const metadataHeavyRows = offsetsByDoc.get(metadataHeavyDoc.id) || [];
+    assert(metadataHeavyRows.length > 1 && metadataHeavyRows.length < 20,
+      `bounded metadata should preserve useful body chunk sizes, got ${metadataHeavyRows.length}`);
+    assert(metadataHeavyRows[metadataHeavyRows.length - 1].end === metadataHeavyDoc.body_markdown.length,
+      'metadata-heavy chunking should retain the complete body source range');
+    const metadataOnlyDoc = docs.find((doc) => doc.path.endsWith('/metadata-only.md'));
+    const metadataOnlyRows = offsetsByDoc.get(metadataOnlyDoc.id) || [];
+    assert(metadataOnlyRows.length === 1 && metadataOnlyRows[0].start === 0 && metadataOnlyRows[0].end === 0,
+      'metadata-only documents should produce one bounded zero-offset vector row');
 
     const boundaryDoc = docs.find((doc) => doc.path.endsWith('/boundary-retrieval.md'));
     const boundaryRows = offsetsByDoc.get(boundaryDoc.id) || [];
@@ -304,6 +417,10 @@ async function main() {
     assert(extractorInputs.flat().every((text) => text.startsWith('passage: ')), 'all indexed chunks should use E5 passage prefix');
     assert(extractorOptions.every((options) => options?.max_length === 512), 'E5 extractor should use max_length 512');
     assert(tokenizerCalls.some((text) => text.startsWith('passage: ')), 'token-aware chunking should reserve passage prefix budget');
+    assert(tokenizerCallOptions.some((options) => options?.add_special_tokens === true),
+      'final E5 passage verification should count model special tokens');
+    assert(tokenizerCallOptions.some((options) => options?.add_special_tokens === false),
+      'body and overlap verification should count content tokens without specials');
 
     const search = await searchWikiDocs(dataRoot, {
       query: 'zeta capacitor final chunk',

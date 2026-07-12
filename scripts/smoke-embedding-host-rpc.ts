@@ -12,16 +12,10 @@ const {
 } = require('../src/wikiStore');
 const { assert, tempDataRoot, smokeEmbeddingVector } = require('./wiki-smoke-utils');
 
-function createFakeE5Root() {
-  const root = tempDataRoot('local-rag-embedding-host-rpc-models');
-  const modelDir = path.join(root, 'intfloat', 'multilingual-e5-small');
-  fs.mkdirSync(path.join(modelDir, 'onnx'), { recursive: true });
-  fs.writeFileSync(path.join(modelDir, 'config.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'tokenizer.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'tokenizer_config.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'special_tokens_map.json'), '{}', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'onnx', 'model.onnx'), 'fake', 'utf8');
-  fs.writeFileSync(path.join(modelDir, 'onnx', 'model_quantized.onnx'), 'fake', 'utf8');
+function bundledE5Root() {
+  const root = path.join(process.cwd(), 'resources', 'models', 'transformers');
+  const tokenizerPath = path.join(root, 'intfloat', 'multilingual-e5-small', 'tokenizer.json');
+  assert(fs.existsSync(tokenizerPath), `bundled E5 tokenizer missing: ${tokenizerPath}`);
   return root;
 }
 
@@ -82,20 +76,24 @@ async function smokeEmbeddingHostTelemetry() {
       this.warmed = true;
       const runtimeMs = coldStart ? 20 : 4;
       const delayMs = texts[0] === 'active-index' ? 40 : 2;
+      const omitTimings = texts[0] === 'no-worker-timing';
+      if (texts[0] === 'timeout-request') return;
       setTimeout(() => {
         this.emit('message', {
           type: 'embedded',
           requestId: message.requestId,
           vectors: texts.map((text, index) => [text.length, index]),
           statusKey: 'test-embedding-runtime',
-          timings: {
-            runtimeMs,
-            workerTotalMs: runtimeMs + 1,
-            coldStart,
-            modelLoadMs: coldStart ? null : 0,
-            inferenceMs: coldStart ? null : runtimeMs,
-            coldStartRuntimeMs: coldStart ? runtimeMs : null
-          },
+          ...(omitTimings ? {} : {
+            timings: {
+              runtimeMs,
+              workerTotalMs: runtimeMs + 1,
+              coldStart,
+              modelLoadMs: coldStart ? null : 0,
+              inferenceMs: coldStart ? null : runtimeMs,
+              coldStartRuntimeMs: coldStart ? runtimeMs : null
+            }
+          }),
           runtimeStatus: {
             runtimeDevice: 'cpu',
             fallbackReason: ''
@@ -143,6 +141,10 @@ async function smokeEmbeddingHostTelemetry() {
   };
 
   assert(FakeEmbeddingWorker.instances.length === 0, 'embedding host import must not allocate a worker or GPU runtime');
+  embeddingHost.installEmbeddingHost();
+  assert(FakeEmbeddingWorker.instances.length === 0, 'installing the embedding host must not allocate a worker or GPU runtime');
+  assert(typeof installedRunner === 'function', 'installing the embedding host should register the shared embedding runner');
+  assert(typeof installedStatusProvider === 'function', 'installing the embedding host should register the runtime status provider');
   const prewarmed = await embeddingHost.prewarmEmbeddingHost(config);
   assert(prewarmed.ok && prewarmed.warmed && !prewarmed.alreadyWarm, `explicit prewarm should run once: ${JSON.stringify(prewarmed)}`);
   assert(FakeEmbeddingWorker.instances.length === 1, `explicit prewarm should allocate one worker, got ${FakeEmbeddingWorker.instances.length}`);
@@ -181,7 +183,33 @@ async function smokeEmbeddingHostTelemetry() {
   assert(Number(recent[2].queueWaitMs) >= Number(recent[1].queueWaitMs), `queued index should wait at least as long as the prioritized query: ${JSON.stringify(recent)}`);
   assert(recent.every((entry) => entry.coldStart === false && entry.modelLoadMs === 0 && entry.inferenceMs === 4), `warm inference timing mismatch: ${JSON.stringify(recent)}`);
   assert(embeddingHost.getEmbeddingHostRuntimeStatus(config)?.runtimeDevice === 'cpu', 'runtime status should remain available after telemetry recording');
-  await embeddingHost.closeEmbeddingHost();
+
+  await embeddingHost.embedTextsWithHost(['no-worker-timing'], config, { inputType: 'query', priority: 'query' });
+  const unmeasured = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
+  assert(unmeasured?.outcome === 'completed' && unmeasured?.coldStart == null, `completed requests without worker timing must keep coldStart unknown: ${JSON.stringify(unmeasured)}`);
+
+  let timeoutError = '';
+  const timeoutKeepAlive = setInterval(() => {}, 1000);
+  try {
+    await embeddingHost.embedTextsWithHost(['timeout-request'], config, {
+      inputType: 'document',
+      priority: 'index',
+      timeoutMs: 1000
+    }).catch((err) => { timeoutError = String(err?.message || err || ''); });
+  } finally {
+    clearInterval(timeoutKeepAlive);
+  }
+  const timedOut = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
+  assert(timeoutError.includes('embedding_host_timeout'), `timeout request should preserve timeout error, got ${timeoutError}`);
+  assert(timedOut?.outcome === 'host_failed' && timedOut?.coldStart == null, `timed out requests without worker timing must keep coldStart unknown: ${JSON.stringify(timedOut)}`);
+
+  const closingRequest = embeddingHost.embedTextsWithHost(['active-index'], config, { inputType: 'document', priority: 'index' });
+  await new Promise((resolve) => setImmediate(resolve));
+  const closing = embeddingHost.closeEmbeddingHost();
+  await closingRequest.catch(() => null);
+  await closing;
+  const canceled = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
+  assert(canceled?.outcome === 'host_failed' && canceled?.coldStart == null, `canceled requests without worker timing must keep coldStart unknown: ${JSON.stringify(canceled)}`);
 }
 
 function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
@@ -233,7 +261,7 @@ function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
 async function main() {
   await smokeEmbeddingHostTelemetry();
   const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
-  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = createFakeE5Root();
+  process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = bundledE5Root();
   const dataRoot = tempDataRoot('local-rag-embedding-host-rpc');
   const wikiConfig = localEmbeddingConfig();
   const config = { wiki: wikiConfig };

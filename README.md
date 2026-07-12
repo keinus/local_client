@@ -199,7 +199,9 @@ Wiki 검색은 여러 신호를 합쳐 문서를 정렬합니다.
 6. local cross-encoder rerank를 적용합니다.
 7. context budget과 요청 Top-K를 적용해 `[D#]` citation context로 조립합니다.
 
-Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙이고 E5 tokenizer 기준 512 token 이하로 자릅니다. `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
+Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 384 content token, overlap은 최대 64 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 128 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
+
+Admin의 Semantic Vector 카드에서는 embedding을 명시적으로 미리 준비하고, drain/rebuild의 처리 속도, 경과 시간, ETA, write batch 수를 확인할 수 있습니다. 앱 시작만으로 모델을 자동 적재하지는 않습니다. 로컬 embedding text batch는 메모리 안전 한도인 CPU 4개/WebGPU 8개를 유지하고, SQLite/LanceDB 문서 쓰기는 별도로 최대 32개 또는 본문 512 KiB 단위로 묶습니다. Full rebuild는 빈 table에 append-only로 기록한 뒤 작업 끝에 한 번만 optimize/index 점검을 수행합니다. 성공한 physical write는 작은 durable finalize marker로 추적하므로 앱이 중간 종료돼도 다음 drain에서 본문 전체를 메모리에 보관하거나 다시 임베딩하지 않고 상태 반영을 복구할 수 있습니다. 임베딩이 꺼진 동안 문서가 바뀌었거나 현재 embedding fingerprint의 LanceDB table과 마지막 완료 table이 다르면 durable `full rebuild required` 상태를 남깁니다. 명시적 full rebuild가 같은 generation에서 완전히 끝날 때만 이 상태를 해제하며, 그전에는 semantic vector만 건너뛰고 BM25/trigram 검색은 계속 동작합니다.
 
 Local rerank는 항상 적용됩니다. 기본 모델은 `onnx-community/gte-multilingual-reranker-base`이며, tokenizer는 Transformers.js를 사용하고 q8 ONNX session은 `onnxruntime-node`로 CPU에서 직접 실행합니다. 모델 자체는 8192 token까지 지원하지만, 노트북 latency를 우선해 기본 `rerankMaxLength`는 512로 유지합니다.
 
@@ -544,7 +546,7 @@ upstream Base URL이나 기본 모델이 비어 있거나 호출에 실패했을
 
 ### Semantic vector가 동작하지 않습니다
 
-`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, vector queue/reindex 이유, WebGPU fallback 상태를 Admin에서 확인하세요.
+`wiki.embeddingProvider` 기본값은 `local_transformers`입니다. Bundled multilingual E5 모델 파일, LanceDB native module, vector queue/reindex 이유, `full rebuild required`와 table identity 상태, WebGPU fallback 상태를 Admin에서 확인하세요. 전체 재구축이 필요하다고 표시되면 증분 repair가 아니라 `Full rebuild`를 실행해야 하며, 완료 전에도 BM25/trigram 검색은 계속 사용할 수 있습니다.
 
 ### Local rerank가 느립니다
 

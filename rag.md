@@ -206,15 +206,19 @@ vector row는 문서 단위가 아니라 chunk 단위로 만들어진다. E5 입
 3. tags_text
 4. tokenizer-aware body markdown/text chunk
 
-chunking은 E5 tokenizer 기준으로 hard max 512 token을 넘기지 않는다. title, summary, tags와 `passage:` prefix 예산을 남겨야 하므로 기본 body target은 384 token이고 overlap은 64 token이다. LanceDB row에는 `chunk_id`, `doc_id`, chunk offset, revision, vector metadata만 저장하고 원본 본문은 저장하지 않는다. 따라서 2만 건 이상에서 느려지는 1차 원인은 원문 텍스트 저장보다 chunk row 증가와 ANN index 부재에 가깝다.
+chunking은 문서 전체를 하나의 검색 단위로 바꾸지 않는다. Markdown heading/paragraph/newline을 이용해 약 1800자 후보 경계를 먼저 정한 뒤, 실제 E5 tokenizer로 body와 metadata 포함 최종 `passage:` 입력을 함께 검증한다. 예산을 넘는 후보만 비례 축소하고 필요한 경우 binary fallback으로 정확한 경계를 찾는다. 기본 body target은 384 content token, overlap은 최대 64 content token이다. title, summary, tags를 합친 metadata는 body 공간을 예약하기 위해 모델 특수 토큰 포함 최대 128 token으로 잘릴 수 있으며, `passage:` prefix와 특수 토큰을 포함한 최종 모델 입력은 hard max 512 token을 넘지 않는다. LanceDB row에는 `chunk_id`, `doc_id`, chunk offset, revision, vector metadata만 저장하고 원본 본문은 저장하지 않는다. 따라서 2만 건 이상에서 느려지는 1차 원인은 원문 텍스트 저장보다 chunk row 증가와 ANN index 부재에 가깝다.
 
-row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들고, `doc_id`에는 scalar index를 만든다. 검색 시에는 vector column을 다시 가져오지 않도록 metadata column만 select하고, indexed search에서는 `nprobes(16)`과 `refineFactor(2)`를 사용한다.
+row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들고, `doc_id`에는 scalar index를 만든다. 대량 drain 도중 batch마다 index 상태를 다시 계산하지 않고 작업 종료 시 한 번 점검하며, full rebuild는 초기화된 table에 append-only로 기록한 뒤 optimize/index finalization을 수행한다. 검색 시에는 vector column을 다시 가져오지 않도록 metadata column만 select하고, indexed search에서는 `nprobes(16)`과 `refineFactor(2)`를 사용한다.
 
 ### 4.4 Vector sync queue
 
-Wiki 문서가 생성되거나 갱신되면 `vector_sync_queue`에 upsert 작업이 쌓인다. vector sync가 실행되면 대상 문서의 vector hash를 계산하고 LanceDB에 upsert한 뒤, `wiki_docs.vector_status`를 `synced`로 갱신한다. 삭제 시에는 LanceDB row도 삭제할 수 있다.
+Wiki 문서가 생성되거나 갱신되면 `vector_sync_queue`에 upsert 작업이 쌓인다. queue는 `(finalize_pending, created_at, id)` 복합 인덱스로 실제 처리 가능한 오래된 항목부터 읽고, `wiki_docs`와 JOIN해 N+1 조회를 피한다. 처리 결과의 queue 상태와 Wiki vector 상태 갱신은 batch transaction으로 반영한다. vector sync가 실행되면 대상 문서의 vector hash를 계산하고 LanceDB에 upsert한다. 성공한 physical write는 table identity, write mode, 최종 status/revision만 가진 durable finalize marker로 전환되고, job-end optimize/index가 성공한 뒤 `wiki_docs.vector_status` 반영과 marker 삭제가 하나의 transaction에서 완료된다. 앱 종료나 finalize 실패 뒤에는 다음 drain이 marker만으로 재임베딩 없는 복구를 시도한다. embedding table identity mismatch 또는 table 소실이면 marker를 일반 pending 작업으로 되돌려 현재 설정으로 다시 색인한다. 삭제 시에는 LanceDB row도 삭제할 수 있다.
 
-vector hash는 embedding fingerprint와 vector text의 sha256이다. 따라서 문서 본문이나 embedding 설정이 바뀌면 hash mismatch가 발생하고 재색인이 필요해진다.
+SQLite의 vector state는 `requires_full_rebuild`, generation, 마지막으로 완성된 `indexed_table_name`을 durable하게 기록한다. 임베딩 비활성 상태에서 생긴 문서 변경, 전체 재구축 준비, 현재 embedding fingerprint table과 완료 table의 identity 불일치는 generation을 올리고 전체 재구축 필요 상태를 유지한다. 전체 재구축은 queue를 먼저 영속화한 뒤 LanceDB table을 초기화하며, 같은 generation의 모든 append-only write와 finalization이 끝난 경우에만 상태를 해제한다. 중간에 문서나 설정이 다시 바뀌면 이전 작업은 superseded로 끝나고 상태를 잘못 해제하지 않는다.
+
+로컬 embedding text batch는 기존 메모리 안전 한도인 CPU 4개/WebGPU 8개를 유지한다. 그 바깥의 document write group은 최대 32개 또는 본문 512 KiB로 분리해 tokenizer/embedding 메모리를 무리하게 키우지 않고 SQLite/LanceDB 왕복 횟수만 줄인다. Admin의 명시적 warmup은 앱 시작 시 자동 모델 적재 없이 cold start를 앞당길 수 있게 하며, 최근 queue wait와 cold/warm runtime 및 drain throughput을 상태에 노출한다.
+
+문서별 `vector_indexed_revision`은 색인된 Wiki revision을 기록하고, embedding fingerprint는 LanceDB table name과 durable `indexed_table_name`에 반영된다. 따라서 본문 변경은 revision mismatch로 증분 재색인되고, 모델·차원·청킹 정책 같은 embedding 설정 변경은 table identity mismatch로 감지되어 전체 재구축이 필요해진다.
 
 ---
 
@@ -382,13 +386,14 @@ semantic search는 다음 조건이 만족될 때 실행된다.
 - query가 비어 있지 않다.
 - rawOnly가 아니다.
 - vector synced 문서가 1개 이상 있다.
+- vector state에 전체 재구축이 필요하지 않고, 마지막 완료 table identity가 현재 embedding fingerprint table과 같다.
 - `semanticSearchEnabled !== false`
 - input에서 semantic을 false로 끄지 않았다.
 - embedding runtime이 사용 가능하다.
 
 검색은 `searchWikiVectorDocs()`로 수행된다. query embedding을 만들고 LanceDB table에서 cosine distance 기반 nearest neighbor를 가져온다. distance는 `semanticDistanceToRelevance()`로 relevance로 변환되고, `semanticScoreThreshold` 이하 결과는 filtering된다.
 
-semantic 결과 row는 다시 SQLite의 `wiki_docs` row로 hydrate되어 merge candidate에 들어간다. semantic search 실패는 fatal error가 아니다. catch block은 semantic debug에 error를 기록하고 BM25/trigram fallback을 유지한다.
+semantic 결과 row는 다시 SQLite의 `wiki_docs` row로 hydrate되어 merge candidate에 들어간다. semantic search 실패는 fatal error가 아니다. catch block은 semantic debug에 error를 기록하고 BM25/trigram fallback을 유지한다. 전체 재구축 필요 상태나 table identity mismatch에서도 query embedding/LanceDB 검색 자체를 호출하지 않고 같은 lexical fallback을 유지한다.
 
 ### 7.5 Graph candidate expansion
 
@@ -754,7 +759,12 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 | `smoke:citation-audit` | citation audit 휴리스틱 |
 | `smoke:context` | context assembler와 packing |
 | `smoke:wiki-vector-sync` | vector sync |
+| `smoke:wiki-vector-chunks` | tokenizer 검증 chunk 경계, 384/64/512 token 예산, 경계 검색 회귀 |
+| `smoke:wiki-vector-queue-plan` | queue 생성 순서 복합 인덱스와 query plan |
+| `smoke:wiki-vector-drain-total` | worker가 1000건을 넘는 queue를 누락 없이 drain |
 | `smoke:wiki-reranker-real` | reranker real model |
+
+`benchmark:wiki-vector-drain`은 fixture 생성부터 실제 vector queue, tokenizer-aware chunking, LanceDB write, SQLite 상태 갱신까지 product core path를 측정한다. 기본 `stub` mode는 bundled E5 tokenizer를 그대로 사용하고 embedding 추론만 고정 vector로 대체하므로 chunking/storage 병목을 분리해 볼 수 있다.
 
 ### 13.2 Upstream prompt budget test
 

@@ -4283,6 +4283,12 @@ function renderAdminVectorStatus() {
   const lastEmbedding = embeddingTelemetry.last && typeof embeddingTelemetry.last === 'object'
     ? embeddingTelemetry.last
     : null;
+  const lastEmbeddingThermalState = lastEmbedding
+    && lastEmbedding.outcome === 'completed'
+    && lastEmbedding.workerRuntimeMs != null
+    && typeof lastEmbedding.coldStart === 'boolean'
+    ? ` · ${lastEmbedding.coldStart ? 'cold' : 'warm'}`
+    : '';
   const pending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);
   const failed = Number(stats.vectorFailed || 0);
   const tableName = String(support.tableName || '').trim();
@@ -4317,7 +4323,7 @@ function renderAdminVectorStatus() {
     ${lastEmbedding ? adminMiniStatHtml(
       'Embedding last',
       formatCompactJobDuration(Number(lastEmbedding.hostTotalMs || 0)),
-      `${formatNumber(lastEmbedding.textCount || 0)} texts · queue ${formatCompactJobDuration(Number(lastEmbedding.queueWaitMs || 0))}${lastEmbedding.coldStart ? ' · cold' : ' · warm'}`,
+      `${formatNumber(lastEmbedding.textCount || 0)} texts · queue ${formatCompactJobDuration(Number(lastEmbedding.queueWaitMs || 0))}${lastEmbeddingThermalState}`,
       lastEmbedding.outcome === 'completed' ? 'good' : 'warning'
     ) : ''}
     ${support.embeddingDeviceFallbackReason ? adminMiniStatHtml('Fallback', 'CPU', support.embeddingDeviceFallbackReason, 'warning') : ''}
@@ -14863,18 +14869,39 @@ async function prewarmAdminEmbedding() {
     state.wikiStats = stats || null;
     await refreshStatus();
     renderAdminVectorStatus();
+    const ok = out?.ok === true;
+    const skipped = out?.skipped === true;
+    const warmed = out?.warmed === true;
+    const alreadyWarm = out?.alreadyWarm === true;
+    const reason = String(out?.reason || '').trim();
     const runtime = String(out?.runtimeStatus?.runtimeDevice || '').trim();
     const elapsed = Number(out?.telemetry?.hostTotalMs || out?.telemetry?.coldStartRuntimeMs || 0);
     const detail = [
       runtime ? `runtime=${runtime}` : '',
       elapsed > 0 ? `elapsed=${formatCompactJobDuration(elapsed)}` : ''
     ].filter(Boolean).join(' · ');
-    showAdminNotice(
-      out?.alreadyWarm
-        ? `Embedding model이 이미 준비되어 있습니다.${detail ? ` ${detail}` : ''}`
-        : `Embedding model 준비가 완료됐습니다.${detail ? ` ${detail}` : ''}`,
-      'good'
-    );
+    const reasonText = reason === 'embedding_host_prewarm_not_local'
+      ? 'Local Transformers embedding이 활성화되어 있지 않습니다.'
+      : reason === 'embedding_host_prewarm_unavailable'
+        ? 'Embedding prewarm 기능을 사용할 수 없습니다.'
+        : reason || 'Embedding model이 준비되지 않았습니다.';
+    if (!ok) {
+      showAdminNotice(`Embedding model 준비 실패: ${reasonText}`, 'danger');
+      return;
+    }
+    if (reason === 'embedding_host_prewarm_not_local' || reason === 'embedding_host_prewarm_unavailable') {
+      showAdminNotice(`Embedding model 준비를 건너뛰었습니다: ${reasonText}`, 'warning');
+      return;
+    }
+    if (alreadyWarm || reason === 'embedding_host_already_warm') {
+      showAdminNotice(`Embedding model이 이미 준비되어 있습니다.${detail ? ` ${detail}` : ''}`, 'good');
+      return;
+    }
+    if (warmed && !skipped) {
+      showAdminNotice(`Embedding model 준비가 완료됐습니다.${detail ? ` ${detail}` : ''}`, 'good');
+      return;
+    }
+    showAdminNotice(`Embedding model 준비를 건너뛰었습니다: ${reasonText}`, 'warning');
   } catch (err) {
     showAdminNotice(`Embedding model 준비 실패: ${err.message}`, 'danger');
   } finally {

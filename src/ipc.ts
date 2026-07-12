@@ -1046,6 +1046,19 @@ function registerIpc({
       if (msg.type === 'result') {
         const result = msg.result || null;
         jobs.setResult(jobId, result);
+        if (String(kind || '').startsWith('wiki_vector_') && result && result.ok === false) {
+          const resultError = String(
+            result.reason ||
+            result.errors?.[0]?.error ||
+            errorCode ||
+            'wiki_vector_job_failed'
+          );
+          finalize('failed', resultError, workerExtras(failedExtras, result, {
+            ...msg,
+            error: { code: errorCode, message: resultError }
+          }));
+          return;
+        }
         finalize('completed', '', workerExtras(completedExtras, result, msg));
         return;
       }

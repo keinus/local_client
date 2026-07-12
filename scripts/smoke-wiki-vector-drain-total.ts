@@ -26,19 +26,10 @@ function vectorConfig() {
   };
 }
 
-function seedPreSyncedQueue(db) {
-  const insertDoc = db.prepare(
-    `INSERT INTO wiki_docs(
-       id, layer, type, path, title, body_markdown, body_text, content_hash,
-       vector_status, vector_indexed_revision, revision, created_at, updated_at
-     ) VALUES (
-       @id, 'wiki', 'concept', @path, @title, @body, @body, @content_hash,
-       'synced', 1, 1, @created_at, @created_at
-     )`
-  );
+function seedDeleteQueue(db) {
   const insertQueue = db.prepare(
     `INSERT INTO vector_sync_queue(id, doc_id, op, attempts, last_error, created_at, updated_at)
-     VALUES (@queue_id, @id, 'upsert', 0, '', @created_at, @created_at)`
+     VALUES (@queue_id, @id, 'delete', 0, '', @created_at, @created_at)`
   );
   const tx = db.transaction(() => {
     for (let index = 0; index < QUEUE_ROWS; index += 1) {
@@ -46,13 +37,8 @@ function seedPreSyncedQueue(db) {
       const row = {
         id: `doc_drain_total_${suffix}`,
         queue_id: `queue_drain_total_${suffix}`,
-        path: `wiki/smoke/drain-total-${suffix}.md`,
-        title: `Drain Total ${suffix}`,
-        body: `# Drain Total ${suffix}\n\nPre-synced queue fixture.`,
-        content_hash: `smoke_hash_${suffix}`,
         created_at: `2026-01-01T00:00:${suffix}Z`
       };
-      insertDoc.run(row);
       insertQueue.run(row);
     }
   });
@@ -94,7 +80,7 @@ async function main() {
 
   const seedDb = new Database(wikiDbPath(dataRoot, config));
   try {
-    seedPreSyncedQueue(seedDb);
+    seedDeleteQueue(seedDb);
   } finally {
     seedDb.close();
   }
@@ -110,9 +96,14 @@ async function main() {
   });
 
   assert(result?.ok, `worker bulk drain should succeed: ${JSON.stringify(result?.errors || [])}`);
-  assert(Number(result.processed || 0) === QUEUE_ROWS, `worker should process all ${QUEUE_ROWS} rows, got ${result.processed}`);
-  assert(Number(result.failed || 0) === 0, `worker should not fail pre-synced rows, got ${result.failed}`);
-  assert(Number(result.skipped || 0) === 0, `worker should not skip pre-synced rows, got ${result.skipped}`);
+  assert(Number(result.processed || 0) === 0, `missing-doc delete rows should not count as upserts, got ${result.processed}`);
+  assert(Number(result.failed || 0) === 0, `worker should not fail delete rows, got ${result.failed}`);
+  assert(Number(result.skipped || 0) === QUEUE_ROWS, `worker should clear all ${QUEUE_ROWS} delete rows, got ${result.skipped}`);
+  assert(
+    Number(result.processed || 0) + Number(result.skipped || 0) === QUEUE_ROWS,
+    `worker should touch all ${QUEUE_ROWS} rows without a 1000-row cap`
+  );
+  assert(result.fullRebuildRequired !== true, 'delete-only queue must not require a full rebuild');
   assert(Number(result.remaining || 0) === 0, `worker should leave no queued rows, got ${result.remaining}`);
 
   const verifyDb = new Database(wikiDbPath(dataRoot, config), { readonly: true });
@@ -127,6 +118,7 @@ async function main() {
   console.log(JSON.stringify({
     ok: true,
     processed: result.processed,
+    skipped: result.skipped,
     remaining,
     statusMessages: messages.filter((message) => message?.type === 'status').length
   }));

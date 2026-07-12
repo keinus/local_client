@@ -461,7 +461,9 @@ Semantic vector는 기본 ON이며 bundled multilingual E5 local embedding을 �
 
 Vector relevance는 cosine distance를 `1 / (1 + distance)`로 변환합니다. `semanticScoreThreshold` 미만의 vector hit는 제거됩니다. 값을 `0`으로 두면 cutoff를 끕니다.
 
-E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙입니다. chunking은 E5 tokenizer 기준으로 hard max 512 token을 넘지 않게 하고, 기본 body target은 384 token, overlap은 64 token입니다. LanceDB row는 chunk 단위이며 원본 본문은 저장하지 않습니다. row count가 4096 이상이면 vector IVF_PQ index와 `doc_id` scalar index를 생성합니다.
+E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙입니다. 색인과 검색은 계속 chunk 단위입니다. Markdown 구조를 이용해 후보 경계를 고른 뒤 실제 E5 tokenizer로 각 최종 chunk를 검증·축소하므로, 기본 body target 384 content token과 overlap 최대 64 content token을 유지합니다. title, summary, tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰 포함 최대 128 token으로 잘릴 수 있고, 최종 passage는 모델 특수 토큰까지 포함해 hard max 512 token을 넘지 않습니다. LanceDB row는 chunk 단위이며 원본 본문은 저장하지 않습니다. row count가 4096 이상이면 vector IVF_PQ index와 `doc_id` scalar index를 생성합니다.
+
+Admin의 `Warm embedding`은 사용자가 눌렀을 때만 모델을 미리 적재합니다. 앱 시작 시에는 자동 적재하지 않습니다. vector drain/rebuild 진행 화면에는 측정 가능한 경우 docs/s, 경과 시간, ETA, write batch 수가 표시됩니다. 인덱싱은 embedding text를 CPU 4개/WebGPU 8개씩 안전하게 처리하되, SQLite/LanceDB 문서 쓰기는 최대 32개 또는 본문 512 KiB 단위로 따로 묶습니다.
 
 ### Local rerank
 
@@ -546,10 +548,21 @@ Semantic vector는 기본 ON입니다.
 - `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다.
 - Admin의 `Repair resync`는 누락/변경 문서만 처리합니다.
 - Admin의 `Full rebuild`는 사용자가 명시적으로 실행할 때만 전체 table을 재생성합니다.
+- `Full rebuild`는 초기화된 table에 append-only로 쓰고 작업 마지막에 한 번만 optimize/index 점검을 수행합니다.
+- vector queue는 `(finalize_pending, created_at, id)` 복합 인덱스, Wiki JOIN 조회, batch transaction으로 처리합니다.
+- 성공한 physical write는 table identity, mode, 최종 status/revision만 담은 durable finalize marker로 남깁니다. 앱 종료나 finalize 실패 뒤에는 다음 drain이 재임베딩 없이 복구하고, embedding table identity가 달라졌거나 table이 사라졌다면 현재 설정의 일반 재색인 작업으로 안전하게 되돌립니다.
+- 임베딩이 꺼진 동안 문서가 바뀌거나 마지막 완료 table과 현재 embedding fingerprint의 table identity가 다르면 durable `full rebuild required` 상태를 유지합니다. 같은 rebuild generation의 명시적 전체 재구축이 완전히 끝날 때만 해제합니다.
+- Admin의 `Warm embedding`은 명시적으로만 모델을 준비하며 최근 cold/warm 실행 시간과 queue wait를 상태에 표시합니다.
 - embedding text는 title, summary, tags, body 일부를 합친 값입니다.
 - model, dimensions, text policy fingerprint로 LanceDB table을 분리합니다.
 - 검색 cache TTL은 60초입니다.
-- 실패해도 BM25와 trigram 검색은 계속 동작합니다.
+- 실패했거나 `full rebuild required`/table identity mismatch 상태이면 semantic vector를 호출하지 않으며, BM25와 trigram 검색은 계속 동작합니다.
+
+실제 product queue, chunking, LanceDB write 경로를 사용하는 로컬 benchmark는 다음과 같이 실행합니다. 기본 `stub` mode는 실제 bundled E5 tokenizer를 사용하고 embedding 추론만 고정 vector로 대체합니다.
+
+```powershell
+npm run benchmark:wiki-vector-drain -- --mode=stub --fixture=create --docs=4 --chars=4000 --batch-size=2 --search=0
+```
 
 ### 4.5 Graph expansion
 
@@ -962,6 +975,7 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 - LanceDB native module이 로드되는지
 - token env에 실제 token이 들어 있는지
 - vector queue/reindex 이유가 무엇인지
+- `full rebuild required` 또는 vector table identity mismatch가 표시되는지
 - repair resync, drain, 또는 explicit full rebuild가 필요한지
 
 ### Rerank가 실패합니다

@@ -526,6 +526,29 @@ function main() {
   assert(appText.includes('adminPrewarmEmbeddingBtn'), 'Admin should expose an explicit embedding warmup action');
   assert(appText.includes('async function prewarmAdminEmbedding'), 'Admin embedding warmup handler missing');
   assert(ipcText.includes("ipcMain.handle('wiki:prewarm-embedding'"), 'Embedding warmup IPC handler missing');
+  const prewarmHandlerStart = appText.indexOf('async function prewarmAdminEmbedding');
+  const prewarmHandlerEnd = appText.indexOf('async function rebuildAdminVectorIndex', prewarmHandlerStart);
+  assert(prewarmHandlerStart >= 0 && prewarmHandlerEnd > prewarmHandlerStart, 'Admin embedding warmup handler block missing');
+  const prewarmHandlerBlock = appText.slice(prewarmHandlerStart, prewarmHandlerEnd);
+  for (const contract of [
+    'out?.ok === true',
+    'out?.skipped === true',
+    'out?.warmed === true',
+    "String(out?.reason || '')",
+    'embedding_host_prewarm_not_local',
+    'embedding_host_prewarm_unavailable'
+  ]) {
+    assert(prewarmHandlerBlock.includes(contract), `Admin embedding warmup must branch on ${contract}`);
+  }
+  assert(prewarmHandlerBlock.includes("if (warmed && !skipped)"), 'Admin embedding warmup success must require a completed warmup');
+  const blockedPrewarmBranch = prewarmHandlerBlock.indexOf("if (reason === 'embedding_host_prewarm_not_local'");
+  const warmedPrewarmBranch = prewarmHandlerBlock.indexOf('if (warmed && !skipped)');
+  assert(
+    blockedPrewarmBranch >= 0 && warmedPrewarmBranch > blockedPrewarmBranch,
+    'Admin embedding warmup must reject non-local/unavailable states before rendering success'
+  );
+  assert(appText.includes("lastEmbedding.outcome === 'completed'"), 'Admin embedding telemetry should label cold/warm only for completed requests');
+  assert(appText.includes("typeof lastEmbedding.coldStart === 'boolean'"), 'Admin embedding telemetry should keep unknown cold/warm state unlabeled');
   assert(appText.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
   assert(appText.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');
   assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
