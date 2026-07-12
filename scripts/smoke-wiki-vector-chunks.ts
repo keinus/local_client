@@ -17,6 +17,7 @@ const {
   closeLocalEmbeddingRuntimes
 } = require('../src/wikiVectorStore');
 const { assert, tempDataRoot, wikiVectorDir, smokeEmbeddingVector } = require('./wiki-smoke-utils');
+const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 
 const originalLoad = Module._load;
 let extractorInputs: string[][] = [];
@@ -132,6 +133,7 @@ function e5Config() {
   return {
     wiki: {
       semanticSearchEnabled: true,
+      semanticScoreThreshold: 0,
       embeddingProvider: 'local_transformers',
       embeddingModel: 'intfloat/multilingual-e5-small',
       embeddingDimensions: 384,
@@ -433,6 +435,24 @@ async function main() {
     assert(hit, 'semantic chunk search should return the source document');
     assert(String(hit.semantic_chunk_id || '').startsWith('wch_'), 'semantic hit should include chunk id');
     assert(Number(hit.semantic_start_offset || 0) > 0, 'semantic hit should include late chunk offset');
+    const registry = createAgenticToolRegistry({
+      dataRoot,
+      wikiConfig: config.wiki,
+      maxOutputChars: 60000,
+      toolsets: 'rag'
+    });
+    const agentic = await registry.execute('rag_retrieve', { query: 'zeta capacitor final chunk', topK: 5 });
+    const agenticHit = agentic.results.find((row) => row.path === doc.path);
+    const expectedChunkBody = doc.body_markdown.slice(
+      Number(hit.semantic_start_offset || 0),
+      Number(hit.semantic_end_offset || 0)
+    );
+    assert(agenticHit?.body === expectedChunkBody, 'agentic rag_retrieve should return the exact vector-matched chunk body');
+    assert(agenticHit?.matched_chunk?.chunk_id === hit.semantic_chunk_id, 'agentic rag_retrieve should preserve vector chunk id');
+    assert(Number(agenticHit?.matched_chunk?.start_offset || -1) === Number(hit.semantic_start_offset || 0),
+      'agentic rag_retrieve should preserve vector chunk start offset');
+    assert(Number(agenticHit?.matched_chunk?.end_offset || -1) === Number(hit.semantic_end_offset || 0),
+      'agentic rag_retrieve should preserve vector chunk end offset');
 
     updateWikiDoc(dataRoot, doc.id, {
       bodyMarkdown: `# Chunked Vector\n\n${lateNeedle} after revision.`,

@@ -14,6 +14,7 @@ const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
 const { initWiki } = require('./src/wikiStore');
 const { closeWikiVectorDbs } = require('./src/wikiVectorStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHost');
+const { scheduleWikiRerankerPrewarm } = require('./src/wikiReranker');
 
 let providerServer;
 let closingApp = false;
@@ -508,6 +509,10 @@ app.whenReady().then(() => {
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();
     initWiki(dataRoot, config);
+    scheduleWikiRerankerPrewarm(dataRoot, config, {
+      delayMs: 1500,
+      onError: (err) => logger.info(`reranker prewarm skipped: ${err?.message || err}`)
+    });
     const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
 

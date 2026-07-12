@@ -132,6 +132,33 @@ async function loadGteOnnxReranker(dataRoot, cfg) {
   }
 }
 
+async function prewarmWikiReranker(dataRoot, config: any = {}) {
+  const cfg = normalizeWikiRerankConfig(config);
+  const key = cacheKey(dataRoot, cfg);
+  const alreadyWarm = modelCache.has(key);
+  const startedAt = Date.now();
+  await loadGteOnnxReranker(dataRoot, cfg);
+  return {
+    ok: true,
+    warmed: !alreadyWarm,
+    alreadyWarm,
+    model: cfg.model,
+    dtype: cfg.dtype,
+    ms: Date.now() - startedAt
+  };
+}
+
+function scheduleWikiRerankerPrewarm(dataRoot, config: any = {}, options: any = {}) {
+  const delayMs = Math.max(0, Math.min(60000, Number(options.delayMs || 1500)));
+  const timer = setTimeout(() => {
+    prewarmWikiReranker(dataRoot, config).catch((err) => {
+      if (typeof options.onError === 'function') options.onError(err);
+    });
+  }, delayMs);
+  if (typeof timer?.unref === 'function') timer.unref();
+  return { scheduled: true, delayMs };
+}
+
 function tensorShape(value) {
   if (!value) return [];
   if (Array.isArray(value?.dims)) return value.dims.map((dim) => Number(dim));
@@ -479,5 +506,7 @@ module.exports = {
   DEFAULT_RERANK_CONFIG,
   normalizeWikiRerankConfig,
   isWikiRerankEnabled,
-  rerankWikiDocs
+  rerankWikiDocs,
+  prewarmWikiReranker,
+  scheduleWikiRerankerPrewarm
 };

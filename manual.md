@@ -465,6 +465,8 @@ E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙�
 
 Admin의 `Warm embedding`은 사용자가 눌렀을 때만 모델을 미리 적재합니다. 앱 시작 시에는 자동 적재하지 않습니다. vector drain/rebuild 진행 화면에는 측정 가능한 경우 docs/s, 경과 시간, ETA, write batch 수가 표시됩니다. 인덱싱은 embedding text를 CPU 4개/WebGPU 8개씩 안전하게 처리하되, SQLite/LanceDB 문서 쓰기는 최대 32개 또는 본문 512 KiB 단위로 따로 묶습니다.
 
+Wiki가 생성되거나 갱신되면 semantic vector queue는 기본 `after_commit` 모드에서 짧게 지연·병합된 뒤 백그라운드로 자동 처리됩니다. 앱 재시작 때 남아 있는 queue도 자동으로 이어서 처리합니다. 기존 설치의 과거 기본값 `manual`은 최초 로드 때 `vectorSyncModeVersion=2`와 함께 `after_commit`으로 한 번 마이그레이션됩니다. 이후 `manual` 모드를 명시한 환경에서는 Admin drain을 실행할 때까지 queue를 유지합니다.
+
 ### Local rerank
 
 Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-encoder로 다시 정렬합니다. 항상 적용되며 별도 on/off 설정은 없습니다.
@@ -484,6 +486,8 @@ Local rerank는 BM25, trigram, semantic, graph로 모은 후보를 CPU cross-enc
 | dtype | `q8` |
 
 패키지에는 기본 q8 reranker 파일이 `resources/models/transformers/onnx-community/gte-multilingual-reranker-base/` 아래에 포함됩니다. tokenizer는 Transformers.js를 사용하고 ONNX session은 `onnxruntime-node`로 CPU에서 직접 실행합니다. 모델은 8192 token까지 지원하지만 기본 `rerankMaxLength`는 노트북 latency를 우선해 512로 유지합니다. 런타임에서는 원격 모델 다운로드를 허용하지 않으므로 offline 환경에서도 기본 rerank가 로컬 파일만 사용합니다.
+
+Reranker tokenizer와 ONNX session은 앱 시작 후 1.5초 지연된 background prewarm으로 준비합니다. 앱 시작 자체를 기다리게 하지는 않으며, 첫 검색이 prewarm과 겹치면 같은 model-load promise를 재사용합니다.
 
 ### 운영 상태
 

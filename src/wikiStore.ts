@@ -2813,6 +2813,8 @@ function vectorDrainKey(dataRoot, config: any = {}) {
   return wikiDbPath(dataRoot, config);
 }
 
+const backgroundVectorDrains = new Map();
+
 function clampVectorSyncLimit(value, fallback = 100, maxValue = Number.MAX_SAFE_INTEGER) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) return fallback;
@@ -3016,16 +3018,86 @@ function vectorReindexStatus(db, dataRoot, config: any = {}, queue: any = null) 
 }
 
 function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
+  const cfg = normalizeConfig(config);
+  const mode = String(cfg.vectorSyncMode || 'manual');
+  const requested = {
+    limit: clampVectorSyncLimit(input?.limit, 100),
+    batchSize: Number(input?.batchSize ?? input?.batch_size ?? 0) || 0,
+    preferDocId: String(input?.preferDocId || input?.docId || '').trim()
+  };
+  if (mode !== 'after_commit') {
+    return {
+      scheduled: false,
+      running: false,
+      reason: 'manual_vector_sync',
+      mode,
+      requested
+    };
+  }
+
+  const key = vectorDrainKey(dataRoot, cfg);
+  let state = backgroundVectorDrains.get(key);
+  if (!state) {
+    state = {
+      timer: null,
+      running: false,
+      pending: false,
+      retryCount: 0,
+      request: requested
+    };
+    backgroundVectorDrains.set(key, state);
+  } else {
+    state.request = {
+      limit: Math.max(Number(state.request?.limit || 0), requested.limit),
+      batchSize: requested.batchSize || Number(state.request?.batchSize || 0),
+      preferDocId: requested.preferDocId || String(state.request?.preferDocId || '')
+    };
+  }
+  state.pending = true;
+
+  const arm = (delayMs) => {
+    if (state.timer || state.running) return;
+    state.timer = setTimeout(async () => {
+      state.timer = null;
+      state.running = true;
+      state.pending = false;
+      const request = state.request;
+      state.request = requested;
+      try {
+        const result = await retryVectorSyncQueue(dataRoot, request, cfg);
+        const completed = Number(result?.processed || 0) + Number(result?.skipped || 0);
+        if (result?.ok) {
+          state.retryCount = 0;
+          if (Number(result?.remaining || 0) > 0 && completed > 0) state.pending = true;
+        } else if (state.retryCount < 3) {
+          state.retryCount += 1;
+          state.pending = true;
+        }
+      } catch {
+        if (state.retryCount < 3) {
+          state.retryCount += 1;
+          state.pending = true;
+        }
+      } finally {
+        state.running = false;
+        if (state.pending) {
+          const retryDelay = state.retryCount > 0 ? Math.min(30000, 1000 * (2 ** (state.retryCount - 1))) : 25;
+          arm(retryDelay);
+        } else {
+          backgroundVectorDrains.delete(key);
+        }
+      }
+    }, Math.max(0, Math.min(60000, Number(delayMs || 0))));
+    if (typeof state.timer?.unref === 'function') state.timer.unref();
+  };
+
+  arm(Number(input?.delayMs ?? input?.delay_ms ?? 250));
   return {
-    scheduled: false,
-    running: false,
-    reason: 'manual_vector_sync',
-    mode: String(normalizeConfig(config).vectorSyncMode || 'manual'),
-    requested: {
-      limit: clampVectorSyncLimit(input?.limit, 100),
-      batchSize: Number(input?.batchSize ?? input?.batch_size ?? 0) || 0,
-      preferDocId: String(input?.preferDocId || input?.docId || '').trim()
-    }
+    scheduled: true,
+    running: state.running,
+    reason: state.running ? 'background_vector_sync_running' : 'background_vector_sync_scheduled',
+    mode,
+    requested: state.request
   };
 }
 
@@ -3090,6 +3162,9 @@ function initWiki(dataRoot, config: any = {}) {
       yieldMs: 10
     })
   };
+  if (Number(out.vectorPending || 0) > 0) {
+    scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, Number(out.vectorPending || 0)), delayMs: 500 }, config);
+  }
   wikiInitResults.set(key, out);
   return out;
 }
@@ -9319,6 +9394,7 @@ module.exports = {
   retryVectorSyncQueue,
   rebuildVectorIndex,
   vectorSyncBatchSizeFor,
+  scheduleVectorSyncDrain,
   wikiStats,
   slugify,
   sha256

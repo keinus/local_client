@@ -137,7 +137,8 @@ const {
   importKbZip,
   importMarkdownFolder,
   wikiStats,
-  vectorSyncBatchSizeFor
+  vectorSyncBatchSizeFor,
+  scheduleVectorSyncDrain
 } = require('./wikiStore');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
@@ -263,6 +264,17 @@ function asString(input, key, defaultValue = '', maxLen = 4096) {
   const value = String(raw);
   if (value.length > maxLen) throw new Error(`invalid_payload:${key}_too_long`);
   return value;
+}
+
+function fileModeManualVectorConfig(config) {
+  const cfg = fileModeConfig(config);
+  return {
+    ...cfg,
+    wiki: {
+      ...asObject(cfg.wiki),
+      vectorSyncMode: 'manual'
+    }
+  };
 }
 
 function vscodeFileUriForPath(targetPath) {
@@ -1006,6 +1018,7 @@ function registerIpc({
     completedExtras = null,
     canceledExtras = null,
     failedExtras = null,
+    onResult = null,
     onFinalize = null
   }) {
     const jobId = jobs.startJob(kind, payload);
@@ -1046,6 +1059,13 @@ function registerIpc({
       if (msg.type === 'result') {
         const result = msg.result || null;
         jobs.setResult(jobId, result);
+        if (typeof onResult === 'function') {
+          try {
+            onResult(result, jobId);
+          } catch {
+            // Follow-up background work must not change the completed import result.
+          }
+        }
         if (String(kind || '').startsWith('wiki_vector_') && result && result.ok === false) {
           const resultError = String(
             result.reason ||
@@ -3818,13 +3838,17 @@ function registerIpc({
         targetMode,
         targetPath,
         conflictPolicy,
-        wikiConfig: fileModeConfig(getAppliedConfig())
+        wikiConfig: fileModeManualVectorConfig(getAppliedConfig())
       }),
       errorCode: 'wiki_import_worker_failed',
       workerErrorFallback: 'wiki_import_worker_error',
       exitFallback: 'wiki_import_worker_exited_without_result',
       onStatus: applyDetailedWorkerStatus,
       completedExtras,
+      onResult: () => {
+        const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.vectorPending || 0);
+        if (pending > 0) scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, pending), delayMs: 25 }, getAppliedConfig());
+      },
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }
     });
@@ -3898,13 +3922,17 @@ function registerIpc({
         dataRoot,
         zipPath,
         conflictPolicy,
-        wikiConfig: fileModeConfig(getAppliedConfig())
+        wikiConfig: fileModeManualVectorConfig(getAppliedConfig())
       }),
       errorCode: 'wiki_kb_import_worker_failed',
       workerErrorFallback: 'wiki_kb_import_worker_error',
       exitFallback: 'wiki_kb_import_worker_exited_without_result',
       onStatus: applyDetailedWorkerStatus,
       completedExtras,
+      onResult: () => {
+        const pending = Number(wikiStats(dataRoot, getAppliedConfig())?.vectorPending || 0);
+        if (pending > 0) scheduleVectorSyncDrain(dataRoot, { limit: Math.max(100, pending), delayMs: 25 }, getAppliedConfig());
+      },
       canceledExtras: { phase: 'canceled' },
       failedExtras: { phase: 'failed' }
     });

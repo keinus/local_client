@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { rerankWikiDocs, DEFAULT_RERANK_MODEL } = require('../src/wikiReranker');
+const { rerankWikiDocs, prewarmWikiReranker, DEFAULT_RERANK_MODEL } = require('../src/wikiReranker');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -71,13 +71,24 @@ async function main() {
   const dataRoot = process.env.RERANK_SMOKE_DATA_ROOT ||
     path.join(os.tmpdir(), 'local-rag-real-reranker-cache');
   fs.mkdirSync(dataRoot, { recursive: true });
+  const prewarm = await prewarmWikiReranker(dataRoot, {
+    wiki: {
+      rerankProvider: 'local_transformers',
+      rerankModel: DEFAULT_RERANK_MODEL,
+      rerankDtype: 'q8'
+    }
+  });
+  assert(prewarm.ok, 'reranker prewarm should succeed');
   const first = await runCase(dataRoot, true);
   const cached = await runCase(dataRoot, false);
+  assert(first.ms < Math.max(1000, Number(prewarm.ms || 0)),
+    `first rerank after prewarm should avoid cold model load (${first.ms}ms vs prewarm ${prewarm.ms}ms)`);
   console.log(JSON.stringify({
     ok: true,
     model: DEFAULT_RERANK_MODEL,
     dtype: 'q8',
     dataRoot,
+    prewarm,
     first,
     cached
   }));

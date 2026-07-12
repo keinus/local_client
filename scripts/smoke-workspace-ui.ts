@@ -96,6 +96,9 @@ function buildDesktopExpression() {
       await waitFor(() => (document.getElementById('workspaceComposerLabel')?.textContent || '').trim().length > 0);
 
       const prompt = document.getElementById('chatPrompt');
+      const promptStyle = window.getComputedStyle(prompt);
+      const promptTextColor = promptStyle.color || '';
+      const promptBackgroundColor = promptStyle.backgroundColor || '';
       const visibleHeight = (el) => Math.round(el?.getBoundingClientRect?.().height || 0);
       setValue('#chatPrompt', 'short input');
       await wait(80);
@@ -234,6 +237,9 @@ function buildDesktopExpression() {
         cappedHeight,
         cappedScrollHeight,
         cappedOverflowY,
+        promptTextColor,
+        promptBackgroundColor,
+        promptTextContrast: contrastRatio(parseCssColor(promptTextColor), parseCssColor(promptBackgroundColor)),
         promptOverflowY: window.getComputedStyle(prompt).overflowY,
         sendInsideComposer: Boolean(document.querySelector('.composer-input-shell #sendChatBtn')),
         composerLabel: document.getElementById('workspaceComposerLabel')?.textContent?.trim() || '',
@@ -390,6 +396,7 @@ async function main() {
     assert(Number(desktop.cappedHeight || 0) <= Number(desktop.promptMaxHeight || 0) + 2, `textarea should cap at its max height (${desktop.cappedHeight} > ${desktop.promptMaxHeight})`);
     assert(Number(desktop.cappedScrollHeight || 0) > Number(desktop.cappedHeight || 0) + 8, `textarea should keep long prompts scrollable after the cap (${desktop.cappedScrollHeight} <= ${desktop.cappedHeight})`);
     assert(String(desktop.cappedOverflowY || '') === 'auto', `textarea should switch to vertical scrolling after the cap, got ${desktop.cappedOverflowY}`);
+    assert(Number(desktop.promptTextContrast || 0) >= 4.5, `chat prompt text should be readable on its input background, got contrast ${desktop.promptTextContrast} (${desktop.promptTextColor} on ${desktop.promptBackgroundColor})`);
     assert(desktop.docTopKNumber === '17', `doc top-k number should sync from range, got ${desktop.docTopKNumber}`);
     assert(desktop.docTopKRange === '17', `doc top-k range mismatch ${desktop.docTopKRange}`);
     assert(desktop.modelOptions > 0, 'workspace model selector should contain models');

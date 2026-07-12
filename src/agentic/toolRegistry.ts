@@ -58,6 +58,33 @@ function compactTextAroundQuery(value, query, maxChars = 4000) {
   return `${start > 0 ? '...' : ''}${text.slice(start, end).trim()}${end < text.length ? '...' : ''}`;
 }
 
+function semanticMatchedChunk(row, body) {
+  const sources = Array.isArray(row?.search_sources) ? row.search_sources : [];
+  const chunkId = String(row?.semantic_chunk_id || '').trim();
+  const startOffset = Number(row?.semantic_start_offset);
+  const endOffset = Number(row?.semantic_end_offset);
+  const text = String(body || '');
+  if (
+    !sources.includes('semantic') ||
+    !chunkId ||
+    !Number.isInteger(startOffset) ||
+    !Number.isInteger(endOffset) ||
+    startOffset < 0 ||
+    endOffset <= startOffset ||
+    endOffset > text.length
+  ) {
+    return null;
+  }
+  return {
+    chunk_id: chunkId,
+    chunk_index: Math.max(0, Number(row?.semantic_chunk_index || 0)),
+    start_offset: startOffset,
+    end_offset: endOffset,
+    indexed_revision: Math.max(0, Number(row?.semantic_indexed_revision || 0)),
+    body: text.slice(startOffset, endOffset)
+  };
+}
+
 function isSafeWikiPath(value) {
   const path = String(value || '').trim().replaceAll('\\', '/');
   if (!path) return false;
@@ -79,6 +106,7 @@ function compactDoc(row, options: any = {}) {
   const bodyLimit = clampInt(options.bodyLimit, 1800, 200, 12000);
   const layer = String(row?.layer || '');
   const body = row?.body_markdown || row?.bodyMarkdown || row?.body_text || '';
+  const matchedChunk = semanticMatchedChunk(row, body);
   return {
     path: String(row?.path || ''),
     title: String(row?.title || row?.path || ''),
@@ -89,7 +117,8 @@ function compactDoc(row, options: any = {}) {
     summary: compactText(row?.summary || '', 800),
     score: Number(row?.search_score || row?.score || 0),
     sources: Array.isArray(row?.search_sources) ? row.search_sources.slice(0, 4) : [],
-    body: compactTextAroundQuery(body, options.query || '', bodyLimit)
+    body: matchedChunk?.body || compactTextAroundQuery(body, options.query || '', bodyLimit),
+    ...(matchedChunk ? { matched_chunk: matchedChunk } : {})
   };
 }
 

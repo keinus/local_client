@@ -214,6 +214,8 @@ row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들�
 
 Wiki 문서가 생성되거나 갱신되면 `vector_sync_queue`에 upsert 작업이 쌓인다. queue는 `(finalize_pending, created_at, id)` 복합 인덱스로 실제 처리 가능한 오래된 항목부터 읽고, `wiki_docs`와 JOIN해 N+1 조회를 피한다. 처리 결과의 queue 상태와 Wiki vector 상태 갱신은 batch transaction으로 반영한다. vector sync가 실행되면 대상 문서의 vector hash를 계산하고 LanceDB에 upsert한다. 성공한 physical write는 table identity, write mode, 최종 status/revision만 가진 durable finalize marker로 전환되고, job-end optimize/index가 성공한 뒤 `wiki_docs.vector_status` 반영과 marker 삭제가 하나의 transaction에서 완료된다. 앱 종료나 finalize 실패 뒤에는 다음 drain이 marker만으로 재임베딩 없는 복구를 시도한다. embedding table identity mismatch 또는 table 소실이면 marker를 일반 pending 작업으로 되돌려 현재 설정으로 다시 색인한다. 삭제 시에는 LanceDB row도 삭제할 수 있다.
 
+기본 runtime 설정은 `vectorSyncMode=after_commit`이다. 연속 write는 짧은 delay 동안 하나의 background drain으로 병합되고, 남은 queue는 다음 batch로 이어 처리한다. 일시 실패는 제한된 exponential backoff로 재시도하며, 시작 시 남은 queue도 자동 재개한다. 명시적 `manual` 모드는 Admin drain이 시작될 때까지 queue를 유지한다.
+
 SQLite의 vector state는 `requires_full_rebuild`, generation, 마지막으로 완성된 `indexed_table_name`을 durable하게 기록한다. 임베딩 비활성 상태에서 생긴 문서 변경, 전체 재구축 준비, 현재 embedding fingerprint table과 완료 table의 identity 불일치는 generation을 올리고 전체 재구축 필요 상태를 유지한다. 전체 재구축은 queue를 먼저 영속화한 뒤 LanceDB table을 초기화하며, 같은 generation의 모든 append-only write와 finalization이 끝난 경우에만 상태를 해제한다. 중간에 문서나 설정이 다시 바뀌면 이전 작업은 superseded로 끝나고 상태를 잘못 해제하지 않는다.
 
 로컬 embedding text batch는 기존 메모리 안전 한도인 CPU 4개/WebGPU 8개를 유지한다. 그 바깥의 document write group은 최대 32개 또는 본문 512 KiB로 분리해 tokenizer/embedding 메모리를 무리하게 키우지 않고 SQLite/LanceDB 왕복 횟수만 줄인다. Admin의 명시적 warmup은 앱 시작 시 자동 모델 적재 없이 cold start를 앞당길 수 있게 하며, 최근 queue wait와 cold/warm runtime 및 drain throughput을 상태에 노출한다.
@@ -452,6 +454,8 @@ composite = modelRelevance * rerankScoreWeight
 ### 8.4 실패 처리
 
 Reranker model load 또는 scoring이 실패하면 검색 전체가 실패하지 않는다. `searchWikiDocs()`는 rerank debug에 error와 `fallback: 'search_score'`를 기록하고 기존 merged score 순위를 사용한다. 이 설계는 로컬 모델 파일, ONNX runtime, CPU/WebGPU 환경 차이로 인한 운영 실패를 완화한다.
+
+앱 시작 후 1.5초가 지나면 bundled reranker tokenizer와 ONNX session을 background prewarm한다. 시작 경로는 이를 await하지 않으며, 첫 실제 검색과 겹칠 경우 동일한 model cache promise를 공유해 중복 적재를 피한다.
 
 ---
 

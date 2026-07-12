@@ -101,7 +101,8 @@ function main() {
   assert(defaults.wiki.embeddingDimensions === 384, 'default embedding dimensions should be 384 for multilingual-e5-small');
   assert(defaults.wiki.embeddingDevice === 'auto', 'default embedding device should be auto');
   assert(defaults.wiki.embeddingDtype === 'q8', 'default embedding dtype should be q8');
-  assert(defaults.wiki.vectorSyncMode === 'manual', 'vector sync should default to manual drain mode');
+  assert(defaults.wiki.vectorSyncMode === 'after_commit', 'vector sync should default to background after-commit mode');
+  assert(defaults.wiki.vectorSyncModeVersion === 2, 'vector sync mode migration version should default to 2');
   assert(defaults.apiPaths.providerChatCompletionsPath === '/v1/chat/completions', 'provider chat path should default to OpenAI-compatible path');
   assert(defaults.apiPaths.providerModelsPath === '/v1/models', 'provider model path should default to OpenAI-compatible path');
   assert(Array.isArray(defaults.agentic.skills.bootstrapSkillNames), 'agentic skills bootstrap list should exist');
@@ -127,7 +128,8 @@ function main() {
   persisted.wiki.embeddingModel = '';
   persisted.wiki.embeddingDimensions = 0;
   persisted.wiki.rerankEnabled = false;
-  delete persisted.wiki.vectorSyncMode;
+  persisted.wiki.vectorSyncMode = 'manual';
+  delete persisted.wiki.vectorSyncModeVersion;
   persisted.rag.contextCompactionEnabled = false;
   persisted.rag.contextCompactionUseLlm = false;
   persisted.rag.contextCompactionTargetChars = 1800;
@@ -141,7 +143,8 @@ function main() {
   assert(migrated.wiki.embeddingDimensions === 384, 'persisted disabled embedding dimensions should migrate to 384');
   assert(migrated.wiki.embeddingDevice === 'auto', 'persisted disabled embedding device should migrate to auto');
   assert(migrated.wiki.embeddingDtype === 'q8', 'persisted disabled embedding dtype should migrate to q8');
-  assert(migrated.wiki.vectorSyncMode === 'manual', 'missing vector sync mode should load as manual');
+  assert(migrated.wiki.vectorSyncMode === 'after_commit', 'legacy manual vector sync should migrate to background after-commit mode');
+  assert(migrated.wiki.vectorSyncModeVersion === 2, 'legacy vector sync should persist migration version 2');
   assert(!Object.prototype.hasOwnProperty.call(migrated.wiki, 'rerankEnabled'), 'persisted rerank enabled flag should be removed while loading');
   assert(migrated.rag.contextCompactionEnabled === false, 'context compaction enabled flag should remain user-configurable');
   assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionUseLlm'), 'persisted compaction useLlm should be removed while loading');

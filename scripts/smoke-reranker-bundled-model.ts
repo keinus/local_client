@@ -10,6 +10,7 @@ function main() {
   const fs = require('node:fs');
   const configText = fs.readFileSync(path.join(repoRoot, 'src', 'config.ts'), 'utf8');
   const rerankerText = fs.readFileSync(path.join(repoRoot, 'src', 'wikiReranker.ts'), 'utf8');
+  const mainText = fs.readFileSync(path.join(repoRoot, 'main.ts'), 'utf8');
   const appText = fs.readFileSync(path.join(repoRoot, 'renderer', 'app.ts'), 'utf8');
   const afterPackText = fs.readFileSync(path.join(repoRoot, 'scripts', 'electron-after-pack.ts'), 'utf8');
 
@@ -28,6 +29,10 @@ function main() {
   assert(
     rerankerText.includes("require('onnxruntime-node')"),
     'reranker runtime should use direct onnxruntime-node execution'
+  );
+  assert(
+    rerankerText.includes('function prewarmWikiReranker') && mainText.includes('scheduleWikiRerankerPrewarm'),
+    'app startup should prewarm the bundled reranker in the background'
   );
   assert(
     appText.includes('cfg.wiki.rerankAllowRemoteModels = false;'),

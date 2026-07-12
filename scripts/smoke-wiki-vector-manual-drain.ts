@@ -11,30 +11,40 @@ async function wait(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function waitFor(check, timeoutMs = 10000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const value = check();
+    if (value) return value;
+    await wait(50);
+  }
+  throw new Error(`wait_timeout:${timeoutMs}`);
+}
+
 async function main() {
   const embedding = await startSmokeEmbeddingServer({ dimensions: 8 });
   try {
-    const dataRoot = tempDataRoot('local-rag-wiki-vector-manual-drain');
-    const config = {
+    const manualRoot = tempDataRoot('local-rag-wiki-vector-manual-drain');
+    const manualConfig = {
       wiki: {
         ...embedding.config.wiki,
         databaseMode: 'file',
-        vectorSyncMode: 'after_commit',
+        vectorSyncMode: 'manual',
         vectorSyncBatchSize: 1
       }
     };
 
-    initWiki(dataRoot, config);
-    createWikiDoc(dataRoot, {
+    initWiki(manualRoot, manualConfig);
+    createWikiDoc(manualRoot, {
       layer: 'wiki',
       type: 'concept',
       path: 'wiki/concepts/manual-drain.md',
       title: 'Manual Drain',
       bodyMarkdown: '# Manual Drain\n\nVector sync should stay queued until Admin starts drain.'
-    }, config);
+    }, manualConfig);
 
     await wait(1250);
-    const queued = wikiStats(dataRoot, config);
+    const queued = wikiStats(manualRoot, manualConfig);
     assert(Number(queued.vectorPending || 0) === 1, `automatic drain must not process vector queue, got ${queued.vectorPending}`);
     assert(Number(queued.vectorQueue?.total || 0) === 1, `vectorQueue.total should be 1, got ${queued.vectorQueue?.total}`);
     assert(Number(queued.vectorQueue?.byOp?.upsert || 0) === 1, `upsert queue count should be 1, got ${queued.vectorQueue?.byOp?.upsert}`);
@@ -49,13 +59,43 @@ async function main() {
     );
     assert(embedding.requestCount === 0, `manual mode should not call embedding server before drain, got ${embedding.requestCount}`);
 
-    const drained = await retryVectorSyncQueue(dataRoot, { limit: 1, batchSize: 1 }, config);
+    const drained = await retryVectorSyncQueue(manualRoot, { limit: 1, batchSize: 1 }, manualConfig);
     assert(drained.ok, `manual vector drain should succeed: ${JSON.stringify(drained.errors || [])}`);
-    const after = wikiStats(dataRoot, config);
+    const after = wikiStats(manualRoot, manualConfig);
     assert(Number(after.vectorPending || 0) === 0, `manual drain should clear queue, got ${after.vectorPending}`);
     assert(Number(after.vectorQueue?.total || 0) === 0, `vectorQueue.total should be 0 after drain, got ${after.vectorQueue?.total}`);
 
-    console.log(JSON.stringify({ ok: true, before: queued.vectorQueue, after: after.vectorQueue, embeddingRequests: embedding.requestCount }));
+    const requestsAfterManual = embedding.requestCount;
+    const autoRoot = tempDataRoot('local-rag-wiki-vector-background-drain');
+    const autoConfig = {
+      wiki: {
+        ...embedding.config.wiki,
+        databaseMode: 'file',
+        vectorSyncMode: 'after_commit',
+        vectorSyncBatchSize: 1
+      }
+    };
+    initWiki(autoRoot, autoConfig);
+    createWikiDoc(autoRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/background-drain.md',
+      title: 'Background Drain',
+      bodyMarkdown: '# Background Drain\n\nVector sync should drain automatically after commit.'
+    }, autoConfig);
+    const autoAfter = await waitFor(() => {
+      const stats = wikiStats(autoRoot, autoConfig);
+      return Number(stats.vectorPending || 0) === 0 ? stats : null;
+    });
+    assert(embedding.requestCount > requestsAfterManual, 'after_commit mode should call embedding server in the background');
+
+    console.log(JSON.stringify({
+      ok: true,
+      manualBefore: queued.vectorQueue,
+      manualAfter: after.vectorQueue,
+      backgroundAfter: autoAfter.vectorQueue,
+      embeddingRequests: embedding.requestCount
+    }));
   } finally {
     await embedding.close();
   }

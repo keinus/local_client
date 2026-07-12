@@ -15,6 +15,7 @@ const DEFAULT_LOCAL_EMBEDDING_DIMENSIONS = 384;
 const DEFAULT_LOCAL_EMBEDDING_DEVICE = 'auto';
 const DEFAULT_LOCAL_EMBEDDING_DTYPE = 'q8';
 const DEFAULT_RERANK_MODEL = 'onnx-community/gte-multilingual-reranker-base';
+const VECTOR_SYNC_MODE_VERSION = 2;
 
 function configPath(dataRoot) {
   return path.join(dataRoot, 'app-config.json');
@@ -86,7 +87,8 @@ function defaultConfig() {
       rawSourceEditMode: 'replace_row',
       writeQueryAnswers: 'manual',
       defaultQueryOutputFormat: 'markdown',
-      vectorSyncMode: 'manual',
+      vectorSyncMode: 'after_commit',
+      vectorSyncModeVersion: VECTOR_SYNC_MODE_VERSION,
       rerankProvider: 'local_transformers',
       rerankModel: DEFAULT_RERANK_MODEL,
       rerankCandidateLimit: 24,
@@ -120,6 +122,7 @@ function mergeConfig(defaults, raw) {
   forceWikiDatabaseFileMode(merged);
   migrateAlwaysOnLocalEmbedding(merged);
   migrateAlwaysOnRerank(merged);
+  migrateBackgroundVectorSync(merged, raw);
   return merged;
 }
 
@@ -165,6 +168,17 @@ function migrateAlwaysOnRerank(config) {
   wiki.rerankModel = DEFAULT_RERANK_MODEL;
   wiki.rerankAllowRemoteModels = false;
   wiki.rerankDtype = 'q8';
+  return config;
+}
+
+function migrateBackgroundVectorSync(config, rawConfig: any = {}) {
+  const wiki = config?.wiki;
+  if (!wiki || typeof wiki !== 'object') return config;
+  const version = Number(rawConfig?.wiki?.vectorSyncModeVersion || 0);
+  if (!Number.isInteger(version) || version < VECTOR_SYNC_MODE_VERSION) {
+    wiki.vectorSyncMode = 'after_commit';
+    wiki.vectorSyncModeVersion = VECTOR_SYNC_MODE_VERSION;
+  }
   return config;
 }
 
@@ -346,6 +360,9 @@ function validateRuntimeConfig(config) {
   }
   if (!new Set(['manual', 'after_commit']).has(String(config.wiki.vectorSyncMode || ''))) {
     throw new Error('invalid_config: wiki.vectorSyncMode must be manual|after_commit');
+  }
+  if (config.wiki.vectorSyncModeVersion != null) {
+    assertPositiveInteger(config.wiki.vectorSyncModeVersion, 'wiki.vectorSyncModeVersion');
   }
   const rerankProvider = String(config.wiki.rerankProvider || 'local_transformers').trim().toLowerCase().replace(/-/g, '_');
   if (rerankProvider !== 'local_transformers') {
