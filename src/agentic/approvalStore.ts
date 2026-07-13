@@ -21,6 +21,7 @@ const approvalDecisionChains = new Map();
 const activeApprovalExecutions = new Set();
 const DEFAULT_APPROVAL_EXECUTION_LEASE_MS = 6 * 60 * 1000;
 const MAX_APPROVAL_EXECUTION_LEASE_MS = 35 * 60 * 1000;
+const DEFAULT_PENDING_APPROVAL_TTL_MS = 24 * 60 * 60 * 1000;
 
 function approvalsPath(dataRoot) {
   return path.join(ensureAgenticHome(dataRoot).root, 'approvals.json');
@@ -39,6 +40,20 @@ function readState(dataRoot) {
     const reconciledRows = [];
     state.approvals = state.approvals.map((row) => {
       const status = String(row?.status || '');
+      if (status === 'pending') {
+        const createdAt = Date.parse(row?.createdAt || '');
+        if (!Number.isFinite(createdAt) || createdAt + DEFAULT_PENDING_APPROVAL_TTL_MS <= now) {
+          changed = true;
+          const expired = {
+            ...row,
+            status: 'expired',
+            decision: { ...(row.decision || {}), expiredAt: reconciledAt },
+            decidedAt: reconciledAt
+          };
+          reconciledRows.push(expired);
+          return expired;
+        }
+      }
       if (!['executing', 'rejecting'].includes(status) || activeApprovalExecutions.has(row?.id)) return row;
       const startedAt = Date.parse(row?.executionLease?.startedAt || row?.decision?.startedAt || row?.createdAt || '');
       const explicitExpiry = Date.parse(row?.executionLease?.expiresAt || row?.decision?.leaseExpiresAt || '');

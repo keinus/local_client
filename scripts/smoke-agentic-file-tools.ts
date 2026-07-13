@@ -105,6 +105,8 @@ async function main() {
     'xl/worksheets/sheet1.xml': '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Xlsx Evidence Text</t></is></c></row></sheetData></worksheet>'
   });
   fs.writeFileSync(path.join(workspaceRoot, '.env'), 'TOKEN=secret\n', 'utf8');
+  fs.mkdirSync(path.join(workspaceRoot, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(workspaceRoot, 'build', 'search-secret.txt'), 'DENIED_SEARCH_SENTINEL\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'binary.bin'), Buffer.from([0, 1, 2, 0, 255]));
   initWiki(dataRoot);
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
@@ -147,6 +149,10 @@ async function main() {
   ], { dataRoot });
   assert(patternOnlySearch.results[0].ok === true, `search_files pattern alias should pass preflight: ${patternOnlySearch.results[0].error}`);
   assert(patternOnlySearch.results[0].output.results.some((row) => row.path === 'src/note.txt'), 'search_files pattern alias should find workspace file');
+  const deniedContentSearch = await registry.execute('search_files', { query: 'DENIED_SEARCH_SENTINEL', limit: 20 });
+  assert(deniedContentSearch.results.length === 0, 'search_files content search must filter policy-denied paths');
+  const deniedFileSearch = await registry.execute('search_files', { query: 'search-secret', target: 'files', limit: 20 });
+  assert(deniedFileSearch.results.length === 0, 'search_files filename search must filter policy-denied paths');
   const rawReadCall = await executeToolCalls(registry, [
     { id: 'call_raw_read', function: { name: 'read_file', arguments: '{"path":"src/note.txt","offset":1,"limit":2}' } }
   ], { dataRoot });

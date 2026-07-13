@@ -1,4 +1,10 @@
 /* eslint-disable no-console */
+const fs = require('node:fs');
+const net = require('node:net');
+const os = require('node:os');
+const path = require('node:path');
+const { loadRuntimeConfig, saveRuntimeConfig } = require('../src/config');
+const { resolveDataRoot, ensureDataLayout } = require('../src/paths');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -6,6 +12,45 @@ function sleep(ms) {
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
+}
+
+function findFreePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close((err) => err ? reject(err) : resolve(port));
+    });
+  });
+}
+
+async function configureIsolatedProviderPort(dataRoot, options: any = {}) {
+  ensureDataLayout(dataRoot);
+  const config = loadRuntimeConfig(dataRoot);
+  config.provider.port = await findFreePort();
+  if (Object.prototype.hasOwnProperty.call(options, 'upstreamBaseUrl')) {
+    config.upstream.baseUrl = String(options.upstreamBaseUrl || '');
+  }
+  if (Object.prototype.hasOwnProperty.call(options, 'upstreamModel')) {
+    config.upstream.model = String(options.upstreamModel || '');
+  }
+  saveRuntimeConfig(dataRoot, config);
+  return config.provider.port;
+}
+
+async function createIsolatedElectronEnv(prefix = 'local-rag-ui-smoke-') {
+  const portableDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const env = {
+    ...process.env,
+    PORTABLE_EXECUTABLE_DIR: portableDir,
+    PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1'
+  };
+  const dataRoot = resolveDataRoot({ env });
+  const providerPort = await configureIsolatedProviderPort(dataRoot);
+  return { env, portableDir, dataRoot, providerPort };
 }
 
 function parseArgs(argv) {
@@ -159,6 +204,9 @@ class CdpClient {
 module.exports = {
   sleep,
   assert,
+  findFreePort,
+  configureIsolatedProviderPort,
+  createIsolatedElectronEnv,
   parseArgs,
   waitForDebugger,
   pickPageTarget,

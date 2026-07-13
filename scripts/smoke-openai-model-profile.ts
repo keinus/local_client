@@ -76,7 +76,7 @@ function main() {
     maxOutputTokens: 100000
   });
   assert(qwen35.capabilities.qwenAgentic === true, 'qwen3.5 should enable qwenAgentic profile');
-  assert(qwen35.limit.context === 1000000, 'qwen3.5 should use qwen agentic 1M context profile');
+  assert(qwen35.limit.context === 128000, 'explicit qwen context metadata must override the family default');
   assert(qwen35.limit.output === 65536, 'qwen3.5 output should be capped at 64K');
 
   const coderAlias = resolveOpenAiModelProfile('coder-model');

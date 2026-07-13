@@ -54,6 +54,11 @@ function createDelegateTools(options: any = {}) {
         additionalProperties: false
     }),
     async execute(input: any = {}, ctx: any = {}) {
+        const delegationDepth = Math.max(0, Number(options.delegationDepth || 0));
+        const maxDelegationDepth = Math.max(1, Math.min(4, Number(options.maxDelegationDepth || 1)));
+        if (delegationDepth >= maxDelegationDepth) {
+          return { ok: false, reason: 'delegation_depth_exceeded', delegationDepth, maxDelegationDepth };
+        }
         const tasks = normalizeTasks(input);
         if (!options.runtime?.baseUrl || !options.runtime?.model) {
           return { ok: false, reason: 'delegation_runtime_unavailable' };
@@ -93,6 +98,7 @@ function createDelegateTools(options: any = {}) {
             toolOutputMaxChars: options.toolOutputMaxChars,
             fetchImpl: options.fetchImpl,
             signal: ctx.signal || options.signal,
+            delegationDepth: delegationDepth + 1,
             onEvent: (event) => {
               const wrapped = { ...event, delegateIndex: index, delegateSessionId: childSessionId };
               childEvents.push(wrapped);

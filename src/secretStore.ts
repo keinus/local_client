@@ -28,7 +28,15 @@ function loadOrCreateProviderKey(dataRoot) {
 function safeProfileId(profileId) {
   const id = String(profileId || 'default').trim().toLowerCase();
   if (!id) return 'default';
-  return id.replace(/[^a-z0-9_-]/g, '_');
+  if (/^[a-z0-9_-]{1,64}$/.test(id)) return id;
+  const slug = id.replace(/[^a-z0-9_-]/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'profile';
+  const hash = crypto.createHash('sha256').update(id).digest('hex').slice(0, 12);
+  return `${slug}_${hash}`;
+}
+
+function legacyTokenFilename(profileId) {
+  const id = String(profileId || 'default').trim().toLowerCase() || 'default';
+  return `openwebui_token_${id.replace(/[^a-z0-9_-]/g, '_')}.bin`;
 }
 
 function tokenFilename(profileId) {
@@ -41,10 +49,19 @@ function saveOpenWebUiToken(dataRoot, profileId, token) {
 
 function loadOpenWebUiToken(dataRoot, profileId) {
   const filename = tokenFilename(profileId);
-  const secretPath = path.join(dataRoot, 'secrets', filename);
-  if (!fs.existsSync(secretPath)) return '';
+  let secretPath = path.join(dataRoot, 'secrets', filename);
+  let selectedFilename = filename;
+  if (!fs.existsSync(secretPath)) {
+    const legacyFilename = legacyTokenFilename(profileId);
+    const legacyPath = path.join(dataRoot, 'secrets', legacyFilename);
+    if (!fs.existsSync(legacyPath)) return '';
+    selectedFilename = legacyFilename;
+    secretPath = legacyPath;
+  }
   try {
-    return loadSecret(dataRoot, filename);
+    const token = loadSecret(dataRoot, selectedFilename);
+    if (selectedFilename !== filename) saveSecret(dataRoot, filename, token);
+    return token;
   } catch {
     // Do not fail app bootstrap when optional upstream token cannot be decrypted.
     return '';
@@ -54,7 +71,7 @@ function loadOpenWebUiToken(dataRoot, profileId) {
 function hasOpenWebUiToken(dataRoot, profileId) {
   const filename = tokenFilename(profileId);
   const secretPath = path.join(dataRoot, 'secrets', filename);
-  return fs.existsSync(secretPath);
+  return fs.existsSync(secretPath) || fs.existsSync(path.join(dataRoot, 'secrets', legacyTokenFilename(profileId)));
 }
 
 function loadSecret(dataRoot, filename) {

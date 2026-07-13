@@ -5,6 +5,8 @@ const electronPath = require('electron');
 const {
   assert,
   sleep,
+  findFreePort,
+  createIsolatedElectronEnv,
   waitForDebugger,
   pickPageTarget,
   CdpClient
@@ -200,11 +202,12 @@ function buildFindExpression() {
 }
 
 async function main() {
-  const port = randomPort();
+  const port = await findFreePort();
+  const isolated = await createIsolatedElectronEnv('local-rag-conversation-find-ui-');
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
     cwd: rootDir,
     env: {
-      ...process.env,
+      ...isolated.env,
       ELECTRON_DISABLE_SECURITY_WARNINGS: '1'
     },
     windowsHide: true,

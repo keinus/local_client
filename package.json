@@ -5,7 +5,8 @@
   "description": "Personal Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
   "scripts": {
-    "build": "npm run build:node && npm run build:licenses && npm run build:renderer",
+    "build": "npm run build:clean && npm run build:node && npm run build:licenses && npm run build:renderer",
+    "build:clean": "node -e \"require('node:fs').rmSync(require('node:path').resolve('build'), { recursive: true, force: true })\"",
     "build:node": "tsc -p tsconfig.json",
     "build:licenses": "node build/scripts/generate-open-source-licenses.js",
     "build:renderer": "node build/scripts/build-renderer.js",
@@ -17,7 +18,7 @@
     "dist:win": "npm run build && node build/scripts/electron-builder-with-native-restore.js --win",
     "dist:win:portable": "npm run build && node build/scripts/electron-builder-with-native-restore.js --win portable",
     "dist:win:zip": "npm run build && node build/scripts/electron-builder-with-native-restore.js --win zip",
-    "dist:linux": "npm run build && electron-builder --linux",
+    "dist:linux": "npm run build && node build/scripts/electron-builder-with-native-restore.js --linux",
     "smoke:provider": "npm run build && node build/scripts/smoke-provider.js",
     "smoke:provider-thinking": "npm run build && node build/scripts/smoke-provider-thinking.js",
     "smoke:provider-nonstream-delayed-json": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-provider-nonstream-delayed-json.js",

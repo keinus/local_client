@@ -5,6 +5,8 @@ const electronPath = require('electron');
 const {
   assert,
   sleep,
+  findFreePort,
+  createIsolatedElectronEnv,
   waitForDebugger,
   pickPageTarget,
   CdpClient
@@ -811,7 +813,7 @@ function buildMobileNavExpression() {
       const sideNav = document.getElementById('sideNav');
       button?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
       await waitFor(() => document.body.classList.contains('nav-open') && window.getComputedStyle(scrim).pointerEvents === 'auto');
-      await waitFor(() => Number(window.getComputedStyle(scrim).opacity || 0) >= 0.99);
+      await wait(500);
       scrim?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true, cancelable: true, clientX: Math.max(0, window.innerWidth - 10), clientY: 10, view: window }));
       scrim?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, cancelable: true, clientX: Math.max(0, window.innerWidth - 10), clientY: 10, view: window }));
       const scrimStyle = window.getComputedStyle(scrim);
@@ -824,6 +826,7 @@ function buildMobileNavExpression() {
         scrimOpacity: scrimStyle.opacity || '',
         scrimPointerEvents: scrimStyle.pointerEvents || '',
         scrimTransform: scrimStyle.transform || '',
+        scrimDisabled: Boolean(scrim?.disabled),
         sideNavWidth: Math.round(sideNavRect?.width || 0),
         sideNavLeft: Math.round(sideNavRect?.left || 0),
         sideNavRight: Math.round(sideNavRect?.right || 0)
@@ -839,11 +842,12 @@ function buildMobileNavExpression() {
 }
 
 async function main() {
-  const port = randomPort();
+  const port = await findFreePort();
+  const isolated = await createIsolatedElectronEnv('local-rag-agentic-rendering-ui-');
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
     cwd: rootDir,
     env: {
-      ...process.env,
+      ...isolated.env,
       ELECTRON_DISABLE_SECURITY_WARNINGS: '1'
     },
     windowsHide: true,

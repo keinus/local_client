@@ -35,6 +35,8 @@ function main() {
   fs.mkdirSync(outsideRoot, { recursive: true });
   fs.writeFileSync(path.join(workspaceRoot, 'README.md'), '# Repo\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, '.env'), 'TOKEN=secret\n', 'utf8');
+  fs.mkdirSync(path.join(workspaceRoot, 'build'), { recursive: true });
+  fs.writeFileSync(path.join(workspaceRoot, 'build', 'secret.txt'), 'internal denied\n', 'utf8');
   fs.writeFileSync(path.join(outsideRoot, 'secret.txt'), 'outside\n', 'utf8');
 
   const first = ensureAgenticWorkspace(dataRoot, workspaceRoot);
@@ -75,6 +77,25 @@ function main() {
     assert(!isPathAllowedByPolicy(workspaceRoot, path.join('escape-link', 'secret.txt'), policy, 'read'), 'symlink root escape should be denied');
   }
 
+  let internalSymlinkChecked = false;
+  const deniedLink = path.join(workspaceRoot, 'denied-link');
+  try {
+    fs.symlinkSync(path.join(workspaceRoot, 'build'), deniedLink, process.platform === 'win32' ? 'junction' : 'dir');
+    internalSymlinkChecked = true;
+  } catch {
+    internalSymlinkChecked = false;
+  }
+  if (internalSymlinkChecked) {
+    assert(!isPathAllowedByPolicy(workspaceRoot, path.join('denied-link', 'secret.txt'), policy, 'read'), 'symlink aliases must not bypass canonical deny patterns');
+  }
+
+  const copiedRoot = path.join(tempRoot, 'copied-repo');
+  fs.mkdirSync(path.join(copiedRoot, '.agentic'), { recursive: true });
+  fs.copyFileSync(workspaceJsonPath, path.join(copiedRoot, '.agentic', 'workspace.json'));
+  const copied = ensureAgenticWorkspace(dataRoot, copiedRoot);
+  assert(copied.id !== first.id, 'copied workspace identity must not collide with an existing workspace root');
+  assert(listAgenticWorkspaces(dataRoot).some((row) => row.id === first.id), 'resolving an identity collision must preserve the original workspace');
+
   const loaded = getAgenticWorkspace(dataRoot, first.id);
   assert(loaded && loaded.id === first.id, 'workspace should be loaded from central registry');
   assert(listAgenticWorkspaces(dataRoot).some((row) => row.id === first.id), 'workspace should appear in list');
@@ -83,7 +104,7 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(exposed, 'root'), 'public workspace should not expose raw root');
   assert(exposed.policy.writeMode === 'ask', 'public workspace should expose policy summary');
 
-  console.log(JSON.stringify({ ok: true, workspaceId: first.id, symlinkChecked }));
+  console.log(JSON.stringify({ ok: true, workspaceId: first.id, symlinkChecked, internalSymlinkChecked }));
 }
 
 main();

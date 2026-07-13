@@ -22,9 +22,9 @@ function uniquePaths(rows) {
 function promptRootCandidates() {
   const resourcesPath = String((process as any).resourcesPath || '').trim();
   return uniquePaths([
+    path.join(__dirname, '..', 'resources', 'prompts'),
     resourcesPath ? path.join(resourcesPath, 'prompts') : '',
     resourcesPath ? path.join(resourcesPath, 'resources', 'prompts') : '',
-    path.join(__dirname, '..', 'resources', 'prompts'),
     path.join(process.cwd(), 'resources', 'prompts'),
     path.join(process.cwd(), 'build', 'resources', 'prompts')
   ]);

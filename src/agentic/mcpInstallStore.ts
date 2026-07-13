@@ -4,7 +4,11 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { resolvePython } = require('./tools/codeExecutionTool');
 
-const MAX_MCP_ZIP_BYTES = 1024 * 1024 * 1024;
+const MAX_MCP_ZIP_BYTES = 256 * 1024 * 1024;
+const MAX_MCP_ZIP_ENTRY_BYTES = 256 * 1024 * 1024;
+const MAX_MCP_ZIP_TOTAL_BYTES = 1024 * 1024 * 1024;
+const MAX_MCP_ZIP_ENTRIES = 20000;
+const MAX_MCP_ZIP_COMPRESSION_RATIO = 200;
 const MCP_PACKAGE_MANIFEST = 'mcp-package.json';
 const INSTALL_METADATA_FILE = 'mcp-installation.json';
 
@@ -73,8 +77,11 @@ function parseZipEntries(zipPath) {
   }
   if (eocd < 0) throw new Error('mcp_zip_invalid:missing_eocd');
   const totalEntries = buf.readUInt16LE(eocd + 10);
+  if (totalEntries > MAX_MCP_ZIP_ENTRIES) throw new Error('mcp_zip_too_many_entries');
   let cursor = buf.readUInt32LE(eocd + 16);
   const entries = [];
+  const seenNames = new Set();
+  let totalUncompressedBytes = 0;
   for (let i = 0; i < totalEntries; i += 1) {
     if (cursor + 46 > buf.length || buf.readUInt32LE(cursor) !== 0x02014b50) {
       throw new Error('mcp_zip_invalid:central_header');
@@ -88,6 +95,14 @@ function parseZipEntries(zipPath) {
     const localOffset = buf.readUInt32LE(cursor + 42);
     const rawName = buf.subarray(cursor + 46, cursor + 46 + fileNameLength).toString('utf8');
     const entryName = safeZipEntryName(rawName);
+    if (seenNames.has(entryName)) throw new Error(`mcp_zip_entry_duplicate:${entryName}`);
+    seenNames.add(entryName);
+    if (uncompressedSize > MAX_MCP_ZIP_ENTRY_BYTES) throw new Error(`mcp_zip_entry_too_large:${entryName}`);
+    totalUncompressedBytes += uncompressedSize;
+    if (totalUncompressedBytes > MAX_MCP_ZIP_TOTAL_BYTES) throw new Error('mcp_zip_total_too_large');
+    if (compressedSize > 0 && uncompressedSize / compressedSize > MAX_MCP_ZIP_COMPRESSION_RATIO) {
+      throw new Error(`mcp_zip_compression_ratio_too_high:${entryName}`);
+    }
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== 0x04034b50) {
       throw new Error(`mcp_zip_invalid:local_header:${entryName}`);
     }
@@ -103,9 +118,13 @@ function parseZipEntries(zipPath) {
       uncompressedSize,
       read: () => {
         const data = buf.subarray(dataStart, dataEnd);
-        if (method === 0) return data;
-        if (method === 8) return zlib.inflateRawSync(data);
-        throw new Error(`mcp_zip_method_unsupported:${method}`);
+        let output = null;
+        if (method === 0) output = data;
+        else if (method === 8) output = zlib.inflateRawSync(data, { maxOutputLength: MAX_MCP_ZIP_ENTRY_BYTES + 1 });
+        else throw new Error(`mcp_zip_method_unsupported:${method}`);
+        if (output.length !== uncompressedSize) throw new Error(`mcp_zip_size_mismatch:${entryName}`);
+        if (output.length > MAX_MCP_ZIP_ENTRY_BYTES) throw new Error(`mcp_zip_entry_too_large:${entryName}`);
+        return output;
       }
     });
     cursor += 46 + fileNameLength + extraLength + commentLength;
@@ -387,12 +406,14 @@ function cloneConfig(config) {
 function normalizedMcpConfig(config) {
   const next = cloneConfig(config);
   next.agentic = asObject(next.agentic);
+  const current = asObject(next.agentic.mcp);
   next.agentic.mcp = {
-    enabled: next.agentic.mcp?.enabled === true,
-    discoveryTimeoutMs: Number(next.agentic.mcp?.discoveryTimeoutMs || next.agentic.mcp?.discovery_timeout_ms || 5000),
-    callTimeoutMs: Number(next.agentic.mcp?.callTimeoutMs || next.agentic.mcp?.call_timeout_ms || 300000),
-    cacheTtlMs: Number(next.agentic.mcp?.cacheTtlMs || next.agentic.mcp?.cache_ttl_ms || 30000),
-    servers: asArray(next.agentic.mcp?.servers)
+    ...current,
+    enabled: current.enabled === true,
+    discoveryTimeoutMs: Number(current.discoveryTimeoutMs || current.discovery_timeout_ms || 5000),
+    callTimeoutMs: Number(current.callTimeoutMs || current.call_timeout_ms || 300000),
+    cacheTtlMs: Number(current.cacheTtlMs || current.cache_ttl_ms || 30000),
+    servers: asArray(current.servers)
   };
   return next;
 }
@@ -437,9 +458,10 @@ function removeMcpServerConfig(dataRoot, config, serverId) {
     .find((server) => String(server?.id || server?.name || '').trim() === id) || null;
   next.agentic.mcp.servers = asArray(next.agentic.mcp.servers)
     .filter((server) => String(server?.id || server?.name || '').trim() !== id);
-  const packagesRoot = mcpPackagesRoot(dataRoot);
-  const cwd = String(previous?.cwd || '').trim();
-  const packageDir = cwd && pathInside(packagesRoot, cwd) ? cwd : '';
+  const previousPackageRoot = packageRootFromServer(dataRoot, previous);
+  const packageStillReferenced = previousPackageRoot && asArray(next.agentic.mcp.servers)
+    .some((server) => packageRootFromServer(dataRoot, server) === previousPackageRoot);
+  const packageDir = previousPackageRoot && !packageStillReferenced ? previousPackageRoot : '';
   return { config: next, packageDir };
 }
 
@@ -447,7 +469,14 @@ function packageRootFromServer(dataRoot, server) {
   const cwd = String(server?.cwd || '').trim();
   if (!cwd) return '';
   const packagesRoot = mcpPackagesRoot(dataRoot);
-  return pathInside(packagesRoot, cwd) ? cwd : '';
+  const resolvedRoot = path.resolve(packagesRoot);
+  const resolvedCwd = path.resolve(cwd);
+  if (resolvedCwd === resolvedRoot || !pathInside(resolvedRoot, resolvedCwd)) return '';
+  const relative = path.relative(resolvedRoot, resolvedCwd);
+  const firstPart = relative.split(path.sep).filter(Boolean)[0];
+  if (!firstPart) return '';
+  const packageRoot = path.join(resolvedRoot, firstPart);
+  return fs.existsSync(path.join(packageRoot, INSTALL_METADATA_FILE)) ? packageRoot : '';
 }
 
 function readInstallMetadata(dir) {

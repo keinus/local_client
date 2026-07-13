@@ -155,6 +155,83 @@ function buildExpression() {
         secretWarning: mcpSecretWarning.includes('Prefer envFromHost'),
         boundsOk: mcpBoundsOk
       };
+      click('[data-admin-section="retrieval"]');
+      await waitFor('admin_retrieval_opened', () => document.querySelector('.admin-retrieval-layout'));
+      const retrievalLayout = document.querySelector('.admin-retrieval-layout');
+      const ragPanel = document.querySelector('.admin-rag-card');
+      const vectorPanel = document.querySelector('.admin-vector-card');
+      const retrievalRect = retrievalLayout?.getBoundingClientRect();
+      const ragRect = ragPanel?.getBoundingClientRect();
+      const vectorRect = vectorPanel?.getBoundingClientRect();
+      const ragFolders = Array.from(document.querySelectorAll('[data-admin-rag-folder]'));
+      const allCollapsedByDefault = ragFolders.every((folder) => folder.open === false);
+      const primaryRows = Array.from(document.querySelectorAll('.admin-primary-settings-list > .admin-setting-row'));
+      const primaryRowRects = primaryRows.map((row) => row.getBoundingClientRect());
+      const primaryLabelLefts = primaryRows.map((row) => row.querySelector('.admin-setting-label')?.getBoundingClientRect().left || 0);
+      const primaryControlLefts = primaryRows.map((row) => row.querySelector('.admin-setting-control')?.getBoundingClientRect().left || 0);
+      const primaryRangeWidths = Array.from(document.querySelectorAll('.admin-primary-settings-list .admin-aligned-range-control'))
+        .map((control) => control.getBoundingClientRect().width);
+      const folderSummaryRects = ragFolders.map((folder) => folder.querySelector('summary')?.getBoundingClientRect());
+      const alignedWithinPixel = (values) => values.length > 0 && values.every((value) => Math.abs(value - values[0]) <= 1);
+      const frequentSettingIds = [
+        'adminRagEnabledDefault',
+        'adminDocTopKDefault',
+        'adminContextMaxCharsTotal',
+        'adminContextDocsMaxChars',
+        'adminWikiSemanticScoreThreshold'
+      ];
+      const foldedSettingIds = [
+        'adminUpstreamMaxBytes',
+        'adminWikiIncludeNeedsRefreshInRag',
+        'adminWikiEmbeddingTimeoutMs',
+        'adminWikiRerankCandidateLimit',
+        'adminRebuildVectorIndexBtn',
+        'adminVectorStatusGrid'
+      ];
+      const maintenanceFolder = document.querySelector('[data-admin-rag-folder="vector-maintenance"]');
+      const tuningFolder = document.querySelector('[data-admin-rag-folder="vector-tuning"]');
+      click('[data-admin-rag-folder="vector-tuning"] > summary');
+      const tuningRows = Array.from(tuningFolder?.querySelectorAll('.admin-setting-row') || []);
+      const tuningControlLefts = tuningRows.map((row) => row.querySelector('.admin-setting-control')?.getBoundingClientRect().left || 0);
+      const tuningColumnsAligned = tuningRows.length === 7 && alignedWithinPixel(tuningControlLefts);
+      click('[data-admin-rag-folder="vector-tuning"] > summary');
+      const maintenanceInitiallyClosed = maintenanceFolder?.open === false;
+      click('[data-admin-rag-folder="vector-maintenance"] > summary');
+      const maintenanceOpened = maintenanceFolder?.open === true
+        && document.getElementById('adminRebuildVectorIndexBtn')?.getClientRects().length > 0;
+      click('[data-admin-rag-folder="vector-maintenance"] > summary');
+      const maintenanceClosedAgain = maintenanceFolder?.open === false;
+      const retrievalUi = {
+        folderCount: ragFolders.length,
+        allCollapsedByDefault,
+        primaryRowCount: primaryRows.length,
+        rowWidthsAligned: alignedWithinPixel(primaryRowRects.map((rect) => rect.width)),
+        labelColumnsAligned: alignedWithinPixel(primaryLabelLefts),
+        controlColumnsAligned: alignedWithinPixel(primaryControlLefts),
+        rangeWidthsAligned: alignedWithinPixel(primaryRangeWidths),
+        folderEdgesAligned: folderSummaryRects.every((rect) => Boolean(
+          rect
+          && retrievalRect
+          && Math.abs(rect.left - retrievalRect.left) <= 8
+          && Math.abs(rect.right - retrievalRect.right) <= 8
+        )),
+        tuningColumnsAligned,
+        frequentSettingsVisible: frequentSettingIds.every((id) => {
+          const field = document.getElementById(id);
+          return Boolean(field && !field.closest('details') && field.getClientRects().length > 0);
+        }),
+        lowFrequencySettingsFolded: foldedSettingIds.every((id) => Boolean(document.getElementById(id)?.closest('details'))),
+        maintenanceInitiallyClosed,
+        maintenanceOpened,
+        maintenanceClosedAgain,
+        singleFlow: Boolean(ragRect && vectorRect && vectorRect.top >= ragRect.bottom - 1),
+        boundsOk: Boolean(
+          retrievalRect
+          && retrievalRect.width > 480
+          && retrievalRect.left >= -1
+          && retrievalRect.right <= window.innerWidth + 1
+        )
+      };
       click('[data-admin-section="runtime"]');
 
       const initial = {
@@ -183,7 +260,16 @@ function buildExpression() {
       const advanced = {
         shown: !document.getElementById('adminAdvancedSections')?.classList.contains('hidden'),
         retrievalPanel: Boolean(document.querySelector('[data-admin-advanced-block="retrieval"]')),
-        runtimePanel: Boolean(document.querySelector('[data-admin-advanced-block="runtime"]'))
+        runtimePanel: Boolean(document.querySelector('[data-admin-advanced-block="runtime"]')),
+        standardGrid: Boolean(document.querySelector('.admin-advanced-grid.admin-config-grid')),
+        hintCount: document.querySelectorAll('.admin-advanced-panel .admin-field-hint').length,
+        describedFields: [
+          'adminReversePacking',
+          'adminUpstreamTimeoutMs',
+          'adminLogLevel',
+          'adminLogRotateMaxBytes',
+          'adminLogRotateMaxFiles'
+        ].every((id) => Boolean(document.getElementById(id)?.getAttribute('aria-describedby')))
       };
 
       inputValue('#adminDocTopKDefaultRange', '12');
@@ -245,6 +331,7 @@ function buildExpression() {
         contextAfterClamp,
         sizeHints,
         persistedAfterSave,
+        retrievalUi,
         skillsUi,
         toolsUi,
         mcpUi
@@ -273,6 +360,9 @@ async function main() {
     assert(result.advanced.shown === true, 'advanced sections should remain visible');
     assert(result.advanced.retrievalPanel === true, 'advanced retrieval panel missing');
     assert(result.advanced.runtimePanel === true, 'advanced runtime panel missing');
+    assert(result.advanced.standardGrid === true, 'advanced settings should reuse the standard Admin grid');
+    assert(result.advanced.hintCount === 5, 'advanced settings should explain all five controls');
+    assert(result.advanced.describedFields === true, 'advanced controls should reference their descriptions');
     assert(result.initial.stickyBarVisible === true, 'sticky action bar should exist');
     assert(result.initial.saveButtonLabel === '설정 저장', 'save button label mismatch');
     assert(result.initial.logRotateSizeMb === '20', 'log rotate size input should use MB units');
@@ -324,6 +414,22 @@ async function main() {
     assert(result.contextAfterClamp.docsRange === '128000', 'docs context range should sync clamped value');
     assert(result.sizeHints.log.includes('48 MB'), 'log rotate hint should use MB units');
     assert(result.persistedAfterSave.logRotateMaxBytes === 48 * 1024 * 1024, 'log rotate size should persist as bytes');
+    assert(result.retrievalUi.folderCount === 4, 'Admin RAG should render four low-frequency folders');
+    assert(result.retrievalUi.allCollapsedByDefault === true, 'Admin RAG folders should be collapsed by default');
+    assert(result.retrievalUi.primaryRowCount === 4, 'Admin RAG should render four aligned primary setting rows');
+    assert(result.retrievalUi.rowWidthsAligned === true, 'Admin RAG primary rows should share one width');
+    assert(result.retrievalUi.labelColumnsAligned === true, 'Admin RAG labels should share one vertical edge');
+    assert(result.retrievalUi.controlColumnsAligned === true, 'Admin RAG controls should share one vertical edge');
+    assert(result.retrievalUi.rangeWidthsAligned === true, 'Admin RAG range controls should share one width');
+    assert(result.retrievalUi.folderEdgesAligned === true, 'Admin RAG folders should align with the settings rows');
+    assert(result.retrievalUi.tuningColumnsAligned === true, 'Admin RAG tuning rows should reuse the same control column');
+    assert(result.retrievalUi.frequentSettingsVisible === true, 'frequently adjusted RAG settings should remain visible');
+    assert(result.retrievalUi.lowFrequencySettingsFolded === true, 'low-frequency RAG controls should live inside folders');
+    assert(result.retrievalUi.maintenanceInitiallyClosed === true, 'vector maintenance should start collapsed');
+    assert(result.retrievalUi.maintenanceOpened === true, 'vector maintenance summary should reveal its actions');
+    assert(result.retrievalUi.maintenanceClosedAgain === true, 'vector maintenance summary should close again');
+    assert(result.retrievalUi.singleFlow === true, 'RAG and vector sections should render as one vertical flow');
+    assert(result.retrievalUi.boundsOk === true, 'Admin RAG layout should stay within the viewport');
 
     console.log(JSON.stringify(result));
   } finally {

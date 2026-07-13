@@ -535,7 +535,15 @@ async function chatCompletion(options: any = {}): Promise<any> {
   return { resp, url };
 }
 
-function buildChatBody({ runtime, messages, temperature = 0.1, responseFormat, stream = false, extraBody = {} }: any) {
+function buildChatBody({
+  runtime,
+  messages,
+  temperature = 0.1,
+  responseFormat,
+  stream = false,
+  extraBody = {},
+  includeDefaultExtraBody = true
+}: any) {
   const body = {
     model: String(runtime.model || ''),
     stream: Boolean(stream),
@@ -547,7 +555,7 @@ function buildChatBody({ runtime, messages, temperature = 0.1, responseFormat, s
   const transformed = transformChatBodyForModel(body, {
     modelMeta: runtime.modelMeta || {},
     modelOverrides: runtime.modelOverrides || {},
-    includeDefaultExtraBody: true
+    includeDefaultExtraBody: includeDefaultExtraBody !== false
   });
   if (transformed.body?.response_format && transformed.profile?.capabilities?.structuredOutput === false) {
     delete transformed.body.response_format;
@@ -772,7 +780,8 @@ async function runPagedText(options: any = {}) {
         messages,
         temperature: Number(options.temperature ?? 0.2),
         stream: Boolean(options.stream),
-        extraBody: options.extraBody
+        extraBody: options.extraBody,
+        includeDefaultExtraBody: options.includeDefaultExtraBody !== false
       })
     });
     if (!result.resp.ok) {

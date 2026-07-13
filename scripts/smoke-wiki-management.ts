@@ -173,6 +173,28 @@ function main() {
   assert(movedFolder.path === 'wiki/folder-parent/folder-move', 'folder move should update folder path');
   assert(docByPath(listWikiDocs(dataRoot, { layer: 'wiki', limit: 200 }), 'wiki/folder-parent/folder-move/nested/child.md'), 'folder move should rewrite child doc path');
 
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/folder-parent/root-child', name: 'root-child' });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki', type: 'guide', path: 'wiki/folder-parent/root-child/root.md',
+    title: 'Root Move', bodyMarkdown: '# Root Move\n'
+  });
+  const movedToRoot = moveWikiFolder(dataRoot, {
+    layer: 'wiki',
+    path: 'wiki/folder-parent/root-child',
+    targetParentPath: 'wiki'
+  });
+  assert(movedToRoot.path === 'wiki/root-child', 'moving to the Wiki root must not create wiki/wiki');
+  assert(getWikiDoc(dataRoot, 'wiki/root-child/root.md'), 'moving to the Wiki root should preserve the child document');
+  assert(!getWikiDoc(dataRoot, 'wiki/wiki/root-child/root.md'), 'moving to the Wiki root must not duplicate the layer prefix');
+
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/a_b', name: 'a_b' });
+  createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/acb', name: 'acb' });
+  createWikiDoc(dataRoot, { layer: 'wiki', type: 'guide', path: 'wiki/a_b/delete.md', title: 'Delete', bodyMarkdown: '# Delete\n' });
+  createWikiDoc(dataRoot, { layer: 'wiki', type: 'guide', path: 'wiki/acb/keep.md', title: 'Keep', bodyMarkdown: '# Keep\n' });
+  const wildcardDeleted = deleteWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/a_b' });
+  assert(wildcardDeleted.deletedDocs === 1, 'underscore folder delete must match only the literal folder path');
+  assert(getWikiDoc(dataRoot, 'wiki/acb/keep.md'), 'underscore folder delete must not delete wildcard matches');
+
   createWikiFolder(dataRoot, { layer: 'wiki', path: 'wiki/guides/nested', name: 'nested' });
   createWikiDoc(dataRoot, {
     layer: 'wiki',

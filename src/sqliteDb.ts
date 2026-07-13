@@ -30,7 +30,13 @@ function normalizeDbConfig(config: any = {}) {
 
 function appDbPath(dataRoot, config: any = {}) {
   const cfg = normalizeDbConfig(config);
-  return path.join(String(dataRoot || ''), cfg.databaseFile || DEFAULT_APP_DATABASE_FILE);
+  const root = path.resolve(String(dataRoot || ''));
+  const databaseFile = String(cfg.databaseFile || DEFAULT_APP_DATABASE_FILE).trim();
+  const target = path.resolve(root, databaseFile);
+  if (!databaseFile || path.dirname(target) !== root) {
+    throw new Error('sqlite_database_path_unsafe');
+  }
+  return target;
 }
 
 function assertSqliteAvailable(label = 'sqlite') {

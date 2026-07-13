@@ -36,10 +36,19 @@ function createLogger(dataRoot, options: any = {}) {
 
   function write(targetLevel, line) {
     if (!shouldWrite(targetLevel)) return;
-    rotateIfNeeded();
     const out = `[${new Date().toISOString()}] [${targetLevel}] ${line}`;
-    fs.appendFileSync(logFile, `${out}\n`, 'utf8');
-    console.log(out);
+    try {
+      fs.mkdirSync(path.dirname(logFile), { recursive: true });
+      rotateIfNeeded();
+      fs.appendFileSync(logFile, `${out}\n`, 'utf8');
+    } catch (err) {
+      console.error(`[logger_write_failed] ${err?.message || err}`);
+    }
+    try {
+      console.log(out);
+    } catch {
+      // Logging must never terminate the main process.
+    }
   }
 
   return {

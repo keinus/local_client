@@ -57,14 +57,15 @@ async function startDelayedUpstream(delayMs = 150) {
   return { server, calls, baseUrl: `http://127.0.0.1:${server.address().port}/v1/chat/completions` };
 }
 
-function startProvider({ upstream, dataRoot }) {
+function startProvider({ upstream, dataRoot, historyStore, onLog = () => {} }: any) {
   const providerKey = 'provider-smoke-key';
   const provider = startProviderServer({
     host: '127.0.0.1',
     port: 0,
     providerKey,
     dataRoot,
-    onLog: () => {},
+    onLog,
+    historyStore,
     getRuntimeState: () => ({
       upstreamToken: 'upstream-smoke-token',
       appliedConfig: {
@@ -97,7 +98,23 @@ async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-nonstream-delayed-'));
   initWiki(dataRoot);
   const upstream = await startDelayedUpstream();
-  const { provider, providerKey } = startProvider({ upstream, dataRoot });
+  const logs = [];
+  const historyStore = {
+    appendMessage() {
+      throw new Error('history_append_message_smoke_failure');
+    },
+    appendTurn() {
+      throw new Error('history_append_turn_smoke_failure');
+    }
+  };
+  const { provider, providerKey } = startProvider({
+    upstream,
+    dataRoot,
+    historyStore,
+    onLog: (line) => {
+      logs.push(String(line || ''));
+    }
+  });
   await once(provider, 'listening');
 
   try {
@@ -118,6 +135,8 @@ async function main() {
     assert(payload.choices?.[0]?.message?.content === 'provider delayed upstream ok', 'provider content mismatch');
     assert(upstream.calls.length === 1, `expected one upstream call, got ${upstream.calls.length}`);
     assert(upstream.calls[0].auth === 'Bearer upstream-smoke-token', 'upstream token header mismatch');
+    assert(logs.some((line) => line.includes('history_submit_error=history_append_message_smoke_failure')), 'history submit failure was not isolated and logged');
+    assert(logs.some((line) => line.includes('history_complete_error=history_append_turn_smoke_failure')), 'history completion failure was not isolated and logged');
 
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length }));
   } finally {

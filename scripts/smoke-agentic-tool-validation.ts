@@ -45,7 +45,20 @@ async function main() {
     path: 'raw/validation-target.md',
     bodyMarkdown: '# Validation Raw Target\n\nValidation target raw evidence should be isolated.'
   });
-  const registry = createAgenticToolRegistry({ dataRoot, wikiConfig: {}, threadId: 'default' });
+  createWikiDoc(dataRoot, {
+    layer: 'wiki',
+    type: 'concept',
+    path: 'wiki/concepts/stale-validation-target.md',
+    title: 'Stale Validation Target',
+    summary: 'Stale validation target must never be labeled approved.',
+    bodyMarkdown: '# Stale Validation Target\n\nStale exact fallback sentinel.\n',
+    freshnessStatus: 'needs_refresh'
+  });
+  const registry = createAgenticToolRegistry({
+    dataRoot,
+    wikiConfig: { includeNeedsRefreshInRag: true },
+    threadId: 'default'
+  });
   assert(registry.toolSpecs().some((tool) => tool.function?.name === 'wiki_get_doc'), 'wiki_get_doc spec missing');
   assert(registry.toolSpecs().some((tool) => tool.function?.name === 'wiki_search_chunks'), 'wiki_search_chunks spec missing');
   assert(registry.toolSpecs().some((tool) => tool.function?.name === 'raw_search_sources'), 'raw_search_sources spec missing');
@@ -57,6 +70,12 @@ async function main() {
   const search = await registry.execute('wiki_search', { query: 'validation target', limit: 2 });
   assert(Array.isArray(search.results) && search.results.length > 0, 'wiki_search should return results');
   assert(search.results.every((row) => row.layer === 'wiki' && row.not_approved_for_answer === false), 'wiki_search should only return approved Wiki docs');
+  const staleSearch = await registry.execute('wiki_search', { query: 'Stale exact fallback sentinel', limit: 10 });
+  assert(!staleSearch.results.some((row) => row.path === 'wiki/concepts/stale-validation-target.md'), 'wiki_search must not reintroduce stale docs through exact fallback');
+  await expectReject(
+    registry.execute('wiki_get_doc', { path: 'wiki/concepts/stale-validation-target.md' }),
+    'wiki_doc_not_approved'
+  );
   const rag = await registry.execute('rag_retrieve', { query: 'validation target raw evidence', topK: 5 });
   assert(rag.results.every((row) => row.layer !== 'raw'), 'rag_retrieve should not return raw evidence by default');
   const raw = await registry.execute('raw_search_sources', { query: 'validation target raw evidence', limit: 3 });

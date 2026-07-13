@@ -88,6 +88,7 @@ contextBridge.exposeInMainWorld('appApi', {
   wikiReplaceRawSource: (payload) => ipcRenderer.invoke('wiki:replace-raw-source', payload),
   wikiSuggestSplit: (payload) => ipcRenderer.invoke('wiki:suggest-split', payload),
   wikiMaterializeRawSource: (payload) => ipcRenderer.invoke('wiki:materialize-raw-source', payload),
+  wikiCancelMaterialize: (payload) => ipcRenderer.invoke('wiki:cancel-materialize', payload),
   wikiDraftEditWithLlm: (payload) => ipcRenderer.invoke('wiki:draft-edit-with-llm', payload),
   wikiCreateChangeSet: (payload) => ipcRenderer.invoke('wiki:create-change-set', payload),
   wikiListChangeSets: (payload) => ipcRenderer.invoke('wiki:list-change-sets', payload),

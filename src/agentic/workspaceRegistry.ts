@@ -130,11 +130,32 @@ function attachPolicy(record) {
 function ensureAgenticWorkspace(dataRoot, workspaceRoot) {
   ensureAgenticHome(dataRoot);
   const root = normalizeWorkspaceRoot(workspaceRoot);
-  const identity = ensureWorkspaceIdentity(root);
+  let identity = ensureWorkspaceIdentity(root);
   const policy = ensureWorkspacePolicy(root);
   const policyHash = workspacePolicyHash(policy);
   const state = readRegistry(dataRoot);
   const now = new Date().toISOString();
+  const idCollision = state.workspaces
+    .map(normalizeWorkspaceRecord)
+    .find((row) => {
+      if (row.id !== identity.id || !row.root) return false;
+      let registeredRoot = path.resolve(row.root);
+      try {
+        registeredRoot = fs.realpathSync(registeredRoot);
+      } catch {
+        // Preserve stale registry roots for collision detection without requiring them to exist.
+      }
+      return registeredRoot !== root;
+    });
+  if (idCollision) {
+    identity = {
+      ...identity,
+      id: createWorkspaceId(root),
+      createdAt: now,
+      updatedAt: now
+    };
+    writeJson(workspaceIdentityPath(root), identity);
+  }
   const previous = state.workspaces
     .map(normalizeWorkspaceRecord)
     .find((row) => row.id === identity.id);

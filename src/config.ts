@@ -280,7 +280,14 @@ function loadRuntimeConfig(dataRoot) {
   const defaults = defaultConfig();
   const loaded = loadJsonConfig(filePath);
   if (!loaded.exists) {
-    writeJsonConfigAtomic(filePath, stripPersistedSecrets(defaults));
+    const persistedDefaults = stripPersistedSecrets(defaults);
+    persistedDefaults.upstream = {
+      ...persistedDefaults.upstream,
+      baseUrl: '',
+      profileId: 'default',
+      model: ''
+    };
+    writeJsonConfigAtomic(filePath, persistedDefaults);
     migrateAlwaysOnLocalEmbedding(defaults);
     validateRuntimeConfig(defaults);
     return defaults;
@@ -310,7 +317,7 @@ function normalizeRuntimeConfig(rawConfig) {
 }
 
 function assertPositiveNumber(value, key) {
-  if (typeof value !== 'number' || Number.isNaN(value) || value <= 0) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
     throw new Error(`invalid_config: ${key} must be a positive number`);
   }
 }
@@ -334,7 +341,10 @@ function assertIntegerInRange(value, key, min, max) {
 }
 
 function validateRuntimeConfig(config) {
-  assertPositiveNumber(config.provider.port, 'provider.port');
+  assertIntegerInRange(config.provider.port, 'provider.port', 1, 65535);
+  if (!new Set(['127.0.0.1', '::1', 'localhost']).has(String(config.provider.listenHost || '').trim().toLowerCase())) {
+    throw new Error('invalid_config: provider.listenHost must be a loopback host');
+  }
   assertPositiveNumber(config.provider.requestBodyMaxBytes, 'provider.requestBodyMaxBytes');
   assertPositiveNumber(config.provider.upstreamTimeoutMs, 'provider.upstreamTimeoutMs');
   assertNonNegativeInteger(config.provider.rateLimitRpm, 'provider.rateLimitRpm');
@@ -358,6 +368,17 @@ function validateRuntimeConfig(config) {
   validateAgenticSettings(config.agentic);
   if (String(config.wiki.databaseMode || 'file') !== 'file') {
     throw new Error('invalid_config: wiki.databaseMode must be file');
+  }
+  const databaseFile = String(config.wiki.databaseFile || '').trim();
+  if (
+    !databaseFile ||
+    databaseFile.includes('\0') ||
+    path.isAbsolute(databaseFile) ||
+    databaseFile.includes('/') ||
+    databaseFile.includes('\\') ||
+    path.basename(databaseFile) !== databaseFile
+  ) {
+    throw new Error('invalid_config: wiki.databaseFile must be a file name inside the data directory');
   }
   if (typeof config.wiki.databaseFlushOnClose !== 'boolean') {
     throw new Error('invalid_config: wiki.databaseFlushOnClose must be boolean');

@@ -187,14 +187,15 @@ function isPathAllowedByPolicy(workspaceRoot, targetPath, policyInput, operation
   const rel = path.relative(root, target);
   if (isDeniedByPattern(rel, policy)) return false;
 
-  if (!policy.allowSymlinks) {
-    try {
-      const realRoot = fs.realpathSync(root);
-      const realTarget = realPathForPolicy(target);
-      if (!isInside(realRoot, realTarget)) return false;
-    } catch {
-      return false;
-    }
+  try {
+    const realRoot = fs.realpathSync(root);
+    const realTarget = realPathForPolicy(target);
+    const realTargetInsideRoot = isInside(realRoot, realTarget);
+    if (!policy.allowSymlinks && !realTargetInsideRoot) return false;
+    const canonicalRel = path.relative(realRoot, realTarget);
+    if (isDeniedByPattern(canonicalRel, policy)) return false;
+  } catch {
+    return false;
   }
   return true;
 }

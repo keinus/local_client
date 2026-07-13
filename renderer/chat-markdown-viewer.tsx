@@ -1538,7 +1538,19 @@ function MarkdownTable({ children, ...rest }) {
 }
 
 function MarkdownImage({ src, alt, ...rest }) {
-  return <img {...rest} src={src} alt={alt || ''} loading="lazy" className="markdown-image" />;
+  const imageUrl = String(src || '').trim();
+  const embedded = /^(data:image\/|blob:)/i.test(imageUrl);
+  if (!embedded) {
+    return (
+      <span className="markdown-remote-image-blocked" role="note">
+        <span>{alt || '원격 이미지'}</span>
+        {imageUrl ? (
+          <a href={imageUrl} target="_blank" rel="noreferrer noopener">명시적으로 열기</a>
+        ) : null}
+      </span>
+    );
+  }
+  return <img {...rest} src={imageUrl} alt={alt || ''} loading="lazy" className="markdown-image" />;
 }
 
 function MarkdownBlockquote({ children, ...rest }) {
@@ -1599,7 +1611,9 @@ function ThinkBlock({ content, markdownComponents, remarkPlugins, streaming, clo
           <CopyButton text={content} label="Copy thinking" className="message-think-copy" />
         </div>
         <div className="message-think-markdown markdown-viewer">
-          <MarkdownSection content={content} markdownComponents={markdownComponents} remarkPlugins={remarkPlugins} />
+          {streaming
+            ? <div className="message-stream-plain">{content}</div>
+            : <MarkdownSection content={content} markdownComponents={markdownComponents} remarkPlugins={remarkPlugins} />}
         </div>
       </div>
     </details>
@@ -1717,12 +1731,18 @@ function MessageCardBase({ message, index, layoutTier, inheritedCitations = {} }
               closed={section.closed}
             />
           ) : (
-            <MarkdownSection
-              key={`text-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}
-              content={section.content}
-              markdownComponents={markdownComponents}
-              remarkPlugins={remarkPlugins}
-            />
+            message?.streaming ? (
+              <div className="message-stream-plain" key={`text-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}>
+                {section.content}
+              </div>
+            ) : (
+              <MarkdownSection
+                key={`text-${message?.created_at || 'msg'}-${index}-${sectionIndex}`}
+                content={section.content}
+                markdownComponents={markdownComponents}
+                remarkPlugins={remarkPlugins}
+              />
+            )
           )
         )}
       </div>

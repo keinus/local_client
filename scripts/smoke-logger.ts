@@ -26,6 +26,10 @@ function main() {
   assert(files.includes('app.log'), 'app.log missing');
   assert(files.some((f) => f === 'app.log.1' || f === 'app.log.2' || f === 'app.log.3'), 'rotation file missing');
   assert(!files.includes('app.log.4'), 'rotation exceeded max files');
+  const blockedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'rag-log-blocked-'));
+  fs.writeFileSync(path.join(blockedRoot, 'logs'), 'not-a-directory', 'utf8');
+  const blockedLogger = createLogger(blockedRoot, { level: 'INFO' });
+  blockedLogger.info('logger failures must not escape');
   console.log(JSON.stringify({ ok: true, files: files.sort() }));
 }
 

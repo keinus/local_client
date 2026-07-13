@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
+const http = require('node:http');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
@@ -8,6 +9,7 @@ const electronPath = require('electron');
 const {
   assert,
   sleep,
+  configureIsolatedProviderPort,
   waitForDebugger,
   pickPageTarget,
   CdpClient
@@ -35,6 +37,50 @@ function findFreePort() {
       });
     });
   });
+}
+
+async function startMaterializeMockServer(port) {
+  const server = http.createServer((req, res) => {
+    let requestBody = '';
+    req.setEncoding('utf8');
+    req.on('data', (chunk) => { requestBody += chunk; });
+    req.on('end', () => {
+      if (String(req.url || '').endsWith('/models')) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ data: [{ id: 'kb-lifecycle-ui-model' }] }));
+        return;
+      }
+      if (!String(req.url || '').endsWith('/chat/completions')) {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'not_found' }));
+        return;
+      }
+      const sourceBlockIds = [...new Set(requestBody.match(/source-block-[a-z0-9_-]+/gi) || [])];
+      const response = {
+        title: 'KB Lifecycle UI Smoke',
+        summary: 'Source-faithful lifecycle Wiki draft.',
+        tags: ['ui-smoke', 'source-faithful'],
+        sections: sourceBlockIds.length ? [{ heading: 'Source', startBlockId: sourceBlockIds[0] }] : []
+      };
+      setTimeout(() => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(response) } }],
+          smokeRequestBytes: Buffer.byteLength(requestBody, 'utf8')
+        }));
+      }, 350);
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  return server;
+}
+
+async function stopServer(server) {
+  if (!server) return;
+  await new Promise((resolve) => server.close(resolve));
 }
 
 async function stopElectron(child) {
@@ -71,9 +117,165 @@ async function cleanupPortableDir(portableDir) {
   assert(!fs.existsSync(resolved), `portable temp directory was not removed: ${resolved}`);
 }
 
+function buildReviewLayoutExpression(label) {
+  return `
+    (() => {
+      const label = ${JSON.stringify(label)};
+      const review = document.querySelector('[data-wiki-change-set-review]');
+      const items = review?.querySelector('.wiki-change-set-items') || null;
+      const current = review?.querySelector('.wiki-change-version.current') || null;
+      const proposed = review?.querySelector('.wiki-change-version.proposed') || null;
+      const footer = review?.querySelector('.wiki-change-set-footer') || null;
+      const detail = document.querySelector('.knowledge-detail-scroll');
+      const visible = (node) => {
+        if (!node?.isConnected) return false;
+        const style = getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        return style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          Number(style.opacity || 1) > 0 &&
+          rect.width > 0 &&
+          rect.height > 0;
+      };
+      const intersect = (a, b) => ({
+        left: Math.max(a.left, b.left),
+        top: Math.max(a.top, b.top),
+        right: Math.min(a.right, b.right),
+        bottom: Math.min(a.bottom, b.bottom)
+      });
+      const rectSize = (rect) => ({
+        width: Math.max(0, Number(rect.right || 0) - Number(rect.left || 0)),
+        height: Math.max(0, Number(rect.bottom || 0) - Number(rect.top || 0))
+      });
+      const rectOf = (node) => {
+        if (!node) return null;
+        const raw = node.getBoundingClientRect();
+        let clipped = {
+          left: raw.left,
+          top: raw.top,
+          right: raw.right,
+          bottom: raw.bottom
+        };
+        let parent = node.parentElement;
+        while (parent) {
+          const style = getComputedStyle(parent);
+          const clips = /auto|scroll|hidden|clip/.test(
+            [style.overflow, style.overflowX, style.overflowY].join(' ')
+          );
+          if (clips) clipped = intersect(clipped, parent.getBoundingClientRect());
+          parent = parent.parentElement;
+        }
+        clipped = intersect(clipped, {
+          left: 0,
+          top: 0,
+          right: innerWidth,
+          bottom: innerHeight
+        });
+        const clippedSize = rectSize(clipped);
+        return {
+          left: Math.round(raw.left),
+          top: Math.round(raw.top),
+          right: Math.round(raw.right),
+          bottom: Math.round(raw.bottom),
+          width: Math.round(raw.width),
+          height: Math.round(raw.height),
+          visibleWidth: Math.round(clippedSize.width),
+          visibleHeight: Math.round(clippedSize.height)
+        };
+      };
+      const overlaps = (first, second) => {
+        if (!first || !second) return false;
+        const overlap = rectSize(intersect(first, second));
+        return overlap.width > 1 && overlap.height > 1;
+      };
+      const currentRect = rectOf(current);
+      const proposedRect = rectOf(proposed);
+      const footerRect = rectOf(footer);
+      const itemsRect = rectOf(items);
+      const reviewRect = rectOf(review);
+      const thinkingNodes = [...document.querySelectorAll('.wiki-materialize-think-details, .wiki-materialize-thinking-body')];
+      const dialogNodes = [...document.querySelectorAll('dialog, [role="dialog"]')];
+      return {
+        label,
+        viewport: { width: innerWidth, height: innerHeight },
+        review: reviewRect,
+        items: itemsRect,
+        current: currentRect,
+        proposed: proposedRect,
+        footer: footerRect,
+        detail: rectOf(detail),
+        currentVisible: visible(current),
+        proposedVisible: visible(proposed),
+        footerVisible: visible(footer),
+        footerInsideReview: Boolean(
+          reviewRect && footerRect &&
+          footerRect.left >= reviewRect.left - 1 &&
+          footerRect.right <= reviewRect.right + 1 &&
+          footerRect.top >= reviewRect.top - 1 &&
+          footerRect.bottom <= reviewRect.bottom + 1
+        ),
+        comparisonOverlaps: overlaps(currentRect, proposedRect),
+        footerOverlapsItems: overlaps(footerRect, itemsRect),
+        footerOverlapsCurrent: overlaps(footerRect, currentRect),
+        footerOverlapsProposed: overlaps(footerRect, proposedRect),
+        visibleThinkingCount: thinkingNodes.filter(visible).length,
+        openThinkingCount: thinkingNodes.filter((node) => node.matches('details[open]')).length,
+        visibleDialogCount: dialogNodes.filter(visible).length,
+        runningMaterializeCount: document.querySelectorAll('[data-wiki-materialize-status="running"]').length,
+        itemsClientHeight: Number(items?.clientHeight || 0),
+        itemsScrollHeight: Number(items?.scrollHeight || 0)
+      };
+    })();
+  `;
+}
+
+function assertUsableReviewLayout(layout, expectedViewport, options: any = {}) {
+  const label = String(layout?.label || `${expectedViewport.width}x${expectedViewport.height}`);
+  const requireItemsInViewport = options.requireItemsInViewport !== false;
+  const requirePanesInViewport = options.requirePanesInViewport !== false;
+  const requireFooterInViewport = options.requireFooterInViewport !== false;
+  assert(layout?.viewport?.width === expectedViewport.width && layout?.viewport?.height === expectedViewport.height,
+    `${label} viewport mismatch: ${JSON.stringify(layout?.viewport)}`);
+  assert(layout?.review?.width >= 280 && layout?.review?.height >= 320,
+    `${label} review should have usable dimensions: ${JSON.stringify(layout?.review)}`);
+  if (requireItemsInViewport) {
+    assert(layout?.items?.visibleHeight >= 80,
+      `${label} review items should retain visible scroll area: ${JSON.stringify(layout?.items)}`);
+  }
+  for (const paneName of ['current', 'proposed']) {
+    const pane = layout?.[paneName];
+    assert(layout?.[`${paneName}Visible`] === true,
+      `${label} ${paneName} comparison should be rendered`);
+    assert(pane?.width >= 120 && pane?.height >= 64,
+      `${label} ${paneName} comparison should have usable dimensions: ${JSON.stringify(pane)}`);
+    if (requirePanesInViewport) {
+      assert(pane?.visibleWidth >= 100 && pane?.visibleHeight >= 48,
+        `${label} ${paneName} comparison should be visible without being clipped away: ${JSON.stringify(pane)}`);
+    }
+  }
+  assert(layout?.comparisonOverlaps === false,
+    `${label} current and proposed comparisons must not overlap: ${JSON.stringify(layout)}`);
+  assert(layout?.footerVisible === true && layout?.footer?.width >= 120 && layout?.footer?.height >= 30,
+    `${label} review footer should be rendered with usable dimensions: ${JSON.stringify(layout?.footer)}`);
+  if (requireFooterInViewport) {
+    assert(layout?.footer?.visibleHeight >= 30,
+      `${label} review footer should be visible in the viewport: ${JSON.stringify(layout?.footer)}`);
+  }
+  assert(layout?.footerInsideReview === true,
+    `${label} review footer should stay inside the review surface: ${JSON.stringify(layout)}`);
+  assert(layout?.footerOverlapsItems === false && layout?.footerOverlapsCurrent === false && layout?.footerOverlapsProposed === false,
+    `${label} review footer must not overlap items or comparison panes: ${JSON.stringify(layout)}`);
+  assert(layout?.visibleDialogCount === 0,
+    `${label} LLM Wiki generation should not open a settings dialog`);
+  assert(layout?.visibleThinkingCount === 0 && layout?.openThinkingCount === 0,
+    `${label} LLM Wiki review should not expose a visible/open Thinking UI: ${JSON.stringify(layout)}`);
+  assert(layout?.runningMaterializeCount === 0,
+    `${label} completed review should not retain a running generation status`);
+}
+
 function buildLifecycleExpression() {
   const rawPath = 'raw/ui-smoke-source.md';
-  const initialBody = '# KB lifecycle UI source\n\nInitial source fact for the rendered lifecycle smoke.';
+  const initialBody = '# KB lifecycle UI source\n\nHome | Docs | Contact\n\nInitial source fact for the rendered lifecycle smoke.';
   const savedMarker = 'Rendered source edit marker: revision two.';
   const directEditMarker = 'Rendered direct Wiki edit marker.';
   return `
@@ -120,6 +322,20 @@ function buildLifecycleExpression() {
       }
       function findByData(selector, key, value) {
         return [...document.querySelectorAll(selector)].find((node) => String(node?.dataset?.[key] || '') === String(value || '')) || null;
+      }
+      function isVisibleElement(node) {
+        if (!node?.isConnected) return false;
+        const style = getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        const visibleWidth = Math.min(innerWidth, rect.right) - Math.max(0, rect.left);
+        const visibleHeight = Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top);
+        return style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          Number(style.opacity || 1) > 0 &&
+          rect.width > 0 &&
+          rect.height > 0 &&
+          visibleWidth > 1 &&
+          visibleHeight > 1;
       }
 
       window.addEventListener('error', (event) => {
@@ -225,23 +441,185 @@ function buildLifecycleExpression() {
         throw new Error('optimistic_source_conflict_not_enforced:' + staleSaveError);
       }
 
-      const directDraftButton = await waitFor('direct_change_set_button', () => findByData('[data-wiki-direct-page-from-source]', 'wikiDirectPageFromSource', rawPath));
-      markStep('create_change_set');
-      directDraftButton.click();
-      const review = await waitFor('change_set_review', () => document.querySelector('[data-wiki-change-set-review]'));
-      const changeSetId = String(review.dataset.wikiChangeSetReview || '');
-      const changeSet = await appApi.wikiGetChangeSet({ changeSetId });
+      const materializeButton = await waitFor('llm_wiki_generate_button', () => findByData('[data-wiki-materialize]', 'wikiMaterialize', rawPath));
+      if (!String(materializeButton.textContent || '').includes('LLM으로 Wiki 생성')) throw new Error('llm_wiki_generate_label_missing');
+      markStep('generate_wiki');
+      materializeButton.click();
+      const runningMaterializeStatus = await waitFor(
+        'llm_wiki_running_status',
+        () => document.querySelector('[data-wiki-materialize-status="running"]'),
+        5000
+      );
+      const runningMaterializeStatusVisible = isVisibleElement(runningMaterializeStatus);
+      const settingsDialogVisible = [...document.querySelectorAll('dialog, [role="dialog"]')]
+        .some(isVisibleElement);
+      if (settingsDialogVisible) throw new Error('llm_wiki_generation_opened_settings_dialog');
+      const visibleMaterializeThinking = [...document.querySelectorAll('.wiki-materialize-think-details, .wiki-materialize-thinking-body')]
+        .filter(isVisibleElement);
+      const openMaterializeThinking = [...document.querySelectorAll('.wiki-materialize-think-details[open]')];
+      if (visibleMaterializeThinking.length || openMaterializeThinking.length) {
+        throw new Error('llm_wiki_generation_exposed_thinking_ui');
+      }
+      let review = await waitFor('change_set_review', () => document.querySelector('[data-wiki-change-set-review]'));
+      let changeSetId = String(review.dataset.wikiChangeSetReview || '');
+      let changeSet = await appApi.wikiGetChangeSet({ changeSetId });
       const firstItem = (changeSet?.items || changeSet?.documents || [])[0];
       const targetPath = String(firstItem?.targetPath || firstItem?.target_path || firstItem?.path || '');
       if (!targetPath) throw new Error('change_set_target_missing');
+      const generatedCoverageStatus = String(changeSet?.coverage?.status || '');
+      let omissionReviewSource = 'materialized_omission';
+      if (!review.querySelector('[data-wiki-coverage-omission]')) {
+        const generatedUnits = Array.isArray(changeSet?.coverage?.units) ? changeSet.coverage.units : [];
+        const omissionUnit = generatedUnits.find((unit) => String(unit?.text || '').includes('Home | Docs | Contact')) || generatedUnits[0];
+        if (!omissionUnit) throw new Error('coverage_unit_missing_for_explicit_omission_review');
+        const omissionUnitId = String(omissionUnit.unitId || omissionUnit.unit_id || '');
+        const omissionCoverage = {
+          ...changeSet.coverage,
+          version: 1,
+          status: 'review_required',
+          coveragePercent: Math.floor(((generatedUnits.length - 1) / Math.max(1, generatedUnits.length)) * 100),
+          sourceUnitCount: generatedUnits.length,
+          coveredCount: Math.max(0, generatedUnits.length - 1),
+          omittedCount: 1,
+          missingCount: 0,
+          units: generatedUnits.map((unit) => String(unit.unitId || unit.unit_id || '') === omissionUnitId
+            ? {
+                ...unit,
+                status: 'omitted',
+                omissionReason: 'navigation',
+                omissionNote: 'Source navigation row.'
+              }
+            : { ...unit, status: 'covered' })
+        };
+        const explicitOmissionSet = await appApi.wikiCreateChangeSet({
+          title: 'KB lifecycle UI explicit omission review',
+          summary: 'UI smoke fixture for the collapsed source omission review control.',
+          sourceRawDocId: sourceAfter.id || '',
+          sourcePath: rawPath,
+          sourceRevision: sourceRevision(sourceAfter),
+          sourceHash: contentHash(sourceAfter),
+          provider: 'ui_smoke_fixture',
+          instruction: 'Exercise the explicit source omission review UI.',
+          coverage: omissionCoverage,
+          documents: (changeSet?.items || changeSet?.documents || []).map((item) => ({
+            targetDocId: item.targetDocId || item.target_doc_id || '',
+            targetPath: item.targetPath || item.target_path || item.path || '',
+            changeType: item.changeType || item.change_type || 'create',
+            type: item.type || 'source_summary',
+            category: item.category || item.type || 'sources',
+            sortOrder: item.sortOrder || item.sort_order || 0,
+            title: item.title || 'KB Lifecycle UI Smoke',
+            summary: item.summary || '',
+            tags: item.tags || [],
+            bodyMarkdown: item.bodyMarkdown || item.body_markdown || '',
+            managementMode: item.managementMode || item.management_mode || 'hybrid',
+            claims: item.claims || [],
+            evidence: item.evidence || [],
+            sourceLinks: item.sourceLinks || item.source_links || []
+          }))
+        });
+        const explicitOmissionId = String(explicitOmissionSet?.id || explicitOmissionSet?.changeSetId || explicitOmissionSet?.change_set_id || '');
+        if (!explicitOmissionId) throw new Error('explicit_omission_change_set_missing');
+        const openExplicitOmissionButton = document.createElement('button');
+        openExplicitOmissionButton.type = 'button';
+        openExplicitOmissionButton.dataset.wikiOpenChangeSet = explicitOmissionId;
+        openExplicitOmissionButton.textContent = 'Open explicit omission review';
+        const knowledgeViewHost = document.getElementById('view-knowledge');
+        if (!knowledgeViewHost) throw new Error('knowledge_view_missing_for_explicit_omission_review');
+        knowledgeViewHost.appendChild(openExplicitOmissionButton);
+        openExplicitOmissionButton.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+        await wait(0);
+        openExplicitOmissionButton.remove();
+        try {
+          review = await waitFor('explicit_omission_change_set_review', () => {
+            const candidate = document.querySelector('[data-wiki-change-set-review]');
+            return String(candidate?.dataset?.wikiChangeSetReview || '') === explicitOmissionId &&
+              candidate.querySelector('[data-wiki-coverage-omission]') ? candidate : null;
+          }, 10000);
+        } catch (err) {
+          const currentReview = document.querySelector('[data-wiki-change-set-review]');
+          throw new Error('explicit_omission_change_set_review_not_opened:' + JSON.stringify({
+            explicitOmissionId,
+            currentReviewId: String(currentReview?.dataset?.wikiChangeSetReview || ''),
+            explicitCoverageStatus: String(explicitOmissionSet?.coverage?.status || ''),
+            explicitOmissionCount: Number(explicitOmissionSet?.coverage?.omittedCount || 0),
+            omissionControlCount: document.querySelectorAll('[data-wiki-coverage-omission]').length,
+            detailText: String(document.getElementById('knowledgeDetail')?.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 800),
+            cause: String(err?.message || err || '')
+          }));
+        }
+        changeSetId = explicitOmissionId;
+        changeSet = await appApi.wikiGetChangeSet({ changeSetId });
+        omissionReviewSource = 'explicit_omission_change_set';
+      }
       const reviewEvidence = {
         itemCount: review.querySelectorAll('[data-wiki-change-set-item]').length,
         includedCount: review.querySelectorAll('[data-wiki-change-set-include]:checked').length,
         currentPane: Boolean(review.querySelector('.wiki-change-version.current')),
         proposedPane: Boolean(review.querySelector('.wiki-change-version.proposed')),
-        diffStats: review.querySelectorAll('.wiki-diff-stat').length
+        diffStats: review.querySelectorAll('.wiki-diff-stat').length,
+        coveragePanel: Boolean(review.querySelector('.wiki-coverage-review')),
+        coverageStatus: String(review.querySelector('[data-wiki-coverage-status]')?.dataset?.wikiCoverageStatus || ''),
+        coverageText: String(review.querySelector('.wiki-coverage-review')?.textContent || '').replace(/\s+/g, ' ').trim(),
+        omissionCount: review.querySelectorAll('[data-wiki-coverage-omission]').length,
+        applyDisabledBeforeOmissionReview: Boolean(findByData('[data-wiki-apply-change-set]', 'wikiApplyChangeSet', changeSetId)?.disabled),
+        settingsDialogVisible,
+        runningMaterializeStatusVisible,
+        visibleMaterializeThinkingCount: visibleMaterializeThinking.length,
+        openMaterializeThinkingCount: openMaterializeThinking.length,
+        generatedCoverageStatus,
+        omissionReviewSource,
+        omissionDetailsPresent: Boolean(review.querySelector('.wiki-coverage-exception-details')),
+        omissionDetailsInitiallyOpen: Boolean(review.querySelector('.wiki-coverage-exception-details')?.open),
+        omissionCheckboxInitiallyVisible: isVisibleElement(review.querySelector('[data-wiki-coverage-omission]'))
       };
-      findByData('[data-wiki-apply-change-set]', 'wikiApplyChangeSet', changeSetId)?.click();
+      await wait(800);
+      window.__kbCoverageReady = reviewEvidence;
+      await waitFor('coverage_capture_continue', () => window.__kbCoverageContinue === true, 20000);
+      review = await waitFor('coverage_review_after_viewport_resize', () => {
+        const candidate = document.querySelector('[data-wiki-change-set-review]');
+        return String(candidate?.dataset?.wikiChangeSetReview || '') === changeSetId ? candidate : null;
+      }, 5000);
+      const omissionDetails = review.querySelector('.wiki-coverage-exception-details');
+      const omissionSummary = omissionDetails?.querySelector('summary');
+      if (!omissionDetails || !omissionSummary || omissionDetails.open) {
+        throw new Error('coverage_omission_details_not_collapsed');
+      }
+      omissionSummary.click();
+      await wait(50);
+      review.querySelector('[data-wiki-coverage-omission]')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+      let omissionCheckbox = null;
+      try {
+        omissionCheckbox = await waitFor('visible_coverage_omission_control', () => {
+          const checkbox = review.querySelector('[data-wiki-coverage-omission]');
+          return omissionDetails.open && checkbox && isVisibleElement(checkbox) ? checkbox : null;
+        }, 5000);
+      } catch (err) {
+        const checkbox = review.querySelector('[data-wiki-coverage-omission]');
+        const checkboxRect = checkbox?.getBoundingClientRect();
+        const detailsRect = omissionDetails.getBoundingClientRect();
+        throw new Error('visible_coverage_omission_control_failed:' + JSON.stringify({
+          open: omissionDetails.open,
+          connected: Boolean(checkbox?.isConnected),
+          display: checkbox ? getComputedStyle(checkbox).display : '',
+          visibility: checkbox ? getComputedStyle(checkbox).visibility : '',
+          checkboxRect: checkboxRect ? { top: checkboxRect.top, bottom: checkboxRect.bottom, width: checkboxRect.width, height: checkboxRect.height } : null,
+          detailsRect: { top: detailsRect.top, bottom: detailsRect.bottom, width: detailsRect.width, height: detailsRect.height },
+          viewport: { width: innerWidth, height: innerHeight },
+          cause: String(err?.message || err || '')
+        }));
+      }
+      if (omissionCheckbox.checked) throw new Error('coverage_omission_review_control_missing');
+      reviewEvidence.omissionDetailsOpened = omissionDetails.open;
+      reviewEvidence.omissionCheckboxVisibleAfterOpen = isVisibleElement(omissionCheckbox);
+      omissionCheckbox.click();
+      const reviewedApplyButton = await waitFor('apply_enabled_after_omission_review', () => {
+        const button = findByData('[data-wiki-apply-change-set]', 'wikiApplyChangeSet', changeSetId);
+        return button && !button.disabled ? button : null;
+      });
+      reviewEvidence.omissionReviewed = true;
+      reviewEvidence.applyEnabledAfterOmissionReview = true;
+      reviewedApplyButton.click();
 
       markStep('apply_change_set');
       const appliedDoc = await waitFor('change_set_applied', async () => {
@@ -355,21 +733,30 @@ function buildLifecycleExpression() {
 
 async function main() {
   const port: any = await findFreePort();
+  const upstreamPort: any = await findFreePort();
+  const upstreamBaseUrl = `http://127.0.0.1:${upstreamPort}/v1`;
+  const materializeServer = await startMaterializeMockServer(upstreamPort);
   const portableDir = tempPortableDir();
   const smokeEnv = {
     ...process.env,
-    PORTABLE_EXECUTABLE_DIR: portableDir
+    PORTABLE_EXECUTABLE_DIR: portableDir,
+    PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1'
   };
   const dataRoot = resolveDataRoot({ env: smokeEnv });
   ensureDataLayout(dataRoot);
+  await configureIsolatedProviderPort(dataRoot, {
+    upstreamBaseUrl,
+    upstreamModel: 'kb-lifecycle-ui-model'
+  });
   assert(path.resolve(dataRoot).startsWith(`${path.resolve(portableDir)}${path.sep}`), `data root escaped portable dir: ${dataRoot}`);
 
-  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
+  const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '--disable-gpu', '.'], {
     cwd: rootDir,
     env: {
       ...smokeEnv,
       ELECTRON_DISABLE_SECURITY_WARNINGS: '1',
-      UPSTREAM_BASE_URL: 'http://127.0.0.1:9'
+      UPSTREAM_BASE_URL: upstreamBaseUrl,
+      UPSTREAM_MODEL: 'kb-lifecycle-ui-model'
     },
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe']
@@ -382,6 +769,8 @@ async function main() {
   let client = null;
   let result = null;
   let screenshotBytes = 0;
+  let coverageScreenshotPath = '';
+  let reviewLayouts = null;
   let screenshotSkipped = false;
   let failure = null;
   try {
@@ -397,7 +786,81 @@ async function main() {
       deviceScaleFactor: 1,
       mobile: false
     });
-    result = await client.evaluate(buildLifecycleExpression());
+    let evaluationError = null;
+    const evaluationPromise = client.evaluate(buildLifecycleExpression()).catch((err) => {
+      evaluationError = err;
+      return null;
+    });
+    let coverageReady = null;
+    for (let attempt = 0; attempt < 180 && !coverageReady && !evaluationError; attempt += 1) {
+      await sleep(200);
+      coverageReady = await client.evaluate('window.__kbCoverageReady || null');
+    }
+    if (!coverageReady) {
+      const lifecycleStep = await client.evaluate('window.__kbLifecycleSmokeStep || "unknown"').catch(() => 'unavailable');
+      throw evaluationError || new Error(`coverage_review_not_ready_for_screenshot:${lifecycleStep}`);
+    }
+    const desktopLayout = await client.evaluate(buildReviewLayoutExpression('1440x1080'));
+    assertUsableReviewLayout(desktopLayout, { width: 1440, height: 1080 });
+    const coverageScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    const coverageBytes = Buffer.from(String(coverageScreenshot?.data || ''), 'base64');
+    assert(coverageBytes.length > 1000, `coverage screenshot should contain pixels, got ${coverageBytes.length} bytes`);
+    const outputDir = path.join(rootDir, 'output');
+    fs.mkdirSync(outputDir, { recursive: true });
+    coverageScreenshotPath = path.join(outputDir, 'wiki-coverage-ui-smoke.png');
+    fs.writeFileSync(coverageScreenshotPath, coverageBytes);
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await sleep(200);
+    await client.evaluate(`
+      (() => {
+        document.querySelector('.wiki-change-compare')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+        return true;
+      })();
+    `);
+    await sleep(100);
+    const compactDesktopLayout = await client.evaluate(buildReviewLayoutExpression('1280x800'));
+    assertUsableReviewLayout(compactDesktopLayout, { width: 1280, height: 800 }, {
+      requireFooterInViewport: false
+    });
+    await client.evaluate(`
+      (() => {
+        document.querySelector('.wiki-change-set-footer')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        return true;
+      })();
+    `);
+    await sleep(100);
+    const compactDesktopFooterLayout = await client.evaluate(buildReviewLayoutExpression('1280x800-footer'));
+    assertUsableReviewLayout(compactDesktopFooterLayout, { width: 1280, height: 800 }, {
+      requireItemsInViewport: false,
+      requirePanesInViewport: false
+    });
+    reviewLayouts = {
+      desktop: desktopLayout,
+      compactDesktop: compactDesktopLayout,
+      compactDesktopFooter: compactDesktopFooterLayout
+    };
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 1440,
+      height: 1080,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await sleep(100);
+    await client.evaluate(`
+      (() => {
+        document.querySelector('.wiki-coverage-exception-details')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+        return true;
+      })();
+    `);
+    await sleep(100);
+    await client.evaluate('window.__kbCoverageContinue = true');
+    result = await evaluationPromise;
+    if (evaluationError) throw evaluationError;
     assert(result?.ok === true, `expected lifecycle result: ${JSON.stringify(result)}`);
     assert(String(result.page?.url || '').includes('index.html'), `unexpected Electron page URL: ${result.page?.url}`);
     assert(String(result.page?.title || '').trim().length > 0, 'Electron page title should be present');
@@ -408,6 +871,26 @@ async function main() {
     assert(result.reviewEvidence?.currentPane === true, `change-set review should show current Wiki: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.proposedPane === true, `change-set review should show proposed Wiki: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.diffStats >= 2, `change-set review should show diff stats: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.coveragePanel === true, `LLM Wiki generation should render source coverage: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.generatedCoverageStatus === 'complete',
+      `LLM Wiki generation should preserve every source block before the explicit omission UI fixture: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.omissionReviewSource === 'explicit_omission_change_set',
+      `collapsed omission controls should be exercised through an explicit review fixture: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.coverageStatus === 'review_required', `declared source exclusions should require review: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(String(result.reviewEvidence?.coverageText || '').includes('제외 후보'), `coverage UI should explain source exclusions: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.omissionCount === 1, `coverage UI should render one source omission control: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.applyDisabledBeforeOmissionReview === true, 'apply must be disabled before source omission review');
+    assert(result.reviewEvidence?.omissionReviewed === true && result.reviewEvidence?.applyEnabledAfterOmissionReview === true, 'reviewing the source omission should enable apply');
+    assert(result.reviewEvidence?.settingsDialogVisible === false, 'LLM Wiki generation should start without a settings dialog');
+    assert(result.reviewEvidence?.runningMaterializeStatusVisible === true, 'LLM Wiki generation should show a concise running status');
+    assert(result.reviewEvidence?.visibleMaterializeThinkingCount === 0 && result.reviewEvidence?.openMaterializeThinkingCount === 0,
+      'LLM Wiki generation should not expose visible/open Thinking UI');
+    assert(result.reviewEvidence?.omissionDetailsPresent === true && result.reviewEvidence?.omissionDetailsInitiallyOpen === false,
+      'source omission controls should start inside a collapsed exception details');
+    assert(result.reviewEvidence?.omissionCheckboxInitiallyVisible === false,
+      'source omission checkbox should stay hidden until the exception details is opened');
+    assert(result.reviewEvidence?.omissionDetailsOpened === true && result.reviewEvidence?.omissionCheckboxVisibleAfterOpen === true,
+      'opening the exception summary should reveal a visible source omission checkbox');
     assert(result.appliedFreshness === 'current', `applied Wiki should be current: ${JSON.stringify(result)}`);
     assert(result.appliedBodyHasSourceEdit === true, 'applied Wiki should contain the saved Source edit');
     assert(result.treeHeight >= 160, `Wiki tree computed height should be at least 160px, got ${result.treeHeight}`);
@@ -434,6 +917,7 @@ async function main() {
     client?.close();
     try {
       await stopElectron(child);
+      await stopServer(materializeServer);
       await cleanupPortableDir(portableDir);
     } catch (cleanupErr) {
       failure = failure || cleanupErr;
@@ -446,7 +930,7 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  console.log(JSON.stringify({ ...result, screenshotBytes, screenshotSkipped, portableCleanup: true }));
+  console.log(JSON.stringify({ ...result, reviewLayouts, coverageScreenshotPath, screenshotBytes, screenshotSkipped, portableCleanup: true }));
 }
 
 main().catch((err) => {

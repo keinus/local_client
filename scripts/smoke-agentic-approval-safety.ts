@@ -174,6 +174,28 @@ async function main() {
   assert(duplicateRejection.filter((row) => row.status === 'rejected' && String(row.reason?.message || '').includes('approval_already_decided')).length === 1, 'duplicate rejection should be rejected as already decided');
   assert(getApproval(dataRoot, rejectedOnce.id)?.status === 'rejected', 'single rejection should reach the final rejected state');
 
+  const staleApproval = requestApproval(dataRoot, {
+    workspaceId: workspace.id,
+    operation: 'write_file',
+    request: { replay: { operation: 'write_file', input: { path: 'src/stale.txt', content: 'never\n' } } }
+  });
+  const staleApprovalFile = approvalsPath(dataRoot);
+  const staleApprovalState = JSON.parse(fs.readFileSync(staleApprovalFile, 'utf8'));
+  staleApprovalState.approvals = staleApprovalState.approvals.map((row) => row.id === staleApproval.id
+    ? { ...row, createdAt: new Date(Date.now() - (25 * 60 * 60 * 1000)).toISOString() }
+    : row);
+  fs.writeFileSync(staleApprovalFile, JSON.stringify(staleApprovalState, null, 2), 'utf8');
+  assert(!listPendingApprovals(dataRoot, workspace.id).some((row) => row.id === staleApproval.id), 'expired approval must not remain pending');
+  assert(getApproval(dataRoot, staleApproval.id)?.status === 'expired', 'stale pending approval should reconcile to expired');
+  let staleDecisionError = '';
+  try {
+    await decideApproval(dataRoot, staleApproval.id, { approved: true, decidedBy: 'smoke' });
+  } catch (err) {
+    staleDecisionError = String(err?.message || err);
+  }
+  assert(staleDecisionError.includes('approval_already_decided'), 'expired approval must not be replayed');
+  assert(!fs.existsSync(path.join(workspaceRoot, 'src', 'stale.txt')), 'expired approval must not mutate the workspace');
+
   const noisy = requestApproval(dataRoot, {
     workspaceId: workspace.id,
     operation: 'terminal',

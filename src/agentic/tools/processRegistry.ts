@@ -365,30 +365,35 @@ function listProcesses(dataRoot, workspaceId = '') {
     });
 }
 
-function getProcess(dataRoot, processId) {
-  const row = listProcesses(dataRoot).find((item) => item.id === processId);
+function getProcess(dataRoot, processId, workspaceId = '') {
+  const row = listProcesses(dataRoot, workspaceId).find((item) => item.id === processId);
   return row || null;
 }
 
-function processLogs(dataRoot, processId, limit = 100) {
-  const row = getProcess(dataRoot, processId);
+function processLogs(dataRoot, processId, limit = 100, workspaceId = '') {
+  const row = getProcess(dataRoot, processId, workspaceId);
+  if (!row) return { ok: false, reason: 'process_not_found', processId, logs: [] };
   const logs = Array.isArray(row?.logs) ? row.logs : [];
   return {
+    ok: true,
     processId,
     logs: logs.slice(-Math.max(1, Math.min(500, Number(limit || 100))))
   };
 }
 
-function processNotifications(dataRoot, processId, limit = 100) {
-  const row = getProcess(dataRoot, processId);
+function processNotifications(dataRoot, processId, limit = 100, workspaceId = '') {
+  const row = getProcess(dataRoot, processId, workspaceId);
+  if (!row) return { ok: false, reason: 'process_not_found', processId, notifications: [] };
   const notifications = Array.isArray(row?.notifications) ? row.notifications : [];
   return {
+    ok: true,
     processId,
     notifications: notifications.slice(-Math.max(1, Math.min(500, Number(limit || 100))))
   };
 }
 
-function writeProcessStdin(processId, text) {
+function writeProcessStdin(processId, text, dataRoot = '', workspaceId = '') {
+  if (workspaceId && !getProcess(dataRoot, processId, workspaceId)) return { ok: false, reason: 'process_not_found' };
   const active = activeProcesses.get(processId);
   if (!active) return { ok: false, reason: 'process_not_running' };
   if (!active.child.stdin?.writable) return { ok: false, reason: 'stdin_not_writable' };
@@ -396,9 +401,10 @@ function writeProcessStdin(processId, text) {
   return { ok: true, processId, bytes: Buffer.byteLength(String(text || ''), 'utf8') };
 }
 
-function waitProcess(dataRoot, processId, timeoutMs = 300000) {
+function waitProcess(dataRoot, processId, timeoutMs = 300000, workspaceId = '') {
+  if (workspaceId && !getProcess(dataRoot, processId, workspaceId)) return Promise.resolve({ ok: false, reason: 'process_not_found' });
   const active = activeProcesses.get(processId);
-  if (!active) return Promise.resolve({ ok: true, process: getProcess(dataRoot, processId) });
+  if (!active) return Promise.resolve({ ok: true, process: getProcess(dataRoot, processId, workspaceId) });
   const timeout = Math.max(100, Math.min(1800000, Number(timeoutMs || 300000)));
   return new Promise((resolve) => {
     let settled = false;
@@ -414,30 +420,32 @@ function waitProcess(dataRoot, processId, timeoutMs = 300000) {
       cleanup();
       resolve(value);
     };
-    const onClose = () => finish({ ok: true, process: getProcess(dataRoot, processId) });
-    const onError = () => finish({ ok: false, reason: 'process_error', process: getProcess(dataRoot, processId) });
+    const onClose = () => finish({ ok: true, process: getProcess(dataRoot, processId, workspaceId) });
+    const onError = () => finish({ ok: false, reason: 'process_error', process: getProcess(dataRoot, processId, workspaceId) });
     active.child.once('close', onClose);
     active.child.once('error', onError);
     timer = setTimeout(() => {
-      finish({ ok: false, reason: 'process_wait_timeout', process: getProcess(dataRoot, processId) });
+      finish({ ok: false, reason: 'process_wait_timeout', process: getProcess(dataRoot, processId, workspaceId) });
     }, timeout);
   });
 }
 
-async function killProcess(dataRoot, processId) {
+async function killProcess(dataRoot, processId, workspaceId = '') {
+  if (workspaceId && !getProcess(dataRoot, processId, workspaceId)) return { ok: false, reason: 'process_not_found', processId };
   return await stopActiveProcess(dataRoot, processId, 'process_killed');
 }
 
-function closeProcess(dataRoot, processId) {
+function closeProcess(dataRoot, processId, workspaceId = '') {
+  if (workspaceId && !getProcess(dataRoot, processId, workspaceId)) return { ok: false, reason: 'process_not_found', processId };
   const active = activeProcesses.get(processId);
   if (active) return { ok: false, reason: 'process_still_running', processId };
-  const row = getProcess(dataRoot, processId);
+  const row = getProcess(dataRoot, processId, workspaceId);
   if (!row) return { ok: false, reason: 'process_not_found', processId };
   const updated = updateProcess(dataRoot, processId, {
     status: 'closed',
     closedAt: new Date().toISOString()
   });
-  return { ok: true, processId, process: updated || getProcess(dataRoot, processId) };
+  return { ok: true, processId, process: updated || getProcess(dataRoot, processId, workspaceId) };
 }
 
 module.exports = {

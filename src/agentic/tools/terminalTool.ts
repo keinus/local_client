@@ -397,13 +397,13 @@ function createTerminalTools(options: any = {}) {
       async execute(input: any = {}) {
         const operation = String(input.operation || '').trim();
         if (operation === 'list') return { processes: listProcesses(dataRoot, workspaceId) };
-        if (operation === 'get') return { process: getProcess(dataRoot, String(input.processId || '')) };
-        if (operation === 'logs') return processLogs(dataRoot, String(input.processId || ''), input.limit);
-        if (operation === 'notifications') return processNotifications(dataRoot, String(input.processId || ''), input.limit);
-        if (operation === 'stdin') return writeProcessStdin(String(input.processId || ''), String(input.input || ''));
-        if (operation === 'wait') return await waitProcess(dataRoot, String(input.processId || ''), input.timeoutMs);
-        if (operation === 'kill') return killProcess(dataRoot, String(input.processId || ''));
-        if (operation === 'close') return closeProcess(dataRoot, String(input.processId || ''));
+        if (operation === 'get') return { process: getProcess(dataRoot, String(input.processId || ''), workspaceId) };
+        if (operation === 'logs') return processLogs(dataRoot, String(input.processId || ''), input.limit, workspaceId);
+        if (operation === 'notifications') return processNotifications(dataRoot, String(input.processId || ''), input.limit, workspaceId);
+        if (operation === 'stdin') return writeProcessStdin(String(input.processId || ''), String(input.input || ''), dataRoot, workspaceId);
+        if (operation === 'wait') return await waitProcess(dataRoot, String(input.processId || ''), input.timeoutMs, workspaceId);
+        if (operation === 'kill') return killProcess(dataRoot, String(input.processId || ''), workspaceId);
+        if (operation === 'close') return closeProcess(dataRoot, String(input.processId || ''), workspaceId);
         throw new Error('invalid_process_operation');
       }
     }

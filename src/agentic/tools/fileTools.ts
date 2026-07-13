@@ -127,6 +127,11 @@ function listFiles(root, policy, maxFiles = 5000) {
       if (entry.isDirectory()) {
         stack.push(childRel);
       } else if (entry.isFile()) {
+        try {
+          assertPathAllowed(root, childRel, policy, 'read');
+        } catch {
+          continue;
+        }
         out.push(childRel.replaceAll('\\', '/'));
         if (out.length >= maxFiles) break;
       }
@@ -528,10 +533,15 @@ function createFileTools(options: any = {}) {
         if (rgAvailable()) {
           try {
             results = runRgContent(searchRoot.absolutePath, query, glob, limit, offset, context);
-            results = results.map((row) => ({
-              ...row,
-              path: path.relative(workspaceRoot, path.join(searchRoot.absolutePath, row.path)).replaceAll('\\', '/')
-            }));
+            results = results.flatMap((row) => {
+              const workspaceRel = path.relative(workspaceRoot, path.join(searchRoot.absolutePath, row.path)).replaceAll('\\', '/');
+              try {
+                assertPathAllowed(workspaceRoot, workspaceRel, policy, 'read');
+                return [{ ...row, path: workspaceRel }];
+              } catch {
+                return [];
+              }
+            });
           } catch {
             results = [];
           }

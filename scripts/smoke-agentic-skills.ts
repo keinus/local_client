@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   listSkills,
+  resourceSkillRootCandidates,
   listManageableSkills,
   readSkillContent,
   saveUserSkill,
@@ -39,6 +40,12 @@ function writeSkill(dir, content) {
 
 function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-skills-'));
+  const repoRoot = path.join(__dirname, '..', '..');
+  const builtinRoots = new Set([
+    path.resolve(repoRoot, 'resources', 'skills'),
+    path.resolve(repoRoot, 'build', 'resources', 'skills')
+  ]);
+  assert(builtinRoots.has(path.resolve(resourceSkillRootCandidates()[0] || '')), 'bundled skill resources must take precedence over external resourcesPath files');
   const manageable = listManageableSkills(dataRoot);
   const builtins = manageable.filter((skill) => skill.origin === 'builtin');
   assert(builtins.length >= 80, `expected bundled skills, got ${builtins.length}`);

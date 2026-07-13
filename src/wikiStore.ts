@@ -15,6 +15,7 @@ const {
 } = require('./wikiVectorStore');
 const { rerankWikiDocs, isWikiRerankEnabled, DEFAULT_RERANK_MODEL } = require('./wikiReranker');
 const { runPagedText } = require('./llmClient');
+const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiModelProfile');
 const { auditCitations } = require('./citationAudit');
 const { formatPrompt } = require('./promptResources');
 const { appDbPath, getAppDb, registerAppDbInitializer } = require('./sqliteDb');
@@ -116,8 +117,11 @@ const WIKI_LIST_DOCS_METADATA_COLUMN_NAMES = [
 const WIKI_LIST_DOCS_METADATA_COLUMNS = WIKI_LIST_DOCS_METADATA_COLUMN_NAMES.join(', ');
 const WIKI_LIST_DOCS_METADATA_SELECT = WIKI_LIST_DOCS_METADATA_COLUMN_NAMES.map((column) => `d.${column}`).join(', ');
 
-const MATERIALIZE_MIN_TIMEOUT_MS = 120000;
+const MATERIALIZE_MIN_TIMEOUT_MS = 60000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
+const MATERIALIZE_COVERAGE_VERSION = 1;
+const MATERIALIZE_PLAN_MAX_OUTPUT_TOKENS = 2048;
+const MATERIALIZE_PLAN_MAX_PROMPT_BYTES = 192 * 1024;
 const WIKI_MANAGEMENT_MODES = Object.freeze(['llm_managed', 'human_curated', 'hybrid']);
 const WIKI_MANAGEMENT_MODE_SET = new Set(WIKI_MANAGEMENT_MODES);
 const SYSTEM_PAGE_PATHS = new Set(['schema.md', 'index.md', 'log.md']);
@@ -309,11 +313,15 @@ function normalizeFolderPath(value, layer = 'wiki') {
   const clean = String(value || '').trim().replaceAll('\\', '/').replace(/^\/+|\/+$/g, '');
   if (!clean) throw new Error('invalid_wiki_folder_path:empty');
   if (clean.endsWith('.md')) throw new Error(`invalid_wiki_folder_path:document:${clean}`);
-  const prefixed = clean.startsWith('raw/') || clean.startsWith('wiki/')
+  const prefixed = clean === 'raw' || clean === 'wiki' || clean.startsWith('raw/') || clean.startsWith('wiki/')
     ? clean
     : `${String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki'}/${clean}`;
   assertSafeWikiPath(`${prefixed}/__folder__.md`);
   return prefixed;
+}
+
+function escapeSqlLike(value) {
+  return String(value || '').replace(/[!%_]/g, (match) => `!${match}`);
 }
 
 function folderNameFromPath(folderPath) {
@@ -713,6 +721,7 @@ CREATE TABLE IF NOT EXISTS wiki_change_sets (
   provider TEXT NOT NULL DEFAULT '',
   model TEXT NOT NULL DEFAULT '',
   instruction TEXT NOT NULL DEFAULT '',
+  coverage_json TEXT NOT NULL DEFAULT '{}',
   review_note TEXT NOT NULL DEFAULT '',
   rejection_reason TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -907,6 +916,7 @@ function initSchema(db, options: any = {}) {
   ensureTableColumn(db, 'wiki_revisions', 'snapshot_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureTableColumn(db, 'wiki_change_sets', 'review_note', "TEXT NOT NULL DEFAULT ''");
   ensureTableColumn(db, 'wiki_change_sets', 'rejection_reason', "TEXT NOT NULL DEFAULT ''");
+  ensureTableColumn(db, 'wiki_change_sets', 'coverage_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureTableColumn(db, 'wiki_change_set_items', 'base_revision', 'INTEGER NOT NULL DEFAULT 0');
   ensureTableColumn(db, 'wiki_change_set_items', 'base_snapshot_json', "TEXT NOT NULL DEFAULT '{}'");
   ensureTableColumn(db, 'wiki_change_set_items', 'sort_order', 'INTEGER NOT NULL DEFAULT 0');
@@ -1898,7 +1908,10 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
   if (duplicate && duplicate.id !== existing.id) throw new Error(`wiki_path_exists:${nextPath}`);
 
   const now = isoNow();
-  const nextRevision = Number(existing.revision || 1) + 1;
+  const recordMutation = options.recordMutation !== false;
+  const nextRevision = recordMutation
+    ? Number(existing.revision || 1) + 1
+    : Number(existing.revision || 1);
   const row = {
     ...existing,
     path: nextPath,
@@ -1927,8 +1940,8 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
     db.prepare('UPDATE wiki_source_links SET raw_path = ? WHERE raw_path = ?').run(nextPath, existing.path);
     db.prepare('UPDATE wiki_source_links SET wiki_path = ? WHERE wiki_doc_id = ?').run(nextPath, existing.id);
     const referencing = db.prepare(
-      "SELECT id, body_markdown FROM wiki_docs WHERE status = ? AND path NOT IN ('index.md', 'log.md') AND body_markdown LIKE ?"
-    ).all('active', `%[[${existing.path}%`);
+      "SELECT id, body_markdown FROM wiki_docs WHERE status = ? AND path NOT IN ('index.md', 'log.md') AND body_markdown LIKE ? ESCAPE '!'"
+    ).all('active', `%[[${escapeSqlLike(existing.path)}%`);
     for (const ref of referencing) {
       const rewritten = rewriteWikiLinkTarget(ref.body_markdown, existing.path, nextPath);
       if (rewritten !== ref.body_markdown) {
@@ -1942,22 +1955,24 @@ function moveDocRow(db, idOrPath, input: any = {}, options: any = {}) {
 
   const moved = getDocById(db, existing.id);
   rebuildLinks(db, moved);
-  recordDocRevision(db, moved, {
-    revision: nextRevision,
-    changeSummary: `move ${existing.path} -> ${nextPath}`,
-    origin: String(options.revisionOrigin || input.revision_origin || input.revisionOrigin || input.origin || 'move'),
-    createdAt: now
-  });
-  if (moved.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, existing.id, 'upsert');
-  if (moved.layer === 'wiki' && options.vectorSyncEnabled === false) {
-    markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
+  if (recordMutation) {
+    recordDocRevision(db, moved, {
+      revision: nextRevision,
+      changeSummary: `move ${existing.path} -> ${nextPath}`,
+      origin: String(options.revisionOrigin || input.revision_origin || input.revisionOrigin || input.origin || 'move'),
+      createdAt: now
+    });
+    if (moved.layer === 'wiki' && options.vectorSyncEnabled !== false) queueVectorSync(db, existing.id, 'upsert');
+    if (moved.layer === 'wiki' && options.vectorSyncEnabled === false) {
+      markWikiVectorFullRebuildRequired(db, 'embedding_disabled_write');
+    }
+    appendEvent(db, 'doc_move', existing.id, `Moved ${existing.path} to ${nextPath}`, {
+      old_path: existing.path,
+      path: nextPath,
+      category,
+      sort_order: sortOrder
+    });
   }
-  appendEvent(db, 'doc_move', existing.id, `Moved ${existing.path} to ${nextPath}`, {
-    old_path: existing.path,
-    path: nextPath,
-    category,
-    sort_order: sortOrder
-  });
   return moved;
 }
 
@@ -2163,13 +2178,15 @@ function renameWikiFolder(dataRoot, input: any = {}, config = {}) {
            VALUES (?, ?, ?, ?, 0, ?, ?)`
         ).run(randomId('folder'), folderLayerFromPath(newPath), newPath, folderNameFromPath(newPath), now, now);
       }
-      const childFolders = db.prepare('SELECT * FROM wiki_folders WHERE path LIKE ?').all(`${oldPath}/%`);
+      const childFolders = db.prepare("SELECT * FROM wiki_folders WHERE path LIKE ? ESCAPE '!'")
+        .all(`${escapeSqlLike(oldPath)}/%`);
       for (const folder of childFolders) {
         const nextChildPath = rewritePathPrefix(folder.path, oldPath, newPath);
         db.prepare('UPDATE wiki_folders SET path = ?, name = ?, updated_at = ? WHERE id = ?')
           .run(nextChildPath, folderNameFromPath(nextChildPath), now, folder.id);
       }
-      const docs = db.prepare('SELECT id, path FROM wiki_docs WHERE path LIKE ?').all(`${oldPath}/%`);
+      const docs = db.prepare("SELECT id, path FROM wiki_docs WHERE path LIKE ? ESCAPE '!'")
+        .all(`${escapeSqlLike(oldPath)}/%`);
       for (const doc of docs) {
         moveDocRow(db, doc.id, { newPath: rewritePathPrefix(doc.path, oldPath, newPath) }, { vectorSyncEnabled });
       }
@@ -2226,13 +2243,14 @@ function deleteWikiFolder(dataRoot, input: any = {}, config = {}) {
       const folderPath = normalizeFolderPath(input.path, input.layer || 'wiki');
       if (folderPath === 'wiki' || folderPath === 'raw') throw new Error(`wiki_folder_root_delete_blocked:${folderPath}`);
       const childDocs = db.prepare(
-        'SELECT id, path, layer, status FROM wiki_docs WHERE path LIKE ? ORDER BY length(path) DESC, path DESC'
-      ).all(`${folderPath}/%`);
+        "SELECT id, path, layer, status FROM wiki_docs WHERE path LIKE ? ESCAPE '!' ORDER BY length(path) DESC, path DESC"
+      ).all(`${escapeSqlLike(folderPath)}/%`);
       const deleteStatements = createDocDeleteStatements(db);
       for (const doc of childDocs) {
         deleteDocRow(db, doc.id, true, { vectorSyncEnabled, deleteStatements });
       }
-      const folderDelete = db.prepare('DELETE FROM wiki_folders WHERE path = ? OR path LIKE ?').run(folderPath, `${folderPath}/%`);
+      const folderDelete = db.prepare("DELETE FROM wiki_folders WHERE path = ? OR path LIKE ? ESCAPE '!'")
+        .run(folderPath, `${escapeSqlLike(folderPath)}/%`);
       appendEvent(db, 'folder_delete', '', `Deleted folder ${folderPath}`, {
         path: folderPath,
         deleted_docs: childDocs.length,
@@ -3437,24 +3455,26 @@ function moveAndUpdateWikiDoc(dataRoot, id, input: any = {}, config = {}) {
       delete patch.path;
       delete patch.newPath;
       delete patch.new_path;
-      let row = updateDocRow(db, existing.id, patch, {
+      let target = existing;
+      if (nextPath !== existing.path) {
+        target = moveDocRow(db, existing.id, {
+          newPath: nextPath,
+          title: input.title || existing.title,
+          type: input.type || existing.type,
+          category: Object.prototype.hasOwnProperty.call(input, 'category') ? input.category : existing.category,
+          sortOrder: input.sortOrder ?? input.sort_order ?? existing.sort_order,
+          origin: editOrigin
+        }, {
+          vectorSyncEnabled,
+          revisionOrigin: editOrigin,
+          recordMutation: false
+        });
+      }
+      const row = updateDocRow(db, target.id, patch, {
         vectorSyncEnabled,
         changeSummary,
         revisionOrigin: editOrigin
       });
-      if (nextPath !== existing.path) {
-        row = moveDocRow(db, row.id, {
-          newPath: nextPath,
-          title: row.title,
-          type: row.type,
-          category: row.category,
-          sortOrder: row.sort_order,
-          origin: editOrigin
-        }, {
-          vectorSyncEnabled,
-          revisionOrigin: editOrigin
-        });
-      }
       rebuildWikiIndex(db);
       appendLog(db, 'edit', row.title, [
         nextPath !== existing.path
@@ -4194,6 +4214,236 @@ function contextDoc(row, maxChars = 2400) {
   };
 }
 
+function materializeSourceUnitKind(text, forcedKind = '') {
+  if (forcedKind) return forcedKind;
+  const value = String(text || '').trim();
+  if (/^ {0,3}(?:```|~~~)/.test(value) || /^(?: {4}|\t)/.test(value)) return 'code';
+  if (/^#{1,6}\s+/.test(value)) return 'heading';
+  if (/^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(value)) return 'list';
+  if (/^\s*\|.*\|\s*$/m.test(value)) return 'table';
+  if (/^\s*>/.test(value)) return 'blockquote';
+  if (/\b(?:ERROR|Exception|Traceback|unsupported|failed)\b[:\s]/i.test(value)) return 'error';
+  if (/^\s*(?:CREATE|ALTER|DROP|SELECT|INSERT|UPDATE|DELETE|MATCH|GRAPH_TABLE|WITH|EXPLAIN|npm|node|git|curl|docker|kubectl|psql)\b/i.test(value)) return 'command';
+  return 'paragraph';
+}
+
+function materializeExactLiterals(text, kind = '') {
+  const value = String(text || '');
+  const literals = [];
+  const push = (item) => {
+    const normalized = String(item || '').trim();
+    if (normalized && normalized.length <= 320 && !literals.includes(normalized)) literals.push(normalized);
+  };
+  for (const match of value.matchAll(/`([^`\n]{1,300})`/g)) push(match[1]);
+  for (const match of value.matchAll(/\b\d+(?:[.,]\d+)*(?:%|ms|s|KB|MB|GB|TB|홉|회|개|건|위)?\b/gi)) push(match[0]);
+  if (['code', 'command', 'error', 'table_row'].includes(String(kind)) && value.trim().length <= 320) push(value.trim());
+  return literals.slice(0, 24);
+}
+
+function materializeMarkdownLines(source) {
+  const rows = [];
+  let cursor = 0;
+  while (cursor < source.length) {
+    const newline = source.indexOf('\n', cursor);
+    const end = newline >= 0 ? newline + 1 : source.length;
+    let contentEnd = newline >= 0 ? newline : source.length;
+    if (contentEnd > cursor && source[contentEnd - 1] === '\r') contentEnd -= 1;
+    rows.push({
+      start: cursor,
+      end,
+      text: source.slice(cursor, contentEnd)
+    });
+    cursor = end;
+  }
+  return rows;
+}
+
+function materializeMarkdownBlocks(value) {
+  const source = String(value || '');
+  const rows = materializeMarkdownLines(source);
+  const isBlank = (row) => !row || /^\s*$/.test(row.text);
+  const isFence = (row) => row && row.text.match(/^ {0,3}(`{3,}|~{3,})/);
+  const isList = (row) => row && /^ {0,3}(?:[-+*]|\d+[.)])(?:[ \t]+|$)/.test(row.text);
+  const isIndented = (row) => row && /^(?: {2,}|\t)\S/.test(row.text);
+  const isQuote = (row) => row && /^ {0,3}>/.test(row.text);
+  const isAtxHeading = (row) => row && /^ {0,3}#{1,6}(?:[ \t]+|$)/.test(row.text);
+  const isThematicBreak = (row) => row && /^ {0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(row.text);
+  const isTableDelimiter = (row) => row && /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(row.text);
+  const isPipeRow = (row) => row && row.text.includes('|');
+  const isHtmlStart = (row) => row && /^\s*<(?:!--|\/?(?:address|article|aside|blockquote|details|dialog|div|dl|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|main|nav|ol|p|pre|script|section|style|summary|table|textarea|ul)\b)/i.test(row.text);
+  const nextNonBlank = (start) => {
+    let index = start;
+    while (index < rows.length && isBlank(rows[index])) index += 1;
+    return index;
+  };
+
+  const rawBlocks = [];
+  let index = nextNonBlank(0);
+  const prefix = rows.length && index < rows.length ? source.slice(0, rows[index].start) : source;
+  while (index < rows.length) {
+    const startIndex = index;
+    let endIndex = index + 1;
+    let kind = '';
+    const line = rows[index];
+    const fence = isFence(line);
+
+    if (startIndex === nextNonBlank(0) && /^---\s*$/.test(line.text.replace(/^\uFEFF/, ''))) {
+      kind = 'frontmatter';
+      while (endIndex < rows.length) {
+        const closing = rows[endIndex].text;
+        endIndex += 1;
+        if (/^(?:---|\.\.\.)\s*$/.test(closing)) break;
+      }
+    } else if (fence) {
+      kind = 'code';
+      const marker = fence[1][0];
+      const minimum = fence[1].length;
+      const closingPattern = new RegExp(`^ {0,3}${marker === '`' ? '`' : '~'}{${minimum},}\\s*$`);
+      while (endIndex < rows.length) {
+        const closing = rows[endIndex].text;
+        endIndex += 1;
+        if (closingPattern.test(closing)) break;
+      }
+    } else if (/^(?: {4}|\t)/.test(line.text)) {
+      kind = 'code';
+      while (endIndex < rows.length) {
+        if (/^(?: {4}|\t)/.test(rows[endIndex].text)) {
+          endIndex += 1;
+          continue;
+        }
+        if (isBlank(rows[endIndex])) {
+          const next = nextNonBlank(endIndex);
+          if (next < rows.length && /^(?: {4}|\t)/.test(rows[next].text)) {
+            endIndex = next;
+            continue;
+          }
+        }
+        break;
+      }
+    } else if (isPipeRow(line) && isTableDelimiter(rows[index + 1])) {
+      kind = 'table';
+      endIndex = index + 2;
+      while (endIndex < rows.length && !isBlank(rows[endIndex]) && isPipeRow(rows[endIndex])) endIndex += 1;
+    } else if (isList(line)) {
+      kind = 'list';
+      while (endIndex < rows.length) {
+        if (isList(rows[endIndex]) || isIndented(rows[endIndex])) {
+          endIndex += 1;
+          continue;
+        }
+        if (!isBlank(rows[endIndex])) {
+          const next = rows[endIndex];
+          if (
+            isFence(next) || isQuote(next) || isAtxHeading(next) || isThematicBreak(next)
+            || isHtmlStart(next) || (isPipeRow(next) && isTableDelimiter(rows[endIndex + 1]))
+          ) break;
+          // CommonMark permits an unindented lazy continuation directly after
+          // a list item. Keep it inside the compound list block.
+          endIndex += 1;
+          continue;
+        }
+        if (isBlank(rows[endIndex])) {
+          const next = nextNonBlank(endIndex);
+          if (next < rows.length && (isList(rows[next]) || isIndented(rows[next]))) {
+            endIndex = next;
+            continue;
+          }
+        }
+        break;
+      }
+    } else if (isQuote(line)) {
+      kind = 'blockquote';
+      while (endIndex < rows.length) {
+        if (isQuote(rows[endIndex])) {
+          endIndex += 1;
+          continue;
+        }
+        if (!isBlank(rows[endIndex])) {
+          const next = rows[endIndex];
+          if (
+            isFence(next) || isList(next) || isAtxHeading(next) || isThematicBreak(next)
+            || isHtmlStart(next) || (isPipeRow(next) && isTableDelimiter(rows[endIndex + 1]))
+          ) break;
+          // Lazy blockquote continuation lines do not repeat the `>` marker.
+          endIndex += 1;
+          continue;
+        }
+        if (isBlank(rows[endIndex])) {
+          const next = nextNonBlank(endIndex);
+          if (next < rows.length && isQuote(rows[next])) {
+            endIndex = next;
+            continue;
+          }
+        }
+        break;
+      }
+    } else if (isHtmlStart(line)) {
+      kind = 'html';
+      const comment = /^\s*<!--/.test(line.text);
+      const opaqueTag = line.text.match(/^\s*<(script|style|pre|textarea)\b/i)?.[1]?.toLowerCase() || '';
+      const opaqueClosing = opaqueTag ? new RegExp(`<\\/${opaqueTag}\\s*>`, 'i') : null;
+      while (endIndex < rows.length) {
+        if (comment && rows[endIndex - 1].text.includes('-->')) break;
+        if (opaqueClosing && opaqueClosing.test(rows[endIndex - 1].text)) break;
+        if (!comment && !opaqueClosing && isBlank(rows[endIndex])) break;
+        endIndex += 1;
+      }
+    } else if (isAtxHeading(line)) {
+      kind = 'heading';
+    } else if (isThematicBreak(line)) {
+      kind = 'thematic_break';
+    } else {
+      kind = 'paragraph';
+      while (endIndex < rows.length && !isBlank(rows[endIndex])) {
+        const next = rows[endIndex];
+        if (endIndex === startIndex + 1 && /^ {0,3}(?:=+|-+)\s*$/.test(next.text)) {
+          kind = 'heading';
+          endIndex += 1;
+          break;
+        }
+        if (
+          isFence(next) || isList(next) || isQuote(next) || isAtxHeading(next) || isThematicBreak(next)
+          || isHtmlStart(next) || /^(?: {4}|\t)/.test(next.text)
+          || (isPipeRow(next) && isTableDelimiter(rows[endIndex + 1]))
+        ) break;
+        endIndex += 1;
+      }
+    }
+
+    const startOffset = rows[startIndex].start;
+    const endOffset = rows[Math.max(startIndex, endIndex - 1)].end;
+    const separatorEndIndex = nextNonBlank(endIndex);
+    const separatorEndOffset = separatorEndIndex < rows.length ? rows[separatorEndIndex].start : source.length;
+    const markdown = source.slice(startOffset, endOffset);
+    rawBlocks.push({
+      kind: materializeSourceUnitKind(markdown, kind),
+      markdown,
+      text: markdown,
+      separatorAfter: source.slice(endOffset, separatorEndOffset),
+      startOffset,
+      endOffset
+    });
+    index = separatorEndIndex;
+  }
+
+  const occurrenceByHash = new Map();
+  const blocks = rawBlocks.map((block, blockIndex) => {
+    const hash = sha256(`${block.kind}\n${block.markdown}`);
+    const occurrence = Number(occurrenceByHash.get(hash) || 0) + 1;
+    occurrenceByHash.set(hash, occurrence);
+    const blockId = `source-block-${hash.slice(0, 12)}-${Number(block.startOffset || 0).toString(36)}-${occurrence}`;
+    return {
+      blockId,
+      unitId: blockId,
+      index: blockIndex + 1,
+      hash,
+      ...block,
+      exactLiterals: materializeExactLiterals(block.markdown, block.kind)
+    };
+  });
+  return { prefix, blocks };
+}
+
 function buildMaterializeContext(db, raw, cfg, input: any = {}) {
   const schema = getDocByPath(db, 'schema.md');
   const previousRevision = db.prepare(
@@ -4228,10 +4478,17 @@ function buildMaterializeContext(db, raw, cfg, input: any = {}) {
   const related = [...linkedWiki, ...relatedSources].filter(Boolean);
   const previousBody = String(previousSnapshot.bodyMarkdown || previousRevision?.body_markdown || '');
   const rawBody = String(raw.body_markdown || '');
+  const sourceBlockSet = materializeMarkdownBlocks(rawBody);
   return {
     trace: ['schema', previousRevision ? 'previous_raw_revision' : '', linkedWikiRows.length ? 'linked_wiki' : '', relatedSourceRows.length ? 'related_sources' : '', 'raw'].filter(Boolean),
     schema: budgetContextDoc(schema, 8000),
     raw: budgetContextDoc(raw, 48000),
+    rawRecord: { ...raw },
+    sourceBlocks: sourceBlockSet.blocks,
+    sourcePrefix: sourceBlockSet.prefix,
+    // Keep the coverage/evidence seam compatible while source blocks replace
+    // the former line-sized source units.
+    sourceUnits: sourceBlockSet.blocks,
     rawFullBodyMarkdown: rawBody,
     rawFullBodyText: String(raw.body_text || normalizeBodyText(rawBody)),
     previousRaw: previousRevision ? {
@@ -4252,6 +4509,7 @@ function buildMaterializeContext(db, raw, cfg, input: any = {}) {
       revision: Number(primary.revision || 1),
       managementMode: primary.management_mode || 'hybrid'
     } : null,
+    primaryTargetBodyMarkdown: primary ? String(primary.body_markdown || '') : '',
     related,
     relatedPaths: related.map((row) => row.path).filter(Boolean)
   };
@@ -4333,6 +4591,7 @@ function contextMeta(context) {
     trace: Array.isArray(context?.trace) ? context.trace : [],
     relatedPaths: Array.isArray(context?.relatedPaths) ? context.relatedPaths : [],
     primaryTarget: context?.primaryTarget || null,
+    sourceUnitCount: Array.isArray(context?.sourceUnits) ? context.sourceUnits.length : 0,
     sourceRevision: Number(context?.raw?.sourceRevision || 1),
     previousSourceRevision: Number(context?.previousRaw?.sourceRevision || 0)
   };
@@ -4384,7 +4643,16 @@ function normalizeWikiClaims(input, bodyMarkdown) {
       text,
       type: String(row.claim_type || row.type || 'assertion'),
       confidence: Number.isFinite(Number(row.confidence)) ? Number(row.confidence) : 1,
-      status: String(row.status || 'active')
+      status: String(row.status || 'active'),
+      sourceUnitIds: Array.from(new Set(
+        (Array.isArray(row.sourceUnitIds || row.source_unit_ids)
+          ? (row.sourceUnitIds || row.source_unit_ids)
+          : String(row.sourceUnitId || row.source_unit_id || '').trim()
+            ? [row.sourceUnitId || row.source_unit_id]
+            : [])
+          .map((value) => String(value || '').trim())
+          .filter(Boolean)
+      ))
     };
   }).filter(Boolean);
 }
@@ -4493,8 +4761,55 @@ function materializeTargetPath(raw, change: any = {}) {
   return targetPath;
 }
 
-function defaultRawEvidence(raw, claimId) {
-  const quote = String(raw?.body_text || raw?.body_markdown || '').slice(0, 240);
+function materializeEvidenceSourceText(raw) {
+  return String(raw?.body_markdown || raw?.body_text || '');
+}
+
+function materializeEvidenceTerms(value) {
+  const ignored = new Set(['this', 'that', 'with', 'from', 'into', 'about', 'source', 'wiki', '문서', '원본', '대한']);
+  return Array.from(new Set(
+    (String(value || '').toLowerCase().match(/[a-z0-9가-힣][a-z0-9가-힣_.-]{1,}/g) || [])
+      .filter((term) => term.length >= 2 && !ignored.has(term))
+  ));
+}
+
+function materializeEvidenceRelevant(claimText, quote) {
+  const terms = materializeEvidenceTerms(claimText);
+  if (!terms.length) return true;
+  const normalizedQuote = String(quote || '').toLowerCase();
+  return terms.some((term) => normalizedQuote.includes(term));
+}
+
+function deriveMaterializeEvidenceQuote(raw, claimText, allowFallback = false) {
+  const sourceText = materializeEvidenceSourceText(raw);
+  const candidates = sourceText
+    .split(/(?:\r?\n){2,}|(?<=[.!?。！？])\s+/)
+    .map((part) => part.trim())
+    .filter((part) => part && !/^#{1,6}\s/.test(part));
+  const terms = materializeEvidenceTerms(claimText);
+  let best = '';
+  let bestScore = 0;
+  for (const candidate of candidates) {
+    const lower = candidate.toLowerCase();
+    const score = terms.reduce((sum, term) => sum + (lower.includes(term) ? 1 : 0), 0);
+    if (score > bestScore || (score === bestScore && score > 0 && candidate.length < best.length)) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  if (bestScore > 0) return best.slice(0, 600);
+  if (!allowFallback) return '';
+  return String(candidates[0] || sourceText).slice(0, 600);
+}
+
+function defaultRawEvidence(raw, claimId, claimText = '', options: any = {}) {
+  const sourceText = materializeEvidenceSourceText(raw);
+  const preferredQuote = String(options.preferredQuote || '').trim();
+  const quote = preferredQuote && sourceText.includes(preferredQuote)
+    ? preferredQuote
+    : deriveMaterializeEvidenceQuote(raw, claimText, options.allowFallback === true);
+  if (!quote) throw new Error(`invalid_materialize_response:evidence_quote_required:${claimId}`);
+  const quoteOffset = Math.max(0, sourceText.indexOf(quote));
   return {
     claimId,
     evidenceId: `ev-${claimId}`,
@@ -4504,15 +4819,18 @@ function defaultRawEvidence(raw, claimId) {
     usageType: 'evidence',
     citationLabel: String(raw?.title || raw?.path || ''),
     locator: 'body',
-    quoteOffset: 0,
+    quoteOffset,
     quoteLength: quote.length,
     quote,
     confidence: 0.7
   };
 }
 
-function bindMaterializeEvidenceToRawSource(change, raw) {
+function bindMaterializeEvidenceToRawSource(change, raw, context: any = {}) {
   if (change.changeType === 'delete' || !raw?.path) return change;
+  const sourceUnitById = new Map((Array.isArray(context?.sourceUnits) ? context.sourceUnits : [])
+    .map((unit) => [String(unit?.unitId || ''), unit])
+    .filter(([unitId]) => unitId));
   const evidenceByClaimId = new Map((Array.isArray(change.evidence) ? change.evidence : [])
     .map((row) => [String(row?.claimId || row?.claim_id || '').trim(), row])
     .filter(([claimId]) => claimId));
@@ -4522,11 +4840,38 @@ function bindMaterializeEvidenceToRawSource(change, raw) {
       const claimId = String(claim?.claimId || claim?.claim_id || '').trim();
       if (!claimId) return null;
       const existing: any = evidenceByClaimId.get(claimId) || {};
-      const systemEvidence = defaultRawEvidence(raw, claimId);
+      const sourceText = materializeEvidenceSourceText(raw);
+      const existingQuote = String(existing.quote || existing.evidenceQuote || existing.evidence_quote || '').trim();
+      const normalizedSource = normalizeBodyText(sourceText).replace(/\s+/g, ' ').trim();
+      const normalizedQuote = normalizeBodyText(existingQuote).replace(/\s+/g, ' ').trim();
+      const existingQuoteValid = Boolean(
+        existingQuote
+        && (sourceText.includes(existingQuote) || (normalizedQuote && normalizedSource.includes(normalizedQuote)))
+        && materializeEvidenceRelevant(claim.text || claim.claimText || claim.claim_text, existingQuote)
+      );
+      const linkedUnits = (Array.isArray(claim.sourceUnitIds || claim.source_unit_ids)
+        ? (claim.sourceUnitIds || claim.source_unit_ids)
+        : [])
+        .map((unitId) => sourceUnitById.get(String(unitId || '')))
+        .filter(Boolean);
+      const preferredQuote = linkedUnits.length ? String(linkedUnits[0]?.text || '').trim().slice(0, 1800) : '';
+      const systemEvidence = defaultRawEvidence(
+        raw,
+        claimId,
+        claim.text || claim.claimText || claim.claim_text || '',
+        { allowFallback: existingQuoteValid, preferredQuote }
+      );
+      const quote = preferredQuote || (existingQuoteValid ? existingQuote : systemEvidence.quote);
+      const quoteOffset = Math.max(0, sourceText.indexOf(quote));
       return {
         ...systemEvidence,
         evidenceId: String(existing.evidenceId || existing.evidence_id || systemEvidence.evidenceId),
         usageType: String(existing.usageType || existing.usage_type || systemEvidence.usageType),
+        citationLabel: String(existing.citationLabel || existing.citation_label || systemEvidence.citationLabel),
+        locator: validEvidenceLocator(existing.locator, raw) ? String(existing.locator) : systemEvidence.locator,
+        quoteOffset,
+        quoteLength: quote.length,
+        quote,
         confidence: Number.isFinite(Number(existing.confidence)) ? Number(existing.confidence) : systemEvidence.confidence
       };
     })
@@ -4534,8 +4879,9 @@ function bindMaterializeEvidenceToRawSource(change, raw) {
   return { ...change, evidence };
 }
 
-function ensureSingleMaterializeEvidence(change, raw) {
+function ensureSingleMaterializeEvidence(change, raw, context: any = {}) {
   if (change.changeType === 'delete' || !raw?.path || change.claims.length) return change;
+  if (!materializeEvidenceSourceText(raw).trim()) return change;
   const slug = slugify(change.title || change.path || raw.title || raw.path, 'source-summary');
   const claimId = `claim-${slug}-summary`;
   const text = change.summary || firstSentences(change.bodyMarkdown, 1) || change.title;
@@ -4546,9 +4892,154 @@ function ensureSingleMaterializeEvidence(change, raw) {
       text,
       type: 'summary',
       confidence: 0.7,
-      status: 'active'
+      status: 'active',
+      sourceUnitIds: (Array.isArray(context?.sourceUnits) ? context.sourceUnits : []).slice(0, 1).map((unit) => unit.unitId)
     }],
-    evidence: [defaultRawEvidence(raw, claimId)]
+    evidence: [defaultRawEvidence(raw, claimId, text, { allowFallback: true })]
+  };
+}
+
+function materializePlanText(value, maxChars = 240) {
+  return String(value || '').replace(/^\s*#{1,6}\s+/, '').replace(/\s+/g, ' ').trim().slice(0, maxChars);
+}
+
+function normalizeMaterializePlanSections(planValue, context: any = {}) {
+  const plan = asObject(planValue);
+  const blocks = Array.isArray(context.sourceBlocks) ? context.sourceBlocks : [];
+  const blockIds = blocks.map((block) => String(block.blockId || block.unitId || '')).filter(Boolean);
+  const indexById = new Map(blockIds.map((blockId, index) => [blockId, index]));
+  const rawSections = Array.isArray(plan.sections) ? plan.sections.map(asObject) : [];
+  if (!blocks.length) return { valid: rawSections.length === 0, sections: [], reason: rawSections.length ? 'empty_source_has_sections' : '' };
+  if (!rawSections.length) return { valid: false, sections: [], reason: 'sections_required' };
+
+  const usesBoundaries = rawSections.every((section) => String(valueByAliases(section, ['startBlockId', 'start_block_id', 'blockId', 'block_id']) || '').trim());
+  const usesLists = rawSections.every((section) => Array.isArray(valueByAliases(section, ['blockIds', 'block_ids', 'sourceBlockIds', 'source_block_ids'])));
+  const normalized = [];
+  if (usesBoundaries) {
+    for (const section of rawSections) {
+      normalized.push({
+        heading: materializePlanText(section.heading || section.title, 120),
+        startBlockId: String(valueByAliases(section, ['startBlockId', 'start_block_id', 'blockId', 'block_id']) || '').trim()
+      });
+    }
+  } else if (usesLists) {
+    const flattened = [];
+    for (const section of rawSections) {
+      const ids = (valueByAliases(section, ['blockIds', 'block_ids', 'sourceBlockIds', 'source_block_ids']) || [])
+        .map((value) => String(value || '').trim())
+        .filter(Boolean);
+      if (!ids.length) return { valid: false, sections: [], reason: 'empty_section' };
+      flattened.push(...ids);
+      normalized.push({
+        heading: materializePlanText(section.heading || section.title, 120),
+        startBlockId: ids[0]
+      });
+    }
+    if (flattened.length !== blockIds.length || flattened.some((blockId, index) => blockId !== blockIds[index])) {
+      return { valid: false, sections: [], reason: 'block_list_not_exact_original_order' };
+    }
+  } else {
+    return { valid: false, sections: [], reason: 'mixed_or_invalid_section_shape' };
+  }
+
+  const seen = new Set();
+  let previousIndex = -1;
+  for (const section of normalized) {
+    const blockIndex = indexById.get(section.startBlockId);
+    if (blockIndex == null) return { valid: false, sections: [], reason: 'unknown_block_id' };
+    if (seen.has(section.startBlockId)) return { valid: false, sections: [], reason: 'duplicate_block_id' };
+    if (Number(blockIndex) <= previousIndex) return { valid: false, sections: [], reason: 'non_monotonic_block_order' };
+    seen.add(section.startBlockId);
+    previousIndex = Number(blockIndex);
+  }
+  if (normalized[0]?.startBlockId !== blockIds[0]) {
+    return { valid: false, sections: [], reason: 'first_section_must_start_at_first_block' };
+  }
+  return { valid: true, sections: normalized, reason: '' };
+}
+
+function assembleMaterializePlanBody(context, normalizedPlan) {
+  const rawBody = String(context.rawFullBodyMarkdown || '');
+  if (!normalizedPlan.valid) return rawBody;
+  const blockById = new Map((Array.isArray(context.sourceBlocks) ? context.sourceBlocks : [])
+    .map((block) => [String(block.blockId || block.unitId || ''), block])
+    .filter(([blockId]) => blockId));
+  const insertions = [];
+  for (const section of normalizedPlan.sections) {
+    const block: any = blockById.get(section.startBlockId);
+    const heading = materializePlanText(section.heading, 120);
+    if (!block || !heading || block.kind === 'heading' || block.kind === 'frontmatter') continue;
+    const offset = Math.max(0, Math.min(rawBody.length, Number(block.startOffset || 0)));
+    if (offset === 0 && rawBody.charCodeAt(0) === 0xFEFF) continue;
+    const before = offset > 0 && rawBody[offset - 1] !== '\n' ? '\n\n' : '';
+    insertions.push({ offset, markdown: `${before}## ${heading}\n\n` });
+  }
+  let body = rawBody;
+  for (const insertion of insertions.sort((a, b) => b.offset - a.offset)) {
+    body = `${body.slice(0, insertion.offset)}${insertion.markdown}${body.slice(insertion.offset)}`;
+  }
+  return body;
+}
+
+function mergeMaterializeSourceRegion(context, sourceBody) {
+  const existingBody = String(context.primaryTargetBodyMarkdown || '');
+  if (!existingBody) return sourceBody;
+  const markerId = sha256(String(context.raw?.path || context.raw?.id || 'source')).slice(0, 12);
+  const startMarker = `<!-- wiki-source:start:${markerId} -->`;
+  const endMarker = `<!-- wiki-source:end:${markerId} -->`;
+  const bodyText = String(sourceBody || '');
+  const region = `${startMarker}\n${bodyText}${bodyText && !bodyText.endsWith('\n') ? '\n' : ''}${endMarker}`;
+  const start = existingBody.indexOf(startMarker);
+  const end = start >= 0 ? existingBody.indexOf(endMarker, start + startMarker.length) : -1;
+  if (start >= 0 && end >= start) {
+    return `${existingBody.slice(0, start)}${region}${existingBody.slice(end + endMarker.length)}`;
+  }
+  if (existingBody === bodyText) return region;
+  const separator = existingBody.endsWith('\n\n') ? '' : existingBody.endsWith('\n') ? '\n' : '\n\n';
+  return `${existingBody}${separator}${region}`;
+}
+
+function materializeResponseFromPlan(planValue, raw, context) {
+  const plan = asObject(planValue);
+  const normalizedPlan = normalizeMaterializePlanSections(plan, context);
+  const rawTitle = String(raw?.title || context.raw?.title || raw?.path || context.raw?.path || 'Source Summary').trim();
+  const title = materializePlanText(plan.title, 200) || rawTitle;
+  const sourceBody = assembleMaterializePlanBody(context, normalizedPlan);
+  const bodyMarkdown = mergeMaterializeSourceRegion(context, sourceBody);
+  const summary = materializePlanText(plan.summary, 1200)
+    || String(raw?.summary || context.raw?.summary || '').trim()
+    || firstSentences(context.rawFullBodyText || sourceBody, 1)
+    || title;
+  const blocks = Array.isArray(context.sourceBlocks) ? context.sourceBlocks : [];
+  const claims = blocks.map((block, index) => ({
+    claimId: `claim-${String(block.hash || sha256(block.markdown || block.text || '')).slice(0, 12)}-${index + 1}`,
+    text: firstSentences(normalizeBodyText(block.markdown || block.text || ''), 1) || `${title} block ${index + 1}`,
+    type: 'source_detail',
+    confidence: 1,
+    status: 'active',
+    sourceUnitIds: [String(block.blockId || block.unitId || '')]
+  }));
+  return {
+    summary,
+    tags: uniqueTags(plan.tags || plan.tagList || plan.tag_list || []),
+    changes: [{
+      path: context.primaryTarget?.path || defaultMaterializeTargetPath(raw, { title }),
+      changeType: context.primaryTarget ? 'update' : 'create',
+      type: 'source_summary',
+      category: 'source_summary',
+      title,
+      summary,
+      tags: uniqueTags(plan.tags || plan.tagList || plan.tag_list || []),
+      bodyMarkdown,
+      claims,
+      __preserveBodyWhitespace: true
+    }],
+    omissions: [],
+    __materializePlan: {
+      valid: normalizedPlan.valid,
+      fallbackReason: normalizedPlan.reason || '',
+      sectionCount: normalizedPlan.valid ? normalizedPlan.sections.length : 0
+    }
   };
 }
 
@@ -4572,6 +5063,7 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
     if (primaryIndex > 0) rawChanges.unshift(rawChanges.splice(primaryIndex, 1)[0]);
   }
   const responseTags = uniqueTags(response.tags || response.tagList || response.tag_list || response.tags_text || response.tagsText);
+  const coverageRows = Array.isArray(response.coverage) ? response.coverage : [];
   const seenPaths = new Set();
   const changes = rawChanges.map((rawChange, index) => {
     const change = asObject(rawChange);
@@ -4587,12 +5079,33 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
       throw new Error(`invalid_materialize_response:change_type:${targetPath}`);
     }
     const effectiveChangeType = index === 0 && context?.primaryTarget ? 'update' : changeType;
-    const bodyMarkdown = String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
-    if (effectiveChangeType !== 'delete' && !bodyMarkdown) throw new Error(`invalid_materialize_response:body_required:${targetPath}`);
+    const rawBodyMarkdown = String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || '');
+    const preserveBodyWhitespace = change.__preserveBodyWhitespace === true;
+    const bodyMarkdown = preserveBodyWhitespace ? rawBodyMarkdown : rawBodyMarkdown.trim();
+    if (effectiveChangeType !== 'delete' && !bodyMarkdown.trim() && !preserveBodyWhitespace) {
+      throw new Error(`invalid_materialize_response:body_required:${targetPath}`);
+    }
     if (bodyMarkdown.length > maxWikiPageChars(cfg, { materialize: true })) {
       throw new Error(`wiki_page_too_large:${targetPath}`);
     }
     const claims = normalizeWikiClaims(valueByAliases(change, ['claims', 'wikiClaims', 'wiki_claims']), bodyMarkdown);
+    for (const coverageRow of coverageRows) {
+      const coverageTarget = String(coverageRow?.targetPath || coverageRow?.target_path || coverageRow?.path || '').trim();
+      if (coverageTarget && coverageTarget !== targetPath) continue;
+      const unitId = String(coverageRow?.unitId || coverageRow?.unit_id || '').trim();
+      const claimIds = new Set((Array.isArray(coverageRow?.claimIds || coverageRow?.claim_ids)
+        ? (coverageRow.claimIds || coverageRow.claim_ids)
+        : String(coverageRow?.claimId || coverageRow?.claim_id || '').trim()
+          ? [coverageRow.claimId || coverageRow.claim_id]
+          : [])
+        .map((value) => String(value || '').trim())
+        .filter(Boolean));
+      if (!unitId || !claimIds.size) continue;
+      for (const claim of claims) {
+        if (!claimIds.has(String(claim.claimId || ''))) continue;
+        claim.sourceUnitIds = Array.from(new Set([...(claim.sourceUnitIds || []), unitId]));
+      }
+    }
     const evidence = normalizeWikiEvidence(valueByAliases(change, ['evidence', 'wikiEvidence', 'wiki_evidence']), raw, bodyMarkdown);
     const type = String(valueByAliases(change, ['type', 'docType', 'doc_type']) || '').trim();
     const category = String(valueByAliases(change, ['category']) || '').trim();
@@ -4613,15 +5126,187 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
     if (!normalized.tags.length) {
       normalized.tags = uniqueTags([...responseTags, ...inferMaterializeTags(raw, normalized)], 8);
     }
-    normalized = ensureSingleMaterializeEvidence(normalized, raw);
-    normalized = bindMaterializeEvidenceToRawSource(normalized, raw);
+    normalized = ensureSingleMaterializeEvidence(normalized, raw, context);
+    normalized = bindMaterializeEvidenceToRawSource(normalized, raw, context);
     assertSupportedMaterializeClaims(normalized);
     return normalized;
   });
   return {
     summary: String(response.summary || changes[0]?.summary || `Materialize ${raw.title}`).trim(),
     changes,
+    omissions: (Array.isArray(response.omissions) ? response.omissions : [])
+      .map((row) => ({
+        unitId: String(row?.unitId || row?.unit_id || '').trim(),
+        reason: String(row?.reason || '').trim().toLowerCase(),
+        note: String(row?.note || row?.detail || '').trim()
+      }))
+      .filter((row) => row.unitId && ['boilerplate', 'duplicate', 'navigation', 'advertisement', 'unrelated'].includes(row.reason)),
     context
+  };
+}
+
+function materializeCoverageReport(materialized, context: any = {}) {
+  const sourceUnits = Array.isArray(context?.sourceUnits) ? context.sourceUnits : [];
+  const unitById = new Map(sourceUnits.map((unit) => [String(unit.unitId || ''), unit]));
+  const coveredById = new Map();
+  const bodies = [];
+  for (const change of Array.isArray(materialized?.changes) ? materialized.changes : []) {
+    if (change.changeType === 'delete') continue;
+    const targetPath = String(change.path || '');
+    const bodyMarkdown = String(change.bodyMarkdown || '');
+    const visibleBodyMarkdown = bodyMarkdown.replace(/<!--[\s\S]*?-->/g, ' ');
+    bodies.push({
+      targetPath,
+      bodyMarkdown,
+      visibleBodyMarkdown,
+      normalized: normalizeBodyText(visibleBodyMarkdown).replace(/\s+/g, ' ').trim()
+    });
+    for (const claim of Array.isArray(change.claims) ? change.claims : []) {
+      if (String(claim.status || 'active') === 'unsupported') continue;
+      for (const unitIdValue of Array.isArray(claim.sourceUnitIds) ? claim.sourceUnitIds : []) {
+        const unitId = String(unitIdValue || '').trim();
+        if (!unitById.has(unitId)) continue;
+        const rows = coveredById.get(unitId) || [];
+        rows.push({ targetPath, claimId: String(claim.claimId || '') });
+        coveredById.set(unitId, rows);
+      }
+    }
+  }
+  for (const unit of sourceUnits) {
+    const unitId = String(unit.unitId || '');
+    const sourceMarkdown = String(unit.markdown || unit.text || '');
+    const normalizedUnit = normalizeBodyText(unit.text || '').replace(/\s+/g, ' ').trim();
+    if (!sourceMarkdown && !normalizedUnit) {
+      coveredById.delete(unitId);
+      continue;
+    }
+    const byteExactBodies = sourceMarkdown ? bodies.filter((row) => row.bodyMarkdown.includes(sourceMarkdown)) : [];
+    const exactBodies = byteExactBodies.length
+      ? byteExactBodies
+      : normalizedUnit ? bodies.filter((row) => row.normalized.includes(normalizedUnit)) : [];
+    if (!exactBodies.length) {
+      // sourceUnitIds are model-authored routing hints. They are not proof that the
+      // source data is present, so only actual Wiki body content can mark a unit covered.
+      coveredById.delete(unitId);
+      continue;
+    }
+    const claimMappings = coveredById.get(unitId) || [];
+    const exactPaths = new Set(exactBodies.map((row) => row.targetPath));
+    const verifiedMappings = claimMappings.filter((row) => exactPaths.has(row.targetPath));
+    coveredById.set(unitId, verifiedMappings.length
+      ? verifiedMappings
+      : exactBodies.map((row) => ({ targetPath: row.targetPath, claimId: '' })));
+  }
+  const omissionById = new Map<string, any>((Array.isArray(materialized?.omissions) ? materialized.omissions : [])
+    .filter((row) => unitById.has(String(row?.unitId || '')))
+    .map((row) => [String(row.unitId), row]));
+  const units = sourceUnits.map((unit) => {
+    const unitId = String(unit.unitId || '');
+    const coveredBy = coveredById.get(unitId) || [];
+    const relevantBodies = coveredBy.length
+      ? bodies.filter((row) => coveredBy.some((covered) => covered.targetPath === row.targetPath))
+      : [];
+    const literalMissing = coveredBy.length
+      ? (Array.isArray(unit.exactLiterals) ? unit.exactLiterals : []).filter((literal) => !relevantBodies.some((row) => row.bodyMarkdown.includes(String(literal))))
+      : [];
+    const omission = omissionById.get(unitId) || null;
+    const status = coveredBy.length && !literalMissing.length ? 'covered' : omission ? 'omitted' : 'missing';
+    return {
+      unitId,
+      index: Number(unit.index || 0),
+      hash: String(unit.hash || ''),
+      kind: String(unit.kind || 'paragraph'),
+      text: String(unit.text || ''),
+      startOffset: Number(unit.startOffset || 0),
+      endOffset: Number(unit.endOffset || 0),
+      exactLiterals: Array.isArray(unit.exactLiterals) ? unit.exactLiterals : [],
+      literalMissing,
+      coveredBy,
+      status,
+      omissionReason: omission ? String(omission.reason || '') : '',
+      omissionNote: omission ? String(omission.note || '') : ''
+    };
+  });
+  const coveredCount = units.filter((unit) => unit.status === 'covered').length;
+  const omittedCount = units.filter((unit) => unit.status === 'omitted').length;
+  const missingCount = units.filter((unit) => unit.status === 'missing').length;
+  return {
+    version: MATERIALIZE_COVERAGE_VERSION,
+    status: missingCount ? 'incomplete' : omittedCount ? 'review_required' : 'complete',
+    sourceUnitCount: units.length,
+    coveredCount,
+    omittedCount,
+    missingCount,
+    coveragePercent: units.length ? Math.round((coveredCount / units.length) * 1000) / 10 : 100,
+    units
+  };
+}
+
+function appendMissingMaterializeUnits(materialized, coverage, raw, context, cfg) {
+  const missingUnits = (Array.isArray(coverage?.units) ? coverage.units : []).filter((unit) => unit.status === 'missing');
+  if (!missingUnits.length || !materialized?.changes?.length) return materialized;
+  const changes = materialized.changes.map((change) => ({
+    ...change,
+    claims: Array.isArray(change.claims) ? [...change.claims] : [],
+    evidence: Array.isArray(change.evidence) ? [...change.evidence] : []
+  }));
+  let primaryIndex = changes.findIndex((change) => change.changeType !== 'delete');
+  if (primaryIndex < 0) throw new Error('materialize_source_coverage_incomplete');
+  let primary = changes[primaryIndex];
+  const appendix = missingUnits.map((unit) => `<!-- ${unit.unitId} -->\n${String(unit.text || '').trim()}`).join('\n\n');
+  const appendixBody = `## 원본 상세 정보\n\n${appendix}\n`;
+  if (`${String(primary.bodyMarkdown || '').trim()}\n\n${appendixBody}`.length <= maxWikiPageChars(cfg, { materialize: true })) {
+    primary.bodyMarkdown = `${String(primary.bodyMarkdown || '').trim()}\n\n${appendixBody}`;
+  } else {
+    const usedPaths = new Set(changes.map((change) => String(change.path || '')));
+    const rawSlug = slugify(raw?.path || raw?.title || 'source', 'source');
+    let detailPath = `wiki/sources/${rawSlug}-details.md`;
+    let suffix = 1;
+    while (usedPaths.has(detailPath)) detailPath = `wiki/sources/${rawSlug}-details-${suffix++}.md`;
+    primary = {
+      path: detailPath,
+      changeType: 'create',
+      type: 'source_detail',
+      category: 'source_detail',
+      sortOrder: 0,
+      title: `${String(raw?.title || raw?.path || 'Source')} 원본 상세 정보`,
+      summary: 'LLM Wiki 생성 과정에서 보존한 원본 상세 정보',
+      bodyMarkdown: `# ${String(raw?.title || raw?.path || 'Source')} 원본 상세 정보\n\n${appendixBody}`,
+      tags: uniqueTags(['source-detail', ...(Array.isArray(changes[0]?.tags) ? changes[0].tags : [])]),
+      claims: [],
+      evidence: [],
+      managementMode: 'hybrid'
+    };
+    if (primary.bodyMarkdown.length > maxWikiPageChars(cfg, { materialize: true })) {
+      throw new Error(`wiki_page_too_large:${primary.path}`);
+    }
+    changes.push(primary);
+  }
+  const existingClaimIds = new Set(primary.claims.map((claim) => String(claim.claimId || '')));
+  for (const unit of missingUnits) {
+    let claimId = `claim-source-unit-${String(unit.hash || sha256(unit.text || '')).slice(0, 12)}`;
+    let suffix = 1;
+    while (existingClaimIds.has(claimId)) claimId = `claim-source-unit-${String(unit.hash || '').slice(0, 12)}-${suffix++}`;
+    existingClaimIds.add(claimId);
+    primary.claims.push({
+      claimId,
+      text: firstSentences(unit.text, 1) || String(unit.text || '').slice(0, 700),
+      type: 'source_detail',
+      confidence: 1,
+      status: 'active',
+      sourceUnitIds: [unit.unitId]
+    });
+  }
+  primaryIndex = changes.findIndex((change) => change === primary || change.path === primary.path);
+  changes[primaryIndex] = bindMaterializeEvidenceToRawSource(primary, raw, context);
+  assertSupportedMaterializeClaims(changes[primaryIndex]);
+  return {
+    ...materialized,
+    changes,
+    repair: {
+      ...(asObject(materialized.repair)),
+      deterministicFallbackUnitCount: missingUnits.length
+    }
   };
 }
 
@@ -4808,7 +5493,18 @@ function materializeLlmErrorPreview(payload) {
 }
 
 function materializeCompletionExtraBody(runtime: any = {}) {
+  const profile = resolveOpenAiModelProfile(runtime.model, runtime.modelMeta, runtime.modelOverrides);
+  const id = String(`${runtime.model || ''} ${profile?.family || ''}`).toLowerCase();
+  const meta = asObject(runtime.modelMeta);
+  const owner = String(
+    meta.ownedBy || meta.owned_by || meta.owner || meta.provider
+    || meta.raw?.owned_by || meta.raw?.ownedBy || meta.raw?.owner || meta.raw?.provider || ''
+  ).toLowerCase();
+  const maxOutputTokensParam = profile?.maxOutputTokensParam === 'max_completion_tokens'
+    ? 'max_completion_tokens'
+    : 'max_tokens';
   const body: any = {
+    [maxOutputTokensParam]: MATERIALIZE_PLAN_MAX_OUTPUT_TOKENS,
     metadata: {
       source: 'wiki_materialize',
       rag: {
@@ -4816,23 +5512,62 @@ function materializeCompletionExtraBody(runtime: any = {}) {
       }
     }
   };
+  if (id.includes('qwen')) {
+    if (owner.includes('vllm')) {
+      body.chat_template_kwargs = { enable_thinking: false };
+    } else if (['ollama', 'openwebui', 'open-webui'].some((value) => owner.includes(value))) {
+      body.think = false;
+    } else {
+      // The current LM Studio/OpenAI-compatible Qwen endpoint only honors this
+      // standard snake_case control; think/chat-template flags are ignored.
+      body.reasoning_effort = 'none';
+    }
+  } else if (id.includes('gpt-5') || /(^|[\s/:])o[134](?=$|[-_.:/\s])/.test(id)) {
+    body.reasoning_effort = 'none';
+  } else if (shouldUseThinkParam(runtime.model, runtime.modelMeta)) {
+    body.think = false;
+  }
+  if (profile?.family === 'glm' || ['glm', 'zhipu', 'z.ai', 'zai'].some((value) => id.includes(value))) {
+    body.thinking = { type: 'disabled', clear_thinking: true };
+  }
   return body;
 }
 
+function materializeCompletionRuntime(runtime: any = {}) {
+  const profile = resolveOpenAiModelProfile(runtime.model, runtime.modelMeta, runtime.modelOverrides);
+  const model = String(runtime.model || '').trim();
+  const id = model.toLowerCase();
+  if (!model || profile?.maxOutputTokensParam !== 'omit' || !id.includes('gpt-5')) return runtime;
+  const overrides = asObject(runtime.modelOverrides);
+  return {
+    ...runtime,
+    modelOverrides: {
+      ...overrides,
+      [model]: {
+        ...asObject(overrides[model]),
+        maxOutputTokensParam: 'max_completion_tokens'
+      }
+    }
+  };
+}
+
 async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout') {
+  const requestRuntime = materializeCompletionRuntime(runtime);
   try {
     return await runPagedText({
-      runtime,
+      runtime: requestRuntime,
       messages,
       timeoutCode,
       temperature: 0.2,
-      maxContinuations: 3,
+      maxContinuations: 0,
       unavailableCode: 'materialize_llm_model_unavailable',
-      fetchImpl: runtime.fetchImpl,
-      stream: true,
-      onDelta: runtime.onDelta,
+      fetchImpl: requestRuntime.fetchImpl,
+      signal: requestRuntime.signal,
+      stream: false,
+      onDelta: undefined,
       reasoningAsContent: false,
-      extraBody: materializeCompletionExtraBody(runtime)
+      includeDefaultExtraBody: false,
+      extraBody: materializeCompletionExtraBody(requestRuntime)
     });
   } catch (err) {
     const message = String(err?.message || err || '');
@@ -4841,7 +5576,7 @@ async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'ma
       const parts = message.split(':');
       const status = err?.status || parts[1] || '';
       const detail = err?.detail || parts.slice(2).join(':');
-      throw materializeLlmRequestError(status, detail, runtime, err?.url || '');
+      throw materializeLlmRequestError(status, detail, requestRuntime, err?.url || '');
     }
     throw err;
   }
@@ -4880,6 +5615,7 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
     model: String(upstreamConfig.model || upstream.model || '').trim(),
     timeoutMs: Math.max(MATERIALIZE_MIN_TIMEOUT_MS, Number(upstreamConfig.timeoutMs || provider.upstreamTimeoutMs || 60000)),
     fetchImpl: upstreamConfig.fetchImpl,
+    signal: upstreamConfig.signal,
     onDelta: typeof upstreamConfig.onDelta === 'function' ? upstreamConfig.onDelta : undefined,
     modelMeta: upstreamConfig.modelMeta || upstream.modelMeta || {},
     modelOverrides: upstreamConfig.modelOverrides || upstream.modelOverrides || {},
@@ -4889,18 +5625,31 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
 }
 
 function buildMaterializeMessages(context) {
+  const raw = asObject(context.raw);
   const payload = {
-    task: context.materializePhase === 'chunk_extract'
-      ? 'extract_source_chunk_for_later_wiki_merge'
-      : 'maintain_llm_wiki_with_reviewable_multi_page_change_set',
-    phase: context.materializePhase || 'full',
-    chunk: context.chunk || null,
-    schema: context.schema,
-    raw: context.raw,
-    previousRaw: context.previousRaw,
-    primaryTarget: context.primaryTarget,
-    linkedWiki: context.linkedWiki,
-    relatedSources: context.relatedSources
+    task: 'plan_raw_source_wiki_sections',
+    source: {
+      id: raw.id || '',
+      path: raw.path || '',
+      title: raw.title || '',
+      summary: raw.summary || '',
+      tags: Array.isArray(raw.tags) ? raw.tags : [],
+      sourceRevision: Number(raw.sourceRevision || 1),
+      contentHash: raw.contentHash || ''
+    },
+    primaryTarget: context.primaryTarget ? {
+      id: context.primaryTarget.id,
+      path: context.primaryTarget.path,
+      title: context.primaryTarget.title,
+      type: context.primaryTarget.type
+    } : null,
+    sourceBlocks: (Array.isArray(context.sourceBlocks) ? context.sourceBlocks : []).map((block) => ({
+      blockId: block.blockId,
+      index: block.index,
+      kind: block.kind,
+      markdown: block.markdown
+    })),
+    outputHint: 'Return metadata and monotonic section start block IDs only. The application preserves and assembles the source Markdown.'
   };
   return [
     {
@@ -4923,12 +5672,13 @@ function materializeRequestByteBudget(runtime: any = {}) {
 }
 
 function materializeMessagesBytes(runtime, messages) {
+  const extraBody = materializeCompletionExtraBody(runtime);
   return Buffer.byteLength(JSON.stringify({
     model: runtime.model,
     messages,
-    stream: true,
+    stream: false,
     temperature: 0.2,
-    metadata: { source: 'wiki_materialize', rag: { enabled: false } }
+    ...extraBody
   }), 'utf8');
 }
 
@@ -4945,6 +5695,7 @@ function compactMaterializeContext(context, rawBody, options: any = {}) {
     ...context,
     materializePhase: options.phase || 'full',
     chunk: options.chunk || null,
+    sourceUnits: Array.isArray(options.sourceUnits) ? options.sourceUnits : (Array.isArray(context.sourceUnits) ? context.sourceUnits : []),
     schema: context.schema ? {
       ...context.schema,
       bodyMarkdown: truncateUtf8(context.schema.bodyMarkdown || '', schemaBytes),
@@ -4999,6 +5750,25 @@ function splitUtf8MaterializeChunks(text, maxBytes, overlapChars = 240) {
   return out;
 }
 
+function splitMaterializeUnitChunks(units, maxBytes) {
+  const limit = Math.max(1024, Number(maxBytes || 0));
+  const out = [];
+  let current = [];
+  let currentBytes = 2;
+  for (const unit of Array.isArray(units) ? units : []) {
+    const unitBytes = Buffer.byteLength(JSON.stringify(unit), 'utf8') + 1;
+    if (current.length && currentBytes + unitBytes > limit) {
+      out.push(current);
+      current = [];
+      currentBytes = 2;
+    }
+    current.push(unit);
+    currentBytes += unitBytes;
+  }
+  if (current.length || !out.length) out.push(current);
+  return out;
+}
+
 function buildMaterializeMergeMessages(context, chunkResponses) {
   const payload = {
     task: 'merge_chunk_extractions_into_one_reviewable_multi_page_change_set',
@@ -5025,18 +5795,45 @@ function buildMaterializeMergeMessages(context, chunkResponses) {
 }
 
 function mergedChunkFallback(chunkResponses) {
-  const changes = [];
-  const seen = new Set();
-  for (const response of chunkResponses) {
-    for (const change of materializeResponseChanges(response)) {
+  const changesByPath = new Map();
+  const omissions = [];
+  const coverage = [];
+  for (let responseIndex = 0; responseIndex < chunkResponses.length; responseIndex += 1) {
+    const response = chunkResponses[responseIndex];
+    if (Array.isArray(response?.omissions)) omissions.push(...response.omissions);
+    if (Array.isArray(response?.coverage)) coverage.push(...response.coverage);
+    for (const rawChange of materializeResponseChanges(response)) {
+      const change = { ...asObject(rawChange) };
       const pathValue = String(valueByAliases(asObject(change), ['path', 'targetPath', 'target_path']) || '').trim();
-      const key = pathValue || `change-${changes.length}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      changes.push(change);
+      const key = pathValue || `wiki/sources/chunk-${responseIndex + 1}.md`;
+      if (!changesByPath.has(key)) {
+        changesByPath.set(key, {
+          ...change,
+          path: key,
+          bodyMarkdown: String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || ''),
+          claims: Array.isArray(change.claims) ? [...change.claims] : [],
+          tags: uniqueTags(change.tags || [])
+        });
+        continue;
+      }
+      const existing = changesByPath.get(key);
+      const nextBody = String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
+      if (nextBody && !String(existing.bodyMarkdown || '').includes(nextBody)) {
+        existing.bodyMarkdown = `${String(existing.bodyMarkdown || '').trim()}\n\n${nextBody}`.trim();
+      }
+      const claimIds = new Set((existing.claims || []).map((claim) => String(claim?.claimId || claim?.claim_id || '')));
+      for (const rawClaim of Array.isArray(change.claims) ? change.claims : []) {
+        const claim = { ...rawClaim };
+        let claimId = String(claim.claimId || claim.claim_id || `claim-chunk-${responseIndex + 1}-${claimIds.size + 1}`);
+        if (claimIds.has(claimId)) claimId = `${claimId}-chunk-${responseIndex + 1}`;
+        claim.claimId = claimId;
+        claimIds.add(claimId);
+        existing.claims.push(claim);
+      }
+      existing.tags = uniqueTags([...(existing.tags || []), ...(Array.isArray(change.tags) ? change.tags : [])]);
     }
   }
-  return { summary: 'Merged chunk extractions', changes };
+  return { summary: 'Merged chunk extractions', changes: [...changesByPath.values()], coverage, omissions };
 }
 
 async function callMaterializeLlm(context, config: any = {}, upstreamConfig = {}) {
@@ -5044,89 +5841,89 @@ async function callMaterializeLlm(context, config: any = {}, upstreamConfig = {}
   if (!runtime.baseUrl) throw new Error('materialize_llm_base_url_required');
   if (!runtime.model) throw new Error('materialize_llm_model_required');
 
-  const fullRawBody = String(context.rawFullBodyMarkdown ?? context.raw?.bodyMarkdown ?? '');
-  const promptBudget = materializeRequestByteBudget(runtime);
-  let requestContext = compactMaterializeContext(context, fullRawBody);
-  let messages = buildMaterializeMessages(requestContext);
-  if (promptBudget && materializeMessagesBytes(runtime, messages) > promptBudget) {
-    const emptyContext = compactMaterializeContext(context, '', {
-      phase: 'chunk_extract',
-      schemaBytes: 3200,
-      linkedItemBytes: 900,
-      relatedItemBytes: 500,
-      rawTextBytes: 400
-    });
-    const emptyBytes = materializeMessagesBytes(runtime, buildMaterializeMessages(emptyContext));
-    const chunkBytes = Math.max(1024, promptBudget - emptyBytes - 1024);
-    const rawChunks = splitUtf8MaterializeChunks(fullRawBody, chunkBytes);
-    const chunkResponses = [];
-    for (let index = 0; index < rawChunks.length; index += 1) {
-      const chunkContext = compactMaterializeContext(context, rawChunks[index], {
-        phase: 'chunk_extract',
-        chunk: { index: index + 1, count: rawChunks.length },
-        schemaBytes: 3200,
-        linkedItemBytes: 900,
-        relatedItemBytes: 500,
-        rawTextBytes: 400
-      });
-      const chunkMessages = buildMaterializeMessages(chunkContext);
-      if (materializeMessagesBytes(runtime, chunkMessages) > promptBudget) {
-        throw new Error(`materialize_prompt_budget_exceeded:chunk:${index + 1}`);
-      }
-      const chunkOut = await requestMaterializeCompletion(runtime, chunkMessages, 'materialize_llm_timeout');
-      const chunkText = String(chunkOut?.text || '').trim();
-      const parsedChunk = parseMaterializeJsonValue(chunkText)
-        || materializeResponseFromMarkdown(chunkText, chunkContext);
-      chunkResponses.push(parsedChunk);
-    }
-    const perChunkBytes = Math.max(800, Math.floor((promptBudget - 7000) / Math.max(1, chunkResponses.length)));
-    const compactResponses = chunkResponses.map((response, index) => ({
-      chunk: { index: index + 1, count: chunkResponses.length },
-      extraction: truncateUtf8(JSON.stringify(response), perChunkBytes)
-    }));
-    let mergeMessages = buildMaterializeMergeMessages(emptyContext, compactResponses);
-    if (materializeMessagesBytes(runtime, mergeMessages) > promptBudget) {
-      const tighter = compactResponses.map((row) => ({
-        ...row,
-        extraction: truncateUtf8(row.extraction, 800)
-      }));
-      mergeMessages = buildMaterializeMergeMessages({
-        ...emptyContext,
-        schema: null,
-        linkedWiki: []
-      }, tighter);
-    }
-    if (materializeMessagesBytes(runtime, mergeMessages) > promptBudget) {
-      throw new Error('materialize_prompt_budget_exceeded:merge');
-    }
-    const mergeOut = await requestMaterializeCompletion(runtime, mergeMessages, 'materialize_llm_timeout');
-    const mergeText = String(mergeOut?.text || '').trim();
-    const merged = parseMaterializeJsonValue(mergeText) || mergedChunkFallback(chunkResponses);
-    if (!materializeResponseChanges(merged).length) throw new Error('invalid_materialize_llm_json:chunk_merge');
+  const messages = buildMaterializeMessages(context);
+  const configuredBudget = materializeRequestByteBudget(runtime);
+  const promptBudget = configuredBudget
+    ? Math.min(configuredBudget, MATERIALIZE_PLAN_MAX_PROMPT_BYTES)
+    : MATERIALIZE_PLAN_MAX_PROMPT_BYTES;
+  if (materializeMessagesBytes(runtime, messages) > promptBudget) {
     return {
-      response: merged,
+      response: {},
       model: runtime.model,
-      contentMode: 'chunk-merge-json',
-      chunkCount: rawChunks.length
+      contentMode: 'deterministic-over-budget',
+      chunkCount: 0,
+      requestCount: 0
     };
   }
 
   const out = await requestMaterializeCompletion(runtime, messages, 'materialize_llm_timeout');
-  const markdown = String(out?.text || '').trim();
-  if (!markdown) {
-    const preview = materializeLlmErrorPreview(out);
-    throw new Error(`invalid_materialize_llm_json${preview ? `:${preview}` : ''}`);
-  }
-  const parsed = parseMaterializeJsonValue(markdown);
-  if (parsed && typeof parsed === 'object' && materializeResponseChanges(parsed).length) {
-    return { response: parsed, model: runtime.model, contentMode: 'json-text', chunkCount: 0 };
-  }
+  const text = String(out?.text || '').trim();
+  const parsed = parseMaterializeJsonValue(text);
   return {
-    response: materializeResponseFromMarkdown(markdown, context),
+    response: parsed && typeof parsed === 'object' ? parsed : {},
     model: runtime.model,
-    contentMode: out?.continuationCount ? 'markdown-continuation' : 'markdown',
-    chunkCount: 0
+    contentMode: parsed && typeof parsed === 'object' ? 'section-plan-json' : 'deterministic-invalid-plan',
+    chunkCount: 0,
+    requestCount: 1
   };
+}
+
+function buildMaterializeRepairMessages(context, materialized, coverage) {
+  const missingUnits = (Array.isArray(coverage?.units) ? coverage.units : [])
+    .filter((unit) => unit.status === 'missing')
+    .map((unit) => ({
+      unitId: unit.unitId,
+      index: unit.index,
+      kind: unit.kind,
+      text: unit.text,
+      exactLiterals: unit.exactLiterals,
+      literalMissing: unit.literalMissing
+    }));
+  const payload = {
+    task: 'repair_source_coverage_in_full_wiki_change_set',
+    source: {
+      id: context.raw?.id || '',
+      path: context.raw?.path || '',
+      title: context.raw?.title || '',
+      sourceRevision: Number(context.raw?.sourceRevision || 1),
+      contentHash: context.raw?.contentHash || ''
+    },
+    missingSourceUnits: missingUnits,
+    currentChangeSet: {
+      summary: materialized?.summary || '',
+      changes: Array.isArray(materialized?.changes) ? materialized.changes : [],
+      omissions: Array.isArray(materialized?.omissions) ? materialized.omissions : []
+    }
+  };
+  return [
+    {
+      role: 'system',
+      content: [
+        'You repair a source-faithful Wiki change set.',
+        'Return one strict JSON object with summary, changes, coverage, and omissions.',
+        'Return the complete change set, not a patch.',
+        'Every missing source unit must appear verbatim in a non-delete bodyMarkdown or be listed in omissions.',
+        'Preserve every exact literal. Omissions are allowed only for boilerplate, duplicate, navigation, advertisement, or unrelated content.',
+        'Do not remove or shorten any information already present in the current change set.'
+      ].join('\n')
+    },
+    {
+      role: 'user',
+      content: JSON.stringify(payload)
+    }
+  ];
+}
+
+async function repairMaterializeCoverageWithLlm(context, materialized, coverage, config: any = {}, upstreamConfig: any = {}) {
+  const runtime = resolveMaterializeRuntime(config, { ...upstreamConfig, onDelta: undefined });
+  if (!runtime.baseUrl || !runtime.model) return null;
+  const messages = buildMaterializeRepairMessages(context, materialized, coverage);
+  const promptBudget = materializeRequestByteBudget(runtime);
+  if (promptBudget && materializeMessagesBytes(runtime, messages) > promptBudget) return null;
+  const out = await requestMaterializeCompletion(runtime, messages, 'materialize_llm_timeout');
+  const text = String(out?.text || '').trim();
+  const response = parseMaterializeJsonValue(text);
+  return response && materializeResponseChanges(response).length ? response : null;
 }
 
 function changeSetDocumentRows(input: any = {}) {
@@ -5239,6 +6036,7 @@ function hydrateWikiChangeSet(db, id) {
   const documents = db.prepare(
     'SELECT * FROM wiki_change_set_items WHERE change_set_id = ? ORDER BY position ASC, target_path ASC'
   ).all(row.id).map((item) => changeSetItemToDocument(db, item));
+  const coverage = parseStoredJson(row.coverage_json, {}) || {};
   return {
     ...row,
     changeSetId: row.id,
@@ -5252,6 +6050,7 @@ function hydrateWikiChangeSet(db, id) {
     rejectedAt: row.rejected_at,
     reviewNote: row.review_note || '',
     rejectionReason: row.rejection_reason || '',
+    coverage,
     items: documents,
     documents,
     document: documents[0] || null
@@ -5270,10 +6069,10 @@ function createWikiChangeSetInDb(db, input: any = {}) {
   db.prepare(
     `INSERT INTO wiki_change_sets(
       id, title, summary, status, source_raw_doc_id, source_path, source_revision, source_hash,
-      provider, model, instruction, review_note, rejection_reason, created_at, updated_at, applied_at, rejected_at
+      provider, model, instruction, coverage_json, review_note, rejection_reason, created_at, updated_at, applied_at, rejected_at
     ) VALUES (
       @id, @title, @summary, 'draft', @source_raw_doc_id, @source_path, @source_revision, @source_hash,
-      @provider, @model, @instruction, @review_note, '', @created_at, @updated_at, '', ''
+      @provider, @model, @instruction, @coverage_json, @review_note, '', @created_at, @updated_at, '', ''
     )`
   ).run({
     id,
@@ -5286,6 +6085,7 @@ function createWikiChangeSetInDb(db, input: any = {}) {
     provider: String(input.provider || ''),
     model: String(input.model || ''),
     instruction: String(input.instruction || ''),
+    coverage_json: JSON.stringify(asObject(input.coverage)),
     review_note: String(input.reviewNote || input.review_note || ''),
     created_at: now,
     updated_at: now
@@ -5571,6 +6371,44 @@ function persistWikiChangeSetConflict(db, id, conflicts) {
   tx();
 }
 
+function validateMaterializeCoverageForApply(changeSet, items, input: any = {}) {
+  const coverage = asObject(changeSet?.coverage);
+  if (Number(coverage.version || 0) !== MATERIALIZE_COVERAGE_VERSION) return;
+  const units = Array.isArray(coverage.units) ? coverage.units : [];
+  const missing = units.filter((unit) => String(unit?.status || '') === 'missing');
+  if (missing.length || Number(coverage.missingCount || 0) > 0 || coverage.status === 'incomplete') {
+    const err: any = new Error('materialize_source_coverage_incomplete');
+    err.code = 'materialize_source_coverage_incomplete';
+    err.missingUnitIds = missing.map((unit) => String(unit.unitId || '')).filter(Boolean);
+    throw err;
+  }
+
+  const selectedPaths = new Set((Array.isArray(items) ? items : []).map((item) => String(item.targetPath || '')));
+  const excludedCoveredUnits = units.filter((unit) => {
+    if (String(unit?.status || '') !== 'covered') return false;
+    const coveredBy = Array.isArray(unit.coveredBy) ? unit.coveredBy : [];
+    return !coveredBy.some((row) => selectedPaths.has(String(row?.targetPath || '')));
+  });
+  if (excludedCoveredUnits.length) {
+    const err: any = new Error('materialize_selected_items_coverage_incomplete');
+    err.code = 'materialize_selected_items_coverage_incomplete';
+    err.missingUnitIds = excludedCoveredUnits.map((unit) => String(unit.unitId || '')).filter(Boolean);
+    throw err;
+  }
+
+  const acceptedOmissions = new Set((input.acceptedOmissionUnitIds || input.accepted_omission_unit_ids || [])
+    .map((value) => String(value || '').trim())
+    .filter(Boolean));
+  const unreviewedOmissions = units.filter((unit) => String(unit?.status || '') === 'omitted'
+    && !acceptedOmissions.has(String(unit.unitId || '')));
+  if (unreviewedOmissions.length) {
+    const err: any = new Error('wiki_materialize_omissions_unreviewed');
+    err.code = 'wiki_materialize_omissions_unreviewed';
+    err.unreviewedUnitIds = unreviewedOmissions.map((unit) => String(unit.unitId || '')).filter(Boolean);
+    throw err;
+  }
+}
+
 function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const vectorSyncEnabled = shouldQueueVectorSyncForConfig(cfg);
@@ -5587,6 +6425,7 @@ function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
       if (changeSet.status !== 'draft') throw new Error(`wiki_change_set_not_draft:${id}:${changeSet.status}`);
       const items = changeSet.items.filter((item) => !included.size || included.has(item.itemId));
       if (!items.length) throw new Error('wiki_change_set_items_required');
+      validateMaterializeCoverageForApply(changeSet, items, input);
       const conflicts = [
         ...validateChangeSetSourcePrecondition(db, changeSet),
         ...validateChangeSetTargetPreconditions(db, items),
@@ -5738,6 +6577,7 @@ function materializedDocumentPayload(db, raw, materialized, provider, meta: any 
     provider,
     model: String(meta.model || ''),
     instruction: String(meta.instruction || ''),
+    coverage: asObject(materialized.coverage),
     documents
   });
   return {
@@ -5745,6 +6585,8 @@ function materializedDocumentPayload(db, raw, materialized, provider, meta: any 
     model: String(meta.model || ''),
     contentMode: String(meta.contentMode || 'json'),
     chunkCount: Number(meta.chunkCount || 0),
+    coverage: asObject(materialized.coverage),
+    repair: asObject(materialized.repair),
     context: contextMeta(materialized.context),
     summary: materialized.summary,
     changeSet,
@@ -5803,12 +6645,43 @@ async function materializeRawSourceWithLlm(dataRoot, input: any = {}, config: an
     : await callMaterializeLlm(context, config, upstreamConfig);
   const provider = picked.response ? picked.provider : 'llm';
 
+  const rawRecord = asObject(context.rawRecord);
+  const pickedPlan = Boolean(picked.response && Array.isArray(asObject(picked.response).sections));
+  let normalizedResponse: any = !picked.response || pickedPlan
+    ? materializeResponseFromPlan(llm.response, rawRecord, context)
+    : llm.response;
+  let planMeta = asObject(normalizedResponse.__materializePlan);
+  let materialized: any = normalizeMaterializeResponse(normalizedResponse, rawRecord, context, cfg);
+  let coverage = materializeCoverageReport(materialized, context);
+  if (coverage.missingCount > 0) {
+    if (!picked.response || pickedPlan) {
+      normalizedResponse = materializeResponseFromPlan({}, rawRecord, context);
+      planMeta = asObject(normalizedResponse.__materializePlan);
+      materialized = normalizeMaterializeResponse(normalizedResponse, rawRecord, context, cfg);
+    } else {
+      // Preserve compatibility for explicit legacy fixtures while the live LLM
+      // path always falls back to the byte-faithful raw body above.
+      materialized = appendMissingMaterializeUnits(materialized, coverage, rawRecord, context, cfg);
+    }
+    coverage = materializeCoverageReport(materialized, context);
+  }
+  if (coverage.missingCount > 0) throw new Error('materialize_source_coverage_incomplete');
+  materialized = {
+    ...materialized,
+    coverage,
+    repair: {
+      ...asObject(materialized.repair),
+      llmAttempts: 0,
+      planFallback: planMeta.valid === false,
+      planFallbackReason: String(planMeta.fallbackReason || '')
+    }
+  };
+
   return withDb(dataRoot, cfg, (db) => {
     return db.transaction(() => {
       const raw = getDocById(db, input.rawDocId || input.raw_doc_id || input.id || input.path);
       if (!raw || raw.layer !== 'raw') throw new Error('raw_source_required');
       assertMaterializeSourceUnchanged(raw, context);
-      const materialized = normalizeMaterializeResponse(llm.response, raw, context, cfg);
       return materializedDocumentPayload(db, raw, materialized, provider, {
         model: llm.model,
         contentMode: llm.contentMode || (picked.response ? 'structured' : 'json'),
@@ -7505,9 +8378,10 @@ function normalizeKbEvidence(db, rows, rawByPath) {
 }
 
 function restoreSourceLinksForDoc(db, doc, rows, rawByPath) {
-  if (!doc || doc.layer !== 'wiki' || !Array.isArray(rows) || rows.length === 0) return;
+  if (!doc || doc.layer !== 'wiki' || !Array.isArray(rows)) return;
   const now = isoNow();
   db.prepare('DELETE FROM wiki_source_links WHERE wiki_doc_id = ?').run(doc.id);
+  if (rows.length === 0) return;
   const insert = db.prepare(
     `INSERT INTO wiki_source_links(
       id, raw_doc_id, raw_path, raw_revision, raw_hash, wiki_doc_id, wiki_path, link_type, created_at, updated_at
@@ -7766,7 +8640,7 @@ function importKbZip(dataRoot, input: any = {}, config = {}) {
           revisionHistoryPaths.add(row.path);
         }
         if (!preserveExistingRelations) {
-          restoreSourceLinksForDoc(db, row, sourceLinksByPath.get(docPath), rawByPath);
+          restoreSourceLinksForDoc(db, row, sourceLinksByPath.get(docPath) || [], rawByPath);
         }
         importedPaths.push(row.path);
         emitKbImportStatus(onStatus, {

@@ -198,8 +198,8 @@ async function main() {
   const syncedWiki = getWikiDoc(dataRoot, wikiV1.path, config);
   const relatedWiki = getWikiDoc(dataRoot, 'wiki/concepts/lifecycle-related.md', config);
   assert(syncedWiki.body_markdown.includes('value is beta'), 'applied update should replace the Wiki body');
-  assert(syncedWiki.claims.length === 1 && syncedWiki.claims[0].claim_id === v2Claim.claimId, 'applied update should replace claims');
-  assert(syncedWiki.evidence.length === 1, 'applied update should replace evidence');
+  assert(syncedWiki.claims.some((claim) => claim.claim_id === v2Claim.claimId), 'applied update should retain the proposed lifecycle claim');
+  assert(syncedWiki.evidence.some((evidence) => evidence.claim_id === v2Claim.claimId), 'applied update should retain evidence for the proposed lifecycle claim');
   assert(Number(syncedWiki.evidence[0].source_revision) === Number(rawV2.source_revision), 'evidence should sync to the applied source revision');
   assert(syncedWiki.evidence[0].source_hash === rawV2.content_hash, 'evidence should sync to the applied source hash');
   assert(Number(syncedWiki.source_links[0].raw_revision) === Number(rawV2.source_revision), 'source link should sync to the applied revision');
@@ -553,7 +553,16 @@ async function main() {
     changeSummary: 'atomic move smoke'
   }, config);
   assert(atomicMoved.atomic && atomicMoved.moved && atomicMoved.path === 'wiki/concepts/atomic-moved.md', 'atomic move/update should return its final path');
+  assert(atomicMoved.revision === atomicTarget.revision + 1, 'atomic move/update should create exactly one target revision');
   assert(getWikiDoc(dataRoot, atomicTarget.path, config) == null, 'successful atomic move should remove the old path');
+  const partialBefore = getWikiDoc(dataRoot, atomicMoved.id, config);
+  const partialAfter = updateWikiDoc(dataRoot, atomicMoved.id, { summary: 'Only the summary changed.' }, config);
+  assert(partialAfter.body_markdown === partialBefore.body_markdown, 'partial update must preserve omitted body markdown');
+  assert(
+    partialAfter.tags_json === partialBefore.tags_json,
+    `partial update must preserve omitted tags: ${JSON.stringify({ before: partialBefore.tags_json, after: partialAfter.tags_json })}`
+  );
+  assert(partialAfter.status === partialBefore.status, 'partial update must preserve omitted status');
 
   const reorderA = createWikiDoc(dataRoot, {
     layer: 'wiki', type: 'concept', category: 'concepts', path: 'wiki/concepts/reorder-a.md',

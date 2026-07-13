@@ -437,6 +437,30 @@
   border-radius: var(--v3-radius-md);
 }
 
+.markdown-remote-image-blocked {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0;
+  border: 1px solid var(--v3-line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: var(--v3-text-muted);
+  background: var(--v3-surface-muted);
+}
+
+.markdown-remote-image-blocked a {
+  color: var(--v3-accent-strong);
+  font-weight: 700;
+}
+
+.message-stream-plain {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+
 .message-think-details {
   margin: 0 0 8px;
   overflow: hidden;

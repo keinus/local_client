@@ -113,6 +113,29 @@ async function main() {
     args: ['-e', 'setTimeout(() => process.exit(0), 30000)'],
     background: true
   });
+  const otherWorkspaceRoot = path.join(tempRoot, 'other-repo');
+  fs.mkdirSync(otherWorkspaceRoot, { recursive: true });
+  const otherWorkspace = ensureAgenticWorkspace(dataRoot, otherWorkspaceRoot);
+  const otherRegistry = createAgenticToolRegistry({
+    dataRoot,
+    wikiConfig: {},
+    threadId: 'process-lifecycle-other',
+    workspaceContext: {
+      workspaceId: otherWorkspace.id,
+      workspaceRoot: otherWorkspace.root,
+      policy: { ...otherWorkspace.policy, executeMode: 'allow' },
+      policyHash: otherWorkspace.policyHash
+    },
+    toolsets: ['terminal']
+  });
+  const foreignGet = await otherRegistry.execute('process', { operation: 'get', processId: waitLeak.processId });
+  assert(foreignGet.process === null, 'another workspace must not inspect a background process');
+  const foreignLogs = await otherRegistry.execute('process', { operation: 'logs', processId: waitLeak.processId });
+  assert(foreignLogs.ok === false && foreignLogs.reason === 'process_not_found', 'another workspace must not read process logs');
+  const foreignKill = await otherRegistry.execute('process', { operation: 'kill', processId: waitLeak.processId });
+  assert(foreignKill.ok === false && foreignKill.reason === 'process_not_found', 'another workspace must not kill a background process');
+  const ownerGetAfterForeignKill = await registry.execute('process', { operation: 'get', processId: waitLeak.processId });
+  assert(ownerGetAfterForeignKill.process?.status === 'running', 'foreign process operations must leave the owner process running');
   const warnings = [];
   const onWarning = (warning) => warnings.push(String(warning?.name || warning));
   process.on('warning', onWarning);

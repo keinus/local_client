@@ -102,18 +102,32 @@ function isSafeRawPath(value) {
   return path.startsWith('raw/') && path.endsWith('.md');
 }
 
+function isApprovedWikiDoc(row) {
+  if (String(row?.layer || '') !== 'wiki') return false;
+  if (String(row?.status || 'active') !== 'active') return false;
+  const freshness = String(row?.freshness_status || row?.freshnessStatus || 'current');
+  return freshness === 'current';
+}
+
+function assertApprovedWikiDoc(row, docPath = '') {
+  if (isApprovedWikiDoc(row)) return;
+  const freshness = String(row?.freshness_status || row?.freshnessStatus || 'unknown');
+  throw new Error(`wiki_doc_not_approved:${docPath || row?.path || ''}:${freshness}`);
+}
+
 function compactDoc(row, options: any = {}) {
   const bodyLimit = clampInt(options.bodyLimit, 1800, 200, 12000);
   const layer = String(row?.layer || '');
   const body = row?.body_markdown || row?.bodyMarkdown || row?.body_text || '';
   const matchedChunk = semanticMatchedChunk(row, body);
+  const approvedWiki = isApprovedWikiDoc(row);
   return {
     path: String(row?.path || ''),
     title: String(row?.title || row?.path || ''),
     type: String(row?.type || ''),
     layer,
-    trust_level: layer === 'raw' ? 'raw_source_evidence' : 'approved_wiki',
-    not_approved_for_answer: layer === 'raw',
+    trust_level: layer === 'raw' ? 'raw_source_evidence' : approvedWiki ? 'approved_wiki' : 'needs_review_wiki',
+    not_approved_for_answer: layer === 'raw' || !approvedWiki,
     summary: compactText(row?.summary || '', 800),
     score: Number(row?.search_score || row?.score || 0),
     sources: Array.isArray(row?.search_sources) ? row.search_sources.slice(0, 4) : [],
@@ -210,6 +224,7 @@ function augmentExactWikiMatches(dataRoot, rows, query, limit, wikiConfig) {
       query,
       limit: Math.max(limit, 20)
     }, { wiki: wikiConfig })
+      .filter((row) => isApprovedWikiDoc(row))
       .filter((row) => {
         const haystack = `${row?.title || ''} ${row?.path || ''} ${row?.summary || ''}`.toLowerCase();
         return terms.every((term) => haystack.includes(term));
@@ -285,6 +300,7 @@ function createAgenticToolRegistry(options: any = {}) {
     const doc = getWikiDoc(dataRoot, ref.path, { wiki: wikiConfig });
     if (!doc) throw new Error(`wiki_doc_not_found:${ref.path}`);
     if (String(doc.layer || '') === 'raw') throw new Error('raw_doc_not_allowed');
+    assertApprovedWikiDoc(doc, ref.path);
     const chunks = chunkMarkdownDoc(doc);
     const chunk = chunks[ref.chunkIndex - 1];
     if (!chunk) throw new Error(`wiki_chunk_not_found:${ref.path}#chunk-${ref.chunkIndex}`);
@@ -316,6 +332,7 @@ function createAgenticToolRegistry(options: any = {}) {
         return {
           query,
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
+            .filter((row) => isApprovedWikiDoc(row))
             .slice(0, limit)
             .map((row) => compactDoc(row, { bodyLimit: Math.min(2200, maxOutputChars), query }))
         };
@@ -342,7 +359,13 @@ function createAgenticToolRegistry(options: any = {}) {
           includeRaw: false
         }, { wiki: wikiConfig });
         assertNotAborted(ctx.signal);
-        const hits = augmentExactWikiMatches(dataRoot, Array.isArray(rows?.hits) ? rows.hits : rows, query, limit, wikiConfig);
+        const hits = augmentExactWikiMatches(
+          dataRoot,
+          (Array.isArray(rows?.hits) ? rows.hits : rows).filter((row) => isApprovedWikiDoc(row)),
+          query,
+          limit,
+          wikiConfig
+        );
         return {
           query,
           results: hits
@@ -374,6 +397,7 @@ function createAgenticToolRegistry(options: any = {}) {
         return {
           query,
           results: (Array.isArray(rows?.hits) ? rows.hits : rows)
+            .filter((row) => isApprovedWikiDoc(row))
             .slice(0, limit)
             .map((row) => compactDoc(row, { bodyLimit: Math.min(1800, maxOutputChars), query }))
         };
@@ -399,7 +423,7 @@ function createAgenticToolRegistry(options: any = {}) {
           limit: Math.min(40, Math.max(limit * 3, 12)),
           includeRaw: false
         }, { wiki: wikiConfig });
-        const docs = (Array.isArray(rows?.hits) ? rows.hits : rows).filter((row) => row?.layer !== 'raw');
+        const docs = (Array.isArray(rows?.hits) ? rows.hits : rows).filter((row) => isApprovedWikiDoc(row));
         const chunks = docs.flatMap((row) => chunkMarkdownDoc(row).map((chunk) => ({
           ...chunk,
           document_score: Number(row.search_score || row.score || 0),
@@ -520,6 +544,7 @@ function createAgenticToolRegistry(options: any = {}) {
         const doc = getWikiDoc(dataRoot, path, { wiki: wikiConfig });
         if (!doc) throw new Error(`wiki_doc_not_found:${path}`);
         if (String(doc.layer || '') === 'raw') throw new Error('raw_doc_not_allowed');
+        assertApprovedWikiDoc(doc, path);
         return {
           path: doc.path,
           title: doc.title,
@@ -617,6 +642,7 @@ function createAgenticToolRegistry(options: any = {}) {
     signal: options.signal,
     toolTimeoutMs: options.toolTimeoutMs,
     toolOutputMaxChars: options.maxOutputChars,
+    delegationDepth: Number(options.delegationDepth || 0),
     onEvent: options.onEvent
   }));
   Object.assign(tools, createTodoTools({ sessionId: options.sessionId || threadId, store: options.todoStore }));

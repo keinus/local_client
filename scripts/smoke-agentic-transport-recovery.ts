@@ -153,6 +153,68 @@ async function assertTerminatedStreamFallsBackToJson() {
   );
 }
 
+async function assertDuplicateToolCallIdsAreNormalized() {
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({
+      id: 'duplicate-tool-call-smoke',
+      object: 'chat.completion',
+      created: Math.floor(Date.now() / 1000),
+      model: 'gpt-4o',
+      choices: [{
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            { id: 'call_repeat', type: 'function', function: { name: 'read_file', arguments: '{"path":"README.md"}' } },
+            { id: 'call_repeat', type: 'function', function: { name: 'read_file', arguments: '{"path":"manual.md"}' } }
+          ]
+        },
+        finish_reason: 'tool_calls'
+      }]
+    }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json; charset=utf-8' }
+    });
+  };
+  const result = await requestToolChat({
+    runtime: {
+      baseUrl: 'http://127.0.0.1:1/v1/chat/completions',
+      model: 'gpt-4o',
+      modelMeta: { supportedParameters: ['tools'] },
+      timeoutMs: 5000
+    },
+    messages: [
+      { role: 'assistant', content: '', tool_calls: [{ id: 'call_repeat', type: 'function', function: { name: 'read_file', arguments: '{"path":"old.md"}' } }] },
+      { role: 'tool', tool_call_id: 'call_repeat', name: 'read_file', content: '{}' },
+      { role: 'user', content: 'Read the next file.' }
+    ],
+    tools: [{
+      type: 'function',
+      function: {
+        name: 'read_file',
+        description: 'Read a file.',
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string' } },
+          required: ['path'],
+          additionalProperties: false
+        }
+      }
+    }],
+    toolChoice: 'auto',
+    fetchImpl,
+    stream: false
+  });
+  assert(calls === 1, 'one valid duplicate-id call should not trigger JSON fallback');
+  assert(result.toolCalls.length === 1, 'same-turn duplicate tool-call ids must collapse to one executable call');
+  assert(result.toolCalls[0].id === 'call_repeat__dup_2', `cross-turn duplicate id should be suffixed, got ${result.toolCalls[0].id}`);
+  assert(result.toolCalls[0].raw.id === result.toolCalls[0].id, 'normalized tool-call id must match the wire replay id');
+  assert(result.invalidToolCallErrors.includes('duplicate_tool_call_id:call_repeat'), 'same-turn duplicate id should be reported as invalid');
+}
+
 async function main() {
   const normalized = normalizeAgenticTransportResponse({
     content: 'final text',
@@ -196,6 +258,7 @@ async function main() {
 
   await assertGatewayTimeoutFallsBackToJson();
   await assertTerminatedStreamFallsBackToJson();
+  await assertDuplicateToolCallIdsAreNormalized();
 
   console.log(JSON.stringify({ ok: true, toolCalls: normalized.toolCalls.length }));
 }

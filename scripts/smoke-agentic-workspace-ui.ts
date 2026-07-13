@@ -359,9 +359,9 @@ function main() {
   assert(!/<pre\s+class="agentic-answer-content"/.test(answerViewerSource), 'Agentic output should not render as a preformatted text block');
   assert(!/agentic-inspector/.test(app), 'permanent right inspector should be removed from Agentic view');
   assert(/data-agentic-run-id/.test(app), 'run history selection hook missing');
-  assert(/streamRequestId:\s*state\.agenticStreamRequestId/.test(app), 'agentic start should request streaming events');
-  assert(/threadId:\s*state\.agenticThreadId/.test(app), 'agentic start should use Agentic conversation thread id');
-  assert(/threadId:\s*state\.agenticThreadId/.test(startRunSource) && /thread_id:\s*state\.agenticThreadId/.test(startRunSource), 'Agentic pending/final runs should retain their conversation thread id for filtering');
+  assert(/const\s+streamRequestId\s*=/.test(startRunSource) && /\bstreamRequestId,/.test(startRunSource), 'agentic start should request streaming events with a run-local id');
+  assert(/const\s+threadId\s*=\s*String\(state\.agenticThreadId/.test(startRunSource) && /\bthreadId,/.test(startRunSource), 'agentic start should snapshot the Agentic conversation thread id');
+  assert(/threadId,/.test(startRunSource) && /thread_id:\s*threadId/.test(startRunSource), 'Agentic pending/final runs should retain their snapshotted conversation thread id for filtering');
   assert(/appendAgenticRunEvent\(runId,\s*cancelEvent\)/.test(cancelRunSource) && /status:\s*'cancelled'/.test(cancelRunSource), 'Agentic cancel should mark the current run cancelled without dropping its transcript events');
   assert(!/threadId:\s*state\.threadId/.test(viewSource), 'Agentic view should not use Workspace chat thread id');
   assert(/stream:\s*true/.test(app), 'agentic start should use provider stream mode');

@@ -32,17 +32,18 @@ function run(cmd, args) {
 function main() {
   const args = process.argv.slice(2);
   const builder = run(electronBuilderBin, [...electronBuilderArgsPrefix, ...args]);
+  const builderStatus = builder.status == null ? 1 : builder.status;
   const shouldRestore = argsTargetOtherPlatform(args);
 
   if (shouldRestore) {
     console.log('[native-deps] restoring host native dependencies after cross-platform packaging');
     const restore = run(process.execPath, [path.join(__dirname, 'rebuild-native.js')]);
-    if (restore.status !== 0 && builder.status === 0) {
+    if (restore.status !== 0 && builderStatus === 0) {
       process.exit(restore.status || 1);
     }
   }
 
-  process.exit(builder.status || 0);
+  process.exit(builderStatus);
 }
 
 main();

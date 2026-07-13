@@ -253,6 +253,30 @@ function main() {
   assert(JSON.stringify(afterSkip.source_links) === JSON.stringify(beforeSkip.source_links), 'skip import must preserve local source links');
   assert(JSON.stringify(revisionsAfterSkip) === JSON.stringify(revisionsBeforeSkip), 'skip import must preserve revision history exactly');
 
+  const unlinkSourceRoot = tempDataRoot('local-rag-kb-zip-unlink-source');
+  const unlinkRestoreRoot = tempDataRoot('local-rag-kb-zip-unlink-restore');
+  initWiki(unlinkSourceRoot);
+  initWiki(unlinkRestoreRoot);
+  createWikiDoc(unlinkSourceRoot, {
+    layer: 'wiki', type: 'concept', path: 'wiki/concepts/unlinked-overwrite.md',
+    title: 'Unlinked Overwrite', bodyMarkdown: '# Unlinked Overwrite\n\nArchive has no Source link.\n'
+  });
+  const localLinkedRaw = addRawSource(unlinkRestoreRoot, {
+    path: 'raw/local-linked.md', title: 'Local Linked', bodyMarkdown: '# Local Linked\n\nLocal provenance.\n'
+  });
+  createWikiDoc(unlinkRestoreRoot, {
+    layer: 'wiki', type: 'concept', path: 'wiki/concepts/unlinked-overwrite.md',
+    title: 'Locally Linked', bodyMarkdown: '# Locally Linked\n',
+    sourcePath: localLinkedRaw.path,
+    sourceRevision: localLinkedRaw.source_revision,
+    sourceHash: localLinkedRaw.content_hash
+  });
+  const unlinkZipPath = path.join(exportDir, 'kb-unlinked-overwrite.zip');
+  exportKbZip(unlinkSourceRoot, { zipPath: unlinkZipPath });
+  importKbZip(unlinkRestoreRoot, { zipPath: unlinkZipPath });
+  const unlinkedOverwrite = getWikiDoc(unlinkRestoreRoot, 'wiki/concepts/unlinked-overwrite.md');
+  assert(unlinkedOverwrite.source_links.length === 0, 'overwrite import with no Source links must clear stale local links');
+
   const missingManifestZip = path.join(exportDir, 'missing-manifest.zip');
   fs.writeFileSync(missingManifestZip, createTestZip([{ name: 'raw/only.md', data: '# Only\n' }]));
   expectImportError(missingManifestZip, 'kb_zip_manifest_missing');

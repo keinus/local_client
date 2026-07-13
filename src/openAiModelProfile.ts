@@ -278,8 +278,8 @@ function resolveOpenAiModelProfile(modelId, meta: any = {}, overrides: any = {})
     supportedParameters,
     capabilities,
     limit: {
-      context: qwenAgentic ? Math.max(
-        asPositiveInt(meta.contextWindow || meta.context_length || meta.raw?.context_length, 0),
+      context: qwenAgentic ? (
+        asPositiveInt(meta.contextWindow || meta.context_length || meta.raw?.context_length, 0) ||
         QWEN_AGENTIC_CONTEXT_TOKENS
       ) : asPositiveInt(
         meta.contextWindow || meta.context_length || meta.raw?.context_length,

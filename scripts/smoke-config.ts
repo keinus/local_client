@@ -11,6 +11,7 @@ const {
   normalizeRagSettings
 } = require('../src/ragOptions');
 const { isWikiRerankEnabled, normalizeWikiRerankConfig } = require('../src/wikiReranker');
+const { loadOpenWebUiToken, saveOpenWebUiToken, tokenFilename } = require('../src/secretStore');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -18,7 +19,7 @@ function assert(cond, message) {
 
 function baseConfig() {
   return {
-    provider: { port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
+    provider: { listenHost: '127.0.0.1', port: 17373, requestBodyMaxBytes: 1024, upstreamTimeoutMs: 1000, rateLimitRpm: 0 },
     apiPaths: {
       providerModelsPath: '/v1/models',
       providerChatCompletionsPath: '/v1/chat/completions',
@@ -130,6 +131,31 @@ function main() {
   const freshPersisted = JSON.parse(fs.readFileSync(path.join(freshRoot, 'app-config.json'), 'utf8'));
   assert(freshConfig.rag.upstreamMaxBytes === 100000, 'fresh config should load default upstreamMaxBytes');
   assert(freshPersisted.rag.upstreamMaxBytes === 100000, 'fresh persisted config should write upstreamMaxBytes');
+
+  const envBackup = {
+    baseUrl: process.env.UPSTREAM_BASE_URL,
+    profileId: process.env.UPSTREAM_PROFILE_ID,
+    model: process.env.UPSTREAM_MODEL
+  };
+  process.env.UPSTREAM_BASE_URL = 'http://env-only.example';
+  process.env.UPSTREAM_PROFILE_ID = 'env-only-profile';
+  process.env.UPSTREAM_MODEL = 'env-only-model';
+  const envRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-env-'));
+  const envConfig = loadRuntimeConfig(envRoot);
+  const envPersisted = JSON.parse(fs.readFileSync(path.join(envRoot, 'app-config.json'), 'utf8'));
+  assert(envConfig.upstream.baseUrl === 'http://env-only.example', 'environment defaults should apply to the current runtime');
+  assert(envPersisted.upstream.baseUrl === '' && envPersisted.upstream.profileId === 'default' && envPersisted.upstream.model === '', 'environment defaults must not be persisted into a fresh config');
+  if (envBackup.baseUrl == null) delete process.env.UPSTREAM_BASE_URL; else process.env.UPSTREAM_BASE_URL = envBackup.baseUrl;
+  if (envBackup.profileId == null) delete process.env.UPSTREAM_PROFILE_ID; else process.env.UPSTREAM_PROFILE_ID = envBackup.profileId;
+  if (envBackup.model == null) delete process.env.UPSTREAM_MODEL; else process.env.UPSTREAM_MODEL = envBackup.model;
+
+  const tokenRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-token-profile-'));
+  fs.mkdirSync(path.join(tokenRoot, 'secrets'), { recursive: true });
+  assert(tokenFilename('team/a') !== tokenFilename('team?a'), 'distinct profile ids must not collide on token filenames');
+  saveOpenWebUiToken(tokenRoot, 'team/a', 'token-a');
+  saveOpenWebUiToken(tokenRoot, 'team?a', 'token-b');
+  assert(loadOpenWebUiToken(tokenRoot, 'team/a') === 'token-a', 'first colliding-profile token should remain isolated');
+  assert(loadOpenWebUiToken(tokenRoot, 'team?a') === 'token-b', 'second colliding-profile token should remain isolated');
 
   const corruptRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-corrupt-'));
   const corruptPath = path.join(corruptRoot, 'app-config.json');
@@ -321,6 +347,13 @@ function main() {
   expectInvalid((c) => { c.logging.level = 'TRACE'; }, 'logging.level');
   expectInvalid((c) => { c.wiki.databaseMode = 'memory'; }, 'wiki.databaseMode');
   expectInvalid((c) => { c.wiki.databaseMode = 'disk'; }, 'wiki.databaseMode');
+  expectInvalid((c) => { c.provider.port = 1.5; }, 'provider.port');
+  expectInvalid((c) => { c.provider.port = 70000; }, 'provider.port');
+  expectInvalid((c) => { c.provider.listenHost = '0.0.0.0'; }, 'provider.listenHost');
+  expectInvalid((c) => { c.provider.requestBodyMaxBytes = Number.POSITIVE_INFINITY; }, 'provider.requestBodyMaxBytes');
+  expectInvalid((c) => { c.wiki.databaseFile = '../outside.sqlite'; }, 'wiki.databaseFile');
+  expectInvalid((c) => { c.wiki.databaseFile = 'nested/outside.sqlite'; }, 'wiki.databaseFile');
+  expectInvalid((c) => { c.wiki.databaseFile = 'C:\\outside.sqlite'; }, 'wiki.databaseFile');
   expectInvalid((c) => { c.wiki.databaseFlushOnClose = 'yes'; }, 'wiki.databaseFlushOnClose');
   expectInvalid((c) => { c.wiki.rawSourceEditMode = 'inline_edit'; }, 'wiki.rawSourceEditMode');
   expectInvalid((c) => { c.wiki.writeQueryAnswers = 'auto'; }, 'wiki.writeQueryAnswers');

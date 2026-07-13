@@ -103,6 +103,30 @@ async function main() {
     assert(result.finalText.includes('delegated child result'), 'delegate_task result missing child final text');
     assert(Array.isArray(result.results) && result.results.length === 2, 'delegate_task should return one result per task');
     assert(result.results.every((row) => row.events.some((event) => event.type === 'private_runtime_start')), 'children should run through private runtime');
+    const callsBeforeDepthCheck = upstream.calls.length;
+    const depthLimitedRegistry = createAgenticToolRegistry({
+      dataRoot,
+      wikiConfig: {},
+      threadId: 'delegate-depth-limit',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      delegationDepth: 1,
+      toolsets: ['delegation']
+    });
+    const depthLimited = await depthLimitedRegistry.execute('delegate_task', {
+      task: 'This nested delegation must be rejected.',
+      toolsets: ['conversation']
+    });
+    assert(depthLimited.ok === false && depthLimited.reason === 'delegation_depth_exceeded', 'nested delegation should stop at the configured depth');
+    assert(upstream.calls.length === callsBeforeDepthCheck, 'depth-rejected delegation must not call the upstream model');
     console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, events: result.events.length }));
   } finally {
     upstream.server.close();

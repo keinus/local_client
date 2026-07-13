@@ -205,6 +205,46 @@ function filterValidToolCalls(calls, tools) {
   return { valid, errors };
 }
 
+function collectToolCallIds(messages) {
+  const ids = new Set();
+  for (const message of Array.isArray(messages) ? messages : []) {
+    for (const call of Array.isArray(message?.tool_calls) ? message.tool_calls : []) {
+      const id = String(call?.id || '').trim();
+      if (id) ids.add(id);
+    }
+    const toolCallId = String(message?.tool_call_id || '').trim();
+    if (toolCallId) ids.add(toolCallId);
+  }
+  return ids;
+}
+
+function normalizeNativeToolCallIds(calls, messages) {
+  const usedIds = collectToolCallIds(messages);
+  const rawIdsInTurn = new Set();
+  const normalized = [];
+  const errors = [];
+  for (const call of Array.isArray(calls) ? calls : []) {
+    const rawId = String(call?.id || '').trim();
+    if (rawIdsInTurn.has(rawId)) {
+      errors.push(`duplicate_tool_call_id:${rawId}`);
+      continue;
+    }
+    rawIdsInTurn.add(rawId);
+    let id = rawId;
+    for (let suffix = 2; usedIds.has(id); suffix += 1) id = `${rawId}__dup_${suffix}`;
+    usedIds.add(id);
+    normalized.push({
+      ...call,
+      id,
+      raw: {
+        ...(call.raw && typeof call.raw === 'object' ? call.raw : {}),
+        id
+      }
+    });
+  }
+  return { calls: normalized, errors };
+}
+
 function decodeJsonStringPrefix(raw) {
   const text = String(raw || '');
   let out = '';
@@ -425,10 +465,12 @@ async function requestToolChatOnce(options: any = {}) {
     ? nativeRawCalls.map(normalizeToolCall).filter(Boolean)
     : [];
   const fallbackCalls = fallbackToolCallFromContent(content);
-  const rawToolCalls = nativeCalls.length
-    ? (isQwenAgenticProfile(built.profile) ? normalizeQwenAgenticToolCalls(nativeCalls, options.messages) : nativeCalls)
-    : fallbackCalls;
-  const validated = filterValidToolCalls(rawToolCalls, options.tools);
+  const idNormalized = nativeCalls.length
+    ? isQwenAgenticProfile(built.profile)
+      ? { calls: normalizeQwenAgenticToolCalls(nativeCalls, options.messages), errors: [] }
+      : normalizeNativeToolCallIds(nativeCalls, options.messages)
+    : { calls: fallbackCalls, errors: [] };
+  const validated = filterValidToolCalls(idNormalized.calls, options.tools);
   const fallbackFinal = finalTextFromFallbackContent(content);
   return normalizeAgenticTransportResponse({
     payload,
@@ -436,7 +478,7 @@ async function requestToolChatOnce(options: any = {}) {
     rawContent: content,
     reasoning: reasoningContent,
     toolCalls: validated.valid,
-    invalidToolCallErrors: validated.errors,
+    invalidToolCallErrors: [...idNormalized.errors, ...validated.errors],
     finishReason,
     url: result.url,
     strategy: built.strategy,

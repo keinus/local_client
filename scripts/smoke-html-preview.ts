@@ -5,6 +5,8 @@ const electronPath = require('electron');
 const {
   assert,
   sleep,
+  findFreePort,
+  createIsolatedElectronEnv,
   waitForDebugger,
   pickPageTarget,
   CdpClient
@@ -106,12 +108,14 @@ function buildOpenPreviewExpression() {
       await waitFor(() => document.querySelectorAll('.markdown-html-preview-btn').length === 2);
       const buttons = [...document.querySelectorAll('.markdown-html-preview-btn')];
       const firstButton = buttons[0];
+      const firstLabel = firstButton?.textContent?.trim() || '';
       firstButton.click();
       await wait(250);
       return {
         ok: true,
         previewButtons: buttons.length,
-        firstLabel: firstButton?.textContent?.trim() || '',
+        firstLabel,
+        busyLabel: firstButton?.textContent?.trim() || '',
         copyButtons: document.querySelectorAll('.markdown-copy-btn').length,
         appApiPreview: typeof window.appApi.previewHtmlSnippet === 'function'
       };
@@ -152,11 +156,12 @@ function buildPreviewCheckExpression() {
 }
 
 async function main() {
-  const port = randomPort();
+  const port = await findFreePort();
+  const isolated = await createIsolatedElectronEnv('local-rag-html-preview-ui-');
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
     cwd: rootDir,
     env: {
-      ...process.env,
+      ...isolated.env,
       ELECTRON_DISABLE_SECURITY_WARNINGS: '1'
     },
     windowsHide: true,

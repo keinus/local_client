@@ -20,6 +20,9 @@ function main() {
   assert(has(text, 'nodeIntegration: false'), 'nodeIntegration must be false');
   assert(has(text, 'sandbox: true'), 'sandbox must be true');
   assert(has(text, 'webSecurity: true'), 'webSecurity must be true');
+  assert(has(text, 'requestSingleInstanceLock'), 'desktop app must enforce a single-instance lock');
+  assert(has(text, "app.on('second-instance'"), 'second instance should focus the existing window');
+  assert(has(text, 'setPermissionRequestHandler') && has(text, 'setPermissionCheckHandler'), 'main renderer session permissions must fail closed');
   assert(has(text, "win.webContents.on('will-navigate'"), 'will-navigate guard missing');
   assert(has(text, 'event.preventDefault();'), 'will-navigate should prevent default');
   assert(!has(text, "startsWith('data:text/html')"), 'main renderer must not allow arbitrary data URL navigation');

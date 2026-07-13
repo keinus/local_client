@@ -491,6 +491,41 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .admin-retrieval-layout > .admin-section-panel {
+    padding-inline: 4px;
+  }
+
+  .admin-settings-folder > summary {
+    grid-template-columns: minmax(0, 1fr) 20px;
+    gap: 10px;
+  }
+
+  .admin-settings-folder-meta {
+    display: none;
+  }
+
+  .admin-settings-folder-body {
+    padding-inline: 4px;
+  }
+
+  .admin-setting-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding-block: 14px;
+  }
+
+  .admin-switch-setting-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .admin-setting-switch-control {
+    align-self: center;
+  }
+
+  .admin-vector-maintenance-actions {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   #view-admin .admin-console {
     padding: 8px 10px 0;
   }
@@ -557,6 +592,41 @@
   .markdown-viewer table {
     min-width: 360px;
   }
+
+  .wiki-coverage-head,
+  .wiki-coverage-section-head {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .wiki-coverage-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wiki-source-primary-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .wiki-source-primary-actions > [data-wiki-materialize] {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  .wiki-source-primary-actions > .knowledge-record-flag,
+  .wiki-source-primary-actions > .wiki-source-dirty-badge {
+    display: none;
+  }
+
+  .wiki-source-more-actions {
+    margin-left: 0;
+  }
+
+  .wiki-change-set-footer {
+    align-items: stretch;
+    flex-direction: column;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -569,6 +639,12 @@
     animation-delay: 0ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+  }
+
+  .wiki-materialize-progress > span {
+    width: 45%;
+    animation: none !important;
+    opacity: 0.72;
   }
 }
 

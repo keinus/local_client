@@ -17,6 +17,23 @@ const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHos
 const { scheduleWikiRerankerPrewarm } = require('./src/wikiReranker');
 
 let providerServer;
+const allowMultipleInstancesForSmoke = !app.isPackaged && process.env.PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE === '1';
+if (allowMultipleInstancesForSmoke) {
+  app.setPath('userData', path.join(resolveDataRoot(), 'electron-user-data'));
+}
+const singleInstanceLockAcquired = allowMultipleInstancesForSmoke || typeof app.requestSingleInstanceLock !== 'function' || app.requestSingleInstanceLock();
+
+if (!singleInstanceLockAcquired) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  });
+}
 
 function normalizeExternalOrigin(value) {
   try {
@@ -609,13 +626,19 @@ function createWindow(dataRoot, logger) {
     event.preventDefault();
   });
 
+  const ses = win.webContents.session;
+  ses.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  if (typeof ses.setPermissionCheckHandler === 'function') {
+    ses.setPermissionCheckHandler(() => false);
+  }
+
   const diagnostics = installRendererDiagnostics(win, dataRoot, logger);
   void loadRendererFile(win, path.join(__dirname, 'renderer', 'index.html'), (err) => {
     diagnostics.showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 실패`, compactError(err));
   });
 }
 
-app.whenReady().then(async () => {
+if (singleInstanceLockAcquired) app.whenReady().then(async () => {
   const dataRoot = resolveDataRoot();
   try {
     assertInstallDirWritable(dataRoot);

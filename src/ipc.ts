@@ -914,6 +914,7 @@ function registerIpc({
   const activeWorkerByJobId = new Map();
   const activeChatRequestById = new Map();
   const activeAgenticRuns = new Map();
+  const activeWikiMaterializeByStreamRequestId = new Map();
   const vectorWorkerCoordinator = createVectorWorkerCoordinator({
     getAppliedConfig,
     pause: (appliedConfig) => pauseBackgroundVectorDrains(dataRoot, appliedConfig),
@@ -1467,12 +1468,35 @@ function registerIpc({
     return await executeGitAction(targetPath, p, { dataRoot, workspaceId });
   });
 
-  ipcMain.handle('agentic:git-init', async (_event, payload) => {
+  ipcMain.handle('agentic:git-init', async (event, payload) => {
     const p = asObject(payload);
     const targetPath = agenticWorkspaceRootFromPayload(p);
+    const win = BrowserWindow.fromWebContents(event.sender);
+    const confirmation = win
+      ? await dialog.showMessageBox(win, {
+          type: 'warning',
+          buttons: ['취소', 'Git 저장소 초기화'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          title: 'Git 저장소 초기화',
+          message: '선택한 workspace에서 git init을 실행할까요?',
+          detail: targetPath
+        })
+      : await dialog.showMessageBox({
+          type: 'warning',
+          buttons: ['취소', 'Git 저장소 초기화'],
+          defaultId: 0,
+          cancelId: 0,
+          noLink: true,
+          title: 'Git 저장소 초기화',
+          message: '선택한 workspace에서 git init을 실행할까요?',
+          detail: targetPath
+        });
+    if (confirmation.response !== 1) return { ok: false, canceled: true, initialized: false };
     return await initGitRepository(targetPath, {
-      explicit: p.explicit === true,
-      confirmation: asString(p, 'confirmation', '', 32).trim()
+      explicit: true,
+      confirmation: 'git init'
     });
   });
 
@@ -1673,7 +1697,10 @@ function registerIpc({
         const apiPaths = normalizeApiPaths(config?.apiPaths);
         const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
         if (workspace && model) {
-          const runId = `agentic_approval_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+          const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
+          const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
+            ? requestedRunId
+            : `agentic_approval_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
           const previousRun = approval.runId ? getAgenticRun(dataRoot, approval.runId, { includeEvents: false }) : null;
           const resumeThreadId = String(previousRun?.thread_id || previousRun?.threadId || approval.sessionId || 'agentic').trim() || 'agentic';
           const threadId = asString(p, 'threadId', resumeThreadId, 256).trim() || resumeThreadId;
@@ -1756,6 +1783,8 @@ function registerIpc({
                     event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
                   }
                 } catch {
+                  agenticError = agenticError || 'invalid_sse_frame';
+                  streamEvents.push({ type: 'stream_error', message: 'invalid_sse_frame', output: { ok: false, error: 'invalid_sse_frame' } });
                   event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
                 }
               };
@@ -1834,10 +1863,13 @@ function registerIpc({
     const apiPaths = normalizeApiPaths(config?.apiPaths);
     const model = asString(p, 'model', appliedConfig?.upstream?.model || '', 256).trim() || appliedConfig?.upstream?.model || '';
     if (!model) throw new Error('model_required');
-    const previousRun = approval.runId ? getAgenticRun(dataRoot, approval.runId, { includeEvents: false }) : null;
+    const previousRun = approval.runId ? getAgenticRun(dataRoot, approval.runId, { includeEvents: true }) : null;
     const resumeThreadId = String(previousRun?.thread_id || previousRun?.threadId || approval.sessionId || 'agentic').trim() || 'agentic';
     const threadId = asString(p, 'threadId', resumeThreadId, 256).trim() || resumeThreadId;
-    const runId = asString(p, 'runId', '', 160).trim() || `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
+    const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
+      ? requestedRunId
+      : `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
     const stream = p.stream === true || Boolean(streamRequestId);
     const body = {
@@ -1866,8 +1898,9 @@ function registerIpc({
           threadId,
           workspaceId: workspace.id,
           model,
-          prompt: '',
-          task: 'approval_resume',
+          prompt: String(previousRun?.prompt || previousRun?.task || ''),
+          rawPrompt: String(previousRun?.raw_prompt || previousRun?.rawPrompt || previousRun?.prompt || ''),
+          raw_prompt: String(previousRun?.raw_prompt || previousRun?.rawPrompt || previousRun?.prompt || ''),
           startedAt: result.startedAt || completedAt,
           completedAt
         });
@@ -1876,14 +1909,28 @@ function registerIpc({
       }
       return result;
     };
-    if (stream) {
+    const controller = new AbortController();
+    const activeRun: any = {
+      ok: true,
+      runId,
+      workspaceId: workspace.id,
+      workspace: publicAgenticWorkspace(workspace),
+      status: 'running',
+      accepted: true,
+      startedAt: new Date().toISOString(),
+      controller
+    };
+    activeAgenticRuns.set(runId, activeRun);
+    try {
+      if (stream) {
       const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${providerKey}`
         },
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        signal: controller.signal
       });
       if (!resp.ok || !resp.body) {
         const text = await resp.text();
@@ -1903,6 +1950,7 @@ function registerIpc({
         });
       }
       const reader = resp.body.getReader();
+      activeRun.reader = reader;
       const decoder = new TextDecoder();
       let carry = '';
       let doneSent = false;
@@ -1937,6 +1985,8 @@ function registerIpc({
             event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
           }
         } catch {
+          agenticError = agenticError || 'invalid_sse_frame';
+          streamEvents.push({ type: 'stream_error', message: 'invalid_sse_frame', output: { ok: false, error: 'invalid_sse_frame' } });
           event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
         }
       };
@@ -1967,23 +2017,45 @@ function registerIpc({
         events: streamEvents,
         ...(agenticError ? { error: agenticError } : {})
       });
-    }
-    const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
+      }
+      const resp = await postJson(localProviderChatUrl(appliedConfig, apiPaths), {
       headers: {
         Authorization: `Bearer ${providerKey}`
       },
       body,
+      signal: controller.signal,
       timeoutMs: localProviderRequestTimeoutMs(appliedConfig)
-    });
-    const responseBody = await resp.json();
-    return persistWorkspaceResumeRun({
-      ok: resp.ok,
-      runId,
-      status: resp.ok ? (String(responseBody?.agentic?.status || '').trim() || 'completed') : 'failed',
-      httpStatus: resp.status,
-      finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
-      body: responseBody
-    });
+      });
+      const responseBody = await resp.json();
+      return persistWorkspaceResumeRun({
+        ok: resp.ok,
+        runId,
+        status: resp.ok ? (String(responseBody?.agentic?.status || '').trim() || 'completed') : 'failed',
+        httpStatus: resp.status,
+        finalText: String(responseBody?.choices?.[0]?.message?.content || '').trim(),
+        body: responseBody
+      });
+    } catch (err) {
+      const cancelled = controller.signal.aborted || err?.name === 'AbortError';
+      const error = cancelled ? 'agentic_run_cancelled' : String(err?.message || err || 'approval_continuation_failed');
+      if (streamRequestId) {
+        event.sender.send('provider:chat-stream', { streamRequestId, error });
+        event.sender.send('provider:chat-stream', { streamRequestId, done: true });
+      }
+      return persistWorkspaceResumeRun({
+        ok: false,
+        runId,
+        status: cancelled ? 'cancelled' : 'failed',
+        error,
+        events: [{
+          type: cancelled ? 'cancelled' : 'stream_error',
+          message: error,
+          output: { ok: false, error }
+        }]
+      });
+    } finally {
+      if (activeAgenticRuns.get(runId) === activeRun) activeAgenticRuns.delete(runId);
+    }
   });
 
   ipcMain.handle('agentic:list-runs', async (_event, payload) => {
@@ -2205,6 +2277,8 @@ function registerIpc({
               event.sender.send('provider:chat-stream', { streamRequestId, delta: deltaParts.content });
             }
           } catch {
+            agenticError = agenticError || 'invalid_sse_frame';
+            streamEvents.push({ type: 'stream_error', message: 'invalid_sse_frame', output: { ok: false, error: 'invalid_sse_frame' } });
             event.sender.send('provider:chat-stream', { streamRequestId, error: 'invalid_sse_frame' });
           }
         };
@@ -3211,13 +3285,16 @@ function registerIpc({
     const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
     if (!id) throw new Error('wiki_doc_id_required');
     ensureWikiInitialized();
-    const patch: any = {
-      title: asString(p, 'title', '', 512).trim(),
-      summary: asString(p, 'summary', '', 4096),
-      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || [],
-      status: asString(p, 'status', 'active', 64).trim() || 'active'
-    };
+    const patch: any = {};
+    if (hasPayloadKey(p, 'title')) patch.title = asString(p, 'title', '', 512).trim();
+    if (hasPayloadKey(p, 'summary')) patch.summary = asString(p, 'summary', '', 4096);
+    if (hasPayloadKey(p, 'bodyMarkdown') || hasPayloadKey(p, 'body_markdown')) {
+      patch.bodyMarkdown = hasPayloadKey(p, 'bodyMarkdown')
+        ? asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024)
+        : asString(p, 'body_markdown', '', 2 * 1024 * 1024);
+    }
+    if (hasPayloadKey(p, 'tags')) patch.tags = asStringArray(p, 'tags', 32, 128) || [];
+    if (hasPayloadKey(p, 'status')) patch.status = asString(p, 'status', '', 64).trim();
     if (hasPayloadKey(p, 'sourcePath') || hasPayloadKey(p, 'source_path')) {
       patch.sourcePath = asString(p, 'sourcePath', '', 1024).trim() || asString(p, 'source_path', '', 1024).trim();
     }
@@ -3290,25 +3367,46 @@ function registerIpc({
     const id = asString(p, 'id', '', 1024).trim() || asString(p, 'path', '', 1024).trim();
     if (!id) throw new Error('wiki_doc_id_required');
     ensureWikiInitialized();
-    const input: any = {
-      newPath: asString(p, 'newPath', '', 1024).trim() || asString(p, 'new_path', '', 1024).trim() || id,
-      expectedPath: asString(p, 'expectedPath', '', 1024).trim() || asString(p, 'expected_path', '', 1024).trim() || id,
-      expectedRevision: asPositiveInt(p, 'expectedRevision', 0, 1000000) || asPositiveInt(p, 'expected_revision', 0, 1000000),
-      baseContentHash: asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim(),
-      title: asString(p, 'title', '', 512).trim(),
-      summary: asString(p, 'summary', '', 4096),
-      bodyMarkdown: asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024),
-      tags: asStringArray(p, 'tags', 32, 128) || [],
-      status: asString(p, 'status', 'active', 64).trim() || 'active',
-      type: asString(p, 'type', '', 64).trim(),
-      category: asString(p, 'category', '', 128).trim(),
-      sortOrder: hasPayloadKey(p, 'sortOrder')
-        ? asNonNegativeInt(p, 'sortOrder', 0, 100000)
-        : asNonNegativeInt(p, 'sort_order', 0, 100000),
-      managementMode: asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim(),
-      editOrigin: asString(p, 'editOrigin', 'human_edit', 64).trim() || 'human_edit',
-      changeSummary: asString(p, 'changeSummary', 'direct wiki edit', 1024).trim() || 'direct wiki edit'
-    };
+    const input: any = {};
+    if (hasPayloadKey(p, 'newPath') || hasPayloadKey(p, 'new_path')) {
+      input.newPath = asString(p, 'newPath', '', 1024).trim() || asString(p, 'new_path', '', 1024).trim();
+    }
+    if (hasPayloadKey(p, 'expectedPath') || hasPayloadKey(p, 'expected_path')) {
+      input.expectedPath = asString(p, 'expectedPath', '', 1024).trim() || asString(p, 'expected_path', '', 1024).trim();
+    }
+    if (hasPayloadKey(p, 'expectedRevision') || hasPayloadKey(p, 'expected_revision')) {
+      input.expectedRevision = hasPayloadKey(p, 'expectedRevision')
+        ? asPositiveInt(p, 'expectedRevision', 0, 1000000)
+        : asPositiveInt(p, 'expected_revision', 0, 1000000);
+    }
+    if (hasPayloadKey(p, 'baseContentHash') || hasPayloadKey(p, 'base_content_hash')) {
+      input.baseContentHash = asString(p, 'baseContentHash', '', 128).trim() || asString(p, 'base_content_hash', '', 128).trim();
+    }
+    if (hasPayloadKey(p, 'title')) input.title = asString(p, 'title', '', 512).trim();
+    if (hasPayloadKey(p, 'summary')) input.summary = asString(p, 'summary', '', 4096);
+    if (hasPayloadKey(p, 'bodyMarkdown') || hasPayloadKey(p, 'body_markdown')) {
+      input.bodyMarkdown = hasPayloadKey(p, 'bodyMarkdown')
+        ? asString(p, 'bodyMarkdown', '', 2 * 1024 * 1024)
+        : asString(p, 'body_markdown', '', 2 * 1024 * 1024);
+    }
+    if (hasPayloadKey(p, 'tags')) input.tags = asStringArray(p, 'tags', 32, 128) || [];
+    if (hasPayloadKey(p, 'status')) input.status = asString(p, 'status', '', 64).trim();
+    if (hasPayloadKey(p, 'type')) input.type = asString(p, 'type', '', 64).trim();
+    if (hasPayloadKey(p, 'category')) input.category = asString(p, 'category', '', 128).trim();
+    if (hasPayloadKey(p, 'sortOrder')) {
+      input.sortOrder = asNonNegativeInt(p, 'sortOrder', 0, 100000);
+    } else if (hasPayloadKey(p, 'sort_order')) {
+      input.sort_order = asNonNegativeInt(p, 'sort_order', 0, 100000);
+    }
+    if (hasPayloadKey(p, 'managementMode') || hasPayloadKey(p, 'management_mode')) {
+      input.managementMode = asString(p, 'managementMode', '', 64).trim() || asString(p, 'management_mode', '', 64).trim();
+    }
+    if (hasPayloadKey(p, 'editOrigin') || hasPayloadKey(p, 'edit_origin')) {
+      input.editOrigin = asString(p, 'editOrigin', '', 64).trim() || asString(p, 'edit_origin', '', 64).trim();
+    }
+    if (hasPayloadKey(p, 'changeSummary') || hasPayloadKey(p, 'change_summary')) {
+      input.changeSummary = asString(p, 'changeSummary', '', 1024).trim() || asString(p, 'change_summary', '', 1024).trim();
+    }
     if (hasPayloadKey(p, 'claims') || hasPayloadKey(p, 'wiki_claims')) {
       input.claims = asObjectArray(p, hasPayloadKey(p, 'claims') ? 'claims' : 'wiki_claims', 2000);
     }
@@ -3423,10 +3521,24 @@ function registerIpc({
     const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
     if (!rawDocId) throw new Error('raw_doc_id_required');
     ensureWikiInitialized();
+    const controller = new AbortController();
+    const requestState = {
+      controller,
+      rawDocId,
+      senderId: event.sender.id
+    };
+    if (streamRequestId) {
+      if (activeWikiMaterializeByStreamRequestId.has(streamRequestId)) {
+        throw new Error('wiki_materialize_request_already_active');
+      }
+      activeWikiMaterializeByStreamRequestId.set(streamRequestId, requestState);
+    }
     const upstreamConfig = {
       ...buildRagWorkerUpstreamConfig(),
+      signal: controller.signal,
       onDelta: streamRequestId
         ? (delta) => {
+            if (controller.signal.aborted) return;
             event.sender.send('wiki:materialize-stream', {
               streamRequestId,
               path: rawDocId,
@@ -3437,19 +3549,93 @@ function registerIpc({
     };
     try {
       const out = await materializeRawSourceWithLlm(dataRoot, { ...p, rawDocId }, getAppliedConfig(), upstreamConfig);
+      if (controller.signal.aborted) {
+        const abortErr: any = new Error(String(controller.signal.reason || 'renderer_canceled'));
+        abortErr.name = 'AbortError';
+        throw abortErr;
+      }
       if (streamRequestId) event.sender.send('wiki:materialize-stream', { streamRequestId, path: rawDocId, done: true });
       return out;
     } catch (err) {
+      const canceled = controller.signal.aborted || err?.name === 'AbortError';
+      const cancelReason = canceled
+        ? String(controller.signal.reason || err?.message || 'renderer_canceled').trim() || 'renderer_canceled'
+        : '';
       if (streamRequestId) {
-        event.sender.send('wiki:materialize-stream', {
-          streamRequestId,
-          path: rawDocId,
-          error: String(err?.message || err || 'materialize_failed'),
-          done: true
-        });
+        if (canceled) {
+          event.sender.send('wiki:materialize-stream', {
+            streamRequestId,
+            path: rawDocId,
+            canceled: true,
+            reason: cancelReason,
+            done: true
+          });
+        } else {
+          event.sender.send('wiki:materialize-stream', {
+            streamRequestId,
+            path: rawDocId,
+            error: String(err?.message || err || 'materialize_failed'),
+            done: true
+          });
+        }
+      }
+      if (canceled) {
+        const abortErr: any = new Error(`wiki_materialize_canceled:${cancelReason}`);
+        abortErr.name = 'AbortError';
+        abortErr.code = 'wiki_materialize_canceled';
+        throw abortErr;
       }
       throw err;
+    } finally {
+      if (
+        streamRequestId &&
+        activeWikiMaterializeByStreamRequestId.get(streamRequestId) === requestState
+      ) {
+        activeWikiMaterializeByStreamRequestId.delete(streamRequestId);
+      }
     }
+  });
+
+  ipcMain.handle('wiki:cancel-materialize', async (event, payload) => {
+    const p = asObject(payload);
+    const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
+    if (!streamRequestId) {
+      return {
+        ok: false,
+        canceled: false,
+        reason: 'stream_request_id_required'
+      };
+    }
+    const requestState = activeWikiMaterializeByStreamRequestId.get(streamRequestId);
+    if (!requestState) {
+      return {
+        ok: false,
+        canceled: false,
+        streamRequestId,
+        reason: 'not_active'
+      };
+    }
+    if (requestState.senderId !== event.sender.id) {
+      return {
+        ok: false,
+        canceled: false,
+        streamRequestId,
+        reason: 'request_owner_mismatch'
+      };
+    }
+    const alreadyCanceled = requestState.controller.signal.aborted;
+    if (!alreadyCanceled) {
+      const reason = asString(p, 'reason', 'renderer_canceled', 128).trim() || 'renderer_canceled';
+      requestState.controller.abort(reason);
+    }
+    return {
+      ok: true,
+      canceled: true,
+      alreadyCanceled,
+      streamRequestId,
+      path: requestState.rawDocId,
+      reason: String(requestState.controller.signal.reason || 'renderer_canceled')
+    };
   });
 
   ipcMain.handle('wiki:draft-edit-with-llm', async (event, payload) => {
@@ -3506,6 +3692,9 @@ function registerIpc({
     const p = asObject(payload);
     const documents = asObjectArray(p, 'documents', 100, 4 * 1024 * 1024) || [];
     if (!documents.length) throw new Error('wiki_change_set_documents_required');
+    const coverageJson = JSON.stringify(asObject(p.coverage));
+    if (coverageJson.length > 2 * 1024 * 1024) throw new Error('invalid_payload:coverage_too_large');
+    const coverage = JSON.parse(coverageJson);
     ensureWikiInitialized();
     return createWikiChangeSet(dataRoot, {
       title: asString(p, 'title', '', 512).trim(),
@@ -3517,6 +3706,7 @@ function registerIpc({
       provider: asString(p, 'provider', 'manual', 64).trim() || 'manual',
       model: asString(p, 'model', '', 256).trim(),
       instruction: asString(p, 'instruction', '', 4096),
+      coverage,
       documents
     }, getAppliedConfig());
   });
@@ -3553,6 +3743,8 @@ function registerIpc({
       changeSetId,
       includedItemIds: asStringArray(p, 'includedItemIds', 500, 256)
         || asStringArray(p, 'included_item_ids', 500, 256),
+      acceptedOmissionUnitIds: asStringArray(p, 'acceptedOmissionUnitIds', 2000, 256)
+        || asStringArray(p, 'accepted_omission_unit_ids', 2000, 256),
       reviewNote: asString(p, 'reviewNote', '', 4096) || asString(p, 'review_note', '', 4096),
       editOrigin: 'human_review'
     }, getAppliedConfig());

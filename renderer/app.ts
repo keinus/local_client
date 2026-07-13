@@ -280,6 +280,8 @@ const state = {
   pendingMessages: [],
   activeChatRequestId: '',
   activeStreamRequestId: '',
+  activeChatThreadId: '',
+  historyRefreshGeneration: 0,
   jobs: [],
   sending: false,
   cancelingChat: false,
@@ -374,10 +376,13 @@ const state = {
   agenticRunId: '',
   agenticSelectedRunId: '',
   agenticStreamRequestId: '',
+  agenticRunsRefreshGeneration: 0,
   agenticMirroredTextByRunId: {},
   uiBusyCount: 0,
   chatDraft: '',
   chatAttachments: [],
+  chatAttachmentPendingCount: 0,
+  agenticAttachmentPendingCount: 0,
   knowledgeTab: 'wiki',
   wikiDocs: [],
   wikiFolders: [],
@@ -408,12 +413,12 @@ const state = {
   wikiMaterializingPath: '',
   wikiMaterializeStreamRequestId: '',
   wikiMaterializeStreamDrafts: {},
-  wikiMaterializeStreamRenderQueued: false,
   wikiMaterializedDocs: {},
   wikiSourceDrafts: {},
   wikiChangeSets: [],
   wikiChangeSetCurrentDocs: {},
   wikiChangeSetIncludedById: {},
+  wikiChangeSetAcceptedOmissionsById: {},
   wikiAiDrafts: {},
   wikiRevisionsByPath: {},
   wikiRevisionLoadingPaths: {},
@@ -1344,6 +1349,8 @@ function syncUiBusyState() {
   } else {
     document.body.removeAttribute('aria-busy');
   }
+  const knowledgeView = document.getElementById('view-knowledge');
+  if (knowledgeView) knowledgeView.inert = busy;
 }
 
 function beginUiBusy() {
@@ -2264,14 +2271,16 @@ function syncChatComposerState() {
       : '메시지를 입력하세요. Enter 전송, Shift+Enter 줄바꿈';
   }
 
+  const attachmentPending = Number(state.chatAttachmentPendingCount || 0) > 0;
+
   if (clearBtn) {
-    clearBtn.disabled = state.sending;
+    clearBtn.disabled = state.sending || attachmentPending;
   }
 
   if (sendBtn) {
-    sendBtn.textContent = state.cancelingChat ? '중지 중...' : state.sending ? '중지' : '보내기';
+    sendBtn.textContent = state.cancelingChat ? '중지 중...' : state.sending ? '중지' : attachmentPending ? '첨부 처리 중...' : '보내기';
     sendBtn.classList.toggle('danger', state.sending);
-    sendBtn.disabled = state.cancelingChat;
+    sendBtn.disabled = state.cancelingChat || (!state.sending && attachmentPending);
   }
   if (copyBtn) {
     copyBtn.classList.add('hidden');
@@ -2420,10 +2429,10 @@ function normalizePayloadMessage(message) {
   return { role, content };
 }
 
-function currentThreadPayloadMessages() {
+function currentThreadPayloadMessages(threadId = state.threadId) {
   return [
     ...(Array.isArray(state.messages) ? state.messages : []),
-    ...visiblePendingMessages()
+    ...visiblePendingMessages(threadId)
   ]
     .map(normalizePayloadMessage)
     .filter(Boolean);
@@ -2476,10 +2485,10 @@ function buildCompactionSummaryMessage(messages, options = {}) {
   return { role: 'system', content: trimmed.slice(0, maxChars) };
 }
 
-function buildChatAttempts(currentText, attachments = []) {
+function buildChatAttempts(currentText, attachments = [], historyMessages = null) {
   const text = String(currentText || '').trim();
   const currentUser = { role: 'user', content: buildUserMessageContent(text, attachments) };
-  const history = currentThreadPayloadMessages();
+  const history = Array.isArray(historyMessages) ? historyMessages : currentThreadPayloadMessages();
   const attempts = [
     {
       key: 'raw',
@@ -3068,38 +3077,48 @@ async function addChatAttachmentFiles(fileList) {
     return;
   }
   let added = 0;
-  for (const file of files.slice(0, room)) {
-    try {
-      if (isChatImageFile(file)) {
-        if (typeof window.appApi?.saveChatAttachment !== 'function') {
-          throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
+  state.chatAttachmentPendingCount = Math.max(0, Number(state.chatAttachmentPendingCount || 0)) + 1;
+  syncChatComposerState();
+  try {
+    for (const file of files.slice(0, room)) {
+      try {
+        if ((Array.isArray(state.chatAttachments) ? state.chatAttachments : []).length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+        if (isChatImageFile(file)) {
+          if (typeof window.appApi?.saveChatAttachment !== 'function') {
+            throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
+          }
+          const prepared = await prepareChatImageAttachment(file);
+          const saved = await window.appApi.saveChatAttachment(prepared);
+          const nextAttachment = {
+            ...chatAttachmentMetadata(saved),
+            kind: 'image',
+            dataUrl: prepared.dataUrl,
+            thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
+            clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+          };
+          if (hasDuplicateChatAttachment(nextAttachment)) continue;
+          if (state.chatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+          state.chatAttachments.push(nextAttachment);
+        } else {
+          const prepared = await prepareChatTextAttachment(file);
+          if (state.chatAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+          state.chatAttachments.push({
+            ...chatAttachmentMetadata(prepared),
+            text: prepared.text,
+            clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+          });
         }
-        const prepared = await prepareChatImageAttachment(file);
-        const saved = await window.appApi.saveChatAttachment(prepared);
-        const nextAttachment = {
-          ...chatAttachmentMetadata(saved),
-          kind: 'image',
-          dataUrl: prepared.dataUrl,
-          thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
-          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-        };
-        if (hasDuplicateChatAttachment(nextAttachment)) continue;
-        state.chatAttachments.push(nextAttachment);
-      } else {
-        const prepared = await prepareChatTextAttachment(file);
-        state.chatAttachments.push({
-          ...chatAttachmentMetadata(prepared),
-          text: prepared.text,
-          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-        });
+        added += 1;
+        renderChatAttachmentPreview();
+        syncChatComposerState();
+        await nextPaintFrame();
+      } catch (err) {
+        showChatNotice(err.message || '첨부에 실패했습니다.', 'danger');
       }
-      added += 1;
-      renderChatAttachmentPreview();
-      syncChatComposerState();
-      await nextPaintFrame();
-    } catch (err) {
-      showChatNotice(err.message || '첨부에 실패했습니다.', 'danger');
     }
+  } finally {
+    state.chatAttachmentPendingCount = Math.max(0, Number(state.chatAttachmentPendingCount || 0) - 1);
+    syncChatComposerState();
   }
   if (files.length > room) {
     showChatNotice(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`, 'warning');
@@ -3121,7 +3140,7 @@ function renderChatAttachmentPreview() {
   const attachBtn = document.getElementById('attachChatImageBtn');
   const attachments = Array.isArray(state.chatAttachments) ? state.chatAttachments : [];
   if (attachBtn) {
-    attachBtn.disabled = state.sending || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
+    attachBtn.disabled = state.sending || Number(state.chatAttachmentPendingCount || 0) > 0 || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
     attachBtn.classList.toggle('hidden', false);
   }
   if (!host) return;
@@ -3170,37 +3189,47 @@ async function addAgenticAttachmentFiles(fileList) {
   }
   let added = 0;
   const errors = [];
-  for (const file of files.slice(0, room)) {
-    try {
-      if (isChatImageFile(file)) {
-        if (typeof window.appApi?.saveChatAttachment !== 'function') {
-          throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
+  state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0)) + 1;
+  renderAgenticAttachmentPreview();
+  try {
+    for (const file of files.slice(0, room)) {
+      try {
+        if ((Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []).length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+        if (isChatImageFile(file)) {
+          if (typeof window.appApi?.saveChatAttachment !== 'function') {
+            throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
+          }
+          const prepared = await prepareChatImageAttachment(file);
+          const saved = await window.appApi.saveChatAttachment(prepared);
+          const nextAttachment = {
+            ...chatAttachmentMetadata(saved),
+            kind: 'image',
+            dataUrl: prepared.dataUrl,
+            thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
+            clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+          };
+          if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
+          if (state.agenticAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+          state.agenticAttachments.push(nextAttachment);
+        } else {
+          const prepared = await prepareChatTextAttachment(file);
+          if (state.agenticAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+          state.agenticAttachments.push({
+            ...chatAttachmentMetadata(prepared),
+            text: prepared.text,
+            clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+          });
         }
-        const prepared = await prepareChatImageAttachment(file);
-        const saved = await window.appApi.saveChatAttachment(prepared);
-        const nextAttachment = {
-          ...chatAttachmentMetadata(saved),
-          kind: 'image',
-          dataUrl: prepared.dataUrl,
-          thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
-          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-        };
-        if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
-        state.agenticAttachments.push(nextAttachment);
-      } else {
-        const prepared = await prepareChatTextAttachment(file);
-        state.agenticAttachments.push({
-          ...chatAttachmentMetadata(prepared),
-          text: prepared.text,
-          clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
-        });
+        added += 1;
+        renderAgenticAttachmentPreview();
+        await nextPaintFrame();
+      } catch (err) {
+        errors.push(err.message || '첨부에 실패했습니다.');
       }
-      added += 1;
-      renderAgenticAttachmentPreview();
-      await nextPaintFrame();
-    } catch (err) {
-      errors.push(err.message || '첨부에 실패했습니다.');
     }
+  } finally {
+    state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0) - 1);
+    renderAgenticAttachmentPreview();
   }
   if (files.length > room) {
     errors.push(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`);
@@ -3227,7 +3256,7 @@ function renderAgenticAttachmentPreview() {
   const attachBtn = document.getElementById('attachAgenticFileBtn');
   const attachments = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
   if (attachBtn) {
-    attachBtn.disabled = state.agenticRunning || !state.agenticWorkspaceId || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
+    attachBtn.disabled = state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 || !state.agenticWorkspaceId || attachments.length >= CHAT_ATTACHMENT_MAX_COUNT;
   }
   if (!host) return;
   host.classList.toggle('hidden', !attachments.length);
@@ -4217,7 +4246,7 @@ function renderAdminUi() {
 
   const logRotateBytesField = document.getElementById('adminLogRotateMaxBytes');
   const logRotateBytes = previewMegabytesToBytes(logRotateBytesField?.value, 20 * BYTES_PER_MB);
-  setInfo('adminLogRotateMaxBytesHint', `${formatBytesCompact(logRotateBytes)} 단위`);
+  setInfo('adminLogRotateMaxBytesHint', `현재 ${formatBytesCompact(logRotateBytes)} · 도달하면 app.log를 회전합니다.`);
   renderAdminVectorStatus();
   renderAdminSkills();
 }
@@ -4740,52 +4769,102 @@ function adminTokenSettingsHtml() {
   `;
 }
 
+function adminSettingsFolderChevronHtml() {
+  return `
+    <svg class="admin-settings-folder-chevron" aria-hidden="true" viewBox="0 0 20 20" fill="none">
+      <path d="M7.5 4.75L12.5 10L7.5 15.25" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"></path>
+    </svg>
+  `;
+}
+
 function adminRagSettingsHtml() {
   return `
-        <section class="panel admin-section-panel admin-rag-card">
+        <section class="panel admin-section-panel admin-rag-card admin-retrieval-primary">
           <div class="admin-panel-head">
             <div>
               <p class="eyebrow">RAG</p>
-              <h2>기본 RAG</h2>
+              <h2>RAG 기본값</h2>
             </div>
           </div>
-          <div class="field-grid two">
-            <label class="field checkbox-field two-col">
-              <span>기본 RAG 활성화</span>
-              <input id="adminRagEnabledDefault" type="checkbox" />
+          <p class="panel-copy admin-section-copy">대화에서 자주 조정하는 검색 개수와 문맥 범위를 한곳에서 관리합니다.</p>
+          <div class="admin-settings-list admin-primary-settings-list">
+            <label class="admin-setting-row admin-switch-setting-row">
+              <span class="admin-setting-label">
+                <strong>기본 RAG 활성화</strong>
+                <small id="adminRagEnabledDefaultHint">새 대화에서 Wiki 검색을 기본으로 사용합니다.</small>
+              </span>
+              <span class="admin-setting-control admin-setting-switch-control">
+                <input id="adminRagEnabledDefault" class="toggle-switch" type="checkbox" aria-describedby="adminRagEnabledDefaultHint" />
+              </span>
             </label>
-            <label class="field admin-range-field">
-              <span>Wiki Top-K</span>
-              <div class="admin-range-control">
-                <input id="adminDocTopKDefault" type="number" min="1" max="50" value="20" />
-                <input id="adminDocTopKDefaultRange" type="range" min="1" max="50" step="1" value="20" />
+            <label class="admin-setting-row">
+              <span class="admin-setting-label">
+                <strong>Wiki Top-K</strong>
+                <small>한 번에 가져올 Wiki 후보 수입니다.</small>
+              </span>
+              <span class="admin-setting-control">
+                <span class="admin-aligned-range-control">
+                  <input id="adminDocTopKDefaultRange" type="range" min="1" max="50" step="1" value="20" />
+                  <input id="adminDocTopKDefault" type="number" min="1" max="50" value="20" aria-describedby="adminDocTopKDefaultHint" />
+                </span>
+                <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
+              </span>
+            </label>
+            <label class="admin-setting-row">
+              <span class="admin-setting-label">
+                <strong>총 컨텍스트</strong>
+                <small>대화와 Wiki를 합친 전체 입력 문자 예산입니다.</small>
+              </span>
+              <span class="admin-setting-control">
+                <span class="admin-aligned-range-control">
+                  <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" />
+                  <input id="adminContextMaxCharsTotal" type="number" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" aria-describedby="adminContextMaxCharsTotalHint" />
+                </span>
+                <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
+              </span>
+            </label>
+            <label class="admin-setting-row">
+              <span class="admin-setting-label">
+                <strong>Wiki 컨텍스트</strong>
+                <small>전체 예산 중 Wiki 근거에 사용할 최대 문자 수입니다.</small>
+              </span>
+              <span class="admin-setting-control">
+                <span class="admin-aligned-range-control">
+                  <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" />
+                  <input id="adminContextDocsMaxChars" type="number" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" aria-describedby="adminContextDocsMaxCharsHint" />
+                </span>
+                <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
+              </span>
+            </label>
+          </div>
+          <div class="admin-settings-folders">
+            <details class="admin-settings-folder" data-admin-rag-folder="request-budget">
+              <summary>
+                <span class="admin-settings-folder-copy">
+                  <strong>요청 한도</strong>
+                  <small>서버가 허용하는 입력 크기를 바꿀 때만 확인합니다.</small>
+                </span>
+                <span class="admin-settings-folder-meta">1개 설정</span>
+                ${adminSettingsFolderChevronHtml()}
+              </summary>
+              <div class="admin-settings-folder-body">
+                <div class="admin-settings-list admin-folder-settings-list">
+                  <label class="admin-setting-row">
+                    <span class="admin-setting-label">
+                      <strong>Upstream max</strong>
+                      <small>상위 모델 서버로 전송할 JSON 요청의 최대 크기입니다.</small>
+                    </span>
+                    <span class="admin-setting-control">
+                      <span class="admin-aligned-range-control">
+                        <input id="adminUpstreamMaxBytesRange" type="range" min="${MIN_UPSTREAM_MAX_BYTES}" max="${MAX_UPSTREAM_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_MAX_BYTES}" />
+                        <input id="adminUpstreamMaxBytes" type="number" min="${MIN_UPSTREAM_MAX_BYTES}" max="${MAX_UPSTREAM_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_MAX_BYTES}" aria-describedby="adminUpstreamMaxBytesHint" />
+                      </span>
+                      <span id="adminUpstreamMaxBytesHint" class="admin-field-hint"></span>
+                    </span>
+                  </label>
+                </div>
               </div>
-              <span id="adminDocTopKDefaultHint" class="admin-field-hint"></span>
-            </label>
-            <label class="field admin-range-field">
-              <span>총 컨텍스트</span>
-              <div class="admin-range-control">
-                <input id="adminContextMaxCharsTotal" type="number" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" />
-                <input id="adminContextMaxCharsTotalRange" type="range" min="4000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="64000" />
-              </div>
-              <span id="adminContextMaxCharsTotalHint" class="admin-field-hint"></span>
-            </label>
-            <label class="field admin-range-field">
-              <span>Wiki 컨텍스트</span>
-              <div class="admin-range-control">
-                <input id="adminContextDocsMaxChars" type="number" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" />
-                <input id="adminContextDocsMaxCharsRange" type="range" min="2000" max="${MAX_CONTEXT_BUDGET_CHARS}" step="1000" value="52000" />
-              </div>
-              <span id="adminContextDocsMaxCharsHint" class="admin-field-hint"></span>
-            </label>
-            <label class="field admin-range-field">
-              <span>Upstream max</span>
-              <div class="admin-range-control">
-                <input id="adminUpstreamMaxBytes" type="number" min="${MIN_UPSTREAM_MAX_BYTES}" max="${MAX_UPSTREAM_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_MAX_BYTES}" />
-                <input id="adminUpstreamMaxBytesRange" type="range" min="${MIN_UPSTREAM_MAX_BYTES}" max="${MAX_UPSTREAM_MAX_BYTES}" step="1000" value="${DEFAULT_UPSTREAM_MAX_BYTES}" />
-              </div>
-              <span id="adminUpstreamMaxBytesHint" class="admin-field-hint"></span>
-            </label>
+            </details>
           </div>
         </section>
   `;
@@ -4799,54 +4878,112 @@ function adminVectorSettingsHtml() {
               <p class="eyebrow">EMBEDDING</p>
               <h2>Semantic Vector</h2>
             </div>
-            <div class="toolbar wrap">
-              <button type="button" class="secondary" id="adminPrewarmEmbeddingBtn">Warm embedding</button>
-              <button type="button" class="secondary" id="adminDrainVectorSyncBtn">Drain 시작</button>
-              <button type="button" class="secondary" id="adminRebuildVectorIndexBtn">Repair resync</button>
-              <button type="button" id="adminFullRebuildVectorIndexBtn">Full rebuild</button>
-            </div>
           </div>
-          <div class="field-grid two">
-            <label class="field checkbox-field two-col">
-              <span>Semantic search</span>
-              <input id="adminWikiSemanticSearchEnabled" type="checkbox" disabled />
+          <p class="panel-copy admin-section-copy">일상적으로 조정할 검색 기준만 노출하고, 모델 튜닝과 유지보수 정보는 필요할 때 펼칩니다.</p>
+          <div class="admin-settings-list admin-vector-settings-list">
+            <label class="admin-setting-row admin-switch-setting-row">
+              <span class="admin-setting-label">
+                <strong>Semantic search</strong>
+                <small id="adminWikiSemanticSearchEnabledHint">로컬 embedding 검색은 기본으로 유지됩니다.</small>
+              </span>
+              <span class="admin-setting-control admin-setting-switch-control">
+                <input id="adminWikiSemanticSearchEnabled" class="toggle-switch" type="checkbox" aria-describedby="adminWikiSemanticSearchEnabledHint" disabled />
+              </span>
             </label>
-            <label class="field checkbox-field two-col">
-              <span>갱신 필요 Wiki도 RAG에 포함 (위험)</span>
-              <input id="adminWikiIncludeNeedsRefreshInRag" type="checkbox" />
-            </label>
-            <label class="field">
-              <span>Score cutoff</span>
-              <input id="adminWikiSemanticScoreThreshold" type="number" min="0" max="1" step="0.01" value="0.7" />
-            </label>
-            <label class="field">
-              <span>Timeout(ms)</span>
-              <input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" />
-            </label>
-            <label class="field">
-              <span>Rerank candidates</span>
-              <input id="adminWikiRerankCandidateLimit" type="number" min="1" max="100" value="24" />
-            </label>
-            <label class="field">
-              <span>Rerank batch</span>
-              <input id="adminWikiRerankBatchSize" type="number" min="1" max="32" value="8" />
-            </label>
-            <label class="field">
-              <span>Rerank max tokens</span>
-              <input id="adminWikiRerankMaxLength" type="number" min="64" max="2048" value="512" />
-            </label>
-            <label class="field">
-              <span>Rerank timeout(ms)</span>
-              <input id="adminWikiRerankTimeoutMs" type="number" min="1000" value="20000" />
-            </label>
-            <label class="field">
-              <span>Rerank weight</span>
-              <input id="adminWikiRerankScoreWeight" type="number" min="0" max="1" step="0.05" value="0.8" />
+            <label class="admin-setting-row">
+              <span class="admin-setting-label">
+                <strong>Score cutoff</strong>
+                <small>Semantic 검색 결과를 포함할 최소 유사도입니다.</small>
+              </span>
+              <span class="admin-setting-control admin-inline-number-control">
+                <input id="adminWikiSemanticScoreThreshold" type="number" min="0" max="1" step="0.01" value="0.7" aria-describedby="adminWikiSemanticScoreThresholdHint" />
+                <span id="adminWikiSemanticScoreThresholdHint" class="admin-field-hint">낮출수록 더 많은 근거를 포함합니다.</span>
+              </span>
             </label>
           </div>
           <span id="adminVectorNotice" class="notice neutral">Embedding 상태를 준비 중입니다.</span>
           <div id="adminVectorProgress" class="job-progress-status muted" hidden></div>
-          <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
+          <div class="admin-settings-folders admin-vector-folders">
+            <details class="admin-settings-folder" data-admin-rag-folder="vector-tuning">
+              <summary>
+                <span class="admin-settings-folder-copy">
+                  <strong>검색 세부 조정</strong>
+                  <small>오래된 Wiki 포함 여부와 embedding·rerank 처리량을 조정합니다.</small>
+                </span>
+                <span class="admin-settings-folder-meta">7개 설정</span>
+                ${adminSettingsFolderChevronHtml()}
+              </summary>
+              <div class="admin-settings-folder-body">
+                <div class="admin-settings-list admin-folder-settings-list">
+                  <label class="admin-setting-row admin-switch-setting-row admin-risk-setting">
+                    <span class="admin-setting-label">
+                      <strong>갱신 필요 Wiki 포함</strong>
+                      <small id="adminWikiIncludeNeedsRefreshInRagHint">검토 전 콘텐츠가 답변 근거에 포함될 수 있어 일반 사용에는 권장하지 않습니다.</small>
+                    </span>
+                    <span class="admin-setting-control admin-setting-switch-control">
+                      <input id="adminWikiIncludeNeedsRefreshInRag" class="toggle-switch" type="checkbox" aria-describedby="adminWikiIncludeNeedsRefreshInRagHint" />
+                    </span>
+                  </label>
+                  <label class="admin-setting-row">
+                    <span class="admin-setting-label"><strong>Embedding timeout</strong><small>Embedding 응답을 기다리는 최대 시간입니다.</small></span>
+                    <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiEmbeddingTimeoutMs" type="number" min="1000" value="60000" /><span class="admin-control-unit">ms</span></span>
+                  </label>
+                  <label class="admin-setting-row">
+                    <span class="admin-setting-label"><strong>Rerank candidates</strong><small>Reranker에 전달할 검색 후보 수입니다.</small></span>
+                    <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiRerankCandidateLimit" type="number" min="1" max="100" value="24" /></span>
+                  </label>
+                  <label class="admin-setting-row">
+                    <span class="admin-setting-label"><strong>Rerank batch</strong><small>한 번에 처리할 rerank 후보 수입니다.</small></span>
+                    <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiRerankBatchSize" type="number" min="1" max="32" value="8" /></span>
+                  </label>
+                  <label class="admin-setting-row">
+                    <span class="admin-setting-label"><strong>Rerank max tokens</strong><small>후보 한 건의 최대 토큰 수입니다.</small></span>
+                    <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiRerankMaxLength" type="number" min="64" max="2048" value="512" /></span>
+                  </label>
+                  <label class="admin-setting-row">
+                    <span class="admin-setting-label"><strong>Rerank timeout</strong><small>Reranker 응답을 기다리는 최대 시간입니다.</small></span>
+                    <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiRerankTimeoutMs" type="number" min="1000" value="20000" /><span class="admin-control-unit">ms</span></span>
+                  </label>
+                  <label class="admin-setting-row">
+                    <span class="admin-setting-label"><strong>Rerank weight</strong><small>최종 검색 점수에서 rerank가 차지하는 비율입니다.</small></span>
+                    <span class="admin-setting-control admin-setting-value-control"><input id="adminWikiRerankScoreWeight" type="number" min="0" max="1" step="0.05" value="0.8" /></span>
+                  </label>
+                </div>
+              </div>
+            </details>
+            <details class="admin-settings-folder" data-admin-rag-folder="vector-maintenance">
+              <summary>
+                <span class="admin-settings-folder-copy">
+                  <strong>Vector 유지보수</strong>
+                  <small>대기열 처리, 복구, 전체 재색인이 필요할 때 사용합니다.</small>
+                </span>
+                <span class="admin-settings-folder-meta">4개 작업</span>
+                ${adminSettingsFolderChevronHtml()}
+              </summary>
+              <div class="admin-settings-folder-body">
+                <div class="admin-vector-maintenance-actions">
+                  <button type="button" class="secondary" id="adminPrewarmEmbeddingBtn">Embedding 준비</button>
+                  <button type="button" class="secondary" id="adminDrainVectorSyncBtn">대기열 처리</button>
+                  <button type="button" class="secondary" id="adminRebuildVectorIndexBtn">Vector 복구</button>
+                  <button type="button" id="adminFullRebuildVectorIndexBtn">전체 재색인</button>
+                </div>
+                <p class="admin-folder-note">전체 재색인은 기존 vector index를 다시 만들므로 마지막 복구 수단으로 사용하세요.</p>
+              </div>
+            </details>
+            <details class="admin-settings-folder" data-admin-rag-folder="vector-diagnostics">
+              <summary>
+                <span class="admin-settings-folder-copy">
+                  <strong>Vector 진단 정보</strong>
+                  <small>모델, 인덱스, 대기열과 최근 embedding 실행 상태를 확인합니다.</small>
+                </span>
+                <span class="admin-settings-folder-meta">운영 정보</span>
+                ${adminSettingsFolderChevronHtml()}
+              </summary>
+              <div class="admin-settings-folder-body admin-vector-diagnostics-body">
+                <div id="adminVectorStatusGrid" class="model-meta-grid admin-vector-status-grid"></div>
+              </div>
+            </details>
+          </div>
         </section>
   `;
 }
@@ -5525,65 +5662,64 @@ function adminAgenticToolsHtml() {
 
 function adminAdvancedSettingsHtml() {
   return `
-      <section class="panel admin-section-panel admin-advanced-control-panel">
-        <div class="admin-panel-head">
-          <div>
-            <p class="eyebrow">ADVANCED</p>
-            <h2>고급 설정</h2>
-          </div>
-        </div>
-        <p class="panel-copy">검색 조립, 연결 제한, 로그 보관처럼 자주 바꾸지 않는 값을 한 화면에서 바로 조정합니다.</p>
-      </section>
-
       <div id="adminAdvancedSections" class="admin-advanced-zone">
-        <div class="admin-advanced-grid">
-          <section class="panel admin-advanced-panel" data-admin-advanced-block="retrieval">
+        <div class="admin-advanced-grid admin-config-grid">
+          <section class="panel admin-section-panel admin-advanced-panel" data-admin-advanced-block="retrieval">
             <div class="admin-panel-head">
               <div>
                 <p class="eyebrow">RETRIEVAL</p>
-                <h2>검색 조립</h2>
+                <h2>검색 문맥 배치</h2>
               </div>
             </div>
-            <div class="field-grid two">
-              <label class="field checkbox-field">
+            <p class="panel-copy">검색된 Wiki 근거가 모델 입력에 들어가는 마지막 순서를 조정합니다.</p>
+            <div class="field-grid">
+              <label class="field checkbox-field admin-advanced-toggle">
                 <span>Reverse Packing</span>
-                <input id="adminReversePacking" type="checkbox" />
+                <input id="adminReversePacking" type="checkbox" aria-describedby="adminReversePackingHint" />
+                <span id="adminReversePackingHint" class="admin-field-hint">켜면 관련도가 높은 근거가 입력의 뒤쪽에 오도록 순서를 뒤집습니다. 긴 문맥에서 핵심 근거를 모델이 놓치는 현상을 줄이기 위한 기본 권장값입니다.</span>
               </label>
             </div>
           </section>
 
-          <section class="panel admin-advanced-panel" data-admin-advanced-block="runtime">
+          <section class="panel admin-section-panel admin-advanced-panel" data-admin-advanced-block="runtime">
             <div class="admin-panel-head">
               <div>
-                <p class="eyebrow">NETWORK</p>
-                <h2>연결과 로그</h2>
+                <p class="eyebrow">RUNTIME</p>
+                <h2>응답 대기와 로그 보관</h2>
               </div>
             </div>
+            <p class="panel-copy">느린 모델의 응답 대기 시간과 로컬 진단 로그의 상세도·보관량을 관리합니다.</p>
             <div class="field-grid two">
               <label class="field">
-                <span>API Timeout(ms)</span>
-                <input id="adminUpstreamTimeoutMs" type="number" min="1" value="600000" />
-              </label>
-              <label class="field">
-                <span>Level</span>
-                <select id="adminLogLevel">
-                  <option value="OFF">OFF</option>
-                  <option value="ERROR">ERROR</option>
-                  <option value="INFO">INFO</option>
-                  <option value="DEBUG">DEBUG</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>Rotate Max Size</span>
+                <span>API 응답 제한 시간</span>
                 <div class="admin-unit-input">
-                  <input id="adminLogRotateMaxBytes" type="number" min="1" step="1" value="20" />
+                  <input id="adminUpstreamTimeoutMs" type="number" min="1" value="600000" aria-describedby="adminUpstreamTimeoutMsHint" />
+                  <span class="admin-unit-pill">ms</span>
+                </div>
+                <span id="adminUpstreamTimeoutMsHint" class="admin-field-hint">upstream 응답이나 스트림 활동을 기다리는 한도입니다. 기본값 600,000ms는 10분입니다.</span>
+              </label>
+              <label class="field">
+                <span>로그 상세 수준</span>
+                <select id="adminLogLevel" aria-describedby="adminLogLevelHint">
+                  <option value="OFF">OFF · 기록 안 함</option>
+                  <option value="ERROR">ERROR · 오류만</option>
+                  <option value="INFO">INFO · 일반 운영</option>
+                  <option value="DEBUG">DEBUG · 상세 진단</option>
+                </select>
+                <span id="adminLogLevelHint" class="admin-field-hint">DEBUG는 문제 분석에 유용하지만 로그가 더 빠르게 늘어납니다.</span>
+              </label>
+              <label class="field">
+                <span>로그 파일당 최대 크기</span>
+                <div class="admin-unit-input">
+                  <input id="adminLogRotateMaxBytes" type="number" min="1" step="1" value="20" aria-describedby="adminLogRotateMaxBytesHint" />
                   <span class="admin-unit-pill">MB</span>
                 </div>
                 <span id="adminLogRotateMaxBytesHint" class="admin-field-hint"></span>
               </label>
               <label class="field">
-                <span>Rotate Max Files</span>
-                <input id="adminLogRotateMaxFiles" type="number" min="1" value="5" />
+                <span>로그 보관 세대</span>
+                <input id="adminLogRotateMaxFiles" type="number" min="1" value="5" aria-describedby="adminLogRotateMaxFilesHint" />
+                <span id="adminLogRotateMaxFilesHint" class="admin-field-hint">로그 회전 시 보관 한도로 사용할 파일 수입니다. 값이 작을수록 오래된 로그를 더 빨리 제거합니다.</span>
               </label>
             </div>
           </section>
@@ -6965,10 +7101,11 @@ function agenticWorkspaceActionIcon(name) {
 
 function renderAgenticWorkspaceActions(hasWorkspace) {
   const disabled = hasWorkspace ? '' : ' disabled';
+  const pickerDisabled = state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 ? ' disabled' : '';
   const openDisabledReason = hasWorkspace ? '' : 'workspace를 먼저 선택하세요';
   return `
     <div class="agentic-workspace-actions" aria-label="workspace 동작">
-      <button type="button" id="agenticWorkspacePickerBtn" class="agentic-workspace-picker-btn">${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
+      <button type="button" id="agenticWorkspacePickerBtn" class="agentic-workspace-picker-btn"${pickerDisabled}>${hasWorkspace ? 'workspace 변경' : 'workspace 선택'}</button>
       <button type="button" class="secondary agentic-workspace-open-btn" data-agentic-workspace-action="explorer" title="${escAttr(openDisabledReason || '탐색기로 열기')}" aria-label="탐색기로 workspace 열기"${disabled}>${agenticWorkspaceActionIcon('explorer')}</button>
       <button type="button" class="secondary agentic-workspace-open-btn" data-agentic-workspace-action="vscode" title="${escAttr(openDisabledReason || 'VS Code로 열기')}" aria-label="VS Code로 workspace 열기"${disabled}>${agenticWorkspaceActionIcon('vscode')}</button>
     </div>
@@ -7272,15 +7409,13 @@ async function initSelectedAgenticGitRepository() {
     addAgenticWorkspaceOpenEvent('git_error', 'Git init API is not available.');
     return;
   }
-  if (!window.confirm('Run git init in the selected workspace?')) return;
   state.agenticGitBusy = true;
   renderAgenticView();
   try {
     const out = await window.appApi.initAgenticGitRepository({
-      workspaceId: state.agenticWorkspaceId,
-      explicit: true,
-      confirmation: 'git init'
+      workspaceId: state.agenticWorkspaceId
     });
+    if (out?.canceled) return;
     if (out?.ok === false) throw new Error(out.error || out.stderr || 'git_init_failed');
     addAgenticWorkspaceOpenEvent('git_init', 'git init completed.');
     await refreshAgenticGit({ render: false });
@@ -8379,7 +8514,7 @@ function renderAgenticView() {
               <textarea id="agenticTaskPrompt" ${hasWorkspace ? '' : 'disabled'} placeholder="작업 내용을 입력하세요. Enter 전송, Shift+Enter 줄바꿈">${esc(state.agenticTaskDraft || '')}</textarea>
               ${renderAgenticCommandMenu(!hasWorkspace || agenticInputBlocked(run))}
               <input id="agenticFileInput" type="file" accept="${CHAT_ATTACHMENT_ACCEPT}" multiple hidden />
-              <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || agenticInputBlocked(run) ? 'disabled' : ''}>${esc(runButtonLabel)}</button>
+              <button type="button" id="startAgenticRunBtn" class="composer-send-btn" ${!state.agenticWorkspaceId || agenticInputBlocked(run) || Number(state.agenticAttachmentPendingCount || 0) > 0 ? 'disabled' : ''}>${esc(Number(state.agenticAttachmentPendingCount || 0) > 0 ? '첨부 처리 중...' : runButtonLabel)}</button>
             </div>
           </label>
           <div class="composer-footer">
@@ -8602,7 +8737,7 @@ function renderViews() {
           </div>
         </section>
         <section class="admin-subpage" id="admin-panel-retrieval" data-admin-section-panel="retrieval" role="tabpanel" aria-labelledby="admin-tab-retrieval">
-          <div class="admin-config-grid">
+          <div class="admin-retrieval-layout">
             ${adminRagSettingsHtml()}
             ${adminVectorSettingsHtml()}
           </div>
@@ -9061,13 +9196,14 @@ function renderMessages(options = {}) {
   const scrollEl = workspaceChatScrollElement(box);
   const forceScrollToBottom = Boolean(options.forceScrollToBottom) &&
     (Boolean(options.forceScrollFromAnyPosition) || shouldKeepScrollAtBottom(scrollEl, 24));
-  const combined = [...state.messages, ...state.pendingMessages];
+  const combined = [...state.messages, ...pendingMessagesForThread(state.threadId)];
   const hasStreamingMessage = combined.some((msg) => Boolean(msg?.streaming));
   const shouldStickToBottom = hasStreamingMessage &&
     (state.workspaceChatPinnedToBottom || shouldKeepScrollAtBottom(scrollEl, 24));
   const previousScrollTop = workspaceChatScrollTopBeforeRender(scrollEl);
 
   if (!combined.length) {
+    window.ChatMarkdownViewer?.unmountConversation?.(box);
     box.innerHTML = emptyConversationHtml();
     bindEmptyConversationActions(box);
   } else if (window.ChatMarkdownViewer?.renderConversation) {
@@ -10159,6 +10295,27 @@ function normalizeWikiChangeSet(value) {
   const items = rawItems.map(normalizeWikiChangeSetItem).filter((item) => item.targetPath);
   const id = String(candidate.id || candidate.changeSetId || candidate.change_set_id || '');
   if (!items.length && !id) return null;
+  const rawCoverage = candidate.coverage || value?.coverage || {};
+  const coverageUnits = Array.isArray(rawCoverage?.units) ? rawCoverage.units.map((unit, index) => ({
+    ...unit,
+    unitId: String(unit?.unitId || unit?.unit_id || `source-unit-${index + 1}`),
+    status: String(unit?.status || ''),
+    text: String(unit?.text || ''),
+    omissionReason: String(unit?.omissionReason || unit?.omission_reason || ''),
+    omissionNote: String(unit?.omissionNote || unit?.omission_note || ''),
+    coveredBy: Array.isArray(unit?.coveredBy || unit?.covered_by) ? (unit.coveredBy || unit.covered_by) : []
+  })) : [];
+  const coverage = {
+    ...(rawCoverage && typeof rawCoverage === 'object' ? rawCoverage : {}),
+    version: Number(rawCoverage?.version || 0),
+    status: String(rawCoverage?.status || ''),
+    sourceUnitCount: Number(rawCoverage?.sourceUnitCount || rawCoverage?.source_unit_count || coverageUnits.length || 0),
+    coveredCount: Number(rawCoverage?.coveredCount || rawCoverage?.covered_count || coverageUnits.filter((unit) => unit.status === 'covered').length || 0),
+    omittedCount: Number(rawCoverage?.omittedCount || rawCoverage?.omitted_count || coverageUnits.filter((unit) => unit.status === 'omitted').length || 0),
+    missingCount: Number(rawCoverage?.missingCount || rawCoverage?.missing_count || coverageUnits.filter((unit) => unit.status === 'missing').length || 0),
+    coveragePercent: Number(rawCoverage?.coveragePercent ?? rawCoverage?.coverage_percent ?? 0),
+    units: coverageUnits
+  };
   return {
     ...candidate,
     id,
@@ -10166,6 +10323,7 @@ function normalizeWikiChangeSet(value) {
     summary: String(candidate.summary || value?.summary || ''),
     sourcePath: String(candidate.sourcePath || candidate.source_path || items[0]?.sourcePath || ''),
     createdAt: candidate.createdAt || candidate.created_at || '',
+    coverage,
     items
   };
 }
@@ -10209,6 +10367,47 @@ function includedWikiChangeSetItemIds(changeSet) {
   return (changeSet?.items || [])
     .filter((item) => wikiChangeSetItemIncluded(changeSet, item.itemId))
     .map((item) => item.itemId);
+}
+
+function wikiChangeSetOmissionAccepted(changeSet, unitId) {
+  const key = wikiChangeSetSelectionKey(changeSet);
+  return state.wikiChangeSetAcceptedOmissionsById?.[key]?.[String(unitId || '')] === true;
+}
+
+function setWikiChangeSetOmissionAccepted(changeSet, unitId, accepted) {
+  const key = wikiChangeSetSelectionKey(changeSet);
+  state.wikiChangeSetAcceptedOmissionsById = {
+    ...(state.wikiChangeSetAcceptedOmissionsById || {}),
+    [key]: {
+      ...(state.wikiChangeSetAcceptedOmissionsById?.[key] || {}),
+      [String(unitId || '')]: Boolean(accepted)
+    }
+  };
+}
+
+function acceptedWikiChangeSetOmissionUnitIds(changeSet) {
+  return (changeSet?.coverage?.units || [])
+    .filter((unit) => unit.status === 'omitted' && wikiChangeSetOmissionAccepted(changeSet, unit.unitId))
+    .map((unit) => unit.unitId);
+}
+
+function wikiChangeSetCoverageBlockReason(changeSet) {
+  const coverage = changeSet?.coverage || {};
+  if (Number(coverage.version || 0) !== 1) return '';
+  const units = Array.isArray(coverage.units) ? coverage.units : [];
+  if (Number(coverage.missingCount || 0) > 0 || units.some((unit) => unit.status === 'missing')) {
+    return '원본에서 빠진 항목이 있어 적용할 수 없습니다.';
+  }
+  const selectedPaths = new Set((changeSet.items || [])
+    .filter((item) => wikiChangeSetItemIncluded(changeSet, item.itemId))
+    .map((item) => item.targetPath));
+  const selectedCoverageMissing = units.some((unit) => unit.status === 'covered'
+    && !(unit.coveredBy || []).some((row) => selectedPaths.has(String(row?.targetPath || row?.target_path || ''))));
+  if (selectedCoverageMissing) return '선택 해제한 Wiki에만 있는 원본 정보가 있습니다.';
+  if (units.some((unit) => unit.status === 'omitted' && !wikiChangeSetOmissionAccepted(changeSet, unit.unitId))) {
+    return '제외 후보를 모두 확인하고 승인해야 적용할 수 있습니다.';
+  }
+  return '';
 }
 
 async function hydrateWikiChangeSetCurrentDocs(changeSet, options = {}) {
@@ -11445,16 +11644,21 @@ function renderWikiDocActionStrip(doc, options = {}) {
         : '';
     return `
       <section class="knowledge-action-strip wiki-source-command-strip">
-        <div class="toolbar wrap knowledge-action-buttons">
+        <div class="toolbar knowledge-action-buttons wiki-source-primary-actions">
           ${wikiLinkCount > 0 ? `<span class="knowledge-record-flag good">${esc(wikiLinkCount === 1 ? 'Wiki 추가됨' : `${wikiLinkCount}개 Wiki`)}</span>` : ''}
           <span class="wiki-source-dirty-badge ${wikiSourceDraftIsDirty(doc.path) ? '' : 'hidden'}" data-wiki-source-dirty="${escAttr(doc.path)}" ${wikiSourceDraftIsDirty(doc.path) ? '' : 'hidden'}>저장 안 됨</span>
-          <button type="button" data-wiki-save-and-materialize="${escAttr(doc.path)}" data-wiki-materialize="${escAttr(doc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM 정리 중' : wikiLinkCount > 0 ? '저장하고 연결 Wiki 갱신' : '저장하고 Wiki 초안 만들기'}</button>
-          <button type="button" class="secondary" data-wiki-save-source-body="${escAttr(doc.path)}" ${wikiSourceDraftIsDirty(doc.path) ? '' : 'disabled'}>Source만 저장</button>
-          <button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(doc.path)}">${wikiLinkCount > 0 ? 'Wiki 갱신안 만들기' : 'Wiki 변경안 만들기'}</button>
-          ${renderWikiMoveControl(doc)}
-          ${linkedWikiActions}
-          ${wikiEditButtonHtml(doc, { className: 'secondary', requirePermission: false })}
-          ${wikiDeleteButtonHtml(doc)}
+          <button type="button" data-wiki-save-and-materialize="${escAttr(doc.path)}" data-wiki-materialize="${escAttr(doc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM Wiki 생성 중' : 'LLM으로 Wiki 생성'}</button>
+          <button type="button" class="secondary" data-wiki-save-source-body="${escAttr(doc.path)}" ${!materializing && wikiSourceDraftIsDirty(doc.path) ? '' : 'disabled'}>Source만 저장</button>
+          <details class="wiki-source-more-actions" ${materializing ? 'inert' : ''}>
+            <summary aria-label="Source 관리 작업 더보기">더보기</summary>
+            <div class="wiki-source-more-actions-menu">
+              <button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(doc.path)}">${wikiLinkCount > 0 ? 'Wiki 갱신안 만들기' : 'Wiki 변경안 만들기'}</button>
+              ${renderWikiMoveControl(doc)}
+              ${linkedWikiActions}
+              ${wikiEditButtonHtml(doc, { className: 'secondary', requirePermission: false })}
+              ${wikiDeleteButtonHtml(doc)}
+            </div>
+          </details>
         </div>
       </section>
     `;
@@ -11564,6 +11768,70 @@ function wikiChangeLineStats(beforeValue, afterValue) {
   return { added, removed };
 }
 
+function renderWikiCoverageReview(changeSet) {
+  const coverage = changeSet?.coverage || {};
+  if (Number(coverage.version || 0) !== 1) return '';
+  const units = Array.isArray(coverage.units) ? coverage.units : [];
+  const missingUnits = units.filter((unit) => unit.status === 'missing');
+  const omittedUnits = units.filter((unit) => unit.status === 'omitted');
+  const percent = Number.isFinite(Number(coverage.coveragePercent)) ? Number(coverage.coveragePercent) : 0;
+  const tone = missingUnits.length ? 'danger' : omittedUnits.length ? 'warning' : 'good';
+  const statusLabel = missingUnits.length ? '누락 있음' : omittedUnits.length ? '제외 검토 필요' : '원본 보존 완료';
+  const missingHtml = missingUnits.length ? `
+    <section class="wiki-coverage-exceptions danger" aria-label="원본 누락 항목">
+      <h5>반영되지 않은 원본 ${esc(formatNumber(missingUnits.length))}개</h5>
+      ${missingUnits.map((unit) => `<article class="wiki-coverage-unit"><code>${esc(unit.unitId)}</code><pre>${esc(wikiChangeBodyPreview(unit.text, 600))}</pre></article>`).join('')}
+    </section>
+  ` : '';
+  const omittedHtml = omittedUnits.length ? `
+    <section class="wiki-coverage-exceptions warning" aria-label="원본 제외 후보">
+      <div class="wiki-coverage-section-head">
+        <div><h5>제외 후보 ${esc(formatNumber(omittedUnits.length))}개</h5><p>메뉴·중복·광고처럼 Wiki에 넣지 않을 항목만 개별 승인하세요.</p></div>
+      </div>
+      ${omittedUnits.map((unit) => {
+        const accepted = wikiChangeSetOmissionAccepted(changeSet, unit.unitId);
+        return `<label class="wiki-coverage-omission ${accepted ? 'accepted' : ''}">
+          <input type="checkbox" data-wiki-coverage-omission="${escAttr(unit.unitId)}" data-wiki-change-set-id="${escAttr(changeSet.id)}" ${accepted ? 'checked' : ''} />
+          <span class="wiki-coverage-omission-copy">
+            <strong>${esc(unit.omissionReason || '제외 후보')}</strong>
+            ${unit.omissionNote ? `<small>${esc(unit.omissionNote)}</small>` : ''}
+            <code>${esc(unit.unitId)}</code>
+            <span>${esc(wikiChangeBodyPreview(unit.text, 500))}</span>
+          </span>
+        </label>`;
+      }).join('')}
+    </section>
+  ` : '';
+  const exceptionCount = missingUnits.length + omittedUnits.length;
+  const exceptionHtml = exceptionCount ? `
+    <details class="wiki-coverage-exception-details ${tone}" ${missingUnits.length ? 'open' : ''}>
+      <summary>
+        <span>${esc(missingUnits.length ? `누락 ${formatNumber(missingUnits.length)}개 확인` : `제외 후보 ${formatNumber(omittedUnits.length)}개 검토`)}</span>
+        <span class="wiki-status-badge ${escAttr(tone)} compact">${esc(formatNumber(exceptionCount))}</span>
+      </summary>
+      <div class="wiki-coverage-exception-body">
+        ${missingHtml}
+        ${omittedHtml}
+      </div>
+    </details>
+  ` : '';
+  return `
+    <section class="wiki-coverage-review ${tone}" data-wiki-coverage-status="${escAttr(coverage.status || '')}">
+      <div class="wiki-coverage-head">
+        <div class="wiki-coverage-summary-copy">
+          <span class="wiki-coverage-status-dot" aria-hidden="true"></span>
+          <div>
+            <h4>${esc(statusLabel)}</h4>
+            <p class="panel-copy">원본 블록 ${esc(formatNumber(coverage.coveredCount || 0))}/${esc(formatNumber(coverage.sourceUnitCount || units.length))} 보존</p>
+          </div>
+        </div>
+        <span class="wiki-status-badge ${escAttr(tone)}">${esc(`${percent}%`)}</span>
+      </div>
+      ${exceptionHtml}
+    </section>
+  `;
+}
+
 function renderWikiChangeSetReview(materialized, options = {}) {
   const changeSet = normalizeWikiChangeSet(materialized);
   if (!changeSet?.id || !changeSet.items.length) return '';
@@ -11615,6 +11883,8 @@ function renderWikiChangeSetReview(materialized, options = {}) {
     `;
   }).join('');
   const statusTone = status === 'conflict' ? 'danger' : status === 'applied' ? 'good' : 'accent';
+  const coverageBlockReason = wikiChangeSetCoverageBlockReason(changeSet);
+  const applyBlocked = status === 'conflict' || Boolean(coverageBlockReason);
   return `
     <section class="wiki-materialize-pane wiki-change-set-review" data-wiki-change-set-review="${escAttr(changeSet.id)}">
       <div class="wiki-materialize-head">
@@ -11625,12 +11895,13 @@ function renderWikiChangeSetReview(materialized, options = {}) {
         </div>
         <span class="wiki-status-badge ${escAttr(statusTone)}" data-wiki-freshness="${escAttr(status === 'conflict' ? 'conflict' : 'draft_ready')}">${esc(status === 'conflict' ? '충돌' : '초안 준비')}</span>
       </div>
+      ${renderWikiCoverageReview(changeSet)}
       <div class="wiki-change-set-items">${itemsHtml}</div>
       <div class="wiki-change-set-footer">
-        <p class="panel-copy">${status === 'conflict' ? '기준 revision이 달라 적용할 수 없습니다. 3-way 차이를 확인한 뒤 이 초안을 거절하고 Source 또는 AI 편집에서 새 초안을 만드세요.' : '선택한 문서만 원자적으로 적용합니다. Wiki 경로는 연결된 target을 그대로 사용합니다.'}</p>
+        <p class="panel-copy">${status === 'conflict' ? '기준 revision이 달라 적용할 수 없습니다. 3-way 차이를 확인한 뒤 이 초안을 거절하고 Source 또는 AI 편집에서 새 초안을 만드세요.' : coverageBlockReason || '원본 반영 검사를 통과한 선택 문서만 원자적으로 적용합니다.'}</p>
         <div class="toolbar wrap wiki-materialize-actions">
           <button type="button" class="secondary danger-outline" data-wiki-reject-change-set="${escAttr(changeSet.id)}">전체 거절</button>
-          <button type="button" data-wiki-apply-change-set="${escAttr(changeSet.id)}" ${status === 'conflict' ? 'disabled' : ''}>${status === 'conflict' ? '새 초안 필요' : '변경 적용'}</button>
+          <button type="button" data-wiki-apply-change-set="${escAttr(changeSet.id)}" ${applyBlocked ? 'disabled' : ''}>${status === 'conflict' ? '새 초안 필요' : coverageBlockReason ? '검토 완료 필요' : '변경 적용'}</button>
         </div>
       </div>
     </section>
@@ -11676,41 +11947,20 @@ function renderWikiSystemMaintenancePanel() {
 function renderMaterializedDocEditor(materialized, options = {}) {
   const materializing = Boolean(options.materializing);
   if (materializing) {
-    const streamText = String(options.streamText || '');
-    const reasoningText = String(options.reasoningText || '');
-    const hasStreamText = Boolean(streamText.trim());
-    const hasReasoningText = Boolean(reasoningText.trim());
     return `
-      <section class="wiki-materialize-pane is-streaming" aria-live="polite">
-        ${hasReasoningText ? `
-          <details class="message-think-details wiki-materialize-think-details" open>
-            <summary class="message-think-summary">
-              <span class="message-think-title">Thinking</span>
-              <span class="message-think-summary-spacer"></span>
-              <span class="message-think-state">streaming</span>
-            </summary>
-            <div class="message-think-body wiki-materialize-thinking-body">
-              <pre>${esc(reasoningText)}</pre>
-            </div>
-          </details>
-        ` : ''}
-        ${hasStreamText ? `
-          <section class="knowledge-markdown-section wiki-materialize-markdown-section" aria-label="Streaming Wiki draft">
-            <div class="knowledge-markdown-head">
-              <span>Live draft</span>
-              <span class="pill subtle">Markdown</span>
-            </div>
-            <textarea class="wiki-materialize-body-editor wiki-materialize-stream-editor" readonly spellcheck="false">${esc(streamText)}</textarea>
-          </section>
-        ` : ''}
+      <section class="wiki-materialize-pane is-streaming" data-wiki-materialize-status="running" aria-live="polite" aria-busy="true">
         <div class="wiki-materialize-head">
           <div>
-            <p class="eyebrow">LLM 정리</p>
-            <h3>정리 중</h3>
+            <p class="eyebrow">LLM Wiki 생성</p>
+            <h3>Wiki 구조를 정리하는 중…</h3>
           </div>
-          <span class="pill warning">실행 중</span>
+          <div class="toolbar wiki-materialize-running-actions">
+            <span class="pill warning">실행 중</span>
+            ${typeof window.appApi?.wikiCancelMaterialize === 'function' ? '<button type="button" class="secondary" data-wiki-cancel-materialize="1">취소</button>' : ''}
+          </div>
         </div>
-        <p class="panel-copy wiki-materialize-copy">완료되면 이 영역에 편집 가능한 초안이 표시됩니다.</p>
+        <div class="wiki-materialize-progress" aria-hidden="true"><span></span></div>
+        <p class="panel-copy wiki-materialize-copy">기본 설정으로 원본을 Wiki에 맞게 구성하고 있습니다. 완료되면 검토 가능한 초안을 표시합니다.</p>
       </section>
     `;
   }
@@ -11721,11 +11971,11 @@ function renderMaterializedDocEditor(materialized, options = {}) {
       <section class="wiki-materialize-pane muted">
         <div class="wiki-materialize-head">
           <div>
-            <p class="eyebrow">LLM 정리</p>
+            <p class="eyebrow">LLM Wiki 생성</p>
             <h3>초안 없음</h3>
           </div>
         </div>
-        <p class="panel-copy wiki-materialize-copy">LLM으로 정리를 실행하면 초안이 여기에 표시됩니다.</p>
+        <p class="panel-copy wiki-materialize-copy">LLM으로 Wiki 생성을 누르면 별도 설정 없이 기본값으로 생성하고, 원본 반영 검사 결과를 여기에 표시합니다.</p>
       </section>
     `;
   }
@@ -12092,7 +12342,6 @@ function renderWikiDocDetail(doc, options = {}) {
   const currentPath = String(currentDoc.path || '').trim();
   const materializing = raw && !createMode && Boolean(currentPath) && String(state.wikiMaterializingPath || '') === currentPath;
   const materializedDoc = raw && !createMode ? activeMaterializedDocForRaw(currentDoc.path) : null;
-  const materializeStream = materializing ? activeMaterializeStreamForRaw(currentPath) : null;
   const showDocMetaFields = !raw || editable || createMode;
   const detailEyebrow = createMode ? raw ? '' : 'NEW WIKI' : raw ? '' : currentDoc.path === 'schema.md' ? 'SCHEMA' : 'WIKI';
   const detailTitle = createMode ? raw ? '새 원본' : 'Wiki 문서' : raw ? wikiSourceDisplayTitle(currentDoc) : currentDoc.title || currentDoc.path;
@@ -12175,28 +12424,27 @@ function renderWikiDocDetail(doc, options = {}) {
     : '';
   const bodyContentHtml = sourceSplit
     ? `
-      <div class="wiki-source-split-editor">
-        <section class="wiki-source-editor-pane">
-          <div class="wiki-materialize-head">
-            <div>
-              <p class="eyebrow">원본 Markdown</p>
-              <h3>${esc(wikiSourceDisplayTitle(currentDoc))}</h3>
-            </div>
-          </div>
-          ${renderWikiRevisionPanel(currentDoc)}
-          ${fieldsHtml}
-        </section>
-        ${renderMaterializedDocEditor(materializedDoc, {
-          materializing,
-          streamText: materializeStream?.content || '',
-          reasoningText: materializeStream?.reasoning || ''
-        })}
+      <div class="wiki-source-split-editor wiki-materialize-workflow">
+        ${renderMaterializedDocEditor(materializedDoc, { materializing })}
+        <details class="wiki-source-reference-details">
+          <summary>
+            <span>
+              <strong>원본 보기</strong>
+              <small>${esc(wikiSourceDisplayTitle(currentDoc))}</small>
+            </span>
+            <span class="pill subtle">Source</span>
+          </summary>
+          <section class="wiki-source-editor-pane">
+            ${renderWikiRevisionPanel(currentDoc)}
+            ${fieldsHtml}
+          </section>
+        </details>
       </div>
     `
     : rawReadLayoutHtml || `${fieldsHtml}${createMode || raw ? '' : renderWikiDocRelations(currentDoc)}`;
   const detailBodyHtml = bodyContentHtml;
   return `
-    <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card ${rawReadMode ? 'wiki-raw-detail-card' : ''}">
+    <article class="knowledge-editor-panel knowledge-editor-canvas knowledge-detail-card ${rawReadMode ? 'wiki-raw-detail-card' : ''} ${sourceSplit ? 'wiki-materialize-detail-card' : ''}">
       <div class="knowledge-detail-frame">
         <div class="knowledge-detail-scroll">
           ${rawReadMode ? '' : `<div class="knowledge-detail-topbar">
@@ -12243,7 +12491,7 @@ function renderWikiDocDetail(doc, options = {}) {
                   ? `<button type="button" data-wiki-edit-doc="${escAttr(currentDoc.path)}">수정</button>`
                   : ''
           }
-          ${!createMode && raw && !editable ? `<button type="button" data-wiki-materialize="${escAttr(currentDoc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM 정리 중' : 'LLM으로 정리'}</button><button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(currentDoc.path)}">Wiki 변경안 만들기</button>` : ''}
+          ${!createMode && raw && !editable ? `<button type="button" data-wiki-materialize="${escAttr(currentDoc.path)}" ${materializing ? 'disabled' : ''}>${materializing ? 'LLM Wiki 생성 중' : 'LLM으로 Wiki 생성'}</button><button type="button" class="secondary" data-wiki-direct-page-from-source="${escAttr(currentDoc.path)}">Wiki 변경안 만들기</button>` : ''}
           ${!createMode && canDeleteWikiDoc(currentDoc) ? `<button type="button" class="danger" data-wiki-delete-doc="${escAttr(currentDoc.path)}">삭제</button>` : ''}
         </div>`}
       </div>
@@ -12891,23 +13139,25 @@ function readConfigForm() {
   return cfg;
 }
 
-function buildPayload(messages, clientRequestId = '', attachments = []) {
+function buildPayload(messages, clientRequestId = '', attachments = [], requestContext = {}) {
   const payloadMessages = Array.isArray(messages) ? messages : [];
   const policyMessages = String(workspaceAnswerPolicyMessage?.content || '').trim()
     ? [workspaceAnswerPolicyMessage]
     : [];
   const attachmentMetadata = chatAttachmentMetadataList(attachments);
+  const context = requestContext && typeof requestContext === 'object' ? requestContext : {};
+  const threadId = String(context.threadId || state.threadId || '').trim();
   return {
-    model: state.model,
+    model: String(context.model || state.model || '').trim() || fallbackModelId(),
     messages: [...policyMessages, ...payloadMessages],
-    stream: state.stream,
+    stream: Object.prototype.hasOwnProperty.call(context, 'stream') ? Boolean(context.stream) : Boolean(state.stream),
     max_tokens: WORKSPACE_CHAT_MAX_TOKENS,
     metadata: {
       rag: {
-        enabled: Boolean(state.ragEnabled && !attachmentMetadata.length),
-        doc_top_k: Number(state.docTopK)
+        enabled: Boolean((Object.prototype.hasOwnProperty.call(context, 'ragEnabled') ? context.ragEnabled : state.ragEnabled) && !attachmentMetadata.length),
+        doc_top_k: Number(Object.prototype.hasOwnProperty.call(context, 'docTopK') ? context.docTopK : state.docTopK)
       },
-      thread_id: state.threadId,
+      thread_id: threadId,
       ...(attachmentMetadata.length ? { attachments: attachmentMetadata } : {}),
       ...(clientRequestId ? { client_request_id: clientRequestId } : {})
     }
@@ -12984,8 +13234,8 @@ async function prepareRagPayloadForSend(payload) {
   return preparedPayload;
 }
 
-async function submitChatWithCompactionFallback(text, streamRequestId, clientRequestId, attachments = []) {
-  const attempts = buildChatAttempts(text, attachments);
+async function submitChatWithCompactionFallback(text, streamRequestId, clientRequestId, attachments = [], requestContext = {}, historyMessages = null) {
+  const attempts = buildChatAttempts(text, attachments, historyMessages);
   let lastOutput = null;
   let contextCapacityError = null;
   let ragContextErrorRetryAdded = false;
@@ -12997,7 +13247,7 @@ async function submitChatWithCompactionFallback(text, streamRequestId, clientReq
       await nextPaintFrame();
     }
 
-    const payload = buildPayload(attempt.messages, clientRequestId, attachments);
+    const payload = buildPayload(attempt.messages, clientRequestId, attachments, requestContext);
     if (contextCapacityError && payload.metadata?.rag?.enabled) {
       payload.metadata.rag = {
         ...(payload.metadata.rag || {}),
@@ -13857,17 +14107,21 @@ async function refreshTokenMeta() {
 }
 
 async function refreshHistory(options = {}) {
+  const refreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
+  state.historyRefreshGeneration = refreshGeneration;
   const requestedForceScrollToBottom = Boolean(options.forceScrollToBottom);
   const forceScrollUserToken = state.workspaceChatUserScrollToken;
+  const historyWasInitialized = Boolean(state.historyInitialized);
+  const threadIdAtStart = String(state.threadId || '').trim();
   const [recent, threads, meta] = await Promise.all([
     window.appApi.listHistory({ limit: HISTORY_RECENT_LIMIT }),
     typeof window.appApi.listHistoryThreads === 'function' ? window.appApi.listHistoryThreads() : [],
     window.appApi.historyMeta()
   ]);
-  state.historyMeta = meta;
+  if (refreshGeneration !== state.historyRefreshGeneration) return false;
 
-  const workspacePreferredThreadId = state.historyInitialized
-    ? String(options.preferredThreadId || state.threadId || '').trim()
+  const workspacePreferredThreadId = historyWasInitialized
+    ? String(options.preferredThreadId || threadIdAtStart || '').trim()
     : String(options.preferredThreadId || meta?.lastActiveThreadId || createNewThreadId()).trim();
   const reviewPreferredThreadId = String(options.preferredHistoryThreadId || state.historyReviewThreadId || workspacePreferredThreadId).trim();
   const threadIdsToLoad = [
@@ -13876,9 +14130,11 @@ async function refreshHistory(options = {}) {
   const threadMessageLists = await Promise.all(
     threadIdsToLoad.map((threadId) => window.appApi.listHistory({ threadId, limit: HISTORY_ACTIVE_THREAD_LIMIT }))
   );
+  if (refreshGeneration !== state.historyRefreshGeneration) return false;
   const all = mergeHistoryMessages(recent || [], ...threadMessageLists);
   const groups = getThreadGroups(all || [], threads || []);
   const preferredThreadId = workspacePreferredThreadId;
+  state.historyMeta = meta;
   state.threads = groups;
   state.threadId = resolveActiveThreadId(groups, preferredThreadId);
   state.historyReviewThreadId = resolveHistoryReviewThreadId(groups, reviewPreferredThreadId, state.threadId);
@@ -13898,6 +14154,7 @@ async function refreshHistory(options = {}) {
     store: meta,
     preview: (all || []).slice(0, 40)
   });
+  return true;
 }
 
 async function refreshJobs() {
@@ -13922,8 +14179,26 @@ function clearPendingStream() {
   state.activeStreamRequestId = '';
 }
 
-function visiblePendingMessages() {
+function messageThreadId(message) {
+  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
+    ? message.metadata_json
+    : message?.metadata && typeof message.metadata === 'object'
+      ? message.metadata
+      : {};
+  return String(message?.thread_id || message?.threadId || metadata.thread_id || metadata.threadId || '').trim();
+}
+
+function pendingMessagesForThread(threadId = state.threadId) {
+  const targetThreadId = String(threadId || '').trim();
   return (Array.isArray(state.pendingMessages) ? state.pendingMessages : [])
+    .filter((message) => {
+      const pendingThreadId = messageThreadId(message);
+      return !targetThreadId || !pendingThreadId || pendingThreadId === targetThreadId;
+    });
+}
+
+function visiblePendingMessages(threadId = state.threadId) {
+  return pendingMessagesForThread(threadId)
     .map((msg) => ({ ...msg, streaming: false }))
     .filter((msg) => msg.role !== 'assistant' || String(msg.content || '').trim() || messageThinkingContent(msg));
 }
@@ -13949,36 +14224,43 @@ function hasMatchingHistoryMessage(message) {
 
 async function refreshHistoryPreservingPending(options = {}) {
   flushWorkspaceConversationRender();
-  const fallbackMessages = visiblePendingMessages();
+  const targetThreadId = String(options.preferredThreadId || state.activeChatThreadId || state.threadId || '').trim();
+  const fallbackMessages = visiblePendingMessages(targetThreadId);
   const requestedForceScrollToBottom = Boolean(options.forceScrollToBottom);
   const forceScrollUserToken = state.workspaceChatUserScrollToken;
   const shouldForceScrollToBottom = () => shouldHonorAsyncWorkspaceForceScroll(requestedForceScrollToBottom, forceScrollUserToken);
   try {
-    await refreshHistory(options);
+    const refreshed = await refreshHistory({ ...options, preferredThreadId: targetThreadId });
+    if (!refreshed || String(state.threadId || '').trim() !== targetThreadId) return false;
     state.pendingMessages = fallbackMessages.filter((msg) => !hasMatchingHistoryMessage(msg));
     state.activeStreamRequestId = '';
     renderWorkspaceConversation({ forceScrollToBottom: shouldForceScrollToBottom() });
+    return true;
   } catch {
+    if (String(state.threadId || '').trim() !== targetThreadId) return false;
     state.pendingMessages = fallbackMessages;
     renderWorkspaceConversation({ forceScrollToBottom: shouldForceScrollToBottom() });
+    return false;
   }
 }
 
-function beginPendingStream(promptText, streamEnabled, clientRequestId = '', attachments = []) {
+function beginPendingStream(promptText, streamEnabled, clientRequestId = '', attachments = [], threadId = state.threadId) {
   const now = Date.now();
   const attachmentMetadata = chatAttachmentMetadataList(attachments);
+  const requestThreadId = String(threadId || '').trim();
   const metadata = {
     ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
+    ...(requestThreadId ? { thread_id: requestThreadId } : {}),
     ...(attachmentMetadata.length ? { attachments: attachmentMetadata } : {})
   };
-  const existingPending = visiblePendingMessages()
+  const existingPending = visiblePendingMessages(requestThreadId)
     .filter((msg) => !clientRequestId || messageClientRequestId(msg) !== clientRequestId);
   state.pendingMessages = [
     ...existingPending,
-    { role: 'user', content: promptText, created_at: now, metadata_json: metadata }
+    { role: 'user', content: promptText, created_at: now, thread_id: requestThreadId, metadata_json: metadata }
   ];
   if (streamEnabled) {
-    state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true, metadata_json: metadata });
+    state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true, thread_id: requestThreadId, metadata_json: metadata });
   }
   renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
 }
@@ -14003,8 +14285,11 @@ function restoreWorkspacePromptFocusAfterRequest(requestThreadId) {
 }
 
 function releaseActiveChatRequest(options: any = {}) {
+  const expectedRequestId = String(options.clientRequestId || '').trim();
+  if (expectedRequestId && expectedRequestId !== String(state.activeChatRequestId || '').trim()) return;
   state.activeChatRequestId = '';
   state.activeStreamRequestId = '';
+  state.activeChatThreadId = '';
   state.sending = false;
   state.cancelingChat = false;
   state.ragSearching = false;
@@ -14025,6 +14310,7 @@ function applyAgenticWorkspaceSelection(workspace, options = {}) {
   workspace = workspace && typeof workspace === 'object' ? workspace : {};
   const workspaceId = String(workspace.id || workspace.workspaceId || '').trim();
   if (!workspaceId) return false;
+  state.agenticRunsRefreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
   state.agenticWorkspaceId = workspaceId;
   state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
   state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
@@ -14047,6 +14333,9 @@ function applyAgenticWorkspaceSelection(workspace, options = {}) {
 
 async function refreshAgenticRuns(options = {}) {
   if (!state.agenticWorkspaceId || typeof window.appApi?.listAgenticRuns !== 'function') return;
+  const workspaceId = String(state.agenticWorkspaceId || '').trim();
+  const refreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
+  state.agenticRunsRefreshGeneration = refreshGeneration;
   const selectedId = String(Object.prototype.hasOwnProperty.call(options, 'selectedRunId')
     ? options.selectedRunId
     : state.agenticSelectedRunId || state.agenticRunId || '').trim();
@@ -14055,9 +14344,10 @@ async function refreshAgenticRuns(options = {}) {
   const localRunById = new Map(localRuns.map((run) => [agenticRunIdValue(run), run]).filter(([id]) => id));
   const activeRun = state.agenticRunning ? activeAgenticRun() : null;
   const out = await window.appApi.listAgenticRuns({
-    workspaceId: state.agenticWorkspaceId,
+    workspaceId,
     limit: 100
   });
+  if (refreshGeneration !== state.agenticRunsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
   let runs = Array.isArray(out?.runs) ? out.runs : [];
   runs = runs.map((run) => mergeAgenticRunPreservingLocal(run, localRunById.get(agenticRunIdValue(run))));
   if (activeRun) {
@@ -14129,7 +14419,11 @@ function handleChatStream(event) {
     return;
   }
   if (!event || event.streamRequestId !== state.activeStreamRequestId) return;
-  const pendingAssistant = state.pendingMessages.find((msg) => msg.role === 'assistant');
+  const pendingAssistant = state.pendingMessages.find((msg) => (
+    msg.role === 'assistant' &&
+    messageClientRequestId(msg) === String(state.activeChatRequestId || '').trim() &&
+    messageThreadId(msg) === String(state.activeChatThreadId || state.threadId || '').trim()
+  ));
   let conversationNeedsRender = false;
   if (event.ragTrace) {
     applyRagTraceToDebug(event.ragTrace);
@@ -14299,37 +14593,18 @@ function handleAgenticStream(event) {
   }
 }
 
-function queueWikiMaterializeStreamRender() {
-  if (state.wikiMaterializeStreamRenderQueued) return;
-  state.wikiMaterializeStreamRenderQueued = true;
-  const schedule = typeof window.requestAnimationFrame === 'function'
-    ? window.requestAnimationFrame.bind(window)
-    : (callback) => window.setTimeout(callback, 16);
-  schedule(() => {
-    state.wikiMaterializeStreamRenderQueued = false;
-    renderKnowledgeWorkbench();
-    const liveEditor = document.querySelector('.wiki-materialize-stream-editor');
-    if (liveEditor) liveEditor.scrollTop = liveEditor.scrollHeight;
-    const thinkingBody = document.querySelector('.wiki-materialize-thinking-body');
-    if (thinkingBody) thinkingBody.scrollTop = thinkingBody.scrollHeight;
-  });
-}
-
 function handleWikiMaterializeStream(event) {
   if (!event || event.streamRequestId !== state.wikiMaterializeStreamRequestId) return;
+  if (!event.done && !event.error) return;
   const rawPath = String(event.path || state.wikiMaterializingPath || '').trim();
   if (!rawPath) return;
   const previous = activeMaterializeStreamForRaw(rawPath) || {
     streamRequestId: event.streamRequestId,
-    content: '',
-    reasoning: '',
     startedAt: Date.now()
   };
   const next = {
     ...previous,
     streamRequestId: event.streamRequestId,
-    content: `${String(previous.content || '')}${String(event.delta || '')}`,
-    reasoning: appendReadableTextChunk(String(previous.reasoning || ''), event.reasoning),
     done: Boolean(event.done),
     error: String(event.error || previous.error || '')
   };
@@ -14337,9 +14612,6 @@ function handleWikiMaterializeStream(event) {
     ...(state.wikiMaterializeStreamDrafts || {}),
     [rawPath]: next
   };
-  if (event.delta || event.reasoning || event.done) {
-    queueWikiMaterializeStreamRender();
-  }
   if (event.error) {
     showIngestNotice(`LLM stream error: ${event.error}`, 'warning');
   }
@@ -14347,6 +14619,10 @@ function handleWikiMaterializeStream(event) {
 
 async function sendChat() {
   if (state.sending) return;
+  if (Number(state.chatAttachmentPendingCount || 0) > 0) {
+    showChatNotice('첨부 처리가 끝난 뒤 전송해 주세요.', 'warning');
+    return;
+  }
   const promptEl = workspacePromptElement();
   if (!promptEl) return;
   const requestThreadId = String(state.threadId || '').trim();
@@ -14359,15 +14635,24 @@ async function sendChat() {
   state.model = (document.getElementById('workspaceModelSelect')?.value || state.model).trim() || fallbackModelId();
   renderModelSelect();
 
-  const streamRequestId = state.stream ? `stream-${Date.now()}-${Math.random().toString(16).slice(2)}` : '';
+  const requestContext = {
+    threadId: requestThreadId,
+    model: state.model,
+    stream: Boolean(state.stream),
+    ragEnabled: Boolean(state.ragEnabled),
+    docTopK: Number(state.docTopK)
+  };
+  const historyMessages = currentThreadPayloadMessages(requestThreadId);
+  const streamRequestId = requestContext.stream ? `stream-${Date.now()}-${Math.random().toString(16).slice(2)}` : '';
   const clientRequestId = `chat-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   state.activeChatRequestId = clientRequestId;
   state.activeStreamRequestId = streamRequestId;
+  state.activeChatThreadId = requestThreadId;
   state.sending = true;
   state.cancelingChat = false;
   state.agenticEnabled = false;
   lastRagCompactionNoticeKey = '';
-  state.ragSearching = Boolean(state.ragEnabled && !attachmentsForSend.length);
+  state.ragSearching = Boolean(requestContext.ragEnabled && !attachmentsForSend.length);
   if (!state.ragSearching) {
     state.ragSearchDebug = null;
     state.ragSearchDebugRequestId = '';
@@ -14377,19 +14662,26 @@ async function sendChat() {
   state.chatAttachments = [];
   resizeWorkspacePrompt();
   renderChatAttachmentPreview();
-  beginPendingStream(text, Boolean(streamRequestId), clientRequestId, attachmentsForSend);
+  beginPendingStream(text, Boolean(streamRequestId), clientRequestId, attachmentsForSend, requestThreadId);
   showChatNotice(
     attachmentsForSend.length
       ? '첨부를 포함한 요청을 전송합니다.'
-      : state.ragEnabled
+      : requestContext.ragEnabled
         ? 'Wiki RAG 검색 중입니다...'
         : 'RAG 없이 요청을 전송합니다.',
-    attachmentsForSend.length ? 'neutral' : state.ragEnabled ? 'warning' : 'neutral'
+    attachmentsForSend.length ? 'neutral' : requestContext.ragEnabled ? 'warning' : 'neutral'
   );
   syncChatComposerState();
 
   try {
-    const output = await submitChatWithCompactionFallback(text, streamRequestId, clientRequestId, attachmentsForSend);
+    const output = await submitChatWithCompactionFallback(
+      text,
+      streamRequestId,
+      clientRequestId,
+      attachmentsForSend,
+      requestContext,
+      historyMessages
+    );
     if (output?.ragTrace) {
       applyRagTraceToDebug(output.ragTrace);
     }
@@ -14398,34 +14690,34 @@ async function sendChat() {
     renderStatusSummary();
 
     if (output?.status >= 200 && output?.status < 300) {
-      if (!state.stream) {
+      if (!requestContext.stream) {
         const assistantText = parseAssistantFromCompletion(output) || parseAssistantFromSse(output?.sse);
         showChatNotice(assistantText ? '응답을 받았습니다.' : '응답을 받았지만 텍스트가 비어 있습니다.', assistantText ? 'good' : 'warning');
       } else {
         showChatNotice('스트리밍 응답이 완료되었습니다.', 'good');
       }
-      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true, preferredThreadId: requestThreadId });
     } else {
-      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true, preferredThreadId: requestThreadId });
       const message = output?.body?.error?.message || `HTTP ${output?.status || 'unknown'}`;
       showChatNotice(`요청 실패: ${message}`, 'danger');
     }
   } catch (err) {
     if (isChatAbortError(err)) {
       finalizeCanceledPendingChat();
-      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true, preferredThreadId: requestThreadId });
       showChatNotice('응답 생성을 중단했습니다.', 'warning');
     } else {
-      await refreshHistoryPreservingPending({ forceScrollToBottom: true });
+      await refreshHistoryPreservingPending({ forceScrollToBottom: true, preferredThreadId: requestThreadId });
       showChatNotice(`오류: ${err.message}`, 'danger');
     }
   } finally {
-    releaseActiveChatRequest({ requestThreadId });
+    releaseActiveChatRequest({ requestThreadId, clientRequestId });
   }
 }
 
 async function selectAgenticWorkspace() {
-  if (typeof window.appApi?.selectAgenticWorkspace !== 'function') return;
+  if (state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 || typeof window.appApi?.selectAgenticWorkspace !== 'function') return;
   try {
     const out = await window.appApi.selectAgenticWorkspace({
       title: 'Agentic workspace 선택',
@@ -14546,6 +14838,7 @@ async function decideAgenticApproval(approvalId, approved) {
     const continuation = approved === true && typeof window.appApi?.resumeAgenticRun === 'function'
       ? await window.appApi.resumeAgenticRun({
           approvalId: id,
+          runId: targetRunId,
           threadId: state.agenticThreadId,
           stream: true,
           streamRequestId: approvalStreamRequestId
@@ -14620,6 +14913,14 @@ function handleAgenticApprovalClick(button) {
 
 async function startAgenticRun() {
   if (state.agenticRunning || typeof window.appApi?.startAgenticRun !== 'function') return;
+  if (Number(state.agenticAttachmentPendingCount || 0) > 0) {
+    state.agenticRunEvents = [
+      ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+      { type: 'attachment_pending', message: '첨부 처리가 끝난 뒤 실행해 주세요.' }
+    ].slice(-120);
+    renderAgenticView();
+    return;
+  }
   const promptEl = document.getElementById('agenticTaskPrompt');
   const agenticAttachmentsForSend = [...(Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])];
   const rawPrompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
@@ -14629,19 +14930,22 @@ async function startAgenticRun() {
   const displayPrompt = promptCommand ? promptCommand.prompt : prompt;
   const promptWithAttachments = buildPromptWithTextAttachments(prompt, agenticAttachmentsForSend).trim();
   const userContent = buildUserMessageContent(prompt, agenticAttachmentsForSend);
-  if (!state.agenticWorkspaceId || (!promptWithAttachments && !agenticAttachmentsForSend.length)) return;
+  const workspaceId = String(state.agenticWorkspaceId || '').trim();
+  if (!workspaceId || (!promptWithAttachments && !agenticAttachmentsForSend.length)) return;
   const startedAt = new Date().toISOString();
   const pendingRunId = `agentic_run_client_${Date.now()}`;
-  state.agenticStreamRequestId = `agentic-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-  state.agenticThreadId = String(state.agenticThreadId || '').trim() || createNewAgenticThreadId();
-  saveStoredAgenticThreadId(state.agenticThreadId);
+  const streamRequestId = `agentic-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const threadId = String(state.agenticThreadId || '').trim() || createNewAgenticThreadId();
+  state.agenticStreamRequestId = streamRequestId;
+  state.agenticThreadId = threadId;
+  saveStoredAgenticThreadId(threadId);
   const existingRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
   const pendingRun = {
     runId: pendingRunId,
-    threadId: state.agenticThreadId,
-    thread_id: state.agenticThreadId,
-    workspaceId: state.agenticWorkspaceId,
-    workspace_id: state.agenticWorkspaceId,
+    threadId,
+    thread_id: threadId,
+    workspaceId,
+    workspace_id: workspaceId,
     status: 'running',
     prompt: displayPrompt,
     rawPrompt: prompt,
@@ -14666,12 +14970,12 @@ async function startAgenticRun() {
   renderAgenticView();
   try {
     const out = await window.appApi.startAgenticRun({
-      workspaceId: state.agenticWorkspaceId,
+      workspaceId,
       prompt: promptWithAttachments,
       runId: pendingRunId,
       stream: true,
-      streamRequestId: state.agenticStreamRequestId,
-      threadId: state.agenticThreadId,
+      streamRequestId,
+      threadId,
       userContent,
       attachments: chatAttachmentMetadataList(agenticAttachmentsForSend)
     });
@@ -14695,10 +14999,10 @@ async function startAgenticRun() {
     state.agenticRuns = [
       {
         runId,
-        threadId: state.agenticThreadId,
-        thread_id: state.agenticThreadId,
-        workspaceId: state.agenticWorkspaceId,
-        workspace_id: state.agenticWorkspaceId,
+        threadId,
+        thread_id: threadId,
+        workspaceId,
+        workspace_id: workspaceId,
         status,
         prompt: displayPrompt,
         rawPrompt: prompt,
@@ -14738,8 +15042,10 @@ async function startAgenticRun() {
       ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
     ].slice(0, 100);
   } finally {
-    state.agenticRunning = false;
-    state.agenticStreamRequestId = '';
+    if (state.agenticStreamRequestId === streamRequestId) {
+      state.agenticRunning = false;
+      state.agenticStreamRequestId = '';
+    }
     await refreshAgenticApprovals();
     await refreshAgenticGit({ render: false });
     renderAgenticView();
@@ -14822,6 +15128,9 @@ function friendlyWikiErrorMessage(err) {
     return `Open WebUI가 모델 백엔드에 연결하지 못했습니다. 모델 이름과 실행 상태를 확인한 뒤 다시 시도하세요. 상세: ${message}`;
   }
   if (message.includes('materialize_llm_request_failed')) return `LLM 요청이 실패했습니다: ${message}`;
+  if (message.includes('materialize_source_coverage_incomplete')) return '원본 반영 검사에서 누락이 발견되어 적용을 중단했습니다. Wiki를 다시 생성하세요.';
+  if (message.includes('materialize_selected_items_coverage_incomplete')) return '선택 해제한 Wiki에만 존재하는 원본 정보가 있어 적용할 수 없습니다. 해당 Wiki를 다시 포함하세요.';
+  if (message.includes('wiki_materialize_omissions_unreviewed')) return '원본 제외 후보를 모두 확인하고 승인해야 변경을 적용할 수 있습니다.';
   if (message.includes('wiki_change_set_conflict') || message.includes('materialized_doc_conflict')) return 'Wiki가 초안 생성 후 변경되었습니다. 최신 내용을 불러와 변경 초안을 다시 검토하세요.';
   if (message.includes('raw_source_conflict')) return 'Source가 편집을 시작한 뒤 다른 작업에서 변경되었습니다. 최신 Source를 다시 불러온 뒤 수정 내용을 합쳐주세요.';
   if (message.includes('wiki_update_conflict')) return 'Wiki가 편집을 시작한 뒤 다른 작업에서 변경되었습니다. 최신 revision을 다시 연 뒤 수정 내용을 합쳐주세요.';
@@ -15008,6 +15317,7 @@ async function saveWikiRawSourceEditor(rawPath, options = {}) {
   const bodyMarkdown = Object.prototype.hasOwnProperty.call(options, 'bodyMarkdown')
     ? String(options.bodyMarkdown || '')
     : wikiSourceEditorValue(key);
+  const draftUpdatedAt = Number(wikiSourceDraftState(key)?.updatedAt || 0);
   const out = await window.appApi.wikiReplaceRawSource({
     path: key,
     title: Object.prototype.hasOwnProperty.call(options, 'title') ? options.title : doc.title || wikiSourceDisplayTitle(doc),
@@ -15037,8 +15347,21 @@ async function saveWikiRawSourceEditor(rawPath, options = {}) {
     }
   }
   mergeWikiDocIntoState(savedDoc, key);
-  clearWikiSourceDraft(key);
-  if (savedPath !== key) clearWikiSourceDraft(savedPath);
+  const latestDraft = wikiSourceDraftState(key);
+  if (latestDraft && Number(latestDraft.updatedAt || 0) !== draftUpdatedAt) {
+    state.wikiSourceDrafts = {
+      ...(state.wikiSourceDrafts || {}),
+      [savedPath]: {
+        ...latestDraft,
+        baseline: bodyMarkdown,
+        dirty: String(latestDraft.value || '') !== bodyMarkdown
+      }
+    };
+    if (savedPath !== key) clearWikiSourceDraft(key);
+  } else {
+    clearWikiSourceDraft(key);
+    if (savedPath !== key) clearWikiSourceDraft(savedPath);
+  }
   state.wikiSelectedPath = savedPath;
   return savedDoc;
 }
@@ -15046,45 +15369,77 @@ async function saveWikiRawSourceEditor(rawPath, options = {}) {
 async function materializeWikiRawSource(rawPath) {
   const originalPath = String(rawPath || '').trim();
   if (!originalPath || state.wikiMaterializingPath) return null;
-  return withUiBusy(async () => {
-    let docPath = originalPath;
-    try {
-      if (wikiSourceDraftIsDirty(originalPath)) {
-        showIngestNotice('Source 편집본을 저장한 뒤 Wiki 변경 초안을 만듭니다.', 'warning');
-        const saved = await saveWikiRawSourceEditor(originalPath);
-        docPath = String(saved?.path || originalPath);
-      }
-      resetToRawSourceDetail(docPath);
-      const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-      state.wikiMaterializingPath = docPath;
-      state.wikiMaterializeStreamRequestId = streamRequestId;
-      state.wikiMaterializeStreamDrafts = {
-        ...(state.wikiMaterializeStreamDrafts || {}),
-        [docPath]: { streamRequestId, content: '', reasoning: '', startedAt: Date.now() }
-      };
-      showIngestNotice('LLM으로 정리 중입니다. 기존 Wiki와 Source 변경분을 비교해 변경 초안을 만들고 있습니다.', 'warning');
-      renderKnowledgeWorkbench();
-      const out = await window.appApi.wikiMaterializeRawSource({ path: docPath, streamRequestId });
-      setInfo('ingestResult', out);
-      const normalizedChangeSet = rememberWikiChangeSet(out);
-      if (normalizedChangeSet) await hydrateWikiChangeSetCurrentDocs(normalizedChangeSet);
-      if (out?.document || Array.isArray(out?.documents) || normalizedChangeSet) {
-        state.wikiMaterializedDocs = { ...(state.wikiMaterializedDocs || {}), [docPath]: out };
-        delete state.wikiMaterializeStreamDrafts?.[docPath];
-        showIngestNotice(normalizedChangeSet ? 'Wiki 변경 초안이 준비됐습니다. 항목별 차이를 검토해 승인하세요.' : 'LLM 정리본을 생성했습니다. 검토한 뒤 Wiki로 저장하세요.', 'good');
-      }
-      return out;
-    } catch (err) {
-      showIngestNotice(friendlyWikiErrorMessage(err), 'danger');
-      setInfo('ingestResult', `오류: ${err.message}`);
-      return null;
-    } finally {
-      state.wikiMaterializingPath = '';
-      state.wikiMaterializeStreamRequestId = '';
-      renderKnowledgeSummary();
-      renderKnowledgeWorkbench();
+  let docPath = originalPath;
+  try {
+    if (wikiSourceDraftIsDirty(originalPath)) {
+      showIngestNotice('Source 편집본을 저장한 뒤 Wiki 변경 초안을 만듭니다.', 'warning');
+      const saved = await saveWikiRawSourceEditor(originalPath);
+      docPath = String(saved?.path || originalPath);
     }
-  });
+    resetToRawSourceDetail(docPath);
+    const streamRequestId = `wiki-materialize-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    state.wikiMaterializingPath = docPath;
+    state.wikiMaterializeStreamRequestId = streamRequestId;
+    state.wikiMaterializeStreamDrafts = {
+      ...(state.wikiMaterializeStreamDrafts || {}),
+      [docPath]: { streamRequestId, startedAt: Date.now() }
+    };
+    showIngestNotice('기본 설정으로 Wiki를 생성 중입니다. 생성 후 원본 반영 검사를 자동으로 수행합니다.', 'warning');
+    renderKnowledgeWorkbench();
+    const out = await window.appApi.wikiMaterializeRawSource({ path: docPath, streamRequestId });
+    setInfo('ingestResult', out);
+    const normalizedChangeSet = rememberWikiChangeSet(out);
+    if (normalizedChangeSet) await hydrateWikiChangeSetCurrentDocs(normalizedChangeSet);
+    if (out?.document || Array.isArray(out?.documents) || normalizedChangeSet) {
+      state.wikiMaterializedDocs = { ...(state.wikiMaterializedDocs || {}), [docPath]: out };
+      delete state.wikiMaterializeStreamDrafts?.[docPath];
+      const coverage = normalizedChangeSet?.coverage || out?.coverage || {};
+      const coverageCopy = Number(coverage.omittedCount || 0) > 0
+        ? ` 원본 제외 후보 ${formatNumber(coverage.omittedCount)}개를 확인하세요.`
+        : ' 모든 원본 단위가 Wiki에 보존됐습니다.';
+      showIngestNotice(normalizedChangeSet ? `Wiki 변경 초안이 준비됐습니다.${coverageCopy}` : 'LLM Wiki를 생성했습니다.', 'good');
+    }
+    return out;
+  } catch (err) {
+    const message = String(err?.message || err || '');
+    if (message.includes('wiki_materialize_canceled')) {
+      showIngestNotice('Wiki 생성을 취소했습니다.', 'neutral');
+      setInfo('ingestResult', 'Wiki 생성 취소');
+    } else {
+      showIngestNotice(friendlyWikiErrorMessage(err), 'danger');
+      setInfo('ingestResult', `오류: ${message}`);
+    }
+    return null;
+  } finally {
+    state.wikiMaterializingPath = '';
+    state.wikiMaterializeStreamRequestId = '';
+    delete state.wikiMaterializeStreamDrafts?.[docPath];
+    renderKnowledgeSummary();
+    renderKnowledgeWorkbench();
+  }
+}
+
+async function cancelWikiMaterialize() {
+  const streamRequestId = String(state.wikiMaterializeStreamRequestId || '').trim();
+  if (!streamRequestId || typeof window.appApi?.wikiCancelMaterialize !== 'function') return;
+  const button = document.querySelector('[data-wiki-cancel-materialize]');
+  if (button) {
+    button.disabled = true;
+    button.textContent = '취소 중…';
+  }
+  try {
+    await window.appApi.wikiCancelMaterialize({
+      streamRequestId,
+      reason: 'user_canceled'
+    });
+    showIngestNotice('Wiki 생성을 취소하는 중입니다.', 'neutral');
+  } catch (err) {
+    if (button) {
+      button.disabled = false;
+      button.textContent = '취소';
+    }
+    showIngestNotice(`취소 요청에 실패했습니다: ${String(err?.message || err || '')}`, 'danger');
+  }
 }
 
 function findWikiChangeSet(changeSetId) {
@@ -15148,10 +15503,16 @@ async function applyWikiChangeSet(changeSetId) {
     showIngestNotice('적용할 Wiki 항목을 하나 이상 선택하세요.', 'warning');
     return;
   }
+  const coverageBlockReason = wikiChangeSetCoverageBlockReason(changeSet);
+  if (coverageBlockReason) {
+    showIngestNotice(coverageBlockReason, 'warning');
+    return;
+  }
+  const acceptedOmissionUnitIds = acceptedWikiChangeSetOmissionUnitIds(changeSet);
   await runWikiAction(async () => {
     let out = null;
     try {
-      out = await window.appApi.wikiApplyChangeSet({ changeSetId: changeSet.id, includedItemIds });
+      out = await window.appApi.wikiApplyChangeSet({ changeSetId: changeSet.id, includedItemIds, acceptedOmissionUnitIds });
     } catch (err) {
       const message = String(err?.message || err || '');
       if (!message.includes('wiki_change_set_conflict') && !message.includes('materialized_doc_conflict')) throw err;
@@ -15511,7 +15872,13 @@ function bindEvents() {
 
   const workspaceViewHost = document.getElementById('view-workspace');
   workspaceViewHost.addEventListener('click', async (event) => {
+    const threadNavigationTarget = event.target.closest('#newThreadBtn, #threadList [data-thread-id]');
+    if (threadNavigationTarget && (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0)) {
+      showChatNotice(state.sending ? '응답이 끝난 뒤 스레드를 변경할 수 있습니다.' : '첨부 처리가 끝난 뒤 스레드를 변경할 수 있습니다.', 'warning');
+      return;
+    }
     if (event.target.closest('#newThreadBtn')) {
+      state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
       state.threadId = createNewThreadId();
       state.messages = [];
       state.chatDraft = '';
@@ -15530,6 +15897,7 @@ function bindEvents() {
     if (!button) return;
     const nextThreadId = String(button.dataset.threadId || '').trim();
     if (!nextThreadId || nextThreadId === state.threadId) return;
+    state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
     state.threadId = nextThreadId;
     const current = state.threads.find((row) => row.threadId === state.threadId);
     state.messages = current ? current.messages : [];
@@ -15601,7 +15969,7 @@ function bindEvents() {
     sendChat();
   });
   document.getElementById('attachChatImageBtn')?.addEventListener('click', () => {
-    if (state.sending) return;
+    if (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0) return;
     document.getElementById('chatFileInput')?.click();
   });
   document.getElementById('chatFileInput')?.addEventListener('change', (event) => {
@@ -15615,6 +15983,7 @@ function bindEvents() {
     removeChatAttachment(removeButton.dataset.chatAttachmentRemove);
   });
   document.getElementById('clearChatPromptBtn').addEventListener('click', () => {
+    if (Number(state.chatAttachmentPendingCount || 0) > 0) return;
     const promptEl = workspacePromptElement();
     if (!promptEl) return;
     setActiveWorkspacePromptValue('');
@@ -15650,7 +16019,7 @@ function bindEvents() {
     const saveWikiButton = event.target.closest('[data-chat-save-wiki]');
     if (!saveWikiButton) return;
     const index = Number(saveWikiButton.dataset.chatSaveWiki || -1);
-    const combined = [...state.messages, ...state.pendingMessages];
+    const combined = [...state.messages, ...pendingMessagesForThread(state.threadId)];
     const message = Number.isFinite(index) && index >= 0 ? combined[index] : null;
     if (!message || message.role !== 'assistant' || message.streaming) {
       showChatNotice('Wiki에 저장할 완료된 Assistant 답변을 찾을 수 없습니다.', 'warning');
@@ -15768,6 +16137,30 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('change', (event) => {
+    const omissionCheckbox = event.target.closest?.('[data-wiki-coverage-omission]');
+    if (omissionCheckbox) {
+      const changeSet = findWikiChangeSet(omissionCheckbox.dataset.wikiChangeSetId || '');
+      if (!changeSet) return;
+      setWikiChangeSetOmissionAccepted(
+        changeSet,
+        omissionCheckbox.dataset.wikiCoverageOmission || '',
+        omissionCheckbox.checked
+      );
+      omissionCheckbox.closest('.wiki-coverage-omission')?.classList.toggle('accepted', omissionCheckbox.checked);
+      const review = omissionCheckbox.closest('[data-wiki-change-set-review]');
+      const applyButton = review?.querySelector('[data-wiki-apply-change-set]');
+      const footerCopy = review?.querySelector('.wiki-change-set-footer .panel-copy');
+      const status = String(changeSet.status || 'draft').toLowerCase();
+      const coverageBlockReason = wikiChangeSetCoverageBlockReason(changeSet);
+      if (applyButton) {
+        applyButton.disabled = status === 'conflict' || Boolean(coverageBlockReason);
+        applyButton.textContent = status === 'conflict' ? '새 초안 필요' : coverageBlockReason ? '검토 완료 필요' : '변경 적용';
+      }
+      if (footerCopy && status !== 'conflict') {
+        footerCopy.textContent = coverageBlockReason || '원본 반영 검사를 통과한 선택 문서만 원자적으로 적용합니다.';
+      }
+      return;
+    }
     const changeSetCheckbox = event.target.closest?.('[data-wiki-change-set-include]');
     if (!changeSetCheckbox) return;
     const changeSetId = String(changeSetCheckbox.dataset.wikiChangeSetId || '').trim();
@@ -15776,8 +16169,7 @@ function bindEvents() {
       || Object.values(state.wikiAiDrafts || {}).map(normalizeWikiChangeSet).find((row) => String(row?.id || '') === changeSetId);
     if (!changeSet) return;
     setWikiChangeSetItemIncluded(changeSet, changeSetCheckbox.dataset.wikiChangeSetInclude || '', changeSetCheckbox.checked);
-    changeSetCheckbox.closest('[data-wiki-change-set-item]')?.classList.toggle('excluded', !changeSetCheckbox.checked);
-    changeSetCheckbox.closest('[data-wiki-change-set-item]')?.classList.toggle('included', changeSetCheckbox.checked);
+    renderKnowledgeWorkbench();
   });
 
   knowledgeView.addEventListener('change', (event) => {
@@ -16809,6 +17201,12 @@ function bindEvents() {
         clearWikiEditorMode();
         return out;
       }, 'Wiki 항목을 삭제했습니다.');
+      return;
+    }
+
+    const wikiCancelMaterializeButton = event.target.closest('[data-wiki-cancel-materialize]');
+    if (wikiCancelMaterializeButton) {
+      void cancelWikiMaterialize();
       return;
     }
 

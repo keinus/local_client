@@ -6,6 +6,8 @@ const { defaultConfig, saveRuntimeConfig } = require('../src/config');
 const {
   installMcpManifestPackage,
   installMcpZipPackage,
+  removeMcpServerConfig,
+  upsertMcpServerConfig,
   __test
 } = require('../src/agentic/mcpInstallStore');
 const { createMcpManager } = require('../src/agentic/mcpManager');
@@ -40,6 +42,7 @@ function writeZip(zipPath, entries) {
   for (const entry of entries) {
     const name = Buffer.from(entry.name, 'utf8');
     const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(String(entry.data || ''), 'utf8');
+    const uncompressedSize = Number.isInteger(entry.uncompressedSize) ? entry.uncompressedSize : data.length;
     const crc = crc32(data);
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
@@ -48,7 +51,7 @@ function writeZip(zipPath, entries) {
     local.writeUInt16LE(0, 8);
     local.writeUInt32LE(crc, 14);
     local.writeUInt32LE(data.length, 18);
-    local.writeUInt32LE(data.length, 22);
+    local.writeUInt32LE(uncompressedSize, 22);
     local.writeUInt16LE(name.length, 26);
     locals.push(local, name, data);
 
@@ -60,7 +63,7 @@ function writeZip(zipPath, entries) {
     central.writeUInt16LE(0, 10);
     central.writeUInt32LE(crc, 16);
     central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
+    central.writeUInt32LE(uncompressedSize, 24);
     central.writeUInt16LE(name.length, 28);
     central.writeUInt32LE(offset, 42);
     centrals.push(central, name);
@@ -138,6 +141,23 @@ async function main() {
   assert(installed.config.agentic.mcp.servers.length === 1, 'install should add one server');
   assert(String(installed.server.args[0]).includes('server.js'), 'server args should resolve packageRoot template');
   assert(fs.existsSync(path.join(installed.installation.dir, 'mcp-installation.json')), 'install metadata should be written');
+  const configWithExtension = defaultConfig();
+  configWithExtension.agentic.mcp.customRuntimeOption = { preserve: true };
+  const installedWithExtension = installMcpZipPackage(dataRoot, configWithExtension, zipPath);
+  assert(installedWithExtension.config.agentic.mcp.customRuntimeOption?.preserve === true, 'MCP config updates should preserve unknown runtime options');
+
+  const sharedConfig = upsertMcpServerConfig(installed.config, {
+    id: 'mock_mcp_shared',
+    enabled: true,
+    type: 'stdio',
+    command: nodeCommand(),
+    args: [],
+    cwd: path.join(installed.installation.dir, 'nested')
+  });
+  const firstRemoval = removeMcpServerConfig(dataRoot, sharedConfig, 'mock_mcp');
+  assert(firstRemoval.packageDir === '', 'removing one server must not delete a package still referenced by another server');
+  const finalRemoval = removeMcpServerConfig(dataRoot, firstRemoval.config, 'mock_mcp_shared');
+  assert(finalRemoval.packageDir === installed.installation.dir, 'last managed package reference should resolve to the package root');
 
   const saved = saveRuntimeConfig(dataRoot, installed.config);
   const rawConfig = fs.readFileSync(path.join(dataRoot, 'app-config.json'));
@@ -232,6 +252,20 @@ async function main() {
     unsafeRejected = String(err?.message || err).includes('mcp_zip_entry_unsafe');
   }
   assert(unsafeRejected, 'unsafe ZIP paths should be rejected');
+
+  const bombZipPath = path.join(root, 'bomb.zip');
+  writeZip(bombZipPath, [{
+    name: 'bomb/mcp-package.json',
+    data: '{}',
+    uncompressedSize: 512 * 1024 * 1024
+  }]);
+  let bombRejected = false;
+  try {
+    installMcpZipPackage(dataRoot, defaultConfig(), bombZipPath);
+  } catch (err) {
+    bombRejected = /mcp_zip_(entry_too_large|compression_ratio_too_high)/.test(String(err?.message || err));
+  }
+  assert(bombRejected, 'ZIP entries with bomb-sized expansion claims should be rejected before extraction');
 
   const playwrightZipPath = path.join(root, 'playwright-fake.zip');
   writeZip(playwrightZipPath, [

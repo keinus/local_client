@@ -8,6 +8,8 @@ const electronPath = require('electron');
 const {
   assert,
   sleep,
+  findFreePort,
+  configureIsolatedProviderPort,
   waitForDebugger,
   pickPageTarget,
   CdpClient
@@ -630,17 +632,22 @@ function buildAgenticPasteExpression() {
 }
 
 async function main() {
-  const port = randomPort();
+  const port = await findFreePort();
   const portableDir = tempPortableDir();
   const smokeEnv = {
     ...process.env,
-    PORTABLE_EXECUTABLE_DIR: portableDir
+    PORTABLE_EXECUTABLE_DIR: portableDir,
+    PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE: '1'
   };
   const dataRoot = resolveDataRoot({ env: smokeEnv });
   ensureDataLayout(dataRoot);
+  const fakeUpstream: any = await createFakeUpstreamServer();
+  await configureIsolatedProviderPort(dataRoot, {
+    upstreamBaseUrl: fakeUpstream.baseUrl,
+    upstreamModel: 'gpt-4o-mini'
+  });
   const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-paste-workspace-'));
   ensureAgenticWorkspace(dataRoot, workspaceRoot);
-  const fakeUpstream: any = await createFakeUpstreamServer();
   const child = spawn(electronPath, [`--remote-debugging-port=${port}`, '.'], {
     cwd: rootDir,
     env: {

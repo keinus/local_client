@@ -29,10 +29,10 @@ function isMcpSkillPath(filePath) {
 function resourceSkillRootCandidates() {
   const resourcesPath = String((process as any).resourcesPath || '').trim();
   return uniquePaths([
-    resourcesPath ? path.join(resourcesPath, 'skills') : '',
-    resourcesPath ? path.join(resourcesPath, 'resources', 'skills') : '',
     path.join(__dirname, '..', '..', '..', 'resources', 'skills'),
     path.join(__dirname, '..', '..', 'resources', 'skills'),
+    resourcesPath ? path.join(resourcesPath, 'skills') : '',
+    resourcesPath ? path.join(resourcesPath, 'resources', 'skills') : '',
     path.join(process.cwd(), 'resources', 'skills'),
     path.join(process.cwd(), 'build', 'resources', 'skills')
   ]);

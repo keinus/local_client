@@ -25,6 +25,7 @@ function main() {
   const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
   const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
+  const knowledgeStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
   const markdownBundleText = rendererPayloadAsset(repoRoot, 'chatMarkdownViewer');
   const tabs = ['wiki', 'raw'];
@@ -65,6 +66,7 @@ function main() {
     'data-wiki-management-mode',
     'data-wiki-change-set-item',
     'data-wiki-change-set-include',
+    'data-wiki-coverage-omission',
     'data-wiki-apply-change-set',
     'data-wiki-reject-change-set',
     'data-wiki-ai-edit',
@@ -382,8 +384,13 @@ function main() {
   assert(appText.includes('modalCard.focus({ preventScroll: true });'), 'citation modal focus should not move the underlying markdown scroll position');
   assert(!appText.includes("modal.dataset.chatCitationClose = 'backdrop'"), 'citation modal should not close from backdrop clicks');
   assert(!appText.includes("if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
-  assert(appText.includes('LLM으로 정리'), 'raw source materialize button should be explicitly named');
-  assert(appText.includes('LLM으로 정리 중입니다'), 'raw source materialize should show visible progress feedback');
+  assert(appText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
+  assert(appText.includes('기본 설정으로 Wiki를 생성 중입니다'), 'raw source materialize should show immediate default-generation progress');
+  assert(appText.includes('원본 반영 검사'), 'materialize review should expose source coverage before apply');
+  assert(appText.includes('wikiChangeSetCoverageBlockReason'), 'materialize apply should be blocked by missing or unreviewed source coverage');
+  assert(appText.includes('acceptedOmissionUnitIds'), 'materialize apply should send explicitly reviewed source omissions');
+  assert(knowledgeStylesText.includes('.wiki-coverage-review'), 'source coverage review should have a dedicated visual surface');
+  assert(knowledgeStylesText.includes('.wiki-coverage-omission'), 'source omission review should remain readable and clickable');
   assert(appText.includes('return withUiBusy(async () => {'), 'wiki actions should keep the busy cursor active while awaiting IPC');
   assert(appText.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
   assert(appText.includes('savedModelMissing'), 'Admin model catalog should keep unavailable saved default model visible');

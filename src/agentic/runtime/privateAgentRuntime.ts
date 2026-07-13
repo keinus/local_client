@@ -1581,6 +1581,7 @@ class PrivateAgentRuntime {
       signal: input.signal,
       toolTimeoutMs: input.toolTimeoutMs,
       maxOutputChars: input.toolOutputMaxChars,
+      delegationDepth: Number(input.delegationDepth ?? this.options.delegationDepth ?? 0),
       agenticConfig: input.agenticConfig || this.options.agenticConfig,
       ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
       toolsets: input.toolsets || input.toolset || 'private_agent',

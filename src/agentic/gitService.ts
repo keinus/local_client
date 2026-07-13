@@ -158,9 +158,23 @@ function isGitUnavailable(result: any = {}) {
 }
 
 async function probeRepoRoot(workspaceRoot) {
-  const result: any = await runGit(workspaceRoot, ['rev-parse', '--show-toplevel'], { timeoutMs: 10000, maxChars: 20000 });
+  const workspace = path.resolve(String(workspaceRoot || ''));
+  const result: any = await runGit(workspace, ['rev-parse', '--show-toplevel'], { timeoutMs: 10000, maxChars: 20000 });
   if (!result.ok) return { repoRoot: null, result };
-  return { repoRoot: path.resolve(oneLine(result.stdout)), result };
+  const repoRoot = path.resolve(oneLine(result.stdout));
+  if (repoRoot !== workspace) {
+    return {
+      repoRoot: null,
+      outsideWorkspaceRoot: repoRoot,
+      result: {
+        ...result,
+        ok: false,
+        error: 'git_repo_outside_workspace',
+        stderr: `Git repository root is outside the selected workspace: ${repoRoot}`
+      }
+    };
+  }
+  return { repoRoot, result };
 }
 
 async function resolveRepoRoot(workspaceRoot) {
@@ -243,6 +257,15 @@ async function getGitStatus(workspaceRoot) {
       canInit: false,
       stderr: probe.result?.stderr || probe.result?.error || ''
     };
+  }
+  if (!repoRoot && probe.outsideWorkspaceRoot) {
+    return nonRepoResult({
+      code: 'git_repo_outside_workspace',
+      error: 'git_repo_outside_workspace',
+      canInit: false,
+      parentRepoRoot: probe.outsideWorkspaceRoot,
+      stderr: probe.result?.stderr || ''
+    });
   }
   if (!repoRoot) return nonRepoResult({ stderr: probe.result?.stderr || '' });
   const [branch, sha, shortStatus, upstream] = await Promise.all([
@@ -481,7 +504,18 @@ async function initGitRepository(workspaceRoot, input: any = {}) {
     throw new Error('git_init_requires_explicit_user_command');
   }
   const root = path.resolve(String(workspaceRoot || ''));
-  const existing = await resolveRepoRoot(root);
+  const probe = await probeRepoRoot(root);
+  if (probe.outsideWorkspaceRoot) {
+    return {
+      ok: false,
+      initialized: false,
+      code: 'git_repo_outside_workspace',
+      error: 'git_repo_outside_workspace',
+      parentRepoRoot: probe.outsideWorkspaceRoot,
+      stderr: probe.result?.stderr || ''
+    };
+  }
+  const existing = probe.repoRoot;
   if (existing) {
     return {
       ok: true,

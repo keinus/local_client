@@ -65,6 +65,14 @@ async function main() {
   const firstCommit: any = await runGit(workspaceRoot, ['commit', '-m', 'initial commit']);
   assert(firstCommit.ok === true, `initial commit failed: ${firstCommit.stderr}`);
 
+  const nestedWorkspaceRoot = path.join(workspaceRoot, 'nested-workspace');
+  fs.mkdirSync(nestedWorkspaceRoot, { recursive: true });
+  const nestedStatus = await getGitStatus(nestedWorkspaceRoot);
+  assert(nestedStatus.ok === false && nestedStatus.code === 'git_repo_outside_workspace' && nestedStatus.canInit === false, 'parent Git repositories must not be treated as the selected workspace repository');
+  const nestedInit = await initGitRepository(nestedWorkspaceRoot, { explicit: true, confirmation: 'git init' });
+  assert(nestedInit.ok === false && nestedInit.code === 'git_repo_outside_workspace', 'git init must not create a nested repository under an out-of-scope parent repository');
+  assert(!fs.existsSync(path.join(nestedWorkspaceRoot, '.git')), 'parent repository rejection must not create a nested .git directory');
+
   fs.writeFileSync(path.join(workspaceRoot, 'note.txt'), 'alpha\nbeta\n', 'utf8');
   fs.writeFileSync(path.join(workspaceRoot, 'new.txt'), 'new\n', 'utf8');
   const dirty = await getGitStatus(workspaceRoot);

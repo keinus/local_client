@@ -2817,20 +2817,25 @@ function startProviderServer(options) {
     const appendSubmittedHistoryUser = (extra = {}) => {
       if (!persistChatHistory) return false;
       if (!userText || typeof historyStore?.appendMessage !== 'function') return false;
-      historyStore.appendMessage({
-        threadId,
-        role: 'user',
-        content: userText,
-        model: body.model,
-        ragEnabled,
-        kbId: selectedKbId,
-        metadata: buildHistoryMetadata({
-          status: 'submitted',
-          ...extra
-        })
-      });
-      historyUserRecorded = true;
-      return true;
+      try {
+        historyStore.appendMessage({
+          threadId,
+          role: 'user',
+          content: userText,
+          model: body.model,
+          ragEnabled,
+          kbId: selectedKbId,
+          metadata: buildHistoryMetadata({
+            status: 'submitted',
+            ...extra
+          })
+        });
+        historyUserRecorded = true;
+        return true;
+      } catch (err) {
+        log(`req_id=${reqId} history_submit_error=${compactLogField(err?.message || err, 240)}`);
+        return false;
+      }
     };
     const appendCompletedHistoryTurn = (assistantText, extra = {}) => {
       if (!persistChatHistory) return;
@@ -2844,8 +2849,41 @@ function startProviderServer(options) {
           citations: citationsFromRagTrace(metadata.rag_trace)
         });
       }
-      if (historyUserRecorded && typeof historyStore?.appendMessage === 'function') {
-        historyStore.appendMessage({
+      try {
+        if (historyUserRecorded && typeof historyStore?.appendMessage === 'function') {
+          historyStore.appendMessage({
+            threadId,
+            role: 'assistant',
+            content: answerText,
+            model: body.model,
+            ragEnabled,
+            kbId: selectedKbId,
+            metadata
+          });
+          return;
+        }
+        if (typeof historyStore?.appendTurn === 'function') {
+          historyStore.appendTurn({
+            threadId,
+            userContent: userText,
+            assistantContent: answerText,
+            model: body.model,
+            ragEnabled,
+            kbId: selectedKbId,
+            metadata
+          });
+          return;
+        }
+        historyStore?.appendMessage({
+          threadId,
+          role: 'user',
+          content: userText,
+          model: body.model,
+          ragEnabled,
+          kbId: selectedKbId,
+          metadata
+        });
+        historyStore?.appendMessage({
           threadId,
           role: 'assistant',
           content: answerText,
@@ -2854,38 +2892,9 @@ function startProviderServer(options) {
           kbId: selectedKbId,
           metadata
         });
-        return;
+      } catch (err) {
+        log(`req_id=${reqId} history_complete_error=${compactLogField(err?.message || err, 240)}`);
       }
-      if (typeof historyStore?.appendTurn === 'function') {
-        historyStore.appendTurn({
-          threadId,
-          userContent: userText,
-          assistantContent: answerText,
-          model: body.model,
-          ragEnabled,
-          kbId: selectedKbId,
-          metadata
-        });
-        return;
-      }
-      historyStore?.appendMessage({
-        threadId,
-        role: 'user',
-        content: userText,
-        model: body.model,
-        ragEnabled,
-        kbId: selectedKbId,
-        metadata
-      });
-      historyStore?.appendMessage({
-        threadId,
-        role: 'assistant',
-        content: answerText,
-        model: body.model,
-        ragEnabled,
-        kbId: selectedKbId,
-        metadata
-      });
     };
     const reasoningMetadata = (text) => {
       const value = String(text || '').trim();
@@ -3159,6 +3168,10 @@ function startProviderServer(options) {
           }, finalText, result.finishReason || 'stop'));
           return;
         } catch (err) {
+          if (err?.name === 'AbortError' || controller.signal.aborted || requestSignal.aborted) {
+            onLog(`req_id=${reqId} agentic_cancelled reason=${compactLogField(abortReason || controller.signal.reason || requestSignal.reason || err?.message || 'aborted', 120)}`);
+            throw err;
+          }
           const errorEvent = compactAgenticEvent(agenticRuntimeErrorEvent(err));
           streamEvents.push(errorEvent);
           const finalText = `Agentic 오류: ${String(errorEvent.message || errorEvent.output?.error || 'agentic_runtime_failed')}`;
