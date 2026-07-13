@@ -4511,8 +4511,31 @@ function defaultRawEvidence(raw, claimId) {
   };
 }
 
+function bindMaterializeEvidenceToRawSource(change, raw) {
+  if (change.changeType === 'delete' || !raw?.path) return change;
+  const evidenceByClaimId = new Map((Array.isArray(change.evidence) ? change.evidence : [])
+    .map((row) => [String(row?.claimId || row?.claim_id || '').trim(), row])
+    .filter(([claimId]) => claimId));
+  const evidence = (Array.isArray(change.claims) ? change.claims : [])
+    .filter((claim) => String(claim?.status || 'active') !== 'unsupported')
+    .map((claim) => {
+      const claimId = String(claim?.claimId || claim?.claim_id || '').trim();
+      if (!claimId) return null;
+      const existing: any = evidenceByClaimId.get(claimId) || {};
+      const systemEvidence = defaultRawEvidence(raw, claimId);
+      return {
+        ...systemEvidence,
+        evidenceId: String(existing.evidenceId || existing.evidence_id || systemEvidence.evidenceId),
+        usageType: String(existing.usageType || existing.usage_type || systemEvidence.usageType),
+        confidence: Number.isFinite(Number(existing.confidence)) ? Number(existing.confidence) : systemEvidence.confidence
+      };
+    })
+    .filter(Boolean);
+  return { ...change, evidence };
+}
+
 function ensureSingleMaterializeEvidence(change, raw) {
-  if (change.changeType === 'delete' || !raw?.path || change.claims.length || change.evidence.length) return change;
+  if (change.changeType === 'delete' || !raw?.path || change.claims.length) return change;
   const slug = slugify(change.title || change.path || raw.title || raw.path, 'source-summary');
   const claimId = `claim-${slug}-summary`;
   const text = change.summary || firstSentences(change.bodyMarkdown, 1) || change.title;
@@ -4591,6 +4614,7 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
       normalized.tags = uniqueTags([...responseTags, ...inferMaterializeTags(raw, normalized)], 8);
     }
     normalized = ensureSingleMaterializeEvidence(normalized, raw);
+    normalized = bindMaterializeEvidenceToRawSource(normalized, raw);
     assertSupportedMaterializeClaims(normalized);
     return normalized;
   });
@@ -8659,7 +8683,7 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
         const attempted = completed + aggregate.stale + stageStats.count;
         lastProgress = {
           phase: batch.ok ? 'syncing' : 'failed',
-          current: Math.min(progressTotal, completed),
+          current: Math.min(progressTotal, attempted),
           total: progressTotal,
           processed: aggregate.processed,
           failed: aggregate.failed,

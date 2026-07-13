@@ -220,6 +220,11 @@ async function main() {
     assert(Number.isFinite(Number(rebuild.docsPerSecond)), 'rebuild docsPerSecond should be finite');
     assert(Number.isFinite(Number(rebuild.etaMs)), 'rebuild etaMs should be finite');
     assert(progressEvents.length >= upsertCalls, `rebuild should report batch progress, got ${progressEvents.length}`);
+    const syncingProgress = progressEvents.filter((row) => String(row?.phase || '') === 'syncing');
+    assert(
+      syncingProgress.some((row) => Number(row?.current || 0) > 0 && Number(row?.current || 0) < 1001),
+      'rebuild should advance visible progress while rows are staged before finalization'
+    );
     const lastProgress = progressEvents[progressEvents.length - 1] || {};
     assert(lastProgress.phase === 'completed', `last progress phase should be completed, got ${lastProgress.phase}`);
     assert(Number(lastProgress.current || 0) === 1001, `last progress current should be 1001, got ${lastProgress.current}`);

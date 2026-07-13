@@ -10,6 +10,7 @@ const {
   getWikiDoc,
   listWikiDocs,
   listWikiChangeSets,
+  applyWikiChangeSet,
   materializeRawSourceWithLlm
 } = require('../src/wikiStore');
 const { assert, tempDataRoot } = require('./wiki-smoke-utils');
@@ -100,6 +101,49 @@ async function main() {
   assert(materialized.document.targetPath === 'wiki/sources/llm-source.md', 'target path mismatch');
   assert(materialized.document.bodyMarkdown.includes('editable Wiki document'), 'materialized body missing');
   assert(!getWikiDoc(dataRoot, materialized.document.targetPath), 'materialize must not save wiki doc automatically');
+
+  const repairedEvidenceRaw = addRawSource(dataRoot, {
+    title: 'System Evidence Source',
+    path: 'raw/system-evidence-source.md',
+    bodyMarkdown: '# System Evidence Source\n\nThe current Source revision is the authoritative evidence for materialized Wiki claims.\n'
+  });
+  const repairedEvidenceDraft = await materializeRawSourceWithLlm(dataRoot, {
+    path: repairedEvidenceRaw.path,
+    fixtureResponse: {
+      path: 'wiki/sources/system-evidence-source.md',
+      title: 'System Evidence Wiki',
+      summary: 'The application binds Source evidence.',
+      bodyMarkdown: '# System Evidence Wiki\n\nThe application binds Source evidence.\n',
+      claims: [{
+        claimId: 'claim-system-evidence',
+        text: 'The application binds Source evidence.',
+        confidence: 0.9
+      }],
+      evidence: [{
+        claimId: 'claim-system-evidence',
+        evidenceId: 'ev-model-authored',
+        sourcePath: repairedEvidenceRaw.path,
+        sourceRevision: 999,
+        sourceHash: 'model-authored-hash',
+        locator: 'model-authored-locator',
+        quote: 'A paraphrase that does not occur in the Source.',
+        confidence: 0.9
+      }]
+    }
+  });
+  const repairedEvidenceItem = repairedEvidenceDraft.changeSet.items[0];
+  const repairedEvidence = repairedEvidenceItem.evidence[0];
+  assert(repairedEvidence.sourceRevision === repairedEvidenceRaw.source_revision, 'materialize must bind the current Source revision');
+  assert(repairedEvidence.sourceHash === repairedEvidenceRaw.content_hash, 'materialize must bind the current Source hash');
+  assert(repairedEvidence.locator === 'body', 'materialize must use a system-owned Source locator');
+  assert(repairedEvidence.quote !== 'A paraphrase that does not occur in the Source.', 'materialize must replace model-authored quotes');
+  assert(repairedEvidenceRaw.body_text.includes(repairedEvidence.quote), 'materialize must derive the quote from the Source');
+  const repairedEvidenceApplied = applyWikiChangeSet(dataRoot, {
+    changeSetId: repairedEvidenceDraft.changeSet.id,
+    includedItemIds: [repairedEvidenceItem.itemId]
+  });
+  assert(repairedEvidenceApplied.status === 'applied', 'system-bound Source evidence should apply successfully');
+  assert(getWikiDoc(dataRoot, repairedEvidenceItem.targetPath)?.freshness_status === 'current', 'applied system-bound Wiki should be current');
 
   const koreanRaw = addRawSource(dataRoot, {
     title: '한글 원본',

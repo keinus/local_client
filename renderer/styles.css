@@ -9008,7 +9008,8 @@ select:focus {
   }
 }
 
-#chatPrompt {
+#chatPrompt,
+#agenticTaskPrompt {
   max-height: var(--workspace-prompt-max-height, 400px);
 }
 

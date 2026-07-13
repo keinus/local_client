@@ -446,9 +446,10 @@
 }
 
 #view-agentic .agentic-composer-panel textarea {
-  max-height: 220px;
+  max-height: var(--workspace-prompt-max-height, 400px);
   padding-left: 10px;
   padding-right: 108px;
+  overflow-y: hidden;
 }
 
 #view-agentic .agentic-command-menu {

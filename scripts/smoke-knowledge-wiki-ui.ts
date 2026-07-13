@@ -495,7 +495,7 @@ function main() {
   assert(refreshJobsStart >= 0 && refreshJobsEnd > refreshJobsStart, 'refreshJobs block missing');
   const refreshJobsBlock = appText.slice(refreshJobsStart, refreshJobsEnd);
   assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
-  assert(refreshJobsBlock.includes('renderAdminVectorProgress();'), 'job polling should refresh vector drain/rebuild progress in-place');
+  assert(refreshJobsBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh vector queue and drain/rebuild progress in-place');
   assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
   const payloadTooLargeStart = appText.indexOf('function isPayloadTooLargeResponse');
   const payloadTooLargeEnd = appText.indexOf('function nextPaintFrame', payloadTooLargeStart);
@@ -551,6 +551,10 @@ function main() {
   assert(appText.includes("typeof lastEmbedding.coldStart === 'boolean'"), 'Admin embedding telemetry should keep unknown cold/warm state unlabeled');
   assert(appText.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
   assert(appText.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');
+  assert(appText.includes('const activeDrain = activeVectorDrainJob();'), 'Admin vector queue should use the active drain job');
+  assert(appText.includes('activeDrainStats.remaining ?? activeDrainProgress.remaining'), 'Admin vector queue should show live drain remaining');
+  assert(appText.includes("staged > 0 ? `${formatNumber(staged)} staged` : ''"), 'Admin vector queue should distinguish staged durable rows');
+  assert(refreshJobsBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
   assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
   assert(!ipcText.includes('setVectorSyncDrainRunner'), 'Vector background drain hook should be removed for manual drain mode');
   assert(ipcText.includes("kind: 'wiki_vector_drain'") && ipcText.includes('startManagedWorkerJob'), 'Vector drain jobs should run through worker job infrastructure');

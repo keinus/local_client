@@ -18,6 +18,7 @@ function assert(condition, message) {
 function main() {
   const app = read('renderer/app.ts');
   const css = read('renderer/styles.css');
+  const agenticCss = read('renderer/styles-v3/50-agentic.css');
   const agenticLoop = read('src/agentic/agenticLoop.ts');
   const privateRuntime = read('src/agentic/runtime/privateAgentRuntime.ts');
   const todoTool = read('src/agentic/tools/todoTool.ts');
@@ -296,6 +297,9 @@ function main() {
   assert(answerPosition < composerPosition, 'Agentic output should render above the bottom chat composer');
   assert(/placeholder="작업 내용을 입력하세요\. Enter 전송, Shift\+Enter 줄바꿈"/.test(viewSource), 'Agentic composer should explain Enter versus Shift+Enter behavior');
   assert(/composer-shell agentic-composer-panel/.test(viewSource), 'Agentic composer should reuse workspace composer shell structure');
+  assert(/resizeAgenticPrompt\(\)/.test(viewSource), 'Agentic composer should auto-size after each view render');
+  assert(/#chatPrompt,\s*#agenticTaskPrompt\s*\{[\s\S]*max-height:\s*var\(--workspace-prompt-max-height,\s*400px\)/.test(css), 'Chat and Agentic composers should share the same auto-grow cap');
+  assert(/\.agentic-composer-panel textarea\s*\{[\s\S]*max-height:\s*var\(--workspace-prompt-max-height,\s*400px\)/.test(agenticCss), 'Agentic v3 composer should honor the shared auto-grow cap');
   assert(/renderAgenticCommandMenu\(!hasWorkspace\s*\|\|\s*agenticInputBlocked\(run\)\)/.test(viewSource), 'Agentic plus button should open the command menu instead of direct-only file attach');
   assert(/data-agentic-command-menu-action="attach"/.test(app), 'Agentic command menu should include file attachment action');
   assert(/data-agentic-command-menu-action="command"/.test(app), 'Agentic command menu should include command actions');
@@ -367,6 +371,7 @@ function main() {
   assert(/rawPrompt:\s*prompt/.test(startRunSource), 'Agentic pending/final runs should retain the raw slash prompt');
   assert(/agenticCommand:\s*promptCommand/.test(startRunSource) || /agenticCommand:\s*completedCommand/.test(startRunSource), 'Agentic pending/final runs should retain command metadata for badges');
   assert(/promptEl\.value\s*=\s*''/.test(startRunSource), 'Agentic start should clear the visible task textarea after accepting a command');
+  assert(/agenticTaskPrompt[\s\S]*resizeAgenticPrompt\(event\.target\)/.test(bindEventsSource), 'Agentic composer input should resize with its content');
   assert(/agenticTaskPrompt[\s\S]*keydown/.test(bindEventsSource), 'Agentic composer should listen for keyboard submission');
   assert(/event\.key\s*===\s*'Enter'\s*&&\s*!event\.shiftKey/.test(bindEventsSource), 'Agentic Enter should submit without Shift');
   assert(/event\.preventDefault\(\)[\s\S]*startAgenticRun\(\)/.test(bindEventsSource), 'Agentic Enter submit should prevent newline and start the run');

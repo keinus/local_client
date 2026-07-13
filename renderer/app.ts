@@ -1400,8 +1400,7 @@ function workspacePromptMaxHeight() {
   return Math.max(180, Math.min(400, viewportLimit || 400));
 }
 
-function resizeWorkspacePrompt() {
-  const promptEl = workspacePromptElement();
+function resizePromptElement(promptEl) {
   if (!promptEl) return;
 
   promptEl.style.height = 'auto';
@@ -1410,6 +1409,14 @@ function resizeWorkspacePrompt() {
   const nextHeight = Math.max(88, Math.min(promptEl.scrollHeight || 0, maxHeight));
   promptEl.style.height = `${nextHeight}px`;
   promptEl.style.overflowY = (promptEl.scrollHeight || 0) > maxHeight ? 'auto' : 'hidden';
+}
+
+function resizeWorkspacePrompt() {
+  resizePromptElement(workspacePromptElement());
+}
+
+function resizeAgenticPrompt(promptEl = document.getElementById('agenticTaskPrompt')) {
+  resizePromptElement(promptEl);
 }
 
 function scrollScrollableToBottom(el, options = {}) {
@@ -4279,6 +4286,9 @@ function renderAdminVectorStatus() {
   const reason = String(support.reason || (semanticEnabled && provider !== 'disabled' ? 'pending_status' : 'embedding_disabled'));
   const vectorQueue = stats.vectorQueue && typeof stats.vectorQueue === 'object' ? stats.vectorQueue : {};
   const vectorReindex = stats.vectorReindex && typeof stats.vectorReindex === 'object' ? stats.vectorReindex : {};
+  const activeDrain = activeVectorDrainJob();
+  const activeDrainStats = activeDrain?.stats && typeof activeDrain.stats === 'object' ? activeDrain.stats : {};
+  const activeDrainProgress = activeDrain?.progress && typeof activeDrain.progress === 'object' ? activeDrain.progress : {};
   const embeddingTelemetry = state.status?.embeddingHostTelemetry || stats.embeddingHostTelemetry || {};
   const lastEmbedding = embeddingTelemetry.last && typeof embeddingTelemetry.last === 'object'
     ? embeddingTelemetry.last
@@ -4289,8 +4299,17 @@ function renderAdminVectorStatus() {
     && typeof lastEmbedding.coldStart === 'boolean'
     ? ` · ${lastEmbedding.coldStart ? 'cold' : 'warm'}`
     : '';
-  const pending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);
-  const failed = Number(stats.vectorFailed || 0);
+  const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);
+  const liveRemaining = Number(activeDrainStats.remaining ?? activeDrainProgress.remaining);
+  const pending = activeDrain && Number.isFinite(liveRemaining)
+    ? Math.max(0, liveRemaining)
+    : durablePending;
+  const staged = activeDrain ? Math.max(0, Number(activeDrainProgress.staged || 0)) : 0;
+  const failed = Math.max(Number(stats.vectorFailed || 0), Number(activeDrainStats.failed || 0));
+  const queueDetail = [
+    `${formatNumber(failed)} failed`,
+    staged > 0 ? `${formatNumber(staged)} staged` : ''
+  ].filter(Boolean).join(' · ');
   const tableName = String(support.tableName || '').trim();
   const statusValue = supportEnabled ? 'Enabled' : semanticEnabled && provider !== 'disabled' ? 'Check' : 'Disabled';
   const statusTone = supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : '';
@@ -4316,7 +4335,7 @@ function renderAdminVectorStatus() {
     ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
     ${adminMiniStatHtml('Vector', statusValue, supportEnabled ? 'search enabled' : reason || 'disabled', statusTone)}
     ${adminMiniStatHtml('Cutoff', scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'Off', 'semantic score', '')}
-    ${adminMiniStatHtml('Queue', formatNumber(pending), `${formatNumber(failed)} failed`, failed ? 'warning' : '')}
+    ${adminMiniStatHtml('Queue', formatNumber(pending), queueDetail, failed ? 'warning' : '')}
     ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
     ${adminMiniStatHtml('Rows', formatNumber(support.rowCount || 0), support.vectorIndexReady ? 'vector_idx ready' : 'vector_idx pending', support.vectorIndexReady ? 'good' : '')}
     ${adminMiniStatHtml('Doc index', support.docIdIndexReady ? 'Ready' : 'Pending', 'doc_id_idx', support.docIdIndexReady ? 'good' : '')}
@@ -5700,6 +5719,7 @@ function applyAgenticCommandDraft(commandName) {
     if (typeof nextPromptEl.setSelectionRange === 'function') {
       nextPromptEl.setSelectionRange(end, end);
     }
+    resizeAgenticPrompt(nextPromptEl);
   }, 0);
 }
 
@@ -8375,6 +8395,7 @@ function renderAgenticView() {
     </div>
     ${renderAgenticGitModal(hasWorkspace)}
   `;
+  resizeAgenticPrompt();
   renderAgenticAttachmentPreview();
   renderAgenticMessages();
   bindAgenticContextPanels(host);
@@ -13890,7 +13911,7 @@ async function refreshJobs() {
   await syncVectorState();
   renderWikiImportStatus();
   renderKbZipStatus();
-  renderAdminVectorProgress();
+  renderAdminVectorStatus();
   renderJobs();
   renderOpsSummary();
   setInfo('jobsRaw', state.jobs);
@@ -15444,6 +15465,7 @@ function bindEvents() {
   document.getElementById('view-agentic')?.addEventListener('input', (event) => {
     if (event.target?.id === 'agenticTaskPrompt') {
       state.agenticTaskDraft = String(event.target.value || '');
+      resizeAgenticPrompt(event.target);
     } else if (event.target?.id === 'agenticGitCommitMessage') {
       state.agenticGitCommitMessage = String(event.target.value || '');
     } else if (event.target?.id === 'agenticGitWorktreeName') {
@@ -15642,6 +15664,7 @@ function bindEvents() {
   window.addEventListener('resize', () => {
     renderWorkspaceModeUi();
     resizeWorkspacePrompt();
+    resizeAgenticPrompt();
   });
   window.addEventListener('beforeunload', (event) => {
     if (!hasDirtyWikiSourceDrafts() && !wikiEditorFormIsDirty()) return;
