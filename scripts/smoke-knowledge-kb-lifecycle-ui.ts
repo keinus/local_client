@@ -713,6 +713,7 @@ function buildLifecycleExpression() {
         sourceDirtyBadgeVisible: dirtyState.badgeVisible,
         optimisticPayloadGuarded: staleSaveError.includes('raw_source_conflict'),
         reviewEvidence,
+        appliedTitle: String(appliedDoc?.title || ''),
         appliedFreshness: String(appliedDoc?.freshness_status || appliedDoc?.freshnessStatus || ''),
         appliedBodyHasSourceEdit: String(appliedDoc?.body_markdown || '').includes(savedMarker),
         treeHeight,
@@ -771,6 +772,8 @@ async function main() {
   let screenshotBytes = 0;
   let coverageScreenshotPath = '';
   let reviewLayouts = null;
+  let portraitLayout = null;
+  let portraitScreenshotPath = '';
   let screenshotSkipped = false;
   let failure = null;
   try {
@@ -901,6 +904,97 @@ async function main() {
     assert(result.lintPanelOpen === true && String(result.lintSummary || '').length > 0, `lint UI should open: ${JSON.stringify(result)}`);
     assert(result.newWikiFormRendered === true, 'direct new Wiki form should be visibly rendered');
     assert(String(result.newWikiManagementMode || '').length > 0, 'new Wiki form should render management mode');
+    await client.send('Emulation.setDeviceMetricsOverride', {
+      width: 1080,
+      height: 1920,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await sleep(150);
+    const portraitExpression = [
+      '(async () => {',
+      '  const targetPath = ' + JSON.stringify(result.targetPath) + ';',
+      '  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));',
+      '  const waitFor = async (predicate, timeoutMs = 8000) => {',
+      '    const started = Date.now();',
+      '    while (Date.now() - started < timeoutMs) {',
+      '      const value = predicate();',
+      '      if (value) return value;',
+      '      await wait(60);',
+      '    }',
+      '    throw new Error("portrait_wait_timeout");',
+      '  };',
+      '  const rowForTarget = () => [...document.querySelectorAll("[data-wiki-select-doc]")].find((row) => String(row.dataset.wikiSelectDoc || "") === targetPath);',
+      '  const initialRow = await waitFor(rowForTarget);',
+      '  initialRow.click();',
+      '  const host = await waitFor(() => [...document.querySelectorAll("[data-wiki-markdown-doc]")].find((row) => String(row.dataset.wikiMarkdownDoc || "") === targetPath));',
+      '  await waitFor(() => host.querySelector(".markdown-document"));',
+      '  const stage = document.querySelector(".knowledge-stage-body");',
+      '  const sidebar = document.querySelector(".knowledge-sidebar");',
+      '  const detail = document.querySelector(".knowledge-detail");',
+      '  const back = document.querySelector(".knowledge-mobile-back");',
+      '  const section = document.querySelector(".wiki-page-markdown-section");',
+      '  const detailLayout = document.querySelector(".wiki-page-detail-layout");',
+      '  const markdownDocument = host.querySelector(".markdown-document");',
+      '  const detailSnapshot = {',
+      '    pane: String(stage?.dataset?.mobilePane || ""),',
+      '    sidebarDisplay: sidebar ? getComputedStyle(sidebar).display : "",',
+      '    detailDisplay: detail ? getComputedStyle(detail).display : "",',
+      '    backDisplay: back ? getComputedStyle(back).display : "",',
+      '    detailOverflowY: detailLayout ? getComputedStyle(detailLayout).overflowY : "",',
+      '    sectionOverflow: section ? getComputedStyle(section).overflow : "",',
+      '    sectionHeight: section ? getComputedStyle(section).height : "",',
+      '    hostOverflow: getComputedStyle(host).overflow,',
+      '    hostHeight: getComputedStyle(host).height,',
+      '    markdownWidth: Math.round(markdownDocument?.getBoundingClientRect().width || 0),',
+      '    markdownHeadings: markdownDocument?.querySelectorAll("h1, h2, h3").length || 0,',
+      '    markdownParagraphs: markdownDocument?.querySelectorAll("p").length || 0,',
+      '    horizontalOverflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth',
+      '  };',
+      '  back.click();',
+      '  await waitFor(() => stage?.dataset?.mobilePane === "list" && getComputedStyle(sidebar).display !== "none");',
+      '  const listRow = await waitFor(rowForTarget);',
+      '  const listSnapshot = {',
+      '    pane: String(stage?.dataset?.mobilePane || ""),',
+      '    sidebarDisplay: getComputedStyle(sidebar).display,',
+      '    detailDisplay: getComputedStyle(detail).display,',
+      '    treeLabel: String(listRow.querySelector(".wiki-tree-page-copy strong")?.textContent || "").trim(),',
+      '    treeRowHeight: Math.round(listRow.getBoundingClientRect().height || 0),',
+      '    visibleStatusRows: listRow.querySelectorAll(".wiki-tree-status-row, .wiki-tree-page-badge").length',
+      '  };',
+      '  listRow.click();',
+      '  await waitFor(() => stage?.dataset?.mobilePane === "detail" && getComputedStyle(detail).display !== "none");',
+      '  return { viewport: { width: innerWidth, height: innerHeight }, detail: detailSnapshot, list: listSnapshot };',
+      '})()'
+    ].join('\n');
+    portraitLayout = await client.evaluate(portraitExpression);
+    assert(portraitLayout?.viewport?.width === 1080 && portraitLayout?.viewport?.height === 1920,
+      'portrait viewport should be 1080x1920: ' + JSON.stringify(portraitLayout));
+    assert(portraitLayout?.detail?.pane === 'detail' && portraitLayout?.detail?.sidebarDisplay === 'none' && portraitLayout?.detail?.detailDisplay !== 'none',
+      'portrait Wiki reader should show one detail column: ' + JSON.stringify(portraitLayout));
+    assert(portraitLayout?.detail?.backDisplay !== 'none', 'portrait Wiki reader should expose the back button');
+    assert(['auto', 'scroll'].includes(String(portraitLayout?.detail?.detailOverflowY || '')),
+      'portrait Wiki reader should keep one page scroll surface: ' + JSON.stringify(portraitLayout));
+    assert(String(portraitLayout?.detail?.sectionOverflow || '') === 'visible' && String(portraitLayout?.detail?.hostOverflow || '') === 'visible',
+      'portrait Wiki markdown should not create nested scroll surfaces: ' + JSON.stringify(portraitLayout));
+    assert(Number(portraitLayout?.detail?.markdownWidth || 0) >= 640, 'portrait Wiki prose column should remain comfortably readable');
+    assert(Number(portraitLayout?.detail?.markdownParagraphs || 0) >= 1, 'portrait Wiki markdown should render document paragraphs');
+    assert(Number(portraitLayout?.detail?.horizontalOverflow || 0) <= 1, 'portrait Wiki reader should not overflow horizontally');
+    assert(portraitLayout?.list?.pane === 'list' && portraitLayout?.list?.sidebarDisplay !== 'none' && portraitLayout?.list?.detailDisplay === 'none',
+      'portrait back action should restore the tree-only list pane: ' + JSON.stringify(portraitLayout));
+    assert(String(portraitLayout?.list?.treeLabel || '') === String(result.appliedTitle || '').trim(),
+      'Wiki tree should show the stored title rather than the first body line: ' + JSON.stringify(portraitLayout));
+    assert(Number(portraitLayout?.list?.treeRowHeight || 0) <= 36 && Number(portraitLayout?.list?.visibleStatusRows || 0) === 0,
+      'Wiki tree rows should remain compact and omit status clutter: ' + JSON.stringify(portraitLayout));
+    const portraitScreenshot: any = await client.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+    const portraitBytes = Buffer.from(String(portraitScreenshot?.data || ''), 'base64');
+    assert(portraitBytes.length > 1000, 'portrait screenshot should contain pixels');
+    const requestedPortraitPath = String(process.env.WIKI_PORTRAIT_SCREENSHOT_PATH || '').trim();
+    if (requestedPortraitPath) {
+      fs.mkdirSync(path.dirname(requestedPortraitPath), { recursive: true });
+      fs.writeFileSync(requestedPortraitPath, portraitBytes);
+      portraitScreenshotPath = requestedPortraitPath;
+    }
     assert(Array.isArray(result.runtimeErrors) && result.runtimeErrors.length === 0, `renderer runtime errors: ${JSON.stringify(result.runtimeErrors)}`);
     const screenshot: any = await Promise.race([
       client.send('Page.captureScreenshot', { format: 'png', fromSurface: true }),
@@ -930,7 +1024,7 @@ async function main() {
     process.exitCode = 1;
     return;
   }
-  console.log(JSON.stringify({ ...result, reviewLayouts, coverageScreenshotPath, screenshotBytes, screenshotSkipped, portableCleanup: true }));
+  console.log(JSON.stringify({ ...result, reviewLayouts, portraitLayout, coverageScreenshotPath, portraitScreenshotPath, screenshotBytes, screenshotSkipped, portableCleanup: true }));
 }
 
 main().catch((err) => {

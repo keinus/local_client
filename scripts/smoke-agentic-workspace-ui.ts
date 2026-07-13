@@ -45,7 +45,7 @@ function main() {
     ? app.slice(liveMessagesStart, liveMessagesEnd)
     : '';
   const streamHandlerStart = app.indexOf('function handleAgenticStream');
-  const streamHandlerEnd = app.indexOf('function queueWikiMaterializeStreamRender', streamHandlerStart);
+  const streamHandlerEnd = app.indexOf('function handleWikiMaterializeStream', streamHandlerStart);
   const streamHandlerSource = streamHandlerStart >= 0 && streamHandlerEnd > streamHandlerStart
     ? app.slice(streamHandlerStart, streamHandlerEnd)
     : '';
@@ -64,10 +64,15 @@ function main() {
   const transcriptSegmentsSource = transcriptSegmentsStart >= 0 && transcriptSegmentsEnd > transcriptSegmentsStart
     ? app.slice(transcriptSegmentsStart, transcriptSegmentsEnd)
     : '';
-  const liveAppendStart = app.indexOf('function appendAgenticLiveOutput');
+  const liveAppendStart = app.indexOf('function prepareAgenticLivePlainHost');
   const liveAppendEnd = app.indexOf('function renderAgenticAnswerViewer', liveAppendStart);
   const liveAppendSource = liveAppendStart >= 0 && liveAppendEnd > liveAppendStart
     ? app.slice(liveAppendStart, liveAppendEnd)
+    : '';
+  const mirrorBufferStart = app.indexOf('function recordAgenticMirroredText');
+  const mirrorBufferEnd = app.indexOf('function agenticEventNeedsTranscriptRender', mirrorBufferStart);
+  const mirrorBufferSource = mirrorBufferStart >= 0 && mirrorBufferEnd > mirrorBufferStart
+    ? app.slice(mirrorBufferStart, mirrorBufferEnd)
     : '';
   const agenticEventNeedsTranscriptRenderStart = app.indexOf('function agenticEventNeedsTranscriptRender');
   const agenticEventNeedsTranscriptRenderEnd = app.indexOf('function agenticEventLabel', agenticEventNeedsTranscriptRenderStart);
@@ -322,9 +327,17 @@ function main() {
   assert(/function\s+renderAgenticThinkingMarkdownHost/.test(app), 'Agentic live thinking markdown render helper missing');
   assert(/window\.ChatMarkdownViewer\?\.renderMarkdown/.test(app), 'Agentic live markdown hosts should use shared markdown renderer');
   assert(/renderAgenticLiveThinkingMarkdownHosts\(box\)/.test(liveMessagesSource), 'Agentic live thinking should render markdown after manual message HTML is mounted');
-  assert(/renderAgenticLiveThinkingMarkdownHosts\(box\)/.test(app), 'Agentic live thinking deltas should refresh step reasoning markdown hosts');
+  assert(/host\.dataset\.agenticLivePlain\s*=\s*'true'/.test(app), 'Agentic live assistant and reasoning hosts should stay in plain streaming mode');
   assert(/normalizeAgenticAssistantDisplayText\(rawContent\)/.test(app), 'Agentic completed assistant markdown should render without excessive edge whitespace');
-  assert(/normalizeAgenticAssistantDisplayText\(`\$\{output\.textContent \|\| ''\}\$\{chunk\}`,\s*\{\s*preserveTrailingInlineSpace:\s*true\s*\}\)/.test(app), 'Agentic live assistant output should render without excessive edge whitespace while preserving token spaces');
+  assert(/function\s+appendAgenticLiveAssistantText/.test(liveAppendSource), 'Agentic live assistant output should have an incremental text append helper');
+  assert(/textNode\.appendData\(chunk\)/.test(liveAppendSource), 'Agentic live assistant output should append only the incoming chunk');
+  assert(!/normalizeAgenticAssistantDisplayText\(`\$\{output\.textContent/.test(liveAppendSource), 'Agentic live assistant output must not rebuild the whole accumulated transcript per delta');
+  assert(/function\s+appendAgenticLiveReasoningText/.test(liveAppendSource), 'Agentic live reasoning should have an incremental text append helper');
+  assert(!/agenticLatestReasoningSegment\(run\)/.test(liveAppendSource), 'Agentic live reasoning must not rebuild all transcript segments per delta');
+  assert(/function\s+scheduleAgenticLivePostMutation/.test(liveAppendSource), 'Agentic live mutations should coalesce scroll and find updates');
+  assert(/agenticLivePostMutationFrame\s*=\s*window\.requestAnimationFrame/.test(liveAppendSource), 'Agentic live post-mutation work should use one animation-frame scheduler');
+  assert(/Array\.isArray\(previous\.chunks\)/.test(mirrorBufferSource) && /queue\.chunks\.push\(chunk\)/.test(mirrorBufferSource) && /headIndex:\s*0/.test(mirrorBufferSource) && /headOffset:\s*0/.test(mirrorBufferSource), 'Agentic mirrored text should use a FIFO chunk queue');
+  assert(!/slice\(-120000\)/.test(mirrorBufferSource), 'Agentic mirrored text must not discard long-stream prefixes');
   assert(/return `<article class="agentic-transcript-segment agentic-segment-text"/.test(app), 'Agentic assistant text segment should not render whitespace text nodes around its content');
   assert(!/<pre\s+data-agentic-live-thinking/.test(app), 'Agentic live thinking should not render as escaped preformatted text');
   assert(/agenticRunEventList\(run\)\.length\s*>\s*0/.test(app), 'Agentic completed runs with events should use segmented rendering instead of shared run-level thinking');

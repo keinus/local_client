@@ -18,8 +18,8 @@ const WIKI_TAB_DEFS = Object.freeze([
 const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
 const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'source_summary', 'uncategorized']);
 const WIKI_TREE_LARGE_LIST_THRESHOLD = 1000;
-const WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT = 100;
-const WIKI_TREE_NODE_PAGE_RENDER_LIMIT = 300;
+const WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT = 40;
+const WIKI_TREE_NODE_PAGE_RENDER_LIMIT = 100;
 const WIKI_LIST_FILTER_PAGE_LIMIT = 300;
 
 const ADMIN_SECTIONS = Object.freeze([
@@ -459,6 +459,7 @@ let agenticMessagesRenderFrame = 0;
 let agenticMessagesFullRenderCount = 0;
 let agenticLiveOutputAppendCount = 0;
 let agenticLiveThinkingPatchCount = 0;
+let agenticLivePostMutationFrame = 0;
 let agenticLazyCodeByKey = new Map();
 
 function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
@@ -2673,7 +2674,7 @@ function safeDateLabel(value) {
 
 function isKnowledgeStackMode() {
   try {
-    return Boolean(window.matchMedia && window.matchMedia('(max-width: 980px)').matches);
+    return Boolean(window.matchMedia && window.matchMedia('(max-width: 980px), (max-width: 1080px) and (orientation: portrait)').matches);
   } catch {
     return false;
   }
@@ -6812,42 +6813,72 @@ function recordAgenticMirroredText(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
   if (!id || !chunk) return;
-  state.agenticMirroredTextByRunId = {
-    ...(state.agenticMirroredTextByRunId || {}),
-    [id]: `${String(state.agenticMirroredTextByRunId?.[id] || '')}${chunk}`.slice(-120000)
-  };
+  const buffers = state.agenticMirroredTextByRunId || {};
+  const previous = buffers[id];
+  const queue = previous && typeof previous === 'object' && Array.isArray(previous.chunks)
+    ? previous
+    : {
+        chunks: typeof previous === 'string' && previous ? [previous] : [],
+        headIndex: 0,
+        headOffset: 0
+      };
+  queue.chunks.push(chunk);
+  buffers[id] = queue;
+  state.agenticMirroredTextByRunId = buffers;
 }
 
 function consumeAgenticMirroredDelta(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
   if (!id || !chunk) return chunk;
-  const mirrored = String(state.agenticMirroredTextByRunId?.[id] || '');
-  if (!mirrored) return chunk;
-  if (mirrored.startsWith(chunk)) {
-    state.agenticMirroredTextByRunId = {
-      ...(state.agenticMirroredTextByRunId || {}),
-      [id]: mirrored.slice(chunk.length)
-    };
-    return '';
+  const buffers = state.agenticMirroredTextByRunId || {};
+  const previous = buffers[id];
+  const queue = previous && typeof previous === 'object' && Array.isArray(previous.chunks)
+    ? previous
+    : {
+        chunks: typeof previous === 'string' && previous ? [previous] : [],
+        headIndex: 0,
+        headOffset: 0
+      };
+  let incomingOffset = 0;
+  while (incomingOffset < chunk.length && queue.headIndex < queue.chunks.length) {
+    const mirroredChunk = String(queue.chunks[queue.headIndex] || '');
+    const mirroredRemaining = mirroredChunk.length - queue.headOffset;
+    if (mirroredRemaining <= 0) {
+      queue.headIndex += 1;
+      queue.headOffset = 0;
+      continue;
+    }
+    const compareLength = Math.min(mirroredRemaining, chunk.length - incomingOffset);
+    const mirroredPart = mirroredChunk.slice(queue.headOffset, queue.headOffset + compareLength);
+    const incomingPart = chunk.slice(incomingOffset, incomingOffset + compareLength);
+    if (mirroredPart !== incomingPart) break;
+    incomingOffset += compareLength;
+    queue.headOffset += compareLength;
+    if (queue.headOffset >= mirroredChunk.length) {
+      queue.headIndex += 1;
+      queue.headOffset = 0;
+    }
   }
-  if (chunk.startsWith(mirrored)) {
-    state.agenticMirroredTextByRunId = {
-      ...(state.agenticMirroredTextByRunId || {}),
-      [id]: ''
-    };
-    return chunk.slice(mirrored.length);
+  if (queue.headIndex >= queue.chunks.length) {
+    delete buffers[id];
+  } else {
+    if (queue.headIndex > 64) {
+      queue.chunks = queue.chunks.slice(queue.headIndex);
+      queue.headIndex = 0;
+    }
+    buffers[id] = queue;
   }
-  return chunk;
+  state.agenticMirroredTextByRunId = buffers;
+  return incomingOffset ? chunk.slice(incomingOffset) : chunk;
 }
 
 function clearAgenticMirroredText(runId) {
   const id = String(runId || '').trim();
   if (!id || !state.agenticMirroredTextByRunId?.[id]) return;
-  state.agenticMirroredTextByRunId = {
-    ...(state.agenticMirroredTextByRunId || {}),
-    [id]: ''
-  };
+  const buffers = state.agenticMirroredTextByRunId || {};
+  delete buffers[id];
+  state.agenticMirroredTextByRunId = buffers;
 }
 
 function agenticEventNeedsTranscriptRender(type) {
@@ -8085,10 +8116,15 @@ function renderAgenticLiveThinkingMarkdownHosts(root) {
     const displayContent = String(host.dataset.agenticSegmentMarkdown || '') === 'assistant'
       ? normalizeAgenticAssistantDisplayText(content, { preserveTrailingInlineSpace: host.dataset.agenticLiveOutput === 'true' })
       : content;
-    if (host.dataset.agenticLiveOutput === 'true' && isAgenticRunLive(run)) {
+    const livePlain = isAgenticRunLive(run) && (
+      host.dataset.agenticLiveOutput === 'true' ||
+      host.dataset.agenticLiveThinking === 'true'
+    );
+    if (livePlain) {
       if (window.ChatMarkdownViewer?.unmountMarkdown) {
         window.ChatMarkdownViewer.unmountMarkdown(host);
       }
+      host.dataset.agenticLivePlain = 'true';
       if (String(host.textContent || '') !== displayContent) host.textContent = displayContent;
       return;
     }
@@ -8157,6 +8193,10 @@ function unmountAgenticMessages() {
 function renderAgenticMessages() {
   const box = document.getElementById('agenticMessages');
   if (!box) return;
+  if (agenticLivePostMutationFrame) {
+    window.cancelAnimationFrame(agenticLivePostMutationFrame);
+    agenticLivePostMutationFrame = 0;
+  }
   const scrollEl = agenticOutputScrollElement(box);
   const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
   const previousScrollTop = Number.isFinite(Number(state.agenticScrollTop))
@@ -8269,6 +8309,87 @@ function bindAgenticOutputScroll() {
   syncAgenticJumpToLatestButton();
 }
 
+function prepareAgenticLivePlainHost(host) {
+  if (!host || host.dataset.agenticLivePlain === 'true') return;
+  const currentText = String(host.textContent || '');
+  if (window.ChatMarkdownViewer?.unmountMarkdown) {
+    window.ChatMarkdownViewer.unmountMarkdown(host);
+  }
+  host.textContent = currentText;
+  host.dataset.agenticLivePlain = 'true';
+}
+
+function agenticLiveTextNode(host) {
+  if (!host) return null;
+  const onlyChild = host.childNodes?.length === 1 ? host.firstChild : null;
+  if (onlyChild && onlyChild.nodeType === 3 && typeof onlyChild.appendData === 'function') return onlyChild;
+  const currentText = String(host.textContent || '');
+  host.textContent = '';
+  const textNode = document.createTextNode(currentText);
+  host.appendChild(textNode);
+  return textNode;
+}
+
+function agenticTrailingNewlineCount(value) {
+  const match = String(value || '').match(/[ \t]*(?:\n[ \t]*)+$/);
+  return match ? (match[0].match(/\n/g) || []).length : 0;
+}
+
+function appendAgenticLiveAssistantText(host, value) {
+  const textNode = agenticLiveTextNode(host);
+  if (!textNode) return false;
+  let chunk = String(value || '').replace(/\r\n?/g, '\n');
+  if (!textNode.data) {
+    if (!chunk.trim()) return true;
+    chunk = chunk.replace(/^(?:[ \t]*\n)+/, '');
+  }
+  const trailingMatch = chunk.match(/[ \t]*(?:\n[ \t]*)+$/);
+  if (trailingMatch) {
+    const trailing = trailingMatch[0];
+    const prefix = chunk.slice(0, chunk.length - trailing.length).replace(/[ \t]+$/, '');
+    const previousTrailing = prefix
+      ? 0
+      : Number(host.dataset.agenticLiveTrailingNewlines || agenticTrailingNewlineCount(textNode.data.slice(-128)) || 0);
+    const incomingTrailing = (trailing.match(/\n/g) || []).length;
+    const keptTrailing = Math.min(incomingTrailing, Math.max(0, 2 - previousTrailing));
+    chunk = `${prefix}${'\n'.repeat(keptTrailing)}`;
+    host.dataset.agenticLiveTrailingNewlines = String(Math.min(2, previousTrailing + keptTrailing));
+  } else {
+    host.dataset.agenticLiveTrailingNewlines = '0';
+  }
+  if (chunk) textNode.appendData(chunk);
+  return true;
+}
+
+function appendAgenticLiveReasoningText(host, value) {
+  const textNode = agenticLiveTextNode(host);
+  if (!textNode) return false;
+  const chunk = String(value || '');
+  if (!chunk) return true;
+  const tail = textNode.data.slice(-1);
+  const combined = appendAgenticReasoningChunk(tail, chunk);
+  textNode.appendData(combined.slice(tail.length));
+  return true;
+}
+
+function scheduleAgenticLivePostMutation() {
+  if (agenticLivePostMutationFrame) return;
+  agenticLivePostMutationFrame = window.requestAnimationFrame(() => {
+    agenticLivePostMutationFrame = 0;
+    const target = agenticOutputScrollElement(document.getElementById('agenticMessages'));
+    if (!target) return;
+    if (state.agenticPinnedToBottom) {
+      scrollScrollableToBottom(target);
+      state.agenticScrollTop = Number(target.scrollTop || 0);
+    }
+    syncAgenticJumpToLatestButton();
+    const find = conversationFindState('agentic');
+    if (find.open && String(find.query || '').trim()) {
+      syncConversationFindHighlights('agentic', { scroll: false });
+    }
+  });
+}
+
 function appendAgenticLiveOutput(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
@@ -8294,18 +8415,11 @@ function appendAgenticLiveOutput(runId, text) {
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
   if (placeholder) placeholder.remove();
   if (!renderedFromState) {
-    if (window.ChatMarkdownViewer?.unmountMarkdown && output.dataset.agenticLivePlain !== 'true') {
-      window.ChatMarkdownViewer.unmountMarkdown(output);
-      output.dataset.agenticLivePlain = 'true';
-    }
-    output.textContent = normalizeAgenticAssistantDisplayText(`${output.textContent || ''}${chunk}`, { preserveTrailingInlineSpace: true });
+    prepareAgenticLivePlainHost(output);
+    appendAgenticLiveAssistantText(output, chunk);
     agenticLiveOutputAppendCount += 1;
   }
-  restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
-  const find = conversationFindState('agentic');
-  if (find.open && String(find.query || '').trim()) {
-    afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
-  }
+  scheduleAgenticLivePostMutation();
   return true;
 }
 
@@ -8321,9 +8435,11 @@ function appendAgenticLiveThinking(runId, text) {
   const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
   const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
   let output = findAgenticLiveThinkingHost(box, run);
+  let renderedFromState = false;
   if (!output) {
     renderAgenticMessages();
     output = findAgenticLiveThinkingHost(box, run);
+    renderedFromState = true;
   }
   if (!output) {
     restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
@@ -8331,14 +8447,12 @@ function appendAgenticLiveThinking(runId, text) {
   }
   const placeholder = box.querySelector('[data-agentic-live-placeholder]');
   if (placeholder) placeholder.remove();
-  const latest = agenticLatestReasoningSegment(run);
-  renderAgenticThinkingMarkdownHost(output, latest ? String(latest.text || '') : agenticRunThinkingText(run));
-  agenticLiveThinkingPatchCount += 1;
-  restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
-  const find = conversationFindState('agentic');
-  if (find.open && String(find.query || '').trim()) {
-    afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), 8);
+  if (!renderedFromState) {
+    prepareAgenticLivePlainHost(output);
+    appendAgenticLiveReasoningText(output, chunk);
+    agenticLiveThinkingPatchCount += 1;
   }
+  scheduleAgenticLivePostMutation();
   return true;
 }
 
@@ -10570,7 +10684,15 @@ function wikiSourceDisplayTitle(row) {
 }
 
 function wikiTreeLeafTitle(row) {
-  return row?.layer === 'raw' ? wikiSourceDisplayTitle(row) : wikiPageDisplayTitle(row);
+  const title = String(row?.title || '').trim();
+  if (title) return title;
+  const leaf = wikiPathLeaf(row?.path || '').replace(WIKI_SOURCE_FILE_EXTENSION_RE, '').trim();
+  if (!leaf) return row?.layer === 'raw' ? '원본' : '제목 없음';
+  try {
+    return decodeURIComponent(leaf);
+  } catch {
+    return leaf;
+  }
 }
 
 function wikiMarkdownPreview(row, max = 260) {
@@ -11238,7 +11360,13 @@ function renderWikiTreeDocActions(row) {
   if (!editable && !moveable && !deletable) return '';
   return `
     <details class="wiki-tree-action-menu wiki-tree-doc-actions">
-      <summary aria-label="${escAttr(`${wikiTreeLeafTitle(row)} 관리`)}">관리</summary>
+      <summary aria-label="${escAttr(`${wikiTreeLeafTitle(row)} 관리`)}" title="관리">
+        <svg class="wiki-tree-more-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <circle cx="3" cy="8" r="1.25"></circle>
+          <circle cx="8" cy="8" r="1.25"></circle>
+          <circle cx="13" cy="8" r="1.25"></circle>
+        </svg>
+      </summary>
       <div class="wiki-tree-action-popover" role="group" aria-label="문서 작업">
         ${editable ? `<button type="button" class="secondary slim-btn" data-wiki-edit-doc="${escAttr(pathValue)}">이름·내용 편집</button>` : ''}
         ${moveable ? `
@@ -11262,7 +11390,6 @@ function renderWikiTreeDocActions(row) {
 function renderWikiTreeLeaf(row, depth) {
   const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
   const active = String(row.path || '') === String(state.wikiSelectedPath || '');
-  const sourceCount = Number(row.source_link_count || row.linked_raw_paths?.length || 0);
   const title = wikiTreeLeafTitle(row);
   const moveable = canMoveWikiDoc(row);
   const checked = isWikiMoveDocSelected(row.path);
@@ -11273,12 +11400,9 @@ function renderWikiTreeLeaf(row, depth) {
         <input type="checkbox" aria-label="${escAttr(`${title} 여러 항목 선택`)}" data-wiki-select-move-doc="${escAttr(row.path || '')}" data-wiki-select-move-layer="${escAttr(row.layer || wikiPathLayer(row.path))}" ${checked ? 'checked' : ''} ${moveable ? '' : 'disabled'} />
       </label>
       <button type="button" class="wiki-tree-page ${active ? 'active' : ''}" data-wiki-select-doc="${escAttr(row.path || '')}" role="treeitem" aria-selected="${active ? 'true' : 'false'}" aria-label="${escAttr(`${title} 열기`)}">
-        <span class="wiki-tree-page-icon" aria-hidden="true">#</span>
-        <span class="wiki-tree-page-copy" title="${escAttr(row.path || '')}">
+        <span class="wiki-tree-page-copy" title="${escAttr(title)}">
           <strong>${esc(title)}</strong>
-          <span class="wiki-tree-status-row">${renderWikiFreshnessBadge(row, { compact: true })}${renderWikiManagementBadge(row, { compact: true })}</span>
         </span>
-        ${sourceCount ? `<span class="wiki-tree-page-badge">${esc(String(sourceCount))}</span>` : ''}
       </button>
       ${renderWikiTreeDocActions(row)}
     </div>
@@ -11288,7 +11412,13 @@ function renderWikiTreeLeaf(row, depth) {
 function renderWikiTreeFolderActions(folderPath, layer, rootFolder) {
   return `
     <details class="wiki-tree-action-menu wiki-tree-folder-actions">
-      <summary aria-label="${escAttr(`${folderPath} 폴더 관리`)}">관리</summary>
+      <summary aria-label="${escAttr(`${folderPath} 폴더 관리`)}" title="폴더 관리">
+        <svg class="wiki-tree-more-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+          <circle cx="3" cy="8" r="1.25"></circle>
+          <circle cx="8" cy="8" r="1.25"></circle>
+          <circle cx="13" cy="8" r="1.25"></circle>
+        </svg>
+      </summary>
       <div class="wiki-tree-action-popover" role="group" aria-label="폴더 작업">
         <button type="button" class="secondary slim-btn" data-wiki-add-folder="${escAttr(folderPath)}" data-wiki-folder-layer="${escAttr(layer)}">하위 폴더 추가</button>
         ${rootFolder ? '' : `
@@ -11316,7 +11446,7 @@ function renderWikiTreeOverflow(total, rendered, depth) {
       <span class="wiki-tree-page-icon" aria-hidden="true">...</span>
       <span class="wiki-tree-page-copy">
         <strong>${esc(`추가 ${formatNumber(remaining)}개`)}</strong>
-        <small>아래로 스크롤하면 더 불러옵니다.</small>
+        <small>더 보기</small>
       </span>
     </div>
   `;
@@ -12800,7 +12930,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
             <span>Raw 검색</span>
             <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearch)}" placeholder="제목, 내용, 태그 검색" />
           </label>
-          <p class="wiki-selection-hint">체크박스로 여러 Source를 선택해 폴더를 이동할 수 있습니다.</p>
+          ${wikiSelectionModeEnabled('raw') ? '<p class="wiki-selection-hint">체크박스로 여러 Source를 선택해 폴더를 이동할 수 있습니다.</p>' : ''}
         </section>
         ${renderWikiBulkMoveBar('raw')}
         <section class="knowledge-collection knowledge-list-section wiki-source-tree-section">
@@ -12854,7 +12984,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
             <span>Wiki 검색</span>
             <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearch)}" placeholder="Wiki 제목, 본문, 태그 검색" />
           </label>
-          <p class="wiki-selection-hint">체크박스로 여러 Wiki를 선택해 이동하거나 삭제할 수 있습니다.</p>
+          ${wikiSelectionModeEnabled('wiki') ? '<p class="wiki-selection-hint">체크박스로 여러 Wiki를 선택해 이동하거나 삭제할 수 있습니다.</p>' : ''}
           ${renderWikiNavigatorFilters(rows)}
         </section>
         ${renderWikiBulkMoveBar('wiki')}
@@ -17692,6 +17822,15 @@ function installAgenticSmokeRenderHook() {
         renderAgenticMessages();
       }
       return this.snapshot();
+    },
+    recordMirroredText(runId, text) {
+      recordAgenticMirroredText(runId, text);
+    },
+    consumeMirroredDelta(runId, text) {
+      return consumeAgenticMirroredDelta(runId, text);
+    },
+    clearMirroredText(runId) {
+      clearAgenticMirroredText(runId);
     },
     snapshot() {
       const box = document.getElementById('agenticMessages');

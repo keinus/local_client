@@ -26,6 +26,7 @@ function main() {
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
   const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
   const knowledgeStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '60-knowledge.css'), 'utf8');
+  const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
   const markdownBundleText = rendererPayloadAsset(repoRoot, 'chatMarkdownViewer');
   const tabs = ['wiki', 'raw'];
@@ -244,6 +245,8 @@ function main() {
   assert(appText.includes("selectedWikiDocForTab('raw', rows)"), 'raw render should reuse filtered rows when resolving selected doc');
   assert(!appText.includes('function wikiFolderChildDocCount'), 'wiki tree should not recount every folder by scanning wikiDocs');
   assert(appText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT'), 'wiki tree should cap per-folder leaf rendering for large lists');
+  assert(appText.includes('WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT = 40'), 'wiki tree should keep the initial page compact');
+  assert(appText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT = 100'), 'wiki tree should load smaller follow-up pages');
   assert(appText.includes('loadMoreWikiTreeDocs'), 'wiki tree should append more direct docs instead of showing a filter-only overflow note');
   assert(appText.includes('handleKnowledgeTreeScroll'), 'wiki tree should trigger pagination from scroll position');
   assert(appText.includes('data-wiki-tree-load-more'), 'wiki tree should render a load-more sentinel row');
@@ -299,6 +302,23 @@ function main() {
   const sourceTitleBlock = appText.slice(sourceTitleStart, sourceTitleEnd);
   assert(sourceTitleBlock.includes('if (title) return title;'), 'raw source tree title should use the record title before deriving fallbacks');
   assert(!sourceTitleBlock.includes('!wikiRawTitleLooksLikeFileName(row)'), 'raw source title must not reject record titles that look like paths or filenames');
+  const treeTitleStart = appText.indexOf('function wikiTreeLeafTitle');
+  const treeTitleEnd = appText.indexOf('function wikiMarkdownPreview', treeTitleStart);
+  assert(treeTitleStart >= 0 && treeTitleEnd > treeTitleStart, 'strict wiki tree title helper missing');
+  const treeTitleBlock = appText.slice(treeTitleStart, treeTitleEnd);
+  assert(treeTitleBlock.includes("const title = String(row?.title || '').trim();"), 'wiki tree should use the stored title as its primary label');
+  assert(treeTitleBlock.includes("wikiPathLeaf(row?.path || '')"), 'wiki tree should fall back to the path leaf when title metadata is missing');
+  for (const forbiddenFallback of ['summary', 'body_markdown', 'firstBodyLine', 'wikiPageDisplayTitle', 'wikiSourceDisplayTitle']) {
+    assert(!treeTitleBlock.includes(forbiddenFallback), `wiki tree title should not fall back to document prose: ${forbiddenFallback}`);
+  }
+  const strictTreeLeafStart = appText.indexOf('function renderWikiTreeLeaf');
+  const strictTreeLeafEnd = appText.indexOf('function renderWikiTreeFolderActions', strictTreeLeafStart);
+  assert(strictTreeLeafStart >= 0 && strictTreeLeafEnd > strictTreeLeafStart, 'wiki tree leaf renderer missing');
+  const strictTreeLeafBlock = appText.slice(strictTreeLeafStart, strictTreeLeafEnd);
+  assert(strictTreeLeafBlock.includes('<strong>${esc(title)}</strong>'), 'wiki tree row should display the strict title');
+  for (const clutter of ['wiki-tree-status-row', 'renderWikiFreshnessBadge', 'renderWikiManagementBadge', 'sourceCount', 'wiki-tree-page-badge']) {
+    assert(!strictTreeLeafBlock.includes(clutter), `wiki tree row should omit secondary clutter: ${clutter}`);
+  }
   const directDraftStart = appText.indexOf('function wikiDirectCreateDraftFromSource');
   const directDraftEnd = appText.indexOf('const WIKI_SOURCE_FILE_EXTENSION_RE', directDraftStart);
   assert(directDraftStart >= 0 && directDraftEnd > directDraftStart, 'raw source direct wiki draft helper missing');
@@ -463,6 +483,17 @@ function main() {
   assert(/\.knowledge-detail-host\s*\{[\s\S]*grid-row:\s*2;/.test(stylesText), 'Knowledge detail host should stay in the flexible grid row when status is hidden');
   assert(stylesText.includes('.knowledge-ops-board:empty,'), 'empty Knowledge ops board should collapse');
   assert(stylesText.includes('.wiki-tree-page-copy strong,'), 'tree row titles should ellipsize instead of overflowing');
+  assert(/\.wiki-tree-folder-head,\s*[\s\S]*?min-height:\s*34px;/.test(knowledgeStylesText), 'wiki tree rows should use compact vertical density');
+  assert(/\.wiki-tree-action-menu\s*>\s*summary\s*\{[\s\S]*?width:\s*28px;/.test(knowledgeStylesText), 'wiki tree secondary actions should use a compact icon trigger');
+  assert(/\.wiki-tree-page-shell\s*>\s*\.wiki-tree-action-menu,[\s\S]*?opacity:\s*0;/.test(knowledgeStylesText), 'wiki tree action menus should stay quiet until hover or focus');
+  assert(appText.includes('class="wiki-tree-more-icon"'), 'wiki tree action menus should use an icon instead of repeated management text');
+  assert(appText.includes("'(max-width: 980px), (max-width: 1080px) and (orientation: portrait)'"), 'Knowledge stack mode should include 1080px portrait screens');
+  assert(/@media\s*\(min-width:\s*981px\)\s*and\s*\(max-width:\s*1080px\)\s*and\s*\(orientation:\s*portrait\)/.test(responsiveStylesText), 'Knowledge portrait breakpoint should stack the reader at 981-1080px');
+  assert(/\.wiki-page-markdown-section\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown section should not create a nested scroll surface');
+  assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?--chat-prose-size:\s*17px;[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should use readable prose sizing and the page scroll surface');
+  for (const selector of ['.markdown-viewer h1', '.markdown-blockquote', '.markdown-code-shell', '.markdown-viewer table']) {
+    assert(knowledgeStylesText.includes(`.wiki-page-markdown-section ${selector}`), `wiki markdown reader polish missing: ${selector}`);
+  }
   assert(stylesText.includes('.wiki-raw-body-panel'), 'raw source body should use a dedicated full-height panel');
   assert(stylesText.includes('.wiki-body-size-meter'), 'raw source body should style the size meter under the editor');
   assert(/\.wiki-raw-body-panel\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'raw source body panel should reserve a bottom row for the size meter');

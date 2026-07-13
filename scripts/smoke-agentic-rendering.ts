@@ -131,8 +131,9 @@ function buildRenderExpression() {
       await waitFor(() => document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 2);
       await waitFor(() => {
         const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
+        const step1 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':1:reasoning:'));
         const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
-        return step2 && step2.querySelector('h3') && step2.querySelector('li');
+        return step1?.querySelector('h3') && step1?.querySelector('li') && step2?.dataset?.agenticLivePlain === 'true';
       });
       const beforeAppend = window.__agenticSmokeRender.snapshot();
       window.__agenticSmokeRender.appendEvent({ type: 'recovery', step: 2, output: { reason: 'empty_response', count: 1, max: 3 } });
@@ -142,8 +143,11 @@ function buildRenderExpression() {
       await waitFor(() => {
         const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
         const live = [...document.querySelectorAll('[data-agentic-live-thinking="true"]')];
+        const step2 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':2:reasoning:'));
         const step3 = hosts.find((host) => String(host.dataset.agenticSegmentId || '').includes(':3:reasoning:'));
-        return hosts.length === 3 && live.length === 1 && step3 && step3.querySelector('h3') && step3.querySelector('li');
+        return hosts.length === 3 && live.length === 1 &&
+          step2?.querySelector('h3') && step2?.querySelector('li') &&
+          step3?.dataset?.agenticLivePlain === 'true';
       });
       const hosts = [...document.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')];
       const live = [...document.querySelectorAll('[data-agentic-live-thinking="true"]')];
@@ -162,6 +166,8 @@ function buildRenderExpression() {
         step2HasList: Boolean(step2?.querySelector('li')),
         step3HasHeading: Boolean(step3?.querySelector('h3')),
         step3HasList: Boolean(step3?.querySelector('li')),
+        step3LivePlain: step3?.dataset?.agenticLivePlain === 'true',
+        step3ChildElementCount: Number(step3?.childElementCount || 0),
         commandSegments: document.querySelectorAll('[data-agentic-segment-kind="command"]').length,
         modelSegments: document.querySelectorAll('[data-agentic-segment-kind="model_status"]').length,
         consoleSegments: document.querySelectorAll('.agentic-segment-console').length,
@@ -353,9 +359,9 @@ function buildRenderExpression() {
       });
       const livePerfBefore = window.__agenticSmokeRender.snapshot();
       const livePerfTail = 'LIVE_DELTA_TAIL_MARKER';
-      const livePerfChunks = Array.from({ length: 120 }, (_, index) => {
-        const suffix = index === 119 ? livePerfTail : '';
-        return '## Live Delta Stream\\n\\n' + String(index).padStart(3, '0') + ' ' + 'stream chunk body '.repeat(8) + suffix + '\\n';
+      const livePerfChunks = Array.from({ length: 2000 }, (_, index) => {
+        const suffix = index === 1999 ? livePerfTail : '';
+        return 'sentence ' + String(index).padStart(4, '0') + ' keeps streaming. ' + suffix + '\\n';
       });
       for (const chunk of livePerfChunks) {
         window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 1, text: chunk });
@@ -368,9 +374,53 @@ function buildRenderExpression() {
         fullRenderDelta: Number(livePerfAfter.fullRenderCount || 0) - Number(livePerfBefore.fullRenderCount || 0),
         liveAppendDelta: Number(livePerfAfter.liveOutputAppendCount || 0) - Number(livePerfBefore.liveOutputAppendCount || 0),
         hasTail: (document.getElementById('agenticMessages')?.textContent || '').includes(livePerfTail),
-        liveHostPlain: Boolean(livePerfHost) && !Boolean(livePerfHost.querySelector('h2')),
+        liveHostPlain: livePerfHost?.dataset?.agenticLivePlain === 'true',
+        childElementCount: Number(livePerfHost?.childElementCount || 0),
+        textNodeCount: [...(livePerfHost?.childNodes || [])].filter((node) => node.nodeType === Node.TEXT_NODE).length,
         textLength: (document.getElementById('agenticMessages')?.textContent || '').length
       };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_live_reasoning_perf_smoke',
+        status: 'running',
+        prompt: 'live reasoning performance smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 }
+        ]
+      });
+      const liveReasoningBefore = window.__agenticSmokeRender.snapshot();
+      const liveReasoningTail = 'LIVE_REASONING_TAIL_MARKER';
+      const liveReasoningChunks = Array.from({ length: 800 }, (_, index) => (
+        'reasoning sentence ' + String(index).padStart(4, '0') + (index === 799 ? ' ' + liveReasoningTail : '') + '. '
+      ));
+      for (const chunk of liveReasoningChunks) {
+        window.__agenticSmokeRender.appendEvent({ type: 'reasoning_delta', step: 1, reasoning: chunk });
+      }
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes(liveReasoningTail));
+      const liveReasoningHost = document.querySelector('[data-agentic-live-thinking="true"]');
+      const liveReasoningAfter = window.__agenticSmokeRender.snapshot();
+      const liveReasoningPerformanceSnapshot = {
+        chunkCount: liveReasoningChunks.length,
+        fullRenderDelta: Number(liveReasoningAfter.fullRenderCount || 0) - Number(liveReasoningBefore.fullRenderCount || 0),
+        livePatchDelta: Number(liveReasoningAfter.liveThinkingPatchCount || 0) - Number(liveReasoningBefore.liveThinkingPatchCount || 0),
+        hasTail: (document.getElementById('agenticMessages')?.textContent || '').includes(liveReasoningTail),
+        liveHostPlain: liveReasoningHost?.dataset?.agenticLivePlain === 'true',
+        childElementCount: Number(liveReasoningHost?.childElementCount || 0),
+        textNodeCount: [...(liveReasoningHost?.childNodes || [])].filter((node) => node.nodeType === Node.TEXT_NODE).length
+      };
+      const mirrorRunId = 'agentic_mirror_fifo_smoke';
+      const mirrorChunks = Array.from({ length: 1800 }, (_, index) => (
+        'mirrored chunk ' + String(index).padStart(4, '0') + ' ' + 'x'.repeat(64) + '\\n'
+      ));
+      const mirroredText = mirrorChunks.join('');
+      for (const chunk of mirrorChunks) window.__agenticSmokeRender.recordMirroredText(mirrorRunId, chunk);
+      const mirrorSuffix = 'MIRROR_UNMATCHED_SUFFIX';
+      const mirrorReplayRemainder = window.__agenticSmokeRender.consumeMirroredDelta(mirrorRunId, mirroredText + mirrorSuffix);
+      const mirrorQueueSnapshot = {
+        mirroredLength: mirroredText.length,
+        replayRemainder: mirrorReplayRemainder,
+        nextUnbufferedDelta: window.__agenticSmokeRender.consumeMirroredDelta(mirrorRunId, 'NEXT_VISIBLE_DELTA')
+      };
+      window.__agenticSmokeRender.clearMirroredText(mirrorRunId);
       const lazyDetailsMarker = 'LAZY_DETAIL_BODY_MARKER';
       const lazyDetailsOutput = 'lazy detail head '.repeat(160) + lazyDetailsMarker + ' lazy detail tail '.repeat(160);
       window.__agenticSmokeRender.renderRun({
@@ -776,6 +826,8 @@ function buildRenderExpression() {
         singleNewlineSnapshot,
         longFinalSnapshot,
         liveDeltaPerformanceSnapshot,
+        liveReasoningPerformanceSnapshot,
+        mirrorQueueSnapshot,
         lazyDetailsSnapshot,
         failedSnapshot,
         todoSnapshot,
@@ -910,7 +962,8 @@ async function main() {
       assert(result.liveThinkingHosts === 1, `expected one live thinking host, got ${result.liveThinkingHosts}`);
       assert(String(result.liveThinkingSegmentId || '').includes(':3:reasoning:'), `latest live thinking host should be step 3, got ${result.liveThinkingSegmentId}`);
       assert(result.step2HasHeading === true && result.step2HasList === true, 'step 2 reasoning should render as markdown');
-      assert(result.step3HasHeading === true && result.step3HasList === true, 'step 3 reasoning should render as markdown');
+      assert(result.step3HasHeading === false && result.step3HasList === false, 'live step 3 reasoning should defer markdown parsing until completion');
+      assert(result.step3LivePlain === true && Number(result.step3ChildElementCount || 0) === 0, 'live step 3 reasoning should remain one plain text node');
       assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, true]), `past reasoning details should be folded and only the live reasoning should open, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
@@ -958,6 +1011,15 @@ async function main() {
       assert(Number(result.longFinalSnapshot?.textLength || 0) > 120000, `long final text should not be clipped at 120000 chars, got ${result.longFinalSnapshot?.textLength}`);
       assert(result.liveDeltaPerformanceSnapshot?.hasTail === true, 'live delta stream tail should remain visible');
       assert(result.liveDeltaPerformanceSnapshot?.liveHostPlain === true, 'live assistant output should stay in plain streaming mode instead of reparsing markdown per delta');
+      assert(Number(result.liveDeltaPerformanceSnapshot?.childElementCount || 0) === 0 && Number(result.liveDeltaPerformanceSnapshot?.textNodeCount || 0) === 1, 'live assistant output should remain one incremental text node');
+      assert(result.liveReasoningPerformanceSnapshot?.hasTail === true, 'live reasoning stream tail should remain visible');
+      assert(result.liveReasoningPerformanceSnapshot?.liveHostPlain === true, 'live reasoning should stay in plain streaming mode instead of reparsing markdown per delta');
+      assert(Number(result.liveReasoningPerformanceSnapshot?.childElementCount || 0) === 0 && Number(result.liveReasoningPerformanceSnapshot?.textNodeCount || 0) === 1, 'live reasoning should remain one incremental text node');
+      assert(Number(result.liveReasoningPerformanceSnapshot?.fullRenderDelta || 0) <= 2, 'live reasoning deltas should not trigger full transcript renders per chunk, got ' + result.liveReasoningPerformanceSnapshot?.fullRenderDelta);
+      assert(Number(result.liveReasoningPerformanceSnapshot?.livePatchDelta || 0) >= Number(result.liveReasoningPerformanceSnapshot?.chunkCount || 0) - 2, 'live reasoning deltas should patch the live thinking host, got ' + result.liveReasoningPerformanceSnapshot?.livePatchDelta + ' patches for ' + result.liveReasoningPerformanceSnapshot?.chunkCount + ' chunks');
+      assert(Number(result.mirrorQueueSnapshot?.mirroredLength || 0) > 120000, 'mirror queue smoke must exceed the previous 120000-char limit, got ' + result.mirrorQueueSnapshot?.mirroredLength);
+      assert(result.mirrorQueueSnapshot?.replayRemainder === 'MIRROR_UNMATCHED_SUFFIX', 'mirrored replay should suppress the full buffered prefix exactly once, got ' + result.mirrorQueueSnapshot?.replayRemainder);
+      assert(result.mirrorQueueSnapshot?.nextUnbufferedDelta === 'NEXT_VISIBLE_DELTA', 'mirror queue should be empty after consuming the replayed prefix');
       assert(Number(result.liveDeltaPerformanceSnapshot?.fullRenderDelta || 0) <= 2, `live text deltas should not trigger full transcript renders per chunk, got ${result.liveDeltaPerformanceSnapshot?.fullRenderDelta}`);
       assert(Number(result.liveDeltaPerformanceSnapshot?.liveAppendDelta || 0) >= Number(result.liveDeltaPerformanceSnapshot?.chunkCount || 0) - 2, `live text deltas should append to the live output host, got ${result.liveDeltaPerformanceSnapshot?.liveAppendDelta} appends for ${result.liveDeltaPerformanceSnapshot?.chunkCount} chunks`);
       assert(Number(result.lazyDetailsSnapshot?.hostCount || 0) >= 1, `folded command/result details should render lazy hosts, got ${result.lazyDetailsSnapshot?.hostCount}`);
