@@ -278,12 +278,14 @@ function buildLifecycleExpression() {
   const initialBody = '# KB lifecycle UI source\n\nHome | Docs | Contact\n\nInitial source fact for the rendered lifecycle smoke.';
   const savedMarker = 'Rendered source edit marker: revision two.';
   const directEditMarker = 'Rendered direct Wiki edit marker.';
+  const scrollTailMarker = 'Rendered Wiki scroll tail marker.';
   return `
     (async () => {
       const rawPath = ${JSON.stringify(rawPath)};
       const initialBody = ${JSON.stringify(initialBody)};
       const savedMarker = ${JSON.stringify(savedMarker)};
       const directEditMarker = ${JSON.stringify(directEditMarker)};
+      const scrollTailMarker = ${JSON.stringify(scrollTailMarker)};
       const runtimeErrors = [];
       const originalConfirm = window.confirm;
       window.confirm = () => true;
@@ -656,7 +658,11 @@ function buildLifecycleExpression() {
       directEditButton.click();
       const wikiEditor = await waitForStableElement('direct_wiki_editor', () => document.getElementById('wikiDetailBody'));
       const humanEditNoticeVisible = Boolean(document.querySelector('[data-wiki-human-edit-notice]'));
-      wikiEditor.value = String(wikiEditor.value || '') + '\\n\\n' + directEditMarker;
+      const longWikiBody = Array.from({ length: 72 }, (_, index) => (
+        '## Scroll section ' + String(index + 1) + '\\n\\n' +
+        'Long Wiki paragraph ' + String(index + 1) + ' verifies that the outer reader owns vertical scrolling.'
+      )).join('\\n\\n');
+      wikiEditor.value = String(wikiEditor.value || '') + '\\n\\n' + directEditMarker + '\\n\\n' + longWikiBody + '\\n\\n' + scrollTailMarker;
       wikiEditor.dispatchEvent(new Event('input', { bubbles: true }));
       findByData('[data-wiki-save-doc]', 'wikiSaveDoc', targetPath)?.click();
 
@@ -720,6 +726,7 @@ function buildLifecycleExpression() {
         humanEditNoticeVisible,
         directEditRevision: Number(directlyEditedDoc?.revision || 0),
         directEditPersisted: String(directlyEditedDoc?.body_markdown || '').includes(directEditMarker),
+        scrollTailMarker,
         revisionRows,
         revisionPanelOpen: Boolean(revisionPanel.open),
         lintPanelOpen: Boolean(lintPanel.open),
@@ -914,6 +921,7 @@ async function main() {
     const portraitExpression = [
       '(async () => {',
       '  const targetPath = ' + JSON.stringify(result.targetPath) + ';',
+      '  const scrollTailMarker = ' + JSON.stringify(result.scrollTailMarker) + ';',
       '  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));',
       '  const waitFor = async (predicate, timeoutMs = 8000) => {',
       '    const started = Date.now();',
@@ -949,8 +957,18 @@ async function main() {
       '    markdownWidth: Math.round(markdownDocument?.getBoundingClientRect().width || 0),',
       '    markdownHeadings: markdownDocument?.querySelectorAll("h1, h2, h3").length || 0,',
       '    markdownParagraphs: markdownDocument?.querySelectorAll("p").length || 0,',
-      '    horizontalOverflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth',
+      '    horizontalOverflow: Math.max(document.documentElement.scrollWidth, document.body.scrollWidth) - innerWidth,',
+      '    clientHeight: Number(detailLayout?.clientHeight || 0),',
+      '    scrollHeight: Number(detailLayout?.scrollHeight || 0),',
+      '    scrollTopBefore: Number(detailLayout?.scrollTop || 0)',
       '  };',
+      '  detailLayout.scrollTop = detailLayout.scrollHeight;',
+      '  await wait(80);',
+      '  const tailNode = [...markdownDocument.querySelectorAll("p")].find((node) => String(node.textContent || "").includes(scrollTailMarker));',
+      '  const tailRect = tailNode?.getBoundingClientRect();',
+      '  const detailRect = detailLayout.getBoundingClientRect();',
+      '  detailSnapshot.scrollTopAfter = Number(detailLayout.scrollTop || 0);',
+      '  detailSnapshot.tailVisibleAfterScroll = Boolean(tailRect && tailRect.bottom > detailRect.top && tailRect.top < detailRect.bottom);',
       '  back.click();',
       '  await waitFor(() => stage?.dataset?.mobilePane === "list" && getComputedStyle(sidebar).display !== "none");',
       '  const listRow = await waitFor(rowForTarget);',
@@ -980,6 +998,11 @@ async function main() {
     assert(Number(portraitLayout?.detail?.markdownWidth || 0) >= 640, 'portrait Wiki prose column should remain comfortably readable');
     assert(Number(portraitLayout?.detail?.markdownParagraphs || 0) >= 1, 'portrait Wiki markdown should render document paragraphs');
     assert(Number(portraitLayout?.detail?.horizontalOverflow || 0) <= 1, 'portrait Wiki reader should not overflow horizontally');
+    assert(Number(portraitLayout?.detail?.scrollHeight || 0) > Number(portraitLayout?.detail?.clientHeight || 0) + 500,
+      'long Wiki content should expand the outer reader scroll range: ' + JSON.stringify(portraitLayout));
+    assert(Number(portraitLayout?.detail?.scrollTopAfter || 0) > Number(portraitLayout?.detail?.scrollTopBefore || 0) &&
+      portraitLayout?.detail?.tailVisibleAfterScroll === true,
+      'long Wiki reader should scroll to the final rendered paragraph: ' + JSON.stringify(portraitLayout));
     assert(portraitLayout?.list?.pane === 'list' && portraitLayout?.list?.sidebarDisplay !== 'none' && portraitLayout?.list?.detailDisplay === 'none',
       'portrait back action should restore the tree-only list pane: ' + JSON.stringify(portraitLayout));
     assert(String(portraitLayout?.list?.treeLabel || '') === String(result.appliedTitle || '').trim(),

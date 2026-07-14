@@ -491,6 +491,9 @@ function main() {
   assert(/@media\s*\(min-width:\s*981px\)\s*and\s*\(max-width:\s*1080px\)\s*and\s*\(orientation:\s*portrait\)/.test(responsiveStylesText), 'Knowledge portrait breakpoint should stack the reader at 981-1080px');
   assert(/\.wiki-page-markdown-section\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown section should not create a nested scroll surface');
   assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?--chat-prose-size:\s*17px;[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should use readable prose sizing and the page scroll surface');
+  assert(/\.wiki-page-main\s*\{[\s\S]*?display:\s*block;[\s\S]*?min-height:\s*100%;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki reader content should grow in normal document flow instead of clipping long markdown');
+  assert(/\.wiki-page-detail-layout\s*\{[\s\S]*?overflow-y:\s*auto;[\s\S]*?scrollbar-gutter:\s*stable;/.test(knowledgeStylesText), 'wiki reader should expose one stable outer vertical scrollbar');
+  assert(knowledgeStylesText.includes('.wiki-page-detail-layout::-webkit-scrollbar-thumb'), 'wiki reader should render a visible Chromium scrollbar thumb');
   for (const selector of ['.markdown-viewer h1', '.markdown-blockquote', '.markdown-code-shell', '.markdown-viewer table']) {
     assert(knowledgeStylesText.includes(`.wiki-page-markdown-section ${selector}`), `wiki markdown reader polish missing: ${selector}`);
   }

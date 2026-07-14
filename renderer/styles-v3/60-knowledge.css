@@ -467,13 +467,42 @@
   height: 100%;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(63, 131, 123, 0.48) transparent;
   padding: 30px clamp(22px, 4vw, 52px) 70px;
 }
 
+.wiki-page-detail-layout::-webkit-scrollbar {
+  width: 10px;
+}
+
+.wiki-page-detail-layout::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.wiki-page-detail-layout::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(63, 131, 123, 0.42);
+  background-clip: padding-box;
+}
+
+.wiki-page-detail-layout:hover::-webkit-scrollbar-thumb {
+  background: rgba(63, 131, 123, 0.62);
+  background-clip: padding-box;
+}
+
 .wiki-page-main {
+  display: block;
+  align-self: start;
   width: min(920px, 100%);
+  min-height: 100%;
   margin: 0 auto;
+  overflow: visible;
 }
 
 .wiki-page-header,
