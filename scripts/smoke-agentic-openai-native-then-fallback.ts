@@ -118,8 +118,10 @@ function streamNativeInvalidToolCompletion(res) {
   res.end('data: [DONE]\n\n');
 }
 
-function hasToolResultReplay(text) {
-  return /tool result JSON/i.test(String(text || ''));
+function hasToolResultReplay(messages) {
+  return (Array.isArray(messages) ? messages : []).some((message) =>
+    message?.role === 'user' && /<tool_response>/i.test(String(message.content || ''))
+  );
 }
 
 async function startNativeThenFallbackUpstream() {
@@ -133,6 +135,8 @@ async function startNativeThenFallbackUpstream() {
       assert(Array.isArray(body.tools) && body.tools.length > 0, 'first request should use native tools');
       assert(body.stream === true, 'native tool-call request should use streaming');
       assert(!messageText.includes('native tool calling이 안정적이지 않은'), 'native request should not include fallback instruction');
+      assert(messageText.includes('# Qwen Tool Calling Protocol'), 'native Qwen request should include the Qwen-specific protocol');
+      assert(messageText.includes('<function=TOOL_NAME>'), 'Qwen coder request should use function/parameter tags');
       streamNativeInvalidToolCompletion(res);
       return;
     }
@@ -140,20 +144,31 @@ async function startNativeThenFallbackUpstream() {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     assert(!Array.isArray(body.tools), `fallback request ${callNumber} must not send native tools`);
     assert(body.stream === true, `fallback request ${callNumber} should use streaming`);
-    assert(messageText.includes('native tool calling이 안정적이지 않은'), `fallback instruction missing on call ${callNumber}`);
+    assert(messageText.includes('# Qwen Tool Calling Protocol'), `Qwen fallback instruction missing on call ${callNumber}`);
+    assert(messageText.includes('Available tools JSON:'), `Qwen fallback tool schema missing on call ${callNumber}`);
+    assert(!messageText.includes('return exactly one raw JSON object'), 'Qwen fallback must not use the generic raw JSON protocol');
 
-    if (!hasToolResultReplay(messageText)) {
-      res.end(JSON.stringify(completion(JSON.stringify({
-        tool: 'wiki_search',
-        arguments: { query: 'fallback target', limit: 2 }
-      }))));
+    if (!hasToolResultReplay(body.messages)) {
+      res.end(JSON.stringify(completion([
+        '<tool_call>',
+        '<function=wiki_search>',
+        '<parameter=query>',
+        'fallback target',
+        '</parameter>',
+        '<parameter=limit>',
+        '2',
+        '</parameter>',
+        '</function>',
+        '</tool_call>'
+      ].join('\n'))));
       return;
     }
 
-    assert(messageText.includes('Fallback Target'), 'tool result should be replayed to fallback model');
-    res.end(JSON.stringify(completion(JSON.stringify({
-      final: 'Native tool failure recovered through JSON fallback.'
-    }))));
+    assert(
+      messageText.includes('Fallback Target'),
+      `tool result should be replayed to fallback model: ${JSON.stringify((body.messages || []).map((message) => ({ role: message.role, content: String(message.content || '').slice(0, 240) })))}`
+    );
+    res.end(JSON.stringify(completion('Native tool failure recovered through Qwen XML fallback.')));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -235,7 +250,7 @@ async function main() {
     assert(resp.status === 200, `agentic native-then-fallback status ${resp.status}`);
     const payload = await resp.json();
     assert(
-      payload.choices?.[0]?.message?.content.includes('Native tool failure recovered'),
+      payload.choices?.[0]?.message?.content.includes('Native tool failure recovered through Qwen XML fallback'),
       `fallback final answer missing: ${JSON.stringify(payload).slice(0, 500)}`
     );
     assert(upstream.calls.length === 3, `native-then-fallback should call upstream three times, got ${upstream.calls.length}`);

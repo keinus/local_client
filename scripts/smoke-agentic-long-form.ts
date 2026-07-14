@@ -7,6 +7,12 @@ const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const {
+  isAgenticExecutionRequest,
+  isAgenticMutationRequest,
+  isWorkspaceGroundedRequest,
+  shouldUseLongFormPlanning
+} = require('../src/agentic/longFormPlanner');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -140,6 +146,27 @@ function startProvider({ upstream, dataRoot }) {
 }
 
 async function main() {
+  const reportMessages = [{ role: 'user', content: '양자 암호 전환 전략을 전체적으로 분석한 상세 보고서로 작성해줘.' }];
+  const workspaceReportMessages = [{ role: 'user', content: '프로젝트 구조를 전체적으로 분석한 상세 보고서를 작성해줘.' }];
+  const changeMessages = [{ role: 'user', content: '프로젝트 전체를 분석해서 문제를 고쳐 적용해줘.' }];
+  assert(shouldUseLongFormPlanning(reportMessages) === true, 'general-knowledge detailed report should use long-form planning');
+  assert(isWorkspaceGroundedRequest(workspaceReportMessages) === true, 'project report should be classified as workspace-grounded');
+  assert(shouldUseLongFormPlanning(workspaceReportMessages) === false, 'workspace-grounded report should stay in the real tool loop');
+  assert(
+    shouldUseLongFormPlanning([{ role: 'user', content: 'report-source.txt 전체를 분석해서 긴 리포트를 작성해줘.' }]) === false,
+    'explicit workspace file analysis should stay in the real tool loop'
+  );
+  assert(isAgenticExecutionRequest(changeMessages) === true, 'Korean implementation request should be classified as execution');
+  assert(isAgenticMutationRequest(changeMessages) === true, 'Korean implementation request should require mutation evidence');
+  assert(isAgenticMutationRequest('프로젝트 설정 수정 좀 부탁드립니다.') === true, 'natural Korean mutation request should require action evidence');
+  assert(isAgenticExecutionRequest('I need you to fix the repository bug.') === true, 'natural English mutation request should require action evidence');
+  assert(isWorkspaceGroundedRequest('dist 아래 Qwen Code 프로젝트 폴더를 분석해줘.') === true, 'project folder analysis should stay workspace-grounded');
+  assert(shouldUseLongFormPlanning(changeMessages) === false, 'implementation request must not enter the RAG-only long-form planner');
+  assert(shouldUseLongFormPlanning(changeMessages, { longForm: true }) === false, 'explicit long-form mode must not override implementation intent');
+  assert(
+    shouldUseLongFormPlanning([{ role: 'user', content: 'Analyze the whole repository and then fix the bug.' }]) === false,
+    'English implementation request must not enter the RAG-only long-form planner'
+  );
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-agentic-long-'));
   const workspaceRoot = path.join(dataRoot, 'agentic-workspace');
   fs.mkdirSync(workspaceRoot, { recursive: true });

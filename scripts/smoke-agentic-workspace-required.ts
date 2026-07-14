@@ -99,7 +99,7 @@ async function postJson(baseUrl, providerKey, metadata) {
     },
     body: JSON.stringify({
       model: 'smoke-model',
-      messages: [{ role: 'user', content: 'Run an agentic workspace contract smoke.' }],
+      messages: [{ role: 'user', content: 'Explain the agentic workspace contract smoke.' }],
       stream: false,
       metadata
     })

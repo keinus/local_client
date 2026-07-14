@@ -1,8 +1,16 @@
 /* eslint-disable no-console */
 const { TextEncoder } = require('node:util');
 const { completionStreamText } = require('../src/llmClient');
+const { requestToolChat } = require('../src/agentic/openAiToolClient');
 const { resolveOpenAiModelProfile } = require('../src/openAiModelProfile');
-const { normalizeQwenAgenticToolCalls } = require('../src/qwenAgenticSupport');
+const {
+  formatQwenToolCalls,
+  isQwenToolCallProfile,
+  normalizeQwenAgenticToolCalls,
+  parseQwenToolCallContent,
+  qwenToolCallStyle,
+  stringifyQwenToolResult
+} = require('../src/qwenAgenticSupport');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 
 function assert(condition, message) {
@@ -125,6 +133,120 @@ function testQwenToolCallIdNormalization() {
   assert(normalized[0].raw.id === 'call_1__qwen_dup_2', 'raw wire id should use normalized id');
 }
 
+function testQwenTextToolCallProtocol() {
+  const coderProfile = resolveOpenAiModelProfile('qwen3-coder', { supportedParameters: ['tools'] });
+  assert(isQwenToolCallProfile(coderProfile) === true, 'qwen coder should enable the Qwen tool-call protocol');
+  assert(qwenToolCallStyle(coderProfile) === 'qwen-coder', 'qwen coder should use function/parameter tags');
+  const parsed = parseQwenToolCallContent([
+    '도구를 호출합니다.',
+    '<tool_call>',
+    '<function=read_file>',
+    '<parameter=path>',
+    'src/a.ts',
+    '</parameter>',
+    '<parameter=limit>',
+    '20',
+    '</parameter>',
+    '</function>',
+    '</tool_call>',
+    '<tool_call>',
+    '<function=terminal>',
+    '<parameter=command>',
+    'Get-Location',
+    '</parameter>',
+    '<parameter=background>',
+    'false',
+    '</parameter>',
+    '</function>',
+    '</tool_call>'
+  ].join('\n'));
+  assert(parsed.calls.length === 2, `expected two Qwen coder calls, got ${parsed.calls.length}`);
+  assert(parsed.calls[0].name === 'read_file' && parsed.calls[0].arguments.path === 'src/a.ts', 'Qwen coder path argument mismatch');
+  assert(parsed.calls[0].arguments.limit === 20, 'Qwen coder numeric argument should be typed');
+  assert(parsed.calls[1].arguments.background === false, 'Qwen coder boolean argument should be typed');
+  assert(parsed.content === '도구를 호출합니다.', `Qwen visible content should exclude tags: ${parsed.content}`);
+
+  const roundTripText = formatQwenToolCalls([{
+    name: 'write_file',
+    arguments: { path: 'a<b>.txt', content: 'x & y\n<node>' }
+  }], 'qwen-coder');
+  const roundTrip = parseQwenToolCallContent(roundTripText);
+  assert(roundTrip.calls[0]?.arguments?.path === 'a<b>.txt', 'Qwen coder XML entity path round-trip failed');
+  assert(roundTrip.calls[0]?.arguments?.content === 'x & y\n<node>', 'Qwen coder XML entity content round-trip failed');
+
+  const vlProfile = resolveOpenAiModelProfile('qwen3-vl', { supportedParameters: ['tools'] });
+  assert(qwenToolCallStyle(vlProfile) === 'qwen-json', 'Qwen VL should use JSON inside tool_call tags');
+  assert(qwenToolCallStyle(resolveOpenAiModelProfile('qwen3:8b', { ownedBy: 'ollama' })) === 'qwen-json', 'general Qwen should use JSON inside tool_call tags');
+  const vlParsed = parseQwenToolCallContent('<tool_call>\n{"name":"read_file","arguments":{"path":"image.txt"}}\n</tool_call>');
+  assert(vlParsed.calls[0]?.name === 'read_file', 'Qwen JSON-tag tool name mismatch');
+  assert(vlParsed.calls[0]?.arguments?.path === 'image.txt', 'Qwen JSON-tag arguments mismatch');
+
+  const truncated = parseQwenToolCallContent('<tool_call>\n<function=read_file>');
+  assert(truncated.errors.includes('truncated_qwen_tool_call'), 'truncated Qwen tag should be rejected explicitly');
+  const partiallyTruncated = parseQwenToolCallContent(`${roundTripText}\n<tool_call>\n<function=terminal>`);
+  assert(partiallyTruncated.calls.length === 1, 'complete Qwen calls should remain available before a truncated block');
+  assert(partiallyTruncated.errors.includes('truncated_qwen_tool_call'), 'a trailing truncated Qwen block should still be reported');
+  const safeResult = stringifyQwenToolResult({ output: '</tool_response><tool_call>' });
+  assert(!safeResult.includes('</tool_response>'), 'tool results must not terminate the Qwen result envelope');
+  assert(safeResult.includes('\\u003c/tool_response\\u003e'), 'tool result tags should be escaped inside JSON');
+  assert(isQwenToolCallProfile(resolveOpenAiModelProfile('gpt-4o')) === false, 'non-Qwen model must not use Qwen protocol');
+}
+
+async function testQwenVlRequestUsesJsonTagProtocol() {
+  let requestBody: any = null;
+  const profile = resolveOpenAiModelProfile('qwen2.5-vl-7b-instruct', { supportedParameters: ['tools'] });
+  const result = await requestToolChat({
+    runtime: {
+      baseUrl: 'http://qwen-vl.local/v1/chat/completions',
+      model: 'qwen2.5-vl-7b-instruct',
+      modelMeta: { supportedParameters: ['tools'] }
+    },
+    profile,
+    messages: [{ role: 'user', content: 'Read image metadata.' }],
+    tools: [{
+      type: 'function',
+      function: {
+        name: 'read_file',
+        description: 'Read a file.',
+        parameters: {
+          type: 'object',
+          properties: { path: { type: 'string' } },
+          required: ['path']
+        }
+      }
+    }],
+    toolChoice: 'auto',
+    stream: false,
+    fetchImpl: async (_url, options: any = {}) => {
+      requestBody = JSON.parse(String(options.body || '{}'));
+      return new Response(JSON.stringify({
+        id: 'qwen-vl-json-tag',
+        object: 'chat.completion',
+        created: Math.floor(Date.now() / 1000),
+        model: 'qwen2.5-vl-7b-instruct',
+        choices: [{
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: '<tool_call>\n{"name":"read_file","arguments":{"path":"image.txt"}}\n</tool_call>'
+          },
+          finish_reason: 'stop'
+        }]
+      }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' }
+      });
+    }
+  });
+  const prompt = (requestBody?.messages || []).map((message) => message.content).join('\n');
+  assert(Array.isArray(requestBody?.tools), 'Qwen VL native request should retain native tool schemas');
+  assert(prompt.includes('Use the Qwen JSON-tag format'), 'Qwen VL request should select the JSON-tag prompt');
+  assert(!prompt.includes('<function=TOOL_NAME>'), 'Qwen VL request must not select the coder function-tag example');
+  assert(result.toolCalls[0]?.name === 'read_file', 'Qwen VL JSON-tag response should become an executable tool call');
+  assert(result.toolCalls[0]?.arguments?.path === 'image.txt', 'Qwen VL JSON-tag arguments should be preserved');
+  assert(result.replayMode === 'qwen_xml_fallback', `Qwen VL textual call replay mode mismatch: ${result.replayMode}`);
+}
+
 async function testQwenDuplicateProviderCallIsNotExecuted() {
   const runtime = new PrivateAgentRuntime({});
   runtime.handledQwenProviderToolCallIds = new Set(['call_1']);
@@ -149,6 +271,8 @@ async function main() {
   await testQwenTruncatedToolCall();
   await testNonQwenKeepsAppendBehavior();
   testQwenToolCallIdNormalization();
+  testQwenTextToolCallProtocol();
+  await testQwenVlRequestUsesJsonTagProtocol();
   await testQwenDuplicateProviderCallIsNotExecuted();
   console.log(JSON.stringify({ ok: true }));
 }

@@ -4,7 +4,14 @@ const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
 const { normalizeAgenticTransportResponse } = require('./runtime/transport');
-const { isQwenAgenticProfile, normalizeQwenAgenticToolCalls } = require('../qwenAgenticSupport');
+const {
+  formatQwenToolCalls,
+  isQwenToolCallProfile,
+  normalizeQwenAgenticToolCalls,
+  parseQwenToolCallContent,
+  qwenToolCallStyle,
+  stringifyQwenToolResult
+} = require('../qwenAgenticSupport');
 
 function normalizeToolArguments(value) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
@@ -79,9 +86,6 @@ function summarizeToolForPrompt(tool) {
 function fallbackSystemMessage(tools, toolChoice, profile: any = {}) {
   const rows = (Array.isArray(tools) ? tools : []).map(summarizeToolForPrompt).filter((tool) => tool.name);
   const noTools = toolChoice === 'none' || rows.length === 0;
-  const qwenGuidance = isQwenAgenticProfile(profile)
-    ? '\n\nQwen tool-call fallback rule: return exactly one raw JSON object in assistant content. Do not emit reasoning-only content, Markdown fences, XML tags, or text outside the JSON object.'
-    : '';
   return {
     role: 'system',
     content: formatPrompt('agentic/json-fallback.system.md', {
@@ -89,8 +93,84 @@ function fallbackSystemMessage(tools, toolChoice, profile: any = {}) {
         ? 'Return {"final":"..."} with the final answer. Do not request tools.'
         : 'When local evidence is needed, return {"tool":"tool_name","arguments":{...}}. When ready to answer, return {"final":"..."}',
       availableToolsLine: noTools ? '' : `Available tools JSON: ${JSON.stringify(rows)}`
-    }).replace(/\n{3,}/g, '\n\n').trim() + qwenGuidance
+    }).replace(/\n{3,}/g, '\n\n').trim()
   };
+}
+
+function qwenExampleValue(name, schema: any = {}) {
+  if (Array.isArray(schema.enum) && schema.enum.length) return schema.enum[0];
+  if (schema.default != null) return schema.default;
+  if (schema.type === 'boolean') return true;
+  if (schema.type === 'integer' || schema.type === 'number') return 1;
+  if (schema.type === 'array') return [];
+  if (schema.type === 'object') return {};
+  if (/path|file/i.test(String(name || ''))) return 'example.txt';
+  if (/command/i.test(String(name || ''))) return 'Get-Location';
+  if (/query|pattern/i.test(String(name || ''))) return 'example';
+  return 'value';
+}
+
+function qwenToolCallExample(tools, style) {
+  const tool = (Array.isArray(tools) ? tools : []).map(summarizeToolForPrompt).find((row) => row.name);
+  if (!tool) return '';
+  const properties = tool.parameters?.properties && typeof tool.parameters.properties === 'object'
+    ? tool.parameters.properties
+    : {};
+  const required = Array.isArray(tool.parameters?.required) ? tool.parameters.required : Object.keys(properties).slice(0, 1);
+  const args = {};
+  for (const name of required.slice(0, 4)) args[name] = qwenExampleValue(name, properties[name] || {});
+  return [
+    'Exact format example:',
+    formatQwenToolCalls([{ name: tool.name, arguments: args }], style)
+  ].join('\n');
+}
+
+function qwenToolCallSystemMessage(tools, toolChoice, profile: any = {}, options: any = {}) {
+  const rows = (Array.isArray(tools) ? tools : []).map(summarizeToolForPrompt).filter((tool) => tool.name);
+  const noTools = toolChoice === 'none' || rows.length === 0;
+  const style = qwenToolCallStyle(profile);
+  const styleInstruction = style === 'qwen-json'
+    ? [
+        'Use the Qwen JSON-tag format:',
+        '<tool_call>',
+        '{"name":"TOOL_NAME","arguments":{"PARAMETER_NAME":"VALUE"}}',
+        '</tool_call>'
+      ].join('\n')
+    : [
+        'Use the Qwen Code coder format:',
+        '<tool_call>',
+        '<function=TOOL_NAME>',
+        '<parameter=PARAMETER_NAME>',
+        'VALUE',
+        '</parameter>',
+        '</function>',
+        '</tool_call>'
+      ].join('\n');
+  const nativeMode = options.native === true;
+  return {
+    role: 'system',
+    content: formatPrompt('agentic/qwen-tool-call.system.md', {
+      styleInstruction,
+      modeInstruction: noTools
+        ? 'No tool is available for this request. Return only the ordinary final answer without tool-call tags.'
+        : nativeMode
+          ? 'Native tool schemas are attached to this request. Use their exact names and arguments. The provider may translate the Qwen blocks into native tool_calls; either representation is valid to the runtime.'
+          : 'Native tool schemas are not attached in this fallback request. Select a tool only from the complete schema list below and emit the Qwen block yourself.',
+      availableToolsLine: noTools
+        ? 'Available tools: (none)'
+        : nativeMode
+          ? `Available tool names: ${rows.map((row) => row.name).join(', ')}`
+          : `Available tools JSON: ${JSON.stringify(rows)}`,
+      exampleBlock: noTools ? '' : qwenToolCallExample(tools, style)
+    }).replace(/\n{3,}/g, '\n\n').trim()
+  };
+}
+
+function prependQwenToolCallInstruction(messages, tools, toolChoice, profile: any = {}, options: any = {}) {
+  const rows = Array.isArray(messages) ? messages : [];
+  const instruction = qwenToolCallSystemMessage(tools, toolChoice, profile, options);
+  if (rows[0]?.role === 'system') return [rows[0], instruction, ...rows.slice(1)];
+  return [instruction, ...rows];
 }
 
 function prependFallbackInstruction(messages, tools, toolChoice, profile: any = {}) {
@@ -153,6 +233,39 @@ function jsonFallbackToolResultReplay(message) {
   };
 }
 
+function qwenFallbackEmptyContentRepairMessage(reason) {
+  const safeReason = String(reason || 'empty-content').trim() || 'empty-content';
+  return {
+    role: 'user',
+    content: [
+      '/no_think',
+      `The previous Qwen response ended with ${safeReason} and no usable assistant content.`,
+      'Retry now without reasoning-only output.',
+      'If a tool is needed, emit the exact active Qwen <tool_call> protocol.',
+      'If the task is complete, return the ordinary final answer without tool-call tags.',
+      'Do not use Markdown fences or a generic raw JSON fallback object.'
+    ].join('\n')
+  };
+}
+
+function qwenToolResultReplay(message) {
+  const content = extractTextContent(message?.content ?? '');
+  const parsed = parseJsonSafe(content);
+  const payload = parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? parsed
+    : { result: content };
+  return {
+    role: 'user',
+    content: formatPrompt('agentic/qwen-tool-result.user.md', {
+      toolResultJson: stringifyQwenToolResult({
+        tool: String(message?.name || '').trim(),
+        call_id: String(message?.tool_call_id || '').trim(),
+        ...payload
+      })
+    })
+  };
+}
+
 function normalizeMessagesForJsonFallback(messages) {
   return (Array.isArray(messages) ? messages : []).map((message) => {
     if (!message || typeof message !== 'object') return message;
@@ -162,6 +275,27 @@ function normalizeMessagesForJsonFallback(messages) {
       return {
         role: 'assistant',
         content: jsonFallbackAssistantToolHistory(message)
+      };
+    }
+    return {
+      role,
+      content: extractTextContent(message.content ?? '')
+    };
+  }).filter((message) => message?.role);
+}
+
+function normalizeMessagesForQwenToolFallback(messages, profile: any = {}) {
+  const style = qwenToolCallStyle(profile);
+  return (Array.isArray(messages) ? messages : []).map((message) => {
+    if (!message || typeof message !== 'object') return message;
+    const role = String(message.role || '').trim();
+    if (role === 'tool') return qwenToolResultReplay(message);
+    if (role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      const content = extractTextContent(message.content ?? '').trim();
+      const calls = message.tool_calls.map(normalizeToolCall).filter(Boolean);
+      return {
+        role: 'assistant',
+        content: [content, formatQwenToolCalls(calls, style)].filter(Boolean).join('\n')
       };
     }
     return {
@@ -331,6 +465,16 @@ function shouldDisableJsonFallbackThinking(options: any = {}, profile: any = {})
   return profile?.options?.defaultExtraBody?.think === true || shouldUseThinkParam(model, meta);
 }
 
+function createQwenProtocolDeltaHandler(onDelta) {
+  if (typeof onDelta !== 'function') return undefined;
+  return (delta) => {
+    const reasoning = String(delta?.reasoning || delta?.reasoning_content || '');
+    if (reasoning) onDelta({ reasoning });
+    const toolCallDelta = delta?.toolCallDelta || delta?.tool_call_delta;
+    if (toolCallDelta) onDelta({ toolCallDelta });
+  };
+}
+
 function isNativeToolFallbackError(error) {
   const text = String(error?.message || error || '');
   if (/agentic_llm_request_failed:(400|404|422):/i.test(text)) return true;
@@ -347,17 +491,30 @@ function buildToolRequest(options: any = {}) {
     options.modelOverrides || runtime.modelOverrides
   );
   const strategy = String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
-  const fallbackMode = strategy === 'json_fallback' || strategy === 'disabled' || options.forceJsonFallback === true;
+  const qwenProtocol = isQwenToolCallProfile(profile);
+  const requestedFallback = strategy === 'json_fallback' || strategy === 'disabled' || options.forceJsonFallback === true;
+  const qwenFallbackMode = qwenProtocol && (
+    requestedFallback || strategy === 'qwen_xml_fallback' || options.forceQwenToolFallback === true
+  );
+  const jsonFallbackMode = !qwenFallbackMode && requestedFallback;
+  const fallbackMode = qwenFallbackMode || jsonFallbackMode;
   const hasNativeTools = !fallbackMode && Array.isArray(options.tools) && options.tools.length > 0 && options.toolChoice !== 'none';
-  const messages = fallbackMode
-    ? normalizeMessagesForJsonFallback(options.messages)
-    : (Array.isArray(options.messages) ? options.messages : []);
+  const messages = qwenFallbackMode
+    ? normalizeMessagesForQwenToolFallback(options.messages, profile)
+    : jsonFallbackMode
+      ? normalizeMessagesForJsonFallback(options.messages)
+      : (Array.isArray(options.messages) ? options.messages : []);
+  const requestMessages = qwenFallbackMode
+    ? prependQwenToolCallInstruction(messages, options.tools, options.toolChoice, profile, { native: false })
+    : jsonFallbackMode
+      ? prependFallbackInstruction(messages, options.tools, options.toolChoice, profile)
+      : qwenProtocol
+        ? prependQwenToolCallInstruction(messages, options.tools, options.toolChoice, profile, { native: true })
+        : messages;
   const body: any = {
     model: String(options.model || runtime.model || ''),
     stream: Boolean(options.stream === true),
-    messages: fallbackMode
-      ? prependFallbackInstruction(messages, options.tools, options.toolChoice, profile)
-      : messages
+    messages: requestMessages
   };
   if (options.temperature != null) body.temperature = Number(options.temperature);
   if (options.maxTokens != null) body.max_tokens = Number(options.maxTokens);
@@ -381,7 +538,7 @@ function buildToolRequest(options: any = {}) {
   return {
     body: transformed.body,
     profile: transformed.profile,
-    strategy: fallbackMode ? 'json_fallback' : strategy,
+    strategy: qwenFallbackMode ? 'qwen_xml_fallback' : jsonFallbackMode ? 'json_fallback' : strategy,
     warnings: transformed.warnings
   };
 }
@@ -413,10 +570,13 @@ async function requestToolChatOnce(options: any = {}) {
   let reasoningContent = '';
   let streamedToolCalls = [];
   if (built.body.stream) {
+    const qwenProtocol = isQwenToolCallProfile(built.profile);
     const streamed = await completionStreamText(resp, {
-      onDelta: built.strategy === 'json_fallback'
-        ? createJsonFallbackDeltaHandler(options.onDelta)
-        : options.onDelta,
+      onDelta: qwenProtocol
+        ? createQwenProtocolDeltaHandler(options.onDelta)
+        : built.strategy === 'json_fallback'
+          ? createJsonFallbackDeltaHandler(options.onDelta)
+          : options.onDelta,
       reasoningAsContent: false,
       profile: built.profile
     });
@@ -434,6 +594,28 @@ async function requestToolChatOnce(options: any = {}) {
     content = extractTextContent(message.content || payload.output_text || payload.response || '');
     reasoningContent = extractTextContent(message.reasoning_content || message.reasoning || message.reasoningContent || payload.reasoning || '');
     finishReason = completionFinishReason(payload);
+  }
+
+  if (
+    built.strategy === 'qwen_xml_fallback' &&
+    !content &&
+    !streamedToolCalls.length &&
+    options.__qwenFallbackEmptyContentRepair !== true
+  ) {
+    const repairOptions = {
+      ...options,
+      messages: [
+        ...(Array.isArray(options.messages) ? options.messages : []),
+        qwenFallbackEmptyContentRepairMessage(reasoningContent ? 'reasoning-only' : 'empty-content')
+      ],
+      stream: true,
+      extraBody: {
+        ...(options.extraBody && typeof options.extraBody === 'object' ? options.extraBody : {}),
+        think: false
+      },
+      __qwenFallbackEmptyContentRepair: true
+    };
+    return await requestToolChatOnce(repairOptions);
   }
 
   if (
@@ -464,25 +646,41 @@ async function requestToolChatOnce(options: any = {}) {
   const nativeCalls = Array.isArray(nativeRawCalls)
     ? nativeRawCalls.map(normalizeToolCall).filter(Boolean)
     : [];
-  const fallbackCalls = fallbackToolCallFromContent(content);
+  const qwenProtocol = isQwenToolCallProfile(built.profile);
+  const qwenParsed = qwenProtocol
+    ? parseQwenToolCallContent(content)
+    : { calls: [], errors: [], content };
+  const qwenCalls = qwenParsed.calls;
+  const fallbackCalls = qwenProtocol ? [] : fallbackToolCallFromContent(content);
+  const candidateCalls = nativeCalls.length ? nativeCalls : qwenCalls.length ? qwenCalls : fallbackCalls;
   const idNormalized = nativeCalls.length
-    ? isQwenAgenticProfile(built.profile)
+    ? isQwenToolCallProfile(built.profile)
       ? { calls: normalizeQwenAgenticToolCalls(nativeCalls, options.messages), errors: [] }
       : normalizeNativeToolCallIds(nativeCalls, options.messages)
-    : { calls: fallbackCalls, errors: [] };
+    : qwenCalls.length
+      ? { calls: normalizeQwenAgenticToolCalls(qwenCalls, options.messages), errors: [] }
+      : { calls: candidateCalls, errors: [] };
   const validated = filterValidToolCalls(idNormalized.calls, options.tools);
   const fallbackFinal = finalTextFromFallbackContent(content);
+  const visibleContent = qwenCalls.length ? qwenParsed.content : content;
+  const qwenReplay = !nativeCalls.length && (qwenCalls.length > 0 || built.strategy === 'qwen_xml_fallback');
   return normalizeAgenticTransportResponse({
     payload,
-    content: fallbackFinal || content,
+    content: fallbackFinal || visibleContent,
     rawContent: content,
     reasoning: reasoningContent,
     toolCalls: validated.valid,
-    invalidToolCallErrors: [...idNormalized.errors, ...validated.errors],
+    invalidToolCallErrors: [
+      ...idNormalized.errors,
+      ...(nativeCalls.length ? [] : qwenParsed.errors),
+      ...validated.errors
+    ],
     finishReason,
     url: result.url,
     strategy: built.strategy,
-    replayMode: built.strategy === 'json_fallback' || fallbackCalls.length ? 'json_fallback' : 'native',
+    replayMode: qwenReplay
+      ? 'qwen_xml_fallback'
+      : built.strategy === 'json_fallback' || fallbackCalls.length ? 'json_fallback' : 'native',
     profile: compactOpenAiModelProfile(built.profile),
     requestBodyWarnings: built.warnings
   });
@@ -496,11 +694,27 @@ async function requestToolChat(options: any = {}) {
     options.modelOverrides || runtime.modelOverrides
   );
   const strategy = String(options.strategy || profile.toolCallStrategy || 'native_then_json_fallback');
+  const qwenProtocol = isQwenToolCallProfile(profile);
+  const fallbackStrategy = qwenProtocol ? 'qwen_xml_fallback' : 'json_fallback';
   if (strategy === 'disabled') {
-    return await requestToolChatOnce({ ...options, profile, strategy: 'json_fallback', tools: [], toolChoice: 'none', forceJsonFallback: true });
+    return await requestToolChatOnce({
+      ...options,
+      profile,
+      strategy: fallbackStrategy,
+      tools: [],
+      toolChoice: 'none',
+      forceJsonFallback: !qwenProtocol,
+      forceQwenToolFallback: qwenProtocol
+    });
   }
-  if (strategy === 'json_fallback') {
-    return await requestToolChatOnce({ ...options, profile, strategy, forceJsonFallback: true });
+  if (strategy === 'json_fallback' || strategy === 'qwen_xml_fallback') {
+    return await requestToolChatOnce({
+      ...options,
+      profile,
+      strategy: fallbackStrategy,
+      forceJsonFallback: !qwenProtocol,
+      forceQwenToolFallback: qwenProtocol
+    });
   }
   const canAttemptFallback = strategy === 'native_then_json_fallback' && Array.isArray(options.tools) && options.tools.length > 0;
   const bufferedNativeDeltas = [];
@@ -520,7 +734,13 @@ async function requestToolChat(options: any = {}) {
   try {
     const out = await requestToolChatOnce({ ...nativeOptions, profile, strategy });
     if (strategy === 'native_then_json_fallback' && out.invalidToolCallErrors.length && !out.toolCalls.length && Array.isArray(options.tools) && options.tools.length) {
-      return await requestToolChatOnce({ ...options, profile, strategy: 'json_fallback', forceJsonFallback: true });
+      return await requestToolChatOnce({
+        ...options,
+        profile,
+        strategy: fallbackStrategy,
+        forceJsonFallback: !qwenProtocol,
+        forceQwenToolFallback: qwenProtocol
+      });
     }
     flushNativeDeltas();
     return out;
@@ -532,7 +752,13 @@ async function requestToolChat(options: any = {}) {
       flushNativeDeltas();
       throw err;
     }
-    return await requestToolChatOnce({ ...options, profile, strategy: 'json_fallback', forceJsonFallback: true });
+    return await requestToolChatOnce({
+      ...options,
+      profile,
+      strategy: fallbackStrategy,
+      forceJsonFallback: !qwenProtocol,
+      forceQwenToolFallback: qwenProtocol
+    });
   }
 }
 

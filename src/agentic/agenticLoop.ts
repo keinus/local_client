@@ -2,15 +2,17 @@ const crypto = require('node:crypto');
 const { requestToolChat } = require('./openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
 const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('./longFormPlanner');
-const { buildAgenticSystemPrompt } = require('./promptBuilder');
+const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('./promptBuilder');
 const { formatPrompt } = require('../promptResources');
 const { textFromTextPartsOnly } = require('../thinkingContent');
+const { isQwenToolCallProfile, stringifyQwenToolResult } = require('../qwenAgenticSupport');
 const {
   classifyAgenticResponseFailure,
   recoveryInstruction,
   recordRepeatedRecovery,
   createRepeatedRecoveryError
 } = require('./runtime/responseRecovery');
+const { resolveToolExecutionTimeoutMs } = require('./runtime/toolExecutor');
 
 function clampInt(value, fallback, min, max) {
   const n = Number(value);
@@ -81,7 +83,7 @@ function agenticSystemMessage(toolNames, options: any = {}) {
       return {
         role: 'system',
         content: [
-          formatPrompt('agentic/loop.system.md', { toolNames: toolNames.join(', ') }),
+          buildCoreAgenticInstructions(toolNames, options.runtime?.model || ''),
           '',
           `Workspace id: ${options.workspaceContext.workspaceId}`,
           `Workspace root: ${options.workspaceContext.workspaceRoot || ''}`
@@ -91,9 +93,7 @@ function agenticSystemMessage(toolNames, options: any = {}) {
   }
   return {
     role: 'system',
-    content: formatPrompt('agentic/loop.system.md', {
-      toolNames: toolNames.join(', ')
-    })
+    content: buildCoreAgenticInstructions(toolNames, options.runtime?.model || '')
   };
 }
 
@@ -126,7 +126,9 @@ function normalizeFallbackToolMessages(toolCall, result) {
 }
 
 async function executeToolWithTimeout(registry, call, signal, timeoutMs, options: any = {}) {
-  const timeout = clampInt(timeoutMs, 300000, 1000, 1800000);
+  const timeout = resolveToolExecutionTimeoutMs(call, {
+    timeoutMs: clampInt(timeoutMs, 300000, 1000, 1800000)
+  });
   const controller = new AbortController();
   let timer: any = null;
   const timeoutPromise = new Promise((_, reject) => {
@@ -217,6 +219,33 @@ function emitStreamingModelDelta(emit, step, streamed, delta) {
       input
     });
   }
+}
+
+function normalizeQwenToolMessages(toolCall, result) {
+  return {
+    role: 'user',
+    content: formatPrompt('agentic/qwen-tool-result.user.md', {
+      toolResultJson: stringifyQwenToolResult({
+        tool: toolCall.name,
+        call_id: toolCall.id,
+        ...result
+      })
+    })
+  };
+}
+
+function isTextToolReplayMode(value) {
+  return value === 'json_fallback' || value === 'qwen_xml_fallback';
+}
+
+function activeToolReplayStrategy(value) {
+  return isTextToolReplayMode(value) ? value : undefined;
+}
+
+function normalizeReplayToolMessages(toolCall, result, replayMode) {
+  if (replayMode === 'qwen_xml_fallback') return normalizeQwenToolMessages(toolCall, result);
+  if (replayMode === 'json_fallback') return normalizeFallbackToolMessages(toolCall, result);
+  return normalizeToolMessages(toolCall, result);
 }
 
 function emitUnstreamedTextDeltas(emit, step, finalText, streamedText) {
@@ -487,7 +516,7 @@ async function runAgenticLoop(options: any = {}) {
       extraBody: options.extraBody,
       profile: modelProfile,
       ragConfig: options.ragConfig,
-      strategy: activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
+      strategy: activeToolReplayStrategy(activeReplayMode),
       signal,
       fetchImpl: options.fetchImpl,
       stream: true,
@@ -522,7 +551,7 @@ async function runAgenticLoop(options: any = {}) {
 
     if (!out.toolCalls.length) {
       finalText = String(out.content || '').trim();
-      if (isLongFormRefusalText(finalText)) {
+      if (shouldUseLongFormPlanning(messages, { longForm: true }) && isLongFormRefusalText(finalText)) {
         emit({ type: 'plan_start', step, message: 'length_refusal_retry' });
         return await runPlannedSynthesis({
           runtime,
@@ -547,9 +576,11 @@ async function runAgenticLoop(options: any = {}) {
       });
       if (failure.recoverable && step < maxSteps) {
         const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
-        if (failure.reasoningOnly && activeReplayMode !== 'json_fallback') {
-          activeReplayMode = 'json_fallback';
-          failureDetails.push('Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
+        if (failure.reasoningOnly && !isTextToolReplayMode(activeReplayMode)) {
+          activeReplayMode = isQwenToolCallProfile(modelProfile) ? 'qwen_xml_fallback' : 'json_fallback';
+          failureDetails.push(isQwenToolCallProfile(modelProfile)
+            ? 'Native Qwen tool-call mode produced reasoning only, so the next retry will use the Qwen XML tool-call protocol.'
+            : 'Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
         }
         if (failure.reason === 'intermediate_ack' && finalText) {
           messages.push({ role: 'assistant', content: finalText });
@@ -576,7 +607,7 @@ async function runAgenticLoop(options: any = {}) {
       };
     }
 
-    if (out.replayMode === 'json_fallback') {
+    if (isTextToolReplayMode(out.replayMode)) {
       messages.push({
         role: 'assistant',
         content: String(out.rawContent || out.content || '')
@@ -589,7 +620,7 @@ async function runAgenticLoop(options: any = {}) {
       });
     }
 
-    emitUnstreamedStepTextDeltas(emit, step, out.replayMode === 'json_fallback' ? '' : out.content, streamed.text);
+    emitUnstreamedStepTextDeltas(emit, step, isTextToolReplayMode(out.replayMode) ? '' : out.content, streamed.text);
 
     for (const call of out.toolCalls) {
       assertNotAborted(signal);
@@ -612,15 +643,11 @@ async function runAgenticLoop(options: any = {}) {
             emit({ type: 'todo_snapshot', step, tool: call.name, callId: call.id, output: todoSnapshot });
           }
         }
-        messages.push(out.replayMode === 'json_fallback'
-          ? normalizeFallbackToolMessages(call, { ok: true, result })
-          : normalizeToolMessages(call, { ok: true, result }));
+        messages.push(normalizeReplayToolMessages(call, { ok: true, result }, out.replayMode));
       } catch (err) {
         const message = err?.message || String(err || 'tool_failed');
         emit({ type: 'tool_result', step, tool: call.name, callId: call.id, input: call.arguments, output: { ok: false, error: message } });
-        messages.push(out.replayMode === 'json_fallback'
-          ? normalizeFallbackToolMessages(call, { ok: false, error: message })
-          : normalizeToolMessages(call, { ok: false, error: message }));
+        messages.push(normalizeReplayToolMessages(call, { ok: false, error: message }, out.replayMode));
       }
     }
     emit({ type: 'step_finish', step, finishReason: 'tool-calls' });
@@ -641,14 +668,14 @@ async function runAgenticLoop(options: any = {}) {
     maxTokens: options.maxTokens,
     extraBody: options.extraBody,
     profile: modelProfile,
-    strategy: activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
+    strategy: activeToolReplayStrategy(activeReplayMode),
     signal,
     fetchImpl: options.fetchImpl,
     stream: true,
     onDelta: (delta) => emitStreamingModelDelta(emit, maxSteps + 1, streamed, delta)
   });
   finalText = String(out.content || '').trim();
-  if (isLongFormRefusalText(finalText)) {
+  if (shouldUseLongFormPlanning(messages, { longForm: true }) && isLongFormRefusalText(finalText)) {
     const synthesisMessages = messages.slice(0, -1);
     emit({ type: 'plan_start', step: maxSteps + 1, message: 'length_refusal_retry' });
     return await runPlannedSynthesis({

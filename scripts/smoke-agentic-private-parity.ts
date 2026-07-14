@@ -5,7 +5,7 @@ const path = require('node:path');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { runLongFormPlanner } = require('../src/agentic/longFormPlanner');
 const { createAgenticToolRegistry, createToolRegistry } = require('../src/agentic/toolRegistry');
-const { buildAgenticSystemPrompt } = require('../src/agentic/promptBuilder');
+const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('../src/agentic/promptBuilder');
 const { executeToolCalls } = require('../src/agentic/runtime/toolExecutor');
 const { resolveToolsetNames, resolveAllowedToolNames } = require('../src/agentic/toolsets');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
@@ -163,18 +163,40 @@ function testPromptBuilderPrivateContext() {
   assert(built.systemPrompt.includes('persistent memory'), 'memory guidance should be injected');
   assert(built.systemPrompt.includes('session_search'), 'session search guidance should be injected');
   assert(built.systemPrompt.includes('skill_view'), 'skills guidance should be injected');
-  assert(built.systemPrompt.includes('## Skills (mandatory)'), 'skills index should be injected into system prompt');
+  assert(built.systemPrompt.includes('## Available Skills'), 'bounded skills index should be injected into system prompt');
+  assert(!built.systemPrompt.includes('부분적으로라도 맞으면'), 'partial skill-name matches must not override direct execution');
   assert(built.systemPrompt.includes('## Bootstrap Skills'), 'bootstrap skill block should be injected into system prompt');
   assert(built.systemPrompt.includes('Superpowers bootstrap workflow'), 'using-superpowers should be injected as bootstrap guidance');
   assert(
     built.systemPrompt.includes('systematic-debugging') || built.systemPrompt.includes('additional skill(s) omitted from the initial prompt'),
     'available skills should be listed or explicitly capped with skills_list fallback'
   );
-  assert(built.systemPrompt.includes('## Private Agent Tool Loop'), 'private-agent loop guidance should be injected');
-  assert(built.systemPrompt.includes('ALWAYS use tools for file contents'), 'mandatory file tool-use guidance should be injected');
-  assert(built.systemPrompt.includes('todo'), 'todo-first workflow guidance should be injected');
+  assert(built.systemPrompt.includes('## Agentic Execution Workflow'), 'shared Qwen-inspired execution workflow should be injected');
+  assert(built.systemPrompt.includes('최신 실제 사용자 요청'), 'latest user request should remain the primary task');
+  assert(built.systemPrompt.includes('실제 native tool call'), 'tool-use guidance should require real native calls');
+  assert(built.systemPrompt.includes('실행 의도가 포함된 요청을 읽기 전용 보고서 작업으로 바꾸지 마세요'), 'execution requests must not be downgraded to reports');
+  assert(built.systemPrompt.includes('실행하지 않은 작업이나 통과하지 않은 검증을 완료했다고 주장하지 마세요'), 'completion claims should require evidence');
+  assert(built.systemPrompt.includes('todo, skill, memory와 진행 메시지는 실행을 보조하는 수단'), 'meta tools should remain subordinate to user work');
   assert(built.systemPrompt.includes('Kanban'), 'kanban guidance should be injected');
   assert(built.projectContext.files.filter((file) => String(file.relativePath || '').toLowerCase() === 'agents.md').length <= 1, 'project context should not duplicate AGENTS.md through case aliases');
+  assert(!built.systemPrompt.includes('## Qwen Agentic Runtime'), 'non-Qwen prompt should not receive Qwen-only instructions');
+  const qwenBuilt = buildAgenticSystemPrompt({
+    dataRoot,
+    workspaceContext: {
+      workspaceId: workspace.id,
+      workspaceRoot,
+      policy: workspace.policy,
+      policyHash: workspace.policyHash
+    },
+    toolNames: ['read_file', 'write_file', 'terminal'],
+    sessionId: 'prompt-parity-qwen',
+    model: 'qwen3-coder'
+  });
+  assert(qwenBuilt.systemPrompt.includes('## Qwen Agentic Runtime'), 'Qwen prompt should receive Qwen-only Agentic instructions');
+  assert(qwenBuilt.systemPrompt.includes('Qwen session에서 사용 가능한 도구 이름'), 'Qwen prompt should list its active tool names');
+  const qwenCore = buildCoreAgenticInstructions(['read_file'], 'qwen3-vl');
+  assert(qwenCore.includes('## Qwen Agentic Runtime'), 'workspace-free Qwen runs should receive Qwen-only Agentic instructions');
+  assert(!buildCoreAgenticInstructions(['read_file'], 'gpt-4o').includes('## Qwen Agentic Runtime'), 'workspace-free non-Qwen runs must not receive Qwen-only instructions');
 }
 
 async function testToolExecutorParallelPolicy() {

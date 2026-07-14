@@ -42,7 +42,11 @@ function normalizeAgenticTransportResponse(input: any = {}) {
     finishReason: String(input.finishReason || ''),
     url: String(input.url || ''),
     strategy: String(input.strategy || ''),
-    replayMode: String(input.replayMode || (input.strategy === 'json_fallback' ? 'json_fallback' : 'native')),
+    replayMode: String(input.replayMode || (
+      input.strategy === 'qwen_xml_fallback'
+        ? 'qwen_xml_fallback'
+        : input.strategy === 'json_fallback' ? 'json_fallback' : 'native'
+    )),
     profile: input.profile || null,
     requestBodyWarnings: Array.isArray(input.requestBodyWarnings) ? input.requestBodyWarnings : [],
     reasoning: String(input.reasoning || input.reasoningText || ''),

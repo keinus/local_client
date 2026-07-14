@@ -26,6 +26,9 @@ function main() {
     'wiki/edit-page.system.md',
     'wiki/edit-page.user.md',
     'agentic/loop.system.md',
+    'agentic/qwen-agentic.system.md',
+    'agentic/qwen-tool-call.system.md',
+    'agentic/qwen-tool-result.user.md',
     'agentic/json-fallback.system.md',
     'provider/continuation-protocol.system.md',
     'provider/final-synthesis.user.md',
@@ -54,9 +57,13 @@ function main() {
   assert(!materializePrompt.includes('richer, more detailed'), 'wiki materialize should not encourage unsupported source expansion');
   assert(materializePrompt.includes('The application, not you, assembles the final Wiki body'), 'wiki materialize should keep body assembly source-owned');
   assert(materializePrompt.includes('Never rewrite, summarize, quote, omit, duplicate, or reorder source block Markdown'), 'wiki materialize should preserve every immutable source block');
+  assert(materializePrompt.includes('renders the page title as H1'), 'wiki materialize should request a visible Markdown document hierarchy');
+  assert(materializePrompt.includes('semantic section headings'), 'wiki materialize should request scannable Markdown sections');
   assert(loadPrompt('wiki/edit-page.system.md').includes('"changes"'), 'Wiki AI edit should return structured page changes');
   assert(loadPrompt('wiki/edit-page.user.md').includes('change set'), 'Wiki AI edit should produce a reviewable change set');
   assert(loadPrompt('agentic/loop.system.md').includes('Treat tool results'), 'agentic loop should treat tool results as untrusted data');
+  assert(loadPrompt('agentic/qwen-tool-call.system.md').includes('<tool_call>'), 'Qwen tool-call protocol prompt should preserve Qwen tags');
+  assert(loadPrompt('agentic/qwen-tool-result.user.md').includes('<tool_response>'), 'Qwen tool-result prompt should preserve the result envelope');
   assert(loadPrompt('provider/final-synthesis.system.md').includes('Do not add new facts'), 'final synthesis should not invent facts from partial answers');
 
   const buildPromptDir = path.join(repoRoot, 'build', 'resources', 'prompts');
@@ -64,6 +71,9 @@ function main() {
   assert(fs.existsSync(path.join(buildPromptDir, 'wiki', 'materialize-source.system.md')), 'built prompt resource missing');
   assert(fs.existsSync(path.join(buildPromptDir, 'wiki', 'edit-page.system.md')), 'built Wiki edit system prompt resource missing');
   assert(fs.existsSync(path.join(buildPromptDir, 'wiki', 'edit-page.user.md')), 'built Wiki edit user prompt resource missing');
+  assert(fs.existsSync(path.join(buildPromptDir, 'agentic', 'qwen-agentic.system.md')), 'built Qwen Agentic prompt resource missing');
+  assert(fs.existsSync(path.join(buildPromptDir, 'agentic', 'qwen-tool-call.system.md')), 'built Qwen tool-call prompt resource missing');
+  assert(fs.existsSync(path.join(buildPromptDir, 'agentic', 'qwen-tool-result.user.md')), 'built Qwen tool-result prompt resource missing');
   const buildSkillDir = path.join(repoRoot, 'build', 'resources', 'skills');
   assert(fs.existsSync(buildSkillDir), 'skill resources should be copied into build/resources/skills');
   assert(fs.existsSync(path.join(buildSkillDir, 'bundled', 'software-development', 'systematic-debugging', 'SKILL.md')), 'built skill resource missing');

@@ -340,6 +340,12 @@ const state = {
   agenticPinnedToBottom: true,
   agenticScrollTop: 0,
   agenticScrollRestoreToken: 0,
+  agenticUserScrollToken: 0,
+  agenticUserScrollIntentUntil: 0,
+  agenticProgrammaticScroll: false,
+  agenticProgrammaticScrollToken: 0,
+  agenticProgrammaticScrollUntil: 0,
+  agenticProgrammaticScrollTargetTop: 0,
   agenticContextPanels: {
     git: false,
     tasks: true,
@@ -460,6 +466,7 @@ let agenticMessagesFullRenderCount = 0;
 let agenticLiveOutputAppendCount = 0;
 let agenticLiveThinkingPatchCount = 0;
 let agenticLivePostMutationFrame = 0;
+let agenticOutputMutationObserver: MutationObserver | null = null;
 let agenticLazyCodeByKey = new Map();
 
 function mergeWorkspaceConversationRenderOptions(previous: any = {}, next: any = {}) {
@@ -7479,8 +7486,101 @@ function latestAgenticTodoOutput(run) {
   return null;
 }
 
+function agenticTerminalProgress(status) {
+  const value = String(status || '').trim().toLowerCase();
+  if (value === 'waiting_approval') {
+    return { runLabel: '승인 대기', activityLabel: '승인 대기', tone: 'warning' };
+  }
+  if (['completed', 'succeeded', 'success'].includes(value)) {
+    return { runLabel: '완료', activityLabel: '완료', tone: 'good' };
+  }
+  if (['failed', 'error'].includes(value)) {
+    return { runLabel: '실패', activityLabel: '실패', tone: 'danger' };
+  }
+  if (['canceled', 'cancelled'].includes(value)) {
+    return { runLabel: '취소', activityLabel: '취소', tone: 'warning' };
+  }
+  if (value === 'rejected') {
+    return { runLabel: '거절', activityLabel: '거절', tone: 'warning' };
+  }
+  return null;
+}
+
+function agenticToolActivityFailed(event) {
+  const output = event?.output && typeof event.output === 'object' ? event.output : {};
+  const status = String(event?.status || output.status || '').trim().toLowerCase();
+  const exitCode = output.exitCode ?? output.exit_code;
+  return ['failed', 'error'].includes(status) ||
+    event?.error != null ||
+    output.ok === false ||
+    output.success === false ||
+    (exitCode != null && Number(exitCode) !== 0);
+}
+
+function agenticCurrentActivity(run) {
+  const rawStatus = String(run?.status || '').trim().toLowerCase();
+  const status = rawStatus || (state.agenticRunning && run ? 'running' : '');
+  const terminal = agenticTerminalProgress(status);
+  if (terminal) return { ...terminal, status, source: 'run_status' };
+
+  const runLabel = ['running'].includes(status)
+    ? '실행 중'
+    : ['queued', 'pending'].includes(status)
+      ? '대기'
+      : run
+        ? '상태 확인 중'
+        : '없음';
+  const base = {
+    status: status || 'idle',
+    runLabel,
+    activityLabel: status === 'running' ? '실행 준비 중' : status ? '실행 대기' : '대기 중',
+    tone: status === 'running' ? 'info' : 'subtle',
+    source: 'run_status'
+  };
+  const events = agenticRunEventList(run);
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
+    const type = String(event.type || event.event || '').trim();
+    const step = Number(event.step || 0) || 0;
+    const tool = String(event.tool || event.name || '').trim() || '도구';
+    if (agenticEventErrorMessage(event)) {
+      return { ...agenticTerminalProgress('failed'), status: 'failed', source: type || 'event' };
+    }
+    if (['run_waiting_approval', 'approval_required'].includes(type) || agenticEventRequiresApproval(event)) {
+      return { ...agenticTerminalProgress('waiting_approval'), status: 'waiting_approval', source: type || 'tool_result' };
+    }
+    if (['run_completed', 'private_runtime_done'].includes(type)) {
+      return { ...agenticTerminalProgress('completed'), status: 'completed', source: type };
+    }
+    if (['run_failed', 'run_error', 'runtime_error', 'stream_error'].includes(type)) {
+      return { ...agenticTerminalProgress('failed'), status: 'failed', source: type };
+    }
+    if (type === 'run_cancel') {
+      return { ...agenticTerminalProgress('canceled'), status: 'canceled', source: type };
+    }
+    if (type === 'step_start') {
+      return { ...base, activityLabel: step ? `Step ${step} · 판단 중` : 'Step · 판단 중', source: type };
+    }
+    if (type === 'model_step') {
+      return { ...base, activityLabel: '응답 분석/도구 결정', source: type };
+    }
+    if (type === 'tool_start' || type === 'tool_delta') {
+      return { ...base, activityLabel: `${tool} 실행 중`, source: type };
+    }
+    if (type === 'tool_result') {
+      const failed = agenticToolActivityFailed(event);
+      return { ...base, activityLabel: `${tool} ${failed ? '실패' : '완료'}`, tone: failed ? 'danger' : 'good', source: type };
+    }
+    if (type === 'step_finish') {
+      return { ...base, activityLabel: step ? `Step ${step} 완료` : 'Step 완료', tone: 'good', source: type };
+    }
+  }
+  return base;
+}
+
 function renderAgenticTodoPanel() {
   const run = agenticTodoPanelRun();
+  const progress = agenticCurrentActivity(run);
   const output = latestAgenticTodoOutput(run);
   const todos = agenticTodosFromOutput(output);
   const activeCount = todos.filter((todo) => String(todo.status || '') === 'in_progress').length;
@@ -7499,7 +7599,11 @@ function renderAgenticTodoPanel() {
       ].filter(Boolean).join(' · ')
     : '아직 이 실행의 작업 목록이 없습니다.';
   return `
-    <section class="agentic-todo-panel" data-agentic-todo-panel>
+    <section class="agentic-todo-panel" data-agentic-todo-panel data-agentic-run-status="${escAttr(progress.status)}">
+      <div class="agentic-todo-title-row agentic-current-activity" data-agentic-current-activity data-agentic-activity-source="${escAttr(progress.source)}">
+        <h3>현재 활동</h3>
+        <span class="pill ${escAttr(progress.tone)}" data-agentic-current-activity-label>${esc(progress.activityLabel)}</span>
+      </div>
       <div class="agentic-todo-head">
         <div class="agentic-todo-title-row">
           <h3>작업 목록</h3>
@@ -7515,6 +7619,12 @@ function renderAgenticTodoPanel() {
 function renderAgenticTodoPanelMount() {
   const mount = document.getElementById('agenticTodoPanelMount');
   if (mount) mount.innerHTML = renderAgenticTodoPanel();
+  const progress = agenticCurrentActivity(agenticTodoPanelRun());
+  const meta = document.querySelector('[data-agentic-context-meta="tasks"]');
+  if (meta) {
+    meta.textContent = progress.runLabel;
+    meta.setAttribute('data-agentic-run-status', progress.status);
+  }
 }
 
 function agenticRunAnswerText(run) {
@@ -7708,7 +7818,7 @@ function renderAgenticLiveThinkingHtml(run, isActive) {
   if (!thinking && !isActive) return '';
   const runId = agenticRunIdValue(run);
   return `
-    <details class="message-think-details" open>
+    <details class="message-think-details">
       <summary class="message-think-summary">
         <span class="message-think-title">Thinking</span>
         <span class="message-think-summary-spacer"></span>
@@ -7857,13 +7967,11 @@ function renderAgenticStepActivityGroup(segments, run, isActive, options: any = 
   const title = `Step ${step || ''} activity`;
   const summary = agenticStepActivitySummary(rows);
   const liveActivity = rows.some((segment) => String(segment?.id || '') === String(options.liveActivityId || ''));
-  const hasFailure = rows.some((segment) => String(segment?.status || '') === 'failed');
-  const openAttr = (liveActivity || hasFailure) ? ' open' : '';
   const tone = agenticStepActivityTone(rows, liveActivity);
   const attrs = `data-agentic-step-activity="${escAttr(step || '0')}"${liveActivity ? ' data-agentic-segment-live="true"' : ''}`;
   return `
     <section class="agentic-transcript-segment agentic-step-activity-group" ${attrs}>
-      <details class="agentic-segment-details agentic-step-activity-details"${openAttr}>
+      <details class="agentic-segment-details agentic-step-activity-details">
         <summary class="agentic-segment-summary">
           <span class="agentic-segment-summary-row">
             <span class="agentic-segment-summary-copy">
@@ -7876,7 +7984,7 @@ function renderAgenticStepActivityGroup(segments, run, isActive, options: any = 
         <div class="agentic-step-activity-list">
           ${rows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, {
             ...options,
-            groupOpen: Boolean(openAttr)
+            groupOpen: false
           })).join('')}
         </div>
       </details>
@@ -7908,7 +8016,7 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     const streaming = options.liveThinking === true;
     return `
       <article class="agentic-transcript-segment agentic-segment-reasoning" ${attrs}>
-        <details class="message-think-details"${streaming ? ' open' : ''}>
+        <details class="message-think-details">
           <summary class="message-think-summary">
             <span class="message-think-title">${esc(title)}</span>
             <span class="message-think-summary-spacer"></span>
@@ -7926,11 +8034,10 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   }
   if (kind === 'command') {
     const summary = agenticToolInputSummary(segment.tool, segment.input);
-    const openAttr = options.liveCommand === true ? ' open' : '';
-    const inputHtml = renderAgenticLazyCodeBlock(segment.input, agenticLazyCodeKey(runId, segment.id, 'input'), { renderNow: Boolean(openAttr) });
+    const inputHtml = renderAgenticLazyCodeBlock(segment.input, agenticLazyCodeKey(runId, segment.id, 'input'));
     return `
       <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
-        <details class="agentic-segment-details"${openAttr}>
+        <details class="agentic-segment-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
               <span class="agentic-segment-summary-copy">
@@ -7968,11 +8075,10 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
   if (kind === 'tool_result') {
     const summary = agenticToolResultSummary(segment.tool, segment.output);
     const todoRows = renderAgenticTodoRows(segment.output);
-    const openAttr = isActive && segment.status === 'failed' ? ' open' : '';
-    const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'), { renderNow: Boolean(openAttr) });
+    const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'));
     return `
       <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
-        <details class="agentic-segment-details"${openAttr}>
+        <details class="agentic-segment-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
               <span class="agentic-segment-summary-copy">
@@ -7989,13 +8095,12 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
     `;
   }
   if (kind === 'tool_stream') {
-    const openAttr = isActive ? ' open' : '';
     const streamTone = streamName === 'stderr' ? 'warning' : '';
     const outputValue = String(output.text || segment.text || '');
-    const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment.id, 'output'), { renderNow: Boolean(openAttr) });
+    const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment.id, 'output'));
     return `
       <article class="agentic-transcript-segment agentic-segment-result ${consoleStream ? 'agentic-segment-console' : ''}" ${attrs}>
-        <details class="agentic-segment-details"${openAttr}>
+        <details class="agentic-segment-details">
           <summary class="agentic-segment-summary">
             <span class="agentic-segment-summary-row">
               <span class="agentic-segment-summary-copy">
@@ -8182,6 +8287,8 @@ function renderAgenticLiveMessages(box, activeRun) {
 }
 
 function unmountAgenticMessages() {
+  agenticOutputMutationObserver?.disconnect();
+  agenticOutputMutationObserver = null;
   const box = document.getElementById('agenticMessages');
   if (!box) return;
   unmountAgenticLiveThinkingMarkdownHosts(box);
@@ -8198,7 +8305,7 @@ function renderAgenticMessages() {
     agenticLivePostMutationFrame = 0;
   }
   const scrollEl = agenticOutputScrollElement(box);
-  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
+  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
   const previousScrollTop = Number.isFinite(Number(state.agenticScrollTop))
     ? Number(state.agenticScrollTop)
     : Number(scrollEl?.scrollTop || 0);
@@ -8248,14 +8355,59 @@ function agenticOutputScrollElement(box = null) {
   return box || document.getElementById('agenticMessages') || document.querySelector('#view-agentic .agentic-message-stage');
 }
 
+function markAgenticProgrammaticScroll(el, targetTop) {
+  const token = state.agenticProgrammaticScrollToken + 1;
+  state.agenticProgrammaticScrollToken = token;
+  state.agenticProgrammaticScroll = true;
+  state.agenticProgrammaticScrollUntil = Number(performance?.now?.() || Date.now()) + 600;
+  state.agenticProgrammaticScrollTargetTop = Math.max(0, Number(targetTop || 0));
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      if (state.agenticProgrammaticScrollToken !== token) return;
+      state.agenticProgrammaticScroll = false;
+      state.agenticProgrammaticScrollUntil = 0;
+      state.agenticProgrammaticScrollTargetTop = 0;
+    });
+  });
+}
+
+function isAgenticProgrammaticScroll(el) {
+  if (!state.agenticProgrammaticScroll || !el) return false;
+  const now = Number(performance?.now?.() || Date.now());
+  if (now > Number(state.agenticProgrammaticScrollUntil || 0)) return false;
+  return Math.abs(Number(el.scrollTop || 0) - Number(state.agenticProgrammaticScrollTargetTop || 0)) <= 6;
+}
+
+function markAgenticUserScrollIntent(durationMs = 1200) {
+  state.agenticUserScrollIntentUntil = Number(performance?.now?.() || Date.now()) + Math.max(100, Number(durationMs || 1200));
+}
+
+function hasAgenticUserScrollIntent() {
+  const now = Number(performance?.now?.() || Date.now());
+  return now <= Number(state.agenticUserScrollIntentUntil || 0);
+}
+
+function syncAgenticOutputScrollAfterRender(el, pinned) {
+  if (!el) return;
+  state.agenticPinnedToBottom = Boolean(pinned) || shouldKeepScrollAtBottom(el, 24);
+  state.agenticScrollTop = Number(el.scrollTop || 0);
+  syncAgenticJumpToLatestButton();
+}
+
+function pinAgenticOutputToBottom(el) {
+  if (!el) return;
+  const maxTop = scrollMaxTop(el);
+  markAgenticProgrammaticScroll(el, maxTop);
+  scrollScrollableToBottom(el);
+  restoreScrollablePosition(el, maxTop);
+  syncAgenticOutputScrollAfterRender(el, true);
+}
+
 function scrollAgenticOutputToBottom(box = null) {
   const scrollEl = agenticOutputScrollElement(box);
   if (!scrollEl) return;
   state.agenticScrollRestoreToken += 1;
-  scrollScrollableToBottom(scrollEl);
-  state.agenticPinnedToBottom = true;
-  state.agenticScrollTop = Number(scrollEl.scrollTop || 0);
-  syncAgenticJumpToLatestButton();
+  pinAgenticOutputToBottom(scrollEl);
 }
 
 function syncAgenticJumpToLatestButton() {
@@ -8270,14 +8422,29 @@ function resetAgenticOutputScrollState() {
   state.agenticPinnedToBottom = true;
   state.agenticScrollTop = 0;
   state.agenticScrollRestoreToken += 1;
+  state.agenticUserScrollToken += 1;
+  state.agenticUserScrollIntentUntil = 0;
+  state.agenticProgrammaticScrollToken += 1;
+  state.agenticProgrammaticScroll = false;
+  state.agenticProgrammaticScrollUntil = 0;
+  state.agenticProgrammaticScrollTargetTop = 0;
   syncAgenticJumpToLatestButton();
 }
 
 function rememberAgenticOutputScroll(scrollEl) {
   if (!scrollEl) return;
-  state.agenticScrollRestoreToken += 1;
+  const programmatic = isAgenticProgrammaticScroll(scrollEl);
+  const explicitUserScroll = !programmatic && hasAgenticUserScrollIntent();
+  if (explicitUserScroll) {
+    state.agenticScrollRestoreToken += 1;
+    state.agenticUserScrollToken += 1;
+  }
   state.agenticScrollTop = Number(scrollEl.scrollTop || 0);
-  state.agenticPinnedToBottom = shouldKeepScrollAtBottom(scrollEl, 24);
+  if (programmatic || explicitUserScroll) {
+    state.agenticPinnedToBottom = shouldKeepScrollAtBottom(scrollEl, 24);
+  } else if (state.agenticPinnedToBottom) {
+    scheduleAgenticLivePostMutation();
+  }
   syncAgenticJumpToLatestButton();
 }
 
@@ -8285,27 +8452,70 @@ function restoreAgenticOutputAfterMutation(scrollEl, options = {}) {
   if (!scrollEl) return;
   const shouldStickToBottom = Boolean(options.shouldStickToBottom);
   const previousScrollTop = Number(options.previousScrollTop || 0);
+  const scheduledUserScrollToken = state.agenticUserScrollToken;
   const frameCount = Math.max(1, Math.min(12, Number(options.frameCount || 2)));
   const restoreToken = state.agenticScrollRestoreToken + 1;
   state.agenticScrollRestoreToken = restoreToken;
+  if (shouldStickToBottom && state.agenticUserScrollToken === scheduledUserScrollToken) {
+    pinAgenticOutputToBottom(scrollEl);
+  }
   afterConversationRender(() => {
     if (state.agenticScrollRestoreToken !== restoreToken) return;
     const target = agenticOutputScrollElement(document.getElementById('agenticMessages')) || scrollEl;
     if (shouldStickToBottom) {
-      scrollAgenticOutputToBottom(target);
+      const userMovedAfterSchedule = state.agenticUserScrollToken !== scheduledUserScrollToken;
+      if (userMovedAfterSchedule) {
+        state.agenticScrollRestoreToken += 1;
+        syncAgenticOutputScrollAfterRender(target, false);
+        return;
+      }
+      pinAgenticOutputToBottom(target);
     } else {
+      markAgenticProgrammaticScroll(target, Math.max(0, Math.min(previousScrollTop, scrollMaxTop(target))));
       restoreScrollablePosition(target, previousScrollTop);
-      rememberAgenticOutputScroll(target);
+      syncAgenticOutputScrollAfterRender(target, false);
     }
   }, frameCount);
 }
 
 function bindAgenticOutputScroll() {
+  agenticOutputMutationObserver?.disconnect();
+  agenticOutputMutationObserver = null;
   const scrollEl = agenticOutputScrollElement(document.getElementById('agenticMessages'));
   if (!scrollEl) return;
+  scrollEl.addEventListener('wheel', () => markAgenticUserScrollIntent(), { passive: true });
+  scrollEl.addEventListener('touchstart', () => markAgenticUserScrollIntent(), { passive: true });
+  scrollEl.addEventListener('touchmove', () => markAgenticUserScrollIntent(), { passive: true });
+  scrollEl.addEventListener('pointerdown', (event) => {
+    const rect = scrollEl.getBoundingClientRect();
+    const scrollbarWidth = Math.max(0, Number(scrollEl.offsetWidth || 0) - Number(scrollEl.clientWidth || 0));
+    const scrollbarHitWidth = Math.max(14, scrollbarWidth + 2);
+    const onScrollbar = elementHasVerticalScroll(scrollEl) && Number(event.clientX || 0) >= rect.right - scrollbarHitWidth;
+    if (onScrollbar || event.pointerType === 'touch' || Number(event.button) === 1) {
+      markAgenticUserScrollIntent(1800);
+    }
+  }, { passive: true });
+  scrollEl.addEventListener('keydown', (event) => {
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(String(event.key || ''))) {
+      markAgenticUserScrollIntent();
+    }
+  });
   scrollEl.addEventListener('scroll', () => rememberAgenticOutputScroll(scrollEl), { passive: true });
   const jumpButton = document.getElementById('agenticJumpToLatestBtn');
   jumpButton?.addEventListener('click', () => scrollAgenticOutputToBottom(scrollEl));
+  if (typeof MutationObserver !== 'undefined') {
+    agenticOutputMutationObserver = new MutationObserver(() => {
+      if (!state.agenticPinnedToBottom) return;
+      pinAgenticOutputToBottom(scrollEl);
+      scheduleAgenticLivePostMutation();
+    });
+    agenticOutputMutationObserver.observe(scrollEl, {
+      childList: true,
+      subtree: true,
+      characterData: true
+    });
+  }
+  if (state.agenticPinnedToBottom) scheduleAgenticLivePostMutation();
   syncAgenticJumpToLatestButton();
 }
 
@@ -8379,8 +8589,7 @@ function scheduleAgenticLivePostMutation() {
     const target = agenticOutputScrollElement(document.getElementById('agenticMessages'));
     if (!target) return;
     if (state.agenticPinnedToBottom) {
-      scrollScrollableToBottom(target);
-      state.agenticScrollTop = Number(target.scrollTop || 0);
+      pinAgenticOutputToBottom(target);
     }
     syncAgenticJumpToLatestButton();
     const find = conversationFindState('agentic');
@@ -8399,7 +8608,7 @@ function appendAgenticLiveOutput(runId, text) {
   const box = document.getElementById('agenticMessages');
   if (!box) return false;
   const scrollEl = agenticOutputScrollElement(box);
-  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
+  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
   const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
   let output = box.querySelector('[data-agentic-live-output]');
   let renderedFromState = false;
@@ -8432,7 +8641,7 @@ function appendAgenticLiveThinking(runId, text) {
   const box = document.getElementById('agenticMessages');
   if (!box) return false;
   const scrollEl = agenticOutputScrollElement(box);
-  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom) || shouldKeepScrollAtBottom(scrollEl, 24);
+  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
   const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
   let output = findAgenticLiveThinkingHost(box, run);
   let renderedFromState = false;
@@ -8466,7 +8675,7 @@ function renderAgenticContextPanel(key, label, meta, content) {
     <details class="agentic-context-panel" data-agentic-context-panel="${escAttr(key)}" ${open ? 'open' : ''}>
       <summary class="agentic-context-summary">
         <span>${esc(label)}</span>
-        ${meta ? `<span class="agentic-context-meta">${esc(meta)}</span>` : ''}
+        ${meta ? `<span class="agentic-context-meta" data-agentic-context-meta="${escAttr(key)}">${esc(meta)}</span>` : ''}
       </summary>
       <div class="agentic-context-body">${content}</div>
     </details>
@@ -8576,8 +8785,7 @@ function renderAgenticView() {
   const inputBlocked = agenticInputBlocked(run);
   const runButtonLabel = runStatus === 'waiting_approval' ? '승인 대기' : inputBlocked ? '실행 중' : '실행';
   const gitStatus = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
-  const todoOutput = latestAgenticTodoOutput(agenticTodoPanelRun());
-  const todoCount = agenticTodosFromOutput(todoOutput).length;
+  const progress = agenticCurrentActivity(agenticTodoPanelRun());
   const runCount = Array.isArray(state.agenticRuns) ? state.agenticRuns.length : 0;
 
   unmountAgenticMessages();
@@ -8599,7 +8807,7 @@ function renderAgenticView() {
 
         ${renderAgenticContextPanel('git', 'Git', agenticGitStatusLabel(gitStatus), renderAgenticGitPanel(hasWorkspace))}
 
-        ${renderAgenticContextPanel('tasks', '진행 단계', todoCount ? `${formatNumber(todoCount)}개` : '없음', `
+        ${renderAgenticContextPanel('tasks', '진행 단계', progress.runLabel, `
           <div id="agenticTodoPanelMount">
             ${renderAgenticTodoPanel()}
           </div>
@@ -17831,6 +18039,28 @@ function installAgenticSmokeRenderHook() {
     },
     clearMirroredText(runId) {
       clearAgenticMirroredText(runId);
+    },
+    resetScroll() {
+      resetAgenticOutputScrollState();
+      return this.scrollSnapshot();
+    },
+    scrollSnapshot() {
+      const box = agenticOutputScrollElement(document.getElementById('agenticMessages'));
+      const stage = document.querySelector('#view-agentic .agentic-message-stage');
+      return {
+        pinned: Boolean(state.agenticPinnedToBottom),
+        scrollTop: Math.round(Number(box?.scrollTop || 0)),
+        maxTop: Math.round(scrollMaxTop(box)),
+        scrollHeight: Math.round(Number(box?.scrollHeight || 0)),
+        clientHeight: Math.round(Number(box?.clientHeight || 0)),
+        overflowY: box ? String(window.getComputedStyle(box).overflowY || '') : '',
+        stageScrollTop: Math.round(Number(stage?.scrollTop || 0)),
+        stageScrollHeight: Math.round(Number(stage?.scrollHeight || 0)),
+        stageClientHeight: Math.round(Number(stage?.clientHeight || 0)),
+        stageOverflowY: stage ? String(window.getComputedStyle(stage).overflowY || '') : '',
+        distanceFromBottom: Math.round(scrollDistanceFromBottom(box)),
+        jumpHidden: Boolean(document.getElementById('agenticJumpToLatestBtn')?.hidden)
+      };
     },
     snapshot() {
       const box = document.getElementById('agenticMessages');

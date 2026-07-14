@@ -4981,6 +4981,29 @@ function assembleMaterializePlanBody(context, normalizedPlan) {
   return body;
 }
 
+function materializeBlockIsTopLevelHeading(block) {
+  if (String(block?.kind || '') !== 'heading') return false;
+  const markdown = String(block?.markdown || '').replace(/^\uFEFF/, '');
+  return /^ {0,3}#(?:[ \t]+|$)/.test(markdown)
+    || /(?:^|\r?\n) {0,3}=+\s*(?:\r?\n)?$/.test(markdown);
+}
+
+function formatMaterializePlanDocument(sourceBody, context, title, summary) {
+  const body = String(sourceBody || '');
+  const blocks = Array.isArray(context.sourceBlocks) ? context.sourceBlocks : [];
+  const hasFrontmatter = blocks.some((block) => String(block?.kind || '') === 'frontmatter');
+  const hasTopLevelHeading = blocks.some(materializeBlockIsTopLevelHeading);
+  if (context.primaryTarget || body.startsWith('\uFEFF') || hasFrontmatter || hasTopLevelHeading) return body;
+
+  const newline = body.includes('\r\n') ? '\r\n' : '\n';
+  const lead = materializePlanText(summary, 1200).replace(/^>\s*/, '');
+  const intro = [`# ${materializePlanText(title, 200) || 'Source Summary'}`];
+  if (lead) intro.push('', `> ${lead}`);
+  return body
+    ? `${intro.join(newline)}${newline}${newline}${body}`
+    : `${intro.join(newline)}${newline}`;
+}
+
 function mergeMaterializeSourceRegion(context, sourceBody) {
   const existingBody = String(context.primaryTargetBodyMarkdown || '');
   if (!existingBody) return sourceBody;
@@ -5004,10 +5027,16 @@ function materializeResponseFromPlan(planValue, raw, context) {
   const normalizedPlan = normalizeMaterializePlanSections(plan, context);
   const rawTitle = String(raw?.title || context.raw?.title || raw?.path || context.raw?.path || 'Source Summary').trim();
   const title = materializePlanText(plan.title, 200) || rawTitle;
-  const sourceBody = assembleMaterializePlanBody(context, normalizedPlan);
+  const leadSummary = materializePlanText(plan.summary, 1200)
+    || materializePlanText(raw?.summary || context.raw?.summary, 1200);
+  const sourceBody = formatMaterializePlanDocument(
+    assembleMaterializePlanBody(context, normalizedPlan),
+    context,
+    title,
+    leadSummary
+  );
   const bodyMarkdown = mergeMaterializeSourceRegion(context, sourceBody);
-  const summary = materializePlanText(plan.summary, 1200)
-    || String(raw?.summary || context.raw?.summary || '').trim()
+  const summary = leadSummary
     || firstSentences(context.rawFullBodyText || sourceBody, 1)
     || title;
   const blocks = Array.isArray(context.sourceBlocks) ? context.sourceBlocks : [];
@@ -5649,7 +5678,7 @@ function buildMaterializeMessages(context) {
       kind: block.kind,
       markdown: block.markdown
     })),
-    outputHint: 'Return metadata and monotonic section start block IDs only. The application preserves and assembles the source Markdown.'
+    outputHint: 'Return metadata and monotonic section start block IDs only. Use semantic headings for a readable Markdown page; the application preserves every source block.'
   };
   return [
     {

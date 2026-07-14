@@ -214,6 +214,23 @@ async function startUpstream() {
       }));
       return;
     }
+    const commandExecutionRecovery = messageText.includes('command execution recovery');
+    if (commandExecutionRecovery) {
+      const hasToolResult = messages.some((message) => message?.role === 'tool' && message?.name === 'write_file');
+      if (hasToolResult) {
+        writeStreamTextCompletion(res, body.model || 'smoke-model', '설정 변경을 실제 파일에 적용하고 검증했습니다.');
+        return;
+      }
+      if (messageText.includes('no successful substantive tool result')) {
+        writeStreamToolCall(res, body.model || 'smoke-model', 'call_command_execution_write', 'write_file', {
+          path: 'command-execution.txt',
+          content: 'applied by agentic runtime\n'
+        });
+        return;
+      }
+      writeStreamTextCompletion(res, body.model || 'smoke-model', '프로젝트 설정 변경을 적용했습니다.');
+      return;
+    }
     const alwaysAck = messages.some((message) => String(message?.content || '').includes('always intermediate acknowledgement'));
     if (alwaysAck) {
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -402,7 +419,7 @@ async function main() {
         .get(runs[0].session_id);
       const session = db.prepare('SELECT system_prompt FROM sessions WHERE id = ?').get(runs[0].session_id);
       assert(Number(systemRows.count || 0) === 0, 'session DB should not persist system message rows');
-      assert(String(session.system_prompt || '').includes('Agentic Progress Output'), 'session DB should persist system prompt metadata');
+      assert(String(session.system_prompt || '').includes('Agentic Execution Workflow'), 'session DB should persist the shared execution prompt');
     } finally {
       db.close();
     }
@@ -681,6 +698,47 @@ async function main() {
     assert(blockedRepeat.output?.previousSuccessCount === 2, 'skipped repeat should expose previous success count');
     assert(!repeatEvents.some((event) => event.type === 'runtime_error'), 'skipped repeat should not create a runtime error');
 
+    const commandExecutionEvents = [];
+    const commandExecutionRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      runtime: {
+        baseUrl: upstream.baseUrl,
+        model: 'smoke-model'
+      },
+      sessionId: 'command-execution-recovery-session',
+      threadId: 'command-execution-recovery-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      messages: [{ role: 'user', content: '프로젝트 설정을 고쳐 적용해줘. command execution recovery' }],
+      maxSteps: 4,
+      toolsets: ['file'],
+      agenticConfig: {
+        approvals: { alwaysAllow: true },
+        terminal: { backend: 'local' },
+        toolOutput: {}
+      },
+      onEvent: (event) => commandExecutionEvents.push(event)
+    });
+    const commandExecutionOut = await commandExecutionRuntime.runConversation();
+    assert(commandExecutionOut.finalText.includes('실제 파일에 적용'), 'command execution recovery final mismatch');
+    assert(
+      commandExecutionEvents.some((event) => event.type === 'recovery' && event.output?.reason === 'action_not_executed'),
+      'prose-only completion claim should trigger action_not_executed recovery'
+    );
+    assert(
+      commandExecutionEvents.some((event) => event.type === 'tool_result' && event.tool === 'write_file' && event.output?.ok === true),
+      'command execution recovery should produce a successful write_file result'
+    );
+    assert(
+      fs.readFileSync(path.join(workspaceRoot, 'command-execution.txt'), 'utf8') === 'applied by agentic runtime\n',
+      'command execution recovery should land the requested change'
+    );
+    assert(!commandExecutionEvents.some((event) => event.type === 'plan_start'), 'implementation recovery must not enter long-form planning');
+
     let processObservation = 0;
     const dynamicRuntime = new PrivateAgentRuntime({});
     dynamicRuntime.registry = {
@@ -705,16 +763,50 @@ async function main() {
         return { ok: true, status: processObservation >= 3 ? 'exited' : 'running' };
       }
     };
-    let latestProcessResult = null;
-    for (let index = 0; index < 3; index += 1) {
-      latestProcessResult = await dynamicRuntime.executeToolCalls([{
+    const processResults = [];
+    for (let index = 0; index < 5; index += 1) {
+      processResults.push(await dynamicRuntime.executeToolCalls([{
         id: `process-observation-${index}`,
         name: 'process',
         arguments: { operation: 'get', processId: 'process-smoke' }
-      }], index + 1, 'native');
+      }], index + 1, 'native'));
     }
-    assert(processObservation === 3, 'stateful process observation must not be blocked as an exact repeat');
-    assert(latestProcessResult.results[0]?.output?.status === 'exited', 'third process observation should see changed state');
+    assert(processObservation === 5, 'changing process observations should not be blocked as an exact repeat');
+    assert(processResults[2].results[0]?.output?.status === 'exited', 'third process observation should see changed state');
+    assert(processResults[4].results[0]?.output?.status === 'exited', 'fifth process observation should remain available after the state change');
+
+    let identicalObservationCount = 0;
+    const identicalObservationRuntime = new PrivateAgentRuntime({});
+    identicalObservationRuntime.registry = {
+      getEntry() {
+        return { readOnly: true, mutates: false, toolset: 'file' };
+      },
+      async execute() {
+        identicalObservationCount += 1;
+        return { ok: true, path: 'stable.txt', content: 'unchanged' };
+      }
+    };
+    const identicalObservationResults = [];
+    for (let index = 0; index < 5; index += 1) {
+      identicalObservationResults.push(await identicalObservationRuntime.executeToolCalls([{
+        id: `identical-observation-${index}`,
+        name: 'read_file',
+        arguments: { path: 'stable.txt' }
+      }], index + 1, 'native'));
+    }
+    assert(identicalObservationCount === 4, 'four identical read observations should execute before the repeat guard intervenes');
+    assert(identicalObservationResults[4].results[0]?.output?.reason === 'repeated_tool_call_skipped', 'fifth identical read observation should be skipped');
+
+    const completionGateRuntime = new PrivateAgentRuntime({});
+    completionGateRuntime.messages = [{ role: 'user', content: '프로젝트 설정을 수정해줘.' }];
+    completionGateRuntime.workLedger = completionGateRuntime.createEmptyWorkLedger();
+    completionGateRuntime.workLedger.task = '프로젝트 설정을 수정해줘.';
+    assert(completionGateRuntime.actionFinalizationRecoveryInstruction('수정했습니다.'), 'mutation claim without action evidence should be rejected');
+    completionGateRuntime.workLedger.clarifications.push({ tool: 'clarify', question: '어느 설정을 바꿀까요?' });
+    assert(completionGateRuntime.actionFinalizationRecoveryInstruction('어느 설정을 바꿀까요?') === '', 'a real clarification tool result should allow a blocking question');
+    completionGateRuntime.workLedger.clarifications = [];
+    completionGateRuntime.workLedger.blockers.push({ tool: 'write_file', error: 'workspace_write_denied' });
+    assert(completionGateRuntime.actionFinalizationRecoveryInstruction('workspace 쓰기 권한이 없어 수정하지 못했습니다.') === '', 'a real denied tool result should allow an honest blocker report');
 
     const todoEvents = [];
     const todoRuntime = new PrivateAgentRuntime({

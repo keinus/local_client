@@ -126,12 +126,12 @@ function main() {
     : '';
   const answerPosition = viewSource.indexOf('${renderAgenticAnswerViewer()}');
   const composerPosition = viewSource.indexOf('agentic-composer-panel');
-  const legacyToolStepStart = agenticLoop.indexOf("if (out.replayMode === 'json_fallback')");
+  const legacyToolStepStart = agenticLoop.indexOf('if (isTextToolReplayMode(out.replayMode))');
   const legacyToolStepEnd = agenticLoop.indexOf("emit({ type: 'step_finish', step, finishReason: 'tool-calls' });", legacyToolStepStart);
   const legacyToolStepSource = legacyToolStepStart >= 0 && legacyToolStepEnd > legacyToolStepStart
     ? agenticLoop.slice(legacyToolStepStart, legacyToolStepEnd)
     : '';
-  const privateToolStepStart = privateRuntime.indexOf('this.pushMessage(out.replayMode');
+  const privateToolStepStart = privateRuntime.indexOf('this.pushMessage(isTextToolReplayMode(out.replayMode)');
   const privateToolStepEnd = privateRuntime.indexOf("this.emit({ type: 'step_finish', step, finishReason: 'tool-calls' });", privateToolStepStart);
   const privateToolStepSource = privateToolStepStart >= 0 && privateToolStepEnd > privateToolStepStart
     ? privateRuntime.slice(privateToolStepStart, privateToolStepEnd)
@@ -226,7 +226,9 @@ function main() {
   assert(/agentic-step-activity-group/.test(app) && /agentic-step-activity-details/.test(app), 'Agentic step activity should render as one foldable details group');
   assert(/agentic-step-activity-list/.test(css), 'Agentic step activity grouped list styling missing');
   assert(/<summary class="agentic-segment-summary">/.test(app), 'Agentic step activity group should expose a compact summary');
-  assert(/<details class="message-think-details"\$\{streaming\s*\?\s*' open'\s*:\s*''\}>/.test(app), 'Agentic reasoning should open only while it is the live thinking segment');
+  assert(/<details class="message-think-details">/.test(app), 'Agentic reasoning details should render collapsed by default');
+  assert(!/<details class="message-think-details"[^>]*\bopen\b/.test(app), 'Agentic reasoning details should not auto-open while streaming');
+  assert(/<details class="agentic-segment-details agentic-step-activity-details">/.test(app), 'Agentic step activity details should render collapsed by default');
   assert(/const\s+liveActivity\s*=\s*agenticIsStepActivitySegment\(lastSegment\)\s*\?\s*lastSegment\s*:\s*null/.test(app), 'Agentic command/stream/result group should track the live activity segment');
   assert(/renderAgenticTranscriptSegments/.test(liveMessagesSource), 'Agentic live messages should render segmented transcripts');
   assert(/const\s+lastSegment\s*=\s*\[\.\.\.segments\]\.reverse\(\)\.find\(\(segment\)\s*=>\s*String\(segment\.kind\s*\|\|\s*''\)\.trim\(\)\)/.test(app), 'Agentic live output should identify the latest transcript segment');
@@ -272,9 +274,9 @@ function main() {
   assert(privateRuntime.indexOf("this.emit({ type: 'step_start', step });") >= 0 && privateRuntime.indexOf("this.emit({ type: 'step_start', step });") < privateRuntime.indexOf('const out = await this.requestToolChatWithFallback({'), 'private Agentic step label should be emitted before the LLM call starts');
   assert(/function\s+emitUnstreamedStepTextDeltas/.test(agenticLoop), 'legacy Agentic loop should suppress duplicate streamed step text');
   assert(/function\s+emitUnstreamedStepTextDeltas/.test(privateRuntime), 'private Agentic runtime should suppress duplicate streamed step text');
-  assert(/emitUnstreamedStepTextDeltas\(emit,\s*step,\s*out\.replayMode\s*===\s*'json_fallback'\s*\?\s*''\s*:\s*out\.content,\s*streamed\.text\)/.test(legacyToolStepSource), 'legacy Agentic loop should append only unstreamed native step LLM text inside tool-call steps');
+  assert(/emitUnstreamedStepTextDeltas\(emit,\s*step,\s*isTextToolReplayMode\(out\.replayMode\)\s*\?\s*''\s*:\s*out\.content,\s*streamed\.text\)/.test(legacyToolStepSource), 'legacy Agentic loop should append only unstreamed native step LLM text inside tool-call steps');
   assert(legacyToolStepSource.indexOf('emitUnstreamedStepTextDeltas') >= 0 && legacyToolStepSource.indexOf('emitUnstreamedStepTextDeltas') < legacyToolStepSource.indexOf("emit({ type: 'tool_start'"), 'legacy Agentic step LLM text should appear before the next tool log');
-  assert(/emitUnstreamedStepTextDeltas\(\(event\)\s*=>\s*this\.emit\(event\),\s*step,\s*out\.replayMode\s*===\s*'json_fallback'\s*\?\s*''\s*:\s*out\.content,\s*streamed\.text\)/.test(privateToolStepSource), 'private Agentic runtime should append only unstreamed native step LLM text inside tool-call steps');
+  assert(/emitUnstreamedStepTextDeltas\(\(event\)\s*=>\s*this\.emit\(event\),\s*step,\s*isTextToolReplayMode\(out\.replayMode\)\s*\?\s*''\s*:\s*out\.content,\s*streamed\.text\)/.test(privateToolStepSource), 'private Agentic runtime should append only unstreamed native step LLM text inside tool-call steps');
   assert(privateToolStepSource.indexOf('emitUnstreamedStepTextDeltas') >= 0 && privateToolStepSource.indexOf('emitUnstreamedStepTextDeltas') < privateToolStepSource.indexOf("this.emit({ type: 'tool_start'"), 'private Agentic step LLM text should appear before the next tool log');
   assert(/type\s*===\s*'step_text_delta'/.test(app), 'Agentic renderer should render per-step LLM text delta events');
   assert(/type\s*===\s*'step_start'[\s\S]*LLM 판단[\s\S]*도구 호출[\s\S]*최종 답변/.test(app), 'Agentic step start output should explain what the step is before the model output');
@@ -367,6 +369,9 @@ function main() {
   assert(/shouldStickToBottom\s*=\s*Boolean\(state\.agenticPinnedToBottom\)/.test(liveAppendSource), 'Agentic live output should respect whether the reader is pinned to the bottom');
   assert(/restoreAgenticOutputAfterMutation\(scrollEl/.test(liveAppendSource), 'Agentic live output should preserve the current reading position when unpinned');
   assert(/restoreAgenticOutputAfterMutation\(scrollEl/.test(renderMessagesSource), 'Agentic transcript rerenders should use the conditional scroll restoration policy');
+  assert(/function\s+markAgenticProgrammaticScroll/.test(app) && /function\s+isAgenticProgrammaticScroll/.test(app), 'Agentic scrolling should distinguish automatic bottom-following from explicit reader scrolling');
+  assert(/agenticUserScrollToken/.test(app) && /scheduledUserScrollToken/.test(app), 'Agentic bottom restoration should stop when the reader scrolls after a render is scheduled');
+  assert(/new\s+MutationObserver/.test(app) && /scheduleAgenticLivePostMutation\(\)/.test(app), 'Agentic bottom following should react to transcript DOM growth after render');
   assert(/id="agenticJumpToLatestBtn"/.test(answerViewerSource), 'Agentic output should expose a latest-output button when the reader is unpinned');
   assert(/function\s+bindAgenticOutputScroll/.test(app), 'Agentic output should track reader scrolling');
   assert(!/<pre\s+class="agentic-answer-content"/.test(answerViewerSource), 'Agentic output should not render as a preformatted text block');

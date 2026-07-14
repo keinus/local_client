@@ -19,6 +19,8 @@ const {
   terminateProcessTree
 } = require('./processRegistry');
 
+const FOREGROUND_EXIT_DRAIN_GRACE_MS = 250;
+
 function toolSpec(name, description, parameters) {
   return {
     type: 'function',
@@ -112,7 +114,7 @@ function emitToolDelta(ctx: any = {}, stream, text, extra: any = {}) {
   });
 }
 
-function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}, processSpec: any = null) {
+function runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, limits, ctx: any = {}, processSpec: any = null) {
   return new Promise((resolve, reject) => {
     if (ctx.signal?.aborted) {
       const err: any = new Error(String(ctx.signal.reason || 'agentic_tool_aborted'));
@@ -144,10 +146,15 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}, proce
     const liveOutputMaxBytes = normalizeLimits(limits).maxBytes;
     let settled = false;
     let stopping = false;
-    let timer: any = null;
+    let idleTimer: any = null;
+    let maxTimer: any = null;
+    let exitDrainTimer: any = null;
+    let exitInfo: any = null;
     let abortCleanup: any = null;
     const cleanup = () => {
-      if (timer) clearTimeout(timer);
+      if (idleTimer) clearTimeout(idleTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      if (exitDrainTimer) clearTimeout(exitDrainTimer);
       abortCleanup?.();
     };
     const stopAndReject = async (err) => {
@@ -168,15 +175,56 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}, proce
       err.stderr = limitText(stderr, limits);
       reject(err);
     };
+    const resolveCompleted = (code, signal, stdioClosed = true) => {
+      if (settled || stopping) return;
+      settled = true;
+      cleanup();
+      if (!stdioClosed) {
+        child.stdout?.destroy?.();
+        child.stderr?.destroy?.();
+      }
+      const exitCode = code != null ? code : exitInfo?.code ?? null;
+      const exitSignal = signal || exitInfo?.signal || '';
+      resolve({
+        ok: exitCode === 0,
+        exitCode,
+        signal: exitSignal,
+        command: commandText,
+        cwd,
+        stdout: limitText(stdout, limits),
+        stderr: limitText(stderr, limits)
+      });
+    };
+    const timeoutError = (timeoutKind, timeoutMs) => {
+      const err: any = new Error('terminal_timeout');
+      err.code = 'terminal_timeout';
+      err.status = 'failed';
+      err.timeoutKind = timeoutKind;
+      err.timeoutMs = timeoutMs;
+      err.idleTimeoutMs = idleTimeoutMs;
+      err.maxTimeoutMs = maxTimeoutMs;
+      return err;
+    };
+    const armIdleTimer = () => {
+      if (settled || stopping || exitInfo) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        void stopAndReject(timeoutError('idle', idleTimeoutMs));
+      }, idleTimeoutMs);
+    };
     child.stdout?.on('data', (chunk) => {
+      if (settled || stopping) return;
       const text = decodeProcessOutputChunk(chunk);
       stdout = appendBoundedText(stdout, text, liveOutputMaxBytes);
       emitToolDelta(ctx, 'stdout', text);
+      if (text) armIdleTimer();
     });
     child.stderr?.on('data', (chunk) => {
+      if (settled || stopping) return;
       const text = decodeProcessOutputChunk(chunk);
       stderr = appendBoundedText(stderr, text, liveOutputMaxBytes);
       emitToolDelta(ctx, 'stderr', text);
+      if (text) armIdleTimer();
     });
     child.on('error', (err) => {
       if (settled || stopping) return;
@@ -184,27 +232,22 @@ function runForeground(commandText, cwd, timeoutMs, limits, ctx: any = {}, proce
       cleanup();
       reject(err);
     });
-    child.on('close', (code, signal) => {
+    child.on('exit', (code, signal) => {
       if (settled || stopping) return;
-      settled = true;
-      cleanup();
-      resolve({
-        ok: code === 0,
-        exitCode: code,
-        signal: signal || '',
-        command: commandText,
-        cwd,
-        stdout: limitText(stdout, limits),
-        stderr: limitText(stderr, limits)
-      });
+      exitInfo = { code, signal: signal || '' };
+      if (idleTimer) clearTimeout(idleTimer);
+      if (maxTimer) clearTimeout(maxTimer);
+      exitDrainTimer = setTimeout(() => {
+        resolveCompleted(code, signal, false);
+      }, FOREGROUND_EXIT_DRAIN_GRACE_MS);
     });
-    timer = setTimeout(() => {
-      const err: any = new Error('terminal_timeout');
-      err.code = 'terminal_timeout';
-      err.status = 'failed';
-      err.timeoutMs = timeoutMs;
-      void stopAndReject(err);
-    }, timeoutMs);
+    child.on('close', (code, signal) => {
+      resolveCompleted(code, signal, true);
+    });
+    maxTimer = setTimeout(() => {
+      void stopAndReject(timeoutError('max', maxTimeoutMs));
+    }, maxTimeoutMs);
+    armIdleTimer();
     if (ctx.signal) {
       abortCleanup = attachAbortListener(ctx.signal, () => {
         const err: any = new Error(String(ctx.signal.reason || 'agentic_tool_aborted'));
@@ -369,14 +412,19 @@ function createTerminalTools(options: any = {}) {
             watchPatterns
           };
         }
-        const timeoutMs = Math.max(
+        const configuredMaxTimeoutMs = Number(terminalConfig.foregroundMaxTimeoutMs || 1800000);
+        const maxTimeoutMs = Math.max(
           100,
-          Math.min(
-            Number(terminalConfig.foregroundMaxTimeoutMs || 1800000),
-            Number(input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : terminalConfig.defaultTimeoutMs || 300000))
-          )
+          Math.min(1800000, Number.isFinite(configuredMaxTimeoutMs) ? configuredMaxTimeoutMs : 1800000)
         );
-        return await runForeground(commandText, cwd, timeoutMs, outputLimits, eventCtx, processSpec);
+        const requestedIdleTimeoutMs = Number(
+          input.timeoutMs || (input.timeout ? Number(input.timeout) * 1000 : terminalConfig.defaultTimeoutMs || 300000)
+        );
+        const idleTimeoutMs = Math.max(
+          100,
+          Math.min(maxTimeoutMs, Number.isFinite(requestedIdleTimeoutMs) ? requestedIdleTimeoutMs : 300000)
+        );
+        return await runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, outputLimits, eventCtx, processSpec);
       }
     },
     process: {

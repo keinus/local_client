@@ -70,7 +70,7 @@ export interface NormalizedAgenticResponse {
   invalidToolCallErrors: string[];
   finishReason: string;
   strategy: string;
-  replayMode: 'native' | 'json_fallback';
+  replayMode: 'native' | 'json_fallback' | 'qwen_xml_fallback';
   reasoning?: string;
   partialStreamState?: unknown;
   usage: AgenticUsage;

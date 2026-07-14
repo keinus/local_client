@@ -286,6 +286,61 @@ async function main() {
   assert(capturedMaterializeBody?.metadata?.rag?.enabled === false, 'materialize LLM request must disable RAG metadata');
   assert(capturedMaterializeBody?.metadata?.source === 'wiki_materialize', 'materialize LLM request should identify the caller');
 
+  const plainRawBody = [
+    'The gateway keeps the original request identity during retries.',
+    '',
+    'Operators review failed attempts before starting a manual recovery.'
+  ].join('\n');
+  const plainRaw = addRawSource(dataRoot, {
+    title: 'Plain Gateway Notes',
+    path: 'raw/plain-gateway-notes.txt',
+    bodyMarkdown: plainRawBody
+  });
+  let plainPromptText = '';
+  const markdownMaterialized = await materializeRawSourceWithLlm(dataRoot, {
+    path: plainRaw.path
+  }, {}, {
+    baseUrl: 'http://materialize-markdown.local/v1/chat/completions',
+    model: 'materialize-markdown-model',
+    fetchImpl: async (_url, options) => {
+      const body = JSON.parse(String(options?.body || '{}'));
+      plainPromptText = JSON.stringify(body?.messages || []);
+      const blockIds = materializeBlockIdsFromBody(body);
+      assert(blockIds.length === 2, 'plain source should expose two stable Markdown section blocks');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                title: 'Gateway Retry Operations',
+                summary: 'Retry identity and manual recovery guidance for gateway operators.',
+                tags: ['gateway', 'operations'],
+                sections: [
+                  { heading: 'Retry identity', startBlockId: blockIds[0] },
+                  { heading: 'Manual recovery', startBlockId: blockIds[1] }
+                ]
+              })
+            }
+          }]
+        }),
+        text: async () => ''
+      };
+    }
+  });
+  const markdownBody = markdownMaterialized.document.bodyMarkdown;
+  assert(plainPromptText.includes('semantic section headings'), 'materialize prompt should ask the LLM for semantic Markdown headings');
+  assert(markdownBody.startsWith('# Gateway Retry Operations\n\n> Retry identity and manual recovery guidance for gateway operators.'), 'plain LLM Wiki should start with an H1 title and summary lead');
+  assert(markdownBody.includes('## Retry identity'), 'plain LLM Wiki should render the first semantic H2 section');
+  assert(markdownBody.includes('## Manual recovery'), 'plain LLM Wiki should render later semantic H2 sections');
+  assert(markdownBody.includes('The gateway keeps the original request identity during retries.'), 'Markdown formatting must preserve the first source block verbatim');
+  assert(markdownBody.includes('Operators review failed attempts before starting a manual recovery.'), 'Markdown formatting must preserve the later source block verbatim');
+  assert(markdownMaterialized.coverage?.status === 'complete', 'Markdown presentation must retain complete Source coverage');
+  const plainRawAfter = getWikiDoc(dataRoot, plainRaw.path);
+  assert(plainRawAfter?.body_markdown === plainRawBody, 'Markdown presentation must not rewrite the Raw Source');
+
   const losslessRawBody = [
     '# Deployment Runbook',
     '',

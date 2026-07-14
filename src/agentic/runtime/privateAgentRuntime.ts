@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const { requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { createMcpManager, isMcpEnabled } = require('../mcpManager');
-const { buildAgenticSystemPrompt } = require('../promptBuilder');
+const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('../promptBuilder');
 const { readSkillContent } = require('../skillStore');
 const {
   normalizeAgenticCommand,
@@ -22,7 +22,13 @@ const {
   truncateAgenticSessionMessages,
   upsertAgenticThread
 } = require('../sessionDb');
-const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('../longFormPlanner');
+const {
+  isAgenticExecutionRequest,
+  isAgenticMutationRequest,
+  shouldUseLongFormPlanning,
+  isLongFormRefusalText,
+  runLongFormPlanner
+} = require('../longFormPlanner');
 const {
   compactMessagesForContinuation,
   createCompressedContinuationSession,
@@ -40,7 +46,9 @@ const { formatPrompt } = require('../../promptResources');
 const { textFromTextPartsOnly } = require('../../thinkingContent');
 const {
   collectQwenProviderToolCallIdsFromMessages,
-  isQwenAgenticProfile
+  isQwenAgenticProfile,
+  isQwenToolCallProfile,
+  stringifyQwenToolResult
 } = require('../../qwenAgenticSupport');
 const {
   fileMutationApprovalRequired,
@@ -233,15 +241,22 @@ function parseJsonSafe(value, fallback = null) {
   }
 }
 
-const REPEATED_TOOL_CALL_BLOCK_AFTER = 2;
-const REPEAT_GUARD_DYNAMIC_TOOLS = new Set([
-  'process',
-  'read_file',
-  'read_tool_result',
-  'search_files',
-  'session_search',
-  'rag_retrieve',
-  'wiki_get_doc'
+const REPEATED_MUTATING_TOOL_CALL_BLOCK_AFTER = 2;
+const REPEATED_OBSERVATION_TOOL_CALL_BLOCK_AFTER = 4;
+const REPEATED_OBSERVATION_TOOL_CALL_HARD_LIMIT = 8;
+const NON_SUBSTANTIVE_ACTION_TOOLSETS = new Set(['clarify', 'kanban', 'memory', 'skills', 'todo']);
+const NON_SUBSTANTIVE_ACTION_TOOLS = new Set([
+  'clarify',
+  'kanban_block',
+  'kanban_complete',
+  'kanban_list',
+  'kanban_show',
+  'memory',
+  'memory_read',
+  'memory_write',
+  'skill_view',
+  'skills_list',
+  'todo'
 ]);
 
 function stableToolCallValue(value) {
@@ -266,7 +281,6 @@ function stableToolCallJson(value) {
 function toolCallRepeatKey(call: any = {}) {
   const name = String(call.name || call.function?.name || '').trim();
   if (!name) return '';
-  if (REPEAT_GUARD_DYNAMIC_TOOLS.has(name) || name.startsWith('mcp__')) return '';
   const args = call.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
     ? call.arguments
     : {};
@@ -280,6 +294,30 @@ function toolOutputSucceeded(output: any = {}) {
   return true;
 }
 
+function toolOutputApprovalRequired(output: any = {}) {
+  const value = unwrapToolResult(output);
+  return Boolean(value && typeof value === 'object' && (
+    value.approval_required === true ||
+    value.approvalRequired === true ||
+    value.status === 'approval_required'
+  ));
+}
+
+function toolOutputClarificationRequired(output: any = {}) {
+  const value = unwrapToolResult(output);
+  return Boolean(value && typeof value === 'object' && (
+    value.clarification_required === true || value.clarificationRequired === true
+  ));
+}
+
+function isHonestBlockedFinal(value) {
+  const text = String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  if (!text) return false;
+  const blocked = /\b(?:blocked|failed|failure|error|denied|cannot|can't|unable|permission|required|unavailable)\b|권한|승인|차단|거부|실패|오류|할 수 없|하지 못|불가능|필요/.test(text);
+  const falseCompletion = /\b(?:done|completed|finished|applied|implemented|fixed|saved|created)\b|완료했습니다|적용했습니다|구현했습니다|수정했습니다|저장했습니다|생성했습니다/.test(text);
+  return blocked && !falseCompletion;
+}
+
 function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
   const repeatCount = Number(previous.successCount || 0) + 1;
   return {
@@ -290,7 +328,7 @@ function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
     tool: String(call.name || ''),
     repeatCount,
     previousSuccessCount: Number(previous.successCount || 0),
-    message: 'This exact tool call already succeeded twice in this turn, so it was not executed again. Use the earlier result, choose a different tool/action, or provide the final answer from collected evidence.',
+    message: 'This exact tool call already succeeded multiple times in this turn, so it was not executed again. Use the earlier result, choose a different tool/action, or provide the final answer from collected evidence.',
     previousResultPreview: compactText(stableToolCallJson(previous.output || {}), 1200)
   };
 }
@@ -305,7 +343,27 @@ function isInternalRecoveryMessage(message: any = {}) {
   return /The previous assistant message is only an interim acknowledgement|Recovery details:|Invalid tool details:|valid JSON|available tool schema/i.test(text);
 }
 
+function isTextToolReplayMode(value) {
+  return value === 'json_fallback' || value === 'qwen_xml_fallback';
+}
+
+function activeToolReplayStrategy(value) {
+  return isTextToolReplayMode(value) ? value : undefined;
+}
+
 function normalizeToolMessage(toolCall, result, replayMode) {
+  if (replayMode === 'qwen_xml_fallback') {
+    return {
+      role: 'user',
+      content: formatPrompt('agentic/qwen-tool-result.user.md', {
+        toolResultJson: stringifyQwenToolResult({
+          tool: toolCall.name,
+          call_id: toolCall.id,
+          ...result
+        })
+      })
+    };
+  }
   if (replayMode === 'json_fallback') {
     return {
       role: 'user',
@@ -734,6 +792,10 @@ class PrivateAgentRuntime {
       toolCalls: {},
       reads: [],
       evidence: [],
+      actions: [],
+      approvals: [],
+      clarifications: [],
+      blockers: [],
       storedResults: [],
       notes: []
     };
@@ -765,6 +827,36 @@ class PrivateAgentRuntime {
     if (!name) return;
     this.workLedger.toolCalls[name] = Number(this.workLedger.toolCalls[name] || 0) + 1;
     const output = unwrapToolResult(rawOutput);
+    const entry = this.registry?.getEntry?.(name) || null;
+    const toolset = String(entry?.toolset || '').trim().toLowerCase();
+    const approvalRequired = toolOutputApprovalRequired(output);
+    const clarificationRequired = toolOutputClarificationRequired(output);
+    const substantive = !NON_SUBSTANTIVE_ACTION_TOOLSETS.has(toolset) && !NON_SUBSTANTIVE_ACTION_TOOLS.has(name);
+    if (clarificationRequired) {
+      this.workLedger.clarifications.push({
+        tool: name,
+        question: compactLedgerText(output?.question || '', 500)
+      });
+      this.workLedger.clarifications = this.workLedger.clarifications.slice(-8);
+    } else if (approvalRequired) {
+      this.workLedger.approvals.push({ tool: name, toolset });
+      this.workLedger.approvals = this.workLedger.approvals.slice(-12);
+    } else if (toolOutputSucceeded(output) && substantive) {
+      this.workLedger.actions.push({
+        tool: name,
+        toolset: toolset || 'unknown',
+        mutates: entry?.mutates === true || toolset === 'delegation',
+        summary: compactLedgerText(stableToolCallJson(call.arguments || {}), 300)
+      });
+      this.workLedger.actions = this.workLedger.actions.slice(-24);
+    } else if (!toolOutputSucceeded(output) && substantive) {
+      this.workLedger.blockers.push({
+        tool: name,
+        toolset: toolset || 'unknown',
+        error: compactLedgerText(output?.error || output?.message || 'tool execution failed', 500)
+      });
+      this.workLedger.blockers = this.workLedger.blockers.slice(-12);
+    }
     if (name === 'todo' && output && typeof output === 'object') {
       const todos = Array.isArray(output.todos) ? output.todos : Array.isArray(output.result?.todos) ? output.result.todos : [];
       if (todos.length && typeof this.todoStore?.set === 'function') this.todoStore.set(todos);
@@ -1028,6 +1120,30 @@ class PrivateAgentRuntime {
       '- Read targeted source/document chunks with offset/limit or read_tool_result if a prior result was persisted.',
       '- Update the todo list after each meaningful result.',
       '- Only final-answer after the active todos are completed and the report/analysis reflects the collected evidence.'
+    ].join('\n');
+  }
+
+  actionFinalizationRecoveryInstruction(finalText) {
+    const taskText = this.ensureWorkLedgerTask();
+    if (!isAgenticExecutionRequest(taskText)) return '';
+    const actions = Array.isArray(this.workLedger?.actions) ? this.workLedger.actions : [];
+    const approvals = Array.isArray(this.workLedger?.approvals) ? this.workLedger.approvals : [];
+    const clarifications = Array.isArray(this.workLedger?.clarifications) ? this.workLedger.clarifications : [];
+    const blockers = Array.isArray(this.workLedger?.blockers) ? this.workLedger.blockers : [];
+    if (approvals.length && isApprovalStatusFinal(finalText)) return '';
+    if (clarifications.length && (/[?？]/.test(String(finalText || '')) || isHonestBlockedFinal(finalText))) return '';
+    if (blockers.length && isHonestBlockedFinal(finalText)) return '';
+    const mutationRequired = isAgenticMutationRequest(taskText);
+    const completed = mutationRequired
+      ? actions.some((action) => action?.mutates === true)
+      : actions.length > 0;
+    if (completed) return '';
+    return [
+      'Do not finalize yet. The latest real user request asks you to execute work, but this turn has no successful substantive tool result that can support a completion claim.',
+      '',
+      `Required evidence: ${mutationRequired ? 'at least one successful mutating implementation tool result' : 'at least one successful inspection, execution, or verification tool result'}.`,
+      'Call the appropriate workspace tool now, inspect its result, and continue through verification. Do not replace the requested action with a plan, skill lookup, todo update, or prose-only claim.',
+      'If execution is blocked by approval or missing authority, report that exact blocker instead of claiming completion.'
     ].join('\n');
   }
 
@@ -1670,9 +1786,7 @@ class PrivateAgentRuntime {
       ? { role: 'system', content: built.systemPrompt, promptSnapshotHash: built.snapshotHash }
       : {
           role: 'system',
-          content: formatPrompt('agentic/loop.system.md', {
-            toolNames: this.toolNames.join(', ')
-          })
+          content: buildCoreAgenticInstructions(this.toolNames, input.runtime?.model || '')
         };
     this.messages = sanitizeHistoryMessages(messages);
     this.systemMessage = systemMessage;
@@ -1800,7 +1914,12 @@ class PrivateAgentRuntime {
     const key = toolCallRepeatKey(call);
     if (!key) return null;
     const previous = this.toolCallHistory.get(key);
-    if (!previous || Number(previous.successCount || 0) < REPEATED_TOOL_CALL_BLOCK_AFTER) return null;
+    const entry = this.registry?.getEntry?.(call.name);
+    const mutates = entry?.mutates === true;
+    const blockAfter = mutates ? REPEATED_MUTATING_TOOL_CALL_BLOCK_AFTER : REPEATED_OBSERVATION_TOOL_CALL_BLOCK_AFTER;
+    const exactResultRepeated = Number(previous?.successCount || 0) >= blockAfter;
+    const observationStagnated = !mutates && Number(previous?.callCount || 0) >= REPEATED_OBSERVATION_TOOL_CALL_HARD_LIMIT;
+    if (!previous || (!exactResultRepeated && !observationStagnated)) return null;
     const output = repeatedToolCallBlockedOutput(call, previous);
     return {
       callId: String(call.id || call.callId || ''),
@@ -1816,9 +1935,13 @@ class PrivateAgentRuntime {
     if (!toolOutputSucceeded(output)) return;
     const key = toolCallRepeatKey(call);
     if (!key) return;
-    const previous = this.toolCallHistory.get(key) || { successCount: 0, output: null };
+    const previous = this.toolCallHistory.get(key) || { successCount: 0, callCount: 0, output: null };
+    const entry = this.registry?.getEntry?.(call.name);
+    const mutates = entry?.mutates === true;
+    const sameObservation = stableToolCallJson(previous.output || {}) === stableToolCallJson(output || {});
     this.toolCallHistory.set(key, {
-      successCount: Number(previous.successCount || 0) + 1,
+      successCount: mutates || sameObservation ? Number(previous.successCount || 0) + 1 : 1,
+      callCount: Number(previous.callCount || 0) + 1,
       output
     });
   }
@@ -2340,7 +2463,7 @@ class PrivateAgentRuntime {
         maxTokens: options.maxTokens,
         extraBody: options.extraBody,
         profile: modelProfile,
-        strategy: this.activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
+        strategy: activeToolReplayStrategy(this.activeReplayMode),
         signal: options.signal,
         fetchImpl: options.fetchImpl,
         stream: true,
@@ -2374,7 +2497,12 @@ class PrivateAgentRuntime {
 
       if (!out.toolCalls.length) {
         finalText = String(out.content || '').trim();
-        if (!this.artifactTargets.length && this.toolNames.includes('rag_retrieve') && isLongFormRefusalText(finalText)) {
+        if (
+          !this.artifactTargets.length &&
+          this.toolNames.includes('rag_retrieve') &&
+          shouldUseLongFormPlanning(this.messages, { longForm: true }) &&
+          isLongFormRefusalText(finalText)
+        ) {
           this.emit({ type: 'plan_start', step, message: 'length_refusal_retry' });
           return await this.runPlannedSynthesis({
             ...options,
@@ -2390,9 +2518,11 @@ class PrivateAgentRuntime {
         });
         if (failure.recoverable) {
           const failureDetails = Array.isArray(failure.details) ? [...failure.details] : [];
-          if (failure.reasoningOnly && this.activeReplayMode !== 'json_fallback') {
-            this.activeReplayMode = 'json_fallback';
-            failureDetails.push('Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
+          if (failure.reasoningOnly && !isTextToolReplayMode(this.activeReplayMode)) {
+            this.activeReplayMode = isQwenToolCallProfile(modelProfile) ? 'qwen_xml_fallback' : 'json_fallback';
+            failureDetails.push(isQwenToolCallProfile(modelProfile)
+              ? 'Native Qwen tool-call mode produced reasoning only, so the next retry will use the Qwen XML tool-call protocol.'
+              : 'Native tool-call mode produced reasoning only, so the next retry will use JSON fallback tool-call format.');
           }
           if (failure.reason === 'intermediate_ack' && finalText) {
             this.pushMessage({ role: 'assistant', content: finalText });
@@ -2450,6 +2580,12 @@ class PrivateAgentRuntime {
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
         }
+        const actionRecovery = this.actionFinalizationRecoveryInstruction(finalText);
+        if (actionRecovery && step < maxSteps) {
+          this.recoverFinalization('action_not_executed', actionRecovery, step);
+          this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
+          continue;
+        }
         const workRecovery = this.finalizationRecoveryInstruction(step, finalText, usedToolCount);
         if (workRecovery && step < maxSteps) {
           this.recoverFinalization('insufficient_work_coverage', workRecovery, step);
@@ -2459,6 +2595,9 @@ class PrivateAgentRuntime {
         if (artifactRecovery) {
           finalText = 'Requested file artifact creation could not be verified before the step limit.';
           finishReason = 'artifact_incomplete';
+        } else if (actionRecovery) {
+          finalText = '요청된 작업을 뒷받침하는 실제 도구 실행 결과를 단계 제한 전에 확인하지 못했습니다.';
+          finishReason = 'action_not_executed';
         } else if (workRecovery) {
           finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
           finishReason = 'insufficient_work_coverage';
@@ -2511,7 +2650,7 @@ class PrivateAgentRuntime {
         throw err;
       }
       for (const _call of out.toolCalls) iterationBudget.nextToolCall();
-      this.pushMessage(out.replayMode === 'json_fallback'
+      this.pushMessage(isTextToolReplayMode(out.replayMode)
         ? { role: 'assistant', content: String(out.rawContent || out.content || '') }
         : {
             role: 'assistant',
@@ -2519,7 +2658,7 @@ class PrivateAgentRuntime {
             ...(qwenReasoning ? { reasoning_content: qwenReasoning, reasoning: qwenReasoning } : {}),
             tool_calls: out.toolCalls.map((call) => call.raw)
           });
-      emitUnstreamedStepTextDeltas((event) => this.emit(event), step, out.replayMode === 'json_fallback' ? '' : out.content, streamed.text);
+      emitUnstreamedStepTextDeltas((event) => this.emit(event), step, isTextToolReplayMode(out.replayMode) ? '' : out.content, streamed.text);
       for (const call of out.toolCalls) {
         this.emit({ type: 'tool_start', step, tool: call.name, callId: call.id, input: this.toolEventInput(call) });
       }
@@ -2540,7 +2679,7 @@ class PrivateAgentRuntime {
       maxTokens: options.maxTokens,
       extraBody: options.extraBody,
       profile: modelProfile,
-      strategy: this.activeReplayMode === 'json_fallback' ? 'json_fallback' : undefined,
+      strategy: activeToolReplayStrategy(this.activeReplayMode),
       signal: options.signal,
       fetchImpl: options.fetchImpl,
       stream: true,
@@ -2573,10 +2712,14 @@ class PrivateAgentRuntime {
       throw err;
     }
     const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(maxSteps + 1, finalText);
+    const actionRecovery = this.actionFinalizationRecoveryInstruction(finalText);
     const workRecovery = this.finalizationRecoveryInstruction(maxSteps + 1, finalText, usedToolCount);
     if (artifactRecovery) {
       finalText = 'Requested file artifact creation could not be verified before the step limit.';
       finishReason = 'artifact_incomplete';
+    } else if (actionRecovery) {
+      finalText = '요청된 작업을 뒷받침하는 실제 도구 실행 결과를 단계 제한 전에 확인하지 못했습니다.';
+      finishReason = 'action_not_executed';
     } else if (workRecovery) {
       finalText = 'The requested analysis/report could not be verified as complete before the step limit. Remaining work needs a todo update and additional source coverage.';
       finishReason = 'insufficient_work_coverage';

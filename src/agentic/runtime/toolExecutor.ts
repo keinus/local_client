@@ -1,5 +1,20 @@
 const { enforceToolResultTurnBudget, maybePersistToolResult } = require('../toolOutput');
 
+const MAX_TOOL_TIMEOUT_MS = 1800000;
+const TERMINAL_SETTLE_GRACE_MS = 10000;
+
+function resolveToolExecutionTimeoutMs(call: any = {}, options: any = {}) {
+  const configured = Number(options.timeoutMs || 300000);
+  const timeoutMs = Math.max(
+    100,
+    Math.min(MAX_TOOL_TIMEOUT_MS, Number.isFinite(configured) ? configured : 300000)
+  );
+  if (String(call.name || '').trim() !== 'terminal') return timeoutMs;
+  // The terminal tool owns its activity-aware idle timer and absolute runtime cap.
+  // Keep the generic executor alive long enough for that cap plus process-tree cleanup.
+  return Math.max(timeoutMs, MAX_TOOL_TIMEOUT_MS + TERMINAL_SETTLE_GRACE_MS);
+}
+
 function anySignal(signals) {
   const controller = new AbortController();
   const listeners = [];
@@ -30,7 +45,7 @@ function abortError(reason) {
 }
 
 async function executeToolWithTimeout(registry, call, options: any = {}) {
-  const timeoutMs = Math.max(100, Math.min(1800000, Number(options.timeoutMs || 300000)));
+  const timeoutMs = resolveToolExecutionTimeoutMs(call, options);
   const controller = new AbortController();
   const linked = anySignal([options.signal, controller.signal]);
   let timer: any = null;
@@ -247,6 +262,7 @@ async function executeToolCalls(registry, calls, options: any = {}) {
 }
 
 module.exports = {
+  resolveToolExecutionTimeoutMs,
   executeToolWithTimeout,
   executeToolCalls,
   shouldParallelizeToolBatch,

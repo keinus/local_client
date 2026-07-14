@@ -292,21 +292,22 @@ async function startReasoningOnlyUpstream() {
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
-    assert(!Array.isArray(body.tools), 'reasoning-only JSON fallback request must not send native tools');
+    assert(!Array.isArray(body.tools), 'reasoning-only Qwen fallback request must not send native tools');
+    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    assert(messageText.includes('# Qwen Tool Calling Protocol'), 'reasoning-only Qwen protocol instruction missing');
+    assert(!messageText.includes('return exactly one raw JSON object'), 'Qwen repair must not use generic JSON fallback');
     if (calls.length === 1) {
-      assert(body.stream === true, 'reasoning-only JSON fallback request should stream first');
-      assert(body.think === false, 'agentic JSON fallback should disable local thinking to avoid reasoning-only stalls');
+      assert(body.stream === true, 'reasoning-only Qwen fallback request should stream first');
+      assert(body.think === false, 'agentic Qwen fallback should disable local thinking to avoid reasoning-only stalls');
+      assert(messageText.includes('<tool_response>'), 'native history should be converted to Qwen tool response replay');
       writeReasoningOnlyCompletion(res, body.model || 'qwen3:8b', 'internal plan should remain thinking only');
       return;
     }
-    assert(body.stream === true, 'reasoning-only JSON fallback repair should keep streaming');
-    assert(body.think === false, 'reasoning-only JSON fallback repair should keep thinking disabled');
-    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    assert(body.stream === true, 'reasoning-only Qwen fallback repair should keep streaming');
+    assert(body.think === false, 'reasoning-only Qwen fallback repair should keep thinking disabled');
     assert(messageText.includes('reasoning-only'), 'repair request should explain the reasoning-only failure');
     assert(messageText.includes('/no_think'), 'repair request should include an explicit no-think directive');
-    writeStreamCompletion(res, body.model || 'qwen3:8b', JSON.stringify({
-      final: 'Recovered final answer after reasoning-only stream.'
-    }));
+    writeStreamCompletion(res, body.model || 'qwen3:8b', 'Recovered final answer after reasoning-only stream.');
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -322,21 +323,23 @@ async function startEmptyStreamUpstream() {
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
-    assert(!Array.isArray(body.tools), 'empty-stream JSON fallback request must not send native tools');
+    assert(!Array.isArray(body.tools), 'empty-stream Qwen fallback request must not send native tools');
+    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    assert(messageText.includes('# Qwen Tool Calling Protocol'), 'empty-stream Qwen protocol instruction missing');
     if (calls.length === 1) {
-      assert(body.stream === true, 'empty-stream JSON fallback request should stream first');
+      assert(body.stream === true, 'empty-stream Qwen fallback request should stream first');
       writeEmptyStreamCompletion(res, body.model || 'qwen3:8b');
       return;
     }
-    assert(body.stream === true, 'empty-stream JSON fallback repair should keep streaming');
-    assert(body.think === false, 'empty-stream JSON fallback repair should disable thinking');
-    const messageText = Array.isArray(body.messages) ? body.messages.map((msg) => msg.content).join('\n') : '';
+    assert(body.stream === true, 'empty-stream Qwen fallback repair should keep streaming');
+    assert(body.think === false, 'empty-stream Qwen fallback repair should disable thinking');
     assert(messageText.includes('empty-content'), 'repair request should explain the empty-content failure');
     assert(messageText.includes('/no_think'), 'empty-content repair should include an explicit no-think directive');
-    writeStreamCompletion(res, body.model || 'qwen3:8b', JSON.stringify({
-      tool: 'wiki_search',
-      arguments: { query: 'empty stream recovered', limit: 1 }
-    }));
+    writeStreamCompletion(res, body.model || 'qwen3:8b', [
+      '<tool_call>',
+      '{"name":"wiki_search","arguments":{"query":"empty stream recovered","limit":1}}',
+      '</tool_call>'
+    ].join('\n'));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

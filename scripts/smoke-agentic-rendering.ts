@@ -54,6 +54,23 @@ function buildRenderExpression() {
         }
         throw new Error('wait_timeout:' + String(predicate).replace(/\\s+/g, ' ').slice(0, 220));
       }
+      function readProgressPanel() {
+        const panel = document.querySelector('#view-agentic [data-agentic-todo-panel]');
+        const activity = panel?.querySelector('[data-agentic-current-activity]');
+        const activityLabel = activity?.querySelector('[data-agentic-current-activity-label]');
+        const badge = document.querySelector('#view-agentic [data-agentic-context-meta="tasks"]');
+        return {
+          activity: String(activityLabel?.textContent || '').trim(),
+          activitySource: String(activity?.dataset?.agenticActivitySource || ''),
+          activityIsFirst: panel?.firstElementChild === activity,
+          badge: String(badge?.textContent || '').trim(),
+          badgeStatus: String(badge?.getAttribute('data-agentic-run-status') || ''),
+          panelStatus: String(panel?.getAttribute('data-agentic-run-status') || ''),
+          todoRows: panel?.querySelectorAll('.agentic-todo-row').length || 0,
+          todoStatuses: [...(panel?.querySelectorAll('.agentic-todo-row') || [])].map((row) => String(row.getAttribute('data-agentic-todo-status') || '')),
+          todoContents: [...(panel?.querySelectorAll('.agentic-todo-content') || [])].map((row) => String(row.textContent || '').trim())
+        };
+      }
       await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_command_ui_smoke',
@@ -452,6 +469,161 @@ function buildRenderExpression() {
         codeBlocksAfterClose: document.querySelectorAll('#agenticMessages [data-agentic-lazy-code-host] .agentic-segment-code').length
       };
       window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_default_fold_smoke',
+        status: 'running',
+        prompt: 'default folded step and activity smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'reasoning_delta', step: 1, reasoning: 'live reasoning should stay folded' },
+          { type: 'model_step', step: 1, output: { finish_reason: 'tool_calls', tool_calls: 1 } },
+          { type: 'tool_start', step: 1, tool: 'terminal', callId: 'call_fold_live', input: { command: 'node fold-smoke.js' } },
+          { type: 'tool_delta', step: 1, tool: 'terminal', callId: 'call_fold_live', output: { stream: 'stdout', text: 'live output' } }
+        ]
+      });
+      await waitFor(() => document.querySelector('#agenticMessages .agentic-step-activity-details') && document.querySelector('#agenticMessages .message-think-details'));
+      const defaultFoldSnapshot = {
+        reasoningOpenStates: [...document.querySelectorAll('#agenticMessages .message-think-details')].map((row) => row.open),
+        activityOpenStates: [...document.querySelectorAll('#agenticMessages .agentic-step-activity-details')].map((row) => row.open),
+        openTranscriptDetails: document.querySelectorAll('#agenticMessages .agentic-transcript details[open]').length
+      };
+
+      const stickyInitialText = Array.from({ length: 240 }, (_, index) => 'sticky initial line ' + String(index).padStart(3, '0')).join('\\n');
+      window.__agenticSmokeRender.resetScroll();
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_sticky_scroll_smoke',
+        status: 'running',
+        prompt: 'sticky scroll smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: stickyInitialText }
+        ]
+      });
+      const stickyScrollBox = document.getElementById('agenticMessages');
+      stickyScrollBox.style.height = '240px';
+      stickyScrollBox.style.minHeight = '0';
+      stickyScrollBox.style.maxHeight = '240px';
+      window.__agenticSmokeRender.resetScroll();
+      window.__agenticSmokeRender.appendEvent({ type: 'step_start', step: 2 });
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes('sticky initial line 239'));
+      await wait(320);
+      const stickyDefault = window.__agenticSmokeRender.scrollSnapshot();
+      const stickyAppendText = Array.from({ length: 80 }, (_, index) => 'sticky appended line ' + String(index).padStart(3, '0')).join('\\n') + '\\nSTICKY_APPEND_TAIL';
+      window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 1, text: stickyAppendText });
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes('STICKY_APPEND_TAIL'));
+      await wait(320);
+      window.__agenticSmokeRender.appendEvent({ type: 'model_step', step: 1, output: { finish_reason: 'tool_calls', tool_calls: 1 } });
+      await waitFor(() => document.querySelector('#agenticMessages .agentic-step-activity-details'));
+      [...stickyScrollBox.children].forEach((child) => { child.style.flexShrink = '0'; });
+      const pinnedGrowth = document.createElement('div');
+      pinnedGrowth.dataset.agenticStickySmokeGrowth = 'pinned';
+      pinnedGrowth.style.flex = '0 0 360px';
+      pinnedGrowth.style.minHeight = '360px';
+      stickyScrollBox.appendChild(pinnedGrowth);
+      await wait(220);
+      const stickyAfterAppend = window.__agenticSmokeRender.scrollSnapshot();
+
+      stickyScrollBox.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -180 }));
+      stickyScrollBox.scrollTop = Math.max(0, stickyScrollBox.scrollHeight - stickyScrollBox.clientHeight - 180);
+      stickyScrollBox.dispatchEvent(new Event('scroll'));
+      await wait(220);
+      const stickyUserPosition = window.__agenticSmokeRender.scrollSnapshot();
+      const unpinnedGrowth = document.createElement('div');
+      unpinnedGrowth.dataset.agenticStickySmokeGrowth = 'unpinned';
+      unpinnedGrowth.style.flex = '0 0 320px';
+      unpinnedGrowth.style.minHeight = '320px';
+      stickyScrollBox.appendChild(unpinnedGrowth);
+      await wait(220);
+      const stickyWhileUserReading = window.__agenticSmokeRender.scrollSnapshot();
+
+      stickyScrollBox.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 180 }));
+      stickyScrollBox.scrollTop = stickyScrollBox.scrollHeight;
+      stickyScrollBox.dispatchEvent(new Event('scroll'));
+      await waitFor(() => window.__agenticSmokeRender.scrollSnapshot().pinned === true);
+      window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 2, text: '\\nSTICKY_RESUMED_TAIL' });
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes('STICKY_RESUMED_TAIL'));
+      await wait(320);
+      const stickyResumed = window.__agenticSmokeRender.scrollSnapshot();
+      const stickyScrollSnapshot = {
+        default: stickyDefault,
+        afterAppend: stickyAfterAppend,
+        userPosition: stickyUserPosition,
+        whileUserReading: stickyWhileUserReading,
+        resumed: stickyResumed
+      };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_progress_no_todo_smoke',
+        status: 'running',
+        prompt: 'progress without todo smoke',
+        agenticEvents: []
+      });
+      await waitFor(() => readProgressPanel().activity === '실행 준비 중');
+      const progressWithoutTodo = { initial: readProgressPanel() };
+      const progressEvents = [
+        ['stepStart', { type: 'step_start', step: 3 }, 'Step 3 · 판단 중'],
+        ['modelStep', { type: 'model_step', step: 3, output: { finish_reason: 'tool_calls', tool_calls: 1 } }, '응답 분석/도구 결정'],
+        ['toolStart', { type: 'tool_start', step: 3, tool: 'terminal', callId: 'call_progress_terminal', input: { command: 'npm test' } }, 'terminal 실행 중'],
+        ['toolDelta', { type: 'tool_delta', step: 3, tool: 'terminal', callId: 'call_progress_terminal', output: { stream: 'stdout', text: 'running' } }, 'terminal 실행 중'],
+        ['toolResult', { type: 'tool_result', step: 3, tool: 'terminal', callId: 'call_progress_terminal', output: { ok: true, exitCode: 0 } }, 'terminal 완료'],
+        ['stepFinish', { type: 'step_finish', step: 3, finishReason: 'tool-calls' }, 'Step 3 완료'],
+        ['failedToolStart', { type: 'tool_start', step: 4, tool: 'read_file', callId: 'call_progress_failed', input: { path: 'missing.txt' } }, 'read_file 실행 중'],
+        ['failedToolResult', { type: 'tool_result', step: 4, tool: 'read_file', callId: 'call_progress_failed', output: { ok: false, error: 'missing' } }, 'read_file 실패']
+      ];
+      for (const [key, event, expected] of progressEvents) {
+        window.__agenticSmokeRender.appendEvent(event);
+        await waitFor(() => readProgressPanel().activity === expected);
+        progressWithoutTodo[key] = readProgressPanel();
+      }
+
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_progress_todo_preservation_smoke',
+        status: 'running',
+        prompt: 'progress with todo preservation smoke',
+        agenticEvents: [
+          {
+            type: 'todo_snapshot',
+            step: 2,
+            output: {
+              todos: [
+                { id: 'progress_todo_active', content: 'Keep this task in progress', status: 'in_progress' },
+                { id: 'progress_todo_pending', content: 'Keep this task pending', status: 'pending' }
+              ]
+            }
+          },
+          { type: 'step_start', step: 2 }
+        ]
+      });
+      await waitFor(() => readProgressPanel().activity === 'Step 2 · 판단 중' && readProgressPanel().todoRows === 2);
+      const todoProgressBefore = readProgressPanel();
+      window.__agenticSmokeRender.appendEvent({ type: 'model_step', step: 2, output: { finish_reason: 'tool_calls', tool_calls: 1 } });
+      window.__agenticSmokeRender.appendEvent({ type: 'tool_start', step: 2, tool: 'search_files', callId: 'call_progress_todo', input: { query: 'progress' } });
+      window.__agenticSmokeRender.appendEvent({ type: 'tool_delta', step: 2, tool: 'search_files', callId: 'call_progress_todo', output: { stream: 'stdout', text: 'working' } });
+      window.__agenticSmokeRender.appendEvent({ type: 'tool_result', step: 2, tool: 'search_files', callId: 'call_progress_todo', output: { ok: true, results: [] } });
+      window.__agenticSmokeRender.appendEvent({ type: 'step_finish', step: 2, finishReason: 'tool-calls' });
+      await waitFor(() => readProgressPanel().activity === 'Step 2 완료');
+      const todoProgressAfter = readProgressPanel();
+
+      const terminalProgress = {};
+      for (const [key, status, expected] of [
+        ['waitingApproval', 'waiting_approval', '승인 대기'],
+        ['completed', 'completed', '완료'],
+        ['failed', 'failed', '실패']
+      ]) {
+        window.__agenticSmokeRender.renderRun({
+          runId: 'agentic_progress_terminal_' + key,
+          status,
+          prompt: 'terminal progress ' + key,
+          agenticEvents: [{ type: 'tool_start', step: 1, tool: 'terminal', callId: 'call_terminal_' + key }]
+        });
+        await waitFor(() => readProgressPanel().activity === expected && readProgressPanel().badge === expected);
+        terminalProgress[key] = readProgressPanel();
+      }
+      const progressPanelSnapshot = {
+        withoutTodo: progressWithoutTodo,
+        todoBefore: todoProgressBefore,
+        todoAfter: todoProgressAfter,
+        terminal: terminalProgress
+      };
+      window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_failed_smoke',
         status: 'failed',
         prompt: 'failed final text render smoke',
@@ -829,6 +1001,9 @@ function buildRenderExpression() {
         liveReasoningPerformanceSnapshot,
         mirrorQueueSnapshot,
         lazyDetailsSnapshot,
+        defaultFoldSnapshot,
+        stickyScrollSnapshot,
+        progressPanelSnapshot,
         failedSnapshot,
         todoSnapshot,
         todoFollowupSelectionSnapshot,
@@ -964,7 +1139,7 @@ async function main() {
       assert(result.step2HasHeading === true && result.step2HasList === true, 'step 2 reasoning should render as markdown');
       assert(result.step3HasHeading === false && result.step3HasList === false, 'live step 3 reasoning should defer markdown parsing until completion');
       assert(result.step3LivePlain === true && Number(result.step3ChildElementCount || 0) === 0, 'live step 3 reasoning should remain one plain text node');
-      assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, true]), `past reasoning details should be folded and only the live reasoning should open, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
+      assert(JSON.stringify(result.reasoningDetailOpenStates || []) === JSON.stringify([false, false, false]), `all reasoning details should be folded by default, got ${JSON.stringify(result.reasoningDetailOpenStates)}`);
       assert(String(result.step2Text || '').includes('Step 2 Reasoning'), 'step 2 reasoning text missing');
       assert(String(result.step3Text || '').includes('Step 3 Reasoning'), 'step 3 reasoning text missing');
       assert(String(result.messageGap || '') === '8px', `Agentic message gap should be compact at 8px, got ${result.messageGap}`);
@@ -1027,6 +1202,47 @@ async function main() {
       assert(result.lazyDetailsSnapshot?.markerAfterOpen === true, 'folded command/result detail body should hydrate when opened');
       assert(result.lazyDetailsSnapshot?.markerAfterClose === false, 'folded command/result detail body should be removed from the DOM when closed again');
       assert(Number(result.lazyDetailsSnapshot?.codeBlocksAfterClose || 0) === 0, `folded command/result detail pre blocks should be pruned after close, got ${result.lazyDetailsSnapshot?.codeBlocksAfterClose}`);
+      assert((result.defaultFoldSnapshot?.reasoningOpenStates || []).every((open) => open === false), `live reasoning should remain folded by default, got ${JSON.stringify(result.defaultFoldSnapshot?.reasoningOpenStates)}`);
+      assert((result.defaultFoldSnapshot?.activityOpenStates || []).every((open) => open === false), `live activity should remain folded by default, got ${JSON.stringify(result.defaultFoldSnapshot?.activityOpenStates)}`);
+      assert(Number(result.defaultFoldSnapshot?.openTranscriptDetails || 0) === 0, `Agentic transcript should not auto-open step or activity details, got ${result.defaultFoldSnapshot?.openTranscriptDetails}`);
+      const stickyScroll = result.stickyScrollSnapshot || {};
+      assert(stickyScroll.default?.pinned === true && Number(stickyScroll.default?.distanceFromBottom || 0) <= 24, `Agentic output should start pinned to the bottom, got ${JSON.stringify(stickyScroll.default)}`);
+      assert(stickyScroll.afterAppend?.pinned === true && Number(stickyScroll.afterAppend?.distanceFromBottom || 0) <= 24, `Agentic output should follow appended events while pinned, got ${JSON.stringify(stickyScroll.afterAppend)}`);
+      assert(Number(stickyScroll.afterAppend?.maxTop || 0) > Number(stickyScroll.default?.maxTop || 0), `Agentic pinned smoke should grow the rendered transcript, got before=${stickyScroll.default?.maxTop} after=${stickyScroll.afterAppend?.maxTop}`);
+      assert(stickyScroll.userPosition?.pinned === false && stickyScroll.userPosition?.jumpHidden === false, `explicit reader scrolling should suspend bottom following, got ${JSON.stringify(stickyScroll.userPosition)}`);
+      assert(stickyScroll.whileUserReading?.pinned === false && Number(stickyScroll.whileUserReading?.distanceFromBottom || 0) > 24, `new output should not pull an explicitly scrolled reader to the bottom, got ${JSON.stringify(stickyScroll.whileUserReading)}`);
+      assert(Number(stickyScroll.whileUserReading?.maxTop || 0) > Number(stickyScroll.userPosition?.maxTop || 0), `Agentic unpinned smoke should grow the rendered transcript, got before=${stickyScroll.userPosition?.maxTop} after=${stickyScroll.whileUserReading?.maxTop}`);
+      assert(Math.abs(Number(stickyScroll.whileUserReading?.scrollTop || 0) - Number(stickyScroll.userPosition?.scrollTop || 0)) <= 12, `new output should preserve the explicit reader position, got before=${stickyScroll.userPosition?.scrollTop} after=${stickyScroll.whileUserReading?.scrollTop}`);
+      assert(stickyScroll.resumed?.pinned === true && stickyScroll.resumed?.jumpHidden === true && Number(stickyScroll.resumed?.distanceFromBottom || 0) <= 24, `returning to the bottom should resume sticky following, got ${JSON.stringify(stickyScroll.resumed)}`);
+      const progressPanel = result.progressPanelSnapshot || {};
+      const withoutTodo = progressPanel.withoutTodo || {};
+      const expectedProgressActivities = {
+        initial: '실행 준비 중',
+        stepStart: 'Step 3 · 판단 중',
+        modelStep: '응답 분석/도구 결정',
+        toolStart: 'terminal 실행 중',
+        toolDelta: 'terminal 실행 중',
+        toolResult: 'terminal 완료',
+        stepFinish: 'Step 3 완료',
+        failedToolStart: 'read_file 실행 중',
+        failedToolResult: 'read_file 실패'
+      };
+      for (const [key, expected] of Object.entries(expectedProgressActivities)) {
+        const snapshot = withoutTodo[key] || {};
+        assert(snapshot.activity === expected, `Agentic current activity ${key} should be ${expected}, got ${snapshot.activity}`);
+        assert(snapshot.activityIsFirst === true, `Agentic current activity ${key} should stay at the top of the progress panel`);
+        assert(snapshot.badge === '실행 중' && snapshot.badgeStatus === 'running', `Agentic running badge ${key} should show execution status, got ${JSON.stringify(snapshot)}`);
+        assert(Number(snapshot.todoRows || 0) === 0, `Agentic progress events must not synthesize TODO rows for ${key}, got ${snapshot.todoRows}`);
+      }
+      assert(JSON.stringify(progressPanel.todoAfter?.todoContents || []) === JSON.stringify(progressPanel.todoBefore?.todoContents || []), `Agentic progress events must preserve TODO content, got before=${JSON.stringify(progressPanel.todoBefore?.todoContents)} after=${JSON.stringify(progressPanel.todoAfter?.todoContents)}`);
+      assert(JSON.stringify(progressPanel.todoAfter?.todoStatuses || []) === JSON.stringify(progressPanel.todoBefore?.todoStatuses || []), `Agentic progress events must not auto-complete TODO state, got before=${JSON.stringify(progressPanel.todoBefore?.todoStatuses)} after=${JSON.stringify(progressPanel.todoAfter?.todoStatuses)}`);
+      assert(progressPanel.todoAfter?.activity === 'Step 2 완료', `Agentic progress with TODO should still update current activity, got ${progressPanel.todoAfter?.activity}`);
+      assert(progressPanel.todoAfter?.badge === '실행 중' && progressPanel.todoAfter?.todoRows === 2, `Agentic outer badge should show run status rather than TODO count, got ${JSON.stringify(progressPanel.todoAfter)}`);
+      for (const [key, expected] of Object.entries({ waitingApproval: '승인 대기', completed: '완료', failed: '실패' })) {
+        const snapshot = progressPanel.terminal?.[key] || {};
+        assert(snapshot.activity === expected && snapshot.badge === expected, `Agentic terminal state ${key} should render ${expected}, got ${JSON.stringify(snapshot)}`);
+        assert(snapshot.badgeStatus === (key === 'waitingApproval' ? 'waiting_approval' : key), `Agentic terminal badge status ${key} is incorrect: ${snapshot.badgeStatus}`);
+      }
       assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
       assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');

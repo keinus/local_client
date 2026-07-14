@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { executeToolWithTimeout } = require('../src/agentic/runtime/toolExecutor');
 const { listPendingApprovals } = require('../src/agentic/approvalStore');
 const { initWiki } = require('../src/wikiStore');
 const { decodeProcessOutputChunk } = require('../src/agentic/processOutput');
@@ -85,7 +86,7 @@ async function expectReject(promise, code) {
     await promise;
   } catch (err) {
     assert(String(err.message || '').includes(code), `expected ${code}, got ${err.message}`);
-    return;
+    return err;
   }
   throw new Error(`expected rejection ${code}`);
 }
@@ -160,7 +161,69 @@ async function main() {
     streamEvents.some((event) => event.type === 'tool_delta' && event.output?.stream === 'stdout' && String(event.output?.text || '').includes(workspace.root)),
     'foreground command stdout should stream as tool_delta'
   );
+  const activeCommandStartedAt = Date.now();
+  const activeCommand = await allowRegistry.execute('terminal', {
+    command: process.execPath,
+    args: ['-e', 'let count = 0; const interval = setInterval(() => console.log(`active-${++count}`), 100); setTimeout(() => { clearInterval(interval); console.log("active-done"); }, 1200);'],
+    timeoutMs: 500
+  });
+  assert(activeCommand.ok === true, 'foreground output activity should extend the idle timeout');
+  assert(Date.now() - activeCommandStartedAt >= 1000, 'foreground activity fixture should outlive its idle timeout');
+  assert(String(activeCommand.stdout || '').includes('active-done'), 'foreground activity fixture should finish normally');
+
+  let executorDeltaCount = 0;
+  const executorResult = await executeToolWithTimeout({
+    execute(_name, _input, ctx) {
+      return new Promise((resolve) => {
+        const interval = setInterval(() => {
+          executorDeltaCount += 1;
+          ctx.onEvent({ type: 'tool_delta', output: { stream: 'stdout', text: `executor-${executorDeltaCount}\n` } });
+        }, 100);
+        setTimeout(() => {
+          clearInterval(interval);
+          resolve({ ok: true, stdout: 'executor-done' });
+        }, 900);
+      });
+    }
+  }, {
+    id: 'terminal-outer-timeout-smoke',
+    name: 'terminal',
+    arguments: { timeoutMs: 500 }
+  }, {
+    timeoutMs: 300,
+    onEvent: () => {}
+  });
+  assert(executorResult.ok === true && executorDeltaCount >= 5, 'generic tool timeout must not undercut terminal activity handling');
+
+  const maxBoundRegistry = createAgenticToolRegistry({
+    dataRoot,
+    wikiConfig: {},
+    threadId: 'terminal-smoke',
+    workspaceContext: {
+      ...baseContext,
+      policy: { ...workspace.policy, executeMode: 'allow' }
+    },
+    toolsets: ['terminal'],
+    agenticConfig: {
+      approvals: { alwaysAllow: true },
+      terminal: { defaultTimeoutMs: 250, foregroundMaxTimeoutMs: 700 }
+    }
+  });
+  const maxTimeoutError = await expectReject(maxBoundRegistry.execute('terminal', {
+    command: process.execPath,
+    args: ['-e', 'setInterval(() => console.log("bounded-active"), 100)'],
+    timeoutMs: 250
+  }), 'terminal_timeout');
+  assert(maxTimeoutError.timeoutKind === 'max', 'continuous output should still stop at the terminal absolute runtime cap');
+  assert(maxTimeoutError.maxTimeoutMs === 700, 'terminal absolute runtime cap should retain its configured value');
   if (process.platform === 'win32') {
+    const delayedCloseStartedAt = Date.now();
+    const delayedCloseOut = await allowRegistry.execute('terminal', {
+      command: "Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 3' -NoNewWindow; Write-Output 'PARENT_EXITED'; exit 0",
+      timeoutMs: 500
+    });
+    assert(delayedCloseOut.ok === true && String(delayedCloseOut.stdout || '').includes('PARENT_EXITED'), 'foreground parent exit should use its real exit code while descendant stdio remains open');
+    assert(Date.now() - delayedCloseStartedAt < 2000, 'foreground parent exit should not wait for descendant stdio close');
     const koreanOut = await allowRegistry.execute('terminal', {
       command: "$text = [string][char]0xD55C + [string][char]0xAE00; $bytes = [Text.Encoding]::GetEncoding(949).GetBytes($text); [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
       timeoutMs: 5000

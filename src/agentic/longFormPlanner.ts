@@ -38,11 +38,63 @@ function compactLongFormInput(value, maxChars = 12000) {
   ].join('\n');
 }
 
+function normalizedIntentText(value) {
+  const raw = Array.isArray(value) ? latestUserText(value) : String(value || '');
+  return raw.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function matchesEnglishAction(text, verbs) {
+  const group = `(?:${verbs.join('|')})`;
+  return new RegExp(`(?:^|[.!?]\\s*|\\b(?:and|then)\\s+)(?:please\\s+)?${group}\\b`).test(text)
+    || new RegExp(`\\b(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?${group}\\b`).test(text)
+    || new RegExp(`\\b(?:need|want)\\s+(?:you\\s+)?to\\s+${group}\\b`).test(text);
+}
+
+function matchesKoreanRequestedAction(text, actions) {
+  const group = `(?:${actions.join('|')})`;
+  return new RegExp(`${group}\\s*(?:좀\\s*)?(?:해\\s*줘|해\\s*주세요|해주세요|하세요|하십시오|해라|하라|부탁해|부탁합니다|부탁드려요|부탁드립니다)`).test(text);
+}
+
+function isAgenticMutationRequest(value) {
+  const text = normalizedIntentText(value);
+  if (!text) return false;
+  const englishMutation = matchesEnglishAction(text, [
+    'fix', 'apply', 'modify', 'edit', 'update', 'add', 'remove', 'delete', 'implement',
+    'refactor', 'build', 'install', 'deploy', 'commit', 'push', 'merge', 'save'
+  ]);
+  const koreanMutation = /(?:고쳐|고치(?:고|세요|십시오|자)|수정(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|변경(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|적용(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|반영(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|구현(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|추가(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|삭제(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|제거(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|리팩터링(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|빌드(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|설치(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|배포(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|커밋(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|푸시(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|머지(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|저장(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|바꿔)(?:\s*(?:줘|주세요|주십시오|봐|보세요))?/.test(text);
+  const koreanRequestedMutation = matchesKoreanRequestedAction(text, [
+    '수정', '변경', '적용', '반영', '구현', '추가', '삭제', '제거', '리팩터링',
+    '빌드', '설치', '배포', '커밋', '푸시', '머지', '저장'
+  ]);
+  return englishMutation || koreanMutation || koreanRequestedMutation;
+}
+
+function isAgenticExecutionRequest(value) {
+  const text = normalizedIntentText(value);
+  if (!text) return false;
+  if (isAgenticMutationRequest(text)) return true;
+  const englishExecution = matchesEnglishAction(text, ['run', 'execute', 'test', 'verify']);
+  const koreanExecution = /(?:실행(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|테스트(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|검증(?:해|하(?:고|라|세요|십시오|자|도록)|해서)|돌려)(?:\s*(?:줘|주세요|주십시오|봐|보세요))?/.test(text);
+  const koreanRequestedExecution = matchesKoreanRequestedAction(text, ['실행', '테스트', '검증']);
+  return englishExecution || koreanExecution || koreanRequestedExecution;
+}
+
+function isWorkspaceGroundedRequest(value) {
+  const text = normalizedIntentText(value);
+  if (!text) return false;
+  const explicitPath = /(?:^|[\s('"`])(?:\.\.?[\\/])?(?:[a-z0-9_.-]+[\\/])*[a-z0-9_.-]+\.(?:md|markdown|txt|json|csv|tsv|js|jsx|ts|tsx|css|scss|py|ps1|sh|yml|yaml|xml|toml|ini|sql|java|kt|go|rs|c|cc|cpp|h|hpp)(?:$|[\s)'"`,:;])/i.test(text);
+  const workspaceLanguage = /\b(?:codebase|repository|repo|workspace|source\s+tree|project\s+(?:files?|structure|code|folder|directory|path))\b|코드베이스|저장소|리포지토리|워크스페이스|작업\s*트리|소스\s*(?:코드|트리)|프로젝트\s*(?:전체|구조|코드|파일|폴더|디렉터리|경로)|(?:파일|코드|폴더|디렉터리)\s*(?:전체|구조|내용)/i.test(text);
+  return explicitPath || workspaceLanguage;
+}
+
 function shouldUseLongFormPlanning(messages, options: any = {}) {
   if (options.longForm === false) return false;
-  if (options.longForm === true) return true;
   const text = latestUserText(messages).toLowerCase();
   if (!text) return false;
+  if (isAgenticExecutionRequest(text)) return false;
+  if (isWorkspaceGroundedRequest(text)) return false;
+  if (options.longForm === true) return true;
   if (/brief|short|concise|quick|간단히|짧게|요약만|한\s*문단/.test(text)) return false;
   const asksReport = /report|paper|write[-\s]?up|analysis|architecture|design|proposal|guide|strategy|보고서|리포트|문서|가이드|분석|아키텍처|설계|전략|기획/.test(text);
   const asksLong = /more than|at least|long|lengthy|detailed|comprehensive|exhaustive|in[-\s]?depth|full|complete|page|pages|장문|긴\s*답변|길게|상세|자세|자세히|심층|종합|전체|전부|모든|페이지|쪽|분량/.test(text);
@@ -369,6 +421,9 @@ async function runLongFormPlanner(options: any = {}) {
 }
 
 module.exports = {
+  isAgenticExecutionRequest,
+  isAgenticMutationRequest,
+  isWorkspaceGroundedRequest,
   shouldUseLongFormPlanning,
   isLongFormRefusalText,
   runLongFormPlanner

@@ -25,7 +25,7 @@ function completionPayload(content) {
   };
 }
 
-async function assertGatewayTimeoutFallsBackToJson() {
+async function assertGatewayTimeoutFallsBackToQwenProtocol() {
   const calls = [];
   const fetchImpl = async (url, options: any = {}) => {
     const body = JSON.parse(String(options.body || '{}'));
@@ -40,9 +40,10 @@ async function assertGatewayTimeoutFallsBackToJson() {
     }
     assert(!Array.isArray(body.tools), 'fallback request must not send native tools');
     assert(body.stream === true, 'fallback request should remain streaming');
-    return new Response(JSON.stringify(completionPayload(JSON.stringify({
-      final: 'Recovered after gateway timeout.'
-    }))), {
+    const messageText = Array.isArray(body.messages) ? body.messages.map((message) => message.content).join('\n') : '';
+    assert(messageText.includes('# Qwen Tool Calling Protocol'), 'gateway fallback should use the Qwen protocol');
+    assert(!messageText.includes('return exactly one raw JSON object'), 'gateway fallback should not use generic JSON for Qwen');
+    return new Response(JSON.stringify(completionPayload('Recovered after gateway timeout.')), {
       status: 200,
       headers: { 'Content-Type': 'application/json; charset=utf-8' }
     });
@@ -76,12 +77,12 @@ async function assertGatewayTimeoutFallsBackToJson() {
     fetchImpl,
     stream: true
   });
-  assert(calls.length === 2, `expected native request plus JSON fallback, got ${calls.length}`);
-  assert(result.replayMode === 'json_fallback', `unexpected replay mode ${result.replayMode}`);
+  assert(calls.length === 2, `expected native request plus Qwen fallback, got ${calls.length}`);
+  assert(result.replayMode === 'qwen_xml_fallback', `unexpected replay mode ${result.replayMode}`);
   assert(result.content === 'Recovered after gateway timeout.', `unexpected fallback content ${result.content}`);
 }
 
-async function assertTerminatedStreamFallsBackToJson() {
+async function assertTerminatedStreamFallsBackToQwenProtocol() {
   const calls = [];
   const visibleDeltas = [];
   const fetchImpl = async (url, options: any = {}) => {
@@ -107,9 +108,9 @@ async function assertTerminatedStreamFallsBackToJson() {
       });
     }
     assert(!Array.isArray(body.tools), 'terminated fallback request must not send native tools');
-    return new Response(JSON.stringify(completionPayload(JSON.stringify({
-      final: 'Recovered after terminated stream.'
-    }))), {
+    const messageText = Array.isArray(body.messages) ? body.messages.map((message) => message.content).join('\n') : '';
+    assert(messageText.includes('# Qwen Tool Calling Protocol'), 'terminated fallback should use the Qwen protocol');
+    return new Response(JSON.stringify(completionPayload('Recovered after terminated stream.')), {
       status: 200,
       headers: { 'Content-Type': 'application/json; charset=utf-8' }
     });
@@ -144,8 +145,8 @@ async function assertTerminatedStreamFallsBackToJson() {
     stream: true,
     onDelta: (delta) => visibleDeltas.push(delta)
   });
-  assert(calls.length === 2, `expected terminated native request plus JSON fallback, got ${calls.length}`);
-  assert(result.replayMode === 'json_fallback', `unexpected terminated replay mode ${result.replayMode}`);
+  assert(calls.length === 2, `expected terminated native request plus Qwen fallback, got ${calls.length}`);
+  assert(result.replayMode === 'qwen_xml_fallback', `unexpected terminated replay mode ${result.replayMode}`);
   assert(result.content === 'Recovered after terminated stream.', `unexpected terminated fallback content ${result.content}`);
   assert(
     !visibleDeltas.some((delta) => String(delta?.delta || delta?.content || delta?.text || '').includes('PARTIAL_NATIVE_MUST_BE_DISCARDED')),
@@ -256,8 +257,8 @@ async function main() {
   assert(context.code === 'context_capacity', `unexpected context code ${context.code}`);
   assert(context.recoverable === true && context.recovery === 'compress_context', 'context capacity should recover with compression');
 
-  await assertGatewayTimeoutFallsBackToJson();
-  await assertTerminatedStreamFallsBackToJson();
+  await assertGatewayTimeoutFallsBackToQwenProtocol();
+  await assertTerminatedStreamFallsBackToQwenProtocol();
   await assertDuplicateToolCallIdsAreNormalized();
 
   console.log(JSON.stringify({ ok: true, toolCalls: normalized.toolCalls.length }));

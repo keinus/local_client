@@ -366,7 +366,7 @@ async function main() {
       const child = db.prepare("SELECT id, parent_session_id, system_prompt FROM sessions WHERE parent_session_id = ? ORDER BY started_at DESC LIMIT 1")
         .get('runtime-parent-session');
       assert(child?.id, 'runtime compression should create child session');
-      assert(String(child.system_prompt || '').includes('Agentic Progress Output'), 'runtime compression should preserve original system prompt');
+      assert(String(child.system_prompt || '').includes('Agentic Execution Workflow'), 'runtime compression should preserve original system prompt');
       const compressedMessages = listAgenticSessionMessages(dataRoot, child.id, 5);
       assert(!compressedMessages.some((row) => row.role === 'system'), 'compressed child should not store system messages');
       assert(compressedMessages[0]?.role === 'user' && compressedMessages[0].content.includes('Context compression summary'), 'compressed child should store summary as user boundary first');

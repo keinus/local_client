@@ -17,10 +17,171 @@ function isQwenAgenticModelId(modelId) {
     .some((needle) => id.includes(needle));
 }
 
+function isQwenToolCallModelId(modelId) {
+  const id = lowerId(modelId);
+  if (!id) return false;
+  return id === 'coder-model' || id.endsWith('/coder-model') || id.includes('qwen');
+}
+
 function isQwenAgenticProfile(profile: any = {}) {
   const value = profile && typeof profile === 'object' ? profile : {};
   return value?.capabilities?.qwenAgentic === true ||
     isQwenAgenticModelId(value.id || value.rawId || value.model);
+}
+
+function isQwenToolCallProfile(profile: any = {}) {
+  const value = profile && typeof profile === 'object' ? profile : {};
+  return isQwenAgenticProfile(value) ||
+    lowerId(value.family) === 'qwen' ||
+    isQwenToolCallModelId(value.id || value.rawId || value.model);
+}
+
+function qwenToolCallStyle(profileOrModel: any = {}) {
+  const value = profileOrModel && typeof profileOrModel === 'object'
+    ? profileOrModel.id || profileOrModel.rawId || profileOrModel.model
+    : profileOrModel;
+  const id = lowerId(value);
+  const coder = id === 'coder-model' || id.endsWith('/coder-model') || /qwen[^-]*-coder/i.test(id);
+  return coder ? 'qwen-coder' : 'qwen-json';
+}
+
+function decodeXmlEntities(value) {
+  return String(value || '')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
+    .replace(/&amp;/gi, '&');
+}
+
+function encodeXmlText(value) {
+  return String(value == null ? '' : value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function stringifyQwenToolResult(value) {
+  return String(JSON.stringify(value == null ? null : value))
+    .replace(/&/g, '\\u0026')
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e');
+}
+
+function qwenParameterValue(value) {
+  const text = decodeXmlEntities(String(value || '')).replace(/^\s*\r?\n|\r?\n\s*$/g, '').trim();
+  if (!text) return '';
+  if (/^(?:true|false|null)$/i.test(text)) return JSON.parse(text.toLowerCase());
+  if (/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(text)) {
+    const numberValue = Number(text);
+    if (Number.isFinite(numberValue)) return numberValue;
+  }
+  if (/^[{[]/.test(text) || /^"/.test(text)) {
+    const parsed = parseJsonSafe(text, undefined);
+    if (parsed !== undefined) return parsed;
+  }
+  return text;
+}
+
+function qwenTextToolCall(name, args, index) {
+  const id = `call_qwen_text_${Date.now()}_${index + 1}`;
+  const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  return {
+    id,
+    name: String(name || '').trim(),
+    arguments: safeArgs,
+    raw: {
+      id,
+      type: 'function',
+      function: {
+        name: String(name || '').trim(),
+        arguments: JSON.stringify(safeArgs)
+      }
+    },
+    fallback: true,
+    qwenText: true
+  };
+}
+
+function parseQwenToolCallContent(content) {
+  const text = String(content || '');
+  const calls = [];
+  const errors = [];
+  const blockPattern = /<tool_call\b[^>]*>([\s\S]*?)<\/tool_call\s*>/gi;
+  let match;
+  while ((match = blockPattern.exec(text)) != null) {
+    const body = String(match[1] || '').trim().replace(/^```(?:xml|json)?\s*|\s*```$/gi, '').trim();
+    if (!body) {
+      errors.push('empty_qwen_tool_call');
+      continue;
+    }
+    if (body.startsWith('{')) {
+      const parsed = parseJsonSafe(body, null);
+      const name = String(parsed?.name || parsed?.tool || parsed?.function || '').trim();
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || !name) {
+        errors.push('invalid_qwen_json_tool_call');
+        continue;
+      }
+      const args = parsed.arguments || parsed.args || parsed.input || {};
+      calls.push(qwenTextToolCall(name, args, calls.length));
+      continue;
+    }
+    const functionPattern = /<function\s*=\s*([^>\s]+)\s*>([\s\S]*?)<\/function\s*>/gi;
+    let functionMatch;
+    let foundFunction = false;
+    while ((functionMatch = functionPattern.exec(body)) != null) {
+      foundFunction = true;
+      const name = decodeXmlEntities(functionMatch[1]).trim();
+      const args = {};
+      const parameterPattern = /<parameter\s*=\s*([^>\s]+)\s*>([\s\S]*?)<\/parameter\s*>/gi;
+      let parameterMatch;
+      while ((parameterMatch = parameterPattern.exec(functionMatch[2])) != null) {
+        const parameterName = decodeXmlEntities(parameterMatch[1]).trim();
+        if (parameterName) args[parameterName] = qwenParameterValue(parameterMatch[2]);
+      }
+      if (!name) errors.push('missing_qwen_function_name');
+      else calls.push(qwenTextToolCall(name, args, calls.length));
+    }
+    if (!foundFunction) errors.push('invalid_qwen_function_tool_call');
+  }
+  const remaining = text.replace(/<tool_call\b[^>]*>[\s\S]*?<\/tool_call\s*>/gi, '');
+  if (/<tool_call\b/i.test(remaining)) {
+    errors.push('truncated_qwen_tool_call');
+  }
+  return {
+    calls,
+    errors,
+    content: calls.length ? remaining.trim() : text.trim()
+  };
+}
+
+function qwenArgumentText(value) {
+  if (typeof value === 'string') return value;
+  return JSON.stringify(value);
+}
+
+function formatQwenToolCalls(calls, style = 'qwen-coder') {
+  return (Array.isArray(calls) ? calls : []).map((call) => {
+    const name = String(call?.name || call?.function?.name || '').trim();
+    const args = call?.arguments && typeof call.arguments === 'object' && !Array.isArray(call.arguments)
+      ? call.arguments
+      : parseJsonSafe(call?.function?.arguments, {}) || {};
+    if (style === 'qwen-json') {
+      return `<tool_call>\n${JSON.stringify({ name, arguments: args })}\n</tool_call>`;
+    }
+    const parameters = Object.entries(args).map(([key, value]) => [
+      `<parameter=${key}>`,
+      encodeXmlText(qwenArgumentText(value)),
+      '</parameter>'
+    ].join('\n')).join('\n');
+    return [
+      '<tool_call>',
+      `<function=${name}>`,
+      parameters,
+      '</function>',
+      '</tool_call>'
+    ].filter(Boolean).join('\n');
+  }).join('\n');
 }
 
 function createStreamingTextDeltaState() {
@@ -351,6 +512,12 @@ module.exports = {
   createStreamingTextDeltaState,
   isQwenAgenticModelId,
   isQwenAgenticProfile,
+  isQwenToolCallModelId,
+  isQwenToolCallProfile,
+  qwenToolCallStyle,
+  parseQwenToolCallContent,
+  formatQwenToolCalls,
+  stringifyQwenToolResult,
   normalizeQwenAgenticToolCalls,
   normalizeStreamingTextDelta,
   qwenProviderToolCallIdFromId,
