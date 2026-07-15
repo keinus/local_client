@@ -29,7 +29,7 @@
 
 ### 2.2 Evidence-first answer
 
-LLM이 답을 만드는 방식보다 어떤 근거가 답에 들어갔는지를 먼저 설계한다. Chat RAG는 마지막 user message를 query로 삼아 Wiki page를 검색하고, 선택된 근거를 `[D#]` citation context로 만든 뒤 upstream 요청에 삽입한다. 답변 후에는 citation modal과 trace로 근거를 확인할 수 있어야 한다.
+LLM이 답을 만드는 방식보다 어떤 근거가 답에 들어갔는지를 먼저 설계한다. Chat RAG는 마지막 user message를 query로 삼아 Wiki page와 승인된 읽기 전용 데이터 MCP를 검색하고, 선택된 근거를 `[D#]` citation context로 만든 뒤 upstream 요청에 삽입한다. 답변 후에는 citation modal과 trace로 근거를 확인할 수 있어야 한다.
 
 ### 2.3 Raw is not trusted evidence
 
@@ -69,6 +69,7 @@ flowchart LR
 | Provider gateway | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, RAG 적용, upstream relay, stream parsing |
 | Wiki/RAG engine | `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/workers/ragWorker.ts` | SQLite Wiki, FTS/trigram, semantic vector, rerank, context packaging |
 | Context budget | `src/contextAssembler.ts`, `src/ragPromptBudget.ts`, `src/contextCompactor.ts` | citation context 조립, body byte budget fitting, fallback compaction |
+| MCP RAG adapter | `src/mcpRagSearch.ts` | 읽기 전용 데이터 검색 tool 탐지, 결과 표준화, timeout/failure 격리 |
 | Agentic runtime | `src/agentic/**` | workspace registry, policy, private agent loop, tool registry, approvals, session DB |
 | Build and smoke | `scripts/**` | build, packaging, smoke 검증, Electron Node runner |
 
@@ -164,7 +165,7 @@ Provider는 외부 client와 renderer가 동일하게 접근할 수 있는 local
 3. model profile과 OpenAI transform 전략을 결정한다.
 4. metadata에서 `rag`, `agentic`, thread id, request id를 추출한다.
 5. agentic 요청이면 workspace id를 검증하고 Agentic runtime으로 분기한다.
-6. 일반 Chat이고 RAG가 enabled이면 RAG worker를 호출한다.
+6. 일반 Chat이고 RAG가 enabled이면 읽기 전용 MCP 검색 결과를 준비하고 RAG worker를 호출한다.
 7. RAG trace를 `X-Rag-Trace` header로 설정한다.
 8. upstream body를 만들고 byte budget fitting을 수행한다.
 9. stream 또는 non-stream 방식으로 upstream을 호출한다.
@@ -220,7 +221,7 @@ Rerank는 local ONNX runtime을 사용한다. remote model download는 비활성
 
 ## 12. RAG context 조립
 
-`src/workers/ragWorker.ts`는 `searchWikiDocs()` 결과를 `docHit` 구조로 변환하고 `src/contextAssembler.ts`로 넘긴다.
+`src/workers/ragWorker.ts`는 `searchWikiDocs()` 결과와 `src/mcpRagSearch.ts`가 표준화한 MCP hit을 하나의 `docHit` 구조로 병합해 `src/contextAssembler.ts`로 넘긴다. MCP는 server의 `autoApproveReadOnly`와 tool의 `readOnlyHint`가 모두 true이고 알려진 데이터 검색 schema를 만족할 때만 호출한다. 실패는 `ragTrace.mcp_search`에 기록하고 Wiki RAG는 계속한다.
 
 Context assembler는 다음을 수행한다.
 
@@ -333,7 +334,8 @@ Worker는 UI thread와 main process의 응답성을 지키기 위해 사용한�
 
 | Worker | 파일 | 책임 |
 | --- | --- | --- |
-| RAG worker | `src/workers/ragWorker.ts` | Wiki 검색, context 조립, budget fitting |
+| MCP RAG adapter | `src/mcpRagSearch.ts` | 안전한 읽기 전용 MCP 검색과 표준 doc hit 변환 |
+| RAG worker | `src/workers/ragWorker.ts` | Wiki/MCP 근거 병합, context 조립, budget fitting |
 | Wiki import worker | `src/workers/wikiImportWorker.ts` | Markdown folder import |
 | KB import worker | `src/workers/wikiKbImportWorker.ts` | KB ZIP import |
 | Vector sync worker | `src/workers/wikiVectorSyncWorker.ts` | embedding/vector queue 처리 |

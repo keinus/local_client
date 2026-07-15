@@ -22,7 +22,7 @@ Agentic runtime에 MCP(Model Context Protocol) 서버를 연결해 외부 tool, 
 - v1에서는 MCP server를 앱 부팅 시 전역 daemon으로 계속 유지하지 않는다.
 - v1에서는 MCP resources/prompts를 system prompt에 자동 주입하지 않는다.
 - v1에서는 MCP server marketplace, install flow, server package manager를 만들지 않는다.
-- v1에서는 일반 Chat 화면에 MCP capability를 열지 않는다. MCP는 Agentic 전용이다.
+- 일반 Chat에는 MCP 전체 capability나 mutating tool을 열지 않는다. `autoApproveReadOnly` server의 검증된 데이터 검색 tool 결과만 Chat RAG evidence로 허용하고, 전체 tools/resources/prompts surface는 Agentic 전용으로 유지한다.
 
 ## 4. 제품 결정
 

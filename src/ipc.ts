@@ -16,6 +16,7 @@ const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce } = require('./ragWorkerRunner');
+const { prepareMcpRagPayload } = require('./mcpRagSearch');
 const { messageReasoningText, textFromTextPartsOnly } = require('./thinkingContent');
 const { getWikiVectorSupportStatus, getWikiVectorDiagnostics } = require('./wikiVectorStore');
 const { settleSavedEmbeddingDevice } = require('./embeddingDeviceProbe');
@@ -761,7 +762,8 @@ function runRagWorkerForPrepare(workerData, signal) {
   return (async () => {
     if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
     const startedAt = Date.now();
-    const result = await buildRagResult(workerData);
+    const preparedWorkerData = await prepareMcpRagPayload(workerData, { signal });
+    const result = await buildRagResult(preparedWorkerData);
     if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
     return addPrepareRagTimings(result, startedAt, 'inline_rerank');
   })();
@@ -2766,6 +2768,7 @@ function registerIpc({
           queryForRetrieval,
           safeDocTopK: resolveSafeDocTopK(ragInput),
           ragConfig: appliedConfig?.rag || {},
+          agenticConfig: appliedConfig?.agentic || {},
           wikiConfig: appliedConfig?.wiki || {},
           upstreamConfig,
           contextError: normalizeRagContextError(ragInput),

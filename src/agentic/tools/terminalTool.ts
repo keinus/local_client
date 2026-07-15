@@ -1,9 +1,14 @@
 const { requestApproval } = require('../approvalStore');
 const { assertPathAllowed } = require('../toolGuards');
-const { detectDangerousCommand, isCommandAllowlisted, normalizeCommand } = require('../dangerousCommand');
+const { detectDangerousCommand, isCommandAllowlisted } = require('../dangerousCommand');
 const { appendBoundedText, limitText, normalizeLimits } = require('../toolOutput');
 const { decodeProcessOutputChunk } = require('../processOutput');
 const { withBundledRipgrepOnPath } = require('../ripgrepRuntime');
+const {
+  commandTextFromInput,
+  shellCommandArgs,
+  structuredProcessSpecFromInput
+} = require('../shellInvocation');
 const {
   startBackgroundProcess,
   listProcesses,
@@ -50,53 +55,6 @@ function approvalRequired(dataRoot, workspaceId, sessionId, operation, request, 
     approvalId: approval.id,
     operation
   };
-}
-
-function shellCommandArgs(command) {
-  const text = String(command || '');
-  if (process.platform === 'win32') {
-    const utf8Preamble = [
-      '$OutputEncoding = New-Object System.Text.UTF8Encoding $false',
-      '[Console]::InputEncoding = $OutputEncoding',
-      '[Console]::OutputEncoding = $OutputEncoding',
-      'try { chcp.com 65001 > $null } catch {}'
-    ].join('; ');
-    return {
-      command: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `${utf8Preamble}; ${text}`]
-    };
-  }
-  return {
-    command: '/bin/sh',
-    args: ['-lc', text]
-  };
-}
-
-function quoteArg(arg) {
-  const text = String(arg || '');
-  if (process.platform === 'win32') return `'${text.replace(/'/g, "''")}'`;
-  return `'${text.replace(/'/g, `'\\''`)}'`;
-}
-
-function commandTextFromInput(input: any = {}) {
-  const command = String(input.command || '').trim();
-  if (!command) throw new Error('command_required');
-  const args = Array.isArray(input.args) ? input.args.map(String) : [];
-  if (!args.length) return command;
-  if (process.platform === 'win32') return `& ${quoteArg(command)} ${args.map(quoteArg).join(' ')}`;
-  return [quoteArg(command), ...args.map(quoteArg)].join(' ');
-}
-
-function structuredProcessSpecFromInput(input: any = {}) {
-  const args = Array.isArray(input.args) ? input.args.map(String) : [];
-  if (!args.length) return null;
-  const command = String(input.command || '').trim();
-  if (!command) return null;
-  if (process.platform === 'win32') {
-    const normalized = command.replaceAll('\\', '/').split('/').pop()?.toLowerCase() || '';
-    if (/\.(?:cmd|bat|ps1)$/.test(normalized) || ['npm', 'npx', 'pnpm', 'yarn'].includes(normalized)) return null;
-  }
-  return { command, args };
 }
 
 function emitToolDelta(ctx: any = {}, stream, text, extra: any = {}) {
@@ -293,8 +251,9 @@ function createTerminalTools(options: any = {}) {
 
   function approvalDecision(input, commandText, cwd) {
     const args = Array.isArray(input.args) ? input.args.map(String) : [];
-    const dangerous = detectDangerousCommand(commandText, args);
-    const allowlisted = isCommandAllowlisted(commandText, [], approvalConfig.commandAllowlist || []);
+    const command = String(input.command || '').trim() || commandText;
+    const dangerous = detectDangerousCommand(command, args);
+    const allowlisted = isCommandAllowlisted(command, args, approvalConfig.commandAllowlist || []);
     if (policy.executeMode === 'deny') throw new Error('terminal_execution_denied');
     if (alwaysAllow) return { required: false, dangerous };
     if (dangerous.dangerous && !allowlisted && String(approvalConfig.mode || 'manual') !== 'off') {
@@ -319,11 +278,15 @@ function createTerminalTools(options: any = {}) {
       toolset: 'terminal',
       interactive: true,
       mutates: true,
-      spec: toolSpec('terminal', 'Run a foreground or background shell command in the current workspace. Supports approval gating, notify_on_complete, and watch_patterns.', {
+      spec: toolSpec('terminal', 'Run a foreground or background shell command in the current workspace. On Windows, command runs in Windows PowerShell 5.1: use one complete command string and do not use && or ||. Supports approval gating, notify_on_complete, and watch_patterns.', {
         type: 'object',
         properties: {
           command: { type: 'string' },
-          args: { type: 'array', items: { type: 'string' }, description: 'Legacy compatibility. Prefer a complete command string.' },
+          args: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Legacy native-executable compatibility only. For PowerShell cmdlets and shell expressions, put the complete Windows PowerShell 5.1 command in command and omit args.'
+          },
           workdir: { type: 'string' },
           background: { type: 'boolean' },
           timeout: { type: 'integer', minimum: 1, maximum: 1800000 },

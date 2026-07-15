@@ -188,6 +188,7 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-RAG-007 | rerank가 실패해도 검색 전체가 실패하면 안 된다. | P0 |
 | PRD-RAG-008 | upstream body budget 초과 시 context/history fitting을 수행해야 한다. | P0 |
 | PRD-RAG-009 | 기본 검색과 RAG는 freshness가 `current`인 Wiki만 사용하고 `needs_refresh` 또는 충돌 page는 검토·적용 전까지 후보에서 제외해야 한다. | P0 |
+| PRD-RAG-010 | Chat RAG는 명시적으로 자동 승인된 read-only 데이터 MCP 검색 결과를 기존 citation/budget 경로에 포함하고 MCP 실패 시 Wiki-only로 계속해야 한다. | P0 |
 
 ### 7.4 Provider gateway
 
@@ -226,7 +227,7 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | --- | --- | --- |
 | PRD-ADMIN-001 | upstream Base URL, token, 기본 모델을 설정할 수 있어야 한다. | P0 |
 | PRD-ADMIN-002 | model catalog sync와 model profile 확인을 제공해야 한다. | P0 |
-| PRD-ADMIN-003 | RAG context budget과 Wiki Top-K를 조정할 수 있어야 한다. | P1 |
+| PRD-ADMIN-003 | RAG context budget, 통합 근거 Top-K, MCP 근거 포함 여부를 조정할 수 있어야 한다. | P1 |
 | PRD-ADMIN-004 | semantic vector 상태와 vector repair/rebuild 기능을 제공해야 한다. | P0 |
 | PRD-ADMIN-005 | local rerank 설정과 상태를 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-006 | Agentic tool policy와 process 상태를 확인할 수 있어야 한다. | P1 |

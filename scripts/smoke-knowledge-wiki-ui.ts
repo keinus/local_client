@@ -447,6 +447,10 @@ function main() {
   assert(chatCitationFilterBlock.includes('!usedIds.has(citationId)'), 'Chat citation map should exclude retrieved but unused sources');
   assert(appText.includes('buildRagCitationMap(messageRagTrace(message), message?.content)'), 'Chat source strips and Wiki drafts should filter citations against answer content');
   assert(appText.includes('buildRagCitationMap(ragTrace, msg.content)'), 'Chat markdown should receive only citations used by the answer');
+  const wikiCitationPathBlock = appText.slice(appText.indexOf('function wikiPathFromCitation'), appText.indexOf('function messageRagTrace'));
+  assert(wikiCitationPathBlock.includes("if (sourceUri) return '';"), 'non-Wiki MCP citations must not be treated as Wiki paths');
+  assert(chatCitationFilterBlock.includes('mcp_server_id'), 'Chat citation metadata should retain the MCP server id');
+  assert(appText.includes("startsWith('mcp://')"), 'MCP citation chips should expose a safe metadata view');
   const normalizeCitationStart = appText.indexOf('function normalizeRagCitationId');
   const wikiPathStart = appText.indexOf('function wikiPathFromCitation', normalizeCitationStart);
   const messageTraceStart = appText.indexOf('function messageRagTrace', wikiPathStart);

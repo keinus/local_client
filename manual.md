@@ -122,7 +122,7 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 1. 상단 mode switch에서 `대화`를 선택합니다.
 2. 모델을 선택합니다.
 3. `RAG`가 켜져 있는지 확인합니다.
-4. 필요하면 preset 또는 `Wiki Top-K`를 조정합니다.
+4. 필요하면 preset 또는 `통합 근거 Top-K`를 조정합니다.
 5. 질문을 입력하고 전송합니다.
 
 대화 모드의 주요 옵션:
@@ -131,8 +131,8 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 | --- | --- |
 | `모델` | 현재 대화에 사용할 upstream model |
 | `Stream` | 응답 streaming 여부 |
-| `RAG` | Wiki RAG context 삽입 여부 |
-| `Wiki Top-K` | retrieval 후보 수 |
+| `RAG` | Wiki와 허용된 MCP 데이터 검색 context 삽입 여부 |
+| `통합 근거 Top-K` | 최종 context에 넣을 Wiki+MCP 근거 수 |
 | `Balanced` | 기본 Top-K 20 |
 | `Deep Wiki` | 기본 Top-K 30 |
 | `Fast` | 기본 Top-K 8 |
@@ -140,7 +140,7 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 전송하면 앱은 다음 순서로 동작합니다.
 
 1. 마지막 사용자 질문을 retrieval query로 사용합니다.
-2. Wiki page를 검색합니다.
+2. Wiki page와 허용된 읽기 전용 데이터 MCP를 검색합니다.
 3. context budget에 맞게 문서를 고릅니다.
 4. system message 뒤에 RAG context를 삽입합니다.
 5. upstream chat completions endpoint로 요청합니다.
@@ -149,7 +149,7 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 
 ### Citation 확인
 
-답변에 `[D1]`, `[D2]` 같은 citation이 있으면 클릭할 수 있습니다. citation modal에서 해당 source URI, title, section, context pack 정보를 확인하고 Knowledge의 문서로 이동할 수 있습니다.
+답변에 `[D1]`, `[D2]` 같은 citation이 있으면 클릭할 수 있습니다. Wiki citation은 근거 문서로 이동하고, MCP citation은 server/tool/source URI metadata를 표시합니다.
 
 Citation audit는 다음을 요약합니다.
 
@@ -403,7 +403,12 @@ Admin의 연결 section에서 다음 값을 설정합니다.
 | `enabledDefault` | `true` | Provider request metadata가 없을 때 RAG 기본 on/off |
 | `contextMaxCharsTotal` | `64000` | 전체 context 문자 budget |
 | `contextDocsMaxChars` | `52000` | 문서 context 문자 budget |
-| `docTopKDefault` | `20` | 기본 Wiki Top-K이자 최종 context chunk 수 |
+| `docTopKDefault` | `20` | 기본 통합 근거 Top-K이자 최종 context chunk 수 |
+| `mcpSearchEnabled` | `true` | 승인된 읽기 전용 MCP 데이터 검색을 Chat RAG에 포함 |
+| `mcpSearchMaxServers` | `4` | 한 요청에서 검색할 MCP server 상한 |
+| `mcpSearchMaxHits` | `8` | MCP hit 전역 상한. Wiki가 있으면 통합 Top-K의 약 1/3만 예약 |
+| `mcpSearchTimeoutMs` | `8000` | MCP discovery와 검색의 요청별 시간 상한 |
+| `mcpSearchMaxCharsPerHit` | `6000` | MCP 근거 한 건의 최대 문자 수 |
 | `reversePacking` | `true` | 최종 rendering 순서 |
 | `wiki.includeNeedsRefreshInRag` | `false` | `갱신 필요`/충돌 Wiki를 RAG에 포함하는 고급 호환 옵션. 일반 사용에는 권장하지 않음 |
 
@@ -496,6 +501,7 @@ Admin에서 확인할 수 있는 운영 항목:
 - upstream 적용 상태와 token 저장 상태
 - model catalog와 선택 모델 profile
 - RAG 기본값과 context budget
+- 읽기 전용 MCP 데이터 근거 포함 여부
 - semantic vector support status, queue, table 상태
 - vector retry/rebuild job 진행 상태
 - history summary와 저장된 message metadata
@@ -956,7 +962,7 @@ Workspace는 history compaction summary를 사용해 payload를 줄이려고 시
 
 - `contextMaxCharsTotal`
 - `contextDocsMaxChars`
-- `Wiki Top-K`
+- `통합 근거 Top-K`
 - `contextCompactionEnabled`
 
 ### 검색 결과가 적습니다

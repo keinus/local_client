@@ -175,6 +175,7 @@ function buildExpression() {
       const alignedWithinPixel = (values) => values.length > 0 && values.every((value) => Math.abs(value - values[0]) <= 1);
       const frequentSettingIds = [
         'adminRagEnabledDefault',
+        'adminRagMcpSearchEnabled',
         'adminDocTopKDefault',
         'adminContextMaxCharsTotal',
         'adminContextDocsMaxChars',
@@ -244,6 +245,7 @@ function buildExpression() {
         topKRange: document.getElementById('adminDocTopKDefaultRange')?.value || '',
         contextTotal: document.getElementById('adminContextMaxCharsTotal')?.value || '',
         contextDocs: document.getElementById('adminContextDocsMaxChars')?.value || '',
+        mcpSearchEnabled: document.getElementById('adminRagMcpSearchEnabled')?.checked === true,
         logRotateSizeMb: document.getElementById('adminLogRotateMaxBytes')?.value || '',
         timeoutInAdvanced: Boolean(document.getElementById('adminUpstreamTimeoutMs')?.closest('[data-admin-advanced-block=\"runtime\"]')),
         redirectFieldPresent: Boolean(document.getElementById('adminRedirectLimit')),
@@ -295,6 +297,9 @@ function buildExpression() {
       };
 
       inputValue('#adminLogRotateMaxBytes', '48');
+      const mcpSearchInput = document.getElementById('adminRagMcpSearchEnabled');
+      mcpSearchInput.checked = false;
+      mcpSearchInput.dispatchEvent(new Event('change', { bubbles: true }));
       const sizeHints = {
         log: document.getElementById('adminLogRotateMaxBytesHint')?.textContent?.trim() || ''
       };
@@ -307,13 +312,16 @@ function buildExpression() {
 
       const savedConfig = await window.appApi.getRuntimeConfig();
       const persistedAfterSave = {
-        logRotateMaxBytes: Number(savedConfig?.saved?.logging?.rotateMaxBytes || 0)
+        logRotateMaxBytes: Number(savedConfig?.saved?.logging?.rotateMaxBytes || 0),
+        mcpSearchEnabled: savedConfig?.saved?.rag?.mcpSearchEnabled
       };
 
       inputValue('#adminLogRotateMaxBytes', initial.logRotateSizeMb || '20');
       inputValue('#adminDocTopKDefault', initial.topKNumber || '20');
       inputValue('#adminContextMaxCharsTotal', initial.contextTotal || '64000');
       inputValue('#adminContextDocsMaxChars', initial.contextDocs || '52000');
+      mcpSearchInput.checked = initial.mcpSearchEnabled;
+      mcpSearchInput.dispatchEvent(new Event('change', { bubbles: true }));
       click('#saveConfigBtn');
       await waitFor('admin_restored', () => {
         const text = document.getElementById('adminNotice')?.textContent?.trim() || '';
@@ -366,6 +374,7 @@ async function main() {
     assert(result.initial.stickyBarVisible === true, 'sticky action bar should exist');
     assert(result.initial.saveButtonLabel === '설정 저장', 'save button label mismatch');
     assert(result.initial.logRotateSizeMb === '20', 'log rotate size input should use MB units');
+    assert(result.initial.mcpSearchEnabled === true, 'MCP RAG search should default to enabled');
     assert(result.initial.timeoutInAdvanced === true, 'API timeout should be placed in advanced network block');
     assert(result.initial.redirectFieldPresent === false, 'legacy redirect limit field should be removed');
     assert(result.initial.finalContextChunkCountPresent === false, 'final context count field should be removed because Top-K controls it');
@@ -414,9 +423,10 @@ async function main() {
     assert(result.contextAfterClamp.docsRange === '128000', 'docs context range should sync clamped value');
     assert(result.sizeHints.log.includes('48 MB'), 'log rotate hint should use MB units');
     assert(result.persistedAfterSave.logRotateMaxBytes === 48 * 1024 * 1024, 'log rotate size should persist as bytes');
+    assert(result.persistedAfterSave.mcpSearchEnabled === false, 'MCP RAG toggle should persist through Admin config save');
     assert(result.retrievalUi.folderCount === 4, 'Admin RAG should render four low-frequency folders');
     assert(result.retrievalUi.allCollapsedByDefault === true, 'Admin RAG folders should be collapsed by default');
-    assert(result.retrievalUi.primaryRowCount === 4, 'Admin RAG should render four aligned primary setting rows');
+    assert(result.retrievalUi.primaryRowCount === 5, 'Admin RAG should render five aligned primary setting rows');
     assert(result.retrievalUi.rowWidthsAligned === true, 'Admin RAG primary rows should share one width');
     assert(result.retrievalUi.labelColumnsAligned === true, 'Admin RAG labels should share one vertical edge');
     assert(result.retrievalUi.controlColumnsAligned === true, 'Admin RAG controls should share one vertical edge');

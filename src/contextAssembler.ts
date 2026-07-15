@@ -168,6 +168,10 @@ function normalizeDocHit(hit) {
     sparse_rank: hit.sparse_rank == null ? null : Number(hit.sparse_rank),
     retrieval_rationale: String(hit.retrieval_rationale || ''),
     context_unit: String(hit.context_unit || hit.contextUnit || ''),
+    source_type: String(hit.source_type || hit.sourceType || ''),
+    mcp_server_id: String(hit.mcp_server_id || hit.mcpServerId || ''),
+    mcp_server_title: String(hit.mcp_server_title || hit.mcpServerTitle || ''),
+    mcp_tool_name: String(hit.mcp_tool_name || hit.mcpToolName || ''),
     context_compacted: hit.context_compacted === true || hit.compacted === true,
     compact_mode: String(hit.compact_mode || ''),
     compact_error: String(hit.compact_error || ''),
@@ -263,6 +267,9 @@ function estimateDocHitOverhead(item) {
     item.section_path ? `section=${item.section_path} ` : '',
     item.matched_child_id ? `child=${item.matched_child_id} ` : '',
     item.context_unit ? `unit=${item.context_unit} ` : '',
+    item.source_type ? `provider=${item.source_type} ` : '',
+    item.mcp_server_id ? `mcp_server=${item.mcp_server_id} ` : '',
+    item.mcp_tool_name ? `mcp_tool=${item.mcp_tool_name} ` : '',
     item.start_line && item.end_line ? `lines=${item.start_line}-${item.end_line} ` : '',
     item.context_pack_mode ? `pack=${item.context_pack_mode} ` : '',
     item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
@@ -307,7 +314,10 @@ function applyBudgets(orderedHits, budgets, options: any = {}) {
 
     const framingOverhead = estimateDocHitOverhead(item);
     const budget = Math.min(totalRemain, typeRemain) - framingOverhead;
-    const itemMinPackedChars = Math.min(minPackedChars, body.trim().length);
+    const normalizedBody = item.preserve_line_breaks === true
+      ? compactMultiline(body)
+      : compactWhitespace(body);
+    const itemMinPackedChars = Math.min(minPackedChars, normalizedBody.length);
     if (budget < itemMinPackedChars) {
       omitted.push({ ...item, omission_reason: 'context_budget_exhausted', remaining_chars: Math.max(0, budget) });
       continue;
@@ -347,6 +357,9 @@ function renderHit(item, counters) {
     item.section_path ? `section=${item.section_path}` : '',
     item.matched_child_id ? `child=${item.matched_child_id}` : '',
     item.context_unit ? `unit=${item.context_unit}` : '',
+    item.source_type ? `provider=${item.source_type}` : '',
+    item.mcp_server_id ? `mcp_server=${item.mcp_server_id}` : '',
+    item.mcp_tool_name ? `mcp_tool=${item.mcp_tool_name}` : '',
     item.start_line && item.end_line ? `lines=${item.start_line}-${item.end_line}` : '',
     item.context_pack_mode ? `pack=${item.context_pack_mode}` : '',
     item.retrieval_rationale ? `why=${item.retrieval_rationale}` : ''
@@ -420,6 +433,10 @@ function traceIncludedHit(item, index) {
     section_path: String(item.section_path || ''),
     matched_child_id: String(item.matched_child_id || ''),
     context_unit: String(item.context_unit || ''),
+    source_type: String(item.source_type || ''),
+    mcp_server_id: String(item.mcp_server_id || ''),
+    mcp_server_title: String(item.mcp_server_title || ''),
+    mcp_tool_name: String(item.mcp_tool_name || ''),
     start_line: Number(item.start_line || 0),
     end_line: Number(item.end_line || 0),
     pack: String(item.context_pack_mode || ''),

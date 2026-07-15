@@ -96,8 +96,10 @@ function toolGuidance(toolNames) {
   if (hasTool(toolNames, ['terminal', 'process'])) {
     sections.push([
       '### Terminal 지침',
-      '이 프로젝트는 Windows를 대상으로 합니다. terminal 또는 code_execution helper로 console command를 요청할 때 direct console command는 Windows PowerShell syntax로 작성하세요.',
+      '이 프로젝트의 direct terminal command는 Windows PowerShell 5.1로 실행됩니다. terminal 또는 code_execution helper로 console command를 요청할 때 Windows PowerShell 5.1 syntax로 작성하세요.',
       'direct terminal command에는 export, rm -rf, grep pipeline, POSIX heredoc 같은 bash/sh 전용 syntax를 사용하지 마세요.',
+      'Windows PowerShell 5.1은 &&와 ||를 지원하지 않습니다. 앞선 외부 명령이 성공한 경우에만 다음 명령을 실행하려면 if ($LASTEXITCODE -eq 0) { ... }를 사용하거나 terminal 호출을 분리하세요.',
+      '세미콜론(;)은 앞선 명령의 성공 여부와 관계없이 다음 명령을 실행해도 될 때만 사용하세요.',
       "Use PowerShell conventions such as $env:NAME='value', Get-Content, Select-String, Copy-Item, Move-Item, Remove-Item, and Start-Process.",
       'npm scripts are separate from direct terminal commands; keep package.json scripts shell-neutral where possible.',
       'npm script는 direct terminal command와 별개입니다. package.json script는 가능하면 shell-neutral하게 유지하고, PowerShell 전용 script가 꼭 필요하면 powershell.exe -NoProfile -ExecutionPolicy Bypass를 명시하세요.'

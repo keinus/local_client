@@ -1835,7 +1835,7 @@ function workspaceRagTone() {
 }
 
 function workspaceRetrievalLabel() {
-  return state.ragEnabled ? `Wiki RAG · Wiki ${formatNumber(state.docTopK)}` : 'RAG Off';
+  return state.ragEnabled ? `통합 RAG · Top-K ${formatNumber(state.docTopK)}` : 'RAG Off';
 }
 
 function currentChatStatusLabel() {
@@ -1854,7 +1854,7 @@ function chatStatusTone() {
 
 function chatStatusDetail() {
   if (state.cancelingChat) return '현재 요청을 정리하고 연결을 해제하는 중입니다.';
-  if (state.ragSearching) return 'Wiki 컨텍스트를 찾고 있습니다.';
+  if (state.ragSearching) return 'Wiki와 허용된 MCP 근거를 찾고 있습니다.';
   if (state.sending) return state.stream ? '응답 토큰을 계속 수신하는 중입니다.' : '모델이 최종 응답을 작성하는 중입니다.';
   return '질문을 입력하면 현재 세션 설정으로 바로 전송됩니다.';
 }
@@ -2051,6 +2051,7 @@ function renderRagTraceSummary(trace) {
   const totalMs = firstTiming('provider_worker_total_ms', 'total_ms');
   const preSearchMs = firstTiming('pre_search_ms');
   const searchMs = firstTiming('search_ms', 'search_total_ms');
+  const mcpSearchMs = firstTiming('mcp_search_ms');
   const postSearchMs = firstTiming('post_search_ms');
   const bm25Ms = firstTiming('search_bm25_ms');
   const ftsMs = firstTiming('search_fts_ms');
@@ -2064,13 +2065,16 @@ function renderRagTraceSummary(trace) {
   const traceMs = firstTiming('trace_finalize_ms');
   const injectMs = firstTiming('inject_ms');
   const workerOverheadMs = firstTiming('provider_worker_overhead_ms');
+  const mcpRetrieved = Number(trace?.mcp_search?.retrieved_count || 0);
   const summary = [
-    requested ? `Wiki 검색 ${formatNumber(requested)} 요청` : 'Wiki 검색',
+    requested ? `통합 근거 ${formatNumber(requested)} 요청` : '통합 근거',
     `검색 ${formatNumber(retrieved)}`,
+    mcpRetrieved ? `MCP ${formatNumber(mcpRetrieved)}` : '',
     `포함 ${formatNumber(included)}`,
     timingLabel('전체', totalMs),
     timingLabel('검색전', preSearchMs),
     timingLabel('검색', searchMs),
+    timingLabel('MCP', mcpSearchMs),
     timingLabel('검색후', postSearchMs),
     timingLabel('BM25', bm25Ms),
     timingLabel('FTS', ftsMs),
@@ -3329,6 +3333,7 @@ function usedRagCitationIds(markdown) {
 function wikiPathFromCitation(citation) {
   const sourceUri = String(citation?.source_uri || '').trim();
   if (sourceUri.startsWith('wiki:')) return sourceUri.slice(5);
+  if (sourceUri) return '';
   const sectionPath = String(citation?.section_path || '').trim();
   if (sectionPath) return sectionPath;
   return '';
@@ -3513,6 +3518,7 @@ function ragTraceTimingParts(trace) {
     timingPart('전체', firstTiming('provider_worker_total_ms', 'total_ms')),
     timingPart('검색전', firstTiming('pre_search_ms')),
     timingPart('검색', firstTiming('search_ms', 'search_total_ms')),
+    timingPart('MCP', firstTiming('mcp_search_ms')),
     timingPart('검색후', firstTiming('post_search_ms')),
     timingPart('BM25', firstTiming('search_bm25_ms')),
     timingPart('FTS', firstTiming('search_fts_ms')),
@@ -3535,11 +3541,13 @@ function ragTracePrelude(message) {
   const requested = Number(trace.requested_top_k || 0);
   const retrieved = Number(trace.retrieved_count || 0);
   const included = Number(trace.included_count || 0);
+  const mcpRetrieved = Number(trace?.mcp_search?.retrieved_count || 0);
   const timingParts = ragTraceTimingParts(trace);
   if (!requested && !retrieved && !included && !timingParts.length) return '';
   const parts = [
-    requested ? `Wiki ${formatNumber(requested)} 요청` : 'Wiki',
+    requested ? `통합 근거 ${formatNumber(requested)} 요청` : '통합 근거',
     `검색 ${formatNumber(retrieved)}`,
+    mcpRetrieved ? `MCP ${formatNumber(mcpRetrieved)}` : '',
     `포함 ${formatNumber(included)}`,
     ...timingParts
   ].filter(Boolean);
@@ -3595,6 +3603,10 @@ function buildRagCitationMap(trace, markdown) {
       end_line: Number(row?.end_line || 0),
       pack: String(row?.pack || ''),
       score: Number(row?.score || 0),
+      source_type: String(row?.source_type || ''),
+      mcp_server_id: String(row?.mcp_server_id || ''),
+      mcp_server_title: String(row?.mcp_server_title || ''),
+      mcp_tool_name: String(row?.mcp_tool_name || ''),
       wiki_path: wikiPathFromCitation(row)
     };
   }
@@ -4273,9 +4285,9 @@ function renderAdminUi() {
     fallback: DEFAULT_UPSTREAM_MAX_BYTES
   });
 
-  setInfo('adminDocTopKDefaultHint', `Wiki 후보 ${formatNumber(docTopK || 0)}개`);
+  setInfo('adminDocTopKDefaultHint', `통합 근거 ${formatNumber(docTopK || 0)}개`);
   setInfo('adminContextMaxCharsTotalHint', `총 ${formatCharsCompact(totalChars)}`);
-  setInfo('adminContextDocsMaxCharsHint', `Wiki ${formatCharsCompact(docChars)}`);
+  setInfo('adminContextDocsMaxCharsHint', `근거 ${formatCharsCompact(docChars)}`);
   setInfo('adminUpstreamMaxBytesHint', `${formatBytesCompact(upstreamMaxBytes)} upstream JSON budget`);
 
   const logRotateBytesField = document.getElementById('adminLogRotateMaxBytes');
@@ -4825,16 +4837,25 @@ function adminRagSettingsHtml() {
             <label class="admin-setting-row admin-switch-setting-row">
               <span class="admin-setting-label">
                 <strong>기본 RAG 활성화</strong>
-                <small id="adminRagEnabledDefaultHint">새 대화에서 Wiki 검색을 기본으로 사용합니다.</small>
+                <small id="adminRagEnabledDefaultHint">새 대화에서 Wiki와 허용된 MCP 근거 검색을 기본으로 사용합니다.</small>
               </span>
               <span class="admin-setting-control admin-setting-switch-control">
                 <input id="adminRagEnabledDefault" class="toggle-switch" type="checkbox" aria-describedby="adminRagEnabledDefaultHint" />
               </span>
             </label>
+            <label class="admin-setting-row admin-switch-setting-row">
+              <span class="admin-setting-label">
+                <strong>MCP 데이터 근거 포함</strong>
+                <small id="adminRagMcpSearchEnabledHint">읽기 전용으로 승인된 데이터 제공형 MCP 검색 결과를 Wiki와 함께 사용합니다.</small>
+              </span>
+              <span class="admin-setting-control admin-setting-switch-control">
+                <input id="adminRagMcpSearchEnabled" class="toggle-switch" type="checkbox" aria-describedby="adminRagMcpSearchEnabledHint" />
+              </span>
+            </label>
             <label class="admin-setting-row">
               <span class="admin-setting-label">
-                <strong>Wiki Top-K</strong>
-                <small>한 번에 가져올 Wiki 후보 수입니다.</small>
+                <strong>통합 근거 Top-K</strong>
+                <small>Wiki와 MCP에서 최종 context에 넣을 근거 수입니다.</small>
               </span>
               <span class="admin-setting-control">
                 <span class="admin-aligned-range-control">
@@ -4847,7 +4868,7 @@ function adminRagSettingsHtml() {
             <label class="admin-setting-row">
               <span class="admin-setting-label">
                 <strong>총 컨텍스트</strong>
-                <small>대화와 Wiki를 합친 전체 입력 문자 예산입니다.</small>
+                <small>대화와 검색 근거를 합친 전체 입력 문자 예산입니다.</small>
               </span>
               <span class="admin-setting-control">
                 <span class="admin-aligned-range-control">
@@ -4859,8 +4880,8 @@ function adminRagSettingsHtml() {
             </label>
             <label class="admin-setting-row">
               <span class="admin-setting-label">
-                <strong>Wiki 컨텍스트</strong>
-                <small>전체 예산 중 Wiki 근거에 사용할 최대 문자 수입니다.</small>
+                <strong>근거 컨텍스트</strong>
+                <small>전체 예산 중 Wiki와 MCP 근거에 사용할 최대 문자 수입니다.</small>
               </span>
               <span class="admin-setting-control">
                 <span class="admin-aligned-range-control">
@@ -6140,17 +6161,67 @@ function agenticEventFingerprint(event) {
   }
 }
 
+function canonicalAgenticEventList(events) {
+  let rows = [];
+  for (const event of Array.isArray(events) ? events : []) {
+    if (!event || typeof event !== 'object') continue;
+    rows = mergeAgenticRunEventList(rows, event);
+  }
+  return rows;
+}
+
+function agenticTextDeltaEvent(event) {
+  return ['reasoning_delta', 'text_delta', 'step_text_delta', 'section_delta']
+    .includes(String(event?.type || event?.event || '').trim());
+}
+
+function agenticTextDeltaValue(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  if (type === 'reasoning_delta') {
+    return String(event?.reasoning || event?.reasoning_content || event?.text || event?.delta || '');
+  }
+  return String(event?.text || event?.delta || event?.content || '');
+}
+
+function mergeAgenticTextDeltaSnapshots(localEvent, remoteEvent) {
+  const localText = agenticTextDeltaValue(localEvent);
+  const remoteText = agenticTextDeltaValue(remoteEvent);
+  const preferredText = remoteText.startsWith(localText)
+    ? remoteText
+    : localText.startsWith(remoteText)
+      ? localText
+      : remoteText.length > localText.length ? remoteText : localText;
+  const merged = { ...localEvent, ...remoteEvent };
+  if (String(merged.type || merged.event || '').trim() === 'reasoning_delta') {
+    merged.reasoning = preferredText;
+    delete merged.reasoning_content;
+    delete merged.text;
+    delete merged.delta;
+  } else {
+    merged.text = preferredText;
+    delete merged.delta;
+  }
+  return merged;
+}
+
 function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
-  let rows = Array.isArray(localEvents)
-    ? localEvents.filter((event) => event && typeof event === 'object')
-    : [];
+  let rows = canonicalAgenticEventList(localEvents);
   const seen = new Set(rows.map(agenticEventFingerprint));
-  const incoming = Array.isArray(remoteEvents)
-    ? remoteEvents.filter((event) => event && typeof event === 'object')
-    : [];
+  const incoming = canonicalAgenticEventList(remoteEvents);
   for (const event of incoming) {
     const key = agenticEventFingerprint(event);
     if (seen.has(key)) continue;
+    if (agenticTextDeltaEvent(event)) {
+      const deltaKey = agenticDeltaMergeKey(event);
+      const localIndex = rows.findIndex((row) => (
+        agenticTextDeltaEvent(row) && agenticDeltaMergeKey(row) === deltaKey
+      ));
+      if (localIndex >= 0) {
+        rows[localIndex] = mergeAgenticTextDeltaSnapshots(rows[localIndex], event);
+        seen.add(agenticEventFingerprint(rows[localIndex]));
+        continue;
+      }
+    }
     rows = mergeAgenticRunEventList(rows, event);
     seen.add(key);
   }
@@ -8988,7 +9059,7 @@ function renderViews() {
                 <div class="workspace-runtime-tuning-row workspace-runtime-tuning-controls">
                   <div class="workspace-runtime-inline-controls">
                     <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
-                      <span>Wiki RAG</span>
+                      <span>통합 RAG</span>
                       <input id="sessionRagEnabled" type="checkbox" />
                     </label>
                     <label class="field checkbox-field compact-field workspace-runtime-toggle-field">
@@ -8998,10 +9069,10 @@ function renderViews() {
                   </div>
                   <div class="workspace-topk-grid">
                     <label class="field compact-field workspace-range-field">
-                      <span>Wiki Top-K</span>
+                      <span>근거 Top-K</span>
                       <div class="workspace-range-control">
-                        <input id="sessionDocTopK" type="number" min="1" max="50" aria-label="Wiki Top-K 값" />
-                        <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" aria-label="Wiki Top-K 범위" />
+                        <input id="sessionDocTopK" type="number" min="1" max="50" aria-label="근거 Top-K 값" />
+                        <input id="sessionDocTopKRange" type="range" min="1" max="50" step="1" aria-label="근거 Top-K 범위" />
                       </div>
                     </label>
                   </div>
@@ -9364,8 +9435,8 @@ function mountChatWikiSaveActions(box, messages) {
           const sourceButton = document.createElement('button');
           sourceButton.type = 'button';
           sourceButton.className = 'message-source-chip';
-          sourceButton.textContent = `${citationId} · ${citation?.title || citation?.wiki_path || 'Wiki 근거'}`;
-          sourceButton.title = citation?.wiki_path || citation?.section_path || citation?.title || citationId;
+          sourceButton.textContent = `${citationId} · ${citation?.title || citation?.wiki_path || '검색 근거'}`;
+          sourceButton.title = citation?.wiki_path || citation?.source_uri || citation?.section_path || citation?.title || citationId;
           sourceButton.addEventListener('click', () => {
             window.dispatchEvent(new CustomEvent('chat:citation-click', {
               detail: { citationId, citation }
@@ -9677,6 +9748,9 @@ function citationMetaHtml(citation, doc) {
     ['Citation', citation?.citation_id || ''],
     ['Path', doc?.path || citation?.wiki_path || ''],
     ['Source', citation?.source_uri || ''],
+    ['MCP server', citation?.mcp_server_title || citation?.mcp_server_id || ''],
+    ['MCP tool', citation?.mcp_tool_name || ''],
+    ['Result', citation?.matched_child_id || ''],
     ['Lines', citation?.start_line && citation?.end_line ? `${citation.start_line}-${citation.end_line}` : ''],
     ['Pack', citation?.pack || '']
   ].filter((row) => String(row[1] || '').trim());
@@ -9766,6 +9840,24 @@ async function handleChatCitationClick(event) {
   }
   const wikiPath = String(citation.wiki_path || wikiPathFromCitation(citation)).trim();
   if (!wikiPath) {
+    if (String(citation.source_uri || '').startsWith('mcp://')) {
+      const mcpSummary = [
+        `# ${citation.title || `${citationId} MCP 근거`}`,
+        '',
+        '> 이 근거는 Chat 요청 시 읽기 전용 MCP 검색에서 가져왔으며 Wiki에 영구 복사하지 않았습니다.',
+        '',
+        `- Source: ${citation.source_uri}`,
+        citation.mcp_server_title || citation.mcp_server_id ? `- Server: ${citation.mcp_server_title || citation.mcp_server_id}` : '',
+        citation.mcp_tool_name ? `- Tool: ${citation.mcp_tool_name}` : '',
+        citation.section_path ? `- Section: ${citation.section_path}` : ''
+      ].filter(Boolean).join('\n');
+      showChatCitationModal({
+        citationId,
+        citation,
+        doc: { title: citation.title || `${citationId} MCP 근거`, body_markdown: mcpSummary }
+      });
+      return;
+    }
     showChatNotice(`${citationId}는 열 수 있는 Wiki 문서가 아닙니다.`, 'warning');
     return;
   }
@@ -13400,6 +13492,7 @@ function syncConfigForm() {
   setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 600000);
 
   setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
+  setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
   setValue('adminDocTopKDefault', cfg.rag?.docTopKDefault || 20);
   setValue('adminContextMaxCharsTotal', cfg.rag?.contextMaxCharsTotal || 64000);
   setValue('adminContextDocsMaxChars', cfg.rag?.contextDocsMaxChars || 52000);
@@ -13465,7 +13558,8 @@ function readConfigForm() {
   cfg.provider.upstreamTimeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 600000);
 
   cfg.rag.enabledDefault = Boolean(document.getElementById('adminRagEnabledDefault').checked);
-  cfg.rag.docTopKDefault = ensurePositiveInt(document.getElementById('adminDocTopKDefault').value, 'Wiki Top-K', 20);
+  cfg.rag.mcpSearchEnabled = Boolean(document.getElementById('adminRagMcpSearchEnabled')?.checked);
+  cfg.rag.docTopKDefault = ensurePositiveInt(document.getElementById('adminDocTopKDefault').value, '통합 근거 Top-K', 20);
   cfg.rag.contextMaxCharsTotal = ensurePositiveInt(document.getElementById('adminContextMaxCharsTotal').value, '총 컨텍스트 예산', 64000);
   cfg.rag.contextDocsMaxChars = ensurePositiveInt(document.getElementById('adminContextDocsMaxChars').value, '문서 컨텍스트 예산', 52000);
   if (cfg.rag.contextDocsMaxChars > cfg.rag.contextMaxCharsTotal) {
@@ -13606,7 +13700,7 @@ async function prepareRagPayloadForSend(payload) {
     }
   };
   if (estimateJsonPayloadBytes(preparedPayload) > PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES) {
-    showChatNotice('Prepared Wiki RAG payload is large. Sending through provider-side RAG assembly...', 'warning');
+    showChatNotice('Prepared integrated RAG payload is large. Sending through provider-side RAG assembly...', 'warning');
     return {
       ...payload,
       metadata: {
@@ -17925,6 +18019,7 @@ function bindEvents() {
   [
     'adminBaseUrl',
     'adminRagEnabledDefault',
+    'adminRagMcpSearchEnabled',
     'adminDocTopKDefault',
     'adminUpstreamTimeoutMs',
     'adminContextMaxCharsTotal',

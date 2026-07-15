@@ -127,6 +127,9 @@ async function main() {
     toolsets: ['terminal']
   });
   assert(askRegistry.names().includes('terminal'), 'terminal toolset should expose terminal');
+  const terminalSpec = askRegistry.toolSpecs().find((spec) => spec?.function?.name === 'terminal');
+  assert(String(terminalSpec?.function?.description || '').includes('Windows PowerShell 5.1'), 'terminal tool schema should disclose the Windows PowerShell 5.1 runtime');
+  assert(String(terminalSpec?.function?.description || '').includes('do not use && or ||'), 'terminal tool schema should reject unsupported PowerShell chaining operators');
   const pending = await askRegistry.execute('terminal', {
     command: process.execPath,
     args: ['-e', 'console.log("approval")']
@@ -235,6 +238,15 @@ async function main() {
       timeoutMs: 10000
     });
     assert(cmdShimOut.ok === true && /^\d+\./m.test(String(cmdShimOut.stdout || '')), 'structured .cmd invocation should retain shell compatibility');
+    const cmdletArgsOut = await allowRegistry.execute('terminal', {
+      command: 'Write-Output',
+      args: ['cmdlet-args-ok'],
+      timeoutMs: 10000
+    });
+    assert(
+      cmdletArgsOut.ok === true && String(cmdletArgsOut.stdout || '').includes('cmdlet-args-ok'),
+      'PowerShell cmdlet + args input should remain inside PowerShell instead of direct spawn'
+    );
   }
 
   const controlMarker = path.join(tempRoot, 'terminal-tree-control.txt');

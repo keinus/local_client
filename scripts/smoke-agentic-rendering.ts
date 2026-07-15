@@ -989,6 +989,49 @@ function buildRenderExpression() {
       const cancelPreservationSnapshot = {
         messageText: document.getElementById('agenticMessages')?.textContent || ''
       };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-thinking-history-merge-thread',
+        selectedRunId: 'agentic_thinking_history_merge_run',
+        activeRunId: 'agentic_thinking_history_merge_run',
+        running: true,
+        runs: [
+          {
+            runId: 'agentic_thinking_history_merge_run',
+            threadId: 'agentic-thinking-history-merge-thread',
+            status: 'running',
+            prompt: 'thinking history merge smoke',
+            liveThinking: 'AB',
+            agenticEvents: [
+              { type: 'reasoning_delta', step: 1, reasoning: 'AB' }
+            ]
+          }
+        ]
+      });
+      await waitFor(() => String(document.querySelector('[data-agentic-segment-markdown="reasoning"]')?.textContent || '').trim() === 'AB');
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-thinking-history-merge-thread',
+        selectedRunId: 'agentic_thinking_history_merge_run',
+        activeRunId: '',
+        running: false,
+        runs: [
+          {
+            runId: 'agentic_thinking_history_merge_run',
+            threadId: 'agentic-thinking-history-merge-thread',
+            status: 'completed',
+            prompt: 'thinking history merge smoke',
+            liveThinking: 'AB',
+            agenticEvents: [
+              { type: 'reasoning_delta', step: 1, reasoning: 'A' },
+              { type: 'reasoning_delta', step: 1, reasoning: 'B' }
+            ]
+          }
+        ]
+      });
+      await waitFor(() => document.querySelector('[data-agentic-segment-markdown="reasoning"]'));
+      const thinkingHistoryMergeSnapshot = {
+        text: String(document.querySelector('[data-agentic-segment-markdown="reasoning"]')?.textContent || '').trim(),
+        reasoningSegments: document.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length
+      };
       const layoutTodos = Array.from({ length: 10 }, (_, index) => ({
         id: 'layout_todo_' + index,
         status: index === 0 ? 'in_progress' : index === 1 ? 'done' : 'pending',
@@ -1073,6 +1116,7 @@ function buildRenderExpression() {
         historyNewChatSnapshot,
         historySelectedSnapshot,
         cancelPreservationSnapshot,
+        thinkingHistoryMergeSnapshot,
         commandUiSnapshot,
         agenticPromptAutoGrowSnapshot,
         runHistoryLayoutSnapshot
@@ -1158,6 +1202,16 @@ async function main() {
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       const result: any = await client.evaluate(buildRenderExpression());
+      const thinkingMergeOnly = process.argv.includes('--thinking-merge-only');
+      if (thinkingMergeOnly) {
+        assert(result?.ok === true, 'expected render result');
+        assert(result.thinkingHistoryMergeSnapshot?.text === 'AB', `completed history refresh should not duplicate thinking, got ${result.thinkingHistoryMergeSnapshot?.text}`);
+        assert(result.thinkingHistoryMergeSnapshot?.reasoningSegments === 1, `completed history refresh should keep one reasoning segment, got ${result.thinkingHistoryMergeSnapshot?.reasoningSegments}`);
+        assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('partial answer before cancel'), 'thinking merge fix should preserve cancelled local transcript output');
+        assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'thinking merge fix should preserve cancelled run errors');
+        console.log(JSON.stringify({ ok: true, thinkingHistoryMergeSnapshot: result.thinkingHistoryMergeSnapshot }));
+        return;
+      }
       const taskPanelOnly = process.argv.includes('--task-panel-only');
       if (taskPanelOnly) {
         assert(result?.ok === true, 'expected render result');
@@ -1376,6 +1430,8 @@ async function main() {
       assert(result.historySelectedSnapshot?.activeItems === 1, `selected execution history should mark exactly one active item, got ${result.historySelectedSnapshot?.activeItems}`);
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('partial answer before cancel'), 'cancelled Agentic refresh should preserve partial transcript output');
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'cancelled Agentic refresh should keep the terminal disconnect reason without replacing transcript output');
+      assert(result.thinkingHistoryMergeSnapshot?.text === 'AB', `completed history refresh should not duplicate thinking, got ${result.thinkingHistoryMergeSnapshot?.text}`);
+      assert(result.thinkingHistoryMergeSnapshot?.reasoningSegments === 1, `completed history refresh should keep one reasoning segment, got ${result.thinkingHistoryMergeSnapshot?.reasoningSegments}`);
       const layout = result.runHistoryLayoutSnapshot || {};
       assert(layout.tasksPanelOpen === true, 'Agentic task steps should be expanded by default');
       const runPanelHeight = Number(layout.runPanel?.height || 0);

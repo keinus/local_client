@@ -297,6 +297,20 @@ function main() {
   assert(promptBudget.upstreamMaxBytes === 32768, 'rag upstream max bytes should clamp to minimum');
   const promptBudgetCustom = normalizeRagSettings({ upstreamMaxBytes: 300000 });
   assert(promptBudgetCustom.upstreamMaxBytes === 300000, 'rag upstream max bytes should keep Admin value below max');
+  const mcpRagDefaults = normalizeRagSettings({});
+  assert(mcpRagDefaults.mcpSearchEnabled === true, 'read-only MCP data search should be enabled for RAG by default');
+  assert(mcpRagDefaults.mcpSearchMaxServers === 4, 'MCP RAG should keep a bounded server fan-out');
+  assert(mcpRagDefaults.mcpSearchMaxHits === 8, 'MCP RAG should keep a bounded evidence quota');
+  const mcpRagClamped = normalizeRagSettings({
+    mcpSearchMaxServers: 999,
+    mcpSearchMaxHits: 999,
+    mcpSearchTimeoutMs: 999999,
+    mcpSearchMaxCharsPerHit: 999999
+  });
+  assert(mcpRagClamped.mcpSearchMaxServers === 10, 'MCP RAG server fan-out should clamp');
+  assert(mcpRagClamped.mcpSearchMaxHits === 30, 'MCP RAG evidence count should clamp');
+  assert(mcpRagClamped.mcpSearchTimeoutMs === 30000, 'MCP RAG timeout should clamp');
+  assert(mcpRagClamped.mcpSearchMaxCharsPerHit === 20000, 'MCP RAG hit size should clamp');
   const promptBudgetOverMax = normalizeRagSettings({ upstreamMaxBytes: MAX_UPSTREAM_MAX_BYTES + 1 });
   assert(
     promptBudgetOverMax.upstreamMaxBytes === MAX_UPSTREAM_MAX_BYTES,

@@ -69,7 +69,9 @@ function main() {
     model: 'smoke-model',
     now: '2026-06-02T00:00:00.000Z'
   }).systemPrompt;
-  assert(terminalPrompt.includes('Windows PowerShell'), 'terminal guidance should request Windows PowerShell commands');
+  assert(terminalPrompt.includes('Windows PowerShell 5.1'), 'terminal guidance should request Windows PowerShell 5.1 commands');
+  assert(terminalPrompt.includes('&&와 ||를 지원하지 않습니다'), 'terminal guidance should reject unsupported PowerShell 5.1 chaining operators');
+  assert(terminalPrompt.includes('$LASTEXITCODE -eq 0'), 'terminal guidance should provide PowerShell 5.1 conditional sequencing');
   assert(terminalPrompt.includes('$env:NAME'), 'terminal guidance should include PowerShell env var syntax');
   assert(terminalPrompt.includes('npm scripts'), 'terminal guidance should warn that npm scripts are separate from direct terminal commands');
 

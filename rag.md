@@ -2,13 +2,13 @@
 
 ## 초록
 
-본 문서는 `personal-archive-desktop` 저장소의 Wiki 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
+본 문서는 `personal-archive-desktop` 저장소의 Wiki 및 읽기 전용 MCP 데이터 기반 Retrieval-Augmented Generation(RAG) 구현을 코드 구조, 실행 절차, 검색 알고리즘, context 조립, body budget fitting, compaction, provider 연동, trace, 검증 체계 관점에서 정리한 기술 보고서이다. 일반적인 RAG 개념 소개가 아니라, 현재 코드베이스에서 실제로 동작하는 절차와 내부 구현을 기준으로 작성한다. 분석 대상은 주로 `src/providerServer.ts`, `src/mcpRagSearch.ts`, `src/workers/ragWorker.ts`, `src/wikiStore.ts`, `src/wikiVectorStore.ts`, `src/wikiReranker.ts`, `src/contextAssembler.ts`, `src/contextCompactor.ts`, `src/ragPromptBudget.ts`, `renderer/app.ts`, 그리고 RAG 관련 smoke script이다.
 
-이 구현의 핵심은 approved Wiki page를 근거 저장소로 삼고, Chat 요청이 들어올 때 마지막 user message를 retrieval query로 사용하여 Wiki 문서를 검색한 뒤, 검색 결과를 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. 검색은 BM25 FTS, trigram FTS, semantic vector search, graph candidate expansion, local reranker를 결합한다. 이후 model context window와 provider body 크기 제한을 모두 고려하여 context를 잘라내거나 생략하고, 필요하면 upstream body 100KB 예산에 맞춰 RAG context와 history를 단계적으로 압축한다.
+이 구현의 핵심은 approved Wiki page와 명시적으로 허용된 읽기 전용 MCP 검색 결과를 근거로 삼고, Chat 요청의 마지막 user message로 두 계층을 검색한 뒤 결과를 공통 `docHit`과 `[D#]` citation context로 변환하여 첫 system message 뒤에 삽입하는 것이다. Wiki 검색은 BM25 FTS, trigram FTS, semantic vector search, graph candidate expansion, local reranker를 결합하고, MCP 검색은 안전 조건을 만족하는 데이터 제공형 도구만 제한적으로 호출한다. 이후 두 결과는 동일한 model context window 및 provider body 크기 제한을 적용받으며, 필요하면 upstream body 100KB 예산에 맞춰 RAG context와 history를 단계적으로 압축한다.
 
 ## 키워드
 
-RAG, Wiki, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packing, citation, upstream body budget, deterministic history compaction, long-context synthesis, OpenAI-compatible provider, Electron, SQLite.
+RAG, Wiki, MCP, read-only tool, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packing, citation, upstream body budget, deterministic history compaction, long-context synthesis, OpenAI-compatible provider, Electron, SQLite.
 
 ## 목차
 
@@ -54,17 +54,18 @@ RAG, Wiki, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packin
 1. 설정 기본값을 `src/config.ts`와 `src/ragOptions.ts`에서 확인한다.
 2. Provider의 chat route를 `src/providerServer.ts`에서 확인한다.
 3. Provider가 RAG worker에 넘기는 payload를 추적한다.
-4. RAG worker의 검색, mapping, adaptive budget, context packaging, budget fitting 절차를 `src/workers/ragWorker.ts`에서 확인한다.
-5. 검색 구현을 `src/wikiStore.ts`, semantic vector 구현을 `src/wikiVectorStore.ts`, rerank 구현을 `src/wikiReranker.ts`에서 확인한다.
-6. context 조립 및 citation context 생성 방식을 `src/contextAssembler.ts`에서 확인한다.
-7. context capacity fallback과 LLM 기반 compaction을 `src/contextCompactor.ts`와 provider fallback 함수에서 확인한다.
-8. upstream body 100KB 예산과 deterministic history compaction을 `src/ragPromptBudget.ts`에서 확인한다.
-9. renderer의 trace 표시와 compaction 알림을 `renderer/app.ts`에서 확인한다.
-10. 관련 smoke script로 구현 의도를 검증한다.
+4. 읽기 전용 MCP 검색의 서버 선별, 도구 검증, 결과 mapping을 `src/mcpRagSearch.ts`에서 확인한다.
+5. RAG worker의 검색, mapping, adaptive budget, context packaging, budget fitting 절차를 `src/workers/ragWorker.ts`에서 확인한다.
+6. 검색 구현을 `src/wikiStore.ts`, semantic vector 구현을 `src/wikiVectorStore.ts`, rerank 구현을 `src/wikiReranker.ts`에서 확인한다.
+7. context 조립 및 citation context 생성 방식을 `src/contextAssembler.ts`에서 확인한다.
+8. context capacity fallback과 LLM 기반 compaction을 `src/contextCompactor.ts`와 provider fallback 함수에서 확인한다.
+9. upstream body 100KB 예산과 deterministic history compaction을 `src/ragPromptBudget.ts`에서 확인한다.
+10. renderer의 trace 표시와 compaction 알림을 `renderer/app.ts`에서 확인한다.
+11. 관련 smoke script로 구현 의도를 검증한다.
 
 ### 1.3 문서 범위
 
-이 문서는 Workspace Chat의 Wiki RAG를 중심으로 한다. Agentic 도구의 `rag_retrieve`는 같은 Wiki 검색 계층을 일부 공유하지만, 본 보고서의 주 대상은 Provider chat completion 요청에서 실행되는 RAG path이다.
+이 문서는 Workspace Chat의 통합 RAG를 중심으로 한다. Agentic 도구의 `rag_retrieve`와 전체 MCP tool loop는 일부 기반 코드를 공유하지만 별도 경로이며, 일반 Chat은 데이터 검색용 읽기 전용 MCP 도구만 RAG adapter를 통해 사용한다.
 
 ---
 
@@ -79,6 +80,7 @@ RAG, Wiki, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packin
 | Renderer UI | `renderer/app.ts` | Chat 입력, RAG on/off, Top-K 설정, trace 표시, compaction notice |
 | Provider API | `src/providerServer.ts` | OpenAI-compatible endpoint, 인증, body validation, RAG worker 호출, upstream relay, fallback |
 | RAG Worker | `src/workers/ragWorker.ts` | 검색 실행, context hit 변환, adaptive budget, context packaging, body budget fitting |
+| MCP RAG Adapter | `src/mcpRagSearch.ts` | 허용 서버 선별, 읽기 전용 도구 검증, 검색 호출, MCP 결과의 `docHit` 변환 |
 | Wiki Store | `src/wikiStore.ts` | SQLite schema, Wiki 문서 저장, FTS/trigram 검색, candidate merge |
 | Vector Store | `src/wikiVectorStore.ts` | embedding 생성, LanceDB 저장/검색, vector cache |
 | Reranker | `src/wikiReranker.ts` | local transformers cross-encoder rerank |
@@ -89,7 +91,7 @@ RAG, Wiki, BM25, FTS5, trigram, LanceDB, semantic search, rerank, context packin
 
 ### 2.2 핵심 설계 원칙
 
-첫째, Workspace RAG는 기본적으로 `wiki` layer의 active Wiki page를 근거로 사용한다. raw source는 원본 보관층이며, 기본 Chat RAG에 직접 들어가지 않는다. raw source를 답변 근거로 사용하려면 Wiki page로 정리되어야 한다.
+첫째, Workspace RAG의 영속 근거는 `wiki` layer의 active Wiki page이다. raw source는 원본 보관층이며 기본 Chat RAG에 직접 들어가지 않는다. MCP 근거는 외부 읽기 전용 검색 결과로 별도 provenance를 유지하며 Wiki 문서인 것처럼 저장하거나 취급하지 않는다.
 
 둘째, 검색은 단일 retrieval method에 의존하지 않는다. BM25 FTS가 기본이지만, trigram FTS, semantic vector, graph neighbor, rerank가 추가되어 recall과 precision을 보완한다.
 
@@ -123,6 +125,12 @@ Provider 설정은 `src/config.ts`의 `defaultConfig()`에서 정의된다. Prov
 | `upstreamMaxBytes` | `100 * 1024` | upstream으로 나갈 최종 JSON body 상한 |
 | `docTopKDefault` | `20` | 기본 검색 Top-K |
 | `finalContextChunkCount` | `20` | context에 들어갈 최종 chunk/document 수 |
+| `mcpSearchEnabled` | `true` | 일반 Chat의 읽기 전용 MCP 근거 검색 활성화 |
+| `mcpSearchMaxServers` | `4` | 요청당 검색할 MCP 서버 상한 |
+| `mcpSearchMaxHits` | `8` | MCP에서 수집할 결과 상한 |
+| `mcpSearchMaxLibrariesPerServer` | `3` | Airgap Docs 서버당 질의할 library 상한 |
+| `mcpSearchTimeoutMs` | `8000` | MCP RAG 전체 검색 시간 상한 |
+| `mcpSearchMaxCharsPerHit` | `6000` | MCP 결과 하나에서 사용할 최대 문자 수 |
 | `reversePacking` | `true` | 렌더링 시 context hit 순서 반전 |
 | `contextCompactionEnabled` | `true` | context capacity fallback compaction 활성화 |
 | `contextCompactionTimeoutMs` | `20000` | LLM compaction timeout |
@@ -263,7 +271,7 @@ Provider의 `preRagEnabled`는 다음 조건이 모두 만족될 때 true이다.
 
 Provider는 `AbortController`를 만들고 client disconnect나 request abort를 worker와 upstream fetch에 전파한다. RAG worker는 reusable persistent worker를 우선 사용한다. `RAG_WORKER_KEEP_ALIVE`가 true이므로 worker와 관련 module을 유지하여 반복 검색의 cold start 비용을 낮춘다.
 
-Provider는 `runRagWorker()`에 dataRoot, query, Top-K, ragConfig, wikiConfig, upstreamConfig, modelProfile, maxOutputTokens, model, stream, messages, budgets를 전달한다. worker 결과는 `docHits`, `retrievedDocHits`, transformed `messages`, `ragTrace`, optional `error`를 포함한다.
+Provider는 `runRagWorker()`에 dataRoot, query, Top-K, ragConfig, wikiConfig, agenticConfig, upstreamConfig, modelProfile, maxOutputTokens, model, stream, messages, budgets를 전달한다. worker 실행 전에 `prepareMcpRagPayload()`가 허용된 MCP 결과와 trace를 준비하고, worker 결과는 `docHits`, `retrievedDocHits`, transformed `messages`, `ragTrace`, optional `error`를 포함한다.
 
 ---
 
@@ -280,6 +288,8 @@ Provider는 `runRagWorker()`에 dataRoot, query, Top-K, ragConfig, wikiConfig, u
 - `budgets`: context char budget
 - `ragConfig`: RAG 설정
 - `wikiConfig`: Wiki 검색 및 embedding/rerank 설정
+- `agenticConfig`: MCP enable/server/allow 정책을 포함한 설정
+- `externalDocHits`, `mcpSearchTrace`: provider 단계에서 준비된 MCP 근거와 진단 정보
 - `upstreamConfig`: LLM compaction에 사용할 upstream runtime
 - `modelProfile`: model context window, output limit 등
 - `maxOutputTokens`: request의 `max_tokens`
@@ -292,15 +302,16 @@ Worker의 주요 절차는 다음과 같다.
 1. 입력 payload를 정규화한다.
 2. `contextRagConfig.finalContextChunkCount`를 `safeDocTopK`에 맞춘다.
 3. Wiki config는 file database mode로 강제한다.
-4. `searchWikiDocs()`를 호출해 Wiki row를 검색한다.
-5. 검색 debug timing을 trace timing에 기록한다.
-6. Wiki row를 `docHit` 구조로 변환한다.
-7. model context window와 현재 messages를 기준으로 adaptive budget을 계산한다.
-8. `buildContextPackage()`로 RAG context를 조립한다.
-9. context capacity retry라면 LLM compaction으로 context를 재조립할 수 있다.
-10. adaptive trace를 finalize한다.
-11. `fitRagBodyToByteBudget()`로 최종 upstream JSON body가 byte budget 안에 들어가는지 확인한다.
-12. budget fitting 결과에 따라 transformed messages 또는 local 413 error를 반환한다.
+4. provider/IPC 단계에서 `prepareMcpRagPayload()`가 MCP 검색을 수행한다. MCP 전체가 꺼져 있거나 지원 서버가 없거나 실패하면 빈 결과와 trace만 반환한다.
+5. `searchWikiDocs()`를 호출해 Wiki row를 검색한다.
+6. 검색 debug timing을 trace timing에 기록한다.
+7. Wiki row와 MCP 결과를 공통 `docHit` 구조로 합친다. Wiki가 존재하면 MCP가 전체 Top-K를 독점하지 않도록 quota를 적용한다.
+8. model context window와 현재 messages를 기준으로 adaptive budget을 계산한다.
+9. `buildContextPackage()`로 RAG context를 조립한다.
+10. context capacity retry라면 LLM compaction으로 context를 재조립할 수 있다.
+11. adaptive trace를 finalize한다.
+12. `fitRagBodyToByteBudget()`로 최종 upstream JSON body가 byte budget 안에 들어가는지 확인한다.
+13. budget fitting 결과에 따라 transformed messages 또는 local 413 error를 반환한다.
 
 ### 6.3 Wiki row에서 docHit로 변환
 
@@ -325,7 +336,13 @@ Worker의 주요 절차는 다음과 같다.
 
 이 구조는 context assembler의 chunk-oriented packing과 호환된다. 현재 Wiki row는 document 단위로 들어가지만, assembler는 `matched_child`, sibling, parent summary도 지원한다.
 
-### 6.4 Timing trace
+### 6.4 MCP 결과에서 docHit로 변환
+
+MCP 검색은 모든 MCP 도구를 자동 호출하지 않는다. 서버가 enabled이고 `autoApproveReadOnly=true`여야 하며, 서버의 allow-list 또는 이름이 데이터 제공형으로 판별되어야 한다. 실제 도구도 `readOnlyHint=true`, `destructiveHint!=true`를 만족하고 `query_docs`, `search_rules` 등 지원 검색 schema를 가져야 한다. 따라서 SAST의 review 시작 도구나 파일·브라우저·shell 계열 도구는 일반 Chat에서 실행되지 않는다.
+
+결과는 `source_uri=mcp://...`, `source_type=mcp`, `mcp_server_id`, `mcp_tool_name`과 원문 text를 가진 `docHit`으로 변환된다. 이후 citation 번호, prompt-injection 방어 문구, context/body budget, citation audit은 Wiki와 동일한 기존 파이프라인을 통과한다. MCP timeout이나 서버별 오류는 `ragTrace.mcp_search`에 격리되고 Wiki 검색과 Chat 응답은 계속된다.
+
+### 6.5 Timing trace
 
 Worker는 다음 timing을 기록한다.
 

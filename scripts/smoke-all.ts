@@ -52,6 +52,7 @@ const suites = [
   nodeScript('smoke-agentic-skills'),
   electronScript('smoke-agentic-loop'),
   electronScript('smoke-agentic-rag'),
+  electronScript('smoke-mcp-rag'),
   electronScript('smoke-rag-llm-qa'),
   electronScript('smoke-rag-chat-40-docs'),
   electronScript('smoke-rag-upstream-error-fallback'),

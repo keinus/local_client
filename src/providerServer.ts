@@ -30,6 +30,7 @@ const { saveWorkspaceAgenticRun } = require('./agentic/workspaceHistory');
 const { formatPrompt } = require('./promptResources');
 const { buildRagResult } = require('./workers/ragWorker');
 const { runRagWorkerOnce: runRagWorkerOnceBase } = require('./ragWorkerRunner');
+const { prepareMcpRagPayload } = require('./mcpRagSearch');
 const { parseJsonSafe, extractJsonObjectFromText } = require('./jsonParsing');
 
 const MAX_CHAT_CONTINUATIONS = 3;
@@ -2466,7 +2467,8 @@ function runReusableRagWorker(workerData, signal) {
 }
 
 async function runRagWorker(workerData, signal) {
-  return runRagInProviderProcess(workerData, signal);
+  const preparedWorkerData = await prepareMcpRagPayload(workerData, { signal });
+  return runRagInProviderProcess(preparedWorkerData, signal);
 }
 
 function normalizeRateLimit(value) {
@@ -2954,6 +2956,7 @@ function startProviderServer(options) {
                 queryForRetrieval,
                 safeDocTopK,
                 ragConfig: live.ragConfig,
+                agenticConfig: live.agenticConfig,
                 wikiConfig: live.wikiConfig,
                 upstreamConfig: live.upstreamConfig,
                 modelProfile,

@@ -63,6 +63,37 @@ function wikiDocToDocHit(row, index) {
   };
 }
 
+function docHitScore(hit) {
+  const value = Number(hit?.rerank_score ?? hit?.score ?? 0);
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig: any = {}) {
+  const wiki = Array.isArray(wikiDocHits) ? wikiDocHits : [];
+  const external = (Array.isArray(externalDocHits) ? externalDocHits : [])
+    .filter((hit) => String(hit?.text || hit?.retrieval_text || '').trim())
+    .slice(0, clampInt(ragConfig.mcpSearchMaxHits, 8, 1, 30));
+  const limit = Math.max(1, Math.min(100, Math.floor(Number(safeDocTopK || 20))));
+  if (!external.length) return wiki.slice(0, limit);
+
+  const externalQuota = wiki.length
+    ? Math.min(external.length, Math.max(0, limit - 1), Math.max(1, Math.floor(limit / 3)))
+    : Math.min(external.length, limit);
+  if (!externalQuota) return wiki.slice(0, limit);
+  const selectedWiki = wiki.slice(0, Math.max(0, limit - externalQuota));
+  const topWikiScore = selectedWiki.reduce((max, hit) => Math.max(max, docHitScore(hit)), 0);
+  const selectedExternal = external.slice(0, externalQuota).map((hit, index) => {
+    const relative = Math.max(0.62, 0.9 - index * 0.035);
+    const score = topWikiScore > 0 ? Math.max(0.012, topWikiScore * relative) : Math.max(0.1, 1 - index * 0.035);
+    return {
+      ...hit,
+      score,
+      rerank_score: score
+    };
+  });
+  return [...selectedWiki, ...selectedExternal];
+}
+
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const DEFAULT_OUTPUT_RESERVE_TOKENS = 8192;
 const MAX_ADAPTIVE_CONTEXT_CHARS = 1000000;
@@ -397,7 +428,13 @@ async function buildRagResult(inputPayload) {
   timings.sqlite_db_loaded_bytes = Number(dbEstimate.loadedBytes || 0);
   timings.sqlite_db_estimated_resident_bytes = Number(dbEstimate.estimatedResidentBytes || 0);
   const mapStartedAt = Date.now();
-  const docHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
+  const wikiDocHits = wikiRows.map(wikiDocToDocHit).filter((hit) => hit.text);
+  const externalDocHits = Array.isArray(payload.externalDocHits) ? payload.externalDocHits : [];
+  const docHits = mergeExternalDocHits(wikiDocHits, externalDocHits, safeDocTopK, ragConfig);
+  const mcpSearchTrace = payload.mcpSearchTrace && typeof payload.mcpSearchTrace === 'object'
+    ? payload.mcpSearchTrace
+    : {};
+  timings.mcp_search_ms = Number(mcpSearchTrace.duration_ms || 0);
   timings.map_docs_ms = Date.now() - mapStartedAt;
   const adaptiveStartedAt = Date.now();
   const adaptiveBudget = resolveAdaptiveBudgets({
@@ -411,9 +448,13 @@ async function buildRagResult(inputPayload) {
   const effectiveBudgets = adaptiveBudget.budgets;
   const traceBase = {
     requestedTopK: safeDocTopK,
-    retrievedCount: docHits.length,
+    retrievedCount: wikiDocHits.length + externalDocHits.length,
     searchCandidateLimit: Number(searchDebug?.candidateLimit || 0),
-    searchCandidateCounts: searchDebug?.candidateCounts || {}
+    searchCandidateCounts: {
+      ...(searchDebug?.candidateCounts || {}),
+      wiki: wikiDocHits.length,
+      mcp: externalDocHits.length
+    }
   };
   const packStartedAt = Date.now();
   let contextPackage = buildContextPackage({
@@ -486,7 +527,8 @@ async function buildRagResult(inputPayload) {
       ...contextPackage.trace,
       ...adaptiveTrace,
       search_candidate_limit: Number(searchDebug?.candidateLimit || 0),
-      search_candidate_counts: searchDebug?.candidateCounts || {},
+      search_candidate_counts: traceBase.searchCandidateCounts,
+      mcp_search: mcpSearchTrace,
       timings
     }
   };

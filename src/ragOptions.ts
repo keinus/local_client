@@ -17,6 +17,12 @@ function defaultRagSettings() {
     upstreamMaxBytes: 100000,
     docTopKDefault: 20,
     finalContextChunkCount: 20,
+    mcpSearchEnabled: true,
+    mcpSearchMaxServers: 4,
+    mcpSearchMaxHits: 8,
+    mcpSearchMaxLibrariesPerServer: 3,
+    mcpSearchTimeoutMs: 8000,
+    mcpSearchMaxCharsPerHit: 6000,
     reversePacking: true,
     contextCompactionEnabled: true,
     contextCompactionTimeoutMs: 20000,
@@ -59,6 +65,22 @@ function normalizeRagSettings(raw: any = {}) {
     ),
     docTopKDefault: clampInt(merged.docTopKDefault, defaults.docTopKDefault, 1, 100),
     finalContextChunkCount: clampInt(merged.finalContextChunkCount, defaults.finalContextChunkCount, 1, 100),
+    mcpSearchEnabled: clampBool(merged.mcpSearchEnabled, defaults.mcpSearchEnabled),
+    mcpSearchMaxServers: clampInt(merged.mcpSearchMaxServers, defaults.mcpSearchMaxServers, 1, 10),
+    mcpSearchMaxHits: clampInt(merged.mcpSearchMaxHits, defaults.mcpSearchMaxHits, 1, 30),
+    mcpSearchMaxLibrariesPerServer: clampInt(
+      merged.mcpSearchMaxLibrariesPerServer,
+      defaults.mcpSearchMaxLibrariesPerServer,
+      1,
+      8
+    ),
+    mcpSearchTimeoutMs: clampInt(merged.mcpSearchTimeoutMs, defaults.mcpSearchTimeoutMs, 1000, 30000),
+    mcpSearchMaxCharsPerHit: clampInt(
+      merged.mcpSearchMaxCharsPerHit,
+      defaults.mcpSearchMaxCharsPerHit,
+      500,
+      20000
+    ),
     reversePacking: clampBool(merged.reversePacking, defaults.reversePacking),
     contextCompactionEnabled: clampBool(merged.contextCompactionEnabled, defaults.contextCompactionEnabled),
     contextCompactionTimeoutMs: clampInt(

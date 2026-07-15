@@ -174,6 +174,19 @@ async function main() {
   assert(duplicateRejection.filter((row) => row.status === 'rejected' && String(row.reason?.message || '').includes('approval_already_decided')).length === 1, 'duplicate rejection should be rejected as already decided');
   assert(getApproval(dataRoot, rejectedOnce.id)?.status === 'rejected', 'single rejection should reach the final rejected state');
 
+  if (process.platform === 'win32') {
+    const cmdletArgs = requestApproval(dataRoot, {
+      workspaceId: workspace.id,
+      operation: 'terminal',
+      request: terminalReplay('Write-Output', ['approval-cmdlet-args-ok'])
+    });
+    const cmdletArgsDecided = await decideApproval(dataRoot, cmdletArgs.id, { approved: true, decidedBy: 'smoke' });
+    assert(
+      cmdletArgsDecided.replayResult?.ok === true && String(cmdletArgsDecided.replayResult?.stdout || '').includes('approval-cmdlet-args-ok'),
+      'approved PowerShell cmdlet + args input should replay through PowerShell instead of direct spawn'
+    );
+  }
+
   const staleApproval = requestApproval(dataRoot, {
     workspaceId: workspace.id,
     operation: 'write_file',

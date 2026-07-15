@@ -16,6 +16,11 @@ const { loadRuntimeConfig } = require('../config');
 const { createMcpManager } = require('./mcpManager');
 const { withBundledRipgrepOnPath } = require('./ripgrepRuntime');
 const { executeGitAction } = require('./gitService');
+const {
+  commandTextFromInput,
+  shellCommandArgs,
+  structuredProcessSpecFromInput
+} = require('./shellInvocation');
 
 const approvalDecisionChains = new Map();
 const activeApprovalExecutions = new Set();
@@ -265,20 +270,6 @@ function runForeground(command, args, cwd, timeoutMs, options: any = {}) {
   });
 }
 
-function shellCommandArgs(command) {
-  const text = String(command || '');
-  if (process.platform === 'win32') {
-    return {
-      command: 'powershell.exe',
-      args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', text]
-    };
-  }
-  return {
-    command: '/bin/sh',
-    args: ['-lc', text]
-  };
-}
-
 function approvalExecutionLeaseMs(row) {
   const replay = normalizeReplay(row);
   const input = replay.input || {};
@@ -421,10 +412,10 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
   if (replay.operation === 'terminal') {
     const command = String(input.command || '').trim();
     if (!command) throw new Error('command_required');
-    if (/\bgit(?:\.exe)?\s+init\b/i.test(command)) throw new Error('git_init_requires_explicit_user_command');
-    const shell = Array.isArray(input.args) && input.args.length
-      ? { command, args: input.args.map(String) }
-      : shellCommandArgs(command);
+    const inputArgs = Array.isArray(input.args) ? input.args.map(String) : [];
+    if (/\bgit(?:\.exe)?\s+init\b/i.test([command, ...inputArgs].join(' '))) throw new Error('git_init_requires_explicit_user_command');
+    const commandText = commandTextFromInput(input);
+    const shell = structuredProcessSpecFromInput(input) || shellCommandArgs(commandText);
     const cwd = assertPathAllowed(workspaceRoot, input.workdir || input.cwd || '.', allowPolicy, 'execute').absolutePath;
     if (input.background === true) {
       const process = startBackgroundProcess(dataRoot, {

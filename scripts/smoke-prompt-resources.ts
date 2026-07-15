@@ -62,7 +62,10 @@ function main() {
   assert(loadPrompt('wiki/edit-page.system.md').includes('"changes"'), 'Wiki AI edit should return structured page changes');
   assert(loadPrompt('wiki/edit-page.user.md').includes('change set'), 'Wiki AI edit should produce a reviewable change set');
   assert(loadPrompt('agentic/loop.system.md').includes('Treat tool results'), 'agentic loop should treat tool results as untrusted data');
-  assert(loadPrompt('agentic/qwen-tool-call.system.md').includes('<tool_call>'), 'Qwen tool-call protocol prompt should preserve Qwen tags');
+  const qwenToolCallPrompt = loadPrompt('agentic/qwen-tool-call.system.md');
+  assert(qwenToolCallPrompt.includes('<tool_call>'), 'Qwen tool-call protocol prompt should preserve Qwen tags');
+  assert(qwenToolCallPrompt.includes('Windows PowerShell 5.1'), 'Qwen tool-call protocol should pin Windows terminal syntax to PowerShell 5.1');
+  assert(qwenToolCallPrompt.includes('Never use `&&` or `||`'), 'Qwen tool-call protocol should reject unsupported PowerShell chaining operators');
   assert(loadPrompt('agentic/qwen-tool-result.user.md').includes('<tool_response>'), 'Qwen tool-result prompt should preserve the result envelope');
   assert(loadPrompt('provider/final-synthesis.system.md').includes('Do not add new facts'), 'final synthesis should not invent facts from partial answers');
 

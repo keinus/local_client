@@ -42,7 +42,7 @@ raw source를 직접 Wiki page로 만들거나 LLM materialize로 정리합니�
 
 ### 3. 묻는다
 
-Chat에서 Wiki RAG를 켜고 질문합니다. 답변은 선택된 Wiki page를 context로 사용하며 citation modal과 RAG trace로 근거를 확인할 수 있습니다.
+Chat에서 RAG를 켜고 질문합니다. 답변은 선택된 Wiki page와 허용된 읽기 전용 데이터 MCP 검색 결과를 같은 context budget 안에서 사용하며 citation modal과 RAG trace로 근거를 확인할 수 있습니다.
 
 ### 4. 맡긴다
 
@@ -94,16 +94,16 @@ raw source는 원본 보관층입니다. 본문을 바꾸면 같은 source ident
 
 ### 5. 질문하기
 
-Chat에서 질문을 입력합니다. 기본 설정은 `Wiki RAG`가 켜져 있으며, 검색된 Wiki page가 context로 삽입되고 답변에는 `[D1]`, `[D2]` 같은 citation이 붙을 수 있습니다.
+Chat에서 질문을 입력합니다. 기본 설정은 RAG가 켜져 있으며, 검색된 Wiki page와 조건을 만족한 데이터 MCP 결과가 context로 삽입되고 답변에는 `[D1]`, `[D2]` 같은 citation이 붙을 수 있습니다.
 
 ## 화면 구성
 
 ### Chat
 
-Chat은 Wiki RAG 기반 대화와 history를 담당합니다.
+Chat은 Wiki와 읽기 전용 MCP 근거를 합친 RAG 대화와 history를 담당합니다.
 
 - 모델 선택, 모델 새로고침, stream on/off
-- RAG on/off, Wiki Top-K 조정
+- RAG on/off, 통합 근거 Top-K 조정
 - `Balanced`, `Deep Wiki`, `Fast` preset
 - citation, citation modal, RAG trace 확인
 - 가치 있는 assistant 답변을 편집 가능한 Wiki draft로 열어 citation Source를 검토한 뒤 명시적으로 저장
@@ -112,7 +112,7 @@ Chat은 Wiki RAG 기반 대화와 history를 담당합니다.
 
 Preset 기본값:
 
-| Preset | Wiki Top-K | 용도 |
+| Preset | 통합 근거 Top-K | 용도 |
 | --- | ---: | --- |
 | `Balanced` | 20 | 일반 질문 |
 | `Deep Wiki` | 30 | 더 넓은 근거 탐색 |
@@ -159,7 +159,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 - Provider와 upstream model catalog endpoint 경로 설정
 - 모델 catalog 동기화와 모델 profile 확인
 - Provider API timeout 설정
-- RAG context budget, Wiki Top-K 설정
+- RAG context budget, 통합 근거 Top-K와 MCP 근거 포함 여부 설정
 - `갱신 필요` Wiki를 기본 RAG에 포함할지 결정하는 명시적 고급 옵션(기본 off)
 - semantic vector 상태와 내장 embedding runtime 확인
 - vector drain, repair resync, explicit full rebuild
@@ -178,7 +178,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 | raw source | 아직 검토되지 않은 원본 자료와 revision history | 보관, 변환 후보 |
 | Wiki change set | LLM이나 직접 승격 흐름이 제안한 하나 이상의 Wiki diff | 적용 전 검토·충돌 확인 |
 | Wiki page | 사용자가 검토·적용하거나 직접 편집한 정리 지식 | RAG 답변 근거 |
-| citation context | 질문마다 선택된 Wiki 문서 조각 | 답변에 들어가는 근거 |
+| citation context | 질문마다 선택된 Wiki 문서 조각과 읽기 전용 MCP 결과 | 답변에 들어가는 근거 |
 | thread history | 질문, 답변, trace, citation 기록 | 재사용 가능한 작업 맥락 |
 
 이 구조는 원본을 곧바로 답변에 섞는 방식보다 느릴 수 있습니다. 대신 source revision과 Wiki revision을 연결해 어떤 자료가 답변에 쓰였는지, 사용자가 검토한 지식과 미검토 원본이 어디서 갈라지는지 더 분명합니다.
@@ -198,6 +198,8 @@ Wiki 검색은 여러 신호를 합쳐 문서를 정렬합니다.
 5. link, backlink, shared evidence, tag 기반 graph expansion을 추가합니다.
 6. local cross-encoder rerank를 적용합니다.
 7. context budget과 요청 Top-K를 적용해 `[D#]` citation context로 조립합니다.
+
+`rag.mcpSearchEnabled=true`이고 MCP 전체 설정이 활성화된 경우, 앱은 `autoApproveReadOnly=true`인 서버에서 `readOnlyHint=true`로 선언된 데이터 검색 도구만 추가 호출합니다. Airgap Docs의 `list_libraries`/`query_docs`와 Air-gap SAST의 `search_rules`가 기본 어댑터에 포함됩니다. MCP hit은 Wiki hit과 동일한 Top-K·문자·요청 byte budget 및 citation audit를 통과하며, MCP가 느리거나 실패해도 Wiki 검색은 계속됩니다.
 
 Semantic vector는 기본 ON입니다. `wiki.embeddingProvider` 기본값은 `local_transformers`이고, 내장 모델은 `intfloat/multilingual-e5-small` (384 dims)로 고정됩니다. query 입력은 `query:`, 문서 chunk 입력은 `passage:` prefix를 붙입니다. 색인은 계속 chunk 단위로 저장·검색하며, Markdown 구조로 후보 경계를 빠르게 잡은 뒤 실제 E5 tokenizer로 각 최종 passage를 검증합니다. 기본 body target은 384 content token, overlap은 최대 64 content token입니다. title·summary·tags를 합친 metadata는 body 예산을 남기기 위해 특수 토큰을 포함해 최대 128 token으로 잘릴 수 있으며, 최종 passage 전체는 모델 특수 토큰까지 포함해 512 token을 넘지 않습니다. `auto` device는 WebGPU fp32를 먼저 시도하고 실패하면 CPU q8, CPU fp32 순서로 fallback합니다. fallback 결과는 저장 설정으로 쓰지 않고 runtime 상태로만 표시합니다.
 
@@ -244,7 +246,7 @@ Agentic Skills는 bundled/user/workspace skill 외에 `data/agentic/skill-packs/
 
 Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다.
 
-Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. 일반 Chat에는 노출하지 않고 Agentic registry에만 붙습니다. 서버가 available이면 MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 
 짧은 manifest는 server id를 key로 둔 아래 형태를 지원합니다.
 
