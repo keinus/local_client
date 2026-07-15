@@ -102,6 +102,11 @@ function buildRenderExpression() {
         draft: document.getElementById('agenticTaskPrompt')?.value || '',
         menuClosed: !document.getElementById('agenticCommandMenu')
       };
+      document.getElementById('attachAgenticFileBtn')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => document.getElementById('agenticCommandMenu'));
+      document.querySelector('#agenticCommandMenu [data-agentic-command="misra"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      await waitFor(() => String(document.getElementById('agenticTaskPrompt')?.value || '').startsWith('/misra '));
+      commandUiSnapshot.misraDraft = document.getElementById('agenticTaskPrompt')?.value || '';
       const agenticPrompt = document.getElementById('agenticTaskPrompt');
       const setAgenticPromptValue = (value) => {
         agenticPrompt.value = value;
@@ -333,6 +338,59 @@ function buildRenderExpression() {
       const completedSnapshot = {
         assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
         text: document.getElementById('agenticMessages')?.textContent || ''
+      };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_recovered_final_smoke',
+        status: 'running',
+        prompt: 'recovered candidate final render smoke',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: '프로젝트 설정 변경을 적용했습니다.' }
+        ]
+      });
+      await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes('프로젝트 설정 변경을 적용했습니다.'));
+      const candidateVisibleBeforeRecovery = true;
+      window.__agenticSmokeRender.appendEvent({ type: 'recovery', step: 1, output: { reason: 'action_not_executed' } });
+      await waitFor(() => !(document.getElementById('agenticMessages')?.textContent || '').includes('프로젝트 설정 변경을 적용했습니다.'));
+      const candidateHiddenAfterRecovery = true;
+      window.__agenticSmokeRender.appendEvent({ type: 'step_finish', step: 1, output: { finishReason: 'recovery' } });
+      window.__agenticSmokeRender.appendEvent({ type: 'step_start', step: 2 });
+      window.__agenticSmokeRender.appendEvent({ type: 'tool_result', step: 2, tool: 'write_file', output: { ok: true } });
+      window.__agenticSmokeRender.appendEvent({ type: 'step_start', step: 3 });
+      window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 3, text: '설정 변경을 실제 파일에 적용하고 검증했습니다.' });
+      window.__agenticSmokeRender.appendEvent({ type: 'final_text', step: 3, text: '설정 변경을 실제 파일에 적용하고 검증했습니다.' });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.textContent || '';
+        return text.includes('설정 변경을 실제 파일에 적용하고 검증했습니다.') &&
+          document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length === 1;
+      });
+      const recoveredFinalSnapshot = {
+        assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
+        candidateVisibleBeforeRecovery,
+        candidateHiddenAfterRecovery,
+        hasSupersededCandidate: (document.getElementById('agenticMessages')?.textContent || '').includes('프로젝트 설정 변경을 적용했습니다.'),
+        hasFinal: (document.getElementById('agenticMessages')?.textContent || '').includes('설정 변경을 실제 파일에 적용하고 검증했습니다.')
+      };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_render_truncation_recovery_smoke',
+        status: 'running',
+        prompt: 'truncation recovery should retain the streamed prefix',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'text_delta', step: 1, text: 'TRUNCATED_PREFIX' },
+          { type: 'recovery', step: 1, output: { reason: 'truncation' } },
+          { type: 'step_start', step: 2 },
+          { type: 'text_delta', step: 2, text: 'TRUNCATED_SUFFIX' }
+        ]
+      });
+      await waitFor(() => {
+        const text = document.getElementById('agenticMessages')?.textContent || '';
+        return text.includes('TRUNCATED_PREFIX') && text.includes('TRUNCATED_SUFFIX');
+      });
+      const truncationRecoverySnapshot = {
+        assistantSegments: document.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length,
+        hasPrefix: (document.getElementById('agenticMessages')?.textContent || '').includes('TRUNCATED_PREFIX'),
+        hasSuffix: (document.getElementById('agenticMessages')?.textContent || '').includes('TRUNCATED_SUFFIX')
       };
       window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_empty_markdown_smoke',
@@ -968,6 +1026,7 @@ function buildRenderExpression() {
       const sidebar = document.querySelector('#view-agentic .agentic-sidebar');
       const firstRunItem = document.querySelector('#view-agentic .agentic-run-item');
       const runHistoryLayoutSnapshot = {
+        tasksPanelOpen: Boolean(document.querySelector('#view-agentic [data-agentic-context-panel="tasks"]')?.open),
         sidebar: rectSnapshot('#view-agentic .agentic-sidebar'),
         workspace: rectSnapshot('#view-agentic .agentic-workspace-card'),
         todo: rectSnapshot('#view-agentic .agentic-todo-panel'),
@@ -993,6 +1052,8 @@ function buildRenderExpression() {
         ...segmentSnapshot,
         debugParitySnapshot,
         completedSnapshot,
+        recoveredFinalSnapshot,
+        truncationRecoverySnapshot,
         emptyMarkdownSnapshot,
         spacingSnapshot,
         singleNewlineSnapshot,
@@ -1097,6 +1158,36 @@ async function main() {
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       const result: any = await client.evaluate(buildRenderExpression());
+      const taskPanelOnly = process.argv.includes('--task-panel-only');
+      if (taskPanelOnly) {
+        assert(result?.ok === true, 'expected render result');
+        assert(result.runHistoryLayoutSnapshot?.tasksPanelOpen === true, 'Agentic task steps should be expanded by default');
+        assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
+        assert(result.todoSnapshot?.todoRows === 10, `expected all 10 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);
+        assert(String(result.todoSnapshot?.text || '').includes('Render sidebar TODO list'), 'sidebar todo panel should include latest todo content');
+        console.log(JSON.stringify({
+          ok: true,
+          tasksPanelOpen: result.runHistoryLayoutSnapshot?.tasksPanelOpen,
+          todoRows: result.todoSnapshot?.todoRows
+        }));
+        return;
+      }
+      const recoveryOnly = process.argv.includes('--recovery-only');
+      if (recoveryOnly) {
+        assert(result?.ok === true, 'expected render result');
+        assert(result.recoveredFinalSnapshot?.assistantSegments === 1, `recovered candidate should leave one final assistant segment, got ${result.recoveredFinalSnapshot?.assistantSegments}`);
+        assert(result.recoveredFinalSnapshot?.candidateVisibleBeforeRecovery === true && result.recoveredFinalSnapshot?.candidateHiddenAfterRecovery === true, 'recovery event should replace the live candidate transcript immediately');
+        assert(result.recoveredFinalSnapshot?.hasSupersededCandidate === false, 'recovered candidate conclusion should be removed from the transcript');
+        assert(result.recoveredFinalSnapshot?.hasFinal === true, 'accepted final conclusion should remain in the transcript');
+        assert(result.truncationRecoverySnapshot?.assistantSegments === 2, `truncation recovery should retain both continuation segments, got ${result.truncationRecoverySnapshot?.assistantSegments}`);
+        assert(result.truncationRecoverySnapshot?.hasPrefix === true && result.truncationRecoverySnapshot?.hasSuffix === true, 'truncation recovery should preserve the streamed prefix and continuation suffix');
+        console.log(JSON.stringify({
+          ok: true,
+          recoveredFinalSnapshot: result.recoveredFinalSnapshot,
+          truncationRecoverySnapshot: result.truncationRecoverySnapshot
+        }));
+        return;
+      }
       await client.send('Emulation.setDeviceMetricsOverride', {
         width: 860,
         height: 760,
@@ -1119,10 +1210,12 @@ async function main() {
       assert(String(result.commandUiSnapshot?.runListBadgeText || '').includes('플랜'), `run list command badge should render plan label, got ${result.commandUiSnapshot?.runListBadgeText}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('파일 첨부'), `command menu should include file attach, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(String(result.commandUiSnapshot?.menuLabels || '').includes('디자인'), `command menu should include design, got ${result.commandUiSnapshot?.menuLabels}`);
+      assert(String(result.commandUiSnapshot?.menuLabels || '').includes('MISRA'), `command menu should include MISRA, got ${result.commandUiSnapshot?.menuLabels}`);
       assert(Number(result.commandUiSnapshot?.menuWidth || 0) > 0 && Number(result.commandUiSnapshot?.menuWidth || 0) <= 240, `command menu should stay compact instead of covering the viewport, got width ${result.commandUiSnapshot?.menuWidth}`);
       assert(Number(result.commandUiSnapshot?.menuWidth || 0) < Number(result.commandUiSnapshot?.viewportWidth || 0), `command menu should not span the full viewport, got menu=${result.commandUiSnapshot?.menuWidth} viewport=${result.commandUiSnapshot?.viewportWidth}`);
       assert(String(result.commandUiSnapshot?.navScrimBackground || '') === 'rgba(0, 0, 0, 0)', `nav scrim should remain transparent, got ${result.commandUiSnapshot?.navScrimBackground}`);
       assert(String(result.commandUiSnapshot?.draft || '').startsWith('/design '), `design menu item should write /design draft, got ${result.commandUiSnapshot?.draft}`);
+      assert(String(result.commandUiSnapshot?.misraDraft || '').startsWith('/misra '), `MISRA menu item should write /misra draft, got ${result.commandUiSnapshot?.misraDraft}`);
       assert(result.commandUiSnapshot?.menuClosed === true, 'command menu should close after selecting a command');
       assert(Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0) >= 88, `Agentic short prompt should keep the shared minimum height, got ${result.agenticPromptAutoGrowSnapshot?.shortHeight}`);
       assert(Number(result.agenticPromptAutoGrowSnapshot?.mediumHeight || 0) > Number(result.agenticPromptAutoGrowSnapshot?.shortHeight || 0), `Agentic prompt should grow with multiline input, got short=${result.agenticPromptAutoGrowSnapshot?.shortHeight} medium=${result.agenticPromptAutoGrowSnapshot?.mediumHeight}`);
@@ -1166,6 +1259,12 @@ async function main() {
       assert(result.debugParitySnapshot?.hasExpectedReasoning === true, 'debug stream reasoning chunks missing from rendered transcript');
       assert(result.completedSnapshot?.assistantSegments === 1, `duplicate final_text should not add another assistant segment, got ${result.completedSnapshot?.assistantSegments}`);
       assert(String(result.completedSnapshot?.text || '').includes('final answer body'), 'completed run final text missing from transcript');
+      assert(result.recoveredFinalSnapshot?.assistantSegments === 1, `recovered candidate should leave one final assistant segment, got ${result.recoveredFinalSnapshot?.assistantSegments}`);
+      assert(result.recoveredFinalSnapshot?.candidateVisibleBeforeRecovery === true && result.recoveredFinalSnapshot?.candidateHiddenAfterRecovery === true, 'recovery event should replace the live candidate transcript immediately');
+      assert(result.recoveredFinalSnapshot?.hasSupersededCandidate === false, 'recovered candidate conclusion should be removed from the transcript');
+      assert(result.recoveredFinalSnapshot?.hasFinal === true, 'accepted final conclusion should remain in the transcript');
+      assert(result.truncationRecoverySnapshot?.assistantSegments === 2, `truncation recovery should retain both continuation segments, got ${result.truncationRecoverySnapshot?.assistantSegments}`);
+      assert(result.truncationRecoverySnapshot?.hasPrefix === true && result.truncationRecoverySnapshot?.hasSuffix === true, 'truncation recovery should preserve the streamed prefix and continuation suffix');
       assert(result.emptyMarkdownSnapshot?.reasoningSegments === 1, `empty reasoning should still preserve its foldable segment, got ${result.emptyMarkdownSnapshot?.reasoningSegments}`);
       assert(result.emptyMarkdownSnapshot?.noContentTextVisible === false, 'empty Agentic markdown hosts should not render a No content placeholder');
       assert(result.emptyMarkdownSnapshot?.noContentBoxes === 0, `empty Agentic markdown hosts should not render No content boxes, got ${result.emptyMarkdownSnapshot?.noContentBoxes}`);
@@ -1278,6 +1377,7 @@ async function main() {
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('partial answer before cancel'), 'cancelled Agentic refresh should preserve partial transcript output');
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'cancelled Agentic refresh should keep the terminal disconnect reason without replacing transcript output');
       const layout = result.runHistoryLayoutSnapshot || {};
+      assert(layout.tasksPanelOpen === true, 'Agentic task steps should be expanded by default');
       const runPanelHeight = Number(layout.runPanel?.height || 0);
       assert(runPanelHeight > 0, `expanded execution history panel should be measurable, got ${runPanelHeight}`);
       assert(layout.runPanelOverflow === 'visible', `collapsible execution history panel should delegate scrolling to its list, got ${layout.runPanelOverflow}`);

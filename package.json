@@ -55,6 +55,7 @@
     "smoke:llm-stream-resilience": "npm run build:node && node build/scripts/smoke-llm-stream-resilience.js",
     "smoke:provider-stream-resilience": "npm run build:node && node build/scripts/run-electron-node.js build/scripts/smoke-provider-stream-resilience.js",
     "smoke:agentic-entry-contract": "npm run build && node build/scripts/smoke-agentic-entry-contract.js",
+    "smoke:agentic-completion-ui": "npm run build && node build/scripts/smoke-agentic-completion-ui.js",
     "smoke:agentic-private-home": "npm run build && node build/scripts/smoke-agentic-private-home.js",
     "smoke:agentic-workspace-registry": "npm run build && node build/scripts/smoke-agentic-workspace-registry.js",
     "smoke:agentic-workspace-history": "npm run build && node build/scripts/smoke-agentic-workspace-history.js",

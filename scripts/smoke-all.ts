@@ -38,6 +38,7 @@ const suites = [
   nodeScript('smoke-llm-stream-resilience'),
   electronScript('smoke-provider-stream-resilience'),
   nodeScript('smoke-agentic-entry-contract'),
+  nodeScript('smoke-agentic-completion-ui'),
   nodeScript('smoke-agentic-private-home'),
   nodeScript('smoke-agentic-workspace-registry'),
   electronScript('smoke-agentic-session-db'),

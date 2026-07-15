@@ -673,6 +673,7 @@ function createAgenticToolRegistry(options: any = {}) {
     onEvent: options.onEvent,
     mcpManager: options.mcpManager,
     mcpDiscoveries,
+    mcpServerScope: options.mcpServerScope || options.mcp_server_scope,
     usedNames: Object.keys(tools)
   }));
 

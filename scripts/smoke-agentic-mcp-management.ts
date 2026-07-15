@@ -267,6 +267,17 @@ async function main() {
   }
   assert(bombRejected, 'ZIP entries with bomb-sized expansion claims should be rejected before extraction');
 
+  const largeEntryZipPath = path.join(root, 'large-entry-count.zip');
+  const expectedLargeEntryCount = 37068;
+  writeZip(largeEntryZipPath, Array.from({ length: expectedLargeEntryCount }, (_value, index) => ({
+    name: `large-entry-count/file-${index}.txt`,
+    data: ''
+  })));
+  assert(
+    __test.parseZipEntries(largeEntryZipPath).length === expectedLargeEntryCount,
+    'MCP ZIP parser should accept the validated private airgap package entry count'
+  );
+
   const playwrightZipPath = path.join(root, 'playwright-fake.zip');
   writeZip(playwrightZipPath, [
     { name: 'playwright-pack/node_modules/@playwright/mcp/cli.js', data: 'console.log("fake");\n' },

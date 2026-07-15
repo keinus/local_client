@@ -179,6 +179,8 @@ function main() {
   assert(/function\s+agenticOutputScrollElement/.test(app), 'Agentic output should resolve the actual inner scroll surface');
   assert(/function\s+scrollAgenticOutputToBottom/.test(app), 'Agentic output should scroll its actual scroll surface to bottom');
   assert(/function\s+handleAgenticStream/.test(app), 'agentic stream handler missing');
+  assert(!/if\s*\(event\.done\)\s*\{\s*state\.agenticStreamRequestId\s*=\s*''/.test(streamHandlerSource), 'Agentic done event must not release request ownership before start-run IPC settles');
+  assert(/if\s*\(state\.agenticStreamRequestId\s*===\s*streamRequestId\)\s*\{\s*state\.agenticRunning\s*=\s*false;\s*state\.agenticStreamRequestId\s*=\s*'';/.test(startRunSource), 'Agentic start-run finally should release the matching request and running state together');
   assert(/function\s+scheduleWorkspaceConversationRender/.test(app), 'workspace chat stream render scheduler missing');
   assert(/scheduleWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream handler should coalesce conversation renders');
   assert(/flushWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream completion should flush pending conversation renders');
@@ -311,7 +313,8 @@ function main() {
   assert(/data-agentic-command-menu-action="attach"/.test(app), 'Agentic command menu should include file attachment action');
   assert(/data-agentic-command-menu-action="command"/.test(app), 'Agentic command menu should include command actions');
   assert(/data-agentic-command="\$\{escAttr\(item\.command\)\}"/.test(app), 'Agentic command menu items should carry command ids');
-  assert(/플랜/.test(app) && /디자인/.test(app) && /리뷰/.test(app) && /디버그/.test(app) && /분담/.test(app), 'Agentic command menu labels missing');
+  assert(/플랜/.test(app) && /디자인/.test(app) && /MISRA/.test(app) && /리뷰/.test(app) && /디버그/.test(app) && /분담/.test(app), 'Agentic command menu labels missing');
+  assert(/misra:\s*'\/misra'/.test(app), 'Agentic MISRA command token missing');
   assert(/applyAgenticCommandDraft\(commandMenuItem\.getAttribute\('data-agentic-command'\)\)/.test(bindEventsSource), 'Agentic command menu selection should write the slash token into the draft');
   assert(/state\.agenticCommandMenuOpen\s*=\s*!state\.agenticCommandMenuOpen/.test(bindEventsSource), 'Agentic plus button should toggle the command menu');
   assert(/id="agenticMessages"/.test(answerViewerSource), 'Agentic output should have a dedicated message host');
@@ -446,6 +449,7 @@ function main() {
   assert(/renderAgenticContextPanel\('git'/.test(viewSource), 'Agentic Git context should use a persistent collapsible panel');
   assert(/renderAgenticContextPanel\('tasks'/.test(viewSource), 'Agentic task context should use a persistent collapsible panel');
   assert(/renderAgenticContextPanel\('runs'/.test(viewSource), 'Agentic run history should use a persistent collapsible panel');
+  assert(/agenticContextPanels:\s*\{[\s\S]*tasks:\s*true/.test(app), 'Agentic task steps should be expanded by default');
   assert(/bindAgenticContextPanels\(host\)/.test(viewSource), 'Agentic context panel open state should survive whole-view rerenders');
   assert(/data-agentic-git-action/.test(app) && /data-agentic-git-refresh/.test(app), 'Agentic Git panel action hooks missing');
   assert(/getAgenticGitStatus/.test(preload) && /runAgenticGitAction/.test(preload), 'preload should expose Agentic Git APIs');

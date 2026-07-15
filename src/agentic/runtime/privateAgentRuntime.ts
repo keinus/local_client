@@ -3,13 +3,14 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
-const { createMcpManager, isMcpEnabled } = require('../mcpManager');
+const { createMcpManager, isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('../promptBuilder');
 const { readSkillContent } = require('../skillStore');
 const {
   normalizeAgenticCommand,
   readProjectDesignContext,
-  resolveAgenticCommand
+  resolveAgenticCommand,
+  selectAgenticCommandMcpServer
 } = require('../slashCommand');
 const { createTodoStore } = require('../tools/todoTool');
 const { assertPathAllowed } = require('../toolGuards');
@@ -578,6 +579,7 @@ function contextCompressionMaxCharsForByteBudget(messages, estimatedBytes, budge
 }
 
 const MAX_PREFLIGHT_CONTEXT_COMPRESSIONS = 6;
+const RUNTIME_TASK_TODO_ID = 'runtime_task';
 
 function latestUserTaskText(messages) {
   const rows = Array.isArray(messages) ? messages : [];
@@ -757,6 +759,7 @@ class PrivateAgentRuntime {
   workLedger: any;
   mcpManager: any;
   mcpDiscoveries: any[];
+  mcpRouting: any;
   toolCallHistory: any;
   handledQwenProviderToolCallIds: any;
 
@@ -782,6 +785,7 @@ class PrivateAgentRuntime {
     this.workLedger = this.createEmptyWorkLedger();
     this.mcpManager = null;
     this.mcpDiscoveries = [];
+    this.mcpRouting = null;
     this.toolCallHistory = new Map();
     this.handledQwenProviderToolCallIds = new Set();
   }
@@ -810,6 +814,82 @@ class PrivateAgentRuntime {
     this.workLedger = this.createEmptyWorkLedger();
     this.toolCallHistory = new Map();
     this.handledQwenProviderToolCallIds = new Set();
+  }
+
+  emitTodoSnapshot(step = 0, source = 'runtime') {
+    const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
+    if (!todos.length) return null;
+    const output = {
+      ok: true,
+      source,
+      todos,
+      summary: typeof this.todoStore?.summary === 'function' ? this.todoStore.summary() : {}
+    };
+    this.emit({
+      type: 'todo_snapshot',
+      step,
+      tool: 'todo',
+      callId: `runtime-todo-${step}`,
+      output
+    });
+    return output;
+  }
+
+  seedRuntimeTaskTodo(step = 0) {
+    if (typeof this.todoStore?.hasItems === 'function' && this.todoStore.hasItems()) return false;
+    const content = latestUserTaskText(this.messages).trim();
+    if (!content || typeof this.todoStore?.add !== 'function') return false;
+    this.todoStore.add({
+      id: RUNTIME_TASK_TODO_ID,
+      content,
+      status: 'in_progress'
+    });
+    this.emitTodoSnapshot(step, 'runtime_task_start');
+    return true;
+  }
+
+  settleRuntimeTaskTodo(step = 0, status = 'completed', evidence = '') {
+    const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
+    const root = todos.find((item) => item.id === RUNTIME_TASK_TODO_ID);
+    if (!root || root.status === status || typeof this.todoStore?.update !== 'function') return false;
+    this.todoStore.update({
+      id: RUNTIME_TASK_TODO_ID,
+      status,
+      evidence
+    });
+    this.emitTodoSnapshot(step, status === 'completed' ? 'runtime_task_complete' : 'runtime_task_stop');
+    return true;
+  }
+
+  projectLongFormTodoEvent(event: any = {}) {
+    this.emit(event);
+    const type = String(event?.type || '');
+    const step = Math.max(0, Number(event?.step || 0));
+    if (type === 'plan_ready') {
+      const sections = Array.isArray(event?.output?.sections)
+        ? event.output.sections.map((heading) => String(heading || '').trim()).filter(Boolean)
+        : [];
+      if (!sections.length) return;
+      this.todoStore.set(sections.map((heading, index) => ({
+        id: `plan_section_${index + 1}`,
+        content: heading,
+        status: index === 0 ? 'in_progress' : 'pending'
+      })));
+      this.emitTodoSnapshot(step, 'long_form_plan');
+      return;
+    }
+    if (type !== 'section_start' && type !== 'section_finish') return;
+    const id = `plan_section_${step}`;
+    const current = typeof this.todoStore?.list === 'function'
+      ? this.todoStore.list().find((item) => item.id === id)
+      : null;
+    if (!current) return;
+    this.todoStore.update({
+      id,
+      status: type === 'section_finish' ? 'completed' : 'in_progress',
+      ...(type === 'section_finish' ? { evidence: `Section completed: ${current.content}` } : {})
+    });
+    this.emitTodoSnapshot(step, type === 'section_finish' ? 'long_form_section_complete' : 'long_form_section_start');
   }
 
   ensureWorkLedgerTask() {
@@ -1096,8 +1176,10 @@ class PrivateAgentRuntime {
   finalizationRecoveryInstruction(step, finalText, usedToolCount) {
     const taskText = this.ensureWorkLedgerTask();
     if (!isBroadAnalysisTask(taskText)) return '';
-    const activeTodos = typeof this.todoStore?.active === 'function' ? this.todoStore.active() : [];
-    const hasTodos = typeof this.todoStore?.hasItems === 'function' ? this.todoStore.hasItems() : false;
+    const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
+    const plannedTodos = todos.filter((item) => item.id !== RUNTIME_TASK_TODO_ID);
+    const activeTodos = plannedTodos.filter((item) => item.status === 'pending' || item.status === 'in_progress');
+    const hasTodos = plannedTodos.length > 0;
     const evidenceCount = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.length : 0;
     const readCount = Array.isArray(this.workLedger?.reads) ? this.workLedger.reads.length : 0;
     const reasons = [];
@@ -1526,6 +1608,10 @@ class PrivateAgentRuntime {
       command.source ? `source: ${command.source}` : '',
       command.instruction || ''
     ].filter(Boolean);
+    const mcpContext = this.formatActiveCommandMcpContext(command);
+    if (mcpContext) {
+      sections.push('## Active Command MCP Route', mcpContext);
+    }
     const skillContext = this.formatActiveCommandSkills(command);
     if (skillContext) {
       sections.push('## Active Command Skills', skillContext);
@@ -1533,6 +1619,38 @@ class PrivateAgentRuntime {
     const designContext = this.formatProjectDesignContext(command);
     if (designContext) sections.push(designContext);
     return sections.join('\n\n');
+  }
+
+  formatActiveCommandMcpContext(command: any = {}) {
+    const selected = selectAgenticCommandMcpServer(command, this.mcpDiscoveries);
+    if (!selected.restricted) return '';
+    const routing = this.mcpRouting && this.mcpRouting.restricted === true
+      ? this.mcpRouting
+      : selected;
+    const server = routing.server || selected.server || null;
+    const aliases = Array.isArray(routing.aliases) ? routing.aliases : selected.aliases;
+    const available = routing.available === true;
+    const libraryId = String(command.mcpLibraryId || command.mcp_library_id || '').trim();
+    const libraryName = String(command.mcpLibraryName || command.mcp_library_name || '').trim();
+    const toolName = String(command.mcpToolName || command.mcp_tool_name || '').trim();
+    const providerToolName = server?.id && toolName
+      ? mcpProviderToolName(server.id, toolName, new Set())
+      : toolName;
+    return [
+      `requested_aliases: ${aliases.join(' | ')}`,
+      server?.id ? `selected_server_id: ${server.id}` : 'selected_server_id: unavailable',
+      server?.title ? `selected_server_title: ${server.title}` : '',
+      libraryName ? `library_name: ${libraryName}` : '',
+      libraryId ? `library_id: ${libraryId}` : '',
+      toolName ? `required_tool: ${toolName}` : '',
+      providerToolName ? `provider_tool: ${providerToolName}` : '',
+      libraryId ? `call_arguments: {"libraryId":"${libraryId}","query":"<task-specific query>"}` : '',
+      `status: ${available ? 'available' : 'unavailable'}`,
+      routing.error ? `error: ${routing.error}` : '',
+      available
+        ? `Use only this Airgap Docs MCP route for MISRA evidence. Call ${providerToolName || toolName || 'query_docs'} with libraryId "${libraryId || '/standards/misra'}" and a query tailored to the current task before coding or answering.`
+        : 'The requested Airgap Docs MCP route is unavailable. State that limitation clearly and do not silently replace it with another MCP server or local reference.'
+    ].filter(Boolean).join('\n');
   }
 
   buildRequestMessages(_params: any = {}) {
@@ -1684,6 +1802,14 @@ class PrivateAgentRuntime {
   }
 
   buildRegistry(input: any = {}) {
+    const mcpServerScope = input.mcpServerScope || input.mcp_server_scope || (
+      this.mcpRouting?.restricted === true
+        ? {
+            restricted: true,
+            serverIds: Array.isArray(this.mcpRouting.serverIds) ? this.mcpRouting.serverIds : []
+          }
+        : null
+    );
     this.registry = createAgenticToolRegistry({
       dataRoot: input.dataRoot,
       wikiConfig: input.wikiConfig,
@@ -1704,7 +1830,8 @@ class PrivateAgentRuntime {
       todoStore: this.todoStore,
       onEvent: input.onEvent,
       mcpManager: input.mcpManager || this.mcpManager,
-      mcpDiscoveries: input.mcpDiscoveries || this.mcpDiscoveries
+      mcpDiscoveries: input.mcpDiscoveries || this.mcpDiscoveries,
+      mcpServerScope
     });
     this.toolSpecs = this.registry.toolSpecs({ toolsets: input.toolsets || input.toolset || 'private_agent' });
     this.toolNames = toolNamesFromSpecs(this.toolSpecs);
@@ -1725,8 +1852,25 @@ class PrivateAgentRuntime {
 
   async prepareMcp(input: any = {}) {
     const agenticConfig = input.agenticConfig || this.options.agenticConfig || {};
+    const mcpConfig = agenticConfig?.mcp && typeof agenticConfig.mcp === 'object' ? agenticConfig.mcp : {};
+    const configuredServers = Array.isArray(mcpConfig.servers) ? mcpConfig.servers : [];
+    const command = this.activeAgenticCommand(input);
+    const routing = selectAgenticCommandMcpServer(command, configuredServers);
+    this.mcpRouting = {
+      ...routing,
+      available: false,
+      error: ''
+    };
     if (!isMcpEnabled(agenticConfig)) {
       await this.closeMcpManager();
+      if (routing.restricted) {
+        const matchedServer = routing.server;
+        this.mcpRouting.error = !matchedServer
+          ? 'mcp_command_server_not_found'
+          : matchedServer.enabled !== true
+            ? `mcp_server_disabled:${matchedServer.id}`
+            : 'mcp_disabled';
+      }
       return { mcpManager: null, mcpDiscoveries: [] };
     }
     await this.closeMcpManager();
@@ -1736,13 +1880,30 @@ class PrivateAgentRuntime {
       onEvent: input.onEvent || this.options.onEvent
     });
     this.mcpManager = manager;
-    const discoveries = await manager.discoverAll();
+    const discoveries = routing.restricted
+      ? await Promise.all(routing.serverIds.map((serverId) => manager.discoverServer(serverId)))
+      : await manager.discoverAll();
     this.mcpDiscoveries = discoveries;
+    if (routing.restricted) {
+      const discovery = discoveries[0] || null;
+      this.mcpRouting = {
+        ...routing,
+        server: discovery?.server || routing.server || null,
+        available: discovery?.available === true,
+        error: discovery?.error || (routing.server ? '' : 'mcp_command_server_not_found')
+      };
+    }
     this.emit({
       type: 'mcp_status',
       step: 0,
       output: {
         enabled: true,
+        route: this.mcpRouting?.restricted === true ? {
+          restricted: true,
+          serverIds: this.mcpRouting.serverIds,
+          available: this.mcpRouting.available === true,
+          error: this.mcpRouting.error || ''
+        } : null,
         servers: discoveries.map((discovery) => ({
           id: discovery.server?.id || '',
           title: discovery.server?.title || '',
@@ -2271,7 +2432,7 @@ class PrivateAgentRuntime {
       messages: plannerMessages,
       registry: this.registry,
       signal: options.signal,
-      emit: (event) => this.emit(event),
+      emit: (event) => this.projectLongFormTodoEvent(event),
       fetchImpl: options.fetchImpl,
       extraBody: options.extraBody,
       temperature: options.temperature,
@@ -2407,6 +2568,7 @@ class PrivateAgentRuntime {
       await this.buildRegistryAsync(options);
       this.buildInitialMessages(options);
     }
+    this.seedRuntimeTaskTodo(0);
 
     const maxSteps = clampInt(options.maxSteps, 60, 1, 90);
     let finalText = '';
@@ -2544,6 +2706,7 @@ class PrivateAgentRuntime {
               }
             });
             this.pushMessage({ role: 'assistant', content: finalText });
+            this.settleRuntimeTaskTodo(step, 'cancelled', 'Stopped after the response recovery limit.');
             emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, streamed.text);
             this.emit({ type: 'final_text', step, text: finalText, finishReason });
             this.emit({ type: 'step_finish', step, finishReason });
@@ -2603,6 +2766,13 @@ class PrivateAgentRuntime {
           finishReason = 'insufficient_work_coverage';
         }
         this.pushMessage({ role: 'assistant', content: finalText });
+        this.settleRuntimeTaskTodo(
+          step,
+          artifactRecovery || actionRecovery || workRecovery ? 'cancelled' : 'completed',
+          artifactRecovery || actionRecovery || workRecovery
+            ? `Stopped without verified completion: ${finishReason || 'incomplete'}.`
+            : 'Final response completed.'
+        );
         emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, streamed.text);
         this.emit({ type: 'final_text', step, text: finalText, finishReason });
         this.emit({ type: 'step_finish', step, finishReason: finishReason || 'stop' });
@@ -2725,6 +2895,13 @@ class PrivateAgentRuntime {
       finishReason = 'insufficient_work_coverage';
     }
     this.pushMessage({ role: 'assistant', content: finalText });
+    this.settleRuntimeTaskTodo(
+      maxSteps + 1,
+      artifactRecovery || actionRecovery || workRecovery ? 'cancelled' : 'completed',
+      artifactRecovery || actionRecovery || workRecovery
+        ? `Stopped without verified completion: ${finishReason || 'incomplete'}.`
+        : 'Final response completed.'
+    );
     emitUnstreamedTextDeltas((event) => this.emit(event), maxSteps + 1, finalText, streamed.text);
     this.emit({ type: 'final_text', step: maxSteps + 1, text: finalText, finishReason });
     this.emit({ type: 'done', step: maxSteps + 1 });

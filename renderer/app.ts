@@ -195,7 +195,8 @@ const AGENTIC_COMMAND_LABELS = Object.freeze({
   debug: '디버그',
   review: '리뷰',
   delegate: '분담',
-  design: '디자인'
+  design: '디자인',
+  misra: 'MISRA'
 });
 const AGENTIC_COMMAND_TOKENS = Object.freeze({
   plan: '/plan',
@@ -203,7 +204,8 @@ const AGENTIC_COMMAND_TOKENS = Object.freeze({
   debug: '/debug',
   review: '/review',
   delegate: '/delegate',
-  design: '/design'
+  design: '/design',
+  misra: '/misra'
 });
 const AGENTIC_COMMAND_ALIASES = Object.freeze({
   plan: 'plan',
@@ -227,12 +229,14 @@ const AGENTIC_COMMAND_ALIASES = Object.freeze({
   frontend: 'design',
   'front-end': 'design',
   visual: 'design',
-  '디자인': 'design'
+  '디자인': 'design',
+  misra: 'misra'
 });
 const AGENTIC_COMMAND_MENU_ITEMS = Object.freeze([
   { action: 'attach', label: '파일 첨부' },
   { command: 'plan', label: '플랜' },
   { command: 'design', label: '디자인' },
+  { command: 'misra', label: 'MISRA' },
   { command: 'review', label: '리뷰' },
   { command: 'debug', label: '디버그' },
   { command: 'delegate', label: '분담' }
@@ -6297,6 +6301,31 @@ function agenticFinalTextAlreadyRendered(segments, finalText) {
   });
 }
 
+const AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS = new Set([
+  'empty_response',
+  'intermediate_ack',
+  'invalid_tool',
+  'invalid_json',
+  'artifact_incomplete',
+  'action_not_executed',
+  'insufficient_work_coverage'
+]);
+
+function agenticSupersededTextSteps(events) {
+  const steps = new Set();
+  for (const event of Array.isArray(events) ? events : []) {
+    const type = String(event?.type || event?.event || '').trim();
+    if (type !== 'recovery' && type !== 'recovery_limit') continue;
+    const output = event?.output && typeof event.output === 'object' ? event.output : {};
+    const reason = String(output.reason || event?.reason || '').trim();
+    const step = Number(event?.step || 0) || 0;
+    if (step > 0 && AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS.has(reason)) {
+      steps.add(step);
+    }
+  }
+  return steps;
+}
+
 function agenticErrorDetailText(row: any = {}) {
   const output = row?.output && typeof row.output === 'object' ? row.output : {};
   const message = String(row.message || row.error || output.error || output.message || output.reason || '').trim();
@@ -6336,6 +6365,7 @@ function agenticRunErrorLogRows(run) {
 function agenticRunTranscriptSegments(run, options: any = {}) {
   const runId = agenticRunIdValue(run, 'pending');
   const events = agenticRunEventList(run);
+  const supersededTextSteps = agenticSupersededTextSteps(events);
   const segments = [];
   for (let index = 0; index < events.length; index += 1) {
     const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
@@ -6360,6 +6390,9 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       continue;
     }
     if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
+      if ((type === 'text_delta' || type === 'step_text_delta') && supersededTextSteps.has(step)) {
+        continue;
+      }
       agenticAppendSegmentText(segments, runId, step, 'assistant_text', step || index, String(event.text || event.delta || ''), {
         streaming: options.active === true
       });
@@ -14921,7 +14954,6 @@ function handleAgenticStream(event) {
     scheduleAgenticMessagesRender();
   }
   if (event.done) {
-    state.agenticStreamRequestId = '';
     clearAgenticMirroredText(runId);
     if (agenticMessagesRenderFrame) {
       flushAgenticMessagesRender();

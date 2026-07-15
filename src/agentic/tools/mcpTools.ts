@@ -37,6 +37,17 @@ function normalizeArgs(input: any = {}) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
 }
 
+function normalizeMcpServerScope(options: any = {}) {
+  const raw = options.mcpServerScope || options.mcp_server_scope || {};
+  const restricted = raw?.restricted === true;
+  const serverIds = new Set((Array.isArray(raw?.serverIds || raw?.server_ids)
+    ? (raw.serverIds || raw.server_ids)
+    : [])
+    .map((value) => String(value || '').trim())
+    .filter(Boolean));
+  return { restricted, serverIds };
+}
+
 function cursorOffset(input: any = {}) {
   const raw = String(input.cursor || input.offset || '').trim();
   if (!raw) return 0;
@@ -132,8 +143,22 @@ function normalizeMcpToolResult(result, serverId, toolName) {
   };
 }
 
-function createBridgeTools(manager, agenticConfig) {
+function createBridgeTools(manager, agenticConfig, options: any = {}) {
   const checkFn = () => isMcpEnabled(agenticConfig);
+  const scope = normalizeMcpServerScope(options);
+  const assertServerAllowed = (serverId) => {
+    const id = String(serverId || '').trim();
+    if (scope.restricted && (!id || !scope.serverIds.has(id))) {
+      throw new Error(`mcp_server_not_selected:${id || 'missing'}`);
+    }
+    return id;
+  };
+  const discoverScoped = async (serverId) => {
+    const id = String(serverId || '').trim();
+    if (id) return [await manager.discoverServer(assertServerAllowed(id))];
+    if (!scope.restricted) return await manager.discoverAll();
+    return await Promise.all([...scope.serverIds].map((selectedId) => manager.discoverServer(selectedId)));
+  };
   return {
     mcp_list_resources: {
       toolset: 'mcp',
@@ -151,9 +176,7 @@ function createBridgeTools(manager, agenticConfig) {
       async execute(input: any = {}) {
         const serverId = normalizeServerId(input);
         const limit = Math.max(1, Math.min(500, Number(input.limit || 100)));
-        const discoveries = serverId
-          ? [await manager.discoverServer(serverId)]
-          : await manager.discoverAll();
+        const discoveries = await discoverScoped(serverId);
         return {
           ok: true,
           servers: discoveries.map((discovery) => {
@@ -190,7 +213,7 @@ function createBridgeTools(manager, agenticConfig) {
         additionalProperties: false
       }),
       async execute(input: any = {}) {
-        const serverId = normalizeServerId(input);
+        const serverId = assertServerAllowed(normalizeServerId(input));
         const uri = String(input.uri || '').trim();
         if (!serverId) throw new Error('mcp_server_id_required');
         if (!uri) throw new Error('mcp_resource_uri_required');
@@ -217,9 +240,7 @@ function createBridgeTools(manager, agenticConfig) {
       async execute(input: any = {}) {
         const serverId = normalizeServerId(input);
         const limit = Math.max(1, Math.min(500, Number(input.limit || 100)));
-        const discoveries = serverId
-          ? [await manager.discoverServer(serverId)]
-          : await manager.discoverAll();
+        const discoveries = await discoverScoped(serverId);
         return {
           ok: true,
           servers: discoveries.map((discovery) => {
@@ -252,7 +273,7 @@ function createBridgeTools(manager, agenticConfig) {
         additionalProperties: false
       }),
       async execute(input: any = {}) {
-        const serverId = normalizeServerId(input);
+        const serverId = assertServerAllowed(normalizeServerId(input));
         const name = String(input.name || '').trim();
         if (!serverId) throw new Error('mcp_server_id_required');
         if (!name) throw new Error('mcp_prompt_name_required');
@@ -268,6 +289,7 @@ function createDiscoveredMcpTools(manager, discoveries, options: any = {}) {
   const sessionId = String(options.sessionId || '').trim();
   const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
   const usedNames = new Set(options.usedNames || []);
+  const scope = normalizeMcpServerScope(options);
   const out = {};
 
   for (const discovery of asArray(discoveries)) {
@@ -275,6 +297,7 @@ function createDiscoveredMcpTools(manager, discoveries, options: any = {}) {
     const server = discovery.server || {};
     const serverId = String(server.id || '').trim();
     if (!serverId) continue;
+    if (scope.restricted && !scope.serverIds.has(serverId)) continue;
     for (const tool of asArray(discovery.tools)) {
       const originalName = String(tool?.name || '').trim();
       if (!originalName) continue;
@@ -334,7 +357,7 @@ function createMcpTools(options: any = {}) {
     ? (options.mcpDiscoveries || options.mcpDiscovery)
     : [];
   return {
-    ...createBridgeTools(manager, agenticConfig),
+    ...createBridgeTools(manager, agenticConfig, options),
     ...createDiscoveredMcpTools(manager, discoveries, options)
   };
 }

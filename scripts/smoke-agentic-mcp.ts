@@ -554,6 +554,54 @@ async function main() {
     } finally {
       await runtime.closeMcpManager();
     }
+
+    const misraConfig = {
+      ...mcpConfig,
+      servers: [
+        {
+          ...mcpConfig.servers[0],
+          id: 'other_docs',
+          title: 'Other Docs MCP'
+        },
+        {
+          ...mcpConfig.servers[0],
+          id: 'private_airgap_docs',
+          title: 'Private Airgap Docs MCP'
+        }
+      ]
+    };
+    const misraRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      agenticCommand: 'misra',
+      agenticConfig: { ...config.agentic, mcp: misraConfig }
+    });
+    try {
+      await misraRuntime.buildRegistryAsync({
+        dataRoot,
+        workspaceContext: {
+          workspaceId: workspace.id,
+          workspaceRoot,
+          policy: workspace.policy
+        },
+        sessionId: 'misra-mcp-runtime-smoke-session',
+        threadId: 'misra-mcp-runtime-smoke-thread',
+        agenticCommand: 'misra',
+        agenticConfig: { ...config.agentic, mcp: misraConfig },
+        toolsets: ['private_agent']
+      });
+      assert(misraRuntime.mcpRouting?.server?.id === 'private_airgap_docs' && misraRuntime.mcpRouting?.available === true, '/misra runtime should select the configured Airgap Docs MCP');
+      assert(misraRuntime.toolSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__private_airgap_docs__echo_text')), '/misra runtime should expose selected Airgap Docs MCP tools');
+      assert(!misraRuntime.toolSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__other_docs__')), '/misra runtime should hide non-selected MCP tools');
+      let otherMcpRejected = false;
+      try {
+        await misraRuntime.registry.execute('mcp_list_resources', { serverId: 'other_docs' });
+      } catch (err) {
+        otherMcpRejected = String(err?.message || err).includes('mcp_server_not_selected:other_docs');
+      }
+      assert(otherMcpRejected, '/misra runtime should reject bridge calls to non-selected MCP servers');
+    } finally {
+      await misraRuntime.closeMcpManager();
+    }
   } finally {
     await manager.close();
   }

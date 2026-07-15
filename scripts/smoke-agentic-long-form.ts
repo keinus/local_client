@@ -7,6 +7,7 @@ const { once } = require('node:events');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki, createWikiDoc } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
+const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
 const {
   isAgenticExecutionRequest,
   isAgenticMutationRequest,
@@ -230,6 +231,14 @@ async function main() {
       upstream.calls.slice(1).every((call) => !call?.tools?.length),
       'long-form section drafting should use no-tools synthesis requests'
     );
+    const storedLongFormRuns = createAgenticSessionStore(dataRoot).listRuns('agentic-long-form-smoke', 1, { includeEvents: true });
+    assert(storedLongFormRuns.length === 1, 'stored long-form run missing');
+    const longFormTodoSnapshots = storedLongFormRuns[0].events.filter((event) => event.type === 'todo_snapshot');
+    const plannedTodoSnapshot = longFormTodoSnapshots.find((event) => event.output?.todos?.length === 5 && event.output.todos.every((todo) => todo.id.startsWith('plan_section_')));
+    const completedTodoSnapshot = [...longFormTodoSnapshots].reverse().find((event) => event.output?.todos?.length === 5 && event.output.todos.every((todo) => todo.status === 'completed'));
+    assert(plannedTodoSnapshot, 'long-form plan should project its sections into the task list');
+    assert(completedTodoSnapshot, 'long-form task list should complete every drafted section');
+    assert(completedTodoSnapshot.output.summary?.completed_with_evidence === 5, 'long-form task completion should preserve section evidence');
 
     const fallbackResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',

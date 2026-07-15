@@ -40,6 +40,17 @@ const COMMAND_DEFINITIONS = {
     skillNames: [],
     includeDesignContext: true,
     instruction: 'Use Project Design Context for UI, frontend, renderer, CSS, visual, layout, and transcript rendering decisions.'
+  },
+  misra: {
+    command: 'misra',
+    mode: 'misra',
+    skillNames: [],
+    mcpServerAliases: ['private_airgap_docs', 'Private Airgap Docs MCP', 'private-agent-airgap-mcp', 'Airgap Docs MCP'],
+    mcpLibraryId: '/standards/misra',
+    mcpLibraryName: 'MISRA 룰북',
+    mcpToolName: 'query_docs',
+    requireMcpServer: true,
+    instruction: 'Use the configured Airgap Docs MCP before answering or changing code. Query its "MISRA 룰북" library with query_docs using libraryId "/standards/misra" and a task-specific query. Ground MISRA claims in those results, and report clearly when the Airgap Docs MCP or library is unavailable instead of silently substituting another source.'
   }
 };
 
@@ -65,7 +76,8 @@ const COMMAND_ALIASES = {
   frontend: 'design',
   'front-end': 'design',
   visual: 'design',
-  '디자인': 'design'
+  '디자인': 'design',
+  misra: 'misra'
 };
 
 const DESIGN_RE = /\b(ui|ux|frontend|front-end|renderer|css|visual|layout|style|styling|transcript rendering|chat markdown|markdown viewer|design\.md|design\s+context)\b|디자인|화면|렌더러|스타일|시각|레이아웃|트랜스크립트|마크다운\s*뷰어/i;
@@ -107,7 +119,66 @@ function canonicalCommandName(value) {
 function commandDefinition(name) {
   const canonical = canonicalCommandName(name) || String(name || '').trim().toLowerCase();
   const definition = COMMAND_DEFINITIONS[canonical];
-  return definition ? { ...definition, skillNames: [...definition.skillNames] } : null;
+  return definition ? {
+    ...definition,
+    skillNames: [...definition.skillNames],
+    ...(Array.isArray(definition.mcpServerAliases)
+      ? { mcpServerAliases: [...definition.mcpServerAliases] }
+      : {})
+  } : null;
+}
+
+function normalizedMcpServerLookupValue(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/(?:\s+|[-_.:/])+mcp$/i, '')
+    .replace(/[\s\-_.:/()[\]{}]+/g, '');
+}
+
+function commandMcpServerAliases(command: any = {}) {
+  const source = command && typeof command === 'object' ? command : {};
+  return (Array.isArray(source.mcpServerAliases || source.mcp_server_aliases)
+    ? (source.mcpServerAliases || source.mcp_server_aliases)
+    : [])
+    .map((alias) => String(alias || '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
+}
+
+function selectAgenticCommandMcpServer(command: any = {}, servers: any[] = []) {
+  const source = command && typeof command === 'object' ? command : {};
+  const aliases = commandMcpServerAliases(source);
+  const restricted = source.requireMcpServer === true
+    || source.require_mcp_server === true
+    || aliases.length > 0;
+  if (!restricted) {
+    return {
+      restricted: false,
+      aliases: [],
+      server: null,
+      serverIds: []
+    };
+  }
+  const candidates = (Array.isArray(servers) ? servers : [])
+    .map((row) => row?.server && typeof row.server === 'object' ? row.server : row)
+    .filter((server) => server && typeof server === 'object');
+  let selected = null;
+  for (const alias of aliases) {
+    const aliasKey = normalizedMcpServerLookupValue(alias);
+    if (!aliasKey) continue;
+    selected = candidates.find((server) => [server.id, server.title, server.name]
+      .some((value) => normalizedMcpServerLookupValue(value) === aliasKey)) || null;
+    if (selected) break;
+  }
+  const serverId = String(selected?.id || '').trim();
+  return {
+    restricted: true,
+    aliases,
+    server: selected,
+    serverIds: serverId ? [serverId] : []
+  };
 }
 
 function parseAgenticSlashCommandText(value) {
@@ -154,7 +225,13 @@ function normalizeAgenticCommand(value) {
     source: String(value.source || 'metadata'),
     token: String(value.token || ''),
     prompt: String(value.prompt || ''),
-    includeDesignContext: value.includeDesignContext === true || value.include_design_context === true || definition.includeDesignContext === true
+    includeDesignContext: value.includeDesignContext === true || value.include_design_context === true || definition.includeDesignContext === true,
+    mcpServerAliases: commandMcpServerAliases(definition).length
+      ? commandMcpServerAliases(definition)
+      : commandMcpServerAliases(value),
+    requireMcpServer: value.requireMcpServer === true
+      || value.require_mcp_server === true
+      || definition.requireMcpServer === true
   };
 }
 
@@ -239,5 +316,6 @@ module.exports = {
   resolveAgenticCommand,
   stripAgenticSlashCommandText,
   stripAgenticSlashCommandFromContent,
-  readProjectDesignContext
+  readProjectDesignContext,
+  selectAgenticCommandMcpServer
 };

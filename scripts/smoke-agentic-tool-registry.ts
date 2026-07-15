@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
+const { createMcpTools } = require('../src/agentic/tools/mcpTools');
 const {
   resolveToolsetNames,
   resolveAllowedToolNames,
@@ -18,7 +19,7 @@ function assert(condition, message) {
   }
 }
 
-function main() {
+async function main() {
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-tool-registry-'));
   initWiki(dataRoot);
   const registry = createAgenticToolRegistry({ dataRoot, wikiConfig: {}, threadId: 'tool-registry-smoke' });
@@ -65,23 +66,77 @@ function main() {
     },
     toolsets: ['mcp'],
     mcpManager: {},
-    mcpDiscoveries: [{
-      available: true,
-      server: { id: 'mock_docs', title: 'Mock Docs', enabled: true, autoApproveReadOnly: true },
-      tools: [{
-        name: 'search',
-        description: 'Search mock MCP docs',
-        inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
-        annotations: { readOnlyHint: true }
-      }],
-      resources: [],
-      resourceTemplates: [],
-      prompts: []
-    }]
+    mcpServerScope: { restricted: true, serverIds: ['mock_docs'] },
+    mcpDiscoveries: [
+      {
+        available: true,
+        server: { id: 'mock_docs', title: 'Mock Docs', enabled: true, autoApproveReadOnly: true },
+        tools: [{
+          name: 'search',
+          description: 'Search mock MCP docs',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+          annotations: { readOnlyHint: true }
+        }],
+        resources: [],
+        resourceTemplates: [],
+        prompts: []
+      },
+      {
+        available: true,
+        server: { id: 'other_docs', title: 'Other Docs', enabled: true, autoApproveReadOnly: true },
+        tools: [{
+          name: 'search',
+          description: 'Search other MCP docs',
+          inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+          annotations: { readOnlyHint: true }
+        }],
+        resources: [],
+        resourceTemplates: [],
+        prompts: []
+      }
+    ]
   });
   const mcpNames = mcpRegistry.names({ toolsets: ['mcp'] });
   assert(mcpNames.includes('mcp_list_resources'), 'configured MCP should expose bridge tools');
   assert(mcpNames.some((name) => name.startsWith('mcp__mock_docs__search')), 'configured MCP should expose discovered provider-safe tools');
+  assert(!mcpNames.some((name) => name.startsWith('mcp__other_docs__search')), 'restricted MCP scope should exclude non-selected server tools');
+  const bridgeDiscoveries = [];
+  const scopedBridgeTools = createMcpTools({
+    agenticConfig: {
+      mcp: {
+        enabled: true,
+        servers: [{ id: 'mock_docs', enabled: true }]
+      }
+    },
+    mcpManager: {
+      async discoverServer(serverId) {
+        bridgeDiscoveries.push(serverId);
+        return {
+          available: true,
+          server: { id: serverId, title: serverId },
+          resources: [],
+          resourceTemplates: [],
+          prompts: []
+        };
+      },
+      async discoverAll() {
+        throw new Error('restricted bridge should not discover all MCP servers');
+      },
+      async readResource() {
+        throw new Error('unexpected resource read');
+      }
+    },
+    mcpServerScope: { restricted: true, serverIds: ['mock_docs'] }
+  });
+  const scopedResources = await scopedBridgeTools.mcp_list_resources.execute({});
+  assert(scopedResources.servers.length === 1 && bridgeDiscoveries[0] === 'mock_docs', 'restricted MCP bridge should discover only the selected server');
+  let otherServerRejected = false;
+  try {
+    await scopedBridgeTools.mcp_read_resource.execute({ serverId: 'other_docs', uri: 'mock://other' });
+  } catch (err) {
+    otherServerRejected = String(err?.message || err).includes('mcp_server_not_selected:other_docs');
+  }
+  assert(otherServerRejected, 'restricted MCP bridge should reject non-selected server ids');
   assert(mcpRegistry.resolveToolsetNames(['mcp:mock_docs']).includes('mcp:mock_docs'), 'known dynamic MCP toolset should resolve');
   let dynamicRejected = false;
   try {
@@ -126,4 +181,7 @@ function main() {
   console.log(JSON.stringify({ ok: true, defaultTools: names.length, allowed: allowed.length }));
 }
 
-main();
+main().catch((err) => {
+  console.error(`SMOKE FAIL: ${err?.message || err}`);
+  process.exit(1);
+});

@@ -427,6 +427,12 @@ async function main() {
     assert(events.some((event) => event.type === 'private_runtime_start'), 'private runtime start event missing');
     assert(events.some((event) => event.type === 'prompt_snapshot'), 'prompt snapshot event missing');
     assert(events.some((event) => event.type === 'workspace_context'), 'workspace context event missing');
+    const runtimeTodoSnapshots = events.filter((event) => event.type === 'todo_snapshot');
+    const runtimeTodoStarted = runtimeTodoSnapshots.find((event) => event.output?.todos?.some((todo) => todo.id === 'runtime_task' && todo.status === 'in_progress'));
+    const runtimeTodoCompleted = [...runtimeTodoSnapshots].reverse().find((event) => event.output?.todos?.some((todo) => todo.id === 'runtime_task' && todo.status === 'completed'));
+    assert(runtimeTodoStarted, 'runtime should publish an in-progress task before the model responds');
+    assert(runtimeTodoStarted.output.todos.find((todo) => todo.id === 'runtime_task')?.content === prompt, 'runtime task should preserve the real user request');
+    assert(runtimeTodoCompleted, 'runtime should publish a completed task after the final response');
 
     const resp2 = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
@@ -835,7 +841,7 @@ async function main() {
     });
     const todoOut = await todoRuntime.runConversation();
     assert(todoOut.finalText === 'todo evidence snapshot final', 'todo evidence final mismatch');
-    const todoSnapshot = todoEvents.find((event) => event.type === 'todo_snapshot');
+    const todoSnapshot = todoEvents.find((event) => event.type === 'todo_snapshot' && event.output?.todos?.some((todo) => todo.id === 'todo_1'));
     assert(todoSnapshot, 'todo_snapshot event missing after todo tool result');
     assert(todoSnapshot.output?.todos?.length === 2, `todo_snapshot should include 2 todos, got ${todoSnapshot.output?.todos?.length}`);
     const completedTodo = todoSnapshot.output.todos.find((todo) => todo.id === 'todo_1');
