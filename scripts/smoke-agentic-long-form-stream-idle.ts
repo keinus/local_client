@@ -197,7 +197,7 @@ async function main() {
         messages: [{ role: 'user', content: 'Write a detailed report at least 2 pages about streaming idle timeout.' }],
         metadata: {
           rag: { enabled: false },
-          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 2 },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 2, long_form: true },
           thread_id: 'agentic-long-form-stream-idle-smoke'
         }
       },

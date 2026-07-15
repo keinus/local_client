@@ -2168,6 +2168,7 @@ function registerIpc({
             enabled: true,
             workspace_id: workspaceId,
             max_steps: asPositiveInt(p, 'maxSteps', 60, 90),
+            ...(p.longForm === true || p.long_form === true ? { long_form: true } : {}),
             ...(agenticCommand ? {
               command: agenticCommand,
               command_name: agenticCommand.command,

@@ -27,7 +27,6 @@ const {
   isAgenticExecutionRequest,
   isAgenticMutationRequest,
   shouldUseLongFormPlanning,
-  isLongFormRefusalText,
   runLongFormPlanner
 } = require('../longFormPlanner');
 const {
@@ -595,12 +594,25 @@ function latestUserTaskText(messages) {
 function isBroadAnalysisTask(text) {
   const value = String(text || '').toLowerCase();
   if (!value.trim()) return false;
-  return /(report|analysis|analy[sz]e|compare|comparison|document|long|detailed|comprehensive|전체|긴|장문|상세|자세|분석|비교|보고서|리포트|문서|정리|요약|검토)/i.test(value);
+  return /(report|analysis|analy[sz]e|review|audit|compare|comparison|document|long|detailed|comprehensive|전체|긴|길게|장문|상세|자세|분석|비교|보고서|리포트|리뷰|문서|정리|요약|검토)/i.test(value);
 }
 
 function requiresLongCoverage(text) {
   const value = String(text || '').toLowerCase();
-  return /(report|document|long|detailed|comprehensive|compare|comparison|전체|긴|장문|상세|자세|보고서|리포트|문서|비교)/i.test(value);
+  return /(report|document|long|detailed|comprehensive|compare|comparison|전체|긴|길게|장문|상세|자세|보고서|리포트|문서|비교)/i.test(value);
+}
+
+function isWorkspaceCodeReviewTask(text) {
+  const value = String(text || '').toLowerCase();
+  if (!value.trim()) return false;
+  const definitionOnly = /\bwhat\s+is\s+(?:a\s+)?code\s+review\b|코드\s*리뷰(?:가|란|는)\s*(?:뭐|무엇|어떤|왜)/i.test(value);
+  const directReview = /\b(?:review|audit|inspect)\s+(?:(?:this|the|our|current)\s+)?(?:code|source|software|sw|application|app|project|repository|repo|codebase)\b|\b(?:(?:this|the|our|current)\s+)?(?:code|source|software|sw|application|app|project|repository|repo|codebase)(?:\s+code)?\s+(?:review|audit|inspection)\b|코드\s*(?:리뷰|검토|점검)|소스\s*(?:리뷰|검토|점검)|(?:sw|소프트웨어|프로그램|앱|애플리케이션|프로젝트|저장소|리포지토리)(?:의|\s)*.{0,20}(?:리뷰|검토|점검)/i.test(value);
+  return directReview && !definitionOnly;
+}
+
+function hasWorkspaceCodeEvidence(workLedger: any = {}) {
+  const calls = workLedger?.toolCalls && typeof workLedger.toolCalls === 'object' ? workLedger.toolCalls : {};
+  return ['read_file', 'git_diff', 'git_log'].some((name) => Number(calls[name] || 0) > 0);
 }
 
 function isSuspiciouslyShortFinal(text, taskText) {
@@ -1183,6 +1195,9 @@ class PrivateAgentRuntime {
     const evidenceCount = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.length : 0;
     const readCount = Array.isArray(this.workLedger?.reads) ? this.workLedger.reads.length : 0;
     const reasons = [];
+    if (isWorkspaceCodeReviewTask(taskText) && !hasWorkspaceCodeEvidence(this.workLedger)) {
+      reasons.push('the code review has no workspace source or Git evidence; Wiki/RAG retrieval alone does not ground a code review');
+    }
     if (!hasTodos && step <= 2) reasons.push('no todo/job plan has been created for this broad task');
     if (activeTodos.length) reasons.push(`active todo items remain: ${activeTodos.map((item) => item.id).slice(0, 6).join(', ')}`);
     if (usedToolCount === 0) reasons.push('no grounding tools have been used');
@@ -2659,19 +2674,6 @@ class PrivateAgentRuntime {
 
       if (!out.toolCalls.length) {
         finalText = String(out.content || '').trim();
-        if (
-          !this.artifactTargets.length &&
-          this.toolNames.includes('rag_retrieve') &&
-          shouldUseLongFormPlanning(this.messages, { longForm: true }) &&
-          isLongFormRefusalText(finalText)
-        ) {
-          this.emit({ type: 'plan_start', step, message: 'length_refusal_retry' });
-          return await this.runPlannedSynthesis({
-            ...options,
-            runtime,
-            modelProfile
-          });
-        }
         const failure = classifyAgenticResponseFailure({
           finishReason,
           content: finalText,

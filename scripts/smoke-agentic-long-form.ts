@@ -150,9 +150,14 @@ async function main() {
   const reportMessages = [{ role: 'user', content: '양자 암호 전환 전략을 전체적으로 분석한 상세 보고서로 작성해줘.' }];
   const workspaceReportMessages = [{ role: 'user', content: '프로젝트 구조를 전체적으로 분석한 상세 보고서를 작성해줘.' }];
   const changeMessages = [{ role: 'user', content: '프로젝트 전체를 분석해서 문제를 고쳐 적용해줘.' }];
-  assert(shouldUseLongFormPlanning(reportMessages) === true, 'general-knowledge detailed report should use long-form planning');
+  const exactReviewMessages = [{ role: 'user', content: '이 sw의 코드 리뷰를 작성해줘. 길게 작성해.' }];
+  assert(shouldUseLongFormPlanning(reportMessages) === false, 'length wording alone must not pre-route a request away from the normal tool loop');
+  assert(shouldUseLongFormPlanning(reportMessages, { longForm: true }) === true, 'explicit API long-form mode should retain the Wiki report planner');
   assert(isWorkspaceGroundedRequest(workspaceReportMessages) === true, 'project report should be classified as workspace-grounded');
   assert(shouldUseLongFormPlanning(workspaceReportMessages) === false, 'workspace-grounded report should stay in the real tool loop');
+  assert(isWorkspaceGroundedRequest(exactReviewMessages) === true, 'the reported Korean SW code-review command should be workspace-grounded');
+  assert(shouldUseLongFormPlanning(exactReviewMessages) === false, 'the reported Korean SW code-review command must enter the normal tool loop');
+  assert(shouldUseLongFormPlanning(exactReviewMessages, { longForm: true }) === false, 'explicit long-form mode must not override workspace code-review grounding');
   assert(
     shouldUseLongFormPlanning([{ role: 'user', content: 'report-source.txt 전체를 분석해서 긴 리포트를 작성해줘.' }]) === false,
     'explicit workspace file analysis should stay in the real tool loop'
@@ -210,7 +215,7 @@ async function main() {
         stream: false,
         metadata: {
           rag: { enabled: true },
-          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 5 },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 5, long_form: true },
           thread_id: 'agentic-long-form-smoke'
         }
       })
@@ -240,6 +245,7 @@ async function main() {
     assert(completedTodoSnapshot, 'long-form task list should complete every drafted section');
     assert(completedTodoSnapshot.output.summary?.completed_with_evidence === 5, 'long-form task completion should preserve section evidence');
 
+    const fallbackCallStart = upstream.calls.length;
     const fallbackResp = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
       headers: {
@@ -260,11 +266,12 @@ async function main() {
     assert(fallbackResp.status === 200, `fallback status ${fallbackResp.status}`);
     const fallbackPayload = await fallbackResp.json();
     const fallbackAnswer = String(fallbackPayload.choices?.[0]?.message?.content || '');
-    assert(
-      fallbackAnswer.includes('# ATT&CK Mitigation Agentic Chat Client 보고서'),
-      `refusal fallback should return a planned report: calls=${upstream.calls.length} answer=${fallbackAnswer.slice(0, 500)}`
-    );
-    assert(upstream.calls.length === 13, `expected normal refusal plus plan and five section retries, got ${upstream.calls.length}`);
+    assert(fallbackAnswer.includes('can\'t provide such a long answer'), `normal loop response should be returned without silently switching routes: ${fallbackAnswer}`);
+    assert(upstream.calls.length - fallbackCallStart === 1, `length refusal must not trigger hidden RAG planning, got ${upstream.calls.length - fallbackCallStart} upstream calls`);
+    const storedFallbackRuns = createAgenticSessionStore(dataRoot).listRuns('agentic-long-form-refusal-smoke', 1, { includeEvents: true });
+    assert(storedFallbackRuns.length === 1, 'stored normal-loop refusal run missing');
+    assert(!storedFallbackRuns[0].events.some((event) => event.type === 'plan_start'), 'length refusal must not emit a hidden long-form plan');
+    assert(!storedFallbackRuns[0].events.some((event) => event.type === 'tool_start' && event.tool === 'rag_retrieve'), 'length refusal must not force rag_retrieve');
 
     const genericCallStart = upstream.calls.length;
     const genericResp = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -279,7 +286,7 @@ async function main() {
         stream: false,
         metadata: {
           rag: { enabled: true },
-          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 5 },
+          agentic: { enabled: true, workspace_id: workspace.id, max_steps: 5, long_form: true },
           thread_id: 'agentic-long-form-generic-smoke'
         }
       })

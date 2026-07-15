@@ -309,7 +309,7 @@ function createAgenticToolRegistry(options: any = {}) {
 
   const tools = {
     rag_retrieve: {
-      spec: toolSpec('rag_retrieve', 'Search local Wiki/RAG content and return compact evidence snippets with paths and titles.', {
+      spec: toolSpec('rag_retrieve', 'Search approved local Wiki/RAG knowledge and return compact evidence snippets with paths and titles. Use this for knowledge-base questions, not as a substitute for reading workspace source or Git evidence during code review.', {
         type: 'object',
         properties: {
           query: { type: 'string', description: 'The retrieval query.' },

@@ -137,6 +137,8 @@ async function startNativeThenFallbackUpstream() {
       assert(!messageText.includes('native tool calling이 안정적이지 않은'), 'native request should not include fallback instruction');
       assert(messageText.includes('# Qwen Tool Calling Protocol'), 'native Qwen request should include the Qwen-specific protocol');
       assert(messageText.includes('<function=TOOL_NAME>'), 'Qwen coder request should use function/parameter tags');
+      assert(!messageText.includes('Exact format example:'), 'Qwen protocol must not bias routing with an example made from the first available tool');
+      assert(!messageText.includes('<function=rag_retrieve>'), 'Qwen protocol must not seed rag_retrieve as the default first tool');
       streamNativeInvalidToolCompletion(res);
       return;
     }

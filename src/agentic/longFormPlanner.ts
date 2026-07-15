@@ -85,31 +85,17 @@ function isWorkspaceGroundedRequest(value) {
   if (!text) return false;
   const explicitPath = /(?:^|[\s('"`])(?:\.\.?[\\/])?(?:[a-z0-9_.-]+[\\/])*[a-z0-9_.-]+\.(?:md|markdown|txt|json|csv|tsv|js|jsx|ts|tsx|css|scss|py|ps1|sh|yml|yaml|xml|toml|ini|sql|java|kt|go|rs|c|cc|cpp|h|hpp)(?:$|[\s)'"`,:;])/i.test(text);
   const workspaceLanguage = /\b(?:codebase|repository|repo|workspace|source\s+tree|project\s+(?:files?|structure|code|folder|directory|path))\b|코드베이스|저장소|리포지토리|워크스페이스|작업\s*트리|소스\s*(?:코드|트리)|프로젝트\s*(?:전체|구조|코드|파일|폴더|디렉터리|경로)|(?:파일|코드|폴더|디렉터리)\s*(?:전체|구조|내용)/i.test(text);
-  return explicitPath || workspaceLanguage;
+  const workspaceReview = /\b(?:code|source|software|sw|application|app|project|repository|repo|codebase)(?:\s+\w+){0,4}\s+(?:review|audit|inspection)\b|코드\s*(?:리뷰|검토)|(?:sw|소프트웨어|프로그램|앱|애플리케이션|프로젝트|저장소|리포지토리)(?:의|\s)*.{0,20}(?:리뷰|검토|점검)/i.test(text);
+  return explicitPath || workspaceLanguage || workspaceReview;
 }
 
 function shouldUseLongFormPlanning(messages, options: any = {}) {
-  if (options.longForm === false) return false;
+  if (options.longForm !== true) return false;
   const text = latestUserText(messages).toLowerCase();
   if (!text) return false;
   if (isAgenticExecutionRequest(text)) return false;
   if (isWorkspaceGroundedRequest(text)) return false;
-  if (options.longForm === true) return true;
-  if (/brief|short|concise|quick|간단히|짧게|요약만|한\s*문단/.test(text)) return false;
-  const asksReport = /report|paper|write[-\s]?up|analysis|architecture|design|proposal|guide|strategy|보고서|리포트|문서|가이드|분석|아키텍처|설계|전략|기획/.test(text);
-  const asksLong = /more than|at least|long|lengthy|detailed|comprehensive|exhaustive|in[-\s]?depth|full|complete|page|pages|장문|긴\s*답변|길게|상세|자세|자세히|심층|종합|전체|전부|모든|페이지|쪽|분량/.test(text);
-  const pageCount = text.match(/(\d+)\s*(page|pages|페이지|쪽)/);
-  const asksStructured = /section|chapter|outline|table of contents|compare|comparison|pros and cons|step[-\s]?by[-\s]?step|architecture|plan|목차|섹션|장단점|비교|단계별|플랜|계획|구조|표로|각각/.test(text);
-  const complexSignals = [asksReport, asksLong, asksStructured].filter(Boolean).length;
-  return asksLong || (pageCount && Number(pageCount[1]) >= 2) || (asksReport && asksStructured) || complexSignals >= 2;
-}
-
-function isLongFormRefusalText(value) {
-  const text = String(value || '').toLowerCase().replace(/\s+/g, ' ').trim();
-  if (!text) return false;
-  const lengthReason = /too long|lengthy|long response|long answer|response length|answer length|한\s*번에|너무\s*길|긴\s*응답|긴\s*답변|분량이?\s*너무|길어서|장문/.test(text);
-  const refusal = /cannot|can't|can not|unable|not able|won't|refuse|제공할 수 없|작성할 수 없|답변할 수 없|처리할 수 없|못하겠|어렵습니다|불가능/.test(text);
-  return lengthReason && refusal;
+  return true;
 }
 
 function isContextCapacityError(err) {
@@ -425,6 +411,5 @@ module.exports = {
   isAgenticMutationRequest,
   isWorkspaceGroundedRequest,
   shouldUseLongFormPlanning,
-  isLongFormRefusalText,
   runLongFormPlanner
 };

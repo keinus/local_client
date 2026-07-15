@@ -84,16 +84,16 @@ async function startUpstream() {
       streamToolCall(res, body.model || 'smoke-model', 'call_todo_set', 'todo', {
         action: 'set',
         items: [
-          { id: 'plan', content: '긴 문서 분석 계획을 세우고 검증 기준을 정한다', status: 'completed' },
-          { id: 'read', content: 'report-source.txt 근거 범위를 읽고 요약한다', status: 'in_progress' },
-          { id: 'write', content: '근거 기반 긴 리포트를 작성한다', status: 'pending' }
+          { id: 'plan', content: 'SW 코드 리뷰 범위와 검증 기준을 정한다', status: 'completed' },
+          { id: 'read', content: 'src/review-target.ts 실제 소스를 읽고 분석한다', status: 'in_progress' },
+          { id: 'write', content: 'workspace 근거 기반 코드 리뷰를 작성한다', status: 'pending' }
         ]
       });
       return;
     }
     if (lastTool?.name === 'todo' && /"status"\s*:\s*"in_progress"/.test(String(lastTool?.content || ''))) {
       streamToolCall(res, body.model || 'smoke-model', 'call_read_source', 'read_file', {
-        path: 'report-source.txt',
+        path: 'src/review-target.ts',
         offset: 1,
         limit: 40
       });
@@ -103,23 +103,23 @@ async function startUpstream() {
       streamToolCall(res, body.model || 'smoke-model', 'call_todo_done', 'todo', {
         action: 'set',
         items: [
-          { id: 'plan', content: '긴 문서 분석 계획을 세우고 검증 기준을 정한다', status: 'completed' },
-          { id: 'read', content: 'report-source.txt 근거 범위를 읽고 요약한다', status: 'completed' },
-          { id: 'write', content: '근거 기반 긴 리포트를 작성한다', status: 'completed' }
+          { id: 'plan', content: 'SW 코드 리뷰 범위와 검증 기준을 정한다', status: 'completed' },
+          { id: 'read', content: 'src/review-target.ts 실제 소스를 읽고 분석한다', status: 'completed' },
+          { id: 'write', content: 'workspace 근거 기반 코드 리뷰를 작성한다', status: 'completed' }
         ]
       });
       return;
     }
     streamText(res, body.model || 'smoke-model', [
-      '# 긴 문서 분석 리포트',
+      '# SW 코드 리뷰',
       '',
-      'report-source.txt의 근거를 기준으로 분석했습니다. 첫째, 문서는 agentic loop가 전체 문서를 한 번에 삼키려 할 때 컨텍스트 압축이 단순 메시지 요약으로 바뀌며 세부 근거가 사라질 수 있음을 보여줍니다.',
-      '둘째, 작업 목록이 없으면 모델은 어느 범위를 읽었는지, 어떤 항목이 남았는지 확인하지 못한 채 짧은 최종 답변으로 멈출 수 있습니다.',
-      '셋째, 읽은 범위와 다음 offset, 남은 todo가 함께 보존되어야 긴 분석 작업에서 중간 압축 이후에도 같은 목적을 유지할 수 있습니다.',
-      '따라서 최종 결과는 todo가 완료되고, 최소한 하나 이상의 실제 읽기 결과가 ledger에 기록되고, 보고서 본문이 그 근거를 반영한 뒤에만 수락되어야 합니다.',
-      '운영 관점에서는 이 방식이 모델의 선의에만 기대지 않는다는 점이 중요합니다. 모델이 처음에는 짧은 답변을 내더라도 runtime은 todo 상태, read_file 결과, evidence note를 보고 최종화가 이른지 판단합니다.',
-      '또한 report-source.txt의 세 줄은 각각 컨텍스트 압박, 작업 목록의 필요성, 근거 기반 최종화라는 별도 근거로 기록됩니다. 보고서가 이 세 근거를 반영하지 못하면 추가 읽기나 todo 갱신으로 돌아가야 합니다.',
-      '결론적으로 이 smoke는 첫 4줄 응답이 완료 처리되지 않고, todo 계획 수립과 파일 읽기, todo 완료 후 충분한 길이의 근거 기반 답변으로 이어지는지 검증합니다.'
+      'src/review-target.ts의 실제 소스를 기준으로 검토했습니다. exported 함수 normalizeReviewTarget은 입력 문자열의 앞뒤 공백을 제거하고 소문자로 정규화하므로 현재 구현 자체는 단순하고 예측 가능합니다.',
+      '첫째, 함수의 계약이 빈 문자열을 허용하는지 명시되어 있지 않습니다. 현재는 공백만 있는 입력도 빈 문자열로 정상 반환하므로 호출자가 빈 값을 오류로 간주한다면 경계에서 별도 검증이 필요합니다.',
+      '둘째, toLowerCase는 일반적인 식별자 정규화에는 충분하지만 locale별 대소문자 규칙이 중요한 사용자 표시 문자열에는 적합하지 않을 수 있습니다. 이 함수가 내부 key 전용인지 문서화하면 오용 가능성이 줄어듭니다.',
+      '셋째, 입력 타입은 TypeScript의 string으로 제한되지만 런타임 경계에서 null이나 객체가 들어올 수 있는 IPC 또는 외부 JSON 경로라면 호출 전 schema 검증이 필요합니다. 함수 내부에 무조건 방어 코드를 넣기보다 실제 경계 계층이 책임지는 편이 명확합니다.',
+      '테스트 관점에서는 일반 문자열, 선행·후행 공백, 이미 소문자인 값, 공백 전용 값, 비 ASCII 문자를 포함한 값을 표로 검증하는 것이 적절합니다. 특히 결과가 저장 key로 사용된다면 서로 다른 입력이 같은 key로 합쳐지는 충돌 정책도 확인해야 합니다.',
+      '유지보수성은 양호합니다. 함수가 짧고 부작용이 없으며 이름도 동작을 설명합니다. 다만 공개 API라면 JSDoc으로 입력 의미와 locale 정책, 빈 문자열 처리 방식을 남기는 것이 다음 변경에서의 회귀를 줄일 수 있습니다.',
+      '결론적으로 즉시 수정이 필요한 치명적 결함은 보이지 않지만, 빈 값 계약과 locale 범위를 명시하고 경계 입력 테스트를 추가하는 개선을 권장합니다. 이 결론은 Wiki 검색이 아니라 workspace의 src/review-target.ts 읽기 결과에 근거합니다.'
     ].join('\n'));
   });
   server.listen(0, '127.0.0.1');
@@ -136,10 +136,11 @@ async function main() {
   const dataRoot = path.join(tempRoot, 'data');
   const workspaceRoot = path.join(tempRoot, 'repo');
   fs.mkdirSync(workspaceRoot, { recursive: true });
-  fs.writeFileSync(path.join(workspaceRoot, 'report-source.txt'), [
-    'Long document evidence section A: context pressure can erase exact detail.',
-    'Long document evidence section B: a task list preserves remaining work.',
-    'Long document evidence section C: final answers should be grounded in reads.'
+  fs.mkdirSync(path.join(workspaceRoot, 'src'), { recursive: true });
+  fs.writeFileSync(path.join(workspaceRoot, 'src', 'review-target.ts'), [
+    'export function normalizeReviewTarget(value: string) {',
+    '  return value.trim().toLowerCase();',
+    '}'
   ].join('\n'), 'utf8');
   initWiki(dataRoot);
   const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
@@ -160,15 +161,18 @@ async function main() {
         policy: workspace.policy,
         policyHash: workspace.policyHash
       },
-      messages: [{ role: 'user', content: 'report-source.txt 전체를 분석해서 긴 리포트를 작성해줘.' }],
+      messages: [{ role: 'user', content: '이 sw의 코드 리뷰를 작성해줘. 길게 작성해.' }],
       maxSteps: 6,
       toolsets: ['private_agent'],
       onEvent: (event) => events.push(event)
     });
     const out = await runtime.runConversation();
     assert(events.some((event) => event.type === 'recovery' && event.output?.reason === 'insufficient_work_coverage'), 'short final should trigger insufficient_work_coverage recovery');
+    assert(!events.some((event) => event.type === 'plan_start'), 'code review must not enter the hardcoded long-form RAG planner');
+    assert(!events.some((event) => event.type === 'tool_start' && event.tool === 'rag_retrieve'), 'code review must not be forced through rag_retrieve');
+    assert(upstream.calls[0]?.tools?.some((tool) => tool?.function?.name === 'read_file'), 'the first model turn should receive the normal workspace tool set');
     assert(out.toolCalls >= 3, `runtime should continue through todo/read/todo tools, got ${out.toolCalls}`);
-    assert(out.finalText.includes('# 긴 문서 분석 리포트'), `final report should be the later grounded report, finish=${out.finishReason}, calls=${upstream.calls.length}, events=${events.map((event) => event.type).join(',')}, got: ${out.finalText.slice(0, 240)}`);
+    assert(out.finalText.includes('# SW 코드 리뷰'), `final report should be the later grounded code review, finish=${out.finishReason}, calls=${upstream.calls.length}, events=${events.map((event) => event.type).join(',')}, got: ${out.finalText.slice(0, 240)}`);
     assert(out.finalText.length > 600, 'final report should not be the initial four-line response');
     assert(upstream.calls.some((body) => (body.messages || []).some((message) => String(message?.content || '').includes('[Agentic working state - runtime maintained]'))), 'requests should include runtime work ledger state');
   } finally {

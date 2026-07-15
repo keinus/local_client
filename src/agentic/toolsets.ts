@@ -83,7 +83,7 @@ const TOOLSET_ALIASES = {
   base: ['rag', 'conversation'],
   workspace: ['file', 'memory', 'session_search'],
   act: ['file', 'terminal'],
-  private_agent: ['rag', 'conversation', 'file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
+  private_agent: ['file', 'git', 'terminal', 'todo', 'conversation', 'rag', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],
   'private-cli': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'kanban', 'mcp'],
   'private-api-server': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'cronjob', 'mcp'],
   'private-acp': ['file', 'terminal', 'git', 'todo', 'memory', 'session_search', 'skills', 'code_execution', 'delegation', 'mcp'],

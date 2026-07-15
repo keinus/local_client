@@ -97,34 +97,6 @@ function fallbackSystemMessage(tools, toolChoice, profile: any = {}) {
   };
 }
 
-function qwenExampleValue(name, schema: any = {}) {
-  if (Array.isArray(schema.enum) && schema.enum.length) return schema.enum[0];
-  if (schema.default != null) return schema.default;
-  if (schema.type === 'boolean') return true;
-  if (schema.type === 'integer' || schema.type === 'number') return 1;
-  if (schema.type === 'array') return [];
-  if (schema.type === 'object') return {};
-  if (/path|file/i.test(String(name || ''))) return 'example.txt';
-  if (/command/i.test(String(name || ''))) return 'Get-Location';
-  if (/query|pattern/i.test(String(name || ''))) return 'example';
-  return 'value';
-}
-
-function qwenToolCallExample(tools, style) {
-  const tool = (Array.isArray(tools) ? tools : []).map(summarizeToolForPrompt).find((row) => row.name);
-  if (!tool) return '';
-  const properties = tool.parameters?.properties && typeof tool.parameters.properties === 'object'
-    ? tool.parameters.properties
-    : {};
-  const required = Array.isArray(tool.parameters?.required) ? tool.parameters.required : Object.keys(properties).slice(0, 1);
-  const args = {};
-  for (const name of required.slice(0, 4)) args[name] = qwenExampleValue(name, properties[name] || {});
-  return [
-    'Exact format example:',
-    formatQwenToolCalls([{ name: tool.name, arguments: args }], style)
-  ].join('\n');
-}
-
 function qwenToolCallSystemMessage(tools, toolChoice, profile: any = {}, options: any = {}) {
   const rows = (Array.isArray(tools) ? tools : []).map(summarizeToolForPrompt).filter((tool) => tool.name);
   const noTools = toolChoice === 'none' || rows.length === 0;
@@ -161,7 +133,7 @@ function qwenToolCallSystemMessage(tools, toolChoice, profile: any = {}, options
         : nativeMode
           ? `Available tool names: ${rows.map((row) => row.name).join(', ')}`
           : `Available tools JSON: ${JSON.stringify(rows)}`,
-      exampleBlock: noTools ? '' : qwenToolCallExample(tools, style)
+      exampleBlock: ''
     }).replace(/\n{3,}/g, '\n\n').trim()
   };
 }

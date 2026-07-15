@@ -3078,6 +3078,7 @@ function startProviderServer(options) {
             approvalResume: body?.metadata?.approval_resume || agenticMetadata.approval_resume || null,
             workspaceContext: agenticWorkspaceContext,
             agenticCommand: agenticMetadata.command || agenticMetadata.slash_command || agenticMetadata.slashCommand || null,
+            longForm: agenticMetadata.long_form === true || agenticMetadata.longForm === true,
             maxSteps: agenticMaxSteps,
             toolTimeoutMs: agenticToolTimeoutMs,
             toolOutputMaxChars: agenticToolOutputMaxChars,

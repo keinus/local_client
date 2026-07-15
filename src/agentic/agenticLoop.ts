@@ -1,7 +1,7 @@
 const crypto = require('node:crypto');
 const { requestToolChat } = require('./openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('./toolRegistry');
-const { shouldUseLongFormPlanning, isLongFormRefusalText, runLongFormPlanner } = require('./longFormPlanner');
+const { shouldUseLongFormPlanning, runLongFormPlanner } = require('./longFormPlanner');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('./promptBuilder');
 const { formatPrompt } = require('../promptResources');
 const { textFromTextPartsOnly } = require('../thinkingContent');
@@ -551,23 +551,6 @@ async function runAgenticLoop(options: any = {}) {
 
     if (!out.toolCalls.length) {
       finalText = String(out.content || '').trim();
-      if (shouldUseLongFormPlanning(messages, { longForm: true }) && isLongFormRefusalText(finalText)) {
-        emit({ type: 'plan_start', step, message: 'length_refusal_retry' });
-        return await runPlannedSynthesis({
-          runtime,
-          messages,
-          registry,
-          signal,
-          emit,
-          fetchImpl: options.fetchImpl,
-          extraBody: options.extraBody,
-          temperature: options.temperature,
-          modelProfile,
-          ragConfig: options.ragConfig,
-          events,
-          onActivity: options.onActivity
-        });
-      }
       const failure = classifyAgenticResponseFailure({
         finishReason,
         content: finalText,
@@ -675,22 +658,6 @@ async function runAgenticLoop(options: any = {}) {
     onDelta: (delta) => emitStreamingModelDelta(emit, maxSteps + 1, streamed, delta)
   });
   finalText = String(out.content || '').trim();
-  if (shouldUseLongFormPlanning(messages, { longForm: true }) && isLongFormRefusalText(finalText)) {
-    const synthesisMessages = messages.slice(0, -1);
-    emit({ type: 'plan_start', step: maxSteps + 1, message: 'length_refusal_retry' });
-    return await runPlannedSynthesis({
-      runtime,
-      messages: synthesisMessages,
-      registry,
-      signal,
-      emit,
-      fetchImpl: options.fetchImpl,
-      extraBody: options.extraBody,
-      temperature: options.temperature,
-      events,
-      onActivity: options.onActivity
-    });
-  }
   finishReason = out.finishReason || 'stop';
   messages.push({
     role: 'assistant',
