@@ -3305,6 +3305,27 @@ function normalizeRagCitationId(value) {
   return match ? `D${Number(match[1])}` : '';
 }
 
+function usedRagCitationIds(markdown) {
+  const out = new Set();
+  const groups = String(markdown || '').matchAll(/\[([^\[\]\n]{1,160})\]|【([^【】\n]{1,160})】/g);
+  for (const group of groups) {
+    const inner = String(group[1] || group[2] || '');
+    const tokens = [...inner.matchAll(/\bD\d{1,4}\b/gi)];
+    if (!tokens.length) continue;
+    const separatorText = inner
+      .replace(/\bD\d{1,4}\b/gi, '')
+      .replace(/\band\b/gi, '')
+      .replace(/및|그리고|와|과/g, '')
+      .replace(/[\s,;:/\\|&+·ㆍ、，.。-]+/g, '');
+    if (separatorText) continue;
+    tokens.forEach((token) => {
+      const citationId = normalizeRagCitationId(token[0]);
+      if (citationId) out.add(citationId);
+    });
+  }
+  return out;
+}
+
 function wikiPathFromCitation(citation) {
   const sourceUri = String(citation?.source_uri || '').trim();
   if (sourceUri.startsWith('wiki:')) return sourceUri.slice(5);
@@ -3557,12 +3578,13 @@ function citationAuditPrelude(message) {
   return parts.length ? `> Citation audit: ${parts.join(' · ')}\n\n` : '';
 }
 
-function buildRagCitationMap(trace) {
+function buildRagCitationMap(trace, markdown) {
   const rows = Array.isArray(trace?.included_hits) ? trace.included_hits : [];
+  const usedIds = usedRagCitationIds(markdown);
   const out = {};
   for (const row of rows) {
     const citationId = normalizeRagCitationId(row?.citation_id);
-    if (!citationId) continue;
+    if (!citationId || !usedIds.has(citationId)) continue;
     out[citationId] = {
       citation_id: citationId,
       source_uri: String(row?.source_uri || ''),
@@ -9325,7 +9347,7 @@ function mountChatWikiSaveActions(box, messages) {
       footer.prepend(button);
     }
     if (!article.querySelector('[data-chat-source-strip]')) {
-      const citations = Object.values(buildRagCitationMap(messageRagTrace(message)));
+      const citations = Object.values(buildRagCitationMap(messageRagTrace(message), message?.content));
       if (citations.length) {
         const strip = document.createElement('section');
         strip.className = 'chat-source-strip';
@@ -9372,7 +9394,7 @@ function closeChatWikiDraftModal() {
 }
 
 async function buildChatWikiDraft(message) {
-  const citationMap = buildRagCitationMap(messageRagTrace(message));
+  const citationMap = buildRagCitationMap(messageRagTrace(message), message?.content);
   const citations = Object.values(citationMap);
   const citationDocs = await Promise.all(citations.map(async (citation) => {
     const pathValue = String(citation?.wiki_path || wikiPathFromCitation(citation)).trim();
@@ -9578,7 +9600,7 @@ function renderMessages(options = {}) {
           created_at: msg.created_at,
           streaming: Boolean(msg.streaming),
           attachments: role === 'user' ? messageAttachments(msg) : [],
-          citations: role === 'assistant' ? buildRagCitationMap(ragTrace) : {}
+          citations: role === 'assistant' ? buildRagCitationMap(ragTrace, msg.content) : {}
         };
       }),
       emptyText: '첫 질문을 보내면 이곳에 대화가 쌓입니다.'

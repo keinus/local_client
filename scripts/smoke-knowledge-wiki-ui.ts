@@ -439,6 +439,40 @@ function main() {
   assert(appText.includes('자동 저장하지 않습니다.'), 'Chat filing must be explicit rather than automatic');
   assert(appText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');
   assert(appText.includes('data.chatSourceStrip') || appText.includes('dataset.chatSourceStrip'), 'Chat answers should mount a compact source strip for RAG citations');
+  const chatCitationFilterStart = appText.indexOf('function usedRagCitationIds');
+  const chatCitationFilterEnd = appText.indexOf('function buildMarkdownCitationMap', chatCitationFilterStart);
+  assert(chatCitationFilterStart >= 0 && chatCitationFilterEnd > chatCitationFilterStart, 'Chat citation usage filter missing');
+  const chatCitationFilterBlock = appText.slice(chatCitationFilterStart, chatCitationFilterEnd);
+  assert(chatCitationFilterBlock.includes('const usedIds = usedRagCitationIds(markdown);'), 'Chat citation map should derive used IDs from the answer');
+  assert(chatCitationFilterBlock.includes('!usedIds.has(citationId)'), 'Chat citation map should exclude retrieved but unused sources');
+  assert(appText.includes('buildRagCitationMap(messageRagTrace(message), message?.content)'), 'Chat source strips and Wiki drafts should filter citations against answer content');
+  assert(appText.includes('buildRagCitationMap(ragTrace, msg.content)'), 'Chat markdown should receive only citations used by the answer');
+  const normalizeCitationStart = appText.indexOf('function normalizeRagCitationId');
+  const wikiPathStart = appText.indexOf('function wikiPathFromCitation', normalizeCitationStart);
+  const messageTraceStart = appText.indexOf('function messageRagTrace', wikiPathStart);
+  const buildCitationStart = appText.indexOf('function buildRagCitationMap', messageTraceStart);
+  const buildMarkdownCitationStart = appText.indexOf('function buildMarkdownCitationMap', buildCitationStart);
+  const buildCitationMap = new Function([
+    appText.slice(normalizeCitationStart, wikiPathStart),
+    appText.slice(wikiPathStart, messageTraceStart),
+    appText.slice(buildCitationStart, buildMarkdownCitationStart),
+    'return buildRagCitationMap;'
+  ].join('\n'))();
+  const citationTrace = {
+    included_hits: [
+      { citation_id: 'D1', source_uri: 'wiki:wiki/one.md', title: 'One' },
+      { citation_id: 'D2', source_uri: 'wiki:wiki/two.md', title: 'Two' },
+      { citation_id: 'D3', source_uri: 'wiki:wiki/three.md', title: 'Three' }
+    ]
+  };
+  assert(
+    Object.keys(buildCitationMap(citationTrace, 'Used [D1] and 【D3】. Retrieved D2 was not cited.')).join(',') === 'D1,D3',
+    'Chat citation map should contain only bracket-cited trace sources'
+  );
+  assert(
+    Object.keys(buildCitationMap(citationTrace, 'No citation was used.')).length === 0,
+    'Chat citation map should stay empty when the answer uses no source'
+  );
   const messageCardStart = markdownViewerText.indexOf('function MessageCardBase');
   const messageCardEnd = markdownViewerText.indexOf('const MessageCard =', messageCardStart);
   const messageCardBlock = markdownViewerText.slice(messageCardStart, messageCardEnd);
