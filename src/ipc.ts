@@ -830,7 +830,8 @@ function registerIpc({
   providerKey,
   dataRoot,
   logFile,
-  historyStore
+  historyStore,
+  requestAppQuit = () => {}
 }) {
   const ipcMain = createTrustedIpcMain(electronIpcMain, {
     allowMissingSenderUrl: (process as any).type !== 'browser'
@@ -917,6 +918,8 @@ function registerIpc({
   const activeChatRequestById = new Map();
   const activeAgenticRuns = new Map();
   const activeWikiMaterializeByStreamRequestId = new Map();
+  let ipcShuttingDown = false;
+  let ipcShutdownPromise: Promise<any> | null = null;
   const vectorWorkerCoordinator = createVectorWorkerCoordinator({
     getAppliedConfig,
     pause: (appliedConfig) => pauseBackgroundVectorDrains(dataRoot, appliedConfig),
@@ -926,9 +929,31 @@ function registerIpc({
     return typeof value === 'function' ? value(result, msg) : value || null;
   };
 
+  ipcMain.handle('app:request-shutdown', async () => {
+    setImmediate(() => requestAppQuit());
+    return { ok: true };
+  });
+
+  function postWorkerMessage(worker, message) {
+    try {
+      worker?.postMessage?.(message);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   function handleWorkerEmbeddingRequest(worker, msg) {
     if (!msg || typeof msg !== 'object' || msg.type !== 'embedding_request') return false;
     const requestId = String(msg.requestId || '');
+    if (ipcShuttingDown) {
+      postWorkerMessage(worker, {
+        type: 'embedding_error',
+        requestId,
+        error: normalizeError(new Error('app_shutting_down'), 'embedding_host_failed')
+      });
+      return true;
+    }
     const config = asObject(msg.config);
     const options = {
       ...asObject(msg.options),
@@ -936,7 +961,7 @@ function registerIpc({
     };
     embedTextsWithHost(Array.isArray(msg.texts) ? msg.texts : [], config, options)
       .then((vectors) => {
-        worker?.postMessage?.({
+        postWorkerMessage(worker, {
           type: 'embedding_response',
           requestId,
           vectors,
@@ -944,7 +969,7 @@ function registerIpc({
         });
       })
       .catch((err) => {
-        worker?.postMessage?.({
+        postWorkerMessage(worker, {
           type: 'embedding_error',
           requestId,
           error: normalizeError(err, 'embedding_host_failed')
@@ -1092,6 +1117,7 @@ function registerIpc({
     onResult = null,
     onFinalize = null
   }) {
+    if (ipcShuttingDown) throw new Error('app_shutting_down');
     const jobId = jobs.startJob(kind, payload);
     if (activeMap && activeKey) {
       activeMap.set(activeKey, jobId);
@@ -1208,6 +1234,7 @@ function registerIpc({
     failedExtras = null,
     errorCode = 'job_failed'
   }) {
+    if (ipcShuttingDown) throw new Error('app_shutting_down');
     const jobId = jobs.startJob(kind, payload);
     jobs.setStatus(jobId, 'running', '', initialExtras || { phase: 'queued' });
     Promise.resolve()
@@ -4233,6 +4260,53 @@ function registerIpc({
     }
     return { ok };
   });
+
+  function beginShutdown() {
+    if (ipcShutdownPromise) return ipcShutdownPromise;
+    ipcShuttingDown = true;
+    ipcShutdownPromise = (async () => {
+      const abortReason = 'app_shutting_down';
+      const readerCancels: Promise<any>[] = [];
+      for (const state of activeChatRequestById.values()) {
+        state?.controller?.abort?.(abortReason);
+        if (state?.reader && typeof state.reader.cancel === 'function') {
+          readerCancels.push(Promise.resolve(state.reader.cancel(abortReason)).catch(() => {}));
+        }
+      }
+      for (const run of activeAgenticRuns.values()) {
+        run?.controller?.abort?.(abortReason);
+        if (run?.reader && typeof run.reader.cancel === 'function') {
+          readerCancels.push(Promise.resolve(run.reader.cancel(abortReason)).catch(() => {}));
+        }
+      }
+      for (const state of activeWikiMaterializeByStreamRequestId.values()) {
+        state?.controller?.abort?.(abortReason);
+      }
+
+      let canceledJobs = 0;
+      for (const job of jobs.listJobs(500)) {
+        if (jobs.cancelJob(job.job_id)) canceledJobs += 1;
+      }
+      const workers = Array.from(activeWorkerByJobId.values());
+      await Promise.allSettled([
+        ...readerCancels,
+        ...workers.map((worker) => cancelWorkerGracefully(worker))
+      ]);
+      activeWorkerByJobId.clear();
+      return {
+        ok: true,
+        canceledJobs,
+        canceledWorkers: workers.length,
+        canceledRequests: activeChatRequestById.size + activeAgenticRuns.size + activeWikiMaterializeByStreamRequestId.size
+      };
+    })();
+    return ipcShutdownPromise;
+  }
+
+  return {
+    beginShutdown,
+    isShuttingDown: () => ipcShuttingDown
+  };
 }
 
 module.exports = {

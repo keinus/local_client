@@ -71,6 +71,27 @@ function main() {
     }],
     completedAt: '2026-06-19T00:00:01.500Z'
   });
+  saveWorkspaceAgenticRun(workspaceRoot, {
+    runId: 'agentic-run-error',
+    workspaceId: 'ws_file_history',
+    threadId: 'thread-a',
+    prompt: 'failing prompt',
+    status: 'failed',
+    error: 'terminal_timeout',
+    events: [{
+      type: 'runtime_error',
+      step: 2,
+      message: 'terminal_timeout',
+      output: {
+        ok: false,
+        status: 'failed',
+        code: 'terminal_timeout',
+        timeoutMs: 300000,
+        error: 'terminal_timeout'
+      }
+    }],
+    completedAt: '2026-06-19T00:00:01.500Z'
+  });
   const longFinal = `${'long final answer body '.repeat(7000)}tail-marker`;
   saveWorkspaceAgenticRun(workspaceRoot, {
     runId: 'agentic-run-long-final',
@@ -117,6 +138,7 @@ function main() {
   assert(failed?.status === 'failed', 'terminated status should normalize to failed');
   assert(String(failed?.statusDetail || '').includes('terminal_timeout'), 'failed status detail should include error');
   assert(Array.isArray(failed?.errorLog) && failed.errorLog.length >= 1, 'failed run should keep error log rows');
+  assert(failed.errorLog.length === 1, `repeated saves should deduplicate identical error log rows, got ${failed.errorLog.length}`);
   assert(failed.errorLog.some((row) => row?.output?.code === 'terminal_timeout'), 'error log should retain structured timeout detail');
   const longRun = getWorkspaceAgenticRun(workspaceRoot, 'agentic-run-long-final');
   assert(longRun?.status === 'completed', 'long final run should keep latest completed status');

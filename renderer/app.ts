@@ -467,6 +467,7 @@ let workspaceConversationRenderFrame = 0;
 let workspaceConversationRenderOptions: any = null;
 let agenticMessagesRenderFrame = 0;
 let agenticMessagesFullRenderCount = 0;
+let agenticRunPartialRenderCount = 0;
 let agenticLiveOutputAppendCount = 0;
 let agenticLiveThinkingPatchCount = 0;
 let agenticLivePostMutationFrame = 0;
@@ -508,7 +509,7 @@ function scheduleAgenticMessagesRender() {
   if (agenticMessagesRenderFrame) return;
   agenticMessagesRenderFrame = window.requestAnimationFrame(() => {
     agenticMessagesRenderFrame = 0;
-    renderAgenticMessages();
+    if (!renderAgenticRunMessagesFromState()) renderAgenticMessages();
   });
 }
 
@@ -516,7 +517,7 @@ function flushAgenticMessagesRender() {
   if (!agenticMessagesRenderFrame) return;
   window.cancelAnimationFrame(agenticMessagesRenderFrame);
   agenticMessagesRenderFrame = 0;
-  renderAgenticMessages();
+  if (!renderAgenticRunMessagesFromState()) renderAgenticMessages();
 }
 
 function createNewThreadId() {
@@ -8371,43 +8372,85 @@ function findAgenticLiveThinkingHost(box, run) {
     .find((host) => String(host.dataset.agenticSegmentId || '') === String(latest.id || '') && String(host.dataset.agenticLiveThinking || '') === 'true') || null;
 }
 
+function renderAgenticConversationRun(run, activeRunId) {
+  const runId = agenticRunIdValue(run, 'pending');
+  const prompt = String(run?.prompt || run?.task || '').trim();
+  const status = String(run?.status || '').trim().toLowerCase();
+  const time = run?.startedAt || run?.createdAt;
+  const isActive = runId === activeRunId && (isAgenticRunLive(run) || status === 'waiting_approval');
+  const segments = agenticRunTranscriptSegments(run, { active: isActive });
+  const approvalHtml = runId === activeRunId ? renderAgenticOutputApprovalPanel(run, state.agenticApprovals) : '';
+  return `
+    ${prompt ? `
+      <article class="message user" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="user">
+        <span class="message-meta"><span class="message-role">사용자</span><span>${esc(formatTime(time))}</span></span>
+        <div class="message-body">${esc(prompt)}</div>
+      </article>
+    ` : ''}
+    <article class="message assistant" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
+      <span class="message-meta">
+        <span class="message-role">모델</span>
+        <span>${esc(formatTime(run?.updatedAt || run?.completedAt || time))}</span>
+        ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
+      </span>
+      <div class="message-body">
+        ${isActive && !segments.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>출력을 기다리는 중입니다...</p>' : ''}
+        <div class="agentic-transcript" data-agentic-transcript-run-id="${escAttr(runId)}">
+          ${renderAgenticTranscriptSegmentsFromRows(segments, run, isActive)}
+        </div>
+        ${approvalHtml}
+      </div>
+    </article>
+  `;
+}
+
+function agenticRunMessageNodes(box, runId) {
+  const id = String(runId || '').trim();
+  if (!box || !id) return [];
+  return [...box.querySelectorAll('[data-agentic-run-message-id]')]
+    .filter((node) => String(node.dataset.agenticRunMessageId || '') === id);
+}
+
+function renderAgenticRunMessagesInPlace(box, run, activeRun = activeAgenticRun()) {
+  if (!box || !run) return false;
+  const runId = agenticRunIdValue(run);
+  if (!runId) return false;
+  const currentNodes = agenticRunMessageNodes(box, runId);
+  const template = document.createElement('template');
+  template.innerHTML = renderAgenticConversationRun(run, agenticRunIdValue(activeRun, 'pending')).trim();
+  const nextNodes = [...template.content.children];
+  if (!nextNodes.length) return false;
+  currentNodes.forEach((node) => unmountAgenticLiveThinkingMarkdownHosts(node));
+  const fragment = template.content;
+  if (currentNodes.length) {
+    currentNodes[0].before(fragment);
+    currentNodes.forEach((node) => node.remove());
+  } else {
+    box.querySelectorAll(':scope > .empty-note').forEach((node) => node.remove());
+    box.appendChild(fragment);
+  }
+  nextNodes.forEach((node) => renderAgenticLiveThinkingMarkdownHosts(node));
+  renderAgenticTodoPanelMount();
+  agenticRunPartialRenderCount += 1;
+  return true;
+}
+
+function renderAgenticRunMessagesFromState(runId = '') {
+  const id = String(runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
+  if (!id) return false;
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+    .find((row) => agenticRunIdValue(row) === id);
+  const box = document.getElementById('agenticMessages');
+  return renderAgenticRunMessagesInPlace(box, run, activeAgenticRun());
+}
+
 function renderAgenticLiveMessages(box, activeRun) {
   const activeRunId = agenticRunIdValue(activeRun, 'pending');
   const rows = agenticConversationRuns();
   resetAgenticLazyCodeRegistry();
   unmountAgenticLiveThinkingMarkdownHosts(box);
   box.innerHTML = rows.length
-    ? rows.map((run) => {
-        const runId = agenticRunIdValue(run, 'pending');
-        const prompt = String(run?.prompt || run?.task || '').trim();
-        const status = String(run?.status || '').trim().toLowerCase();
-        const time = run?.startedAt || run?.createdAt;
-        const isActive = runId === activeRunId && (isAgenticRunLive(run) || status === 'waiting_approval');
-        const segments = agenticRunTranscriptSegments(run, { active: isActive });
-        const approvalHtml = runId === activeRunId ? renderAgenticOutputApprovalPanel(run, state.agenticApprovals) : '';
-        return `
-          ${prompt ? `
-            <article class="message user">
-              <span class="message-meta"><span class="message-role">사용자</span><span>${esc(formatTime(time))}</span></span>
-              <div class="message-body">${esc(prompt)}</div>
-            </article>
-          ` : ''}
-          <article class="message assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
-            <span class="message-meta">
-              <span class="message-role">모델</span>
-              <span>${esc(formatTime(run?.updatedAt || run?.completedAt || time))}</span>
-              ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
-            </span>
-            <div class="message-body">
-              ${isActive && !segments.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>출력을 기다리는 중입니다...</p>' : ''}
-              <div class="agentic-transcript" data-agentic-transcript-run-id="${escAttr(runId)}">
-                ${renderAgenticTranscriptSegmentsFromRows(segments, run, isActive)}
-              </div>
-              ${approvalHtml}
-            </div>
-          </article>
-        `;
-      }).join('')
+    ? rows.map((run) => renderAgenticConversationRun(run, activeRunId)).join('')
     : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
   renderAgenticLiveThinkingMarkdownHosts(box);
 }
@@ -8609,24 +8652,27 @@ function bindAgenticOutputScroll() {
   agenticOutputMutationObserver = null;
   const scrollEl = agenticOutputScrollElement(document.getElementById('agenticMessages'));
   if (!scrollEl) return;
-  scrollEl.addEventListener('wheel', () => markAgenticUserScrollIntent(), { passive: true });
-  scrollEl.addEventListener('touchstart', () => markAgenticUserScrollIntent(), { passive: true });
-  scrollEl.addEventListener('touchmove', () => markAgenticUserScrollIntent(), { passive: true });
-  scrollEl.addEventListener('pointerdown', (event) => {
-    const rect = scrollEl.getBoundingClientRect();
-    const scrollbarWidth = Math.max(0, Number(scrollEl.offsetWidth || 0) - Number(scrollEl.clientWidth || 0));
-    const scrollbarHitWidth = Math.max(14, scrollbarWidth + 2);
-    const onScrollbar = elementHasVerticalScroll(scrollEl) && Number(event.clientX || 0) >= rect.right - scrollbarHitWidth;
-    if (onScrollbar || event.pointerType === 'touch' || Number(event.button) === 1) {
-      markAgenticUserScrollIntent(1800);
-    }
-  }, { passive: true });
-  scrollEl.addEventListener('keydown', (event) => {
-    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(String(event.key || ''))) {
-      markAgenticUserScrollIntent();
-    }
-  });
-  scrollEl.addEventListener('scroll', () => rememberAgenticOutputScroll(scrollEl), { passive: true });
+  if (scrollEl.dataset.agenticScrollBound !== 'true') {
+    scrollEl.dataset.agenticScrollBound = 'true';
+    scrollEl.addEventListener('wheel', () => markAgenticUserScrollIntent(), { passive: true });
+    scrollEl.addEventListener('touchstart', () => markAgenticUserScrollIntent(), { passive: true });
+    scrollEl.addEventListener('touchmove', () => markAgenticUserScrollIntent(), { passive: true });
+    scrollEl.addEventListener('pointerdown', (event) => {
+      const rect = scrollEl.getBoundingClientRect();
+      const scrollbarWidth = Math.max(0, Number(scrollEl.offsetWidth || 0) - Number(scrollEl.clientWidth || 0));
+      const scrollbarHitWidth = Math.max(14, scrollbarWidth + 2);
+      const onScrollbar = elementHasVerticalScroll(scrollEl) && Number(event.clientX || 0) >= rect.right - scrollbarHitWidth;
+      if (onScrollbar || event.pointerType === 'touch' || Number(event.button) === 1) {
+        markAgenticUserScrollIntent(1800);
+      }
+    }, { passive: true });
+    scrollEl.addEventListener('keydown', (event) => {
+      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(String(event.key || ''))) {
+        markAgenticUserScrollIntent();
+      }
+    });
+    scrollEl.addEventListener('scroll', () => rememberAgenticOutputScroll(scrollEl), { passive: true });
+  }
   const jumpButton = document.getElementById('agenticJumpToLatestBtn');
   jumpButton?.addEventListener('click', () => scrollAgenticOutputToBottom(scrollEl));
   if (typeof MutationObserver !== 'undefined') {
@@ -8739,7 +8785,7 @@ function appendAgenticLiveOutput(runId, text) {
   let output = box.querySelector('[data-agentic-live-output]');
   let renderedFromState = false;
   if (!output) {
-    renderAgenticMessages();
+    if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
     output = box.querySelector('[data-agentic-live-output]');
     renderedFromState = true;
   }
@@ -8772,7 +8818,7 @@ function appendAgenticLiveThinking(runId, text) {
   let output = findAgenticLiveThinkingHost(box, run);
   let renderedFromState = false;
   if (!output) {
-    renderAgenticMessages();
+    if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
     output = findAgenticLiveThinkingHost(box, run);
     renderedFromState = true;
   }
@@ -8899,10 +8945,21 @@ function restoreAgenticPromptFocus(host, snapshot) {
   promptEl.scrollLeft = Math.max(0, Number(snapshot.scrollLeft || 0));
 }
 
-function renderAgenticView() {
+function detachAgenticMessagesForViewRender() {
+  agenticOutputMutationObserver?.disconnect();
+  agenticOutputMutationObserver = null;
+  const box = document.getElementById('agenticMessages');
+  if (box) box.remove();
+  return box;
+}
+
+function renderAgenticView(options: any = {}) {
   const host = document.getElementById('view-agentic');
   if (!host) return;
   const promptFocus = captureAgenticPromptFocus(host);
+  const preservedMessages = options.preserveMessages === true
+    ? detachAgenticMessagesForViewRender()
+    : null;
   const hasWorkspace = Boolean(state.agenticWorkspaceId);
   const workspaceTitle = state.agenticWorkspaceDisplayName || '선택된 workspace 없음';
   const workspaceRoot = state.agenticWorkspaceRootLabel || 'private agent를 실행하기 전에 project folder를 선택하세요.';
@@ -8914,7 +8971,7 @@ function renderAgenticView() {
   const progress = agenticCurrentActivity(agenticTodoPanelRun());
   const runCount = Array.isArray(state.agenticRuns) ? state.agenticRuns.length : 0;
 
-  unmountAgenticMessages();
+  if (!preservedMessages) unmountAgenticMessages();
   host.innerHTML = `
     <div class="agentic-shell agentic-layout">
       <aside class="panel agentic-sidebar">
@@ -8978,9 +9035,15 @@ function renderAgenticView() {
     </div>
     ${renderAgenticGitModal(hasWorkspace)}
   `;
+  if (preservedMessages) {
+    const placeholder = document.getElementById('agenticMessages');
+    if (placeholder) placeholder.replaceWith(preservedMessages);
+  }
   resizeAgenticPrompt();
   renderAgenticAttachmentPreview();
-  renderAgenticMessages();
+  if (!preservedMessages || !renderAgenticRunMessagesFromState(options.refreshRunId)) {
+    renderAgenticMessages();
+  }
   bindAgenticContextPanels(host);
   bindAgenticOutputScroll();
   restoreAgenticPromptFocus(host, promptFocus);
@@ -15073,7 +15136,7 @@ function handleAgenticStream(event) {
     clearAgenticMirroredText(runId);
     if (agenticMessagesRenderFrame) {
       flushAgenticMessagesRender();
-    } else {
+    } else if (!renderAgenticRunMessagesFromState(runId)) {
       renderAgenticMessages();
     }
   }
@@ -15453,7 +15516,7 @@ async function startAgenticRun() {
   state.agenticCommandMenuOpen = false;
   state.agenticAttachments = [];
   if (promptEl) promptEl.value = '';
-  renderAgenticView();
+  renderAgenticView({ preserveMessages: true, refreshRunId: pendingRunId });
   try {
     const out = await window.appApi.startAgenticRun({
       workspaceId,
@@ -15534,7 +15597,10 @@ async function startAgenticRun() {
     }
     await refreshAgenticApprovals();
     await refreshAgenticGit({ render: false });
-    renderAgenticView();
+    renderAgenticView({
+      preserveMessages: true,
+      refreshRunId: state.agenticSelectedRunId || pendingRunId
+    });
   }
 }
 
@@ -18159,6 +18225,36 @@ function installAgenticSmokeRenderHook() {
       updateView();
       return this.snapshot();
     },
+    completeRun(run) {
+      const input = run && typeof run === 'object' ? run : {};
+      const runId = agenticRunIdValue(input, state.agenticRunId || state.agenticSelectedRunId);
+      const existing = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+        .find((row) => agenticRunIdValue(row) === runId);
+      if (!runId || !existing) return this.snapshot();
+      const finalEvents = Array.isArray(input.agenticEvents || input.events)
+        ? [...(input.agenticEvents || input.events)]
+        : agenticRunEventList(existing);
+      updateAgenticRun(runId, {
+        ...input,
+        runId,
+        status: input.status || 'completed',
+        finalText: input.finalText || input.final_text || existing.finalText || '',
+        liveOutput: input.liveOutput || input.live_output || input.finalText || input.final_text || existing.liveOutput || '',
+        agenticEvents: finalEvents,
+        completedAt: input.completedAt || new Date().toISOString()
+      });
+      state.agenticRunning = false;
+      state.agenticStreamRequestId = '';
+      state.agenticRunId = runId;
+      state.agenticSelectedRunId = runId;
+      if (agenticMessagesRenderFrame) {
+        flushAgenticMessagesRender();
+      } else if (!renderAgenticRunMessagesFromState(runId)) {
+        renderAgenticMessages();
+      }
+      renderAgenticView({ preserveMessages: true, refreshRunId: runId });
+      return this.snapshot();
+    },
     appendEvent(event) {
       const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
       const type = String(event?.type || '').trim();
@@ -18176,7 +18272,7 @@ function installAgenticSmokeRenderHook() {
         }
       }
       if (!patched || !agenticEventCanPatchLiveTranscript(type)) {
-        renderAgenticMessages();
+        if (!renderAgenticRunMessagesFromState(runId)) renderAgenticMessages();
       }
       return this.snapshot();
     },
@@ -18218,12 +18314,82 @@ function installAgenticSmokeRenderHook() {
         liveThinkingHosts: box ? box.querySelectorAll('[data-agentic-live-thinking="true"]').length : 0,
         liveThinkingSegmentId: box?.querySelector('[data-agentic-live-thinking="true"]')?.dataset?.agenticSegmentId || '',
         fullRenderCount: agenticMessagesFullRenderCount,
+        partialRenderCount: agenticRunPartialRenderCount,
         liveOutputAppendCount: agenticLiveOutputAppendCount,
         liveThinkingPatchCount: agenticLiveThinkingPatchCount,
         text: box?.innerText || ''
       };
     }
   };
+}
+
+const SHUTDOWN_PHASES = {
+  starting: { progress: 5, status: '종료 준비 중', detail: '종료 요청을 확인하고 새 작업 접수를 중지합니다.' },
+  canceling_jobs: { progress: 18, status: '대기 작업 취소 중', detail: '추가 큐 작업과 진행 중인 네트워크 요청을 정리합니다.' },
+  stopping_provider: { progress: 32, status: '서비스 정리 중', detail: '새 요청을 차단하고 로컬 서비스를 안전하게 닫습니다.' },
+  canceling_queue: { progress: 44, status: 'GPU 대기열 취소 중', detail: '아직 시작하지 않은 GPU 작업을 취소합니다.' },
+  waiting_for_gpu: { progress: 58, status: '현재 GPU 작업 완료 대기 중', detail: '현재 실행 중인 GPU 작업 한 건이 끝나면 바로 종료합니다.' },
+  stopping_gpu: { progress: 72, status: 'GPU 프로세스 정리 중', detail: '완료된 GPU 작업의 런타임과 프로세스를 분리 종료합니다.' },
+  closing_storage: { progress: 86, status: '벡터 저장소 정리 중', detail: '검색 인덱스와 저장소 연결을 안전하게 닫습니다.' },
+  closing_database: { progress: 94, status: '데이터베이스 정리 중', detail: '남은 데이터베이스 연결을 마무리합니다.' },
+  complete: { progress: 100, status: '종료 준비 완료', detail: '정리가 완료되었습니다. 앱을 종료합니다.' }
+};
+
+let shutdownStartedAt = 0;
+let shutdownElapsedTimer: any = null;
+
+function formatShutdownElapsed(value) {
+  const totalSeconds = Math.max(0, Math.floor(Number(value || 0) / 1000));
+  if (totalSeconds < 60) return `${totalSeconds}초`;
+  return `${Math.floor(totalSeconds / 60)}분 ${totalSeconds % 60}초`;
+}
+
+function renderShutdownProgress(progress: any = {}) {
+  const overlay = document.getElementById('shutdownOverlay');
+  if (!overlay) return;
+  const phase = String(progress.phase || 'starting');
+  const phaseView = SHUTDOWN_PHASES[phase] || SHUTDOWN_PHASES.starting;
+  const now = Date.now();
+  if (!shutdownStartedAt) shutdownStartedAt = now - Math.max(0, Number(progress.elapsedMs || 0));
+  document.documentElement.classList.add('app-shutting-down');
+  overlay.hidden = false;
+  overlay.dataset.phase = phase;
+
+  const title = document.getElementById('shutdownTitle');
+  const detail = document.getElementById('shutdownDetail');
+  const status = document.getElementById('shutdownStatus');
+  const elapsed = document.getElementById('shutdownElapsed');
+  const progressNode = document.getElementById('shutdownProgress');
+  const progressBar = document.getElementById('shutdownProgressBar');
+  if (title) {
+    title.textContent = phase === 'waiting_for_gpu'
+      ? '현재 GPU 작업을 마치는 중입니다'
+      : '안전하게 종료하는 중입니다';
+  }
+  if (detail) {
+    const canceledQueued = Math.max(0, Number(progress.canceledQueued || 0));
+    detail.textContent = canceledQueued > 0 && phase === 'canceling_queue'
+      ? `${canceledQueued}개의 대기 GPU 작업을 취소했습니다. 현재 작업만 완료한 뒤 종료합니다.`
+      : phaseView.detail;
+  }
+  if (status) status.textContent = phaseView.status;
+  if (progressNode) {
+    progressNode.setAttribute('aria-valuenow', String(phaseView.progress));
+    progressNode.setAttribute('aria-valuetext', phaseView.status);
+  }
+  if (progressBar) progressBar.style.width = `${phaseView.progress}%`;
+
+  const updateElapsed = () => {
+    if (elapsed) elapsed.textContent = formatShutdownElapsed(Date.now() - shutdownStartedAt);
+  };
+  updateElapsed();
+  if (!shutdownElapsedTimer && phase !== 'complete') {
+    shutdownElapsedTimer = setInterval(updateElapsed, 1000);
+  }
+  if (phase === 'complete' && shutdownElapsedTimer) {
+    clearInterval(shutdownElapsedTimer);
+    shutdownElapsedTimer = null;
+  }
 }
 
 async function bootstrap() {
@@ -18248,6 +18414,9 @@ async function bootstrap() {
   }
   if (typeof appApi.onWikiMaterializeStream === 'function') {
     appApi.onWikiMaterializeStream(handleWikiMaterializeStream);
+  }
+  if (typeof appApi.onShutdownProgress === 'function') {
+    appApi.onShutdownProgress(renderShutdownProgress);
   }
 
   await loadPromptResources();

@@ -118,9 +118,16 @@ function collectErrorLog(input: any = {}, events = []) {
       error: clipText(directError, 8000)
     });
   }
-  return rows
-    .filter((row) => row && typeof row === 'object')
-    .slice(-50);
+  const deduped = [];
+  const seen = new Set();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const key = fingerprintJson(row);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(row);
+  }
+  return deduped.slice(-50);
 }
 
 function normalizeMessage(message: any = {}) {

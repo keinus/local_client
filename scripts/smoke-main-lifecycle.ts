@@ -89,6 +89,7 @@ async function main() {
     releaseProviderClose = resolve;
   });
   let quitCount = 0;
+  const progress: any[] = [];
   const handler = hooks.createBeforeQuitHandler({
     appRef: {
       quit: () => {
@@ -97,15 +98,24 @@ async function main() {
       }
     },
     getProviderServer: () => ({ id: 'provider' }),
+    getIpcLifecycle: () => ({ id: 'ipc' }),
+    closeIpcLifecycleFn: async (lifecycle) => {
+      assert(lifecycle?.id === 'ipc', 'shutdown should close the active IPC lifecycle');
+      calls.push('ipc');
+    },
     closeProviderServerFn: async (server) => {
       assert(server?.id === 'provider', 'shutdown should close the active provider server');
       calls.push('provider:start');
       await providerClose;
       calls.push('provider:done');
     },
-    closeEmbeddingHostFn: async () => calls.push('embedding'),
+    closeEmbeddingHostFn: async (options) => {
+      calls.push('embedding');
+      options?.onProgress?.({ phase: 'waiting_for_gpu', active: true });
+    },
     closeWikiVectorDbsFn: async () => calls.push('wiki-vector'),
     closeAllAppDbsFn: () => calls.push('sqlite'),
+    onProgress: (row) => progress.push(row),
     onError: () => calls.push('error')
   });
 
@@ -116,14 +126,18 @@ async function main() {
   await waitFor(() => calls.includes('provider:start'));
   assert(firstPrevented === 1, 'first quit request must be prevented during cleanup');
   assert(secondPrevented === 1, 'repeated quit request must remain prevented during cleanup');
-  assert(calls.join(',') === 'provider:start', 'dependent cleanup must wait for provider close');
+  await waitFor(() => calls.includes('embedding'));
+  assert(calls.join(',') === 'ipc,provider:start,embedding', 'GPU draining should start while the provider stops accepting work');
 
   releaseProviderClose();
   await waitFor(() => quitCount === 1);
   assert(
-    calls.join(',') === 'provider:start,provider:done,embedding,wiki-vector,sqlite,quit',
+    calls.join(',') === 'ipc,provider:start,embedding,provider:done,wiki-vector,sqlite,quit',
     `shutdown order mismatch: ${calls.join(',')}`
   );
+  assert(progress[0]?.phase === 'starting', `shutdown should publish its initial phase: ${JSON.stringify(progress)}`);
+  assert(progress.some((row) => row.phase === 'waiting_for_gpu'), `GPU wait progress should be forwarded: ${JSON.stringify(progress)}`);
+  assert(progress.at(-1)?.phase === 'complete', `shutdown should publish completion: ${JSON.stringify(progress)}`);
 
   let finalPrevented = 0;
   handler({ preventDefault: () => { finalPrevented += 1; } });

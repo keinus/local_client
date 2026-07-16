@@ -53,14 +53,14 @@ async function smokeEmbeddingHostTelemetry() {
   let installedRunner: any = null;
   let installedStatusProvider: any = null;
 
-  class FakeEmbeddingWorker extends EventEmitter {
+  class FakeEmbeddingProcess extends EventEmitter {
     static instances: any[] = [];
     messages: any[] = [];
     warmed = false;
 
     constructor() {
       super();
-      FakeEmbeddingWorker.instances.push(this);
+      FakeEmbeddingProcess.instances.push(this);
       setImmediate(() => this.emit('message', { type: 'ready' }));
     }
 
@@ -102,17 +102,17 @@ async function smokeEmbeddingHostTelemetry() {
       }, delayMs);
     }
 
-    terminate() {
+    kill() {
       setImmediate(() => this.emit('exit', 0));
-      return Promise.resolve(0);
+      return true;
     }
   }
 
   Module._load = function patchedLoad(request, parent, isMain) {
     const parentFile = String(parent?.filename || '');
     const fromEmbeddingHost = /embeddingHost\.js$/i.test(parentFile);
-    if (fromEmbeddingHost && request === 'node:worker_threads') {
-      return { Worker: FakeEmbeddingWorker };
+    if (fromEmbeddingHost && request === './embeddingProcessLauncher') {
+      return { startEmbeddingProcess: () => new FakeEmbeddingProcess() };
     }
     if (fromEmbeddingHost && request === './wikiVectorStore') {
       return {
@@ -140,17 +140,17 @@ async function smokeEmbeddingHostTelemetry() {
     embeddingDtype: 'q8'
   };
 
-  assert(FakeEmbeddingWorker.instances.length === 0, 'embedding host import must not allocate a worker or GPU runtime');
+  assert(FakeEmbeddingProcess.instances.length === 0, 'embedding host import must not allocate a process or GPU runtime');
   embeddingHost.installEmbeddingHost();
-  assert(FakeEmbeddingWorker.instances.length === 0, 'installing the embedding host must not allocate a worker or GPU runtime');
+  assert(FakeEmbeddingProcess.instances.length === 0, 'installing the embedding host must not allocate a process or GPU runtime');
   assert(typeof installedRunner === 'function', 'installing the embedding host should register the shared embedding runner');
   assert(typeof installedStatusProvider === 'function', 'installing the embedding host should register the runtime status provider');
   const prewarmed = await embeddingHost.prewarmEmbeddingHost(config);
   assert(prewarmed.ok && prewarmed.warmed && !prewarmed.alreadyWarm, `explicit prewarm should run once: ${JSON.stringify(prewarmed)}`);
-  assert(FakeEmbeddingWorker.instances.length === 1, `explicit prewarm should allocate one worker, got ${FakeEmbeddingWorker.instances.length}`);
+  assert(FakeEmbeddingProcess.instances.length === 1, `explicit prewarm should allocate one process, got ${FakeEmbeddingProcess.instances.length}`);
   assert(typeof installedRunner === 'function', 'explicit prewarm should install the shared embedding runner');
   assert(typeof installedStatusProvider === 'function', 'explicit prewarm should install the runtime status provider');
-  const fakeWorker = FakeEmbeddingWorker.instances[0];
+  const fakeWorker = FakeEmbeddingProcess.instances[0];
   assert(fakeWorker.messages.length === 1, `explicit prewarm should send one request, got ${fakeWorker.messages.length}`);
   assert(fakeWorker.messages[0].priority === 'probe', `prewarm should retain probe priority, got ${fakeWorker.messages[0].priority}`);
   assert(fakeWorker.messages[0].options?.inputType === 'query', `prewarm should use query input type, got ${JSON.stringify(fakeWorker.messages[0].options)}`);
@@ -205,11 +205,24 @@ async function smokeEmbeddingHostTelemetry() {
 
   const closingRequest = embeddingHost.embedTextsWithHost(['active-index'], config, { inputType: 'document', priority: 'index' });
   await new Promise((resolve) => setImmediate(resolve));
-  const closing = embeddingHost.closeEmbeddingHost();
-  await closingRequest.catch(() => null);
-  await closing;
-  const canceled = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
-  assert(canceled?.outcome === 'host_failed' && canceled?.coldStart == null, `canceled requests without worker timing must keep coldStart unknown: ${JSON.stringify(canceled)}`);
+  const queuedDuringClose = embeddingHost.embedTextsWithHost(['queued-index'], config, { inputType: 'document', priority: 'index' });
+  let queuedCloseError = '';
+  const queuedCloseSettled = queuedDuringClose.catch((err) => {
+    queuedCloseError = String(err?.message || err || '');
+    return null;
+  });
+  const shutdownProgress: any[] = [];
+  const closing = embeddingHost.closeEmbeddingHost({ onProgress: (row) => shutdownProgress.push(row) });
+  const closingVectors = await closingRequest;
+  await queuedCloseSettled;
+  const closeResult = await closing;
+  assert(closingVectors[0][0] === 'active-index'.length, 'shutdown must allow the active GPU request to complete');
+  assert(queuedCloseError.includes('embedding_queue_canceled_for_shutdown'), `shutdown must cancel queued GPU requests: ${queuedCloseError}`);
+  assert(closeResult.canceledQueued === 1, `shutdown should report one canceled queue item: ${JSON.stringify(closeResult)}`);
+  assert(shutdownProgress.some((row) => row.phase === 'waiting_for_gpu'), `shutdown should report active GPU wait: ${JSON.stringify(shutdownProgress)}`);
+  const completedDuringClose = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
+  assert(completedDuringClose?.outcome === 'completed', `active shutdown request should complete normally: ${JSON.stringify(completedDuringClose)}`);
+  assert(embeddingHost.getEmbeddingHostLifecycleState().state === 'stopped', 'embedding host should end in stopped state');
 }
 
 function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {

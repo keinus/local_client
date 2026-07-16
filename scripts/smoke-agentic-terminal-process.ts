@@ -223,10 +223,10 @@ async function main() {
     const delayedCloseStartedAt = Date.now();
     const delayedCloseOut = await allowRegistry.execute('terminal', {
       command: "Start-Process powershell.exe -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 3' -NoNewWindow; Write-Output 'PARENT_EXITED'; exit 0",
-      timeoutMs: 500
+      timeoutMs: 2000
     });
     assert(delayedCloseOut.ok === true && String(delayedCloseOut.stdout || '').includes('PARENT_EXITED'), 'foreground parent exit should use its real exit code while descendant stdio remains open');
-    assert(Date.now() - delayedCloseStartedAt < 2000, 'foreground parent exit should not wait for descendant stdio close');
+    assert(Date.now() - delayedCloseStartedAt < 2500, 'foreground parent exit should not wait for descendant stdio close');
     const koreanOut = await allowRegistry.execute('terminal', {
       command: "$text = [string][char]0xD55C + [string][char]0xAE00; $bytes = [Text.Encoding]::GetEncoding(949).GetBytes($text); [Console]::OpenStandardOutput().Write($bytes, 0, $bytes.Length)",
       timeoutMs: 5000

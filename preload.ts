@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('appApi', {
   getStatus: () => ipcRenderer.invoke('app:get-status'),
+  requestShutdown: () => ipcRenderer.invoke('app:request-shutdown'),
   getPromptResource: (payload) => ipcRenderer.invoke('prompt:get', payload),
   getDatabaseMeta: () => ipcRenderer.invoke('database:meta'),
   flushDatabase: (payload) => ipcRenderer.invoke('database:flush', payload),
@@ -125,5 +126,10 @@ contextBridge.exposeInMainWorld('appApi', {
     const wrapped = (_event, payload) => listener(payload);
     ipcRenderer.on('wiki:materialize-stream', wrapped);
     return () => ipcRenderer.removeListener('wiki:materialize-stream', wrapped);
+  },
+  onShutdownProgress: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on('app:shutdown-progress', wrapped);
+    return () => ipcRenderer.removeListener('app:shutdown-progress', wrapped);
   }
 });

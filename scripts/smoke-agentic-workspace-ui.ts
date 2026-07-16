@@ -44,6 +44,11 @@ function main() {
   const liveMessagesSource = liveMessagesStart >= 0 && liveMessagesEnd > liveMessagesStart
     ? app.slice(liveMessagesStart, liveMessagesEnd)
     : '';
+  const conversationRunStart = app.indexOf('function renderAgenticConversationRun');
+  const conversationRunEnd = app.indexOf('function agenticRunMessageNodes', conversationRunStart);
+  const conversationRunSource = conversationRunStart >= 0 && conversationRunEnd > conversationRunStart
+    ? app.slice(conversationRunStart, conversationRunEnd)
+    : '';
   const streamHandlerStart = app.indexOf('function handleAgenticStream');
   const streamHandlerEnd = app.indexOf('function handleWikiMaterializeStream', streamHandlerStart);
   const streamHandlerSource = streamHandlerStart >= 0 && streamHandlerEnd > streamHandlerStart
@@ -232,7 +237,11 @@ function main() {
   assert(!/<details class="message-think-details"[^>]*\bopen\b/.test(app), 'Agentic reasoning details should not auto-open while streaming');
   assert(/<details class="agentic-segment-details agentic-step-activity-details">/.test(app), 'Agentic step activity details should render collapsed by default');
   assert(/const\s+liveActivity\s*=\s*agenticIsStepActivitySegment\(lastSegment\)\s*\?\s*lastSegment\s*:\s*null/.test(app), 'Agentic command/stream/result group should track the live activity segment');
-  assert(/renderAgenticTranscriptSegments/.test(liveMessagesSource), 'Agentic live messages should render segmented transcripts');
+  assert(
+    /renderAgenticConversationRun\(run,\s*activeRunId\)/.test(liveMessagesSource)
+      && /renderAgenticTranscriptSegmentsFromRows\(segments,\s*run,\s*isActive\)/.test(conversationRunSource),
+    'Agentic live messages should render segmented transcripts through the per-run renderer'
+  );
   assert(/const\s+lastSegment\s*=\s*\[\.\.\.segments\]\.reverse\(\)\.find\(\(segment\)\s*=>\s*String\(segment\.kind\s*\|\|\s*''\)\.trim\(\)\)/.test(app), 'Agentic live output should identify the latest transcript segment');
   assert(/const\s+liveReasoning\s*=\s*String\(lastSegment\?\.kind\s*\|\|\s*''\)\s*===\s*'reasoning'\s*\?\s*lastSegment\s*:\s*null/.test(app), 'Agentic reasoning should stay open only while it is the latest segment');
   assert(/liveThinking:\s*isActive\s*&&\s*liveReasoning\?\.id\s*===\s*segment\.id/.test(app), 'Only the current reasoning segment should be marked as live');
@@ -322,7 +331,7 @@ function main() {
   assert(/renderAgenticCommandBadge\(run,\s*\{\s*compact:\s*true\s*\}\)/.test(runListSource), 'Agentic run history should render compact command badges');
   assert(/data-agentic-output-approval-panel/.test(app), 'Agentic output should include approval pending panel');
   assert(!/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(answerViewerSource), 'Agentic approval should not render outside the message scroll area');
-  assert(/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(liveMessagesSource), 'Agentic approval controls should render inside the assistant message body');
+  assert(/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(conversationRunSource), 'Agentic approval controls should render inside the assistant message body');
   assert(/data-agentic-live-output/.test(renderMessagesSource), 'Agentic running output should expose a direct live text host');
   assert(/data-agentic-segment-markdown="assistant"/.test(app), 'Agentic assistant output should expose a markdown render host');
   assert(/agenticSegmentRunId/.test(app), 'Agentic markdown hosts should retain their source run id');

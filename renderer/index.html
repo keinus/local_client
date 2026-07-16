@@ -44,5 +44,30 @@
       </main>
     </div>
 
+    <section id="shutdownOverlay" class="shutdown-overlay" hidden aria-live="assertive" aria-labelledby="shutdownTitle">
+      <div class="shutdown-card">
+        <div class="shutdown-mark" aria-hidden="true">
+          <span></span>
+        </div>
+        <p class="shutdown-eyebrow">SAFE SHUTDOWN</p>
+        <h1 id="shutdownTitle">안전하게 종료하는 중입니다</h1>
+        <p id="shutdownDetail" class="shutdown-detail">실행 중인 작업을 정리하고 있습니다. 창을 강제로 닫지 마세요.</p>
+        <div
+          id="shutdownProgress"
+          class="shutdown-progress"
+          role="progressbar"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-valuenow="5"
+        >
+          <span id="shutdownProgressBar" class="shutdown-progress-bar"></span>
+        </div>
+        <div class="shutdown-meta">
+          <span id="shutdownStatus">종료 준비 중</span>
+          <span id="shutdownElapsed">0초</span>
+        </div>
+      </div>
+    </section>
+
   </body>
 </html>

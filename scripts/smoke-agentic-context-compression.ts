@@ -481,6 +481,39 @@ async function main() {
     );
     assert(repeatedHardCapBytes <= 100000, `repeated preflight should fit hard cap, got ${repeatedHardCapBytes}`);
 
+    const exhaustedHardCapEvents = [];
+    const exhaustedHardCapRuntime = new PrivateAgentRuntime({
+      ragConfig: { upstreamMaxBytes: 100000 },
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      onEvent: (event) => exhaustedHardCapEvents.push(event)
+    });
+    exhaustedHardCapRuntime.systemMessage = { role: 'system', content: 'system' };
+    exhaustedHardCapRuntime.messages = [{ role: 'user', content: `post-limit hard cap preflight me ${'l'.repeat(150000)}` }];
+    exhaustedHardCapRuntime.compressedOnce = true;
+    exhaustedHardCapRuntime.compressionCount = 6;
+    const exhaustedParams = exhaustedHardCapRuntime.preflightCompressContextForRequest({
+      runtime: { model: 'smoke-model' },
+      messages: exhaustedHardCapRuntime.messages,
+      tools: [],
+      toolChoice: 'none'
+    }, 8);
+    const exhaustedHardCapBytes = Buffer.byteLength(JSON.stringify({
+      model: 'smoke-model',
+      stream: false,
+      messages: exhaustedParams.messages,
+      tool_choice: 'none'
+    }), 'utf8');
+    assert(
+      exhaustedHardCapEvents.some((event) => event.type === 'context_compression' && Number(event.output?.compressionCount || 0) >= 7),
+      'preflight compression should continue after earlier steps consumed six compression passes'
+    );
+    assert(exhaustedHardCapBytes <= 100000, `post-limit preflight should fit hard cap, got ${exhaustedHardCapBytes}`);
+
     const softBudgetEvents = [];
     const softBudgetRuntime = new PrivateAgentRuntime({
       ragConfig: { upstreamMaxBytes: 100000 },

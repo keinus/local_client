@@ -1,7 +1,6 @@
-const path = require('node:path');
 const { performance } = require('node:perf_hooks');
-const { Worker } = require('node:worker_threads');
 const { normalizeError } = require('./errors');
+const { startEmbeddingProcess } = require('./embeddingProcessLauncher');
 const {
   localEmbeddingRuntimeStatusKey,
   setLocalEmbeddingRunner,
@@ -20,14 +19,17 @@ const PRIORITY_RANK = new Map([
 ]);
 
 let installed = false;
-let workerState: any = null;
+let processState: any = null;
 let activeRequest: any = null;
 let requestSeq = 0;
 const queue: any[] = [];
+const idleWaiters = new Set<any>();
 const runtimeStatusByKey = new Map();
 const telemetryByKey = new Map();
 const prewarmByKey = new Map();
 let lastTelemetryKey = '';
+let hostState = 'running';
+let shutdownPromise: Promise<any> | null = null;
 
 function asObject(value): any {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -231,35 +233,54 @@ function rejectRequest(request, err, outcome = 'error', workerTimings: any = {},
   request.reject(err);
 }
 
-function rejectActiveAndQueued(err) {
+function notifyHostIdle() {
+  if (activeRequest) return;
+  for (const waiter of Array.from(idleWaiters)) {
+    idleWaiters.delete(waiter);
+    waiter.finish(true);
+  }
+}
+
+function rejectActiveRequest(err, outcome = 'host_failed') {
   const error = err instanceof Error ? err : new Error(String(err || 'embedding_worker_failed'));
   if (activeRequest) {
     const current = activeRequest;
     activeRequest = null;
-    rejectRequest(current, error, 'host_failed');
+    rejectRequest(current, error, outcome);
   }
+  notifyHostIdle();
+}
+
+function cancelQueuedRequests(err) {
+  const error = err instanceof Error ? err : new Error(String(err || 'embedding_queue_canceled'));
+  let canceled = 0;
   while (queue.length) {
     rejectRequest(queue.shift(), error, 'queue_canceled');
+    canceled += 1;
   }
+  return canceled;
 }
 
-function terminateWorkerState(state) {
-  if (!state?.worker) return;
+function terminateProcessState(state) {
+  if (!state?.process) return false;
   try {
-    void state.worker.terminate();
+    return state.process.kill?.() !== false;
   } catch {
-    // Ignore terminate races.
+    return false;
   }
 }
 
-function failWorker(err) {
-  const state = workerState;
-  workerState = null;
-  terminateWorkerState(state);
-  rejectActiveAndQueued(err);
+function failProcess(state, err) {
+  if (processState === state) processState = null;
+  terminateProcessState(state);
+  rejectActiveRequest(err);
+  cancelQueuedRequests(err);
 }
 
-function handleWorkerMessage(state, msg) {
+function handleProcessMessage(state, rawMessage) {
+  const msg = rawMessage?.data && typeof rawMessage.data === 'object'
+    ? rawMessage.data
+    : rawMessage;
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'ready') return;
   const current = activeRequest;
@@ -271,52 +292,67 @@ function handleWorkerMessage(state, msg) {
     const telemetry = recordEmbeddingHostTelemetry(current, 'completed', msg.timings || {}, null, msg.statusKey || '');
     const vectors = msg.vectors || [];
     current.resolve(current.returnTelemetry ? { vectors, telemetry: cloneValue(telemetry) } : vectors);
-    drainQueue();
+    notifyHostIdle();
+    if (hostState === 'running') drainQueue();
     return;
   }
   if (msg.type === 'error') {
     const e = normalizeError(msg.error, 'embedding_worker_failed');
     rejectRequest(current, new Error(`${e.code}:${e.message}`), 'worker_error', msg.timings || {}, msg.statusKey || '');
-    drainQueue();
+    notifyHostIdle();
+    if (hostState === 'running') drainQueue();
     return;
   }
   rejectRequest(current, new Error('embedding_worker_unknown_message'), 'worker_unknown_message');
-  drainQueue();
+  notifyHostIdle();
+  if (hostState === 'running') drainQueue();
 }
 
-function ensureWorker() {
-  if (workerState?.worker) return workerState;
-  const worker = new Worker(path.join(__dirname, 'workers', 'embeddingWorker.js'));
+function ensureProcess() {
+  if (processState?.process) return processState;
+  const child = startEmbeddingProcess();
   const state: any = {
-    worker,
-    closing: false
+    process: child,
+    closing: false,
+    exited: false,
+    exitCode: null,
+    exitSignal: ''
   };
-  workerState = state;
-  worker.on('message', (msg) => handleWorkerMessage(state, msg));
-  worker.on('error', (err) => {
-    if (workerState === state) failWorker(new Error(err && err.message ? err.message : 'embedding_worker_error'));
+  processState = state;
+  child.on('message', (msg) => handleProcessMessage(state, msg));
+  child.on('error', (err) => {
+    if (processState === state && !state.closing) {
+      failProcess(state, new Error(err && err.message ? err.message : 'embedding_process_error'));
+    }
   });
-  worker.on('exit', (code) => {
-    if (workerState !== state || state.closing) return;
-    failWorker(new Error(`embedding_worker_exited_${code}`));
+  child.on('exit', (code, signal) => {
+    state.exited = true;
+    state.exitCode = code == null ? null : Number(code);
+    state.exitSignal = String(signal || '');
+    const wasCurrent = processState === state;
+    if (wasCurrent) processState = null;
+    if (wasCurrent && !state.closing) {
+      rejectActiveRequest(new Error(`embedding_process_exited_${code == null ? signal || 'unknown' : code}`));
+      cancelQueuedRequests(new Error('embedding_process_exited'));
+    }
   });
   return state;
 }
 
 function drainQueue() {
-  if (activeRequest || queue.length === 0) return;
+  if (hostState !== 'running' || activeRequest || queue.length === 0) return;
   queue.sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority) || a.seq - b.seq);
   const request = queue.shift();
   request.dispatchedAt = performance.now();
   activeRequest = request;
-  const state = ensureWorker();
+  const state = ensureProcess();
   request.timer = setTimeout(() => {
     if (activeRequest !== request) return;
-    failWorker(new Error('embedding_host_timeout'));
+    failProcess(state, new Error('embedding_host_timeout'));
   }, request.timeoutMs);
   request.timer.unref?.();
   try {
-    state.worker.postMessage({
+    state.process.postMessage({
       type: 'embed',
       requestId: request.id,
       texts: request.texts,
@@ -326,12 +362,16 @@ function drainQueue() {
     });
   } catch (err) {
     if (activeRequest === request) activeRequest = null;
-    rejectRequest(request, new Error(err && err.message ? err.message : 'embedding_worker_post_failed'), 'post_failed');
+    rejectRequest(request, new Error(err && err.message ? err.message : 'embedding_process_post_failed'), 'post_failed');
+    notifyHostIdle();
     drainQueue();
   }
 }
 
 function embedTextsWithHost(texts, config: any = {}, options: any = {}) {
+  if (hostState !== 'running') {
+    return Promise.reject(new Error('embedding_host_shutting_down'));
+  }
   const cleanTexts = (Array.isArray(texts) ? texts : [texts]).map((text) => String(text || ''));
   const cleanConfig = plainClone(config);
   const cleanOptions = sanitizeOptions(options);
@@ -389,7 +429,7 @@ async function prewarmEmbeddingHost(config: any = {}, options: any = {}) {
   installEmbeddingHost();
   const cleanOptions = asObject(options);
   const key = String(localEmbeddingRuntimeStatusKey(cleanConfig) || 'default');
-  if (cleanOptions.force !== true && workerState?.worker && runtimeStatusByKey.has(key)) {
+  if (cleanOptions.force !== true && processState?.process && runtimeStatusByKey.has(key)) {
     return {
       ok: true,
       skipped: true,
@@ -435,57 +475,163 @@ function installEmbeddingHost() {
 }
 
 function resetEmbeddingHost(reason = 'embedding_host_reset') {
-  const state = workerState;
-  workerState = null;
-  rejectActiveAndQueued(new Error(String(reason || 'embedding_host_reset')));
+  const state = processState;
+  processState = null;
+  hostState = 'running';
+  shutdownPromise = null;
+  rejectActiveRequest(new Error(String(reason || 'embedding_host_reset')));
+  cancelQueuedRequests(new Error(String(reason || 'embedding_host_reset')));
   runtimeStatusByKey.clear();
   telemetryByKey.clear();
   prewarmByKey.clear();
   lastTelemetryKey = '';
-  if (state?.worker) {
+  if (state?.process) {
     state.closing = true;
     try {
-      state.worker.postMessage({ type: 'shutdown' });
+      state.process.postMessage({ type: 'shutdown' });
     } catch {
-      terminateWorkerState(state);
+      terminateProcessState(state);
       return;
     }
-    const timer = setTimeout(() => terminateWorkerState(state), 1500);
+    const timer = setTimeout(() => terminateProcessState(state), 5000);
     timer.unref?.();
   }
 }
 
-async function closeEmbeddingHost() {
-  const state = workerState;
-  workerState = null;
-  rejectActiveAndQueued(new Error('embedding_host_closed'));
-  if (!state?.worker) return { ok: true, closed: false };
-  state.closing = true;
-  await new Promise<void>((resolve) => {
+function waitForActiveRequest(timeoutMs) {
+  if (!activeRequest) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
     let settled = false;
-    const finish = () => {
+    const waiter: any = {
+      finish(value) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        idleWaiters.delete(waiter);
+        resolve(value);
+      }
+    };
+    const timer = setTimeout(() => waiter.finish(false), timeoutMs);
+    timer.unref?.();
+    idleWaiters.add(waiter);
+  });
+}
+
+function waitForProcessExit(state, timeoutMs) {
+  if (!state?.process || state.exited) return Promise.resolve(true);
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      state.worker.off?.('exit', finish);
-      state.worker.off?.('error', finish);
-      resolve();
+      state.process.off?.('exit', onExit);
+      state.process.off?.('error', onError);
+      resolve(value);
     };
-    const timer = setTimeout(() => {
-      terminateWorkerState(state);
-      finish();
-    }, 1500);
+    const onExit = () => finish(true);
+    const onError = () => finish(true);
+    const timer = setTimeout(() => finish(false), timeoutMs);
     timer.unref?.();
-    state.worker.once?.('exit', finish);
-    state.worker.once?.('error', finish);
-    try {
-      state.worker.postMessage({ type: 'shutdown' });
-    } catch {
-      terminateWorkerState(state);
-      finish();
-    }
+    state.process.once?.('exit', onExit);
+    state.process.once?.('error', onError);
   });
-  return { ok: true, closed: true };
+}
+
+function emitShutdownProgress(onProgress, progress) {
+  if (typeof onProgress !== 'function') return;
+  try {
+    onProgress({ ...progress, at: Date.now() });
+  } catch {
+    // Shutdown must continue even if a UI listener has already gone away.
+  }
+}
+
+function closeEmbeddingHost(options: any = {}) {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    const onProgress = options.onProgress;
+    hostState = 'draining';
+    const canceledQueued = cancelQueuedRequests(new Error('embedding_queue_canceled_for_shutdown'));
+    emitShutdownProgress(onProgress, {
+      phase: 'canceling_queue',
+      canceledQueued,
+      active: Boolean(activeRequest)
+    });
+
+    let forced = false;
+    if (activeRequest) {
+      emitShutdownProgress(onProgress, {
+        phase: 'waiting_for_gpu',
+        canceledQueued,
+        active: true
+      });
+      const requestedActiveTimeoutMs = Number(options.activeTimeoutMs);
+      const activeTimeoutMs = Number.isFinite(requestedActiveTimeoutMs) && requestedActiveTimeoutMs > 0
+        ? Math.max(1000, Math.min(MAX_EMBEDDING_TIMEOUT_MS, requestedActiveTimeoutMs))
+        : MAX_EMBEDDING_TIMEOUT_MS;
+      const completed = await waitForActiveRequest(activeTimeoutMs);
+      if (!completed && activeRequest) {
+        forced = true;
+        const timedOutState = processState;
+        if (timedOutState) timedOutState.closing = true;
+        terminateProcessState(timedOutState);
+        rejectActiveRequest(new Error('embedding_host_shutdown_timeout'), 'shutdown_timeout');
+      }
+    }
+
+    hostState = 'stopping';
+    emitShutdownProgress(onProgress, {
+      phase: 'stopping_gpu',
+      canceledQueued,
+      active: false,
+      forced
+    });
+    const state = processState;
+    if (!state?.process) {
+      hostState = 'stopped';
+      return { ok: true, closed: false, canceledQueued, forced };
+    }
+
+    state.closing = true;
+    try {
+      state.process.postMessage({ type: 'shutdown' });
+    } catch {
+      forced = true;
+      terminateProcessState(state);
+    }
+    const requestedProcessTimeoutMs = Number(options.processTimeoutMs);
+    const processTimeoutMs = Number.isFinite(requestedProcessTimeoutMs) && requestedProcessTimeoutMs > 0
+      ? Math.max(1000, requestedProcessTimeoutMs)
+      : 5000;
+    let exited = await waitForProcessExit(state, processTimeoutMs);
+    if (!exited) {
+      forced = true;
+      terminateProcessState(state);
+      exited = await waitForProcessExit(state, 2000);
+    }
+    if (processState === state) processState = null;
+    hostState = 'stopped';
+    return {
+      ok: true,
+      closed: true,
+      canceledQueued,
+      forced,
+      exited,
+      exitCode: state.exitCode,
+      exitSignal: state.exitSignal
+    };
+  })();
+  return shutdownPromise;
+}
+
+function getEmbeddingHostLifecycleState() {
+  return {
+    state: hostState,
+    active: Boolean(activeRequest),
+    queued: queue.length,
+    processRunning: Boolean(processState?.process && !processState.exited)
+  };
 }
 
 module.exports = {
@@ -496,5 +642,6 @@ module.exports = {
   getEmbeddingHostTelemetry,
   prewarmEmbeddingHost,
   resetEmbeddingHost,
-  closeEmbeddingHost
+  closeEmbeddingHost,
+  getEmbeddingHostLifecycleState
 };

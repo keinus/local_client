@@ -17,7 +17,9 @@ const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHos
 const { scheduleWikiRerankerPrewarm } = require('./src/wikiReranker');
 
 let providerServer;
-const allowMultipleInstancesForSmoke = !app.isPackaged && process.env.PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE === '1';
+let ipcLifecycle: any = null;
+let quitRequestHandler: any = null;
+const allowMultipleInstancesForSmoke = process.env.PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE === '1';
 if (allowMultipleInstancesForSmoke) {
   app.setPath('userData', path.join(resolveDataRoot(), 'electron-user-data'));
 }
@@ -118,31 +120,62 @@ function createBeforeQuitHandler({
   appRef,
   getProviderServer,
   closeProviderServerFn,
+  getIpcLifecycle = () => null,
+  closeIpcLifecycleFn = async (lifecycle) => lifecycle?.beginShutdown?.(),
   closeEmbeddingHostFn,
   closeWikiVectorDbsFn,
   closeAllAppDbsFn,
+  minimumVisibleMs = 0,
+  onProgress = (_progress: any) => {},
   onError = (_errors: any[]) => {}
 }) {
   let state = 'idle';
+  const emitProgress = (progress) => {
+    try {
+      onProgress(progress);
+    } catch {
+      // A renderer can disappear during shutdown; cleanup must continue.
+    }
+  };
   return function handleBeforeQuit(event) {
     if (state === 'complete') return;
     event.preventDefault();
     if (state === 'in_progress') return;
     state = 'in_progress';
     void (async () => {
+      const startedAt = Date.now();
       const errors: any[] = [];
-      const steps = [
-        () => closeProviderServerFn(getProviderServer()),
-        () => closeEmbeddingHostFn(),
-        () => closeWikiVectorDbsFn(),
-        () => closeAllAppDbsFn()
-      ];
-      for (const step of steps) {
+      const runStep = async (phase, step) => {
+        emitProgress({ phase, elapsedMs: Date.now() - startedAt });
         try {
           await step();
         } catch (err) {
           errors.push(err);
         }
+      };
+      emitProgress({ phase: 'starting', elapsedMs: 0 });
+      await runStep('canceling_jobs', () => closeIpcLifecycleFn(getIpcLifecycle()));
+      emitProgress({ phase: 'stopping_provider', elapsedMs: Date.now() - startedAt });
+      let providerClosePromise;
+      try {
+        providerClosePromise = Promise.resolve(closeProviderServerFn(getProviderServer()))
+          .catch((err) => errors.push(err));
+      } catch (err) {
+        errors.push(err);
+        providerClosePromise = Promise.resolve();
+      }
+      await runStep('stopping_gpu', () => closeEmbeddingHostFn({
+        onProgress: (progress) => emitProgress({
+          ...progress,
+          elapsedMs: Date.now() - startedAt
+        })
+      }));
+      await providerClosePromise;
+      await runStep('closing_storage', () => closeWikiVectorDbsFn());
+      await runStep('closing_database', () => closeAllAppDbsFn());
+      const remainingVisibleMs = Math.max(0, Number(minimumVisibleMs || 0) - (Date.now() - startedAt));
+      if (remainingVisibleMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, remainingVisibleMs));
       }
       if (errors.length) {
         try {
@@ -152,9 +185,21 @@ function createBeforeQuitHandler({
         }
       }
       state = 'complete';
+      emitProgress({ phase: 'complete', elapsedMs: Date.now() - startedAt, errorCount: errors.length });
       appRef.quit();
     })();
   };
+}
+
+function broadcastShutdownProgress(progress) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (win.isDestroyed()) continue;
+    try {
+      win.webContents.send('app:shutdown-progress', progress);
+    } catch {
+      // The final window may close between enumeration and send.
+    }
+  }
 }
 
 function showAboutDialog(ownerWindow = null) {
@@ -633,6 +678,9 @@ function createWindow(dataRoot, logger) {
   }
 
   const diagnostics = installRendererDiagnostics(win, dataRoot, logger);
+  win.on('close', (event) => {
+    if (process.platform !== 'darwin') quitRequestHandler?.(event);
+  });
   void loadRendererFile(win, path.join(__dirname, 'renderer', 'index.html'), (err) => {
     diagnostics.showDiagnostic(`${APP_DISPLAY_NAME} 화면 로드 실패`, compactError(err));
   });
@@ -668,12 +716,13 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     });
     await providerServer.ready;
 
-    registerIpc({
+    ipcLifecycle = registerIpc({
       runtimeState,
       providerKey,
       dataRoot,
       logFile: logger.getLogFile(),
-      historyStore
+      historyStore,
+      requestAppQuit: () => app.quit()
     });
 
     installApplicationMenu();
@@ -693,17 +742,21 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-app.on('before-quit', createBeforeQuitHandler({
+quitRequestHandler = createBeforeQuitHandler({
   appRef: app,
   getProviderServer: () => providerServer,
   closeProviderServerFn: closeProviderServer,
+  getIpcLifecycle: () => ipcLifecycle,
   closeEmbeddingHostFn: closeEmbeddingHost,
   closeWikiVectorDbsFn: closeWikiVectorDbs,
   closeAllAppDbsFn: closeAllAppDbs,
+  minimumVisibleMs: 700,
+  onProgress: broadcastShutdownProgress,
   onError: (errors) => {
     process.stderr.write(`[${new Date().toISOString()}] shutdown_error ${errors.map(compactError).join(' | ')}\n`);
   }
-}));
+});
+app.on('before-quit', quitRequestHandler);
 
 module.exports = {
   __test: {

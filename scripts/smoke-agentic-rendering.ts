@@ -1125,6 +1125,86 @@ function buildRenderExpression() {
   `;
 }
 
+function buildCompletionRenderExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const started = Date.now();
+      while (!window.__agenticSmokeRender && Date.now() - started < 30000) {
+        await wait(80);
+      }
+      if (!window.__agenticSmokeRender) throw new Error('agentic_smoke_render_hook_timeout');
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'agentic-completion-preserve-thread',
+        selectedRunId: 'agentic_current_running',
+        activeRunId: 'agentic_current_running',
+        running: true,
+        runs: [
+          {
+            runId: 'agentic_prior_failed',
+            threadId: 'agentic-completion-preserve-thread',
+            status: 'failed',
+            prompt: 'prior failed prompt',
+            finalText: 'prior failed output must remain mounted'
+          },
+          {
+            runId: 'agentic_current_running',
+            threadId: 'agentic-completion-preserve-thread',
+            status: 'running',
+            prompt: 'current running prompt'
+          }
+        ]
+      });
+      await wait(100);
+      const boxBefore = document.getElementById('agenticMessages');
+      const priorBefore = [...(boxBefore?.querySelectorAll('[data-agentic-run-message-id]') || [])]
+        .find((node) => node.dataset.agenticRunMessageId === 'agentic_prior_failed'
+          && node.dataset.agenticRunMessageRole === 'assistant');
+      if (priorBefore) priorBefore.dataset.agenticPreserveMarker = 'same-node';
+      const beforeFirstDelta = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.appendEvent({
+        type: 'text_delta',
+        step: 1,
+        text: 'current partial output'
+      });
+      await wait(120);
+      const priorAfterFirstDelta = [...(boxBefore?.querySelectorAll('[data-agentic-run-message-id]') || [])]
+        .find((node) => node.dataset.agenticRunMessageId === 'agentic_prior_failed'
+          && node.dataset.agenticRunMessageRole === 'assistant');
+      const afterFirstDelta = window.__agenticSmokeRender.snapshot();
+      const before = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.completeRun({
+        runId: 'agentic_current_running',
+        status: 'completed',
+        finalText: 'current final output',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'final_text', step: 1, text: 'current final output' }
+        ]
+      });
+      await wait(180);
+      const boxAfter = document.getElementById('agenticMessages');
+      const priorAfter = [...(boxAfter?.querySelectorAll('[data-agentic-run-message-id]') || [])]
+        .find((node) => node.dataset.agenticRunMessageId === 'agentic_prior_failed'
+          && node.dataset.agenticRunMessageRole === 'assistant');
+      const after = window.__agenticSmokeRender.snapshot();
+      return {
+        ok: true,
+        sameMessageBox: boxBefore === boxAfter,
+        priorNodePreservedAfterFirstDelta: priorBefore === priorAfterFirstDelta,
+        priorNodePreserved: priorBefore === priorAfter,
+        priorMarker: priorAfter?.dataset.agenticPreserveMarker || '',
+        firstDeltaFullRenderDelta: Number(afterFirstDelta?.fullRenderCount || 0) - Number(beforeFirstDelta?.fullRenderCount || 0),
+        firstDeltaPartialRenderDelta: Number(afterFirstDelta?.partialRenderCount || 0) - Number(beforeFirstDelta?.partialRenderCount || 0),
+        fullRenderDelta: Number(after?.fullRenderCount || 0) - Number(before?.fullRenderCount || 0),
+        partialRenderDelta: Number(after?.partialRenderCount || 0) - Number(before?.partialRenderCount || 0),
+        text: boxAfter?.innerText || '',
+        streamingBadges: boxAfter?.querySelectorAll('.message-streaming').length || 0
+      };
+    })();
+  `;
+}
+
 function buildMobileNavExpression() {
   return `
     (async () => {
@@ -1201,7 +1281,34 @@ async function main() {
       await client.evaluate("window.localStorage.setItem('personal-archive:agentic-smoke-render-hook', '1'); true;");
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
-      const result: any = await client.evaluate(buildRenderExpression());
+      const completionOnly = process.argv.includes('--completion-only');
+      const result: any = await client.evaluate(
+        completionOnly ? buildCompletionRenderExpression() : buildRenderExpression()
+      );
+      if (completionOnly) {
+        assert(result?.ok === true, 'expected completion render result');
+        assert(result.sameMessageBox === true, 'completing a run should preserve the Agentic message container');
+        assert(result.priorNodePreservedAfterFirstDelta === true, 'the first current-run delta should not remount an earlier failed run');
+        assert(result.firstDeltaFullRenderDelta === 0, `the first current-run delta should not trigger a full thread render, got ${result.firstDeltaFullRenderDelta}`);
+        assert(result.firstDeltaPartialRenderDelta >= 1, `the first current-run delta should create its host in place, got ${result.firstDeltaPartialRenderDelta}`);
+        assert(result.priorNodePreserved === true, 'completing a run should not remount an earlier failed run');
+        assert(result.priorMarker === 'same-node', 'earlier run DOM state should survive current-run completion');
+        assert(result.fullRenderDelta === 0, `completion should not trigger a full thread render, got ${result.fullRenderDelta}`);
+        assert(result.partialRenderDelta >= 1, `completion should render the current run in place, got ${result.partialRenderDelta}`);
+        assert(String(result.text || '').includes('prior failed output must remain mounted'), 'earlier failed output should stay visible');
+        assert(String(result.text || '').includes('current final output'), 'completed output should replace the current partial output');
+        assert(result.streamingBadges === 0, `completed output should not keep a streaming badge, got ${result.streamingBadges}`);
+        console.log(JSON.stringify({
+          ok: true,
+          sameMessageBox: result.sameMessageBox,
+          firstDeltaFullRenderDelta: result.firstDeltaFullRenderDelta,
+          firstDeltaPartialRenderDelta: result.firstDeltaPartialRenderDelta,
+          priorNodePreserved: result.priorNodePreserved,
+          fullRenderDelta: result.fullRenderDelta,
+          partialRenderDelta: result.partialRenderDelta
+        }));
+        return;
+      }
       const thinkingMergeOnly = process.argv.includes('--thinking-merge-only');
       if (thinkingMergeOnly) {
         assert(result?.ok === true, 'expected render result');

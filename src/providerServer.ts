@@ -6,7 +6,7 @@ const { buildContextPackage, injectAfterFirstSystem } = require('./contextAssemb
 const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamMaxBudget, prepareUpstreamJsonBody } = require('./ragPromptBudget');
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
-const { installEmbeddingHost, closeEmbeddingHost } = require('./embeddingHost');
+const { installEmbeddingHost } = require('./embeddingHost');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
@@ -936,8 +936,46 @@ function splitStreamText(text, chunkSize = 180) {
   return chunks;
 }
 
+function agenticErrorCauseDetails(cause: any) {
+  if (cause == null) return null;
+  if (typeof cause !== 'object') {
+    const message = compactLogField(String(cause), 1000);
+    return message ? { message } : null;
+  }
+  const details: any = {};
+  for (const field of ['name', 'message', 'code', 'syscall', 'address']) {
+    const value = String(cause?.[field] ?? '').trim();
+    if (value) details[field] = compactLogField(value, field === 'message' ? 1000 : 240);
+  }
+  for (const field of ['errno', 'port']) {
+    const value = cause?.[field];
+    if (typeof value === 'number' && Number.isFinite(value)) details[field] = value;
+    else if (typeof value === 'string' && value.trim()) details[field] = compactLogField(value, 120);
+  }
+  const stack = String(cause?.stack || '').trim();
+  if (stack) details.stack = compactLogField(stack, 2000);
+  if (Object.keys(details).length) return details;
+  const message = compactLogField(String(cause), 1000);
+  return message ? { message } : null;
+}
+
+function agenticErrorCauseLabel(cause: any) {
+  if (!cause || typeof cause !== 'object') return '';
+  const code = String(cause.code || cause.name || '').trim();
+  const message = String(cause.message || '').trim();
+  const label = code && message && code !== message
+    ? `${code}: ${message}`
+    : code || message;
+  return compactLogField(label, 500);
+}
+
 function agenticRuntimeErrorEvent(err, step = 0) {
-  const message = String(err?.message || err || 'agentic_runtime_failed').trim() || 'agentic_runtime_failed';
+  const baseMessage = String(err?.message || err || 'agentic_runtime_failed').trim() || 'agentic_runtime_failed';
+  const cause = agenticErrorCauseDetails(err?.cause);
+  const causeLabel = agenticErrorCauseLabel(cause);
+  const message = causeLabel && causeLabel !== baseMessage
+    ? `${baseMessage} | cause: ${causeLabel}`
+    : baseMessage;
   const code = String(err?.code || err?.name || '').trim();
   const timeoutMs = Number(err?.timeoutMs || 0);
   const stack = String(err?.stack || '').trim();
@@ -951,7 +989,8 @@ function agenticRuntimeErrorEvent(err, step = 0) {
       error: message,
       ...(code ? { code } : {}),
       ...(Number.isFinite(timeoutMs) && timeoutMs > 0 ? { timeoutMs } : {}),
-      ...(stack ? { stack: compactLogField(stack, 2000) } : {})
+      ...(stack ? { stack: compactLogField(stack, 2000) } : {}),
+      ...(cause ? { cause } : {})
     }
   };
 }
@@ -3628,7 +3667,6 @@ function startProviderServer(options) {
 
   server.on('close', () => {
     terminateReusableRagWorker();
-    void closeEmbeddingHost();
   });
 
   if (RAG_WORKER_KEEP_ALIVE && !isMemoryWikiConfig(getLiveSettings().wikiConfig)) {

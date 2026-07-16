@@ -2321,6 +2321,9 @@ class PrivateAgentRuntime {
 
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
     const allowRepeated = retryOptions.allowRepeated === true || retryOptions.allow_repeated === true;
+    const compressionBaseCount = Math.max(0, Math.floor(Number(
+      retryOptions.compressionBaseCount ?? retryOptions.compression_base_count ?? 0
+    ) || 0));
     const maxCompressions = clampInt(
       retryOptions.maxCompressions || retryOptions.max_compressions,
       allowRepeated ? MAX_PREFLIGHT_CONTEXT_COMPRESSIONS : 1,
@@ -2328,7 +2331,7 @@ class PrivateAgentRuntime {
       20
     );
     if (this.compressedOnce && !allowRepeated) return;
-    if (this.compressionCount >= maxCompressions) return;
+    if (this.compressionCount - compressionBaseCount >= maxCompressions) return;
     const threshold = Number(retryOptions.maxChars || options.contextCompressionMaxChars || options.maxContextChars || 0);
     if (!threshold || threshold < 1000) return;
     const totalChars = this.messages.reduce((sum, message) => sum + messageContentText(message.content).length, 0);
@@ -2406,6 +2409,7 @@ class PrivateAgentRuntime {
 
   preflightCompressContextForRequest(params: any = {}, step = 0) {
     const budget = normalizeUpstreamMaxBudget(this.options.ragConfig || this.options.rag || {});
+    const compressionBaseCount = this.compressionCount;
     params = {
       ...params,
       messages: this.buildRequestMessages(params)
@@ -2420,6 +2424,7 @@ class PrivateAgentRuntime {
         force: true,
         allowRepeated: true,
         maxCompressions: MAX_PREFLIGHT_CONTEXT_COMPRESSIONS,
+        compressionBaseCount,
         maxChars,
         reason: hardCap ? 'byte_hard_cap_preflight' : 'byte_budget_preflight',
         compactSystem: true,

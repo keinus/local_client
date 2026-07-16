@@ -100,6 +100,11 @@ async function main() {
     assert(errorDetail, `runtime_error should include provider failure detail: ${JSON.stringify(runtimeError)}`);
     assert(runtimeError.output?.ok === false, `runtime_error output should be classified as failed: ${JSON.stringify(runtimeError)}`);
     assert(runtimeError.output?.status === 'failed', `runtime_error output should include failed status: ${JSON.stringify(runtimeError)}`);
+    assert(/\bcause:\s*/i.test(errorDetail), `runtime_error should show error.cause in its visible message: ${JSON.stringify(runtimeError)}`);
+    assert(
+      runtimeError.output?.cause && (runtimeError.output.cause.message || runtimeError.output.cause.code),
+      `runtime_error output should preserve structured error.cause details: ${JSON.stringify(runtimeError)}`
+    );
 
     console.log(JSON.stringify({
       ok: true,
