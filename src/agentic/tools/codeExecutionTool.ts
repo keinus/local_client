@@ -194,9 +194,12 @@ ${allowedTools.map((name) => stubs[name]).filter(Boolean).join('\n')}
 function startRpcServer(handlers, token, limits, maxToolCalls) {
   let calls = 0;
   const callLog = [];
-  const server = net.createServer((socket) => {
+  const server = net.createServer({ allowHalfOpen: true }, (socket) => {
     let raw = '';
     socket.setEncoding('utf8');
+    socket.on('error', () => {
+      // The Python client may disconnect while an async tool handler is still running.
+    });
     socket.on('data', (chunk) => {
       raw += String(chunk || '');
     });

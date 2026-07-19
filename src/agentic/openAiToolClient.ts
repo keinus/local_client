@@ -735,6 +735,7 @@ async function requestToolChat(options: any = {}) {
 }
 
 module.exports = {
+  buildToolRequest,
   requestToolChat,
   parseJsonSafe
 };

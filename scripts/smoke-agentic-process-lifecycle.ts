@@ -192,6 +192,19 @@ async function main() {
     const control = await codeTools.execute_code.execute({ code: "print('code-execution-control')" });
     assert(control.ok === true && String(control.stdout || '').includes('code-execution-control'), 'execute_code normal control should complete');
 
+    const rpcFixture = path.join(workspace.root, 'execute-code-rpc.txt');
+    fs.writeFileSync(rpcFixture, 'execute-code-rpc-control', 'utf8');
+    const rpcControl = await codeTools.execute_code.execute({
+      code: [
+        'from private_tools import read_file',
+        "result = read_file('execute-code-rpc.txt')",
+        "print(result.get('content', ''))"
+      ].join('\n')
+    });
+    assert(rpcControl.ok === true, 'execute_code RPC control should complete after the client half-closes its write side');
+    assert(String(rpcControl.stdout || '').includes('execute-code-rpc-control'), 'execute_code RPC should return asynchronous tool output');
+    assert(rpcControl.toolCallsMade === 1, `execute_code RPC should record one tool call, got ${rpcControl.toolCallsMade}`);
+
     const noisy = await codeTools.execute_code.execute({ code: "print('x' * 200000)" });
     assert(Buffer.byteLength(String(noisy.stdout || ''), 'utf8') <= 4096, 'execute_code stdout should remain bounded while running');
     assert(String(noisy.stdout || '').includes('Output truncated while process was running'), 'execute_code bounded output should disclose truncation');

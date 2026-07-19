@@ -12,6 +12,7 @@ const {
   sanitizeToolPairsForContinuation
 } = require('../src/agentic/runtime/contextCompressor');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
+const { buildToolRequest } = require('../src/agentic/openAiToolClient');
 const { estimateJsonBytes } = require('../src/ragPromptBudget');
 const { initWiki } = require('../src/wikiStore');
 
@@ -545,6 +546,108 @@ async function main() {
     );
     assert(String(softBudgetParams.messages?.[0]?.content || '').includes('system prompt was compacted'), 'soft target compression should compact oversized system prompt');
     assert(softBudgetBytes <= 85000, `soft target preflight should fit target bytes, got ${softBudgetBytes}`);
+
+    const qwenBudgetEvents = [];
+    const qwenProfile = {
+      id: 'qwen/qwen3.6-27b',
+      family: 'qwen',
+      toolCallStrategy: 'native_then_json_fallback',
+      capabilities: { toolcall: true, qwenAgentic: true }
+    };
+    const qwenTools = Array.from({ length: 24 }, (_, index) => ({
+      type: 'function',
+      function: {
+        name: `qwen_budget_tool_${index}`,
+        description: `Qwen budget regression tool ${index}`,
+        parameters: {
+          type: 'object',
+          properties: {
+            query: { type: 'string', description: 'Search query used by this regression tool.' }
+          }
+        }
+      }
+    }));
+    const qwenBudgetRuntime = new PrivateAgentRuntime({
+      ragConfig: { upstreamMaxBytes: 100000 },
+      modelProfile: qwenProfile,
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      onEvent: (event) => qwenBudgetEvents.push(event)
+    });
+    qwenBudgetRuntime.systemMessage = { role: 'system', content: `qwen system ${'q'.repeat(30000)}` };
+    qwenBudgetRuntime.messages = [{ role: 'user', content: `qwen transformed request ${'u'.repeat(52000)}` }];
+    const qwenBudgetParams = qwenBudgetRuntime.preflightCompressContextForRequest({
+      runtime: { model: qwenProfile.id, modelProfile: qwenProfile },
+      profile: qwenProfile,
+      messages: qwenBudgetRuntime.messages,
+      tools: qwenTools,
+      toolChoice: 'auto',
+      stream: true
+    }, 4);
+    const qwenBuilt = buildToolRequest({
+      ...qwenBudgetParams,
+      runtime: { model: qwenProfile.id, modelProfile: qwenProfile },
+      profile: qwenProfile,
+      tools: qwenTools,
+      toolChoice: 'auto',
+      stream: true
+    });
+    const qwenBudgetBytes = estimateJsonBytes(qwenBuilt.body);
+    assert(
+      qwenBudgetEvents.some((event) => event.type === 'context_compression' && /byte_.*preflight/.test(String(event.output?.reason || ''))),
+      'Qwen preflight should include transformed tool-prompt overhead'
+    );
+    assert(qwenBudgetBytes <= 85000, `Qwen transformed preflight request should fit target bytes, got ${qwenBudgetBytes}`);
+
+    const fixedOverheadEvents = [];
+    const fixedOverheadTools = Array.from({ length: 24 }, (_, index) => ({
+      type: 'function',
+      function: {
+        name: `fixed_overhead_tool_${index}`,
+        description: 'd'.repeat(3400),
+        parameters: { type: 'object', properties: { query: { type: 'string' } } }
+      }
+    }));
+    const fixedOverheadRuntime = new PrivateAgentRuntime({
+      ragConfig: { upstreamMaxBytes: 100000 },
+      modelProfile: qwenProfile,
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      },
+      onEvent: (event) => fixedOverheadEvents.push(event)
+    });
+    fixedOverheadRuntime.systemMessage = { role: 'system', content: 's'.repeat(2000) };
+    fixedOverheadRuntime.messages = [{ role: 'user', content: 'u'.repeat(2000) }];
+    const fixedOverheadParams = fixedOverheadRuntime.preflightCompressContextForRequest({
+      runtime: { model: qwenProfile.id, modelProfile: qwenProfile },
+      profile: qwenProfile,
+      messages: fixedOverheadRuntime.messages,
+      tools: fixedOverheadTools,
+      toolChoice: 'auto',
+      stream: true
+    }, 5);
+    const fixedOverheadBody = buildToolRequest({
+      ...fixedOverheadParams,
+      runtime: { model: qwenProfile.id, modelProfile: qwenProfile },
+      profile: qwenProfile,
+      tools: fixedOverheadTools,
+      toolChoice: 'auto',
+      stream: true
+    }).body;
+    const fixedOverheadBytes = estimateJsonBytes(fixedOverheadBody);
+    const fixedOverheadCompressions = fixedOverheadEvents.filter((event) => event.type === 'context_compression').length;
+    assert(fixedOverheadBytes <= 100000, `fixed tool-schema overhead must remain below the hard cap, got ${fixedOverheadBytes}`);
+    assert(
+      fixedOverheadCompressions < 6,
+      `preflight should stop when repeated compression cannot reduce fixed tool-schema overhead, got ${fixedOverheadCompressions}`
+    );
 
     const customCapEvents = [];
     const beforeCustomCapCallCount = upstream.calls.length;

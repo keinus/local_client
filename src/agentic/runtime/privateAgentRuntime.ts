@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { requestToolChat } = require('../openAiToolClient');
+const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
 const { createMcpManager, isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('../promptBuilder');
@@ -550,23 +550,11 @@ function agenticRequestEstimateBody(options: any = {}, params: any = {}) {
   const runtime = params.runtime && typeof params.runtime === 'object'
     ? params.runtime
     : options.runtime && typeof options.runtime === 'object' ? options.runtime : {};
-  const body: any = {
-    model: String(params.model || runtime.model || ''),
-    stream: Boolean(params.stream === true),
-    messages: Array.isArray(params.messages) ? params.messages : []
-  };
-  if (params.temperature != null) body.temperature = Number(params.temperature);
-  if (params.maxTokens != null) body.max_tokens = Number(params.maxTokens);
-  if (Array.isArray(params.tools) && params.tools.length && params.toolChoice !== 'none') {
-    body.tools = params.tools;
-    body.tool_choice = params.toolChoice || 'auto';
-  } else if (params.toolChoice) {
-    body.tool_choice = params.toolChoice;
-  }
-  if (params.extraBody && typeof params.extraBody === 'object') {
-    Object.assign(body, params.extraBody);
-  }
-  return body;
+  return buildToolRequest({
+    ...params,
+    runtime,
+    profile: params.profile || options.modelProfile || runtime.modelProfile
+  }).body;
 }
 
 function contextCompressionMaxCharsForByteBudget(messages, estimatedBytes, budget) {
@@ -578,6 +566,7 @@ function contextCompressionMaxCharsForByteBudget(messages, estimatedBytes, budge
 }
 
 const MAX_PREFLIGHT_CONTEXT_COMPRESSIONS = 6;
+const MIN_PREFLIGHT_COMPRESSION_PROGRESS_BYTES = 1024;
 const RUNTIME_TASK_TODO_ID = 'runtime_task';
 
 function latestUserTaskText(messages) {
@@ -2410,6 +2399,7 @@ class PrivateAgentRuntime {
   preflightCompressContextForRequest(params: any = {}, step = 0) {
     const budget = normalizeUpstreamMaxBudget(this.options.ragConfig || this.options.rag || {});
     const compressionBaseCount = this.compressionCount;
+    let previousEstimatedBytes = Number.POSITIVE_INFINITY;
     params = {
       ...params,
       messages: this.buildRequestMessages(params)
@@ -2418,6 +2408,13 @@ class PrivateAgentRuntime {
       const estimateBody = agenticRequestEstimateBody(this.options, params);
       const estimatedBytes = estimateJsonBytes(estimateBody);
       if (estimatedBytes <= budget.targetBytes) return params;
+      if (
+        estimatedBytes <= budget.maxBytes &&
+        previousEstimatedBytes - estimatedBytes < MIN_PREFLIGHT_COMPRESSION_PROGRESS_BYTES
+      ) {
+        return params;
+      }
+      previousEstimatedBytes = estimatedBytes;
       const hardCap = estimatedBytes > budget.maxBytes;
       const maxChars = contextCompressionMaxCharsForByteBudget(params.messages || this.messages, estimatedBytes, budget);
       const compressed = this.maybeCompressContext(this.options, step, {
