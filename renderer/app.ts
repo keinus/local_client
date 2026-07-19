@@ -5535,6 +5535,7 @@ function adminMcpDetailsHtml() {
           <span><strong>args</strong>${esc((row.args || []).join(' '))}</span>
           <span><strong>cwd</strong>${esc(row.cwd || '')}</span>
           <span><strong>envFromHost</strong>${esc((row.envFromHost || row.env_from_host || []).join(', ') || '-')}</span>
+          <span><strong>discoveryTimeoutMs</strong>${esc(row.discoveryTimeoutMs || row.discovery_timeout_ms || adminMcpConfig().discoveryTimeoutMs || 5000)}</span>
           <span><strong>autoApproveReadOnly</strong>${esc(row.autoApproveReadOnly === true || row.auto_approve_read_only === true ? 'true' : 'false')}</span>
         </div>
       ` : '<p class="empty-note">Install or add an MCP server to see details.</p>'}

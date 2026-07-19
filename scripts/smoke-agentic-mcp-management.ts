@@ -119,7 +119,8 @@ function packageEntries(version = '1.0.0') {
           args: ['{packageRoot}/server.js'],
           cwd: '{packageRoot}',
           envFromHost: ['PATH'],
-          autoApproveReadOnly: true
+          autoApproveReadOnly: true,
+          discoveryTimeoutMs: 12000
         }
       }, null, 2)
     },
@@ -140,6 +141,7 @@ async function main() {
   assert(installed.config.agentic.mcp.enabled === true, 'install should enable MCP');
   assert(installed.config.agentic.mcp.servers.length === 1, 'install should add one server');
   assert(String(installed.server.args[0]).includes('server.js'), 'server args should resolve packageRoot template');
+  assert(installed.server.discoveryTimeoutMs === 12000, 'manifest server discovery timeout should be preserved');
   assert(fs.existsSync(path.join(installed.installation.dir, 'mcp-installation.json')), 'install metadata should be written');
   const configWithExtension = defaultConfig();
   configWithExtension.agentic.mcp.customRuntimeOption = { preserve: true };
@@ -160,6 +162,7 @@ async function main() {
   assert(finalRemoval.packageDir === installed.installation.dir, 'last managed package reference should resolve to the package root');
 
   const saved = saveRuntimeConfig(dataRoot, installed.config);
+  assert(saved.agentic.mcp.servers[0].discoveryTimeoutMs === 12000, 'saved config should preserve server discovery timeout');
   const rawConfig = fs.readFileSync(path.join(dataRoot, 'app-config.json'));
   assert(rawConfig[0] !== 0xEF, 'saved app-config.json should not start with UTF-8 BOM');
 

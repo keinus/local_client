@@ -131,21 +131,27 @@ function normalizeServerList(agenticConfig: any = {}) {
   const mcp = agenticConfig?.mcp && typeof agenticConfig.mcp === 'object' ? agenticConfig.mcp : {};
   return asArray(mcp.servers)
     .filter((server: any) => server && typeof server === 'object')
-    .map((server: any) => ({
-      ...server,
-      id: String(server.id || '').trim(),
-      title: String(server.title || server.id || '').trim(),
-      type: String(server.type || 'stdio').trim().toLowerCase(),
-      command: String(server.command || '').trim(),
-      args: asArray(server.args).map(String),
-      cwd: String(server.cwd || '').trim(),
-      env: server.env && typeof server.env === 'object' && !Array.isArray(server.env) ? server.env : {},
-      envFromHost: asArray(server.envFromHost || server.env_from_host).map(String).filter(Boolean),
-      allowTools: asArray(server.allowTools || server.allow_tools).map(String).filter(Boolean),
-      denyTools: asArray(server.denyTools || server.deny_tools).map(String).filter(Boolean),
-      autoApproveReadOnly: server.autoApproveReadOnly === true || server.auto_approve_read_only === true,
-      enabled: server.enabled === true
-    }))
+    .map((server: any) => {
+      const discoveryTimeout = server.discoveryTimeoutMs ?? server.discovery_timeout_ms;
+      return {
+        ...server,
+        id: String(server.id || '').trim(),
+        title: String(server.title || server.id || '').trim(),
+        type: String(server.type || 'stdio').trim().toLowerCase(),
+        command: String(server.command || '').trim(),
+        args: asArray(server.args).map(String),
+        cwd: String(server.cwd || '').trim(),
+        env: server.env && typeof server.env === 'object' && !Array.isArray(server.env) ? server.env : {},
+        envFromHost: asArray(server.envFromHost || server.env_from_host).map(String).filter(Boolean),
+        allowTools: asArray(server.allowTools || server.allow_tools).map(String).filter(Boolean),
+        denyTools: asArray(server.denyTools || server.deny_tools).map(String).filter(Boolean),
+        autoApproveReadOnly: server.autoApproveReadOnly === true || server.auto_approve_read_only === true,
+        enabled: server.enabled === true,
+        ...(discoveryTimeout == null || discoveryTimeout === '' ? {} : {
+          discoveryTimeoutMs: clampInt(discoveryTimeout, 5000, 1000, 60000)
+        })
+      };
+    })
     .filter((server) => server.id);
 }
 
@@ -232,7 +238,11 @@ class AgenticMcpManager {
     return this.mcpConfig.enabled === true;
   }
 
-  discoveryTimeoutMs() {
+  discoveryTimeoutMs(server: any = null) {
+    const serverValue = server?.discoveryTimeoutMs ?? server?.discovery_timeout_ms;
+    if (serverValue != null && serverValue !== '') {
+      return clampInt(serverValue, 5000, 1000, 60000);
+    }
     return clampInt(this.mcpConfig.discoveryTimeoutMs || this.mcpConfig.discovery_timeout_ms, 5000, 1000, 60000);
   }
 
@@ -317,7 +327,7 @@ class AgenticMcpManager {
       }
     });
     try {
-      await client.connect(transport, requestOptions(this.discoveryTimeoutMs(), this.options.signal));
+      await client.connect(transport, requestOptions(this.discoveryTimeoutMs(server), this.options.signal));
       if (this.closed) throw new Error('mcp_manager_closed');
       row.connectedAt = new Date().toISOString();
       this.clients.set(server.id, row);
@@ -359,7 +369,7 @@ class AgenticMcpManager {
       const connection = await this.connectServer(server);
       const client = connection.client;
       const caps = client.getServerCapabilities?.() || {};
-      const timeoutMs = this.discoveryTimeoutMs();
+      const timeoutMs = this.discoveryTimeoutMs(server);
       let tools = [];
       let resources = [];
       let resourceTemplates = [];
@@ -473,7 +483,8 @@ class AgenticMcpManager {
       envFromHost: asArray(server?.envFromHost || server?.env_from_host).map(String),
       allowTools: asArray(server?.allowTools || server?.allow_tools).map(String),
       denyTools: asArray(server?.denyTools || server?.deny_tools).map(String),
-      autoApproveReadOnly: server?.autoApproveReadOnly === true || server?.auto_approve_read_only === true
+      autoApproveReadOnly: server?.autoApproveReadOnly === true || server?.auto_approve_read_only === true,
+      discoveryTimeoutMs: Number(server?.discoveryTimeoutMs || server?.discovery_timeout_ms || 0)
     };
   }
 

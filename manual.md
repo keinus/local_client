@@ -712,11 +712,14 @@ MCP는 Agentic 전용 기능입니다. Admin > MCP에서 `Install manifest`, `Im
       "type": "stdio",
       "command": "node",
       "args": ["tools/mcp-server.js"],
+      "discoveryTimeoutMs": 15000,
       "autoApproveReadOnly": true
     }
   ]
 }
 ```
+
+느리게 시작하는 서버는 `servers[].discoveryTimeoutMs`로 해당 서버만 1,000~60,000ms 범위에서 discovery 제한을 늘릴 수 있습니다. ZIP의 `mcp-package.json`에도 같은 필드를 사용할 수 있습니다.
 
 MCP tool은 `mcp__<serverId>__<toolName>` 형태로 Agentic tool schema에 등록됩니다. Resource와 prompt는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 읽습니다. Mutating 또는 read-only 여부가 불확실한 MCP tool은 approval 요청으로 남고, 승인 후 replay 결과가 기존 tool result처럼 session에 이어집니다. MCP 설정에는 token 값을 직접 넣지 말고 필요한 경우 `envFromHost`로 환경 변수 이름만 전달하세요.
 

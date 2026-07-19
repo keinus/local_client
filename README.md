@@ -273,12 +273,15 @@ Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Ins
       "type": "stdio",
       "command": "node",
       "args": ["tools/mcp-server.js"],
+      "discoveryTimeoutMs": 15000,
       "autoApproveReadOnly": true,
       "envFromHost": ["PATH"]
     }
   ]
 }
 ```
+
+느리게 시작하는 서버는 `servers[].discoveryTimeoutMs`로 해당 서버만 1,000~60,000ms 범위에서 discovery 제한을 늘릴 수 있습니다. ZIP의 `mcp-package.json`에도 같은 필드를 사용할 수 있으므로, 모든 MCP 서버에 적용되는 전역 제한을 불필요하게 늘리지 않아도 됩니다.
 
 MCP 서버의 `env`, `args`, stderr에는 secret이 섞일 수 있으므로 diagnostics와 event에는 redaction된 public 정보만 표시합니다. Provider key나 upstream token을 MCP 설정에 직접 저장하지 말고 필요한 경우 `envFromHost`로 로컬 환경 변수 이름만 전달하세요.
 

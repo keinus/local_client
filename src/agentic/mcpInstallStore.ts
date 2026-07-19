@@ -366,6 +366,13 @@ function normalizeManifestPackage(manifest, packageRoot) {
   const title = String(entry.packageTitle || rawServer.title || titleFromIdentifier(serverId) || serverId).trim().slice(0, 128) || serverId;
   const version = String(entry.version || '0.0.0').trim().slice(0, 64) || '0.0.0';
   const command = templateValue(rawServer.command || '', packageRoot).trim();
+  const rawDiscoveryTimeout = rawServer.discoveryTimeoutMs ?? rawServer.discovery_timeout_ms;
+  const discoveryTimeout = rawDiscoveryTimeout == null || rawDiscoveryTimeout === ''
+    ? 0
+    : Math.max(1000, Math.min(60000, Math.floor(Number(rawDiscoveryTimeout))));
+  if (rawDiscoveryTimeout != null && rawDiscoveryTimeout !== '' && !Number.isFinite(Number(rawDiscoveryTimeout))) {
+    throw new Error('mcp_manifest_discovery_timeout_invalid');
+  }
   if (!command) throw new Error('mcp_manifest_server_command_required');
   return {
     packageId,
@@ -384,7 +391,8 @@ function normalizeManifestPackage(manifest, packageRoot) {
       envFromHost: asArray(rawServer.envFromHost || rawServer.env_from_host).map(String).filter(Boolean),
       allowTools: asArray(rawServer.allowTools || rawServer.allow_tools).map(String).filter(Boolean),
       denyTools: asArray(rawServer.denyTools || rawServer.deny_tools).map(String).filter(Boolean),
-      autoApproveReadOnly: rawServer.autoApproveReadOnly === true || rawServer.auto_approve_read_only === true
+      autoApproveReadOnly: rawServer.autoApproveReadOnly === true || rawServer.auto_approve_read_only === true,
+      ...(discoveryTimeout ? { discoveryTimeoutMs: discoveryTimeout } : {})
     }
   };
 }
@@ -525,6 +533,7 @@ function listMcpInstallations(dataRoot, config) {
       cwd: String(server?.cwd || ''),
       envFromHost: asArray(server?.envFromHost || server?.env_from_host).map(String),
       autoApproveReadOnly: server?.autoApproveReadOnly === true || server?.auto_approve_read_only === true,
+      discoveryTimeoutMs: Number(server?.discoveryTimeoutMs || server?.discovery_timeout_ms || 0),
       managed: Boolean(packageRoot),
       packageId: metadata?.packageId || '',
       packageVersion: metadata?.version || '',

@@ -118,10 +118,13 @@ server.registerPrompt('summarize', {
   messages: [{ role: 'user', content: { type: 'text', text: 'Summarize ' + (topic || 'mcp') } }]
 }));
 
-server.connect(new StdioServerTransport()).catch((err) => {
+const connect = () => server.connect(new StdioServerTransport()).catch((err) => {
   console.error(err && err.stack ? err.stack : String(err));
   process.exit(1);
 });
+const connectDelayMs = Number(process.env.MCP_CONNECT_DELAY_MS || 0);
+if (connectDelayMs > 0) setTimeout(connect, connectDelayMs);
+else connect();
 `;
   fs.writeFileSync(filePath, source, 'utf8');
   return filePath;
@@ -196,6 +199,36 @@ function nodeCommand() {
 }
 
 async function smokeConnectionLifecycle(config, dataRoot, serverPath, hangingServerPath) {
+  const overrideLog = path.join(dataRoot, 'mcp-timeout-override-starts.log');
+  const overrideServer = {
+    id: 'timeout_override',
+    title: 'Timeout Override',
+    enabled: true,
+    type: 'stdio',
+    command: nodeCommand(),
+    args: [serverPath],
+    env: { MCP_START_LOG: overrideLog, MCP_CONNECT_DELAY_MS: '1500' },
+    discoveryTimeoutMs: 5000
+  };
+  const overrideManager = createMcpManager({
+    agenticConfig: {
+      ...config.agentic,
+      mcp: {
+        enabled: true,
+        discoveryTimeoutMs: 1000,
+        callTimeoutMs: 5000,
+        servers: [overrideServer]
+      }
+    }
+  });
+  try {
+    const discovery = await overrideManager.discoverServer('timeout_override', { force: true });
+    assert(discovery.available === true, `server discovery timeout override should win over global timeout: ${discovery.error || ''}`);
+  } finally {
+    await overrideManager.close();
+    await waitForProcessesToExit(startedPids(overrideLog));
+  }
+
   const dedupeLog = path.join(dataRoot, 'mcp-dedupe-starts.log');
   const dedupeServer = {
     id: 'dedupe',

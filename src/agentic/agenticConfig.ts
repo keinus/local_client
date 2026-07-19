@@ -43,6 +43,7 @@ function normalizeMcpServer(value: any = {}, index = 0) {
   const raw = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const id = normalizeIdentifier(raw.id || raw.name, `server_${index + 1}`);
   const type = String(raw.type || raw.transport || 'stdio').trim().toLowerCase();
+  const discoveryTimeout = raw.discoveryTimeoutMs ?? raw.discovery_timeout_ms;
   return {
     id,
     title: String(raw.title || raw.label || id).trim().slice(0, 128) || id,
@@ -55,7 +56,10 @@ function normalizeMcpServer(value: any = {}, index = 0) {
     envFromHost: normalizeStringArray(raw.envFromHost || raw.env_from_host, [], 100),
     allowTools: normalizeStringArray(raw.allowTools || raw.allow_tools, [], 200),
     denyTools: normalizeStringArray(raw.denyTools || raw.deny_tools, [], 200),
-    autoApproveReadOnly: raw.autoApproveReadOnly === true || raw.auto_approve_read_only === true
+    autoApproveReadOnly: raw.autoApproveReadOnly === true || raw.auto_approve_read_only === true,
+    ...(discoveryTimeout == null || discoveryTimeout === '' ? {} : {
+      discoveryTimeoutMs: clampNumber(discoveryTimeout, 5000, 1000, 60000)
+    })
   };
 }
 
