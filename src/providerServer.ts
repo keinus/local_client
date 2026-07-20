@@ -3063,35 +3063,11 @@ function startProviderServer(options) {
       }
 
       if (agenticEnabled && live.upstreamBaseUrl) {
-        const controller = new AbortController();
-        let timer: any = null;
-        const armUpstreamTimeout = () => {
-          clearTimeout(timer);
-          timer = setTimeout(() => {
-            abortReason = 'upstream_timeout';
-            controller.abort('upstream_timeout');
-          }, live.upstreamTimeoutMs);
-        };
-        armUpstreamTimeout();
-        const abortByRequest = () => {
-          const reason = String(requestSignal.reason || '').trim() || 'client_disconnected';
-          if (!controller.signal.aborted) {
-            abortReason = abortReason || reason;
-            controller.abort(reason);
-          }
-        };
-        if (requestSignal.aborted) {
-          abortByRequest();
-        } else {
-          requestSignal.addEventListener('abort', abortByRequest, { once: true });
-        }
-
         const runId = agenticRunIdFromClientRequest(clientRequestId) || createAgenticRunId();
         const runStartedAt = Date.now();
         const streamEvents = [];
         try {
           const onAgenticEvent = (event) => {
-            armUpstreamTimeout();
             const compact = compactAgenticEvent(event);
             streamEvents.push(compact);
             onLog(`req_id=${reqId} agentic_event=${compactLogField(agenticEventLogLabel(compact), 96)}`);
@@ -3125,12 +3101,11 @@ function startProviderServer(options) {
             ragConfig: live.ragConfig,
             temperature: body.temperature,
             maxTokens: body.max_tokens,
-            onActivity: armUpstreamTimeout,
             extraBody: {
               ...(body.top_p != null ? { top_p: body.top_p } : {}),
               ...(body.stop != null ? { stop: body.stop } : {})
             },
-            signal: controller.signal,
+            signal: requestSignal,
             onEvent: onAgenticEvent
           });
           const finalText = String(result.finalText || '').trim();
@@ -3211,8 +3186,8 @@ function startProviderServer(options) {
           }, finalText, result.finishReason || 'stop'));
           return;
         } catch (err) {
-          if (err?.name === 'AbortError' || controller.signal.aborted || requestSignal.aborted) {
-            onLog(`req_id=${reqId} agentic_cancelled reason=${compactLogField(abortReason || controller.signal.reason || requestSignal.reason || err?.message || 'aborted', 120)}`);
+          if (requestSignal.aborted) {
+            onLog(`req_id=${reqId} agentic_cancelled reason=${compactLogField(abortReason || requestSignal.reason || err?.message || 'aborted', 120)}`);
             throw err;
           }
           const errorEvent = compactAgenticEvent(agenticRuntimeErrorEvent(err));
@@ -3297,9 +3272,6 @@ function startProviderServer(options) {
             }
           });
           return;
-        } finally {
-          clearTimeout(timer);
-          requestSignal.removeEventListener?.('abort', abortByRequest);
         }
       }
 

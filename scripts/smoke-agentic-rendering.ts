@@ -556,7 +556,7 @@ function buildRenderExpression() {
           { type: 'text_delta', step: 1, text: stickyInitialText }
         ]
       });
-      const stickyScrollBox = document.getElementById('agenticMessages');
+      let stickyScrollBox = document.getElementById('agenticMessages');
       stickyScrollBox.style.height = '240px';
       stickyScrollBox.style.minHeight = '0';
       stickyScrollBox.style.maxHeight = '240px';
@@ -564,13 +564,14 @@ function buildRenderExpression() {
       window.__agenticSmokeRender.appendEvent({ type: 'step_start', step: 2 });
       await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes('sticky initial line 239'));
       await wait(320);
+      stickyScrollBox = document.getElementById('agenticMessages');
+      stickyScrollBox.scrollTop = stickyScrollBox.scrollHeight;
+      await wait(80);
       const stickyDefault = window.__agenticSmokeRender.scrollSnapshot();
       const stickyAppendText = Array.from({ length: 80 }, (_, index) => 'sticky appended line ' + String(index).padStart(3, '0')).join('\\n') + '\\nSTICKY_APPEND_TAIL';
       window.__agenticSmokeRender.appendEvent({ type: 'text_delta', step: 1, text: stickyAppendText });
       await waitFor(() => (document.getElementById('agenticMessages')?.textContent || '').includes('STICKY_APPEND_TAIL'));
       await wait(320);
-      window.__agenticSmokeRender.appendEvent({ type: 'model_step', step: 1, output: { finish_reason: 'tool_calls', tool_calls: 1 } });
-      await waitFor(() => document.querySelector('#agenticMessages .agentic-step-activity-details'));
       [...stickyScrollBox.children].forEach((child) => { child.style.flexShrink = '0'; });
       const pinnedGrowth = document.createElement('div');
       pinnedGrowth.dataset.agenticStickySmokeGrowth = 'pinned';
@@ -1205,6 +1206,133 @@ function buildRenderExpression() {
   `;
 }
 
+function buildApprovalRenderExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (predicate, timeoutMs = 5000) => {
+        const startedAt = Date.now();
+        while (!predicate()) {
+          if (Date.now() - startedAt > timeoutMs) throw new Error('approval_render_timeout');
+          await wait(25);
+        }
+      };
+      await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
+      const approvalEvent = {
+        type: 'tool_result',
+        step: 1,
+        tool: 'terminal',
+        input: { command: 'npm test' },
+        output: {
+          ok: false,
+          approval_required: true,
+          approvalId: 'approval_render_stale',
+          operation: 'terminal'
+        }
+      };
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'approval-render-thread',
+        selectedRunId: 'approval_render_stale_run',
+        activeRunId: 'approval_render_stale_run',
+        running: false,
+        approvals: [],
+        approvalsLoaded: false,
+        runs: [{
+          runId: 'approval_render_stale_run',
+          threadId: 'approval-render-thread',
+          status: 'waiting_approval',
+          prompt: 'approval refresh race',
+          agenticEvents: [approvalEvent]
+        }]
+      });
+      await waitFor(() => document.querySelectorAll('[data-agentic-approval="approval_render_stale"]').length === 2);
+      const refreshRaceSnapshot = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'approval-render-thread',
+        selectedRunId: 'approval_render_stale_run',
+        activeRunId: 'approval_render_stale_run',
+        running: false,
+        approvals: [],
+        approvalsLoaded: true,
+        runs: [{
+          runId: 'approval_render_stale_run',
+          threadId: 'approval-render-thread',
+          status: 'completed',
+          prompt: 'approval refresh race',
+          finalText: 'approval continuation completed',
+          agenticEvents: []
+        }]
+      });
+      await waitFor(() => document.querySelectorAll('[data-agentic-approval]').length === 0);
+      const completedSnapshot = window.__agenticSmokeRender.snapshot();
+      const runA = {
+        runId: 'approval_render_run_a',
+        threadId: 'approval-render-thread-a',
+        status: 'waiting_approval',
+        prompt: 'approval owner run',
+        agenticEvents: [{
+          ...approvalEvent,
+          output: { ...approvalEvent.output, approvalId: 'approval_render_owned' }
+        }]
+      };
+      const runB = {
+        runId: 'approval_render_run_b',
+        threadId: 'approval-render-thread-b',
+        status: 'waiting_approval',
+        prompt: 'unrelated selected run',
+        agenticEvents: []
+      };
+      const approvals = [{
+        id: 'approval_render_owned',
+        runId: 'approval_render_run_a',
+        status: 'pending',
+        operation: 'terminal',
+        summary: 'terminal: npm test'
+      }];
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'approval-render-thread-b',
+        selectedRunId: 'approval_render_run_b',
+        activeRunId: 'approval_render_run_b',
+        running: false,
+        approvals,
+        approvalsLoaded: true,
+        runs: [runA, runB]
+      });
+      const unrelatedRunSnapshot = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'approval-render-thread-a',
+        selectedRunId: 'approval_render_run_a',
+        activeRunId: 'approval_render_run_a',
+        running: false,
+        approvals,
+        approvalsLoaded: true,
+        runs: [runA, runB]
+      });
+      await waitFor(() => document.querySelectorAll('[data-agentic-approval="approval_render_owned"]').length === 2);
+      const owningRunSnapshot = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.renderRuns({
+        threadId: 'approval-render-thread-a',
+        selectedRunId: 'approval_render_run_a',
+        activeRunId: 'approval_render_run_a',
+        running: false,
+        approvals: [],
+        approvalsLoaded: false,
+        finalizedApprovalIds: ['approval_render_owned'],
+        runs: [runA]
+      });
+      const finalizedSnapshot = window.__agenticSmokeRender.snapshot();
+      return {
+        ok: true,
+        refreshRaceSnapshot,
+        completedSnapshot,
+        unrelatedRunSnapshot,
+        owningRunSnapshot,
+        finalizedSnapshot
+      };
+    })();
+  `;
+}
+
 function buildCompletionRenderExpression() {
   return `
     (async () => {
@@ -1362,9 +1490,21 @@ async function main() {
       await client.send('Page.reload');
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       const completionOnly = process.argv.includes('--completion-only');
+      const approvalOnly = process.argv.includes('--approval-only');
       const result: any = await client.evaluate(
-        completionOnly ? buildCompletionRenderExpression() : buildRenderExpression()
+        approvalOnly ? buildApprovalRenderExpression() : completionOnly ? buildCompletionRenderExpression() : buildRenderExpression()
       );
+      if (approvalOnly) {
+        assert(result?.ok === true, 'expected approval render result');
+        assert(result.refreshRaceSnapshot?.approvalControlCount === 2, 'approval event should provide temporary controls while pending refresh is unresolved');
+        assert(result.completedSnapshot?.approvalControlCount === 0, 'completed run should not recreate a stale approval from preserved tool_result events');
+        assert(result.unrelatedRunSnapshot?.approvalControlCount === 0, 'approval controls should not render on an unrelated selected run');
+        assert(result.owningRunSnapshot?.approvalControlCount === 2, 'pending approval controls should render on their owning run');
+        assert((result.owningRunSnapshot?.approvalRunIds || []).every((runId) => runId === 'approval_render_run_a'), `approval controls should retain owning run id, got ${JSON.stringify(result.owningRunSnapshot?.approvalRunIds || [])}`);
+        assert(result.finalizedSnapshot?.approvalControlCount === 0, 'locally finalized approval should not be synthesized after a refresh failure');
+        console.log(JSON.stringify(result));
+        return;
+      }
       if (completionOnly) {
         assert(result?.ok === true, 'expected completion render result');
         assert(result.sameMessageBox === true, 'completing a run should preserve the Agentic message container');

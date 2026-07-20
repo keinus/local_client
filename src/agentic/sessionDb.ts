@@ -154,6 +154,7 @@ function initializeAgenticSessionSchema(db) {
       active_session_id TEXT NOT NULL DEFAULT '',
       system_prompt TEXT NOT NULL DEFAULT '',
       prompt_snapshot_hash TEXT NOT NULL DEFAULT '',
+      continuation_state_json TEXT NOT NULL DEFAULT '{}',
       status TEXT NOT NULL DEFAULT 'active',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL,
@@ -273,6 +274,10 @@ function initializeAgenticSessionSchema(db) {
     replay_result_json: "TEXT NOT NULL DEFAULT '{}'"
   });
 
+  ensureTableColumns(db, 'agentic_threads', {
+    continuation_state_json: "TEXT NOT NULL DEFAULT '{}'"
+  });
+
   db.exec('CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(id UNINDEXED, session_id UNINDEXED, role, content)');
   try {
     db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts_trigram USING fts5(id UNINDEXED, session_id UNINDEXED, content, tokenize='trigram')");
@@ -341,6 +346,8 @@ function rowToAgenticThread(row) {
     systemPrompt: row.system_prompt,
     prompt_snapshot_hash: row.prompt_snapshot_hash,
     promptSnapshotHash: row.prompt_snapshot_hash,
+    continuation_state_json: row.continuation_state_json,
+    continuationState: parseJson(row.continuation_state_json, {}),
     status: row.status,
     created_at: row.created_at,
     createdAt: row.created_at,
@@ -456,6 +463,23 @@ function normalizeMessage(message: any = {}) {
     toolCallsJson: Array.isArray(message.tool_calls || message.toolCalls) ? asJson(message.tool_calls || message.toolCalls) : '',
     reasoning: String(message.reasoning || message.reasoning_content || '')
   };
+}
+
+function saveAgenticThreadContinuationState(dataRoot, threadId, workspaceId = '', state: any = {}) {
+  const safeThreadId = String(threadId || '').trim();
+  if (!safeThreadId) throw new Error('agentic_thread_id_required');
+  const safeWorkspaceId = String(workspaceId || '').trim();
+  const db = openAgenticSessionDb(dataRoot);
+  try {
+    const result = db.prepare(`
+      UPDATE agentic_threads
+      SET continuation_state_json = ?, updated_at = ?
+      WHERE thread_id = ? AND workspace_id = ?
+    `).run(asJson(state && typeof state === 'object' ? state : {}), nowIso(), safeThreadId, safeWorkspaceId);
+    return Number(result.changes || 0) > 0;
+  } finally {
+    db.close();
+  }
 }
 
 function appendAgenticMessage(dataRoot, sessionId, message: any = {}) {
@@ -796,6 +820,7 @@ module.exports = {
   upsertAgenticWorkspaceInSessionDb,
   getAgenticThread,
   upsertAgenticThread,
+  saveAgenticThreadContinuationState,
   createAgenticSession,
   appendAgenticMessage,
   truncateAgenticSessionMessages,

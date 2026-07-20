@@ -7,7 +7,7 @@ const HISTORY_VERSION = 1;
 const MAX_TEXT_CHARS = 0;
 const MAX_EVENTS = 400;
 const MAX_MESSAGES = 200;
-const ERROR_EVENT_TYPES = new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']);
+const ERROR_EVENT_TYPES = new Set(['runtime_error', 'runtime_retry', 'run_failed', 'stream_error', 'recovery_limit']);
 
 function nowIso() {
   return new Date().toISOString();
@@ -102,7 +102,7 @@ function collectErrorLog(input: any = {}, events = []) {
       step: Number(event.step || 0) || 0,
       tool: String(event.tool || ''),
       callId: String(event.callId || event.call_id || ''),
-      status: 'failed',
+      status: output.retrying === true || String(output.status || '').trim() === 'retrying' ? 'retrying' : 'failed',
       message: clipText(message, 8000),
       error: clipText(output.error || event.error || message, 8000),
       output: cloneJson(output)

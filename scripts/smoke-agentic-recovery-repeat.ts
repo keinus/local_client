@@ -36,20 +36,27 @@ async function startEmptyUpstream() {
   const server = http.createServer(async (req, res) => {
     const body: any = await readJson(req);
     calls.push(body);
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({
+    const recovered = calls.length > 6;
+    res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+    res.write(`data: ${JSON.stringify({
       id: `chatcmpl-agentic-empty-${Date.now()}`,
-      object: 'chat.completion',
+      object: 'chat.completion.chunk',
       created: Math.floor(Date.now() / 1000),
       model: body.model || 'gemma4:26b',
-      choices: [
-        {
-          index: 0,
-          message: { role: 'assistant', content: '' },
-          finish_reason: 'stop'
-        }
-      ]
-    }));
+      choices: [{
+        index: 0,
+        delta: recovered ? { content: 'persistent recovery completed' } : {},
+        finish_reason: null
+      }]
+    })}\n\n`);
+    res.write(`data: ${JSON.stringify({
+      id: `chatcmpl-agentic-empty-${Date.now()}`,
+      object: 'chat.completion.chunk',
+      created: Math.floor(Date.now() / 1000),
+      model: body.model || 'gemma4:26b',
+      choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+    })}\n\n`);
+    res.end('data: [DONE]\n\n');
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -122,27 +129,26 @@ async function main() {
         }
       })
     });
-    assert(resp.status === 502, `repeated recovery should fail fast with 502, got ${resp.status}`);
+    assert(resp.status === 200, `repeated recovery should continue and complete, got ${resp.status}`);
     const payload = await resp.json();
-    const message = String(payload?.error?.message || '');
-    assert(/empty_response/.test(message), 'failure message should include repeated recovery reason');
-    assert(/반복/.test(message), 'failure message should be user-visible Korean repeat failure');
-    assert(upstream.calls.length === 6, `same recovery reason should stop after 3 recoveries with one empty-response repair each, got ${upstream.calls.length} model calls`);
+    const finalText = String(payload?.choices?.[0]?.message?.content || '');
+    assert(finalText === 'persistent recovery completed', `persistent recovery final mismatch: ${finalText}`);
+    assert(upstream.calls.length === 7, `same recovery reason should retry after the former stop condition, got ${upstream.calls.length} model calls`);
 
     const runs = createAgenticSessionStore(dataRoot).listRuns(threadId, 1, { includeEvents: true });
-    assert(runs.length === 1, 'stored failed run missing');
-    assert(runs[0].status === 'failed', `stored run should be failed, got ${runs[0].status}`);
+    assert(runs.length === 1, 'stored completed run missing');
+    assert(runs[0].status === 'completed', `stored run should complete after retry, got ${runs[0].status}`);
     const events = runs[0].events;
     const recoveryEvents = events.filter((event) => event.type === 'recovery');
     assert(recoveryEvents.length === 3, `expected 3 recovery events, got ${recoveryEvents.length}`);
     assert(recoveryEvents.every((event) => event.output?.reason === 'empty_response'), 'recovery events should expose reason');
     assert(recoveryEvents[2].output?.count === 3, 'third recovery event should expose repeat count');
-    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.reason === 'empty_response'), 'recovery limit event missing');
-    assert(events.some((event) => event.type === 'runtime_error' && /empty_response/.test(String(event.message || ''))), 'runtime error should include recovery reason');
+    assert(events.some((event) => event.type === 'recovery_limit' && event.output?.reason === 'empty_response' && event.output?.retrying === true), 'retrying recovery limit event missing');
+    assert(events.some((event) => event.type === 'runtime_retry' && /empty_response/.test(String(event.message || ''))), 'runtime retry should include recovery reason');
     assert(logs.some((line) => /agentic_recovery reason=empty_response/.test(line)), 'provider log should expose recovery reason');
     assert(logs.some((line) => /agentic_recovery_limit reason=empty_response/.test(line)), 'provider log should expose recovery limit');
 
-    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, recoveries: recoveryEvents.length }));
+    console.log(JSON.stringify({ ok: true, calls: upstream.calls.length, recoveries: recoveryEvents.length, finalText }));
   } finally {
     provider.close();
     upstream.server.close();

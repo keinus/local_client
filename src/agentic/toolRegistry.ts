@@ -645,7 +645,11 @@ function createAgenticToolRegistry(options: any = {}) {
     delegationDepth: Number(options.delegationDepth || 0),
     onEvent: options.onEvent
   }));
-  Object.assign(tools, createTodoTools({ sessionId: options.sessionId || threadId, store: options.todoStore }));
+  Object.assign(tools, createTodoTools({
+    sessionId: options.sessionId || threadId,
+    store: options.todoStore,
+    protectActiveTodos: options.protectActiveTodos === true
+  }));
   Object.assign(tools, createSkillsTools({
     dataRoot,
     workspaceRoot: workspaceContext.workspaceRoot || workspaceContext.root || '',

@@ -8,7 +8,7 @@ const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
-const { openAgenticSessionDb } = require('../src/agentic/sessionDb');
+const { getAgenticThread, openAgenticSessionDb, upsertAgenticThread } = require('../src/agentic/sessionDb');
 const { PrivateAgentRuntime } = require('../src/agentic/runtime/privateAgentRuntime');
 const { AgenticSessionManager } = require('../src/agentic/runtime/sessionManager');
 
@@ -558,7 +558,7 @@ async function main() {
         policy: workspace.policy,
         policyHash: workspace.policyHash
       },
-      messages: [{ role: 'user', content: 'same long-lived thread normal follow-up' }],
+      messages: [{ role: 'user', content: 'same cached thread normal follow-up' }],
       maxSteps: 1,
       toolsets: ['conversation']
     });
@@ -660,13 +660,15 @@ async function main() {
       },
       onEvent: (event) => partialEvents.push(event)
     });
-    const partialOut = await partialRuntime.runConversation();
-    assert(partialOut.finishReason === 'empty_response_partial_final', `partial finish reason mismatch: ${partialOut.finishReason}`);
-    assert(partialOut.finalText.includes('부분 결과'), 'partial final should be clearly labeled');
-    assert(partialOut.finalText.includes('AGENTS.md'), 'partial final should include collected read evidence');
-    assert(partialEvents.some((event) => event.type === 'recovery_limit' && event.output?.partialFinal === true), 'partial final should expose partial recovery limit event');
-    assert(partialEvents.some((event) => event.type === 'recovery_partial_final'), 'partial final event missing');
-    assert(!partialEvents.some((event) => event.type === 'runtime_error'), 'partial final should not emit runtime error');
+    let partialError: any = null;
+    try {
+      await partialRuntime.runConversation();
+    } catch (err) {
+      partialError = err;
+    }
+    assert(partialError?.code === 'agentic_recovery_repeated', 'repeated empty response should remain retryable instead of returning a partial completion');
+    assert(partialEvents.some((event) => event.type === 'recovery_limit' && event.output?.partialFinal !== true), 'recovery limit should no longer claim a partial final');
+    assert(!partialEvents.some((event) => event.type === 'recovery_partial_final'), 'partial-final completion event should not be emitted');
 
     const repeatEvents = [];
     const repeatRuntime = new PrivateAgentRuntime({
@@ -869,7 +871,7 @@ async function main() {
     });
     longLivedTurnRuntime.messages = [
       { role: 'user', content: 'previous detailed analysis report' },
-      { role: 'assistant', content: 'previous task completed' }
+      { role: 'assistant', content: 'previous task paused before completion' }
     ];
     longLivedTurnRuntime.workLedger = longLivedTurnRuntime.createEmptyWorkLedger();
     longLivedTurnRuntime.workLedger.task = 'previous detailed analysis report';
@@ -878,8 +880,15 @@ async function main() {
       { source: 'old-b.ts', summary: 'old evidence b' }
     ];
     longLivedTurnRuntime.todoStore.set([
-      { id: 'todo_1', content: 'Finish previous task', status: 'completed', evidence: 'old evidence' }
+      { id: 'todo_1', content: 'Finish previous task', status: 'in_progress' }
     ]);
+    upsertAgenticThread(dataRoot, {
+      threadId: 'long-lived-turn-reset-thread',
+      workspaceId: workspace.id,
+      activeSessionId: 'long-lived-turn-reset-session',
+      status: 'active'
+    });
+    longLivedTurnRuntime.persistContinuationState('paused');
     longLivedTurnRuntime.beginTurn({ longLived: true });
     longLivedTurnRuntime.appendTurnMessages({
       messages: [{ role: 'user', content: 'new detailed analysis report' }]
@@ -898,11 +907,45 @@ async function main() {
       },
       toolsets: ['todo']
     });
-    const resetTodoList = await longLivedTurnRuntime.registry.execute('todo', { action: 'list' });
-    assert(longLivedTurnRuntime.workLedger.task === 'new detailed analysis report', 'long-lived new user turn should reset work ledger to the latest task');
-    assert(resetTodoList.todos.length === 0, `long-lived new user turn should reset stale completed todos, got ${resetTodoList.todos.length}`);
-    const resetRecovery = longLivedTurnRuntime.finalizationRecoveryInstruction(1, 'short final answer', 1);
-    assert(resetRecovery.includes('no todo/job plan has been created for this broad task'), 'long-lived new user turn should require a fresh todo plan for broad work');
+    const preservedTodoList = await longLivedTurnRuntime.registry.execute('todo', { action: 'list' });
+    assert(longLivedTurnRuntime.workLedger.task === 'previous detailed analysis report', 'same-thread continuation should preserve the original work ledger task');
+    assert(longLivedTurnRuntime.latestUserInstruction === 'new detailed analysis report', 'same-thread continuation should retain the latest user instruction separately');
+    assert(preservedTodoList.todos.length === 1, `same-thread continuation should preserve incomplete todos, got ${preservedTodoList.todos.length}`);
+    assert(preservedTodoList.todos[0].id === 'todo_1' && preservedTodoList.todos[0].status === 'in_progress', 'same-thread continuation should preserve todo id and status');
+    const blockedTodoClear = await longLivedTurnRuntime.registry.execute('todo', { action: 'clear' });
+    assert(blockedTodoClear.ok === false && blockedTodoClear.error === 'todo_reset_requires_new_conversation', 'same-thread continuation should reject clearing active todos');
+    const blockedTodoReplacement = await longLivedTurnRuntime.registry.execute('todo', {
+      action: 'set',
+      items: [{ id: 'replacement', content: 'Replace the preserved task', status: 'in_progress' }]
+    });
+    assert(blockedTodoReplacement.ok === false && blockedTodoReplacement.preservedIds?.includes('todo_1'), 'same-thread continuation should reject replacing an omitted active todo');
+    assert(longLivedTurnRuntime.formatWorkStateForInjection().includes('Finish previous task'), 'preserved todo should be injected into the continuation request');
+    const persistedThread = getAgenticThread(dataRoot, 'long-lived-turn-reset-thread', workspace.id);
+    assert(persistedThread?.continuationState?.todos?.[0]?.id === 'todo_1', 'thread continuation state should persist the incomplete todo');
+
+    const restoredContinuationManager = new AgenticSessionManager();
+    const restoredContinuationRuntime = restoredContinuationManager.restoreRuntime({
+      dataRoot,
+      threadId: 'long-lived-turn-reset-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      }
+    });
+    assert(restoredContinuationRuntime.todoStore.list().some((todo) => todo.id === 'todo_1' && todo.status === 'in_progress'), 'runtime restore should hydrate persisted incomplete todos');
+    const freshConversationRuntime = restoredContinuationManager.restoreRuntime({
+      dataRoot,
+      threadId: 'explicit-new-conversation-thread',
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot: workspace.root,
+        policy: workspace.policy,
+        policyHash: workspace.policyHash
+      }
+    });
+    assert(freshConversationRuntime.todoStore.list().length === 0, 'a new conversation thread should start with an empty todo list');
 
     const abortController = new AbortController();
     const abortRuntime = new PrivateAgentRuntime({
@@ -941,6 +984,12 @@ async function main() {
     } finally {
       abortDb.close();
     }
+    const abortedThread = getAgenticThread(dataRoot, 'abort-cleanup-thread', workspace.id);
+    assert(abortedThread?.continuationState?.lifecycle === 'paused', 'explicit abort should persist a paused thread continuation state');
+    assert(
+      abortedThread?.continuationState?.todos?.some((todo) => todo.status === 'in_progress' && String(todo.content || '').includes('this turn should rollback')),
+      'explicit abort should preserve the unfinished runtime todo independently from the rolled-back transcript'
+    );
 
     const compressedCancelRuntime = new PrivateAgentRuntime({});
     compressedCancelRuntime.messages = [
@@ -956,6 +1005,7 @@ async function main() {
     }, 1, { force: true, maxChars: 1200 });
     const compressedCancelError: any = new Error('compressed_cancel');
     compressedCancelError.name = 'AbortError';
+    compressedCancelRuntime.options.signal = { aborted: true, reason: 'agentic_run_cancelled' };
     compressedCancelRuntime.cleanupTurnAfterError(compressedCancelError, compressedCancelSnapshot);
     assert(
       !compressedCancelRuntime.messages.some((message) => String(message.content || '').includes('CANCELLED_COMPRESSED_TURN')),

@@ -20,6 +20,7 @@ const {
   completeAgenticSession,
   createAgenticSession,
   reactivateAgenticSession,
+  saveAgenticThreadContinuationState,
   truncateAgenticSessionMessages,
   upsertAgenticThread
 } = require('../sessionDb');
@@ -335,6 +336,12 @@ function repeatedToolCallBlockedOutput(call: any = {}, previous: any = {}) {
 
 function isAbortError(err) {
   return err?.name === 'AbortError' || /aborted|canceled|cancelled|client_disconnected/i.test(String(err?.message || err || ''));
+}
+
+function isExplicitUserAbort(err, signal) {
+  if (signal?.aborted) return true;
+  const reason = String(err?.code || err?.reason || err?.message || err || '');
+  return /agentic_run_cancelled|renderer_canceled|user_cancell?ed/i.test(reason);
 }
 
 function isInternalRecoveryMessage(message: any = {}) {
@@ -763,6 +770,10 @@ class PrivateAgentRuntime {
   mcpRouting: any;
   toolCallHistory: any;
   handledQwenProviderToolCallIds: any;
+  continuationLifecycle: string;
+  continuationRevision: number;
+  latestUserInstruction: string;
+  currentRuntimeTaskTodoId: string;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -782,7 +793,11 @@ class PrivateAgentRuntime {
     this.fileMutationState = new Map();
     this.recoveryReasonCounts = new Map();
     this.currentTurnSnapshot = null;
-    this.todoStore = createTodoStore();
+    this.continuationLifecycle = 'empty';
+    this.continuationRevision = 0;
+    this.latestUserInstruction = '';
+    this.currentRuntimeTaskTodoId = RUNTIME_TASK_TODO_ID;
+    this.todoStore = this.createRuntimeTodoStore();
     this.workLedger = this.createEmptyWorkLedger();
     this.mcpManager = null;
     this.mcpDiscoveries = [];
@@ -806,13 +821,77 @@ class PrivateAgentRuntime {
     };
   }
 
+  createRuntimeTodoStore(initialItems: any[] = []) {
+    return createTodoStore({
+      initialItems,
+      onChange: () => this.persistContinuationState()
+    });
+  }
+
+  continuationLifecycleForTodos(preferred = '') {
+    const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
+    const active = todos.some((item) => item.status === 'pending' || item.status === 'in_progress');
+    if (active) return preferred === 'paused' ? 'paused' : 'active';
+    if (todos.length) return 'completed';
+    return 'empty';
+  }
+
+  continuationStateSnapshot(lifecycle = '') {
+    const nextLifecycle = this.continuationLifecycleForTodos(lifecycle || this.continuationLifecycle);
+    return {
+      version: 1,
+      revision: Math.max(0, Number(this.continuationRevision || 0)),
+      lifecycle: nextLifecycle,
+      rootTask: String(this.workLedger?.task || ''),
+      latestInstruction: String(this.latestUserInstruction || ''),
+      todos: typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [],
+      workLedger: cloneSerializable(this.workLedger || this.createEmptyWorkLedger(), this.createEmptyWorkLedger()),
+      lastRunId: String(this.options.runId || this.options.requestId || ''),
+      updatedAt: new Date().toISOString()
+    };
+  }
+
+  persistContinuationState(lifecycle = '') {
+    const threadId = String(this.options.threadId || '').trim();
+    const workspaceId = String(this.options.workspaceContext?.workspaceId || this.options.workspaceContext?.workspace_id || '').trim();
+    if (!this.options.dataRoot || !threadId || !workspaceId) return false;
+    this.continuationLifecycle = this.continuationLifecycleForTodos(lifecycle || this.continuationLifecycle);
+    this.continuationRevision = Math.max(0, Number(this.continuationRevision || 0)) + 1;
+    try {
+      return saveAgenticThreadContinuationState(
+        this.options.dataRoot,
+        threadId,
+        workspaceId,
+        this.continuationStateSnapshot(this.continuationLifecycle)
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  restoreContinuationState(state: any = {}) {
+    const continuation = state && typeof state === 'object' ? state : {};
+    const todos = Array.isArray(continuation.todos) ? continuation.todos : [];
+    if (!todos.length && !continuation.workLedger && !continuation.rootTask) return false;
+    this.todoStore = this.createRuntimeTodoStore(todos);
+    this.workLedger = {
+      ...this.createEmptyWorkLedger(),
+      ...(continuation.workLedger && typeof continuation.workLedger === 'object' ? continuation.workLedger : {})
+    };
+    if (!String(this.workLedger.task || '').trim()) this.workLedger.task = String(continuation.rootTask || '');
+    this.latestUserInstruction = String(continuation.latestInstruction || continuation.latest_instruction || '');
+    this.continuationLifecycle = this.continuationLifecycleForTodos(String(continuation.lifecycle || ''));
+    this.continuationRevision = Math.max(0, Number(continuation.revision || 0));
+    return true;
+  }
+
   resetTurnLocalWorkState() {
+    const hasActiveTodos = typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0;
     this.activeReplayMode = '';
     this.artifactTargets = [];
     this.artifactBaseline = new Map();
     this.fileMutationState = new Map();
-    this.todoStore = createTodoStore();
-    this.workLedger = this.createEmptyWorkLedger();
+    if (!hasActiveTodos) this.workLedger = this.createEmptyWorkLedger();
     this.toolCallHistory = new Map();
     this.handledQwenProviderToolCallIds = new Set();
   }
@@ -823,6 +902,7 @@ class PrivateAgentRuntime {
     const output = {
       ok: true,
       source,
+      lifecycle: this.continuationLifecycleForTodos(this.continuationLifecycle),
       todos,
       summary: typeof this.todoStore?.summary === 'function' ? this.todoStore.summary() : {}
     };
@@ -837,11 +917,21 @@ class PrivateAgentRuntime {
   }
 
   seedRuntimeTaskTodo(step = 0) {
-    if (typeof this.todoStore?.hasItems === 'function' && this.todoStore.hasItems()) return false;
+    const activeTodos = typeof this.todoStore?.active === 'function' ? this.todoStore.active() : [];
+    if (activeTodos.length) {
+      const activeRuntimeTodo = activeTodos.find((item) => String(item.id || '').startsWith(RUNTIME_TASK_TODO_ID));
+      if (activeRuntimeTodo) this.currentRuntimeTaskTodoId = activeRuntimeTodo.id;
+      this.continuationLifecycle = 'active';
+      this.persistContinuationState('active');
+      this.emitTodoSnapshot(step, 'thread_resume');
+      return false;
+    }
     const content = latestUserTaskText(this.messages).trim();
     if (!content || typeof this.todoStore?.add !== 'function') return false;
+    const hasItems = typeof this.todoStore?.hasItems === 'function' && this.todoStore.hasItems();
+    this.currentRuntimeTaskTodoId = hasItems ? `${RUNTIME_TASK_TODO_ID}_${Date.now().toString(36)}` : RUNTIME_TASK_TODO_ID;
     this.todoStore.add({
-      id: RUNTIME_TASK_TODO_ID,
+      id: this.currentRuntimeTaskTodoId,
       content,
       status: 'in_progress'
     });
@@ -851,10 +941,11 @@ class PrivateAgentRuntime {
 
   settleRuntimeTaskTodo(step = 0, status = 'completed', evidence = '') {
     const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
-    const root = todos.find((item) => item.id === RUNTIME_TASK_TODO_ID);
+    const root = todos.find((item) => item.id === this.currentRuntimeTaskTodoId)
+      || todos.find((item) => item.id === RUNTIME_TASK_TODO_ID);
     if (!root || root.status === status || typeof this.todoStore?.update !== 'function') return false;
     this.todoStore.update({
-      id: RUNTIME_TASK_TODO_ID,
+      id: root.id,
       status,
       evidence
     });
@@ -901,7 +992,7 @@ class PrivateAgentRuntime {
     return this.workLedger.task;
   }
 
-  recordToolResultForLedger(call: any = {}, rawOutput: any = {}) {
+  recordToolResultForLedger(call: any = {}, rawOutput: any = {}, options: any = {}) {
     if (!this.workLedger) this.workLedger = this.createEmptyWorkLedger();
     this.ensureWorkLedgerTask();
     const name = String(call?.name || '').trim();
@@ -949,6 +1040,7 @@ class PrivateAgentRuntime {
         bytes: Number(output.bytes || 0)
       });
       this.workLedger.storedResults = this.workLedger.storedResults.slice(-12);
+      if (options.persist !== false) this.persistContinuationState();
       return;
     }
     if (name === 'read_file' && output && typeof output === 'object') {
@@ -986,6 +1078,7 @@ class PrivateAgentRuntime {
     this.workLedger.reads = this.workLedger.reads.slice(-24);
     this.workLedger.evidence = this.workLedger.evidence.slice(-16);
     this.workLedger.notes = this.workLedger.notes.slice(-12);
+    if (options.persist !== false) this.persistContinuationState();
   }
 
   rebuildWorkStateFromMessages() {
@@ -996,8 +1089,9 @@ class PrivateAgentRuntime {
       if (message?.role !== 'tool') continue;
       const parsed = parseJsonSafe(message.content, null);
       const output = unwrapToolResult(parsed);
-      this.recordToolResultForLedger({ name: message.name || '', id: message.tool_call_id || '' }, output);
+      this.recordToolResultForLedger({ name: message.name || '', id: message.tool_call_id || '' }, output, { persist: false });
     }
+    this.todoStore = this.createRuntimeTodoStore(this.todoStore.list());
   }
 
   artifactSnapshotForTarget(target: any = {}, input: any = {}) {
@@ -1178,7 +1272,7 @@ class PrivateAgentRuntime {
     const taskText = this.ensureWorkLedgerTask();
     if (!isBroadAnalysisTask(taskText)) return '';
     const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
-    const plannedTodos = todos.filter((item) => item.id !== RUNTIME_TASK_TODO_ID);
+    const plannedTodos = todos.filter((item) => !String(item.id || '').startsWith(RUNTIME_TASK_TODO_ID));
     const activeTodos = plannedTodos.filter((item) => item.status === 'pending' || item.status === 'in_progress');
     const hasTodos = plannedTodos.length > 0;
     const evidenceCount = Array.isArray(this.workLedger?.evidence) ? this.workLedger.evidence.length : 0;
@@ -1412,6 +1506,7 @@ class PrivateAgentRuntime {
     this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
     this.snapshotArtifactTargets();
     this.rebuildWorkStateFromMessages();
+    this.restoreContinuationState(state.continuationState || state.continuation_state || {});
     return this;
   }
 
@@ -1449,7 +1544,11 @@ class PrivateAgentRuntime {
       this.pushMessage(message);
     }
     if (hasUserTurn) {
-      this.workLedger.task = latestUserTaskText(this.messages);
+      this.latestUserInstruction = latestUserTaskText(this.messages);
+      if (!(typeof this.todoStore?.active === 'function' && this.todoStore.active().length > 0)) {
+        this.workLedger.task = this.latestUserInstruction;
+      }
+      this.persistContinuationState();
     }
     if (turnMessages.length) {
       this.artifactTargets = extractRequestedArtifactPathsFromMessages(hasUserTurn ? turnMessages : this.messages);
@@ -1683,8 +1782,11 @@ class PrivateAgentRuntime {
       this.fileMutationState = new Map();
       this.messages = [];
       this.systemMessage = null;
-      this.todoStore = createTodoStore();
+      this.todoStore = this.createRuntimeTodoStore();
       this.workLedger = this.createEmptyWorkLedger();
+      this.continuationLifecycle = 'empty';
+      this.continuationRevision = 0;
+      this.latestUserInstruction = '';
     }
     this.events = [];
     this.compressedOnce = false;
@@ -1724,7 +1826,7 @@ class PrivateAgentRuntime {
 
   cleanupTurnAfterError(err, snapshot: any = null) {
     const start = snapshot || this.currentTurnSnapshot || { messageCount: this.messages.length };
-    if (isAbortError(err)) {
+    if (isAbortError(err) && isExplicitUserAbort(err, this.options.signal)) {
       const abortedSessionId = this.sessionId;
       const persistedAtFailure = this.persistedIncrementally;
       const restoreSessionId = String(start.sessionId || '').trim();
@@ -1771,12 +1873,30 @@ class PrivateAgentRuntime {
           this.persistedIncrementally = false;
         }
       }
+      this.continuationLifecycle = this.continuationLifecycleForTodos('paused');
+      this.persistContinuationState(this.continuationLifecycle);
+      this.emitTodoSnapshot(0, 'user_abort_preserved');
     } else {
       this.cleanupTrailingScaffolding();
     }
     this.truncatePersistedMessages(this.messages.length);
     this.artifactTargets = extractRequestedArtifactPathsFromMessages(this.messages);
     this.updateThreadState('active');
+  }
+
+  prepareUnexpectedRetry(err, attempt = 1) {
+    const message = String(err?.message || err || 'agentic_runtime_failed').trim() || 'agentic_runtime_failed';
+    this.pushMessage({
+      role: 'user',
+      content: [
+        '[Agentic runtime recovery]',
+        `The previous execution attempt encountered an error: ${message}`,
+        `Retry attempt: ${Math.max(1, Number(attempt || 1))}`,
+        'The user did not request cancellation. Continue the original task from the preserved work state.',
+        'Do not repeat successful side effects. Re-check existing results, choose a recovery path, and finish the task.'
+      ].join('\n'),
+      agenticInternal: 'recovery'
+    });
   }
 
   emitSessionPrelude(input: any = {}) {
@@ -1832,6 +1952,7 @@ class PrivateAgentRuntime {
       ragConfig: input.ragConfig || this.options.ragConfig || this.options.rag,
       toolsets: input.toolsets || input.toolset || 'private_agent',
       todoStore: this.todoStore,
+      protectActiveTodos: true,
       onEvent: input.onEvent,
       mcpManager: input.mcpManager || this.mcpManager,
       mcpDiscoveries: input.mcpDiscoveries || this.mcpDiscoveries,
@@ -2226,7 +2347,7 @@ class PrivateAgentRuntime {
     return effectiveBatch;
   }
 
-  async recover(reason, step, details = [], recoveryOptions: any = {}) {
+  async recover(reason, step, details = []) {
     const repeat = recordRepeatedRecovery(
       this.recoveryReasonCounts,
       reason,
@@ -2248,22 +2369,18 @@ class PrivateAgentRuntime {
     if (repeat.limited) {
       const limitOutput: any = {
         ok: false,
+        status: this.options.__longLivedSession === true ? 'retrying' : 'failed',
+        retrying: this.options.__longLivedSession === true,
         reason: repeat.reason,
         count: repeat.count,
         max: repeat.max,
         message: repeat.message
       };
-      if (recoveryOptions.partialFinalAvailable === true) {
-        limitOutput.ok = true;
-        limitOutput.partialFinal = true;
-        limitOutput.message = `${repeat.message} 수집된 증거를 부분 결과로 반환합니다.`;
-      }
       this.emit({
         type: 'recovery_limit',
         step,
         output: limitOutput
       });
-      if (recoveryOptions.returnLimit === true) return { limited: true, repeat };
       throw createRepeatedRecoveryError(repeat.reason, repeat.count, repeat.max);
     }
     this.pushMessage({
@@ -2296,6 +2413,8 @@ class PrivateAgentRuntime {
         step,
         output: {
           ok: false,
+          status: this.options.__longLivedSession === true ? 'retrying' : 'failed',
+          retrying: this.options.__longLivedSession === true,
           reason: repeat.reason,
           count: repeat.count,
           max: repeat.max,
@@ -2306,6 +2425,27 @@ class PrivateAgentRuntime {
     }
     this.pushMessage({ role: 'user', content: instruction, agenticInternal: 'recovery' });
     return repeat;
+  }
+
+  requireContinuationAfterLimit(reason, instruction, step) {
+    const safeReason = String(reason || 'incomplete').trim() || 'incomplete';
+    const message = `agentic_completion_incomplete:${safeReason}`;
+    this.emit({
+      type: 'recovery_limit',
+      step,
+      output: {
+        ok: false,
+        status: this.options.__longLivedSession === true ? 'retrying' : 'failed',
+        retrying: this.options.__longLivedSession === true,
+        reason: safeReason,
+        message,
+        instruction: String(instruction || '').trim()
+      }
+    });
+    const err: any = new Error(message);
+    err.code = 'agentic_completion_incomplete';
+    err.recoveryReason = safeReason;
+    throw err;
   }
 
   maybeCompressContext(options: any = {}, step = 0, retryOptions: any = {}) {
@@ -2577,7 +2717,7 @@ class PrivateAgentRuntime {
       }
     });
     if (longLived && (this.messages.length || options.approvalResume || options.approval_resume)) {
-      this.appendTurnMessages(options);
+      if (options.__unexpectedRetryContinuation !== true) this.appendTurnMessages(options);
       await this.buildRegistryAsync(options);
       this.emitSessionPrelude(options);
       this.updateThreadState('active', options);
@@ -2693,50 +2833,7 @@ class PrivateAgentRuntime {
           if (failure.reason === 'intermediate_ack' && finalText) {
             this.pushMessage({ role: 'assistant', content: finalText });
           }
-          const partialFinal = this.partialFinalForRecoveryLimit(failure.reason, usedToolCount);
-          const recovered = await this.recover(failure.reason, step, failureDetails, {
-            returnLimit: Boolean(partialFinal),
-            partialFinalAvailable: Boolean(partialFinal)
-          });
-          if (recovered?.limited && partialFinal) {
-            finalText = partialFinal;
-            finishReason = `${failure.reason}_partial_final`;
-            this.emit({
-              type: 'recovery_partial_final',
-              step,
-              output: {
-                reason: failure.reason,
-                toolCalls: usedToolCount
-              }
-            });
-            this.pushMessage({ role: 'assistant', content: finalText });
-            this.settleRuntimeTaskTodo(step, 'cancelled', 'Stopped after the response recovery limit.');
-            emitUnstreamedTextDeltas((event) => this.emit(event), step, finalText, streamed.text);
-            this.emit({ type: 'final_text', step, text: finalText, finishReason });
-            this.emit({ type: 'step_finish', step, finishReason });
-            this.emit({ type: 'done', step });
-            this.emit({
-              type: 'private_runtime_done',
-              step,
-              output: { finishReason, toolCalls: usedToolCount }
-            });
-            this.completeSession('completed', finishReason);
-            return {
-              finalText,
-              finishReason,
-              steps: step,
-              toolCalls: usedToolCount,
-              events: this.events,
-              messages: this.messages,
-              systemMessage: this.systemMessage,
-              systemPrompt: this.systemMessage?.content || '',
-              sessionId: this.sessionId,
-              persistedIncrementally: this.persistedIncrementally,
-              keepSessionOpen: longLived,
-              longLivedSession: longLived
-            };
-          }
-          if (recovered?.limited) throw createRepeatedRecoveryError(recovered.repeat.reason, recovered.repeat.count, recovered.repeat.max);
+          await this.recover(failure.reason, step, failureDetails);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           if (step < maxSteps) continue;
           break;
@@ -2758,6 +2855,15 @@ class PrivateAgentRuntime {
           this.recoverFinalization('insufficient_work_coverage', workRecovery, step);
           this.emit({ type: 'step_finish', step, finishReason: 'recovery' });
           continue;
+        }
+        if (artifactRecovery || actionRecovery || workRecovery) {
+          this.requireContinuationAfterLimit(
+            artifactRecovery
+              ? 'artifact_incomplete'
+              : actionRecovery ? 'action_not_executed' : 'insufficient_work_coverage',
+            artifactRecovery || actionRecovery || workRecovery,
+            step
+          );
         }
         if (artifactRecovery) {
           finalText = 'Requested file artifact creation could not be verified before the step limit.';
@@ -2878,6 +2984,8 @@ class PrivateAgentRuntime {
         step: maxSteps + 1,
         output: {
           ok: false,
+          status: this.options.__longLivedSession === true ? 'retrying' : 'failed',
+          retrying: this.options.__longLivedSession === true,
           reason: terminalFailure.reason,
           message: err.message,
           partialFinalAvailable: Boolean(finalText)
@@ -2888,6 +2996,15 @@ class PrivateAgentRuntime {
     const artifactRecovery = await this.verifyArtifactTargetsBeforeFinal(maxSteps + 1, finalText);
     const actionRecovery = this.actionFinalizationRecoveryInstruction(finalText);
     const workRecovery = this.finalizationRecoveryInstruction(maxSteps + 1, finalText, usedToolCount);
+    if (artifactRecovery || actionRecovery || workRecovery) {
+      this.requireContinuationAfterLimit(
+        artifactRecovery
+          ? 'artifact_incomplete'
+          : actionRecovery ? 'action_not_executed' : 'insufficient_work_coverage',
+        artifactRecovery || actionRecovery || workRecovery,
+        maxSteps + 1
+      );
+    }
     if (artifactRecovery) {
       finalText = 'Requested file artifact creation could not be verified before the step limit.';
       finishReason = 'artifact_incomplete';

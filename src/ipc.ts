@@ -398,6 +398,7 @@ function agenticEventErrorMessage(event: any = {}) {
   const type = String(event.type || event.event || '').trim();
   if (!new Set(['runtime_error', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
   const output = event.output && typeof event.output === 'object' ? event.output : {};
+  if (output.retrying === true || String(output.status || '').trim() === 'retrying') return '';
   return String(event.message || output.error || output.message || event.error || type).trim();
 }
 
@@ -1774,7 +1775,12 @@ function registerIpc({
         id: approval.id,
         workspaceId: approval.workspaceId,
         sessionId: approval.sessionId,
+        runId: approval.runId,
         operation: approval.operation,
+        toolCallId: approval.toolCallId,
+        toolName: approval.toolName,
+        arguments: approval.arguments,
+        cwd: approval.cwd,
         status: approval.status,
         request: approval.request,
         createdAt: approval.createdAt,
@@ -2238,6 +2244,10 @@ function registerIpc({
       : `agentic_run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
     const startedAt = new Date().toISOString();
     const controller = new AbortController();
+    let resolveRunSettled = null;
+    const runSettled = new Promise((resolve) => {
+      resolveRunSettled = resolve;
+    });
     const run: any = {
       ok: true,
       runId,
@@ -2246,9 +2256,12 @@ function registerIpc({
       status: 'running',
       accepted: true,
       startedAt,
-      controller
+      controller,
+      settled: runSettled,
+      resolveSettled: resolveRunSettled
     };
     activeAgenticRuns.set(runId, run);
+    const streamedAgenticEvents = [];
     try {
       const appliedConfig = getAppliedConfig();
       const apiPaths = normalizeApiPaths(config?.apiPaths);
@@ -2358,7 +2371,7 @@ function registerIpc({
         let finalText = '';
         let approvalRequired = false;
         let agenticError = '';
-        const streamEvents = [];
+        const streamEvents = streamedAgenticEvents;
         const handleFrameLine = (line) => {
           if (!streamRequestId || !line) return;
           if (line === '[DONE]') {
@@ -2467,6 +2480,7 @@ function registerIpc({
             } : {}),
             status: 'cancelled',
             error: 'agentic_run_cancelled',
+            events: streamedAgenticEvents,
             startedAt,
             completedAt: new Date().toISOString()
           });
@@ -2479,6 +2493,7 @@ function registerIpc({
           workspaceId,
           status: 'cancelled',
           error: 'agentic_run_cancelled',
+          events: streamedAgenticEvents,
           ...(agenticCommand ? {
             agenticCommand,
             agentic_command: agenticCommand
@@ -2544,6 +2559,7 @@ function registerIpc({
         completedAt
       };
     } finally {
+      run.resolveSettled?.();
       activeAgenticRuns.delete(runId);
     }
   });
@@ -2565,7 +2581,13 @@ function registerIpc({
     }
     run.status = 'cancelled';
     run.canceledAt = canceledAt;
-    activeAgenticRuns.delete(runId);
+    if (run.settled && typeof run.settled.then === 'function') {
+      await Promise.race([
+        run.settled,
+        new Promise((resolve) => setTimeout(resolve, 5000))
+      ]);
+    }
+    if (activeAgenticRuns.get(runId) === run) activeAgenticRuns.delete(runId);
     return {
       ok: true,
       runId,

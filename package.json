@@ -1,6 +1,6 @@
 {
   "name": "personal-archive-desktop",
-  "version": "0.6.18",
+  "version": "0.6.19",
   "private": true,
   "description": "Personal Archive desktop app for local private knowledge and cited RAG",
   "main": "build/main.js",
@@ -86,6 +86,7 @@
     "smoke:conversation-find": "npm run build && node build/scripts/smoke-conversation-find.js",
     "smoke:agentic-korean-output": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-korean-output.js",
     "smoke:agentic-recovery-repeat": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-recovery-repeat.js",
+    "smoke:agentic-persistent-retry": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-persistent-retry.js",
     "smoke:agentic-docs": "npm run build && node build/scripts/smoke-agentic-docs.js",
     "smoke:agentic-extension-stubs": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-extension-stubs.js",
     "smoke:agentic-private-parity": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-agentic-private-parity.js",

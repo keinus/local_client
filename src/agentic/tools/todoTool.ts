@@ -51,14 +51,20 @@ function normalizeTodoItem(item: any = {}, index = 0) {
   };
 }
 
-function createTodoStore() {
+function createTodoStore(options: any = {}) {
   const todos = [];
+  const onChange = typeof options.onChange === 'function' ? options.onChange : null;
+  const notify = (action) => {
+    if (!onChange) return;
+    onChange(todos.map((item) => ({ ...item })), { action: String(action || 'update') });
+  };
   const api = {
     list() {
       return todos.map((item) => ({ ...item }));
     },
     clear() {
       todos.splice(0, todos.length);
+      notify('clear');
       return api.list();
     },
     set(items) {
@@ -70,6 +76,7 @@ function createTodoStore() {
           .filter((item) => item.content)
           .slice(0, MAX_TODO_ITEMS)
       );
+      notify('set');
       return api.list();
     },
     add(input: any = {}) {
@@ -83,6 +90,7 @@ function createTodoStore() {
       }, todos.length);
       todos.push(item);
       if (todos.length > MAX_TODO_ITEMS) todos.splice(MAX_TODO_ITEMS);
+      notify('add');
       return item;
     },
     update(input: any = {}) {
@@ -121,6 +129,7 @@ function createTodoStore() {
       if (item.status !== 'completed' && item.completedAt) {
         delete item.completedAt;
       }
+      notify('update');
       return item;
     },
     summary() {
@@ -156,12 +165,31 @@ function createTodoStore() {
       ].join('\n');
     }
   };
+  if (Array.isArray(options.initialItems) && options.initialItems.length) {
+    todos.push(
+      ...options.initialItems
+        .map((item, index) => normalizeTodoItem(item, index))
+        .filter((item) => item.content)
+        .slice(0, MAX_TODO_ITEMS)
+    );
+  }
   return api;
 }
 
 function createTodoTools(options: any = {}) {
   const store = options.store && typeof options.store === 'object' ? options.store : createTodoStore();
   const sessionId = String(options.sessionId || '').trim();
+  const protectedActiveTodos = () => options.protectActiveTodos === true && typeof store.active === 'function'
+    ? store.active().filter((item) => !String(item.id || '').startsWith('runtime_task'))
+    : [];
+  const protectedResetOutput = (items) => ({
+    ok: false,
+    error: 'todo_reset_requires_new_conversation',
+    preservedIds: items.map((item) => item.id),
+    todos: store.list(),
+    summary: store.summary(),
+    hint: 'Update the existing active todo ids, or start a new conversation before replacing the task list.'
+  });
   return {
     todo: {
       toolset: 'todo',
@@ -196,9 +224,15 @@ function createTodoTools(options: any = {}) {
         const action = String(input.action || '').trim();
         if (action === 'list') return { sessionId, todos: store.list(), summary: store.summary() };
         if (action === 'clear') {
+          const protectedItems = protectedActiveTodos();
+          if (protectedItems.length) return protectedResetOutput(protectedItems);
           return { ok: true, todos: store.clear(), summary: store.summary() };
         }
         if (action === 'set') {
+          const protectedItems = protectedActiveTodos();
+          const incomingIds = new Set((Array.isArray(input.items) ? input.items : []).map((item) => String(item?.id || '').trim()).filter(Boolean));
+          const omitted = protectedItems.filter((item) => !incomingIds.has(item.id));
+          if (omitted.length) return protectedResetOutput(omitted);
           return { ok: true, todos: store.set(input.items), summary: store.summary() };
         }
         if (action === 'add') {

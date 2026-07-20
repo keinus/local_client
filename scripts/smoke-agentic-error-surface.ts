@@ -69,6 +69,7 @@ async function main() {
   const { provider, providerKey, logs } = startProvider({ dataRoot, workspace });
   await once(provider, 'listening');
   const baseUrl = `http://127.0.0.1:${provider.address().port}`;
+  const controller = new AbortController();
 
   try {
     const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
@@ -86,31 +87,45 @@ async function main() {
           agentic: { enabled: true, workspace_id: workspace.id, max_steps: 1 },
           thread_id: 'agentic-error-surface-smoke'
         }
-      })
+      }),
+      signal: controller.signal
     });
-    const text = await resp.text();
-    assert(resp.status === 200, `agentic error stream should stay readable as SSE, got ${resp.status}: ${text.slice(0, 240)} logs=${logs.slice(-10).join(' || ')}`);
-    assert(text.includes('data: [DONE]'), 'agentic error stream should finish with SSE DONE');
+    assert(resp.status === 200, `agentic retry stream should stay readable as SSE, got ${resp.status}: logs=${logs.slice(-10).join(' || ')}`);
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    const deadline = Date.now() + 5000;
+    while (!text.includes('runtime_retry') && Date.now() < deadline) {
+      const next: any = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('runtime_retry_timeout')), 1000))
+      ]);
+      if (next.done) break;
+      text += decoder.decode(next.value, { stream: true });
+    }
+    assert(text.includes('runtime_retry'), `runtime_retry event missing: ${text.slice(0, 600)}`);
     const events = extractSseEvents(text);
-    const runtimeError = events
+    const runtimeRetry = events
       .map((event) => event.agentic_event || event?.choices?.[0]?.delta?.agentic_event)
-      .find((event) => event?.type === 'runtime_error');
-    assert(runtimeError, `runtime_error event missing: ${text.slice(0, 600)}`);
-    const errorDetail = String(runtimeError.message || runtimeError.output?.error || '').trim();
-    assert(errorDetail, `runtime_error should include provider failure detail: ${JSON.stringify(runtimeError)}`);
-    assert(runtimeError.output?.ok === false, `runtime_error output should be classified as failed: ${JSON.stringify(runtimeError)}`);
-    assert(runtimeError.output?.status === 'failed', `runtime_error output should include failed status: ${JSON.stringify(runtimeError)}`);
-    assert(/\bcause:\s*/i.test(errorDetail), `runtime_error should show error.cause in its visible message: ${JSON.stringify(runtimeError)}`);
+      .find((event) => event?.type === 'runtime_retry');
+    assert(runtimeRetry, `runtime_retry event missing: ${text.slice(0, 600)}`);
+    const errorDetail = String(runtimeRetry.message || runtimeRetry.output?.error || '').trim();
+    assert(errorDetail, `runtime_retry should include provider failure detail: ${JSON.stringify(runtimeRetry)}`);
+    assert(runtimeRetry.output?.ok === false, `runtime_retry output should be classified as an error: ${JSON.stringify(runtimeRetry)}`);
+    assert(runtimeRetry.output?.status === 'retrying', `runtime_retry output should keep the run active: ${JSON.stringify(runtimeRetry)}`);
+    assert(runtimeRetry.output?.retrying === true, `runtime_retry should be explicitly retrying: ${JSON.stringify(runtimeRetry)}`);
     assert(
-      runtimeError.output?.cause && (runtimeError.output.cause.message || runtimeError.output.cause.code),
-      `runtime_error output should preserve structured error.cause details: ${JSON.stringify(runtimeError)}`
+      runtimeRetry.output?.cause && (runtimeRetry.output.cause.message || runtimeRetry.output.cause.code),
+      `runtime_retry output should preserve structured error.cause details: ${JSON.stringify(runtimeRetry)}`
     );
+    controller.abort('smoke_cancel');
+    await reader.cancel('smoke_cancel').catch(() => {});
 
     console.log(JSON.stringify({
       ok: true,
       status: resp.status,
       events: events.length,
-      error: runtimeError.message
+      error: runtimeRetry.message
     }));
   } finally {
     provider.close();

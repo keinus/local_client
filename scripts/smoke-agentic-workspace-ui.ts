@@ -89,6 +89,11 @@ function main() {
   const decideApprovalSource = decideApprovalStart >= 0 && decideApprovalEnd > decideApprovalStart
     ? app.slice(decideApprovalStart, decideApprovalEnd)
     : '';
+  const approvalRowsStart = app.indexOf('function agenticApprovalRowsForRun');
+  const approvalRowsEnd = app.indexOf('function renderAgenticOutputApprovalPanel', approvalRowsStart);
+  const approvalRowsSource = approvalRowsStart >= 0 && approvalRowsEnd > approvalRowsStart
+    ? app.slice(approvalRowsStart, approvalRowsEnd)
+    : '';
   const viewStart = app.indexOf('function renderAgenticView');
   const viewEnd = app.indexOf('function renderViews', viewStart);
   const viewSource = viewStart >= 0 && viewEnd > viewStart
@@ -298,11 +303,13 @@ function main() {
   assert(/function\s+consumeAgenticMirroredDelta/.test(app), 'Agentic renderer should suppress duplicate final stream chunks after text_delta events');
   assert(/consumeAgenticMirroredDelta\(runId,\s*event\.delta\)/.test(streamHandlerSource), 'Agentic normal content deltas should pass through duplicate suppression');
   assert(/runtime_error/.test(app), 'Agentic runtime errors should be recognized by the renderer');
+  assert(/runtime_retry/.test(app), 'Agentic retrying runtime errors should be recognized by the renderer');
   assert(/recovery_limit/.test(app), 'Agentic repeated recovery limit should be recognized by the renderer');
   assert(/recovery_partial_final/.test(app), 'Agentic partial recovery final should be recognized by the renderer');
   assert(/Agentic 오류/.test(app), 'Agentic runtime errors should be rendered in the visible Agentic output');
   assert(/\[복구:/.test(app), 'Agentic recovery output should show the recovery reason');
   assert(/agenticEventErrorMessage\(agentic\)/.test(streamHandlerSource), 'Agentic stream handler should mark runtime errors as failed runs');
+  assert(/retrying[\s\S]*status:\s*'running'/.test(streamHandlerSource), 'Agentic retrying errors should keep the active run in running state');
   assert(/agentic-approval-banner/.test(app), 'Agentic approval should render as a compact inline banner');
   assert(/agentic-approval-content/.test(app), 'Agentic approval rows should use compact content layout');
   assert(!/>APPROVAL</.test(viewSource), 'Agentic view should not show oversized APPROVAL eyebrow copy');
@@ -357,6 +364,9 @@ function main() {
   assert(/agenticRunEventList\(run\)\.length\s*>\s*0/.test(app), 'Agentic completed runs with events should use segmented rendering instead of shared run-level thinking');
   assert(/function\s+agenticApprovalRowsForRun/.test(app), 'Agentic approval UI should synthesize compact rows from approval_required events');
   assert(/approvalId/.test(app) && /agenticApprovalRowsForRun\(run,\s*approvals\)/.test(app), 'Agentic approval UI should show event-carried approval ids when refresh is late');
+  assert(/rowRunId\s*\?\s*rowRunId\s*===\s*runId/.test(approvalRowsSource), 'Agentic approval rows should only render for their owning run');
+  assert(/agenticApprovalsLoaded/.test(approvalRowsSource) && /agenticApprovalsRefreshing/.test(approvalRowsSource), 'persisted pending approvals should retire stale event-carried approval rows after refresh');
+  assert(/agenticFinalizedApprovalIds/.test(approvalRowsSource), 'locally finalized approvals should not be synthesized again after a decision');
   assert(/function\s+agenticInputBlocked/.test(app), 'Agentic run button should use explicit busy/waiting-approval state');
   assert(/agenticInputBlocked\(run\)/.test(viewSource), 'Agentic run button should stay disabled while the active run is live or waiting for approval');
   assert(/updateAgenticRun\(runId,\s*\{\s*status:\s*'running'/.test(streamHandlerSource), 'Agentic progress events should keep active run status running until terminal result arrives');
@@ -411,6 +421,7 @@ function main() {
   assert(!/<section class="agentic-approval-panel">/.test(viewSource), 'Agentic sidebar should not contain a separate approval section');
   assert(/agentic-output-approval-panel/.test(app), 'output approval panel host missing');
   assert(/data-agentic-approval/.test(app), 'approval buttons should carry approval id hook');
+  assert(/data-agentic-approval-run-id/.test(app), 'approval buttons should carry their owning run id');
   assert(/data-agentic-decision/.test(app), 'approval buttons should carry decision hook');
   assert(/function\s+handleAgenticApprovalClick/.test(app), 'approval click handler helper missing');
   assert(/handleAgenticApprovalClick\(approvalButton\)/.test(app), 'approval click handler should be wired in Agentic view');
@@ -419,6 +430,10 @@ function main() {
   assert(/resumeAgenticRun/.test(decideApprovalSource), 'approval approval should call the resume IPC bridge');
   assert(/stream:\s*true/.test(decideApprovalSource), 'approval resume should request streaming when approved');
   assert(/streamRequestId:\s*approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should pass stream request id to IPC');
+  assert(/approvalRunId\s*\|\|\s*listedApproval\?\.runId/.test(decideApprovalSource), 'approval resume should prefer the approval-owned run id');
+  assert(/targetThreadId\s*\?\s*\{\s*threadId:\s*targetThreadId\s*\}/.test(decideApprovalSource), 'approval resume should only send a thread id resolved from the owning run');
+  assert(/approval_already_decided/.test(decideApprovalSource) && /approval_stale/.test(decideApprovalSource), 'stale approval clicks should retire without surfacing a fatal approval error');
+  assert(/runId:\s*approval\.runId/.test(ipc) && /toolCallId:\s*approval\.toolCallId/.test(ipc), 'approval list IPC should preserve run and tool-call ownership metadata');
   assert(/state\.agenticRunning\s*=\s*true/.test(decideApprovalSource), 'approved Agentic run should return to running state while continuing');
   assert(/승인됨/.test(decideApprovalSource), 'approved continuation should mark output with a Korean continuation message');
   assert(/appendAgenticRunThinking\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning stream should be stored as thinking, not mixed into answer text');
