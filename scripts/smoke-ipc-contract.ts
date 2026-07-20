@@ -72,6 +72,29 @@ async function main() {
   assert(typeof ipcTest?.createVectorWorkerCoordinator === 'function', 'vector worker coordinator test hook missing');
   assert(typeof ipcTest?.createTrustedIpcMain === 'function', 'trusted IPC wrapper test hook missing');
   assert(typeof ipcTest?.trustedRendererUrl === 'function', 'trusted renderer URL test hook missing');
+  assert(typeof ipcTest?.agenticStreamErrorDetails === 'function', 'Agentic stream error detail test hook missing');
+  assert(typeof ipcTest?.createAgenticStreamErrorEvent === 'function', 'Agentic stream error event test hook missing');
+
+  const socketCause: any = new Error('other side closed');
+  socketCause.name = 'SocketError';
+  socketCause.code = 'UND_ERR_SOCKET';
+  socketCause.socket = {
+    localAddress: '127.0.0.1',
+    localPort: 51000,
+    remoteAddress: '192.168.50.20',
+    remotePort: 1234,
+    bytesWritten: 512,
+    bytesRead: 2048
+  };
+  const terminated: any = new TypeError('terminated');
+  terminated.cause = socketCause;
+  const streamError = ipcTest.createAgenticStreamErrorEvent(terminated);
+  assert(streamError?.type === 'stream_error', 'Agentic stream error should keep the stream_error event type');
+  assert(streamError?.message === 'terminated', 'Agentic stream error should keep the top-level message');
+  assert(streamError?.output?.code === undefined && streamError?.output?.name === 'TypeError', 'Agentic stream error should keep the top-level error class');
+  assert(streamError?.output?.cause?.code === 'UND_ERR_SOCKET', 'Agentic stream error should preserve the underlying cause code');
+  assert(streamError?.output?.cause?.message === 'other side closed', 'Agentic stream error should preserve the underlying cause message');
+  assert(streamError?.output?.cause?.socket?.remotePort === 1234, 'Agentic stream error should preserve safe socket diagnostics');
 
   const registered = new Map();
   const delegate = {

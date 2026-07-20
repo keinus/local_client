@@ -700,6 +700,85 @@ function buildRenderExpression() {
         text: document.getElementById('agenticMessages')?.textContent || ''
       };
       window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_stream_error_preservation_smoke',
+        status: 'running',
+        prompt: 'preserve completed steps when the stream terminates',
+        liveOutput: 'partial result before failure',
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'reasoning_delta', step: 1, reasoning: 'Step one reasoning remains visible' },
+          { type: 'text_delta', step: 1, text: 'partial result before failure' },
+          { type: 'model_step', step: 1, output: { finish_reason: 'tool_calls', tool_calls: 1 } },
+          { type: 'tool_start', step: 1, tool: 'read_file', callId: 'call_stream_error', input: { path: 'README.md' } },
+          { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call_stream_error', output: { ok: true, content: 'read completed' } },
+          { type: 'step_finish', step: 1, finishReason: 'tool-calls' },
+          { type: 'step_start', step: 2 },
+          { type: 'reasoning_delta', step: 2, reasoning: 'Step two reasoning remains visible' }
+        ]
+      });
+      await waitFor(() => {
+        const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
+        return transcript?.querySelectorAll('[data-agentic-segment-kind="step_header"]').length === 2 &&
+          transcript?.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length === 2 &&
+          transcript?.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length === 1;
+      });
+      const streamErrorEvent = {
+        type: 'stream_error',
+        message: 'TypeError: terminated',
+        output: {
+          ok: false,
+          status: 'failed',
+          error: 'TypeError: terminated',
+          name: 'TypeError',
+          cause: {
+            name: 'SocketError',
+            code: 'UND_ERR_SOCKET',
+            message: 'other side closed',
+            socket: { remoteAddress: '192.168.50.20', remotePort: 1234 }
+          }
+        }
+      };
+      window.__agenticSmokeRender.appendEvent(streamErrorEvent);
+      await waitFor(() => {
+        const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
+        return transcript?.querySelector('[data-agentic-segment-kind="error"]')?.textContent?.includes('UND_ERR_SOCKET');
+      });
+      const streamErrorCompletionState = window.__agenticSmokeRender.completeRun({
+        runId: 'agentic_stream_error_preservation_smoke',
+        status: 'failed',
+        error: 'TypeError: terminated',
+        errorDetails: {
+          name: 'TypeError',
+          cause: {
+            name: 'SocketError',
+            code: 'UND_ERR_SOCKET',
+            message: 'other side closed',
+            socket: { remoteAddress: '192.168.50.20', remotePort: 1234 }
+          }
+        },
+        events: [streamErrorEvent]
+      });
+      await waitFor(() => {
+        const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
+        const errorText = transcript?.querySelector('[data-agentic-segment-kind="error"]')?.textContent || '';
+        return errorText.includes('TypeError: terminated') &&
+          errorText.includes('UND_ERR_SOCKET') &&
+          errorText.includes('other side closed');
+      });
+      const streamErrorTranscript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
+      const streamErrorBoxText = streamErrorTranscript?.querySelector('[data-agentic-segment-kind="error"]')?.textContent || '';
+      const streamErrorPreservationSnapshot = {
+        stepHeaders: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="step_header"]').length || 0,
+        reasoningSegments: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length || 0,
+        assistantSegments: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="assistant_text"]').length || 0,
+        resultSegments: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="tool_result"]').length || 0,
+        errorSegments: streamErrorTranscript?.querySelectorAll('[data-agentic-segment-kind="error"]').length || 0,
+        transcriptText: streamErrorTranscript?.textContent || '',
+        errorText: streamErrorBoxText,
+        eventTypes: streamErrorCompletionState?.eventTypes || [],
+        errorContainsPriorOutput: streamErrorBoxText.includes('partial result before failure')
+      };
+      window.__agenticSmokeRender.renderRun({
         runId: 'agentic_render_todo_sidebar_smoke',
         status: 'running',
         prompt: 'todo sidebar render smoke',
@@ -1109,6 +1188,7 @@ function buildRenderExpression() {
         stickyScrollSnapshot,
         progressPanelSnapshot,
         failedSnapshot,
+        streamErrorPreservationSnapshot,
         todoSnapshot,
         todoFollowupSelectionSnapshot,
         currentThreadSelectedSnapshot,
@@ -1309,6 +1389,22 @@ async function main() {
         }));
         return;
       }
+      const streamErrorOnly = process.argv.includes('--stream-error-only');
+      if (streamErrorOnly) {
+        const snapshot = result?.streamErrorPreservationSnapshot || {};
+        assert(result?.ok === true, 'expected render result');
+        assert(snapshot.stepHeaders === 2, `stream failure should preserve both step headers, got ${JSON.stringify(snapshot)}`);
+        assert(snapshot.reasoningSegments === 2, `stream failure should preserve prior reasoning segments, got ${snapshot.reasoningSegments}`);
+        assert(snapshot.assistantSegments === 1, `stream failure should preserve partial assistant output, got ${snapshot.assistantSegments}`);
+        assert(snapshot.resultSegments === 1, `stream failure should preserve completed tool results, got ${snapshot.resultSegments}`);
+        assert(snapshot.errorSegments === 1, `stream failure should append exactly one error segment, got ${snapshot.errorSegments}`);
+        assert((snapshot.eventTypes || []).filter((type) => type === 'stream_error').length === 1, `stream completion should merge the repeated terminal error event, got ${JSON.stringify(snapshot.eventTypes || [])}`);
+        assert(String(snapshot.errorText || '').includes('UND_ERR_SOCKET'), 'stream error should include the cause code');
+        assert(String(snapshot.errorText || '').includes('other side closed'), 'stream error should include the cause message');
+        assert(snapshot.errorContainsPriorOutput === false, 'stream error box should not contain accumulated transcript output');
+        console.log(JSON.stringify({ ok: true, streamErrorPreservationSnapshot: snapshot }));
+        return;
+      }
       const thinkingMergeOnly = process.argv.includes('--thinking-merge-only');
       if (thinkingMergeOnly) {
         assert(result?.ok === true, 'expected render result');
@@ -1506,6 +1602,16 @@ async function main() {
       assert(result.failedSnapshot?.errorSegments === 1, `failed run finalText should render as one error segment, got ${result.failedSnapshot?.errorSegments}`);
       assert(result.failedSnapshot?.reasoningSegments === 1, `failed run reasoning should remain visible, got ${result.failedSnapshot?.reasoningSegments}`);
       assert(String(result.failedSnapshot?.text || '').includes('empty_response'), 'failed run finalText error missing from transcript');
+      assert(result.streamErrorPreservationSnapshot?.stepHeaders === 2, `stream failure should preserve both step headers, got ${result.streamErrorPreservationSnapshot?.stepHeaders}`);
+      assert(result.streamErrorPreservationSnapshot?.reasoningSegments === 2, `stream failure should preserve prior reasoning segments, got ${result.streamErrorPreservationSnapshot?.reasoningSegments}`);
+      assert(result.streamErrorPreservationSnapshot?.assistantSegments === 1, `stream failure should preserve partial assistant output as its own segment, got ${result.streamErrorPreservationSnapshot?.assistantSegments}`);
+      assert(result.streamErrorPreservationSnapshot?.resultSegments === 1, `stream failure should preserve completed tool results, got ${result.streamErrorPreservationSnapshot?.resultSegments}`);
+      assert(result.streamErrorPreservationSnapshot?.errorSegments === 1, `stream failure should append exactly one error segment, got ${result.streamErrorPreservationSnapshot?.errorSegments}`);
+      assert((result.streamErrorPreservationSnapshot?.eventTypes || []).filter((type) => type === 'stream_error').length === 1, `stream completion should keep one terminal error event, got ${JSON.stringify(result.streamErrorPreservationSnapshot?.eventTypes || [])}`);
+      assert(String(result.streamErrorPreservationSnapshot?.transcriptText || '').includes('partial result before failure'), 'stream failure should retain prior transcript output');
+      assert(String(result.streamErrorPreservationSnapshot?.errorText || '').includes('UND_ERR_SOCKET'), 'stream error segment should include the underlying cause code');
+      assert(String(result.streamErrorPreservationSnapshot?.errorText || '').includes('other side closed'), 'stream error segment should include the underlying cause message');
+      assert(result.streamErrorPreservationSnapshot?.errorContainsPriorOutput === false, 'stream error box should contain only error diagnostics, not the accumulated transcript');
       assert(result.todoSnapshot?.panelPresent === true, 'Agentic sidebar should render the todo panel');
       assert(result.todoSnapshot?.docsPanelPresent === false, 'Agentic sidebar should not render the offline docs panel');
       assert(result.todoSnapshot?.todoRows === 10, `expected all 10 sidebar todo rows, got ${result.todoSnapshot?.todoRows}`);

@@ -414,6 +414,81 @@ function createAbortError(reason) {
   return err;
 }
 
+function compactStreamErrorField(value, maxChars = 2000) {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  return text.length <= maxChars ? text : `${text.slice(0, Math.max(1, maxChars - 3))}...`;
+}
+
+function serializeStreamErrorCause(cause, depth = 0) {
+  if (cause == null || depth > 2) return null;
+  if (typeof cause !== 'object') {
+    const message = compactStreamErrorField(cause, 1000);
+    return message ? { message } : null;
+  }
+  const details: any = {};
+  for (const field of ['name', 'message', 'code', 'syscall', 'address']) {
+    const value = compactStreamErrorField(cause?.[field], field === 'message' ? 1000 : 240);
+    if (value) details[field] = value;
+  }
+  for (const field of ['errno', 'port']) {
+    const value = cause?.[field];
+    if (typeof value === 'number' && Number.isFinite(value)) details[field] = value;
+    else if (typeof value === 'string' && value.trim()) details[field] = compactStreamErrorField(value, 120);
+  }
+  const socket = cause?.socket && typeof cause.socket === 'object' ? cause.socket : null;
+  if (socket) {
+    const socketDetails: any = {};
+    for (const field of ['localAddress', 'remoteAddress', 'remoteFamily']) {
+      const value = compactStreamErrorField(socket[field], 240);
+      if (value) socketDetails[field] = value;
+    }
+    for (const field of ['localPort', 'remotePort', 'timeout', 'bytesWritten', 'bytesRead']) {
+      const value = Number(socket[field]);
+      if (Number.isFinite(value)) socketDetails[field] = value;
+    }
+    if (Object.keys(socketDetails).length) details.socket = socketDetails;
+  }
+  const nestedCause = serializeStreamErrorCause(cause?.cause, depth + 1);
+  if (nestedCause) details.cause = nestedCause;
+  const stack = compactStreamErrorField(cause?.stack, 3000);
+  if (stack) details.stack = stack;
+  if (Object.keys(details).length) return details;
+  const message = compactStreamErrorField(cause, 1000);
+  return message ? { message } : null;
+}
+
+function agenticStreamErrorDetails(error, fallback = 'agentic_run_failed') {
+  const message = compactStreamErrorField(error?.message || error || fallback, 1000) || fallback;
+  const details: any = {
+    message,
+    name: compactStreamErrorField(error?.name, 120) || 'Error'
+  };
+  const code = compactStreamErrorField(error?.code, 240);
+  if (code) details.code = code;
+  const timeoutMs = Number(error?.timeoutMs || 0);
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) details.timeoutMs = timeoutMs;
+  const cause = serializeStreamErrorCause(error?.cause);
+  if (cause) details.cause = cause;
+  const stack = compactStreamErrorField(error?.stack, 3000);
+  if (stack) details.stack = stack;
+  return details;
+}
+
+function createAgenticStreamErrorEvent(error, fallback = 'agentic_run_failed') {
+  const details = agenticStreamErrorDetails(error, fallback);
+  return {
+    type: 'stream_error',
+    message: details.message,
+    output: {
+      ok: false,
+      status: 'failed',
+      error: details.message,
+      ...details
+    }
+  };
+}
+
 function localProviderRequestHost(host) {
   const value = String(host || '').trim();
   if (!value || value === '0.0.0.0' || value === '::') return '127.0.0.1';
@@ -2066,9 +2141,16 @@ function registerIpc({
       });
     } catch (err) {
       const cancelled = controller.signal.aborted || err?.name === 'AbortError';
-      const error = cancelled ? 'agentic_run_cancelled' : String(err?.message || err || 'approval_continuation_failed');
+      const errorEvent = cancelled
+        ? { type: 'cancelled', message: 'agentic_run_cancelled', output: { ok: false, status: 'cancelled', error: 'agentic_run_cancelled' } }
+        : createAgenticStreamErrorEvent(err, 'approval_continuation_failed');
+      const error = String(errorEvent.message || 'approval_continuation_failed');
       if (streamRequestId) {
-        event.sender.send('provider:chat-stream', { streamRequestId, error });
+        event.sender.send('provider:chat-stream', {
+          streamRequestId,
+          error,
+          errorDetails: errorEvent.output
+        });
         event.sender.send('provider:chat-stream', { streamRequestId, done: true });
       }
       return persistWorkspaceResumeRun({
@@ -2076,11 +2158,8 @@ function registerIpc({
         runId,
         status: cancelled ? 'cancelled' : 'failed',
         error,
-        events: [{
-          type: cancelled ? 'cancelled' : 'stream_error',
-          message: error,
-          output: { ok: false, error }
-        }]
+        errorDetails: errorEvent.output,
+        events: [errorEvent]
       });
     } finally {
       if (activeAgenticRuns.get(runId) === activeRun) activeAgenticRuns.delete(runId);
@@ -2408,21 +2487,17 @@ function registerIpc({
           completedAt: new Date().toISOString()
         };
       }
-      const errorMessage = String(err?.message || err || 'agentic_run_failed').trim() || 'agentic_run_failed';
+      const errorEvent = createAgenticStreamErrorEvent(err, 'agentic_run_failed');
+      const errorMessage = String(errorEvent.message || 'agentic_run_failed');
       const threadId = asString(p, 'threadId', 'agentic', 256).trim() || 'agentic';
       const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
       const completedAt = new Date().toISOString();
-      const errorEvent = {
-        type: 'stream_error',
-        message: errorMessage,
-        output: {
-          ok: false,
-          error: errorMessage,
-          ...(err?.name ? { code: String(err.name) } : {})
-        }
-      };
       if (streamRequestId) {
-        event.sender.send('provider:chat-stream', { streamRequestId, error: errorMessage });
+        event.sender.send('provider:chat-stream', {
+          streamRequestId,
+          error: errorMessage,
+          errorDetails: errorEvent.output
+        });
         event.sender.send('provider:chat-stream', { streamRequestId, done: true });
       }
       try {
@@ -2444,6 +2519,7 @@ function registerIpc({
           } : {}),
           status: 'failed',
           error: errorMessage,
+          errorDetails: errorEvent.output,
           events: [errorEvent],
           startedAt,
           completedAt
@@ -2458,6 +2534,7 @@ function registerIpc({
         workspace: publicAgenticWorkspace(workspace),
         status: 'failed',
         error: errorMessage,
+        errorDetails: errorEvent.output,
         events: [errorEvent],
         ...(agenticCommand ? {
           agenticCommand,
@@ -4312,6 +4389,8 @@ function registerIpc({
 module.exports = {
   registerIpc,
   __test: {
+    agenticStreamErrorDetails,
+    createAgenticStreamErrorEvent,
     createVectorWorkerCoordinator,
     createTrustedIpcMain,
     isTrustedRendererUrl,

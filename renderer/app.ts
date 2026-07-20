@@ -6144,15 +6144,7 @@ function mergeAgenticFinalEventList(currentEvents, returnedEvents) {
   const current = Array.isArray(currentEvents)
     ? currentEvents.filter((event) => event && typeof event === 'object')
     : [];
-  if (!incoming.length) return current;
-  let rows = current.filter((event) => {
-    const type = String(event?.type || event?.event || '').trim();
-    return type === 'run_start' || type === 'workspace_selected' || type === 'conversation_new';
-  }).slice(-8);
-  for (const event of incoming) {
-    rows = mergeAgenticRunEventList(rows, event);
-  }
-  return rows;
+  return mergeAgenticEventListsPreservingLocal(current, incoming);
 }
 
 function agenticEventFingerprint(event) {
@@ -6161,6 +6153,14 @@ function agenticEventFingerprint(event) {
   } catch {
     return String(event || '');
   }
+}
+
+function agenticTerminalErrorMergeKey(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  if (!['stream_error', 'run_error'].includes(type)) return '';
+  const message = String(event?.message || event?.error || event?.output?.error || event?.output?.message || '').trim();
+  if (!message) return '';
+  return `${type}:${Number(event?.step || 0) || 0}:${message}`;
 }
 
 function canonicalAgenticEventList(events) {
@@ -6213,6 +6213,21 @@ function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
   for (const event of incoming) {
     const key = agenticEventFingerprint(event);
     if (seen.has(key)) continue;
+    const terminalErrorKey = agenticTerminalErrorMergeKey(event);
+    if (terminalErrorKey) {
+      const localIndex = rows.findIndex((row) => agenticTerminalErrorMergeKey(row) === terminalErrorKey);
+      if (localIndex >= 0) {
+        const localOutput = rows[localIndex]?.output && typeof rows[localIndex].output === 'object' ? rows[localIndex].output : {};
+        const remoteOutput = event?.output && typeof event.output === 'object' ? event.output : {};
+        rows[localIndex] = {
+          ...rows[localIndex],
+          ...event,
+          output: { ...localOutput, ...remoteOutput }
+        };
+        seen.add(agenticEventFingerprint(rows[localIndex]));
+        continue;
+      }
+    }
     if (agenticTextDeltaEvent(event)) {
       const deltaKey = agenticDeltaMergeKey(event);
       const localIndex = rows.findIndex((row) => (
@@ -6300,6 +6315,12 @@ function mergeAgenticRunPreservingLocal(refreshed, local) {
   if (remoteFinalText || localFinalText) {
     merged.finalText = preferredAgenticFinalText(remote.finalText || remote.final_text || remote.answer || remote.result || '', local.finalText || local.final_text || '');
     merged.final_text = merged.finalText;
+  }
+  const remoteErrorDetails = remote.errorDetails || remote.error_details || null;
+  const localErrorDetails = local.errorDetails || local.error_details || null;
+  if (!remoteErrorDetails && localErrorDetails) {
+    merged.errorDetails = localErrorDetails;
+    merged.error_details = localErrorDetails;
   }
   return merged;
 }
@@ -6448,6 +6469,29 @@ function agenticErrorDetailText(row: any = {}) {
     stack ? `stack:\n${stack}` : '',
     detailText ? `details:\n${detailText}` : ''
   ].filter(Boolean).join('\n').trim();
+}
+
+function agenticStreamErrorEvent(event: any = {}) {
+  const message = String(event.error || event.message || 'stream_error').trim() || 'stream_error';
+  const details = event.errorDetails && typeof event.errorDetails === 'object'
+    ? event.errorDetails
+    : event.error_details && typeof event.error_details === 'object'
+      ? event.error_details
+      : {};
+  const output = {
+    ok: false,
+    status: 'failed',
+    error: message,
+    ...details
+  };
+  output.ok = false;
+  output.status = 'failed';
+  output.error = message;
+  return {
+    type: 'stream_error',
+    message,
+    output
+  };
 }
 
 function agenticRunErrorLogRows(run) {
@@ -6630,7 +6674,7 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       text
     });
   }
-  const finalText = String(run?.finalText || run?.final_text || run?.answer || run?.result || run?.error || '').trim();
+  const finalText = String(run?.finalText || run?.final_text || run?.answer || run?.result || '').trim();
   if (finalText) {
     if (!agenticFinalTextAlreadyRendered(segments, finalText)) {
       const status = String(run?.status || '').trim().toLowerCase();
@@ -6643,6 +6687,29 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
         text: finalText
       });
     }
+  }
+  const runError = String(run?.error || '').trim();
+  const errorAlreadyRendered = runError && segments.some((segment) => (
+    String(segment?.kind || '') === 'error' && String(segment?.text || '').includes(runError)
+  ));
+  if (runError && !errorAlreadyRendered) {
+    const errorDetails = run?.errorDetails && typeof run.errorDetails === 'object'
+      ? run.errorDetails
+      : run?.error_details && typeof run.error_details === 'object'
+        ? run.error_details
+        : {};
+    const lastStep = segments.reduce((max, segment) => Math.max(max, Number(segment?.step || 0) || 0), 0);
+    segments.push({
+      id: agenticTranscriptSegmentId(runId, lastStep, 'error', 'run-error'),
+      kind: 'error',
+      step: lastStep,
+      status: 'failed',
+      text: agenticErrorDetailText({
+        type: 'stream_error',
+        message: runError,
+        output: errorDetails
+      }) || runError
+    });
   }
   if (!segments.length) {
     const fallback = String(run?.liveOutput || run?.finalText || run?.answer || run?.result || run?.error || '').trim();
@@ -15078,7 +15145,7 @@ function handleAgenticStream(event) {
       transcriptNeedsRender = true;
       void refreshAgenticApprovals().then(() => scheduleAgenticMessagesRender());
     } else {
-      const chunk = agenticEventOutputText(agentic);
+      const chunk = agenticError ? '' : agenticEventOutputText(agentic);
       if (chunk) {
         appendAgenticRunOutput(runId, chunk);
         if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
@@ -15096,7 +15163,12 @@ function handleAgenticStream(event) {
     }
     if (!agenticEventRequiresApproval(agentic)) {
       if (agenticError) {
-        updateAgenticRun(runId, { status: 'failed', error: agenticError, completedAt: new Date().toISOString() });
+        updateAgenticRun(runId, {
+          status: 'failed',
+          error: agenticError,
+          errorDetails: agentic.output && typeof agentic.output === 'object' ? agentic.output : null,
+          completedAt: new Date().toISOString()
+        });
         showChatNotice(`Agentic 오류: ${agenticError}`, 'danger');
       } else {
         updateAgenticRun(runId, { status: 'running' });
@@ -15120,14 +15192,17 @@ function handleAgenticStream(event) {
     if (!appendAgenticLiveThinking(runId, event.reasoning)) transcriptNeedsRender = true;
   }
   if (event.error) {
-    appendAgenticRunEvent(runId, { type: 'stream_error', message: event.error });
+    const streamError = agenticStreamErrorEvent(event);
+    appendAgenticRunEvent(runId, streamError);
     state.agenticRunEvents = [
       ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
-      { type: 'stream_error', message: event.error }
+      streamError
     ].slice(-120);
-    const chunk = `\n\n[stream 오류] ${String(event.error || '')}\n\n`;
-    appendAgenticRunOutput(runId, chunk);
-    updateAgenticRun(runId, { error: String(event.error || ''), status: 'failed' });
+    updateAgenticRun(runId, {
+      error: String(streamError.message || ''),
+      errorDetails: streamError.output,
+      status: 'failed'
+    });
     transcriptNeedsRender = true;
   }
   if (transcriptNeedsRender) {
@@ -15534,7 +15609,15 @@ async function startAgenticRun() {
     const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
     const completedCommand = out?.agenticCommand || out?.agentic_command || currentRun?.agenticCommand || currentRun?.agentic_command || promptCommand;
     const errorText = String(out?.error || out?.body?.error?.message || out?.body?.message?.error || '').trim();
-    const finalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || currentRun?.liveOutput || (status === 'failed' ? errorText : ''));
+    const returnedFinalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || '').trim();
+    const finalText = returnedFinalText || (status === 'failed'
+      ? String(currentRun?.finalText || '')
+      : String(currentRun?.finalText || currentRun?.liveOutput || ''));
+    const errorDetails = out?.errorDetails && typeof out.errorDetails === 'object'
+      ? out.errorDetails
+      : out?.error_details && typeof out.error_details === 'object'
+        ? out.error_details
+        : currentRun?.errorDetails || currentRun?.error_details || null;
     const finalEvents = mergeAgenticFinalEventList(
       currentRun?.agenticEvents || currentRun?.events || state.agenticRunEvents || [],
       Array.isArray(out?.events) ? out.events : []
@@ -15559,10 +15642,11 @@ async function startAgenticRun() {
         raw_prompt: prompt,
         ...(completedCommand ? { agenticCommand: completedCommand, agentic_command: completedCommand } : {}),
         finalText,
-        liveOutput: currentRun?.liveOutput || finalText || errorText,
+        liveOutput: currentRun?.liveOutput || finalText,
         liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
         agenticEvents: finalEvents,
         error: errorText,
+        ...(errorDetails ? { errorDetails, error_details: errorDetails } : {}),
         startedAt,
         completedAt
       },
@@ -15574,19 +15658,34 @@ async function startAgenticRun() {
     await refreshAgenticRuns({ render: false });
   } catch (err) {
     const message = err?.message || String(err || 'agentic_run_failed');
+    const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
+    const runErrorEvent = {
+      type: 'run_error',
+      message,
+      output: {
+        ok: false,
+        status: 'failed',
+        error: message,
+        ...(err?.name ? { code: String(err.name) } : {})
+      }
+    };
     state.agenticRunId = pendingRunId;
     state.agenticSelectedRunId = pendingRunId;
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
-      { type: 'run_error', message }
+      runErrorEvent
     ];
     state.agenticRuns = [
       {
         ...pendingRun,
+        ...(currentRun || {}),
         status: 'failed',
         finalText: '',
         error: message,
-        agenticEvents: pendingRun.agenticEvents || state.agenticRunEvents || [],
+        agenticEvents: mergeAgenticFinalEventList(
+          currentRun?.agenticEvents || currentRun?.events || pendingRun.agenticEvents || [],
+          [runErrorEvent]
+        ),
         completedAt: new Date().toISOString()
       },
       ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
@@ -18216,6 +18315,7 @@ function installAgenticSmokeRenderHook() {
           liveThinking: item.liveThinking || '',
           finalText: item.finalText || item.final_text || '',
           error: item.error || '',
+          errorDetails: item.errorDetails || item.error_details || null,
           agenticEvents: Array.isArray(item.agenticEvents || item.events) ? [...(item.agenticEvents || item.events)] : [],
           startedAt: item.startedAt || item.createdAt || new Date().toISOString(),
           completedAt: item.completedAt || item.updatedAt || item.startedAt || item.createdAt || new Date().toISOString()
@@ -18232,9 +18332,10 @@ function installAgenticSmokeRenderHook() {
       const existing = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
         .find((row) => agenticRunIdValue(row) === runId);
       if (!runId || !existing) return this.snapshot();
-      const finalEvents = Array.isArray(input.agenticEvents || input.events)
-        ? [...(input.agenticEvents || input.events)]
-        : agenticRunEventList(existing);
+      const finalEvents = mergeAgenticFinalEventList(
+        agenticRunEventList(existing),
+        Array.isArray(input.agenticEvents || input.events) ? (input.agenticEvents || input.events) : []
+      );
       updateAgenticRun(runId, {
         ...input,
         runId,
@@ -18242,6 +18343,8 @@ function installAgenticSmokeRenderHook() {
         finalText: input.finalText || input.final_text || existing.finalText || '',
         liveOutput: input.liveOutput || input.live_output || input.finalText || input.final_text || existing.liveOutput || '',
         agenticEvents: finalEvents,
+        error: input.error || existing.error || '',
+        errorDetails: input.errorDetails || input.error_details || existing.errorDetails || existing.error_details || null,
         completedAt: input.completedAt || new Date().toISOString()
       });
       state.agenticRunning = false;
@@ -18310,6 +18413,7 @@ function installAgenticSmokeRenderHook() {
     },
     snapshot() {
       const box = document.getElementById('agenticMessages');
+      const run = selectedAgenticRun();
       return {
         reasoningSegments: box ? box.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length : 0,
         liveThinkingHosts: box ? box.querySelectorAll('[data-agentic-live-thinking="true"]').length : 0,
@@ -18318,6 +18422,7 @@ function installAgenticSmokeRenderHook() {
         partialRenderCount: agenticRunPartialRenderCount,
         liveOutputAppendCount: agenticLiveOutputAppendCount,
         liveThinkingPatchCount: agenticLiveThinkingPatchCount,
+        eventTypes: agenticRunEventList(run).map((event) => String(event?.type || event?.event || '')),
         text: box?.innerText || ''
       };
     }
