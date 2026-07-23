@@ -2059,6 +2059,7 @@ function registerIpc({
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
       ? requestedRunId
       : `agentic_resume_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    if (activeAgenticRuns.has(runId)) throw new Error('agentic_run_already_active');
     const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
     const stream = p.stream === true || Boolean(streamRequestId);
     const body = {
@@ -2355,6 +2356,7 @@ function registerIpc({
     const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
       ? requestedRunId
       : `agentic_run_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+    if (activeAgenticRuns.has(runId)) throw new Error('agentic_run_already_active');
     const startedAt = new Date().toISOString();
     const controller = new AbortController();
     let resolveRunSettled = null;
@@ -2694,7 +2696,7 @@ function registerIpc({
       };
     } finally {
       run.resolveSettled?.();
-      activeAgenticRuns.delete(runId);
+      if (activeAgenticRuns.get(runId) === run) activeAgenticRuns.delete(runId);
     }
   });
 

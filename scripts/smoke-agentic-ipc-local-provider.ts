@@ -257,6 +257,22 @@ async function main() {
       limit: 10
     });
     assert(activeReservationList.runs?.[0]?.status === 'running', 'active first-run reservation must remain running');
+    const callsBeforeDuplicateRun = provider.calls.length;
+    let duplicateActiveRunError = '';
+    try {
+      await handler({ sender: { send: () => {} } }, {
+        workspaceId: workspace.id,
+        model: 'agentic-concurrent-model',
+        prompt: 'Reuse the active run id.',
+        runId: 'agentic_run_concurrent_first_smoke',
+        stream: false,
+        threadId: 'agentic-ipc-concurrent-first-smoke'
+      });
+    } catch (err: any) {
+      duplicateActiveRunError = String(err?.message || err);
+    }
+    assert(duplicateActiveRunError === 'agentic_run_already_active', `unexpected duplicate active run error: ${duplicateActiveRunError}`);
+    assert(provider.calls.length === callsBeforeDuplicateRun, 'duplicate active run id must not call provider');
     let concurrentMismatchError = '';
     try {
       await handler({ sender: { send: () => {} } }, {
