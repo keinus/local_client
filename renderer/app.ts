@@ -15588,7 +15588,7 @@ async function decideAgenticApproval(approvalId, approved, approvalRunId = '') {
   const targetModel = String(
     targetRun?.model ||
     agenticThreadModel(targetThreadId) ||
-    state.agenticModel ||
+    (targetThreadId ? state.agenticModel : '') ||
     ''
   ).trim();
   if (targetThreadId) {

@@ -334,17 +334,20 @@ async function main() {
       }
     }, {
       workspaceId: workspace.id,
+      model: 'agentic-failure-model',
       prompt: 'Terminate the IPC stream.',
       runId: 'agentic_run_terminated_stream_smoke',
       stream: true,
       streamRequestId: 'agentic-terminated-stream-smoke',
-      threadId: 'agentic-ipc-local-provider-smoke'
+      threadId: 'agentic-ipc-local-provider-failure-smoke'
     });
     assert(terminated.ok === false, 'terminated stream should return a failed run instead of throwing');
     assert(terminated.status === 'failed', `terminated stream status ${terminated.status}`);
     assert(String(terminated.error || '').trim(), 'terminated stream should include an error message');
     assert(terminatedStreamEvents.some((event) => event.payload?.streamRequestId === 'agentic-terminated-stream-smoke' && event.payload?.error), 'terminated stream should notify renderer with stream error');
     assert(terminatedStreamEvents.some((event) => event.payload?.streamRequestId === 'agentic-terminated-stream-smoke' && event.payload?.done === true), 'terminated stream should notify renderer with done');
+    const storedFailedRun = getWorkspaceAgenticRun(workspaceRoot, 'agentic_run_terminated_stream_smoke');
+    assert(storedFailedRun?.model === 'agentic-failure-model', 'failed first run should retain the Agentic thread model');
 
     console.log(JSON.stringify({ ok: true, calls: provider.calls.length, runId: out.runId, streamEvents: sentStreamEvents.length, approvalStreamEvents: approvalStreamEvents.length }));
   } finally {

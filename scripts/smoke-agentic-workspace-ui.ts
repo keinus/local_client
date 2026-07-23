@@ -226,6 +226,7 @@ function main() {
   assert(/const\s+pendingRun\s*=\s*\{[\s\S]*?\bmodel:\s*agenticModel/.test(startRunSource), 'pending Agentic run should retain its model');
   assert(/window\.appApi\.startAgenticRun\(\{[\s\S]*?\bmodel:\s*agenticModel/.test(startRunSource), 'Agentic start payload should include its selected model');
   assert(/const\s+targetModel\s*=/.test(decideApprovalSource) && /\bmodel:\s*targetModel/.test(decideApprovalSource), 'approval continuation should preserve the target run model');
+  assert(/targetThreadId\s*\?\s*state\.agenticModel\s*:\s*''/.test(decideApprovalSource), 'approval without a loaded target thread must not borrow the current conversation model');
   assert(/agentic-model-control/.test(agenticCss), 'Agentic model selector styling missing');
   assert(/function\s+agenticEventOutputText/.test(app), 'Agentic progress events should be convertible to visible output text');
   assert(/function\s+agenticRecoveryOutputLine/.test(app), 'Agentic recovery output should use reason-specific renderer text');
