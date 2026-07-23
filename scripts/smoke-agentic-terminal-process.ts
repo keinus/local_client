@@ -130,6 +130,8 @@ async function main() {
   const terminalSpec = askRegistry.toolSpecs().find((spec) => spec?.function?.name === 'terminal');
   assert(String(terminalSpec?.function?.description || '').includes('Windows PowerShell 5.1'), 'terminal tool schema should disclose the Windows PowerShell 5.1 runtime');
   assert(String(terminalSpec?.function?.description || '').includes('do not use && or ||'), 'terminal tool schema should reject unsupported PowerShell chaining operators');
+  assert(String(terminalSpec?.function?.description || '').includes('Foreground commands run with stdin closed'), 'terminal tool schema should require unattended foreground commands');
+  assert(String(terminalSpec?.function?.description || '').includes('target CLI non-interactive flags'), 'terminal tool schema should request CLI-specific non-interactive flags');
   const pending = await askRegistry.execute('terminal', {
     command: process.execPath,
     args: ['-e', 'console.log("approval")']
@@ -163,6 +165,15 @@ async function main() {
   assert(
     streamEvents.some((event) => event.type === 'tool_delta' && event.output?.stream === 'stdout' && String(event.output?.text || '').includes(workspace.root)),
     'foreground command stdout should stream as tool_delta'
+  );
+  const foregroundStdin = await allowRegistry.execute('terminal', {
+    command: process.execPath,
+    args: ['-e', 'const timer = setTimeout(() => process.exit(2), 5000); process.stdin.once("end", () => { clearTimeout(timer); console.log("FOREGROUND_STDIN_CLOSED"); }); process.stdin.resume();'],
+    timeoutMs: 1000
+  });
+  assert(
+    foregroundStdin.ok === true && String(foregroundStdin.stdout || '').includes('FOREGROUND_STDIN_CLOSED'),
+    'foreground command should receive stdin EOF instead of waiting for interactive input'
   );
   const activeCommandStartedAt = Date.now();
   const activeCommand = await allowRegistry.execute('terminal', {
@@ -348,6 +359,33 @@ async function main() {
   backgroundAbortController.abort('terminal_background_abort_smoke');
   await delay(2800);
   assert(!fs.existsSync(backgroundAbortMarker), 'background abort should terminate descendants before they write a marker');
+
+  const stdinBackground = await allowRegistry.execute('terminal', {
+    command: process.execPath,
+    args: ['-e', 'const timer = setTimeout(() => process.exit(2), 5000); process.stdin.setEncoding("utf8"); process.stdin.once("data", (value) => { clearTimeout(timer); console.log(`BACKGROUND_STDIN:${value.trim()}`); setImmediate(() => process.exit(0)); });'],
+    background: true
+  });
+  assert(stdinBackground.ok === true && stdinBackground.processId, 'background command should expose a process id for stdin');
+  const stdinWrite = await allowRegistry.execute('process', {
+    operation: 'stdin',
+    processId: stdinBackground.processId,
+    input: 'hello-background\n'
+  });
+  assert(stdinWrite.ok === true, 'background process stdin should remain writable');
+  const stdinWait = await allowRegistry.execute('process', {
+    operation: 'wait',
+    processId: stdinBackground.processId,
+    timeoutMs: 5000
+  });
+  assert(stdinWait.ok === true, 'background stdin fixture should exit after receiving input');
+  const stdinLogs = await allowRegistry.execute('process', {
+    operation: 'logs',
+    processId: stdinBackground.processId
+  });
+  assert(
+    stdinLogs.logs.some((row) => String(row?.text || '').includes('BACKGROUND_STDIN:hello-background')),
+    'background process should preserve explicit process-tool stdin'
+  );
 
   const bg = await allowRegistry.execute('terminal', {
     command: process.platform === 'win32' ? 'ping 127.0.0.1 -n 30' : 'printf bg-stream; sleep 30',

@@ -196,7 +196,8 @@ function runForeground(command, args, cwd, timeoutMs, options: any = {}) {
       cwd,
       shell: false,
       windowsHide: true,
-      env: withBundledRipgrepOnPath()
+      env: withBundledRipgrepOnPath(),
+      stdio: ['ignore', 'pipe', 'pipe']
     });
     let stdout = '';
     let stderr = '';

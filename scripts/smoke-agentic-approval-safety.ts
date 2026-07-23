@@ -142,6 +142,20 @@ async function main() {
   assert(getApproval(dataRoot, slow.id)?.status === 'approved', 'slow concurrent approval status should remain approved');
   assert(getApproval(dataRoot, fast.id)?.status === 'approved', 'fast concurrent approval status should remain approved');
 
+  const stdinClosed = requestApproval(dataRoot, {
+    workspaceId: workspace.id,
+    operation: 'terminal',
+    request: terminalReplay(process.execPath, [
+      '-e',
+      'const timer = setTimeout(() => process.exit(2), 5000); process.stdin.once("end", () => { clearTimeout(timer); console.log("APPROVAL_STDIN_CLOSED"); }); process.stdin.resume();'
+    ], 1000)
+  });
+  const stdinClosedDecided = await decideApproval(dataRoot, stdinClosed.id, { approved: true, decidedBy: 'smoke' });
+  assert(
+    stdinClosedDecided.replayResult?.ok === true && String(stdinClosedDecided.replayResult?.stdout || '').includes('APPROVAL_STDIN_CLOSED'),
+    'approved foreground replay should receive stdin EOF instead of waiting for interactive input'
+  );
+
   const once = requestApproval(dataRoot, {
     workspaceId: workspace.id,
     operation: 'write_file',

@@ -74,6 +74,8 @@ function main() {
   assert(terminalPrompt.includes('$LASTEXITCODE -eq 0'), 'terminal guidance should provide PowerShell 5.1 conditional sequencing');
   assert(terminalPrompt.includes('$env:NAME'), 'terminal guidance should include PowerShell env var syntax');
   assert(terminalPrompt.includes('npm scripts'), 'terminal guidance should warn that npm scripts are separate from direct terminal commands');
+  assert(terminalPrompt.includes('Foreground terminal commands run with stdin closed'), 'terminal guidance should require unattended foreground commands');
+  assert(terminalPrompt.includes('target CLI non-interactive'), 'terminal guidance should request CLI-specific non-interactive flags');
 
   console.log(JSON.stringify({ ok: true, files: names.length, snapshot: built.snapshotHash }));
 }

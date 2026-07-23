@@ -97,7 +97,8 @@ function runForeground(commandText, cwd, idleTimeoutMs, maxTimeoutMs, limits, ct
       cwd,
       shell: false,
       windowsHide: true,
-      env: withBundledRipgrepOnPath()
+      env: withBundledRipgrepOnPath(),
+      stdio: ['ignore', 'pipe', 'pipe']
     });
     let stdout = '';
     let stderr = '';
@@ -278,7 +279,7 @@ function createTerminalTools(options: any = {}) {
       toolset: 'terminal',
       interactive: true,
       mutates: true,
-      spec: toolSpec('terminal', 'Run a foreground or background shell command in the current workspace. On Windows, command runs in Windows PowerShell 5.1: use one complete command string and do not use && or ||. Supports approval gating, notify_on_complete, and watch_patterns.', {
+      spec: toolSpec('terminal', 'Run a foreground or background shell command in the current workspace. Foreground commands run with stdin closed, so construct fully unattended commands with the target CLI non-interactive flags and never wait for a prompt. Use a background command plus the process tool only when stdin is unavoidable. On Windows, command runs in Windows PowerShell 5.1: use one complete command string and do not use && or ||. Supports approval gating, notify_on_complete, and watch_patterns.', {
         type: 'object',
         properties: {
           command: { type: 'string' },

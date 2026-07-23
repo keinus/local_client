@@ -100,6 +100,8 @@ function toolGuidance(toolNames) {
       'direct terminal command에는 export, rm -rf, grep pipeline, POSIX heredoc 같은 bash/sh 전용 syntax를 사용하지 마세요.',
       'Windows PowerShell 5.1은 &&와 ||를 지원하지 않습니다. 앞선 외부 명령이 성공한 경우에만 다음 명령을 실행하려면 if ($LASTEXITCODE -eq 0) { ... }를 사용하거나 terminal 호출을 분리하세요.',
       '세미콜론(;)은 앞선 명령의 성공 여부와 관계없이 다음 명령을 실행해도 될 때만 사용하세요.',
+      'Foreground terminal commands run with stdin closed. Always construct fully unattended commands and include the target CLI non-interactive, yes, silent, or agreement flags when applicable. Never rely on answering a foreground prompt.',
+      'If a command genuinely requires stdin, run it in the background and use the process tool. Do not leave a foreground command waiting for user input.',
       "Use PowerShell conventions such as $env:NAME='value', Get-Content, Select-String, Copy-Item, Move-Item, Remove-Item, and Start-Process.",
       'npm scripts are separate from direct terminal commands; keep package.json scripts shell-neutral where possible.',
       'npm script는 direct terminal command와 별개입니다. package.json script는 가능하면 shell-neutral하게 유지하고, PowerShell 전용 script가 꼭 필요하면 powershell.exe -NoProfile -ExecutionPolicy Bypass를 명시하세요.'
