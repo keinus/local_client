@@ -445,6 +445,29 @@
   background: var(--v3-surface);
 }
 
+#view-agentic .agentic-model-control {
+  display: grid;
+  grid-template-columns: auto minmax(180px, 260px);
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+#view-agentic .agentic-model-control > span,
+#view-agentic .agentic-model-control > small {
+  font-size: 11px;
+  color: var(--v3-muted);
+}
+
+#view-agentic .agentic-model-control > small {
+  grid-column: 1 / -1;
+}
+
+#view-agentic .agentic-model-control select {
+  width: 100%;
+  min-width: 0;
+}
+
 #view-agentic .agentic-composer-panel textarea {
   max-height: var(--workspace-prompt-max-height, 400px);
   padding-left: 10px;

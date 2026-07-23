@@ -375,6 +375,7 @@ const state = {
   agenticGitWorktreeName: '',
   agenticGitWorktreeBase: '',
   agenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId(),
+  agenticModel: 'local-mvp-model',
   agenticTaskDraft: '',
   agenticCommandMenuOpen: false,
   agenticAttachments: [],
@@ -3652,7 +3653,9 @@ function buildMarkdownCitationMap(markdown) {
 
 function applyInitialChatDefaults(config) {
   if (!config || state.chatInitialized) return;
-  state.model = String(config?.upstream?.model || '').trim() || 'local-mvp-model';
+  const defaultModel = String(config?.upstream?.model || '').trim() || 'local-mvp-model';
+  state.model = defaultModel;
+  state.agenticModel = defaultModel;
   state.ragEnabled = config?.rag?.enabledDefault ?? true;
   state.agenticEnabled = false;
   state.docTopK = Number(config?.rag?.docTopKDefault || 20);
@@ -4145,6 +4148,49 @@ function findModelRecord(modelId) {
   if (matched) return normalizeStoredModelMeta(matched);
   const fallback = fallbackModelRecord();
   return normalizeStoredModelMeta(wanted === fallback.id ? fallback : { ...fallback, id: wanted, label: wanted });
+}
+
+function agenticCapableModelRecords() {
+  return availableModelRecords()
+    .map(normalizeStoredModelMeta)
+    .filter((row) => row && row.id && row.recommendedForAgentic !== false);
+}
+
+function defaultAgenticModelId() {
+  const capable = agenticCapableModelRecords();
+  const configured = String(
+    state.configSnapshot?.saved?.upstream?.model ||
+    state.configSnapshot?.applied?.upstream?.model ||
+    currentConfig()?.upstream?.model ||
+    ''
+  ).trim();
+  return capable.find((row) => row.id === configured)?.id ||
+    capable[0]?.id ||
+    configured ||
+    'local-mvp-model';
+}
+
+function agenticThreadModel(threadId = state.agenticThreadId) {
+  const wantedThreadId = String(threadId || '').trim();
+  if (!wantedThreadId) return '';
+  const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+    .find((row) => (
+      agenticRunThreadId(row) === wantedThreadId &&
+      String(row?.model || '').trim()
+    ));
+  return String(run?.model || '').trim();
+}
+
+function agenticModelLocked() {
+  return Boolean(agenticThreadModel());
+}
+
+function resolveAgenticModelSelection() {
+  const lockedModel = agenticThreadModel();
+  if (lockedModel) return lockedModel;
+  const current = String(state.agenticModel || '').trim();
+  const capable = agenticCapableModelRecords();
+  return capable.find((row) => row.id === current)?.id || defaultAgenticModelId();
 }
 
 function findAdminModelRecord(modelId) {
@@ -9054,6 +9100,38 @@ function detachAgenticMessagesForViewRender() {
   return box;
 }
 
+function renderAgenticModelControl() {
+  const lockedModel = agenticThreadModel();
+  const selectedModel = lockedModel || resolveAgenticModelSelection();
+  const capable = agenticCapableModelRecords();
+  const selectedRecord = findModelRecord(selectedModel);
+  const rows = selectedModel && !capable.some((row) => row.id === selectedModel)
+    ? [{
+        ...(selectedRecord || {}),
+        id: selectedModel,
+        label: String(selectedRecord?.label || selectedModel).trim() || selectedModel
+      }, ...capable]
+    : capable;
+  state.agenticModel = selectedModel;
+  const disabled = Boolean(lockedModel || state.modelOptionsLoading || agenticInputBlocked());
+  const helperText = lockedModel
+    ? '이 대화에서는 모델이 고정됩니다'
+    : state.modelOptionsLoading
+      ? '모델 목록을 불러오는 중입니다'
+      : '첫 실행 후 이 대화에 고정됩니다';
+  return `
+    <label class="agentic-model-control">
+      <span>모델</span>
+      <select id="agenticModelSelect" aria-label="Agentic 모델" ${disabled ? 'disabled' : ''}>
+        ${rows.map((row) => `
+          <option value="${escAttr(row.id)}" title="${escAttr(row.id)}" ${row.id === selectedModel ? 'selected' : ''}>${esc(row.label || row.id)}</option>
+        `).join('')}
+      </select>
+      <small>${esc(helperText)}</small>
+    </label>
+  `;
+}
+
 function renderAgenticView(options: any = {}) {
   const host = document.getElementById('view-agentic');
   if (!host) return;
@@ -9125,6 +9203,7 @@ function renderAgenticView(options: any = {}) {
           </label>
           <div class="composer-footer">
             <div class="composer-meta">
+              ${renderAgenticModelControl()}
               <span class="notice ${hasWorkspace ? 'good' : 'warning'}">${hasWorkspace ? '선택한 workspace 범위를 사용합니다.' : '실행 전에 workspace를 선택하세요.'}</span>
             </div>
             <div class="toolbar wrap workspace-composer-secondary-actions">
@@ -13973,6 +14052,7 @@ async function refreshRuntimeModels() {
   } finally {
     state.modelOptionsLoading = false;
     renderModelSelect();
+    if (state.view === 'agentic') renderAgenticView();
   }
 }
 
@@ -15014,6 +15094,8 @@ async function refreshAgenticRuns(options = {}) {
     }
   }
   state.agenticRuns = runs.slice(0, 100);
+  const lockedModel = agenticThreadModel();
+  state.agenticModel = lockedModel || resolveAgenticModelSelection();
   const activeId = state.agenticRunning ? agenticRunIdValue(activeRun) : '';
   if (activeId && state.agenticRuns.some((run) => agenticRunIdValue(run) === activeId)) {
     state.agenticSelectedRunId = activeId;
@@ -15042,6 +15124,7 @@ function startNewAgenticConversation() {
   state.agenticSelectedRunId = '';
   state.agenticStreamRequestId = '';
   state.agenticCanceling = false;
+  state.agenticModel = defaultAgenticModelId();
   state.agenticMirroredTextByRunId = {};
   resetAgenticOutputScrollState();
   saveStoredAgenticThreadId(threadId);
@@ -15502,10 +15585,17 @@ async function decideAgenticApproval(approvalId, approved, approvalRunId = '') {
   const targetThreadId = agenticRunThreadId(targetRun) || (targetRunId === currentAgenticRunIdForApproval()
     ? String(state.agenticThreadId || '').trim()
     : '');
+  const targetModel = String(
+    targetRun?.model ||
+    agenticThreadModel(targetThreadId) ||
+    state.agenticModel ||
+    ''
+  ).trim();
   if (targetThreadId) {
     state.agenticThreadId = targetThreadId;
     saveStoredAgenticThreadId(targetThreadId);
   }
+  if (targetModel) state.agenticModel = targetModel;
   const approvalStreamRequestId = approved === true
     ? `agentic-approval-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`
     : '';
@@ -15539,6 +15629,7 @@ async function decideAgenticApproval(approvalId, approved, approvalRunId = '') {
           approvalId: id,
           runId: targetRunId,
           ...(targetThreadId ? { threadId: targetThreadId } : {}),
+          model: targetModel,
           stream: true,
           streamRequestId: approvalStreamRequestId
         })
@@ -15649,6 +15740,23 @@ async function startAgenticRun() {
   const pendingRunId = `agentic_run_client_${Date.now()}`;
   const streamRequestId = `agentic-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
   const threadId = String(state.agenticThreadId || '').trim() || createNewAgenticThreadId();
+  const modelEl = document.getElementById('agenticModelSelect');
+  const selectedModel = String(modelEl?.value || state.agenticModel || '').trim();
+  const capableSelectedModel = agenticCapableModelRecords().some((row) => row.id === selectedModel)
+    ? selectedModel
+    : '';
+  const agenticModel = agenticThreadModel(threadId) ||
+    capableSelectedModel ||
+    resolveAgenticModelSelection();
+  if (!agenticModel) {
+    state.agenticRunEvents = [
+      ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+      { type: 'model_error', message: 'Agentic 모델을 선택하세요.' }
+    ].slice(-120);
+    renderAgenticView();
+    return;
+  }
+  state.agenticModel = agenticModel;
   state.agenticStreamRequestId = streamRequestId;
   state.agenticThreadId = threadId;
   saveStoredAgenticThreadId(threadId);
@@ -15659,6 +15767,7 @@ async function startAgenticRun() {
     thread_id: threadId,
     workspaceId,
     workspace_id: workspaceId,
+    model: agenticModel,
     status: 'running',
     prompt: displayPrompt,
     rawPrompt: prompt,
@@ -15687,6 +15796,7 @@ async function startAgenticRun() {
       workspaceId,
       prompt: promptWithAttachments,
       runId: pendingRunId,
+      model: agenticModel,
       stream: true,
       streamRequestId,
       threadId,
@@ -15725,6 +15835,7 @@ async function startAgenticRun() {
         thread_id: threadId,
         workspaceId,
         workspace_id: workspaceId,
+        model: agenticModel,
         status,
         prompt: displayPrompt,
         rawPrompt: prompt,
@@ -16585,6 +16696,11 @@ function bindEvents() {
       void addAgenticAttachmentFiles(files);
       if (event.target) event.target.value = '';
     }
+    if (event.target?.id !== 'agenticModelSelect' || agenticModelLocked()) return;
+    const selectedModel = String(event.target.value || '').trim();
+    if (!agenticCapableModelRecords().some((row) => row.id === selectedModel)) return;
+    state.agenticModel = selectedModel;
+    renderAgenticView();
   });
   document.getElementById('view-agentic')?.addEventListener('keydown', (event) => {
     if (state.agenticGitModalOpen && event.key === 'Escape') {
