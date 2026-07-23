@@ -4166,15 +4166,16 @@ function defaultAgenticModelId() {
   ).trim();
   return capable.find((row) => row.id === configured)?.id ||
     capable[0]?.id ||
-    configured ||
-    'local-mvp-model';
+    '';
 }
 
 function agenticThreadModel(threadId = state.agenticThreadId) {
   const wantedThreadId = String(threadId || '').trim();
-  if (!wantedThreadId) return '';
+  const currentWorkspaceId = String(state.agenticWorkspaceId || '').trim();
+  if (!wantedThreadId || !currentWorkspaceId) return '';
   const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
     .find((row) => (
+      agenticRunWorkspaceId(row) === currentWorkspaceId &&
       agenticRunThreadId(row) === wantedThreadId &&
       String(row?.model || '').trim()
     ));
@@ -5996,6 +5997,10 @@ function agenticRunIdValue(run, fallback = '') {
 
 function agenticRunThreadId(run) {
   return String(run?.threadId || run?.thread_id || '').trim();
+}
+
+function agenticRunWorkspaceId(run) {
+  return String(run?.workspaceId || run?.workspace_id || '').trim();
 }
 
 function agenticRunMatchesCurrentThread(run) {
@@ -14034,20 +14039,24 @@ function buildModelCatalogRequestFromForm(options = {}) {
 }
 
 async function refreshRuntimeModels() {
+  const previousModelOptions = Array.isArray(state.modelOptions) ? state.modelOptions : [];
   state.modelOptionsLoading = true;
   state.modelOptionsError = '';
   state.modelOptionsSourceUrl = '';
   renderModelSelect();
   try {
     const result = await window.appApi.listProviderModels();
-    state.modelOptions = Array.isArray(result?.models) ? result.models : [];
+    const nextModelOptions = Array.isArray(result?.models) ? result.models : [];
     state.modelOptionsSourceUrl = String(result?.sourceUrl || '').trim();
     state.modelOptionsError = String(result?.error || '').trim();
-    if (!state.modelOptions.length) {
-      state.modelOptions = [fallbackModelRecord()];
-    }
+    state.modelOptions = nextModelOptions.length
+      ? nextModelOptions
+      : state.modelOptionsError && previousModelOptions.length
+        ? previousModelOptions
+        : [fallbackModelRecord()];
   } catch (err) {
-    state.modelOptions = [fallbackModelRecord()];
+    if (previousModelOptions.length) state.modelOptions = previousModelOptions;
+    else state.modelOptions = [fallbackModelRecord()];
     state.modelOptionsError = err.message;
   } finally {
     state.modelOptionsLoading = false;
@@ -15046,6 +15055,9 @@ function applyAgenticWorkspaceSelection(workspace, options = {}) {
   state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
   state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
   state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
+  state.agenticRuns = [];
+  state.agenticRunId = '';
+  state.agenticSelectedRunId = '';
   state.agenticApprovals = [];
   state.agenticApprovalBusyIds = [];
   state.agenticFinalizedApprovalIds = [];
@@ -15791,6 +15803,7 @@ async function startAgenticRun() {
   state.agenticAttachments = [];
   if (promptEl) promptEl.value = '';
   renderAgenticView({ preserveMessages: true, refreshRunId: pendingRunId });
+  let rejectedModelMismatch = false;
   try {
     const out = await window.appApi.startAgenticRun({
       workspaceId,
@@ -15858,7 +15871,6 @@ async function startAgenticRun() {
     await refreshAgenticRuns({ render: false });
   } catch (err) {
     const message = err?.message || String(err || 'agentic_run_failed');
-    const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
     const runErrorEvent = {
       type: 'run_error',
       message,
@@ -15869,27 +15881,46 @@ async function startAgenticRun() {
         ...(err?.name ? { code: String(err.name) } : {})
       }
     };
-    state.agenticRunId = pendingRunId;
-    state.agenticSelectedRunId = pendingRunId;
-    state.agenticRunEvents = [
-      ...state.agenticRunEvents,
-      runErrorEvent
-    ];
-    state.agenticRuns = [
-      {
-        ...pendingRun,
-        ...(currentRun || {}),
-        status: 'failed',
-        finalText: '',
-        error: message,
-        agenticEvents: mergeAgenticFinalEventList(
-          currentRun?.agenticEvents || currentRun?.events || pendingRun.agenticEvents || [],
-          [runErrorEvent]
-        ),
-        completedAt: new Date().toISOString()
-      },
-      ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
-    ].slice(0, 100);
+    if (String(message).includes('agentic_thread_model_mismatch')) {
+      rejectedModelMismatch = true;
+      state.agenticRunId = '';
+      state.agenticSelectedRunId = '';
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        { type: 'model_error', message: '이 대화에 고정된 모델을 다시 불러옵니다.' }
+      ].slice(-120);
+      state.agenticRuns = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+        .filter((run) => agenticRunIdValue(run) !== pendingRunId);
+      try {
+        await refreshAgenticRuns({ render: false, autoSelect: false });
+      } catch {
+        // Keep the rejected optimistic row removed even when history refresh fails.
+      }
+      state.agenticModel = agenticThreadModel(threadId) || defaultAgenticModelId();
+    } else {
+      const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
+      state.agenticRunId = pendingRunId;
+      state.agenticSelectedRunId = pendingRunId;
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        runErrorEvent
+      ];
+      state.agenticRuns = [
+        {
+          ...pendingRun,
+          ...(currentRun || {}),
+          status: 'failed',
+          finalText: '',
+          error: message,
+          agenticEvents: mergeAgenticFinalEventList(
+            currentRun?.agenticEvents || currentRun?.events || pendingRun.agenticEvents || [],
+            [runErrorEvent]
+          ),
+          completedAt: new Date().toISOString()
+        },
+        ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
+      ].slice(0, 100);
+    }
   } finally {
     if (state.agenticStreamRequestId === streamRequestId) {
       state.agenticRunning = false;
@@ -15900,7 +15931,7 @@ async function startAgenticRun() {
     await refreshAgenticGit({ render: false });
     renderAgenticView({
       preserveMessages: true,
-      refreshRunId: state.agenticSelectedRunId || pendingRunId
+      refreshRunId: state.agenticSelectedRunId || (rejectedModelMismatch ? '' : pendingRunId)
     });
   }
 }

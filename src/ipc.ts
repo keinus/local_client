@@ -745,16 +745,47 @@ function workspaceAgenticThreadModel(workspaceRoot, threadId) {
 function resolveAgenticThreadModel(options: any = {}) {
   const requestedModel = String(options.requestedModel || '').trim();
   const previousModel = String(options.previousModel || '').trim();
-  const lockedModel = previousModel || workspaceAgenticThreadModel(
+  const workspaceModel = workspaceAgenticThreadModel(
     options.workspaceRoot,
     options.threadId
   );
+  if (previousModel && workspaceModel && previousModel !== workspaceModel) {
+    throw new Error('agentic_thread_model_mismatch');
+  }
+  const lockedModel = previousModel || workspaceModel;
   if (requestedModel && lockedModel && requestedModel !== lockedModel) {
     throw new Error('agentic_thread_model_mismatch');
   }
   const model = lockedModel || requestedModel || String(options.fallbackModel || '').trim();
   if (!model) throw new Error('model_required');
   return model;
+}
+
+function resolveAgenticApprovalRunContext(dataRoot, workspace, approval, requestedThreadId = '') {
+  const previousRun = approval.runId
+    ? getAgenticRun(dataRoot, approval.runId, { includeEvents: true })
+    : null;
+  const previousWorkspaceRun = approval.runId
+    ? getWorkspaceAgenticRun(workspace.root, approval.runId)
+    : null;
+  const sessionThreadId = String(previousRun?.thread_id || previousRun?.threadId || '').trim();
+  const workspaceThreadId = String(previousWorkspaceRun?.threadId || previousWorkspaceRun?.thread_id || '').trim();
+  if (sessionThreadId && workspaceThreadId && sessionThreadId !== workspaceThreadId) {
+    throw new Error('agentic_approval_thread_mismatch');
+  }
+  const authoritativeThreadId = sessionThreadId || workspaceThreadId;
+  const suppliedThreadId = String(requestedThreadId || '').trim();
+  if (authoritativeThreadId && suppliedThreadId && authoritativeThreadId !== suppliedThreadId) {
+    throw new Error('agentic_approval_thread_mismatch');
+  }
+  const threadId = authoritativeThreadId || suppliedThreadId;
+  if (!threadId) throw new Error('agentic_approval_thread_required');
+  return {
+    previousRun,
+    previousWorkspaceRun,
+    threadId,
+    previousModel: String(previousRun?.model || previousWorkspaceRun?.model || '').trim()
+  };
 }
 
 function decodeRagTraceHeader(value) {
@@ -1837,24 +1868,18 @@ function registerIpc({
           const runId = /^[A-Za-z0-9_.:-]{1,160}$/.test(requestedRunId)
             ? requestedRunId
             : `agentic_approval_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-          const previousRun = approval.runId ? getAgenticRun(dataRoot, approval.runId, { includeEvents: false }) : null;
-          const previousWorkspaceRun = approval.runId
-            ? getWorkspaceAgenticRun(workspace.root, approval.runId)
-            : null;
-          const resumeThreadId = String(
-            previousRun?.thread_id ||
-            previousRun?.threadId ||
-            previousWorkspaceRun?.threadId ||
-            previousWorkspaceRun?.thread_id ||
-            approval.sessionId ||
-            'agentic'
-          ).trim() || 'agentic';
-          const threadId = asString(p, 'threadId', resumeThreadId, 256).trim() || resumeThreadId;
+          const approvalContext = resolveAgenticApprovalRunContext(
+            dataRoot,
+            workspace,
+            approval,
+            asString(p, 'threadId', '', 256)
+          );
+          const threadId = approvalContext.threadId;
           const model = resolveAgenticThreadModel({
             workspaceRoot: workspace.root,
             threadId,
             requestedModel: asString(p, 'model', '', 256),
-            previousModel: previousRun?.model || previousWorkspaceRun?.model,
+            previousModel: approvalContext.previousModel,
             fallbackModel: appliedConfig?.upstream?.model
           });
           const streamRequestId = asString(p, 'streamRequestId', '', 128).trim();
@@ -2014,24 +2039,20 @@ function registerIpc({
     if (!workspace) throw new Error('workspace_unknown');
     const appliedConfig = getAppliedConfig();
     const apiPaths = normalizeApiPaths(config?.apiPaths);
-    const previousRun = approval.runId ? getAgenticRun(dataRoot, approval.runId, { includeEvents: true }) : null;
-    const previousWorkspaceRun = approval.runId
-      ? getWorkspaceAgenticRun(workspace.root, approval.runId)
-      : null;
-    const resumeThreadId = String(
-      previousRun?.thread_id ||
-      previousRun?.threadId ||
-      previousWorkspaceRun?.threadId ||
-      previousWorkspaceRun?.thread_id ||
-      approval.sessionId ||
-      'agentic'
-    ).trim() || 'agentic';
-    const threadId = asString(p, 'threadId', resumeThreadId, 256).trim() || resumeThreadId;
+    const approvalContext = resolveAgenticApprovalRunContext(
+      dataRoot,
+      workspace,
+      approval,
+      asString(p, 'threadId', '', 256)
+    );
+    const previousRun = approvalContext.previousRun;
+    const previousWorkspaceRun = approvalContext.previousWorkspaceRun;
+    const threadId = approvalContext.threadId;
     const model = resolveAgenticThreadModel({
       workspaceRoot: workspace.root,
       threadId,
       requestedModel: asString(p, 'model', '', 256),
-      previousModel: previousRun?.model || previousWorkspaceRun?.model,
+      previousModel: approvalContext.previousModel,
       fallbackModel: appliedConfig?.upstream?.model
     });
     const requestedRunId = asString(p, 'runId', '', 160).trim() || String(approval.runId || '').trim();
@@ -2320,6 +2341,8 @@ function registerIpc({
       runId,
       workspaceId,
       workspace: publicAgenticWorkspace(workspace),
+      threadId,
+      model,
       status: 'running',
       accepted: true,
       startedAt,
@@ -2363,6 +2386,27 @@ function registerIpc({
           ...(requestAttachments.length ? { attachments: requestAttachments } : {})
         }
       };
+      saveWorkspaceAgenticRun(workspace.root, {
+        ok: true,
+        runId,
+        threadId,
+        workspaceId,
+        model,
+        status: 'running',
+        prompt,
+        rawPrompt,
+        raw_prompt: rawPrompt,
+        ...(agenticCommand ? {
+          agenticCommand,
+          agentic_command: agenticCommand,
+          commandName: agenticCommand.command,
+          command_name: agenticCommand.command,
+          skillNames: agenticSkillNames,
+          skill_names: agenticSkillNames
+        } : {}),
+        startedAt,
+        completedAt: startedAt
+      });
       const persistWorkspaceRun = (result: any = {}, extra: any = {}) => {
         const record = {
           ...result,

@@ -240,6 +240,32 @@ async function main() {
     assert(modelMismatchError === 'agentic_thread_model_mismatch', `unexpected model mismatch error: ${modelMismatchError}`);
     assert(provider.calls.length === 1, 'model mismatch must not call provider');
 
+    const concurrentRunPromise = handler({ sender: { send: () => {} } }, {
+      workspaceId: workspace.id,
+      model: 'agentic-concurrent-model',
+      prompt: 'Start a delayed first run.',
+      runId: 'agentic_run_concurrent_first_smoke',
+      stream: false,
+      threadId: 'agentic-ipc-concurrent-first-smoke'
+    });
+    let concurrentMismatchError = '';
+    try {
+      await handler({ sender: { send: () => {} } }, {
+        workspaceId: workspace.id,
+        model: 'agentic-concurrent-other-model',
+        prompt: 'Race the first run with another model.',
+        runId: 'agentic_run_concurrent_mismatch_smoke',
+        stream: false,
+        threadId: 'agentic-ipc-concurrent-first-smoke'
+      });
+    } catch (err: any) {
+      concurrentMismatchError = String(err?.message || err);
+    }
+    const concurrentRun = await concurrentRunPromise;
+    assert(concurrentRun.ok === true, 'concurrent first run should complete');
+    assert(concurrentMismatchError === 'agentic_thread_model_mismatch', `unexpected concurrent model mismatch error: ${concurrentMismatchError}`);
+    assert(provider.calls.length === 2, 'concurrent model mismatch must not call provider');
+
     const approval = requestApproval(dataRoot, {
       workspaceId: workspace.id,
       sessionId: 'agentic_session_approval_smoke',
@@ -271,6 +297,19 @@ async function main() {
     assert(approved.ok === true, 'approval decision should complete');
     const resumeHandler = electronMock.handlers.get('agentic:resume-run');
     assert(typeof resumeHandler === 'function', 'agentic:resume-run handler missing');
+    let approvalThreadMismatchError = '';
+    try {
+      await resumeHandler({ sender: { send: () => {} } }, {
+        approvalId: approval.id,
+        runId: requestedRunId,
+        stream: false,
+        threadId: 'agentic-ipc-wrong-approval-thread-smoke'
+      });
+    } catch (err: any) {
+      approvalThreadMismatchError = String(err?.message || err);
+    }
+    assert(approvalThreadMismatchError === 'agentic_approval_thread_mismatch', `unexpected approval thread mismatch error: ${approvalThreadMismatchError}`);
+    assert(provider.calls.length === 2, 'approval thread mismatch must not call provider');
     const resumed = await resumeHandler({
       sender: {
         send: (channel, payload) => approvalStreamEvents.push({ channel, payload })
@@ -284,11 +323,11 @@ async function main() {
     });
     assert(resumed.ok === true, 'approved operation should resume run');
     assert(resumed.finalText === 'stream final answer', 'approval continuation final text mismatch');
-    assert(provider.calls.length === 2, `expected approval continuation provider call, got ${provider.calls.length}`);
-    assert(provider.calls[1].body?.model === 'agentic-smoke-model', 'approval continuation should preserve Agentic thread model');
-    assert(provider.calls[1].body?.stream === true, 'approval continuation should request provider stream');
-    assert(provider.calls[1].body?.metadata?.agentic?.workspace_id === workspace.id, 'approval continuation workspace id not forwarded');
-    assert(provider.calls[1].body?.metadata?.thread_id === 'agentic-ipc-local-provider-smoke', 'approval continuation thread id not forwarded');
+    assert(provider.calls.length === 3, `expected approval continuation provider call, got ${provider.calls.length}`);
+    assert(provider.calls[2].body?.model === 'agentic-smoke-model', 'approval continuation should preserve Agentic thread model');
+    assert(provider.calls[2].body?.stream === true, 'approval continuation should request provider stream');
+    assert(provider.calls[2].body?.metadata?.agentic?.workspace_id === workspace.id, 'approval continuation workspace id not forwarded');
+    assert(provider.calls[2].body?.metadata?.thread_id === 'agentic-ipc-local-provider-smoke', 'approval continuation thread id not forwarded');
     assert(fs.readFileSync(path.join(workspaceRoot, 'approved.txt'), 'utf8') === 'approved content', 'approved replay did not execute write_file');
     assert(approvalStreamEvents.some((event) => event.channel === 'provider:chat-stream' && event.payload?.streamRequestId === 'agentic-approval-stream-smoke' && event.payload?.delta === 'stream final answer'), 'approval continuation stream delta not forwarded');
     assert(approvalStreamEvents.some((event) => event.payload?.streamRequestId === 'agentic-approval-stream-smoke' && event.payload?.done === true), 'approval continuation stream done not forwarded');
@@ -322,9 +361,10 @@ async function main() {
     assert(failedExecutionContinuation.ok === true, 'failed approved execution should still complete approval decision');
     assert(failedExecutionContinuation.approval?.decision?.execution?.ok === false, 'terminal replay should capture failed execution');
     assert(failedExecutionContinuation.continuation?.ok === true, 'failed approved execution should still start continuation');
-    assert(provider.calls.length === 3, `expected failed execution continuation provider call, got ${provider.calls.length}`);
-    assert(provider.calls[2].body?.stream === false, 'non-stream approval continuation should preserve stream=false');
-    const failedExecutionReplay = provider.calls[2].body?.metadata?.approval_resume?.replay_result;
+    assert(provider.calls.length === 4, `expected failed execution continuation provider call, got ${provider.calls.length}`);
+    assert(provider.calls[3].body?.stream === false, 'non-stream approval continuation should preserve stream=false');
+    assert(provider.calls[3].body?.model === 'agentic-smoke-model', 'legacy approval continuation should use the persisted thread model');
+    const failedExecutionReplay = provider.calls[3].body?.metadata?.approval_resume?.replay_result;
     assert(failedExecutionReplay?.ok === false, 'failed execution result should be forwarded to continuation metadata');
 
     const terminatedStreamEvents = [];
@@ -348,6 +388,27 @@ async function main() {
     assert(terminatedStreamEvents.some((event) => event.payload?.streamRequestId === 'agentic-terminated-stream-smoke' && event.payload?.done === true), 'terminated stream should notify renderer with done');
     const storedFailedRun = getWorkspaceAgenticRun(workspaceRoot, 'agentic_run_terminated_stream_smoke');
     assert(storedFailedRun?.model === 'agentic-failure-model', 'failed first run should retain the Agentic thread model');
+
+    const cancelRunId = 'agentic_run_cancelled_model_smoke';
+    const cancelRunPromise = handler({ sender: { send: () => {} } }, {
+      workspaceId: workspace.id,
+      model: 'agentic-cancel-model',
+      prompt: 'Cancel this delayed Agentic run.',
+      runId: cancelRunId,
+      stream: false,
+      threadId: 'agentic-ipc-cancel-model-smoke'
+    });
+    const cancelHandler = electronMock.handlers.get('agentic:cancel-run');
+    assert(typeof cancelHandler === 'function', 'agentic:cancel-run handler missing');
+    const cancelDecision = await cancelHandler({}, {
+      runId: cancelRunId,
+      reason: 'smoke_cancel'
+    });
+    const canceledRun = await cancelRunPromise;
+    assert(cancelDecision.ok === true, 'active Agentic run cancellation should be accepted');
+    assert(canceledRun.status === 'cancelled', `cancelled Agentic run status ${canceledRun.status}`);
+    const storedCanceledRun = getWorkspaceAgenticRun(workspaceRoot, cancelRunId);
+    assert(storedCanceledRun?.model === 'agentic-cancel-model', 'cancelled first run should retain the Agentic thread model');
 
     console.log(JSON.stringify({ ok: true, calls: provider.calls.length, runId: out.runId, streamEvents: sentStreamEvents.length, approvalStreamEvents: approvalStreamEvents.length }));
   } finally {

@@ -172,8 +172,11 @@ function main() {
   assert(/function\s+agenticCapableModelRecords/.test(app), 'Agentic-capable model catalog helper missing');
   assert(/function\s+defaultAgenticModelId/.test(app), 'Agentic default model resolver missing');
   assert(/function\s+agenticThreadModel/.test(app), 'Agentic thread model resolver missing');
+  assert(/function\s+agenticRunWorkspaceId/.test(app), 'Agentic run workspace resolver missing');
+  assert(/agenticRunWorkspaceId\(row\)\s*===\s*currentWorkspaceId/.test(app), 'Agentic thread model lock must include the current workspace');
   assert(/function\s+agenticModelLocked/.test(app), 'Agentic thread model lock helper missing');
   assert(/function\s+resolveAgenticModelSelection/.test(app), 'Agentic model selection resolver missing');
+  assert(!/capable\[0\]\?\.id\s*\|\|\s*configured/.test(app), 'Agentic default must not fall back to an explicitly unsupported configured model');
   assert(/agenticCommandMenuOpen:\s*false/.test(app), 'Agentic command menu state missing');
   assert(/AGENTIC_COMMAND_MENU_ITEMS/.test(app), 'Agentic command menu definition missing');
   assert(/function\s+agenticCommandFromPrompt/.test(app), 'Agentic renderer command parser missing');
@@ -218,6 +221,7 @@ function main() {
   assert(/function\s+mergeAgenticRunPreservingLocal/.test(app), 'Agentic refresh should preserve renderer-local partial run transcript data');
   assert(/mergeAgenticRunPreservingLocal\(run,\s*localRunById\.get\(agenticRunIdValue\(run\)\)\)/.test(refreshRunsSource), 'Agentic run refresh should merge stored rows with local partial transcript data');
   assert(/agenticThreadModel\(\)/.test(refreshRunsSource), 'Agentic run refresh should restore the current thread model');
+  assert(/function\s+applyAgenticWorkspaceSelection[\s\S]*?state\.agenticRuns\s*=\s*\[\]/.test(app), 'Agentic workspace switch should clear stale runs before refresh');
   assert(!/state\.agenticRuns\s*=\s*\[\]/.test(startNewConversationSource), 'New Agentic conversation must keep global execution history in the sidebar');
   assert(/refreshAgenticRuns\(\{\s*autoSelect:\s*false\s*\}\)/.test(startNewConversationSource), 'New Agentic conversation should refresh global history without auto-selecting an old run');
   assert(/state\.agenticModel\s*=\s*defaultAgenticModelId\(\)/.test(startNewConversationSource), 'New Agentic conversation should reset to the configured Agentic-capable default');
@@ -227,6 +231,8 @@ function main() {
   assert(/window\.appApi\.startAgenticRun\(\{[\s\S]*?\bmodel:\s*agenticModel/.test(startRunSource), 'Agentic start payload should include its selected model');
   assert(/const\s+targetModel\s*=/.test(decideApprovalSource) && /\bmodel:\s*targetModel/.test(decideApprovalSource), 'approval continuation should preserve the target run model');
   assert(/targetThreadId\s*\?\s*state\.agenticModel\s*:\s*''/.test(decideApprovalSource), 'approval without a loaded target thread must not borrow the current conversation model');
+  assert(/previousModelOptions/.test(app) && /state\.modelOptions\s*=\s*previousModelOptions/.test(app), 'Agentic-capable model choices should survive catalog refresh failure');
+  assert(/agentic_thread_model_mismatch/.test(startRunSource) && /await\s+refreshAgenticRuns/.test(startRunSource), 'Agentic model mismatch should discard the rejected pending lock and reload the canonical model');
   assert(/agentic-model-control/.test(agenticCss), 'Agentic model selector styling missing');
   assert(/function\s+agenticEventOutputText/.test(app), 'Agentic progress events should be convertible to visible output text');
   assert(/function\s+agenticRecoveryOutputLine/.test(app), 'Agentic recovery output should use reason-specific renderer text');
