@@ -132,7 +132,7 @@ async function main() {
     const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
     const { createAgenticSessionStore } = require('../src/agentic/sessionStore');
     const { requestApproval } = require('../src/agentic/approvalStore');
-    const { getWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
+    const { getWorkspaceAgenticRun, saveWorkspaceAgenticRun } = require('../src/agentic/workspaceHistory');
     provider = await startDelayedProvider();
     const workspace = ensureAgenticWorkspace(dataRoot, workspaceRoot);
     createAgenticSessionStore(dataRoot).appendRun({
@@ -248,6 +248,15 @@ async function main() {
       stream: false,
       threadId: 'agentic-ipc-concurrent-first-smoke'
     });
+    const listRunsHandler = electronMock.handlers.get('agentic:list-runs');
+    assert(typeof listRunsHandler === 'function', 'agentic:list-runs handler missing');
+    const activeReservationList = await listRunsHandler({}, {
+      workspaceId: workspace.id,
+      threadId: 'agentic-ipc-concurrent-first-smoke',
+      threadScoped: true,
+      limit: 10
+    });
+    assert(activeReservationList.runs?.[0]?.status === 'running', 'active first-run reservation must remain running');
     let concurrentMismatchError = '';
     try {
       await handler({ sender: { send: () => {} } }, {
@@ -265,6 +274,26 @@ async function main() {
     assert(concurrentRun.ok === true, 'concurrent first run should complete');
     assert(concurrentMismatchError === 'agentic_thread_model_mismatch', `unexpected concurrent model mismatch error: ${concurrentMismatchError}`);
     assert(provider.calls.length === 2, 'concurrent model mismatch must not call provider');
+
+    saveWorkspaceAgenticRun(workspaceRoot, {
+      runId: 'agentic_run_orphaned_reservation_smoke',
+      workspaceId: workspace.id,
+      threadId: 'agentic-ipc-orphaned-reservation-smoke',
+      model: 'agentic-orphaned-model',
+      status: 'running',
+      prompt: 'Interrupted before provider completion.',
+      startedAt: new Date(Date.now() - 60_000).toISOString(),
+      completedAt: new Date(Date.now() - 60_000).toISOString()
+    });
+    const reconciledList = await listRunsHandler({}, {
+      workspaceId: workspace.id,
+      threadId: 'agentic-ipc-orphaned-reservation-smoke',
+      threadScoped: true,
+      limit: 10
+    });
+    assert(reconciledList.runs?.[0]?.status === 'failed', 'orphaned running reservation should reconcile to failed');
+    assert(reconciledList.runs?.[0]?.error === 'agentic_run_interrupted', 'orphaned reservation should expose interruption error');
+    assert(reconciledList.runs?.[0]?.model === 'agentic-orphaned-model', 'orphan reconciliation must preserve the thread model');
 
     const approval = requestApproval(dataRoot, {
       workspaceId: workspace.id,

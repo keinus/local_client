@@ -2259,12 +2259,37 @@ function registerIpc({
     if (workspaceId) {
       const workspace = getAgenticWorkspace(dataRoot, workspaceId);
       if (!workspace) throw new Error('workspace_unknown');
+      const runs = listWorkspaceAgenticRuns(workspace.root, {
+        threadId: p.threadScoped === true || p.thread_scoped === true ? threadId : '',
+        limit
+      }).map((run) => {
+        if (String(run?.status || '').trim().toLowerCase() !== 'running') return run;
+        const runId = String(run?.runId || run?.run_id || '').trim();
+        const activeRun = runId ? activeAgenticRuns.get(runId) : null;
+        if (activeRun && String(activeRun.workspaceId || '').trim() === workspace.id) return run;
+        const completedAt = new Date().toISOString();
+        return saveWorkspaceAgenticRun(workspace.root, {
+          ...run,
+          ok: false,
+          status: 'failed',
+          error: 'agentic_run_interrupted',
+          statusDetail: 'agentic_run_interrupted',
+          events: [
+            ...(Array.isArray(run.events) ? run.events : []),
+            {
+              type: 'run_interrupted',
+              message: 'agentic_run_interrupted',
+              output: { ok: false, status: 'failed', error: 'agentic_run_interrupted' },
+              createdAt: completedAt
+            }
+          ],
+          completedAt,
+          updatedAt: completedAt
+        });
+      });
       return {
         ok: true,
-        runs: listWorkspaceAgenticRuns(workspace.root, {
-          threadId: p.threadScoped === true || p.thread_scoped === true ? threadId : '',
-          limit
-        })
+        runs
       };
     }
     return {
