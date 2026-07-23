@@ -8567,6 +8567,11 @@ function renderAgenticRunMessagesInPlace(box, run, activeRun = activeAgenticRun(
   if (!box || !run) return false;
   const runId = agenticRunIdValue(run);
   if (!runId) return false;
+  const scrollEl = agenticOutputScrollElement(box);
+  const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
+  const previousScrollTop = Number.isFinite(Number(scrollEl?.scrollTop))
+    ? Number(scrollEl.scrollTop)
+    : Number(state.agenticScrollTop || 0);
   const currentNodes = agenticRunMessageNodes(box, runId);
   const template = document.createElement('template');
   template.innerHTML = renderAgenticConversationRun(run, agenticRunIdValue(activeRun, 'pending')).trim();
@@ -8583,6 +8588,11 @@ function renderAgenticRunMessagesInPlace(box, run, activeRun = activeAgenticRun(
   }
   nextNodes.forEach((node) => renderAgenticLiveThinkingMarkdownHosts(node));
   renderAgenticTodoPanelMount();
+  restoreAgenticOutputAfterMutation(scrollEl, {
+    shouldStickToBottom,
+    previousScrollTop,
+    frameCount: 8
+  });
   agenticRunPartialRenderCount += 1;
   return true;
 }

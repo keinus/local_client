@@ -1413,6 +1413,83 @@ function buildCompletionRenderExpression() {
   `;
 }
 
+function buildEventScrollExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      async function waitFor(predicate, timeoutMs = 30000, stepMs = 80) {
+        const started = Date.now();
+        while (Date.now() - started < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(stepMs);
+        }
+        throw new Error('wait_timeout:' + String(predicate).replace(/\\s+/g, ' ').slice(0, 220));
+      }
+      await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
+      const longText = Array.from(
+        { length: 420 },
+        (_, index) => 'event scroll paragraph ' + String(index).padStart(3, '0')
+      ).join('\\n\\n');
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_event_scroll_smoke',
+        status: 'completed',
+        prompt: 'event rerender scroll preservation smoke',
+        finalText: longText,
+        agenticEvents: [
+          { type: 'step_start', step: 1 },
+          { type: 'final_text', step: 1, text: longText }
+        ]
+      });
+      const box = document.getElementById('agenticMessages');
+      box.style.height = '260px';
+      box.style.minHeight = '0';
+      box.style.maxHeight = '260px';
+      await waitFor(() => box.scrollHeight > box.clientHeight + 2000);
+      box.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -240 }));
+      box.scrollTop = Math.round((box.scrollHeight - box.clientHeight) * 0.55);
+      box.dispatchEvent(new Event('scroll'));
+      await wait(120);
+      const before = window.__agenticSmokeRender.scrollSnapshot();
+      const boxBefore = box;
+      window.__agenticSmokeRender.appendEvent({
+        type: 'runtime_error',
+        step: 2,
+        message: 'event scroll runtime error',
+        output: {
+          ok: false,
+          status: 'failed',
+          error: 'event scroll runtime error'
+        }
+      });
+      await waitFor(() => (
+        box.scrollHeight > box.clientHeight + 2000 &&
+        (box.textContent || '').includes('event scroll runtime error')
+      ));
+      await wait(420);
+      const boxAfter = document.getElementById('agenticMessages');
+      return {
+        before,
+        after: window.__agenticSmokeRender.scrollSnapshot(),
+        sameScrollContainer: boxBefore === boxAfter,
+        errorVisible: (boxAfter?.textContent || '').includes('event scroll runtime error')
+      };
+    })();
+  `;
+}
+
+function assertEventScrollPreserved(snapshot) {
+  snapshot = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  assert(snapshot.sameScrollContainer === true, 'runtime events should update the existing Agentic scroll container');
+  assert(snapshot.errorVisible === true, 'runtime event should render its error transcript');
+  assert(snapshot.before?.pinned === false && Number(snapshot.before?.scrollTop || 0) > 500,
+    `runtime event scroll smoke should begin at an explicit reader position, got ${JSON.stringify(snapshot.before)}`);
+  assert(snapshot.after?.pinned === false,
+    `runtime event rerender should keep the reader unpinned, got ${JSON.stringify(snapshot.after)}`);
+  assert(Math.abs(Number(snapshot.after?.scrollTop || 0) - Number(snapshot.before?.scrollTop || 0)) <= 12,
+    `runtime event rerender should preserve the explicit reader position, got before=${snapshot.before?.scrollTop} after=${snapshot.after?.scrollTop}`);
+}
+
 function buildMobileNavExpression() {
   return `
     (async () => {
@@ -1491,8 +1568,32 @@ async function main() {
       await evaluateWithRetry(client, 'Boolean(window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown)');
       const completionOnly = process.argv.includes('--completion-only');
       const approvalOnly = process.argv.includes('--approval-only');
+      const eventScrollOnly = process.argv.includes('--event-scroll-only');
+      const focusedMode = process.argv.some((arg) => [
+        '--approval-only',
+        '--completion-only',
+        '--event-scroll-only',
+        '--recovery-only',
+        '--stream-error-only',
+        '--task-panel-only',
+        '--thinking-merge-only'
+      ].includes(arg));
+      let eventScrollSnapshot = null;
+      if (eventScrollOnly || !focusedMode) {
+        await sleep(500);
+        eventScrollSnapshot = await client.evaluate(buildEventScrollExpression());
+        assertEventScrollPreserved(eventScrollSnapshot);
+      }
+      if (eventScrollOnly) {
+        console.log(JSON.stringify({ ok: true, eventScrollSnapshot }));
+        return;
+      }
       const result: any = await client.evaluate(
-        approvalOnly ? buildApprovalRenderExpression() : completionOnly ? buildCompletionRenderExpression() : buildRenderExpression()
+        approvalOnly
+          ? buildApprovalRenderExpression()
+          : completionOnly
+            ? buildCompletionRenderExpression()
+            : buildRenderExpression()
       );
       if (approvalOnly) {
         assert(result?.ok === true, 'expected approval render result');
@@ -1585,6 +1686,7 @@ async function main() {
         }));
         return;
       }
+      result.eventScrollSnapshot = eventScrollSnapshot;
       await client.send('Emulation.setDeviceMetricsOverride', {
         width: 860,
         height: 760,
