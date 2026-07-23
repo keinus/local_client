@@ -189,6 +189,7 @@ async function main() {
       }
     }, {
       workspaceId: workspace.id,
+      model: 'agentic-smoke-model',
       prompt: '/plan Run the IPC delayed provider smoke.',
       runId: requestedRunId,
       stream: true,
@@ -202,6 +203,7 @@ async function main() {
     assert(out.finalText === 'stream final answer', 'final text mismatch');
     assert(provider.calls.length === 1, `expected one provider call, got ${provider.calls.length}`);
     assert(provider.calls[0].auth === 'Bearer provider-smoke-key', 'provider auth header mismatch');
+    assert(provider.calls[0].body?.model === 'agentic-smoke-model', 'selected Agentic model not forwarded');
     assert(provider.calls[0].body?.stream === true, 'agentic IPC should request provider stream');
     const providerMessages = provider.calls[0].body?.messages || [];
     assert(providerMessages.length === 3, `expected continued conversation messages, got ${providerMessages.length}`);
@@ -216,14 +218,32 @@ async function main() {
     const storedRun = getWorkspaceAgenticRun(workspaceRoot, requestedRunId);
     assert(storedRun?.prompt === 'Run the IPC delayed provider smoke.', 'workspace history should store slash-stripped prompt');
     assert(storedRun?.rawPrompt === '/plan Run the IPC delayed provider smoke.', 'workspace history should store raw slash prompt');
+    assert(storedRun?.model === 'agentic-smoke-model', 'workspace history should store selected Agentic model');
     assert(storedRun?.agenticCommand?.command === 'plan', 'workspace history should store command metadata');
     assert(sentStreamEvents.some((event) => event.channel === 'provider:chat-stream' && event.payload?.agentic?.type === 'section_delta'), 'agentic stream event not forwarded');
     assert(sentStreamEvents.some((event) => event.payload?.delta === 'stream final answer'), 'agentic stream delta not forwarded');
     assert(sentStreamEvents.some((event) => event.payload?.done === true), 'agentic stream done not forwarded');
 
+    let modelMismatchError = '';
+    try {
+      await handler({ sender: { send: () => {} } }, {
+        workspaceId: workspace.id,
+        model: 'other-agentic-model',
+        prompt: 'Attempt to switch the locked Agentic model.',
+        runId: 'agentic_run_model_mismatch_smoke',
+        stream: false,
+        threadId: 'agentic-ipc-local-provider-smoke'
+      });
+    } catch (err: any) {
+      modelMismatchError = String(err?.message || err);
+    }
+    assert(modelMismatchError === 'agentic_thread_model_mismatch', `unexpected model mismatch error: ${modelMismatchError}`);
+    assert(provider.calls.length === 1, 'model mismatch must not call provider');
+
     const approval = requestApproval(dataRoot, {
       workspaceId: workspace.id,
       sessionId: 'agentic_session_approval_smoke',
+      runId: requestedRunId,
       operation: 'write_file',
       request: {
         replay: {
@@ -245,16 +265,27 @@ async function main() {
     }, {
       approvalId: approval.id,
       approved: true,
-      continue: true,
+      continue: false
+    });
+
+    assert(approved.ok === true, 'approval decision should complete');
+    const resumeHandler = electronMock.handlers.get('agentic:resume-run');
+    assert(typeof resumeHandler === 'function', 'agentic:resume-run handler missing');
+    const resumed = await resumeHandler({
+      sender: {
+        send: (channel, payload) => approvalStreamEvents.push({ channel, payload })
+      }
+    }, {
+      approvalId: approval.id,
+      runId: requestedRunId,
       stream: true,
       streamRequestId: 'agentic-approval-stream-smoke',
       threadId: 'agentic-ipc-local-provider-smoke'
     });
-
-    assert(approved.ok === true, 'approval decision should complete');
-    assert(approved.continuation?.ok === true, 'approved operation should start continuation');
-    assert(approved.continuation?.finalText === 'stream final answer', 'approval continuation final text mismatch');
+    assert(resumed.ok === true, 'approved operation should resume run');
+    assert(resumed.finalText === 'stream final answer', 'approval continuation final text mismatch');
     assert(provider.calls.length === 2, `expected approval continuation provider call, got ${provider.calls.length}`);
+    assert(provider.calls[1].body?.model === 'agentic-smoke-model', 'approval continuation should preserve Agentic thread model');
     assert(provider.calls[1].body?.stream === true, 'approval continuation should request provider stream');
     assert(provider.calls[1].body?.metadata?.agentic?.workspace_id === workspace.id, 'approval continuation workspace id not forwarded');
     assert(provider.calls[1].body?.metadata?.thread_id === 'agentic-ipc-local-provider-smoke', 'approval continuation thread id not forwarded');
