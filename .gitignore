@@ -2,6 +2,7 @@ node_modules/
 data/
 .npm-cache/
 .playwright-cli/
+.worktrees/
 dist/
 output/
 .codex
