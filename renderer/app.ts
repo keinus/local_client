@@ -15908,6 +15908,14 @@ async function saveAdminConfig() {
       showAdminNotice('WebGPU 임베딩 실행 가능 여부를 테스트한 뒤 설정을 저장합니다.', 'neutral');
     }
     state.configSnapshot = await window.appApi.saveRuntimeConfig({ config });
+    const savedModel = String(
+      state.configSnapshot?.saved?.upstream?.model
+      || state.configSnapshot?.applied?.upstream?.model
+      || ''
+    ).trim();
+    if (savedModel) {
+      state.model = savedModel;
+    }
     state.adminAgenticMcpJsonDraft = '';
     syncConfigForm();
     setInfo('opsRawConfig', state.configSnapshot);
@@ -15926,7 +15934,7 @@ async function saveAdminConfig() {
         state.configSnapshot.restartRequired ? 'warning' : 'good'
       );
     }
-    await Promise.all([refreshStatus(), refreshTokenMeta()]);
+    await Promise.all([refreshStatus(), refreshTokenMeta(), refreshRuntimeModels()]);
     await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
   } catch (err) {
     showAdminNotice(`설정 저장 실패: ${err.message}`, 'danger');
