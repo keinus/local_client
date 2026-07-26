@@ -1,0 +1,29 @@
+{
+  "id": "duckduckgo_mcp",
+  "title": "DuckDuckGo Web Search",
+  "version": "0.5.0",
+  "server": {
+    "id": "duckduckgo",
+    "title": "DuckDuckGo Web Search",
+    "enabled": true,
+    "command": "{packageRoot}/python/python.exe",
+    "args": [
+      "{packageRoot}/launcher.py",
+      "--search-backend",
+      "auto",
+      "--fetch-backend",
+      "auto"
+    ],
+    "cwd": "{packageRoot}",
+    "env": {
+      "PYTHONUTF8": "1",
+      "PYTHONIOENCODING": "utf-8"
+    },
+    "allowTools": [
+      "search",
+      "fetch_content"
+    ],
+    "autoApproveReadOnly": true,
+    "discoveryTimeoutMs": 30000
+  }
+}

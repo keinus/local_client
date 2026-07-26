@@ -531,9 +531,12 @@ import site
 5. extract ordinary wheel entries there;
 6. map `<distribution>.data/purelib/` and
    `<distribution>.data/platlib/` contents into `site-packages`;
-7. reject wheel `.data/headers`, `.data/scripts`, and `.data/data` entries
-   because this runtime uses the explicit launcher and the locked closure does
-   not require those installation schemes;
+7. omit wheel `.data/scripts` entries because this runtime uses the explicit
+   launcher and must not run `pywin32_postinstall.py` against the host system;
+   retain `pywin32.pth`, `win32/lib/pywin32_bootstrap.py`, and
+   `pywin32_system32` so pywin32 uses its portable bootstrap path, and reject
+   `.data/headers` and `.data/data` entries because the locked closure does not
+   require those installation schemes;
 8. reject absolute, traversal, duplicate-target, or case-colliding paths;
 9. patch only
    `python/Lib/site-packages/duckduckgo_mcp_server/server.py`;
