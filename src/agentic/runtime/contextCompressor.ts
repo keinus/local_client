@@ -276,6 +276,48 @@ function compactTailMessages(messages, maxChars) {
   });
 }
 
+function tailMessageGroups(messages) {
+  const rows = Array.isArray(messages) ? messages : [];
+  const groups = [];
+  for (let index = 0; index < rows.length; index += 1) {
+    const message = rows[index];
+    if (!message || message.agenticInternal || message.agentic_internal) continue;
+    if (message.role === 'assistant' && Array.isArray(message.tool_calls) && message.tool_calls.length) {
+      const group = [message];
+      let cursor = index + 1;
+      while (cursor < rows.length && rows[cursor]?.role === 'tool') {
+        group.push(rows[cursor]);
+        cursor += 1;
+      }
+      groups.push(group);
+      index = cursor - 1;
+      continue;
+    }
+    if (message.role === 'tool') continue;
+    groups.push([message]);
+  }
+  return groups;
+}
+
+function retainTailAtomically(messages, maxChars) {
+  const groups = tailMessageGroups(messages);
+  if (!groups.length) return [];
+  const latestUser = groups[0][0];
+  const retainedGroups = [[latestUser]];
+  let used = messageBudgetChars(latestUser);
+  for (let index = groups.length - 1; index >= 1; index -= 1) {
+    const group = groups[index];
+    const remaining = Math.max(400, Number(maxChars || 0) - used);
+    const compacted = compactTailMessages(group, remaining);
+    const groupChars = compacted.reduce((sum, message) => sum + messageBudgetChars(message), 0);
+    if (used + groupChars > maxChars && retainedGroups.length > 1) continue;
+    retainedGroups.splice(1, 0, compacted);
+    used += groupChars;
+    if (used >= maxChars) break;
+  }
+  return retainedGroups.flat();
+}
+
 function buildBoundaryContent(input: any = {}) {
   const metadata = input.metadata && typeof input.metadata === 'object' ? input.metadata : {};
   return [
@@ -320,7 +362,7 @@ function compactMessagesForContinuation(messages, options: any = {}) {
   const earlier = rows.slice(0, latestUserIndex);
   const rawTail = rows.slice(latestUserIndex);
   const retainedTailBudget = Math.max(800, Math.floor(maxChars * 0.42));
-  const retainedTail = compactTailMessages(rawTail, retainedTailBudget);
+  const retainedTail = retainTailAtomically(rawTail, retainedTailBudget);
   const retainedTailChars = retainedTail.reduce((sum, message) => sum + messageBudgetChars(message), 0);
   const summaryBudget = Math.max(800, maxChars - retainedTailChars - 1600);
   const joined = earlier.map((message) => compactMessageForSummary(message)).join('\n\n');

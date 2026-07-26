@@ -70,6 +70,7 @@ const suites = [
   nodeScript('smoke-agentic-bundled-ripgrep'),
   electronScript('smoke-agentic-terminal-process'),
   electronScript('smoke-agentic-context-compression'),
+  electronScript('smoke-agentic-context-recovery'),
   electronScript('smoke-agentic-delegation'),
   electronScript('smoke-agentic-private-parity'),
   nodeScript('smoke-agentic-workspace-ui'),

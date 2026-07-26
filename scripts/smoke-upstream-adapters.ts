@@ -97,7 +97,10 @@ async function runModelCatalogSuite() {
   });
   assert(rows.length === 2, 'model rows should be deduplicated and normalized');
   assert(rows[0].contextWindow === 8192, 'context window should be extracted');
+  assert(rows[0].contextWindowSource === 'provider', 'advertised context window should retain provider provenance');
   assert(rows[1].id === 'm2', 'name should be accepted as model id');
+  assert(rows[1].contextWindow === null, 'missing context window must remain unknown instead of assuming 128K');
+  assert(rows[1].contextWindowSource === 'unknown', 'missing context window provenance should be unknown');
 
   let requestedUrl = '';
   const fetched = await fetchModelCatalog({

@@ -4,8 +4,8 @@ const crypto = require('node:crypto');
 const zlib = require('node:zlib');
 const { resolvePython } = require('./tools/codeExecutionTool');
 
-const MAX_MCP_ZIP_BYTES = 256 * 1024 * 1024;
-const MAX_MCP_ZIP_ENTRY_BYTES = 256 * 1024 * 1024;
+const MAX_MCP_ZIP_BYTES = 1024 * 1024 * 1024;
+const MAX_MCP_ZIP_ENTRY_BYTES = 1024 * 1024 * 1024;
 const MAX_MCP_ZIP_TOTAL_BYTES = 1024 * 1024 * 1024;
 const MAX_MCP_ZIP_ENTRIES = 60000;
 const MAX_MCP_ZIP_COMPRESSION_RATIO = 200;
@@ -62,11 +62,19 @@ function safeZipEntryName(name) {
   return normalized.replace(/^\/+/, '');
 }
 
+function validateMcpZipSize(size) {
+  if (size > MAX_MCP_ZIP_BYTES) throw new Error('mcp_zip_too_large');
+}
+
+function validateMcpZipEntrySize(size, entryName) {
+  if (size > MAX_MCP_ZIP_ENTRY_BYTES) throw new Error(`mcp_zip_entry_too_large:${entryName}`);
+}
+
 function parseZipEntries(zipPath) {
   const stat = fs.statSync(zipPath);
   if (!stat.isFile()) throw new Error('mcp_zip_file_required');
   if (stat.size <= 0) throw new Error('mcp_zip_empty');
-  if (stat.size > MAX_MCP_ZIP_BYTES) throw new Error('mcp_zip_too_large');
+  validateMcpZipSize(stat.size);
   const buf = fs.readFileSync(zipPath);
   let eocd = -1;
   for (let index = buf.length - 22; index >= Math.max(0, buf.length - 65558); index -= 1) {
@@ -97,7 +105,7 @@ function parseZipEntries(zipPath) {
     const entryName = safeZipEntryName(rawName);
     if (seenNames.has(entryName)) throw new Error(`mcp_zip_entry_duplicate:${entryName}`);
     seenNames.add(entryName);
-    if (uncompressedSize > MAX_MCP_ZIP_ENTRY_BYTES) throw new Error(`mcp_zip_entry_too_large:${entryName}`);
+    validateMcpZipEntrySize(uncompressedSize, entryName);
     totalUncompressedBytes += uncompressedSize;
     if (totalUncompressedBytes > MAX_MCP_ZIP_TOTAL_BYTES) throw new Error('mcp_zip_total_too_large');
     if (compressedSize > 0 && uncompressedSize / compressedSize > MAX_MCP_ZIP_COMPRESSION_RATIO) {
@@ -123,7 +131,7 @@ function parseZipEntries(zipPath) {
         else if (method === 8) output = zlib.inflateRawSync(data, { maxOutputLength: MAX_MCP_ZIP_ENTRY_BYTES + 1 });
         else throw new Error(`mcp_zip_method_unsupported:${method}`);
         if (output.length !== uncompressedSize) throw new Error(`mcp_zip_size_mismatch:${entryName}`);
-        if (output.length > MAX_MCP_ZIP_ENTRY_BYTES) throw new Error(`mcp_zip_entry_too_large:${entryName}`);
+        validateMcpZipEntrySize(output.length, entryName);
         return output;
       }
     });
@@ -654,6 +662,8 @@ module.exports = {
     normalizeManifestPackage,
     extractZipTo,
     parseZipEntries,
-    safeZipEntryName
+    safeZipEntryName,
+    validateMcpZipEntrySize,
+    validateMcpZipSize
   }
 };

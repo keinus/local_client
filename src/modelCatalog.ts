@@ -1,5 +1,4 @@
 const {
-  DEFAULT_CONTEXT_WINDOW_TOKENS,
   compactOpenAiModelProfile,
   resolveOpenAiModelProfile
 } = require('./openAiModelProfile');
@@ -115,7 +114,8 @@ function extractModelMetadata(row) {
     'max_input_tokens',
     'num_ctx',
     'num_context'
-  ]) || DEFAULT_CONTEXT_WINDOW_TOKENS;
+  ]) || null;
+  const contextWindowSource = contextWindow ? 'provider' : 'unknown';
   const maxOutputTokens = pickNumber(sources, [
     'max_output_tokens',
     'max_tokens',
@@ -138,6 +138,7 @@ function extractModelMetadata(row) {
     family,
     ownedBy,
     contextWindow,
+    contextWindowSource,
     maxOutputTokens,
     supportedParameters,
     inputModalities,
@@ -158,6 +159,7 @@ function extractModelMetadata(row) {
     format,
     tokenizer,
     contextWindow,
+    contextWindowSource,
     maxOutputTokens,
     supportedParameters,
     inputModalities,
@@ -208,7 +210,8 @@ function fallbackModelCatalog(defaultModelId) {
       families: [],
       format: '',
       tokenizer: '',
-      contextWindow: DEFAULT_CONTEXT_WINDOW_TOKENS,
+      contextWindow: null,
+      contextWindowSource: 'unknown',
       maxOutputTokens: null,
       supportedParameters: [],
       inputModalities: ['text'],

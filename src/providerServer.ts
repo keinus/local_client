@@ -897,6 +897,10 @@ function compactAgenticEvent(event: any = {}) {
 function agenticEventLogLabel(event: any = {}) {
   const type = String(event.type || '');
   const step = String(event.step || '');
+  if (type === 'context_compression') {
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    return `${type}:${String(output.strategy || 'deterministic')}:${String(output.phase || 'completed')}:${step}`;
+  }
   if ((type === 'recovery' || type === 'recovery_limit') && event.output?.reason) {
     return `${type}:${String(event.output.reason || '')}:${step}`;
   }
@@ -905,6 +909,23 @@ function agenticEventLogLabel(event: any = {}) {
 
 function logAgenticRecoveryDetail(onLog, reqId, event: any = {}) {
   const type = String(event.type || '');
+  if (type === 'context_compression') {
+    const output = event.output && typeof event.output === 'object' ? event.output : {};
+    onLog([
+      `req_id=${reqId}`,
+      'agentic_context_compaction=1',
+      `strategy=${compactLogField(output.strategy || 'deterministic', 32)}`,
+      `phase=${compactLogField(output.phase || 'completed', 24)}`,
+      `request_attempt=${Math.max(0, Number(output.requestAttempt || 0))}`,
+      `recovery_attempt=${Math.max(0, Number(output.recoveryAttempt || 0))}`,
+      `before_messages=${Math.max(0, Number(output.beforeMessageCount || 0))}`,
+      `after_messages=${Math.max(0, Number(output.afterMessageCount || 0))}`,
+      `before_estimated_tokens=${Math.max(0, Number(output.beforeEstimatedTokens || 0))}`,
+      `after_estimated_tokens=${Math.max(0, Number(output.afterEstimatedTokens || 0))}`,
+      `reason=${compactLogField(output.reason || 'upstream_input_too_large', 80)}`
+    ].join(' '));
+    return;
+  }
   if (type !== 'recovery' && type !== 'recovery_limit') return;
   const output = event.output && typeof event.output === 'object' ? event.output : {};
   const reason = String(output.reason || '').trim() || 'unknown';
@@ -3026,11 +3047,13 @@ function startProviderServer(options) {
         ...buildUpstreamBody(body, false),
         messages: Array.isArray(ragResult?.messages) ? ragResult.messages : body.messages
       };
-      const budgetedUpstreamBody = fitChatBodyToByteBudget({
-        body: upstreamBody,
-        ragConfig: live.ragConfig,
-        trace: ragTrace
-      });
+      const budgetedUpstreamBody = agenticEnabled
+        ? { body: upstreamBody, trace: ragTrace, error: null }
+        : fitChatBodyToByteBudget({
+            body: upstreamBody,
+            ragConfig: live.ragConfig,
+            trace: ragTrace
+          });
       upstreamBody = budgetedUpstreamBody.body;
       ragTrace = budgetedUpstreamBody.trace && typeof budgetedUpstreamBody.trace === 'object'
         ? budgetedUpstreamBody.trace
@@ -3080,7 +3103,8 @@ function startProviderServer(options) {
             runtime: {
               ...live.upstreamConfig,
               model: body.model,
-              modelProfile
+              modelProfile,
+              modelMeta: live.modelMeta
             },
             modelProfile,
             dataRoot,
@@ -3259,12 +3283,15 @@ function startProviderServer(options) {
             await writeAgenticErrorStream(res, body.model, errorEvent, logStreamEvent);
             return;
           }
+          const responseErrorCode = String(errorEvent.output?.code || '').trim() === 'upstream_input_too_large_after_history_reset'
+            ? 'upstream_input_too_large_after_history_reset'
+            : 'agentic_runtime_failed';
           writeJson(res, 502, {
             error: {
               message: finalText,
               type: 'api_error',
               param: null,
-              code: 'agentic_runtime_failed'
+              code: responseErrorCode
             },
             agentic: {
               run_id: runId,
@@ -3727,6 +3754,9 @@ module.exports = {
     sanitizeChatAttachmentList,
     resolveKbSelection,
     resolveTopK,
+    compactAgenticEvent,
+    agenticEventLogLabel,
+    logAgenticRecoveryDetail,
     createRateLimiter,
     preloadRagModules,
     isRagWorkerKeepAliveEnabled: () => RAG_WORKER_KEEP_ALIVE

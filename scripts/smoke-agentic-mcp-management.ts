@@ -132,6 +132,35 @@ async function main() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-mcp-management-'));
   const dataRoot = path.join(root, 'data');
   fs.mkdirSync(dataRoot, { recursive: true });
+  let defaultZipLimitIsOneGiB = false;
+  try {
+    if (typeof __test.validateMcpZipSize === 'function') {
+      __test.validateMcpZipSize(1024 * 1024 * 1024);
+      try {
+        __test.validateMcpZipSize((1024 * 1024 * 1024) + 1);
+      } catch (err) {
+        defaultZipLimitIsOneGiB = String(err?.message || err) === 'mcp_zip_too_large';
+      }
+    }
+  } catch {
+    defaultZipLimitIsOneGiB = false;
+  }
+  assert(defaultZipLimitIsOneGiB, 'default MCP ZIP size limit should accept 1 GiB and reject larger archives');
+  const playwrightChromeDllEntry = 'playwright-mcp/node_modules/playwright-core/.local-browsers/chromium/chrome-win64/chrome.dll';
+  let defaultZipEntryLimitIsOneGiB = false;
+  try {
+    if (typeof __test.validateMcpZipEntrySize === 'function') {
+      __test.validateMcpZipEntrySize(1024 * 1024 * 1024, playwrightChromeDllEntry);
+      try {
+        __test.validateMcpZipEntrySize((1024 * 1024 * 1024) + 1, playwrightChromeDllEntry);
+      } catch (err) {
+        defaultZipEntryLimitIsOneGiB = String(err?.message || err) === `mcp_zip_entry_too_large:${playwrightChromeDllEntry}`;
+      }
+    }
+  } catch {
+    defaultZipEntryLimitIsOneGiB = false;
+  }
+  assert(defaultZipEntryLimitIsOneGiB, 'default MCP ZIP entry size limit should accept 1 GiB Playwright files and reject larger entries');
   const zipPath = path.join(root, 'mock-mcp.zip');
   writeZip(zipPath, packageEntries('1.0.0'));
 

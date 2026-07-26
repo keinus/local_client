@@ -482,20 +482,40 @@ function buildRenderExpression() {
         childElementCount: Number(liveReasoningHost?.childElementCount || 0),
         textNodeCount: [...(liveReasoningHost?.childNodes || [])].filter((node) => node.nodeType === Node.TEXT_NODE).length
       };
-      const mirrorRunId = 'agentic_mirror_fifo_smoke';
-      const mirrorChunks = Array.from({ length: 1800 }, (_, index) => (
-        'mirrored chunk ' + String(index).padStart(4, '0') + ' ' + 'x'.repeat(64) + '\\n'
-      ));
-      const mirroredText = mirrorChunks.join('');
-      for (const chunk of mirrorChunks) window.__agenticSmokeRender.recordMirroredText(mirrorRunId, chunk);
-      const mirrorSuffix = 'MIRROR_UNMATCHED_SUFFIX';
-      const mirrorReplayRemainder = window.__agenticSmokeRender.consumeMirroredDelta(mirrorRunId, mirroredText + mirrorSuffix);
-      const mirrorQueueSnapshot = {
-        mirroredLength: mirroredText.length,
-        replayRemainder: mirrorReplayRemainder,
-        nextUnbufferedDelta: window.__agenticSmokeRender.consumeMirroredDelta(mirrorRunId, 'NEXT_VISIBLE_DELTA')
+      const finalReplayRunId = 'agentic_final_replay_smoke';
+      const finalReplayStreamRequestId = 'agentic-final-replay-stream';
+      const finalReplayMarker = 'AGENTIC_FINAL_REPLAY_MARKER';
+      const countFinalReplayMarker = (value) => String(value || '').split(finalReplayMarker).length - 1;
+      window.__agenticSmokeRender.renderRun({
+        runId: finalReplayRunId,
+        status: 'running',
+        prompt: 'final replay deduplication smoke',
+        agenticEvents: []
+      });
+      window.__agenticSmokeRender.streamEvent({
+        streamRequestId: finalReplayStreamRequestId,
+        agentic: { type: 'text_delta', step: 1, text: '\\n' + finalReplayMarker }
+      });
+      await wait(80);
+      const finalReplayProgressSnapshot = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.streamEvent({
+        streamRequestId: finalReplayStreamRequestId,
+        delta: finalReplayMarker
+      });
+      await wait(80);
+      const finalReplayBufferedSnapshot = window.__agenticSmokeRender.snapshot();
+      window.__agenticSmokeRender.streamEvent({
+        streamRequestId: finalReplayStreamRequestId,
+        done: true
+      });
+      await wait(80);
+      const finalReplayDoneSnapshot = window.__agenticSmokeRender.snapshot();
+      const finalReplaySnapshot = {
+        progressOccurrences: countFinalReplayMarker(finalReplayProgressSnapshot.text),
+        bufferedOccurrences: countFinalReplayMarker(finalReplayBufferedSnapshot.text),
+        doneOccurrences: countFinalReplayMarker(finalReplayDoneSnapshot.text),
+        finalText: finalReplayDoneSnapshot.finalText
       };
-      window.__agenticSmokeRender.clearMirroredText(mirrorRunId);
       const lazyDetailsMarker = 'LAZY_DETAIL_BODY_MARKER';
       const lazyDetailsOutput = 'lazy detail head '.repeat(160) + lazyDetailsMarker + ' lazy detail tail '.repeat(160);
       window.__agenticSmokeRender.renderRun({
@@ -1183,7 +1203,7 @@ function buildRenderExpression() {
         longFinalSnapshot,
         liveDeltaPerformanceSnapshot,
         liveReasoningPerformanceSnapshot,
-        mirrorQueueSnapshot,
+        finalReplaySnapshot,
         lazyDetailsSnapshot,
         defaultFoldSnapshot,
         stickyScrollSnapshot,
@@ -1329,6 +1349,129 @@ function buildApprovalRenderExpression() {
         owningRunSnapshot,
         finalizedSnapshot
       };
+    })();
+  `;
+}
+
+function buildContextCompressionRenderExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (predicate, timeoutMs = 5000) => {
+        const startedAt = Date.now();
+        while (!predicate()) {
+          if (Date.now() - startedAt > timeoutMs) throw new Error('context_compression_render_timeout');
+          await wait(25);
+        }
+      };
+      await waitFor(() => window.__agenticSmokeRender && window.ChatMarkdownViewer?.renderMarkdown);
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_context_compression_render',
+        status: 'running',
+        prompt: 'context compression rendering smoke',
+        agenticEvents: [
+          {
+            type: 'context_compression',
+            step: 1,
+            output: {
+              strategy: 'deterministic',
+              phase: 'completed',
+              requestAttempt: 2,
+              beforeMessageCount: 598,
+              afterMessageCount: 42,
+              beforeEstimatedTokens: 91000,
+              afterEstimatedTokens: 24000
+            }
+          },
+          {
+            type: 'context_compression',
+            step: 1,
+            output: {
+              strategy: 'llm',
+              phase: 'completed',
+              requestAttempt: 3,
+              beforeMessageCount: 42,
+              afterMessageCount: 2,
+              beforeEstimatedTokens: 24000,
+              afterEstimatedTokens: 4200
+            }
+          },
+          {
+            type: 'context_compression',
+            step: 1,
+            output: {
+              strategy: 'history_reset',
+              phase: 'started',
+              requestAttempt: 4,
+              beforeMessageCount: 2,
+              afterMessageCount: 2,
+              beforeEstimatedTokens: 4200,
+              afterEstimatedTokens: 4200
+            }
+          }
+        ]
+      });
+      await waitFor(() => document.querySelectorAll('[data-agentic-segment-kind="context_compression"]').length === 3);
+      const cards = [...document.querySelectorAll('[data-agentic-segment-kind="context_compression"]')];
+      const activity = document.querySelector('[data-agentic-current-activity-label]');
+      return {
+        ok: true,
+        cardCount: cards.length,
+        text: cards.map((card) => String(card.textContent || '').trim()).join('\\n'),
+        phases: cards.map((card) => String(card.querySelector('.pill')?.textContent || '').trim()),
+        activity: String(activity?.textContent || '').trim()
+      };
+    })();
+  `;
+}
+
+function buildFinalReplayExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const started = Date.now();
+      while (!window.__agenticSmokeRender && Date.now() - started < 30000) {
+        await wait(80);
+      }
+      try {
+        const finalReplayRunId = 'agentic_final_replay_smoke';
+        const finalReplayStreamRequestId = 'agentic-final-replay-stream';
+        const finalReplayMarker = 'AGENTIC_FINAL_REPLAY_MARKER';
+        const countFinalReplayMarker = (value) => String(value || '').split(finalReplayMarker).length - 1;
+        window.__agenticSmokeRender.renderRun({
+          runId: finalReplayRunId,
+          status: 'running',
+          prompt: 'final replay deduplication smoke',
+          agenticEvents: []
+        });
+        window.__agenticSmokeRender.streamEvent({
+          streamRequestId: finalReplayStreamRequestId,
+          agentic: { type: 'text_delta', step: 1, text: '\\n' + finalReplayMarker }
+        });
+        await wait(80);
+        const progressSnapshot = window.__agenticSmokeRender.snapshot();
+        window.__agenticSmokeRender.streamEvent({
+          streamRequestId: finalReplayStreamRequestId,
+          delta: finalReplayMarker
+        });
+        await wait(80);
+        const bufferedSnapshot = window.__agenticSmokeRender.snapshot();
+        window.__agenticSmokeRender.streamEvent({
+          streamRequestId: finalReplayStreamRequestId,
+          done: true
+        });
+        await wait(80);
+        const doneSnapshot = window.__agenticSmokeRender.snapshot();
+        return {
+          ok: true,
+          progressOccurrences: countFinalReplayMarker(progressSnapshot.text),
+          bufferedOccurrences: countFinalReplayMarker(bufferedSnapshot.text),
+          doneOccurrences: countFinalReplayMarker(doneSnapshot.text),
+          finalText: doneSnapshot.finalText
+        };
+      } catch (error) {
+        return { ok: false, error: String(error?.stack || error?.message || error || 'unknown') };
+      }
     })();
   `;
 }
@@ -1569,10 +1712,14 @@ async function main() {
       const completionOnly = process.argv.includes('--completion-only');
       const approvalOnly = process.argv.includes('--approval-only');
       const eventScrollOnly = process.argv.includes('--event-scroll-only');
+      const finalReplayOnly = process.argv.includes('--final-replay-only');
+      const contextCompressionOnly = process.argv.includes('--context-compression-only');
       const focusedMode = process.argv.some((arg) => [
         '--approval-only',
         '--completion-only',
         '--event-scroll-only',
+        '--final-replay-only',
+        '--context-compression-only',
         '--recovery-only',
         '--stream-error-only',
         '--task-panel-only',
@@ -1591,10 +1738,25 @@ async function main() {
       const result: any = await client.evaluate(
         approvalOnly
           ? buildApprovalRenderExpression()
+          : contextCompressionOnly
+            ? buildContextCompressionRenderExpression()
           : completionOnly
             ? buildCompletionRenderExpression()
-            : buildRenderExpression()
+            : finalReplayOnly
+              ? buildFinalReplayExpression()
+              : buildRenderExpression()
       );
+      if (contextCompressionOnly) {
+        assert(result?.ok === true, 'expected context compression render result');
+        assert(result.cardCount === 3, `each compaction phase should render as a card, got ${result.cardCount}`);
+        assert(String(result.text || '').includes('규칙 기반 압축 완료'), 'deterministic compaction card missing');
+        assert(String(result.text || '').includes('LLM 요약 완료'), 'LLM compaction card missing');
+        assert(String(result.text || '').includes('최소 이력 재구성 시작'), 'history reset card missing');
+        assert(String(result.text || '').includes('예상 토큰 91,000 → 24,000'), 'compaction token metrics missing');
+        assert(String(result.activity || '').includes('최소 이력 재구성 진행 중'), `active compaction stage missing: ${result.activity}`);
+        console.log(JSON.stringify(result));
+        return;
+      }
       if (approvalOnly) {
         assert(result?.ok === true, 'expected approval render result');
         assert(result.refreshRaceSnapshot?.approvalControlCount === 2, 'approval event should provide temporary controls while pending refresh is unresolved');
@@ -1628,6 +1790,15 @@ async function main() {
           fullRenderDelta: result.fullRenderDelta,
           partialRenderDelta: result.partialRenderDelta
         }));
+        return;
+      }
+      if (finalReplayOnly) {
+        assert(result?.ok === true, 'expected final replay render result, got ' + result?.error);
+        assert(result.progressOccurrences === 1, 'Agentic progress text should render once before final replay, got ' + JSON.stringify(result));
+        assert(result.bufferedOccurrences === 1, 'Agentic final replay chunks should stay buffered instead of rendering a second copy, got ' + result.bufferedOccurrences);
+        assert(result.doneOccurrences === 1, 'Agentic final replay should still render exactly once after completion, got ' + result.doneOccurrences);
+        assert(result.finalText === 'AGENTIC_FINAL_REPLAY_MARKER', 'Agentic final replay should be promoted to finalText on completion, got ' + result.finalText);
+        console.log(JSON.stringify(result));
         return;
       }
       const streamErrorOnly = process.argv.includes('--stream-error-only');
@@ -1790,9 +1961,10 @@ async function main() {
       assert(Number(result.liveReasoningPerformanceSnapshot?.childElementCount || 0) === 0 && Number(result.liveReasoningPerformanceSnapshot?.textNodeCount || 0) === 1, 'live reasoning should remain one incremental text node');
       assert(Number(result.liveReasoningPerformanceSnapshot?.fullRenderDelta || 0) <= 2, 'live reasoning deltas should not trigger full transcript renders per chunk, got ' + result.liveReasoningPerformanceSnapshot?.fullRenderDelta);
       assert(Number(result.liveReasoningPerformanceSnapshot?.livePatchDelta || 0) >= Number(result.liveReasoningPerformanceSnapshot?.chunkCount || 0) - 2, 'live reasoning deltas should patch the live thinking host, got ' + result.liveReasoningPerformanceSnapshot?.livePatchDelta + ' patches for ' + result.liveReasoningPerformanceSnapshot?.chunkCount + ' chunks');
-      assert(Number(result.mirrorQueueSnapshot?.mirroredLength || 0) > 120000, 'mirror queue smoke must exceed the previous 120000-char limit, got ' + result.mirrorQueueSnapshot?.mirroredLength);
-      assert(result.mirrorQueueSnapshot?.replayRemainder === 'MIRROR_UNMATCHED_SUFFIX', 'mirrored replay should suppress the full buffered prefix exactly once, got ' + result.mirrorQueueSnapshot?.replayRemainder);
-      assert(result.mirrorQueueSnapshot?.nextUnbufferedDelta === 'NEXT_VISIBLE_DELTA', 'mirror queue should be empty after consuming the replayed prefix');
+      assert(result.finalReplaySnapshot?.progressOccurrences === 1, 'Agentic progress text should render once before final replay, got ' + result.finalReplaySnapshot?.progressOccurrences);
+      assert(result.finalReplaySnapshot?.bufferedOccurrences === 1, 'Agentic final replay chunks should stay buffered instead of rendering a second copy, got ' + result.finalReplaySnapshot?.bufferedOccurrences);
+      assert(result.finalReplaySnapshot?.doneOccurrences === 1, 'Agentic final replay should still render exactly once after completion, got ' + result.finalReplaySnapshot?.doneOccurrences);
+      assert(result.finalReplaySnapshot?.finalText === 'AGENTIC_FINAL_REPLAY_MARKER', 'Agentic final replay should be promoted to finalText on completion, got ' + result.finalReplaySnapshot?.finalText);
       assert(Number(result.liveDeltaPerformanceSnapshot?.fullRenderDelta || 0) <= 2, `live text deltas should not trigger full transcript renders per chunk, got ${result.liveDeltaPerformanceSnapshot?.fullRenderDelta}`);
       assert(Number(result.liveDeltaPerformanceSnapshot?.liveAppendDelta || 0) >= Number(result.liveDeltaPerformanceSnapshot?.chunkCount || 0) - 2, `live text deltas should append to the live output host, got ${result.liveDeltaPerformanceSnapshot?.liveAppendDelta} appends for ${result.liveDeltaPerformanceSnapshot?.chunkCount} chunks`);
       assert(Number(result.lazyDetailsSnapshot?.hostCount || 0) >= 1, `folded command/result details should render lazy hosts, got ${result.lazyDetailsSnapshot?.hostCount}`);

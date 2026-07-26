@@ -91,6 +91,16 @@ function compactRetryCause(cause, depth = 0) {
   return Object.keys(out).length ? out : null;
 }
 
+function isUnexpectedRetryableError(err: any = {}) {
+  if (err?.retryable === false || err?.terminal === true) return false;
+  const code = String(err?.code || '').trim();
+  if (
+    code === 'upstream_input_too_large' ||
+    code === 'upstream_input_too_large_after_history_reset'
+  ) return false;
+  return true;
+}
+
 function unexpectedRetryEvent(err, attempt, delayMs, runtime) {
   const message = String(err?.message || err || 'agentic_runtime_failed').trim() || 'agentic_runtime_failed';
   const code = String(err?.code || err?.name || '').trim();
@@ -289,6 +299,7 @@ class AgenticSessionManager {
           };
         } catch (err) {
           if (runOptions.signal?.aborted) throw err;
+          if (!isUnexpectedRetryableError(err)) throw err;
           retryAttempt += 1;
           const delayMs = unexpectedRetryDelayMs(runOptions, retryAttempt);
           runtime.emit(unexpectedRetryEvent(err, retryAttempt, delayMs, runtime));
@@ -322,6 +333,7 @@ module.exports = {
     unexpectedRetryDelayMs,
     waitForUnexpectedRetry,
     unexpectedRetryEvent,
-    compactRetryCause
+    compactRetryCause,
+    isUnexpectedRetryableError
   }
 };

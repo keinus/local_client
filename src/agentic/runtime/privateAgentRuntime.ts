@@ -35,6 +35,14 @@ const {
   createCompressedContinuationSession,
   sanitizeToolPairsForContinuation
 } = require('./contextCompressor');
+const { compactMessagesWithLlm } = require('./llmContextCompactor');
+const {
+  buildContextCompressionEvent,
+  buildMinimalContinuationMessages,
+  isUpstreamInputTooLargeError,
+  resolveAuthoritativeContextWindowTokens,
+  terminalContextCapacityError
+} = require('./contextRecovery');
 const { executeToolCalls: executeToolCallBatch } = require('./toolExecutor');
 const {
   classifyAgenticResponseFailure,
@@ -62,7 +70,7 @@ const {
   extractRequestedArtifactPathsFromMessages,
   isApprovalStatusFinal
 } = require('../artifactCompletion');
-const { estimateJsonBytes, normalizeUpstreamMaxBudget } = require('../../ragPromptBudget');
+const { estimateChatBodyTokens } = require('../../contextWindow/tokenEstimation');
 const { createIterationBudget } = require('./iterationBudget');
 
 function clampInt(value, fallback, min, max) {
@@ -511,12 +519,6 @@ function recoveryInstructionWithDetails(instruction, details) {
   ].join('\n');
 }
 
-function isContextCapacityError(err) {
-  const text = contextCapacityErrorText(err);
-  if (!text) return false;
-  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|request body[\s\S]{0,80}exceeds[\s\S]{0,80}(?:hard cap|bytes)|upstream_input_too_large|input hard cap|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
-}
-
 function contextCompressionRetryMaxChars(err, messages) {
   const rows = Array.isArray(messages) ? messages : [];
   const totalChars = rows.reduce((sum, message) => sum + messageContentText(message?.content).length, 0);
@@ -528,11 +530,6 @@ function contextCompressionRetryMaxChars(err, messages) {
     return Math.max(1000, Math.min(60000, Math.floor(capacity.availableContextTokens * 2.2)));
   }
   return Math.max(1000, Math.min(60000, Math.floor(Math.max(totalChars, 12000) * 0.5)));
-}
-
-function isHardCapContextError(err) {
-  const text = contextCapacityErrorText(err);
-  return /(request body|hard cap|upstream_input_too_large|input hard cap|bytes)/i.test(text);
 }
 
 function compactSystemPromptForContinuation(content, maxChars = 12000) {
@@ -564,16 +561,16 @@ function agenticRequestEstimateBody(options: any = {}, params: any = {}) {
   }).body;
 }
 
-function contextCompressionMaxCharsForByteBudget(messages, estimatedBytes, budget) {
+function contextCompressionMaxCharsForTokenBudget(messages, estimatedTokens, targetTokens) {
   const rows = Array.isArray(messages) ? messages : [];
   const totalChars = rows.reduce((sum, message) => sum + messageContentText(message?.content).length, 0);
-  if (!totalChars || !estimatedBytes || !budget?.targetBytes) return 12000;
-  const ratio = Math.max(0.05, Math.min(0.8, Number(budget.targetBytes || 0) / Number(estimatedBytes || 1)));
+  if (!totalChars || !estimatedTokens || !targetTokens) return 12000;
+  const ratio = Math.max(0.05, Math.min(0.8, Number(targetTokens || 0) / Number(estimatedTokens || 1)));
   return Math.max(1000, Math.min(60000, Math.floor(totalChars * ratio * 0.72)));
 }
 
 const MAX_PREFLIGHT_CONTEXT_COMPRESSIONS = 6;
-const MIN_PREFLIGHT_COMPRESSION_PROGRESS_BYTES = 1024;
+const MIN_PREFLIGHT_COMPRESSION_PROGRESS_TOKENS = 128;
 const RUNTIME_TASK_TODO_ID = 'runtime_task';
 
 function latestUserTaskText(messages) {
@@ -2468,6 +2465,21 @@ class PrivateAgentRuntime {
     const contextCapacity = retryOptions.contextCapacity && typeof retryOptions.contextCapacity === 'object'
       ? retryOptions.contextCapacity
       : {};
+    const beforeMessages = sanitizeHistoryMessages(this.messages);
+    const strategy = String(retryOptions.strategy || 'deterministic');
+    if (retryOptions.emitStarted !== false) {
+      this.emit(buildContextCompressionEvent({
+        strategy,
+        phase: 'started',
+        step,
+        requestAttempt: retryOptions.requestAttempt,
+        recoveryAttempt: retryOptions.recoveryAttempt,
+        beforeMessages,
+        afterMessages: beforeMessages,
+        reason: retryOptions.reason || 'threshold',
+        errorCode: retryOptions.errorCode || ''
+      }));
+    }
     const compacted = compactMessagesForContinuation(this.messages, {
       maxChars: Math.max(1000, Math.min(60000, Math.floor(threshold * 0.75))),
       parentSessionId: this.sessionId || '',
@@ -2514,10 +2526,23 @@ class PrivateAgentRuntime {
     if (canPersist) this.updateThreadState('active', options);
     this.compressedOnce = true;
     this.compressionCount += 1;
-    this.emit({
-      type: 'context_compression',
+    const completedEvent = buildContextCompressionEvent({
+      strategy,
+      phase: 'completed',
       step,
+      requestAttempt: retryOptions.requestAttempt,
+      recoveryAttempt: retryOptions.recoveryAttempt,
+      beforeMessages,
+      afterMessages: this.messages,
+      reason: retryOptions.reason || 'threshold',
+      errorCode: retryOptions.errorCode || '',
+      summaryChars: compacted.summaryChars,
+      metadata: compacted.metadata
+    });
+    this.emit({
+      ...completedEvent,
       output: {
+        ...completedEvent.output,
         parentSessionId,
         childSessionId,
         sourceMessageCount: compacted.sourceMessageCount,
@@ -2537,39 +2562,50 @@ class PrivateAgentRuntime {
   }
 
   preflightCompressContextForRequest(params: any = {}, step = 0) {
-    const budget = normalizeUpstreamMaxBudget(this.options.ragConfig || this.options.rag || {});
+    const contextWindowTokens = resolveAuthoritativeContextWindowTokens({
+      runtime: params.runtime || this.options.runtime,
+      modelProfile: params.profile || this.options.modelProfile
+    });
     const compressionBaseCount = this.compressionCount;
-    let previousEstimatedBytes = Number.POSITIVE_INFINITY;
+    let previousEstimatedTokens = Number.POSITIVE_INFINITY;
     params = {
       ...params,
       messages: this.buildRequestMessages(params)
     };
+    if (!contextWindowTokens) return params;
     for (let attempt = 0; attempt < MAX_PREFLIGHT_CONTEXT_COMPRESSIONS; attempt += 1) {
       const estimateBody = agenticRequestEstimateBody(this.options, params);
-      const estimatedBytes = estimateJsonBytes(estimateBody);
-      if (estimatedBytes <= budget.targetBytes) return params;
-      if (
-        estimatedBytes <= budget.maxBytes &&
-        previousEstimatedBytes - estimatedBytes < MIN_PREFLIGHT_COMPRESSION_PROGRESS_BYTES
-      ) {
-        return params;
-      }
-      previousEstimatedBytes = estimatedBytes;
-      const hardCap = estimatedBytes > budget.maxBytes;
-      const maxChars = contextCompressionMaxCharsForByteBudget(params.messages || this.messages, estimatedBytes, budget);
+      const estimatedTokens = estimateChatBodyTokens(estimateBody);
+      const outputReserveTokens = Math.max(
+        1024,
+        Math.min(
+          Math.floor(contextWindowTokens * 0.25),
+          Number(params.maxTokens || params.max_tokens || 8192)
+        )
+      );
+      const targetTokens = Math.max(1, contextWindowTokens - outputReserveTokens);
+      if (estimatedTokens <= targetTokens) return params;
+      if (previousEstimatedTokens - estimatedTokens < MIN_PREFLIGHT_COMPRESSION_PROGRESS_TOKENS) return params;
+      previousEstimatedTokens = estimatedTokens;
+      const maxChars = contextCompressionMaxCharsForTokenBudget(
+        params.messages || this.messages,
+        estimatedTokens,
+        targetTokens
+      );
       const compressed = this.maybeCompressContext(this.options, step, {
         force: true,
         allowRepeated: true,
         maxCompressions: MAX_PREFLIGHT_CONTEXT_COMPRESSIONS,
         compressionBaseCount,
         maxChars,
-        reason: hardCap ? 'byte_hard_cap_preflight' : 'byte_budget_preflight',
-        compactSystem: true,
-        systemMaxChars: Math.max(5000, Math.min(14000, Math.floor(budget.targetBytes * 0.14))),
+        reason: 'model_context_preflight',
+        strategy: 'deterministic',
+        requestAttempt: 0,
+        recoveryAttempt: 0,
+        compactSystem: false,
         contextCapacity: {
-          estimatedBytes,
-          budgetBytes: budget.maxBytes,
-          targetBytes: budget.targetBytes
+          requestedTokens: estimatedTokens,
+          availableContextTokens: contextWindowTokens
         }
       });
       if (!compressed) return params;
@@ -2579,6 +2615,42 @@ class PrivateAgentRuntime {
       };
     }
     return params;
+  }
+
+  applyCapacityCompaction(compacted, step, details: any = {}) {
+    const beforeMessages = sanitizeHistoryMessages(this.messages);
+    this.messages = sanitizeHistoryMessages(compacted?.messages || []);
+    const event = buildContextCompressionEvent({
+      strategy: details.strategy,
+      phase: 'completed',
+      step,
+      requestAttempt: details.requestAttempt,
+      recoveryAttempt: details.recoveryAttempt,
+      beforeMessages,
+      afterMessages: this.messages,
+      reason: details.reason || 'upstream_input_too_large',
+      errorCode: details.errorCode || 'upstream_input_too_large',
+      summaryChars: compacted?.summaryChars || 0,
+      metadata: compacted?.metadata
+    });
+    this.emit(event);
+    return event;
+  }
+
+  emitCapacityCompactionPhase(step, details: any = {}) {
+    const messages = sanitizeHistoryMessages(this.messages);
+    this.emit(buildContextCompressionEvent({
+      strategy: details.strategy,
+      phase: details.phase,
+      step,
+      requestAttempt: details.requestAttempt,
+      recoveryAttempt: details.recoveryAttempt,
+      beforeMessages: details.beforeMessages || messages,
+      afterMessages: details.afterMessages || messages,
+      reason: details.reason || 'upstream_input_too_large',
+      errorCode: details.errorCode || 'upstream_input_too_large',
+      metadata: details.metadata
+    }));
   }
 
   async runPlannedSynthesis(options: any = {}) {
@@ -2636,62 +2708,167 @@ class PrivateAgentRuntime {
       ? primary.fallbacks
       : Array.isArray(primary.fallbackProviders) ? primary.fallbackProviders : [];
     const runtimes = [primary, ...fallbacks.filter((item) => item && typeof item === 'object')];
-    let lastError = null;
-    for (let index = 0; index < runtimes.length; index += 1) {
-      const candidate = {
-        ...primary,
-        ...runtimes[index],
-        model: runtimes[index].model || primary.model
-      };
-      try {
-        return await requestToolChat({
-          ...params,
-          ragConfig: params.ragConfig || this.options.ragConfig || this.options.rag,
-          runtime: candidate
-        });
-      } catch (err) {
-        lastError = err;
-        if (isContextCapacityError(err) && (!this.compressedOnce || isHardCapContextError(err))) {
-          const contextCapacity = parseContextCapacityTokens(contextCapacityErrorText(err));
-          const hardCap = isHardCapContextError(err);
-          const compressed = this.maybeCompressContext(this.options, step, {
-            force: true,
-            allowRepeated: hardCap,
-            maxCompressions: MAX_PREFLIGHT_CONTEXT_COMPRESSIONS,
-            maxChars: contextCompressionRetryMaxChars(err, this.messages),
-            reason: 'context_capacity_error',
-            compactSystem: hardCap,
-            contextCapacity
-          });
-          if (compressed) {
-            params = {
-              ...params,
-              messages: this.buildRequestMessages(params)
-            };
-            try {
-              return await requestToolChat({
-                ...params,
-                ragConfig: params.ragConfig || this.options.ragConfig || this.options.rag,
-                runtime: candidate
-              });
-            } catch (retryErr) {
-              lastError = retryErr;
-            }
-          }
-        }
-        if (index >= runtimes.length - 1) break;
+    const requestCandidate = async (candidate, requestParams = params) => {
+      return await requestToolChat({
+        ...requestParams,
+        ragConfig: undefined,
+        runtime: candidate
+      });
+    };
+    let lastError: any = null;
+    let recoveryRuntime = primary;
+    try {
+      return await requestCandidate(primary);
+    } catch (err) {
+      lastError = err;
+    }
+
+    if (!isUpstreamInputTooLargeError(lastError)) {
+      for (let index = 1; index < runtimes.length; index += 1) {
+        const candidate = {
+          ...primary,
+          ...runtimes[index],
+          model: runtimes[index].model || primary.model
+        };
         this.emit({
           type: 'provider_fallback',
           step,
           output: {
-            from: primary.model || '',
-            to: runtimes[index + 1].model || primary.model || '',
-            reason: err?.message || String(err || 'provider_failed')
+            from: runtimes[index - 1]?.model || primary.model || '',
+            to: candidate.model || '',
+            reason: lastError?.message || String(lastError || 'provider_failed')
           }
         });
+        try {
+          return await requestCandidate(candidate);
+        } catch (err) {
+          lastError = err;
+          if (isUpstreamInputTooLargeError(lastError)) {
+            recoveryRuntime = candidate;
+            break;
+          }
+        }
+      }
+      if (!isUpstreamInputTooLargeError(lastError)) throw lastError;
+    }
+
+    const deterministicBaseCount = this.compressionCount;
+    this.maybeCompressContext(this.options, step, {
+      force: true,
+      allowRepeated: true,
+      maxCompressions: 1,
+      compressionBaseCount: deterministicBaseCount,
+      maxChars: contextCompressionRetryMaxChars(lastError, this.messages),
+      reason: 'upstream_input_too_large',
+      errorCode: 'upstream_input_too_large',
+      strategy: 'deterministic',
+      requestAttempt: 2,
+      recoveryAttempt: 1,
+      compactSystem: false,
+      contextCapacity: parseContextCapacityTokens(contextCapacityErrorText(lastError))
+    });
+    params = { ...params, messages: this.buildRequestMessages(params) };
+    try {
+      return await requestCandidate(recoveryRuntime, params);
+    } catch (err) {
+      lastError = err;
+      if (!isUpstreamInputTooLargeError(lastError)) throw lastError;
+    }
+
+    const llmBefore = sanitizeHistoryMessages(this.messages);
+    this.emitCapacityCompactionPhase(step, {
+      strategy: 'llm',
+      phase: 'started',
+      requestAttempt: 3,
+      recoveryAttempt: 2,
+      beforeMessages: llmBefore
+    });
+    let llmApplied = false;
+    try {
+      const compactorContextWindow = resolveAuthoritativeContextWindowTokens({
+        runtime: recoveryRuntime,
+        modelProfile: params.profile || this.options.modelProfile
+      });
+      const requestedCompactorOutputTokens = Math.max(512, Number(params.maxTokens || 3000));
+      const compactorOutputTokens = compactorContextWindow
+        ? Math.max(512, Math.min(3000, requestedCompactorOutputTokens, Math.floor(compactorContextWindow * 0.25)))
+        : Math.min(3000, requestedCompactorOutputTokens);
+      const llmCompacted = await compactMessagesWithLlm(this.messages, {
+        runtime: recoveryRuntime,
+        profile: params.profile || this.options.modelProfile,
+        signal: params.signal,
+        fetchImpl: params.fetchImpl,
+        workspaceRoot: this.options.workspaceContext?.workspaceRoot || this.options.workspaceContext?.root || '',
+        workState: this.formatWorkStateForInjection(),
+        maxTokens: compactorOutputTokens,
+        chunkTokens: compactorContextWindow
+          ? Math.max(512, compactorContextWindow - compactorOutputTokens - 1024)
+          : 0
+      });
+      this.applyCapacityCompaction(llmCompacted, step, {
+        strategy: 'llm',
+        requestAttempt: 3,
+        recoveryAttempt: 2
+      });
+      llmApplied = true;
+    } catch (err) {
+      lastError = err;
+      this.emitCapacityCompactionPhase(step, {
+        strategy: 'llm',
+        phase: 'failed',
+        requestAttempt: 3,
+        recoveryAttempt: 2,
+        beforeMessages: llmBefore,
+        metadata: { message: String(err?.message || err || '').slice(0, 500) }
+      });
+      if (!isUpstreamInputTooLargeError(err)) throw err;
+    }
+    if (llmApplied) {
+      params = { ...params, messages: this.buildRequestMessages(params) };
+      try {
+        return await requestCandidate(recoveryRuntime, params);
+      } catch (err) {
+        lastError = err;
+        if (!isUpstreamInputTooLargeError(lastError)) throw lastError;
       }
     }
-    throw lastError;
+
+    const resetBefore = sanitizeHistoryMessages(this.messages);
+    this.emitCapacityCompactionPhase(step, {
+      strategy: 'history_reset',
+      phase: 'started',
+      requestAttempt: 4,
+      recoveryAttempt: 3,
+      beforeMessages: resetBefore
+    });
+    const minimal = buildMinimalContinuationMessages(this.messages, {
+      workState: this.formatWorkStateForInjection(),
+      workspaceRoot: this.options.workspaceContext?.workspaceRoot || this.options.workspaceContext?.root || '',
+      artifactTargets: this.artifactTargets
+    });
+    this.applyCapacityCompaction(minimal, step, {
+      strategy: 'history_reset',
+      requestAttempt: 4,
+      recoveryAttempt: 3
+    });
+    params = { ...params, messages: this.buildRequestMessages(params) };
+    try {
+      return await requestCandidate(recoveryRuntime, params);
+    } catch (err) {
+      lastError = err;
+      if (!isUpstreamInputTooLargeError(lastError)) throw lastError;
+    }
+
+    this.emitCapacityCompactionPhase(step, {
+      strategy: 'history_reset',
+      phase: 'failed',
+      requestAttempt: 4,
+      recoveryAttempt: 3,
+      beforeMessages: resetBefore,
+      afterMessages: this.messages,
+      metadata: { terminal: true }
+    });
+    throw terminalContextCapacityError(lastError);
   }
 
   async runConversation(input: any = {}) {

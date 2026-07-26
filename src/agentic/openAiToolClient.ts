@@ -522,18 +522,27 @@ async function requestToolChatOnce(options: any = {}) {
     timeoutCode: options.timeoutCode || 'agentic_llm_timeout',
     signal: options.signal,
     fetchImpl: options.fetchImpl,
-    maxBodyBytes:
-      options.maxBodyBytes ||
-      options.upstreamMaxBytes ||
-      options.ragConfig?.upstreamMaxBytes ||
-      options.runtime?.maxBodyBytes ||
-      options.runtime?.upstreamMaxBytes,
+    disableBodyByteLimit: true,
+    skipContextWindowPreflight: true,
     body: built.body
   });
   const resp = result.resp;
   if (!resp.ok) {
     const text = await resp.text();
-    throw new Error(`agentic_llm_request_failed:${resp.status}:${text.slice(0, 256)}`);
+    let payload: any = null;
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = null;
+    }
+    const detail = payload?.error && typeof payload.error === 'object' ? payload.error : {};
+    const err: any = new Error(`agentic_llm_request_failed:${resp.status}:${String(detail.message || text).slice(0, 256)}`);
+    err.status = resp.status;
+    err.code = String(detail.code || payload?.code || '').trim() || `http_${resp.status}`;
+    err.type = String(detail.type || payload?.type || '').trim();
+    err.responseBody = text.slice(0, 4096);
+    err.upstreamError = detail;
+    throw err;
   }
 
   let payload = null;

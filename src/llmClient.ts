@@ -507,14 +507,22 @@ async function chatCompletion(options: any = {}): Promise<any> {
     runtime.modelMeta,
     runtime.modelOverrides
   );
-  const contextState = contextWindowState({
-    body,
-    model: body.model || runtime.model,
-    modelProfile,
-    autoCompactThreshold: options.autoCompactThreshold
-  });
-  if (contextState.hard) throw contextWindowTooLargeError(contextState);
-  const prepared = prepareUpstreamJsonBody(body, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
+  if (options.skipContextWindowPreflight !== true) {
+    const contextState = contextWindowState({
+      body,
+      model: body.model || runtime.model,
+      modelProfile,
+      autoCompactThreshold: options.autoCompactThreshold
+    });
+    if (contextState.hard) throw contextWindowTooLargeError(contextState);
+  }
+  const prepared = options.disableBodyByteLimit === true
+    ? {
+        json: JSON.stringify(body),
+        bytes: Buffer.byteLength(JSON.stringify(body), 'utf8'),
+        maxBytes: 0
+      }
+    : prepareUpstreamJsonBody(body, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
   options.onAttempt?.(url);
   const resp = await fetchWithTimeoutAndSignal(
     url,

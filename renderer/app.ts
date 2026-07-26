@@ -50,7 +50,6 @@ const CHAT_HISTORY_COMPACTION = Object.freeze({
 const HISTORY_RECENT_LIMIT = 600;
 const HISTORY_ACTIVE_THREAD_LIMIT = 2000;
 const WORKSPACE_CHAT_MAX_TOKENS = 8192;
-const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 const WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE = Object.freeze({ role: 'system', content: '' });
 const workspacePromptResources = {
   historyCompactionSummaryFull: '',
@@ -393,7 +392,7 @@ const state = {
   agenticSelectedRunId: '',
   agenticStreamRequestId: '',
   agenticRunsRefreshGeneration: 0,
-  agenticMirroredTextByRunId: {},
+  agenticFinalReplayChunksByRunId: {},
   uiBusyCount: 0,
   chatDraft: '',
   chatAttachments: [],
@@ -4084,7 +4083,8 @@ function fallbackModelRecord() {
     tokenizer: String(modelMeta.tokenizer || '').trim(),
     contextWindow: Number.isFinite(Number(modelMeta.contextWindow)) && Number(modelMeta.contextWindow) > 0
       ? Number(modelMeta.contextWindow)
-      : DEFAULT_CONTEXT_WINDOW_TOKENS,
+      : null,
+    contextWindowSource: String(modelMeta.contextWindowSource || '').trim() || 'unknown',
     maxOutputTokens: Number.isFinite(Number(modelMeta.maxOutputTokens)) ? Number(modelMeta.maxOutputTokens) : null,
     supportedParameters: Array.isArray(modelMeta.supportedParameters) ? modelMeta.supportedParameters : [],
     inputModalities: Array.isArray(modelMeta.inputModalities) ? modelMeta.inputModalities : [],
@@ -4122,7 +4122,8 @@ function normalizeStoredModelMeta(row) {
     tokenizer: String(row.tokenizer || '').trim(),
     contextWindow: Number.isFinite(Number(row.contextWindow)) && Number(row.contextWindow) > 0
       ? Number(row.contextWindow)
-      : DEFAULT_CONTEXT_WINDOW_TOKENS,
+      : null,
+    contextWindowSource: String(row.contextWindowSource || '').trim() || 'unknown',
     maxOutputTokens: Number.isFinite(Number(row.maxOutputTokens)) ? Number(row.maxOutputTokens) : null,
     supportedParameters: Array.isArray(row.supportedParameters) ? row.supportedParameters.map((item) => String(item || '').trim()).filter(Boolean) : [],
     inputModalities: Array.isArray(row.inputModalities) ? row.inputModalities.map((item) => String(item || '').trim()).filter(Boolean) : [],
@@ -6097,6 +6098,7 @@ function agenticAlwaysRetainEvent(event) {
     'model_step',
     'runtime_error',
     'runtime_retry',
+    'context_compression',
     'stream_error',
     'recovery',
     'recovery_limit',
@@ -6708,7 +6710,19 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       });
       continue;
     }
-    if (type === 'context_compression' || type === 'tool_batch_start' || type === 'plan_start' || type === 'plan_ready') {
+    if (type === 'context_compression') {
+      const phase = String(event?.output?.phase || 'completed').trim();
+      segments.push({
+        id: agenticTranscriptSegmentId(runId, step, 'context_compression', index),
+        kind: 'context_compression',
+        step,
+        output: event.output,
+        status: phase === 'failed' ? 'failed' : phase === 'started' ? 'running' : 'completed',
+        text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
+      });
+      continue;
+    }
+    if (type === 'tool_batch_start' || type === 'plan_start' || type === 'plan_ready') {
       segments.push({
         id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `${type}-${index}`),
         kind: 'assistant_text',
@@ -7070,76 +7084,33 @@ function renderAgenticTodoRows(output, options: any = {}) {
   `;
 }
 
-function recordAgenticMirroredText(runId, text) {
+function appendAgenticFinalReplayChunk(runId, text) {
   const id = String(runId || '').trim();
   const chunk = String(text || '');
   if (!id || !chunk) return;
-  const buffers = state.agenticMirroredTextByRunId || {};
-  const previous = buffers[id];
-  const queue = previous && typeof previous === 'object' && Array.isArray(previous.chunks)
-    ? previous
-    : {
-        chunks: typeof previous === 'string' && previous ? [previous] : [],
-        headIndex: 0,
-        headOffset: 0
-      };
-  queue.chunks.push(chunk);
-  buffers[id] = queue;
-  state.agenticMirroredTextByRunId = buffers;
+  const buffers = state.agenticFinalReplayChunksByRunId || {};
+  const chunks = Array.isArray(buffers[id]) ? buffers[id] : [];
+  chunks.push(chunk);
+  buffers[id] = chunks;
+  state.agenticFinalReplayChunksByRunId = buffers;
 }
 
-function consumeAgenticMirroredDelta(runId, text) {
+function takeAgenticFinalReplayText(runId) {
   const id = String(runId || '').trim();
-  const chunk = String(text || '');
-  if (!id || !chunk) return chunk;
-  const buffers = state.agenticMirroredTextByRunId || {};
-  const previous = buffers[id];
-  const queue = previous && typeof previous === 'object' && Array.isArray(previous.chunks)
-    ? previous
-    : {
-        chunks: typeof previous === 'string' && previous ? [previous] : [],
-        headIndex: 0,
-        headOffset: 0
-      };
-  let incomingOffset = 0;
-  while (incomingOffset < chunk.length && queue.headIndex < queue.chunks.length) {
-    const mirroredChunk = String(queue.chunks[queue.headIndex] || '');
-    const mirroredRemaining = mirroredChunk.length - queue.headOffset;
-    if (mirroredRemaining <= 0) {
-      queue.headIndex += 1;
-      queue.headOffset = 0;
-      continue;
-    }
-    const compareLength = Math.min(mirroredRemaining, chunk.length - incomingOffset);
-    const mirroredPart = mirroredChunk.slice(queue.headOffset, queue.headOffset + compareLength);
-    const incomingPart = chunk.slice(incomingOffset, incomingOffset + compareLength);
-    if (mirroredPart !== incomingPart) break;
-    incomingOffset += compareLength;
-    queue.headOffset += compareLength;
-    if (queue.headOffset >= mirroredChunk.length) {
-      queue.headIndex += 1;
-      queue.headOffset = 0;
-    }
-  }
-  if (queue.headIndex >= queue.chunks.length) {
-    delete buffers[id];
-  } else {
-    if (queue.headIndex > 64) {
-      queue.chunks = queue.chunks.slice(queue.headIndex);
-      queue.headIndex = 0;
-    }
-    buffers[id] = queue;
-  }
-  state.agenticMirroredTextByRunId = buffers;
-  return incomingOffset ? chunk.slice(incomingOffset) : chunk;
-}
-
-function clearAgenticMirroredText(runId) {
-  const id = String(runId || '').trim();
-  if (!id || !state.agenticMirroredTextByRunId?.[id]) return;
-  const buffers = state.agenticMirroredTextByRunId || {};
+  if (!id) return '';
+  const buffers = state.agenticFinalReplayChunksByRunId || {};
+  const chunks = Array.isArray(buffers[id]) ? buffers[id] : [];
   delete buffers[id];
-  state.agenticMirroredTextByRunId = buffers;
+  state.agenticFinalReplayChunksByRunId = buffers;
+  return chunks.join('');
+}
+
+function clearAgenticFinalReplay(runId) {
+  const id = String(runId || '').trim();
+  if (!id || !state.agenticFinalReplayChunksByRunId?.[id]) return;
+  const buffers = state.agenticFinalReplayChunksByRunId || {};
+  delete buffers[id];
+  state.agenticFinalReplayChunksByRunId = buffers;
 }
 
 function agenticEventNeedsTranscriptRender(type) {
@@ -7818,6 +7789,23 @@ function agenticCurrentActivity(run) {
     const type = String(event.type || event.event || '').trim();
     const step = Number(event.step || 0) || 0;
     const tool = String(event.tool || event.name || '').trim() || '도구';
+    if (type === 'context_compression') {
+      const output = event?.output && typeof event.output === 'object' ? event.output : {};
+      const strategy = String(output.strategy || 'deterministic').trim();
+      const phase = String(output.phase || 'completed').trim();
+      const strategyLabel = strategy === 'llm'
+        ? 'LLM 요약'
+        : strategy === 'history_reset'
+          ? '최소 이력 재구성'
+          : '규칙 기반 압축';
+      const phaseLabel = phase === 'started' ? '진행 중' : phase === 'failed' ? '실패' : '완료';
+      return {
+        ...base,
+        activityLabel: `컨텍스트 복구 · ${strategyLabel} ${phaseLabel}`,
+        tone: phase === 'failed' ? 'danger' : phase === 'completed' ? 'good' : 'warning',
+        source: type
+      };
+    }
     if (type === 'runtime_retry' || event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying') {
       return { ...base, activityLabel: '오류 발생 · 재시도 중', tone: 'danger', source: type || 'runtime_retry' };
     }
@@ -7977,9 +7965,25 @@ function agenticEventOutputText(event) {
   }
   if (type === 'context_compression') {
     const output = event.output && typeof event.output === 'object' ? event.output : {};
-    const reason = String(output.reason || '').trim() || 'budget';
-    const summaryChars = Number(output.summaryChars || 0);
-    return `Context 압축 적용: ${reason}${summaryChars ? `, summary ${formatNumber(summaryChars)} chars` : ''}`;
+    const strategy = String(output.strategy || 'deterministic').trim();
+    const phase = String(output.phase || 'completed').trim();
+    const strategyLabel = strategy === 'llm'
+      ? 'LLM 요약'
+      : strategy === 'history_reset'
+        ? '최소 이력 재구성'
+        : '규칙 기반 압축';
+    const phaseLabel = phase === 'started' ? '시작' : phase === 'failed' ? '실패' : '완료';
+    const requestAttempt = Number(output.requestAttempt || 0);
+    const beforeMessages = Number(output.beforeMessageCount || output.sourceMessageCount || 0);
+    const afterMessages = Number(output.afterMessageCount || output.retainedTailCount || 0);
+    const beforeTokens = Number(output.beforeEstimatedTokens || 0);
+    const afterTokens = Number(output.afterEstimatedTokens || 0);
+    const metrics = [
+      requestAttempt ? `요청 ${formatNumber(requestAttempt)}회차` : '',
+      beforeMessages || afterMessages ? `메시지 ${formatNumber(beforeMessages)} → ${formatNumber(afterMessages)}` : '',
+      beforeTokens || afterTokens ? `예상 토큰 ${formatNumber(beforeTokens)} → ${formatNumber(afterTokens)}` : ''
+    ].filter(Boolean).join(' · ');
+    return `컨텍스트 복구 · ${strategyLabel} ${phaseLabel}${metrics ? ` (${metrics})` : ''}`;
   }
   if (type === 'step_start') return `[step ${Number(event.step || 0) || ''}] 다음 행동을 결정합니다.`;
   if (type === 'step_finish') return `[step ${Number(event.step || 0) || ''}] 완료`;
@@ -8139,6 +8143,7 @@ function agenticSegmentTitle(segment) {
   if (kind === 'approval') return 'Approval required';
   if (kind === 'error') return 'Error';
   if (kind === 'recovery') return 'Recovery';
+  if (kind === 'context_compression') return '컨텍스트 복구';
   return `Output${step ? ` - step ${step}` : ''}`;
 }
 
@@ -8405,12 +8410,19 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
       </article>
     `;
   }
-  if (kind === 'error' || kind === 'recovery') {
+  if (kind === 'error' || kind === 'recovery' || kind === 'context_compression') {
+    const compression = kind === 'context_compression';
+    const compressionPhase = String(segment?.output?.phase || '').trim();
+    const pillTone = kind === 'error' || (compression && compressionPhase === 'failed')
+      ? 'danger'
+      : compression && compressionPhase === 'completed'
+        ? 'good'
+        : 'warning';
     return `
-      <article class="agentic-transcript-segment agentic-segment-${escAttr(kind)}" ${attrs}>
+      <article class="agentic-transcript-segment agentic-segment-${escAttr(compression ? 'recovery' : kind)}" ${attrs}>
         <div class="agentic-segment-head">
           <span class="agentic-segment-title">${esc(title)}</span>
-          <span class="pill ${kind === 'error' ? 'danger' : 'warning'}">${esc(segment.status || kind)}</span>
+          <span class="pill ${pillTone}">${esc(compressionPhase || segment.status || kind)}</span>
         </div>
         <div class="agentic-segment-text">${esc(segment.text || '')}</div>
       </article>
@@ -15147,7 +15159,7 @@ function startNewAgenticConversation() {
   state.agenticStreamRequestId = '';
   state.agenticCanceling = false;
   state.agenticModel = defaultAgenticModelId();
-  state.agenticMirroredTextByRunId = {};
+  state.agenticFinalReplayChunksByRunId = {};
   resetAgenticOutputScrollState();
   saveStoredAgenticThreadId(threadId);
   renderAgenticView();
@@ -15275,13 +15287,10 @@ function handleAgenticStream(event) {
       const chunk = agentic.text || agentic.delta || '';
       appendAgenticRunOutput(runId, chunk);
       if (chunk) {
-        recordAgenticMirroredText(runId, chunk);
         liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
         if (!liveTranscriptPatched) transcriptNeedsRender = true;
       }
     } else if (type === 'context_compression') {
-      const chunk = `\n\n[context 압축 후 재시도]\n\n`;
-      appendAgenticRunOutput(runId, chunk);
       transcriptNeedsRender = true;
     } else if (agenticEventRequiresApproval(agentic)) {
       const chunk = `\n\n[승인 필요] 계속하려면 대기 중인 승인 요청을 검토하세요.\n\n`;
@@ -15294,7 +15303,6 @@ function handleAgenticStream(event) {
       if (chunk) {
         appendAgenticRunOutput(runId, chunk);
         if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
-          recordAgenticMirroredText(runId, chunk);
           liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
           if (!liveTranscriptPatched) transcriptNeedsRender = true;
         }
@@ -15332,12 +15340,8 @@ function handleAgenticStream(event) {
     }
   }
   if (event.delta) {
-    const visibleDelta = consumeAgenticMirroredDelta(runId, event.delta);
-    if (visibleDelta) {
-      appendAgenticRunEvent(runId, { type: 'text_delta', step: 0, text: visibleDelta });
-      appendAgenticRunOutput(runId, visibleDelta);
-      if (!appendAgenticLiveOutput(runId, visibleDelta)) transcriptNeedsRender = true;
-    }
+    // Agentic progress renders from event.agentic; this OpenAI-compatible delta is the final replay.
+    appendAgenticFinalReplayChunk(runId, event.delta);
   }
   if (event.reasoning) {
     appendAgenticRunEvent(runId, { type: 'reasoning_delta', step: 0, reasoning: event.reasoning });
@@ -15356,13 +15360,20 @@ function handleAgenticStream(event) {
       errorDetails: streamError.output,
       status: 'failed'
     });
+    clearAgenticFinalReplay(runId);
     transcriptNeedsRender = true;
   }
   if (transcriptNeedsRender) {
     scheduleAgenticMessagesRender();
   }
   if (event.done) {
-    clearAgenticMirroredText(runId);
+    const finalReplayText = takeAgenticFinalReplayText(runId).trim();
+    if (finalReplayText) {
+      updateAgenticRun(runId, {
+        finalText: finalReplayText,
+        updatedAt: new Date().toISOString()
+      });
+    }
     if (agenticMessagesRenderFrame) {
       flushAgenticMessagesRender();
     } else if (!renderAgenticRunMessagesFromState(runId)) {
@@ -15720,6 +15731,7 @@ async function decideAgenticApproval(approvalId, approved, approvalRunId = '') {
   } finally {
     state.agenticApprovalBusyIds = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).filter((row) => row !== id);
     if (approved === true) {
+      clearAgenticFinalReplay(targetRunId);
       state.agenticRunning = false;
       state.agenticStreamRequestId = '';
     }
@@ -15932,6 +15944,8 @@ async function startAgenticRun() {
       ].slice(0, 100);
     }
   } finally {
+    clearAgenticFinalReplay(pendingRunId);
+    clearAgenticFinalReplay(state.agenticRunId);
     if (state.agenticStreamRequestId === streamRequestId) {
       state.agenticRunning = false;
       state.agenticStreamRequestId = '';
@@ -15964,6 +15978,7 @@ async function cancelAgenticRun() {
         status: 'cancelled',
         completedAt: canceledAt
       });
+      clearAgenticFinalReplay(runId);
     }
     state.agenticRunEvents = [
       ...state.agenticRunEvents,
@@ -18641,14 +18656,13 @@ function installAgenticSmokeRenderHook() {
       }
       return this.snapshot();
     },
-    recordMirroredText(runId, text) {
-      recordAgenticMirroredText(runId, text);
-    },
-    consumeMirroredDelta(runId, text) {
-      return consumeAgenticMirroredDelta(runId, text);
-    },
-    clearMirroredText(runId) {
-      clearAgenticMirroredText(runId);
+    streamEvent(event) {
+      const input = event && typeof event === 'object' ? event : {};
+      const streamRequestId = String(input.streamRequestId || state.agenticStreamRequestId || 'agentic-smoke-stream').trim();
+      state.agenticStreamRequestId = streamRequestId;
+      handleAgenticStream({ ...input, streamRequestId });
+      if (agenticMessagesRenderFrame) flushAgenticMessagesRender();
+      return this.snapshot();
     },
     resetScroll() {
       resetAgenticOutputScrollState();
@@ -18687,6 +18701,7 @@ function installAgenticSmokeRenderHook() {
         approvalIds: box ? [...box.querySelectorAll('[data-agentic-approval]')].map((button) => String(button.getAttribute('data-agentic-approval') || '')) : [],
         approvalRunIds: box ? [...box.querySelectorAll('[data-agentic-approval]')].map((button) => String(button.getAttribute('data-agentic-approval-run-id') || '')) : [],
         eventTypes: agenticRunEventList(run).map((event) => String(event?.type || event?.event || '')),
+        finalText: String(run?.finalText || run?.final_text || ''),
         text: box?.innerText || ''
       };
     }
