@@ -767,6 +767,9 @@ async function main() {
     assert(Number(failedFinalize.remaining || 0) === 1, 'finalize failure must leave the queue for retry');
     assert(Number(pendingFinalizeRow?.finalize_pending || 0) === 1, 'finalize failure should preserve the durable marker');
     assert(String(pendingFinalizeDoc.vector_status || '') === 'pending', 'finalize failure should leave the doc pending');
+    const pendingFinalizeStats = wikiStats(finalizeFailureRoot, config).vectorQueue;
+    assert(Number(pendingFinalizeStats.total || 0) === 1, 'finalize failure should retain one durable queue row');
+    assert(Number(pendingFinalizeStats.staged || 0) === 1, 'finalize failure should report one durable staged row');
     const upsertsBeforeFinalizeRecovery = upsertCalls;
     finalizeFailure = '';
     const recoveredFinalize = await retryVectorSyncQueue(finalizeFailureRoot, { limit: 1, batchSize: 1 }, config);
@@ -775,6 +778,9 @@ async function main() {
     assert(Number(recoveredFinalize.recoveredFinalized || 0) === 1, 'retry should commit one recovered finalize marker');
     assert(upsertCalls === upsertsBeforeFinalizeRecovery, 'finalize recovery must not repeat the Lance upsert');
     assert(Number(recoveredFinalize.remaining || 0) === 0, 'finalize retry should clear the queue');
+    const recoveredFinalizeStats = wikiStats(finalizeFailureRoot, config).vectorQueue;
+    assert(Number(recoveredFinalizeStats.total || 0) === 0, 'finalize recovery should clear the durable queue');
+    assert(Number(recoveredFinalizeStats.staged || 0) === 0, 'finalize recovery should clear the durable staged count');
     const finalizeFailureStats = {
       failedOk: failedFinalize.ok,
       remaining: failedFinalize.remaining,

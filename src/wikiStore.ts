@@ -3012,7 +3012,7 @@ function pushReason(map, reason, count = 1) {
 function vectorQueueSummary(db, config: any = {}) {
   const support = getWikiVectorSupportStatus(config);
   const rows = db.prepare(
-    `SELECT q.op, q.attempts, q.last_error,
+    `SELECT q.op, q.attempts, q.last_error, q.finalize_pending,
             d.id AS wiki_doc_id, d.layer, d.status, d.vector_status
      FROM vector_sync_queue q
      LEFT JOIN wiki_docs d ON d.id = q.doc_id
@@ -3021,9 +3021,11 @@ function vectorQueueSummary(db, config: any = {}) {
   const byOp: any = {};
   const byStatus: any = {};
   const reasonCounts = new Map();
+  let staged = 0;
   for (const row of rows) {
     const op = String(row.op || 'unknown');
     const vectorStatus = row.wiki_doc_id ? String(row.vector_status || 'unknown') : 'missing';
+    if (Number(row.finalize_pending || 0) === 1) staged += 1;
     byOp[op] = Number(byOp[op] || 0) + 1;
     byStatus[vectorStatus] = Number(byStatus[vectorStatus] || 0) + 1;
     if (op === 'delete') {
@@ -3043,6 +3045,7 @@ function vectorQueueSummary(db, config: any = {}) {
   }
   return {
     total: rows.length,
+    staged,
     byOp,
     byStatus,
     reasons: [...reasonCounts.entries()]
