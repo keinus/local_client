@@ -21,6 +21,7 @@ let resetCalls = 0;
 let onFinalize: any = null;
 let vectorSearchCalls = 0;
 let vectorTableExists = true;
+let vectorPhysicalRowCount = 1;
 let vectorSearchRows: any[] = [];
 
 function resetVectorStats() {
@@ -42,7 +43,17 @@ function resetVectorStats() {
   onFinalize = null;
   vectorSearchCalls = 0;
   vectorTableExists = true;
+  vectorPhysicalRowCount = 1;
   vectorSearchRows = [];
+}
+
+async function waitFor(predicate, timeoutMs = 2000) {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('wait_timeout');
 }
 
 Module._load = function patchedLoad(request, parent, isMain) {
@@ -51,7 +62,7 @@ Module._load = function patchedLoad(request, parent, isMain) {
       connect: async () => ({
         tableNames: async () => vectorTableExists ? [supportTableName] : [],
         openTable: async () => ({
-          countRows: async () => 1,
+          countRows: async () => vectorPhysicalRowCount,
           close: async () => {}
         }),
         close: async () => {}
@@ -153,6 +164,8 @@ const {
   rebuildVectorIndex,
   searchWikiDocs,
   relatedWikiDocs,
+  scheduleVectorSyncDrain,
+  stopBackgroundVectorDrains,
   wikiStats
 } = require('../src/wikiStore');
 const { getAppDb } = require('../src/sqliteDb');
@@ -903,6 +916,277 @@ async function main() {
     };
 
     resetVectorStats();
+    const partialSuccessRoot = tempDataRoot('local-rag-wiki-vector-partial-success-identity');
+    initWiki(partialSuccessRoot, config);
+    const partialSuccessDoc = createWikiDoc(partialSuccessRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/partial-success.md',
+      title: 'Partial success',
+      bodyMarkdown: '# Partial success\n\nThis row should establish the physical table identity.'
+    }, config);
+    const partialFailureDoc = createWikiDoc(partialSuccessRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/partial-failure.md',
+      title: 'Partial failure',
+      bodyMarkdown: '# Partial failure\n\nThis row simulates shutdown during embedding.'
+    }, config);
+    onUpsert = async (batch) => {
+      if (batch.some((doc) => doc.id === partialFailureDoc.id)) {
+        throw new Error('embedding_host_shutting_down');
+      }
+    };
+    const partialDrain = await retryVectorSyncQueue(
+      partialSuccessRoot,
+      { limit: 2, batchSize: 2 },
+      config
+    );
+    const partialSuccessDb = getAppDb(partialSuccessRoot, config);
+    const partialVectorState = partialSuccessDb.prepare(
+      'SELECT requires_full_rebuild, indexed_table_name FROM wiki_vector_state WHERE id = 1'
+    ).get();
+    const partialSuccessRow = getWikiDoc(partialSuccessRoot, partialSuccessDoc.id, config);
+    const partialFailureRow = getWikiDoc(partialSuccessRoot, partialFailureDoc.id, config);
+    assert(partialDrain.ok === false && Number(partialDrain.failed || 0) === 1,
+      `partial drain should retain the singleton failure: ${JSON.stringify(partialDrain)}`);
+    assert(Number(partialDrain.processed || 0) === 1,
+      `partial drain should finalize one successful row, got ${partialDrain.processed}`);
+    assert(String(partialSuccessRow.vector_status || '') === 'synced',
+      'partial drain should commit the physically finalized row');
+    assert(String(partialFailureRow.vector_status || '') === 'failed',
+      'partial drain should retain the failed row for retry');
+    assert(String(partialVectorState?.indexed_table_name || '') === supportTableName,
+      'partial finalized success must establish the indexed table identity');
+    assert(Number(partialVectorState?.requires_full_rebuild || 0) === 0,
+      'partial finalized success must not require a full rebuild');
+    assert(Number(partialSuccessDb.prepare('SELECT COUNT(*) AS n FROM vector_sync_queue').get().n || 0) === 1,
+      'partial drain should leave only the failed row queued');
+    const partialSuccessStats = {
+      processed: partialDrain.processed,
+      failed: partialDrain.failed,
+      indexedTableName: partialVectorState.indexed_table_name
+    };
+
+    resetVectorStats();
+    const untrackedRecoveryRoot = tempDataRoot('local-rag-wiki-vector-untracked-identity-recovery');
+    initWiki(untrackedRecoveryRoot, config);
+    createWikiDoc(untrackedRecoveryRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/untracked-synced.md',
+      title: 'Untracked synced',
+      bodyMarkdown: '# Untracked synced\n\nThis row already exists in the physical table.'
+    }, config);
+    const recoverySetup = await retryVectorSyncQueue(untrackedRecoveryRoot, { limit: 1 }, config);
+    assert(recoverySetup.ok && Number(recoverySetup.processed || 0) === 1,
+      'untracked recovery setup should index the first row');
+    createWikiDoc(untrackedRecoveryRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/untracked-pending.md',
+      title: 'Untracked pending',
+      bodyMarkdown: '# Untracked pending\n\nOnly this row should be embedded after identity adoption.'
+    }, config);
+    const untrackedRecoveryDb = getAppDb(untrackedRecoveryRoot, config);
+    untrackedRecoveryDb.prepare(
+      `UPDATE wiki_vector_state
+       SET requires_full_rebuild = 1,
+           reason = 'vector_table_identity_untracked',
+           generation = generation + 1,
+           indexed_table_name = ''
+       WHERE id = 1`
+    ).run();
+    const upsertsBeforeIdentityRecovery = upsertCalls;
+    const recoveredUntracked = await retryVectorSyncQueue(
+      untrackedRecoveryRoot,
+      { limit: 1, batchSize: 1 },
+      config
+    );
+    const recoveredUntrackedState = untrackedRecoveryDb.prepare(
+      'SELECT requires_full_rebuild, reason, indexed_table_name FROM wiki_vector_state WHERE id = 1'
+    ).get();
+    assert(recoveredUntracked.ok && Number(recoveredUntracked.processed || 0) === 1,
+      `verified untracked identity should continue the pending drain: ${JSON.stringify(recoveredUntracked)}`);
+    assert(upsertCalls === upsertsBeforeIdentityRecovery + 1,
+      'verified identity recovery must embed only the pending row');
+    assert(Number(recoveredUntrackedState?.requires_full_rebuild || 0) === 0,
+      'verified identity recovery should clear the untracked rebuild flag');
+    assert(String(recoveredUntrackedState?.reason || '') === '',
+      'verified identity recovery should clear the rebuild reason');
+    assert(String(recoveredUntrackedState?.indexed_table_name || '') === supportTableName,
+      'verified identity recovery should adopt the current table');
+    const untrackedRecoveryStats = {
+      processed: recoveredUntracked.processed,
+      indexedTableName: recoveredUntrackedState.indexed_table_name,
+      upserts: upsertCalls - upsertsBeforeIdentityRecovery
+    };
+
+    resetVectorStats();
+    const untrackedMismatchRoot = tempDataRoot('local-rag-wiki-vector-untracked-identity-mismatch');
+    initWiki(untrackedMismatchRoot, config);
+    createWikiDoc(untrackedMismatchRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/untracked-mismatch-synced.md',
+      title: 'Untracked mismatch synced',
+      bodyMarkdown: '# Untracked mismatch synced\n\nThe fake physical verifier will report this row missing.'
+    }, config);
+    const mismatchSetup = await retryVectorSyncQueue(untrackedMismatchRoot, { limit: 1 }, config);
+    assert(mismatchSetup.ok && Number(mismatchSetup.processed || 0) === 1,
+      'untracked mismatch setup should index the first row');
+    createWikiDoc(untrackedMismatchRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/untracked-mismatch-pending.md',
+      title: 'Untracked mismatch pending',
+      bodyMarkdown: '# Untracked mismatch pending\n\nThis row must remain queued when verification fails.'
+    }, config);
+    const untrackedMismatchDb = getAppDb(untrackedMismatchRoot, config);
+    untrackedMismatchDb.prepare(
+      `UPDATE wiki_vector_state
+       SET requires_full_rebuild = 1,
+           reason = 'vector_table_identity_untracked',
+           generation = generation + 1,
+           indexed_table_name = ''
+       WHERE id = 1`
+    ).run();
+    vectorPhysicalRowCount = 0;
+    const upsertsBeforeMismatchRecovery = upsertCalls;
+    const rejectedUntracked = await retryVectorSyncQueue(
+      untrackedMismatchRoot,
+      { limit: 1, batchSize: 1 },
+      config
+    );
+    assert(rejectedUntracked.fullRebuildRequired === true,
+      'physical mismatch must preserve the full rebuild requirement');
+    assert(upsertCalls === upsertsBeforeMismatchRecovery,
+      'physical mismatch must not write pending rows into an unverified table');
+    assert(String(untrackedMismatchDb.prepare(
+      'SELECT indexed_table_name FROM wiki_vector_state WHERE id = 1'
+    ).get()?.indexed_table_name || '') === '', 'physical mismatch must not adopt the current table');
+    const untrackedMismatchStats = {
+      required: rejectedUntracked.fullRebuildRequired,
+      upserts: upsertCalls - upsertsBeforeMismatchRecovery
+    };
+
+    resetVectorStats();
+    const untrackedRevisionRoot = tempDataRoot('local-rag-wiki-vector-untracked-revision-mismatch');
+    initWiki(untrackedRevisionRoot, config);
+    const untrackedRevisionDoc = createWikiDoc(untrackedRevisionRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/untracked-revision-synced.md',
+      title: 'Untracked revision synced',
+      bodyMarkdown: '# Untracked revision synced\n\nIts indexed revision will be made stale.'
+    }, config);
+    const revisionSetup = await retryVectorSyncQueue(untrackedRevisionRoot, { limit: 1 }, config);
+    assert(revisionSetup.ok && Number(revisionSetup.processed || 0) === 1,
+      'untracked revision setup should index the first row');
+    createWikiDoc(untrackedRevisionRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/untracked-revision-pending.md',
+      title: 'Untracked revision pending',
+      bodyMarkdown: '# Untracked revision pending\n\nThis row must wait for safe recovery.'
+    }, config);
+    const untrackedRevisionDb = getAppDb(untrackedRevisionRoot, config);
+    untrackedRevisionDb.prepare(
+      `UPDATE wiki_docs
+       SET vector_indexed_revision = 0
+       WHERE id = ?`
+    ).run(untrackedRevisionDoc.id);
+    untrackedRevisionDb.prepare(
+      `UPDATE wiki_vector_state
+       SET requires_full_rebuild = 1,
+           reason = 'vector_table_identity_untracked',
+           generation = generation + 1,
+           indexed_table_name = ''
+       WHERE id = 1`
+    ).run();
+    const upsertsBeforeRevisionRecovery = upsertCalls;
+    const rejectedRevisionRecovery = await retryVectorSyncQueue(
+      untrackedRevisionRoot,
+      { limit: 1, batchSize: 1 },
+      config
+    );
+    assert(rejectedRevisionRecovery.fullRebuildRequired === true,
+      'untracked identity with a stale synced revision must require a full rebuild');
+    assert(upsertCalls === upsertsBeforeRevisionRecovery,
+      'stale synced revision must prevent pending writes before identity recovery');
+    assert(String(untrackedRevisionDb.prepare(
+      'SELECT indexed_table_name FROM wiki_vector_state WHERE id = 1'
+    ).get()?.indexed_table_name || '') === '', 'stale synced revision must not adopt the current table');
+    const untrackedRevisionStats = {
+      required: rejectedRevisionRecovery.fullRebuildRequired,
+      upserts: upsertCalls - upsertsBeforeRevisionRecovery
+    };
+
+    resetVectorStats();
+    assert(typeof stopBackgroundVectorDrains === 'function',
+      'background vector drain stop API must be exported');
+    const backgroundStopRoot = tempDataRoot('local-rag-wiki-vector-background-stop');
+    initWiki(backgroundStopRoot, config);
+    for (let index = 0; index < 3; index += 1) {
+      createWikiDoc(backgroundStopRoot, {
+        layer: 'wiki',
+        type: 'concept',
+        path: `wiki/concepts/background-stop-${index}.md`,
+        title: `Background stop ${index}`,
+        bodyMarkdown: `# Background stop ${index}\n\nShutdown should stop after the active batch.`
+      }, config);
+    }
+    const backgroundStopConfig = {
+      wiki: {
+        ...config.wiki,
+        vectorSyncMode: 'after_commit',
+        vectorSyncBatchSize: 1
+      }
+    };
+    let releaseActiveUpsert;
+    const activeUpsertGate = new Promise((resolve) => {
+      releaseActiveUpsert = resolve;
+    });
+    let activeUpsertStarted = false;
+    onUpsert = async () => {
+      if (activeUpsertStarted) return;
+      activeUpsertStarted = true;
+      await activeUpsertGate;
+    };
+    const backgroundScheduled = scheduleVectorSyncDrain(backgroundStopRoot, {
+      limit: 3,
+      batchSize: 1,
+      delayMs: 0
+    }, backgroundStopConfig);
+    assert(backgroundScheduled.scheduled === true, 'background drain should be scheduled before shutdown');
+    await waitFor(() => activeUpsertStarted);
+    const backgroundStopPromise = stopBackgroundVectorDrains(backgroundStopRoot, backgroundStopConfig);
+    releaseActiveUpsert();
+    const backgroundStopped = await backgroundStopPromise;
+    const backgroundStopStats = wikiStats(backgroundStopRoot, config);
+    assert(backgroundStopped.ok && backgroundStopped.stopped === true,
+      `active background drain should stop cleanly: ${JSON.stringify(backgroundStopped)}`);
+    assert(upsertCalls === 1, `shutdown should finish only the active batch, got ${upsertCalls} writes`);
+    assert(Number(backgroundStopStats.vectorQueue?.total || 0) === 2,
+      `shutdown should leave two later rows queued, got ${backgroundStopStats.vectorQueue?.total}`);
+    assert(Number(backgroundStopStats.vectorQueue?.staged || 0) === 0,
+      'shutdown should finalize the active batch before returning');
+    const scheduleAfterStop = scheduleVectorSyncDrain(backgroundStopRoot, {
+      limit: 2,
+      batchSize: 1,
+      delayMs: 0
+    }, backgroundStopConfig);
+    assert(scheduleAfterStop.scheduled === false,
+      'a stopped drain state must reject scheduling during process shutdown');
+    assert(scheduleAfterStop.reason === 'background_vector_sync_stopping',
+      `unexpected stopped scheduling reason: ${scheduleAfterStop.reason}`);
+    const backgroundStopSummary = {
+      upsertCalls,
+      remaining: backgroundStopStats.vectorQueue.total,
+      stoppedReason: scheduleAfterStop.reason
+    };
+
+    resetVectorStats();
     const disabledRoot = tempDataRoot('local-rag-wiki-vector-disabled-drain');
     const disabledConfig = {
       wiki: {
@@ -1034,6 +1318,11 @@ async function main() {
       transientSupportRecovery: unavailableRecoveryStats,
       finalizeMissingTable: missingFinalizeStats,
       finalizeTableMismatch: mismatchStats,
+      partialSuccessIdentity: partialSuccessStats,
+      untrackedIdentityRecovery: untrackedRecoveryStats,
+      untrackedIdentityMismatch: untrackedMismatchStats,
+      untrackedRevisionMismatch: untrackedRevisionStats,
+      backgroundDrainStop: backgroundStopSummary,
       embeddingDisabled: disabledStats,
       embeddingDisabledRebuild: disabledRebuildStats,
       embeddingDisabledMutationState: disabledMutationStats

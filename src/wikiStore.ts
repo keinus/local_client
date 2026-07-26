@@ -3137,6 +3137,15 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
 
   const key = vectorDrainKey(dataRoot, cfg);
   let state = backgroundVectorDrains.get(key);
+  if (state?.stopping) {
+    return {
+      scheduled: false,
+      running: state.running,
+      reason: 'background_vector_sync_stopping',
+      mode,
+      requested
+    };
+  }
   if (!state) {
     state = {
       dataRoot,
@@ -3147,6 +3156,8 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
       pending: false,
       pauseCount: 0,
       retryCount: 0,
+      stopping: false,
+      cancelRequested: false,
       request: requested
     };
     backgroundVectorDrains.set(key, state);
@@ -3162,10 +3173,10 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
   state.pending = true;
 
   const arm = (delayMs) => {
-    if (state.timer || state.running || Number(state.pauseCount || 0) > 0) return;
+    if (state.timer || state.running || state.stopping || Number(state.pauseCount || 0) > 0) return;
     state.timer = setTimeout(async () => {
       state.timer = null;
-      if (Number(state.pauseCount || 0) > 0) return;
+      if (state.stopping || Number(state.pauseCount || 0) > 0) return;
       state.running = true;
       state.pending = false;
       const request = state.request;
@@ -3174,24 +3185,29 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
       const runDataRoot = state.dataRoot;
       const task = (async () => {
         try {
-          const result = await retryVectorSyncQueue(runDataRoot, request, runConfig);
+          const result = await retryVectorSyncQueue(runDataRoot, {
+            ...request,
+            shouldCancel: () => state.cancelRequested === true
+          }, runConfig);
           const completed = Number(result?.processed || 0) + Number(result?.skipped || 0);
           if (result?.ok) {
             state.retryCount = 0;
             if (Number(result?.remaining || 0) > 0 && completed > 0) state.pending = true;
-          } else if (state.retryCount < 3) {
+          } else if (!state.stopping && state.retryCount < 3) {
             state.retryCount += 1;
             state.pending = true;
           }
         } catch {
-          if (state.retryCount < 3) {
+          if (!state.stopping && state.retryCount < 3) {
             state.retryCount += 1;
             state.pending = true;
           }
         } finally {
           state.running = false;
           state.activePromise = null;
-          if (state.pending && Number(state.pauseCount || 0) === 0) {
+          if (state.stopping) {
+            state.pending = false;
+          } else if (state.pending && Number(state.pauseCount || 0) === 0) {
             const retryDelay = state.retryCount > 0 ? Math.min(30000, 1000 * (2 ** (state.retryCount - 1))) : 25;
             arm(retryDelay);
           } else if (!state.pending && Number(state.pauseCount || 0) === 0) {
@@ -3228,6 +3244,8 @@ async function pauseBackgroundVectorDrains(dataRoot, config: any = {}) {
       pending: false,
       pauseCount: 0,
       retryCount: 0,
+      stopping: false,
+      cancelRequested: false,
       request: { limit: 100, batchSize: 0, preferDocId: '' }
     };
     backgroundVectorDrains.set(key, state);
@@ -3246,6 +3264,9 @@ function resumeBackgroundVectorDrains(dataRoot, config: any = {}) {
   const key = vectorDrainKey(dataRoot, normalizeConfig(config));
   const state = backgroundVectorDrains.get(key);
   if (!state) return { ok: true, resumed: false };
+  if (state.stopping) {
+    return { ok: true, resumed: false, reason: 'background_vector_sync_stopping' };
+  }
   state.pauseCount = Math.max(0, Number(state.pauseCount || 0) - 1);
   if (state.pauseCount > 0) return { ok: true, resumed: false, nested: true };
   if (state.pending) {
@@ -3254,6 +3275,23 @@ function resumeBackgroundVectorDrains(dataRoot, config: any = {}) {
     backgroundVectorDrains.delete(key);
   }
   return { ok: true, resumed: true };
+}
+
+async function stopBackgroundVectorDrains(dataRoot, config: any = {}) {
+  const key = vectorDrainKey(dataRoot, normalizeConfig(config));
+  const state = backgroundVectorDrains.get(key);
+  if (!state) return { ok: true, stopped: false, running: false };
+  const wasRunning = state.running === true;
+  state.stopping = true;
+  state.cancelRequested = true;
+  state.pending = false;
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  const active = state.activePromise;
+  if (active) await active.catch(() => {});
+  return { ok: true, stopped: true, running: wasRunning };
 }
 
 function scheduleVectorSyncAfterWrite(dataRoot, config: any = {}, rowOrResult: any = {}) {
@@ -8869,11 +8907,14 @@ function createVectorFinalizeMarkerManager(db) {
     resetTargetRows.run(tableName);
     return count;
   });
-  const commitTarget = db.transaction((tableName, now, limit) => {
+  const commitTarget = db.transaction((tableName, now, limit, identityOptions: any = {}) => {
     const count = Number(countTarget.get(tableName).n || 0);
-    if (count <= 0) return { committed: 0, requeued: 0 };
+    if (count <= 0) {
+      return { committed: 0, syncedCommitted: 0, requeued: 0, identityRecorded: false };
+    }
     const rowLimit = Math.max(1, Math.min(count, Math.floor(Number(limit || count))));
     let committed = 0;
+    let syncedCommitted = 0;
     let requeued = 0;
     for (const row of selectTargetRows.all(tableName, rowLimit)) {
       const doc = selectCommitDoc.get(row.doc_id);
@@ -8891,13 +8932,28 @@ function createVectorFinalizeMarkerManager(db) {
         statusApplied = !doc || Number(updateSkippedDoc.run(now, row.doc_id, revision).changes || 0) === 1;
       }
       if (statusApplied) {
-        committed += Number(deleteTargetRow.run(row.id, tableName).changes || 0);
+        const deleted = Number(deleteTargetRow.run(row.id, tableName).changes || 0);
+        committed += deleted;
+        if (syncedEligible) syncedCommitted += deleted;
         continue;
       }
       if (activeWiki) updatePendingDoc.run(row.doc_id);
       requeued += Number(resetTargetRow.run(activeWiki ? 'upsert' : 'delete', row.id, tableName).changes || 0);
     }
-    return { committed, requeued };
+    let identityRecorded = false;
+    if (syncedCommitted > 0 && identityOptions.recordIdentity === true) {
+      const indexedTableName = String(identityOptions.indexedTableName || '').trim();
+      if (!indexedTableName || indexedTableName !== String(tableName || '')) {
+        throw new Error('wiki_vector_incremental_sync_superseded');
+      }
+      identityRecorded = recordWikiVectorIndexedTable(
+        db,
+        indexedTableName,
+        identityOptions.expectedGeneration
+      );
+      if (!identityRecorded) throw new Error('wiki_vector_incremental_sync_superseded');
+    }
+    return { committed, syncedCommitted, requeued, identityRecorded };
   });
   return {
     count() {
@@ -8919,8 +8975,8 @@ function createVectorFinalizeMarkerManager(db) {
     resetTarget(tableName) {
       return resetTarget(String(tableName || ''));
     },
-    commitTarget(tableName, limit = Number.MAX_SAFE_INTEGER) {
-      return commitTarget(String(tableName || ''), isoNow(), limit);
+    commitTarget(tableName, limit = Number.MAX_SAFE_INTEGER, options: any = {}) {
+      return commitTarget(String(tableName || ''), isoNow(), limit, options);
     }
   };
 }
@@ -9361,12 +9417,18 @@ async function finalizeVectorMarkerTarget(dataRoot, cfg, markerManager, tableNam
     const requeued = markerManager.resetTarget(tableName);
     return { ok: false, missing: true, count: target.count, committed: 0, requeued, mode: target.mode, result };
   }
-  const commit = markerManager.commitTarget(tableName, options.commitLimit ?? target.count);
+  const commit = markerManager.commitTarget(tableName, options.commitLimit ?? target.count, {
+    recordIdentity: options.recordIdentity === true,
+    indexedTableName: String(options.indexedTableName || ''),
+    expectedGeneration: options.expectedGeneration
+  });
   return {
     ok: true,
     count: target.count,
     committed: Number(commit?.committed || 0),
+    syncedCommitted: Number(commit?.syncedCommitted || 0),
     requeued: Number(commit?.requeued || 0),
+    identityRecorded: commit?.identityRecorded === true,
     mode: target.mode,
     result
   };
@@ -9413,6 +9475,7 @@ function vectorFullRebuildRequiredQueueResult(input, support, rebuildState, rema
 async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = {}) {
   const cfg = normalizeConfig(config);
   const startedAt = Date.now();
+  throwIfVectorSyncCanceled(input);
   const totalLimit = clampVectorSyncLimit(input.limit || 1000, 1000);
   const batchSize = Math.min(totalLimit, vectorSyncBatchSizeFor(input, cfg));
   const progressTotal = Math.max(0, Number(input.progressTotal ?? input.total ?? totalLimit) || 0);
@@ -9429,10 +9492,45 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
     : '';
   let initialRebuildState = wikiVectorRebuildState(db);
   if (input.appendOnly !== true) {
-    let rebuildReason = initialRebuildState.required ? initialRebuildState.reason : '';
     const syncedWiki = Number(db.prepare(
       "SELECT COUNT(*) AS n FROM wiki_docs WHERE status = 'active' AND layer = 'wiki' AND vector_status = 'synced'"
     ).get().n || 0);
+    const currentRevisionSyncedWiki = Number(db.prepare(
+      `SELECT COUNT(*) AS n
+       FROM wiki_docs
+       WHERE status = 'active' AND layer = 'wiki'
+         AND vector_status = 'synced' AND vector_indexed_revision = revision`
+    ).get().n || 0);
+    const recoverableUntrackedIdentity = Boolean(
+      initialSupport.ok &&
+      finalizeTableName &&
+      !initialRebuildState.indexedTableName &&
+      syncedWiki > 0 &&
+      currentRevisionSyncedWiki === syncedWiki &&
+      (
+        !initialRebuildState.required ||
+        initialRebuildState.reason === 'vector_table_identity_untracked'
+      )
+    );
+    if (recoverableUntrackedIdentity) {
+      const physicalVerification = await findPhysicalVectorMismatches(dataRoot, cfg, initialSupport);
+      if (
+        physicalVerification.verified === true &&
+        Array.isArray(physicalVerification.mismatchedDocIds) &&
+        physicalVerification.mismatchedDocIds.length === 0
+      ) {
+        withDb(dataRoot, cfg, (stateDb) => {
+          const tx = stateDb.transaction(() => clearWikiVectorFullRebuildRequired(
+            stateDb,
+            initialRebuildState.generation,
+            finalizeTableName
+          ));
+          tx();
+        });
+        initialRebuildState = wikiVectorRebuildState(db);
+      }
+    }
+    let rebuildReason = initialRebuildState.required ? initialRebuildState.reason : '';
     if (
       !rebuildReason &&
       finalizeTableName &&
@@ -9482,7 +9580,10 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
         deferIndexes: true,
         writeBatches: 0,
         recoveredFinalizePending,
-        commitLimit: totalLimit
+        commitLimit: totalLimit,
+        recordIdentity: input.appendOnly !== true,
+        indexedTableName: finalizeTableName,
+        expectedGeneration: initialRebuildState.generation
       });
       recoveryFinalizeResult = recovery.result;
       requeuedFinalizePending += Number(recovery.requeued || 0);
@@ -9644,7 +9745,10 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
           writtenDocs: aggregate.writtenDocs,
           maxWriteBatchSize: aggregate.maxWriteBatchSize,
           recoveredFinalizePending: 0,
-          commitLimit: stageStats.count
+          commitLimit: stageStats.count,
+          recordIdentity: input.appendOnly !== true,
+          indexedTableName: finalizeTableName,
+          expectedGeneration: initialRebuildState.generation
         });
         finalizeResult = finalized.result;
         aggregate.requeuedFinalizePending += Number(finalized.requeued || 0);
@@ -9676,31 +9780,6 @@ async function retryVectorSyncQueueUnlocked(dataRoot, input: any = {}, config = 
       }
     } catch (err) {
       finalizeError = err;
-    }
-  }
-
-  if (
-    !recoveryError &&
-    !finalizeError &&
-    aggregate.ok !== false &&
-    aggregate.failed === 0 &&
-    input.appendOnly !== true &&
-    finalizeTableName &&
-    (aggregate.writeBatches > 0 || aggregate.recoveredFinalized > 0)
-  ) {
-    const recorded = withDb(dataRoot, cfg, (stateDb) => {
-      const tx = stateDb.transaction(() => recordWikiVectorIndexedTable(
-        stateDb,
-        finalizeTableName,
-        initialRebuildState.generation
-      ));
-      return tx();
-    });
-    if (!recorded) {
-      aggregate.ok = false;
-      aggregate.reason = 'wiki_vector_incremental_sync_superseded';
-      aggregate.fullRebuildRequired = true;
-      aggregate.rebuildState = withDb(dataRoot, cfg, (stateDb) => wikiVectorRebuildState(stateDb));
     }
   }
 
@@ -10657,6 +10736,7 @@ module.exports = {
   scheduleVectorSyncDrain,
   pauseBackgroundVectorDrains,
   resumeBackgroundVectorDrains,
+  stopBackgroundVectorDrains,
   wikiStats,
   slugify,
   sha256

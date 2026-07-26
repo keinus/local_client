@@ -142,7 +142,8 @@ const {
   vectorSyncBatchSizeFor,
   scheduleVectorSyncDrain,
   pauseBackgroundVectorDrains,
-  resumeBackgroundVectorDrains
+  resumeBackgroundVectorDrains,
+  stopBackgroundVectorDrains
 } = require('./wikiStore');
 
 const STREAM_RETURN_PREVIEW_CHARS = 32768;
@@ -4524,6 +4525,7 @@ function registerIpc({
       }
       const workers = Array.from(activeWorkerByJobId.values());
       await Promise.allSettled([
+        stopBackgroundVectorDrains(dataRoot, getAppliedConfig()),
         ...readerCancels,
         ...workers.map((worker) => cancelWorkerGracefully(worker))
       ]);
