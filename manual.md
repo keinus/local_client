@@ -689,6 +689,15 @@ Agentic 작업 입력 첫 줄의 slash command는 해당 turn에만 적용됩니
 
 MCP는 Agentic 전용 기능입니다. Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 
+DuckDuckGo 웹 검색이 필요하면 Windows x64용 GitHub Release asset인 `PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`을 내려받고 **Admin > MCP > Import MCP ZIP**에서 선택하세요. ZIP에는 CPython 3.13.14와 모든 Python 의존성이 들어 있으므로 별도 계정, 로그인, API 키, 시스템 Python, pip, uv, Node.js가 필요하지 않습니다. 등록 후 Agentic에서 `search`로 DuckDuckGo를 검색하고 `fetch_content`로 공개 HTTP(S) 페이지의 본문을 가져올 수 있습니다. 두 도구는 읽기 전용이며 private·loopback·link-local·cloud metadata 주소를 차단합니다. 일반 HTTP 요청이 거부되면 번들된 `curl_cffi` fallback을 사용할 수 있습니다. 이 ZIP을 가져오는 것만으로 일반 Chat RAG 설정이나 동작이 바뀌지는 않습니다.
+
+패키지 재빌드와 실제 ZIP 설치·검색·공개 페이지 가져오기·내부 주소 차단 검증은 각각 아래 명령으로 실행합니다.
+
+```powershell
+npm run build:mcp:duckduckgo
+npm run smoke:mcp:duckduckgo
+```
+
 인터넷에서 찾은 MCP 실행 예시가 아래처럼 command/args만 있다면 그대로 `Install manifest`에 붙여넣을 수 있습니다.
 
 ```json

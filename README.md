@@ -248,6 +248,15 @@ Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate
 
 Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 
+Windows x64에서는 GitHub Release의 `PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`을 내려받아 **Admin > MCP > Import MCP ZIP**으로 가져오면 DuckDuckGo 웹 검색 MCP를 사용할 수 있습니다. ZIP에 CPython 3.13.14와 모든 의존성이 포함되어 있어 계정, 로그인, API 키, 시스템 Python, pip, uv, Node.js가 필요하지 않습니다. `search`는 DuckDuckGo 검색 결과를, `fetch_content`는 공개 HTTP(S) 페이지의 정리된 본문을 반환합니다. 두 도구는 읽기 전용으로 선언되며 private·loopback·link-local·cloud metadata 주소는 차단됩니다. 일반 HTTP 클라이언트를 거부하는 사이트에서는 번들된 `curl_cffi` fallback을 사용할 수 있습니다.
+
+유지보수자는 아래 명령으로 동일한 ZIP을 재현 빌드하고, 실제 Import MCP ZIP 경로와 도구 호출까지 검증할 수 있습니다.
+
+```powershell
+npm run build:mcp:duckduckgo
+npm run smoke:mcp:duckduckgo
+```
+
 짧은 manifest는 server id를 key로 둔 아래 형태를 지원합니다.
 
 ```json
