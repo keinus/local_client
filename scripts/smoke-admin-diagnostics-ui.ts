@@ -142,6 +142,9 @@ function main() {
   assert(appText.includes('embeddingDeviceFallbackReason'), 'Admin should render WebGPU-to-CPU fallback reason');
   assert(appText.includes('vectorIndexReady'), 'Admin should render vector index readiness');
   assert(appText.includes('docIdIndexReady'), 'Admin should render doc_id index readiness');
+  assert(appText.includes('vectorQueue.staged'), 'Admin should read the durable staged vector count');
+  assert(appText.includes("'total / staged'"), 'Admin Queue should explain total and staged values');
+  assert(appText.includes("adminMiniStatHtml('Queue', queueProgressValue"), 'Admin Queue should render combined progress');
   assert(ipcText.includes('settleSavedEmbeddingDevice'), 'config save IPC should settle the local embedding device before saving');
   assert(appText.includes('renderAdminVectorStatus'), 'Admin should render vector support status');
   assert(!appText.includes('admin-hero-panel'), 'Admin should not use the old hero layout');

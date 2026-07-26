@@ -4429,16 +4429,17 @@ function renderAdminVectorStatus() {
     ? ` · ${lastEmbedding.coldStart ? 'cold' : 'warm'}`
     : '';
   const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);
-  const liveRemaining = Number(activeDrainStats.remaining ?? activeDrainProgress.remaining);
-  const pending = activeDrain && Number.isFinite(liveRemaining)
-    ? Math.max(0, liveRemaining)
-    : durablePending;
-  const staged = activeDrain ? Math.max(0, Number(activeDrainProgress.staged || 0)) : 0;
+  const durableStaged = Math.max(0, Number(vectorQueue.staged || 0));
+  const liveStaged = Number(activeDrainProgress.staged);
+  const staged = activeDrain && Number.isFinite(liveStaged)
+    ? Math.max(0, liveStaged)
+    : durableStaged;
   const failed = Math.max(Number(stats.vectorFailed || 0), Number(activeDrainStats.failed || 0));
+  const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;
   const queueDetail = [
-    `${formatNumber(failed)} failed`,
-    staged > 0 ? `${formatNumber(staged)} staged` : ''
-  ].filter(Boolean).join(' · ');
+    'total / staged',
+    `${formatNumber(failed)} failed`
+  ].join(' · ');
   const tableName = String(support.tableName || '').trim();
   const statusValue = supportEnabled ? 'Enabled' : semanticEnabled && provider !== 'disabled' ? 'Check' : 'Disabled';
   const statusTone = supportEnabled ? 'good' : semanticEnabled && provider !== 'disabled' ? 'warning' : '';
@@ -4464,7 +4465,7 @@ function renderAdminVectorStatus() {
     ${adminMiniStatHtml('LanceDB', lanceOk ? 'Ready' : 'Missing', support.loadedName || 'native module', lanceOk ? 'good' : 'warning')}
     ${adminMiniStatHtml('Vector', statusValue, supportEnabled ? 'search enabled' : reason || 'disabled', statusTone)}
     ${adminMiniStatHtml('Cutoff', scoreCutoff > 0 ? scoreCutoff.toFixed(2) : 'Off', 'semantic score', '')}
-    ${adminMiniStatHtml('Queue', formatNumber(pending), queueDetail, failed ? 'warning' : '')}
+    ${adminMiniStatHtml('Queue', queueProgressValue, queueDetail, failed ? 'warning' : '')}
     ${adminMiniStatHtml('Table', tableName || '-', tableName ? 'active schema' : 'not created', '')}
     ${adminMiniStatHtml('Rows', formatNumber(support.rowCount || 0), support.vectorIndexReady ? 'vector_idx ready' : 'vector_idx pending', support.vectorIndexReady ? 'good' : '')}
     ${adminMiniStatHtml('Doc index', support.docIdIndexReady ? 'Ready' : 'Pending', 'doc_id_idx', support.docIdIndexReady ? 'good' : '')}
