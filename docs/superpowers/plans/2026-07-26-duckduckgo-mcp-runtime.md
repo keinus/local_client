@@ -374,9 +374,10 @@ type BuildOptions = {
 };
 ```
 
-- [ ] **Step 1: Add a failing real-build contract**
+- [ ] **Step 1: Add failing real-build and production MCP contracts**
 
-Extend `scripts/smoke-duckduckgo-mcp-package.ts` with `--build-only`. It must call:
+Extend `scripts/smoke-duckduckgo-mcp-package.ts` with `--build-only` and full
+modes before adding builder code. The build-only mode must call:
 
 ```ts
 const result = await buildDuckDuckGoMcpPackage({ clean: true });
@@ -390,6 +391,37 @@ assert(artifactEntries.some((row) => row.name.endsWith('/duckduckgo_mcp_server/s
 assert(artifactEntries.some((row) => row.name.endsWith('/licenses/THIRD-PARTY-NOTICES.txt')), 'artifact must contain third-party notices');
 ```
 
+The full mode must additionally import the built archive and exercise the real
+production MCP boundary:
+
+```ts
+const result = await buildDuckDuckGoMcpPackage({ clean: true });
+const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ddg-mcp-e2e-'));
+const installed = installMcpZipPackage(path.join(root, 'data'), defaultConfig(), result.artifactPath);
+assert(installed.server.id === 'duckduckgo', 'manifest server id must install');
+assert(installed.server.allowTools.join(',') === 'search,fetch_content', 'tool allowlist must survive import');
+assert(installed.server.autoApproveReadOnly === true, 'read-only auto approval must survive import');
+assert(installed.server.discoveryTimeoutMs === 30000, 'discovery timeout must survive import');
+assert(path.resolve(installed.server.command).startsWith(path.resolve(installed.installation.dir) + path.sep), 'command must stay under the installed package');
+assert(fs.existsSync(installed.server.command), 'installed embedded python.exe must exist');
+```
+
+Temporarily replace `process.env.PATH` with a newly created empty directory,
+then use `createMcpManager` to discover exactly `fetch_content,search`. Require
+all four annotations on both tools. Call real search with up to these three
+fixed attempts and require at least one `URL: https://` result:
+
+```text
+OpenAI official website
+Python programming language official website
+Model Context Protocol official documentation
+```
+
+Call `fetch_content` for `https://example.com/` and require `Example Domain`
+plus `[Content info:`. Call `fetch_content` for
+`http://127.0.0.1:9/private` and require `Refusing to fetch` plus
+`private/internal addresses`. Close the manager and restore PATH in `finally`.
+
 - [ ] **Step 2: Run the build contract to verify it fails**
 
 Run:
@@ -397,6 +429,7 @@ Run:
 ```powershell
 npm.cmd run build:node
 node build/scripts/smoke-duckduckgo-mcp-package.js --build-only
+node build/scripts/smoke-duckduckgo-mcp-package.js
 ```
 
 Expected: TypeScript compilation completes, then the smoke exits non-zero
@@ -575,11 +608,14 @@ Run:
 npm.cmd run build:node
 node build/scripts/smoke-duckduckgo-mcp-package.js --unit
 node build/scripts/smoke-duckduckgo-mcp-package.js --build-only
+node build/scripts/smoke-duckduckgo-mcp-package.js
 git diff --check
 ```
 
-Expected: both smoke modes pass, the real ZIP exists below 256 MiB, and the
-build-only result reports Python `3.13.14`, server `0.5.0`, and 42 wheels.
+Expected: all three smoke modes pass, the real ZIP exists below 256 MiB, the
+build-only result reports Python `3.13.14`, server `0.5.0`, and 42 wheels, and
+the full mode proves Import ZIP, discovery, live search, public fetch, and SSRF
+rejection.
 
 Commit:
 
@@ -590,43 +626,31 @@ git commit -m "feat: build standalone DuckDuckGo MCP package"
 
 ---
 
-### Task 3: Production Import ZIP and live DuckDuckGo acceptance test
+### Task 3: Maintainer commands and user documentation
 
 **Files:**
-- Modify: `scripts/smoke-duckduckgo-mcp-package.ts`
 - Modify: `package.json`
 - Modify: `README.md`
 - Modify: `manual.md`
 
 **Interfaces:**
-- Consumes: `BuildResult`, production `installMcpZipPackage`, production `defaultConfig`, and production `createMcpManager`.
-- Produces: `npm run build:mcp:duckduckgo` and `npm run smoke:mcp:duckduckgo`.
+- Consumes: the already passing builder and full production MCP smoke.
+- Produces: `npm run build:mcp:duckduckgo` and
+  `npm run smoke:mcp:duckduckgo`, plus end-user installation guidance.
 
-- [ ] **Step 1: Add failing command and documentation contract checks**
-
-At the start of the full smoke mode, read `package.json`, `README.md`, and
-`manual.md`, then assert:
-
-```ts
-assert(pkg.scripts['build:mcp:duckduckgo'] === 'npm run build:node && node build/scripts/build-duckduckgo-mcp.js', 'build command must be stable');
-assert(pkg.scripts['smoke:mcp:duckduckgo'] === 'npm run build:node && node build/scripts/smoke-duckduckgo-mcp-package.js', 'smoke command must be stable');
-assert(readme.includes('PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip'), 'README must name the release asset');
-assert(manual.includes('DuckDuckGo Web Search'), 'manual must document the installed server title');
-```
-
-- [ ] **Step 2: Run the full smoke to verify it fails**
+- [ ] **Step 1: Verify the maintainer commands fail before registration**
 
 Run:
 
 ```powershell
-npm.cmd run build:node
-node build/scripts/smoke-duckduckgo-mcp-package.js
+npm.cmd run build:mcp:duckduckgo
+npm.cmd run smoke:mcp:duckduckgo
 ```
 
-Expected: `SMOKE FAIL:` because the package scripts and user documentation do
-not yet contain the new asset contract.
+Expected: both commands exit non-zero with npm's `Missing script` error. This
+is the behavioral RED state for the package-script configuration.
 
-- [ ] **Step 3: Add package scripts**
+- [ ] **Step 2: Add package scripts**
 
 Modify `package.json`:
 
@@ -636,6 +660,19 @@ Modify `package.json`:
 ```
 
 Do not add a runtime dependency or modify the Electron packaging configuration.
+
+- [ ] **Step 3: Verify both maintainer commands execute real behavior**
+
+Run:
+
+```powershell
+npm.cmd run build:mcp:duckduckgo
+npm.cmd run smoke:mcp:duckduckgo
+```
+
+Expected: the build command emits valid `BuildResult` JSON, and the smoke
+command rebuilds and passes Import ZIP, discovery, live search, public fetch,
+and SSRF rejection.
 
 - [ ] **Step 4: Add user documentation**
 
@@ -650,96 +687,10 @@ In `README.md` near the Agentic MCP ZIP instructions, add:
 - the build and smoke commands for maintainers.
 
 In `manual.md` under Agentic MCP management, add the same end-user flow in
-Korean and state that the package does not alter ordinary Chat RAG.
+Korean and state that the package does not alter ordinary Chat RAG. Human prose
+does not receive a source-text assertion; review the rendered Markdown content.
 
-- [ ] **Step 5: Implement the production import and discovery checks**
-
-The full smoke must:
-
-```ts
-const result = await buildDuckDuckGoMcpPackage({ clean: true });
-const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ddg-mcp-e2e-'));
-const installed = installMcpZipPackage(path.join(root, 'data'), defaultConfig(), result.artifactPath);
-assert(installed.server.id === 'duckduckgo', 'manifest server id must install');
-assert(installed.server.allowTools.join(',') === 'search,fetch_content', 'tool allowlist must survive import');
-assert(installed.server.autoApproveReadOnly === true, 'read-only auto approval must survive import');
-assert(installed.server.discoveryTimeoutMs === 30000, 'discovery timeout must survive import');
-assert(path.resolve(installed.server.command).startsWith(path.resolve(installed.installation.dir) + path.sep), 'command must stay under the installed package');
-assert(fs.existsSync(installed.server.command), 'installed embedded python.exe must exist');
-```
-
-Temporarily set `process.env.PATH` to a newly created empty directory before
-creating the manager. Restore the original value in `finally`. This proves the
-absolute package command does not resolve `python`, `pip`, `uv`, or Node.js
-from the host PATH.
-
-Discover with:
-
-```ts
-const manager = createMcpManager({
-  agenticConfig: {
-    ...installed.config.agentic,
-    mcp: {
-      ...installed.config.agentic.mcp,
-      callTimeoutMs: 120000
-    }
-  }
-});
-const discovery = await manager.discoverServer('duckduckgo', { force: true, probeAll: true });
-```
-
-Require `available === true`, exactly the sorted tool names
-`fetch_content,search`, and all four approved annotation values on both tools.
-
-- [ ] **Step 6: Exercise real search, public fetch, and SSRF rejection**
-
-Call search with:
-
-```ts
-await manager.callTool('duckduckgo', 'search', {
-  query: 'OpenAI official website',
-  max_results: 3,
-  region: 'wt-wt'
-});
-```
-
-Join all text content and require `Found ` plus at least one
-`URL: https://` occurrence. Permit up to three attempts with the fixed query
-sequence:
-
-1. `OpenAI official website`
-2. `Python programming language official website`
-3. `Model Context Protocol official documentation`
-
-Do not sleep between attempts; the upstream limiter permits these requests.
-If all three fail, print the redacted tool text in the `SMOKE FAIL:` message.
-
-Call public fetch:
-
-```ts
-await manager.callTool('duckduckgo', 'fetch_content', {
-  url: 'https://example.com/',
-  max_length: 2000,
-  backend: 'auto'
-});
-```
-
-Require `Example Domain` and `[Content info:` in the returned text.
-
-Call private fetch:
-
-```ts
-await manager.callTool('duckduckgo', 'fetch_content', {
-  url: 'http://127.0.0.1:9/private',
-  max_length: 2000,
-  backend: 'auto'
-});
-```
-
-Require `Refusing to fetch` and `private/internal addresses`. Always close the
-manager and restore PATH in `finally`.
-
-- [ ] **Step 7: Run all focused and regression verification**
+- [ ] **Step 5: Run focused and regression verification**
 
 Run:
 
@@ -757,12 +708,12 @@ Expected:
 - MCP management smoke prints `{"ok":true}`;
 - the full TypeScript and renderer build completes.
 
-- [ ] **Step 8: Commit the acceptance path and docs**
+- [ ] **Step 6: Commit commands and docs**
 
 Commit:
 
 ```powershell
-git add -- package.json README.md manual.md scripts/smoke-duckduckgo-mcp-package.ts
+git add -- package.json README.md manual.md
 git commit -m "docs: add standalone DuckDuckGo MCP workflow"
 ```
 
