@@ -11,6 +11,7 @@ const { normalizeError } = require('./errors');
 const { fetchModelCatalog, fallbackModelCatalog } = require('./modelCatalog');
 const { normalizeApiPaths } = require('./apiPaths');
 const { postJson } = require('./localHttpJsonClient');
+const { longLivedFetch } = require('./longLivedFetch');
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { applyHotReloadConfig, refreshRuntimeTokenState } = require('./runtimeState');
@@ -503,9 +504,9 @@ function localProviderChatUrl(config, apiPaths) {
 }
 
 function localProviderRequestTimeoutMs(config) {
-  const raw = Number(config?.provider?.upstreamTimeoutMs || 600000);
-  const upstreamTimeoutMs = Number.isFinite(raw) && raw > 0 ? raw : 600000;
-  return Math.max(30000, upstreamTimeoutMs + 60000);
+  const raw = Number(config?.provider?.upstreamTimeoutMs || 900000);
+  const upstreamTimeoutMs = Number.isFinite(raw) && raw > 0 ? raw : 900000;
+  return Math.max(31 * 60 * 1000, upstreamTimeoutMs + 60000);
 }
 
 function asPositiveInt(input, key, defaultValue, maxValue = 10000) {
@@ -1012,7 +1013,7 @@ function registerIpc({
       modelOverrides: appliedConfig?.upstream?.modelOverrides || {},
       apiPaths: appliedConfig?.apiPaths || {},
       token: getUpstreamToken(),
-      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 600000),
+      timeoutMs: Number(appliedConfig?.provider?.upstreamTimeoutMs || 900000),
       upstreamMaxBytes,
       maxBodyBytes: upstreamMaxBytes
     };
@@ -1902,7 +1903,7 @@ function registerIpc({
             }
           };
           if (stream) {
-            const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
+            const resp = await longLivedFetch(localProviderChatUrl(appliedConfig, apiPaths), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -2114,7 +2115,7 @@ function registerIpc({
     activeAgenticRuns.set(runId, activeRun);
     try {
       if (stream) {
-      const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
+      const resp = await longLivedFetch(localProviderChatUrl(appliedConfig, apiPaths), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2469,7 +2470,7 @@ function registerIpc({
         } : result;
       };
       if (stream) {
-        const resp = await fetch(localProviderChatUrl(appliedConfig, apiPaths), {
+        const resp = await longLivedFetch(localProviderChatUrl(appliedConfig, apiPaths), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -3127,7 +3128,7 @@ function registerIpc({
         };
       }
 
-      const resp = await fetch(requestUrl, {
+      const resp = await longLivedFetch(requestUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

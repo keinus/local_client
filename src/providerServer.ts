@@ -13,6 +13,7 @@ const { completionFinishReason, isLengthFinishReason, textContinuationMessages }
 const { resolveOpenAiModelProfile } = require('./openAiModelProfile');
 const { transformChatBodyForModel } = require('./openAiModelTransform');
 const { postJsonFetch } = require('./localHttpJsonClient');
+const { longLivedFetch } = require('./longLivedFetch');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
 const { sanitizeChatAttachmentMetadata } = require('./attachmentStore');
@@ -1748,7 +1749,7 @@ async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signa
 
   const url = urls[0];
   onAttempt?.(url);
-  const fetchImpl = upstreamBody?.stream ? fetch : postJsonFetch;
+  const fetchImpl = upstreamBody?.stream ? longLivedFetch : postJsonFetch;
   const budget = normalizeUpstreamMaxBudget(ragConfig || {});
   const prepared = prepareUpstreamJsonBody(upstreamBody, { maxBytes: budget.maxBytes });
   const resp = await fetchImpl(url, {
@@ -2585,7 +2586,7 @@ function startProviderServer(options) {
   function getLiveSettings() {
     const runtimeState = getRuntimeState?.() || {};
     const config = runtimeState.appliedConfig || {};
-    const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 600000);
+    const upstreamTimeoutMs = Number(config?.provider?.upstreamTimeoutMs || 900000);
     const apiPaths = normalizeApiPaths(config?.apiPaths);
     return {
       maxBodyBytes: Number(config?.provider?.requestBodyMaxBytes || 8 * 1024 * 1024),

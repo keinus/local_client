@@ -5804,10 +5804,10 @@ function adminAdvancedSettingsHtml() {
               <label class="field">
                 <span>API 응답 제한 시간</span>
                 <div class="admin-unit-input">
-                  <input id="adminUpstreamTimeoutMs" type="number" min="1" value="600000" aria-describedby="adminUpstreamTimeoutMsHint" />
+                  <input id="adminUpstreamTimeoutMs" type="number" min="1" value="900000" aria-describedby="adminUpstreamTimeoutMsHint" />
                   <span class="admin-unit-pill">ms</span>
                 </div>
-                <span id="adminUpstreamTimeoutMsHint" class="admin-field-hint">upstream 응답이나 스트림 활동을 기다리는 한도입니다. 기본값 600,000ms는 10분입니다.</span>
+                <span id="adminUpstreamTimeoutMsHint" class="admin-field-hint">upstream 응답이나 다음 스트림 청크를 기다리는 idle 한도입니다. 청크마다 갱신되며 기본값 900,000ms는 15분입니다. Agentic 단일 모델 호출의 전체 상한은 30분 이상으로 별도 적용됩니다.</span>
               </label>
               <label class="field">
                 <span>로그 상세 수준</span>
@@ -10219,7 +10219,7 @@ function renderAdminOverview() {
   const ragEnabled = ragEnabledField ? Boolean(ragEnabledField.checked) : (cfg.rag?.enabledDefault ?? true);
   const docTopK = previewPositiveInt(docTopKField?.value, cfg.rag?.docTopKDefault || 20);
   const totalChars = previewPositiveInt(totalCharsField?.value, cfg.rag?.contextMaxCharsTotal || 64000, 4000);
-  const timeoutMs = previewPositiveInt(document.getElementById('adminUpstreamTimeoutMs')?.value, cfg.provider?.upstreamTimeoutMs || 600000);
+  const timeoutMs = previewPositiveInt(document.getElementById('adminUpstreamTimeoutMs')?.value, cfg.provider?.upstreamTimeoutMs || 900000);
 
   el.innerHTML = [
     adminOverviewCardHtml(
@@ -13760,7 +13760,7 @@ function syncConfigForm() {
   setValue('adminProviderWikiQueryPath', apiPaths.providerWikiQueryPath);
   setValue('adminUpstreamModelCatalogPath', apiPaths.upstreamModelCatalogPath);
   setValue('adminUpstreamChatCompletionsPath', apiPaths.upstreamChatCompletionsPath);
-  setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 600000);
+  setValue('adminUpstreamTimeoutMs', cfg.provider?.upstreamTimeoutMs || 900000);
 
   setChecked('adminRagEnabledDefault', cfg.rag?.enabledDefault ?? true);
   setChecked('adminRagMcpSearchEnabled', cfg.rag?.mcpSearchEnabled ?? true);
@@ -13826,7 +13826,7 @@ function readConfigForm() {
   cfg.upstream.model = document.getElementById('adminModelSelect').value.trim();
   cfg.upstream.modelMeta = normalizeStoredModelMeta(findAdminModelRecord(cfg.upstream.model));
 
-  cfg.provider.upstreamTimeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 600000);
+  cfg.provider.upstreamTimeoutMs = ensurePositiveInt(document.getElementById('adminUpstreamTimeoutMs').value, 'Upstream Timeout', 900000);
 
   cfg.rag.enabledDefault = Boolean(document.getElementById('adminRagEnabledDefault').checked);
   cfg.rag.mcpSearchEnabled = Boolean(document.getElementById('adminRagMcpSearchEnabled')?.checked);

@@ -40,6 +40,7 @@ function mergeHotReloadableConfig(appliedConfig, savedConfig) {
       ...current.provider,
       requestBodyMaxBytes: saved?.provider?.requestBodyMaxBytes,
       upstreamTimeoutMs: saved?.provider?.upstreamTimeoutMs,
+      upstreamTimeoutVersion: saved?.provider?.upstreamTimeoutVersion,
       rateLimitRpm: saved?.provider?.rateLimitRpm
     },
     apiPaths: saved.apiPaths || current.apiPaths,

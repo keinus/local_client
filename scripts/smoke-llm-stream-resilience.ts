@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 const http = require('node:http');
 const { once } = require('node:events');
+const { Agent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
 const { chatCompletion, completionStreamText } = require('../src/llmClient');
 
 function assert(condition, message) {
@@ -80,6 +81,28 @@ async function startUpstream() {
       res.on('close', () => clearInterval(timer));
       return;
     }
+    if (model === 'active-beyond-idle-timeout') {
+      for (let index = 0; index < 6; index += 1) {
+        res.write(`data: ${chunk(model, { content: String(index) })}\n\n`);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      res.end(`data: ${chunk(model, {}, 'stop')}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    if (model === 'active-until-overall-timeout') {
+      for (let index = 0; index < 8; index += 1) {
+        res.write(`data: ${chunk(model, { content: String(index) })}\n\n`);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+      }
+      res.end(`data: ${chunk(model, {}, 'stop')}\n\ndata: [DONE]\n\n`);
+      return;
+    }
+    if (model === 'app-idle-outlives-undici-body-timeout') {
+      res.write(`data: ${chunk(model, { content: 'BEFORE ' })}\n\n`);
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+      res.end(`data: ${chunk(model, { content: 'AFTER' }, 'stop')}\n\ndata: [DONE]\n\n`);
+      return;
+    }
 
     res.write(`data: ${chunk(model, { content: 'first' })}\n\n`);
   });
@@ -101,6 +124,8 @@ async function requestStream(baseUrl, model, options: any = {}) {
       timeoutMs: options.timeoutMs || 2000
     },
     timeoutCode: options.timeoutCode || 'smoke_stream_timeout',
+    overallTimeoutMs: options.overallTimeoutMs,
+    overallTimeoutCode: options.overallTimeoutCode,
     signal: options.signal,
     body: {
       model,
@@ -154,6 +179,35 @@ async function main() {
     }), 'smoke_stream_timeout');
     await waitFor(() => upstream.closed.get('header-timeout') === true, 1000, 'header_timeout_close');
 
+    const activeBeyondIdle = await requestStream(upstream.baseUrl, 'active-beyond-idle-timeout', {
+      timeoutMs: 100,
+      timeoutCode: 'smoke_stream_idle_timeout'
+    });
+    assert(activeBeyondIdle.content === '012345', `active stream content mismatch: ${activeBeyondIdle.content}`);
+
+    await expectError(requestStream(upstream.baseUrl, 'active-until-overall-timeout', {
+      timeoutMs: 100,
+      timeoutCode: 'smoke_stream_idle_timeout',
+      overallTimeoutMs: 170,
+      overallTimeoutCode: 'smoke_stream_overall_timeout'
+    }), 'smoke_stream_overall_timeout');
+
+    const originalDispatcher = getGlobalDispatcher();
+    const shortBodyDispatcher = new Agent({ bodyTimeout: 1000, headersTimeout: 5000 });
+    setGlobalDispatcher(shortBodyDispatcher);
+    try {
+      const bodyTimeoutGuard = await requestStream(upstream.baseUrl, 'app-idle-outlives-undici-body-timeout', {
+        timeoutMs: 3000,
+        timeoutCode: 'smoke_stream_idle_timeout',
+        overallTimeoutMs: 6000,
+        overallTimeoutCode: 'smoke_stream_overall_timeout'
+      });
+      assert(bodyTimeoutGuard.content === 'BEFORE AFTER', `body timeout guard content mismatch: ${bodyTimeoutGuard.content}`);
+    } finally {
+      setGlobalDispatcher(originalDispatcher);
+      await shortBodyDispatcher.close();
+    }
+
     const controller = new AbortController();
     const cancelRequest = requestStream(upstream.baseUrl, 'header-cancel', {
       timeoutMs: 2000,
@@ -182,7 +236,7 @@ async function main() {
     assert(multi.content === 'MULTI', `multi-data content mismatch: ${multi.content}`);
     assert(multi.finishReason === 'stop', `multi-data finish mismatch: ${multi.finishReason}`);
 
-    console.log(JSON.stringify({ ok: true, checks: 15 }));
+    console.log(JSON.stringify({ ok: true, checks: 18 }));
   } finally {
     upstream.server.closeAllConnections?.();
     upstream.server.close();

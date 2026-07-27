@@ -178,6 +178,30 @@ async function main() {
     sessionManagerTest.isUnexpectedRetryableError(terminal) === false,
     'session manager must not retry terminal capacity errors'
   );
+  for (const code of ['agentic_completion_incomplete', 'agentic_final_response_invalid']) {
+    assert(
+      sessionManagerTest.isUnexpectedRetryableError({ code }) === false,
+      `session manager must not retry deterministic completion error ${code}`
+    );
+  }
+  assert(
+    sessionManagerTest.isUnexpectedRetryableError({
+      code: 'agentic_recovery_repeated',
+      recoveryReason: 'artifact_incomplete'
+    }) === false,
+    'session manager must not retry repeated artifact completion failures'
+  );
+  assert(
+    sessionManagerTest.isUnexpectedRetryableError({
+      code: 'agentic_recovery_repeated',
+      recoveryReason: 'empty_response'
+    }) === true,
+    'session manager should continue retrying repeated transient response failures'
+  );
+  assert(
+    sessionManagerTest.isUnexpectedRetryableError({ code: 'fetch_failed' }) === true,
+    'session manager should continue retrying unexpected transport errors'
+  );
 
   const runtimeEvents = [];
   const requestKinds = [];

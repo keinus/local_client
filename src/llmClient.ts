@@ -15,6 +15,7 @@ const { postJsonFetch } = require('./localHttpJsonClient');
 const { shiftSseFrames, extractSseDataLines } = require('./sse');
 const { contextWindowState, contextWindowTooLargeError } = require('./contextWindow/requestPreflight');
 const { prepareUpstreamJsonBody } = require('./ragPromptBudget');
+const { longLivedFetch } = require('./longLivedFetch');
 const { TextDecoder } = require('node:util');
 
 function completionContentText(payload) {
@@ -129,11 +130,17 @@ function runtimeValue(runtime: any = {}, key, fallback: any = '') {
 
 function buildRuntime(input: any = {}) {
   const runtime = input.runtime && typeof input.runtime === 'object' ? input.runtime : {};
+  const timeoutMs = Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000);
   return {
     baseUrl: String(input.baseUrl || runtimeValue(runtime, 'baseUrl', '') || '').trim(),
     token: String(input.token || runtimeValue(runtime, 'token', '') || '').trim(),
     model: String(input.model || runtimeValue(runtime, 'model', '') || '').trim(),
-    timeoutMs: Number(input.timeoutMs || runtimeValue(runtime, 'timeoutMs', 60000) || 60000),
+    timeoutMs,
+    overallTimeoutMs: Number(
+      input.overallTimeoutMs ||
+        runtimeValue(runtime, 'overallTimeoutMs', 0) ||
+        Math.max(30 * 60 * 1000, timeoutMs * 2)
+    ),
     maxBodyBytes: Number(
       input.maxBodyBytes ||
         input.upstreamMaxBytes ||
@@ -367,10 +374,12 @@ function responseAbortError(signal, fallbackError = null) {
   err.code = reason;
   err.reason = reason;
   err.cause = reason;
+  const timeoutMs = Number(signal?.timeoutMs || 0);
+  if (Number.isFinite(timeoutMs) && timeoutMs > 0) err.timeoutMs = timeoutMs;
   return err;
 }
 
-function wrapReaderLifecycle(reader, cleanup, signal) {
+function wrapReaderLifecycle(reader, cleanup, signal, onActivity) {
   if (!reader || typeof reader !== 'object') return reader;
   return new Proxy(reader, {
     get(target, property) {
@@ -379,6 +388,7 @@ function wrapReaderLifecycle(reader, cleanup, signal) {
           try {
             const result = await target.read(...args);
             if (result?.done) cleanup();
+            else onActivity?.();
             return result;
           } catch (err) {
             cleanup();
@@ -401,12 +411,12 @@ function wrapReaderLifecycle(reader, cleanup, signal) {
   });
 }
 
-function wrapBodyLifecycle(body, cleanup, signal) {
+function wrapBodyLifecycle(body, cleanup, signal, onActivity) {
   if (!body || typeof body !== 'object') return body;
   return new Proxy(body, {
     get(target, property) {
       if (property === 'getReader') {
-        return (...args) => wrapReaderLifecycle(target.getReader(...args), cleanup, signal);
+        return (...args) => wrapReaderLifecycle(target.getReader(...args), cleanup, signal, onActivity);
       }
       const value = Reflect.get(target, property, target);
       return typeof value === 'function' ? value.bind(target) : value;
@@ -414,12 +424,12 @@ function wrapBodyLifecycle(body, cleanup, signal) {
   });
 }
 
-function wrapResponseLifecycle(resp, cleanup, signal) {
+function wrapResponseLifecycle(resp, cleanup, signal, onActivity) {
   if (!resp || typeof resp !== 'object') {
     cleanup();
     return resp;
   }
-  const wrappedBody = wrapBodyLifecycle(resp.body, cleanup, signal);
+  const wrappedBody = wrapBodyLifecycle(resp.body, cleanup, signal, onActivity);
   const consumingMethods = new Set(['arrayBuffer', 'blob', 'bytes', 'formData', 'json', 'text']);
   return new Proxy(resp, {
     get(target, property) {
@@ -445,24 +455,50 @@ function canUseModelRuntime(runtime: any = {}) {
   return Boolean(String(runtime.baseUrl || '').trim() && String(runtime.model || '').trim());
 }
 
-async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 60000, timeoutCode = 'request_timeout', externalSignal, fetchImpl = fetch) {
+async function fetchWithTimeoutAndSignal(
+  url,
+  options: any = {},
+  timeoutMs = 60000,
+  timeoutCode = 'request_timeout',
+  externalSignal,
+  fetchImpl = fetch,
+  lifecycle: any = {}
+) {
   const controller = new AbortController();
   let cleaned = false;
   let timer: any = null;
+  let overallTimer: any = null;
+  const overallTimeoutMs = Math.max(0, Number(lifecycle.overallTimeoutMs || 0));
+  const overallTimeoutCode = String(lifecycle.overallTimeoutCode || `${timeoutCode}_overall`);
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     clearTimeout(timer);
+    clearTimeout(overallTimer);
     externalSignal?.removeEventListener?.('abort', abortByExternal);
   };
-  const abort = (reason) => {
+  const abort = (reason, triggeredTimeoutMs = 0) => {
+    const timeoutLimit = Math.max(0, Number(triggeredTimeoutMs || 0));
+    if (timeoutLimit > 0) (controller.signal as any).timeoutMs = timeoutLimit;
     if (!controller.signal.aborted) controller.abort(reason);
     cleanup();
   };
   const abortByExternal = () => {
     abort(externalSignal?.reason || 'aborted');
   };
-  timer = setTimeout(() => abort(timeoutCode), Math.max(1, Number(timeoutMs || 60000)));
+  const armTimeout = () => {
+    if (cleaned || controller.signal.aborted) return;
+    clearTimeout(timer);
+    const idleTimeoutMs = Math.max(1, Number(timeoutMs || 60000));
+    timer = setTimeout(() => abort(timeoutCode, idleTimeoutMs), idleTimeoutMs);
+  };
+  armTimeout();
+  if (overallTimeoutMs > 0) {
+    overallTimer = setTimeout(
+      () => abort(overallTimeoutCode, overallTimeoutMs),
+      overallTimeoutMs
+    );
+  }
 
   if (externalSignal?.aborted) {
     abortByExternal();
@@ -477,7 +513,8 @@ async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 600
       timeoutMs,
       timeoutCode
     });
-    return wrapResponseLifecycle(resp, cleanup, controller.signal);
+    armTimeout();
+    return wrapResponseLifecycle(resp, cleanup, controller.signal, armTimeout);
   } catch (err) {
     cleanup();
     if (controller.signal.aborted) {
@@ -487,7 +524,7 @@ async function fetchWithTimeoutAndSignal(url, options: any = {}, timeoutMs = 600
       out.code = reason;
       out.reason = reason;
       out.cause = reason;
-      out.timeoutMs = Math.max(1, Number(timeoutMs || 60000));
+      out.timeoutMs = Math.max(1, Number((controller.signal as any).timeoutMs || timeoutMs || 60000));
       throw out;
     }
     throw err;
@@ -501,7 +538,7 @@ async function chatCompletion(options: any = {}): Promise<any> {
 
   const body = options.body && typeof options.body === 'object' ? options.body : {};
   const url = urls[0];
-  const fetchImpl = options.fetchImpl || (body.stream ? fetch : postJsonFetch);
+  const fetchImpl = options.fetchImpl || (body.stream ? longLivedFetch : postJsonFetch);
   const modelProfile = options.modelProfile || resolveOpenAiModelProfile(
     body.model || runtime.model,
     runtime.modelMeta,
@@ -524,6 +561,12 @@ async function chatCompletion(options: any = {}): Promise<any> {
       }
     : prepareUpstreamJsonBody(body, runtime.maxBodyBytes ? { maxBytes: runtime.maxBodyBytes } : {});
   options.onAttempt?.(url);
+  const timeoutCode = options.timeoutCode || 'llm_request_timeout';
+  const overallTimeoutCode = options.overallTimeoutCode || (
+    String(timeoutCode).endsWith('_timeout')
+      ? String(timeoutCode).replace(/_timeout$/, '_overall_timeout')
+      : `${timeoutCode}_overall_timeout`
+  );
   const resp = await fetchWithTimeoutAndSignal(
     url,
     {
@@ -536,9 +579,13 @@ async function chatCompletion(options: any = {}): Promise<any> {
       body: prepared.json
     },
     runtime.timeoutMs,
-    options.timeoutCode || 'llm_request_timeout',
+    timeoutCode,
     options.signal,
-    fetchImpl
+    fetchImpl,
+    {
+      overallTimeoutMs: runtime.overallTimeoutMs,
+      overallTimeoutCode
+    }
   );
   return { resp, url };
 }

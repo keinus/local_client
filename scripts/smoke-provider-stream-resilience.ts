@@ -4,6 +4,7 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { once } = require('node:events');
+const { Agent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
 const { startProviderServer } = require('../src/providerServer');
 const { initWiki } = require('../src/wikiStore');
 
@@ -62,6 +63,13 @@ async function startUpstream() {
     if (model === 'infinite-shutdown-stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
       res.write(`data: ${chunk(model, { content: 'NEVER ENDING' })}\n\n`);
+      return;
+    }
+    if (model === 'app-idle-outlives-undici-body-timeout') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${chunk(model, { content: 'BEFORE ' })}\n\n`);
+      await new Promise((resolve) => setTimeout(resolve, 2200));
+      res.end(`data: ${chunk(model, { content: 'AFTER' }, 'stop')}\n\ndata: [DONE]\n\n`);
       return;
     }
     const content = model === 'json-stream'
@@ -134,14 +142,15 @@ function startProvider(upstream, dataRoot, port = 0, options: any = {}) {
   return { server, providerKey };
 }
 
-async function post(baseUrl, providerKey, body) {
+async function post(baseUrl, providerKey, body, options: any = {}) {
   return fetch(`${baseUrl}/v1/chat/completions`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${providerKey}`
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    ...(options.dispatcher ? { dispatcher: options.dispatcher } : {})
   });
 }
 
@@ -326,7 +335,35 @@ async function main() {
     }
     await waitFor(() => upstream.closed.get('infinite-shutdown-stream') === true, 1000, 'shutdown_upstream_close');
 
-    console.log(JSON.stringify({ ok: true, checks: 27 }));
+    const bodyTimeoutProvider = startProvider(upstream, dataRoot, 0, {
+      upstreamTimeoutMs: 3000
+    });
+    extraProviders.push(bodyTimeoutProvider);
+    await bodyTimeoutProvider.server.ready;
+    const originalDispatcher = getGlobalDispatcher();
+    const shortBodyDispatcher = new Agent({ bodyTimeout: 1000, headersTimeout: 5000 });
+    const clientDispatcher = new Agent({ bodyTimeout: 0, headersTimeout: 0 });
+    setGlobalDispatcher(shortBodyDispatcher);
+    try {
+      const bodyTimeoutResponse = await post(
+        `http://127.0.0.1:${bodyTimeoutProvider.server.address().port}`,
+        bodyTimeoutProvider.providerKey,
+        {
+          model: 'app-idle-outlives-undici-body-timeout',
+          stream: true,
+          messages: [{ role: 'user', content: 'provider body timeout guard' }]
+        },
+        { dispatcher: clientDispatcher }
+      );
+      const bodyTimeoutText = await bodyTimeoutResponse.text();
+      assert(bodyTimeoutText.includes('BEFORE ') && bodyTimeoutText.includes('AFTER'), 'provider stream should survive the global Undici body timeout');
+      assert(bodyTimeoutText.includes('data: [DONE]'), 'provider body timeout guard should complete with DONE');
+    } finally {
+      setGlobalDispatcher(originalDispatcher);
+      await Promise.all([shortBodyDispatcher.close(), clientDispatcher.close()]);
+    }
+
+    console.log(JSON.stringify({ ok: true, checks: 28 }));
   } finally {
     for (const extraProvider of extraProviders.reverse()) {
       await extraProvider.server.closeAsync();

@@ -158,7 +158,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 - upstream Base URL, token, 기본 모델 설정
 - Provider와 upstream model catalog endpoint 경로 설정
 - 모델 catalog 동기화와 모델 profile 확인
-- Provider API timeout 설정
+- Provider API idle timeout 설정(기본 15분, 스트림 청크마다 갱신, Agentic 단일 모델 호출 전체 상한 30분 이상)
 - RAG context budget, 통합 근거 Top-K와 MCP 근거 포함 여부 설정
 - `갱신 필요` Wiki를 기본 RAG에 포함할지 결정하는 명시적 고급 옵션(기본 off)
 - semantic vector 상태와 내장 embedding runtime 확인

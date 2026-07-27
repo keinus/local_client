@@ -96,7 +96,18 @@ function isUnexpectedRetryableError(err: any = {}) {
   const code = String(err?.code || '').trim();
   if (
     code === 'upstream_input_too_large' ||
-    code === 'upstream_input_too_large_after_history_reset'
+    code === 'upstream_input_too_large_after_history_reset' ||
+    code === 'agentic_completion_incomplete' ||
+    code === 'agentic_final_response_invalid'
+  ) return false;
+  const recoveryReason = String(err?.recoveryReason || '').trim();
+  if (
+    code === 'agentic_recovery_repeated' &&
+    (
+      recoveryReason === 'artifact_incomplete' ||
+      recoveryReason === 'action_not_executed' ||
+      recoveryReason === 'insufficient_work_coverage'
+    )
   ) return false;
   return true;
 }

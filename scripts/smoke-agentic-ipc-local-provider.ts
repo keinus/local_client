@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const { once } = require('node:events');
+const { Agent, getGlobalDispatcher, setGlobalDispatcher } = require('undici');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -50,6 +51,23 @@ async function startDelayedProvider() {
           choices: [{ index: 0, delta: { content: 'partial before terminated stream' }, finish_reason: null }]
         })}\n\n`);
         res.destroy(new Error('terminated'));
+        return;
+      }
+      if (messageText.includes('Pause beyond global body timeout')) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive'
+        });
+        res.write(`data: ${JSON.stringify({
+          choices: [{ index: 0, delta: { content: 'before ' }, finish_reason: null }]
+        })}\n\n`);
+        await new Promise((resolve) => setTimeout(resolve, 2200));
+        res.write(`data: ${JSON.stringify({
+          choices: [{ index: 0, delta: { content: 'after' }, finish_reason: 'stop' }]
+        })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
         return;
       }
       res.writeHead(200, {
@@ -454,6 +472,27 @@ async function main() {
     assert(canceledRun.status === 'cancelled', `cancelled Agentic run status ${canceledRun.status}`);
     const storedCanceledRun = getWorkspaceAgenticRun(workspaceRoot, cancelRunId);
     assert(storedCanceledRun?.model === 'agentic-cancel-model', 'cancelled first run should retain the Agentic thread model');
+
+    const originalDispatcher = getGlobalDispatcher();
+    const shortBodyDispatcher = new Agent({ bodyTimeout: 1000, headersTimeout: 5000 });
+    setGlobalDispatcher(shortBodyDispatcher);
+    let delayedBodyRun;
+    try {
+      delayedBodyRun = await handler({ sender: { send: () => {} } }, {
+        workspaceId: workspace.id,
+        model: 'agentic-body-timeout-model',
+        prompt: 'Pause beyond global body timeout.',
+        runId: 'agentic_run_body_timeout_guard_smoke',
+        stream: true,
+        streamRequestId: 'agentic-body-timeout-guard-smoke',
+        threadId: 'agentic-ipc-body-timeout-guard-smoke'
+      });
+    } finally {
+      setGlobalDispatcher(originalDispatcher);
+      await shortBodyDispatcher.close();
+    }
+    assert(delayedBodyRun?.ok === true, 'Agentic IPC stream should use the app-managed timeout instead of global Undici body timeout');
+    assert(delayedBodyRun?.finalText === 'before after', `Agentic IPC delayed stream text mismatch: ${delayedBodyRun?.finalText}`);
 
     console.log(JSON.stringify({ ok: true, calls: provider.calls.length, runId: out.runId, streamEvents: sentStreamEvents.length, approvalStreamEvents: approvalStreamEvents.length }));
   } finally {

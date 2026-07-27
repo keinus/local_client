@@ -99,6 +99,8 @@ function expectFailure(fn, expectedText) {
 
 function main() {
   const defaults = defaultConfig();
+  assert(defaults.provider.upstreamTimeoutMs === 900000, 'upstream idle timeout should default to 15 minutes');
+  assert(defaults.provider.upstreamTimeoutVersion === 2, 'upstream idle timeout defaults should carry migration version 2');
   assert(defaults.rag.contextCompactionEnabled === true, 'context compaction should default to enabled');
   assert(defaults.rag.upstreamMaxBytes === 100000, 'RAG upstream max bytes should default to 100000 bytes');
   assert(!Object.prototype.hasOwnProperty.call(defaults.rag, 'contextCompactionUseLlm'), 'context compaction useLlm option should not exist');
@@ -241,6 +243,23 @@ function main() {
   assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionUseLlm'), 'persisted compaction useLlm should be removed while loading');
   assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionTargetChars'), 'persisted compaction target chars should be removed while loading');
   assert(!Object.prototype.hasOwnProperty.call(migrated.rag, 'contextCompactionMaxDocs'), 'persisted compaction max docs should be removed while loading');
+  for (const legacyTimeoutMs of [60000, 600000]) {
+    const legacyTimeoutRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-timeout-migrate-'));
+    const legacyTimeoutConfig = defaultConfig();
+    legacyTimeoutConfig.provider.upstreamTimeoutMs = legacyTimeoutMs;
+    delete legacyTimeoutConfig.provider.upstreamTimeoutVersion;
+    fs.writeFileSync(path.join(legacyTimeoutRoot, 'app-config.json'), JSON.stringify(legacyTimeoutConfig, null, 2), 'utf8');
+    const migratedTimeoutConfig = loadRuntimeConfig(legacyTimeoutRoot);
+    assert(migratedTimeoutConfig.provider.upstreamTimeoutMs === 900000, `legacy ${legacyTimeoutMs}ms upstream timeout should migrate to 15 minutes`);
+    assert(migratedTimeoutConfig.provider.upstreamTimeoutVersion === 2, 'legacy upstream timeout should migrate to version 2');
+  }
+  const customTimeoutRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-timeout-custom-'));
+  const customTimeoutConfig = defaultConfig();
+  customTimeoutConfig.provider.upstreamTimeoutMs = 120000;
+  delete customTimeoutConfig.provider.upstreamTimeoutVersion;
+  fs.writeFileSync(path.join(customTimeoutRoot, 'app-config.json'), JSON.stringify(customTimeoutConfig, null, 2), 'utf8');
+  const preservedCustomTimeoutConfig = loadRuntimeConfig(customTimeoutRoot);
+  assert(preservedCustomTimeoutConfig.provider.upstreamTimeoutMs === 120000, 'custom upstream timeout should survive timeout migration');
   const legacyMemoryDbRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-config-memory-db-migrate-'));
   const legacyMemoryDbConfig = defaultConfig();
   legacyMemoryDbConfig.wiki.databaseMode = 'memory';

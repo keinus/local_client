@@ -74,10 +74,10 @@ function main() {
   const liveAppendSource = liveAppendStart >= 0 && liveAppendEnd > liveAppendStart
     ? app.slice(liveAppendStart, liveAppendEnd)
     : '';
-  const mirrorBufferStart = app.indexOf('function recordAgenticMirroredText');
-  const mirrorBufferEnd = app.indexOf('function agenticEventNeedsTranscriptRender', mirrorBufferStart);
-  const mirrorBufferSource = mirrorBufferStart >= 0 && mirrorBufferEnd > mirrorBufferStart
-    ? app.slice(mirrorBufferStart, mirrorBufferEnd)
+  const finalReplayBufferStart = app.indexOf('function appendAgenticFinalReplayChunk');
+  const finalReplayBufferEnd = app.indexOf('function agenticEventNeedsTranscriptRender', finalReplayBufferStart);
+  const finalReplayBufferSource = finalReplayBufferStart >= 0 && finalReplayBufferEnd > finalReplayBufferStart
+    ? app.slice(finalReplayBufferStart, finalReplayBufferEnd)
     : '';
   const agenticEventNeedsTranscriptRenderStart = app.indexOf('function agenticEventNeedsTranscriptRender');
   const agenticEventNeedsTranscriptRenderEnd = app.indexOf('function agenticEventLabel', agenticEventNeedsTranscriptRenderStart);
@@ -322,10 +322,10 @@ function main() {
   assert(/type\s*===\s*'step_start'[\s\S]*LLM 판단[\s\S]*도구 호출[\s\S]*최종 답변/.test(app), 'Agentic step start output should explain what the step is before the model output');
   assert(/LLM이 다음 행동을 결정 중입니다/.test(transcriptSegmentsSource), 'Agentic step headers should show the current LLM decision phase');
   assert(/type\s*===\s*'text_delta'/.test(app), 'Agentic renderer should render final LLM text delta events before completion logs');
-  assert(/function\s+recordAgenticMirroredText/.test(app), 'Agentic renderer should remember event-carried LLM text to avoid duplicate final stream chunks');
+  assert(/function\s+appendAgenticFinalReplayChunk/.test(app), 'Agentic renderer should buffer final replay chunks to avoid duplicate stream text');
   assert(/type\s*===\s*'text_delta'\s*\|\|\s*type\s*===\s*'step_text_delta'\s*\|\|\s*type\s*===\s*'section_delta'/.test(streamHandlerSource), 'Agentic renderer should mirror all visible agentic text deltas');
-  assert(/function\s+consumeAgenticMirroredDelta/.test(app), 'Agentic renderer should suppress duplicate final stream chunks after text_delta events');
-  assert(/consumeAgenticMirroredDelta\(runId,\s*event\.delta\)/.test(streamHandlerSource), 'Agentic normal content deltas should pass through duplicate suppression');
+  assert(/function\s+takeAgenticFinalReplayText/.test(app), 'Agentic renderer should promote buffered final replay text on completion');
+  assert(/appendAgenticFinalReplayChunk\(runId,\s*event\.delta\)/.test(streamHandlerSource), 'Agentic final replay deltas should stay buffered while progress events are visible');
   assert(/runtime_error/.test(app), 'Agentic runtime errors should be recognized by the renderer');
   assert(/runtime_retry/.test(app), 'Agentic retrying runtime errors should be recognized by the renderer');
   assert(/recovery_limit/.test(app), 'Agentic repeated recovery limit should be recognized by the renderer');
@@ -381,8 +381,8 @@ function main() {
   assert(!/agenticLatestReasoningSegment\(run\)/.test(liveAppendSource), 'Agentic live reasoning must not rebuild all transcript segments per delta');
   assert(/function\s+scheduleAgenticLivePostMutation/.test(liveAppendSource), 'Agentic live mutations should coalesce scroll and find updates');
   assert(/agenticLivePostMutationFrame\s*=\s*window\.requestAnimationFrame/.test(liveAppendSource), 'Agentic live post-mutation work should use one animation-frame scheduler');
-  assert(/Array\.isArray\(previous\.chunks\)/.test(mirrorBufferSource) && /queue\.chunks\.push\(chunk\)/.test(mirrorBufferSource) && /headIndex:\s*0/.test(mirrorBufferSource) && /headOffset:\s*0/.test(mirrorBufferSource), 'Agentic mirrored text should use a FIFO chunk queue');
-  assert(!/slice\(-120000\)/.test(mirrorBufferSource), 'Agentic mirrored text must not discard long-stream prefixes');
+  assert(/Array\.isArray\(buffers\[id\]\)/.test(finalReplayBufferSource) && /chunks\.push\(chunk\)/.test(finalReplayBufferSource) && /return chunks\.join\(''\)/.test(finalReplayBufferSource), 'Agentic final replay text should preserve FIFO chunk order');
+  assert(!/slice\(-120000\)/.test(finalReplayBufferSource), 'Agentic final replay text must not discard long-stream prefixes');
   assert(/return `<article class="agentic-transcript-segment agentic-segment-text"/.test(app), 'Agentic assistant text segment should not render whitespace text nodes around its content');
   assert(!/<pre\s+data-agentic-live-thinking/.test(app), 'Agentic live thinking should not render as escaped preformatted text');
   assert(/agenticRunEventList\(run\)\.length\s*>\s*0/.test(app), 'Agentic completed runs with events should use segmented rendering instead of shared run-level thinking');
@@ -400,7 +400,7 @@ function main() {
   assert(/scheduleAgenticMessagesRender\(\)/.test(streamHandlerSource), 'Agentic stream handler should schedule coalesced transcript renders');
   assert(/function\s+agenticEventCanPatchLiveTranscript/.test(app), 'Agentic stream handler should distinguish patchable text deltas from structural events');
   assert(/appendAgenticLiveOutput\(runId,\s*chunk\)/.test(streamHandlerSource), 'Agentic text deltas should append to the live output host without remounting the full transcript');
-  assert(/appendAgenticLiveOutput\(runId,\s*visibleDelta\)/.test(streamHandlerSource), 'Agentic final mirrored stream deltas should patch the live output host');
+  assert(/takeAgenticFinalReplayText\(runId\)\.trim\(\)/.test(streamHandlerSource), 'Agentic final replay text should be promoted only when the stream completes');
   assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(streamHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(app), 'Agentic structural stream events should trigger transcript remounts');
   assert((app.match(/function\s+agenticEventLabel\s*\(/g) || []).length === 1, 'Agentic renderer should have only one transcript event label implementation');

@@ -631,8 +631,9 @@ function main() {
   assert(appText.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
   assert(appText.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');
   assert(appText.includes('const activeDrain = activeVectorDrainJob();'), 'Admin vector queue should use the active drain job');
-  assert(appText.includes('activeDrainStats.remaining ?? activeDrainProgress.remaining'), 'Admin vector queue should show live drain remaining');
-  assert(appText.includes("staged > 0 ? `${formatNumber(staged)} staged` : ''"), 'Admin vector queue should distinguish staged durable rows');
+  assert(appText.includes('const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);'), 'Admin vector queue should show durable pending rows');
+  assert(appText.includes('const liveStaged = Number(activeDrainProgress.staged);'), 'Admin vector queue should prefer live staged progress while draining');
+  assert(appText.includes('const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;'), 'Admin vector queue should distinguish total and staged rows');
   assert(refreshJobsBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
   assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
   assert(!ipcText.includes('setVectorSyncDrainRunner'), 'Vector background drain hook should be removed for manual drain mode');

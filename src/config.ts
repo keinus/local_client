@@ -45,7 +45,8 @@ function defaultConfig() {
       listenHost: '127.0.0.1',
       port: 17373,
       requestBodyMaxBytes: 8 * 1024 * 1024,
-      upstreamTimeoutMs: 600000,
+      upstreamTimeoutMs: 900000,
+      upstreamTimeoutVersion: 2,
       rateLimitRpm: 0
     },
     apiPaths: { ...DEFAULT_API_PATHS },
@@ -121,10 +122,25 @@ function mergeConfig(defaults, raw) {
     logging: { ...defaults.logging, ...((raw && raw.logging) || {}) }
   };
   forceWikiDatabaseFileMode(merged);
+  migrateUpstreamTimeout(merged, raw);
   migrateAlwaysOnLocalEmbedding(merged);
   migrateAlwaysOnRerank(merged);
   migrateBackgroundVectorSync(merged, raw);
   return merged;
+}
+
+function migrateUpstreamTimeout(config, rawConfig: any = {}) {
+  const provider = config?.provider && typeof config.provider === 'object' ? config.provider : {};
+  const rawProvider = rawConfig?.provider && typeof rawConfig.provider === 'object' ? rawConfig.provider : {};
+  const version = Number(rawProvider.upstreamTimeoutVersion || 0);
+  if (version < 2) {
+    const timeoutMs = Number(rawProvider.upstreamTimeoutMs || 0);
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs === 60000 || timeoutMs === 600000) {
+      provider.upstreamTimeoutMs = 900000;
+    }
+  }
+  provider.upstreamTimeoutVersion = 2;
+  config.provider = provider;
 }
 
 function forceWikiDatabaseFileMode(config) {
