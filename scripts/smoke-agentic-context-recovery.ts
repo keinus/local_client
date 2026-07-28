@@ -52,9 +52,50 @@ async function main() {
   structured.code = 'upstream_input_too_large';
   structured.status = 413;
   assert(isUpstreamInputTooLargeError(structured), 'structured upstream size error should be detected');
+  const providerVariants = [
+    Object.assign(
+      new Error('agentic_llm_request_failed:400:This model maximum context length is 32768 tokens'),
+      { code: 'context_length_exceeded', status: 400 }
+    ),
+    Object.assign(
+      new Error('agentic_llm_request_failed:413:prompt is too long'),
+      { code: 'http_413', status: 413 }
+    ),
+    Object.assign(
+      new Error('agentic_llm_request_failed:400:model context window exceeded'),
+      { code: 'http_400', status: 400 }
+    ),
+    Object.assign(
+      new Error('agentic_llm_request_failed:400:invalid request'),
+      {
+        code: 'invalid_request_error',
+        status: 400,
+        responseBody: JSON.stringify({
+          error: {
+            code: 'exceed_context_size_error',
+            message: 'Input token length is too long'
+          }
+        })
+      }
+    )
+  ];
+  for (const providerError of providerVariants) {
+    assert(
+      isUpstreamInputTooLargeError(providerError),
+      `provider context variant should be detected: ${providerError.code}`
+    );
+    assert(
+      sessionManagerTest.isUnexpectedRetryableError(providerError) === false,
+      `provider context variant must not enter persistent retry: ${providerError.code}`
+    );
+  }
   assert(
     !isUpstreamInputTooLargeError(new Error('ordinary provider failure')),
     'ordinary provider errors must not enter capacity recovery'
+  );
+  assert(
+    !isUpstreamInputTooLargeError(new Error('context deadline exceeded')),
+    'timeout errors must not be misclassified as context capacity'
   );
   assert(
     resolveAuthoritativeContextWindowTokens({
@@ -202,6 +243,22 @@ async function main() {
     sessionManagerTest.isUnexpectedRetryableError({ code: 'fetch_failed' }) === true,
     'session manager should continue retrying unexpected transport errors'
   );
+  assert(
+    sessionManagerTest.isUnexpectedRetryableError({ code: 'invalid_api_key', status: 401 }) === false,
+    'session manager must fail fast on authentication errors'
+  );
+  assert(
+    sessionManagerTest.isUnexpectedRetryableError({ code: 'http_503', status: 503 }) === true,
+    'session manager should retry bounded server errors'
+  );
+  assert(
+    sessionManagerTest.isUnexpectedRetryableError({ code: 'ECONNRESET' }) === true,
+    'session manager should retry bounded transport errors'
+  );
+  assert(
+    sessionManagerTest.isUnexpectedRetryableError({ code: 'unknown_permanent_failure' }) === false,
+    'session manager must not retry unclassified errors'
+  );
 
   const runtimeEvents = [];
   const requestKinds = [];
@@ -242,11 +299,11 @@ async function main() {
       requestKinds.push('generation_too_large');
       return jsonResponse({
         error: {
-          code: 'upstream_input_too_large',
+          code: 'context_length_exceeded',
           type: 'invalid_request_error',
-          message: 'model context window exceeded'
+          message: 'This model maximum context length is 32768 tokens'
         }
-      }, 413);
+      }, 400);
     }
   }, 1);
   assert(recovered.content === 'recovered after minimal reset', 'history-reset retry should return the final generation');

@@ -1,5 +1,6 @@
 const crypto = require('node:crypto');
 const { PrivateAgentRuntime } = require('./privateAgentRuntime');
+const { isUpstreamInputTooLargeError } = require('./contextRecovery');
 const {
   getAgenticThread,
   listAgenticSessionMessages,
@@ -38,6 +39,18 @@ function unexpectedRetryDelayMs(options: any = {}, attempt = 1) {
   );
   const base = Number.isFinite(configured) ? Math.max(10, Math.min(30000, configured)) : 1000;
   return Math.min(30000, base * (2 ** Math.min(5, Math.max(0, Number(attempt || 1) - 1))));
+}
+
+function unexpectedRetryMaxAttempts(options: any = {}) {
+  const configured = Number(
+    options.unexpectedRetryMaxAttempts ??
+    options.unexpected_retry_max_attempts ??
+    options.agenticConfig?.runtime?.unexpectedRetryMaxAttempts ??
+    options.agenticConfig?.runtime?.unexpected_retry_max_attempts ??
+    3
+  );
+  if (!Number.isFinite(configured)) return 3;
+  return Math.max(0, Math.min(20, Math.floor(configured)));
 }
 
 function waitForUnexpectedRetry(delayMs, signal) {
@@ -91,8 +104,48 @@ function compactRetryCause(cause, depth = 0) {
   return Object.keys(out).length ? out : null;
 }
 
+const TRANSIENT_AGENTIC_ERROR_CODES = new Set([
+  'fetch_failed',
+  'provider_stream_terminated',
+  'invalid_upstream_sse_json',
+  'agentic_llm_invalid_json',
+  'EAI_AGAIN',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENOTFOUND',
+  'EPIPE',
+  'ETIMEDOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_SOCKET'
+]);
+
+const RETRYABLE_RECOVERY_REASONS = new Set([
+  'empty_response',
+  'truncation',
+  'intermediate_ack',
+  'invalid_tool',
+  'invalid_json'
+]);
+
+function agenticErrorStatus(err: any = {}) {
+  const direct = Number(err?.status ?? err?.statusCode ?? err?.response?.status);
+  if (Number.isInteger(direct) && direct >= 100 && direct <= 599) return direct;
+  const code = String(err?.code || '').trim();
+  const codeMatch = code.match(/^http_(\d{3})$/i);
+  if (codeMatch) return Number(codeMatch[1]);
+  const message = String(err?.message || err || '');
+  const messageMatch = message.match(/agentic_llm_request_failed:(\d{3}):/i);
+  return messageMatch ? Number(messageMatch[1]) : 0;
+}
+
 function isUnexpectedRetryableError(err: any = {}) {
   if (err?.retryable === false || err?.terminal === true) return false;
+  if (isUpstreamInputTooLargeError(err)) return false;
   const code = String(err?.code || '').trim();
   if (
     code === 'upstream_input_too_large' ||
@@ -101,15 +154,22 @@ function isUnexpectedRetryableError(err: any = {}) {
     code === 'agentic_final_response_invalid'
   ) return false;
   const recoveryReason = String(err?.recoveryReason || '').trim();
-  if (
-    code === 'agentic_recovery_repeated' &&
-    (
-      recoveryReason === 'artifact_incomplete' ||
-      recoveryReason === 'action_not_executed' ||
-      recoveryReason === 'insufficient_work_coverage'
-    )
-  ) return false;
-  return true;
+  if (code === 'agentic_recovery_repeated') {
+    return RETRYABLE_RECOVERY_REASONS.has(recoveryReason);
+  }
+  const status = agenticErrorStatus(err);
+  if (status) {
+    return status === 408 ||
+      status === 409 ||
+      status === 425 ||
+      status === 429 ||
+      (status >= 500 && status <= 599);
+  }
+  if (TRANSIENT_AGENTIC_ERROR_CODES.has(code)) return true;
+  if (/(?:^|_)(?:request_)?(?:overall_)?timeout$/i.test(code)) return true;
+  const message = String(err?.message || err || '').trim();
+  return /^(?:TypeError:\s*)?(?:fetch failed|terminated)$/i.test(message) ||
+    /\b(?:ECONNRESET|EPIPE|ETIMEDOUT|UND_ERR_(?:BODY|CONNECT|HEADERS)_TIMEOUT|UND_ERR_SOCKET)\b/i.test(message);
 }
 
 function unexpectedRetryEvent(err, attempt, delayMs, runtime) {
@@ -295,6 +355,7 @@ class AgenticSessionManager {
     this.running.add(key);
     try {
       let retryAttempt = 0;
+      const maxRetryAttempts = unexpectedRetryMaxAttempts(runOptions);
       while (true) {
         try {
           const result = await runtime.runConversation({
@@ -311,6 +372,7 @@ class AgenticSessionManager {
         } catch (err) {
           if (runOptions.signal?.aborted) throw err;
           if (!isUnexpectedRetryableError(err)) throw err;
+          if (retryAttempt >= maxRetryAttempts) throw err;
           retryAttempt += 1;
           const delayMs = unexpectedRetryDelayMs(runOptions, retryAttempt);
           runtime.emit(unexpectedRetryEvent(err, retryAttempt, delayMs, runtime));
@@ -342,9 +404,11 @@ module.exports = {
   getDefaultAgenticSessionManager,
   __test: {
     unexpectedRetryDelayMs,
+    unexpectedRetryMaxAttempts,
     waitForUnexpectedRetry,
     unexpectedRetryEvent,
     compactRetryCause,
+    agenticErrorStatus,
     isUnexpectedRetryableError
   }
 };

@@ -129,11 +129,60 @@ async function main() {
     assert(!cancelEvents.some((event) => event.type === 'runtime_retry'), 'explicit cancellation must not emit runtime_retry');
     cancelManager.clear();
 
+    const boundedManager = new AgenticSessionManager();
+    const boundedController = new AbortController();
+    const boundedEvents = [];
+    let boundedCalls = 0;
+    let boundedError: any = null;
+    const boundedTimer = setTimeout(() => {
+      boundedController.abort('bounded_retry_smoke_timeout');
+    }, 3000);
+    try {
+      await boundedManager.runTurn({
+        dataRoot,
+        runtime: {
+          baseUrl: 'http://bounded-retry.invalid/v1/chat/completions',
+          model: 'smoke-model'
+        },
+        fetchImpl: async () => {
+          boundedCalls += 1;
+          const err: any = new Error('fetch failed');
+          err.code = 'ECONNRESET';
+          throw err;
+        },
+        signal: boundedController.signal,
+        threadId: 'bounded-retry-thread',
+        workspaceContext: {
+          workspaceId: workspace.id,
+          workspaceRoot: workspace.root,
+          policy: workspace.policy,
+          policyHash: workspace.policyHash
+        },
+        messages: [{ role: 'user', content: 'Bound this transient retry.' }],
+        unexpectedRetryDelayMs: 10,
+        unexpectedRetryMaxAttempts: 2,
+        toolsets: ['conversation'],
+        onEvent: (event) => boundedEvents.push(event)
+      });
+    } catch (err) {
+      boundedError = err;
+    } finally {
+      clearTimeout(boundedTimer);
+      boundedManager.clear();
+    }
+    assert(boundedError?.code === 'ECONNRESET', `bounded retry should return the original error: ${boundedError?.code}`);
+    assert(boundedCalls === 3, `bounded retry should stop after initial call plus 2 retries, got ${boundedCalls}`);
+    assert(
+      boundedEvents.filter((event) => event.type === 'runtime_retry').length === 2,
+      'bounded retry should emit exactly two runtime_retry events'
+    );
+
     console.log(JSON.stringify({
       ok: true,
       calls: requestBodies.length,
       retryEvents: events.filter((event) => event.type === 'runtime_retry').length,
-      cancelCalls
+      cancelCalls,
+      boundedCalls
     }));
   } finally {
     clearTimeout(runTimer);

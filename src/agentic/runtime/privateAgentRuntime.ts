@@ -70,6 +70,7 @@ const {
   extractRequestedArtifactPathsFromMessages,
   isApprovalStatusFinal
 } = require('../artifactCompletion');
+const { getContextLengthExceededInfo } = require('../../contextWindow/contextLengthError');
 const { estimateChatBodyTokens } = require('../../contextWindow/tokenEstimation');
 const { createIterationBudget } = require('./iterationBudget');
 
@@ -476,22 +477,11 @@ function emitUnstreamedStepTextDeltas(emit, step, text, streamedText) {
   }
 }
 
-function contextCapacityErrorText(err) {
-  return String(err?.message || err || '');
-}
-
-function parseContextCapacityTokens(text) {
-  const message = String(text || '');
-  const requestedMatch = message.match(/request\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i);
-  const availableMatch =
-    message.match(/available\s+context\s+size\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i) ||
-    message.match(/(?:context\s+(?:size|window|length)|token\s+limit)[^0-9]{0,40}([0-9][0-9,]*)\s*tokens?/i) ||
-    message.match(/"n_ctx"\s*:\s*([0-9][0-9,]*)/i);
-  const requestedTokens = requestedMatch ? Number(requestedMatch[1].replace(/,/g, '')) : 0;
-  const availableContextTokens = availableMatch ? Number(availableMatch[1].replace(/,/g, '')) : 0;
+function parseContextCapacityTokens(err) {
+  const info = getContextLengthExceededInfo(err);
   return {
-    requestedTokens: Number.isFinite(requestedTokens) && requestedTokens > 0 ? Math.floor(requestedTokens) : 0,
-    availableContextTokens: Number.isFinite(availableContextTokens) && availableContextTokens > 0 ? Math.floor(availableContextTokens) : 0
+    requestedTokens: Number(info?.requestedTokens || 0),
+    availableContextTokens: Number(info?.availableContextTokens || 0)
   };
 }
 
@@ -522,7 +512,7 @@ function recoveryInstructionWithDetails(instruction, details) {
 function contextCompressionRetryMaxChars(err, messages) {
   const rows = Array.isArray(messages) ? messages : [];
   const totalChars = rows.reduce((sum, message) => sum + messageContentText(message?.content).length, 0);
-  const capacity = parseContextCapacityTokens(contextCapacityErrorText(err));
+  const capacity = parseContextCapacityTokens(err);
   if (capacity.requestedTokens > 0 && capacity.availableContextTokens > 0 && totalChars > 0) {
     return Math.max(1000, Math.min(60000, Math.floor(totalChars * (capacity.availableContextTokens / capacity.requestedTokens) * 0.72)));
   }
@@ -2765,7 +2755,7 @@ class PrivateAgentRuntime {
       requestAttempt: 2,
       recoveryAttempt: 1,
       compactSystem: false,
-      contextCapacity: parseContextCapacityTokens(contextCapacityErrorText(lastError))
+      contextCapacity: parseContextCapacityTokens(lastError)
     });
     params = { ...params, messages: this.buildRequestMessages(params) };
     try {

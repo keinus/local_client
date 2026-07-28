@@ -672,6 +672,8 @@ Agentic은 Chat 안에서 켜는 모드가 아니라 왼쪽 메뉴의 `Agentic` 
 
 Agentic의 모델 선택은 Chat과 독립적입니다. 새 Agentic 대화에서는 첫 실행 전에 모델을 선택할 수 있고, 첫 실행 이후에는 해당 대화에 모델이 고정됩니다. 다른 모델을 사용하려면 `새 대화`를 시작하세요. 후속 실행과 approval 승인 후 재개도 처음 선택한 모델을 계속 사용합니다.
 
+Agentic runtime의 예상하지 못한 오류 재시도는 `unexpectedRetryMaxAttempts`로 제한합니다. 기본값은 추가 재시도 3회이며 허용 범위는 0~20회입니다. `unexpectedRetryDelayMs`는 첫 재시도 지연으로 기본 1000ms이고, 이후 최대 30초까지 지수적으로 증가합니다. Context capacity 오류는 이 일반 재시도에 들어가지 않고 deterministic compaction, LLM compaction, minimal history reset을 각각 한 번만 거친 뒤에도 실패하면 종료됩니다.
+
 Agentic workspace 폴더는 실행 기준 cwd입니다. session history, prompt snapshot, memory, approval, process registry는 기본적으로 앱 data의 `data/agentic` 아래에 저장됩니다. Workspace 폴더 안에는 portable identity와 policy만 저장합니다.
 
 ```text

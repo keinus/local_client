@@ -3,6 +3,7 @@ const { resolveOpenAiModelProfile, compactOpenAiModelProfile, shouldUseThinkPara
 const { transformChatBodyForModel } = require('../openAiModelTransform');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue: extractTextContent } = require('../thinkingContent');
+const { isContextLengthExceeded } = require('../contextWindow/contextLengthError');
 const { normalizeAgenticTransportResponse } = require('./runtime/transport');
 const {
   formatQwenToolCalls,
@@ -67,11 +68,6 @@ function finalTextFromFallbackContent(content) {
   const parsed = parseJsonSafe(content);
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return '';
   return String(parsed.final || parsed.answer || parsed.content || '').trim();
-}
-
-function isContextCapacityRequestError(message) {
-  const text = String(message || '');
-  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|request body[\s\S]{0,80}exceeds[\s\S]{0,80}(?:hard cap|bytes)|upstream_input_too_large|input hard cap|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
 }
 
 function summarizeToolForPrompt(tool) {
@@ -728,7 +724,7 @@ async function requestToolChat(options: any = {}) {
   } catch (err) {
     const canFallback = strategy === 'native_then_json_fallback'
       && isNativeToolFallbackError(err)
-      && !isContextCapacityRequestError(err);
+      && !isContextLengthExceeded(err);
     if (!canFallback) {
       flushNativeDeltas();
       throw err;

@@ -1,3 +1,7 @@
+const {
+  isContextLengthExceeded
+} = require('../../contextWindow/contextLengthError');
+
 function normalizeToolCall(call: any = {}, index = 0) {
   const raw = call.raw && typeof call.raw === 'object' ? call.raw : call;
   const fn = raw?.function && typeof raw.function === 'object' ? raw.function : {};
@@ -65,7 +69,7 @@ function isProviderToolFallbackError(message) {
 
 function classifyAgenticTransportError(error) {
   const message = String(error?.message || error || '');
-  if (/(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|request body[\s\S]{0,80}exceeds[\s\S]{0,80}(?:hard cap|bytes)|upstream_input_too_large|input hard cap|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(message)) {
+  if (isContextLengthExceeded(error)) {
     return {
       code: 'context_capacity',
       recoverable: true,

@@ -2,6 +2,9 @@ const { requestToolChat, parseJsonSafe } = require('./openAiToolClient');
 const { compactText } = require('./toolRegistry');
 const { formatPrompt } = require('../promptResources');
 const { textFromContentValue } = require('../thinkingContent');
+const {
+  isContextLengthExceeded
+} = require('../contextWindow/contextLengthError');
 
 const extractTextContent = textFromContentValue;
 
@@ -96,11 +99,6 @@ function shouldUseLongFormPlanning(messages, options: any = {}) {
   if (isAgenticExecutionRequest(text)) return false;
   if (isWorkspaceGroundedRequest(text)) return false;
   return true;
-}
-
-function isContextCapacityError(err) {
-  const text = String(err?.message || err || '');
-  return /(available context size|context (?:length|window|size)|maximum context|too many tokens|token limit|prompt is too long|request\s*\(\s*\d[\d,]*\s*tokens\)\s*exceeds|request body[\s\S]{0,80}exceeds[\s\S]{0,80}(?:hard cap|bytes)|upstream_input_too_large|input hard cap|exceeds?[\s\S]{0,80}(?:context|token)|exceed_context_size_error)/i.test(text);
 }
 
 function parseContextCapacityTokens(err) {
@@ -271,7 +269,7 @@ async function draftSection({ runtime, userText, planTitle, section, sectionInde
   try {
     out = await requestDraft(evidenceText(evidence));
   } catch (err) {
-    if (!isContextCapacityError(err)) throw err;
+    if (!isContextLengthExceeded(err)) throw err;
     const contextCapacity = parseContextCapacityTokens(err);
     emit?.({
       type: 'context_compression',

@@ -1,6 +1,9 @@
 const {
   estimateChatMessagesTokens
 } = require('../../contextWindow/tokenEstimation');
+const {
+  isContextLengthExceeded
+} = require('../../contextWindow/contextLengthError');
 const { textFromTextPartsOnly } = require('../../thinkingContent');
 
 const UPSTREAM_INPUT_TOO_LARGE = 'upstream_input_too_large';
@@ -17,14 +20,8 @@ function nestedErrorCode(value: any = {}) {
 }
 
 function isUpstreamInputTooLargeError(err: any = {}) {
-  if (nestedErrorCode(err) === UPSTREAM_INPUT_TOO_LARGE) return true;
-  const text = [
-    err?.message,
-    err?.body,
-    err?.responseBody,
-    err?.cause?.message
-  ].filter(Boolean).join(' ');
-  return /(?:^|["'\s:])upstream_input_too_large(?:$|["'\s:,])/i.test(text);
+  return nestedErrorCode(err) === UPSTREAM_INPUT_TOO_LARGE ||
+    isContextLengthExceeded(err);
 }
 
 function latestRealUserMessage(messages) {
