@@ -5269,6 +5269,36 @@ function materializeClaimRelevantToUnit(unit, claim) {
   return matched.length >= required;
 }
 
+function materializeLogicalCueMissing(unit, claim) {
+  const source = normalizeBodyText(unit?.text || unit?.markdown || '');
+  const target = normalizeBodyText(`${claim?.text || ''} ${claim?.bodyExcerpt || ''}`);
+  const missing = [];
+  const hasSource = (pattern) => pattern.test(source);
+  const hasTarget = (pattern) => pattern.test(target);
+  if (hasSource(/\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i)
+    && !hasTarget(/\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i)) {
+    missing.push('negation');
+  }
+  if (hasSource(/\b(?:if|unless|only if|provided that|when)\b/i)
+    && !hasTarget(/\b(?:if|unless|only if|provided that|when)\b/i)) {
+    missing.push('condition');
+  }
+  if (hasSource(/\b(?:except|except for|other than|excluding)\b/i)
+    && !hasTarget(/\b(?:except|except for|other than|excluding)\b/i)) {
+    missing.push('exception');
+  }
+  const decision = source.match(/\b(?:decision|decide[ds]?|approved|rejected)\b\s*[:\-]?\s*([^.!?\n]{0,240})/i);
+  if (decision) {
+    const decisionTerms = tokenizeForSearch(decision[1], { maxTokens: 12, dropStopwords: true });
+    const matchedDecisionTerms = countTokenMatches(target, decisionTerms);
+    if (!hasTarget(/\b(?:decision|decide[ds]?|approved|rejected)\b/i)
+      || decisionTerms.some((term) => !matchedDecisionTerms.includes(term))) {
+      missing.push('decision');
+    }
+  }
+  return missing;
+}
+
 function materializeCoverageReport(materialized, context: any = {}) {
   const sourceUnits = Array.isArray(context?.sourceUnits) ? context.sourceUnits : [];
   const unitById = new Map(sourceUnits.map((unit) => [String(unit.unitId || ''), unit]));
@@ -5288,7 +5318,7 @@ function materializeCoverageReport(materialized, context: any = {}) {
     .map((row) => [String(row.unitId), row]));
   const units = sourceUnits.map((unit) => {
     const unitId = String(unit.unitId || '');
-    const mappedClaims = claims.filter((claim) =>
+    const routedClaims = claims.filter((claim) =>
       claim.status !== 'unsupported'
       && Array.isArray(claim.sourceUnitIds)
       && claim.sourceUnitIds.includes(unitId)
@@ -5296,6 +5326,8 @@ function materializeCoverageReport(materialized, context: any = {}) {
       && claim.visibleBodyMarkdown.includes(claim.bodyExcerpt)
       && materializeClaimRelevantToUnit(unit, claim)
     );
+    const logicalCueMissing = Array.from(new Set(routedClaims.flatMap((claim) => materializeLogicalCueMissing(unit, claim))));
+    const mappedClaims = routedClaims.filter((claim) => !materializeLogicalCueMissing(unit, claim).length);
     const coveredBy = mappedClaims.map((claim) => ({
       targetPath: claim.targetPath,
       claimId: String(claim.claimId || ''),
@@ -5316,6 +5348,7 @@ function materializeCoverageReport(materialized, context: any = {}) {
       endOffset: Number(unit.endOffset || 0),
       exactLiterals: Array.isArray(unit.exactLiterals) ? unit.exactLiterals : [],
       literalMissing,
+      logicalCueMissing,
       coveredBy,
       status,
       omissionReason: omission ? String(omission.reason || '') : '',

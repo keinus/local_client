@@ -236,6 +236,74 @@ async function main() {
   });
   assert(falseRoutingDraft.coverage.units.every((unit) => unit.status === 'missing'), 'syntactic IDs and an unrelated excerpt must not prove semantic coverage');
 
+  const logicalCueRawBody = [
+    'Do not enable caching.',
+    '',
+    'Run the migration only if backup verification succeeds.',
+    '',
+    'No production access except during approved incident response.',
+    '',
+    'Decision: postpone deployment.',
+    ''
+  ].join('\n');
+  const logicalCueRaw = addRawSource(dataRoot, {
+    title: 'Logical Cue Source',
+    path: 'raw/logical-cue-source.md',
+    bodyMarkdown: logicalCueRawBody
+  });
+  const logicalCueDraft = await materializeRawSourceWithLlm(dataRoot, {
+    path: logicalCueRaw.path,
+    fixtureResponse: {
+      title: 'Logical Cue Draft',
+      bodyMarkdown: [
+        '# Logical Cue Draft',
+        '',
+        'Enable caching.',
+        '',
+        'Run the migration after backup verification succeeds.',
+        '',
+        'No production access during approved incident response.',
+        '',
+        'Decision: proceed with deployment.'
+      ].join('\n'),
+      claims: [
+        {
+          claimId: 'claim-reversed-negation',
+          text: 'Enable caching.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'Do not enable caching.\n', 0)],
+          bodyExcerpt: 'Enable caching.'
+        },
+        {
+          claimId: 'claim-lost-condition',
+          text: 'Run the migration after backup verification succeeds.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'Run the migration only if backup verification succeeds.\n', logicalCueRawBody.indexOf('Run the migration'))],
+          bodyExcerpt: 'Run the migration after backup verification succeeds.'
+        },
+        {
+          claimId: 'claim-lost-exception',
+          text: 'No production access during approved incident response.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'No production access except during approved incident response.\n', logicalCueRawBody.indexOf('No production access'))],
+          bodyExcerpt: 'No production access during approved incident response.'
+        },
+        {
+          claimId: 'claim-reversed-decision',
+          text: 'Decision: proceed with deployment.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'Decision: postpone deployment.\n', logicalCueRawBody.indexOf('Decision: postpone'))],
+          bodyExcerpt: 'Decision: proceed with deployment.'
+        }
+      ]
+    }
+  });
+  assert(logicalCueDraft.coverage?.status === 'incomplete', 'lost logical cues must remain advisory missing coverage');
+  const logicalCueMissingFor = (fragment) => {
+    const unit = logicalCueDraft.coverage.units.find((item) => String(item.text || '').includes(fragment));
+    return Array.isArray(unit?.logicalCueMissing) ? unit.logicalCueMissing : [];
+  };
+  assert(logicalCueMissingFor('Do not enable caching.').includes('negation'), 'coverage should diagnose the lost negation');
+  assert(logicalCueMissingFor('Run the migration only if backup verification succeeds.').includes('condition'), 'coverage should diagnose the lost condition');
+  assert(logicalCueMissingFor('No production access except during approved incident response.').includes('exception'), 'coverage should diagnose the lost exception');
+  assert(logicalCueMissingFor('Decision: postpone deployment.').includes('decision'), 'coverage should diagnose the reversed decision');
+
   let repairRequestCount = 0;
   const repairedLiteralDraft = await materializeRawSourceWithLlm(dataRoot, {
     path: literalRaw.path
