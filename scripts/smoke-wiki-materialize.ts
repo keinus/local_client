@@ -304,6 +304,73 @@ async function main() {
   assert(logicalCueMissingFor('No production access except during approved incident response.').includes('exception'), 'coverage should diagnose the lost exception');
   assert(logicalCueMissingFor('Decision: postpone deployment.').includes('decision'), 'coverage should diagnose the reversed decision');
 
+  const retainedCueRawBody = [
+    'Do not enable caching.',
+    '',
+    'Run the migration only if backups pass.',
+    '',
+    'Decision: postpone rollout.',
+    '',
+    'No production access except during approved incident response.',
+    ''
+  ].join('\n');
+  const retainedCueRaw = addRawSource(dataRoot, {
+    title: 'Retained Cue Source',
+    path: 'raw/retained-cue-source.md',
+    bodyMarkdown: retainedCueRawBody
+  });
+  const retainedCueDraft = await materializeRawSourceWithLlm(dataRoot, {
+    path: retainedCueRaw.path,
+    fixtureResponse: {
+      title: 'Retained Cue Draft',
+      bodyMarkdown: [
+        '# Retained Cue Draft',
+        '',
+        'Do not disable caching.',
+        '',
+        'Run the migration unless backups pass.',
+        '',
+        'Decision: proceed with rollout.',
+        '',
+        'No production access except during authorized incident response.'
+      ].join('\n'),
+      claims: [
+        {
+          claimId: 'claim-hidden-negation',
+          text: 'Do not enable caching.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'Do not enable caching.\n', 0)],
+          bodyExcerpt: 'Do not disable caching.'
+        },
+        {
+          claimId: 'claim-hidden-condition',
+          text: 'Run the migration only if backups pass.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'Run the migration only if backups pass.\n', retainedCueRawBody.indexOf('Run the migration'))],
+          bodyExcerpt: 'Run the migration unless backups pass.'
+        },
+        {
+          claimId: 'claim-hidden-decision',
+          text: 'Decision: postpone rollout.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'Decision: postpone rollout.\n', retainedCueRawBody.indexOf('Decision: postpone'))],
+          bodyExcerpt: 'Decision: proceed with rollout.'
+        },
+        {
+          claimId: 'claim-non-decision',
+          text: 'No production access except during approved incident response.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'No production access except during approved incident response.\n', retainedCueRawBody.indexOf('No production access'))],
+          bodyExcerpt: 'No production access except during authorized incident response.'
+        }
+      ]
+    }
+  });
+  assert(retainedCueDraft.coverage?.status === 'incomplete', 'retained but reversed visible cues must remain advisory missing coverage');
+  const retainedCueUnitFor = (fragment) => retainedCueDraft.coverage.units.find((unit) => String(unit.text || '').includes(fragment));
+  assert(retainedCueUnitFor('Do not enable caching.')?.logicalCueMissing.includes('negation_predicate'), 'visible excerpt must expose the reversed negation predicate');
+  assert(retainedCueUnitFor('Run the migration only if backups pass.')?.logicalCueMissing.includes('condition_polarity'), 'visible excerpt must expose the reversed condition polarity');
+  assert(retainedCueUnitFor('Decision: postpone rollout.')?.logicalCueMissing.includes('decision'), 'visible excerpt must expose the reversed decision');
+  const nonDecisionUnit = retainedCueUnitFor('No production access except during approved incident response.');
+  assert(nonDecisionUnit?.status === 'covered', 'approved incident response should remain semantically covered without a decision cue');
+  assert(!nonDecisionUnit?.logicalCueMissing.includes('decision'), 'approved used as an adjective must not create a decision warning');
+
   let repairRequestCount = 0;
   const repairedLiteralDraft = await materializeRawSourceWithLlm(dataRoot, {
     path: literalRaw.path
@@ -323,7 +390,7 @@ async function main() {
           bodyMarkdown: `# Gateway Release Notes\n\n${literalRawBody.trim()}`,
           claims: [
             { claimId: 'claim-release', text: 'Gateway release 2026-07-29 uses version v3.8.4.', sourceUnitIds: [releaseUnitId], bodyExcerpt: 'Gateway release 2026-07-29 uses version v3.8.4.' },
-            { claimId: 'claim-retry', text: 'Set retry.maxAttempts=7 before running npm.cmd run smoke:gateway.', sourceUnitIds: [retryUnitId, commandUnitId], bodyExcerpt: 'Set `retry.maxAttempts=7` before running:' },
+            { claimId: 'claim-retry', text: 'Set retry.maxAttempts=7 before running npm.cmd run smoke:gateway.', sourceUnitIds: [retryUnitId, commandUnitId], bodyExcerpt: 'Set `retry.maxAttempts=7` before running:\n\n```powershell\nnpm.cmd run smoke:gateway\n```' },
             { claimId: 'claim-timeout', text: 'The /v1/retry endpoint has a 4500ms timeout.', sourceUnitIds: [tableUnitId], bodyExcerpt: '| /v1/retry | 4500ms |' }
           ]
         };

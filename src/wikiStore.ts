@@ -5264,37 +5264,53 @@ function materializeClaimRelevantToUnit(unit, claim) {
     dropStopwords: true
   });
   if (!terms.length) return true;
-  const matched = countTokenMatches(`${claim?.text || ''} ${claim?.bodyExcerpt || ''}`, terms);
+  const matched = countTokenMatches(String(claim?.bodyExcerpt || ''), terms);
   const required = Math.min(2, Math.max(1, Math.ceil(terms.length * 0.25)));
   return matched.length >= required;
 }
 
 function materializeLogicalCueMissing(unit, claim) {
   const source = normalizeBodyText(unit?.text || unit?.markdown || '');
-  const target = normalizeBodyText(`${claim?.text || ''} ${claim?.bodyExcerpt || ''}`);
+  const target = normalizeBodyText(claim?.bodyExcerpt || '');
   const missing = [];
-  const hasSource = (pattern) => pattern.test(source);
-  const hasTarget = (pattern) => pattern.test(target);
-  if (hasSource(/\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i)
-    && !hasTarget(/\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i)) {
-    missing.push('negation');
-  }
-  if (hasSource(/\b(?:if|unless|only if|provided that|when)\b/i)
-    && !hasTarget(/\b(?:if|unless|only if|provided that|when)\b/i)) {
-    missing.push('condition');
-  }
-  if (hasSource(/\b(?:except|except for|other than|excluding)\b/i)
-    && !hasTarget(/\b(?:except|except for|other than|excluding)\b/i)) {
-    missing.push('exception');
-  }
-  const decision = source.match(/\b(?:decision|decide[ds]?|approved|rejected)\b\s*[:\-]?\s*([^.!?\n]{0,240})/i);
-  if (decision) {
-    const decisionTerms = tokenizeForSearch(decision[1], { maxTokens: 12, dropStopwords: true });
-    const matchedDecisionTerms = countTokenMatches(target, decisionTerms);
-    if (!hasTarget(/\b(?:decision|decide[ds]?|approved|rejected)\b/i)
-      || decisionTerms.some((term) => !matchedDecisionTerms.includes(term))) {
-      missing.push('decision');
+  const cueWindow = (value, match, stopAtBoundary = false) => {
+    const text = String(value || '');
+    const start = Math.max(0, Number(match.index || 0) - 48);
+    let end = Math.min(text.length, Number(match.index || 0) + String(match[0] || '').length + 160);
+    if (stopAtBoundary) {
+      const cueEnd = Number(match.index || 0) + String(match[0] || '').length;
+      const boundary = text.slice(cueEnd, end).search(/\b(?:except for|other than|excluding|except|only if|unless|provided that|if|when)\b/i);
+      if (boundary >= 0) end = cueEnd + boundary;
     }
+    return text.slice(start, end);
+  };
+  const compareCue = (label, sourcePattern, targetPattern, options: any = {}) => {
+    const sourceMatch = source.match(sourcePattern);
+    if (!sourceMatch) return;
+    const targetMatch = target.match(targetPattern);
+    if (!targetMatch) {
+      missing.push(label);
+      return;
+    }
+    if (String(sourceMatch[0] || '').toLowerCase() !== String(targetMatch[0] || '').toLowerCase()) {
+      missing.push(`${label}_polarity`);
+      return;
+    }
+    if (!options.comparePredicate) return;
+    const sourceTerms = tokenizeForSearch(cueWindow(source, sourceMatch, options.stopAtBoundary === true), { maxTokens: 16, dropStopwords: true });
+    const targetTerms = countTokenMatches(cueWindow(target, targetMatch, options.stopAtBoundary === true), sourceTerms);
+    if (sourceTerms.some((term) => !targetTerms.includes(term))) missing.push(`${label}_predicate`);
+  };
+  compareCue('negation', /\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i, /\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i, { comparePredicate: true, stopAtBoundary: true });
+  compareCue('condition', /\b(?:only if|unless|provided that|if|when)\b/i, /\b(?:only if|unless|provided that|if|when)\b/i, { comparePredicate: true });
+  compareCue('exception', /\b(?:except for|other than|excluding|except)\b/i, /\b(?:except for|other than|excluding|except)\b/i);
+  const decisionPattern = /\b(?:decision\s*[:\-]|(?:we\s+)?decided\s+(?:to\s+)?|(?:approve|reject)(?:d)?\s+(?:the\s+)?(?:plan|proposal|request|deployment)\b)/i;
+  const sourceDecision = source.match(decisionPattern);
+  if (sourceDecision) {
+    const targetDecision = target.match(decisionPattern);
+    const sourceTerms = tokenizeForSearch(cueWindow(source, sourceDecision), { maxTokens: 16, dropStopwords: true });
+    const targetTerms = targetDecision ? countTokenMatches(cueWindow(target, targetDecision), sourceTerms) : [];
+    if (!targetDecision || sourceTerms.some((term) => !targetTerms.includes(term))) missing.push('decision');
   }
   return missing;
 }
