@@ -6480,23 +6480,62 @@ function persistWikiChangeSetConflict(db, id, conflicts) {
   tx();
 }
 
-function validateMaterializeCoverageForApply(changeSet, items, input: any = {}) {
-  const coverage = asObject(changeSet?.coverage);
-  if (Number(coverage.version || 0) !== MATERIALIZE_COVERAGE_VERSION) return;
-  const units = Array.isArray(coverage.units) ? coverage.units : [];
-  const selectedPaths = new Set((Array.isArray(items) ? items : []).map((item) => String(item.targetPath || '')));
-  const excludedCoveredUnits = units.filter((unit) => {
-    if (String(unit?.status || '') !== 'covered') return false;
-    const coveredBy = Array.isArray(unit.coveredBy) ? unit.coveredBy : [];
-    return !coveredBy.some((row) => selectedPaths.has(String(row?.targetPath || '')));
-  });
-  if (excludedCoveredUnits.length) {
-    const err: any = new Error('materialize_selected_items_coverage_incomplete');
-    err.code = 'materialize_selected_items_coverage_incomplete';
-    err.missingUnitIds = excludedCoveredUnits.map((unit) => String(unit.unitId || '')).filter(Boolean);
-    throw err;
+function materializeApplyDocument(item, inputDocument, cfg) {
+  const input = asObject(inputDocument);
+  if (!Object.keys(input).length) return item;
+  if (String(input.itemId || '') !== String(item.itemId || '')) {
+    throw new Error('wiki_change_set_document_mismatch');
   }
+  const bodyMarkdown = String(input.bodyMarkdown || '');
+  if (!bodyMarkdown.trim()) throw new Error('wiki_change_set_body_required');
+  if (bodyMarkdown.length > maxWikiPageChars(cfg, { materialize: true })) {
+    throw new Error(`wiki_page_too_large:${item.targetPath}`);
+  }
+  return {
+    ...item,
+    title: String(input.title || item.title).trim(),
+    summary: String(input.summary || ''),
+    tags: uniqueTags(input.tags || []),
+    bodyMarkdown
+  };
+}
 
+function revalidateMaterializeCoverageForApply(changeSet, item) {
+  const coverage = asObject(changeSet?.coverage);
+  if (Number(coverage.version || 0) !== MATERIALIZE_COVERAGE_VERSION) return coverage;
+  const units = Array.isArray(coverage.units) ? coverage.units : [];
+  const bodyMarkdown = String(item?.bodyMarkdown || '');
+  const normalizedBody = normalizeBodyText(bodyMarkdown).toLowerCase();
+  const nextUnits = units.map((unit) => {
+    const original = asObject(unit);
+    if (String(original.status || '') === 'omitted') return { ...original };
+    const excerpts = (Array.isArray(original.coveredBy) ? original.coveredBy : [])
+      .map((row) => normalizeBodyText(asObject(row).bodyExcerpt || '').toLowerCase())
+      .filter(Boolean);
+    const sourceText = normalizeBodyText(original.text || '').toLowerCase();
+    const literalMissing = (Array.isArray(original.exactLiterals) ? original.exactLiterals : [])
+      .filter((literal) => !bodyMarkdown.includes(String(literal)));
+    const hasCoverageText = excerpts.some((excerpt) => normalizedBody.includes(excerpt))
+      || Boolean(sourceText && normalizedBody.includes(sourceText));
+    return {
+      ...original,
+      literalMissing,
+      status: hasCoverageText && !literalMissing.length ? 'covered' : 'missing'
+    };
+  });
+  const coveredCount = nextUnits.filter((unit) => unit.status === 'covered').length;
+  const omittedCount = nextUnits.filter((unit) => unit.status === 'omitted').length;
+  const missingCount = nextUnits.filter((unit) => unit.status === 'missing').length;
+  return {
+    ...coverage,
+    status: missingCount ? 'incomplete' : omittedCount ? 'omitted' : 'complete',
+    sourceUnitCount: nextUnits.length,
+    coveredCount,
+    omittedCount,
+    missingCount,
+    coveragePercent: nextUnits.length ? Math.round((coveredCount / nextUnits.length) * 1000) / 10 : 100,
+    units: nextUnits
+  };
 }
 
 function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
@@ -6515,16 +6554,27 @@ function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
       if (changeSet.status !== 'draft') throw new Error(`wiki_change_set_not_draft:${id}:${changeSet.status}`);
       const items = changeSet.items.filter((item) => !included.size || included.has(item.itemId));
       if (!items.length) throw new Error('wiki_change_set_items_required');
-      validateMaterializeCoverageForApply(changeSet, items, input);
+      const hasDocumentOverride = Object.keys(asObject(input.document)).length > 0;
+      if (hasDocumentOverride && (
+        Number(changeSet.coverage?.version || 0) !== MATERIALIZE_COVERAGE_VERSION
+        || changeSet.items.length !== 1
+        || items.length !== 1
+      )) {
+        throw new Error('wiki_change_set_single_document_required');
+      }
       const conflicts = [
         ...validateChangeSetSourcePrecondition(db, changeSet),
         ...validateChangeSetTargetPreconditions(db, items),
         ...validateChangeSetEvidence(db, items)
       ];
       if (conflicts.length) throw wikiChangeSetConflict(conflicts);
+      const appliedItems = items.map((item) => materializeApplyDocument(item, input.document, cfg));
+      const finalCoverage = revalidateMaterializeCoverageForApply(changeSet, appliedItems[0]);
+      db.prepare('UPDATE wiki_change_sets SET coverage_json = ?, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(finalCoverage), isoNow(), id);
       const appliedDocs = [];
       const appliedIds = new Set(items.map((item) => item.itemId));
-      for (const item of items) {
+      for (const item of appliedItems) {
         const existing = getDocById(db, item.targetDocId || item.targetPath);
         if (item.changeType === 'delete') {
           appliedDocs.push(deleteDocRow(db, existing.id, true, { vectorSyncEnabled }));

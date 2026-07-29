@@ -967,9 +967,11 @@ function registerIpc({
   dataRoot,
   logFile,
   historyStore,
-  requestAppQuit = () => {}
+  requestAppQuit = () => {},
+  ipcMainDelegate = electronIpcMain,
+  wikiApplyChangeSet = applyWikiChangeSet
 }) {
-  const ipcMain = createTrustedIpcMain(electronIpcMain, {
+  const ipcMain = createTrustedIpcMain(ipcMainDelegate, {
     allowMissingSenderUrl: (process as any).type !== 'browser'
   });
   installEmbeddingHost();
@@ -4006,13 +4008,20 @@ function registerIpc({
       || asString(p, 'change_set_id', '', 256).trim()
       || asString(p, 'id', '', 256).trim();
     if (!changeSetId) throw new Error('wiki_change_set_id_required');
+    const documentInput = asObject(p.document);
+    const document = Object.keys(documentInput).length ? {
+      itemId: asString(documentInput, 'itemId', '', 256).trim(),
+      title: asString(documentInput, 'title', '', 512).trim(),
+      summary: asString(documentInput, 'summary', '', 4096),
+      tags: asStringArray(documentInput, 'tags', 32, 128) || [],
+      bodyMarkdown: asString(documentInput, 'bodyMarkdown', '', 2 * 1024 * 1024)
+    } : undefined;
     ensureWikiInitialized();
-    return applyWikiChangeSet(dataRoot, {
+    return wikiApplyChangeSet(dataRoot, {
       changeSetId,
       includedItemIds: asStringArray(p, 'includedItemIds', 500, 256)
         || asStringArray(p, 'included_item_ids', 500, 256),
-      acceptedOmissionUnitIds: asStringArray(p, 'acceptedOmissionUnitIds', 2000, 256)
-        || asStringArray(p, 'accepted_omission_unit_ids', 2000, 256),
+      document,
       reviewNote: asString(p, 'reviewNote', '', 4096) || asString(p, 'review_note', '', 4096),
       editOrigin: 'human_review'
     }, getAppliedConfig());

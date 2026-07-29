@@ -98,7 +98,7 @@ async function main() {
     path: 'wiki/sources/lifecycle-source.md',
     title: 'Lifecycle Source Wiki',
     summary: 'The lifecycle value is alpha.',
-    bodyMarkdown: '# Lifecycle Source Wiki\n\nThe lifecycle value is alpha.\n',
+    bodyMarkdown: '# Human Notes\n\nThis old manual section must be replaced.\n',
     tags: ['lifecycle'],
     managementMode: 'hybrid',
     sourcePath: rawV1.path,
@@ -150,12 +150,10 @@ async function main() {
 
   const v2Claim = lifecycleClaim(rawV2, 'v2', 'The lifecycle value is beta.');
   const v2Evidence = lifecycleEvidence(rawV2, 'v2', v2Claim.claimId, 'Version two says the lifecycle value is beta and adds a related concept.');
-  const relatedClaim = lifecycleClaim(rawV2, 'related', 'The source introduces a related lifecycle concept.');
-  const relatedEvidence = lifecycleEvidence(rawV2, 'related', relatedClaim.claimId, 'adds a related concept');
   const materialized = await materializeRawSourceWithLlm(dataRoot, {
     path: rawV2.path,
     fixtureResponse: {
-      summary: 'Update the source summary and add the related concept page.',
+      summary: 'Update the stable source summary page.',
       changes: [{
         path: wikiV1.path,
         changeType: 'update',
@@ -167,37 +165,39 @@ async function main() {
         bodyMarkdown: '# Lifecycle Source Wiki\n\nThe lifecycle value is beta.\n',
         claims: [v2Claim],
         evidence: [v2Evidence]
-      }, {
-        path: 'wiki/concepts/lifecycle-related.md',
-        changeType: 'create',
-        title: 'Lifecycle Related Concept',
-        type: 'concept',
-        category: 'concepts',
-        sortOrder: 7,
-        summary: 'A related concept introduced by the source.',
-        tags: ['lifecycle', 'related'],
-        bodyMarkdown: '# Lifecycle Related Concept\n\nThe source introduces a related lifecycle concept.\n',
-        claims: [relatedClaim],
-        evidence: [relatedEvidence]
       }]
     }
   }, config);
-  assert(materialized.documents.length === 2, 'materialize must keep a multi-document change set');
+  assert(materialized.documents.length === 1, 'materialize must keep one stable primary document');
   assert(materialized.changeSet.status === 'draft', 'materialize must wait for explicit review');
-  assert(getWikiDoc(dataRoot, 'wiki/concepts/lifecycle-related.md', config) == null, 'draft change set must not create pages before apply');
   const draft = getWikiChangeSet(dataRoot, { changeSetId: materialized.changeSet.id }, config);
-  assert(draft.documents.length === 2, 'persisted change set should retain every proposed page');
-  const draftUpdate = draft.documents.find((item) => item.targetPath === wikiV1.path);
-  assert(draftUpdate.base?.bodyMarkdown.includes('value is alpha'), 'change-set review must retain the exact base snapshot');
-  assert(draftUpdate.current?.bodyMarkdown.includes('value is alpha'), 'change-set review must expose the current snapshot');
+  assert(draft.documents.length === 1, 'persisted change set should retain one stable primary document');
+  const draftUpdate = draft.document;
+  assert(draftUpdate.base?.bodyMarkdown.includes('This old manual section must be replaced.'), 'change-set review must retain the exact base snapshot');
+  assert(draftUpdate.current?.bodyMarkdown.includes('This old manual section must be replaced.'), 'change-set review must expose the current snapshot');
   assert(draftUpdate.proposed?.bodyMarkdown.includes('value is beta'), 'change-set review must expose the proposed snapshot');
   assert(Number(draftUpdate.baseRevision || 0) > 0, 'change-set review must persist the base revision');
 
-  const applied = applyWikiChangeSet(dataRoot, { changeSetId: draft.id, reviewNote: 'approved lifecycle update' }, config);
+  const beforeEditedApply = getWikiDoc(dataRoot, wikiV1.path, config);
+  const applied = applyWikiChangeSet(dataRoot, {
+    changeSetId: draft.id,
+    document: {
+      itemId: draft.document.itemId,
+      title: 'Reviewed Lifecycle Wiki',
+      summary: 'User-reviewed summary.',
+      tags: ['reviewed', 'lifecycle'],
+      bodyMarkdown: '# Reviewed Lifecycle Wiki\n\nUser repaired the missing lifecycle detail.\n'
+    },
+    reviewNote: 'reviewed in draft editor'
+  }, config);
   assert(applied.ok && applied.status === 'applied', 'reviewed change set should apply atomically');
   const syncedWiki = getWikiDoc(dataRoot, wikiV1.path, config);
-  const relatedWiki = getWikiDoc(dataRoot, 'wiki/concepts/lifecycle-related.md', config);
-  assert(syncedWiki.body_markdown.includes('value is beta'), 'applied update should replace the Wiki body');
+  assert(syncedWiki.title === 'Reviewed Lifecycle Wiki', 'edited apply should replace the Wiki title');
+  assert(syncedWiki.summary === 'User-reviewed summary.', 'edited apply should replace the Wiki summary');
+  assert(JSON.stringify(syncedWiki.tags) === JSON.stringify(['reviewed', 'lifecycle']), 'edited apply should replace Wiki tags');
+  assert(syncedWiki.body_markdown === '# Reviewed Lifecycle Wiki\n\nUser repaired the missing lifecycle detail.\n', 'edited apply should fully replace the Wiki body');
+  assert(!syncedWiki.body_markdown.includes('This old manual section must be replaced.'), 'edited apply must remove prior manual Wiki content');
+  assert(Number(syncedWiki.revision) === Number(beforeEditedApply.revision) + 1, 'edited apply should increment the Wiki revision exactly once');
   assert(syncedWiki.claims.some((claim) => claim.claim_id === v2Claim.claimId), 'applied update should retain the proposed lifecycle claim');
   assert(syncedWiki.evidence.some((evidence) => evidence.claim_id === v2Claim.claimId), 'applied update should retain evidence for the proposed lifecycle claim');
   assert(Number(syncedWiki.evidence[0].source_revision) === Number(rawV2.source_revision), 'evidence should sync to the applied source revision');
@@ -205,19 +205,18 @@ async function main() {
   assert(Number(syncedWiki.source_links[0].raw_revision) === Number(rawV2.source_revision), 'source link should sync to the applied revision');
   assert(syncedWiki.source_links[0].raw_hash === rawV2.content_hash, 'source link should sync to the applied hash');
   assert(syncedWiki.freshness_status === 'current', 'applied Wiki should return to current freshness');
-  assert(relatedWiki && relatedWiki.evidence[0].source_hash === rawV2.content_hash, 'multi-page apply should create the related evidence-backed page');
-  assert(Number(relatedWiki.sort_order) === 7, 'change-set apply should preserve sortOrder');
-  assert(getWikiChangeSet(dataRoot, draft.id, config).reviewNote === 'approved lifecycle update', 'apply should persist the reviewer note');
-  const currentSearch = await searchWikiDocs(dataRoot, { query: 'lifecycle value beta', semantic: false, limit: 10 }, config);
+  assert(getWikiChangeSet(dataRoot, draft.id, config).reviewNote === 'reviewed in draft editor', 'apply should persist the reviewer note');
+  assert(getWikiChangeSet(dataRoot, draft.id, config).coverage.status !== 'complete', 'edited apply should preserve advisory incomplete coverage');
+  assert(getWikiDoc(dataRoot, rawV2.path, config).body_markdown.includes('Version two says the lifecycle value is beta'), 'edited apply must not modify Raw Source content');
+  const currentSearch = await searchWikiDocs(dataRoot, { query: 'reviewed lifecycle', semantic: false, limit: 10 }, config);
   assert(currentSearch.some((row) => row.path === syncedWiki.path), 'current Wiki should return to default search after apply');
   const currentQuery = await queryWiki(dataRoot, {
-    question: 'What is the lifecycle value beta?'
+    question: 'What was reviewed in the lifecycle Wiki?'
   }, config);
   assert(currentQuery.citations.some((row) => row.path === syncedWiki.path), 'current Wiki should return to query context after apply');
   const indexAfterApply = getWikiDoc(dataRoot, 'index.md', config);
   const logAfterApply = getWikiDoc(dataRoot, 'log.md', config);
   assert(indexAfterApply.body_markdown.includes(`[[${syncedWiki.path}|`), 'deterministic index should link the applied source-summary page');
-  assert(indexAfterApply.body_markdown.includes('[[wiki/concepts/lifecycle-related.md|'), 'deterministic index should link every applied page');
   assert(logAfterApply.body_markdown.includes(`change set ${draft.id}`), 'Wiki log should retain the change-set apply entry');
 
   let missingPrimaryError = '';

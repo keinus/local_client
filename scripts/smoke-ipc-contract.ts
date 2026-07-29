@@ -63,9 +63,16 @@ async function main() {
   assert(managedDrainBlock.includes('vectorWorkerCoordinator.begin()'), 'managed vector drain should claim the shared vector worker coordinator');
   assert(managedRebuildBlock.includes('vectorWorkerCoordinator.begin()'), 'managed vector rebuild should claim the shared vector worker coordinator');
   assert(
-    ipcText.includes('const ipcMain = createTrustedIpcMain(electronIpcMain'),
+    ipcText.includes('const ipcMain = createTrustedIpcMain(ipcMainDelegate'),
     'registerIpc should route every handler through the trusted sender wrapper'
   );
+  assert(ipcText.includes("const documentInput = asObject(p.document);"), 'change-set apply IPC should parse a document override object');
+  assert(ipcText.includes("itemId: asString(documentInput, 'itemId', '', 256).trim()"), 'change-set apply IPC should limit edited itemId');
+  assert(ipcText.includes("title: asString(documentInput, 'title', '', 512).trim()"), 'change-set apply IPC should limit edited title');
+  assert(ipcText.includes("summary: asString(documentInput, 'summary', '', 4096)"), 'change-set apply IPC should limit edited summary');
+  assert(ipcText.includes("tags: asStringArray(documentInput, 'tags', 32, 128) || []"), 'change-set apply IPC should limit edited tags');
+  assert(ipcText.includes("bodyMarkdown: asString(documentInput, 'bodyMarkdown', '', 2 * 1024 * 1024)"), 'change-set apply IPC should limit edited body');
+  assert(!ipcText.includes('acceptedOmissionUnitIds: asStringArray(p,'), 'change-set apply IPC must not expose omission acceptance');
 
   const ipcModule = require(path.join(__dirname, '..', 'src', 'ipc.js'));
   const ipcTest = ipcModule?.__test;
@@ -74,6 +81,105 @@ async function main() {
   assert(typeof ipcTest?.trustedRendererUrl === 'function', 'trusted renderer URL test hook missing');
   assert(typeof ipcTest?.agenticStreamErrorDetails === 'function', 'Agentic stream error detail test hook missing');
   assert(typeof ipcTest?.createAgenticStreamErrorEvent === 'function', 'Agentic stream error event test hook missing');
+
+  const applyHandlers = new Map();
+  let capturedApply = null;
+  ipcModule.registerIpc({
+    runtimeState: { appliedConfig: {} },
+    providerKey: '',
+    dataRoot: path.join(repoRoot, '.smoke-ipc-contract-data'),
+    logFile: '',
+    historyStore: {},
+    ipcMainDelegate: {
+      handle(channel, handler) {
+        applyHandlers.set(channel, handler);
+      }
+    },
+    wikiApplyChangeSet: (_dataRoot, payload) => {
+      capturedApply = payload;
+      return { ok: true };
+    }
+  });
+  const applyHandler = applyHandlers.get('wiki:apply-change-set');
+  assert(typeof applyHandler === 'function', 'change-set apply IPC handler missing');
+  const documentBody = 'x'.repeat(2 * 1024 * 1024);
+  await applyHandler({ senderFrame: { url: ipcTest.trustedRendererUrl() } }, {
+    changeSetId: 'change-set-smoke',
+    reviewNote: 'review note',
+    acceptedOmissionUnitIds: ['must-not-reach-store'],
+    document: {
+      itemId: 'item-smoke',
+      title: 'Reviewed title',
+      summary: 'Reviewed summary',
+      tags: Array.from({ length: 40 }, () => 't'.repeat(129)),
+      bodyMarkdown: documentBody,
+      path: 'wiki/unsafe-retarget.md',
+      targetPath: 'wiki/unsafe-retarget.md',
+      claims: [{ claimId: 'unapproved' }],
+      evidence: [{ evidenceId: 'unapproved' }],
+      sourceLinks: [{ sourcePath: 'raw/unsafe.md' }],
+      changeType: 'delete'
+    }
+  });
+  assert(capturedApply?.changeSetId === 'change-set-smoke', 'change-set apply IPC should preserve the change-set ID');
+  assert(capturedApply?.reviewNote === 'review note', 'change-set apply IPC should preserve the bounded review note');
+  assert(!Object.prototype.hasOwnProperty.call(capturedApply || {}, 'acceptedOmissionUnitIds'), 'change-set apply IPC must drop omission acceptance');
+  assert(
+    JSON.stringify(Object.keys(capturedApply?.document || {}).sort()) === JSON.stringify(['bodyMarkdown', 'itemId', 'summary', 'tags', 'title']),
+    'change-set apply IPC should only pass approved edited document fields'
+  );
+  assert(capturedApply?.document?.bodyMarkdown.length === 2 * 1024 * 1024, 'change-set apply IPC should allow a 2 MiB edited body');
+  assert(capturedApply?.document?.tags.length === 32 && capturedApply.document.tags.every((tag) => tag.length === 128), 'change-set apply IPC should bound edited tags');
+  let oversizedTitleRejected = false;
+  try {
+    await applyHandler({ senderFrame: { url: ipcTest.trustedRendererUrl() } }, {
+      changeSetId: 'change-set-smoke',
+      document: { itemId: 'item-smoke', title: 'x'.repeat(513), bodyMarkdown: '# Body' }
+    });
+  } catch (err) {
+    oversizedTitleRejected = err?.message === 'invalid_payload:title_too_long';
+  }
+  assert(oversizedTitleRejected, 'change-set apply IPC should reject an edited title over 512 characters');
+  let oversizedItemIdRejected = false;
+  try {
+    await applyHandler({ senderFrame: { url: ipcTest.trustedRendererUrl() } }, {
+      changeSetId: 'change-set-smoke',
+      document: { itemId: 'x'.repeat(257), bodyMarkdown: '# Body' }
+    });
+  } catch (err) {
+    oversizedItemIdRejected = err?.message === 'invalid_payload:itemId_too_long';
+  }
+  assert(oversizedItemIdRejected, 'change-set apply IPC should reject an edited item ID over 256 characters');
+  let oversizedSummaryRejected = false;
+  try {
+    await applyHandler({ senderFrame: { url: ipcTest.trustedRendererUrl() } }, {
+      changeSetId: 'change-set-smoke',
+      document: { itemId: 'item-smoke', summary: 'x'.repeat(4097), bodyMarkdown: '# Body' }
+    });
+  } catch (err) {
+    oversizedSummaryRejected = err?.message === 'invalid_payload:summary_too_long';
+  }
+  assert(oversizedSummaryRejected, 'change-set apply IPC should reject an edited summary over 4096 characters');
+  let oversizedBodyRejected = false;
+  try {
+    await applyHandler({ senderFrame: { url: ipcTest.trustedRendererUrl() } }, {
+      changeSetId: 'change-set-smoke',
+      document: { itemId: 'item-smoke', bodyMarkdown: 'x'.repeat((2 * 1024 * 1024) + 1) }
+    });
+  } catch (err) {
+    oversizedBodyRejected = err?.message === 'invalid_payload:bodyMarkdown_too_long';
+  }
+  assert(oversizedBodyRejected, 'change-set apply IPC should reject an edited body over 2 MiB');
+  let oversizedNoteRejected = false;
+  try {
+    await applyHandler({ senderFrame: { url: ipcTest.trustedRendererUrl() } }, {
+      changeSetId: 'change-set-smoke',
+      reviewNote: 'x'.repeat(4097)
+    });
+  } catch (err) {
+    oversizedNoteRejected = err?.message === 'invalid_payload:reviewNote_too_long';
+  }
+  assert(oversizedNoteRejected, 'change-set apply IPC should retain the review note limit');
 
   const socketCause: any = new Error('other side closed');
   socketCause.name = 'SocketError';
