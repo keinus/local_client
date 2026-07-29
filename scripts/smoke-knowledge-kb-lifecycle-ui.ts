@@ -40,6 +40,7 @@ function findFreePort() {
 }
 
 async function startMaterializeMockServer(port) {
+  let lastMaterializeResponse = null;
   const server = http.createServer((req, res) => {
     let requestBody = '';
     req.setEncoding('utf8');
@@ -59,52 +60,61 @@ async function startMaterializeMockServer(port) {
       const prompt = (Array.isArray(request?.messages) ? request.messages : [])
         .map((message) => String(message?.content || ''))
         .find((content) => content.includes('Context JSON:')) || '';
-      const contextText = prompt.split('Context JSON:')[1] || '{}';
-      const sourceContext = JSON.parse(contextText.trim() || '{}');
-      const sourceBlocks = Array.isArray(sourceContext?.sourceBlocks) ? sourceContext.sourceBlocks : [];
-      const navigationBlock = sourceBlocks.find((block) => String(block?.markdown || '').includes('Home | Docs | Contact'))
-        || sourceBlocks[0]
-        || null;
-      const coveredBlocks = sourceBlocks.filter((block) => block !== navigationBlock);
-      const renderedSource = coveredBlocks.map((block) => String(block?.markdown || '').trim()).filter(Boolean);
-      const bodyMarkdown = [
-        '# KB Lifecycle UI Smoke',
-        '',
-        'A source-faithful Markdown draft used to verify editable review.',
-        '',
-        '## Review checklist',
-        '',
-        '- Edit the title, summary, tags, and Markdown body before applying.',
-        '- Inspect the shared secure preview before applying.',
-        '',
-        '| Check | Status |',
-        '| --- | --- |',
-        '| Review | ready |',
-        '',
-        ...renderedSource,
-        '',
-        '<script>window.__kbLifecycleScriptExecuted = true;</script>'
-      ].join('\n');
-      const response = {
-        title: 'KB Lifecycle UI Smoke',
-        summary: 'Source-faithful lifecycle Wiki draft.',
-        tags: ['ui-smoke', 'source-faithful'],
-        bodyMarkdown,
-        claims: coveredBlocks.map((block, index) => ({
-          claimId: `smoke-claim-${index + 1}`,
-          text: String(block?.markdown || '').replace(/^\s*#+\s*/, '').trim() || `Source block ${index + 1}`,
-          type: 'source_detail',
-          confidence: 1,
-          status: 'active',
-          sourceUnitIds: [String(block?.blockId || '')],
-          bodyExcerpt: String(block?.markdown || '').trim()
-        })),
-        omissions: navigationBlock ? [{
-          unitId: String(navigationBlock?.blockId || ''),
-          reason: 'navigation',
-          note: 'Navigation links are not included in the Wiki body.'
-        }] : []
-      };
+      let response = lastMaterializeResponse;
+      if (prompt) {
+        const contextText = prompt.split('Context JSON:')[1] || '{}';
+        const sourceContext = JSON.parse(contextText.trim() || '{}');
+        const sourceBlocks = Array.isArray(sourceContext?.sourceBlocks) ? sourceContext.sourceBlocks : [];
+        const navigationBlock = sourceBlocks.find((block) => String(block?.markdown || '').includes('Home | Docs | Contact'))
+          || sourceBlocks[0]
+          || null;
+        const intentionallyMissingBlock = sourceBlocks.find((block) => String(block?.markdown || '').includes('MISSING_LITERAL_20260729'))
+          || null;
+        const coveredBlocks = sourceBlocks.filter((block) => block !== navigationBlock && block !== intentionallyMissingBlock);
+        const renderedSource = coveredBlocks.map((block) => String(block?.markdown || '').trim()).filter(Boolean);
+        const bodyMarkdown = [
+          '# KB Lifecycle UI Smoke',
+          '',
+          'A source-faithful Markdown draft used to verify editable review.',
+          '',
+          '## Review checklist',
+          '',
+          '- Edit the title, summary, tags, and Markdown body before applying.',
+          '- Inspect the shared secure preview before applying.',
+          '',
+          '| Check | Status |',
+          '| --- | --- |',
+          '| Review | ready |',
+          '',
+          ...renderedSource,
+          '',
+          '<script>window.__kbLifecycleScriptExecuted = true;</script>'
+        ].join('\n');
+        response = {
+          title: 'KB Lifecycle UI Smoke',
+          summary: 'Source-faithful lifecycle Wiki draft.',
+          tags: ['ui-smoke', 'source-faithful'],
+          bodyMarkdown,
+          claims: coveredBlocks.map((block, index) => ({
+            claimId: `smoke-claim-${index + 1}`,
+            text: String(block?.markdown || '').replace(/^\s*#+\s*/, '').trim() || `Source block ${index + 1}`,
+            type: 'source_detail',
+            confidence: 1,
+            status: 'active',
+            sourceUnitIds: [String(block?.blockId || '')],
+            bodyExcerpt: String(block?.markdown || '').trim()
+          })),
+          omissions: navigationBlock ? [{
+            unitId: String(navigationBlock?.blockId || ''),
+            reason: 'navigation',
+            note: 'Navigation links are not included in the Wiki body.'
+          }] : []
+        };
+        lastMaterializeResponse = response;
+      }
+      if (!response) {
+        throw new Error('materialize_repair_received_before_initial_response');
+      }
       setTimeout(() => {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({
@@ -326,7 +336,7 @@ function assertUsableReviewLayout(layout, expectedViewport, options: any = {}) {
 
 function buildLifecycleExpression() {
   const rawPath = 'raw/ui-smoke-source.md';
-  const initialBody = '# KB lifecycle UI source\n\nHome | Docs | Contact\n\n## Source facts\n\nInitial source fact for the rendered lifecycle smoke.\n\n- The lifecycle review keeps source edits visible.\n- The saved Wiki must preserve the reviewed Markdown.';
+  const initialBody = '# KB lifecycle UI source\n\nHome | Docs | Contact\n\n## Source facts\n\nInitial source fact for the rendered lifecycle smoke.\n\nRequired literal: `MISSING_LITERAL_20260729`.\n\n- The lifecycle review keeps source edits visible.\n- The saved Wiki must preserve the reviewed Markdown.';
   const savedMarker = 'Rendered source edit marker: revision two.';
   const directEditMarker = 'Rendered direct Wiki edit marker.';
   const scrollTailMarker = 'Rendered Wiki scroll tail marker.';
@@ -372,6 +382,28 @@ function buildLifecycleExpression() {
       }
       function contentHash(doc) {
         return String(doc?.content_hash || doc?.contentHash || '');
+      }
+      function preApplyWikiMutationSnapshot(docs, stats) {
+        return {
+          docs: (Array.isArray(docs) ? docs : [])
+            .map((doc) => ({
+              id: String(doc?.id || ''),
+              path: String(doc?.path || ''),
+              revision: Number(doc?.revision || 0),
+              vectorStatus: String(doc?.vector_status || doc?.vectorStatus || ''),
+              vectorIndexedRevision: Number(doc?.vector_indexed_revision || doc?.vectorIndexedRevision || 0)
+            }))
+            .sort((left, right) => left.path.localeCompare(right.path)),
+          vector: {
+            pending: Number(stats?.vectorPending || 0),
+            failed: Number(stats?.vectorFailed || 0),
+            queueTotal: Number(stats?.vectorQueue?.total || 0),
+            queueStaged: Number(stats?.vectorQueue?.staged || 0),
+            activeWiki: Number(stats?.vectorReindex?.activeWiki || 0),
+            syncedWiki: Number(stats?.vectorReindex?.syncedWiki || 0),
+            failedWiki: Number(stats?.vectorReindex?.failedWiki || 0)
+          }
+        };
       }
       function findByData(selector, key, value) {
         return [...document.querySelectorAll(selector)].find((node) => String(node?.dataset?.[key] || '') === String(value || '')) || null;
@@ -494,6 +526,9 @@ function buildLifecycleExpression() {
         throw new Error('optimistic_source_conflict_not_enforced:' + staleSaveError);
       }
 
+      const wikiDocsBeforeMaterialize = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
+      const wikiStatsBeforeMaterialize = await appApi.wikiStats();
+      const wikiMutationBaseline = preApplyWikiMutationSnapshot(wikiDocsBeforeMaterialize, wikiStatsBeforeMaterialize);
       const materializeButton = await waitFor('llm_wiki_generate_button', () => findByData('[data-wiki-materialize]', 'wikiMaterialize', rawPath));
       if (!String(materializeButton.textContent || '').includes('LLM으로 Wiki 생성')) throw new Error('llm_wiki_generate_label_missing');
       markStep('generate_wiki');
@@ -528,6 +563,13 @@ function buildLifecycleExpression() {
       const preview = await waitFor('change_set_preview', () => editor.querySelector('[data-wiki-change-set-preview]'));
       const previewDocument = await waitFor('rendered_change_set_preview', () => preview.querySelector('.markdown-document'));
       const applyButton = findByData('[data-wiki-apply-change-set]', 'wikiApplyChangeSet', changeSetId);
+      const targetBeforeApply = await appApi.wikiGetDoc({ path: targetPath });
+      const wikiDocsBeforeApply = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
+      const wikiStatsBeforeApply = await appApi.wikiStats();
+      const wikiMutationBeforeApply = preApplyWikiMutationSnapshot(wikiDocsBeforeApply, wikiStatsBeforeApply);
+      const coveragePanel = review.querySelector('.wiki-coverage-review');
+      const automaticOmission = [...review.querySelectorAll('.wiki-coverage-auto-omission')]
+        .find((node) => String(node.textContent || '').includes('Home | Docs | Contact')) || null;
       const reviewEvidence = {
         editorCount: review.querySelectorAll('[data-wiki-change-set-editor]').length,
         hasEditableTitle: Boolean(editor.querySelector('[data-wiki-change-set-title]')),
@@ -540,14 +582,29 @@ function buildLifecycleExpression() {
         previewScriptCount: preview.querySelectorAll('script').length,
         previewScriptExecuted: Boolean(window.__kbLifecycleScriptExecuted),
         existingDetails: Boolean(review.querySelector('.wiki-change-existing')),
-        coveragePanel: Boolean(review.querySelector('.wiki-coverage-review')),
+        coveragePanel: Boolean(coveragePanel),
         coverageStatus: String(review.querySelector('[data-wiki-coverage-status]')?.dataset?.wikiCoverageStatus || ''),
-        coverageText: String(review.querySelector('.wiki-coverage-review')?.textContent || '').replace(/\s+/g, ' ').trim(),
+        coverageText: String(coveragePanel?.textContent || '').replace(/\s+/g, ' ').trim(),
+        coverageWarningTone: Boolean(coveragePanel?.classList.contains('warning')),
+        missingWarningVisible: Boolean(coveragePanel?.querySelector('.wiki-coverage-exceptions.warning[aria-label="누락 가능 내용"] .wiki-coverage-unit')),
+        missingSourceUnitVisible: Boolean([...coveragePanel?.querySelectorAll('.wiki-coverage-unit') || []]
+          .some((node) => String(node.textContent || '').includes('MISSING_LITERAL_20260729'))),
+        literalWarningVisible: Boolean(coveragePanel?.querySelector('.wiki-coverage-exceptions.warning[aria-label="정확한 값 누락"] .wiki-coverage-literal-missing')),
+        literalMissingVisible: Boolean([...coveragePanel?.querySelectorAll('.wiki-coverage-literal-missing') || []]
+          .some((node) => String(node.textContent || '').includes('MISSING_LITERAL_20260729'))),
         automaticOmissionCount: review.querySelectorAll('.wiki-coverage-auto-omission').length,
+        automaticOmissionVisible: Boolean(automaticOmission),
+        automaticOmissionReason: Boolean(automaticOmission && String(automaticOmission.textContent || '').includes('navigation')),
+        automaticOmissionNote: Boolean(automaticOmission && String(automaticOmission.textContent || '').includes('Navigation links are not included in the Wiki body.')),
+        automaticOmissionSourceUnit: Boolean(automaticOmission && String(automaticOmission.textContent || '').includes('Home | Docs | Contact')),
         omissionCheckboxCount: review.querySelectorAll('[data-wiki-coverage-omission]').length,
         itemSelectionCount: review.querySelectorAll('[data-wiki-change-set-include]').length,
         applyEnabledWithAdvisoryCoverage: Boolean(applyButton && !applyButton.disabled),
         applyLabel: String(applyButton?.textContent || '').trim(),
+        targetWikiExistsBeforeApply: Boolean(targetBeforeApply),
+        wikiMutationBeforeApplyUnchanged: JSON.stringify(wikiMutationBeforeApply) === JSON.stringify(wikiMutationBaseline),
+        wikiMutationBaseline,
+        wikiMutationBeforeApply,
         settingsDialogVisible,
         runningMaterializeStatusVisible,
         visibleMaterializeThinkingCount: visibleMaterializeThinking.length,
@@ -580,6 +637,20 @@ function buildLifecycleExpression() {
         const button = findByData('[data-wiki-apply-change-set]', 'wikiApplyChangeSet', changeSetId);
         return button && !button.disabled ? button : null;
       });
+      const targetAfterReviewEditBeforeApply = await appApi.wikiGetDoc({ path: targetPath });
+      const wikiDocsAfterReviewEditBeforeApply = await appApi.wikiListDocs({ layer: 'wiki', status: 'active', limit: 1000 });
+      const wikiStatsAfterReviewEditBeforeApply = await appApi.wikiStats();
+      const wikiMutationAfterReviewEditBeforeApply = preApplyWikiMutationSnapshot(
+        wikiDocsAfterReviewEditBeforeApply,
+        wikiStatsAfterReviewEditBeforeApply
+      );
+      reviewEvidence.targetWikiExistsAfterReviewEditBeforeApply = Boolean(targetAfterReviewEditBeforeApply);
+      reviewEvidence.wikiMutationAfterReviewEditBeforeApplyUnchanged =
+        JSON.stringify(wikiMutationAfterReviewEditBeforeApply) === JSON.stringify(wikiMutationBaseline);
+      reviewEvidence.wikiMutationAfterReviewEditBeforeApply = wikiMutationAfterReviewEditBeforeApply;
+      if (reviewEvidence.targetWikiExistsAfterReviewEditBeforeApply || !reviewEvidence.wikiMutationAfterReviewEditBeforeApplyUnchanged) {
+        throw new Error('materialize_review_mutated_wiki_before_apply:' + JSON.stringify(reviewEvidence));
+      }
       reviewedApplyButton.click();
 
       markStep('apply_change_set');
@@ -862,14 +933,24 @@ async function main() {
       `change-set preview must sanitize scripts without executing them: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.existingDetails === true, `change-set review should retain existing Wiki in closed details: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.coveragePanel === true, `LLM Wiki generation should render source coverage: ${JSON.stringify(result.reviewEvidence)}`);
-    assert(['incomplete', 'omitted'].includes(String(result.reviewEvidence?.generatedCoverageStatus || '')) &&
-      ['incomplete', 'omitted'].includes(String(result.reviewEvidence?.coverageStatus || '')),
-    `advisory coverage should report incomplete or automatically omitted source blocks: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.generatedCoverageStatus === 'incomplete' && result.reviewEvidence?.coverageStatus === 'incomplete',
+      `coverage should report the intentional missing source unit as incomplete: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.coverageWarningTone === true && result.reviewEvidence?.missingWarningVisible === true &&
+      result.reviewEvidence?.missingSourceUnitVisible === true && result.reviewEvidence?.literalWarningVisible === true &&
+      result.reviewEvidence?.literalMissingVisible === true,
+    `coverage should visibly present missing source and literal warnings with warning tone: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.automaticOmissionCount === 1, `coverage UI should render one automatic omission notice: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.automaticOmissionVisible === true && result.reviewEvidence?.automaticOmissionReason === true &&
+      result.reviewEvidence?.automaticOmissionNote === true && result.reviewEvidence?.automaticOmissionSourceUnit === true,
+    `automatic navigation omission should keep its reason, note, and source unit visible: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.omissionCheckboxCount === 0 && result.reviewEvidence?.itemSelectionCount === 0,
       `materialize review should not render approval or item-selection checkboxes: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.applyEnabledWithAdvisoryCoverage === true && result.reviewEvidence?.applyLabel === '반영',
       `apply should remain enabled with advisory coverage and use the 반영 label: ${JSON.stringify(result.reviewEvidence)}`);
+    assert(result.reviewEvidence?.targetWikiExistsBeforeApply === false && result.reviewEvidence?.wikiMutationBeforeApplyUnchanged === true &&
+      result.reviewEvidence?.targetWikiExistsAfterReviewEditBeforeApply === false &&
+      result.reviewEvidence?.wikiMutationAfterReviewEditBeforeApplyUnchanged === true,
+      `materialize review should not create a Wiki document or mutate vector-index state before apply: ${JSON.stringify(result.reviewEvidence)}`);
     assert(result.reviewEvidence?.settingsDialogVisible === false, 'LLM Wiki generation should start without a settings dialog');
     assert(result.reviewEvidence?.runningMaterializeStatusVisible === true, 'LLM Wiki generation should show a concise running status');
     assert(result.reviewEvidence?.visibleMaterializeThinkingCount === 0 && result.reviewEvidence?.openMaterializeThinkingCount === 0,
