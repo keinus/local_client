@@ -1425,15 +1425,24 @@ function workspacePromptMaxHeight() {
   return Math.max(180, Math.min(400, viewportLimit || 400));
 }
 
+const PROMPT_AUTOSIZE_CHAR_LIMIT = 32 * 1024;
+
 function resizePromptElement(promptEl) {
   if (!promptEl) return;
 
-  promptEl.style.height = 'auto';
   const maxHeight = workspacePromptMaxHeight();
   promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
-  const nextHeight = Math.max(88, Math.min(promptEl.scrollHeight || 0, maxHeight));
+  if (String(promptEl.value || '').length >= PROMPT_AUTOSIZE_CHAR_LIMIT) {
+    promptEl.style.height = `${maxHeight}px`;
+    promptEl.style.overflowY = 'auto';
+    return;
+  }
+
+  promptEl.style.height = 'auto';
+  const scrollHeight = Number(promptEl.scrollHeight || 0);
+  const nextHeight = Math.max(88, Math.min(scrollHeight, maxHeight));
   promptEl.style.height = `${nextHeight}px`;
-  promptEl.style.overflowY = (promptEl.scrollHeight || 0) > maxHeight ? 'auto' : 'hidden';
+  promptEl.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
 }
 
 function resizeWorkspacePrompt() {

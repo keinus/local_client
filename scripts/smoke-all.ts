@@ -26,6 +26,7 @@ const suites = [
   nodeScript('smoke-logger'),
   nodeScript('smoke-prompt-resources'),
   nodeScript('smoke-renderer-bootstrap-resilience'),
+  nodeScript('smoke-long-prompt-rendering'),
   nodeScript('smoke-context'),
   nodeScript('smoke-citation-audit'),
   nodeScript('smoke-thinking-content'),
