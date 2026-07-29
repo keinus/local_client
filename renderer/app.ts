@@ -432,8 +432,6 @@ const state = {
   wikiSourceDrafts: {},
   wikiChangeSets: [],
   wikiChangeSetCurrentDocs: {},
-  wikiChangeSetIncludedById: {},
-  wikiChangeSetAcceptedOmissionsById: {},
   wikiAiDrafts: {},
   wikiRevisionsByPath: {},
   wikiRevisionLoadingPaths: {},
@@ -11071,83 +11069,9 @@ function normalizeWikiChangeSet(value) {
 function rememberWikiChangeSet(changeSet) {
   const normalized = normalizeWikiChangeSet(changeSet);
   if (!normalized) return null;
-  const key = normalized.id || `${normalized.sourcePath}:${normalized.createdAt || Date.now()}`;
   const rows = Array.isArray(state.wikiChangeSets) ? state.wikiChangeSets : [];
   state.wikiChangeSets = [normalized, ...rows.filter((row) => String(row?.id || '') !== String(normalized.id || ''))].slice(0, 50);
-  if (!state.wikiChangeSetIncludedById?.[key]) {
-    state.wikiChangeSetIncludedById = {
-      ...(state.wikiChangeSetIncludedById || {}),
-      [key]: Object.fromEntries(normalized.items.map((item) => [item.itemId, true]))
-    };
-  }
   return normalized;
-}
-
-function wikiChangeSetSelectionKey(changeSet) {
-  return String(changeSet?.id || `${changeSet?.sourcePath || 'change-set'}:${changeSet?.createdAt || ''}`);
-}
-
-function wikiChangeSetItemIncluded(changeSet, itemId) {
-  const key = wikiChangeSetSelectionKey(changeSet);
-  return state.wikiChangeSetIncludedById?.[key]?.[String(itemId || '')] !== false;
-}
-
-function setWikiChangeSetItemIncluded(changeSet, itemId, included) {
-  const key = wikiChangeSetSelectionKey(changeSet);
-  state.wikiChangeSetIncludedById = {
-    ...(state.wikiChangeSetIncludedById || {}),
-    [key]: {
-      ...(state.wikiChangeSetIncludedById?.[key] || {}),
-      [String(itemId || '')]: Boolean(included)
-    }
-  };
-}
-
-function includedWikiChangeSetItemIds(changeSet) {
-  return (changeSet?.items || [])
-    .filter((item) => wikiChangeSetItemIncluded(changeSet, item.itemId))
-    .map((item) => item.itemId);
-}
-
-function wikiChangeSetOmissionAccepted(changeSet, unitId) {
-  const key = wikiChangeSetSelectionKey(changeSet);
-  return state.wikiChangeSetAcceptedOmissionsById?.[key]?.[String(unitId || '')] === true;
-}
-
-function setWikiChangeSetOmissionAccepted(changeSet, unitId, accepted) {
-  const key = wikiChangeSetSelectionKey(changeSet);
-  state.wikiChangeSetAcceptedOmissionsById = {
-    ...(state.wikiChangeSetAcceptedOmissionsById || {}),
-    [key]: {
-      ...(state.wikiChangeSetAcceptedOmissionsById?.[key] || {}),
-      [String(unitId || '')]: Boolean(accepted)
-    }
-  };
-}
-
-function acceptedWikiChangeSetOmissionUnitIds(changeSet) {
-  return (changeSet?.coverage?.units || [])
-    .filter((unit) => unit.status === 'omitted' && wikiChangeSetOmissionAccepted(changeSet, unit.unitId))
-    .map((unit) => unit.unitId);
-}
-
-function wikiChangeSetCoverageBlockReason(changeSet) {
-  const coverage = changeSet?.coverage || {};
-  if (Number(coverage.version || 0) !== 1) return '';
-  const units = Array.isArray(coverage.units) ? coverage.units : [];
-  if (Number(coverage.missingCount || 0) > 0 || units.some((unit) => unit.status === 'missing')) {
-    return '원본에서 빠진 항목이 있어 적용할 수 없습니다.';
-  }
-  const selectedPaths = new Set((changeSet.items || [])
-    .filter((item) => wikiChangeSetItemIncluded(changeSet, item.itemId))
-    .map((item) => item.targetPath));
-  const selectedCoverageMissing = units.some((unit) => unit.status === 'covered'
-    && !(unit.coveredBy || []).some((row) => selectedPaths.has(String(row?.targetPath || row?.target_path || ''))));
-  if (selectedCoverageMissing) return '선택 해제한 Wiki에만 있는 원본 정보가 있습니다.';
-  if (units.some((unit) => unit.status === 'omitted' && !wikiChangeSetOmissionAccepted(changeSet, unit.unitId))) {
-    return '제외 후보를 모두 확인하고 승인해야 적용할 수 있습니다.';
-  }
-  return '';
 }
 
 async function hydrateWikiChangeSetCurrentDocs(changeSet, options = {}) {
@@ -12476,9 +12400,27 @@ function renderWikiDocBody(doc, options = {}) {
 
 function unmountWikiMarkdownHosts(root) {
   if (!root || typeof window.ChatMarkdownViewer?.unmountMarkdown !== 'function') return;
-  root.querySelectorAll('[data-wiki-markdown-doc]').forEach((host) => {
+  root.querySelectorAll('[data-wiki-markdown-doc], [data-wiki-change-set-preview]').forEach((host) => {
     window.ChatMarkdownViewer.unmountMarkdown(host);
   });
+}
+
+function renderWikiChangeSetPreview(host) {
+  if (!host) return;
+  const review = host.closest('[data-wiki-change-set-review]');
+  const markdown = String(review?.querySelector('[data-wiki-change-set-body]')?.value || '');
+  if (window.ChatMarkdownViewer?.renderMarkdown) {
+    window.ChatMarkdownViewer.renderMarkdown(host, {
+      content: markdown,
+      emptyText: '본문이 없습니다.',
+      citations: buildMarkdownCitationMap(markdown),
+      messageKey: `wiki-change-set:${host.dataset.wikiChangeSetPreview || ''}`
+    });
+    return;
+  }
+  host.innerHTML = markdown.trim()
+    ? `<pre class="knowledge-code-block wiki-markdown-fallback">${esc(markdown)}</pre>`
+    : '<p class="empty-note">본문이 없습니다.</p>';
 }
 
 function renderWikiMarkdownHosts(root) {
@@ -12498,6 +12440,9 @@ function renderWikiMarkdownHosts(root) {
     host.innerHTML = markdown.trim()
       ? `<pre class="knowledge-code-block wiki-markdown-fallback">${esc(markdown)}</pre>`
       : '<p class="empty-note">본문이 없습니다.</p>';
+  });
+  root.querySelectorAll('[data-wiki-change-set-preview]').forEach((host) => {
+    renderWikiChangeSetPreview(host);
   });
 }
 
@@ -12529,48 +12474,40 @@ function renderWikiCoverageReview(changeSet) {
   if (Number(coverage.version || 0) !== 1) return '';
   const units = Array.isArray(coverage.units) ? coverage.units : [];
   const missingUnits = units.filter((unit) => unit.status === 'missing');
+  const literalMissing = units.flatMap((unit) => (Array.isArray(unit.literalMissing) ? unit.literalMissing : [])
+    .map((literal) => ({ unitId: unit.unitId, literal })));
   const omittedUnits = units.filter((unit) => unit.status === 'omitted');
-  const percent = Number.isFinite(Number(coverage.coveragePercent)) ? Number(coverage.coveragePercent) : 0;
-  const tone = missingUnits.length ? 'danger' : omittedUnits.length ? 'warning' : 'good';
-  const statusLabel = missingUnits.length ? '누락 있음' : omittedUnits.length ? '제외 검토 필요' : '원본 보존 완료';
+  const status = String(coverage.status || '').toLowerCase();
+  const tone = status === 'incomplete' || missingUnits.length ? 'warning' : status === 'omitted' || omittedUnits.length ? 'neutral' : 'good';
+  const statusLabel = tone === 'warning' ? '누락 가능 내용 안내' : tone === 'neutral' ? '자동 제외 내용 안내' : '원본 반영 검사 완료';
   const missingHtml = missingUnits.length ? `
-    <section class="wiki-coverage-exceptions danger" aria-label="원본 누락 항목">
-      <h5>반영되지 않은 원본 ${esc(formatNumber(missingUnits.length))}개</h5>
-      ${missingUnits.map((unit) => `<article class="wiki-coverage-unit"><code>${esc(unit.unitId)}</code><pre>${esc(wikiChangeBodyPreview(unit.text, 600))}</pre></article>`).join('')}
+    <section class="wiki-coverage-exceptions warning" aria-label="누락 가능 내용">
+      <h5>누락 가능 내용</h5>
+      ${missingUnits.map((unit) => `<article class="wiki-coverage-unit"><code>${esc(unit.unitId)}</code><span>${esc(wikiChangeBodyPreview(unit.text, 600))}</span></article>`).join('')}
     </section>
   ` : '';
-  const omittedHtml = omittedUnits.length ? `
-    <section class="wiki-coverage-exceptions warning" aria-label="원본 제외 후보">
+  const literalMissingHtml = literalMissing.length ? `
+    <section class="wiki-coverage-exceptions warning" aria-label="정확한 값 누락">
+      <h5>정확한 값 누락</h5>
+      ${literalMissing.map((row) => `<article class="wiki-coverage-literal-missing"><code>${esc(row.unitId)}</code><span>${esc(row.literal)}</span></article>`).join('')}
+    </section>
+  ` : '';
+  const omissionHtml = omittedUnits.length ? `
+    <section class="wiki-coverage-exceptions neutral" aria-label="자동 제외 내용">
       <div class="wiki-coverage-section-head">
-        <div><h5>제외 후보 ${esc(formatNumber(omittedUnits.length))}개</h5><p>메뉴·중복·광고처럼 Wiki에 넣지 않을 항목만 개별 승인하세요.</p></div>
+        <div><h5>자동 제외 내용</h5><p>탐색·중복·광고처럼 Wiki 본문에 넣지 않은 원본 단위입니다.</p></div>
       </div>
-      ${omittedUnits.map((unit) => {
-        const accepted = wikiChangeSetOmissionAccepted(changeSet, unit.unitId);
-        return `<label class="wiki-coverage-omission ${accepted ? 'accepted' : ''}">
-          <input type="checkbox" data-wiki-coverage-omission="${escAttr(unit.unitId)}" data-wiki-change-set-id="${escAttr(changeSet.id)}" ${accepted ? 'checked' : ''} />
-          <span class="wiki-coverage-omission-copy">
-            <strong>${esc(unit.omissionReason || '제외 후보')}</strong>
-            ${unit.omissionNote ? `<small>${esc(unit.omissionNote)}</small>` : ''}
-            <code>${esc(unit.unitId)}</code>
-            <span>${esc(wikiChangeBodyPreview(unit.text, 500))}</span>
-          </span>
-        </label>`;
-      }).join('')}
+      ${omittedUnits.map((unit) => `<article class="wiki-coverage-auto-omission">
+        <span class="wiki-coverage-omission-copy">
+          <strong>${esc(unit.omissionReason || '자동 제외')}</strong>
+          ${unit.omissionNote ? `<small>${esc(unit.omissionNote)}</small>` : ''}
+          <code>${esc(unit.unitId)}</code>
+          <span>${esc(wikiChangeBodyPreview(unit.text, 500))}</span>
+        </span>
+      </article>`).join('')}
     </section>
   ` : '';
-  const exceptionCount = missingUnits.length + omittedUnits.length;
-  const exceptionHtml = exceptionCount ? `
-    <details class="wiki-coverage-exception-details ${tone}" ${missingUnits.length ? 'open' : ''}>
-      <summary>
-        <span>${esc(missingUnits.length ? `누락 ${formatNumber(missingUnits.length)}개 확인` : `제외 후보 ${formatNumber(omittedUnits.length)}개 검토`)}</span>
-        <span class="wiki-status-badge ${escAttr(tone)} compact">${esc(formatNumber(exceptionCount))}</span>
-      </summary>
-      <div class="wiki-coverage-exception-body">
-        ${missingHtml}
-        ${omittedHtml}
-      </div>
-    </details>
-  ` : '';
+  const percent = Number.isFinite(Number(coverage.coveragePercent)) ? Number(coverage.coveragePercent) : 0;
   return `
     <section class="wiki-coverage-review ${tone}" data-wiki-coverage-status="${escAttr(coverage.status || '')}">
       <div class="wiki-coverage-head">
@@ -12578,12 +12515,14 @@ function renderWikiCoverageReview(changeSet) {
           <span class="wiki-coverage-status-dot" aria-hidden="true"></span>
           <div>
             <h4>${esc(statusLabel)}</h4>
-            <p class="panel-copy">원본 블록 ${esc(formatNumber(coverage.coveredCount || 0))}/${esc(formatNumber(coverage.sourceUnitCount || units.length))} 보존</p>
+            <p class="panel-copy">원본 블록 ${esc(formatNumber(coverage.coveredCount || 0))}/${esc(formatNumber(coverage.sourceUnitCount || units.length))} 보존 · 안내는 반영을 막지 않습니다.</p>
           </div>
         </div>
         <span class="wiki-status-badge ${escAttr(tone)}">${esc(`${percent}%`)}</span>
       </div>
-      ${exceptionHtml}
+      ${missingHtml}
+      ${literalMissingHtml}
+      ${omissionHtml}
     </section>
   `;
 }
@@ -12591,73 +12530,51 @@ function renderWikiCoverageReview(changeSet) {
 function renderWikiChangeSetReview(materialized, options = {}) {
   const changeSet = normalizeWikiChangeSet(materialized);
   if (!changeSet?.id || !changeSet.items.length) return '';
+  const item = changeSet.items[0];
   const status = String(changeSet.status || 'draft').toLowerCase();
   const sourcePath = String(changeSet.sourcePath || options.sourcePath || '').trim();
-  const itemsHtml = changeSet.items.map((item) => {
-    const current = state.wikiChangeSetCurrentDocs?.[item.targetPath] || null;
-    const currentBody = String(current?.body_markdown || current?.bodyMarkdown || '');
-    const baseBody = String(item.baseBodyMarkdown || '');
-    const showThreeWay = status === 'conflict' && item.changeType !== 'create' && Boolean(item.baseSnapshot || item.baseRevision || item.baseContentHash);
-    const beforeBody = showThreeWay ? baseBody : currentBody;
-    const afterBody = String(item.bodyMarkdown || '');
-    const stats = wikiChangeLineStats(beforeBody, afterBody);
-    const included = wikiChangeSetItemIncluded(changeSet, item.itemId);
-    return `
-      <article class="wiki-change-set-item ${included ? 'included' : 'excluded'}" data-wiki-change-set-item="${escAttr(item.itemId)}" data-wiki-change-set-id="${escAttr(changeSet.id)}">
-        <header class="wiki-change-set-item-head">
-          <label class="wiki-change-set-include-label">
-            <input type="checkbox" data-wiki-change-set-include="${escAttr(item.itemId)}" data-wiki-change-set-id="${escAttr(changeSet.id)}" ${included ? 'checked' : ''} />
-            <span>이번 적용에 포함</span>
-          </label>
-          <div class="wiki-change-set-item-title">
-            <strong>${esc(item.title || item.targetPath)}</strong>
-            <code>${esc(item.targetPath)}</code>
-          </div>
-          <div class="toolbar wrap wiki-change-set-item-meta">
-            <span class="wiki-status-badge neutral compact">${esc(item.changeType)}</span>
-            <span class="wiki-diff-stat added">+${esc(formatNumber(stats.added))}</span>
-            <span class="wiki-diff-stat removed">-${esc(formatNumber(stats.removed))}</span>
-            ${item.claims.length ? `<span class="pill subtle">claims ${esc(formatNumber(item.claims.length))}</span>` : ''}
-            ${item.evidence.length ? `<span class="pill subtle">evidence ${esc(formatNumber(item.evidence.length))}</span>` : ''}
-          </div>
-        </header>
-        <div class="wiki-change-compare ${showThreeWay ? 'three-way' : ''}" role="group" aria-label="${escAttr(`${item.title || item.targetPath} 변경 비교`)}">
-          <section class="wiki-change-version current">
-            <div class="wiki-change-version-head"><span>${showThreeWay ? '초안 기준 Wiki' : '기존 Wiki'}</span><span class="pill subtle">${esc(showThreeWay ? `revision ${item.baseRevision || '?'}` : current ? `revision ${current.revision || 1}` : '새 문서')}</span></div>
-            <pre>${esc(wikiChangeBodyPreview(beforeBody || '(기존 문서 없음)'))}</pre>
-          </section>
-          ${showThreeWay ? `<section class="wiki-change-version latest">
-            <div class="wiki-change-version-head"><span>현재 Wiki</span><span class="pill warning">revision ${esc(formatNumber(current?.revision || 0))}</span></div>
-            <pre>${esc(wikiChangeBodyPreview(currentBody || '(현재 문서 없음)'))}</pre>
-          </section>` : ''}
-          <section class="wiki-change-version proposed">
-            <div class="wiki-change-version-head"><span>제안 Wiki</span><span class="pill accent">LLM draft</span></div>
-            <pre>${esc(wikiChangeBodyPreview(afterBody || '(빈 제안)'))}</pre>
-          </section>
-        </div>
-      </article>
-    `;
-  }).join('');
+  const current = state.wikiChangeSetCurrentDocs?.[item.targetPath] || null;
+  const currentBody = String(current?.body_markdown || current?.bodyMarkdown || '');
   const statusTone = status === 'conflict' ? 'danger' : status === 'applied' ? 'good' : 'accent';
-  const coverageBlockReason = wikiChangeSetCoverageBlockReason(changeSet);
-  const applyBlocked = status === 'conflict' || Boolean(coverageBlockReason);
+  const applyBlocked = status === 'conflict';
   return `
     <section class="wiki-materialize-pane wiki-change-set-review" data-wiki-change-set-review="${escAttr(changeSet.id)}">
       <div class="wiki-materialize-head">
         <div>
           <p class="eyebrow">변경 검토</p>
-          <h3>${esc(changeSet.summary || `${changeSet.items.length}개 Wiki 변경`)}</h3>
+          <h3>${esc(changeSet.summary || item.title || 'Wiki 초안')}</h3>
           ${sourcePath ? `<p class="panel-copy">Source: ${esc(sourcePath)}</p>` : ''}
         </div>
         <span class="wiki-status-badge ${escAttr(statusTone)}" data-wiki-freshness="${escAttr(status === 'conflict' ? 'conflict' : 'draft_ready')}">${esc(status === 'conflict' ? '충돌' : '초안 준비')}</span>
       </div>
       ${renderWikiCoverageReview(changeSet)}
-      <div class="wiki-change-set-items">${itemsHtml}</div>
+      <article class="wiki-change-set-editor" data-wiki-change-set-editor="${escAttr(changeSet.id)}">
+        <div class="wiki-change-set-fields">
+          <label class="field"><span>제목</span><input data-wiki-change-set-title value="${escAttr(item.title)}" /></label>
+          <label class="field"><span>요약</span><input data-wiki-change-set-summary value="${escAttr(item.summary)}" /></label>
+          <label class="field"><span>태그</span><input data-wiki-change-set-tags value="${escAttr(item.tags.join(', '))}" /></label>
+          <div class="field wiki-change-set-target"><span>대상 Wiki</span><code>${esc(item.targetPath)}</code></div>
+        </div>
+        <div class="wiki-change-set-editor-grid">
+          <label class="field knowledge-body-field wiki-change-set-body-editor">
+            <span>Markdown 본문</span>
+            <textarea data-wiki-change-set-body="${escAttr(item.itemId)}" spellcheck="false">${esc(item.bodyMarkdown)}</textarea>
+          </label>
+          <section class="wiki-change-set-preview-panel" aria-label="Markdown 미리보기">
+            <div class="knowledge-markdown-head"><span>Markdown 미리보기</span><span class="pill subtle">Preview</span></div>
+            <div class="wiki-change-set-preview" data-wiki-change-set-preview="${escAttr(changeSet.id)}"></div>
+          </section>
+        </div>
+      </article>
+      <details class="wiki-change-existing">
+        <summary><span>기존 Wiki 내용</span><code>${esc(item.targetPath)}</code></summary>
+        <pre>${esc(wikiChangeBodyPreview(currentBody || '(새 Wiki 문서)'))}</pre>
+      </details>
       <div class="wiki-change-set-footer">
-        <p class="panel-copy">${status === 'conflict' ? '기준 revision이 달라 적용할 수 없습니다. 3-way 차이를 확인한 뒤 이 초안을 거절하고 Source 또는 AI 편집에서 새 초안을 만드세요.' : coverageBlockReason || '원본 반영 검사를 통과한 선택 문서만 원자적으로 적용합니다.'}</p>
+        <p class="panel-copy">${status === 'conflict' ? '기준 revision이 달라 반영할 수 없습니다. 새 초안을 만들어 다시 검토하세요.' : '제목, 요약, 태그, 본문을 편집한 뒤 반영하세요. 원본 반영 검사의 누락·제외 안내는 참고용입니다.'}</p>
         <div class="toolbar wrap wiki-materialize-actions">
           <button type="button" class="secondary danger-outline" data-wiki-reject-change-set="${escAttr(changeSet.id)}">전체 거절</button>
-          <button type="button" data-wiki-apply-change-set="${escAttr(changeSet.id)}" ${applyBlocked ? 'disabled' : ''}>${status === 'conflict' ? '새 초안 필요' : coverageBlockReason ? '검토 완료 필요' : '변경 적용'}</button>
+          <button type="button" data-wiki-apply-change-set="${escAttr(changeSet.id)}" ${applyBlocked ? 'disabled' : ''}>${status === 'conflict' ? '새 초안 필요' : '반영'}</button>
         </div>
       </div>
     </section>
@@ -16412,27 +16329,38 @@ async function openWikiChangeSet(changeSetId) {
   renderKnowledgeWorkbench();
 }
 
+function collectWikiChangeSetDraft(changeSetId) {
+  const host = Array.from(document.querySelectorAll('[data-wiki-change-set-editor]'))
+    .find((node) => String(node.dataset.wikiChangeSetEditor || '') === String(changeSetId || ''));
+  if (!host) return null;
+  return {
+    itemId: host.querySelector('[data-wiki-change-set-body]')?.dataset?.wikiChangeSetBody || '',
+    title: host.querySelector('[data-wiki-change-set-title]')?.value?.trim() || '',
+    summary: host.querySelector('[data-wiki-change-set-summary]')?.value || '',
+    tags: parseTags(host.querySelector('[data-wiki-change-set-tags]')?.value || ''),
+    bodyMarkdown: host.querySelector('[data-wiki-change-set-body]')?.value || ''
+  };
+}
+
 async function applyWikiChangeSet(changeSetId) {
   const changeSet = findWikiChangeSet(changeSetId);
   if (!changeSet || typeof window.appApi?.wikiApplyChangeSet !== 'function') {
     showIngestNotice('적용할 변경 세트를 찾을 수 없습니다.', 'warning');
     return;
   }
-  const includedItemIds = includedWikiChangeSetItemIds(changeSet);
-  if (!includedItemIds.length) {
-    showIngestNotice('적용할 Wiki 항목을 하나 이상 선택하세요.', 'warning');
+  const document = collectWikiChangeSetDraft(changeSet.id);
+  if (!document?.itemId || !String(document.bodyMarkdown || '').trim()) {
+    showIngestNotice('반영할 편집 초안을 찾을 수 없습니다.', 'warning');
     return;
   }
-  const coverageBlockReason = wikiChangeSetCoverageBlockReason(changeSet);
-  if (coverageBlockReason) {
-    showIngestNotice(coverageBlockReason, 'warning');
-    return;
-  }
-  const acceptedOmissionUnitIds = acceptedWikiChangeSetOmissionUnitIds(changeSet);
   await runWikiAction(async () => {
     let out = null;
     try {
-      out = await window.appApi.wikiApplyChangeSet({ changeSetId: changeSet.id, includedItemIds, acceptedOmissionUnitIds });
+      out = await window.appApi.wikiApplyChangeSet({
+        changeSetId: changeSet.id,
+        document,
+        reviewNote: 'reviewed materialize draft'
+      });
     } catch (err) {
       const message = String(err?.message || err || '');
       if (!message.includes('wiki_change_set_conflict') && !message.includes('materialized_doc_conflict')) throw err;
@@ -16456,12 +16384,12 @@ async function applyWikiChangeSet(changeSetId) {
       if (normalizeWikiChangeSet(state.wikiAiDrafts[key])?.id === changeSet.id) delete state.wikiAiDrafts[key];
     });
     const appliedDocs = Array.isArray(out?.appliedDocs) ? out.appliedDocs : Array.isArray(out?.applied_docs) ? out.applied_docs : [];
-    const appliedPath = String(appliedDocs[0]?.path || appliedDocs[0]?.targetPath || changeSet.items.find((item) => includedItemIds.includes(item.itemId))?.targetPath || '');
+    const appliedPath = String(appliedDocs[0]?.path || appliedDocs[0]?.targetPath || changeSet.items[0]?.targetPath || '');
     state.knowledgeTab = 'wiki';
     state.wikiSelectedPath = appliedPath;
     clearWikiEditorMode();
     return out;
-  }, (out) => String(out?.status || '').toLowerCase() === 'conflict' || Array.isArray(out?.conflicts) && out.conflicts.length ? '' : `Wiki ${formatNumber(includedItemIds.length)}개 변경을 적용했습니다.`);
+  }, (out) => String(out?.status || '').toLowerCase() === 'conflict' || Array.isArray(out?.conflicts) && out.conflicts.length ? '' : 'Wiki 초안을 반영했습니다.');
 }
 
 async function rejectWikiChangeSet(changeSetId) {
@@ -16991,6 +16919,12 @@ function bindEvents() {
       if (target) target.value = wikiFolderDraftTargetPath(state.wikiFolderDraft);
       return;
     }
+    const changeSetBodyEditor = event.target.closest?.('[data-wiki-change-set-body]');
+    if (changeSetBodyEditor) {
+      const editor = changeSetBodyEditor.closest('[data-wiki-change-set-editor]');
+      renderWikiChangeSetPreview(editor?.querySelector('[data-wiki-change-set-preview]'));
+      return;
+    }
     if (event.target.matches?.('[data-wiki-source-body], #wikiDetailBody, #wikiRawBody')) {
       updateWikiRawBodySizeMeter(event.target);
     }
@@ -17058,42 +16992,6 @@ function bindEvents() {
     if (['wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(event.target.id)) {
       state.wikiSelectedPath = '';
     }
-    renderKnowledgeWorkbench();
-  });
-
-  knowledgeView.addEventListener('change', (event) => {
-    const omissionCheckbox = event.target.closest?.('[data-wiki-coverage-omission]');
-    if (omissionCheckbox) {
-      const changeSet = findWikiChangeSet(omissionCheckbox.dataset.wikiChangeSetId || '');
-      if (!changeSet) return;
-      setWikiChangeSetOmissionAccepted(
-        changeSet,
-        omissionCheckbox.dataset.wikiCoverageOmission || '',
-        omissionCheckbox.checked
-      );
-      omissionCheckbox.closest('.wiki-coverage-omission')?.classList.toggle('accepted', omissionCheckbox.checked);
-      const review = omissionCheckbox.closest('[data-wiki-change-set-review]');
-      const applyButton = review?.querySelector('[data-wiki-apply-change-set]');
-      const footerCopy = review?.querySelector('.wiki-change-set-footer .panel-copy');
-      const status = String(changeSet.status || 'draft').toLowerCase();
-      const coverageBlockReason = wikiChangeSetCoverageBlockReason(changeSet);
-      if (applyButton) {
-        applyButton.disabled = status === 'conflict' || Boolean(coverageBlockReason);
-        applyButton.textContent = status === 'conflict' ? '새 초안 필요' : coverageBlockReason ? '검토 완료 필요' : '변경 적용';
-      }
-      if (footerCopy && status !== 'conflict') {
-        footerCopy.textContent = coverageBlockReason || '원본 반영 검사를 통과한 선택 문서만 원자적으로 적용합니다.';
-      }
-      return;
-    }
-    const changeSetCheckbox = event.target.closest?.('[data-wiki-change-set-include]');
-    if (!changeSetCheckbox) return;
-    const changeSetId = String(changeSetCheckbox.dataset.wikiChangeSetId || '').trim();
-    const changeSet = (state.wikiChangeSets || []).find((row) => String(row?.id || '') === changeSetId)
-      || Object.values(state.wikiMaterializedDocs || {}).map(normalizeWikiChangeSet).find((row) => String(row?.id || '') === changeSetId)
-      || Object.values(state.wikiAiDrafts || {}).map(normalizeWikiChangeSet).find((row) => String(row?.id || '') === changeSetId);
-    if (!changeSet) return;
-    setWikiChangeSetItemIncluded(changeSet, changeSetCheckbox.dataset.wikiChangeSetInclude || '', changeSetCheckbox.checked);
     renderKnowledgeWorkbench();
   });
 

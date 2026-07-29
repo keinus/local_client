@@ -65,9 +65,9 @@ function main() {
     'data-wiki-save-and-materialize',
     'data-wiki-freshness',
     'data-wiki-management-mode',
-    'data-wiki-change-set-item',
-    'data-wiki-change-set-include',
-    'data-wiki-coverage-omission',
+    'data-wiki-change-set-editor',
+    'data-wiki-change-set-body',
+    'data-wiki-change-set-preview',
     'data-wiki-apply-change-set',
     'data-wiki-reject-change-set',
     'data-wiki-ai-edit',
@@ -407,10 +407,13 @@ function main() {
   assert(appText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
   assert(appText.includes('기본 설정으로 Wiki를 생성 중입니다'), 'raw source materialize should show immediate default-generation progress');
   assert(appText.includes('원본 반영 검사'), 'materialize review should expose source coverage before apply');
-  assert(appText.includes('wikiChangeSetCoverageBlockReason'), 'materialize apply should be blocked by missing or unreviewed source coverage');
-  assert(appText.includes('acceptedOmissionUnitIds'), 'materialize apply should send explicitly reviewed source omissions');
+  assert(appText.includes('data-wiki-change-set-editor'), 'materialize review should expose one editable draft');
+  assert(appText.includes('data-wiki-change-set-preview'), 'materialize review should render a Markdown preview');
+  assert(appText.includes('collectWikiChangeSetDraft'), 'apply should collect reviewed draft fields');
+  assert(!appText.includes('data-wiki-change-set-include'), 'single-document materialize should not expose item selection');
+  assert(!appText.includes('data-wiki-coverage-omission'), 'automatic omissions should not expose approval checkboxes');
   assert(knowledgeStylesText.includes('.wiki-coverage-review'), 'source coverage review should have a dedicated visual surface');
-  assert(knowledgeStylesText.includes('.wiki-coverage-omission'), 'source omission review should remain readable and clickable');
+  assert(knowledgeStylesText.includes('.wiki-coverage-auto-omission'), 'automatic source omissions should remain readable');
   assert(appText.includes('return withUiBusy(async () => {'), 'wiki actions should keep the busy cursor active while awaiting IPC');
   assert(appText.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
   assert(appText.includes('savedModelMissing'), 'Admin model catalog should keep unavailable saved default model visible');
@@ -564,10 +567,10 @@ function main() {
   assert(kbPanelBlock.includes('kb-portability-panel'), 'portability panel should use compact portability styling');
   assert(!kbPanelBlock.includes('<h3>KB ZIP</h3>'), 'portability panel should not show a KB ZIP heading');
   assert(!kbPanelBlock.includes('>KB ZIP '), 'portability panel buttons should not repeat KB ZIP copy');
-  assert(appText.includes('data-wiki-change-set-item'), 'materialize output should expose every proposed Wiki document');
-  assert(appText.includes('data-wiki-change-set-include'), 'materialize review should allow document-level inclusion decisions');
+  assert(appText.includes('data-wiki-change-set-editor'), 'materialize output should expose one editable Wiki document');
+  assert(appText.includes('data-wiki-change-set-preview'), 'materialize review should expose the Markdown preview host');
   assert(appText.includes('wikiDirectCreateDraftFromSource'), 'raw source should support direct Wiki page creation without LLM');
-  assertIncludesAny(appText, ['전체 승인', '변경 적용'], 'change-set review should expose atomic apply');
+  assert(appText.includes('반영'), 'change-set review should expose the 반영 action');
   assertIncludesAny(appText, ['전체 거절', '변경 거절'], 'change-set review should expose reject');
   const refreshJobsStart = appText.indexOf('async function refreshJobs()');
   const refreshJobsEnd = appText.indexOf('function clearPendingStream()', refreshJobsStart);
