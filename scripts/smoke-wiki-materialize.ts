@@ -39,7 +39,7 @@ function materializeDocumentResponse({
       confidence: 1,
       status: 'active',
       sourceUnitIds: [unitId],
-      bodyExcerpt: bodyMarkdown.split(/\r?\n/).find((line) => line.trim() && !line.startsWith('#')) || title
+      bodyExcerpt: bodyMarkdown.slice(0, 600).replace(/<!--[\s\S]*?-->/g, ' ')
     })),
     omissions
   };
@@ -113,11 +113,10 @@ async function main() {
   assert(materialized.changeSet?.documents?.[0]?.targetPath === 'wiki/sources/llm-source-wiki.md', 'change set should derive the application-owned target');
   assert(materialized.document.targetPath === 'wiki/sources/llm-source-wiki.md', 'target path mismatch');
   assert(materialized.document.bodyMarkdown.includes('editable Wiki document'), 'materialized body missing');
-  assert(materialized.coverage?.status === 'complete', 'source coverage should be complete after deterministic preservation');
-  assert(materialized.coverage?.missingCount === 0, 'materialize must not persist missing source units');
+  assert(materialized.coverage?.status === 'incomplete', 'coverage gaps should remain advisory on the saved draft');
+  assert(materialized.coverage?.missingCount > 0, 'materialize must report claims without semantic source routing as missing');
   assert(materialized.changeSet?.coverage?.version === 1, 'change set should persist source coverage metadata');
-  assert(materializedBody(materialized).includes('# LLM Source'), 'materialize must preserve the original heading');
-  assert(materializedBody(materialized).includes('This source explains that direct materialize returns an editable Wiki document before user save.'), 'materialize must preserve exact source details omitted by the LLM draft');
+  assert(materializedBody(materialized).includes('Direct materialize returns an editable Wiki document before user save.'), 'materialize must retain the model-authored Markdown');
   assert(!getWikiDoc(dataRoot, materialized.document.targetPath), 'materialize must not save wiki doc automatically');
 
   const omissionRawBody = '# Omission Review Source\n\nHome | Docs | Contact\n\nStable retention fact 2026.\n';
@@ -134,28 +133,143 @@ async function main() {
       path: 'wiki/sources/omission-review-source.md',
       title: 'Omission Review Source',
       bodyMarkdown: '# Omission Review Source\n\nStable retention fact 2026.\n',
-      claims: [{ claimId: 'claim-stable-retention', text: 'Stable retention fact 2026.' }],
+      claims: [
+        {
+          claimId: 'claim-omission-heading',
+          text: 'Omission Review Source',
+          sourceUnitIds: [sourceBlockId('heading', '# Omission Review Source\n', 0)],
+          bodyExcerpt: 'Omission Review Source'
+        },
+        {
+          claimId: 'claim-stable-retention',
+          text: 'Stable retention fact 2026.',
+          sourceUnitIds: [sourceBlockId('paragraph', 'Stable retention fact 2026.\n', omissionRawBody.indexOf('Stable retention fact 2026.'))],
+          bodyExcerpt: 'Stable retention fact 2026.'
+        }
+      ],
       omissions: [{ unitId: navigationUnitId, reason: 'navigation', note: 'Site navigation only.' }]
     }
   });
-  assert(omissionDraft.coverage?.status === 'review_required', 'declared exclusions should require explicit review');
+  assert(omissionDraft.coverage?.status === 'omitted', 'declared exclusions should remain advisory omissions');
   assert(omissionDraft.coverage?.omittedCount === 1, 'omission coverage count mismatch');
-  let omissionReviewError = '';
-  try {
-    applyWikiChangeSet(dataRoot, {
-      changeSetId: omissionDraft.changeSet.id,
-      includedItemIds: omissionDraft.changeSet.items.map((item) => item.itemId)
-    });
-  } catch (err) {
-    omissionReviewError = String(err?.message || err || '');
-  }
-  assert(omissionReviewError.includes('wiki_materialize_omissions_unreviewed'), 'unreviewed source omissions must block apply');
   const omissionApplied = applyWikiChangeSet(dataRoot, {
     changeSetId: omissionDraft.changeSet.id,
-    includedItemIds: omissionDraft.changeSet.items.map((item) => item.itemId),
-    acceptedOmissionUnitIds: [navigationUnitId]
+    includedItemIds: omissionDraft.changeSet.items.map((item) => item.itemId)
   });
-  assert(omissionApplied.status === 'applied', 'explicitly reviewed source omission should apply');
+  assert(omissionApplied.status === 'applied', 'advisory omissions should apply without acceptance input');
+
+  const literalRawBody = [
+    'Gateway release 2026-07-29 uses version v3.8.4.',
+    '',
+    'Set `retry.maxAttempts=7` before running:',
+    '',
+    '```powershell',
+    'npm.cmd run smoke:gateway',
+    '```',
+    '',
+    '| Endpoint | Timeout |',
+    '| --- | ---: |',
+    '| /v1/retry | 4500ms |',
+    ''
+  ].join('\n');
+  const literalRaw = addRawSource(dataRoot, {
+    title: 'Gateway Literal Coverage',
+    path: 'raw/gateway-literal-coverage.md',
+    bodyMarkdown: literalRawBody
+  });
+  const releaseUnitId = sourceBlockId('paragraph', 'Gateway release 2026-07-29 uses version v3.8.4.\n', 0);
+  const retryUnitId = sourceBlockId('paragraph', 'Set `retry.maxAttempts=7` before running:\n', literalRawBody.indexOf('Set `retry.maxAttempts=7`'));
+  const commandUnitId = sourceBlockId('code', '```powershell\nnpm.cmd run smoke:gateway\n```\n', literalRawBody.indexOf('```powershell'));
+  const tableUnitId = sourceBlockId('table', '| Endpoint | Timeout |\n| --- | ---: |\n| /v1/retry | 4500ms |\n', literalRawBody.indexOf('| Endpoint | Timeout |'));
+  const literalDraft = await materializeRawSourceWithLlm(dataRoot, {
+    path: literalRaw.path,
+    fixtureResponse: {
+      title: 'Gateway Release Notes',
+      summary: 'Gateway release and retry guidance.',
+      bodyMarkdown: [
+        '# Gateway Release Notes',
+        '',
+        'The 2026-07-29 gateway release is ready.',
+        '',
+        'Configure the retry limit before running the gateway smoke check.',
+        '',
+        'The retry endpoint uses the documented timeout.'
+      ].join('\n'),
+      claims: [
+        { claimId: 'claim-release', text: 'The 2026-07-29 gateway release is ready.', sourceUnitIds: [releaseUnitId], bodyExcerpt: 'The 2026-07-29 gateway release is ready.' },
+        { claimId: 'claim-retry', text: 'Configure the retry limit before running the gateway smoke check.', sourceUnitIds: [retryUnitId, commandUnitId], bodyExcerpt: 'Configure the retry limit before running the gateway smoke check.' },
+        { claimId: 'claim-timeout', text: 'The retry endpoint uses the documented timeout.', sourceUnitIds: [tableUnitId], bodyExcerpt: 'The retry endpoint uses the documented timeout.' }
+      ]
+    }
+  });
+  const literalMissing = literalDraft.coverage.units.flatMap((unit) => unit.literalMissing || []);
+  assert(literalDraft.changeSet?.status === 'draft', 'incomplete literal coverage must still create a draft');
+  assert(literalDraft.coverage?.status === 'incomplete', 'missing exact literals should be advisory incomplete coverage');
+  assert(literalMissing.includes('v3.8.4'), 'version literal should be reported as missing');
+  assert(literalMissing.includes('retry.maxAttempts=7'), 'inline code literal should be reported as missing');
+  assert(literalMissing.includes('4500ms'), 'table timeout literal should be reported as missing');
+
+  const falseRoutingRawBody = 'Alpha deployment uses blue slots.\n\nBeta deployment uses green slots.\n';
+  const falseRoutingRaw = addRawSource(dataRoot, {
+    title: 'False Routing Source',
+    path: 'raw/false-routing-source.md',
+    bodyMarkdown: falseRoutingRawBody
+  });
+  const falseRoutingIntro = 'This introduction discusses unrelated accounting procedures.';
+  const falseRoutingDraft = await materializeRawSourceWithLlm(dataRoot, {
+    path: falseRoutingRaw.path,
+    fixtureResponse: {
+      title: 'False Routing',
+      bodyMarkdown: `# False Routing\n\n${falseRoutingIntro}`,
+      claims: [
+        {
+          claimId: 'claim-false-routing',
+          text: falseRoutingIntro,
+          sourceUnitIds: [
+            sourceBlockId('paragraph', 'Alpha deployment uses blue slots.\n', 0),
+            sourceBlockId('paragraph', 'Beta deployment uses green slots.\n', falseRoutingRawBody.indexOf('Beta deployment'))
+          ],
+          bodyExcerpt: falseRoutingIntro
+        }
+      ]
+    }
+  });
+  assert(falseRoutingDraft.coverage.units.every((unit) => unit.status === 'missing'), 'syntactic IDs and an unrelated excerpt must not prove semantic coverage');
+
+  let repairRequestCount = 0;
+  const repairedLiteralDraft = await materializeRawSourceWithLlm(dataRoot, {
+    path: literalRaw.path
+  }, {}, {
+    baseUrl: 'http://materialize-repair.local/v1/chat/completions',
+    model: 'materialize-repair-model',
+    fetchImpl: async () => {
+      repairRequestCount += 1;
+      const response = repairRequestCount === 1
+        ? {
+          title: 'Gateway Release Notes',
+          bodyMarkdown: '# Gateway Release Notes\n\nThe 2026-07-29 gateway release is ready.',
+          claims: [{ claimId: 'claim-release', text: 'The 2026-07-29 gateway release is ready.', sourceUnitIds: [releaseUnitId], bodyExcerpt: 'The 2026-07-29 gateway release is ready.' }]
+        }
+        : {
+          title: 'Gateway Release Notes',
+          bodyMarkdown: `# Gateway Release Notes\n\n${literalRawBody.trim()}`,
+          claims: [
+            { claimId: 'claim-release', text: 'Gateway release 2026-07-29 uses version v3.8.4.', sourceUnitIds: [releaseUnitId], bodyExcerpt: 'Gateway release 2026-07-29 uses version v3.8.4.' },
+            { claimId: 'claim-retry', text: 'Set retry.maxAttempts=7 before running npm.cmd run smoke:gateway.', sourceUnitIds: [retryUnitId, commandUnitId], bodyExcerpt: 'Set `retry.maxAttempts=7` before running:' },
+            { claimId: 'claim-timeout', text: 'The /v1/retry endpoint has a 4500ms timeout.', sourceUnitIds: [tableUnitId], bodyExcerpt: '| /v1/retry | 4500ms |' }
+          ]
+        };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(response) } }] }),
+        text: async () => ''
+      };
+    }
+  });
+  assert(repairRequestCount === 2, 'incomplete coverage should use exactly one repair request');
+  assert(repairedLiteralDraft.repair?.llmAttempts === 1, 'repair metadata should record one upstream repair attempt');
+  assert(repairedLiteralDraft.coverage?.status === 'complete', 'a complete repair response should resolve coverage');
 
   const repairedEvidenceRaw = addRawSource(dataRoot, {
     title: 'System Evidence Source',
@@ -615,7 +729,7 @@ async function main() {
   assert(oversizedCalls === 0, 'over-budget raw materialize must use a zero-call deterministic fallback');
   assert(oversizedMaterialized.contentMode === 'deterministic-over-budget', 'over-budget materialize should report its deterministic fallback mode');
   assert(oversizedMaterialized.document.bodyMarkdown === oversizedRawBody, 'over-budget fallback must preserve the full raw body byte-for-byte');
-  assert(oversizedMaterialized.coverage?.status === 'complete', 'over-budget fallback should retain complete source coverage');
+  assert(oversizedMaterialized.coverage?.status === 'incomplete', 'over-budget fallback should report unverified semantic coverage');
 
   const directV1Attempts: string[] = [];
   const directV1Materialized = await materializeRawSourceWithLlm(dataRoot, {

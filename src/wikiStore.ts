@@ -19,6 +19,7 @@ const { resolveOpenAiModelProfile, shouldUseThinkParam } = require('./openAiMode
 const { auditCitations } = require('./citationAudit');
 const { formatPrompt } = require('./promptResources');
 const { appDbPath, getAppDb, registerAppDbInitializer } = require('./sqliteDb');
+const { tokenizeForSearch, countTokenMatches } = require('./textNormalization');
 
 const DEFAULT_WIKI_CONFIG = Object.freeze({
   databaseFile: 'llm_wiki.sqlite',
@@ -4276,9 +4277,26 @@ function materializeExactLiterals(text, kind = '') {
     const normalized = String(item || '').trim();
     if (normalized && normalized.length <= 320 && !literals.includes(normalized)) literals.push(normalized);
   };
-  for (const match of value.matchAll(/`([^`\n]{1,300})`/g)) push(match[1]);
-  for (const match of value.matchAll(/\b\d+(?:[.,]\d+)*(?:%|ms|s|KB|MB|GB|TB|홉|회|개|건|위)?\b/gi)) push(match[0]);
-  if (['code', 'command', 'error', 'table_row'].includes(String(kind)) && value.trim().length <= 320) push(value.trim());
+  const patterns = [
+    /`([^`\n]{1,300})`/g,
+    /\bhttps?:\/\/[^\s<>()]+/gi,
+    /(?:^|[\s"'(])([A-Za-z]:\\[^\r\n"'<>|]+|(?:\.{0,2}\/)?[\w.-]+(?:\/[\w.@%+~=-]+)+)/gm,
+    /\b(?:v?\d+\.\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.-]+)?|CVE-\d{4}-\d+|[0-9a-f]{8}-[0-9a-f-]{27,}|[0-9a-f]{12,})\b/gi,
+    /\b\d+(?:[.,]\d+)*(?:%|ms|s|KB|MB|GB|TB|개|건)\b/gi
+  ];
+  for (const pattern of patterns) {
+    for (const match of value.matchAll(pattern)) push(match[1] || match[0]);
+  }
+  if (['code', 'command', 'table'].includes(String(kind))) {
+    for (const line of value.split(/\r?\n/)) {
+      if (String(kind) === 'table') {
+        for (const cell of line.split('|').map((cell) => cell.trim()).filter(Boolean)) push(cell);
+      } else if (line.trim()) {
+        push(line);
+      }
+      if (literals.length >= 24) break;
+    }
+  }
   return literals.slice(0, 24);
 }
 
@@ -4689,12 +4707,11 @@ function normalizeWikiClaims(input, bodyMarkdown) {
       sourceUnitIds: Array.from(new Set(
         (Array.isArray(row.sourceUnitIds || row.source_unit_ids)
           ? (row.sourceUnitIds || row.source_unit_ids)
-          : String(row.sourceUnitId || row.source_unit_id || '').trim()
-            ? [row.sourceUnitId || row.source_unit_id]
-            : [])
+          : [])
           .map((value) => String(value || '').trim())
           .filter(Boolean)
-      ))
+      )),
+      bodyExcerpt: String(row.bodyExcerpt || row.body_excerpt || '').trim().slice(0, 600)
     };
   }).filter(Boolean);
 }
@@ -5241,72 +5258,54 @@ function normalizeMaterializeResponse(responseValue, raw, context, cfg) {
   };
 }
 
+function materializeClaimRelevantToUnit(unit, claim) {
+  const terms = tokenizeForSearch(normalizeBodyText(unit?.text || unit?.markdown || ''), {
+    maxTokens: 24,
+    dropStopwords: true
+  });
+  if (!terms.length) return true;
+  const matched = countTokenMatches(`${claim?.text || ''} ${claim?.bodyExcerpt || ''}`, terms);
+  const required = Math.min(2, Math.max(1, Math.ceil(terms.length * 0.25)));
+  return matched.length >= required;
+}
+
 function materializeCoverageReport(materialized, context: any = {}) {
   const sourceUnits = Array.isArray(context?.sourceUnits) ? context.sourceUnits : [];
   const unitById = new Map(sourceUnits.map((unit) => [String(unit.unitId || ''), unit]));
-  const coveredById = new Map();
-  const bodies = [];
+  const claims = [];
   for (const change of Array.isArray(materialized?.changes) ? materialized.changes : []) {
     if (change.changeType === 'delete') continue;
-    const targetPath = String(change.path || '');
     const bodyMarkdown = String(change.bodyMarkdown || '');
-    const visibleBodyMarkdown = bodyMarkdown.replace(/<!--[\s\S]*?-->/g, ' ');
-    bodies.push({
-      targetPath,
+    const body = {
+      targetPath: String(change.path || ''),
       bodyMarkdown,
-      visibleBodyMarkdown,
-      normalized: normalizeBodyText(visibleBodyMarkdown).replace(/\s+/g, ' ').trim()
-    });
-    for (const claim of Array.isArray(change.claims) ? change.claims : []) {
-      if (String(claim.status || 'active') === 'unsupported') continue;
-      for (const unitIdValue of Array.isArray(claim.sourceUnitIds) ? claim.sourceUnitIds : []) {
-        const unitId = String(unitIdValue || '').trim();
-        if (!unitById.has(unitId)) continue;
-        const rows = coveredById.get(unitId) || [];
-        rows.push({ targetPath, claimId: String(claim.claimId || '') });
-        coveredById.set(unitId, rows);
-      }
-    }
-  }
-  for (const unit of sourceUnits) {
-    const unitId = String(unit.unitId || '');
-    const sourceMarkdown = String(unit.markdown || unit.text || '');
-    const normalizedUnit = normalizeBodyText(unit.text || '').replace(/\s+/g, ' ').trim();
-    if (!sourceMarkdown && !normalizedUnit) {
-      coveredById.delete(unitId);
-      continue;
-    }
-    const byteExactBodies = sourceMarkdown ? bodies.filter((row) => row.bodyMarkdown.includes(sourceMarkdown)) : [];
-    const exactBodies = byteExactBodies.length
-      ? byteExactBodies
-      : normalizedUnit ? bodies.filter((row) => row.normalized.includes(normalizedUnit)) : [];
-    if (!exactBodies.length) {
-      // sourceUnitIds are model-authored routing hints. They are not proof that the
-      // source data is present, so only actual Wiki body content can mark a unit covered.
-      coveredById.delete(unitId);
-      continue;
-    }
-    const claimMappings = coveredById.get(unitId) || [];
-    const exactPaths = new Set(exactBodies.map((row) => row.targetPath));
-    const verifiedMappings = claimMappings.filter((row) => exactPaths.has(row.targetPath));
-    coveredById.set(unitId, verifiedMappings.length
-      ? verifiedMappings
-      : exactBodies.map((row) => ({ targetPath: row.targetPath, claimId: '' })));
+      visibleBodyMarkdown: bodyMarkdown.replace(/<!--[\s\S]*?-->/g, ' ')
+    };
+    for (const claim of Array.isArray(change.claims) ? change.claims : []) claims.push({ ...claim, ...body });
   }
   const omissionById = new Map<string, any>((Array.isArray(materialized?.omissions) ? materialized.omissions : [])
     .filter((row) => unitById.has(String(row?.unitId || '')))
     .map((row) => [String(row.unitId), row]));
   const units = sourceUnits.map((unit) => {
     const unitId = String(unit.unitId || '');
-    const coveredBy = coveredById.get(unitId) || [];
-    const relevantBodies = coveredBy.length
-      ? bodies.filter((row) => coveredBy.some((covered) => covered.targetPath === row.targetPath))
-      : [];
-    const literalMissing = coveredBy.length
-      ? (Array.isArray(unit.exactLiterals) ? unit.exactLiterals : []).filter((literal) => !relevantBodies.some((row) => row.bodyMarkdown.includes(String(literal))))
-      : [];
+    const mappedClaims = claims.filter((claim) =>
+      claim.status !== 'unsupported'
+      && Array.isArray(claim.sourceUnitIds)
+      && claim.sourceUnitIds.includes(unitId)
+      && claim.bodyExcerpt
+      && claim.visibleBodyMarkdown.includes(claim.bodyExcerpt)
+      && materializeClaimRelevantToUnit(unit, claim)
+    );
+    const coveredBy = mappedClaims.map((claim) => ({
+      targetPath: claim.targetPath,
+      claimId: String(claim.claimId || ''),
+      bodyExcerpt: claim.bodyExcerpt
+    }));
+    const literalMissing = (Array.isArray(unit.exactLiterals) ? unit.exactLiterals : []).filter((literal) =>
+      !mappedClaims.some((claim) => claim.bodyMarkdown.includes(String(literal)))
+    );
     const omission = omissionById.get(unitId) || null;
-    const status = coveredBy.length && !literalMissing.length ? 'covered' : omission ? 'omitted' : 'missing';
+    const status = mappedClaims.length && !literalMissing.length ? 'covered' : omission ? 'omitted' : 'missing';
     return {
       unitId,
       index: Number(unit.index || 0),
@@ -5328,81 +5327,13 @@ function materializeCoverageReport(materialized, context: any = {}) {
   const missingCount = units.filter((unit) => unit.status === 'missing').length;
   return {
     version: MATERIALIZE_COVERAGE_VERSION,
-    status: missingCount ? 'incomplete' : omittedCount ? 'review_required' : 'complete',
+    status: missingCount ? 'incomplete' : omittedCount ? 'omitted' : 'complete',
     sourceUnitCount: units.length,
     coveredCount,
     omittedCount,
     missingCount,
     coveragePercent: units.length ? Math.round((coveredCount / units.length) * 1000) / 10 : 100,
     units
-  };
-}
-
-function appendMissingMaterializeUnits(materialized, coverage, raw, context, cfg) {
-  const missingUnits = (Array.isArray(coverage?.units) ? coverage.units : []).filter((unit) => unit.status === 'missing');
-  if (!missingUnits.length || !materialized?.changes?.length) return materialized;
-  const changes = materialized.changes.map((change) => ({
-    ...change,
-    claims: Array.isArray(change.claims) ? [...change.claims] : [],
-    evidence: Array.isArray(change.evidence) ? [...change.evidence] : []
-  }));
-  let primaryIndex = changes.findIndex((change) => change.changeType !== 'delete');
-  if (primaryIndex < 0) throw new Error('materialize_source_coverage_incomplete');
-  let primary = changes[primaryIndex];
-  const appendix = missingUnits.map((unit) => `<!-- ${unit.unitId} -->\n${String(unit.text || '').trim()}`).join('\n\n');
-  const appendixBody = `## 원본 상세 정보\n\n${appendix}\n`;
-  if (`${String(primary.bodyMarkdown || '').trim()}\n\n${appendixBody}`.length <= maxWikiPageChars(cfg, { materialize: true })) {
-    primary.bodyMarkdown = `${String(primary.bodyMarkdown || '').trim()}\n\n${appendixBody}`;
-  } else {
-    const usedPaths = new Set(changes.map((change) => String(change.path || '')));
-    const rawSlug = slugify(raw?.path || raw?.title || 'source', 'source');
-    let detailPath = `wiki/sources/${rawSlug}-details.md`;
-    let suffix = 1;
-    while (usedPaths.has(detailPath)) detailPath = `wiki/sources/${rawSlug}-details-${suffix++}.md`;
-    primary = {
-      path: detailPath,
-      changeType: 'create',
-      type: 'source_detail',
-      category: 'source_detail',
-      sortOrder: 0,
-      title: `${String(raw?.title || raw?.path || 'Source')} 원본 상세 정보`,
-      summary: 'LLM Wiki 생성 과정에서 보존한 원본 상세 정보',
-      bodyMarkdown: `# ${String(raw?.title || raw?.path || 'Source')} 원본 상세 정보\n\n${appendixBody}`,
-      tags: uniqueTags(['source-detail', ...(Array.isArray(changes[0]?.tags) ? changes[0].tags : [])]),
-      claims: [],
-      evidence: [],
-      managementMode: 'hybrid'
-    };
-    if (primary.bodyMarkdown.length > maxWikiPageChars(cfg, { materialize: true })) {
-      throw new Error(`wiki_page_too_large:${primary.path}`);
-    }
-    changes.push(primary);
-  }
-  const existingClaimIds = new Set(primary.claims.map((claim) => String(claim.claimId || '')));
-  for (const unit of missingUnits) {
-    let claimId = `claim-source-unit-${String(unit.hash || sha256(unit.text || '')).slice(0, 12)}`;
-    let suffix = 1;
-    while (existingClaimIds.has(claimId)) claimId = `claim-source-unit-${String(unit.hash || '').slice(0, 12)}-${suffix++}`;
-    existingClaimIds.add(claimId);
-    primary.claims.push({
-      claimId,
-      text: firstSentences(unit.text, 1) || String(unit.text || '').slice(0, 700),
-      type: 'source_detail',
-      confidence: 1,
-      status: 'active',
-      sourceUnitIds: [unit.unitId]
-    });
-  }
-  primaryIndex = changes.findIndex((change) => change === primary || change.path === primary.path);
-  changes[primaryIndex] = bindMaterializeEvidenceToRawSource(primary, raw, context);
-  assertSupportedMaterializeClaims(changes[primaryIndex]);
-  return {
-    ...materialized,
-    changes,
-    repair: {
-      ...(asObject(materialized.repair)),
-      deterministicFallbackUnitCount: missingUnits.length
-    }
   };
 }
 
@@ -5980,7 +5911,7 @@ function buildMaterializeRepairMessages(context, materialized, coverage) {
       literalMissing: unit.literalMissing
     }));
   const payload = {
-    task: 'repair_source_coverage_in_full_wiki_change_set',
+    task: 'repair_source_coverage_in_single_wiki_document',
     source: {
       id: context.raw?.id || '',
       path: context.raw?.path || '',
@@ -5988,23 +5919,29 @@ function buildMaterializeRepairMessages(context, materialized, coverage) {
       sourceRevision: Number(context.raw?.sourceRevision || 1),
       contentHash: context.raw?.contentHash || ''
     },
-    missingSourceUnits: missingUnits,
-    currentChangeSet: {
-      summary: materialized?.summary || '',
-      changes: Array.isArray(materialized?.changes) ? materialized.changes : [],
-      omissions: Array.isArray(materialized?.omissions) ? materialized.omissions : []
-    }
+    currentDocument: (() => {
+      const currentChange = materialized?.changes?.[0] || {};
+      return {
+        title: currentChange.title || '',
+        summary: currentChange.summary || '',
+        tags: Array.isArray(currentChange.tags) ? currentChange.tags : [],
+        bodyMarkdown: currentChange.bodyMarkdown || '',
+        claims: Array.isArray(currentChange.claims) ? currentChange.claims : [],
+        omissions: Array.isArray(materialized?.omissions) ? materialized.omissions : []
+      };
+    })(),
+    missingSourceUnits: missingUnits
   };
   return [
     {
       role: 'system',
       content: [
-        'You repair a source-faithful Wiki change set.',
-        'Return one strict JSON object with summary, changes, coverage, and omissions.',
-        'Return the complete change set, not a patch.',
-        'Every missing source unit must appear verbatim in a non-delete bodyMarkdown or be listed in omissions.',
-        'Preserve every exact literal. Omissions are allowed only for boilerplate, duplicate, navigation, advertisement, or unrelated content.',
-        'Do not remove or shorten any information already present in the current change set.'
+        'You repair a source-faithful Wiki document.',
+        'Return the complete single-document JSON contract, not a patch.',
+        'Keep one bodyMarkdown.',
+        'Add every missing source unit to claims and bodyMarkdown.',
+        'Preserve every listed exact literal verbatim.',
+        'Do not reintroduce an allowed omission.'
       ].join('\n')
     },
     {
@@ -6023,7 +5960,8 @@ async function repairMaterializeCoverageWithLlm(context, materialized, coverage,
   const out = await requestMaterializeCompletion(runtime, messages, 'materialize_llm_timeout');
   const text = String(out?.text || '').trim();
   const response = parseMaterializeJsonValue(text);
-  return response && materializeResponseChanges(response).length ? response : null;
+  const bodyMarkdown = String(valueByAliases(asObject(response), ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
+  return response && typeof response === 'object' && bodyMarkdown ? response : null;
 }
 
 function changeSetDocumentRows(input: any = {}) {
@@ -6475,14 +6413,6 @@ function validateMaterializeCoverageForApply(changeSet, items, input: any = {}) 
   const coverage = asObject(changeSet?.coverage);
   if (Number(coverage.version || 0) !== MATERIALIZE_COVERAGE_VERSION) return;
   const units = Array.isArray(coverage.units) ? coverage.units : [];
-  const missing = units.filter((unit) => String(unit?.status || '') === 'missing');
-  if (missing.length || Number(coverage.missingCount || 0) > 0 || coverage.status === 'incomplete') {
-    const err: any = new Error('materialize_source_coverage_incomplete');
-    err.code = 'materialize_source_coverage_incomplete';
-    err.missingUnitIds = missing.map((unit) => String(unit.unitId || '')).filter(Boolean);
-    throw err;
-  }
-
   const selectedPaths = new Set((Array.isArray(items) ? items : []).map((item) => String(item.targetPath || '')));
   const excludedCoveredUnits = units.filter((unit) => {
     if (String(unit?.status || '') !== 'covered') return false;
@@ -6496,17 +6426,6 @@ function validateMaterializeCoverageForApply(changeSet, items, input: any = {}) 
     throw err;
   }
 
-  const acceptedOmissions = new Set((input.acceptedOmissionUnitIds || input.accepted_omission_unit_ids || [])
-    .map((value) => String(value || '').trim())
-    .filter(Boolean));
-  const unreviewedOmissions = units.filter((unit) => String(unit?.status || '') === 'omitted'
-    && !acceptedOmissions.has(String(unit.unitId || '')));
-  if (unreviewedOmissions.length) {
-    const err: any = new Error('wiki_materialize_omissions_unreviewed');
-    err.code = 'wiki_materialize_omissions_unreviewed';
-    err.unreviewedUnitIds = unreviewedOmissions.map((unit) => String(unit.unitId || '')).filter(Boolean);
-    throw err;
-  }
 }
 
 function applyWikiChangeSet(dataRoot, input: any = {}, config = {}) {
@@ -6760,21 +6679,30 @@ async function materializeRawSourceWithLlm(dataRoot, input: any = {}, config: an
     };
   }
   let coverage = materializeCoverageReport(materialized, context);
+  let repairMeta = { llmAttempts: 0, failed: false, error: '' };
   if (coverage.missingCount > 0) {
-    materialized = appendMissingMaterializeUnits(materialized, coverage, rawRecord, context, cfg);
-    materialized = {
-      ...materialized,
-      changes: materialized.changes.slice(0, 1)
-    };
-    coverage = materializeCoverageReport(materialized, context);
+    try {
+      const repairedResponse = await repairMaterializeCoverageWithLlm(context, materialized, coverage, config, upstreamConfig);
+      if (repairedResponse) {
+        repairMeta.llmAttempts = 1;
+        materialized = normalizeMaterializeResponse(
+          materializeResponseFromDocument(repairedResponse, rawRecord, context),
+          rawRecord,
+          context,
+          cfg
+        );
+        coverage = materializeCoverageReport(materialized, context);
+      }
+    } catch (err) {
+      repairMeta = { llmAttempts: 1, failed: true, error: String(err?.message || err || '').slice(0, 500) };
+    }
   }
-  if (coverage.missingCount > 0) throw new Error('materialize_source_coverage_incomplete');
   materialized = {
     ...materialized,
     coverage,
     repair: {
       ...asObject(materialized.repair),
-      llmAttempts: 0,
+      ...repairMeta,
       planFallback: false,
       planFallbackReason: ''
     }
