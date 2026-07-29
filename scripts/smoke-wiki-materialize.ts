@@ -841,30 +841,63 @@ async function main() {
   assert(!managedBodyV2.includes('Version one source detail.'), 'source refresh must replace the previous single-document draft');
   assert(managedBodyV2.includes('Version two source detail.'), 'source refresh must preserve the latest model-authored draft');
 
-  const oversizedRawBody = `# Oversized Source\n\n${'Immutable oversized detail 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ.\n'.repeat(3000)}`;
-  assert(oversizedRawBody.length > 170000 && oversizedRawBody.length < 200000, 'oversized smoke fixture should exercise the local prompt-budget fallback');
+  const oversizedRawBody = `# Oversized Operations Source\n\n${Array.from({ length: 1800 }, (_value, index) => (
+    `Oversized operations marker ${String(index + 1).padStart(4, '0')} preserves bounded chunk coverage 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ.\n\n`
+  )).join('')}`;
+  assert(oversizedRawBody.length > 170000 && oversizedRawBody.length < 200000, 'oversized smoke fixture should exercise bounded chunk materialization');
   const oversizedConfig = { wiki: { maxRawSourceChars: 250000, maxWikiPageChars: 250000 } };
   const oversizedRaw = addRawSource(dataRoot, {
     title: 'Oversized Source',
     path: 'raw/oversized-source.md',
     bodyMarkdown: oversizedRawBody
   }, oversizedConfig);
-  let oversizedCalls = 0;
+  const oversizedBodies: any[] = [];
+  const upstreamMaxBytes = 48000;
   const oversizedMaterialized = await materializeRawSourceWithLlm(dataRoot, {
     path: oversizedRaw.path
   }, oversizedConfig, {
     baseUrl: 'http://materialize-oversized.local/v1/chat/completions',
     model: 'qwen/qwen3.6-27b',
     modelMeta: { id: 'qwen/qwen3.6-27b', ownedBy: 'organization_owner' },
-    fetchImpl: async () => {
-      oversizedCalls += 1;
-      throw new Error('oversized materialize should not call upstream');
+    upstreamMaxBytes,
+    fetchImpl: async (_url, options) => {
+      assert(Buffer.byteLength(String(options?.body || ''), 'utf8') <= upstreamMaxBytes, 'each oversized chunk request must stay within upstreamMaxBytes');
+      const body = JSON.parse(String(options?.body || '{}'));
+      oversizedBodies.push(body);
+      const chunkContext = materializePlanContextFromBody(body);
+      const sourceBlocks = Array.isArray(chunkContext?.sourceBlocks) ? chunkContext.sourceBlocks : [];
+      const chunkIndex = Number(chunkContext?.chunk?.index || 0);
+      assert(chunkIndex > 0 && sourceBlocks.length > 0, 'oversized chunk requests must identify their bounded source blocks');
+      const blockIds = sourceBlocks.map((block) => String(block?.blockId || '')).filter(Boolean);
+      const chunkMarker = sourceBlocks.map((block) => String(block?.markdown || '')).join('');
+      const response = {
+        title: 'Oversized Operations Source',
+        summary: `Chunk ${chunkIndex} summary`,
+        tags: ['oversized', `chunk-${chunkIndex}`],
+        bodyMarkdown: `## Chunk ${chunkIndex}\n\n${chunkMarker}`,
+        claims: blockIds.map((unitId, index) => ({
+          claimId: `chunk-${chunkIndex}-claim-${index + 1}`,
+          text: chunkMarker,
+          status: 'active',
+          sourceUnitIds: [unitId],
+          bodyExcerpt: chunkMarker
+        })),
+        omissions: []
+      };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(response) } }] }),
+        text: async () => ''
+      };
     }
   });
-  assert(oversizedCalls === 0, 'over-budget raw materialize must use a zero-call deterministic fallback');
-  assert(oversizedMaterialized.contentMode === 'deterministic-over-budget', 'over-budget materialize should report its deterministic fallback mode');
-  assert(oversizedMaterialized.document.bodyMarkdown === oversizedRawBody, 'over-budget fallback must preserve the full raw body byte-for-byte');
-  assert(oversizedMaterialized.coverage?.status === 'incomplete', 'over-budget fallback should report unverified semantic coverage');
+  assert(oversizedBodies.length > 1, 'oversized materialize must request more than one bounded LLM chunk');
+  assert(Array.isArray(oversizedMaterialized.documents) && oversizedMaterialized.documents.length === 1, 'oversized materialize must compose chunks into one document');
+  assert(oversizedMaterialized.contentMode === 'chunked-single-document-json', 'oversized materialize should report chunked single-document JSON mode');
+  assert(oversizedMaterialized.document.bodyMarkdown.includes('Oversized operations marker 0001'), 'composed oversized document must retain the early marker');
+  assert(oversizedMaterialized.document.bodyMarkdown.includes('Oversized operations marker 1800'), 'composed oversized document must retain the late marker');
+  assert(getWikiDoc(dataRoot, oversizedRaw.path)?.body_markdown === oversizedRawBody, 'oversized materialize must not mutate the Raw Source');
 
   const directV1Attempts: string[] = [];
   const directV1Materialized = await materializeRawSourceWithLlm(dataRoot, {

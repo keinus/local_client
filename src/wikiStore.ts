@@ -5742,6 +5742,45 @@ function buildMaterializeMessages(context) {
   ];
 }
 
+function buildMaterializeChunkMessages(context, units, chunk) {
+  const raw = asObject(context.raw);
+  const payload = {
+    task: 'materialize_raw_source_wiki_document_chunk',
+    source: {
+      id: raw.id || '',
+      path: raw.path || '',
+      title: raw.title || '',
+      summary: raw.summary || '',
+      tags: Array.isArray(raw.tags) ? raw.tags : [],
+      sourceRevision: Number(raw.sourceRevision || 1),
+      contentHash: raw.contentHash || ''
+    },
+    chunk: {
+      index: Number(chunk?.index || 1),
+      count: Number(chunk?.count || 1)
+    },
+    sourceBlocks: (Array.isArray(units) ? units : []).map((block) => ({
+      blockId: block.blockId || block.unitId || '',
+      index: Number(block.index || 0),
+      kind: block.kind || 'paragraph',
+      markdown: block.markdown || block.text || ''
+    })),
+    outputHint: 'Return one JSON section fragment. Do not return application-owned paths, revisions, hashes, evidence, or source links.'
+  };
+  return [
+    {
+      role: 'system',
+      content: formatPrompt('wiki/materialize-chunk.system.md')
+    },
+    {
+      role: 'user',
+      content: formatPrompt('wiki/materialize-chunk.user.md', {
+        contextJson: JSON.stringify(payload)
+      })
+    }
+  ];
+}
+
 function materializeRequestByteBudget(runtime: any = {}) {
   const maxBytes = Number(runtime.upstreamMaxBytes || runtime.maxBodyBytes || 0) || 0;
   if (!maxBytes) return 0;
@@ -5846,71 +5885,33 @@ function splitMaterializeUnitChunks(units, maxBytes) {
   return out;
 }
 
-function buildMaterializeMergeMessages(context, chunkResponses) {
-  const payload = {
-    task: 'merge_chunk_extractions_into_one_reviewable_multi_page_change_set',
-    phase: 'chunk_merge',
-    source: {
-      id: context.raw?.id || '',
-      path: context.raw?.path || '',
-      title: context.raw?.title || '',
-      sourceRevision: Number(context.raw?.sourceRevision || 1),
-      contentHash: context.raw?.contentHash || ''
-    },
-    schema: context.schema,
-    primaryTarget: context.primaryTarget,
-    linkedWiki: context.linkedWiki,
-    chunkExtractions: chunkResponses
-  };
-  return [
-    { role: 'system', content: formatPrompt('wiki/materialize-source.system.md') },
-    {
-      role: 'user',
-      content: `Merge every chunk extraction. Preserve facts from early and late chunks, emit one strict JSON change set, and do not omit the primary target.\n\n${JSON.stringify(payload)}`
-    }
-  ];
-}
-
-function mergedChunkFallback(chunkResponses) {
-  const changesByPath = new Map();
-  const omissions = [];
-  const coverage = [];
-  for (let responseIndex = 0; responseIndex < chunkResponses.length; responseIndex += 1) {
-    const response = chunkResponses[responseIndex];
-    if (Array.isArray(response?.omissions)) omissions.push(...response.omissions);
-    if (Array.isArray(response?.coverage)) coverage.push(...response.coverage);
-    for (const rawChange of materializeResponseChanges(response)) {
-      const change = { ...asObject(rawChange) };
-      const pathValue = String(valueByAliases(asObject(change), ['path', 'targetPath', 'target_path']) || '').trim();
-      const key = pathValue || `wiki/sources/chunk-${responseIndex + 1}.md`;
-      if (!changesByPath.has(key)) {
-        changesByPath.set(key, {
-          ...change,
-          path: key,
-          bodyMarkdown: String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || ''),
-          claims: Array.isArray(change.claims) ? [...change.claims] : [],
-          tags: uniqueTags(change.tags || [])
-        });
-        continue;
-      }
-      const existing = changesByPath.get(key);
-      const nextBody = String(valueByAliases(change, ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
-      if (nextBody && !String(existing.bodyMarkdown || '').includes(nextBody)) {
-        existing.bodyMarkdown = `${String(existing.bodyMarkdown || '').trim()}\n\n${nextBody}`.trim();
-      }
-      const claimIds = new Set((existing.claims || []).map((claim) => String(claim?.claimId || claim?.claim_id || '')));
-      for (const rawClaim of Array.isArray(change.claims) ? change.claims : []) {
-        const claim = { ...rawClaim };
-        let claimId = String(claim.claimId || claim.claim_id || `claim-chunk-${responseIndex + 1}-${claimIds.size + 1}`);
-        if (claimIds.has(claimId)) claimId = `${claimId}-chunk-${responseIndex + 1}`;
-        claim.claimId = claimId;
-        claimIds.add(claimId);
-        existing.claims.push(claim);
-      }
-      existing.tags = uniqueTags([...(existing.tags || []), ...(Array.isArray(change.tags) ? change.tags : [])]);
-    }
+function mergeMaterializeChunkDocuments(raw, context, chunkResponses) {
+  const rows = Array.isArray(chunkResponses) ? chunkResponses : [];
+  const title = String(rows.find((row) => row?.title)?.title || raw?.title || 'Source Summary').trim();
+  const summaries = rows.map((row) => String(row?.summary || '').trim()).filter(Boolean);
+  const summary = summaries.join(' ').slice(0, 1200) || title;
+  const tags = uniqueTags(rows.flatMap((row) => Array.isArray(row?.tags) ? row.tags : []));
+  const bodySections = rows.map((row) =>
+    String(row?.bodyMarkdown || '').trim().replace(/^#(?:\s+|$)/, '## ')
+  ).filter(Boolean);
+  const omissionsByUnitId = new Map();
+  for (const omission of rows.flatMap((row) => Array.isArray(row?.omissions) ? row.omissions : [])) {
+    const unitId = String(omission?.unitId || omission?.unit_id || '').trim();
+    if (unitId && !omissionsByUnitId.has(unitId)) omissionsByUnitId.set(unitId, omission);
   }
-  return { summary: 'Merged chunk extractions', changes: [...changesByPath.values()], coverage, omissions };
+  return {
+    title,
+    summary,
+    tags,
+    bodyMarkdown: [`# ${title}`, '', `> ${summary}`, '', ...bodySections].join('\n'),
+    claims: rows.flatMap((row, chunkIndex) =>
+      (Array.isArray(row?.claims) ? row.claims : []).map((claim, claimIndex) => ({
+        ...claim,
+        claimId: `chunk-${chunkIndex + 1}-${claim?.claimId || claim?.claim_id || claimIndex + 1}`
+      }))
+    ),
+    omissions: [...omissionsByUnitId.values()]
+  };
 }
 
 async function callMaterializeLlm(context, config: any = {}, upstreamConfig = {}) {
@@ -5924,12 +5925,33 @@ async function callMaterializeLlm(context, config: any = {}, upstreamConfig = {}
     ? Math.min(configuredBudget, MATERIALIZE_PLAN_MAX_PROMPT_BYTES)
     : MATERIALIZE_PLAN_MAX_PROMPT_BYTES;
   if (materializeMessagesBytes(runtime, messages) > promptBudget) {
+    const emptyChunkMessages = buildMaterializeChunkMessages(context, [], { index: 1, count: 1 });
+    const emptyChunkBytes = materializeMessagesBytes(runtime, emptyChunkMessages);
+    const chunkBytes = Math.max(1024, promptBudget - emptyChunkBytes - 1024);
+    const unitChunks = splitMaterializeUnitChunks(context.sourceBlocks, chunkBytes);
+    const chunkResponses = [];
+    for (let index = 0; index < unitChunks.length; index += 1) {
+      const chunkMessages = buildMaterializeChunkMessages(context, unitChunks[index], {
+        index: index + 1,
+        count: unitChunks.length
+      });
+      const chunkMessageBytes = materializeMessagesBytes(runtime, chunkMessages);
+      if (chunkMessageBytes > promptBudget) {
+        throw new Error(`materialize_prompt_budget_exceeded:chunk:${index + 1}`);
+      }
+      const out = await requestMaterializeCompletion(runtime, chunkMessages, 'materialize_llm_timeout', {
+        maxContinuations: MATERIALIZE_MAX_CONTINUATIONS
+      });
+      const parsed = parseMaterializeJsonValue(String(out?.text || '').trim());
+      if (!parsed?.bodyMarkdown) throw new Error(`invalid_materialize_chunk_response:${index + 1}`);
+      chunkResponses.push(parsed);
+    }
     return {
-      response: {},
+      response: mergeMaterializeChunkDocuments(context.raw, context, chunkResponses),
       model: runtime.model,
-      contentMode: 'deterministic-over-budget',
-      chunkCount: 0,
-      requestCount: 0
+      contentMode: 'chunked-single-document-json',
+      chunkCount: unitChunks.length,
+      requestCount: unitChunks.length
     };
   }
 
@@ -6715,11 +6737,9 @@ async function materializeRawSourceWithLlm(dataRoot, input: any = {}, config: an
 
   const rawRecord = asObject(context.rawRecord);
   const legacyFixtureChanges = Boolean(picked.response && Array.isArray(asObject(picked.response).changes));
-  let normalizedResponse: any = llm.contentMode === 'deterministic-over-budget'
-    ? materializeResponseFromPlan({}, rawRecord, context)
-    : legacyFixtureChanges
-      ? llm.response
-      : materializeResponseFromDocument(llm.response, rawRecord, context);
+  let normalizedResponse: any = legacyFixtureChanges
+    ? llm.response
+    : materializeResponseFromDocument(llm.response, rawRecord, context);
   let materialized: any = normalizeMaterializeResponse(normalizedResponse, rawRecord, context, cfg);
   if (legacyFixtureChanges) {
     materialized = {

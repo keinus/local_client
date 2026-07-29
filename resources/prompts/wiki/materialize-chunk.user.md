@@ -1,4 +1,4 @@
-Transform every supplied source unit into detailed Wiki change fragments. Account for every unit ID and preserve exact literals.
+Transform only the supplied source blocks into one detailed Wiki section fragment. Account for every supplied block ID and preserve exact literals.
 
 Context JSON:
 {{contextJson}}
