@@ -322,7 +322,7 @@ materialize에는 upstream model이 필요합니다. 설정이 없거나 호출�
 
 ### 변경 검토와 충돌
 
-초안은 생성 시점의 Wiki `base revision`을 기억합니다. `반영`할 때 현재 Wiki revision이 base와 같아야 하며, 다르면 적용하지 않고 `충돌`로 남깁니다. 충돌, 빈 본문, 안전하지 않은 Wiki path, 본문 크기 제한 초과는 적용을 막습니다. 반면 coverage의 `incomplete`/`omitted`, 누락 가능 내용, 정확한 값 누락, 자동 제외 내용은 검토 경고일 뿐 적용을 막지 않습니다. 적용은 사용자가 편집한 제목·요약·태그·본문으로 기존 Wiki를 전체 교체하고 source link revision/hash와 vector sync revision을 하나의 트랜잭션에서 갱신합니다. 거절한 초안은 Wiki를 바꾸지 않고 거절 상태와 검토 이력만 남깁니다.
+초안은 생성 시점의 Wiki `base revision`을 기억합니다. `반영`할 때 현재 Wiki revision이 base와 같아야 하며, 다르면 적용하지 않고 `충돌`로 남깁니다. 충돌한 materialize 초안은 그대로 편집·반영할 수 없으며, 먼저 거절한 뒤 최신 Wiki revision을 기준으로 다시 생성해야 합니다. 충돌, 빈 본문, 안전하지 않은 Wiki path, 본문 크기 제한 초과는 적용을 막습니다. 반면 coverage의 `incomplete`/`omitted`, 누락 가능 내용, 정확한 값 누락, 자동 제외 내용은 검토 경고일 뿐 적용을 막지 않습니다. 적용은 사용자가 편집한 제목·요약·태그·본문으로 기존 Wiki를 전체 교체하고 source link revision/hash와 vector sync revision을 하나의 트랜잭션에서 갱신합니다. 거절한 초안은 Wiki를 바꾸지 않고 거절 상태와 검토 이력만 남깁니다.
 
 ### Wiki 직접 편집과 AI 편집
 
@@ -332,7 +332,7 @@ Wiki page는 `직접 편집`과 `AI로 수정`을 모두 지원합니다.
 - source에 근거한 사실 변경은 source를 먼저 수정하고 `저장하고 Wiki 갱신`을 사용하는 것이 기본입니다.
 - 새로운 사실을 Wiki에 직접 추가하면 revision `origin=manual`과 변경 요약이 남습니다.
 - `AI로 수정`은 사용자의 지시, 현재 Wiki와 연결 source를 읽어 change set을 만들며 바로 덮어쓰지 않습니다.
-- 이후 source materialize는 사용자가 직접 편집한 base revision을 확인하므로, 중간 편집이 있으면 충돌을 표시하고 3-way 검토를 요구합니다.
+- 이후 source materialize는 사용자가 직접 편집한 base revision을 확인하므로, 중간 편집이 있으면 충돌을 표시합니다. 이 materialize 초안은 거절한 뒤 최신 revision 기준으로 다시 생성해야 합니다.
 
 page의 관리 방식은 `llm_managed`, `human_curated`, `hybrid` 중 하나이며 일반 Wiki의 기본값은 `hybrid`입니다. raw source와 system page는 각각 `source`, `system`으로 구분합니다. Revision origin은 생성·직접 편집·LLM 적용·복원 등의 변경 경로를 기록하므로, 본문만 보고 작성 주체를 추측할 필요가 없습니다.
 

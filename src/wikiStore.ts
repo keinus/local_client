@@ -4281,11 +4281,21 @@ function materializeExactLiterals(text, kind = '') {
     /`([^`\n]{1,300})`/g,
     /\bhttps?:\/\/[^\s<>()]+/gi,
     /(?:^|[\s"'(])([A-Za-z]:\\[^\r\n"'<>|]+|(?:\.{0,2}\/)?[\w.-]+(?:\/[\w.@%+~=-]+)+)/gm,
+    /(?:\b\d{4}[-/.]\d{1,2}[-/.]\d{1,2}\b|\d{4}년\s*\d{1,2}월\s*\d{1,2}일)/g,
+    /\b(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s*(?:Z|[+-]\d{2}:\d{2}))?\b/g,
+    /\b[A-Za-z][A-Za-z0-9]*(?:[_:][A-Za-z0-9][A-Za-z0-9_.:-]{1,100}|-\d{2,}[A-Za-z0-9-]*)\b/g,
     /\b(?:v?\d+\.\d+(?:\.\d+)*(?:[-+][A-Za-z0-9.-]+)?|CVE-\d{4}-\d+|[0-9a-f]{8}-[0-9a-f-]{27,}|[0-9a-f]{12,})\b/gi,
     /\b\d+(?:[.,]\d+)*(?:%|ms|s|KB|MB|GB|TB|개|건)\b/gi
   ];
   for (const pattern of patterns) {
     for (const match of value.matchAll(pattern)) push(match[1] || match[0]);
+  }
+  for (const match of value.matchAll(/\b\d{1,9}\b/g)) {
+    const start = Number(match.index || 0);
+    const end = start + String(match[0] || '').length;
+    const adjacent = `${value[start - 1] || ''}${value[end] || ''}`;
+    if (/[A-Za-z0-9_.:/-]/.test(adjacent)) continue;
+    push(match[0]);
   }
   if (['code', 'command', 'table'].includes(String(kind))) {
     for (const line of value.split(/\r?\n/)) {
@@ -5265,7 +5275,7 @@ function materializeClaimRelevantToUnit(unit, claim) {
   });
   if (!terms.length) return true;
   const matched = countTokenMatches(String(claim?.bodyExcerpt || ''), terms);
-  const required = Math.min(2, Math.max(1, Math.ceil(terms.length * 0.25)));
+  const required = Math.max(1, Math.min(8, Math.ceil(terms.length * 0.35)));
   return matched.length >= required;
 }
 
@@ -5302,9 +5312,12 @@ function materializeLogicalCueMissing(unit, claim) {
     if (sourceTerms.some((term) => !targetTerms.includes(term))) missing.push(`${label}_predicate`);
   };
   compareCue('negation', /\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i, /\b(?:do not|does not|did not|must not|shall not|cannot|can not|never|no|without)\b/i, { comparePredicate: true, stopAtBoundary: true });
+  compareCue('negation', /(?:안\s+된(?:다|다고|다면)|지\s+않(?:는다|다|음|아|고)|하지\s+않(?:는다|다|음|아|고)|금지(?:한다|된다|됨)?|불가(?:하다|함)?|없(?:다|는|음)|못\s+\S+)/, /(?:안\s+된(?:다|다고|다면)|지\s+않(?:는다|다|음|아|고)|하지\s+않(?:는다|다|음|아|고)|금지(?:한다|된다|됨)?|불가(?:하다|함)?|없(?:다|는|음)|못\s+\S+)/, { comparePredicate: true, stopAtBoundary: true });
   compareCue('condition', /\b(?:only if|unless|provided that|if|when)\b/i, /\b(?:only if|unless|provided that|if|when)\b/i, { comparePredicate: true });
+  compareCue('condition', /(?:경우에만|때에만|시에만|에만|이라면|라면|하면|할\s+때)/, /(?:경우에만|때에만|시에만|에만|이라면|라면|하면|할\s+때)/, { comparePredicate: true });
   compareCue('exception', /\b(?:except for|other than|excluding|except)\b/i, /\b(?:except for|other than|excluding|except)\b/i);
-  const decisionPattern = /\b(?:decision\s*[:\-]|(?:we\s+)?decided\s+(?:to\s+)?|(?:approve|reject)(?:d)?\s+(?:the\s+)?(?:plan|proposal|request|deployment)\b)/i;
+  compareCue('exception', /(?:제외하고|제외한|예외로|외에는|빼고)/, /(?:제외하고|제외한|예외로|외에는|빼고)/);
+  const decisionPattern = /(?:\b(?:decision\s*[:\-]|(?:we\s+)?decided\s+(?:to\s+)?|(?:approve|reject)(?:d)?\s+(?:the\s+)?(?:plan|proposal|request|deployment)\b)|결정\s*[:：-]|(?:승인|거절|보류|연기)하기로\s+결정)/i;
   const sourceDecision = source.match(decisionPattern);
   if (sourceDecision) {
     const targetDecision = target.match(decisionPattern);
@@ -5329,21 +5342,40 @@ function materializeCoverageReport(materialized, context: any = {}) {
     };
     for (const claim of Array.isArray(change.claims) ? change.claims : []) claims.push({ ...claim, ...body });
   }
+  const claimsByUnitId = new Map();
+  for (const claim of claims) {
+    for (const sourceUnitId of Array.isArray(claim.sourceUnitIds) ? claim.sourceUnitIds : []) {
+      const unitId = String(sourceUnitId || '');
+      if (!unitId) continue;
+      const rows = claimsByUnitId.get(unitId) || [];
+      rows.push(claim);
+      claimsByUnitId.set(unitId, rows);
+    }
+  }
   const omissionById = new Map<string, any>((Array.isArray(materialized?.omissions) ? materialized.omissions : [])
     .filter((row) => unitById.has(String(row?.unitId || '')))
     .map((row) => [String(row.unitId), row]));
   const units = sourceUnits.map((unit) => {
     const unitId = String(unit.unitId || '');
-    const routedClaims = claims.filter((claim) =>
-      claim.status !== 'unsupported'
-      && Array.isArray(claim.sourceUnitIds)
-      && claim.sourceUnitIds.includes(unitId)
-      && claim.bodyExcerpt
-      && claim.visibleBodyMarkdown.includes(claim.bodyExcerpt)
-      && materializeClaimRelevantToUnit(unit, claim)
-    );
-    const logicalCueMissing = Array.from(new Set(routedClaims.flatMap((claim) => materializeLogicalCueMissing(unit, claim))));
-    const mappedClaims = routedClaims.filter((claim) => !materializeLogicalCueMissing(unit, claim).length);
+    const exactSourceText = String(unit.text || unit.markdown || '');
+    const routedClaims = (claimsByUnitId.get(unitId) || [])
+      .map((claim) => exactSourceText && claim.bodyMarkdown.includes(exactSourceText)
+        ? { ...claim, bodyExcerpt: exactSourceText, sourceUnitPreservedVerbatim: true }
+        : claim)
+      .filter((claim) =>
+        claim.status !== 'unsupported'
+        && claim.bodyExcerpt
+        && (claim.sourceUnitPreservedVerbatim || claim.visibleBodyMarkdown.includes(claim.bodyExcerpt))
+        && materializeClaimRelevantToUnit(unit, claim)
+      );
+    const routedClaimRows = routedClaims.map((claim) => ({
+      claim,
+      logicalCueMissing: materializeLogicalCueMissing(unit, claim)
+    }));
+    const logicalCueMissing = Array.from(new Set(routedClaimRows.flatMap((row) => row.logicalCueMissing)));
+    const mappedClaims = routedClaimRows
+      .filter((row) => !row.logicalCueMissing.length)
+      .map((row) => row.claim);
     const coveredBy = mappedClaims.map((claim) => ({
       targetPath: claim.targetPath,
       claimId: String(claim.claimId || ''),
@@ -5742,6 +5774,24 @@ function buildMaterializeMessages(context) {
   ];
 }
 
+function materializeChunkSourceBlock(block) {
+  const sourceBlock: any = {
+    blockId: block.blockId || block.unitId || '',
+    index: Number(block.index || 0),
+    kind: block.kind || 'paragraph',
+    markdown: block.markdown || block.text || ''
+  };
+  const fragmentIndex = Number(block.fragmentIndex || 0);
+  const fragmentCount = Number(block.fragmentCount || 0);
+  if (fragmentCount > 1 && fragmentIndex > 0) {
+    sourceBlock.fragment = {
+      index: fragmentIndex,
+      count: fragmentCount
+    };
+  }
+  return sourceBlock;
+}
+
 function buildMaterializeChunkMessages(context, units, chunk) {
   const raw = asObject(context.raw);
   const payload = {
@@ -5759,12 +5809,7 @@ function buildMaterializeChunkMessages(context, units, chunk) {
       index: Number(chunk?.index || 1),
       count: Number(chunk?.count || 1)
     },
-    sourceBlocks: (Array.isArray(units) ? units : []).map((block) => ({
-      blockId: block.blockId || block.unitId || '',
-      index: Number(block.index || 0),
-      kind: block.kind || 'paragraph',
-      markdown: block.markdown || block.text || ''
-    })),
+    sourceBlocks: (Array.isArray(units) ? units : []).map(materializeChunkSourceBlock),
     outputHint: 'Return one JSON section fragment. Do not return application-owned paths, revisions, hashes, evidence, or source links.'
   };
   return [
@@ -5866,20 +5911,93 @@ function splitUtf8MaterializeChunks(text, maxBytes, overlapChars = 240) {
   return out;
 }
 
-function splitMaterializeUnitChunks(units, maxBytes) {
+function splitMaterializeUnitForBudget(unit, maxBytes, fitsBlocks = null) {
+  const limit = Math.max(1024, Number(maxBytes || 0));
+  const source = String(unit?.markdown || unit?.text || '');
+  const fits = (block) => fitsBlocks
+    ? fitsBlocks([block])
+    : Buffer.byteLength(JSON.stringify(materializeChunkSourceBlock(block)), 'utf8') <= limit;
+  if (fits(unit)) {
+    return [unit];
+  }
+
+  const provisionalFragmentCount = Math.max(2, source.length);
+  const fragments = [];
+  let start = 0;
+  while (start < source.length) {
+    let low = start + 1;
+    let high = source.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      const fragment = {
+        ...unit,
+        markdown: source.slice(start, mid),
+        text: source.slice(start, mid),
+        fragmentIndex: provisionalFragmentCount,
+        fragmentCount: provisionalFragmentCount
+      };
+      if (fits(fragment)) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+
+    let end = Math.max(start + 1, low);
+    if (
+      end < source.length
+      && source.charCodeAt(end - 1) >= 0xD800
+      && source.charCodeAt(end - 1) <= 0xDBFF
+      && source.charCodeAt(end) >= 0xDC00
+      && source.charCodeAt(end) <= 0xDFFF
+    ) {
+      end -= 1;
+    }
+    if (end < source.length) {
+      const paragraphBoundary = source.lastIndexOf('\n\n', end - 2);
+      const lineBoundary = source.lastIndexOf('\n', end - 1);
+      const boundary = Math.max(paragraphBoundary, lineBoundary);
+      if (boundary > start + Math.floor((end - start) * 0.55)) {
+        end = boundary + (boundary === paragraphBoundary ? 2 : 1);
+      }
+    }
+    if (end <= start) {
+      end = Math.min(source.length, start + 1);
+    }
+    fragments.push(source.slice(start, end));
+    start = end;
+  }
+
+  return fragments.map((markdown, index) => ({
+    ...unit,
+    markdown,
+    text: markdown,
+    fragmentIndex: index + 1,
+    fragmentCount: fragments.length
+  }));
+}
+
+function splitMaterializeUnitChunks(units, maxBytes, fitsBlocks = null) {
   const limit = Math.max(1024, Number(maxBytes || 0));
   const out = [];
   let current = [];
   let currentBytes = 2;
   for (const unit of Array.isArray(units) ? units : []) {
-    const unitBytes = Buffer.byteLength(JSON.stringify(unit), 'utf8') + 1;
-    if (current.length && currentBytes + unitBytes > limit) {
-      out.push(current);
-      current = [];
-      currentBytes = 2;
+    const fragments = splitMaterializeUnitForBudget(unit, limit, fitsBlocks);
+    for (const fragment of fragments) {
+      const unitBytes = Buffer.byteLength(JSON.stringify(materializeChunkSourceBlock(fragment)), 'utf8');
+      const separatorBytes = current.length ? 1 : 0;
+      const exceedsBudget = fitsBlocks
+        ? !fitsBlocks([...current, fragment])
+        : currentBytes + separatorBytes + unitBytes > limit;
+      if (current.length && exceedsBudget) {
+        out.push(current);
+        current = [];
+        currentBytes = 2;
+      }
+      current.push(fragment);
+      currentBytes += (current.length > 1 ? 1 : 0) + unitBytes;
     }
-    current.push(unit);
-    currentBytes += unitBytes;
   }
   if (current.length || !out.length) out.push(current);
   return out;
@@ -5928,7 +6046,11 @@ async function callMaterializeLlm(context, config: any = {}, upstreamConfig = {}
     const emptyChunkMessages = buildMaterializeChunkMessages(context, [], { index: 1, count: 1 });
     const emptyChunkBytes = materializeMessagesBytes(runtime, emptyChunkMessages);
     const chunkBytes = Math.max(1024, promptBudget - emptyChunkBytes - 1024);
-    const unitChunks = splitMaterializeUnitChunks(context.sourceBlocks, chunkBytes);
+    const fitsChunkPrompt = (sourceBlocks) => materializeMessagesBytes(
+      runtime,
+      buildMaterializeChunkMessages(context, sourceBlocks, { index: 999999, count: 999999 })
+    ) <= promptBudget;
+    const unitChunks = splitMaterializeUnitChunks(context.sourceBlocks, chunkBytes, fitsChunkPrompt);
     const chunkResponses = [];
     for (let index = 0; index < unitChunks.length; index += 1) {
       const chunkMessages = buildMaterializeChunkMessages(context, unitChunks[index], {

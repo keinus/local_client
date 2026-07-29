@@ -19,6 +19,114 @@ function rendererPayloadAsset(repoRoot, key) {
   return zlib.gunzipSync(Buffer.from(String(asset.data), 'base64')).toString('utf8');
 }
 
+function runWikiChangeSetReviewStateSmoke() {
+  let reviewState: any = {};
+  try {
+    reviewState = require('../src/wikiChangeSetReviewState');
+  } catch {
+    // The focused assertion below reports the missing review-state contract.
+  }
+  for (const name of [
+    'isSingleMaterializeChangeSet',
+    'ensureWikiChangeSetSelections',
+    'setWikiChangeSetItemIncluded',
+    'setWikiChangeSetOmissionAccepted',
+    'wikiChangeSetCoverageBlockReason',
+    'materializeDraftForChangeSet',
+    'rememberMaterializeDraft',
+    'hasDirtyMaterializeDrafts',
+    'buildWikiChangeSetApplyPayload'
+  ]) {
+    assert(typeof reviewState[name] === 'function', `Wiki change-set review helper missing: ${name}`);
+  }
+
+  const materialize = {
+    id: 'materialize-review',
+    coverage: { version: 1, units: [] },
+    items: [{
+      itemId: 'materialize-item',
+      targetPath: 'wiki/sources/materialize-review.md',
+      title: 'Original title',
+      summary: 'Original summary',
+      tags: ['original'],
+      bodyMarkdown: '# Original body\n'
+    }]
+  };
+  const direct = {
+    id: 'direct-review',
+    provider: 'manual',
+    coverage: {},
+    items: [{
+      itemId: 'direct-item',
+      targetPath: 'wiki/sources/direct-review.md',
+      title: 'Direct review',
+      summary: '',
+      tags: [],
+      bodyMarkdown: '# Direct review\n'
+    }]
+  };
+  const aiEdit = {
+    id: 'ai-review',
+    provider: 'llm',
+    instruction: 'Improve the selected Wiki.',
+    coverage: {},
+    items: [{
+      itemId: 'ai-item',
+      targetPath: 'wiki/concepts/ai-review.md',
+      title: 'AI review',
+      summary: '',
+      tags: [],
+      bodyMarkdown: '# AI review\n'
+    }]
+  };
+  const multi = {
+    id: 'multi-review',
+    coverage: { version: 1, units: [] },
+    items: [
+      { itemId: 'multi-a', targetPath: 'wiki/concepts/a.md', bodyMarkdown: '# A\n' },
+      { itemId: 'multi-b', targetPath: 'wiki/concepts/b.md', bodyMarkdown: '# B\n' }
+    ]
+  };
+
+  assert(reviewState.isSingleMaterializeChangeSet(materialize), 'single coverage-v1 materialize set should use the editable review');
+  assert(!reviewState.isSingleMaterializeChangeSet(direct), 'direct Source promotion must retain the legacy review');
+  assert(!reviewState.isSingleMaterializeChangeSet(aiEdit), 'AI edit must retain the legacy review');
+  assert(!reviewState.isSingleMaterializeChangeSet(multi), 'multi-item sets must retain the legacy review');
+
+  let includedById = reviewState.ensureWikiChangeSetSelections({}, multi);
+  includedById = reviewState.setWikiChangeSetItemIncluded(includedById, multi, 'multi-b', false);
+  const multiPayload = reviewState.buildWikiChangeSetApplyPayload(multi, { includedById });
+  assert(!Object.prototype.hasOwnProperty.call(multiPayload, 'document'), 'legacy multi-item apply must not send a document override');
+  assert(JSON.stringify(multiPayload.includedItemIds) === JSON.stringify(['multi-a']), 'legacy multi-item apply must preserve selected item IDs');
+  for (const legacy of [direct, aiEdit]) {
+    const payload = reviewState.buildWikiChangeSetApplyPayload(legacy, {
+      includedById: reviewState.ensureWikiChangeSetSelections({}, legacy)
+    });
+    assert(!Object.prototype.hasOwnProperty.call(payload, 'document'), `${legacy.id} apply must not send a document override`);
+    assert(payload.includedItemIds[0] === legacy.items[0].itemId, `${legacy.id} apply must preserve its item ID`);
+  }
+
+  let draftsById = {};
+  const editedDraft = {
+    itemId: 'materialize-item',
+    title: 'Edited title',
+    summary: 'Edited summary',
+    tags: ['edited', 'retained'],
+    bodyMarkdown: '# Edited body\n\nPreview survives resize.\n'
+  };
+  draftsById = reviewState.rememberMaterializeDraft(draftsById, materialize, editedDraft);
+  const rerenderedDraft = reviewState.materializeDraftForChangeSet(materialize, draftsById);
+  assert(rerenderedDraft.title === editedDraft.title, 'materialize title edit must survive workbench rerender');
+  assert(rerenderedDraft.summary === editedDraft.summary, 'materialize summary edit must survive workbench rerender');
+  assert(JSON.stringify(rerenderedDraft.tags) === JSON.stringify(editedDraft.tags), 'materialize tag edits must survive workbench rerender');
+  assert(rerenderedDraft.bodyMarkdown === editedDraft.bodyMarkdown, 'materialize body and preview source must survive resize rerender');
+  assert(reviewState.hasDirtyMaterializeDrafts(draftsById), 'edited materialize draft must participate in dirty navigation protection');
+  const materializePayload = reviewState.buildWikiChangeSetApplyPayload(materialize, {
+    document: rerenderedDraft
+  });
+  assert(JSON.stringify(materializePayload.document) === JSON.stringify(editedDraft), 'materialize apply must send the preserved edited draft');
+}
+
 function main() {
   const repoRoot = path.join(__dirname, '..', '..');
   const appText = fs.readFileSync(path.join(repoRoot, 'renderer', 'app.ts'), 'utf8');
@@ -29,6 +137,7 @@ function main() {
   const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
   const markdownBundleText = rendererPayloadAsset(repoRoot, 'chatMarkdownViewer');
+  runWikiChangeSetReviewStateSmoke();
   const tabs = ['wiki', 'raw'];
   for (const tab of tabs) {
     assert(appText.includes(`data-knowledge-tab="${tab}"`), `missing wiki tab ${tab}`);
@@ -410,8 +519,17 @@ function main() {
   assert(appText.includes('data-wiki-change-set-editor'), 'materialize review should expose one editable draft');
   assert(appText.includes('data-wiki-change-set-preview'), 'materialize review should render a Markdown preview');
   assert(appText.includes('collectWikiChangeSetDraft'), 'apply should collect reviewed draft fields');
-  assert(!appText.includes('data-wiki-change-set-include'), 'single-document materialize should not expose item selection');
-  assert(!appText.includes('data-wiki-coverage-omission'), 'automatic omissions should not expose approval checkboxes');
+  assert(appText.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
+  assert(appText.includes('isSingleMaterializeChangeSet(changeSet)'), 'editable review must be scoped to a single materialize change set');
+  assert(appText.includes('data-wiki-change-set-include'), 'legacy review should retain per-item selection');
+  assert(appText.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
+  assert(appText.includes('hasDirtyMaterializeDrafts'), 'materialize review edits should participate in unload protection');
+  const materializeReviewStart = appText.indexOf('function renderWikiMaterializeChangeSetReview');
+  const legacyReviewStart = appText.indexOf('function renderWikiLegacyChangeSetReview');
+  const materializeReviewBlock = appText.slice(materializeReviewStart, legacyReviewStart);
+  assert(!materializeReviewBlock.includes('data-wiki-change-set-include'), 'single materialize review must not expose item selection');
+  assert(!materializeReviewBlock.includes('data-wiki-coverage-omission'), 'single materialize omissions must remain advisory');
+  assert(appText.includes('data-wiki-coverage-omission'), 'legacy coverage review should retain omission approval');
   assert(knowledgeStylesText.includes('.wiki-coverage-review'), 'source coverage review should have a dedicated visual surface');
   assert(knowledgeStylesText.includes('.wiki-coverage-auto-omission'), 'automatic source omissions should remain readable');
   assert(appText.includes('return withUiBusy(async () => {'), 'wiki actions should keep the busy cursor active while awaiting IPC');

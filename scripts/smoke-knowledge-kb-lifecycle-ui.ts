@@ -618,7 +618,7 @@ function buildLifecycleExpression() {
         const candidate = document.querySelector('[data-wiki-change-set-review]');
         return String(candidate?.dataset?.wikiChangeSetReview || '') === changeSetId ? candidate : null;
       }, 5000);
-      const reviewedEditor = review.querySelector('[data-wiki-change-set-editor]');
+      let reviewedEditor = review.querySelector('[data-wiki-change-set-editor]');
       const titleInput = reviewedEditor?.querySelector('[data-wiki-change-set-title]');
       const summaryInput = reviewedEditor?.querySelector('[data-wiki-change-set-summary]');
       const tagsInput = reviewedEditor?.querySelector('[data-wiki-change-set-tags]');
@@ -630,6 +630,25 @@ function buildLifecycleExpression() {
       bodyInput.value = String(bodyInput.value || '') + '\\n\\n' + reviewedMarker;
       [titleInput, summaryInput, tagsInput, bodyInput].forEach((input) => {
         input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      window.dispatchEvent(new Event('resize'));
+      review = await waitFor('edited_review_after_resize', () => {
+        const candidate = document.querySelector('[data-wiki-change-set-review]');
+        return String(candidate?.dataset?.wikiChangeSetReview || '') === changeSetId ? candidate : null;
+      });
+      reviewedEditor = await waitFor('edited_fields_after_resize', () => {
+        const candidate = review.querySelector('[data-wiki-change-set-editor]');
+        if (!candidate) return null;
+        const nextTitle = candidate.querySelector('[data-wiki-change-set-title]');
+        const nextSummary = candidate.querySelector('[data-wiki-change-set-summary]');
+        const nextTags = candidate.querySelector('[data-wiki-change-set-tags]');
+        const nextBody = candidate.querySelector('[data-wiki-change-set-body]');
+        return (
+          String(nextTitle?.value || '') === 'KB Lifecycle UI Smoke reviewed'
+          && String(nextSummary?.value || '') === 'Edited in the Markdown review UI.'
+          && String(nextTags?.value || '') === 'ui-smoke, reviewed-marker'
+          && String(nextBody?.value || '').includes(reviewedMarker)
+        ) ? candidate : null;
       });
       const reviewedPreview = reviewedEditor.querySelector('[data-wiki-change-set-preview]');
       await waitFor('edited_markdown_preview', () => String(reviewedPreview?.textContent || '').includes(reviewedMarker) ? reviewedPreview : null);

@@ -261,6 +261,99 @@ async function main() {
   }
   assert(aiRetargetError.includes('primary_target_required'), 'AI Wiki edit must not retarget another page body onto the selected page');
 
+  const directCompatibilitySet = createWikiChangeSet(dataRoot, {
+    title: 'Direct Source promotion compatibility',
+    provider: 'manual',
+    sourceRawDocId: rawV2.id,
+    sourcePath: rawV2.path,
+    sourceRevision: rawV2.source_revision,
+    sourceHash: rawV2.content_hash,
+    documents: [{
+      targetPath: 'wiki/sources/direct-compatibility.md',
+      changeType: 'create',
+      title: 'Direct Compatibility',
+      type: 'source_summary',
+      category: 'sources',
+      summary: 'Direct promotion retains legacy review apply.',
+      tags: ['direct', 'compatibility'],
+      bodyMarkdown: '# Direct Compatibility\n\nDirect Source promotion applies without a document override.\n',
+      sourceLinks: [{
+        sourcePath: rawV2.path,
+        sourceRevision: rawV2.source_revision,
+        sourceHash: rawV2.content_hash,
+        linkType: 'source'
+      }]
+    }]
+  }, config);
+  const directCompatibilityApply = applyWikiChangeSet(dataRoot, {
+    changeSetId: directCompatibilitySet.id,
+    includedItemIds: [directCompatibilitySet.items[0].itemId]
+  }, config);
+  assert(directCompatibilityApply.status === 'applied', 'direct Source promotion should retain legacy selected-item apply');
+  assert(
+    getWikiDoc(dataRoot, 'wiki/sources/direct-compatibility.md', config)?.body_markdown.includes('without a document override'),
+    'direct Source promotion should persist its reviewed proposal unchanged'
+  );
+
+  const aiCompatibilityClaim = lifecycleClaim(rawV2, 'ai-compatibility', 'Version two says the lifecycle value is beta and adds a related concept.');
+  const aiCompatibilityDraft = await draftWikiEditWithLlm(dataRoot, {
+    path: 'wiki/sources/direct-compatibility.md',
+    instruction: 'Add the reviewed AI compatibility detail.',
+    fixtureResponse: {
+      path: 'wiki/sources/direct-compatibility.md',
+      changeType: 'update',
+      title: 'Direct and AI Compatibility',
+      type: 'source_summary',
+      category: 'sources',
+      summary: 'AI edit retains legacy review apply.',
+      tags: ['ai', 'compatibility'],
+      bodyMarkdown: '# Direct and AI Compatibility\n\nAI edit applies the persisted proposal without a document override.\n\nVersion two says the lifecycle value is beta and adds a related concept.\n',
+      claims: [aiCompatibilityClaim],
+      evidence: [lifecycleEvidence(
+        rawV2,
+        'ai-compatibility',
+        aiCompatibilityClaim.claimId,
+        'Version two says the lifecycle value is beta and adds a related concept.'
+      )]
+    }
+  }, config);
+  assert(Number(aiCompatibilityDraft.changeSet.coverage?.version || 0) === 0, 'AI edit drafts should remain outside the materialize-only editable review');
+  const aiCompatibilityApply = applyWikiChangeSet(dataRoot, {
+    changeSetId: aiCompatibilityDraft.changeSet.id,
+    includedItemIds: [aiCompatibilityDraft.changeSet.items[0].itemId]
+  }, config);
+  assert(aiCompatibilityApply.status === 'applied', 'AI edit should retain legacy selected-item apply');
+  assert(
+    getWikiDoc(dataRoot, 'wiki/sources/direct-compatibility.md', config)?.title === 'Direct and AI Compatibility',
+    'AI edit should apply the persisted title through the legacy path'
+  );
+
+  const multiCompatibilitySet = createWikiChangeSet(dataRoot, {
+    title: 'Persisted multi-item compatibility',
+    documents: [{
+      targetPath: 'wiki/concepts/multi-compatibility-a.md',
+      changeType: 'create',
+      title: 'Multi Compatibility A',
+      type: 'concept',
+      category: 'concepts',
+      bodyMarkdown: '# Multi Compatibility A\n'
+    }, {
+      targetPath: 'wiki/concepts/multi-compatibility-b.md',
+      changeType: 'create',
+      title: 'Multi Compatibility B',
+      type: 'concept',
+      category: 'concepts',
+      bodyMarkdown: '# Multi Compatibility B\n'
+    }]
+  }, config);
+  const multiCompatibilityApply = applyWikiChangeSet(dataRoot, {
+    changeSetId: multiCompatibilitySet.id,
+    includedItemIds: multiCompatibilitySet.items.map((item) => item.itemId)
+  }, config);
+  assert(multiCompatibilityApply.appliedDocs.length === 2, 'persisted multi-item set should apply every selected legacy item');
+  assert(getWikiDoc(dataRoot, 'wiki/concepts/multi-compatibility-a.md', config), 'multi-item apply should create the first reviewed Wiki');
+  assert(getWikiDoc(dataRoot, 'wiki/concepts/multi-compatibility-b.md', config), 'multi-item apply should create the second reviewed Wiki');
+
   const manualBody = `${syncedWiki.body_markdown}\nHuman-curated wording must survive later review.\n`;
   const manuallyEdited = updateWikiDoc(dataRoot, syncedWiki.id, {
     bodyMarkdown: manualBody,

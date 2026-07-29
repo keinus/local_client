@@ -65,7 +65,7 @@ async function buildRendererApp(rootDir) {
     entryPoints: [path.join(rootDir, 'renderer', 'app.ts')],
     outfile,
     write: shouldWrite,
-    bundle: false,
+    bundle: true,
     format: 'iife',
     platform: 'browser',
     target: ['chrome130'],

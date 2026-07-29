@@ -371,6 +371,121 @@ async function main() {
   assert(nonDecisionUnit?.status === 'covered', 'approved incident response should remain semantically covered without a decision cue');
   assert(!nonDecisionUnit?.logicalCueMissing.includes('decision'), 'approved used as an adjective must not create a decision warning');
 
+  const boundedLossRawBody = [
+    'Deployment window 2026-08-15 at 14:30 uses port 4317 and request ID req_7F3A.',
+    '',
+    'Aurora gateway rotates certificates, validates checksums, preserves request lineage, records audit markers, throttles retries, isolates tenants, seals snapshots, and verifies recovery checkpoints.',
+    '',
+    '캐시를 활성화하면 안 된다.',
+    '',
+    '백업 성공 시에만 마이그레이션을 실행한다.',
+    '',
+    '승인된 장애 대응을 제외하고 운영 접근을 금지한다.',
+    '',
+    '결정: 배포를 연기한다.',
+    ''
+  ].join('\n');
+  const boundedLossRaw = addRawSource(dataRoot, {
+    title: 'Bounded Loss Verification',
+    path: 'raw/bounded-loss-verification.md',
+    bodyMarkdown: boundedLossRawBody
+  });
+  const boundedUnitId = (text) => sourceBlockId(
+    'paragraph',
+    `${text}\n`,
+    boundedLossRawBody.indexOf(text)
+  );
+  const boundedLossDraft = await materializeRawSourceWithLlm(dataRoot, {
+    path: boundedLossRaw.path,
+    fixtureResponse: {
+      title: 'Bounded Loss Verification',
+      bodyMarkdown: [
+        '# Bounded Loss Verification',
+        '',
+        'The deployment window uses the tracing port and request ID.',
+        '',
+        'Aurora gateway overview.',
+        '',
+        '캐시를 활성화하면 된다.',
+        '',
+        '백업 성공 전에도 마이그레이션을 실행한다.',
+        '',
+        '승인된 장애 대응 중 운영 접근을 금지한다.',
+        '',
+        '결정: 배포를 진행한다.'
+      ].join('\n'),
+      claims: [
+        {
+          claimId: 'claim-bounded-literals',
+          text: 'The deployment window uses the tracing port and request ID.',
+          sourceUnitIds: [boundedUnitId('Deployment window 2026-08-15 at 14:30 uses port 4317 and request ID req_7F3A.')],
+          bodyExcerpt: 'The deployment window uses the tracing port and request ID.'
+        },
+        {
+          claimId: 'claim-weak-partial-overlap',
+          text: 'Aurora gateway overview.',
+          sourceUnitIds: [boundedUnitId('Aurora gateway rotates certificates, validates checksums, preserves request lineage, records audit markers, throttles retries, isolates tenants, seals snapshots, and verifies recovery checkpoints.')],
+          bodyExcerpt: 'Aurora gateway overview.'
+        },
+        {
+          claimId: 'claim-korean-negation',
+          text: '캐시를 활성화하면 된다.',
+          sourceUnitIds: [boundedUnitId('캐시를 활성화하면 안 된다.')],
+          bodyExcerpt: '캐시를 활성화하면 된다.'
+        },
+        {
+          claimId: 'claim-korean-condition',
+          text: '백업 성공 전에도 마이그레이션을 실행한다.',
+          sourceUnitIds: [boundedUnitId('백업 성공 시에만 마이그레이션을 실행한다.')],
+          bodyExcerpt: '백업 성공 전에도 마이그레이션을 실행한다.'
+        },
+        {
+          claimId: 'claim-korean-exception',
+          text: '승인된 장애 대응 중 운영 접근을 금지한다.',
+          sourceUnitIds: [boundedUnitId('승인된 장애 대응을 제외하고 운영 접근을 금지한다.')],
+          bodyExcerpt: '승인된 장애 대응 중 운영 접근을 금지한다.'
+        },
+        {
+          claimId: 'claim-korean-decision',
+          text: '결정: 배포를 진행한다.',
+          sourceUnitIds: [boundedUnitId('결정: 배포를 연기한다.')],
+          bodyExcerpt: '결정: 배포를 진행한다.'
+        }
+      ]
+    }
+  });
+  const boundedLossUnitFor = (fragment) =>
+    boundedLossDraft.coverage.units.find((unit) => String(unit.text || '').includes(fragment));
+  const boundedLiteralUnit = boundedLossUnitFor('Deployment window');
+  for (const literal of ['2026-08-15', '14:30', '4317', 'req_7F3A']) {
+    assert(boundedLiteralUnit?.exactLiterals.includes(literal), `bounded literal extraction should retain ${literal}`);
+    assert(boundedLiteralUnit?.literalMissing.includes(literal), `omitted literal should be reported: ${literal}`);
+  }
+  assert(
+    boundedLossUnitFor('Aurora gateway')?.status === 'missing',
+    'two topical words must not prove coverage for a long source unit'
+  );
+  assert(
+    boundedLossUnitFor('캐시를 활성화')?.logicalCueMissing.includes('negation'),
+    'Korean logical coverage should detect reversed negation'
+  );
+  assert(
+    boundedLossUnitFor('백업 성공')?.logicalCueMissing.includes('condition'),
+    'Korean logical coverage should detect a lost condition'
+  );
+  assert(
+    boundedLossUnitFor('제외하고')?.logicalCueMissing.includes('exception'),
+    'Korean logical coverage should detect a lost exception'
+  );
+  assert(
+    boundedLossUnitFor('결정:')?.logicalCueMissing.includes('decision'),
+    'Korean logical coverage should detect a reversed decision'
+  );
+  assert(
+    boundedLossDraft.coverage.units.every((unit) => (unit.exactLiterals || []).length <= 24),
+    'literal extraction must remain bounded per normal prose unit'
+  );
+
   let repairRequestCount = 0;
   const repairedLiteralDraft = await materializeRawSourceWithLlm(dataRoot, {
     path: literalRaw.path
@@ -781,7 +896,10 @@ async function main() {
       };
     }
   });
-  assert(byteExactCalls === 1, 'byte-exact materialize should make one upstream request');
+  assert(
+    byteExactCalls === 1,
+    `byte-exact materialize should make one upstream request: ${JSON.stringify(byteExactMaterialized.coverage?.units?.filter((unit) => unit.status !== 'covered'))}`
+  );
   assert(byteExactMaterialized.document.bodyMarkdown === byteExactRawBody.trim(), 'single-document adapter should preserve the model Markdown after contract normalization');
   assert(byteExactMaterialized.coverage?.status === 'complete', 'byte-exact source blocks should report complete coverage');
 
@@ -840,6 +958,74 @@ async function main() {
   const managedBodyV2 = managedDraftV2.document.bodyMarkdown;
   assert(!managedBodyV2.includes('Version one source detail.'), 'source refresh must replace the previous single-document draft');
   assert(managedBodyV2.includes('Version two source detail.'), 'source refresh must preserve the latest model-authored draft');
+
+  const oversizedUnitBody = Array.from({ length: 520 }, (_value, index) =>
+    `Single oversized unit marker ${String(index + 1).padStart(4, '0')} preserves deterministic source identity and bounded request ordering.`
+  ).join(' ');
+  const oversizedUnitConfig = { wiki: { maxRawSourceChars: 100000, maxWikiPageChars: 100000 } };
+  const oversizedUnitRaw = addRawSource(dataRoot, {
+    title: 'Single Oversized Unit',
+    path: 'raw/single-oversized-unit.md',
+    bodyMarkdown: oversizedUnitBody
+  }, oversizedUnitConfig);
+  const oversizedUnitBodies: any[] = [];
+  const oversizedUnitBlockIds = new Set<string>();
+  const oversizedUnitUpstreamMaxBytes = 16000;
+  const oversizedUnitMaterialized = await materializeRawSourceWithLlm(dataRoot, {
+    path: oversizedUnitRaw.path
+  }, oversizedUnitConfig, {
+    baseUrl: 'http://materialize-single-oversized-unit.local/v1/chat/completions',
+    model: 'qwen/qwen3.6-27b',
+    modelMeta: { id: 'qwen/qwen3.6-27b', ownedBy: 'organization_owner' },
+    upstreamMaxBytes: oversizedUnitUpstreamMaxBytes,
+    fetchImpl: async (_url, options) => {
+      assert(
+        Buffer.byteLength(String(options?.body || ''), 'utf8') <= oversizedUnitUpstreamMaxBytes,
+        'each single-unit fragment request must stay within the upstream byte cap'
+      );
+      const body = JSON.parse(String(options?.body || '{}'));
+      oversizedUnitBodies.push(body);
+      const chunkContext = materializePlanContextFromBody(body);
+      const sourceBlocks = Array.isArray(chunkContext?.sourceBlocks) ? chunkContext.sourceBlocks : [];
+      assert(sourceBlocks.length > 0, 'single oversized unit request must include a bounded source fragment');
+      const blockIds = sourceBlocks.map((block) => String(block?.blockId || '')).filter(Boolean);
+      blockIds.forEach((blockId) => oversizedUnitBlockIds.add(blockId));
+      const chunkIndex = Number(chunkContext?.chunk?.index || 0);
+      const fragmentMarkdown = sourceBlocks.map((block) => String(block?.markdown || '')).join('');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            finish_reason: 'stop',
+            message: {
+              content: JSON.stringify({
+                title: 'Single Oversized Unit',
+                summary: `Fragment ${chunkIndex}`,
+                tags: ['oversized-unit'],
+                bodyMarkdown: fragmentMarkdown,
+                claims: [{
+                  claimId: `oversized-unit-${chunkIndex}`,
+                  text: fragmentMarkdown,
+                  sourceUnitIds: blockIds,
+                  bodyExcerpt: fragmentMarkdown
+                }],
+                omissions: []
+              })
+            }
+          }]
+        }),
+        text: async () => ''
+      };
+    }
+  });
+  assert(oversizedUnitBodies.length > 1, 'one oversized source unit must be split across bounded requests');
+  assert(oversizedUnitBlockIds.size === 1, 'all fragments must retain the original source unit coverage identity');
+  assert(oversizedUnitMaterialized.documents.length === 1, 'single oversized source unit must still produce one final Wiki document');
+  assert(oversizedUnitMaterialized.contentMode === 'chunked-single-document-json', 'single oversized unit should use bounded chunk composition');
+  assert(oversizedUnitMaterialized.document.bodyMarkdown.includes('Single oversized unit marker 0001'), 'single-unit composition must retain its first marker');
+  assert(oversizedUnitMaterialized.document.bodyMarkdown.includes('Single oversized unit marker 0520'), 'single-unit composition must retain its last marker');
+  assert(getWikiDoc(dataRoot, oversizedUnitRaw.path)?.body_markdown === oversizedUnitBody, 'single-unit chunking must not mutate the Raw Source');
 
   const oversizedRawBody = `# Oversized Operations Source\n\n${Array.from({ length: 1800 }, (_value, index) => (
     `Oversized operations marker ${String(index + 1).padStart(4, '0')} preserves bounded chunk coverage 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ.\n\n`

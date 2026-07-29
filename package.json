@@ -138,7 +138,7 @@
     "smoke:wiki-store": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-store.js",
     "smoke:wiki-assets": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-assets.js",
     "smoke:wiki-raw-ingest": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-raw-ingest.js",
-    "smoke:wiki-materialize": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-materialize.js",
+    "smoke:wiki-materialize": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-materialize.js && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-materialize-continuation.js",
     "smoke:wiki-lifecycle": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-lifecycle.js",
     "smoke:wiki-management": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-management.js",
     "smoke:wiki-query": "npm run build && node build/scripts/run-electron-node.js build/scripts/smoke-wiki-query.js",
