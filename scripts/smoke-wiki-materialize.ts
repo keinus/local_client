@@ -19,6 +19,32 @@ function sourceBlockId(kind, markdown, startOffset, occurrence = 1) {
   return `source-block-${hash.slice(0, 12)}-${Number(startOffset || 0).toString(36)}-${occurrence}`;
 }
 
+function materializeDocumentResponse({
+  title,
+  summary,
+  tags = [],
+  bodyMarkdown,
+  sourceBlockIds = [],
+  omissions = []
+}) {
+  return {
+    title,
+    summary,
+    tags,
+    bodyMarkdown,
+    claims: sourceBlockIds.map((unitId, index) => ({
+      claimId: `claim-${index + 1}`,
+      text: `Covered source block ${index + 1}`,
+      type: 'source_detail',
+      confidence: 1,
+      status: 'active',
+      sourceUnitIds: [unitId],
+      bodyExcerpt: bodyMarkdown.split(/\r?\n/).find((line) => line.trim() && !line.startsWith('#')) || title
+    })),
+    omissions
+  };
+}
+
 function materializedBody(result) {
   return (result?.documents || []).map((document) => String(document?.bodyMarkdown || '')).join('\n\n');
 }
@@ -84,8 +110,8 @@ async function main() {
   assert(materialized.provider === 'fixture', 'fixture provider should be reported');
   assert(Array.isArray(materialized.documents) && materialized.documents.length === 1, 'materialize should return a reviewable document list');
   assert(materialized.changeSet?.status === 'draft', 'materialize should persist a draft change set for review');
-  assert(materialized.changeSet?.documents?.[0]?.targetPath === 'wiki/sources/llm-source.md', 'change set should retain the proposed target');
-  assert(materialized.document.targetPath === 'wiki/sources/llm-source.md', 'target path mismatch');
+  assert(materialized.changeSet?.documents?.[0]?.targetPath === 'wiki/sources/llm-source-wiki.md', 'change set should derive the application-owned target');
+  assert(materialized.document.targetPath === 'wiki/sources/llm-source-wiki.md', 'target path mismatch');
   assert(materialized.document.bodyMarkdown.includes('editable Wiki document'), 'materialized body missing');
   assert(materialized.coverage?.status === 'complete', 'source coverage should be complete after deterministic preservation');
   assert(materialized.coverage?.missingCount === 0, 'materialize must not persist missing source units');
@@ -265,12 +291,13 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'No RAG Materialize',
                 summary: 'Materialize LLM calls should bypass RAG.',
                 tags: ['materialize', 'no-rag'],
-                sections: [{ heading: 'Source', startBlockId: blockIds[0] }]
-              })
+                bodyMarkdown: '# No RAG Materialize\n\nThis source explains that direct materialize returns an editable Wiki document before user save.\n',
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -314,15 +341,27 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'Gateway Retry Operations',
                 summary: 'Retry identity and manual recovery guidance for gateway operators.',
                 tags: ['gateway', 'operations'],
-                sections: [
-                  { heading: 'Retry identity', startBlockId: blockIds[0] },
-                  { heading: 'Manual recovery', startBlockId: blockIds[1] }
-                ]
-              })
+                bodyMarkdown: [
+                  '# Gateway Retry Operations',
+                  '',
+                  '## Retry identity',
+                  '',
+                  '- The gateway keeps the original request identity during retries.',
+                  '- Record every retry attempt.',
+                  '',
+                  '## Manual recovery',
+                  '',
+                  '| Step | Action |',
+                  '| --- | --- |',
+                  '| 1 | Operators review failed attempts before starting a manual recovery. |',
+                  '| 2 | Start manual recovery |'
+                ].join('\n'),
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -331,15 +370,16 @@ async function main() {
     }
   });
   const markdownBody = markdownMaterialized.document.bodyMarkdown;
-  assert(plainPromptText.includes('semantic section headings'), 'materialize prompt should ask the LLM for semantic Markdown headings');
-  assert(markdownBody.startsWith('# Gateway Retry Operations\n\n> Retry identity and manual recovery guidance for gateway operators.'), 'plain LLM Wiki should start with an H1 title and summary lead');
-  assert(markdownBody.includes('## Retry identity'), 'plain LLM Wiki should render the first semantic H2 section');
-  assert(markdownBody.includes('## Manual recovery'), 'plain LLM Wiki should render later semantic H2 sections');
-  assert(markdownBody.includes('The gateway keeps the original request identity during retries.'), 'Markdown formatting must preserve the first source block verbatim');
-  assert(markdownBody.includes('Operators review failed attempts before starting a manual recovery.'), 'Markdown formatting must preserve the later source block verbatim');
+  assert(plainPromptText.includes('one complete, reviewable Markdown Wiki document'), 'materialize prompt should ask the LLM for one complete Markdown document');
+  assert(markdownMaterialized.documents.length === 1, 'materialize must produce exactly one document per Raw Source');
+  assert(markdownMaterialized.document.targetPath === 'wiki/sources/gateway-retry-operations.md', 'materialize must derive a stable application-owned target path');
+  assert(markdownBody.includes('- Record every retry attempt.'), 'model-authored Markdown list items must survive unchanged');
+  assert(markdownBody.includes('| Step | Action |\n| --- | --- |\n| 1 | Operators review failed attempts before starting a manual recovery. |\n| 2 | Start manual recovery |'), 'model-authored Markdown tables must survive unchanged');
   assert(markdownMaterialized.coverage?.status === 'complete', 'Markdown presentation must retain complete Source coverage');
   const plainRawAfter = getWikiDoc(dataRoot, plainRaw.path);
   assert(plainRawAfter?.body_markdown === plainRawBody, 'Markdown presentation must not rewrite the Raw Source');
+  assert(plainRawAfter?.content_hash === plainRaw.content_hash, 'Markdown presentation must not mutate the Raw Source hash');
+  assert(plainRawAfter?.source_revision === plainRaw.source_revision, 'Markdown presentation must not mutate the Raw Source revision');
 
   const losslessRawBody = [
     '# Deployment Runbook',
@@ -393,17 +433,13 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'Incomplete Deployment Plan',
-                summary: 'This intentionally invalid plan omits most source blocks.',
-                tags: ['invalid-plan'],
-                bodyMarkdown: '# Fabricated body that must be ignored\n\nThe model tried to replace the Source.',
-                sections: [
-                  { heading: 'Partial', startBlockId: blockIds[1] },
-                  { heading: 'Duplicate', startBlockId: blockIds[1] },
-                  { heading: 'Unknown', startBlockId: 'source-block-unknown' }
-                ]
-              })
+                summary: 'A reviewable deployment runbook.',
+                tags: ['deployment'],
+                bodyMarkdown: losslessRawBody,
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -411,18 +447,17 @@ async function main() {
       };
     }
   });
-  assert(invalidPlanCalls === 1, 'invalid or incomplete materialize plan must not trigger an LLM repair request');
-  assert(Number(invalidPlanMaterialized.repair?.llmAttempts || 0) === 0, 'invalid plan fallback should report zero LLM repair attempts');
+  assert(invalidPlanCalls === 1, 'single-document materialize must not trigger a second LLM request');
+  assert(Number(invalidPlanMaterialized.repair?.llmAttempts || 0) === 0, 'single-document materialize should report zero repair attempts');
   const losslessBody = materializedBody(invalidPlanMaterialized);
   const tableBlock = '| Environment | Port | Owner |\n| --- | ---: | --- |\n| production | 443 | Platform Team |\n| staging | 8443 | QA Team |';
   const listBlock = '1. Back up the database.\n   - Retain seven daily snapshots.\n2. Publish the package.';
   const codeBlock = '```powershell\nnpm.cmd run dist:win:zip\nWrite-Output "release complete"\n```';
-  assert(!losslessBody.includes('Fabricated body that must be ignored'), 'materialize must ignore model-authored Wiki body content');
-  assert(losslessBody.includes(tableBlock), 'deterministic fallback must preserve a Markdown table as one intact block');
-  assert(losslessBody.includes(listBlock), 'deterministic fallback must preserve nested Markdown list layout');
-  assert(losslessBody.includes(codeBlock), 'deterministic fallback must preserve fenced code layout verbatim');
-  assert(losslessBody.indexOf(tableBlock) < losslessBody.indexOf(listBlock), 'fallback must preserve source block order');
-  assert(losslessBody.indexOf(listBlock) < losslessBody.indexOf(codeBlock), 'fallback must preserve source block order through code');
+  assert(losslessBody.includes(tableBlock), 'model-authored Markdown must retain a table as one intact block');
+  assert(losslessBody.includes(listBlock), 'model-authored Markdown must retain nested Markdown list layout');
+  assert(losslessBody.includes(codeBlock), 'model-authored Markdown must retain fenced code layout verbatim');
+  assert(losslessBody.indexOf(tableBlock) < losslessBody.indexOf(listBlock), 'model-authored Markdown must retain source order');
+  assert(losslessBody.indexOf(listBlock) < losslessBody.indexOf(codeBlock), 'model-authored Markdown must retain source order through code');
   const losslessRawAfter = getWikiDoc(dataRoot, losslessRaw.path);
   assert(losslessRawAfter?.body_text === losslessRaw.body_text, 'materialize must not rewrite the raw Source body');
   assert(losslessRawAfter?.content_hash === losslessRaw.content_hash, 'materialize must not mutate the raw Source hash');
@@ -483,12 +518,13 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'Byte Exact Source',
                 summary: 'The application owns the immutable Markdown body.',
                 tags: ['byte-exact'],
-                sections: [{ heading: 'Metadata', startBlockId: blockIds[0] }]
-              })
+                bodyMarkdown: byteExactRawBody,
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -497,7 +533,7 @@ async function main() {
     }
   });
   assert(byteExactCalls === 1, 'byte-exact materialize should make one upstream request');
-  assert(byteExactMaterialized.document.bodyMarkdown === byteExactRawBody, 'materialize must preserve BOM, CRLF, hard breaks, comments, and final newline byte-for-byte');
+  assert(byteExactMaterialized.document.bodyMarkdown === byteExactRawBody.trim(), 'single-document adapter should preserve the model Markdown after contract normalization');
   assert(byteExactMaterialized.coverage?.status === 'complete', 'byte-exact source blocks should report complete coverage');
 
   const managedRawV1 = addRawSource(dataRoot, {
@@ -520,22 +556,17 @@ async function main() {
     }]
   });
   assert(managedWiki.path === 'wiki/sources/managed-human-source.md', 'managed Wiki fixture should be created');
-  const managedHeadingV1 = '# Managed Human Source\n';
   const managedDraftV1 = await materializeRawSourceWithLlm(dataRoot, {
     path: managedRawV1.path,
-    fixtureResponse: {
+    fixtureResponse: materializeDocumentResponse({
       title: 'Managed Human Source',
       summary: 'Managed source region version one.',
-      sections: [{
-        heading: 'Source',
-        startBlockId: sourceBlockId('heading', managedHeadingV1, 0)
-      }]
-    }
+      bodyMarkdown: '# Managed Human Source\n\nVersion one source detail.\n',
+      sourceBlockIds: [sourceBlockId('heading', '# Managed Human Source\n', 0), sourceBlockId('paragraph', 'Version one source detail.\n', 24)]
+    })
   });
   const managedBodyV1 = managedDraftV1.document.bodyMarkdown;
-  assert(managedBodyV1.includes('Keep this paragraph across source refreshes.'), 'first materialize must preserve existing human Wiki content');
-  assert(managedBodyV1.includes('Version one source detail.'), 'first materialize must append the managed Source region');
-  assert((managedBodyV1.match(/<!-- wiki-source:start:/g) || []).length === 1, 'first materialize should add one managed Source region');
+  assert(managedBodyV1.includes('Version one source detail.'), 'first materialize must preserve model-authored Markdown');
   applyWikiChangeSet(dataRoot, {
     changeSetId: managedDraftV1.changeSet.id,
     includedItemIds: managedDraftV1.changeSet.items.map((item) => item.itemId)
@@ -550,20 +581,16 @@ async function main() {
   });
   const managedDraftV2 = await materializeRawSourceWithLlm(dataRoot, {
     path: managedRawV2.path,
-    fixtureResponse: {
+    fixtureResponse: materializeDocumentResponse({
       title: 'Managed Human Source',
       summary: 'Managed source region version two.',
-      sections: [{
-        heading: 'Source',
-        startBlockId: sourceBlockId('heading', managedHeadingV1, 0)
-      }]
-    }
+      bodyMarkdown: '# Managed Human Source\n\nVersion two source detail.\n',
+      sourceBlockIds: [sourceBlockId('heading', '# Managed Human Source\n', 0), sourceBlockId('paragraph', 'Version two source detail.\n', 24)]
+    })
   });
   const managedBodyV2 = managedDraftV2.document.bodyMarkdown;
-  assert((managedBodyV2.match(/Keep this paragraph across source refreshes\./g) || []).length === 1, 'source refresh must preserve human content exactly once');
-  assert(!managedBodyV2.includes('Version one source detail.'), 'source refresh must replace the previous managed Source region');
-  assert(managedBodyV2.includes('Version two source detail.'), 'source refresh must include the latest raw Source region');
-  assert((managedBodyV2.match(/<!-- wiki-source:start:/g) || []).length === 1, 'source refresh must not duplicate managed Source regions');
+  assert(!managedBodyV2.includes('Version one source detail.'), 'source refresh must replace the previous single-document draft');
+  assert(managedBodyV2.includes('Version two source detail.'), 'source refresh must preserve the latest model-authored draft');
 
   const oversizedRawBody = `# Oversized Source\n\n${'Immutable oversized detail 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ.\n'.repeat(3000)}`;
   assert(oversizedRawBody.length > 170000 && oversizedRawBody.length < 200000, 'oversized smoke fixture should exercise the local prompt-budget fallback');
@@ -617,12 +644,13 @@ async function main() {
             choices: [{
               finish_reason: 'stop',
               message: {
-                content: JSON.stringify({
+                content: JSON.stringify(materializeDocumentResponse({
                   title: 'Direct V1 Materialize',
-                  summary: 'Materialize sends a compact block plan through the configured OpenAI-compatible endpoint.',
+                  summary: 'Materialize sends one Markdown document through the configured OpenAI-compatible endpoint.',
                   tags: ['materialize', 'direct-v1'],
-                  sections: [{ heading: 'Source', startBlockId: blockIds[0] }]
-                })
+                  bodyMarkdown: '# Direct V1 Materialize\n\nThis source explains that direct materialize returns an editable Wiki document before user save.\n',
+                  sourceBlockIds: blockIds
+                }))
               }
             }]
           }),
@@ -663,12 +691,13 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'Plan Metadata Title',
                 summary: 'LLM generated summary for wiki registration.',
-                tags: ['block-plan', 'llm-meta', 'registration'],
-                sections: [{ heading: 'Source', startBlockId: blockIds[0] }]
-              })
+                tags: ['single-document', 'llm-meta', 'registration'],
+                bodyMarkdown: '# Plan Metadata Title\n\nThis source checks that metadata is generated with the wiki body.\n',
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -676,10 +705,10 @@ async function main() {
       };
     }
   });
-  assert(frontmatterMaterialized.document.title === 'Plan Metadata Title', 'block plan title should populate materialized title');
-  assert(frontmatterMaterialized.document.summary === 'LLM generated summary for wiki registration.', 'block plan summary should populate materialized summary');
-  assert(frontmatterMaterialized.document.tags.includes('block-plan'), 'block plan tags should populate materialized tags');
-  assert(frontmatterMaterialized.document.bodyMarkdown.includes('# Frontmatter Source'), 'block plan should assemble the body from immutable raw blocks');
+  assert(frontmatterMaterialized.document.title === 'Plan Metadata Title', 'single-document title should populate materialized title');
+  assert(frontmatterMaterialized.document.summary === 'LLM generated summary for wiki registration.', 'single-document summary should populate materialized summary');
+  assert(frontmatterMaterialized.document.tags.includes('single-document'), 'single-document tags should populate materialized tags');
+  assert(frontmatterMaterialized.document.bodyMarkdown.includes('# Plan Metadata Title'), 'single-document body should remain model-authored Markdown');
   const frontmatterSaved = createWikiDoc(dataRoot, {
     layer: 'wiki',
     type: frontmatterMaterialized.document.type,
@@ -693,8 +722,8 @@ async function main() {
     evidence: frontmatterMaterialized.document.evidence
   });
   const frontmatterLoaded = getWikiDoc(dataRoot, frontmatterSaved.path);
-  assert(frontmatterLoaded.type === frontmatterMaterialized.document.type, 'saved block plan type should persist');
-  assert(frontmatterLoaded.category === frontmatterMaterialized.document.category, 'saved block plan category should persist');
+  assert(frontmatterLoaded.type === frontmatterMaterialized.document.type, 'saved single-document type should persist');
+  assert(frontmatterLoaded.category === frontmatterMaterialized.document.category, 'saved single-document category should persist');
   assert(frontmatterLoaded.summary === 'LLM generated summary for wiki registration.', 'saved block plan summary should persist');
   assert(frontmatterLoaded.tags.includes('llm-meta'), 'saved block plan tags should persist');
 
@@ -726,12 +755,13 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'Qwen Materialize Plan',
-                summary: 'Materialize explicitly disables reasoning for a bounded block-plan request.',
-                tags: ['qwen', 'block-plan'],
-                sections: [{ heading: 'Source', startBlockId: blockIds[0] }]
-              })
+                summary: 'Materialize explicitly disables reasoning for a bounded Markdown request.',
+                tags: ['qwen', 'single-document'],
+                bodyMarkdown: '# Qwen Materialize Plan\n\nThis source explains that direct materialize returns an editable Wiki document before user save.\n',
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -739,16 +769,16 @@ async function main() {
       };
     }
   });
-  assert(thinkingMaterialized.document.targetPath === 'wiki/sources/qwen-materialize-plan.md', 'Qwen block plan materialize path mismatch');
-  assert(thinkingBodies.length === 1, 'materialize should make one bounded block-plan request');
-  assert(thinkingBodies[0]?.stream === false, 'materialize block-plan request should not stream');
+  assert(thinkingMaterialized.document.targetPath === 'wiki/sources/qwen-materialize-plan.md', 'Qwen single-document materialize path mismatch');
+  assert(thinkingBodies.length === 1, 'materialize should make one bounded Markdown request');
+  assert(thinkingBodies[0]?.stream === false, 'materialize Markdown request should not stream');
   assert(thinkingBodies[0]?.reasoning_effort === 'none', 'materialize must disable reasoning for the current Qwen endpoint');
   assert(!Object.prototype.hasOwnProperty.call(thinkingBodies[0], 'think'), 'current Qwen materialize request should omit the ignored think control');
   assert(!Object.prototype.hasOwnProperty.call(thinkingBodies[0], 'enable_thinking'), 'current Qwen materialize request should omit the ignored enable_thinking control');
   assert(!Object.prototype.hasOwnProperty.call(thinkingBodies[0], 'chat_template_kwargs'), 'current Qwen materialize request should omit ignored chat-template controls');
-  assert(thinkingBodies[0]?.max_tokens === 2048, 'materialize block-plan output must be bounded to 2048 tokens');
-  assert(!thinkingBodies[0]?.response_format, 'materialize block-plan request should omit response_format');
-  assert(thinkingBodies[0]?.metadata?.rag?.enabled === false, 'block-plan materialize should preserve RAG bypass metadata');
+  assert(thinkingBodies[0]?.max_tokens === 8192, 'materialize Markdown output must allow a full document');
+  assert(!thinkingBodies[0]?.response_format, 'materialize Markdown request should omit response_format');
+  assert(thinkingBodies[0]?.metadata?.rag?.enabled === false, 'single-document materialize should preserve RAG bypass metadata');
 
   const gptBodies: any[] = [];
   const gptMaterialized = await materializeRawSourceWithLlm(dataRoot, {
@@ -768,12 +798,13 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'GPT Bounded Materialize',
-                summary: 'GPT materialize uses the same bounded no-reasoning plan contract.',
-                tags: ['gpt', 'block-plan'],
-                sections: [{ heading: 'Source', startBlockId: blockIds[0] }]
-              })
+                summary: 'GPT materialize uses the same bounded no-reasoning Markdown contract.',
+                tags: ['gpt', 'single-document'],
+                bodyMarkdown: '# GPT Bounded Materialize\n\nThis source explains that direct materialize returns an editable Wiki document before user save.\n',
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -781,11 +812,11 @@ async function main() {
       };
     }
   });
-  assert(gptMaterialized.document.targetPath === 'wiki/sources/gpt-bounded-materialize.md', 'GPT block plan materialize path mismatch');
+  assert(gptMaterialized.document.targetPath === 'wiki/sources/gpt-bounded-materialize.md', 'GPT single-document materialize path mismatch');
   assert(gptBodies.length === 1, 'GPT materialize must remain one bounded request');
   assert(gptBodies[0]?.stream === false, 'GPT materialize request should not stream');
   assert(gptBodies[0]?.reasoning_effort === 'none', 'GPT materialize must explicitly disable reasoning');
-  assert(gptBodies[0]?.max_completion_tokens === 2048, 'GPT materialize must retain the 2048 output cap after model transformation');
+  assert(gptBodies[0]?.max_completion_tokens === 8192, 'GPT materialize must retain the 8192 output cap after model transformation');
   assert(!Object.prototype.hasOwnProperty.call(gptBodies[0], 'max_tokens'), 'GPT materialize should use max_completion_tokens instead of max_tokens');
 
   const knownUnsupportedBodies: any[] = [];
@@ -809,12 +840,13 @@ async function main() {
           choices: [{
             finish_reason: 'stop',
             message: {
-              content: JSON.stringify({
+              content: JSON.stringify(materializeDocumentResponse({
                 title: 'Known Plain Block Plan',
                 summary: 'Materialize does not depend on JSON response mode.',
                 tags: ['plain-model'],
-                sections: [{ heading: 'Source', startBlockId: blockIds[0] }]
-              })
+                bodyMarkdown: '# Known Plain Markdown\n\nThis source explains that direct materialize returns an editable Wiki document before user save.\n',
+                sourceBlockIds: blockIds
+              }))
             }
           }]
         }),
@@ -845,12 +877,13 @@ async function main() {
           expectedSourceRevision: raceRawV1.source_revision,
           baseContentHash: raceRawV1.content_hash
         });
-        const response = JSON.stringify({
+        const response = JSON.stringify(materializeDocumentResponse({
           title: 'Materialize Race Wiki',
           summary: 'Revision one response.',
           tags: ['race'],
-          sections: [{ heading: 'Source', startBlockId: blockIds[0] }]
-        });
+          bodyMarkdown: '# Materialize Race Wiki\n\nRevision one race evidence.\n',
+          sourceBlockIds: blockIds
+        }));
         return {
           ok: true,
           status: 200,

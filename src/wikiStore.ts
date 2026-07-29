@@ -120,7 +120,8 @@ const WIKI_LIST_DOCS_METADATA_SELECT = WIKI_LIST_DOCS_METADATA_COLUMN_NAMES.map(
 const MATERIALIZE_MIN_TIMEOUT_MS = 60000;
 const MATERIALIZE_DEFAULT_MAX_WIKI_PAGE_CHARS = 200000;
 const MATERIALIZE_COVERAGE_VERSION = 1;
-const MATERIALIZE_PLAN_MAX_OUTPUT_TOKENS = 2048;
+const MATERIALIZE_MAX_OUTPUT_TOKENS = 8192;
+const MATERIALIZE_MAX_CONTINUATIONS = 4;
 const MATERIALIZE_PLAN_MAX_PROMPT_BYTES = 192 * 1024;
 const WIKI_MANAGEMENT_MODES = Object.freeze(['llm_managed', 'human_curated', 'hybrid']);
 const WIKI_MANAGEMENT_MODE_SET = new Set(WIKI_MANAGEMENT_MODES);
@@ -5063,6 +5064,31 @@ function mergeMaterializeSourceRegion(context, sourceBody) {
   return `${existingBody}${separator}${region}`;
 }
 
+function materializeResponseFromDocument(responseValue, raw, context) {
+  const response = asObject(responseValue);
+  const bodyMarkdown = String(valueByAliases(response, ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
+  const title = String(response.title || titleFromMarkdown(bodyMarkdown, raw?.title || raw?.path || 'Source Summary')).trim();
+  if (!title) throw new Error('invalid_materialize_response:title_required');
+  if (!bodyMarkdown) throw new Error('invalid_materialize_response:body_required');
+  return {
+    summary: String(response.summary || firstSentences(bodyMarkdown, 1) || title).trim(),
+    tags: uniqueTags(response.tags || []),
+    omissions: Array.isArray(response.omissions) ? response.omissions : [],
+    changes: [{
+      path: context.primaryTarget?.path || defaultMaterializeTargetPath(raw, { title }),
+      changeType: context.primaryTarget ? 'update' : 'create',
+      type: 'source_summary',
+      category: 'source_summary',
+      title,
+      summary: String(response.summary || firstSentences(bodyMarkdown, 1) || title).trim(),
+      tags: uniqueTags(response.tags || []),
+      bodyMarkdown,
+      claims: Array.isArray(response.claims) ? response.claims : [],
+      managementMode: 'llm_managed'
+    }]
+  };
+}
+
 function materializeResponseFromPlan(planValue, raw, context) {
   const plan = asObject(planValue);
   const normalizedPlan = normalizeMaterializePlanSections(plan, context);
@@ -5574,7 +5600,7 @@ function materializeCompletionExtraBody(runtime: any = {}) {
     ? 'max_completion_tokens'
     : 'max_tokens';
   const body: any = {
-    [maxOutputTokensParam]: MATERIALIZE_PLAN_MAX_OUTPUT_TOKENS,
+    [maxOutputTokensParam]: MATERIALIZE_MAX_OUTPUT_TOKENS,
     metadata: {
       source: 'wiki_materialize',
       rag: {
@@ -5621,7 +5647,7 @@ function materializeCompletionRuntime(runtime: any = {}) {
   };
 }
 
-async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout') {
+async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'materialize_llm_timeout', options: any = {}) {
   const requestRuntime = materializeCompletionRuntime(runtime);
   try {
     return await runPagedText({
@@ -5629,7 +5655,7 @@ async function requestMaterializeCompletion(runtime, messages, timeoutCode = 'ma
       messages,
       timeoutCode,
       temperature: 0.2,
-      maxContinuations: 0,
+      maxContinuations: Math.max(0, Math.min(4, Number(options.maxContinuations || 0))),
       unavailableCode: 'materialize_llm_model_unavailable',
       fetchImpl: requestRuntime.fetchImpl,
       signal: requestRuntime.signal,
@@ -5697,7 +5723,8 @@ function resolveMaterializeRuntime(config: any = {}, upstreamConfig: any = {}) {
 function buildMaterializeMessages(context) {
   const raw = asObject(context.raw);
   const payload = {
-    task: 'plan_raw_source_wiki_sections',
+    task: 'materialize_raw_source_wiki_document',
+    schema: context.schema || null,
     source: {
       id: raw.id || '',
       path: raw.path || '',
@@ -5719,7 +5746,7 @@ function buildMaterializeMessages(context) {
       kind: block.kind,
       markdown: block.markdown
     })),
-    outputHint: 'Return metadata and monotonic section start block IDs only. Use semantic headings for a readable Markdown page; the application preserves every source block.'
+    outputHint: 'Return exactly one RAG-oriented Markdown document with claims mapped to supplied source block IDs. Do not return application-owned paths, revisions, hashes, evidence, or source links.'
   };
   return [
     {
@@ -5926,13 +5953,16 @@ async function callMaterializeLlm(context, config: any = {}, upstreamConfig = {}
     };
   }
 
-  const out = await requestMaterializeCompletion(runtime, messages, 'materialize_llm_timeout');
+  const out = await requestMaterializeCompletion(runtime, messages, 'materialize_llm_timeout', {
+    maxContinuations: MATERIALIZE_MAX_CONTINUATIONS
+  });
   const text = String(out?.text || '').trim();
   const parsed = parseMaterializeJsonValue(text);
+  const bodyMarkdown = String(valueByAliases(asObject(parsed), ['bodyMarkdown', 'body_markdown', 'markdown']) || '').trim();
   return {
-    response: parsed && typeof parsed === 'object' ? parsed : {},
+    response: parsed && typeof parsed === 'object' && bodyMarkdown ? parsed : {},
     model: runtime.model,
-    contentMode: parsed && typeof parsed === 'object' ? 'section-plan-json' : 'deterministic-invalid-plan',
+    contentMode: parsed && typeof parsed === 'object' && bodyMarkdown ? 'single-document-json' : 'deterministic-invalid-document',
     chunkCount: 0,
     requestCount: 1
   };
@@ -6716,23 +6746,26 @@ async function materializeRawSourceWithLlm(dataRoot, input: any = {}, config: an
   const provider = picked.response ? picked.provider : 'llm';
 
   const rawRecord = asObject(context.rawRecord);
-  const pickedPlan = Boolean(picked.response && Array.isArray(asObject(picked.response).sections));
-  let normalizedResponse: any = !picked.response || pickedPlan
-    ? materializeResponseFromPlan(llm.response, rawRecord, context)
-    : llm.response;
-  let planMeta = asObject(normalizedResponse.__materializePlan);
+  const legacyFixtureChanges = Boolean(picked.response && Array.isArray(asObject(picked.response).changes));
+  let normalizedResponse: any = llm.contentMode === 'deterministic-over-budget'
+    ? materializeResponseFromPlan({}, rawRecord, context)
+    : legacyFixtureChanges
+      ? llm.response
+      : materializeResponseFromDocument(llm.response, rawRecord, context);
   let materialized: any = normalizeMaterializeResponse(normalizedResponse, rawRecord, context, cfg);
+  if (legacyFixtureChanges) {
+    materialized = {
+      ...materialized,
+      changes: materialized.changes.slice(0, 1)
+    };
+  }
   let coverage = materializeCoverageReport(materialized, context);
   if (coverage.missingCount > 0) {
-    if (!picked.response || pickedPlan) {
-      normalizedResponse = materializeResponseFromPlan({}, rawRecord, context);
-      planMeta = asObject(normalizedResponse.__materializePlan);
-      materialized = normalizeMaterializeResponse(normalizedResponse, rawRecord, context, cfg);
-    } else {
-      // Preserve compatibility for explicit legacy fixtures while the live LLM
-      // path always falls back to the byte-faithful raw body above.
-      materialized = appendMissingMaterializeUnits(materialized, coverage, rawRecord, context, cfg);
-    }
+    materialized = appendMissingMaterializeUnits(materialized, coverage, rawRecord, context, cfg);
+    materialized = {
+      ...materialized,
+      changes: materialized.changes.slice(0, 1)
+    };
     coverage = materializeCoverageReport(materialized, context);
   }
   if (coverage.missingCount > 0) throw new Error('materialize_source_coverage_incomplete');
@@ -6742,8 +6775,8 @@ async function materializeRawSourceWithLlm(dataRoot, input: any = {}, config: an
     repair: {
       ...asObject(materialized.repair),
       llmAttempts: 0,
-      planFallback: planMeta.valid === false,
-      planFallbackReason: String(planMeta.fallbackReason || '')
+      planFallback: false,
+      planFallbackReason: ''
     }
   };
 
