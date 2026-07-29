@@ -280,7 +280,7 @@ Sources tab은 raw source를 관리합니다.
 - raw source 본문을 새 revision으로 저장
 - raw source 삭제
 - raw source에서 직접 Wiki 변경안 생성
-- `저장하고 Wiki 갱신`으로 source 저장과 LLM materialize를 연속 실행
+- `저장하고 Wiki 갱신`으로 source 저장과 LLM 기반 RAG Markdown 초안 생성을 연속 실행
 - raw source와 연결된 Wiki page 확인
 - 연결된 Wiki의 `최신`, `갱신 필요`, `충돌` 상태 확인
 
@@ -290,7 +290,7 @@ raw source는 미검토 자료입니다. `raw_search_sources` agentic tool은 ra
 
 raw source를 수정해 저장하면 기존 source row를 삭제하지 않고 같은 source identity 아래 `source_revision`이 증가합니다. 이전 본문은 revision history에 남고, 기존 `source link`도 유지됩니다. 연결된 Wiki가 마지막으로 반영한 source revision/hash와 현재 값이 다르면 freshness가 `갱신 필요`로 바뀝니다.
 
-`저장하고 Wiki 갱신`은 화면에 입력한 source 본문을 먼저 새 revision으로 저장한 뒤, 연결된 Wiki와 관련 source를 포함한 LLM 변경 세트를 만듭니다. 저장 전 화면 값이 누락되거나 오래된 DB 본문으로 materialize되지 않습니다.
+`저장하고 Wiki 갱신`은 화면에 입력한 source 본문을 먼저 새 revision으로 저장한 뒤, 그 Raw Source에서 RAG용 Markdown 초안 하나를 만듭니다. 저장 전 화면 값이 누락되거나 오래된 DB 본문으로 materialize되지 않습니다.
 
 freshness 의미:
 
@@ -304,25 +304,25 @@ freshness 의미:
 
 ### 직접 Wiki page 만들기
 
-raw source를 선택한 뒤 LLM 호출 없이 기본 Wiki 변경안을 만들 수 있습니다. 현재 source revision/hash와 간단한 claim/evidence를 포함한 body diff를 검토해 적용하거나 거절하며, 더 세밀한 제목·요약·tag 편집은 적용 후 `직접 편집`에서 할 수 있습니다. 새 page도 즉시 게시되지 않고 change set을 거치므로 LLM materialize와 같은 충돌·revision 규칙을 사용합니다.
+raw source를 선택한 뒤 LLM 호출 없이 기본 Wiki 변경안을 만들 수도 있습니다. 현재 source revision/hash를 연결한 초안을 검토해 적용하거나 거절합니다. LLM materialize와 마찬가지로 새 page는 즉시 게시되지 않으며, 충돌과 revision 규칙을 거칩니다.
 
 ### LLM materialize
 
-LLM materialize는 raw source를 기존 Wiki 구조에 통합할 변경 세트로 컴파일합니다. 한 source가 기존 page 여러 개를 수정하거나 새 page를 제안할 수 있습니다.
+LLM materialize는 Raw Source 하나를 RAG에 적합한 Markdown 초안 하나로 재구성합니다. LLM은 원본의 주요 내용을 보존하면서 제목, 요약, 태그와 본문 구조를 의미적으로 정리합니다. 기존 Wiki가 연결되어 있으면 그 문서를 초안의 최종 내용으로 전체 교체할 준비를 합니다.
 
 동작 방식:
 
 - 짧은 문서는 single pass로, 긴 문서는 chunk와 merge 단계로 읽습니다.
-- 현재 연결 Wiki, 관련 source, source revision 변경분과 `schema.md`를 LLM context에 포함합니다.
-- LLM은 여러 page의 create/update 제안과 claim/evidence/source link metadata를 하나의 change set으로 반환할 수 있습니다.
-- 기존 연결 Wiki는 stable id로 고정해 제목 변경이나 page 이동이 중복 page 생성을 유발하지 않게 합니다.
-- 결과는 즉시 저장하지 않고 `변경 검토` 화면에서 문서별 diff를 확인합니다.
+- 현재 연결 Wiki와 source revision 변경분을 LLM context에 포함해 하나의 RAG Markdown 초안을 만듭니다.
+- 생성 후 원본 블록 보존 상태를 `complete`, `incomplete`, `omitted`로 표시합니다. `incomplete`는 누락 가능 내용을, `omitted`는 탐색·중복·광고 같은 자동 제외 내용을 안내합니다.
+- 정확한 값이 본문에 없으면 별도의 누락 안내가 표시됩니다. 이 안내와 coverage 경고는 검토용이며 `반영`을 막지 않습니다.
+- 사용자는 제목, 요약, 태그, 본문을 직접 편집하고 `반영`을 눌러 적용합니다. 기존 Wiki가 있으면 그 문서는 편집된 초안으로 전체 교체되고, Raw Source는 별도 revision으로 변경되지 않습니다.
 
 materialize에는 upstream model이 필요합니다. 설정이 없거나 호출에 실패하면 오류가 표시됩니다.
 
 ### 변경 검토와 충돌
 
-change set은 생성 시점의 Wiki `base revision`을 기억합니다. 적용할 때 현재 Wiki revision이 base와 같아야 하며, 다르면 전체 change set을 적용하지 않고 `충돌`로 남깁니다. 적용은 문서 본문, claim, evidence, source link revision/hash와 vector sync revision을 하나의 트랜잭션에서 갱신합니다. 거부한 change set은 Wiki를 바꾸지 않고 거부 상태와 검토 이력만 남깁니다.
+초안은 생성 시점의 Wiki `base revision`을 기억합니다. `반영`할 때 현재 Wiki revision이 base와 같아야 하며, 다르면 적용하지 않고 `충돌`로 남깁니다. 충돌, 빈 본문, 안전하지 않은 Wiki path, 본문 크기 제한 초과는 적용을 막습니다. 반면 coverage의 `incomplete`/`omitted`, 누락 가능 내용, 정확한 값 누락, 자동 제외 내용은 검토 경고일 뿐 적용을 막지 않습니다. 적용은 사용자가 편집한 제목·요약·태그·본문으로 기존 Wiki를 전체 교체하고 source link revision/hash와 vector sync revision을 하나의 트랜잭션에서 갱신합니다. 거절한 초안은 Wiki를 바꾸지 않고 거절 상태와 검토 이력만 남깁니다.
 
 ### Wiki 직접 편집과 AI 편집
 
@@ -1029,6 +1029,10 @@ npm run smoke:wiki-reranker-real
 ### raw source가 답변에 안 들어갑니다
 
 정상 동작입니다. Workspace RAG는 approved Wiki page를 기본 근거로 사용합니다. raw source를 직접 Wiki page로 만들거나 LLM materialize 후 다시 질문하세요.
+
+### `주요 내용에 누락 가능성이 있을 수 있음` 안내가 보입니다
+
+원본 반영 검사가 Raw Source의 블록 또는 정확한 값을 초안 본문에서 찾지 못했다는 검토 안내입니다. 표시된 원본 단위 또는 정확한 값을 원본과 비교한 뒤, 필요하면 초안의 제목·요약·태그·본문을 수정하고 `반영`하세요. 이 coverage 경고는 적용을 막지 않지만, 충돌·빈 본문·안전하지 않은 path·본문 크기 제한 초과는 해결해야 합니다.
 
 ### job이 사라졌습니다
 

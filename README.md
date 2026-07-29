@@ -38,7 +38,7 @@ Knowledge에서 raw source를 추가하고, Markdown folder를 가져오고, KB 
 
 ### 2. 정리한다
 
-raw source를 직접 Wiki page로 만들거나 LLM materialize로 정리합니다. 한 source가 여러 Wiki page의 추가·수정 제안을 만들 수 있으며, 사용자는 변경 diff를 검토한 뒤 적용하거나 거부합니다. Wiki page는 직접 편집하거나 `AI로 수정`할 수도 있고, folder, tag, category, source link, backlink, claim, evidence, revision과 함께 관리됩니다.
+raw source는 직접 Wiki 변경안으로 만들거나 LLM materialize로 정리합니다. LLM materialize는 Raw Source 하나에서 RAG용 Markdown 초안 하나를 만들고, 주요 내용은 보존하면서 문맥과 구조를 다시 구성합니다. 사용자는 제목·요약·태그·본문을 편집한 뒤 `반영`하며, 기존 Wiki가 있으면 초안 내용으로 전체 교체됩니다. Raw Source는 별도 revision으로 그대로 남습니다.
 
 ### 3. 묻는다
 
@@ -128,9 +128,10 @@ Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 - tag, category, source 기준 필터
 - raw source 추가, revision 교체, 삭제
 - source freshness와 연결 Wiki의 `최신`/`갱신 필요`/`충돌` 상태 확인
-- raw source에서 직접 Wiki 변경안 생성
-- LLM materialize로 여러 Wiki 문서의 변경 세트 생성
-- 변경 diff 검토, 적용, 거부와 충돌 감지
+- raw source에서 직접 Wiki 변경안 또는 LLM 기반 RAG Markdown 초안 생성
+- Raw Source 하나를 Wiki Markdown 초안 하나로 의미적으로 재구성하고, 제목·요약·태그·본문을 검토·편집
+- 원본 주요 내용의 `complete`/`incomplete`/`omitted` 검사 안내, 정확한 값 누락 및 자동 제외 내용 확인
+- `반영`으로 기존 Wiki 전체 교체, 충돌 감지와 전체 거절
 - Wiki revision 목록 확인과 이전 revision 복원
 - schema/lint로 stale claim, orphan page, 누락된 source link 점검
 - 긴 문서 chunk materialize
@@ -183,7 +184,7 @@ Admin은 런타임 연결과 기본 정책을 관리합니다.
 
 이 구조는 원본을 곧바로 답변에 섞는 방식보다 느릴 수 있습니다. 대신 source revision과 Wiki revision을 연결해 어떤 자료가 답변에 쓰였는지, 사용자가 검토한 지식과 미검토 원본이 어디서 갈라지는지 더 분명합니다.
 
-Source를 수정하면 기존 row를 삭제·재생성하지 않고 같은 source identity에 revision을 추가합니다. 연결된 Wiki는 마지막으로 반영한 source revision/hash와 현재 revision/hash를 비교해 freshness를 계산합니다. LLM은 현재 Wiki, 관련 source, schema와 source 변경분을 함께 읽고 다중 문서 change set을 만들며, 적용 시 Wiki 본문·claim·evidence·source link revision이 한 트랜잭션에서 갱신됩니다. Wiki를 직접 편집한 기록은 provenance와 revision에 남고, 이후 AI 변경은 그 편집을 조용히 덮어쓰지 않고 base revision 충돌로 검토를 요구합니다.
+Source를 수정하면 기존 row를 삭제·재생성하지 않고 같은 source identity에 revision을 추가합니다. 연결된 Wiki는 마지막으로 반영한 source revision/hash와 현재 revision/hash를 비교해 freshness를 계산합니다. LLM materialize는 현재 Wiki와 source를 읽어 Raw Source 하나당 RAG용 Markdown 초안 하나를 만들며, 주요 내용을 보존한 의미적 재구성을 제안합니다. 적용 시 사용자가 편집한 제목·요약·태그·본문으로 기존 Wiki를 전체 교체하고, source link revision은 한 트랜잭션에서 갱신합니다. Raw Source revision은 이 과정에서 바뀌지 않습니다. Wiki를 직접 편집한 기록은 provenance와 revision에 남고, 이후 AI 변경은 그 편집을 조용히 덮어쓰지 않고 base revision 충돌로 검토를 요구합니다.
 
 Chat 답변은 자동으로 지식이 되지 않습니다. 사용자가 답변의 `Wiki에 저장`을 선택한 경우에만 제목, path, Markdown 본문과 citation Source가 들어 있는 draft를 열고, 사용자가 검토·편집한 뒤 저장합니다.
 
