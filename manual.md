@@ -476,7 +476,7 @@ E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙�
 
 Admin의 `Warm embedding`은 사용자가 눌렀을 때만 모델을 미리 적재합니다. 앱 시작 시에는 자동 적재하지 않습니다. vector drain/rebuild 진행 화면에는 측정 가능한 경우 docs/s, 경과 시간, ETA, write batch 수가 표시됩니다. 인덱싱은 embedding text를 CPU 4개/WebGPU 8개씩 안전하게 처리하되, SQLite/LanceDB 문서 쓰기는 최대 32개 또는 본문 512 KiB 단위로 따로 묶습니다.
 
-Wiki가 생성되거나 갱신되면 semantic vector queue는 기본 `after_commit` 모드에서 짧게 지연·병합된 뒤 백그라운드로 자동 처리됩니다. 앱 재시작 때 남아 있는 queue도 자동으로 이어서 처리합니다. 기존 설치의 과거 기본값 `manual`은 최초 로드 때 `vectorSyncModeVersion=2`와 함께 `after_commit`으로 한 번 마이그레이션됩니다. 이후 `manual` 모드를 명시한 환경에서는 Admin drain을 실행할 때까지 queue를 유지합니다.
+Wiki가 생성되거나 갱신되면 semantic vector queue는 기본 `after_commit` 모드에서 짧게 지연·병합된 뒤 전용 vector drain 프로세스에서 자동 처리됩니다. SQLite queue 조회, embedding text 준비, hash 계산, LanceDB write/finalize는 Electron 메인 이벤트 루프에서 실행하지 않습니다. 앱 재시작 때 남아 있는 queue도 자동으로 이어서 처리합니다. 기존 설치의 과거 기본값 `manual`은 최초 로드 때 `vectorSyncModeVersion=2`와 함께 `after_commit`으로 한 번 마이그레이션됩니다. 이후 `manual` 모드를 명시한 환경에서는 Admin drain을 실행할 때까지 queue를 유지합니다.
 
 ### Local rerank
 
@@ -566,6 +566,7 @@ Semantic vector는 기본 ON입니다.
 - Admin의 `Full rebuild`는 사용자가 명시적으로 실행할 때만 전체 table을 재생성합니다.
 - `Full rebuild`는 초기화된 table에 append-only로 쓰고 작업 마지막에 한 번만 optimize/index 점검을 수행합니다.
 - vector queue는 `(finalize_pending, created_at, id)` 복합 인덱스, Wiki JOIN 조회, batch transaction으로 처리합니다.
+- 자동 `after_commit` drain은 필요할 때 시작되는 장기 실행 utility process가 담당합니다. 로컬 embedding 요청은 `index` 우선순위로 기존 shared embedding host에 전달하므로 이미 준비된 모델을 재사용합니다. 명시적 Admin drain/rebuild는 기존 managed worker 경로를 유지합니다.
 - 성공한 physical write는 table identity, mode, 최종 status/revision만 담은 durable finalize marker로 남깁니다. 앱 종료나 finalize 실패 뒤에는 다음 drain이 재임베딩 없이 복구하고, embedding table identity가 달라졌거나 table이 사라졌다면 현재 설정의 일반 재색인 작업으로 안전하게 되돌립니다.
 - 임베딩이 꺼진 동안 문서가 바뀌거나 마지막 완료 table과 현재 embedding fingerprint의 table identity가 다르면 durable `full rebuild required` 상태를 유지합니다. 같은 rebuild generation의 명시적 전체 재구축이 완전히 끝날 때만 해제합니다.
 - Admin의 `Warm embedding`은 명시적으로만 모델을 준비하며 최근 cold/warm 실행 시간과 queue wait를 상태에 표시합니다.

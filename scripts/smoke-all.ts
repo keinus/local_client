@@ -105,6 +105,7 @@ const suites = [
   electronScript('smoke-wiki-vector-sync'),
   electronScript('smoke-wiki-vector-chunks'),
   electronScript('smoke-wiki-vector-sync-worker'),
+  electronScript('smoke-wiki-vector-drain-process'),
   electronScript('smoke-embedding-host-rpc'),
   nodeScript('smoke-wiki-vector-drain-batch'),
   electronScript('smoke-wiki-vector-queue-plan'),
