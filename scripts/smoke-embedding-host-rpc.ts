@@ -48,6 +48,56 @@ function makeLongMarkdown() {
   return `# Long Embedding Host RPC\n\n${sections.join('\n\n')}`;
 }
 
+async function smokeTransportNeutralEmbeddingRpc() {
+  const { createWikiVectorEmbeddingRpcClient } = require('../src/wikiVectorEmbeddingRpc');
+  const listeners = new Set<any>();
+  const sent: any[] = [];
+  const transport = {
+    postMessage: (message) => sent.push(message),
+    onMessage: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    }
+  };
+  const rpc = createWikiVectorEmbeddingRpcClient(transport);
+  const config = localEmbeddingConfig();
+  const pending = rpc.embed(['passage'], config, {
+    inputType: 'document'
+  });
+  assert(sent.length === 1 && sent[0]?.type === 'embedding_request',
+    `RPC client should emit one embedding request: ${JSON.stringify(sent)}`);
+  assert(sent[0].priority === 'index',
+    `document RPC should use index priority, got ${sent[0].priority}`);
+  for (const listener of listeners) {
+    listener({
+      type: 'embedding_response',
+      requestId: sent[0].requestId,
+      vectors: [[1, 2, 3]],
+      runtimeStatus: {
+        runtimeDevice: 'cpu',
+        fallbackReason: ''
+      }
+    });
+  }
+  assert(JSON.stringify(await pending) === JSON.stringify([[1, 2, 3]]),
+    'RPC response should resolve the literal vector payload');
+  assert(rpc.runtimeStatus(config)?.runtimeDevice === 'cpu',
+    'RPC response should retain the parent embedding runtime status');
+
+  const pendingAtClose = rpc.embed(['close-me'], config, {
+    inputType: 'query'
+  });
+  let closeError = '';
+  const closeSettled = pendingAtClose.catch((err) => {
+    closeError = String(err?.message || err || '');
+  });
+  rpc.close(new Error('rpc_test_closed'));
+  await closeSettled;
+  assert(closeError === 'rpc_test_closed',
+    `closing the RPC client should reject pending requests, got ${closeError}`);
+  assert(listeners.size === 0, 'closing the RPC client should unsubscribe its message listener');
+}
+
 async function smokeEmbeddingHostTelemetry() {
   const originalLoad = Module._load;
   let installedRunner: any = null;
@@ -272,6 +322,7 @@ function runVectorWorkerWithEmbeddingRpc(workerData): Promise<any> {
 }
 
 async function main() {
+  await smokeTransportNeutralEmbeddingRpc();
   await smokeEmbeddingHostTelemetry();
   const previousModelPath = process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH;
   process.env.LOCAL_RAG_TRANSFORMERS_MODEL_PATH = bundledE5Root();
