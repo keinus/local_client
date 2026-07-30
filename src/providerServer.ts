@@ -7,6 +7,7 @@ const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamMaxBud
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost } = require('./embeddingHost');
+const { installWikiVectorDrainHost } = require('./wikiVectorDrainHost');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
@@ -2566,6 +2567,7 @@ function createRateLimiter(maxPerMinute = 240) {
 
 function startProviderServer(options) {
   installEmbeddingHost();
+  installWikiVectorDrainHost();
   const {
     host,
     port,

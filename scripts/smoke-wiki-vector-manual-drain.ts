@@ -3,6 +3,7 @@ const {
   initWiki,
   createWikiDoc,
   retryVectorSyncQueue,
+  setBackgroundVectorDrainRunner,
   wikiStats
 } = require('../src/wikiStore');
 const { assert, tempDataRoot, startSmokeEmbeddingServer } = require('./wiki-smoke-utils');
@@ -75,6 +76,12 @@ async function main() {
         vectorSyncBatchSize: 1
       }
     };
+    setBackgroundVectorDrainRunner((runnerDataRoot, runnerInput, runnerConfig, options) => {
+      return retryVectorSyncQueue(runnerDataRoot, {
+        ...runnerInput,
+        shouldCancel: () => options?.signal?.aborted === true
+      }, runnerConfig);
+    });
     initWiki(autoRoot, autoConfig);
     createWikiDoc(autoRoot, {
       layer: 'wiki',
@@ -96,6 +103,7 @@ async function main() {
       backgroundAfter: autoAfter.vectorQueue,
       embeddingRequests: embedding.requestCount
     }));
+    setBackgroundVectorDrainRunner(null);
   } finally {
     await embedding.close();
   }

@@ -5,6 +5,7 @@ const path = require('node:path');
 const {
   assert,
   smokeEmbeddingVector,
+  startSmokeEmbeddingServer,
   tempDataRoot
 } = require('./wiki-smoke-utils');
 
@@ -511,13 +512,77 @@ async function smokeRealVectorDrainProcess() {
   }
 }
 
+async function waitFor(check, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const value = check();
+    if (value) return value;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`wait_timeout:${timeoutMs}`);
+}
+
+async function smokeInstalledBackgroundScheduler() {
+  const embedding = await startSmokeEmbeddingServer({ dimensions: 8 });
+  const {
+    createWikiDoc,
+    initWiki,
+    wikiStats
+  } = require('../src/wikiStore');
+  const { closeAllAppDbs } = require('../src/sqliteDb');
+  const { closeWikiVectorDbs } = require('../src/wikiVectorStore');
+  const {
+    closeWikiVectorDrainHost,
+    getWikiVectorDrainHostStatus,
+    installWikiVectorDrainHost
+  } = require('../src/wikiVectorDrainHost');
+  const dataRoot = tempDataRoot('local-rag-wiki-vector-installed-drain-host');
+  const config = {
+    wiki: {
+      ...embedding.config.wiki,
+      databaseMode: 'file',
+      vectorSyncMode: 'after_commit',
+      vectorSyncBatchSize: 1
+    }
+  };
+  try {
+    installWikiVectorDrainHost();
+    initWiki(dataRoot, config);
+    createWikiDoc(dataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/installed-vector-process.md',
+      title: 'Installed Vector Process',
+      bodyMarkdown: '# Installed Vector Process\n\nThe production scheduler should delegate this row.'
+    }, config);
+    await waitFor(() => Number(wikiStats(dataRoot, config).vectorPending || 0) === 0);
+    const status = getWikiVectorDrainHostStatus();
+    assert(status.processRunning === true && Number(status.pid || 0) !== process.pid,
+      `installed scheduler should use a separate process: ${JSON.stringify(status)}`);
+    assert(Number(status.commandCount || 0) >= 1,
+      `installed scheduler should record a completed command: ${JSON.stringify(status)}`);
+  } finally {
+    await closeWikiVectorDrainHost();
+    await embedding.close();
+    await closeWikiVectorDbs(dataRoot).catch(() => {});
+    closeAllAppDbs();
+  }
+}
+
 async function main() {
   const keepAlive = setInterval(() => {}, 1000);
   try {
     smokeUtilityProcessLauncher();
     await smokeVectorDrainHost();
     await smokeRealVectorDrainProcess();
-    console.log(JSON.stringify({ ok: true, launcher: true, host: true, realProcess: true }));
+    await smokeInstalledBackgroundScheduler();
+    console.log(JSON.stringify({
+      ok: true,
+      launcher: true,
+      host: true,
+      realProcess: true,
+      installedScheduler: true
+    }));
   } finally {
     clearInterval(keepAlive);
   }

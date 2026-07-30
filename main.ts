@@ -14,6 +14,10 @@ const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
 const { initWiki } = require('./src/wikiStore');
 const { closeWikiVectorDbs } = require('./src/wikiVectorStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHost');
+const {
+  installWikiVectorDrainHost,
+  closeWikiVectorDrainHost
+} = require('./src/wikiVectorDrainHost');
 const { scheduleWikiRerankerPrewarm } = require('./src/wikiReranker');
 
 let providerServer;
@@ -122,6 +126,7 @@ function createBeforeQuitHandler({
   closeProviderServerFn,
   getIpcLifecycle = () => null,
   closeIpcLifecycleFn = async (lifecycle) => lifecycle?.beginShutdown?.(),
+  closeWikiVectorDrainHostFn,
   closeEmbeddingHostFn,
   closeWikiVectorDbsFn,
   closeAllAppDbsFn,
@@ -164,6 +169,7 @@ function createBeforeQuitHandler({
         errors.push(err);
         providerClosePromise = Promise.resolve();
       }
+      await runStep('stopping_vector_drain', () => closeWikiVectorDrainHostFn());
       await runStep('stopping_gpu', () => closeEmbeddingHostFn({
         onProgress: (progress) => emitProgress({
           ...progress,
@@ -697,6 +703,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     const logger = createLogger(dataRoot, config.logging);
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();
+    installWikiVectorDrainHost();
     initWiki(dataRoot, config);
     scheduleWikiRerankerPrewarm(dataRoot, config, {
       delayMs: 1500,
@@ -747,6 +754,7 @@ quitRequestHandler = createBeforeQuitHandler({
   getProviderServer: () => providerServer,
   closeProviderServerFn: closeProviderServer,
   getIpcLifecycle: () => ipcLifecycle,
+  closeWikiVectorDrainHostFn: closeWikiVectorDrainHost,
   closeEmbeddingHostFn: closeEmbeddingHost,
   closeWikiVectorDbsFn: closeWikiVectorDbs,
   closeAllAppDbsFn: closeAllAppDbs,

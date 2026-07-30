@@ -30,6 +30,7 @@ function assertNoRuntimeCall(relativePath, callName, allowed = []) {
 
 function main() {
   const mainText = read('main.ts');
+  const providerText = read('src/providerServer.ts');
   const wikiStoreText = read('src/wikiStore.ts');
   const sqliteText = read('src/sqliteDb.ts');
   assert(countMatches(mainText, /\binitializeAppDb\(/g) === 1, 'main should initialize sqlite once');
@@ -46,9 +47,25 @@ function main() {
   );
   assert(mainText.indexOf('initializeAppDb(') < mainText.indexOf('initWiki('), 'wiki init should run after sqlite init');
   assert(
+    countMatches(mainText, /\binstallWikiVectorDrainHost\(\)/g) === 1 &&
+      mainText.indexOf('installWikiVectorDrainHost()') < mainText.indexOf('initWiki('),
+    'main should install the vector drain host before Wiki scheduling can start'
+  );
+  assert(
+    countMatches(mainText, /\bcloseWikiVectorDrainHostFn\(\)/g) === 1 &&
+      countMatches(mainText, /closeWikiVectorDrainHostFn:\s*closeWikiVectorDrainHost/g) === 1,
+    'main should close the vector drain process once through the lifecycle handler'
+  );
+  assert(
+    mainText.indexOf('closeWikiVectorDrainHostFn()') < mainText.indexOf('closeEmbeddingHostFn('),
+    'vector drain process should close before the shared embedding host'
+  );
+  assert(
     mainText.indexOf('closeWikiVectorDbsFn()') < mainText.indexOf('closeAllAppDbsFn()'),
     'LanceDB handles should close before sqlite handles'
   );
+  assert(providerText.includes('installWikiVectorDrainHost()'),
+    'standalone provider startup should install the automatic vector drain host');
 
   assert(wikiStoreText.includes('FTS_REBUILD_BATCH_SIZE'), 'wiki FTS rebuild should use a named batch size');
   assert(!wikiStoreText.includes("const docs = db.prepare('SELECT * FROM wiki_docs').all();"), 'wiki FTS rebuild should not load every doc at once');

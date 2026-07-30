@@ -29,6 +29,7 @@ const {
   prewarmEmbeddingHost,
   resetEmbeddingHost
 } = require('./embeddingHost');
+const { getWikiVectorDrainHostStatus } = require('./wikiVectorDrainHost');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
 const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
@@ -1415,6 +1416,9 @@ function registerIpc({
       lanceStatus: wikiVectorSupport,
       wikiVectorSupport,
       embeddingHostTelemetry,
+      vectorDrainHost: typeof getWikiVectorDrainHostStatus === 'function'
+        ? getWikiVectorDrainHostStatus()
+        : null,
       disable_reason: wikiVectorSupport.ok ? '' : String(wikiVectorSupport.errors?.[0] || ''),
       pendingRestart: configSnapshot.restartRequired,
       upstream: {
@@ -3416,6 +3420,9 @@ function registerIpc({
       ...wikiStats(dataRoot, appliedConfig),
       embeddingHostTelemetry: typeof getEmbeddingHostTelemetry === 'function'
         ? getEmbeddingHostTelemetry(appliedConfig)
+        : null,
+      vectorDrainHost: typeof getWikiVectorDrainHostStatus === 'function'
+        ? getWikiVectorDrainHostStatus()
         : null
     };
   });
