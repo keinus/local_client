@@ -2911,6 +2911,11 @@ function vectorDrainKey(dataRoot, config: any = {}) {
 }
 
 const backgroundVectorDrains = new Map();
+let backgroundVectorDrainRunner: any = null;
+
+function setBackgroundVectorDrainRunner(runner) {
+  backgroundVectorDrainRunner = typeof runner === 'function' ? runner : null;
+}
 
 function clampVectorSyncLimit(value, fallback = 100, maxValue = Number.MAX_SAFE_INTEGER) {
   const n = Number(value);
@@ -3153,6 +3158,7 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
       timer: null,
       running: false,
       activePromise: null,
+      activeController: null,
       pending: false,
       pauseCount: 0,
       retryCount: 0,
@@ -3183,12 +3189,19 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
       state.request = { limit: 100, batchSize: 0, preferDocId: '' };
       const runConfig = state.config;
       const runDataRoot = state.dataRoot;
+      const controller = new AbortController();
+      state.activeController = controller;
       const task = (async () => {
         try {
-          const result = await retryVectorSyncQueue(runDataRoot, {
-            ...request,
-            shouldCancel: () => state.cancelRequested === true
-          }, runConfig);
+          if (typeof backgroundVectorDrainRunner !== 'function') {
+            throw new Error('background_vector_drain_runner_unavailable');
+          }
+          const result = await backgroundVectorDrainRunner(
+            runDataRoot,
+            request,
+            runConfig,
+            { signal: controller.signal }
+          );
           const completed = Number(result?.processed || 0) + Number(result?.skipped || 0);
           if (result?.ok) {
             state.retryCount = 0;
@@ -3198,11 +3211,14 @@ function scheduleVectorSyncDrain(dataRoot, input: any = {}, config = {}) {
             state.pending = true;
           }
         } catch {
-          if (!state.stopping && state.retryCount < 3) {
+          if (!state.stopping && controller.signal.aborted) {
+            state.pending = true;
+          } else if (!state.stopping && state.retryCount < 3) {
             state.retryCount += 1;
             state.pending = true;
           }
         } finally {
+          if (state.activeController === controller) state.activeController = null;
           state.running = false;
           state.activePromise = null;
           if (state.stopping) {
@@ -3241,6 +3257,7 @@ async function pauseBackgroundVectorDrains(dataRoot, config: any = {}) {
       timer: null,
       running: false,
       activePromise: null,
+      activeController: null,
       pending: false,
       pauseCount: 0,
       retryCount: 0,
@@ -3254,6 +3271,10 @@ async function pauseBackgroundVectorDrains(dataRoot, config: any = {}) {
   if (state.timer) {
     clearTimeout(state.timer);
     state.timer = null;
+  }
+  if (state.activeController) {
+    state.pending = true;
+    state.activeController.abort('background_vector_sync_paused');
   }
   const active = state.activePromise;
   if (active) await active.catch(() => {});
@@ -3289,6 +3310,7 @@ async function stopBackgroundVectorDrains(dataRoot, config: any = {}) {
     clearTimeout(state.timer);
     state.timer = null;
   }
+  state.activeController?.abort('background_vector_sync_stopping');
   const active = state.activePromise;
   if (active) await active.catch(() => {});
   return { ok: true, stopped: true, running: wasRunning };
@@ -10734,6 +10756,7 @@ module.exports = {
   rebuildVectorIndex,
   vectorSyncBatchSizeFor,
   scheduleVectorSyncDrain,
+  setBackgroundVectorDrainRunner,
   pauseBackgroundVectorDrains,
   resumeBackgroundVectorDrains,
   stopBackgroundVectorDrains,
