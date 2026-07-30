@@ -234,6 +234,68 @@ async function smokeEmbeddingHostTelemetry() {
   assert(recent.every((entry) => entry.coldStart === false && entry.modelLoadMs === 0 && entry.inferenceMs === 4), `warm inference timing mismatch: ${JSON.stringify(recent)}`);
   assert(embeddingHost.getEmbeddingHostRuntimeStatus(config)?.runtimeDevice === 'cpu', 'runtime status should remain available after telemetry recording');
 
+  class FakeVectorDrainProcess extends EventEmitter {
+    pid = 9300;
+
+    constructor() {
+      super();
+      setImmediate(() => this.emit('message', { type: 'ready', pid: this.pid }));
+    }
+
+    postMessage(message) {
+      if (message?.type === 'drain') {
+        setImmediate(() => this.emit('message', {
+          type: 'embedding_request',
+          commandId: message.commandId,
+          requestId: `warm_${message.commandId}`,
+          texts: ['warm-vector-index'],
+          config: message.payload?.wikiConfig || {},
+          options: { inputType: 'document' },
+          priority: 'index'
+        }));
+        return;
+      }
+      if (message?.type === 'embedding_response') {
+        setImmediate(() => this.emit('message', {
+          type: 'result',
+          commandId: message.commandId,
+          result: { ok: true, processed: 1, remaining: 0 },
+          pid: this.pid
+        }));
+        return;
+      }
+      if (message?.type === 'shutdown') {
+        setImmediate(() => {
+          this.emit('message', { type: 'shutdown-complete', pid: this.pid });
+          this.emit('exit', 0, null);
+        });
+      }
+    }
+
+    kill() {
+      setImmediate(() => this.emit('exit', 0, null));
+      return true;
+    }
+  }
+
+  const { createWikiVectorDrainHost } = require('../src/wikiVectorDrainHost');
+  const vectorHost = createWikiVectorDrainHost({
+    startProcess: () => new FakeVectorDrainProcess(),
+    readyTimeoutMs: 100,
+    requestTimeoutMs: 100,
+    shutdownTimeoutMs: 100
+  });
+  const warmVectorResult = await vectorHost.run('C:\\warm-vector-data', {
+    limit: 1
+  }, config);
+  assert(warmVectorResult?.ok, `warm vector host request should complete: ${JSON.stringify(warmVectorResult)}`);
+  assert(FakeEmbeddingProcess.instances.length === 1,
+    `vector host should reuse the prewarmed embedding process, got ${FakeEmbeddingProcess.instances.length}`);
+  const warmVectorTelemetry = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
+  assert(warmVectorTelemetry?.coldStart === false && warmVectorTelemetry?.priority === 'index',
+    `vector host should record warm index telemetry: ${JSON.stringify(warmVectorTelemetry)}`);
+  await vectorHost.close();
+
   await embeddingHost.embedTextsWithHost(['no-worker-timing'], config, { inputType: 'query', priority: 'query' });
   const unmeasured = embeddingHost.getEmbeddingHostTelemetry(config)?.last;
   assert(unmeasured?.outcome === 'completed' && unmeasured?.coldStart == null, `completed requests without worker timing must keep coldStart unknown: ${JSON.stringify(unmeasured)}`);
