@@ -2528,8 +2528,11 @@ function runReusableRagWorker(workerData, signal) {
   });
 }
 
-async function runRagWorker(workerData, signal) {
-  const preparedWorkerData = await prepareMcpRagPayload(workerData, { signal });
+async function runRagWorker(workerData, signal, options: any = {}) {
+  const preparedWorkerData = await prepareMcpRagPayload(workerData, {
+    signal,
+    createMcpClient: options.createMcpClient
+  });
   return runRagInProviderProcess(preparedWorkerData, signal);
 }
 
@@ -3029,7 +3032,8 @@ function startProviderServer(options) {
                 messages: body.messages,
                 budgets: live.ragBudgets
               },
-              requestSignal
+              requestSignal,
+              { createMcpClient: options.createMcpClient }
             );
           })()
         : { docHits: [], messages: body.messages, ragTrace: preparedRagTrace };

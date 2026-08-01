@@ -1,5 +1,3 @@
-const { createMcpManager } = require('./agentic/mcpManager');
-
 const GENERIC_SEARCH_TOOL_NAMES = [
   'search_rules',
   'search_docs',
@@ -350,13 +348,31 @@ async function searchMcpRagHits(options: any = {}) {
       servers: eligibleServers
     }
   };
-  const managerFactory = typeof options.createManager === 'function' ? options.createManager : createMcpManager;
-  const manager = managerFactory({ agenticConfig: managerConfig, signal: controller.signal });
   const trace = emptyTrace(true);
   trace.attempted_server_count = eligibleServers.length;
+  let manager;
+  try {
+    if (typeof options.createMcpClient === 'function') {
+      manager = options.createMcpClient({
+        signal: controller.signal,
+        purpose: 'chat_rag'
+      });
+    } else if (typeof options.createManager === 'function') {
+      manager = options.createManager({ agenticConfig: managerConfig, signal: controller.signal });
+    } else {
+      throw new Error('mcp_process_client_unavailable');
+    }
+  } catch (err) {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener?.('abort', abortFromExternal);
+    trace.errors.push(compactError(err));
+    trace.error_count = trace.errors.length;
+    trace.duration_ms = Date.now() - startedAt;
+    return { hits: [], trace };
+  }
 
   try {
-    const discoveries = await Promise.all(eligibleServers.map((server) => manager.discoverServer(server, { probeAll: false })));
+    const discoveries = await Promise.all(eligibleServers.map((server) => manager.discoverServer(server.id, { probeAll: false })));
     const searched = await Promise.all(discoveries.map(async (discovery) => {
       if (discovery?.available !== true) {
         return {
@@ -420,6 +436,7 @@ async function prepareMcpRagPayload(payload: any = {}, options: any = {}) {
     ragConfig: payload.ragConfig,
     agenticConfig: payload.agenticConfig,
     signal: options.signal,
+    createMcpClient: options.createMcpClient,
     createManager: options.createManager
   });
   return {
