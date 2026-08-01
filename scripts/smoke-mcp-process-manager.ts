@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createMcpConnectionRegistry } = require('../src/agentic/mcpConnectionRegistry');
+const { createMcpProcessHost } = require('../src/mcpProcessHost');
 const { startUtilityProcess } = require('../src/utilityProcessLauncher');
 
 function assert(condition, message) {
@@ -175,6 +176,15 @@ async function waitForProcessExit(pid, timeoutMs = 5000) {
   throw new Error(`SMOKE FAIL: MCP server process remained alive: ${pid}`);
 }
 
+async function rejectionMessage(promise) {
+  try {
+    await promise;
+    return '';
+  } catch (err) {
+    return String(err?.message || err || '');
+  }
+}
+
 function createFakeManagerFactory() {
   const starts = new Map();
   const discoveries = new Map();
@@ -343,6 +353,51 @@ async function main() {
 
   await rpc.shutdown();
   await waitForProcessExit(first.structuredContent.pid);
+
+  const hostChildren = [];
+  const host = createMcpProcessHost({
+    startProcess: () => {
+      const hostChild = startUtilityProcess({
+        modulePath,
+        utilityProcess: {},
+        serviceName: 'MCP Process Host Smoke'
+      });
+      hostChildren.push(hostChild);
+      return hostChild;
+    },
+    readyTimeoutMs: 5000,
+    requestTimeoutMs: 5000,
+    shutdownTimeoutMs: 3000
+  });
+  await host.configure(agenticConfig(server('persistent_docs', {
+    command: nodeCommand(),
+    args: [identityServerPath],
+    env: { MCP_START_LOG: startLog },
+    allowTools: ['server_identity', 'delayed_identity']
+  })));
+  const firstClient = host.createClient({ purpose: 'smoke_first' });
+  const secondClient = host.createClient({ purpose: 'smoke_second' });
+  const hostFirst = await firstClient.callTool('persistent_docs', 'server_identity', {});
+  const scopedPending = firstClient.callTool('persistent_docs', 'delayed_identity', { delayMs: 2000 });
+  await firstClient.close();
+  const scopedError = await rejectionMessage(scopedPending);
+  assert(/scope.*closed|cancel/i.test(scopedError), 'closing one facade should reject only its active requests');
+  assert(host.getStatus().processRunning === true, 'closing one facade must not stop the utility process');
+  const hostSecond = await secondClient.callTool('persistent_docs', 'server_identity', {});
+  assert(hostSecond.structuredContent.pid === hostFirst.structuredContent.pid, 'another facade should retain the warm MCP server after scope close');
+
+  const exitedPending = secondClient.callTool('persistent_docs', 'delayed_identity', { delayMs: 2000 });
+  setTimeout(() => hostChildren[0].kill(), 50);
+  const exitError = await rejectionMessage(exitedPending);
+  assert(/exited|disconnect|closed/i.test(exitError), 'utility exit should reject every active facade request');
+  const restarted = await secondClient.callTool('persistent_docs', 'server_identity', {});
+  assert(hostChildren.length === 2, 'the next request should start exactly one replacement utility process');
+  assert(restarted.structuredContent.pid !== hostFirst.structuredContent.pid, 'replacement utility process should create a new MCP server process');
+  assert(host.getStatus().restartCount === 1, 'host status should count one utility-process restart');
+  await secondClient.close();
+  const hostClose = await host.close();
+  assert(hostClose.exited === true, 'host close should wait for graceful utility-process exit');
+  await waitForProcessExit(restarted.structuredContent.pid);
 
   console.log(JSON.stringify({ ok: true }));
 }
