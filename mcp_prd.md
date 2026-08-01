@@ -2,9 +2,9 @@
 
 ## 1. 요약
 
-Agentic runtime에 MCP(Model Context Protocol) 서버를 연결해 외부 tool, resource, prompt surface를 사용할 수 있게 한다. v1은 사용자가 선택한 범위에 맞춰 **Full MCP capability**를 지원하되, transport는 **stdio만** 지원한다. 설정은 Admin > Agentic Tools의 JSON editor에서 관리한다.
+Agentic runtime에 MCP(Model Context Protocol) 서버를 연결해 외부 tool, resource, prompt surface를 사용할 수 있게 한다. v1은 사용자가 선택한 범위에 맞춰 **Full MCP capability**를 지원하되, transport는 **stdio만** 지원한다. 서버는 Admin > MCP에서 ZIP, manifest 또는 manual stdio 설정으로 관리한다.
 
-핵심 방향은 MCP를 별도 runtime으로 만들지 않고, 기존 Agentic `toolRegistry` / `toolExecutor` / approval / event / persisted tool result 경로에 붙이는 것이다. 이렇게 해야 MCP tool도 기존 file, terminal, docs, memory tool과 같은 검증, timeout, 결과 크기 제한, trace, approval replay를 통과한다.
+MCP server connection과 discovery cache는 앱이 소유한 별도 utility process에서 장기 실행한다. Main process는 request-scoped facade와 IPC host만 보유하고, Agentic `toolRegistry` / `toolExecutor` / approval / event / persisted tool result 경로와 Chat의 read-only RAG adapter가 같은 MCP process를 공유한다. 따라서 MCP tool도 기존 file, terminal, docs, memory tool과 같은 검증, timeout, 결과 크기 제한, trace, approval replay를 통과하면서 매 요청마다 stdio server를 다시 시작하지 않는다.
 
 ## 2. 목표
 
@@ -14,14 +14,18 @@ Agentic runtime에 MCP(Model Context Protocol) 서버를 연결해 외부 tool, 
 - MCP resources/prompts는 모델이 호출할 수 있는 bridge tool로 노출한다.
 - MCP 호출 결과는 기존 Agentic tool result budget, persistence, event logging을 그대로 사용한다.
 - Admin에서 MCP JSON 설정, 서버 상태, discovery 결과, 오류를 확인하고 reload/test할 수 있다.
+- MCP ZIP/manifest/manual install, enable/disable, edit/remove lifecycle을 제공한다.
+- 활성 stdio server connection과 discovery cache를 Chat RAG, Agentic, approval replay, Admin에서 재사용한다.
+- 일반 Chat에는 명시적으로 허용된 read-only 데이터 검색 결과만 citation evidence로 제공한다.
+- utility process crash, 설정 변경, 요청 취소와 앱 종료의 lifecycle을 scope별로 관리한다.
 - smoke test에서 mock stdio MCP 서버로 tools/resources/prompts 전체 경로를 검증한다.
 
 ## 3. 비목표
 
 - v1에서는 Streamable HTTP, SSE, OAuth, remote auth flow를 지원하지 않는다.
-- v1에서는 MCP server를 앱 부팅 시 전역 daemon으로 계속 유지하지 않는다.
 - v1에서는 MCP resources/prompts를 system prompt에 자동 주입하지 않는다.
-- v1에서는 MCP server marketplace, install flow, server package manager를 만들지 않는다.
+- v1에서는 공개 marketplace, 자동 dependency resolver, package 서명 신뢰 체계를 제공하지 않는다.
+- v1에서는 utility process 장애 시 main process inline manager로 우회하지 않는다.
 - 일반 Chat에는 MCP 전체 capability나 mutating tool을 열지 않는다. `autoApproveReadOnly` server의 검증된 데이터 검색 tool 결과만 Chat RAG evidence로 허용하고, 전체 tools/resources/prompts surface는 Agentic 전용으로 유지한다.
 
 ## 4. 제품 결정
@@ -31,7 +35,7 @@ Agentic runtime에 MCP(Model Context Protocol) 서버를 연결해 외부 tool, 
   - resources/list, resources/templates/list, resources/read
   - prompts/list, prompts/get
 - Transport: stdio only
-- 설정 UX: JSON editor
+- 설정 UX: Admin > MCP의 package/manifest/manual form, server detail과 Advanced JSON
 - SDK: `@modelcontextprotocol/sdk@1.29.0`
   - 현재 repo는 CommonJS 빌드이므로 `@modelcontextprotocol/sdk`의 CJS-compatible export를 사용한다.
   - `@modelcontextprotocol/client`는 alpha line이고 ESM-only라 v1 기본값으로 사용하지 않는다.
@@ -51,9 +55,17 @@ Agentic runtime에 MCP(Model Context Protocol) 서버를 연결해 외부 tool, 
   - `mcp`와 `mcp:<serverId>` toolset resolution을 추가한다.
 - `src/agentic/runtime/privateAgentRuntime.ts`
   - `private_agent` 기본 toolset을 통해 MCP tool schema를 model request에 노출한다.
-  - run cancel/complete 시 MCP manager cleanup을 호출한다.
+  - run scope를 MCP facade에 연결하고 cancel/complete 시 해당 pending request만 정리한다.
+- `src/agentic/mcpConnectionRegistry.ts`
+  - server fingerprint, persistent connection, discovery cache, restart count를 관리한다.
+- `src/mcpProcessHost.ts`, `src/mcpProcessProtocol.ts`, `src/workers/mcpProcess.ts`
+  - main/utility process RPC, configuration reconcile, request cancellation, crash recovery를 담당한다.
+- `src/agentic/mcpInstallStore.ts`
+  - ZIP/manifest package를 `data/mcp/packages/`에 안전하게 설치하고 runtime config row를 만든다.
+- `src/mcpRagSearch.ts`
+  - read-only data search tool을 탐지하고 Chat RAG용 doc hit/trace로 정규화한다.
 - `src/ipc.ts`, `preload.ts`, `renderer/app.ts`
-  - Admin 설정, MCP status/reload/test IPC, JSON editor UI를 추가한다.
+  - install/edit/remove/enable, status/reload/test IPC와 Admin UI를 제공한다.
 
 ## 6. 설정 계약
 
@@ -110,20 +122,27 @@ secret 정책:
 
 ## 7. MCP manager 설계
 
-새 모듈을 추가한다.
+현재 구현은 세 계층으로 나뉜다.
 
-- `src/agentic/mcpManager.ts`
-- `src/agentic/tools/mcpTools.ts`
+- Main process `src/mcpProcessHost.ts`
+  - Electron `utilityProcess.fork()`를 통해 `src/workers/mcpProcess.ts`를 지연 시작한다.
+  - scope/request id를 붙인 RPC를 보내고 pending call을 추적한다.
+  - utility process가 종료되면 진행 중 RPC를 실패시키고, 다음 configure/request에서 새 process를 만든다.
+  - main process 안에서 별도 `McpManager`로 우회하지 않는다.
+- Utility process `src/workers/mcpProcess.ts`
+  - `src/agentic/mcpConnectionRegistry.ts`를 보유한다.
+  - 설정 fingerprint가 같은 server connection과 discovery cache를 유지한다.
+  - 변경·비활성화·삭제된 server만 닫고 새 설정을 적용한다.
+- Server manager `src/agentic/mcpManager.ts`
+  - stdio `Client`와 `StdioClientTransport`를 만들고 capability pagination, tool/resource/prompt call, timeout, stderr capture와 redaction을 담당한다.
 
-`mcpManager` 책임:
+Lifecycle 규칙:
 
-- 설정된 stdio 서버별 `Client`와 `StdioClientTransport` 생성
-- 서버 connect, capability discovery, pagination 처리
-- discovery cache TTL 적용
-- `callTool`, `readResource`, `getPrompt` 실행
-- timeout/cancel signal 전파
-- stderr를 diagnostics/event용으로 짧게 capture
-- run 종료, cancel, error 시 client close
+- 앱 시작은 MCP warmup 완료를 기다리지 않는다. Background discovery와 첫 foreground request는 같은 start promise에 합류한다.
+- Chat RAG, Agentic runtime, approval replay, Admin status/test는 scope가 다른 facade를 만들지만 같은 server registry를 사용한다.
+- scope `close()`와 request cancel은 대기 중 RPC만 정리하고 공유 server transport를 닫지 않는다.
+- `Reload all`, server 설정 변경/비활성화/삭제와 앱 종료만 해당 persistent connection을 닫는다.
+- status에는 `connectionReused`, wait/discovery/call 시간, `restartCount`, redaction된 last error를 제공한다.
 
 SDK import:
 
@@ -257,32 +276,40 @@ approval record 확장:
 
 ### 11.1 IPC
 
-`preload.ts`와 `src/ipc.ts`에 추가:
+`preload.ts`와 `src/ipc.ts`가 제공하는 현재 MCP 관리 contract:
 
 - `agentic:get-mcp-status`
-  - 현재 설정, 서버별 enabled/available, tools/resources/prompts count, last error 반환
+  - process/server 상태, enabled/available, capability count, warm/cold timing, restart count, redaction된 last error 반환
+- `agentic:list-mcp-installations`
+  - `data/mcp/packages/`의 관리형 package 목록 반환
+- `agentic:install-mcp-zip`, `agentic:install-mcp-manifest`
+  - path traversal/symlink/manifest 검사를 거친 package 설치와 server row 생성
+- `agentic:set-mcp-enabled`
+  - MCP 전체 enable/disable
+- `agentic:save-mcp-server`, `agentic:set-mcp-server-enabled`, `agentic:remove-mcp-server`
+  - server edit/enable/remove와 runtime configuration reconcile
 - `agentic:reload-mcp`
-  - discovery cache invalidation 후 재탐색
+  - 활성 server connection/discovery를 명시적으로 다시 시작
 - `agentic:test-mcp-server`
-  - 특정 server config로 connect + discovery dry run
+  - 관리 중인 server의 connect + discovery test
 
-기존 `config:get` / `config:save`는 MCP 설정 저장을 계속 담당한다.
+`config:get` / `config:save`의 Advanced JSON 경로도 전체 `agentic.mcp` 설정 저장을 계속 지원한다.
 
 ### 11.2 UI
 
-Admin > Agentic Tools 섹션에 추가:
+Admin > MCP가 제공하는 화면:
 
-- MCP JSON editor
-- Save는 기존 runtime config save 버튼을 사용
-- Reload MCP 버튼
-- Test selected server 버튼
+- Install manifest, Import MCP ZIP, Add stdio server
+- MCP 전체 enable/disable과 Reload all
+- server detail edit/enable/remove/test
+- Advanced JSON editor
 - 서버 상태 목록
   - id/title
   - enabled
   - available
   - tools/resources/templates/prompts count
-  - last error
-  - stderr preview redacted
+  - warm/cold, discovery/call ms, restart count
+  - redaction된 last error와 stderr preview
 
 UI는 기능 설명 문구를 길게 넣지 않고, 설정/상태/액션 중심으로 구성한다.
 
@@ -317,119 +344,49 @@ MCP result normalization:
 
 큰 결과는 `maybePersistToolResult()`와 `read_tool_result` 경로를 사용한다.
 
-## 13. 구현 단계
+## 13. 구현 상태
 
-### Phase 1: 설정과 SDK
+| Capability | 상태 | 주요 구현 |
+| --- | --- | --- |
+| 설정/SDK | 완료 | `agentic.mcp` normalize/validate, MCP SDK CJS client |
+| Full Agentic MCP | 완료 | tools, resources/templates, prompts, provider-safe dynamic registry |
+| Approval/replay | 완료 | mutability 판정, approval record, resume result projection |
+| Managed install | 완료 | ZIP, short manifest, manual stdio server, enable/edit/remove |
+| Persistent lifecycle | 완료 | utility process, per-server registry, fingerprint reconcile, scoped cancel |
+| Chat RAG | 완료 | allowlisted read-only data search adapter, citation/budget/failure isolation |
+| Admin diagnostics | 완료 | warm/cold, timing, restart count, redaction된 error/stderr |
+| Bundled DuckDuckGo workflow | 완료 | reproducible Windows x64 package, import and real search/fetch smoke |
+| Remote transport/OAuth | 범위 밖 | stdio-only v1 원칙 유지 |
 
-- `package.json` dependencies에 `@modelcontextprotocol/sdk` 추가
-- `src/agentic/agenticConfig.ts`에 `mcp` default/normalize/validate 추가
-- `scripts/smoke-config.ts`에 MCP 설정 정규화/거부 케이스 추가
+## 14. 테스트 기준
 
-완료 기준:
-
-- `npm.cmd run build`
-- `npm.cmd run smoke:config`
-
-### Phase 2: MCP manager
-
-- `src/agentic/mcpManager.ts` 추가
-- stdio connect/discovery/call/read/get/close 구현
-- timeout과 abort signal 처리
-- diagnostics redaction 구현
-
-완료 기준:
-
-- mock stdio server에 connect 가능
-- tools/resources/prompts discovery 가능
-- cancel 시 client close 호출
-
-### Phase 3: Registry integration
-
-- `src/agentic/tools/mcpTools.ts` 추가
-- MCP bridge tools 구현
-- MCP discovered tools를 registry에 등록
-- `src/agentic/toolsets.ts`에 `mcp`, `mcp:<serverId>` 처리 추가
-- `src/agentic/toolRegistry.ts`에서 MCP tool map 병합
-
-완료 기준:
-
-- MCP disabled이면 tool schema에 노출되지 않음
-- MCP enabled/configured이면 bridge tools와 discovered tools 노출
-- provider-safe name collision 처리
-
-### Phase 4: Approval/replay
-
-- MCP tool mutability 판단과 approval 요청 생성
-- approval replay metadata에 MCP 정보를 보존
-- 승인 후 `agentic:resume-run`에서 MCP result projection이 기존 tool result처럼 이어짐
-
-완료 기준:
-
-- approval required MCP call이 pending approval로 표시됨
-- 승인 후 동일 run/thread에서 재개됨
-- 거부 시 모델이 tool failure를 보고 후속 진행 가능
-
-### Phase 5: Admin UI
-
-- `src/ipc.ts`, `preload.ts`에 MCP status/reload/test 추가
-- `renderer/app.ts` Admin Agentic Tools 섹션에 JSON editor와 status panel 추가
-- `scripts/smoke-admin-diagnostics-ui.ts` 갱신
-
-완료 기준:
-
-- UI에서 MCP config JSON이 표시/저장됨
-- test/reload 결과와 오류가 redacted 상태로 표시됨
-
-### Phase 6: 문서와 전체 smoke
-
-- `README.md`, `manual.md`, `prd.md`에 MCP v1 범위와 설정 예시 반영
-- `scripts/smoke-agentic-mcp.ts` 추가
-- `package.json`에 `smoke:agentic-mcp` 추가
-- `scripts/smoke-all.ts`에 MCP smoke 추가
-
-완료 기준:
-
-- 전체 지정 smoke 통과
-- 문서가 stdio-only, Full MCP, secret policy를 명확히 설명
-
-## 14. 테스트 계획
-
-새 smoke:
-
-- `scripts/smoke-agentic-mcp.ts`
-  - mock stdio MCP server를 child process로 실행
-  - tools/list, tools/call
-  - resources/list, resources/templates/list, resources/read
-  - prompts/list, prompts/get
-  - sanitized tool name collision
-  - disabled server
-  - invalid config
-  - large output persistence
-  - timeout/error normalization
-
-갱신할 smoke:
-
-- `scripts/smoke-agentic-tool-registry.ts`
-  - MCP disabled hidden
-  - MCP configured visible
-- `scripts/smoke-agentic-private-parity.ts`
-  - private_agent alias가 available MCP를 포함
-- `scripts/smoke-config.ts`
-  - MCP config normalize/validate
-- `scripts/smoke-admin-diagnostics-ui.ts`
-  - Admin MCP editor/status rendering
-- `scripts/smoke-all.ts`
-  - MCP smoke 포함
+| Script | 검증 범위 |
+| --- | --- |
+| `smoke:config` | MCP default, normalize, id/type/command validation |
+| `smoke:agentic-mcp` | mock stdio tools/resources/templates/prompts, filtering, timeout, large result |
+| `smoke:agentic-mcp-management` | ZIP/manifest/manual install, edit/enable/remove와 IPC contract |
+| `smoke:agentic-tool-registry` | disabled/available dynamic tools와 provider-safe name |
+| `smoke:agentic-private-parity` | Private Agent toolset과 MCP availability parity |
+| `smoke:agentic-approval-safety` | read-only auto approval과 mutating/unknown replay gate |
+| `smoke:mcp-process-manager` | utility process connection reuse, config reconcile, scoped cancel, crash recovery |
+| `smoke:mcp-rag` | Chat read-only discovery, quota, citation hit, failure isolation |
+| `smoke:admin-diagnostics-ui` | MCP management/status/timing/redaction UI |
+| `smoke:mcp:duckduckgo` | packaged runtime import, search, fetch, internal-address block |
 
 검증 명령:
 
 ```powershell
 npm.cmd run build
 npm.cmd run smoke:config
+npm.cmd run smoke:agentic-mcp
+npm.cmd run smoke:agentic-mcp-management
 npm.cmd run smoke:agentic-tool-registry
 npm.cmd run smoke:agentic-private-parity
-npm.cmd run smoke:agentic-mcp
+npm.cmd run smoke:agentic-approval-safety
+npm.cmd run smoke:mcp-process-manager
+npm.cmd run smoke:mcp-rag
 npm.cmd run smoke:admin-diagnostics-ui
+npm.cmd run smoke:mcp:duckduckgo
 ```
 
 ## 15. Acceptance Criteria
@@ -441,10 +398,15 @@ npm.cmd run smoke:admin-diagnostics-ui
 - MCP resource/prompt는 bridge tool로 list/read/get 가능하다.
 - MCP tool 결과가 큰 경우 `storedToolResult`와 `read_tool_result`로 paging된다.
 - MCP mutating/unknown tool은 approval gate를 통과해야 한다.
-- Admin에서 MCP server status와 discovery error를 확인할 수 있다.
+- Chat은 자동 승인된 read-only 데이터 검색 결과만 RAG evidence로 사용할 수 있다.
+- 같은 server 설정은 요청 사이에 connection과 discovery cache를 재사용해야 한다.
+- 요청 취소는 해당 scope의 pending call만 중단하고 공유 server transport를 유지해야 한다.
+- 설정 변경, disable/remove와 reload는 영향받는 server만 reconcile해야 한다.
+- utility process crash 후 main process inline fallback 없이 다음 요청에서 복구해야 한다.
+- Admin에서 package lifecycle, server status, timing, restart count와 redaction된 discovery error를 확인할 수 있다.
 - mock MCP smoke와 기존 Agentic 핵심 smoke가 통과한다.
 
-## 16. 구현 시 주의사항
+## 16. 운영 및 변경 시 주의사항
 
 - 구현 전 `git status --short --branch`로 사용자 변경을 먼저 확인한다.
 - 기존 renderer/app.ts나 runtime 파일이 dirty이면 diff를 읽고 충돌 없이 작업한다.
@@ -452,3 +414,7 @@ npm.cmd run smoke:admin-diagnostics-ui
 - UI 변경 후에는 renderer 관련 smoke를 반드시 포함한다.
 - MCP stderr/stdout, env, args에는 secret이 섞일 수 있으므로 event와 diagnostics에서 redaction한다.
 - MCP server output은 untrusted data로 취급한다. system prompt나 developer instruction처럼 해석하지 않는다.
+- `envFromHost`는 환경 변수 값이 아니라 전달을 허용할 이름만 저장한다.
+- Chat RAG adapter에 새 도구를 추가할 때는 `readOnlyHint`, `destructiveHint`, server `autoApproveReadOnly`, schema와 result normalization을 모두 검증한다.
+- scope 종료와 app shutdown을 구분한다. 일반 request 종료에서 persistent transport를 닫으면 warm reuse 계약이 깨진다.
+- Utility process protocol을 바꾸면 host, worker, process manager smoke와 graceful shutdown을 함께 검증한다.

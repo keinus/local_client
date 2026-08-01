@@ -255,7 +255,7 @@ Provider는 OpenAI-compatible chat completion endpoint를 제공한다. 요청�
 
 RAG query는 마지막 user message에서 text content만 추출해 만든다. provider는 `body.messages`를 역순으로 탐색하여 마지막 user message를 찾고, `extractTextContent()`로 text part만 모은 뒤 trim한다. image attachment가 있으면 RAG를 비활성화하는 UI 경로가 있고, provider 자체도 Chat content validation을 수행한다.
 
-이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고, 이전 대화는 LLM prompt history로 남긴다. 이후 body budget이 초과되면 이전 history가 deterministic summary로 압축될 수 있다.
+이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고, 이전 대화는 LLM prompt history로 남긴다. 이후 body budget이 초과되면 이전 history가 deterministic summary로 압축될 수 있다. Renderer의 Chat composer는 image/text attachment metadata가 하나라도 있으면 `metadata.rag.enabled=false`로 payload를 만들기 때문에 일반 UI 경로에서는 첨부 해석과 Wiki/MCP 검색을 같은 요청에 섞지 않는다. Provider API를 직접 호출하는 client는 attachment metadata만으로 RAG가 자동 해제되지 않으므로 `metadata.rag.enabled`를 명시해야 한다.
 
 ### 5.3 RAG enable 조건
 
@@ -796,6 +796,10 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 | `smoke:wiki-vector-chunks` | tokenizer 검증 chunk 경계, 384/64/512 token 예산, 경계 검색 회귀 |
 | `smoke:wiki-vector-queue-plan` | queue 생성 순서 복합 인덱스와 query plan |
 | `smoke:wiki-vector-drain-total` | worker가 1000건을 넘는 queue를 누락 없이 drain |
+| `smoke:wiki-vector-drain-process` | automatic `after_commit` utility process RPC, batch drain, cancel/shutdown |
+| `smoke:wiki-vector-repair-resync` | durable finalize 및 identity mismatch 복구 |
+| `smoke:mcp-process-manager` | persistent MCP utility process 연결 재사용, 설정 reconcile, crash recovery |
+| `smoke:mcp-rag` | read-only MCP hit의 Wiki RAG 병합과 failure isolation |
 | `smoke:wiki-reranker-real` | reranker real model |
 
 `benchmark:wiki-vector-drain`은 fixture 생성부터 실제 vector queue, tokenizer-aware chunking, LanceDB write, SQLite 상태 갱신까지 product core path를 측정한다. 기본 `stub` mode는 bundled E5 tokenizer를 그대로 사용하고 embedding 추론만 고정 vector로 대체하므로 chunking/storage 병목을 분리해 볼 수 있다.

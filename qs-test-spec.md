@@ -1,28 +1,30 @@
-# QS Test Spec v0.8 - 사유 기록 (Personal Archive)
+# QS Test Spec v0.9 - 사유 기록 (Personal Archive)
 
-- 기준일: 2026-06-10
-- 기준 구현: `personal-archive-desktop 0.6.3`
+- 기준일: 2026-08-01
+- 기준 구현: `personal-archive-desktop 0.6.23`
 - 기준 문서: `prd.md`
 - 목적: 현재 코드와 실제 실행 결과를 기준으로 회귀 범위를 다시 고정한다.
 
 ## 1. 테스트 전략
 
-현재 저장소의 품질 기준은 아래 5층으로 본다.
+현재 저장소의 품질 기준은 아래 6층으로 본다.
 
 - 정적/모듈 검증
   - 설정 검증, IPC 계약, 보안 플래그, context assembler, embedder
 - 로컬 smoke
   - Wiki 저장소, raw source, Markdown folder import, KB ZIP, vector/RAG, 지식 정리
 - Electron 실동작 검증
-  - Chat/Agentic/Knowledge/Admin 화면 진입, 채팅, 설정 저장, 스레드/지식 목록 반영
+  - Chat/Agentic/Knowledge/Admin 화면 진입, 첨부, HTML preview, 설정 저장, 스레드/지식 목록 반영
 - Agentic 실동작 검증
-  - step별 reasoning/assistant/command/result transcript, approval resume, session DB event 보존
+  - 대화별 model lock, step별 transcript, TODO evidence, approval resume, session DB event 보존
+- Process/lifecycle 검증
+  - reusable RAG worker, MCP/embedding/vector utility process, scoped cancellation, graceful shutdown
 - 외부 통합 검증
   - Open WebUI 연동, 실제 upstream 모델 목록/채팅
 
-## 2. 2026-06-10 Agentic 기준선
+## 2. 2026-08-01 Agentic 기준선
 
-v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 transcript로 복원되는지 확인하는 것이다.
+v0.6.23의 Agentic 회귀 기준은 thread model invariant, persistent session/recovery와 streaming event가 renderer에서 step별 transcript/TODO evidence로 복원되는지 함께 확인하는 것이다.
 
 실행 완료 기준:
 
@@ -33,6 +35,9 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - `npm run smoke:agentic-file-tools`
 - `npm run smoke:agentic-recovery-repeat`
 - `npm run smoke:agentic-docs`
+- `npm run smoke:agentic-slash-commands`
+- `npm run smoke:agentic-mcp-management`
+- `npm run smoke:mcp-process-manager`
 
 검증 메모:
 
@@ -42,8 +47,11 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - failed run이어도 이미 받은 reasoning/command/result는 유지하고 `run.finalText` 또는 `run.error`를 error segment로 표시한다.
 - session DB는 streaming delta를 coalesce한 뒤 cap을 적용해 긴 reasoning/text의 앞부분과 마지막 chunk를 보존한다.
 - Admin `Always allow approvals`를 켠 새 run은 file/terminal/process tool approval을 요구하지 않는다.
+- 첫 run의 model은 thread에 고정되고 follow-up/resume에서 다른 model을 요청하면 거부된다.
+- `/misra`는 Private Airgap Docs MCP와 `/standards/misra` library로 route를 제한한다.
+- MCP request scope가 닫혀도 공유 stdio server connection과 discovery cache는 유지된다.
 
-## 3. 2026-06-10 실행 기준선
+## 3. 2026-08-01 실행 기준선
 
 실행 완료:
 
@@ -66,6 +74,12 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - `npm run smoke:wiki-vector-sync`
 - `npm run smoke:knowledge-wiki-ui`
 - `npm run smoke:agentic-docs`
+- `npm run smoke:chat-attachments`
+- `npm run smoke:conversation-find`
+- `npm run smoke:html-preview`
+- `npm run smoke:main-lifecycle`
+- `npm run smoke:graceful-gpu-shutdown`
+- `npm run smoke:wiki-vector-drain-process`
 
 실행 메모:
 
@@ -73,6 +87,9 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - `smoke:openwebui:e2e`는 `OPENWEBUI_TOKEN` 부재로 이번 기준선에서 제외했다.
 - 사용자 화면 기준 주요 view는 `Chat`, `Agentic`, `Knowledge`, `Admin`이다.
 - SQLite 기반 smoke 중 Electron ABI가 필요한 경로는 npm script의 `run-electron-node.js` wrapper를 기준으로 본다.
+- `smoke:all`은 빠른 회귀 묶음이며 실제 LLM, real model download, packaged DuckDuckGo network 검증은 별도 명령으로 분리한다.
+- `smoke:chat-attachment-paste-ui`의 EOF hold 구간은 terminal SSE frame과 renderer 완료 처리 사이의 짧은 timing window를 관찰한다. 2026-08-01 검증에서 `중지` 대신 이미 `보내기`로 복귀한 일시 실패가 1회 있었고 단독 재실행은 통과했다. Provider는 upstream EOF가 아니라 terminal frame에서 local response를 끝낼 수 있으므로 이 assertion은 안정화 대상이다.
+- `smoke:agentic-completion-ui`는 preload API 확인 후 고정 1초만 기다리고 Agentic navigation을 클릭한다. `smoke:all` 누적 부하에서 renderer app script와 event listener 설치가 늦어지면 `agentic_view_visible` timeout이 날 수 있으며, 2026-08-01 단독 재실행은 통과했다. Nav element와 renderer readiness를 조건으로 기다리도록 smoke harness를 보강해야 한다.
 
 ## 4. 자동화 커버리지 매핑
 
@@ -138,7 +155,7 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
   - 설정 validation
 
 - `smoke:history`
-  - history JSON 저장
+  - shared SQLite의 history thread/message/UI state 저장
 
 - `smoke:logger`
   - 회전 로그
@@ -154,6 +171,15 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 
 - `smoke:context`
   - context hit relevance filtering과 deterministic output
+
+- `smoke:main-lifecycle`, `smoke:graceful-gpu-shutdown`
+  - Provider/IPC/utility process/LanceDB/SQLite 종료 순서와 renderer 진행 표시
+
+- `smoke:mcp-process-manager`
+  - MCP utility process connection reuse, config reconcile, scope cancel, crash recovery
+
+- `smoke:wiki-vector-drain-process`
+  - automatic `after_commit` vector drain utility process와 shutdown
 
 ### 4.5 Agentic
 
@@ -187,6 +213,12 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - `smoke:agentic-recovery-repeat`
   - `empty_response`, `invalid_tool`, `artifact_incomplete` 반복 복구
   - 같은 오류 반복 시 중단 메시지 표면화
+
+- `smoke:agentic-slash-commands`
+  - `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra` 정규화와 route
+
+- `smoke:agentic-mcp-management`
+  - ZIP/manifest/manual server 등록과 enable/edit/remove IPC
 
 ## 5. 기능 시험 항목
 
@@ -237,6 +269,22 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - 기대결과:
   - 경고 없이 SQLite 경로가 활성화된다.
   - 경고가 있으면 fallback 동작으로 분류하고 릴리스 블로커 여부를 판단한다.
+
+### QS-ELEC-004 HTML preview 격리와 종료 lifecycle
+
+- 목적: 실행 가능한 HTML preview와 장기 실행 process가 Electron 보안/종료 경계를 벗어나지 않는지 확인한다.
+- 절차:
+  1. Markdown HTML code block에서 preview를 연다.
+  2. 외부 HTTP request, redirect, 새 창과 permission을 시도한다.
+  3. MCP, embedding 또는 vector drain이 준비된 상태에서 앱 종료를 요청한다.
+- 기대결과:
+  - preview는 별도 sandbox/partition에서 열리고 Node/preload bridge가 없다.
+  - `data:`, `blob:`, `about:` 이외 request와 redirect, 새 창, permission이 차단된다.
+  - 종료 진행 상태가 표시되고 Provider, jobs, utility process, DB가 제한 시간 안에 정리된다.
+- 자동화 기준:
+  - `smoke:html-preview`
+  - `smoke:main-lifecycle`
+  - `smoke:graceful-gpu-shutdown`
 
 ### QS-PROV-001 `/v1/models` fallback 응답
 
@@ -340,6 +388,40 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - 자동화 기준:
   - `smoke:agentic-session-db`
 
+### QS-AGENTIC-005 대화별 모델 잠금
+
+- 목적: Agentic thread가 첫 run의 model을 follow-up과 approval resume까지 일관되게 사용하는지 확인한다.
+- 절차:
+  1. 새 Agentic 대화에서 model A를 선택하고 첫 run을 시작한다.
+  2. 같은 thread에서 model B로 follow-up 또는 resume을 요청한다.
+  3. `새 대화`에서 model B를 선택한다.
+- 기대결과:
+  - 첫 run 뒤 model selector가 잠기고 thread/session/workspace history에 model A가 저장된다.
+  - 같은 thread의 model B 요청은 `agentic_thread_model_mismatch`로 거부된다.
+  - 새 thread에서는 model B를 선택할 수 있다.
+- 자동화 기준:
+  - `smoke:agentic-workspace-ui`
+  - `smoke:agentic-workspace-history`
+  - `smoke:agentic-approval-resume`
+
+### QS-AGENTIC-006 MCP persistent lifecycle
+
+- 목적: 여러 consumer가 MCP 연결을 재사용하고 요청 취소·설정 변경·crash를 올바르게 분리하는지 확인한다.
+- 절차:
+  1. mock stdio MCP를 활성화하고 Admin status, Agentic call, Chat RAG를 순서대로 실행한다.
+  2. 한 request scope를 취소한 뒤 다음 MCP call을 실행한다.
+  3. server 설정을 변경하고 utility process를 비정상 종료한 뒤 다시 호출한다.
+- 기대결과:
+  - 설정이 같으면 connection/discovery cache를 재사용한다.
+  - scope 취소는 해당 pending RPC만 중단한다.
+  - 설정 변경은 영향받은 server만 reconcile한다.
+  - crash 시 inline fallback 없이 진행 중 요청이 실패하고 다음 요청이 새 process를 시작한다.
+- 자동화 기준:
+  - `smoke:agentic-mcp`
+  - `smoke:agentic-mcp-management`
+  - `smoke:mcp-process-manager`
+  - `smoke:mcp-rag`
+
 ### QS-PROV-005 KB 선택 우선순위
 
 - 목적: KB 선택이 header > body > default 순서로 적용되는지 확인한다.
@@ -377,13 +459,17 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 
 ### QS-WORK-002 모델 목록 새로고침
 
-- 목적: Chat 모델 목록이 applied config 기준으로 갱신되는지 확인한다.
+- 목적: Chat 모델 목록이 저장된 upstream config와 동기화되는지 확인한다.
 - 절차:
-  1. Admin 저장 후 앱 재시작
-  2. Chat에서 모델 목록 새로고침
+  1. Admin에서 Base URL과 기본 model을 저장한다.
+  2. 재시작하지 않고 Chat으로 돌아온다.
+  3. 모델 목록을 새로고침한다.
 - 기대결과:
+  - 저장된 upstream 설정과 현재 profile token이 즉시 적용된다.
   - upstream 연결 시 원격 모델 목록이 나온다.
   - 연결 실패 시 fallback 모델 정보로 내려간다.
+- 자동화 기준:
+  - `smoke:chat-model-sync`
 
 ### QS-WORK-003 대화 압축 fallback
 
@@ -394,8 +480,9 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 - 기대결과:
   - 첫 시도 실패 후 이전 대화가 system summary로 압축된다.
   - 최종 요청은 성공한다.
-- 현재 상태:
-  - 코드 구현은 존재하지만 전용 smoke는 아직 없다.
+- 자동화 기준:
+  - `smoke:rag-upstream-prompt-budget`
+  - `smoke:long-prompt-rendering`
 
 ### QS-WORK-004 Chat 세션 제어 확인
 
@@ -407,6 +494,37 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
   - 예전 Code KB용 `codeTopK` 제어는 보이지 않는다.
 - 자동화 기준:
   - `smoke:workspace-ui`
+
+### QS-WORK-005 Chat/Agentic 파일 첨부
+
+- 목적: image/text attachment의 입력 제한, 전송, 저장과 history 복원이 일치하는지 확인한다.
+- 절차:
+  1. PNG/JPEG/WEBP와 text/code file을 선택하거나 clipboard에서 붙여넣는다.
+  2. 4개 초과, 8 MiB 초과 image, 1 MiB 초과 text, binary file을 각각 시도한다.
+  3. 첨부 요청을 전송하고 thread를 다시 연다.
+- 기대결과:
+  - 최대 4개만 허용하고 중복 clipboard image를 제거한다.
+  - image는 축소 후 `data/attachments/chat/`에 content hash로 저장된다.
+  - text는 `<attached_file>` block으로 prompt에 들어간다.
+  - Chat attachment 요청은 RAG가 disabled이고 history에 안전한 metadata가 남는다.
+- 자동화 기준:
+  - `smoke:chat-attachments`
+  - `smoke:chat-attachment-paste-ui`
+  - `smoke:agentic-workspace-ui`
+
+### QS-WORK-006 대화 내 찾기
+
+- 목적: Chat과 Agentic transcript에서 현재 검색 결과를 keyboard와 button으로 이동할 수 있는지 확인한다.
+- 절차:
+  1. 같은 단어가 여러 번 포함된 Chat/Agentic 대화를 연다.
+  2. `찾기`를 열고 검색어를 입력한다.
+  3. Enter/Shift+Enter와 이전/다음 버튼을 사용한다.
+- 기대결과:
+  - match count와 active index가 갱신된다.
+  - active match가 scroll 영역에 표시된다.
+  - 닫으면 highlight와 검색 state가 정리된다.
+- 자동화 기준:
+  - `smoke:conversation-find`
 
 ### QS-WIKI-001 raw source 추가와 교체
 
@@ -496,17 +614,20 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 
 ### QS-WIKI-007 Semantic vector와 fallback
 
-- 목적: Wiki page vector sync와 LanceDB/embedding fallback 상태가 올바른지 확인한다.
+- 목적: 기본 `after_commit` vector sync와 LanceDB/embedding fallback 상태가 올바른지 확인한다.
 - 절차:
   1. semantic vector를 켠 상태에서 Wiki page를 생성/수정한다.
-  2. vector retry와 rebuild를 실행한다.
-  3. LanceDB 또는 embedding provider가 없을 때 상태를 확인한다.
+  2. 별도 수동 drain 없이 queue가 자동 처리되는지 확인한다.
+  3. vector retry와 rebuild를 실행한다.
+  4. LanceDB 또는 embedding provider가 없을 때 상태를 확인한다.
 - 기대결과:
   - Wiki page는 vector queue에 들어가고 raw source는 기본 vector 대상에서 제외된다.
   - 반복 수정은 같은 문서의 queue row로 coalesce된다.
+  - `after_commit` 모드에서는 vector drain utility process가 queue를 자동 소비한다.
   - unavailable 환경은 failed/skipped로 정리되고 앱 기능 전체를 중단하지 않는다.
 - 자동화 기준:
   - `smoke:wiki-vector-sync`
+  - `smoke:wiki-vector-drain-process`
   - `smoke:wiki-vector-lancedb-missing`
 
 ### QS-KNOW-001 Knowledge UI와 job 상태
@@ -524,26 +645,31 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
   - `smoke:knowledge-wiki-ui`
   - `smoke:job-manager`
 
-### QS-ADMIN-001 설정 저장과 restartRequired
+### QS-ADMIN-001 설정 저장과 hot reload/restartRequired
 
-- 목적: 저장된 설정과 applied 설정이 분리되어 표시되는지 확인한다.
+- 목적: hot reload 가능한 설정과 재시작이 필요한 설정의 applied 상태가 정확히 분리되는지 확인한다.
 - 절차:
-  1. Admin에서 base URL 또는 model 변경 후 저장
+  1. Admin에서 upstream base URL/model, RAG 또는 Agentic 설정을 변경하고 저장한다.
+  2. 재시작 없이 Chat/Agentic에서 변경값을 사용한다.
+  3. config file에서 Provider listen host/port, Wiki storage 또는 logging 설정을 변경한 뒤 상태를 확인한다.
 - 기대결과:
-  - 저장은 즉시 된다.
-  - `pendingRestart`가 true가 된다.
-  - 재시작 전 채팅은 이전 applied 값을 계속 사용한다.
+  - upstream, API path, Provider request limit/timeout/rate, RAG와 Agentic 설정은 저장 직후 applied 상태에 반영된다.
+  - Provider listen host/port, Wiki storage와 logging처럼 시작 시 구성되는 값이 달라지면 saved/applied 차이와 `pendingRestart`가 표시된다.
+- 자동화 기준:
+  - `smoke:config`
+  - `smoke:chat-model-sync`
 
-### QS-ADMIN-002 토큰 저장과 적용 차이
+### QS-ADMIN-002 토큰 즉시 적용
 
-- 목적: 토큰 저장이 즉시 파일에는 반영되지만 chat path에는 재시작 후 반영된다는 점을 확인한다.
+- 목적: 암호화 토큰 저장 뒤 현재 profile의 runtime credential이 즉시 갱신되는지 확인한다.
 - 절차:
   1. token 저장
   2. Admin 모델 동기화
-  3. 재시작 전후 채팅 비교
+  3. 재시작하지 않고 Chat과 Knowledge 경로에서 upstream 요청
 - 기대결과:
-  - 모델 동기화는 즉시 될 수 있다.
-  - 채팅 applied token 상태는 재시작 후 true가 된다.
+  - token file과 Admin token metadata가 갱신된다.
+  - 현재 applied profile과 일치하면 모델 동기화, Chat, Knowledge 요청에 즉시 적용된다.
+  - 다른 profile의 token 저장은 현재 applied profile credential을 바꾸지 않는다.
 
 ### QS-ADMIN-003 UI 비노출 설정 확인
 
@@ -576,16 +702,18 @@ v0.5.30의 Agentic 회귀 기준은 streaming event가 renderer에서 step별 tr
 
 ### QS-HIST-001 히스토리 저장
 
-- 목적: thread별 메시지가 JSON에 저장되는지 확인한다.
+- 목적: thread별 메시지와 UI state가 공유 SQLite DB에 저장되는지 확인한다.
 - 절차:
   1. 질문/응답 2쌍 생성
   2. `history:list`, `history:meta` 확인
+  3. `data/llm_wiki.sqlite`의 `history_threads`, `history_messages`, `history_ui` 확인
 - 기대결과:
   - `thread_id`, `role`, `content`, `created_at`, `metadata_json`이 저장된다.
+  - 기존 `chat-history.json`이 있으면 한 번 migration된 뒤 SQLite가 기준 저장소가 된다.
 - 자동화 기준:
   - `smoke:history`
 
-## 5. 종료 기준
+## 6. 종료 기준
 
 - P0/P1 결함 0건
 - 자동화 smoke 전체 통과

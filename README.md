@@ -14,8 +14,8 @@ raw source -> reviewed Wiki -> cited answer -> reusable archive
 - 영문 보조명: `Personal Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PersonalArchive`
-- 현재 버전: `0.6.3`
-- 문서 기준일: `2026-06-26`
+- 현재 버전: `0.6.23`
+- 문서 기준일: `2026-08-01`
 - 주요 기술: Electron, TypeScript, SQLite FTS5, LanceDB, Transformers.js, React, OpenAI-compatible API
 - 관련 문서: [사용자 매뉴얼](./manual.md), [제품 요구사항](./prd.md), [기술 사양](./spec.md), [RAG 설계 문서](./rag.md)
 
@@ -105,6 +105,8 @@ Chat은 Wiki와 읽기 전용 MCP 근거를 합친 RAG 대화와 history를 담�
 - 모델 선택, 모델 새로고침, stream on/off
 - RAG on/off, 통합 근거 Top-K 조정
 - `Balanced`, `Deep Wiki`, `Fast` preset
+- PNG/JPEG/WEBP 이미지와 텍스트·코드 파일 첨부, 클립보드 붙여넣기
+- 현재 대화 안에서 일치 항목을 이동하는 conversation find
 - citation, citation modal, RAG trace 확인
 - 가치 있는 assistant 답변을 편집 가능한 Wiki draft로 열어 citation Source를 검토한 뒤 명시적으로 저장
 - 대화 thread 저장과 최근 thread 복원
@@ -143,11 +145,15 @@ Knowledge는 원본 자료와 정리된 Wiki 지식을 관리합니다.
 Agentic은 workspace 폴더를 지정해 Private Agent 방식 작업을 실행하는 화면입니다. 일반 Chat의 토글이 아니라 별도 작업 모드로 분리되어 있습니다.
 
 - workspace-scoped file, patch, terminal, process 도구
+- workspace를 Explorer 또는 VS Code로 열기
+- 첫 실행 전 모델 선택과 대화별 모델 잠금
+- 이미지·텍스트 파일 첨부와 대화 내 찾기
 - memory, session search, skills, delegation 도구
 - Admin > Skills에서 설치하는 Superpowers skill pack
 - stdio MCP server의 tools/resources/prompts
 - approval-gated write/execute
 - step-scoped reasoning과 folded command/result transcript
+- 현재 작업과 TODO evidence를 보여 주는 진행 패널
 - recovery, error, approval segment 표시
 - cancel, resume, approval replay
 
@@ -215,6 +221,10 @@ Local rerank는 항상 적용됩니다. 기본 모델은 `onnx-community/gte-mul
 
 Agentic 실행 전에는 반드시 workspace 폴더를 선택해야 합니다. 선택된 폴더는 Private Agent의 `TERMINAL_CWD`/기본 `workdir`에 대응하며, renderer와 provider 요청은 절대 경로 대신 `workspace_id`를 사용합니다. Provider는 `metadata.agentic.enabled: true` 요청에서 `metadata.agentic.workspace_id`가 없거나 registry에 없으면 `agentic_workspace_required` 또는 `agentic_workspace_not_found`로 거부합니다.
 
+Agentic 모델은 새 대화의 첫 실행 전에 선택합니다. 첫 run이 시작되면 해당 thread의 모델이 session DB와 workspace history에 고정되고, follow-up과 approval resume도 같은 모델을 사용합니다. 다른 모델이 필요하면 `새 대화`를 시작해야 하며, renderer와 IPC는 불일치 요청을 `agentic_thread_model_mismatch`로 거부합니다.
+
+Chat과 Agentic composer는 한 요청에 최대 4개 파일을 받습니다. 이미지 원본은 PNG/JPEG/WEBP, 파일당 최대 8 MiB이며 renderer가 최대 1536px·약 700 KiB JPEG로 축소한 뒤 `data/attachments/chat/`에 content hash 이름으로 저장합니다. 텍스트·코드 파일은 파일당 최대 1 MiB이고 바이너리 여부를 검사한 뒤 `<attached_file>` block으로 prompt에 붙습니다. Chat UI는 첨부가 있는 요청에서 통합 RAG를 끄므로 첨부 해석과 Wiki/MCP 근거 검색을 한 요청에 섞지 않습니다. 이미지 입력은 선택한 upstream 모델이 image content part를 지원해야 합니다.
+
 Agentic 상태는 workspace 폴더가 아니라 앱 data 아래 중앙 home에 저장됩니다.
 
 ```text
@@ -248,7 +258,7 @@ Workspace 폴더에는 portable identity와 policy만 둡니다.
 
 Agentic Skills는 bundled/user/workspace skill 외에 `data/agentic/skill-packs/<pack-id>/skills`를 읽습니다. Admin > Skills의 `Install Superpowers`는 `obra/Superpowers`를 `data/agentic/skill-packs/superpowers`에 git clone/update하고, `using-superpowers`를 bootstrap skill로 system prompt에 짧게 주입합니다. 1차 구현은 `.codex-plugin/plugin.json`의 `skills` 경로만 해석하며, Superpowers의 session-start command hook은 자동 실행하지 않습니다.
 
-Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다.
+Agentic 입력 첫 줄에는 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra` 같은 slash command를 사용할 수 있습니다. `/design`은 작업 본문에서 명령 토큰을 제거하고, workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽어 UI, frontend, renderer, CSS, visual, transcript rendering 관련 판단에만 사용합니다. 같은 디자인 키워드가 일반 요청에 들어와도 디자인 컨텍스트를 자동으로 붙입니다. `/misra`는 Private Airgap Docs MCP만 선택해 `query_docs`로 `MISRA 룰북`(`/standards/misra`)을 먼저 조회하며, 해당 서버나 library가 없으면 다른 출처로 조용히 대체하지 않고 unavailable 상태를 보고합니다.
 
 Agentic MCP v1은 Admin > MCP에서 관리합니다. ZIP을 가져오거나 `Install manifest`에 JSON을 붙여넣으면 앱 data 아래 `mcp/packages/`에 관리 항목을 만들고, `agentic.mcp.servers[]` 설정을 자동으로 추가한 뒤 즉시 discovery test를 실행합니다. MCP의 전체 tool/resource/prompt capability는 Agentic registry에만 붙고, 일반 Chat에는 명시적으로 허용된 읽기 전용 데이터 검색 결과만 RAG evidence로 들어갑니다. 서버가 available이면 Agentic MCP tool은 `mcp__<serverId>__<toolName>` 형태의 provider-safe 이름으로 노출되고, resources/prompts는 `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` bridge tool로 접근합니다. MCP tool call은 기본 approval 대상이며, server 설정의 `autoApproveReadOnly`와 MCP tool annotation의 `readOnlyHint`가 모두 맞을 때만 자동 실행됩니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 이 ZIP 설치 경로로 등록하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
 
@@ -378,8 +388,12 @@ portable 실행에서는 `PORTABLE_EXECUTABLE_DIR` 아래의 `data/`를 사용�
 | 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic session DB | `data/agentic/state.sqlite` |
 | Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
+| Agentic skill packs | `data/agentic/skill-packs/` |
+| 관리형 MCP packages | `data/mcp/packages/` |
+| Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
 | 로그 | `data/logs/app.log` |
 | 부트스트랩 오류 로그 | `data/logs/bootstrap-error.log` |
+| Renderer 진단 로그 | `data/logs/renderer-diagnostics.log` |
 | Wiki DB | `data/llm_wiki.sqlite` |
 | Wiki assets | `data/wiki_assets/` |
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
@@ -399,6 +413,7 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ chat-markdown-viewer.tsx     # 채팅 Markdown viewer 원본
 │  ├─ index.html
 │  ├─ styles.css
+│  ├─ styles-v3/                    # 화면별 renderer stylesheet
 │  └─ assets/
 ├─ src/
 │  ├─ providerServer.ts            # OpenAI 호환 Provider와 Wiki REST API
@@ -406,6 +421,7 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ config.ts                    # runtime config 기본값, merge, validation
 │  ├─ apiPaths.ts                  # Provider/upstream endpoint path 기본값과 검증
 │  ├─ secretStore.ts               # provider key와 upstream token 암호화 저장
+│  ├─ attachmentStore.ts           # image attachment 저장·검증
 │  ├─ sqliteDb.ts                  # 공용 SQLite 연결, WAL/maintenance
 │  ├─ historyStore.ts              # SQLite 기반 chat thread 저장
 │  ├─ wikiStore.ts                 # SQLite Wiki, FTS, import/export, materialize
@@ -416,9 +432,16 @@ upstream token과 provider key는 config JSON에 저장하지 않고 local AES-G
 │  ├─ llmClient.ts                 # OpenAI 호환 LLM 호출 공통 유틸
 │  ├─ modelCatalog.ts              # upstream 모델 목록 정규화
 │  ├─ openAi*Transform.ts          # 모델별 메시지, token, tool schema 변환
-│  └─ agentic/                     # workspace-scoped Agentic runtime
+│  ├─ embeddingHost.ts             # shared embedding utility-process RPC
+│  ├─ wikiVectorDrainHost.ts       # automatic vector drain utility-process RPC
+│  ├─ mcpProcessHost.ts            # persistent MCP utility-process RPC
+│  ├─ agentic/                     # workspace-scoped Agentic runtime
+│  └─ workers/                     # RAG/import/vector/MCP/embedding entrypoints
 ├─ resources/
 │  ├─ prompts/                     # runtime prompt templates
+│  ├─ mcp/                         # packageable MCP runtime resources
+│  ├─ models/transformers/         # bundled embedding/reranker models
+│  ├─ skills/                      # bundled/optional Agentic skills
 │  ├─ THIRD_PARTY_MODELS.md
 │  └─ licenses/
 ├─ scripts/                        # build, packaging, smoke scripts
@@ -503,6 +526,20 @@ npm run smoke:agentic-tool-validation
 npm run smoke:agentic-loop
 npm run smoke:rag-eval-suite
 npm run smoke:admin-diagnostics-ui
+npm run smoke:chat-attachments
+npm run smoke:chat-attachment-paste-ui
+npm run smoke:conversation-find
+npm run smoke:html-preview
+npm run smoke:chat-model-sync
+npm run smoke:agentic-slash-commands
+npm run smoke:agentic-mcp-management
+npm run smoke:mcp-process-manager
+npm run smoke:mcp-rag
+npm run smoke:wiki-vector-drain-process
+npm run smoke:long-prompt-rendering
+npm run smoke:graceful-gpu-shutdown
+npm run smoke:help-about-menu
+npm run smoke:open-source-license-notice
 ```
 
 실제 모델 다운로드와 네트워크가 필요한 검증:
