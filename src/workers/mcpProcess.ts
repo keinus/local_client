@@ -30,8 +30,17 @@ function subscribeToParent(listener) {
   return () => process.off('message', wrapped);
 }
 
+function postScopedEvent(event) {
+  const eventServerId = String(event?.serverId || '');
+  const scopeIds = new Set<string>();
+  for (const row of requests.values()) {
+    if (!eventServerId || !row.serverId || row.serverId === eventServerId) scopeIds.add(row.scopeId);
+  }
+  for (const scopeId of scopeIds) postToParent({ type: 'event', scopeId, event });
+}
+
 const registry = createMcpConnectionRegistry({
-  onEvent: (event) => postToParent({ type: 'event', event })
+  onEvent: postScopedEvent
 });
 
 async function dispatchOperation(request, signal) {
@@ -90,7 +99,12 @@ async function handleRequest(rawMessage) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort('mcp_process_deadline_exceeded'), request.deadlineMs - Date.now());
   timer.unref?.();
-  requests.set(request.requestId, { scopeId: request.scopeId, controller, timer });
+  requests.set(request.requestId, {
+    scopeId: request.scopeId,
+    serverId: String(request.payload?.serverId || ''),
+    controller,
+    timer
+  });
   try {
     const result = await dispatchOperation(request, controller.signal);
     postToParent({ type: 'result', requestId: request.requestId, result });

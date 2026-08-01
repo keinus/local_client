@@ -58,6 +58,7 @@ server.registerTool('server_identity', {
   annotations: { readOnlyHint: true, destructiveHint: false }
 }, async () => {
   callCount += 1;
+  console.error('scope-event:' + callCount);
   const identity = { pid: process.pid, callCount };
   return { content: [{ type: 'text', text: JSON.stringify(identity) }], structuredContent: identity };
 });
@@ -375,9 +376,14 @@ async function main() {
     env: { MCP_START_LOG: startLog },
     allowTools: ['server_identity', 'delayed_identity']
   })));
-  const firstClient = host.createClient({ purpose: 'smoke_first' });
-  const secondClient = host.createClient({ purpose: 'smoke_second' });
+  const firstEvents = [];
+  const secondEvents = [];
+  const firstClient = host.createClient({ purpose: 'smoke_first', onEvent: (event) => firstEvents.push(event) });
+  const secondClient = host.createClient({ purpose: 'smoke_second', onEvent: (event) => secondEvents.push(event) });
   const hostFirst = await firstClient.callTool('persistent_docs', 'server_identity', {});
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert(firstEvents.some((event) => String(event?.output?.text || '').includes('scope-event:')), 'requesting facade should receive its MCP process events');
+  assert(secondEvents.length === 0, 'MCP process events must not leak into an unrelated facade');
   const scopedPending = firstClient.callTool('persistent_docs', 'delayed_identity', { delayMs: 2000 });
   await firstClient.close();
   const scopedError = await rejectionMessage(scopedPending);

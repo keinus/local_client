@@ -97,9 +97,8 @@ function createMcpProcessHost(dependencies: any = {}) {
       return;
     }
     if (message.type === 'event') {
-      for (const scope of scopes.values()) {
-        if (!scope.closed && typeof scope.onEvent === 'function') scope.onEvent(message.event || {});
-      }
+      const scope = scopes.get(String(message.scopeId || ''));
+      if (scope && !scope.closed && typeof scope.onEvent === 'function') scope.onEvent(message.event || {});
       return;
     }
     if (message.type === 'shutdown-complete') current.shutdownComplete = true;
