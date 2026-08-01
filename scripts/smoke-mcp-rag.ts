@@ -4,6 +4,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { normalizeRagSettings } = require('../src/ragOptions');
 const { searchMcpRagHits } = require('../src/mcpRagSearch');
+const { __test: providerTest } = require('../src/providerServer');
 const { buildRagResult } = require('../src/workers/ragWorker');
 const { buildContextPackage } = require('../src/contextAssembler');
 const { initWiki } = require('../src/wikiStore');
@@ -93,6 +94,15 @@ async function main() {
       managed.started = true;
       managed.serverStarts += 1;
     }
+    const connectionReused = managed.scopeCloses > 0;
+    const processTrace = (toolMs = 0) => ({
+      connection_reused: connectionReused,
+      wait_ms: connectionReused ? 0 : 7,
+      discovery_ms: connectionReused ? 0 : 20,
+      tool_ms: toolMs,
+      restart_count: 0
+    });
+    const traced = (result, toolMs = 0) => ({ ...result, _mcpProcessTrace: processTrace(toolMs) });
     return {
       async discoverServer(serverId) {
         const target = servers.find((server) => server.id === serverId);
@@ -100,22 +110,22 @@ async function main() {
           discoveries.push(serverId);
           managed.discoveryCache.set(serverId, discovery(target));
         }
-        return managed.discoveryCache.get(serverId);
+        return traced(managed.discoveryCache.get(serverId));
       },
       async callTool(serverId, toolName, args) {
         calls.push({ serverId, toolName, args });
         if (serverId === 'private_airgap_docs' && toolName === 'list_libraries') {
-          return textResult({
+          return traced(textResult({
             success: true,
             libraries: [
               { id: '/local', name: 'Local operator docs', aliases: ['private docs'] },
               { id: '/standards/misra', name: 'MISRA rulebook', aliases: ['MISRA C'] },
               { id: '/framework/react', name: 'React reference', aliases: ['React'] }
             ]
-          });
+          }), 3);
         }
         if (serverId === 'private_airgap_docs' && toolName === 'query_docs') {
-          return textResult({
+          return traced(textResult({
             success: true,
             library_id: args.libraryId,
             results: [{
@@ -124,10 +134,10 @@ async function main() {
               heading_path: 'Unsafe string copy',
               content: `The ${args.libraryId} guidance requires bounds-aware handling for strcpy-like operations.`
             }]
-          });
+          }), 5);
         }
         if (serverId === 'airgap_llm_sast' && toolName === 'search_rules') {
-          return textResult({
+          return traced(textResult({
             ok: true,
             rules: [{
               id: 'C.MEM.001',
@@ -137,7 +147,7 @@ async function main() {
               summary: 'Validate destination capacity before copying untrusted data.',
               cwe: ['CWE-120']
             }]
-          });
+          }), 4);
         }
         return { ok: false, error: 'unexpected_tool_call' };
       },
@@ -190,6 +200,18 @@ async function main() {
   assert(managed.serverStarts === 1, 'second MCP RAG search should reuse the shared connection manager');
   assert(managed.connectionCloses === 0, 'second MCP RAG search must retain shared connections');
   assert(managed.scopeCloses === 2, 'each MCP RAG search should release only its request scope');
+  const warmTrace = balanced.trace.servers.find((row) => row.id === 'private_airgap_docs');
+  assert(warmTrace.connection_reused === true, 'second MCP RAG search should report warm connection reuse');
+  assert(warmTrace.discovery_ms === 0, 'warm MCP RAG search should not pay discovery time');
+  assert(warmTrace.tool_ms >= 0, 'MCP RAG trace should include tool execution time');
+  assert(!JSON.stringify(balanced.trace).includes('SECRET_FIXTURE_VALUE'), 'MCP RAG process trace must not expose secrets');
+  assert(typeof providerTest.compactRagTraceForHeader === 'function', 'Provider should expose compact RAG trace normalization for smoke coverage');
+  const compactTrace = providerTest.compactRagTraceForHeader({
+    mcp_search: balanced.trace,
+    timings: { mcp_search_ms: balanced.trace.duration_ms }
+  });
+  const compactWarm = compactTrace.mcp_search.servers.find((row) => row.id === 'private_airgap_docs');
+  assert(compactWarm.connection_reused === true && compactWarm.discovery_ms === 0, 'compact Provider trace should preserve warm MCP timing');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'private_airgap_docs'), 'bounded MCP results should retain Airgap evidence');
   assert(balanced.hits.some((hit) => hit.mcp_server_id === 'airgap_llm_sast'), 'bounded MCP results should not let one server starve SAST evidence');
 

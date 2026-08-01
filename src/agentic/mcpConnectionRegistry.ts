@@ -57,6 +57,22 @@ function publicServer(server: any = {}) {
   };
 }
 
+function processTrace(entry, overrides: any = {}) {
+  return {
+    connection_reused: overrides.connectionReused === true,
+    wait_ms: Math.max(0, Number(overrides.waitMs || 0)),
+    discovery_ms: Math.max(0, Number(overrides.discoveryMs || 0)),
+    tool_ms: Math.max(0, Number(overrides.toolMs || 0)),
+    restart_count: Math.max(0, Number(entry?.restartCount || 0))
+  };
+}
+
+function withProcessTrace(result, trace) {
+  return result && typeof result === 'object'
+    ? { ...result, _mcpProcessTrace: trace }
+    : result;
+}
+
 function createMcpConnectionRegistry(dependencies: any = {}) {
   const managerFactory = dependencies.managerFactory || createMcpManager;
   const emit = typeof dependencies.onEvent === 'function' ? dependencies.onEvent : () => {};
@@ -172,7 +188,15 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
 
   async function ensureWarm(entry, options: any = {}) {
     entry = await replaceFailedEntry(entry);
-    if (entry.discovery?.available === true && options.force !== true) return entry.discovery;
+    if (entry.discovery?.available === true && options.force !== true) {
+      entry.lastConnectionReused = true;
+      entry.lastWaitMs = 0;
+      return withProcessTrace(entry.discovery, processTrace(entry, {
+        connectionReused: true,
+        waitMs: 0,
+        discoveryMs: 0
+      }));
+    }
     if (entry.warmPromise) return entry.warmPromise;
     const startedAt = Date.now();
     const connectionReused = entry.state === 'ready' && Boolean(entry.discovery);
@@ -195,7 +219,11 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
           entry.state = 'failed';
           entry.lastError = compactError(discovery?.error, 'mcp_discovery_failed');
         }
-        return discovery;
+        return withProcessTrace(discovery, processTrace(entry, {
+          connectionReused,
+          waitMs: entry.lastWaitMs,
+          discoveryMs: entry.lastDiscoveryMs
+        }));
       }, (err) => {
         entry.lastDiscoveryMs = Date.now() - startedAt;
         entry.lastWaitMs = entry.lastDiscoveryMs;
@@ -240,7 +268,12 @@ function createMcpConnectionRegistry(dependencies: any = {}) {
         readyEntry.state = 'failed';
         readyEntry.discovery = null;
       }
-      return result;
+      return withProcessTrace(result, processTrace(readyEntry, {
+        connectionReused: discovery?._mcpProcessTrace?.connection_reused === true,
+        waitMs: readyEntry.lastWaitMs,
+        discoveryMs: Number(discovery?._mcpProcessTrace?.discovery_ms || 0),
+        toolMs: readyEntry.lastCallMs
+      }));
     } catch (err) {
       readyEntry.lastCallMs = Date.now() - callStartedAt;
       readyEntry.lastError = compactError(err, 'mcp_operation_failed');

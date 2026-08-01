@@ -216,7 +216,7 @@ function interleaveServerHits(searched, maxHits) {
   return [...deduped.values()];
 }
 
-async function searchAirgapDocs(manager, discovery, query, settings) {
+async function searchAirgapDocs(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
   const tools = asArray(discovery.tools);
   const queryTool = tools.find((tool) => String(tool?.name || '') === 'query_docs');
   const listTool = tools.find((tool) => String(tool?.name || '') === 'list_libraries');
@@ -224,6 +224,7 @@ async function searchAirgapDocs(manager, discovery, query, settings) {
   if (!isReadOnlySearchTool(discovery.server, queryTool) || !isReadOnlySearchTool(discovery.server, listTool)) return null;
 
   const listed = await manager.callTool(discovery.server.id, 'list_libraries', {});
+  recordTrace(discovery.server.id, listed);
   if (listed?.ok !== true) {
     return { hits: [], toolName: 'query_docs', error: compactError(listed?.error || 'mcp_list_libraries_failed') };
   }
@@ -247,6 +248,7 @@ async function searchAirgapDocs(manager, discovery, query, settings) {
       query,
       tokens
     });
+    recordTrace(discovery.server.id, result);
     return { libraryId, result };
   }));
   const hits = [];
@@ -266,12 +268,13 @@ async function searchAirgapDocs(manager, discovery, query, settings) {
   return { hits, toolName: 'query_docs', error: errors.join('; ').slice(0, 320) };
 }
 
-async function searchGenericDataTool(manager, discovery, query, settings) {
+async function searchGenericDataTool(manager, discovery, query, settings, recordTrace = (_serverId, _result) => {}) {
   const selected = genericSearchTool(discovery);
   if (!selected) return null;
   const args = { [selected.queryArg]: query };
   if (selected.schema.properties.limit) args.limit = Math.min(settings.maxHits, 20);
   const result = await manager.callTool(discovery.server.id, selected.tool.name, args);
+  recordTrace(discovery.server.id, result);
   if (result?.ok !== true) {
     return { hits: [], toolName: selected.tool.name, error: compactError(result?.error || 'mcp_search_tool_failed') };
   }
@@ -350,6 +353,22 @@ async function searchMcpRagHits(options: any = {}) {
   };
   const trace = emptyTrace(true);
   trace.attempted_server_count = eligibleServers.length;
+  const processTraces = new Map();
+  const recordProcessTrace = (serverId, result) => {
+    const next = asObject(result?._mcpProcessTrace);
+    if (!Object.keys(next).length) return;
+    const id = String(serverId || '').trim();
+    const current = processTraces.get(id);
+    processTraces.set(id, {
+      connection_reused: current
+        ? current.connection_reused === true && next.connection_reused === true
+        : next.connection_reused === true,
+      wait_ms: Math.max(0, Number(current?.wait_ms || 0)) + Math.max(0, Number(next.wait_ms || 0)),
+      discovery_ms: Math.max(Math.max(0, Number(current?.discovery_ms || 0)), Math.max(0, Number(next.discovery_ms || 0))),
+      tool_ms: Math.max(0, Number(current?.tool_ms || 0)) + Math.max(0, Number(next.tool_ms || 0)),
+      restart_count: Math.max(Math.max(0, Number(current?.restart_count || 0)), Math.max(0, Number(next.restart_count || 0)))
+    });
+  };
   let manager;
   try {
     if (typeof options.createMcpClient === 'function') {
@@ -372,7 +391,11 @@ async function searchMcpRagHits(options: any = {}) {
   }
 
   try {
-    const discoveries = await Promise.all(eligibleServers.map((server) => manager.discoverServer(server.id, { probeAll: false })));
+    const discoveries = await Promise.all(eligibleServers.map(async (server) => {
+      const discovery = await manager.discoverServer(server.id, { probeAll: false });
+      recordProcessTrace(server.id, discovery);
+      return discovery;
+    }));
     const searched = await Promise.all(discoveries.map(async (discovery) => {
       if (discovery?.available !== true) {
         return {
@@ -383,8 +406,8 @@ async function searchMcpRagHits(options: any = {}) {
         };
       }
       try {
-        const airgap = await searchAirgapDocs(manager, discovery, query, settings);
-        const result = airgap || await searchGenericDataTool(manager, discovery, query, settings);
+        const airgap = await searchAirgapDocs(manager, discovery, query, settings, recordProcessTrace);
+        const result = airgap || await searchGenericDataTool(manager, discovery, query, settings, recordProcessTrace);
         if (!result) return { server: discovery.server, toolName: '', hits: [], error: '', skipped: 'no_supported_read_only_search_tool' };
         return { server: discovery.server, ...result };
       } catch (err) {
@@ -398,6 +421,7 @@ async function searchMcpRagHits(options: any = {}) {
         title: String(row.server?.title || row.server?.id || ''),
         tool: String(row.toolName || ''),
         retrieved_count: asArray(row.hits).length,
+        ...(processTraces.get(String(row.server?.id || '')) || {}),
         ...(row.skipped ? { skipped: row.skipped } : {}),
         ...(row.error ? { error: row.error } : {})
       });

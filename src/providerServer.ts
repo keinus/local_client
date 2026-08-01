@@ -257,6 +257,38 @@ function summarizeRagTrace(trace: any = {}) {
   ].join(' ');
 }
 
+function compactMcpSearchTrace(value: any = {}) {
+  const trace = value && typeof value === 'object' ? value : {};
+  const safeText = (input, maxLength = 240) => String(input || '')
+    .replace(/((?:token|key|secret|password)[^=:\s]{0,40}[=:])[^\s,;]+/gi, '$1[redacted]')
+    .replace(/\s+/g, ' ')
+    .slice(0, maxLength);
+  return {
+    enabled: trace.enabled === true,
+    skipped: trace.skipped === true,
+    skip_reason: safeText(trace.skip_reason, 120),
+    attempted_server_count: Number(trace.attempted_server_count || 0),
+    searched_server_count: Number(trace.searched_server_count || 0),
+    retrieved_count: Number(trace.retrieved_count || 0),
+    error_count: Number(trace.error_count || 0),
+    duration_ms: Number(trace.duration_ms || 0),
+    servers: Array.isArray(trace.servers) ? trace.servers.slice(0, 10).map((row) => ({
+      id: safeText(row?.id, 160),
+      title: safeText(row?.title, 160),
+      tool: safeText(row?.tool, 160),
+      retrieved_count: Number(row?.retrieved_count || 0),
+      connection_reused: row?.connection_reused === true,
+      wait_ms: Math.max(0, Number(row?.wait_ms || 0)),
+      discovery_ms: Math.max(0, Number(row?.discovery_ms || 0)),
+      tool_ms: Math.max(0, Number(row?.tool_ms || 0)),
+      restart_count: Math.max(0, Number(row?.restart_count || 0)),
+      skipped: safeText(row?.skipped, 160),
+      error: safeText(row?.error, 240)
+    })) : [],
+    errors: Array.isArray(trace.errors) ? trace.errors.slice(0, 10).map((row) => safeText(row, 240)) : []
+  };
+}
+
 function compactRagTraceForHeader(trace: any = {}) {
   if (!trace || typeof trace !== 'object') return {};
   return {
@@ -286,6 +318,7 @@ function compactRagTraceForHeader(trace: any = {}) {
     search_candidate_counts: trace.search_candidate_counts && typeof trace.search_candidate_counts === 'object'
       ? trace.search_candidate_counts
       : {},
+    mcp_search: compactMcpSearchTrace(trace.mcp_search),
     timings: trace.timings && typeof trace.timings === 'object' ? trace.timings : {},
     adaptive_context_window: Boolean(trace.adaptive_context_window),
     context_window_fit: Boolean(trace.context_window_fit),
@@ -3766,6 +3799,7 @@ module.exports = {
     agenticEventLogLabel,
     logAgenticRecoveryDetail,
     createRateLimiter,
+    compactRagTraceForHeader,
     preloadRagModules,
     isRagWorkerKeepAliveEnabled: () => RAG_WORKER_KEEP_ALIVE
   }

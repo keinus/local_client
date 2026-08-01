@@ -2081,15 +2081,17 @@ function renderRagTraceSummary(trace) {
   const injectMs = firstTiming('inject_ms');
   const workerOverheadMs = firstTiming('provider_worker_overhead_ms');
   const mcpRetrieved = Number(trace?.mcp_search?.retrieved_count || 0);
+  const mcpState = mcpSearchStateLabel(trace);
   const summary = [
     requested ? `통합 근거 ${formatNumber(requested)} 요청` : '통합 근거',
     `검색 ${formatNumber(retrieved)}`,
     mcpRetrieved ? `MCP ${formatNumber(mcpRetrieved)}` : '',
+    mcpState,
     `포함 ${formatNumber(included)}`,
     timingLabel('전체', totalMs),
     timingLabel('검색전', preSearchMs),
     timingLabel('검색', searchMs),
-    timingLabel('MCP', mcpSearchMs),
+    timingLabel(mcpState || 'MCP', mcpSearchMs),
     timingLabel('검색후', postSearchMs),
     timingLabel('BM25', bm25Ms),
     timingLabel('FTS', ftsMs),
@@ -3529,11 +3531,12 @@ function ragTraceTimingParts(trace) {
     return { found: false, value: 0 };
   };
   const timingPart = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
+  const mcpState = mcpSearchStateLabel(trace);
   return [
     timingPart('전체', firstTiming('provider_worker_total_ms', 'total_ms')),
     timingPart('검색전', firstTiming('pre_search_ms')),
     timingPart('검색', firstTiming('search_ms', 'search_total_ms')),
-    timingPart('MCP', firstTiming('mcp_search_ms')),
+    timingPart(mcpState || 'MCP', firstTiming('mcp_search_ms')),
     timingPart('검색후', firstTiming('post_search_ms')),
     timingPart('BM25', firstTiming('search_bm25_ms')),
     timingPart('FTS', firstTiming('search_fts_ms')),
@@ -3548,6 +3551,16 @@ function ragTraceTimingParts(trace) {
     timingPart('Inject', firstTiming('inject_ms')),
     timingPart('Worker', firstTiming('provider_worker_overhead_ms'))
   ].filter(Boolean);
+}
+
+function mcpSearchStateLabel(trace) {
+  const mcpSearch = trace?.mcp_search && typeof trace.mcp_search === 'object' ? trace.mcp_search : {};
+  const errors = Array.isArray(mcpSearch.errors) ? mcpSearch.errors : [];
+  const servers = Array.isArray(mcpSearch.servers) ? mcpSearch.servers : [];
+  if (errors.some((error) => /timeout/i.test(String(error || '')))) return 'MCP timeout';
+  if (!servers.length) return '';
+  if (servers.some((server) => server?.connection_reused !== true)) return 'MCP cold';
+  return 'MCP warm';
 }
 
 function ragTracePrelude(message) {
@@ -5388,8 +5401,9 @@ function adminAgenticMcpStatusHtml() {
           <article class="admin-skill-row">
             <div class="admin-skill-row-main">
               <strong>${esc(server.title || server.id || '')}</strong>
+              <small>${esc(server.warm ? 'warm' : 'cold')} · discovery ${esc(Number(server.lastDiscoveryMs || 0))}ms · call ${esc(Number(server.lastCallMs || 0))}ms · restarts ${esc(Number(server.restartCount || 0))}</small>
               <span>${esc(server.available ? 'available' : 'unavailable')} · tools ${esc(server.tools || 0)} · resources ${esc(server.resources || 0)} · templates ${esc(server.resourceTemplates || 0)} · prompts ${esc(server.prompts || 0)}</span>
-              ${server.error ? `<small>${esc(server.error)}</small>` : ''}
+              ${server.lastError || server.error ? `<small>${esc(server.lastError || server.error)}</small>` : ''}
               ${server.stderr ? `<small>${esc(server.stderr)}</small>` : ''}
             </div>
           </article>
