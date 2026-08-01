@@ -327,6 +327,7 @@ async function main() {
   assert(typeof ipcTest.getManagedMcpStatus === 'function', 'Admin MCP status helper should use a managed client');
   assert(typeof ipcTest.testManagedMcpServer === 'function', 'Admin MCP test helper should use a managed client');
   assert(typeof ipcTest.reloadManagedMcp === 'function', 'Admin MCP reload helper should configure the process host');
+  assert(typeof ipcTest.configureMcpAfterSave === 'function', 'saved MCP config should be forwarded to the process host');
   const adminScopes = [];
   const configured = [];
   const createMcpClient = (options: any = {}) => {
@@ -369,6 +370,9 @@ async function main() {
   assert(reloaded.ok === true, 'Admin reload should return managed status');
   assert(configured.length === 1 && configured[0].options.forceServerIds[0] === 'mock_mcp', 'Admin reload should force only the selected server');
   assert(adminScopes.length === 3 && adminScopes.every((scope) => scope.closed), 'every Admin MCP operation should release its managed scope');
+  const savedConfigs = [];
+  await ipcTest.configureMcpAfterSave(saved, async (agenticConfig) => savedConfigs.push(agenticConfig));
+  assert(savedConfigs.length === 1 && savedConfigs[0] === saved.agentic, 'config forwarding should send the applied agentic snapshot');
 
   console.log(JSON.stringify({ ok: true }));
 }

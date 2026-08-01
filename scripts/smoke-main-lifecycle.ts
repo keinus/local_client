@@ -109,6 +109,9 @@ async function main() {
       await providerClose;
       calls.push('provider:done');
     },
+    closeMcpProcessHostFn: async () => {
+      calls.push('mcp');
+    },
     closeWikiVectorDrainHostFn: async () => {
       calls.push('vector-drain');
     },
@@ -129,21 +132,22 @@ async function main() {
   await waitFor(() => calls.includes('provider:start'));
   assert(firstPrevented === 1, 'first quit request must be prevented during cleanup');
   assert(secondPrevented === 1, 'repeated quit request must remain prevented during cleanup');
-  await waitFor(() => calls.includes('embedding'));
   assert(
-    calls.join(',') === 'ipc,provider:start,vector-drain,embedding',
-    'vector drain process should stop before GPU draining while the provider stops'
+    calls.join(',') === 'ipc,provider:start',
+    'resource hosts should remain available until the provider has stopped'
   );
 
   releaseProviderClose();
   await waitFor(() => quitCount === 1);
   assert(
-    calls.join(',') === 'ipc,provider:start,vector-drain,embedding,provider:done,wiki-vector,sqlite,quit',
+    calls.join(',') === 'ipc,provider:start,provider:done,mcp,vector-drain,embedding,wiki-vector,sqlite,quit',
     `shutdown order mismatch: ${calls.join(',')}`
   );
   assert(progress[0]?.phase === 'starting', `shutdown should publish its initial phase: ${JSON.stringify(progress)}`);
   assert(progress.some((row) => row.phase === 'stopping_vector_drain'),
     `shutdown should publish vector drain process cleanup: ${JSON.stringify(progress)}`);
+  assert(progress.some((row) => row.phase === 'stopping_mcp'),
+    `shutdown should publish MCP process cleanup: ${JSON.stringify(progress)}`);
   assert(progress.some((row) => row.phase === 'waiting_for_gpu'), `GPU wait progress should be forwarded: ${JSON.stringify(progress)}`);
   assert(progress.at(-1)?.phase === 'complete', `shutdown should publish completion: ${JSON.stringify(progress)}`);
 

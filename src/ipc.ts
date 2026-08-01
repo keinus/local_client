@@ -1012,6 +1012,23 @@ async function reloadManagedMcp(options: any = {}) {
   });
 }
 
+function configureMcpAfterSave(savedConfig, configureMcpHost, onError = (_err: any) => {}) {
+  if (typeof configureMcpHost !== 'function') return Promise.resolve(null);
+  const agenticConfig = savedConfig?.agentic && typeof savedConfig.agentic === 'object'
+    ? savedConfig.agentic
+    : {};
+  return Promise.resolve()
+    .then(() => configureMcpHost(agenticConfig))
+    .catch((err) => {
+      try {
+        onError(err);
+      } catch {
+        // Configuration is already saved; diagnostics must not reject the save response.
+      }
+      return null;
+    });
+}
+
 function registerIpc({
   runtimeState,
   providerKey,
@@ -1203,6 +1220,7 @@ function registerIpc({
   function saveMcpRuntimeConfig(nextConfig) {
     const savedConfig = saveRuntimeConfig(dataRoot, normalizeRuntimeConfig(nextConfig));
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
+    void configureMcpAfterSave(savedConfig, configureMcpHost);
     return buildConfigSnapshot(dataRoot, getAppliedConfig());
   }
 
@@ -3020,6 +3038,7 @@ function registerIpc({
       resetEmbeddingHost('embedding_device_fallback_cpu');
     }
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
+    void configureMcpAfterSave(savedConfig, configureMcpHost);
     const snapshot: any = buildConfigSnapshot(dataRoot, getAppliedConfig());
     if (deviceProbe.probed) {
       snapshot.embeddingDeviceProbe = {
@@ -4608,6 +4627,7 @@ module.exports = {
   registerIpc,
   __test: {
     agenticStreamErrorDetails,
+    configureMcpAfterSave,
     createAgenticStreamErrorEvent,
     createVectorWorkerCoordinator,
     createTrustedIpcMain,
