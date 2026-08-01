@@ -1,11 +1,24 @@
 const { requestApproval } = require('../approvalStore');
 const {
-  createMcpManager,
   isMcpEnabled,
   mcpProviderToolName,
   mcpToolReadOnly,
   normalizeInputSchema
 } = require('../mcpManager');
+
+function unavailableMcpManager() {
+  const unavailable = async () => {
+    throw new Error('mcp_process_client_unavailable');
+  };
+  return {
+    discoverServer: unavailable,
+    discoverAll: unavailable,
+    callTool: unavailable,
+    readResource: unavailable,
+    getPrompt: unavailable,
+    close: async () => {}
+  };
+}
 
 function toolSpec(name, description, parameters) {
   return {
@@ -348,11 +361,7 @@ function createDiscoveredMcpTools(manager, discoveries, options: any = {}) {
 
 function createMcpTools(options: any = {}) {
   const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object' ? options.agenticConfig : {};
-  const manager = options.mcpManager || createMcpManager({
-    agenticConfig,
-    signal: options.signal,
-    onEvent: options.onEvent
-  });
+  const manager = options.mcpManager || unavailableMcpManager();
   const discoveries = Array.isArray(options.mcpDiscoveries || options.mcpDiscovery)
     ? (options.mcpDiscoveries || options.mcpDiscovery)
     : [];

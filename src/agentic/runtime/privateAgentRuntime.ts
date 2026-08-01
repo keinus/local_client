@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { buildToolRequest, requestToolChat } = require('../openAiToolClient');
 const { createAgenticToolRegistry, compactText } = require('../toolRegistry');
-const { createMcpManager, isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
+const { isMcpEnabled, mcpProviderToolName } = require('../mcpManager');
 const { buildAgenticSystemPrompt, buildCoreAgenticInstructions } = require('../promptBuilder');
 const { readSkillContent } = require('../skillStore');
 const {
@@ -1986,10 +1986,12 @@ class PrivateAgentRuntime {
       return { mcpManager: null, mcpDiscoveries: [] };
     }
     await this.closeMcpManager();
-    const manager = createMcpManager({
-      agenticConfig,
+    const createMcpClient = input.createMcpClient || this.options.createMcpClient;
+    if (typeof createMcpClient !== 'function') throw new Error('mcp_process_client_unavailable');
+    const manager = createMcpClient({
       signal: input.signal || this.options.signal,
-      onEvent: input.onEvent || this.options.onEvent
+      onEvent: input.onEvent || this.options.onEvent,
+      purpose: 'agentic_runtime'
     });
     this.mcpManager = manager;
     const discoveries = routing.restricted

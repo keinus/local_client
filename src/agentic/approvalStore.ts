@@ -12,8 +12,6 @@ const {
 } = require('./tools/processRegistry');
 const { applyPatches, parseV4aPatch } = require('./patchApply');
 const { appendBoundedText } = require('./toolOutput');
-const { loadRuntimeConfig } = require('../config');
-const { createMcpManager } = require('./mcpManager');
 const { withBundledRipgrepOnPath } = require('./ripgrepRuntime');
 const { executeGitAction } = require('./gitService');
 const {
@@ -365,8 +363,9 @@ async function executeApprovalReplay(dataRoot, row, options: any = {}) {
     const args = input.arguments && typeof input.arguments === 'object' && !Array.isArray(input.arguments)
       ? input.arguments
       : input.args && typeof input.args === 'object' && !Array.isArray(input.args) ? input.args : {};
-    const config = loadRuntimeConfig(dataRoot);
-    const manager = createMcpManager({ agenticConfig: config?.agentic || {}, signal: options.signal });
+    const createMcpClient = options.createMcpClient;
+    if (typeof createMcpClient !== 'function') throw new Error('mcp_process_client_unavailable');
+    const manager = createMcpClient({ signal: options.signal, purpose: 'approval_replay' });
     try {
       const result = await manager.callTool(serverId, toolName, args);
       return {
@@ -550,6 +549,7 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
   const decisionSignal = decision?.signal || null;
   const persistedDecision = { ...(decision && typeof decision === 'object' ? decision : {}) };
   delete persistedDecision.signal;
+  delete persistedDecision.createMcpClient;
   const pending: any = await withApprovalStateLock(dataRoot, () => {
     const state = readState(dataRoot);
     const row = state.approvals.find((item) => item.id === id);
@@ -577,7 +577,10 @@ async function decideApproval(dataRoot, approvalId, decision: any = {}) {
   if (persistedDecision.approved === true) {
     activeApprovalExecutions.add(id);
     try {
-      execution = await executeApprovalReplay(dataRoot, pending, { signal: decisionSignal });
+      execution = await executeApprovalReplay(dataRoot, pending, {
+        signal: decisionSignal,
+        createMcpClient: decision?.createMcpClient
+      });
     } catch (err) {
       executionError = err?.message || String(err || 'approval_execution_failed');
     } finally {

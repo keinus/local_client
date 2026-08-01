@@ -3137,7 +3137,8 @@ function startProviderServer(options) {
               ...(body.stop != null ? { stop: body.stop } : {})
             },
             signal: requestSignal,
-            onEvent: onAgenticEvent
+            onEvent: onAgenticEvent,
+            createMcpClient: options.createMcpClient
           });
           const finalText = String(result.finalText || '').trim();
           const stats = summarizeAgenticEvents(result.events);
