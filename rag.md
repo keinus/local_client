@@ -342,6 +342,8 @@ MCP 검색은 모든 MCP 도구를 자동 호출하지 않는다. 서버가 enab
 
 결과는 `source_uri=mcp://...`, `source_type=mcp`, `mcp_server_id`, `mcp_tool_name`과 원문 text를 가진 `docHit`으로 변환된다. 이후 citation 번호, prompt-injection 방어 문구, context/body budget, citation audit은 Wiki와 동일한 기존 파이프라인을 통과한다. MCP timeout이나 서버별 오류는 `ragTrace.mcp_search`에 격리되고 Wiki 검색과 Chat 응답은 계속된다.
 
+MCP RAG adapter는 요청마다 stdio 서버를 만들지 않는다. 메인 프로세스의 scoped facade가 MCP utility process에 RPC를 보내고, utility process의 server registry가 연결과 discovery cache를 유지한다. Chat scope의 `close()`와 요청 취소는 해당 RPC만 정리하며 공유 전송을 닫지 않는다. 설정 fingerprint가 같은 서버는 그대로 유지되고, 변경·비활성화·명시적 reload 대상 서버만 교체된다. Utility process가 비정상 종료되면 진행 중 요청은 실패하지만 main process의 inline manager로 우회하지 않으며, 다음 요청이 새 process를 시작하고 최신 설정을 다시 적용한다.
+
 ### 6.5 Timing trace
 
 Worker는 다음 timing을 기록한다.
@@ -363,6 +365,17 @@ Worker는 다음 timing을 기록한다.
 - `context_repack_ms`
 - `trace_finalize_ms`
 - `inject_ms`
+- `mcp_search_ms`
+
+`ragTrace.mcp_search.servers[]`는 MCP 내부 시간을 별도로 기록한다.
+
+- `connection_reused`: 요청 시작 시 준비된 연결과 discovery cache를 재사용했는지 여부
+- `wait_ms`: 준비된 연결을 기다린 시간
+- `discovery_ms`: 이 요청이 부담한 discovery 시간. warm 재사용이면 `0`
+- `tool_ms`: 해당 서버의 읽기 전용 검색 도구 실행 시간 합계
+- `restart_count`: utility process 수명 안에서 해당 서버를 교체한 횟수
+
+Renderer는 이를 `MCP warm`, `MCP cold`, `MCP timeout`으로 요약한다. `mcp_search_ms`는 기존 전체 MCP 구간이며 서버별 시간을 다시 더해 전체 시간에 중복 산입하지 않는다.
 - `post_search_ms`
 - `total_ms`
 

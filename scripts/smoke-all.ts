@@ -50,6 +50,7 @@ const suites = [
   electronScript('smoke-agentic-tool-registry'),
   electronScript('smoke-agentic-mcp'),
   electronScript('smoke-agentic-mcp-management'),
+  electronScript('smoke-mcp-process-manager'),
   nodeScript('smoke-agentic-skills'),
   electronScript('smoke-agentic-loop'),
   electronScript('smoke-agentic-rag'),
