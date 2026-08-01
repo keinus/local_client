@@ -174,6 +174,10 @@ function requestOptions(timeoutMs, signal) {
   };
 }
 
+function operationSignal(managerOptions: any = {}, operationOptions: any = {}) {
+  return operationOptions.signal || managerOptions.signal || null;
+}
+
 function createSdk() {
   const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
   const {
@@ -340,11 +344,11 @@ class AgenticMcpManager {
     }
   }
 
-  async listPaged(method, caller, server, key, timeoutMs) {
+  async listPaged(method, caller, server, key, timeoutMs, options: any = {}) {
     const rows = [];
     let cursor = undefined;
     for (let page = 0; page < 50; page += 1) {
-      const result = await caller({ cursor }, requestOptions(timeoutMs, this.options.signal));
+      const result = await caller({ cursor }, requestOptions(timeoutMs, operationSignal(this.options, options)));
       rows.push(...asArray(result?.[key]));
       cursor = result?.nextCursor;
       if (!cursor) break;
@@ -377,26 +381,26 @@ class AgenticMcpManager {
 
       if (caps.tools || options.probeAll === true) {
         try {
-          tools = await this.listPaged('tools/list', (params, opts) => client.listTools(params, opts), server, 'tools', timeoutMs);
+          tools = await this.listPaged('tools/list', (params, opts) => client.listTools(params, opts), server, 'tools', timeoutMs, options);
         } catch (err) {
           if (options.probeAll === true) throw err;
         }
       }
       if (caps.resources || options.probeAll === true) {
         try {
-          resources = await this.listPaged('resources/list', (params, opts) => client.listResources(params, opts), server, 'resources', timeoutMs);
+          resources = await this.listPaged('resources/list', (params, opts) => client.listResources(params, opts), server, 'resources', timeoutMs, options);
         } catch {
           resources = [];
         }
         try {
-          resourceTemplates = await this.listPaged('resources/templates/list', (params, opts) => client.listResourceTemplates(params, opts), server, 'resourceTemplates', timeoutMs);
+          resourceTemplates = await this.listPaged('resources/templates/list', (params, opts) => client.listResourceTemplates(params, opts), server, 'resourceTemplates', timeoutMs, options);
         } catch {
           resourceTemplates = [];
         }
       }
       if (caps.prompts || options.probeAll === true) {
         try {
-          prompts = await this.listPaged('prompts/list', (params, opts) => client.listPrompts(params, opts), server, 'prompts', timeoutMs);
+          prompts = await this.listPaged('prompts/list', (params, opts) => client.listPrompts(params, opts), server, 'prompts', timeoutMs, options);
         } catch {
           prompts = [];
         }
@@ -498,7 +502,7 @@ class AgenticMcpManager {
     });
   }
 
-  async callTool(serverId, toolName, args: any = {}) {
+  async callTool(serverId, toolName, args: any = {}, options: any = {}) {
     const server = this.getServer(serverId);
     if (!server) throw new Error(`mcp_server_not_found:${serverId}`);
     if (!toolAllowedByServer(server, toolName)) throw new Error(`mcp_tool_not_allowed:${server.id}:${toolName}`);
@@ -507,7 +511,7 @@ class AgenticMcpManager {
       const result = await connection.client.callTool(
         { name: String(toolName || ''), arguments: args && typeof args === 'object' ? args : {} },
         undefined,
-        requestOptions(this.callTimeoutMs(), this.options.signal)
+        requestOptions(this.callTimeoutMs(), operationSignal(this.options, options))
       );
       return {
         ok: result?.isError !== true,
@@ -530,14 +534,14 @@ class AgenticMcpManager {
     }
   }
 
-  async readResource(serverId, uri) {
+  async readResource(serverId, uri, options: any = {}) {
     const server = this.getServer(serverId);
     if (!server) throw new Error(`mcp_server_not_found:${serverId}`);
     const connection = await this.connectServer(server);
     try {
       const result = await connection.client.readResource(
         { uri: String(uri || '') },
-        requestOptions(this.callTimeoutMs(), this.options.signal)
+        requestOptions(this.callTimeoutMs(), operationSignal(this.options, options))
       );
       return {
         ok: true,
@@ -558,14 +562,14 @@ class AgenticMcpManager {
     }
   }
 
-  async getPrompt(serverId, name, args: any = {}) {
+  async getPrompt(serverId, name, args: any = {}, options: any = {}) {
     const server = this.getServer(serverId);
     if (!server) throw new Error(`mcp_server_not_found:${serverId}`);
     const connection = await this.connectServer(server);
     try {
       const result = await connection.client.getPrompt(
         { name: String(name || ''), arguments: args && typeof args === 'object' ? args : {} },
-        requestOptions(this.callTimeoutMs(), this.options.signal)
+        requestOptions(this.callTimeoutMs(), operationSignal(this.options, options))
       );
       return {
         ok: true,

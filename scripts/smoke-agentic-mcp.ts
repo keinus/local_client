@@ -69,6 +69,16 @@ server.registerTool('slow_tool', {
   return { content: [{ type: 'text', text: 'slow done' }] };
 });
 
+server.registerTool('delayed_echo', {
+  title: 'Delayed Echo',
+  description: 'Waits before echoing so request-scoped cancellation can be verified.',
+  inputSchema: { text: z.string(), delayMs: z.number().int().min(0).max(10000) },
+  annotations: { readOnlyHint: true, destructiveHint: false }
+}, async ({ text, delayMs }) => {
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  return { content: [{ type: 'text', text: 'delayed:' + text }] };
+});
+
 server.registerTool('collision.tool', {
   title: 'Collision A',
   description: 'Name collision smoke tool A.',
@@ -393,6 +403,21 @@ async function main() {
     assert(discovery.resources.some((resource) => resource.uri === 'mock://guide'), 'resources/list should expose guide');
     assert(discovery.resourceTemplates.length >= 1, 'resources/templates/list should expose template');
     assert(discovery.prompts.some((prompt) => prompt.name === 'summarize'), 'prompts/list should expose summarize');
+
+    const requestController = new AbortController();
+    const requestStartedAt = Date.now();
+    const delayedCall = manager.callTool(
+      'mock_docs',
+      'delayed_echo',
+      { text: 'late', delayMs: 2000 },
+      { signal: requestController.signal }
+    );
+    setTimeout(() => requestController.abort('smoke_request_cancel'), 50);
+    const canceledCall = await withTimeout(delayedCall, 1000, 'request-scoped MCP cancellation was ignored');
+    assert(canceledCall.ok === false && /abort|cancel/i.test(String(canceledCall.error || '')), 'request-scoped MCP call should abort');
+    assert(Date.now() - requestStartedAt < 1000, 'request-scoped MCP cancellation should settle before the server result');
+    const afterRequestCancel = await manager.callTool('mock_docs', 'echo_text', { text: 'still-ready' });
+    assert(afterRequestCancel.ok === true && afterRequestCancel.content[0]?.text === 'echo:still-ready', 'one aborted MCP call must not close the shared transport');
 
     const registry = createAgenticToolRegistry({
       dataRoot,
