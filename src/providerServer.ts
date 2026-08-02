@@ -3370,7 +3370,6 @@ function startProviderServer(options) {
         try {
           const onAttempt = (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`);
           const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
-          const replayLargeRagStream = isStream && ragEnabled && ragTrace?.upstream_prompt_budget_applied === true;
           if (
             preRagEnabled &&
             shouldUseLongContextSynthesis({
@@ -3423,51 +3422,19 @@ function startProviderServer(options) {
             writeJson(res, completed.status || 200, completed.payload);
             return;
           }
-          if (replayLargeRagStream) {
-            ragTrace = {
-              ...ragTrace,
-              large_rag_stream_mode: 'nonstream_sse_replay'
-            };
-            const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
-            if (updatedTraceHeader) {
-              res.setHeader('X-Rag-Trace', updatedTraceHeader);
-            }
-            onLog(
-              `req_id=${reqId} large_rag_stream_mode=nonstream_sse_replay upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
-            );
-            const completed = await completeNonStreamWithContinuation({
-              baseUrl: live.upstreamBaseUrl,
-              token: live.upstreamToken,
-              upstreamBody: { ...upstreamBody, stream: false },
-              modelProfile,
-              signal: controller.signal,
-              onAttempt,
-              onContinue,
-              continuationSpec,
-              ragConfig: live.ragConfig,
-              apiPaths: live.apiPaths
-            });
-            if (!completed.ok) {
-              const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
-              res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
-              res.end(JSON.stringify(payload));
-              return;
-            }
-            const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
-            appendCompletedHistoryTurn(assistant, {
-              streamed: true,
-              source: 'upstream_nonstream_sse_replay',
-              continuation_count: completed.continuationCount,
-              empty_retry_count: completed.emptyRetryCount,
-              ...reasoningMetadata((completed as any).reasoningText),
-              rag_trace: ragTrace
-            });
-            await writeCompletionTextStream(res, body.model, assistant, logStreamEvent, {
-              reasoningText: (completed as any).reasoningText
-            });
-            return;
-          }
           if (isStream) {
+            const budgetedRagStream = ragEnabled && ragTrace?.upstream_prompt_budget_applied === true;
+            if (budgetedRagStream) {
+              ragTrace = {
+                ...ragTrace,
+                large_rag_stream_mode: 'upstream_stream'
+              };
+              const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
+              if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
+              onLog(
+                `req_id=${reqId} large_rag_stream_mode=upstream_stream upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
+              );
+            }
             const streamed = await relayStreamWithContinuation({
               baseUrl: live.upstreamBaseUrl,
               token: live.upstreamToken,

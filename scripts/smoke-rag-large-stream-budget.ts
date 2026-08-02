@@ -50,26 +50,52 @@ function completion(model, content, finishReason = 'stop') {
   };
 }
 
+function streamChunk(model, delta, finishReason = null) {
+  return {
+    id: `chatcmpl-rag-large-stream-${Date.now()}`,
+    object: 'chat.completion.chunk',
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, delta, finish_reason: finishReason }]
+  };
+}
+
+function writeStreamChunk(res, payload) {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
+function createDeferred() {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 async function startBudgetCheckingUpstream(model) {
+  const primaryRelease = createDeferred();
   const state = {
     calls: [],
     failures: [],
-    continuationCalls: []
+    continuationCalls: [],
+    primaryFirstDeltaSent: false,
+    primaryStreamEnded: false,
+    primaryRelease
   };
   const server = http.createServer(async (req, res) => {
     try {
       const { raw, body }: any = await readJsonWithRaw(req);
       const bytes = Buffer.byteLength(raw, 'utf8');
       state.calls.push({ body, bytes });
-      if (body.stream === true) {
-        state.failures.push('large RAG stream should be replayed locally after non-stream upstream call');
-        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
-        return;
-      }
       if (bytes > HARD_BUDGET_BYTES) {
         state.failures.push(`upstream body over budget: ${bytes}`);
         res.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
+        return;
+      }
+      if (body.stream !== true) {
+        state.failures.push('budgeted RAG request should preserve stream true upstream');
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
         res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
         return;
       }
@@ -79,12 +105,16 @@ async function startBudgetCheckingUpstream(model) {
       if (messageText.includes('Large Stream Continuation Budget LS-02')) {
         state.continuationCalls.push({ body, bytes });
         const callIndex = state.continuationCalls.length;
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+        writeStreamChunk(res, streamChunk(model, { role: 'assistant' }));
         if (callIndex === 1) {
-          res.end(JSON.stringify(completion(model, `continuation budget part 1 ${'a'.repeat(20000)}`, 'length')));
-          return;
+          writeStreamChunk(res, streamChunk(model, { content: `continuation budget part 1 ${'a'.repeat(20000)}` }));
+          writeStreamChunk(res, streamChunk(model, {}, 'length'));
+        } else {
+          writeStreamChunk(res, streamChunk(model, { content: 'continuation budget part 2' }));
+          writeStreamChunk(res, streamChunk(model, {}, 'stop'));
         }
-        res.end(JSON.stringify(completion(model, 'continuation budget part 2', 'stop')));
+        res.end('data: [DONE]\n\n');
         return;
       }
       const contextMessage = Array.isArray(body.messages)
@@ -96,8 +126,15 @@ async function startBudgetCheckingUpstream(model) {
         res.end(JSON.stringify({ error: { message: state.failures[state.failures.length - 1] } }));
         return;
       }
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(completion(model, 'large RAG stream answer from budgeted context')));
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      writeStreamChunk(res, streamChunk(model, { role: 'assistant' }));
+      writeStreamChunk(res, streamChunk(model, { content: 'large RAG stream answer ' }));
+      state.primaryFirstDeltaSent = true;
+      await primaryRelease.promise;
+      writeStreamChunk(res, streamChunk(model, { content: 'from budgeted context' }));
+      writeStreamChunk(res, streamChunk(model, {}, 'stop'));
+      res.end('data: [DONE]\n\n');
+      state.primaryStreamEnded = true;
     } catch (err) {
       state.failures.push(err?.message || 'mock upstream failed');
       res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -171,6 +208,41 @@ function extractStreamText(sseText) {
   return out;
 }
 
+function extractFinishReasons(sseText) {
+  const reasons = [];
+  for (const line of String(sseText || '').split(/\r?\n/)) {
+    if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+    const payload = JSON.parse(line.slice(6));
+    const reason = String(payload?.choices?.[0]?.finish_reason || '').trim();
+    if (reason) reasons.push(reason);
+  }
+  return reasons;
+}
+
+async function readUntilStreamText(resp, expectedText) {
+  assert(resp.body, 'provider streaming response body should be present');
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let text = '';
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) throw new Error(`provider stream ended before early text: ${expectedText}`);
+    text += decoder.decode(value, { stream: true });
+    if (extractStreamText(text).includes(expectedText)) return { reader, decoder, text };
+  }
+}
+
+async function readRemainingStream({ reader, decoder, text }) {
+  let output = text;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    output += decoder.decode(value, { stream: true });
+  }
+  output += decoder.decode();
+  return output;
+}
+
 async function main() {
   const model = 'rag-large-stream-budget-model';
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'local-rag-large-stream-budget-'));
@@ -228,24 +300,33 @@ async function main() {
         }
       })
     });
-    const text = await resp.text();
+    const earlyStream = await readUntilStreamText(resp, 'large RAG stream answer ');
+    assert(upstream.state.primaryFirstDeltaSent, 'mock upstream should have sent its first content delta');
+    assert(!upstream.state.primaryStreamEnded, 'client should receive the first delta before upstream completion');
+    upstream.state.primaryRelease.resolve();
+    const text = await readRemainingStream(earlyStream);
     assert(
       resp.status === 200,
       `provider status ${resp.status}: ${text.slice(0, 300)} logs=${logs.slice(-10).join(' || ')}`
     );
     assert(!upstream.state.failures.length, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
     assert(upstream.state.calls.length === 1, `expected one upstream call, got ${upstream.state.calls.length}`);
-    assert(upstream.state.calls[0].body.stream === false, 'upstream call should use non-stream mode for large RAG replay');
+    assert(upstream.state.calls[0].body.stream === true, 'upstream call should preserve stream true after RAG budgeting');
     assert(upstream.state.calls[0].bytes <= HARD_BUDGET_BYTES, `upstream body exceeded budget: ${upstream.state.calls[0].bytes}`);
     assert(text.includes('data: [DONE]'), 'provider should return SSE DONE marker');
-    assert(extractStreamText(text).includes('large RAG stream answer'), 'provider should replay upstream answer as SSE text');
+    assert(
+      extractStreamText(text) === 'large RAG stream answer from budgeted context',
+      'provider should preserve ordered upstream deltas'
+    );
+    assert(extractFinishReasons(text).includes('stop'), 'provider should preserve the terminal finish reason');
 
     const ragTrace = decodeRagTrace(resp.headers.get('x-rag-trace'));
     assert(
       ragTrace.upstream_prompt_budget_applied === true,
       `trace should report upstream prompt budget application: trace=${JSON.stringify(ragTrace).slice(0, 800)} logs=${logs.slice(-12).join(' || ')}`
     );
-    assert(ragTrace.large_rag_stream_mode === 'nonstream_sse_replay', `large stream mode mismatch: ${ragTrace.large_rag_stream_mode}`);
+    assert(ragTrace.large_rag_stream_mode === 'upstream_stream', `large stream mode mismatch: ${ragTrace.large_rag_stream_mode}`);
+    assert(!logs.some((line) => line.includes('nonstream_sse_replay')), 'budgeted stream should not use nonstream SSE replay');
     assert(
       Number(ragTrace.upstream_prompt_estimated_bytes || 0) <= HARD_BUDGET_BYTES,
       `trace estimated bytes over budget: ${ragTrace.upstream_prompt_estimated_bytes}`
@@ -318,7 +399,24 @@ async function main() {
       String(upstream.state.continuationCalls[1].body.messages?.at(-1)?.content || '').includes('Continue exactly'),
       'second continuation request should keep the continuation prompt'
     );
-    assert(extractStreamText(continuationText).includes('continuation budget part 2'), 'provider should replay continuation answer as SSE text');
+    const continuationAnswer = extractStreamText(continuationText);
+    assert(
+      upstream.state.continuationCalls.every((call) => call.body.stream === true),
+      'all continuation calls should preserve stream true'
+    );
+    assert(
+      continuationAnswer.indexOf('continuation budget part 1') < continuationAnswer.indexOf('continuation budget part 2'),
+      'continuation text order should be preserved'
+    );
+    assert(
+      (continuationAnswer.match(/continuation budget part 1/g) || []).length === 1,
+      'first continuation text should not be duplicated'
+    );
+    assert(
+      (continuationAnswer.match(/continuation budget part 2/g) || []).length === 1,
+      'second continuation text should not be duplicated'
+    );
+    assert(continuationText.includes('data: [DONE]'), 'continuation stream should end with DONE');
     assert(upstream.state.calls.length === callsBeforeContinuation + 2, `expected two new upstream calls, got ${upstream.state.calls.length - callsBeforeContinuation}`);
 
     const upstreamCallsBeforeOversized = upstream.state.calls.length;
@@ -355,6 +453,7 @@ async function main() {
       estimatedBytes: ragTrace.upstream_prompt_estimated_bytes
     }));
   } finally {
+    upstream.state.primaryRelease.resolve();
     provider.close();
     upstream.server.close();
     await Promise.all([once(provider, 'close'), once(upstream.server, 'close')]);
