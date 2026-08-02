@@ -27,9 +27,11 @@ function utf8Suffix(value, maxBytes) {
 
 function appendBoundedText(current, chunk, maxBytes = 100000) {
   const limit = Math.max(256, Math.floor(Number(maxBytes) || 100000));
-  const previous = String(current || '').replaceAll(LIVE_OUTPUT_TRUNCATION_MARKER, '');
+  const currentText = String(current || '');
+  const wasTruncated = currentText.includes(LIVE_OUTPUT_TRUNCATION_MARKER);
+  const previous = currentText.replaceAll(LIVE_OUTPUT_TRUNCATION_MARKER, '');
   const next = `${previous}${String(chunk || '')}`;
-  if (byteLength(next) <= limit) return next;
+  if (!wasTruncated && byteLength(next) <= limit) return next;
   const markerBytes = byteLength(LIVE_OUTPUT_TRUNCATION_MARKER);
   const contentBytes = Math.max(0, limit - markerBytes);
   const headBytes = Math.floor(contentBytes * 0.25);
