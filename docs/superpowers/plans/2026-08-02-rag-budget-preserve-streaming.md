@@ -473,6 +473,8 @@ npm.cmd run smoke:openwebui:e2e
 
 Expected: all five commands PASS. The large-stream smoke reports `upstream_stream` for the gated SSE case and observes `json_sse_compat` in logs for the JSON completion case; long-context synthesis remains on its existing completed-response replay behavior; provider resilience keeps client disconnect, partial termination, and idle timeout behavior unchanged.
 
+Execution note (2026-08-02): `smoke:rag-large-stream-budget`, `smoke:rag-long-context-stream`, `smoke:llm-continuation`, and `smoke:provider-stream-resilience` passed. `smoke:openwebui:e2e` could not start because `OPENWEBUI_TOKEN` was unavailable; the user approved proceeding with this external E2E recorded as pending.
+
 - [ ] **Step 6: Review the final diff for scope and commit compatibility observability**
 
 ```powershell
@@ -484,4 +486,59 @@ git diff --cached --check
 git commit -m "test: cover RAG stream transport compatibility"
 ```
 
-Final expected repository state: only the approved design/plan documentation and the two implementation commits are ahead of `origin/main`; no renderer, Agentic, long-context synthesis, configuration, or generated build artifact is modified.
+### Task 3: Repair the stale long-context streaming fixture
+
+**Files:**
+- Modify: `scripts/smoke-rag-long-context-stream.ts:237`
+- Modify: `docs/superpowers/plans/2026-08-02-rag-budget-preserve-streaming.md`
+- Test: `scripts/smoke-rag-long-context-stream.ts`
+
+**Interfaces:**
+- Consumes: RAG worker의 adaptive input budget와 provider `prepareBudgetedAttemptBody()`의 context preflight.
+- Produces: direct RAG 입력은 overflow하지만 group/final synthesis 입력은 model context에 들어가는 일관된 smoke model fixture.
+
+- [ ] **Step 1: Preserve the observed failing baseline**
+
+The unchanged smoke has already failed on both `main` and `codex/rag-budget-streaming` with:
+
+```text
+context_window_input_too_large: estimated input 781 tokens exceeds hard threshold 512 tokens
+```
+
+Diagnostic RAG trace values are `estimated_total_input_tokens: 480`, `input_budget_tokens: 0`, and `model_context_tokens: 1024`. This proves the fixture triggers long-context synthesis but gives the internal group prompt insufficient room.
+
+- [ ] **Step 2: Change only the fixture context window**
+
+In `scripts/smoke-rag-long-context-stream.ts`, change the model fixture from:
+
+```ts
+contextWindow: 1024,
+maxOutputTokens: 512
+```
+
+to:
+
+```ts
+contextWindow: 1900,
+maxOutputTokens: 512
+```
+
+At `1900`, the worker's direct input budget is `364`, so the estimated `480`-token direct RAG input still activates synthesis. The provider hard threshold for internal attempts becomes `1388`, so the observed `781`-token group prompt fits without weakening production context validation.
+
+- [ ] **Step 3: Run the repaired long-context smoke**
+
+```powershell
+npm.cmd run smoke:rag-long-context-stream
+```
+
+Expected: PASS with `groupCalls:2` for four documents grouped by two, `finalCalls:1`, SSE content and reasoning replay, and `ragTrace.context_window_fit === false` for the original direct prompt.
+
+- [ ] **Step 4: Commit the fixture repair and plan update**
+
+```powershell
+git add -- scripts/smoke-rag-long-context-stream.ts docs/superpowers/plans/2026-08-02-rag-budget-preserve-streaming.md
+git diff --cached --check
+git commit -m "test: repair long-context streaming fixture"
+```
+
+Final expected repository state: the approved design/plan documentation, the two streaming implementation commits, and one long-context fixture repair commit are ahead of `origin/main`; no renderer, Agentic, long-context synthesis production logic, configuration, or generated build artifact is modified.
