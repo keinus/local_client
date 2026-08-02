@@ -117,6 +117,11 @@ async function startBudgetCheckingUpstream(model) {
         res.end('data: [DONE]\n\n');
         return;
       }
+      if (messageText.includes('Large Stream JSON Compatibility LS-03')) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(completion(model, 'large RAG JSON compatibility answer')));
+        return;
+      }
       const contextMessage = Array.isArray(body.messages)
         ? body.messages.find((message) => String(message?.content || '').includes('[REFERENCE NOTES]'))
         : null;
@@ -418,6 +423,63 @@ async function main() {
     );
     assert(continuationText.includes('data: [DONE]'), 'continuation stream should end with DONE');
     assert(upstream.state.calls.length === callsBeforeContinuation + 2, `expected two new upstream calls, got ${upstream.state.calls.length - callsBeforeContinuation}`);
+
+    const jsonCompatResp = await fetch(`${baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${providerKey}`
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          {
+            role: 'system',
+            content: [
+              '[REFERENCE NOTES]',
+              '[D1] source=wiki:large-stream title=Large Stream JSON Compatibility LS-03 pack=full',
+              'Large Stream JSON Compatibility LS-03'
+            ].join('\n')
+          },
+          { role: 'user', content: 'Answer using Large Stream JSON Compatibility LS-03.' }
+        ],
+        stream: true,
+        metadata: {
+          rag: { enabled: true, applied: true },
+          rag_trace: {
+            requested_top_k: 1,
+            retrieved_count: 1,
+            selected_before_budget_count: 1,
+            included_count: 1,
+            context_chars: 120,
+            upstream_prompt_budget_bytes: HARD_BUDGET_BYTES,
+            upstream_prompt_budget_target_bytes: 85000,
+            upstream_prompt_original_estimated_bytes: 1200,
+            upstream_prompt_estimated_bytes: 1200,
+            upstream_prompt_budget_applied: true
+          },
+          thread_id: 'rag-large-stream-json-compatibility'
+        }
+      })
+    });
+    const jsonCompatText = await jsonCompatResp.text();
+    assert(
+      jsonCompatResp.status === 200,
+      `JSON compatibility status ${jsonCompatResp.status}: ${jsonCompatText.slice(0, 300)}`
+    );
+    assert(
+      extractStreamText(jsonCompatText) === 'large RAG JSON compatibility answer',
+      'JSON completion should remain compatible with SSE clients'
+    );
+    assert(jsonCompatText.includes('data: [DONE]'), 'JSON compatibility response should end with DONE');
+    assert(
+      upstream.state.calls.at(-1).body.stream === true,
+      'JSON compatibility upstream request should still preserve stream true'
+    );
+    assert(
+      logs.some((line) => line.includes('large_rag_stream_mode=json_sse_compat')),
+      'JSON compatibility mode should be logged'
+    );
 
     const upstreamCallsBeforeOversized = upstream.state.calls.length;
     const oversizedResp = await fetch(`${baseUrl}/v1/chat/completions`, {

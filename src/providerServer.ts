@@ -1145,7 +1145,8 @@ function relayJsonCompletionTextAsSse(text, res, onStreamEvent, options: any = {
     assistantText: stripped.text,
     reasoningText: parts.reasoning,
     finishReason,
-    sentinelFound: stripped.found
+    sentinelFound: stripped.found,
+    transportMode: 'json_sse_compat'
   };
 }
 
@@ -1403,7 +1404,14 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
       throw err;
     }
     if (options.end !== false) res.end();
-    return { doneSeen, assistantText, reasoningText, finishReason, sentinelFound };
+    return {
+      doneSeen,
+      assistantText,
+      reasoningText,
+      finishReason,
+      sentinelFound,
+      transportMode: 'upstream_stream'
+    };
   } catch (err) {
     try {
       await reader.cancel(err);
@@ -1696,6 +1704,7 @@ async function relayStreamWithContinuation({
   let accumulated = '';
   let accumulatedReasoning = '';
   let continuationCount = 0;
+  let transportMode = 'upstream_stream';
   const writeDone = () => {
     if (res.destroyed || res.writableEnded) return;
     res.write('data: [DONE]\n\n');
@@ -1749,6 +1758,7 @@ async function relayStreamWithContinuation({
       }
       throw err;
     }
+    if (streamed.transportMode === 'json_sse_compat') transportMode = 'json_sse_compat';
     accumulated += streamed.assistantText;
     accumulatedReasoning += String(streamed.reasoningText || '');
     const finishReason = streamed.finishReason;
@@ -1760,7 +1770,14 @@ async function relayStreamWithContinuation({
         onStreamEvent?.(raw);
       }
       writeDone();
-      return { ...streamed, assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
+      return {
+        ...streamed,
+        assistantText: accumulated,
+        reasoningText: accumulatedReasoning,
+        doneSeen: true,
+        continuationCount,
+        transportMode
+      };
     }
     continuationCount += 1;
     onContinue?.(continuationCount, streamed.sentinelFound ? 'continuation_sentinel' : finishReason);
@@ -1772,7 +1789,13 @@ async function relayStreamWithContinuation({
   }
 
   writeDone();
-  return { assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
+  return {
+    assistantText: accumulated,
+    reasoningText: accumulatedReasoning,
+    doneSeen: true,
+    continuationCount,
+    transportMode
+  };
 }
 
 async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null, ragConfig = null }) {
@@ -3454,6 +3477,18 @@ function startProviderServer(options) {
               ragConfig: live.ragConfig,
               apiPaths: live.apiPaths
             });
+            const completedStreamMode = streamed.transportMode === 'json_sse_compat'
+              ? 'json_sse_compat'
+              : 'upstream_stream';
+            if (budgetedRagStream && ragTrace.large_rag_stream_mode !== completedStreamMode) {
+              ragTrace = {
+                ...ragTrace,
+                large_rag_stream_mode: completedStreamMode
+              };
+              onLog(
+                `req_id=${reqId} large_rag_stream_mode=${completedStreamMode} upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
+              );
+            }
             appendCompletedHistoryTurn(streamed.assistantText, {
               streamed: true,
               source: 'upstream',
