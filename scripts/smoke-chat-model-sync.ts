@@ -1,27 +1,24 @@
 /* eslint-disable no-console */
 
-const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { readRendererSources } = require('./renderer-source-index');
+const { rendererFunctionSource } = require('./renderer-ast');
 
 function assert(condition: any, message: string) {
   if (!condition) throw new Error(`SMOKE FAIL: ${message}`);
 }
 
 async function main() {
-  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'renderer', 'app.ts'), 'utf8');
-  const saveStart = source.indexOf('async function saveAdminConfig()');
-  const saveEnd = source.indexOf('async function prewarmAdminEmbedding()', saveStart);
-  assert(saveStart >= 0 && saveEnd > saveStart, 'saveAdminConfig source block missing');
-
-  const adminRefreshStart = source.indexOf('async function refreshAdminModelCatalog(');
-  const adminRefreshEnd = source.indexOf('async function refreshAdminSkills(', adminRefreshStart);
-  assert(
-    adminRefreshStart >= 0 && adminRefreshEnd > adminRefreshStart,
-    'refreshAdminModelCatalog source block missing'
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const rendererSources = readRendererSources(repoRoot);
+  const saveAdminConfigSource = rendererFunctionSource(rendererSources, 'saveAdminConfig');
+  const refreshAdminModelCatalogSource = rendererFunctionSource(
+    rendererSources,
+    'refreshAdminModelCatalog'
   );
   assert(
-    !/\bstate\.model\s*=/.test(source.slice(adminRefreshStart, adminRefreshEnd)),
+    !/\bstate\.model\s*=/.test(refreshAdminModelCatalogSource),
     'Admin catalog-only refresh must not overwrite the Chat model selection'
   );
 
@@ -63,7 +60,7 @@ async function main() {
 
   vm.createContext(context);
   vm.runInContext(
-    `${source.slice(saveStart, saveEnd)}\nglobalThis.runSaveAdminConfig = saveAdminConfig;`,
+    `${saveAdminConfigSource}\nglobalThis.runSaveAdminConfig = saveAdminConfig;`,
     context
   );
   await context.runSaveAdminConfig();

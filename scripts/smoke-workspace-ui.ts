@@ -1,18 +1,35 @@
 /* eslint-disable no-console */
 
-const fs = require('node:fs');
 const path = require('node:path');
+const { readRendererSources } = require('./renderer-source-index');
+const { rendererFunctionSource } = require('./renderer-ast');
 
 const {
   assert,
+  sleep,
   parseArgs,
   waitForDebugger,
   pickPageTarget,
   CdpClient
 } = require('./cdp-smoke-utils');
 
+async function evaluateWithRetry(client, expression, timeoutMs = 30000) {
+  const started = Date.now();
+  let lastError = null;
+  while (Date.now() - started < timeoutMs) {
+    try {
+      return await client.evaluate(expression);
+    } catch (err) {
+      lastError = err;
+      await sleep(250);
+    }
+  }
+  throw lastError || new Error('evaluate_timeout');
+}
+
 function assertWorkspaceStreamScrollPolicy() {
-  const source = fs.readFileSync(path.join(__dirname, '..', '..', 'renderer', 'app.ts'), 'utf8');
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const source = rendererFunctionSource(readRendererSources(repoRoot), 'renderMessages');
   assert(
     !/const\s+shouldStickToBottom\s*=\s*hasStreamingMessage\s*;/.test(source),
     'streaming chat should not force sticky-bottom solely because a message is streaming'
@@ -448,6 +465,10 @@ async function main() {
       mobile: false
     });
     await client.send('Page.reload');
+    await evaluateWithRetry(
+      client,
+      "document.readyState === 'complete' && Boolean(document.getElementById('toggleWorkspaceChatControlsBtn'))"
+    );
 
     const compact = await client.evaluate(buildCompactExpression());
     assert(compact && compact.ok === true, 'expected compact result');
