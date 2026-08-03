@@ -1,5 +1,9 @@
 # Renderer App Leaf-First Refactor Implementation Plan
 
+> **SUPERSEDED — DO NOT EXECUTE.** The underlying design and task breakdown have been
+> replaced by `docs/superpowers/specs/2026-08-03-renderer-app-modularization-master-design.md`.
+> New phase-specific plans must be written from the current code after each phase gate.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Split the 19,135-line `renderer/app.ts` into explicit core, Chat, Knowledge, Agentic, Admin, and shell modules without changing observable UI behavior.

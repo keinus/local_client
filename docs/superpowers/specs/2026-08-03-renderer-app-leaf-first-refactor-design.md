@@ -1,5 +1,9 @@
 # Renderer App Leaf-First Refactor Design
 
+> **SUPERSEDED — DO NOT IMPLEMENT.** This design has been replaced by
+> `docs/superpowers/specs/2026-08-03-renderer-app-modularization-master-design.md`.
+> Keep this file only as decision history.
+
 ## 목표
 
 `renderer/app.ts`를 사용자 동작이나 UI를 변경하지 않고 기능별 모듈로 분리한다. 최종적으로 `app.ts`는 renderer 조립, preload 이벤트 구독, bootstrap만 담당하며 1,500줄 이하가 된다.
