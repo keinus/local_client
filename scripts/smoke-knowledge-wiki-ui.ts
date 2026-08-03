@@ -2,9 +2,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
+const { readRendererSources, rendererSourceText, rendererFilesContaining } = require('./renderer-source-index');
+const { rendererDeclarationSources, rendererFunctionSource } = require('./renderer-ast');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
+}
+
+function rendererLacks(sources, needle) {
+  return rendererFilesContaining(sources, needle).length === 0;
 }
 
 function assertIncludesAny(text, candidates, message) {
@@ -129,7 +135,9 @@ function runWikiChangeSetReviewStateSmoke() {
 
 function main() {
   const repoRoot = path.join(__dirname, '..', '..');
-  const appText = fs.readFileSync(path.join(repoRoot, 'renderer', 'app.ts'), 'utf8');
+  const rendererSources = readRendererSources(repoRoot);
+  const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
+  const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
   const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
   const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
@@ -143,10 +151,10 @@ function main() {
     assert(appText.includes(`data-knowledge-tab="${tab}"`), `missing wiki tab ${tab}`);
   }
   for (const tab of ['overview', 'graph', 'health', 'query', 'schema', 'index', 'log', 'lint']) {
-    assert(!appText.includes(`data-knowledge-tab="${tab}"`), `extra wiki tab must not be exposed: ${tab}`);
+    assert(rendererLacks(rendererSources, `data-knowledge-tab="${tab}"`), `extra wiki tab must not be exposed: ${tab}`);
   }
-  assert(!appText.includes('data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
-  assert(!appText.includes('data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
+  assert(rendererLacks(rendererSources, 'data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
+  assert(rendererLacks(rendererSources, 'data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
   const actions = [
     'data-wiki-new-raw',
     'data-wiki-create-raw',
@@ -210,7 +218,7 @@ function main() {
     'data-wiki-rebuild-vector',
     'data-wiki-apply-template'
   ]) {
-    assert(!appText.includes(extraAction), `extra Knowledge UI action must not be exposed: ${extraAction}`);
+    assert(rendererLacks(rendererSources, extraAction), `extra Knowledge UI action must not be exposed: ${extraAction}`);
   }
   const apiMethods = [
     'wikiInit',
@@ -269,32 +277,23 @@ function main() {
   assert(appText.includes('id="sessionRagEnabled"'), 'workspace should expose a RAG on/off toggle');
   assert(appText.includes('workspaceRagModeLabel'), 'workspace should render the current RAG mode from state');
   assert(appText.includes('enabled: Boolean(state.ragEnabled)'), 'workspace chat payload should honor the RAG toggle');
-  assert(!appText.includes('일반 RAG 고정'), 'workspace RAG mode must not be fixed on in the UI');
-  const workspaceSummaryStart = appText.indexOf('function renderStatusSummary');
-  const workspaceSummaryEnd = appText.indexOf('function syncWorkspaceStatusPanel', workspaceSummaryStart);
-  assert(workspaceSummaryStart >= 0 && workspaceSummaryEnd > workspaceSummaryStart, 'workspace summary renderer missing');
-  const workspaceSummaryBlock = appText.slice(workspaceSummaryStart, workspaceSummaryEnd);
+  assert(rendererLacks(rendererSources, '일반 RAG 고정'), 'workspace RAG mode must not be fixed on in the UI');
+  const workspaceSummaryBlock = rendererFunctionSource(rendererSources, 'renderStatusSummary');
   assert(workspaceSummaryBlock.includes("SESSION_PRESET_LABELS[presetKey] || '사용자 설정'"), 'workspace preset fallback copy should be readable Korean');
   assert(workspaceSummaryBlock.includes("workspaceStatusPillHtml('대화 상태'"), 'workspace status pill label should be readable Korean');
   assert(!workspaceSummaryBlock.includes("'???"), 'workspace summary must not include broken question-mark labels');
   assert(!workspaceSummaryBlock.includes("'??"), 'workspace summary must not include broken question-mark labels');
-  const workspaceSidebarStart = appText.indexOf('function renderWorkspaceSidebar');
-  const workspaceSidebarEnd = appText.indexOf('function renderMessages', workspaceSidebarStart);
-  assert(workspaceSidebarStart >= 0 && workspaceSidebarEnd > workspaceSidebarStart, 'workspace sidebar renderer missing');
-  const workspaceSidebarBlock = appText.slice(workspaceSidebarStart, workspaceSidebarEnd);
+  const workspaceSidebarBlock = rendererFunctionSource(rendererSources, 'renderWorkspaceSidebar');
   assert(workspaceSidebarBlock.includes("newButton.textContent = '+ 새 대화';"), 'new chat button copy should be readable Korean');
   assert(workspaceSidebarBlock.includes("searchLabel.textContent = '대화 검색';"), 'workspace search label should be readable Korean');
   assert(!workspaceSidebarBlock.includes("'+ ? ??'"), 'new chat button must not render question-mark replacement text');
-  const workspaceModeStart = appText.indexOf('function renderWorkspaceModeUi');
-  const workspaceModeEnd = appText.indexOf('function renderWorkspaceConversation', workspaceModeStart);
-  assert(workspaceModeStart >= 0 && workspaceModeEnd > workspaceModeStart, 'workspace mode renderer missing');
-  const workspaceModeBlock = appText.slice(workspaceModeStart, workspaceModeEnd);
+  const workspaceModeBlock = rendererFunctionSource(rendererSources, 'renderWorkspaceModeUi');
   assert(workspaceModeBlock.includes("chatToggle.textContent = chatControlsExpanded ? '세부 설정 닫기' : '세부 설정';"), 'workspace chat settings toggle copy should be readable Korean');
   assert(workspaceModeBlock.includes("composerLabel.textContent = '질문';"), 'workspace composer label should be readable Korean');
   assert(!workspaceModeBlock.includes("'??"), 'workspace mode copy must not include broken question-mark labels');
   assert(appText.includes('workspace-shell workspace-console-shell'), 'workspace should use compact console shell chrome');
   assert(appText.includes('workspace-mode-panel workspace-runtime-strip'), 'workspace runtime controls should use compact Raw/Wiki-style strip chrome');
-  assert(!appText.includes('workspaceChatControlsNotice'), 'workspace should not render the duplicate top runtime summary pill');
+  assert(rendererLacks(rendererSources, 'workspaceChatControlsNotice'), 'workspace should not render the duplicate top runtime summary pill');
   assert(appText.includes('workspace-runtime-primary-bar'), 'workspace should keep model and presets in a compact primary bar');
   assert(appText.includes('workspace-runtime-secondary-grid'), 'workspace should move advanced controls into a secondary panel');
   assert(appText.includes('conversation-panel chat-stage-panel workspace-chat-layout'), 'workspace conversation should expose a dedicated balanced chat layout class');
@@ -314,10 +313,10 @@ function main() {
   assert(/\.chat-messages\s+\.markdown-viewer h1\s*\{[\s\S]*font-size:\s*22px;/.test(stylesText), 'workspace markdown h1 should not render as oversized document title text');
   assert(appText.includes("wikiRawSearch: 'wikiRawSearchDraft'") && appText.includes("wikiDocSearch: 'wikiDocSearchDraft'"),
     'wiki search input should update draft state without applying the filter');
-  const wikiSearchSubmitStart = appText.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter')");
-  const wikiSearchSubmitEnd = appText.indexOf("if (event.target.id === 'wikiFolderDraftName')", wikiSearchSubmitStart);
+  const wikiSearchSubmitStart = bindEventsSource.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter')");
+  const wikiSearchSubmitEnd = bindEventsSource.indexOf("if (event.target.id === 'wikiFolderDraftName')", wikiSearchSubmitStart);
   assert(wikiSearchSubmitStart >= 0 && wikiSearchSubmitEnd > wikiSearchSubmitStart, 'wiki search Enter submit handler missing');
-  const wikiSearchSubmitBlock = appText.slice(wikiSearchSubmitStart, wikiSearchSubmitEnd);
+  const wikiSearchSubmitBlock = bindEventsSource.slice(wikiSearchSubmitStart, wikiSearchSubmitEnd);
   assert(wikiSearchSubmitBlock.includes('event.isComposing || Number(event.keyCode) === 229'),
     'wiki search Enter submit should ignore IME composition');
   assert(wikiSearchSubmitBlock.includes("state[searchKey] = state[draftKey]"),
@@ -329,8 +328,8 @@ function main() {
   assert(appText.includes('loadWikiTreeChildren'), 'wiki tree should load children on demand');
   assert(appText.includes("loadWikiTreeChildren('wiki', 'wiki'"), 'wiki refresh should load only the wiki root tree');
   assert(appText.includes("loadWikiTreeChildren('raw', 'raw'"), 'wiki refresh should load only the raw root tree');
-  assert(!appText.includes('wikiListDocs({ limit: WIKI_LIST_REFRESH_LIMIT, includeBody: false })'), 'wiki refresh must not load every doc at startup');
-  assert(!appText.includes('wikiListFolders({})'), 'wiki refresh must not scan all folders at startup');
+  assert(rendererLacks(rendererSources, 'wikiListDocs({ limit: WIKI_LIST_REFRESH_LIMIT, includeBody: false })'), 'wiki refresh must not load every doc at startup');
+  assert(rendererLacks(rendererSources, 'wikiListFolders({})'), 'wiki refresh must not scan all folders at startup');
   assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki list IPC should allow large Knowledge trees');
   assert(ipcText.includes("ipcMain.handle('wiki:list-tree-children'"), 'wiki IPC should expose lazy tree children');
   assert(ipcText.includes("ipcMain.handle('wiki:create-change-set'"), 'wiki IPC should expose manual reviewable change-set creation');
@@ -361,7 +360,7 @@ function main() {
   assert(ipcText.includes("sourceFilter: asString(p, 'sourceFilter'"), 'wiki IPC should accept source filters');
   assert(appText.includes("selectedWikiDocForTab('wiki', rows)"), 'wiki render should reuse filtered rows when resolving selected doc');
   assert(appText.includes("selectedWikiDocForTab('raw', rows)"), 'raw render should reuse filtered rows when resolving selected doc');
-  assert(!appText.includes('function wikiFolderChildDocCount'), 'wiki tree should not recount every folder by scanning wikiDocs');
+  assert(rendererLacks(rendererSources, 'function wikiFolderChildDocCount'), 'wiki tree should not recount every folder by scanning wikiDocs');
   assert(appText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT'), 'wiki tree should cap per-folder leaf rendering for large lists');
   assert(appText.includes('WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT = 40'), 'wiki tree should keep the initial page compact');
   assert(appText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT = 100'), 'wiki tree should load smaller follow-up pages');
@@ -372,12 +371,9 @@ function main() {
   assert(ipcText.includes('pageOffset: asNonNegativeInt'), 'wiki tree IPC should accept a non-negative page offset');
   assert(ipcText.includes('pageOffset'), 'wiki tree IPC should pass page offset to the store');
   assert(appText.includes('page_offset'), 'wiki tree payload should retain page offset metadata');
-  assert(!appText.includes('검색이나 폴더 필터로 좁혀서 표시하세요.'), 'wiki tree should not ask the user to filter instead of scrolling');
-  assert(!appText.includes('filter to narrow'), 'wiki tree should not render filter-only overflow copy');
-  const treeNodeStart = appText.indexOf('function renderWikiTreeNode');
-  const treeNodeEnd = appText.indexOf('function renderWikiStructureList', treeNodeStart);
-  assert(treeNodeStart >= 0 && treeNodeEnd > treeNodeStart, 'wiki tree node renderer missing');
-  const treeNodeBlock = appText.slice(treeNodeStart, treeNodeEnd);
+  assert(rendererLacks(rendererSources, '검색이나 폴더 필터로 좁혀서 표시하세요.'), 'wiki tree should not ask the user to filter instead of scrolling');
+  assert(rendererLacks(rendererSources, 'filter to narrow'), 'wiki tree should not render filter-only overflow copy');
+  const treeNodeBlock = rendererFunctionSource(rendererSources, 'renderWikiTreeNode');
   assert(!treeNodeBlock.includes('childDocCount > 0 ?'), 'folder delete should be available for folders with child docs');
   assert(appText.includes('function renderWikiTreeFolderActions'), 'folder tree should expose an accessible action menu');
   assert(appText.includes('data-wiki-delete-folder'), 'folder tree should expose folder delete buttons');
@@ -391,8 +387,8 @@ function main() {
   assert(appText.includes('wikiBulkDeleteDocs'), 'wiki bulk delete should be callable from renderer');
   assert(appText.includes('data-wiki-bulk-delete'), 'wiki bulk delete should be exposed from the selection bar');
   assert(appText.includes('refreshWikiStateAfterDocBulkDelete'), 'wiki bulk delete should avoid a broad refresh path');
-  assert(!appText.includes("return ['wiki', 'index'];"), 'wiki tree should not reserve a generated index page');
-  assert(!appText.includes(".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
+  assert(rendererLacks(rendererSources, "return ['wiki', 'index'];"), 'wiki tree should not reserve a generated index page');
+  assert(rendererLacks(rendererSources, ".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
   assert(appText.includes('wikiSourceFilter'), 'wiki source-linked filter missing');
   assert(appText.includes('wikiSearchScope'), 'wiki title/tag search scope missing');
   assert(appText.includes('wikiSortMode'), 'wiki sort mode missing');
@@ -403,65 +399,44 @@ function main() {
   assert(appText.includes('data-wiki-open-source'), 'wiki detail should navigate back to linked source');
   assert(appText.includes('data-wiki-open-linked-wiki'), 'source detail should navigate to linked wiki page');
   assert(appText.includes('data-wiki-linked-page-select'), 'source detail should provide linked wiki dropdown when multiple wiki pages exist');
-  assert(!appText.includes('WIKI_PAGE_TEMPLATES'), 'direct wiki templates should be removed');
-  assert(!appText.includes('renderWikiTemplatePicker'), 'direct wiki create flow should be removed');
-  assert(!appText.includes('wikiDetailSourcePath'), 'wiki source link selection should not exist outside source flow');
+  assert(rendererLacks(rendererSources, 'WIKI_PAGE_TEMPLATES'), 'direct wiki templates should be removed');
+  assert(rendererLacks(rendererSources, 'renderWikiTemplatePicker'), 'direct wiki create flow should be removed');
+  assert(rendererLacks(rendererSources, 'wikiDetailSourcePath'), 'wiki source link selection should not exist outside source flow');
   assert(appText.includes('wiki-page-detail-layout'), 'wiki detail should use reader plus inspector layout');
   assert(appText.includes('wiki-context-panel'), 'wiki detail context class missing');
-  const pageTitleStart = appText.indexOf('function wikiPageDisplayTitle');
-  const pageTitleEnd = appText.indexOf('function wikiSourceDisplayTitle', pageTitleStart);
-  assert(pageTitleStart >= 0 && pageTitleEnd > pageTitleStart, 'wiki page title helper missing');
-  const pageTitleBlock = appText.slice(pageTitleStart, pageTitleEnd);
+  const pageTitleBlock = rendererFunctionSource(rendererSources, 'wikiPageDisplayTitle');
   assert(pageTitleBlock.includes('if (title) return title;'), 'wiki page tree title should use the record title before deriving fallbacks');
   assert(!pageTitleBlock.includes('!wikiTitleLooksLikeFileName(row, title)'), 'wiki page title must not reject record titles that look like paths or filenames');
-  const sourceTitleStart = appText.indexOf('function wikiSourceDisplayTitle');
-  const sourceTitleEnd = appText.indexOf('function wikiTreeLeafTitle', sourceTitleStart);
-  assert(sourceTitleStart >= 0 && sourceTitleEnd > sourceTitleStart, 'raw source title helper missing');
-  const sourceTitleBlock = appText.slice(sourceTitleStart, sourceTitleEnd);
+  const sourceTitleBlock = rendererFunctionSource(rendererSources, 'wikiSourceDisplayTitle');
   assert(sourceTitleBlock.includes('if (title) return title;'), 'raw source tree title should use the record title before deriving fallbacks');
   assert(!sourceTitleBlock.includes('!wikiRawTitleLooksLikeFileName(row)'), 'raw source title must not reject record titles that look like paths or filenames');
-  const treeTitleStart = appText.indexOf('function wikiTreeLeafTitle');
-  const treeTitleEnd = appText.indexOf('function wikiMarkdownPreview', treeTitleStart);
-  assert(treeTitleStart >= 0 && treeTitleEnd > treeTitleStart, 'strict wiki tree title helper missing');
-  const treeTitleBlock = appText.slice(treeTitleStart, treeTitleEnd);
+  const treeTitleBlock = rendererFunctionSource(rendererSources, 'wikiTreeLeafTitle');
   assert(treeTitleBlock.includes("const title = String(row?.title || '').trim();"), 'wiki tree should use the stored title as its primary label');
   assert(treeTitleBlock.includes("wikiPathLeaf(row?.path || '')"), 'wiki tree should fall back to the path leaf when title metadata is missing');
   for (const forbiddenFallback of ['summary', 'body_markdown', 'firstBodyLine', 'wikiPageDisplayTitle', 'wikiSourceDisplayTitle']) {
     assert(!treeTitleBlock.includes(forbiddenFallback), `wiki tree title should not fall back to document prose: ${forbiddenFallback}`);
   }
-  const strictTreeLeafStart = appText.indexOf('function renderWikiTreeLeaf');
-  const strictTreeLeafEnd = appText.indexOf('function renderWikiTreeFolderActions', strictTreeLeafStart);
-  assert(strictTreeLeafStart >= 0 && strictTreeLeafEnd > strictTreeLeafStart, 'wiki tree leaf renderer missing');
-  const strictTreeLeafBlock = appText.slice(strictTreeLeafStart, strictTreeLeafEnd);
+  const strictTreeLeafBlock = rendererFunctionSource(rendererSources, 'renderWikiTreeLeaf');
   assert(strictTreeLeafBlock.includes('<strong>${esc(title)}</strong>'), 'wiki tree row should display the strict title');
   for (const clutter of ['wiki-tree-status-row', 'renderWikiFreshnessBadge', 'renderWikiManagementBadge', 'sourceCount', 'wiki-tree-page-badge']) {
     assert(!strictTreeLeafBlock.includes(clutter), `wiki tree row should omit secondary clutter: ${clutter}`);
   }
-  const directDraftStart = appText.indexOf('function wikiDirectCreateDraftFromSource');
-  const directDraftEnd = appText.indexOf('const WIKI_SOURCE_FILE_EXTENSION_RE', directDraftStart);
-  assert(directDraftStart >= 0 && directDraftEnd > directDraftStart, 'raw source direct wiki draft helper missing');
-  const directDraftBlock = appText.slice(directDraftStart, directDraftEnd);
+  const directDraftBlock = rendererFunctionSource(rendererSources, 'wikiDirectCreateDraftFromSource');
   assert(directDraftBlock.includes("const explicitTitle = String(raw?.title || '').trim();"), 'direct wiki add should preserve the raw source title entered by the user');
   assert(directDraftBlock.includes('const title = explicitTitle ||'), 'direct wiki add should prefer the explicit raw title before display fallbacks');
-  const directActionStart = appText.indexOf("const wikiDirectPageFromSourceButton = event.target.closest('[data-wiki-direct-page-from-source]')");
-  const directActionEnd = appText.indexOf("const wikiEditDocButton = event.target.closest", directActionStart);
+  const directActionStart = bindEventsSource.indexOf("const wikiDirectPageFromSourceButton = event.target.closest('[data-wiki-direct-page-from-source]')");
+  const directActionEnd = bindEventsSource.indexOf("const wikiEditDocButton = event.target.closest", directActionStart);
   assert(directActionStart >= 0 && directActionEnd > directActionStart, 'direct Source promotion handler missing');
-  const directActionBlock = appText.slice(directActionStart, directActionEnd);
+  const directActionBlock = bindEventsSource.slice(directActionStart, directActionEnd);
   assert(directActionBlock.includes('wikiCreateChangeSet'), 'direct Source promotion must create a reviewable change set');
   assert(!directActionBlock.includes('wikiCreateDoc(') && !directActionBlock.includes('wikiUpdateDoc('), 'direct Source promotion must not publish Wiki immediately');
-  const readDetailStart = appText.indexOf('function renderWikiReadDetail');
-  const readDetailEnd = appText.indexOf('function renderWikiDocDetail', readDetailStart);
-  assert(readDetailStart >= 0 && readDetailEnd > readDetailStart, 'wiki read detail renderer missing');
-  const readDetailBlock = appText.slice(readDetailStart, readDetailEnd);
+  const readDetailBlock = rendererFunctionSource(rendererSources, 'renderWikiReadDetail');
   assert(readDetailBlock.includes('renderWikiDocContextPanel(doc)'), 'wiki detail should include the context panel after the markdown body');
   assert(!readDetailBlock.includes('wiki-breadcrumb'), 'wiki read detail should not spend vertical space on a breadcrumb');
   assert(!readDetailBlock.includes('knowledge-markdown-head'), 'wiki read detail should not render a redundant markdown label row');
   assert(readDetailBlock.includes('wiki-page-command-strip'), 'wiki read detail should use a compact Raw-style command strip');
   assert(/\.wiki-page-main\s*\{[\s\S]*grid-template-rows:\s*auto auto minmax\(0,\s*1fr\) auto;/.test(stylesText), 'wiki read detail should give the markdown body the flexible row');
-  const contextStart = appText.indexOf('function renderWikiDocContextPanel');
-  const contextEnd = appText.indexOf('function renderWikiReadDetail', contextStart);
-  assert(contextStart >= 0 && contextEnd > contextStart, 'wiki context block missing');
-  const contextBlock = appText.slice(contextStart, contextEnd);
+  const contextBlock = rendererFunctionSource(rendererSources, 'renderWikiDocContextPanel');
   assert(contextBlock.includes('Source Links'), 'wiki context should include source links');
   assert(appText.includes('wiki-context-grid'), 'wiki context panel should expose a responsive grid');
   assert(appText.includes('wikiCategoryFilter'), 'wiki category filter missing');
@@ -469,9 +444,9 @@ function main() {
   assert(appText.includes('wikiDetailSortOrder'), 'wiki sidebar order editor missing');
   assert(appText.includes('wikiDetailType'), 'wiki type editor missing');
   assertIncludesAny(appText, ['renderWikiChangeSet', 'renderWikiChangeReview', 'wiki-change-set-review'], 'change-set diff/review renderer missing');
-  assert(!appText.includes('renderWikiQueryPanel'), 'query panel should be folded into Workspace, not Knowledge');
+  assert(rendererLacks(rendererSources, 'renderWikiQueryPanel'), 'query panel should be folded into Workspace, not Knowledge');
   assertIncludesAny(appText, ['renderWikiLintPanel', 'renderWikiLintFindings', 'wiki-lint'], 'lint finding renderer missing');
-  assert(!appText.includes('adminWikiSystemPanel'), 'unused schema/log system panel should not live in Admin');
+  assert(rendererLacks(rendererSources, 'adminWikiSystemPanel'), 'unused schema/log system panel should not live in Admin');
   assert(markdownViewerText.includes('renderMarkdown'), 'shared markdown document renderer missing');
   assert(!markdownViewerText.includes('bindInteractionScrollRestore'), 'shared markdown renderer should not restore scroll on click/key activation');
   assert(markdownViewerText.includes('preserveScrollDuring(container'), 'shared markdown renderer should preserve scroll on document rerender');
@@ -485,21 +460,16 @@ function main() {
   assert(/\.markdown-viewer th,\s*\.markdown-viewer td\s*\{[^}]*border-bottom:\s*1px solid var\(--line\);/.test(stylesText), 'markdown table rows should have visible dividers');
   assert(/\.markdown-viewer th,\s*\.markdown-viewer td\s*\{[^}]*border-right:\s*1px solid var\(--line\);/.test(stylesText), 'markdown table columns should have visible dividers');
   assert(/\.markdown-table-wrap\s*\{[^}]*margin:\s*[^;]+;/.test(stylesText), 'markdown tables should have surrounding margin on the wrapper');
-  const ragTracePreludeStart = appText.indexOf('function ragTraceTimingParts');
-  const ragTracePreludeEnd = appText.indexOf('function citationAuditTimingParts', ragTracePreludeStart);
-  assert(ragTracePreludeStart >= 0 && ragTracePreludeEnd > ragTracePreludeStart, 'RAG trace timing prelude renderer missing');
-  const ragTracePreludeBlock = appText.slice(ragTracePreludeStart, ragTracePreludeEnd);
+  const ragTracePreludeBlock = rendererFunctionSource(rendererSources, 'ragTraceTimingParts');
   for (const label of ['검색전', '검색후', 'Map', 'Budget', 'Pack', 'Compact', 'Repack', 'Trace', 'Inject', 'Worker']) {
     assert(ragTracePreludeBlock.includes(label), `RAG trace prelude should display ${label} timing`);
   }
-  const renderMessagesStart = appText.indexOf('function renderMessages');
-  const renderMessagesEnd = appText.indexOf('function bindEmptyConversationActions', renderMessagesStart);
-  const renderMessagesBlock = appText.slice(renderMessagesStart, renderMessagesEnd);
+  const renderMessagesBlock = rendererFunctionSource(rendererSources, 'renderMessages');
   assert(renderMessagesBlock.includes('${agenticPrelude(msg)}${ragTracePrelude(msg)}${citationAuditPrelude(msg)}'), 'message renderer should include RAG trace prelude before citation audit');
-  const citationAuditPreludeStart = appText.indexOf('function citationAuditTimingParts');
-  const citationAuditPreludeEnd = appText.indexOf('function buildRagCitationMap', citationAuditPreludeStart);
-  assert(citationAuditPreludeStart >= 0 && citationAuditPreludeEnd > citationAuditPreludeStart, 'citation audit timing renderer missing');
-  const citationAuditPreludeBlock = appText.slice(citationAuditPreludeStart, citationAuditPreludeEnd);
+  const citationAuditPreludeBlock = rendererDeclarationSources(rendererSources, [
+    'citationAuditTimingParts',
+    'citationAuditPrelude'
+  ]);
   assert(citationAuditPreludeBlock.includes('ragSearchTimings'), 'citation audit prelude should read RAG search timings');
   assert(citationAuditPreludeBlock.includes('function citationAuditPrelude'), 'citation audit prelude renderer missing');
   assert(citationAuditPreludeBlock.includes('BM25'), 'citation audit prelude should display BM25 timing');
@@ -520,8 +490,8 @@ function main() {
   assert(appText.includes('window.ChatMarkdownViewer.renderMarkdown'), 'wiki detail must use shared markdown renderer');
   assert(appText.includes('setKnowledgeDetailHtml'), 'wiki detail renderer should mount markdown after HTML replacement');
   assert(appText.includes('modalCard.focus({ preventScroll: true });'), 'citation modal focus should not move the underlying markdown scroll position');
-  assert(!appText.includes("modal.dataset.chatCitationClose = 'backdrop'"), 'citation modal should not close from backdrop clicks');
-  assert(!appText.includes("if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
+  assert(rendererLacks(rendererSources, "modal.dataset.chatCitationClose = 'backdrop'"), 'citation modal should not close from backdrop clicks');
+  assert(rendererLacks(rendererSources, "if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
   assert(appText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
   assert(appText.includes('기본 설정으로 Wiki를 생성 중입니다'), 'raw source materialize should show immediate default-generation progress');
   assert(appText.includes('원본 반영 검사'), 'materialize review should expose source coverage before apply');
@@ -533,9 +503,10 @@ function main() {
   assert(appText.includes('data-wiki-change-set-include'), 'legacy review should retain per-item selection');
   assert(appText.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
   assert(appText.includes('hasDirtyMaterializeDrafts'), 'materialize review edits should participate in unload protection');
-  const materializeReviewStart = appText.indexOf('function renderWikiMaterializeChangeSetReview');
-  const legacyReviewStart = appText.indexOf('function renderWikiLegacyChangeSetReview');
-  const materializeReviewBlock = appText.slice(materializeReviewStart, legacyReviewStart);
+  const materializeReviewBlock = rendererFunctionSource(
+    rendererSources,
+    'renderWikiMaterializeChangeSetReview'
+  );
   assert(!materializeReviewBlock.includes('data-wiki-change-set-include'), 'single materialize review must not expose item selection');
   assert(!materializeReviewBlock.includes('data-wiki-coverage-omission'), 'single materialize omissions must remain advisory');
   assert(appText.includes('data-wiki-coverage-omission'), 'legacy coverage review should retain omission approval');
@@ -546,12 +517,9 @@ function main() {
   assert(appText.includes('savedModelMissing'), 'Admin model catalog should keep unavailable saved default model visible');
   assert(appText.includes('현재 모델 목록에 없습니다'), 'Admin model catalog should warn when saved default model is unavailable');
   assert(appText.includes('materialize_llm_model_not_found'), 'materialize model-not-found errors should get a targeted message');
-  assert(!appText.includes('function renderWikiDocList'), 'unused wiki document list renderer should be removed');
-  assert(!appText.includes('function wikiSourceListTitle'), 'unused raw source list title helper should be removed');
-  const treeLeafStart = appText.indexOf('function renderWikiTreeLeaf');
-  const treeLeafEnd = appText.indexOf('function renderWikiTreeNode', treeLeafStart);
-  assert(treeLeafStart >= 0 && treeLeafEnd > treeLeafStart, 'wiki tree leaf renderer missing');
-  const treeLeafBlock = appText.slice(treeLeafStart, treeLeafEnd);
+  assert(rendererLacks(rendererSources, 'function renderWikiDocList'), 'unused wiki document list renderer should be removed');
+  assert(rendererLacks(rendererSources, 'function wikiSourceListTitle'), 'unused raw source list title helper should be removed');
+  const treeLeafBlock = rendererFunctionSource(rendererSources, 'renderWikiTreeLeaf');
   assert(!treeLeafBlock.includes('data-wiki-materialize'), 'raw source materialize button should not appear in the left tree');
   assert(treeLeafBlock.includes('wikiTreeLeafTitle(row)'), 'wiki tree rows should use compact display titles');
   assert(!treeLeafBlock.includes('wikiTreeDisplayPath(row)'), 'wiki tree rows should not render visible path/file metadata');
@@ -569,29 +537,24 @@ function main() {
   assert(appText.includes('자동 저장하지 않습니다.'), 'Chat filing must be explicit rather than automatic');
   assert(appText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');
   assert(appText.includes('data.chatSourceStrip') || appText.includes('dataset.chatSourceStrip'), 'Chat answers should mount a compact source strip for RAG citations');
-  const chatCitationFilterStart = appText.indexOf('function usedRagCitationIds');
-  const chatCitationFilterEnd = appText.indexOf('function buildMarkdownCitationMap', chatCitationFilterStart);
-  assert(chatCitationFilterStart >= 0 && chatCitationFilterEnd > chatCitationFilterStart, 'Chat citation usage filter missing');
-  const chatCitationFilterBlock = appText.slice(chatCitationFilterStart, chatCitationFilterEnd);
+  const chatCitationFilterBlock = rendererDeclarationSources(rendererSources, [
+    'usedRagCitationIds',
+    'buildRagCitationMap'
+  ]);
   assert(chatCitationFilterBlock.includes('const usedIds = usedRagCitationIds(markdown);'), 'Chat citation map should derive used IDs from the answer');
   assert(chatCitationFilterBlock.includes('!usedIds.has(citationId)'), 'Chat citation map should exclude retrieved but unused sources');
   assert(appText.includes('buildRagCitationMap(messageRagTrace(message), message?.content)'), 'Chat source strips and Wiki drafts should filter citations against answer content');
   assert(appText.includes('buildRagCitationMap(ragTrace, msg.content)'), 'Chat markdown should receive only citations used by the answer');
-  const wikiCitationPathBlock = appText.slice(appText.indexOf('function wikiPathFromCitation'), appText.indexOf('function messageRagTrace'));
+  const wikiCitationPathBlock = rendererFunctionSource(rendererSources, 'wikiPathFromCitation');
   assert(wikiCitationPathBlock.includes("if (sourceUri) return '';"), 'non-Wiki MCP citations must not be treated as Wiki paths');
   assert(chatCitationFilterBlock.includes('mcp_server_id'), 'Chat citation metadata should retain the MCP server id');
   assert(appText.includes("startsWith('mcp://')"), 'MCP citation chips should expose a safe metadata view');
-  const normalizeCitationStart = appText.indexOf('function normalizeRagCitationId');
-  const wikiPathStart = appText.indexOf('function wikiPathFromCitation', normalizeCitationStart);
-  const messageTraceStart = appText.indexOf('function messageRagTrace', wikiPathStart);
-  const buildCitationStart = appText.indexOf('function buildRagCitationMap', messageTraceStart);
-  const buildMarkdownCitationStart = appText.indexOf('function buildMarkdownCitationMap', buildCitationStart);
-  const buildCitationMap = new Function([
-    appText.slice(normalizeCitationStart, wikiPathStart),
-    appText.slice(wikiPathStart, messageTraceStart),
-    appText.slice(buildCitationStart, buildMarkdownCitationStart),
-    'return buildRagCitationMap;'
-  ].join('\n'))();
+  const buildCitationMap = new Function(`${rendererDeclarationSources(rendererSources, [
+    'normalizeRagCitationId',
+    'usedRagCitationIds',
+    'wikiPathFromCitation',
+    'buildRagCitationMap'
+  ])}\nreturn buildRagCitationMap;`)();
   const citationTrace = {
     included_hits: [
       { citation_id: 'D1', source_uri: 'wiki:wiki/one.md', title: 'One' },
@@ -611,10 +574,7 @@ function main() {
   const messageCardEnd = markdownViewerText.indexOf('const MessageCard =', messageCardStart);
   const messageCardBlock = markdownViewerText.slice(messageCardStart, messageCardEnd);
   assert((messageCardBlock.match(/<CopyButton\s+text=\{copyContent\}/g) || []).length === 1, 'each chat message should expose one copy action');
-  const docDetailStart = appText.indexOf('function renderWikiDocDetail');
-  const docDetailEnd = appText.indexOf('function renderWikiDocRelations', docDetailStart);
-  assert(docDetailStart >= 0 && docDetailEnd > docDetailStart, 'wiki document detail renderer missing');
-  const docDetailBlock = appText.slice(docDetailStart, docDetailEnd);
+  const docDetailBlock = rendererFunctionSource(rendererSources, 'renderWikiDocDetail');
   assert(docDetailBlock.includes("createMode || raw ? '' : renderWikiDocRelations(currentDoc)"), 'raw source detail should not show links/backlinks');
   assert(docDetailBlock.includes('const showDocMetaFields = !raw || editable || createMode;'), 'raw source read mode should hide db metadata fields');
   assert(docDetailBlock.includes('raw ? wikiSourceDisplayTitle(currentDoc)'), 'raw source detail should not fall back to path filenames');
@@ -644,9 +604,9 @@ function main() {
   assert(appText.includes('function wikiEditorFormIsDirty'), 'Wiki edit forms should protect unsaved metadata and body changes');
   assert(appText.includes('adminWikiIncludeNeedsRefreshInRag'), 'Admin should expose an explicit stale-Wiki RAG opt-in');
   assert(stylesText.includes('min-height: 180px'), 'Knowledge tree should retain a usable minimum height');
-  assert(!appText.includes('wikiRawMarkdownForDisplay'), 'raw source should not use a read-only markdown renderer transform');
-  assert(!appText.includes('wiki-raw-markdown-section'), 'raw source should not mount the markdown renderer in read mode');
-  assert(!appText.includes('작업을 실행하면 상태가 여기에 표시됩니다.'), 'Knowledge status notice should not reserve space before a real message');
+  assert(rendererLacks(rendererSources, 'wikiRawMarkdownForDisplay'), 'raw source should not use a read-only markdown renderer transform');
+  assert(rendererLacks(rendererSources, 'wiki-raw-markdown-section'), 'raw source should not mount the markdown renderer in read mode');
+  assert(rendererLacks(rendererSources, '작업을 실행하면 상태가 여기에 표시됩니다.'), 'Knowledge status notice should not reserve space before a real message');
   assert(appText.includes('class="knowledge-status-panel hidden" hidden'), 'Knowledge status panel should start hidden');
   assert(/\.knowledge-detail-host\s*\{[\s\S]*grid-row:\s*2;/.test(stylesText), 'Knowledge detail host should stay in the flexible grid row when status is hidden');
   assert(stylesText.includes('.knowledge-ops-board:empty,'), 'empty Knowledge ops board should collapse');
@@ -677,20 +637,18 @@ function main() {
   assert(/\.knowledge-utility-drawer\s*\{[\s\S]*flex:\s*0 0 auto;/.test(stylesText), 'Knowledge utilities should stay collapsed outside the tree scroll surface');
   assert(/\.wiki-navigator-search-panel\s+\.knowledge-search-field\s*\{[\s\S]*grid-template-columns:\s*auto minmax\(0,\s*1fr\);/.test(stylesText), 'wiki structure search should be a compact inline control');
   assert(/\.wiki-navigator-search-panel input\s*\{[\s\S]*min-height:\s*28px;/.test(stylesText), 'wiki structure search input should not spend excess vertical space');
-  const rawWorkbenchStart = appText.indexOf("if (state.knowledgeTab === 'raw')");
-  const rawWorkbenchEnd = appText.indexOf("} else if (state.knowledgeTab === 'wiki')", rawWorkbenchStart);
+  const knowledgeWorkbenchSource = rendererFunctionSource(rendererSources, 'renderWikiKnowledgeWorkbench');
+  const rawWorkbenchStart = knowledgeWorkbenchSource.indexOf("if (state.knowledgeTab === 'raw')");
+  const rawWorkbenchEnd = knowledgeWorkbenchSource.indexOf("} else if (state.knowledgeTab === 'wiki')", rawWorkbenchStart);
   assert(rawWorkbenchStart >= 0 && rawWorkbenchEnd > rawWorkbenchStart, 'raw Knowledge workbench block missing');
-  const rawWorkbenchBlock = appText.slice(rawWorkbenchStart, rawWorkbenchEnd);
+  const rawWorkbenchBlock = knowledgeWorkbenchSource.slice(rawWorkbenchStart, rawWorkbenchEnd);
   assert(rawWorkbenchBlock.indexOf('renderKbZipPanel()') > rawWorkbenchBlock.indexOf('knowledge-list-section'), 'raw portability panel should sit under the source tree');
   const wikiWorkbenchStart = rawWorkbenchEnd;
-  const wikiWorkbenchEnd = appText.indexOf('const stageBody', wikiWorkbenchStart);
+  const wikiWorkbenchEnd = knowledgeWorkbenchSource.indexOf('const stageBody', wikiWorkbenchStart);
   assert(wikiWorkbenchEnd > wikiWorkbenchStart, 'wiki Knowledge workbench block missing');
-  const wikiWorkbenchBlock = appText.slice(wikiWorkbenchStart, wikiWorkbenchEnd);
+  const wikiWorkbenchBlock = knowledgeWorkbenchSource.slice(wikiWorkbenchStart, wikiWorkbenchEnd);
   assert(wikiWorkbenchBlock.indexOf('renderKbZipPanel()') > wikiWorkbenchBlock.indexOf('knowledge-list-section'), 'wiki portability panel should sit under the wiki tree');
-  const kbPanelStart = appText.indexOf('function renderKbZipPanel');
-  const kbPanelEnd = appText.indexOf('function renderKbZipStatus', kbPanelStart);
-  assert(kbPanelStart >= 0 && kbPanelEnd > kbPanelStart, 'KB portability panel renderer missing');
-  const kbPanelBlock = appText.slice(kbPanelStart, kbPanelEnd);
+  const kbPanelBlock = rendererFunctionSource(rendererSources, 'renderKbZipPanel');
   assert(kbPanelBlock.includes('kb-portability-panel'), 'portability panel should use compact portability styling');
   assert(!kbPanelBlock.includes('<h3>KB ZIP</h3>'), 'portability panel should not show a KB ZIP heading');
   assert(!kbPanelBlock.includes('>KB ZIP '), 'portability panel buttons should not repeat KB ZIP copy');
@@ -699,17 +657,11 @@ function main() {
   assert(appText.includes('wikiDirectCreateDraftFromSource'), 'raw source should support direct Wiki page creation without LLM');
   assert(appText.includes('반영'), 'change-set review should expose the 반영 action');
   assertIncludesAny(appText, ['전체 거절', '변경 거절'], 'change-set review should expose reject');
-  const refreshJobsStart = appText.indexOf('async function refreshJobs()');
-  const refreshJobsEnd = appText.indexOf('function clearPendingStream()', refreshJobsStart);
-  assert(refreshJobsStart >= 0 && refreshJobsEnd > refreshJobsStart, 'refreshJobs block missing');
-  const refreshJobsBlock = appText.slice(refreshJobsStart, refreshJobsEnd);
+  const refreshJobsBlock = rendererFunctionSource(rendererSources, 'refreshJobs');
   assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
   assert(refreshJobsBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh vector queue and drain/rebuild progress in-place');
   assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
-  const payloadTooLargeStart = appText.indexOf('function isPayloadTooLargeResponse');
-  const payloadTooLargeEnd = appText.indexOf('function nextPaintFrame', payloadTooLargeStart);
-  assert(payloadTooLargeStart >= 0 && payloadTooLargeEnd > payloadTooLargeStart, 'payload too large detector block missing');
-  const payloadTooLargeBlock = appText.slice(payloadTooLargeStart, payloadTooLargeEnd);
+  const payloadTooLargeBlock = rendererFunctionSource(rendererSources, 'isPayloadTooLargeResponse');
   assert(payloadTooLargeBlock.includes('available context size'), 'chat history compaction should detect context-size errors');
   assert(payloadTooLargeBlock.includes('too many tokens'), 'chat history compaction should detect token-limit errors');
   assert(appText.includes('function maybeShowRagCompactionNotice'), 'renderer should surface RAG/history compaction notices');
@@ -722,23 +674,17 @@ function main() {
   for (const metric of ['elapsedMs', 'docsPerSecond', 'etaMs', 'writeBatches']) {
     assert(appText.includes(`vectorJobMetric(sources, '${metric}')`), `Vector progress should read optional ${metric}`);
   }
-  const vectorProgressStart = appText.indexOf('function renderAdminVectorProgress');
-  const vectorProgressEnd = appText.indexOf('function renderSessionPresetButtons', vectorProgressStart);
-  assert(vectorProgressStart >= 0 && vectorProgressEnd > vectorProgressStart, 'Admin vector progress renderer block missing');
-  const vectorProgressBlock = appText.slice(vectorProgressStart, vectorProgressEnd);
+  const vectorProgressBlock = rendererFunctionSource(rendererSources, 'renderAdminVectorProgress');
   assert(vectorProgressBlock.includes('formatVectorJobThroughput(job)'), 'Admin vector progress should append throughput details when available');
   assert(appText.includes('.startWikiVectorRebuildJob'), 'Vector rebuild should start through the background job API');
   assert(appText.includes('.startWikiVectorDrainJob'), 'Vector drain should start through the background job API');
-  assert(!appText.includes('adminWikiEmbeddingDevice'), 'Admin should not expose local embedding device selection');
-  assert(!appText.includes('adminWikiEmbeddingDtype'), 'Admin should not expose local embedding dtype selection');
+  assert(rendererLacks(rendererSources, 'adminWikiEmbeddingDevice'), 'Admin should not expose local embedding device selection');
+  assert(rendererLacks(rendererSources, 'adminWikiEmbeddingDtype'), 'Admin should not expose local embedding dtype selection');
   assert(appText.includes('adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild separate from repair resync');
   assert(appText.includes('adminPrewarmEmbeddingBtn'), 'Admin should expose an explicit embedding warmup action');
   assert(appText.includes('async function prewarmAdminEmbedding'), 'Admin embedding warmup handler missing');
   assert(ipcText.includes("ipcMain.handle('wiki:prewarm-embedding'"), 'Embedding warmup IPC handler missing');
-  const prewarmHandlerStart = appText.indexOf('async function prewarmAdminEmbedding');
-  const prewarmHandlerEnd = appText.indexOf('async function rebuildAdminVectorIndex', prewarmHandlerStart);
-  assert(prewarmHandlerStart >= 0 && prewarmHandlerEnd > prewarmHandlerStart, 'Admin embedding warmup handler block missing');
-  const prewarmHandlerBlock = appText.slice(prewarmHandlerStart, prewarmHandlerEnd);
+  const prewarmHandlerBlock = rendererFunctionSource(rendererSources, 'prewarmAdminEmbedding');
   for (const contract of [
     'out?.ok === true',
     'out?.skipped === true',
@@ -771,20 +717,20 @@ function main() {
   assert(ipcText.includes("kind: 'wiki_vector_rebuild'") && ipcText.includes('startManagedWorkerJob'), 'Vector rebuild jobs should run through worker job infrastructure');
   assert(!ipcText.includes("return retryVectorSyncQueue(dataRoot, {"), 'Vector retry IPC must not run queue sync inline on the main process');
   assert(!ipcText.includes("return startManagedInlineJob({\n      kind: 'wiki_vector_rebuild'"), 'Vector rebuild job must not use inline job execution');
-  assert(!appText.includes('data-knowledge-' + 'analysis-run'), 'removed batch analysis controls should not be rendered');
-  assert(!appText.includes('startKnowledgeAnalysisFromKnowledge'), 'removed batch analysis starter should not remain in renderer');
+  assert(rendererLacks(rendererSources, 'data-knowledge-' + 'analysis-run'), 'removed batch analysis controls should not be rendered');
+  assert(rendererLacks(rendererSources, 'startKnowledgeAnalysisFromKnowledge'), 'removed batch analysis starter should not remain in renderer');
   assert(appText.includes("out?.status === 'split_required' ? '' : 'Raw Source를 추가했습니다.'"), 'split-required raw add must not show success copy');
-  assert(!appText.includes('knowledgeDocSearch'), 'legacy document search state must not remain in Knowledge UI');
-  assert(!appText.includes('knowledgeCodeSearch'), 'legacy code search state must not remain in Knowledge UI');
-  assert(!appText.includes('selectedCodeKind'), 'legacy code selection state must not remain in Knowledge UI');
-  assert(!appText.includes('reconcileKnowledgeSelection'), 'legacy Knowledge selection reconciler must not remain');
-  assert(!appText.includes('knowledgeModalHost'), 'legacy Knowledge add modal host must not remain');
-  assert(!appText.includes('data-knowledge-open-modal'), 'legacy Knowledge modal opener must not remain');
-  assert(!appText.includes('ingestActivityPanel'), 'legacy doc/code ingest activity panel must not remain in Knowledge UI');
-  assert(!appText.includes('DOC INGEST'), 'legacy doc ingest card must not remain in renderer Knowledge UI');
-  assert(!appText.includes('CODE INDEX'), 'legacy code index card must not remain in renderer Knowledge UI');
-  assert(!/function renderKnowledgeWorkbench\(\) \{[\s\S]*data-doc-source-uri[\s\S]*function renderKnowledgeModal/.test(appText), 'legacy doc workbench fallback still reachable');
-  assert(!/function renderKnowledgeModal\(\) \{[\s\S]*(data-doc-create|data-code-create)[\s\S]*function renderOpsSummary/.test(appText), 'legacy add document/code modal still reachable');
+  assert(rendererLacks(rendererSources, 'knowledgeDocSearch'), 'legacy document search state must not remain in Knowledge UI');
+  assert(rendererLacks(rendererSources, 'knowledgeCodeSearch'), 'legacy code search state must not remain in Knowledge UI');
+  assert(rendererLacks(rendererSources, 'selectedCodeKind'), 'legacy code selection state must not remain');
+  assert(rendererLacks(rendererSources, 'reconcileKnowledgeSelection'), 'legacy Knowledge selection reconciler must not remain');
+  assert(rendererLacks(rendererSources, 'knowledgeModalHost'), 'legacy Knowledge add modal host must not remain');
+  assert(rendererLacks(rendererSources, 'data-knowledge-open-modal'), 'legacy Knowledge modal opener must not remain');
+  assert(rendererLacks(rendererSources, 'ingestActivityPanel'), 'legacy doc/code ingest activity panel must not remain in Knowledge UI');
+  assert(rendererLacks(rendererSources, 'DOC INGEST'), 'legacy doc ingest card must not remain in renderer Knowledge UI');
+  assert(rendererLacks(rendererSources, 'CODE INDEX'), 'legacy code index card must not remain in renderer Knowledge UI');
+  assert(rendererFilesContaining(rendererSources, /function renderKnowledgeWorkbench\(\) \{[\s\S]*data-doc-source-uri[\s\S]*function renderKnowledgeModal/).length === 0, 'legacy doc workbench fallback still reachable');
+  assert(rendererFilesContaining(rendererSources, /function renderKnowledgeModal\(\) \{[\s\S]*(data-doc-create|data-code-create)[\s\S]*function renderOpsSummary/).length === 0, 'legacy add document/code modal still reachable');
   console.log(JSON.stringify({ ok: true, tabs: tabs.length, actions: actions.length }));
 }
 
