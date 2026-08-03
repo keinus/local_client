@@ -7415,7 +7415,10 @@ function sqlPlaceholders(values) {
 
 function hydrateSearchDocsInDb(db, docs) {
   const rows: any[] = Array.isArray(docs) ? docs.filter((doc) => doc && typeof doc === 'object') : [];
-  const ids = uniqueTags(rows.map((doc) => String(doc?.id || '').trim()).filter(Boolean)).slice(0, 200);
+  const ids = uniqueTags(
+    rows.map((doc) => String(doc?.id || '').trim()).filter(Boolean),
+    200
+  );
   if (!ids.length) return rows;
   const placeholders = sqlPlaceholders(ids);
   const fullRows = db.prepare(`SELECT * FROM wiki_docs WHERE id IN (${placeholders})`).all(...ids);

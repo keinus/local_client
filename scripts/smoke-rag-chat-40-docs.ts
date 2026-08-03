@@ -92,15 +92,22 @@ function parseContextRows(context) {
       ''
     );
     if (!siteId) continue;
-    const fallbackSequence = Number(siteId.replace(/^GQ-/, ''));
-    const sequence = Number(String(block.match(/Evidence Sequence:\s*(\d+)/)?.[1] || fallbackSequence || ''));
+    const sequence = Number(String(block.match(/Evidence Sequence:\s*(\d+)/)?.[1] || ''));
     rows.push({
       siteId,
       sequence,
-      value: Number(String(block.match(/Evidence Value:\s*(\d+)/)?.[1] || (sequence ? 1000 + sequence : '') || ''))
+      value: Number(String(block.match(/Evidence Value:\s*(\d+)/)?.[1] || ''))
     });
   }
   return rows;
+}
+
+function contextBlockForSite(context, siteId) {
+  const blocks = String(context || '')
+    .split(/\n(?=\[D\d+\]\s+)/)
+    .map((block) => block.trim())
+    .filter((block) => /^\[D\d+\]\s+/.test(block));
+  return blocks.find((block) => block.includes(siteId)) || '';
 }
 
 function parseAnswerRows(text) {
@@ -199,6 +206,10 @@ async function startRagContextCountingUpstream() {
       }
       state.groupCalls += 1;
       if (!rows.length || rows.length > 10 || missing.length || unexpected.length || mismatched.length) {
+        const mismatchBlocks = mismatched.slice(0, 3).map((row) => ({
+          siteId: row.siteId,
+          block: contextBlockForSite(context, row.siteId).slice(0, 700)
+        }));
         failJson(
           res,
           [
@@ -206,7 +217,8 @@ async function startRagContextCountingUpstream() {
             `ids=${siteIds.join(',')}`,
             `missing=${missing.join(',')}`,
             `unexpected=${unexpected.join(',')}`,
-            `mismatched=${JSON.stringify(mismatched.slice(0, 5))}`
+            `mismatched=${JSON.stringify(mismatched.slice(0, 5))}`,
+            `mismatch_blocks=${JSON.stringify(mismatchBlocks)}`
           ].join(' '),
           state
         );
@@ -329,8 +341,8 @@ async function main() {
     const payload = await resp.json();
     const traceHeader = resp.headers.get('x-rag-trace');
     const failureTrace = traceHeader ? decodeRagTrace(traceHeader) : null;
-    assert(resp.status === 200, `provider status ${resp.status}: ${JSON.stringify(payload).slice(0, 400)} trace=${JSON.stringify(failureTrace || {}).slice(0, 800)}`);
     assert(upstream.state.failures.length === 0, `mock upstream failures: ${upstream.state.failures.join(' | ')}`);
+    assert(resp.status === 200, `provider status ${resp.status}: ${JSON.stringify(payload).slice(0, 400)} trace=${JSON.stringify(failureTrace || {}).slice(0, 800)}`);
     assert(upstream.state.calls.length === 1, `expected one direct upstream call for 128K context window, got ${upstream.state.calls.length}`);
     assert(upstream.state.directCalls === 1, `expected one direct RAG call, got ${upstream.state.directCalls}`);
     assert(upstream.state.groupCalls === 0, `expected no group calls when context fits, got ${upstream.state.groupCalls}`);

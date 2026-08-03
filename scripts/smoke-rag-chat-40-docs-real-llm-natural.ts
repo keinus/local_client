@@ -105,6 +105,7 @@ function containsNumberNear(text, labelPatterns, value) {
 
 function validateNaturalAnswer(answerText) {
   const answer = String(answerText || '');
+  const numericNormalizedAnswer = answer.replace(/(?<=\d),(?=\d)/g, '');
   const expected = expectedRows();
   const expectedTotal = expected.reduce((sum, row) => sum + row.value, 0);
 
@@ -127,10 +128,17 @@ function validateNaturalAnswer(answerText) {
   }
 
   assert(missing.length === 0, `answer missing site IDs: ${missing.join(',')}`);
-  assert(mismatched.length === 0, `answer has mismatched rows: ${JSON.stringify(mismatched.slice(0, 8))}`);
+  assert(
+    mismatched.length === 0,
+    [
+      `answer has mismatched rows: ${JSON.stringify(mismatched.slice(0, 8))}`,
+      `answer_head=${answer.slice(0, 2400)}`,
+      `answer_tail=${answer.slice(-1200)}`
+    ].join(' | ')
+  );
   assert(!answer.includes('RL-41'), 'answer should not invent RL-41');
   assert(
-    answer.includes(String(expectedTotal)),
+    numericNormalizedAnswer.includes(String(expectedTotal)),
     [
       `answer missing expected total ${expectedTotal}`,
       `validated_rows=${expected.length}`,
