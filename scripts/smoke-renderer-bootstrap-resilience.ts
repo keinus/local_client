@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
-const fs = require('node:fs');
 const path = require('node:path');
+const { readRendererSources, rendererContains } = require('./renderer-source-index');
+const { rendererFunctionSource } = require('./renderer-ast');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -8,11 +9,9 @@ function assert(cond, message) {
 
 function main() {
   const repoRoot = path.join(__dirname, '..', '..');
-  const appText = fs.readFileSync(path.join(repoRoot, 'renderer', 'app.ts'), 'utf8');
-  const bootstrapStart = appText.indexOf('async function bootstrap()');
-  const bootstrapEnd = appText.indexOf('bootstrap().catch', bootstrapStart);
-  assert(bootstrapStart >= 0 && bootstrapEnd > bootstrapStart, 'renderer bootstrap block missing');
-  const bootstrap = appText.slice(bootstrapStart, bootstrapEnd);
+  const rendererSources = readRendererSources(repoRoot);
+  const bootstrap = rendererFunctionSource(rendererSources, 'bootstrap');
+  const loadPromptResources = rendererFunctionSource(rendererSources, 'loadPromptResources');
 
   const renderIndex = bootstrap.indexOf('renderViews();');
   const promptIndex = bootstrap.indexOf('await loadPromptResources();');
@@ -38,11 +37,11 @@ function main() {
     'bootstrap refresh tasks should not abort all renderer initialization on one IPC failure'
   );
   assert(
-    appText.includes('Electron preload bridge is unavailable'),
+    rendererContains(rendererSources, 'Electron preload bridge is unavailable'),
     'renderer should expose a visible diagnostic when the preload bridge is unavailable'
   );
   assert(
-    appText.includes('window.appApi?.getPromptResource'),
+    loadPromptResources.includes('window.appApi?.getPromptResource'),
     'prompt resource loading should tolerate a missing preload bridge'
   );
   console.log(JSON.stringify({ ok: true }));

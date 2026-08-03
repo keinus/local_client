@@ -1,6 +1,7 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -11,7 +12,8 @@ function main() {
   const ipcText = fs.readFileSync(path.join(root, 'src', 'ipc.ts'), 'utf8');
   const storeText = fs.readFileSync(path.join(root, 'src', 'wikiStore.ts'), 'utf8');
   const vectorText = fs.readFileSync(path.join(root, 'src', 'wikiVectorStore.ts'), 'utf8');
-  const appText = fs.readFileSync(path.join(root, 'renderer', 'app.ts'), 'utf8');
+  const rendererSources = readRendererSources(root);
+  const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
   const preloadText = fs.readFileSync(path.join(root, 'preload.ts'), 'utf8');
   const afterPackText = fs.readFileSync(path.join(root, 'scripts', 'electron-after-pack.ts'), 'utf8');
   const configText = fs.readFileSync(path.join(root, 'src', 'config.ts'), 'utf8');

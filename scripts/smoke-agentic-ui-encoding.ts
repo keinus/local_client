@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
-const fs = require('node:fs');
 const path = require('node:path');
+const { readRendererSources, rendererFilesContaining } = require('./renderer-source-index');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -8,10 +8,20 @@ function assert(condition, message) {
 
 function main() {
   const root = path.resolve(__dirname, '..', '..');
-  const renderer = fs.readFileSync(path.join(root, 'renderer', 'app.ts'), 'utf8');
-  assert(!renderer.includes('�'), 'renderer should not contain replacement characters');
-  assert(renderer.includes('승인이 필요합니다'), 'agentic approval banner text should be present');
-  assert(renderer.includes('Agentic 작업을 계속하려면'), 'agentic waiting text should be present');
+  const rendererSources = readRendererSources(root);
+  const replacementCharacterFiles = rendererFilesContaining(rendererSources, '�');
+  assert(
+    replacementCharacterFiles.length === 0,
+    `renderer should not contain replacement characters: ${replacementCharacterFiles.join(', ')}`
+  );
+  assert(
+    rendererFilesContaining(rendererSources, '승인이 필요합니다').length > 0,
+    'agentic approval banner text should be present'
+  );
+  assert(
+    rendererFilesContaining(rendererSources, 'Agentic 작업을 계속하려면').length > 0,
+    'agentic waiting text should be present'
+  );
   console.log(JSON.stringify({ ok: true }));
 }
 

@@ -1,5 +1,7 @@
 /* eslint-disable no-console */
 const path = require('node:path');
+const { readRendererSources } = require('./renderer-source-index');
+const { rendererFunctionSource } = require('./renderer-ast');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -11,7 +13,8 @@ function main() {
   const configText = fs.readFileSync(path.join(repoRoot, 'src', 'config.ts'), 'utf8');
   const rerankerText = fs.readFileSync(path.join(repoRoot, 'src', 'wikiReranker.ts'), 'utf8');
   const mainText = fs.readFileSync(path.join(repoRoot, 'main.ts'), 'utf8');
-  const appText = fs.readFileSync(path.join(repoRoot, 'renderer', 'app.ts'), 'utf8');
+  const rendererSources = readRendererSources(repoRoot);
+  const readConfigFormSource = rendererFunctionSource(rendererSources, 'readConfigForm');
   const afterPackText = fs.readFileSync(path.join(repoRoot, 'scripts', 'electron-after-pack.ts'), 'utf8');
 
   assert(
@@ -35,7 +38,7 @@ function main() {
     'app startup should prewarm the bundled reranker in the background'
   );
   assert(
-    appText.includes('cfg.wiki.rerankAllowRemoteModels = false;'),
+    readConfigFormSource.includes('cfg.wiki.rerankAllowRemoteModels = false;'),
     'Admin UI should save reranker remote downloads as disabled'
   );
   assert(

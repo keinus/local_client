@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { formatPrompt, loadPrompt, promptRootCandidates } = require('../src/promptResources');
+const { readRendererSources } = require('./renderer-source-index');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -84,25 +85,33 @@ function main() {
   assert(fs.existsSync(path.join(buildSkillDir, 'bundled', 'software-development', 'systematic-debugging', 'SKILL.md')), 'built skill resource missing');
   assert(!fs.existsSync(path.join(buildSkillDir, 'bundled', 'mcp')), 'MCP bundled skill resources should be excluded');
 
-  const sourceText = [
-    readRepoText(repoRoot, 'renderer/app.ts'),
-    readRepoText(repoRoot, 'src/wikiStore.ts'),
-    readRepoText(repoRoot, 'src/contextCompactor.ts'),
-    readRepoText(repoRoot, 'src/agentic/agenticLoop.ts'),
-    readRepoText(repoRoot, 'src/agentic/openAiToolClient.ts'),
-    readRepoText(repoRoot, 'src/agentic/longFormPlanner.ts'),
-    readRepoText(repoRoot, 'src/providerServer.ts'),
-    readRepoText(repoRoot, 'src/llmClient.ts')
-  ].join('\n');
+  const checkedSources = [
+    ...readRendererSources(repoRoot).entries(),
+    ...[
+      'src/wikiStore.ts',
+      'src/contextCompactor.ts',
+      'src/agentic/agenticLoop.ts',
+      'src/agentic/openAiToolClient.ts',
+      'src/agentic/longFormPlanner.ts',
+      'src/providerServer.ts',
+      'src/llmClient.ts'
+    ].map((relativePath) => [relativePath, readRepoText(repoRoot, relativePath)])
+  ];
 
-  for (const oldPromptLine of [
+  const oldPromptLines = [
     'Answer the user request completely and concretely.',
     'You maintain an LLM Wiki from immutable raw sources.',
     'You compress source body text for retrieval-augmented generation.',
     'You are an agentic local RAG assistant.',
     'The previous JSON response was incomplete or truncated.'
-  ]) {
-    assert(!sourceText.includes(oldPromptLine), `hardcoded prompt text remains in source: ${oldPromptLine}`);
+  ];
+  for (const oldPromptLine of oldPromptLines) {
+    for (const [relativePath, source] of checkedSources) {
+      assert(
+        !source.includes(oldPromptLine),
+        `hardcoded prompt text remains in ${relativePath}: ${oldPromptLine}`
+      );
+    }
   }
 
   console.log(JSON.stringify({
