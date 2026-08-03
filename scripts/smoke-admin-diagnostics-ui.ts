@@ -2,6 +2,8 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
+const { rendererDeclarationSource, rendererFunctionSource } = require('./renderer-ast');
 
 function assert(condition, message) {
   if (!condition) {
@@ -14,7 +16,9 @@ function readRepoFile(...parts) {
 }
 
 function main() {
-  const appText = readRepoFile('renderer', 'app.ts');
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const rendererSources = readRendererSources(repoRoot);
+  const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
   const htmlText = readRepoFile('renderer', 'index.html');
   const ipcText = readRepoFile('src', 'ipc.ts');
   const preloadText = readRepoFile('preload.ts');
@@ -113,13 +117,8 @@ function main() {
   assert(appText.includes('data-admin-rag-folder="vector-diagnostics"'), 'Admin RAG should fold vector diagnostics');
   assert(appText.includes('class="admin-settings-list admin-primary-settings-list"'), 'Admin RAG should use one shared settings-row layout');
   assert(appText.includes('class="admin-aligned-range-control"'), 'Admin RAG ranges should share one slider/value layout');
-  const ragSettingsStart = appText.indexOf('function adminRagSettingsHtml()');
-  const vectorSettingsStart = appText.indexOf('function adminVectorSettingsHtml()');
-  const vectorSettingsEnd = appText.indexOf('function adminAgenticToolsHtml()', vectorSettingsStart);
-  assert(ragSettingsStart >= 0 && vectorSettingsStart > ragSettingsStart, 'Admin RAG settings block missing');
-  assert(vectorSettingsEnd > vectorSettingsStart, 'Admin vector settings block missing');
-  const ragSettingsBlock = appText.slice(ragSettingsStart, vectorSettingsStart);
-  const vectorSettingsBlock = appText.slice(vectorSettingsStart, vectorSettingsEnd);
+  const ragSettingsBlock = rendererFunctionSource(rendererSources, 'adminRagSettingsHtml');
+  const vectorSettingsBlock = rendererFunctionSource(rendererSources, 'adminVectorSettingsHtml');
   const requestFolderStart = ragSettingsBlock.indexOf('data-admin-rag-folder="request-budget"');
   const tuningFolderStart = vectorSettingsBlock.indexOf('data-admin-rag-folder="vector-tuning"');
   assert(ragSettingsBlock.indexOf('adminDocTopKDefault') < requestFolderStart, 'Top-K should stay outside collapsed folders');
@@ -158,19 +157,13 @@ function main() {
   assert(!appText.includes('운영 제어 센터'), 'Admin should not show verbose hero copy');
   assert(!appText.includes('현재 위치에서 바로 저장'), 'Admin should not keep the verbose sticky action copy');
 
-  const menuStart = appText.indexOf('const MENU = [');
-  const menuEnd = appText.indexOf('];', menuStart);
-  assert(menuStart >= 0 && menuEnd > menuStart, 'MENU block missing');
-  const menuBlock = appText.slice(menuStart, menuEnd);
+  const menuBlock = rendererDeclarationSource(rendererSources, 'MENU');
   assert(menuBlock.includes("key: 'workspace'"), 'Workspace menu entry missing');
   assert(menuBlock.includes("key: 'knowledge'"), 'Knowledge menu entry missing');
   assert(menuBlock.includes("key: 'admin'"), 'Admin menu entry missing');
   assert(!menuBlock.includes('operations'), 'Operations must not be a top-level menu entry');
 
-  const sectionsStart = appText.indexOf('const ADMIN_SECTIONS');
-  const sectionsEnd = appText.indexOf(']);', sectionsStart);
-  assert(sectionsStart >= 0 && sectionsEnd > sectionsStart, 'ADMIN_SECTIONS block missing');
-  const sectionsBlock = appText.slice(sectionsStart, sectionsEnd);
+  const sectionsBlock = rendererDeclarationSource(rendererSources, 'ADMIN_SECTIONS');
   assert(!sectionsBlock.includes("key: 'analysis'"), 'Admin should not expose analysis section');
   assert(!sectionsBlock.includes("key: 'diagnostics'"), 'Admin should not expose diagnostics section');
   assert(!sectionsBlock.includes("key: 'wiki-system'"), 'Admin should not expose unused Wiki schema section');
