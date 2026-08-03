@@ -191,12 +191,12 @@ function createBeforeQuitHandler({
         try {
           onError(errors);
         } catch {
-          // Shutdown must still reach the final quit if diagnostics cannot be written.
+          // Shutdown must still reach final termination if diagnostics cannot be written.
         }
       }
       state = 'complete';
       emitProgress({ phase: 'complete', elapsedMs: Date.now() - startedAt, errorCount: errors.length });
-      appRef.quit();
+      appRef.exit(0);
     })();
   };
 }

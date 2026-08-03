@@ -89,12 +89,17 @@ async function main() {
     releaseProviderClose = resolve;
   });
   let quitCount = 0;
+  const exitCodes: number[] = [];
   const progress: any[] = [];
   const handler = hooks.createBeforeQuitHandler({
     appRef: {
       quit: () => {
         calls.push('quit');
         quitCount += 1;
+      },
+      exit: (code) => {
+        calls.push(`exit:${code}`);
+        exitCodes.push(code);
       }
     },
     getProviderServer: () => ({ id: 'provider' }),
@@ -138,9 +143,9 @@ async function main() {
   );
 
   releaseProviderClose();
-  await waitFor(() => quitCount === 1);
+  await waitFor(() => exitCodes.length === 1);
   assert(
-    calls.join(',') === 'ipc,provider:start,provider:done,mcp,vector-drain,embedding,wiki-vector,sqlite,quit',
+    calls.join(',') === 'ipc,provider:start,provider:done,mcp,vector-drain,embedding,wiki-vector,sqlite,exit:0',
     `shutdown order mismatch: ${calls.join(',')}`
   );
   assert(progress[0]?.phase === 'starting', `shutdown should publish its initial phase: ${JSON.stringify(progress)}`);
@@ -153,8 +158,9 @@ async function main() {
 
   let finalPrevented = 0;
   handler({ preventDefault: () => { finalPrevented += 1; } });
-  assert(finalPrevented === 0, 'internally initiated final quit must be allowed');
-  assert(quitCount === 1, 'final quit should only be initiated once');
+  assert(finalPrevented === 0, 'a completed shutdown must not prevent final termination');
+  assert(exitCodes.length === 1 && exitCodes[0] === 0, 'final shutdown must exit immediately with a success code');
+  assert(quitCount === 0, 'final shutdown must not re-enter renderer beforeunload through app.quit');
 
   console.log(JSON.stringify({ ok: true, calls, normalBounds, smallBounds }));
 }
