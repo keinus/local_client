@@ -399,6 +399,44 @@
   white-space: pre-wrap;
 }
 
+#view-agentic .agentic-error-group .agentic-segment-details {
+  border-color: rgba(170, 67, 63, 0.34);
+  background: var(--v3-danger-soft);
+}
+
+#view-agentic .agentic-error-group-list {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  padding: 0 8px 8px;
+}
+
+#view-agentic .agentic-error-group-item {
+  display: grid;
+  min-width: 0;
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid rgba(170, 67, 63, 0.24);
+  border-radius: var(--v3-radius-sm);
+  background: var(--v3-surface);
+}
+
+#view-agentic .agentic-error-group-item-head {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  color: var(--v3-danger);
+  font-size: var(--v3-text-xs);
+  font-weight: 750;
+}
+
+#view-agentic .agentic-error-group-item .agentic-segment-code {
+  border-radius: 0;
+}
+
 #view-agentic .agentic-live-output {
   min-height: 0;
   margin: 0;

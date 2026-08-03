@@ -3480,7 +3480,7 @@ function messageAgenticEvents(message) {
 function agenticEventErrorMessage(event) {
   if (!event || typeof event !== 'object') return '';
   const type = String(event.type || event.event || '').trim();
-  if (!new Set(['runtime_error', 'runtime_retry', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
+  if (!new Set(['runtime_error', 'runtime_retry', 'run_error', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
   const output = event.output && typeof event.output === 'object' ? event.output : {};
   if (type === 'recovery_limit' && output.partialFinal === true) return '';
   return String(event.message || output.error || output.message || event.error || type).trim();
@@ -6558,7 +6558,7 @@ function agenticSupersededTextSteps(events) {
 function agenticErrorDetailText(row: any = {}) {
   const output = row?.output && typeof row.output === 'object' ? row.output : {};
   const message = String(row.message || row.error || output.error || output.message || output.reason || '').trim();
-  const status = String(row.status || output.status || 'failed').trim();
+  const status = agenticErrorStatus(row);
   const type = String(row.type || row.event || '').trim();
   const code = String(row.code || output.code || '').trim();
   const timeoutMs = Number(row.timeoutMs || output.timeoutMs || 0);
@@ -6582,6 +6582,12 @@ function agenticErrorDetailText(row: any = {}) {
     stack ? `stack:\n${stack}` : '',
     detailText ? `details:\n${detailText}` : ''
   ].filter(Boolean).join('\n').trim();
+}
+
+function agenticErrorStatus(row: any = {}) {
+  const output = row?.output && typeof row.output === 'object' ? row.output : {};
+  if (row?.retrying === true || output.retrying === true) return 'retrying';
+  return String(row?.status || output.status || 'failed').trim() || 'failed';
 }
 
 function agenticStreamErrorEvent(event: any = {}) {
@@ -6797,7 +6803,7 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       id: agenticTranscriptSegmentId(runId, Number(row.step || 0) || 0, 'error_log', index),
       kind: 'error',
       step: Number(row.step || 0) || 0,
-      status: 'failed',
+      status: agenticErrorStatus(row),
       text
     });
   }
@@ -6805,11 +6811,13 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
   if (finalText) {
     if (!agenticFinalTextAlreadyRendered(segments, finalText)) {
       const status = String(run?.status || '').trim().toLowerCase();
-      const lastStep = segments.reduce((max, segment) => Math.max(max, Number(segment?.step || 0) || 0), 0);
+      const finalStep = status === 'failed'
+        ? 0
+        : segments.reduce((max, segment) => Math.max(max, Number(segment?.step || 0) || 0), 0);
       segments.push({
-        id: agenticTranscriptSegmentId(runId, lastStep, status === 'failed' ? 'error' : 'assistant_text', 'final'),
+        id: agenticTranscriptSegmentId(runId, finalStep, status === 'failed' ? 'error' : 'assistant_text', 'final'),
         kind: status === 'failed' ? 'error' : 'assistant_text',
-        step: lastStep,
+        step: finalStep,
         status: status === 'failed' ? 'failed' : 'completed',
         text: finalText
       });
@@ -6825,14 +6833,13 @@ function agenticRunTranscriptSegments(run, options: any = {}) {
       : run?.error_details && typeof run.error_details === 'object'
         ? run.error_details
         : {};
-    const lastStep = segments.reduce((max, segment) => Math.max(max, Number(segment?.step || 0) || 0), 0);
     segments.push({
-      id: agenticTranscriptSegmentId(runId, lastStep, 'error', 'run-error'),
+      id: agenticTranscriptSegmentId(runId, 0, 'error', 'run-error'),
       kind: 'error',
-      step: lastStep,
+      step: 0,
       status: 'failed',
       text: agenticErrorDetailText({
-        type: 'stream_error',
+        type: 'run_error',
         message: runError,
         output: errorDetails
       }) || runError
@@ -8181,6 +8188,23 @@ function agenticIsStepActivitySegment(segment) {
   return AGENTIC_STEP_ACTIVITY_KINDS.includes(agenticSegmentKind(segment));
 }
 
+function agenticErrorGroupKey(segment) {
+  const step = Number(segment?.step || 0) || 0;
+  return step > 0 ? `step:${step}` : 'run';
+}
+
+function agenticErrorGroups(segments) {
+  const groups = new Map();
+  for (const segment of Array.isArray(segments) ? segments : []) {
+    if (agenticSegmentKind(segment) !== 'error') continue;
+    const key = agenticErrorGroupKey(segment);
+    const group = groups.get(key) || [];
+    group.push(segment);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
 function agenticSegmentTitle(segment) {
   const kind = agenticSegmentKind(segment);
   const step = Number(segment?.step || 0) || 0;
@@ -8330,6 +8354,57 @@ function renderAgenticStepActivityGroup(segments, run, isActive, options: any = 
   `;
 }
 
+function renderAgenticErrorGroup(segments, run) {
+  const rows = (Array.isArray(segments) ? segments : [])
+    .filter((segment) => agenticSegmentKind(segment) === 'error');
+  if (!rows.length) return '';
+  const runId = agenticRunIdValue(run);
+  const key = agenticErrorGroupKey(rows[0]);
+  const step = Number(rows[0]?.step || 0) || 0;
+  const title = step > 0 ? `Step ${step} 오류` : '실행 오류';
+  const summary = agenticInlineSummary(rows[0]?.text || '', 180);
+  return `
+    <article
+      class="agentic-transcript-segment agentic-segment-error agentic-error-group"
+      data-agentic-segment-id="${escAttr(rows[0]?.id || `${runId}-${key}`)}"
+      data-agentic-segment-kind="error"
+      data-agentic-error-group="${escAttr(key)}"
+      data-agentic-error-count="${escAttr(rows.length)}"
+    >
+      <details class="agentic-segment-details agentic-error-group-details">
+        <summary class="agentic-segment-summary">
+          <span class="agentic-segment-summary-row">
+            <span class="agentic-segment-summary-copy">
+              <span class="agentic-segment-title">${esc(title)}</span>
+              ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+            </span>
+            <span class="pill danger">${esc(`${rows.length}건`)}</span>
+          </span>
+        </summary>
+        <div class="agentic-error-group-list">
+          ${rows.map((segment, index) => {
+            const status = agenticErrorStatus(segment);
+            const statusTone = status === 'retrying' ? 'warning' : 'danger';
+            const detailHtml = renderAgenticLazyCodeBlock(
+              segment?.text || '',
+              agenticLazyCodeKey(runId, segment?.id, 'error')
+            );
+            return `
+              <section class="agentic-error-group-item" data-agentic-error-item="${escAttr(index + 1)}">
+                <div class="agentic-error-group-item-head">
+                  <span>오류 ${esc(index + 1)}</span>
+                  <span class="pill ${escAttr(statusTone)}">${esc(status)}</span>
+                </div>
+                ${detailHtml}
+              </section>
+            `;
+          }).join('')}
+        </div>
+      </details>
+    </article>
+  `;
+}
+
 function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {}) {
   const kind = agenticSegmentKind(segment) || 'assistant_text';
   const runId = agenticRunIdValue(run);
@@ -8464,10 +8539,10 @@ function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {
       </article>
     `;
   }
-  if (kind === 'error' || kind === 'recovery' || kind === 'context_compression') {
+  if (kind === 'recovery' || kind === 'context_compression') {
     const compression = kind === 'context_compression';
     const compressionPhase = String(segment?.output?.phase || '').trim();
-    const pillTone = kind === 'error' || (compression && compressionPhase === 'failed')
+    const pillTone = compression && compressionPhase === 'failed'
       ? 'danger'
       : compression && compressionPhase === 'completed'
         ? 'good'
@@ -8491,9 +8566,19 @@ function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
   const liveOutput = String(lastSegment?.kind || '') === 'assistant_text' ? lastSegment : null;
   const liveActivity = agenticIsStepActivitySegment(lastSegment) ? lastSegment : null;
   const rows = Array.isArray(segments) ? segments : [];
+  const errorGroups = agenticErrorGroups(rows);
+  const renderedErrorGroups = new Set();
   const html = [];
   for (let index = 0; index < rows.length; index += 1) {
     const segment = rows[index];
+    if (agenticSegmentKind(segment) === 'error') {
+      const key = agenticErrorGroupKey(segment);
+      if (!renderedErrorGroups.has(key)) {
+        renderedErrorGroups.add(key);
+        html.push(renderAgenticErrorGroup(errorGroups.get(key) || [segment], run));
+      }
+      continue;
+    }
     if (agenticIsStepActivitySegment(segment)) {
       const step = Number(segment?.step || 0) || 0;
       const activityRows = [];
@@ -18791,6 +18876,7 @@ function installAgenticSmokeRenderHook() {
           finalText: item.finalText || item.final_text || '',
           error: item.error || '',
           errorDetails: item.errorDetails || item.error_details || null,
+          errorLog: Array.isArray(item.errorLog || item.error_log) ? [...(item.errorLog || item.error_log)] : [],
           agenticEvents: Array.isArray(item.agenticEvents || item.events) ? [...(item.agenticEvents || item.events)] : [],
           startedAt: item.startedAt || item.createdAt || new Date().toISOString(),
           completedAt: item.completedAt || item.updatedAt || item.startedAt || item.createdAt || new Date().toISOString()
