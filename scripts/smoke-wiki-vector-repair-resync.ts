@@ -91,9 +91,11 @@ const {
   initWiki,
   createWikiDoc,
   updateWikiDoc,
+  retryVectorSyncQueue,
   rebuildVectorIndex,
   pauseBackgroundVectorDrains,
   resumeBackgroundVectorDrains,
+  setBackgroundVectorDrainRunner,
   wikiStats
 } = require('../src/wikiStore');
 
@@ -187,6 +189,12 @@ async function main() {
   const backgroundRoot = tempDataRoot('local-rag-wiki-vector-background-pause');
   const backgroundConfig = configForModel('fake-embedding');
   backgroundConfig.wiki.vectorSyncMode = 'after_commit';
+  setBackgroundVectorDrainRunner((runnerDataRoot, runnerInput, runnerConfig, options) => {
+    return retryVectorSyncQueue(runnerDataRoot, {
+      ...runnerInput,
+      shouldCancel: () => options?.signal?.aborted === true
+    }, runnerConfig);
+  });
   initWiki(backgroundRoot, backgroundConfig);
   await pauseBackgroundVectorDrains(backgroundRoot, backgroundConfig);
   resetStats();
@@ -204,6 +212,7 @@ async function main() {
   assert(resumed.resumed === true, 'background vector drain should resume');
   await waitFor(() => Number(wikiStats(backgroundRoot, backgroundConfig).vectorPending || 0) === 0);
   assert(upsertedDocIds.includes(pausedDoc.id), 'resumed background drain should process the queued doc');
+  setBackgroundVectorDrainRunner(null);
 
   console.log(JSON.stringify({
     ok: true,

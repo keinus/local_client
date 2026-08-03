@@ -6,8 +6,8 @@
 - 영문 보조명: `Personal Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PersonalArchive`
-- 현재 버전: `0.6.3`
-- 문서 기준일: `2026-06-26`
+- 현재 버전: `0.6.23`
+- 문서 기준일: `2026-08-01`
 - 제품 문장: 내 자료를 내 컴퓨터에 두고, 내가 검토한 근거만 답변에 쓰는 개인 지식 아카이브
 
 ## 1. 제품 비전
@@ -113,10 +113,11 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 ### 6.3 근거 기반 질문
 
 1. 사용자가 Chat에서 질문한다.
-2. Wiki RAG가 `active`이면서 freshness가 `current`인 Wiki page를 검색한다.
-3. 답변이 citation과 함께 표시된다.
-4. 사용자는 citation modal과 RAG trace를 확인한다.
-5. thread history가 저장된다.
+2. 필요하면 이미지나 텍스트·코드 파일을 최대 4개 첨부한다.
+3. 첨부가 없으면 Wiki RAG가 `active`이면서 freshness가 `current`인 Wiki page와 허용된 읽기 전용 MCP 근거를 검색한다.
+4. 답변이 citation과 함께 표시된다.
+5. 사용자는 citation modal과 RAG trace를 확인한다.
+6. thread history와 첨부 metadata가 저장된다.
 
 성공 기준:
 
@@ -126,12 +127,13 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 ### 6.4 Agentic 작업 위임
 
 1. 사용자가 Agentic 화면에서 workspace를 선택한다.
-2. 작업을 요청한다.
-3. Agentic runtime이 필요한 파일 읽기, 검색, terminal command를 계획한다.
-4. 설정된 MCP server가 있으면 tools/resources/prompts를 Agentic 도구로 사용할 수 있다.
-5. write/patch/terminal/MCP mutating 작업은 approval을 요청한다.
-6. 사용자가 승인하면 작업이 resume된다.
-7. 결과와 evidence가 session에 남는다.
+2. 새 대화에서 모델을 고르고, 필요하면 파일을 첨부하거나 turn-scoped slash command를 선택한다.
+3. 첫 실행이 시작되면 모델이 해당 Agentic thread에 고정된다.
+4. Agentic runtime이 필요한 파일 읽기, 검색, terminal command를 계획한다.
+5. 설정된 MCP server가 있으면 tools/resources/prompts를 Agentic 도구로 사용할 수 있다.
+6. write/patch/terminal/MCP mutating 작업은 approval을 요청한다.
+7. 사용자가 승인하면 같은 thread·model로 작업이 resume된다.
+8. 결과와 todo evidence가 session에 남는다.
 
 성공 기준:
 
@@ -189,6 +191,9 @@ RAG 제품은 많지만, 상당수는 서버형 지식베이스, 팀 SaaS, 검�
 | PRD-RAG-008 | upstream body budget 초과 시 context/history fitting을 수행해야 한다. | P0 |
 | PRD-RAG-009 | 기본 검색과 RAG는 freshness가 `current`인 Wiki만 사용하고 `needs_refresh` 또는 충돌 page는 검토·적용 전까지 후보에서 제외해야 한다. | P0 |
 | PRD-RAG-010 | Chat RAG는 명시적으로 자동 승인된 read-only 데이터 MCP 검색 결과를 기존 citation/budget 경로에 포함하고 MCP 실패 시 Wiki-only로 계속해야 한다. | P0 |
+| PRD-RAG-011 | Chat과 Agentic은 최대 4개의 image/text attachment를 받아야 하며, 크기·MIME·binary 여부를 renderer와 main 경계에서 제한해야 한다. | P1 |
+| PRD-RAG-012 | Chat UI는 attachment가 있는 요청에서 통합 RAG를 비활성화해 첨부 해석과 archive 검색을 암묵적으로 혼합하지 않아야 한다. | P1 |
+| PRD-RAG-013 | Chat과 Agentic은 현재 렌더링된 대화 안에서 일치 결과를 이동하는 conversation find를 제공해야 한다. | P1 |
 
 ### 7.4 Provider gateway
 
@@ -220,6 +225,10 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | PRD-AGENT-010 | MCP mutating 또는 read-only 여부가 불확실한 tool은 approval replay 경로를 통과해야 한다. | P0 |
 | PRD-AGENT-011 | Agentic은 Admin에서 Superpowers를 skill pack으로 설치하고 `using-superpowers`를 bootstrap skill로 사용할 수 있어야 하며, plugin command hook은 자동 실행하지 않아야 한다. | P1 |
 | PRD-AGENT-012 | Agentic은 `/plan`, `/구현`, `/design` 같은 slash command를 turn-scoped workflow 지시로 해석하고, `/design` 또는 디자인 관련 요청에는 `design.md`/`DESIGN.md`를 Project Design Context로 사용해야 한다. | P1 |
+| PRD-AGENT-013 | 새 Agentic thread는 첫 실행 전 모델을 선택할 수 있고, 첫 실행 이후 follow-up·approval resume을 포함해 같은 모델을 강제해야 한다. | P0 |
+| PRD-AGENT-014 | Agentic workspace는 Explorer와 VS Code로 열 수 있어야 하며, 실행 중에는 workspace 전환을 차단해야 한다. | P1 |
+| PRD-AGENT-015 | `/misra`는 지정된 Airgap Docs MCP와 `/standards/misra` library로 route를 제한하고 unavailable 상태를 명시해야 한다. | P1 |
+| PRD-AGENT-016 | MCP 연결은 앱 소유 utility process에서 재사용하고 요청 취소는 해당 scope만 닫아야 한다. | P0 |
 
 ### 7.6 Admin
 
@@ -233,6 +242,8 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 | PRD-ADMIN-006 | Agentic tool policy와 process 상태를 확인할 수 있어야 한다. | P1 |
 | PRD-ADMIN-007 | runtime status와 logging level을 확인/조정할 수 있어야 한다. | P1 |
 | PRD-ADMIN-008 | Agentic MCP JSON 설정, server status, reload/test 기능을 제공해야 한다. | P1 |
+| PRD-ADMIN-009 | MCP 상태는 warm/cold, discovery/call 시간, restart 횟수와 redaction된 오류를 제공해야 한다. | P1 |
+| PRD-ADMIN-010 | Wiki write는 기본 `after_commit` vector drain을 예약하고, Admin은 queue 진행률·repair·manual drain·full rebuild를 제공해야 한다. | P0 |
 
 ### 7.7 Packaging and release
 
@@ -264,12 +275,15 @@ Agentic session, memory, approval, process 상태는 앱의 `data/agentic` home�
 - semantic vector, rerank, upstream stream, Agentic tool call 실패는 구조화된 오류 또는 fallback으로 처리한다.
 - 앱 시작 실패는 bootstrap error log에 남긴다.
 - 긴 RAG/history 요청은 upstream body budget fitting을 거친다.
+- MCP, embedding, automatic vector drain은 앱 소유 utility process에서 격리하고 비정상 종료 후 다음 요청에서 재생성한다.
+- 앱 종료는 Provider, IPC job, MCP/vector/embedding process, LanceDB와 SQLite를 순서대로 정리하고 진행 상태를 renderer에 표시한다.
 - smoke script로 주요 회귀를 재현할 수 있어야 한다.
 
 ### 8.4 Performance
 
 - RAG 검색은 worker에서 수행해 UI blocking을 피한다.
-- vector sync와 import는 취소 가능한 job 흐름을 따른다.
+- automatic vector drain은 utility process에서 수행하고, 명시적 vector sync/rebuild와 import는 취소 가능한 job 흐름을 따른다.
+- MCP server connection과 discovery cache는 Chat RAG, Agentic, approval replay, Admin 사이에서 재사용한다.
 - rerank는 local CPU q8 모델을 기본으로 하며 candidate limit과 max length로 latency를 제한한다.
 - context budget은 모델 context window와 upstream body byte budget을 함께 고려한다.
 
@@ -297,8 +311,9 @@ README는 다음 순서로 읽혀야 한다.
 ### 9.2 앱 화면 경험
 
 - Chat은 질문과 근거 확인을 빠르게 수행하는 공간이어야 한다.
+- Chat/Agentic의 첨부와 대화 내 찾기는 keyboard와 pointer 양쪽에서 접근 가능해야 한다.
 - Knowledge는 archive 정리와 source/Wiki 경계를 명확히 보여야 한다.
-- Agentic은 작업 실행 상태와 approval 대기를 혼동 없이 보여야 한다.
+- Agentic은 thread model, 작업 실행 상태, TODO evidence와 approval 대기를 혼동 없이 보여야 한다.
 - Admin은 연결, 모델, vector, policy 문제를 진단하기 쉬워야 한다.
 
 ### 9.3 언어와 용어
@@ -321,60 +336,52 @@ README는 다음 순서로 읽혀야 한다.
 
 ## 11. 릴리즈 범위
 
-### 11.1 현재 마이그레이션 범위
+### 11.1 현재 구현 범위
 
-포함:
-
-- README를 사유 기록 브랜딩으로 개편
-- README hero image 추가
-- `spec.md` 기술 사양 작성
-- `prd.md` 제품 요구사항 작성
-- README에서 PRD/spec/RAG 문서 연결
-- `package.json` name을 `personal-archive-desktop`으로 변경
-- Electron `productName`을 `PersonalArchive`로 변경
-- `appId`를 `com.personalarchive.desktop`으로 변경
-- release artifact naming을 `PersonalArchive-*` 계열로 변경
-- 앱 화면 brand/header와 About 메뉴를 `사유 기록` 중심으로 변경
-- 기존 `local-rag:*` localStorage key를 새 `personal-archive:*` key로 읽어오는 호환 migration 추가
+- `사유 기록` 표시명과 `PersonalArchive` artifact naming
+- SQLite 기반 raw/Wiki/history와 revision·freshness·change set 관리
+- FTS/trigram, bundled E5 vector, local GTE rerank, citation-aware RAG
+- Chat/Agentic image·text attachment와 conversation find
+- workspace-scoped Agentic runtime, thread model lock, approval replay, skills와 slash command
+- stdio MCP ZIP/manifest/manual 설치, persistent connection reuse, Agentic full capability와 read-only Chat RAG
+- embedding, automatic vector drain, MCP utility process와 graceful shutdown
+- Windows installer/portable/zip, Linux package와 app.asar-only release 흐름
 
 ### 11.2 후속 범위
 
-후속 작업에서 다룰 수 있는 항목:
-
-- Windows installer upgrade path 실기 검증
-- 기존 release page의 과거 `LocalRag-*` asset 유지/별칭 정책 결정
-- manual/rag/qs-test-spec의 상세 본문 전체 브랜드 동기화
-- 앱 icon/logo 체계 제작
-- first-run에서 raw source와 Wiki page 승격 흐름 안내
+- Windows installer upgrade path 실기 검증과 과거 `LocalRag-*` asset 호환 정책
+- Streamable HTTP/SSE MCP transport, OAuth와 remote auth flow
+- cloud sync, multi-user sharing, RBAC
+- first-run sample archive와 raw-to-Wiki guided onboarding
+- attachment와 Wiki RAG를 하나의 명시적 multi-source 요청으로 결합하는 UX
+- renderer 단일 state/module의 점진적 분리
 
 ## 12. Roadmap
 
-### Phase 1. 브랜딩 문서 정리
+### Phase 1. Local archive foundation — 완료
 
-- README hero와 제품 문장 정리
-- PRD/spec 문서 작성
-- 기존 문서 링크 정리
+- local data root, secret store, SQLite Wiki/history
+- raw/Wiki trust boundary와 citation RAG
+- Personal Archive branding과 packaging
 
-### Phase 2. 제품 메타데이터 리네임
+### Phase 2. Retrieval and Agentic foundation — 완료
 
-- `package.json` description, build productName, appId 변경
-- release artifact naming migration
-- localStorage legacy key fallback
-- smoke와 packaging 검증
+- local semantic vector/rerank와 context budget fitting
+- workspace Agentic, approval replay, session/memory/process/skills
+- Wiki lifecycle, materialize, change set, import/export
 
-### Phase 3. First-run 경험 개선
+### Phase 3. Runtime isolation and operational visibility — 완료
 
-- 처음 실행 시 Admin 설정 guide
-- sample archive 또는 demo Wiki import
-- raw source와 Wiki 경계에 대한 UI 안내
-- model/vector 상태를 단순하게 보여주는 quick check
+- persistent MCP utility process와 managed package flow
+- shared embedding host와 automatic vector drain utility process
+- renderer/bootstrap diagnostics와 coordinated graceful shutdown
 
-### Phase 4. RAG/Agentic UX 다듬기
+### Phase 4. Onboarding and maintainability — 다음
 
-- citation view와 trace view 분리
-- Agentic approval 설명 강화
-- todo/evidence sidebar 정리
-- long task recovery 메시지 개선
+- first-run connection/archive guide와 sample data
+- citation/trace 및 Agentic policy 설명 단순화
+- renderer state와 대형 module 책임 분리
+- release-grade vector/MCP 장기 실행 benchmark 확대
 
 ## 13. 수용 기준
 
@@ -420,5 +427,7 @@ README는 다음 순서로 읽혀야 한다.
 
 - 기존 `LocalRag-*` release asset과 새 `PersonalArchive-*` asset의 장기 호환 전략이 필요하다.
 - `appId` 변경 후 기존 설치본에서 새 설치본으로 넘어가는 Windows upgrade path 실기 검증이 필요하다.
-- UI 상단에 브랜드를 더 강하게 노출할지, 조용한 도구형 UI를 유지할지 결정해야 한다.
 - raw source에서 Wiki page로 승격하는 흐름을 first-run에서 얼마나 안내할지 결정해야 한다.
+- attachment와 Wiki/MCP RAG를 동시에 사용하는 요청을 별도 명시 옵션으로 제공할지 결정해야 한다.
+- stdio 이후 MCP remote transport와 OAuth를 어느 신뢰 경계에서 허용할지 결정해야 한다.
+- `renderer/app.ts`, `src/wikiStore.ts`, `src/ipc.ts`의 책임 분리를 어떤 순서로 진행할지 결정해야 한다.

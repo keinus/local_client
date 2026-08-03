@@ -428,6 +428,7 @@ const state = {
   wikiStats: null,
   wikiSelectedPath: '',
   wikiDocSearch: '',
+  wikiDocSearchDraft: '',
   wikiSearchScope: 'all',
   wikiCategoryFilter: 'all',
   wikiSourceFilter: 'all',
@@ -435,6 +436,7 @@ const state = {
   wikiTagFilter: '',
   wikiTreeCollapsedPaths: {},
   wikiRawSearch: '',
+  wikiRawSearchDraft: '',
   wikiDocDetails: {},
   wikiEditorMode: 'view',
   wikiEditingPath: '',
@@ -1453,15 +1455,24 @@ function workspacePromptMaxHeight() {
   return Math.max(180, Math.min(400, viewportLimit || 400));
 }
 
+const PROMPT_AUTOSIZE_CHAR_LIMIT = 32 * 1024;
+
 function resizePromptElement(promptEl) {
   if (!promptEl) return;
 
-  promptEl.style.height = 'auto';
   const maxHeight = workspacePromptMaxHeight();
   promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
-  const nextHeight = Math.max(88, Math.min(promptEl.scrollHeight || 0, maxHeight));
+  if (String(promptEl.value || '').length >= PROMPT_AUTOSIZE_CHAR_LIMIT) {
+    promptEl.style.height = `${maxHeight}px`;
+    promptEl.style.overflowY = 'auto';
+    return;
+  }
+
+  promptEl.style.height = 'auto';
+  const scrollHeight = Number(promptEl.scrollHeight || 0);
+  const nextHeight = Math.max(88, Math.min(scrollHeight, maxHeight));
   promptEl.style.height = `${nextHeight}px`;
-  promptEl.style.overflowY = (promptEl.scrollHeight || 0) > maxHeight ? 'auto' : 'hidden';
+  promptEl.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
 }
 
 function resizeWorkspacePrompt() {
@@ -2100,15 +2111,17 @@ function renderRagTraceSummary(trace) {
   const injectMs = firstTiming('inject_ms');
   const workerOverheadMs = firstTiming('provider_worker_overhead_ms');
   const mcpRetrieved = Number(trace?.mcp_search?.retrieved_count || 0);
+  const mcpState = mcpSearchStateLabel(trace);
   const summary = [
     requested ? `통합 근거 ${formatNumber(requested)} 요청` : '통합 근거',
     `검색 ${formatNumber(retrieved)}`,
     mcpRetrieved ? `MCP ${formatNumber(mcpRetrieved)}` : '',
+    mcpState,
     `포함 ${formatNumber(included)}`,
     timingLabel('전체', totalMs),
     timingLabel('검색전', preSearchMs),
     timingLabel('검색', searchMs),
-    timingLabel('MCP', mcpSearchMs),
+    timingLabel(mcpState || 'MCP', mcpSearchMs),
     timingLabel('검색후', postSearchMs),
     timingLabel('BM25', bm25Ms),
     timingLabel('FTS', ftsMs),
@@ -3548,11 +3561,12 @@ function ragTraceTimingParts(trace) {
     return { found: false, value: 0 };
   };
   const timingPart = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
+  const mcpState = mcpSearchStateLabel(trace);
   return [
     timingPart('전체', firstTiming('provider_worker_total_ms', 'total_ms')),
     timingPart('검색전', firstTiming('pre_search_ms')),
     timingPart('검색', firstTiming('search_ms', 'search_total_ms')),
-    timingPart('MCP', firstTiming('mcp_search_ms')),
+    timingPart(mcpState || 'MCP', firstTiming('mcp_search_ms')),
     timingPart('검색후', firstTiming('post_search_ms')),
     timingPart('BM25', firstTiming('search_bm25_ms')),
     timingPart('FTS', firstTiming('search_fts_ms')),
@@ -3567,6 +3581,16 @@ function ragTraceTimingParts(trace) {
     timingPart('Inject', firstTiming('inject_ms')),
     timingPart('Worker', firstTiming('provider_worker_overhead_ms'))
   ].filter(Boolean);
+}
+
+function mcpSearchStateLabel(trace) {
+  const mcpSearch = trace?.mcp_search && typeof trace.mcp_search === 'object' ? trace.mcp_search : {};
+  const errors = Array.isArray(mcpSearch.errors) ? mcpSearch.errors : [];
+  const servers = Array.isArray(mcpSearch.servers) ? mcpSearch.servers : [];
+  if (errors.some((error) => /timeout/i.test(String(error || '')))) return 'MCP timeout';
+  if (!servers.length) return '';
+  if (servers.some((server) => server?.connection_reused !== true)) return 'MCP cold';
+  return 'MCP warm';
 }
 
 function ragTracePrelude(message) {
@@ -5407,8 +5431,9 @@ function adminAgenticMcpStatusHtml() {
           <article class="admin-skill-row">
             <div class="admin-skill-row-main">
               <strong>${esc(server.title || server.id || '')}</strong>
+              <small>${esc(server.warm ? 'warm' : 'cold')} · discovery ${esc(Number(server.lastDiscoveryMs || 0))}ms · call ${esc(Number(server.lastCallMs || 0))}ms · restarts ${esc(Number(server.restartCount || 0))}</small>
               <span>${esc(server.available ? 'available' : 'unavailable')} · tools ${esc(server.tools || 0)} · resources ${esc(server.resources || 0)} · templates ${esc(server.resourceTemplates || 0)} · prompts ${esc(server.prompts || 0)}</span>
-              ${server.error ? `<small>${esc(server.error)}</small>` : ''}
+              ${server.lastError || server.error ? `<small>${esc(server.lastError || server.error)}</small>` : ''}
               ${server.stderr ? `<small>${esc(server.stderr)}</small>` : ''}
             </div>
           </article>
@@ -13652,7 +13677,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </div>
           <label class="field knowledge-search-field">
             <span>Raw 검색</span>
-            <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearch)}" placeholder="제목, 내용, 태그 검색" />
+            <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearchDraft)}" placeholder="제목, 내용, 태그 검색" />
           </label>
           ${wikiSelectionModeEnabled('raw') ? '<p class="wiki-selection-hint">체크박스로 여러 Source를 선택해 폴더를 이동할 수 있습니다.</p>' : ''}
         </section>
@@ -13706,7 +13731,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </div>
           <label class="field knowledge-search-field">
             <span>Wiki 검색</span>
-            <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearch)}" placeholder="Wiki 제목, 본문, 태그 검색" />
+            <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Wiki 제목, 본문, 태그 검색" />
           </label>
           ${wikiSelectionModeEnabled('wiki') ? '<p class="wiki-selection-hint">체크박스로 여러 Wiki를 선택해 이동하거나 삭제할 수 있습니다.</p>' : ''}
           ${renderWikiNavigatorFilters(rows)}
@@ -17171,8 +17196,8 @@ function bindEvents() {
     }
     if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
     const wikiFieldMap = {
-      wikiRawSearch: 'wikiRawSearch',
-      wikiDocSearch: 'wikiDocSearch',
+      wikiRawSearch: 'wikiRawSearchDraft',
+      wikiDocSearch: 'wikiDocSearchDraft',
       wikiSearchScope: 'wikiSearchScope',
       wikiCategoryFilter: 'wikiCategoryFilter',
       wikiSourceFilter: 'wikiSourceFilter',
@@ -17186,17 +17211,9 @@ function bindEvents() {
     };
     const wikiStateKey = wikiFieldMap[event.target.id];
     if (wikiStateKey) {
-      const restoreSearchFocus = ['wikiRawSearch', 'wikiDocSearch'].includes(wikiStateKey)
-        ? {
-            id: event.target.id,
-            start: Number(event.target.selectionStart || 0),
-            end: Number(event.target.selectionEnd || event.target.selectionStart || 0)
-          }
-        : null;
       state[wikiStateKey] = event.target.value || '';
       if (['wikiRawSearch', 'wikiDocSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
         renderKnowledgeWorkbench();
-        if (restoreSearchFocus) restoreInputFocusAfterRender(restoreSearchFocus.id, restoreSearchFocus);
       }
       return;
     }
@@ -17338,6 +17355,18 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('keydown', (event) => {
+    if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter') {
+      if (event.isComposing || Number(event.keyCode) === 229) return;
+      event.preventDefault();
+      const rawSearch = event.target.id === 'wikiRawSearch';
+      const draftKey = rawSearch ? 'wikiRawSearchDraft' : 'wikiDocSearchDraft';
+      const searchKey = rawSearch ? 'wikiRawSearch' : 'wikiDocSearch';
+      state[draftKey] = event.target.value || '';
+      state[searchKey] = state[draftKey];
+      state.wikiSelectedPath = '';
+      renderKnowledgeWorkbench();
+      return;
+    }
     if (event.target.id === 'wikiFolderDraftName') {
       if (event.key === 'Enter') {
         event.preventDefault();

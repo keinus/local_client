@@ -1,12 +1,12 @@
 # 사유 기록 (Personal Archive) 기술 사양
 
-이 문서는 `personal-archive-desktop` `0.6.3` 코드베이스의 기술 사양서이다. 목적은 현재 구현의 아키텍처, 구현 사상, 로직, 설계 결정, 상세 실행 프로세스를 한 문서에서 추적할 수 있게 만드는 것이다.
+이 문서는 `personal-archive-desktop` `0.6.23` 코드베이스의 기술 사양서이다. 목적은 현재 구현의 아키텍처, 구현 사상, 로직, 설계 결정, 상세 실행 프로세스를 한 문서에서 추적할 수 있게 만드는 것이다.
 
 - 제품명: `사유 기록`
 - 영문 보조명: `Personal Archive`
 - 코드 패키지: `personal-archive-desktop`
 - 패키징 이름: `PersonalArchive`
-- 문서 기준일: `2026-06-26`
+- 문서 기준일: `2026-08-01`
 - 코드 기준: `main.ts`, `preload.ts`, `renderer/`, `src/`, `resources/prompts/`, `scripts/`
 - 관련 문서: [README](./README.md), [제품 요구사항](./prd.md), [RAG 설계 문서](./rag.md), [사용자 매뉴얼](./manual.md)
 - 생성 산출물 제외: `build/`, `dist/`, `output/`, `node_modules/`
@@ -51,14 +51,19 @@ flowchart LR
   Renderer --> Preload[preload.ts<br/>window.appApi]
   Preload --> IPC[src/ipc.ts<br/>IPC contracts]
   IPC --> Stores[SQLite / files<br/>history, wiki, config, secrets]
-  IPC --> Workers[workers<br/>RAG, import, vector sync]
-  IPC --> Agentic[Agentic runtime<br/>workspace tools, approvals, sessions]
+  IPC --> Jobs[Worker threads<br/>import, explicit vector jobs]
+  IPC --> VectorHost[Vector drain host]
+  VectorHost --> VectorProcess[Vector drain utility process]
+  IPC --> McpHost[MCP process host]
+  McpHost --> McpProcess[MCP utility process<br/>persistent server registry]
   Renderer --> Provider[Local Provider<br/>127.0.0.1:17373]
-  Provider --> RAG[RAG worker<br/>search, context, budget]
+  Provider --> RAG[Reusable RAG worker<br/>search, context, budget]
   RAG --> Wiki[Wiki store<br/>SQLite FTS5 + LanceDB]
   Provider --> Upstream[OpenAI-compatible upstream]
-  Agentic --> Provider
+  Provider --> Agentic[Agentic runtime<br/>workspace tools, approvals, sessions]
   Agentic --> Workspace[Selected workspace]
+  Agentic --> McpHost
+  VectorProcess --> EmbeddingHost[Shared embedding host<br/>utility process RPC]
 ```
 
 | 계층 | 주요 파일 | 책임 |
@@ -71,6 +76,8 @@ flowchart LR
 | Context budget | `src/contextAssembler.ts`, `src/ragPromptBudget.ts`, `src/contextCompactor.ts` | citation context 조립, body byte budget fitting, fallback compaction |
 | MCP RAG adapter | `src/mcpRagSearch.ts` | 읽기 전용 데이터 검색 tool 탐지, 결과 표준화, timeout/failure 격리 |
 | Agentic runtime | `src/agentic/**` | workspace registry, policy, private agent loop, tool registry, approvals, session DB |
+| Process isolation | `src/mcpProcessHost.ts`, `src/wikiVectorDrainHost.ts`, `src/embeddingHost.ts`, `src/workers/*Process.ts` | MCP connection, automatic vector drain, local embedding을 앱 소유 utility process로 격리 |
+| Attachment handling | `src/attachmentStore.ts`, `renderer/app.ts` | image 저장/검증, text prompt 삽입, history metadata |
 | Build and smoke | `scripts/**` | build, packaging, smoke 검증, Electron Node runner |
 
 ## 4. 실행 부트스트랩
@@ -79,15 +86,19 @@ flowchart LR
 
 1. `resolveDataRoot()`로 data root를 결정한다.
 2. `assertInstallDirWritable()`로 설치 위치와 data root 쓰기 가능 여부를 확인한다.
-3. `ensureDataLayout()`로 `logs`, `secrets`, `wiki_assets`, `lancedb/wiki_vectors` 등 런타임 디렉터리를 만든다.
+3. `ensureDataLayout()`로 `logs`, `secrets`, `attachments/chat`, `doc_kb`, `wiki_assets`, `wiki_vectors` 디렉터리를 만든다. 실제 LanceDB `lancedb/wiki_vectors`와 model cache는 사용하는 subsystem이 지연 생성한다.
 4. `loadRuntimeConfig()`로 `data/app-config.json`을 읽고 기본값을 병합한다.
 5. `loadOrCreateProviderKey()`로 Provider key를 secret store에서 읽거나 생성한다.
-6. logger, history store, runtime state를 구성한다.
-7. `startProviderServer()`로 local Provider를 시작한다.
-8. `registerIpc()`로 renderer-main IPC handler를 등록한다.
-9. `BrowserWindow`를 생성하고 `renderer/index.html`을 로드한다.
+6. 공용 SQLite를 초기화하고 embedding host와 automatic vector drain host를 설치한다.
+7. Wiki store를 초기화하고 local reranker prewarm을 1.5초 지연 예약한다.
+8. history store와 hot-reload 가능한 runtime state를 구성한다.
+9. MCP process host를 만들고 활성 server 설정을 utility process에 적용한 뒤 background warmup을 예약한다.
+10. `startProviderServer()`를 호출하고 listen readiness를 기다린다.
+11. `registerIpc()`로 renderer-main IPC handler와 cancellable job lifecycle을 등록한다.
+12. application menu를 설치하고 `BrowserWindow`에서 `renderer/index.html`을 로드한다.
+13. `did-finish-load` 후 build가 만든 gzip/base64 `renderer.payload`의 hash를 검증해 CSS와 JS를 주입한다.
 
-초기화 실패는 `data/logs/bootstrap-error.log`에 기록한다. native module, secret 복호화, 쓰기 권한, LanceDB 로드 문제는 bootstrap 단계에서 사용자에게 드러나야 한다.
+초기화 실패는 `data/logs/bootstrap-error.log`에 기록한다. Renderer load/preload/injection/console 진단은 `data/logs/renderer-diagnostics.log`에 기록하며 15초 안에 preload, menu, Workspace DOM이 준비되지 않으면 진단 화면을 표시한다. native module, secret 복호화, 쓰기 권한, LanceDB 로드 문제는 bootstrap 단계에서 사용자에게 드러나야 한다.
 
 ## 5. Electron 보안 설계
 
@@ -100,6 +111,8 @@ BrowserWindow는 다음 보안 기본값을 유지한다.
 
 Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 `window.appApi`만 사용한다. `will-navigate`는 차단되며, 외부 URL 열기는 허용 origin을 통과한 경우에만 `shell.openExternal()`로 처리한다. 이 정책은 Chat markdown, HTML preview, external citation link가 늘어나도 Electron 보안 경계를 약화하지 않기 위한 기준이다.
 
+새 창 생성은 기본 거부되고, permission request/check도 항상 거부한다. HTML preview는 별도 in-memory partition의 sandboxed window에 `data:` URL로 로드하며 Node/preload bridge를 제공하지 않는다. Preview session은 `data:`, `blob:`, `about:` 이외의 request와 redirect, 새 창, permission을 차단한다. 첨부 파일은 preload가 허용한 저장/read IPC만 사용하며 상대 경로는 `attachments/chat/` 밖으로 나갈 수 없다.
+
 ## 6. 데이터 저장 구조
 
 | 항목 | 위치 |
@@ -111,12 +124,16 @@ Renderer는 Node API를 직접 사용하지 않고 `preload.ts`가 노출하는 
 | 채팅 history | `data/llm_wiki.sqlite` |
 | Wiki DB | `data/llm_wiki.sqlite` |
 | Wiki assets | `data/wiki_assets/` |
+| Chat/Agentic image attachments | `data/attachments/chat/` |
 | LanceDB vector store | `data/lancedb/wiki_vectors/` |
 | Transformers model cache | `data/models/transformers/` |
 | Agentic session DB | `data/agentic/state.sqlite` |
 | Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
+| Agentic skill packs | `data/agentic/skill-packs/` |
+| MCP managed packages | `data/mcp/packages/` |
 | 로그 | `data/logs/app.log` |
 | 부트스트랩 오류 로그 | `data/logs/bootstrap-error.log` |
+| Renderer 진단 로그 | `data/logs/renderer-diagnostics.log` |
 
 `app-config.json`에는 provider key나 upstream token을 저장하지 않는다. 민감 정보는 local secret file 기반 AES-GCM 저장소로 분리한다.
 
@@ -147,6 +164,12 @@ Wiki는 file database mode를 강제한다. semantic search는 local Transformer
 
 RAG는 context 문자 예산과 upstream JSON body byte 예산을 모두 고려한다. context 자체는 `contextAssembler`가 관리하고, upstream 전송 크기는 `ragPromptBudget`이 관리한다. 이는 모델 context window 문제와 reverse proxy/body limit 문제를 분리해서 다루기 위한 설계다.
 
+### 7.5 저장값과 적용값
+
+`config:save`는 먼저 전체 설정을 검증해 atomic write한 뒤 runtime에 적용할 수 있는 부분만 병합한다. provider request body limit, upstream timeout, rate limit, API paths, RAG, Agentic, upstream 연결은 hot reload된다. 현재 profile의 token 저장도 runtime token state를 즉시 갱신한다. Provider listen host/port, Wiki store·embedding·rerank 설정과 logging은 시작 시 만든 service가 계속 사용하므로 saved/applied snapshot이 다르면 `restartRequired`가 true다.
+
+Wiki vector sync 기본값은 `after_commit`이며 `vectorSyncModeVersion=2` migration이 과거 기본 `manual` 값을 한 번 갱신한다. 사용자가 이후 명시적으로 `manual`을 저장하면 Admin drain 전까지 queue를 유지한다.
+
 ## 8. Provider API 설계
 
 Provider는 외부 client와 renderer가 동일하게 접근할 수 있는 local OpenAI-compatible gateway다.
@@ -163,13 +186,15 @@ Provider는 외부 client와 renderer가 동일하게 접근할 수 있는 local
 1. Authorization header의 Provider key를 검증한다.
 2. body schema와 stream flag를 검증한다.
 3. model profile과 OpenAI transform 전략을 결정한다.
-4. metadata에서 `rag`, `agentic`, thread id, request id를 추출한다.
+4. metadata에서 `rag`, `agentic`, thread id, request id, attachment metadata를 추출한다.
 5. agentic 요청이면 workspace id를 검증하고 Agentic runtime으로 분기한다.
 6. 일반 Chat이고 RAG가 enabled이면 읽기 전용 MCP 검색 결과를 준비하고 RAG worker를 호출한다.
 7. RAG trace를 `X-Rag-Trace` header로 설정한다.
 8. upstream body를 만들고 byte budget fitting을 수행한다.
 9. stream 또는 non-stream 방식으로 upstream을 호출한다.
 10. 응답, trace, reasoning/text delta를 history에 저장한다.
+
+Renderer가 만드는 attachment-bearing Chat 요청은 `metadata.rag.enabled=false`다. Image는 OpenAI-compatible `image_url` content part로 보내고, text attachment는 `<attached_file>` block으로 user text에 포함한다. Image 저장본은 파일당 main-process 2 MiB 상한과 `attachments/chat/` 경로 검사를 다시 통과한다.
 
 ### 8.2 Agentic 분기 조건
 
@@ -270,6 +295,8 @@ Agentic은 일반 Chat의 확장이 아니라 별도 작업 runtime이다. 중�
 
 Agentic 실행에는 workspace가 필요하다. Renderer와 Provider는 절대 경로 대신 `workspace_id`를 사용하고, registry가 id와 root path를 해석한다. workspace 안에는 `.agentic/workspace.json`, `.agentic/policy.json`, `.agentic/.gitignore`가 생성된다.
 
+Agentic thread는 첫 run의 model을 `agentic_threads`, run record와 workspace history에 저장한다. 새 run, follow-up, approval resume은 renderer와 IPC 양쪽에서 이 값을 검사하고 다른 model이면 `agentic_thread_model_mismatch`로 거부한다. 모델 변경은 새 thread에서만 허용한다.
+
 ### 15.2 Private home
 
 Agentic state는 workspace 밖 중앙 home에 저장된다.
@@ -303,6 +330,9 @@ Tool registry는 선택된 toolset에 따라 도구를 노출한다.
 | Memory/session | `memory_read`, `memory_write`, `session_search` | 장기 맥락과 과거 session 검색 |
 | Planning | `todo` | 장기 작업의 visible plan과 evidence 유지 |
 | Skills/delegation | `skills_list`, `skill_view`, `delegate` | 확장 지식과 하위 작업 분리 |
+| MCP | `mcp__<server>__<tool>`, `mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt` | 외부 stdio tool/resource/prompt 접근 |
+
+입력 첫 줄의 `/plan`, `/구현`, `/debug`, `/review`, `/delegate`, `/design`, `/misra`는 `src/agentic/slashCommand.ts`에서 turn-scoped command metadata로 정규화한다. `/design`은 안전 검사를 통과한 workspace `design.md`/`DESIGN.md`를 사용하고, `/misra`는 Airgap Docs MCP와 `/standards/misra` library로 route를 제한한다.
 
 ### 15.4 Approval
 
@@ -318,11 +348,11 @@ Renderer는 `renderer/app.ts`가 단일 앱 state를 관리한다. 주요 view�
 
 ### 16.1 Chat rendering
 
-Chat은 thread history, model selection, RAG controls, citation modal, trace display를 다룬다. Markdown은 `renderer/chat-markdown-viewer.tsx` 원본에서 번들링한다. 생성물인 `build/renderer/chat-markdown-viewer.bundle.js`를 직접 수정하지 않는다.
+Chat은 thread history, model selection, RAG controls, citation modal, trace display, conversation find와 attachment composer를 다룬다. 최대 4개의 PNG/JPEG/WEBP 또는 text/code file을 받고 clipboard file paste의 중복을 제거한다. Markdown은 `renderer/chat-markdown-viewer.tsx` 원본에서 번들링하며 DOMPurify/rehype sanitize 뒤 Mermaid와 HTML preview action을 제공한다. 생성물인 `build/renderer/chat-markdown-viewer.bundle.js`를 직접 수정하지 않는다.
 
 ### 16.2 Agentic rendering
 
-Agentic renderer는 provider의 `agentic_event`를 segment로 복원한다. segment kind는 reasoning, assistant text, command, tool result, approval, recovery, error로 나뉜다. 실행 상태는 단순 boolean이 아니라 active run status, stream request id, pending approval, provider `[DONE]`, start/resume 반환 status를 함께 보고 판단한다.
+Agentic renderer는 provider의 `agentic_event`를 segment로 복원한다. segment kind는 reasoning, assistant text, model status, command, tool stream/result, approval, recovery, error로 나뉜다. 선택된 run의 최신 `todo_snapshot`은 별도 진행 패널에 evidence와 함께 표시한다. 모델 selector는 thread model이 고정되면 disabled되고, composer는 Chat과 같은 attachment 규칙과 conversation find를 사용한다. 실행 상태는 단순 boolean이 아니라 active run status, stream request id, pending approval, provider `[DONE]`, start/resume 반환 status를 함께 보고 판단한다.
 
 ### 16.3 Admin rendering
 
@@ -330,18 +360,21 @@ Admin은 upstream connection, API path, RAG budget, vector status, rerank, histo
 
 ## 17. Worker 설계
 
-Worker는 UI thread와 main process의 응답성을 지키기 위해 사용한다.
+Worker thread와 Electron utility process는 UI와 main process의 응답성을 지키고 long-lived native/model/MCP state를 격리하기 위해 사용한다.
 
-| Worker | 파일 | 책임 |
+| 실행 단위 | 파일 | 책임 |
 | --- | --- | --- |
 | MCP RAG adapter | `src/mcpRagSearch.ts` | 안전한 읽기 전용 MCP 검색과 표준 doc hit 변환 |
-| RAG worker | `src/workers/ragWorker.ts` | Wiki/MCP 근거 병합, context 조립, budget fitting |
-| Wiki import worker | `src/workers/wikiImportWorker.ts` | Markdown folder import |
-| KB import worker | `src/workers/wikiKbImportWorker.ts` | KB ZIP import |
-| Vector sync worker | `src/workers/wikiVectorSyncWorker.ts` | embedding/vector queue 처리 |
-| Embedding worker | `src/workers/embeddingWorker.ts` | local embedding 작업 |
+| Reusable worker thread | `src/workers/ragWorker.ts` | Wiki/MCP 근거 병합, context 조립, budget fitting |
+| Cancellable worker thread | `src/workers/wikiImportWorker.ts` | Markdown folder import |
+| Cancellable worker thread | `src/workers/wikiKbImportWorker.ts` | KB ZIP import |
+| Managed worker thread | `src/workers/wikiVectorSyncWorker.ts` | 명시적 drain/rebuild embedding/vector queue 처리 |
+| Utility process | `src/workers/wikiVectorDrainProcess.ts` | `after_commit` automatic drain, retry, finalize recovery |
+| Utility process | `src/workers/embeddingProcess.ts` | shared local embedding RPC와 device fallback |
+| Utility process | `src/workers/mcpProcess.ts` | persistent stdio MCP server registry와 request RPC |
+| Reranker worker thread | `src/wikiReranker.ts` | local cross-encoder inference |
 
-RAG worker는 keep-alive 방식으로 재사용될 수 있다. vector sync와 import는 취소 가능 job 흐름을 따라야 한다.
+RAG worker는 keep-alive 방식으로 재사용된다. Import와 명시적 vector job은 `SharedArrayBuffer`/message 기반 취소를 지원한다. Utility process request는 scope id와 request id로 취소하며, Chat/Agentic scope 종료는 공유 MCP transport나 embedding runtime을 닫지 않는다. 앱 종료는 새 작업을 차단한 뒤 Provider, IPC jobs, MCP, vector drain, embedding, LanceDB, SQLite 순으로 닫는다.
 
 ## 18. 오류와 복구
 
@@ -353,6 +386,8 @@ RAG worker는 keep-alive 방식으로 재사용될 수 있다. vector sync와 im
 | Body too large | upstream body limit 초과 | RAG 축소, history fitting, current input 검사 |
 | Vector unavailable | semantic search 실패 | BM25/trigram fallback |
 | Rerank unavailable | rerank model/session 실패 | merged search score fallback |
+| MCP utility process 종료 | 진행 중 MCP RPC 실패 | inline fallback 없이 다음 요청에서 process 재생성·최신 설정 재적용 |
+| Vector drain process 종료 | automatic queue 중단 | backoff 후 재시작하고 durable finalize/queue 상태로 재개 |
 | Agentic approval | mutation 대기 | pending approval 상태 유지, resume으로 재개 |
 | Artifact incomplete | 산출물 미검증 | finalization recovery |
 
@@ -363,9 +398,12 @@ RAG worker는 keep-alive 방식으로 재사용될 수 있다. vector sync와 im
 - Provider key와 upstream token은 config JSON에 저장하지 않는다.
 - Wiki REST API는 loopback 전용이다.
 - Wiki REST API payload에서 token, api key, baseUrl, headers 같은 runtime 연결 값은 거부한다.
+- Chat image path는 `attachments/chat/` 내부만 허용하고 file name은 content hash로 만든다.
+- HTML preview는 별도 sandbox/partition에서 실행하고 외부 request, redirect, 새 창과 permission을 차단한다.
 - raw source와 Wiki page의 trust boundary를 유지한다.
 - Agentic write/execute는 workspace policy와 approval gate를 통과해야 한다.
 - `.env`, `.git`, `node_modules`, `dist`, `build` 같은 경로와 workspace 밖 symlink escape를 차단한다.
+- MCP env/args/stderr와 diagnostics는 secret pattern을 redaction하고, host env는 `envFromHost` allowlist만 전달한다.
 
 ## 20. Packaging과 release 설계
 
@@ -385,6 +423,9 @@ npm run smoke:config
 npm run smoke:provider:validate
 npm run smoke:ipc-contract
 npm run smoke:electron-security
+npm run smoke:main-lifecycle
+npm run smoke:graceful-gpu-shutdown
+npm run smoke:renderer-bootstrap-resilience
 ```
 
 ### 21.2 Wiki/RAG 검증
@@ -393,6 +434,8 @@ npm run smoke:electron-security
 npm run smoke:wiki-store
 npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
+npm run smoke:wiki-vector-drain-process
+npm run smoke:wiki-vector-repair-resync
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
@@ -410,6 +453,12 @@ npm run smoke:agentic-file-tools
 npm run smoke:agentic-recovery-repeat
 npm run smoke:agentic-approval-resume
 npm run smoke:agentic-transport-recovery
+npm run smoke:agentic-slash-commands
+npm run smoke:agentic-mcp-management
+npm run smoke:mcp-process-manager
+npm run smoke:mcp-rag
+npm run smoke:chat-attachments
+npm run smoke:conversation-find
 ```
 
 새 smoke script는 `scripts/smoke-<area>.ts` 형식을 따르고 실패 시 `SMOKE FAIL:` 메시지와 비정상 종료 코드를 남긴다.
@@ -443,11 +492,13 @@ npm run smoke:agentic-transport-recovery
 ### 22.3 Vector sync
 
 1. Wiki page 생성/수정이 vector sync queue에 upsert를 넣는다.
-2. vector sync worker가 대상 문서를 읽고 text fingerprint를 계산한다.
-3. local Transformers embedding이 chunk vector를 만든다.
-4. LanceDB table에 chunk metadata와 vector를 upsert한다.
-5. SQLite row의 vector status/hash를 갱신한다.
-6. 실패하면 status와 reason을 남기고 BM25/trigram 검색은 계속 가능하게 둔다.
+2. 기본 `after_commit` 모드는 짧은 delay 동안 write를 병합하고 vector drain utility process를 지연 시작한다.
+3. utility process가 SQLite queue를 batch로 읽고 text fingerprint와 tokenizer-aware chunk를 만든다.
+4. shared embedding host에 `index` priority RPC를 보내 local Transformers vector를 받는다.
+5. LanceDB table에 chunk metadata와 vector를 batch write하고 durable finalize marker를 남긴다.
+6. SQLite row의 vector status/hash/revision을 갱신하고 남은 queue를 이어 처리한다.
+7. 실패하면 exponential backoff와 status/reason을 남기고 BM25/trigram 검색은 계속 가능하게 둔다.
+8. Admin manual drain/rebuild는 별도 managed worker job을 사용한다.
 
 ### 22.4 Release artifact 생성
 
@@ -462,7 +513,7 @@ npm run smoke:agentic-transport-recovery
 | 과제 | 이유 | 방향 |
 | --- | --- | --- |
 | legacy 내부 이름 정리 | 일부 localStorage fallback, API compatibility field, smoke temp prefix는 legacy 이름을 유지 | 사용자 데이터 호환과 API 호환을 해치지 않는 범위에서 단계적 정리 |
-| 문서 전체 브랜드 동기화 | `manual.md`, `rag.md`, 일부 smoke/docs는 예전 이름 사용 | 단계적 문서 rename pass |
 | onboarding 단순화 | 기능이 많아 초기 설정 흐름이 무거움 | first-run guide와 sample archive |
 | RAG trace UX 정리 | trace 정보는 풍부하지만 일반 사용자가 읽기 어려움 | technical trace와 simple source view 분리 |
 | Agentic policy UX | 강력하지만 승인/정책 개념이 복잡함 | preset policy와 위험도 설명 강화 |
+| 대형 모듈 책임 분리 | `renderer/app.ts`, `src/wikiStore.ts`, `src/ipc.ts`가 많은 상태와 기능을 함께 보유 | 기능 경계별 module extraction과 smoke 유지 |

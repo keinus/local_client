@@ -30,6 +30,7 @@ function runVectorWorker(workerData): Promise<any> {
 }
 
 async function main() {
+  const { runWikiVectorSyncTask } = require('../src/wikiVectorSyncTask');
   const embedding = await startSmokeEmbeddingServer({ dimensions: 8 });
   try {
     const dataRoot = tempDataRoot('local-rag-wiki-vector-worker');
@@ -40,6 +41,35 @@ async function main() {
       vectorSyncBatchSize: 1
     };
     const config = { wiki: wikiConfig };
+
+    const sharedDataRoot = tempDataRoot('local-rag-wiki-vector-shared-task');
+    initWiki(sharedDataRoot, config);
+    createWikiDoc(sharedDataRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/vector-shared-task.md',
+      title: 'Vector Shared Task',
+      bodyMarkdown: '# Vector Shared Task\n\nTransport-neutral vector sync should preserve worker behavior.'
+    }, config);
+    const sharedStatuses: any[] = [];
+    const sharedResult = await runWikiVectorSyncTask({
+      mode: 'retry',
+      dataRoot: sharedDataRoot,
+      wikiConfig,
+      limit: 1,
+      batchSize: 1,
+      progressTotal: 1,
+      progressIntervalMs: 1
+    }, {
+      shouldCancel: () => false,
+      onStatus: (message) => sharedStatuses.push(message)
+    });
+    assert(sharedResult?.ok && Number(sharedResult.processed || 0) === 1,
+      `shared vector task should process one row: ${JSON.stringify(sharedResult)}`);
+    assert(sharedStatuses.some((message) => message?.type === 'status' && message.status === 'running'),
+      'shared vector task should emit running status messages');
+    assert(Number(wikiStats(sharedDataRoot, config).vectorPending || 0) === 0,
+      'shared vector task should clear its durable queue');
 
     initWiki(dataRoot, config);
     const doc = createWikiDoc(dataRoot, {
@@ -115,6 +145,7 @@ async function main() {
     console.log(JSON.stringify({
       ok: true,
       processed: result.processed,
+      sharedProcessed: sharedResult.processed,
       messages: messages.length,
       embeddingRequests: embedding.requestCount,
       bulkProcessed: bulkResult.processed

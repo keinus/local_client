@@ -234,7 +234,7 @@ function startProvider({ upstream, dataRoot, count, model }) {
           model,
           modelMeta: {
             id: model,
-            contextWindow: 1024,
+            contextWindow: 1900,
             maxOutputTokens: 512
           }
         },
@@ -338,7 +338,7 @@ async function main() {
     assert(upstream.state.finalRows.length >= 2, `expected at least two synthesized rows, got ${upstream.state.finalRows.length}`);
     assertExpectedRows(parseAnswerRows(streamParts.content, prefix), upstream.state.finalRows, 'SSE final answer');
     assert(upstream.state.directCalls === 0, `direct upstream calls should not occur, got ${upstream.state.directCalls}`);
-    assert(upstream.state.groupCalls === 1, `expected one group synthesis call, got ${upstream.state.groupCalls}`);
+    assert(upstream.state.groupCalls === 2, `expected two group synthesis calls, got ${upstream.state.groupCalls}`);
     assert(upstream.state.finalCalls === 1, `expected one final synthesis call, got ${upstream.state.finalCalls}`);
     assert(
       upstream.state.calls.every((call) => call.stream === false),

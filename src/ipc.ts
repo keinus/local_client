@@ -29,6 +29,7 @@ const {
   prewarmEmbeddingHost,
   resetEmbeddingHost
 } = require('./embeddingHost');
+const { getWikiVectorDrainHostStatus } = require('./wikiVectorDrainHost');
 const { loadPrompt, normalizePromptId } = require('./promptResources');
 const { readChatAttachmentDataUrl, sanitizeChatAttachmentMetadata, saveChatAttachment } = require('./attachmentStore');
 const { estimateAppDbMemory, runAppDbMaintenance } = require('./sqliteDb');
@@ -89,10 +90,6 @@ const {
   killProcess
 } = require('./agentic/tools/processRegistry');
 const { resolvePython } = require('./agentic/tools/codeExecutionTool');
-const {
-  getMcpStatus,
-  testMcpServer
-} = require('./agentic/mcpManager');
 const {
   installMcpManifestPackage,
   installMcpZipPackage,
@@ -894,11 +891,14 @@ function addPrepareRagTimings(result, startedAt, mode = 'worker') {
   return result;
 }
 
-function runRagWorkerForPrepare(workerData, signal) {
+function runRagWorkerForPrepare(workerData, signal, options: any = {}) {
   return (async () => {
     if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
     const startedAt = Date.now();
-    const preparedWorkerData = await prepareMcpRagPayload(workerData, { signal });
+    const preparedWorkerData = await prepareMcpRagPayload(workerData, {
+      signal,
+      createMcpClient: options.createMcpClient
+    });
     const result = await buildRagResult(preparedWorkerData);
     if (signal?.aborted) throw createAbortError(signal.reason || 'rag_prepare_aborted');
     return addPrepareRagTimings(result, startedAt, 'inline_rerank');
@@ -961,6 +961,74 @@ async function cancelWorkerGracefully(worker, timeoutMs = 750) {
   });
 }
 
+async function withManagedMcpClient(createMcpClient, purpose, operation) {
+  if (typeof createMcpClient !== 'function') throw new Error('mcp_process_client_unavailable');
+  const client = createMcpClient({ purpose });
+  try {
+    return await operation(client);
+  } finally {
+    await client?.close?.();
+  }
+}
+
+async function getManagedMcpStatus(createMcpClient) {
+  return withManagedMcpClient(createMcpClient, 'admin_status', (client) => client.status());
+}
+
+async function testManagedMcpServer(createMcpClient, serverId) {
+  const id = String(serverId || '').trim();
+  if (!id) throw new Error('mcp_server_id_required');
+  return withManagedMcpClient(createMcpClient, 'admin_test', async (client) => {
+    const discovery = await client.discoverServer(id, { force: true, probeAll: true });
+    return {
+      ok: discovery?.available === true,
+      server: discovery?.server || { id, title: id },
+      tools: Array.isArray(discovery?.tools) ? discovery.tools.length : 0,
+      resources: Array.isArray(discovery?.resources) ? discovery.resources.length : 0,
+      resourceTemplates: Array.isArray(discovery?.resourceTemplates) ? discovery.resourceTemplates.length : 0,
+      prompts: Array.isArray(discovery?.prompts) ? discovery.prompts.length : 0,
+      error: String(discovery?.error || ''),
+      stderr: String(discovery?.stderr || '')
+    };
+  });
+}
+
+async function reloadManagedMcp(options: any = {}) {
+  const configureMcpHost = options.configureMcpHost;
+  if (typeof configureMcpHost !== 'function') throw new Error('mcp_process_configure_unavailable');
+  const agenticConfig = options.agenticConfig && typeof options.agenticConfig === 'object'
+    ? options.agenticConfig
+    : {};
+  const selectedId = String(options.serverId || '').trim();
+  const configuredIds = Array.isArray(agenticConfig?.mcp?.servers)
+    ? agenticConfig.mcp.servers.filter((server) => server?.enabled === true).map((server) => String(server.id || '')).filter(Boolean)
+    : [];
+  const forceServerIds = selectedId ? [selectedId] : configuredIds;
+  await configureMcpHost(agenticConfig, { forceServerIds });
+  return withManagedMcpClient(options.createMcpClient, 'admin_reload', async (client) => {
+    if (selectedId) await client.discoverServer(selectedId, { force: true, probeAll: true });
+    else await client.discoverAll({ force: true, probeAll: true });
+    return client.status();
+  });
+}
+
+function configureMcpAfterSave(savedConfig, configureMcpHost, onError = (_err: any) => {}) {
+  if (typeof configureMcpHost !== 'function') return Promise.resolve(null);
+  const agenticConfig = savedConfig?.agentic && typeof savedConfig.agentic === 'object'
+    ? savedConfig.agentic
+    : {};
+  return Promise.resolve()
+    .then(() => configureMcpHost(agenticConfig))
+    .catch((err) => {
+      try {
+        onError(err);
+      } catch {
+        // Configuration is already saved; diagnostics must not reject the save response.
+      }
+      return null;
+    });
+}
+
 function registerIpc({
   runtimeState,
   providerKey,
@@ -969,7 +1037,9 @@ function registerIpc({
   historyStore,
   requestAppQuit = () => {},
   ipcMainDelegate = electronIpcMain,
-  wikiApplyChangeSet = applyWikiChangeSet
+  wikiApplyChangeSet = applyWikiChangeSet,
+  createMcpClient = null,
+  configureMcpHost = null
 }) {
   const ipcMain = createTrustedIpcMain(ipcMainDelegate, {
     allowMissingSenderUrl: (process as any).type !== 'browser'
@@ -1152,15 +1222,15 @@ function registerIpc({
   function saveMcpRuntimeConfig(nextConfig) {
     const savedConfig = saveRuntimeConfig(dataRoot, normalizeRuntimeConfig(nextConfig));
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
+    void configureMcpAfterSave(savedConfig, configureMcpHost);
     return buildConfigSnapshot(dataRoot, getAppliedConfig());
   }
 
   async function testInstalledMcpServer(snapshot, server) {
     try {
-      return await testMcpServer({
-        agenticConfig: snapshot.saved?.agentic || snapshot.applied?.agentic || defaultConfig().agentic,
-        serverId: server.id
-      });
+      const agenticConfig = snapshot.saved?.agentic || snapshot.applied?.agentic || defaultConfig().agentic;
+      if (typeof configureMcpHost === 'function') await configureMcpHost(agenticConfig);
+      return await testManagedMcpServer(createMcpClient, server.id);
     } catch (err) {
       return {
         ok: false,
@@ -1417,6 +1487,9 @@ function registerIpc({
       lanceStatus: wikiVectorSupport,
       wikiVectorSupport,
       embeddingHostTelemetry,
+      vectorDrainHost: typeof getWikiVectorDrainHostStatus === 'function'
+        ? getWikiVectorDrainHostStatus()
+        : null,
       disable_reason: wikiVectorSupport.ok ? '' : String(wikiVectorSupport.errors?.[0] || ''),
       pendingRestart: configSnapshot.restartRequired,
       upstream: {
@@ -1688,10 +1761,7 @@ function registerIpc({
   });
 
   ipcMain.handle('agentic:get-mcp-status', async () => {
-    const cfg = getAppliedConfig();
-    return await getMcpStatus({
-      agenticConfig: cfg?.agentic || defaultConfig().agentic
-    });
+    return await getManagedMcpStatus(createMcpClient);
   });
 
   ipcMain.handle('agentic:list-mcp-installations', async () => {
@@ -1810,22 +1880,22 @@ function registerIpc({
     };
   });
 
-  ipcMain.handle('agentic:reload-mcp', async () => {
+  ipcMain.handle('agentic:reload-mcp', async (_event, payload) => {
+    const p = asObject(payload);
     const cfg = getAppliedConfig();
-    return await getMcpStatus({
+    return await reloadManagedMcp({
+      createMcpClient,
+      configureMcpHost,
       agenticConfig: cfg?.agentic || defaultConfig().agentic,
-      force: true
+      serverId: asString(p, 'serverId', '', 200).trim()
     });
   });
 
   ipcMain.handle('agentic:test-mcp-server', async (_event, payload) => {
     const p = asObject(payload);
-    const cfg = getAppliedConfig();
-    return await testMcpServer({
-      agenticConfig: cfg?.agentic || defaultConfig().agentic,
-      serverId: asString(p, 'serverId', '', 200).trim(),
-      server: p.server && typeof p.server === 'object' ? p.server : null
-    });
+    const serverId = asString(p, 'serverId', '', 200).trim()
+      || String(p.server?.id || '').trim();
+    return await testManagedMcpServer(createMcpClient, serverId);
   });
 
   ipcMain.handle('agentic:list-approvals', async (_event, payload) => {
@@ -1858,7 +1928,8 @@ function registerIpc({
     const approval = await decideApproval(dataRoot, approvalId, {
       approved: p.approved === true,
       reason: asString(p, 'reason', '', 500).trim(),
-      decidedBy: 'renderer'
+      decidedBy: 'renderer',
+      createMcpClient
     });
     let continuation = null;
     if (p.approved === true && p.continue === true && approval?.decision?.execution) {
@@ -2969,6 +3040,7 @@ function registerIpc({
       resetEmbeddingHost('embedding_device_fallback_cpu');
     }
     applyHotReloadConfig(runtimeState, dataRoot, savedConfig);
+    void configureMcpAfterSave(savedConfig, configureMcpHost);
     const snapshot: any = buildConfigSnapshot(dataRoot, getAppliedConfig());
     if (deviceProbe.probed) {
       snapshot.embeddingDeviceProbe = {
@@ -3053,7 +3125,8 @@ function registerIpc({
             contextDocsMaxChars: Number(appliedConfig?.rag?.contextDocsMaxChars || 52000)
           }
         },
-        controller.signal
+        controller.signal,
+        { createMcpClient }
       );
       return {
         ok: true,
@@ -3418,6 +3491,9 @@ function registerIpc({
       ...wikiStats(dataRoot, appliedConfig),
       embeddingHostTelemetry: typeof getEmbeddingHostTelemetry === 'function'
         ? getEmbeddingHostTelemetry(appliedConfig)
+        : null,
+      vectorDrainHost: typeof getWikiVectorDrainHostStatus === 'function'
+        ? getWikiVectorDrainHostStatus()
         : null
     };
   });
@@ -4560,10 +4636,14 @@ module.exports = {
   registerIpc,
   __test: {
     agenticStreamErrorDetails,
+    configureMcpAfterSave,
     createAgenticStreamErrorEvent,
     createVectorWorkerCoordinator,
     createTrustedIpcMain,
+    getManagedMcpStatus,
     isTrustedRendererUrl,
+    reloadManagedMcp,
+    testManagedMcpServer,
     trustedRendererUrl
   }
 };

@@ -41,6 +41,18 @@ async function main() {
   );
   assert(ipcText.includes('pauseBackgroundVectorDrains'), 'manual vector IPC should pause background drains');
   assert(ipcText.includes('resumeBackgroundVectorDrains'), 'manual vector IPC should resume background drains');
+  const appStatusBlock = ipcText.slice(
+    ipcText.indexOf("ipcMain.handle('app:get-status'"),
+    ipcText.indexOf("ipcMain.handle('config:get'")
+  );
+  const wikiStatsBlock = ipcText.slice(
+    ipcText.indexOf("ipcMain.handle('wiki:stats'"),
+    ipcText.indexOf("ipcMain.handle('wiki:list-docs'")
+  );
+  assert(appStatusBlock.includes('getWikiVectorDrainHostStatus()'),
+    'app status should expose automatic vector drain host diagnostics');
+  assert(wikiStatsBlock.includes('getWikiVectorDrainHostStatus()'),
+    'Wiki stats should expose automatic vector drain host diagnostics');
   assert(ipcText.includes('onFinalize: coordination.finalize'), 'managed vector workers should resume background drains on every final status');
   const retryVectorBlock = ipcText.slice(
     ipcText.indexOf("ipcMain.handle('wiki:retry-vector-sync'"),

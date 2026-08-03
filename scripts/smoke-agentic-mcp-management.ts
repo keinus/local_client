@@ -11,6 +11,7 @@ const {
   __test
 } = require('../src/agentic/mcpInstallStore');
 const { createMcpManager } = require('../src/agentic/mcpManager');
+const { __test: ipcTest } = require('../src/ipc');
 
 function assert(condition, message) {
   if (!condition) {
@@ -322,6 +323,56 @@ async function main() {
   assert(playwright.server.args.some((arg) => String(arg).endsWith('cli.js')), 'Playwright fallback should point at cli.js');
   assert(playwright.server.env.PLAYWRIGHT_BROWSERS_PATH === '0', 'Playwright fallback should set PLAYWRIGHT_BROWSERS_PATH=0');
   assert(playwright.server.env.PLAYWRIGHT_SKIP_BROWSER_GC === '1', 'Playwright fallback should set PLAYWRIGHT_SKIP_BROWSER_GC=1');
+
+  assert(typeof ipcTest.getManagedMcpStatus === 'function', 'Admin MCP status helper should use a managed client');
+  assert(typeof ipcTest.testManagedMcpServer === 'function', 'Admin MCP test helper should use a managed client');
+  assert(typeof ipcTest.reloadManagedMcp === 'function', 'Admin MCP reload helper should configure the process host');
+  assert(typeof ipcTest.configureMcpAfterSave === 'function', 'saved MCP config should be forwarded to the process host');
+  const adminScopes = [];
+  const configured = [];
+  const createMcpClient = (options: any = {}) => {
+    const scope = { purpose: String(options.purpose || ''), closed: false };
+    adminScopes.push(scope);
+    return {
+      async status() {
+        return { ok: true, enabled: true, servers: [{ id: 'mock_mcp', warm: true }] };
+      },
+      async discoverServer(serverId) {
+        return {
+          available: true,
+          server: { id: serverId, title: 'Mock MCP' },
+          tools: [{ name: 'ping' }],
+          resources: [],
+          resourceTemplates: [],
+          prompts: [],
+          error: '',
+          stderr: ''
+        };
+      },
+      async discoverAll() {
+        return [];
+      },
+      async close() {
+        scope.closed = true;
+      }
+    };
+  };
+  const adminStatus = await ipcTest.getManagedMcpStatus(createMcpClient);
+  assert(adminStatus.servers[0].warm === true, 'Admin status should return process-backed warm state');
+  const adminTest = await ipcTest.testManagedMcpServer(createMcpClient, 'mock_mcp');
+  assert(adminTest.ok === true && adminTest.tools === 1, 'Admin test should normalize one server discovery');
+  const reloaded = await ipcTest.reloadManagedMcp({
+    createMcpClient,
+    configureMcpHost: async (agenticConfig, options) => configured.push({ agenticConfig, options }),
+    agenticConfig: saved.agentic,
+    serverId: 'mock_mcp'
+  });
+  assert(reloaded.ok === true, 'Admin reload should return managed status');
+  assert(configured.length === 1 && configured[0].options.forceServerIds[0] === 'mock_mcp', 'Admin reload should force only the selected server');
+  assert(adminScopes.length === 3 && adminScopes.every((scope) => scope.closed), 'every Admin MCP operation should release its managed scope');
+  const savedConfigs = [];
+  await ipcTest.configureMcpAfterSave(saved, async (agenticConfig) => savedConfigs.push(agenticConfig));
+  assert(savedConfigs.length === 1 && savedConfigs[0] === saved.agentic, 'config forwarding should send the applied agentic snapshot');
 
   console.log(JSON.stringify({ ok: true }));
 }

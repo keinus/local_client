@@ -681,13 +681,57 @@ function buildLifecycleExpression() {
       });
       findByData('[data-knowledge-tab]', 'knowledgeTab', 'wiki')?.click();
       await waitFor('wiki_tab_after_apply', () => document.querySelector('[data-knowledge-tab="wiki"].active'));
-      let targetTreeButton = findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath);
-      if (!targetTreeButton) {
-        const searchInput = await waitFor('wiki_search_input', () => document.getElementById('wikiDocSearch'));
-        searchInput.value = String(appliedDoc?.title || 'KB Lifecycle UI Smoke');
-        searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
-        targetTreeButton = await waitFor('applied_wiki_search_result', () => findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath));
+      let searchInput = await waitFor('wiki_search_input', () => document.getElementById('wikiDocSearch'));
+      searchInput.value = '__kb_lifecycle_no_match__';
+      searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'Enter'
+      }));
+      await waitFor('wiki_search_no_match_applied', () => (
+        document.getElementById('wikiDocSearch') &&
+        !findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath)
+      ));
+
+      searchInput = await waitFor('wiki_search_input_after_empty_result', () => document.getElementById('wikiDocSearch'));
+      searchInput.value = String(appliedDoc?.title || 'KB Lifecycle UI Smoke');
+      searchInput.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' }));
+      let searchAppliedBeforeEnter = false;
+      try {
+        await waitFor('wiki_search_must_wait_for_enter', () => findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath), 1500);
+        searchAppliedBeforeEnter = true;
+      } catch {
+        searchAppliedBeforeEnter = false;
       }
+      if (searchAppliedBeforeEnter) throw new Error('wiki_search_applied_before_enter');
+
+      searchInput = await waitFor('wiki_search_input_before_enter', () => document.getElementById('wikiDocSearch'));
+      if (searchInput.value !== String(appliedDoc?.title || 'KB Lifecycle UI Smoke')) {
+        throw new Error('wiki_search_draft_not_preserved');
+      }
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'Enter',
+        isComposing: true,
+        keyCode: 229
+      }));
+      await wait(250);
+      const searchAppliedDuringComposition = Boolean(findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath));
+      if (searchAppliedDuringComposition) throw new Error('wiki_search_applied_during_composition');
+
+      searchInput.dispatchEvent(new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'Enter'
+      }));
+      const targetTreeButton = await waitFor('applied_wiki_search_result', () => findByData('[data-wiki-select-doc]', 'wikiSelectDoc', targetPath));
+      const searchEvidence = {
+        appliedBeforeEnter: searchAppliedBeforeEnter,
+        appliedDuringComposition: searchAppliedDuringComposition,
+        appliedAfterEnter: Boolean(targetTreeButton)
+      };
       targetTreeButton.click();
       markStep('open_applied_wiki');
       const currentWikiHost = await waitForStableElement(
@@ -769,6 +813,7 @@ function buildLifecycleExpression() {
         sourceDirtyBadgeVisible: dirtyState.badgeVisible,
         optimisticPayloadGuarded: staleSaveError.includes('raw_source_conflict'),
         reviewEvidence,
+        searchEvidence,
         appliedTitle: String(appliedDoc?.title || ''),
         appliedFreshness: String(appliedDoc?.freshness_status || appliedDoc?.freshnessStatus || ''),
         appliedBodyHasSourceEdit: String(appliedDoc?.body_markdown || '').includes(savedMarker),
@@ -974,6 +1019,12 @@ async function main() {
     assert(result.reviewEvidence?.runningMaterializeStatusVisible === true, 'LLM Wiki generation should show a concise running status');
     assert(result.reviewEvidence?.visibleMaterializeThinkingCount === 0 && result.reviewEvidence?.openMaterializeThinkingCount === 0,
       'LLM Wiki generation should not expose visible/open Thinking UI');
+    assert(result.searchEvidence?.appliedBeforeEnter === false,
+      `Wiki search input must not apply before Enter: ${JSON.stringify(result.searchEvidence)}`);
+    assert(result.searchEvidence?.appliedDuringComposition === false,
+      `Wiki search must ignore IME composition Enter: ${JSON.stringify(result.searchEvidence)}`);
+    assert(result.searchEvidence?.appliedAfterEnter === true,
+      `Wiki search should apply after Enter: ${JSON.stringify(result.searchEvidence)}`);
     assert(result.appliedFreshness === 'current', `applied Wiki should be current: ${JSON.stringify(result)}`);
     assert(result.appliedBodyHasSourceEdit === true, 'applied Wiki should contain the saved Source edit');
     assert(result.appliedBodyHasReviewedMarker === true, 'applied Wiki should contain the edited materialize review marker');

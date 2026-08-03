@@ -14,10 +14,16 @@ const { closeAllAppDbs, initializeAppDb } = require('./src/sqliteDb');
 const { initWiki } = require('./src/wikiStore');
 const { closeWikiVectorDbs } = require('./src/wikiVectorStore');
 const { installEmbeddingHost, closeEmbeddingHost } = require('./src/embeddingHost');
+const {
+  installWikiVectorDrainHost,
+  closeWikiVectorDrainHost
+} = require('./src/wikiVectorDrainHost');
+const { createMcpProcessHost } = require('./src/mcpProcessHost');
 const { scheduleWikiRerankerPrewarm } = require('./src/wikiReranker');
 
 let providerServer;
 let ipcLifecycle: any = null;
+let mcpProcessHost: any = null;
 let quitRequestHandler: any = null;
 const allowMultipleInstancesForSmoke = process.env.PERSONAL_ARCHIVE_ALLOW_MULTIPLE_INSTANCES_FOR_SMOKE === '1';
 if (allowMultipleInstancesForSmoke) {
@@ -122,6 +128,8 @@ function createBeforeQuitHandler({
   closeProviderServerFn,
   getIpcLifecycle = () => null,
   closeIpcLifecycleFn = async (lifecycle) => lifecycle?.beginShutdown?.(),
+  closeMcpProcessHostFn = async () => {},
+  closeWikiVectorDrainHostFn,
   closeEmbeddingHostFn,
   closeWikiVectorDbsFn,
   closeAllAppDbsFn,
@@ -164,13 +172,15 @@ function createBeforeQuitHandler({
         errors.push(err);
         providerClosePromise = Promise.resolve();
       }
+      await providerClosePromise;
+      await runStep('stopping_mcp', () => closeMcpProcessHostFn());
+      await runStep('stopping_vector_drain', () => closeWikiVectorDrainHostFn());
       await runStep('stopping_gpu', () => closeEmbeddingHostFn({
         onProgress: (progress) => emitProgress({
           ...progress,
           elapsedMs: Date.now() - startedAt
         })
       }));
-      await providerClosePromise;
       await runStep('closing_storage', () => closeWikiVectorDbsFn());
       await runStep('closing_database', () => closeAllAppDbsFn());
       const remainingVisibleMs = Math.max(0, Number(minimumVisibleMs || 0) - (Date.now() - startedAt));
@@ -697,6 +707,7 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     const logger = createLogger(dataRoot, config.logging);
     initializeAppDb(dataRoot, config);
     installEmbeddingHost();
+    installWikiVectorDrainHost();
     initWiki(dataRoot, config);
     scheduleWikiRerankerPrewarm(dataRoot, config, {
       delayMs: 1500,
@@ -704,6 +715,18 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
     });
     const historyStore = createHistoryStore(dataRoot, config);
     const runtimeState = createRuntimeState(dataRoot, config);
+    mcpProcessHost = createMcpProcessHost();
+    const configureMcpHost = async (agenticConfig, options: any = {}) => {
+      const status = await mcpProcessHost.configure(agenticConfig, options);
+      void mcpProcessHost.warm().catch((err) => {
+        logger.info(`mcp warmup failed: ${compactError(err)}`);
+      });
+      return status;
+    };
+    void configureMcpHost(config.agentic || {}).catch((err) => {
+      logger.info(`mcp configure failed: ${compactError(err)}`);
+    });
+    const createMcpClient = (options: any = {}) => mcpProcessHost.createClient(options);
 
     providerServer = startProviderServer({
       host: config.provider.listenHost,
@@ -712,7 +735,8 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       getRuntimeState: () => runtimeState,
       dataRoot,
       onLog: logger.log,
-      historyStore
+      historyStore,
+      createMcpClient
     });
     await providerServer.ready;
 
@@ -722,6 +746,8 @@ if (singleInstanceLockAcquired) app.whenReady().then(async () => {
       dataRoot,
       logFile: logger.getLogFile(),
       historyStore,
+      createMcpClient,
+      configureMcpHost,
       requestAppQuit: () => app.quit()
     });
 
@@ -747,6 +773,8 @@ quitRequestHandler = createBeforeQuitHandler({
   getProviderServer: () => providerServer,
   closeProviderServerFn: closeProviderServer,
   getIpcLifecycle: () => ipcLifecycle,
+  closeMcpProcessHostFn: () => mcpProcessHost?.close?.(),
+  closeWikiVectorDrainHostFn: closeWikiVectorDrainHost,
   closeEmbeddingHostFn: closeEmbeddingHost,
   closeWikiVectorDbsFn: closeWikiVectorDbs,
   closeAllAppDbsFn: closeAllAppDbs,

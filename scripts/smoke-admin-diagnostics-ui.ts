@@ -39,6 +39,13 @@ function main() {
   assert(appText.includes('adminAgenticMcpJson'), 'Admin MCP tab should keep advanced MCP JSON editor');
   assert(appText.includes('adminAgenticMcpSecretWarning'), 'Admin Agentic Tools should warn for secret-like MCP env keys');
   assert(appText.includes('Prefer envFromHost'), 'Admin MCP secret warning should recommend envFromHost');
+  assert(appText.includes("server.warm ? 'warm' : 'cold'"), 'Admin MCP status should distinguish warm and cold servers');
+  assert(appText.includes('server.lastDiscoveryMs'), 'Admin MCP status should render the latest discovery duration');
+  assert(appText.includes('server.lastCallMs'), 'Admin MCP status should render the latest call duration');
+  assert(appText.includes('server.restartCount'), 'Admin MCP status should render restart count');
+  assert(appText.includes("return 'MCP timeout'"), 'Chat RAG diagnostics should identify MCP timeouts');
+  assert(appText.includes("return 'MCP cold'"), 'Chat RAG diagnostics should identify cold MCP connections');
+  assert(appText.includes("return 'MCP warm'"), 'Chat RAG diagnostics should identify warm MCP connections');
   assert(appText.includes('data-admin-mcp-action="reload"'), 'Admin MCP tab should expose MCP reload action');
   assert(appText.includes('data-admin-mcp-action="test"'), 'Admin MCP tab should expose MCP test action');
   assert(appText.includes('data-admin-mcp-action="toggle-manifest"'), 'Admin MCP tab should expose manifest install action');

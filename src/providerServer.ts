@@ -7,6 +7,7 @@ const { fitChatBodyToByteBudget, fitRagBodyToByteBudget, normalizeUpstreamMaxBud
 const { compactHitsForContext, normalizeCompactionSettings } = require('./contextCompactor');
 const { normalizeError } = require('./errors');
 const { installEmbeddingHost } = require('./embeddingHost');
+const { installWikiVectorDrainHost } = require('./wikiVectorDrainHost');
 const { buildChatCompletionUrls, fetchModelCatalog, fallbackModelCatalog, modelCatalogPayload } = require('./modelCatalog');
 const { normalizeApiPaths, sameApiPath } = require('./apiPaths');
 const { completionFinishReason, isLengthFinishReason, textContinuationMessages } = require('./llmClient');
@@ -256,6 +257,38 @@ function summarizeRagTrace(trace: any = {}) {
   ].join(' ');
 }
 
+function compactMcpSearchTrace(value: any = {}) {
+  const trace = value && typeof value === 'object' ? value : {};
+  const safeText = (input, maxLength = 240) => String(input || '')
+    .replace(/((?:token|key|secret|password)[^=:\s]{0,40}[=:])[^\s,;]+/gi, '$1[redacted]')
+    .replace(/\s+/g, ' ')
+    .slice(0, maxLength);
+  return {
+    enabled: trace.enabled === true,
+    skipped: trace.skipped === true,
+    skip_reason: safeText(trace.skip_reason, 120),
+    attempted_server_count: Number(trace.attempted_server_count || 0),
+    searched_server_count: Number(trace.searched_server_count || 0),
+    retrieved_count: Number(trace.retrieved_count || 0),
+    error_count: Number(trace.error_count || 0),
+    duration_ms: Number(trace.duration_ms || 0),
+    servers: Array.isArray(trace.servers) ? trace.servers.slice(0, 10).map((row) => ({
+      id: safeText(row?.id, 160),
+      title: safeText(row?.title, 160),
+      tool: safeText(row?.tool, 160),
+      retrieved_count: Number(row?.retrieved_count || 0),
+      connection_reused: row?.connection_reused === true,
+      wait_ms: Math.max(0, Number(row?.wait_ms || 0)),
+      discovery_ms: Math.max(0, Number(row?.discovery_ms || 0)),
+      tool_ms: Math.max(0, Number(row?.tool_ms || 0)),
+      restart_count: Math.max(0, Number(row?.restart_count || 0)),
+      skipped: safeText(row?.skipped, 160),
+      error: safeText(row?.error, 240)
+    })) : [],
+    errors: Array.isArray(trace.errors) ? trace.errors.slice(0, 10).map((row) => safeText(row, 240)) : []
+  };
+}
+
 function compactRagTraceForHeader(trace: any = {}) {
   if (!trace || typeof trace !== 'object') return {};
   return {
@@ -285,6 +318,7 @@ function compactRagTraceForHeader(trace: any = {}) {
     search_candidate_counts: trace.search_candidate_counts && typeof trace.search_candidate_counts === 'object'
       ? trace.search_candidate_counts
       : {},
+    mcp_search: compactMcpSearchTrace(trace.mcp_search),
     timings: trace.timings && typeof trace.timings === 'object' ? trace.timings : {},
     adaptive_context_window: Boolean(trace.adaptive_context_window),
     context_window_fit: Boolean(trace.context_window_fit),
@@ -1111,7 +1145,8 @@ function relayJsonCompletionTextAsSse(text, res, onStreamEvent, options: any = {
     assistantText: stripped.text,
     reasoningText: parts.reasoning,
     finishReason,
-    sentinelFound: stripped.found
+    sentinelFound: stripped.found,
+    transportMode: 'json_sse_compat'
   };
 }
 
@@ -1369,7 +1404,14 @@ async function relayUpstreamStream(upstreamResp, res, onStreamEvent, options: an
       throw err;
     }
     if (options.end !== false) res.end();
-    return { doneSeen, assistantText, reasoningText, finishReason, sentinelFound };
+    return {
+      doneSeen,
+      assistantText,
+      reasoningText,
+      finishReason,
+      sentinelFound,
+      transportMode: 'upstream_stream'
+    };
   } catch (err) {
     try {
       await reader.cancel(err);
@@ -1662,6 +1704,7 @@ async function relayStreamWithContinuation({
   let accumulated = '';
   let accumulatedReasoning = '';
   let continuationCount = 0;
+  let transportMode = 'upstream_stream';
   const writeDone = () => {
     if (res.destroyed || res.writableEnded) return;
     res.write('data: [DONE]\n\n');
@@ -1715,6 +1758,7 @@ async function relayStreamWithContinuation({
       }
       throw err;
     }
+    if (streamed.transportMode === 'json_sse_compat') transportMode = 'json_sse_compat';
     accumulated += streamed.assistantText;
     accumulatedReasoning += String(streamed.reasoningText || '');
     const finishReason = streamed.finishReason;
@@ -1726,7 +1770,14 @@ async function relayStreamWithContinuation({
         onStreamEvent?.(raw);
       }
       writeDone();
-      return { ...streamed, assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
+      return {
+        ...streamed,
+        assistantText: accumulated,
+        reasoningText: accumulatedReasoning,
+        doneSeen: true,
+        continuationCount,
+        transportMode
+      };
     }
     continuationCount += 1;
     onContinue?.(continuationCount, streamed.sentinelFound ? 'continuation_sentinel' : finishReason);
@@ -1738,7 +1789,13 @@ async function relayStreamWithContinuation({
   }
 
   writeDone();
-  return { assistantText: accumulated, reasoningText: accumulatedReasoning, doneSeen: true, continuationCount };
+  return {
+    assistantText: accumulated,
+    reasoningText: accumulatedReasoning,
+    doneSeen: true,
+    continuationCount,
+    transportMode
+  };
 }
 
 async function fetchUpstreamChatCompletion({ baseUrl, token, upstreamBody, signal, onAttempt, apiPaths = null, ragConfig = null }) {
@@ -2527,8 +2584,11 @@ function runReusableRagWorker(workerData, signal) {
   });
 }
 
-async function runRagWorker(workerData, signal) {
-  const preparedWorkerData = await prepareMcpRagPayload(workerData, { signal });
+async function runRagWorker(workerData, signal, options: any = {}) {
+  const preparedWorkerData = await prepareMcpRagPayload(workerData, {
+    signal,
+    createMcpClient: options.createMcpClient
+  });
   return runRagInProviderProcess(preparedWorkerData, signal);
 }
 
@@ -2566,6 +2626,7 @@ function createRateLimiter(maxPerMinute = 240) {
 
 function startProviderServer(options) {
   installEmbeddingHost();
+  installWikiVectorDrainHost();
   const {
     host,
     port,
@@ -3027,7 +3088,8 @@ function startProviderServer(options) {
                 messages: body.messages,
                 budgets: live.ragBudgets
               },
-              requestSignal
+              requestSignal,
+              { createMcpClient: options.createMcpClient }
             );
           })()
         : { docHits: [], messages: body.messages, ragTrace: preparedRagTrace };
@@ -3131,7 +3193,8 @@ function startProviderServer(options) {
               ...(body.stop != null ? { stop: body.stop } : {})
             },
             signal: requestSignal,
-            onEvent: onAgenticEvent
+            onEvent: onAgenticEvent,
+            createMcpClient: options.createMcpClient
           });
           const finalText = String(result.finalText || '').trim();
           const stats = summarizeAgenticEvents(result.events);
@@ -3330,7 +3393,6 @@ function startProviderServer(options) {
         try {
           const onAttempt = (url) => onLog(`req_id=${reqId} upstream_chat_attempt=${url}`);
           const onContinue = (count, reason) => onLog(`req_id=${reqId} continuation=${count} reason=${reason || '-'}`);
-          const replayLargeRagStream = isStream && ragEnabled && ragTrace?.upstream_prompt_budget_applied === true;
           if (
             preRagEnabled &&
             shouldUseLongContextSynthesis({
@@ -3383,51 +3445,19 @@ function startProviderServer(options) {
             writeJson(res, completed.status || 200, completed.payload);
             return;
           }
-          if (replayLargeRagStream) {
-            ragTrace = {
-              ...ragTrace,
-              large_rag_stream_mode: 'nonstream_sse_replay'
-            };
-            const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
-            if (updatedTraceHeader) {
-              res.setHeader('X-Rag-Trace', updatedTraceHeader);
-            }
-            onLog(
-              `req_id=${reqId} large_rag_stream_mode=nonstream_sse_replay upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
-            );
-            const completed = await completeNonStreamWithContinuation({
-              baseUrl: live.upstreamBaseUrl,
-              token: live.upstreamToken,
-              upstreamBody: { ...upstreamBody, stream: false },
-              modelProfile,
-              signal: controller.signal,
-              onAttempt,
-              onContinue,
-              continuationSpec,
-              ragConfig: live.ragConfig,
-              apiPaths: live.apiPaths
-            });
-            if (!completed.ok) {
-              const payload = completed.payload || upstreamErrorPayload(completed.status, completed.text);
-              res.writeHead(completed.status, { 'Content-Type': 'application/json; charset=utf-8' });
-              res.end(JSON.stringify(payload));
-              return;
-            }
-            const assistant = extractAssistantTextFromCompletionPayload(completed.payload);
-            appendCompletedHistoryTurn(assistant, {
-              streamed: true,
-              source: 'upstream_nonstream_sse_replay',
-              continuation_count: completed.continuationCount,
-              empty_retry_count: completed.emptyRetryCount,
-              ...reasoningMetadata((completed as any).reasoningText),
-              rag_trace: ragTrace
-            });
-            await writeCompletionTextStream(res, body.model, assistant, logStreamEvent, {
-              reasoningText: (completed as any).reasoningText
-            });
-            return;
-          }
           if (isStream) {
+            const budgetedRagStream = ragEnabled && ragTrace?.upstream_prompt_budget_applied === true;
+            if (budgetedRagStream) {
+              ragTrace = {
+                ...ragTrace,
+                large_rag_stream_mode: 'upstream_stream'
+              };
+              const updatedTraceHeader = ragTraceHeaderValue(ragTrace);
+              if (updatedTraceHeader) res.setHeader('X-Rag-Trace', updatedTraceHeader);
+              onLog(
+                `req_id=${reqId} large_rag_stream_mode=upstream_stream upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
+              );
+            }
             const streamed = await relayStreamWithContinuation({
               baseUrl: live.upstreamBaseUrl,
               token: live.upstreamToken,
@@ -3447,6 +3477,18 @@ function startProviderServer(options) {
               ragConfig: live.ragConfig,
               apiPaths: live.apiPaths
             });
+            const completedStreamMode = streamed.transportMode === 'json_sse_compat'
+              ? 'json_sse_compat'
+              : 'upstream_stream';
+            if (budgetedRagStream && ragTrace.large_rag_stream_mode !== completedStreamMode) {
+              ragTrace = {
+                ...ragTrace,
+                large_rag_stream_mode: completedStreamMode
+              };
+              onLog(
+                `req_id=${reqId} large_rag_stream_mode=${completedStreamMode} upstream_prompt_estimated_bytes=${Number(ragTrace.upstream_prompt_estimated_bytes || 0)}`
+              );
+            }
             appendCompletedHistoryTurn(streamed.assistantText, {
               streamed: true,
               source: 'upstream',
@@ -3759,6 +3801,7 @@ module.exports = {
     agenticEventLogLabel,
     logAgenticRecoveryDetail,
     createRateLimiter,
+    compactRagTraceForHeader,
     preloadRagModules,
     isRagWorkerKeepAliveEnabled: () => RAG_WORKER_KEEP_ALIVE
   }

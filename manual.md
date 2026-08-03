@@ -1,7 +1,7 @@
 # 사유 기록 (Personal Archive) 사용 매뉴얼
 
 
-- 문서 기준일: `2026-06-10`
+- 문서 기준일: `2026-08-01`
 - 관련 문서: [README](./README.md), [PRD](./prd.md)
 
 ## 1. 준비와 설치
@@ -12,7 +12,7 @@
 - npm
 - Windows에서 native module prebuild를 받지 못하는 환경이라면 Python 3, Visual Studio Build Tools C++ 도구
 
-현재 프로젝트는 Electron 33, TypeScript, `better-sqlite3`, LanceDB, Transformers.js를 사용합니다. native module이 Electron ABI와 맞아야 하므로 설치 후 문제가 생기면 native rebuild를 다시 실행합니다.
+현재 프로젝트는 Electron 41, TypeScript, `better-sqlite3`, LanceDB, Transformers.js를 사용합니다. native module이 Electron ABI와 맞아야 하므로 설치 후 문제가 생기면 native rebuild를 다시 실행합니다.
 
 ### 1.2 의존성 설치
 
@@ -147,6 +147,23 @@ Workspace는 질문하고 답변을 받는 기본 작업 화면입니다.
 6. streaming이면 delta를 받아 화면에 표시합니다.
 7. 응답과 RAG trace를 history에 저장합니다.
 
+### 파일 첨부
+
+Composer의 `+` 버튼 또는 클립보드 붙여넣기로 Chat과 Agentic 요청에 파일을 추가할 수 있습니다. 한 요청에는 최대 4개를 첨부합니다.
+
+| 종류 | 입력 제한 | 처리 방식 |
+| --- | --- | --- |
+| 이미지 | PNG/JPEG/WEBP, 파일당 최대 8 MiB | renderer가 최대 1536px·약 700 KiB JPEG로 축소하고 `data/attachments/chat/`에 SHA-256 이름으로 저장 |
+| 텍스트·코드 | 파일당 최대 1 MiB, UTF-8 기반 text | binary 여부를 검사하고 전체 내용을 `<attached_file>` block으로 prompt에 삽입 |
+
+텍스트 첨부는 Markdown, JSON/JSONL, CSV/TSV, HTML/CSS, JavaScript/TypeScript, Python, Java, C/C++, C#, Go, Rust, Ruby, PHP, shell/PowerShell, SQL, YAML, XML, 로그와 일반 text 계열을 지원합니다. 이미지 part를 실제로 이해하려면 선택한 upstream 모델이 vision/image input을 지원해야 합니다.
+
+첨부가 있는 Chat UI 요청은 통합 RAG를 자동으로 끕니다. 첨부 해석과 Wiki/MCP 근거 검색이 모두 필요하면 먼저 첨부 내용을 질문한 뒤 별도의 RAG 질문으로 이어가세요. 이미지 metadata와 저장 경로는 history에 남지만, 원본 8 MiB 파일 자체가 그대로 저장되는 것은 아닙니다.
+
+### 대화 내 찾기
+
+Chat과 Agentic 대화 상단의 `찾기`를 누르면 현재 화면에 렌더링된 메시지 안에서 검색할 수 있습니다. Enter 또는 아래쪽 버튼은 다음 결과, Shift+Enter 또는 위쪽 버튼은 이전 결과로 이동합니다. 이 기능은 thread 목록을 검색하는 sidebar 검색과 별개입니다.
+
 ### Citation 확인
 
 답변에 `[D1]`, `[D2]` 같은 citation이 있으면 클릭할 수 있습니다. Wiki citation은 근거 문서로 이동하고, MCP citation은 server/tool/source URI metadata를 표시합니다.
@@ -185,61 +202,6 @@ Citation audit는 다음을 요약합니다.
 - 마지막 active thread ID는 history store와 `localStorage`에 best-effort로 저장됩니다.
 - Admin의 History section에서 저장된 message와 metadata를 확인할 수 있습니다.
 - DB maintenance는 오래된 `wiki_revisions`, `wiki_events`, history thread/message를 정책에 따라 정리한 뒤 compact 저장할 수 있습니다.
-
-
-
-### 실행 절차
-
-2. `자료 레이어`를 고릅니다.
-3. 실행 범위를 선택합니다.
-4. source picker에서 문서를 선택합니다.
-5. 질문 또는 생성 목표를 입력합니다.
-6. 실행합니다.
-7. 결과 Markdown을 확인합니다.
-8. 필요하면 `문서로 저장`으로 Wiki query 문서에 저장합니다.
-
-### 자료 레이어
-
-| 값 | 설명 |
-| --- | --- |
-| `Raw + Wiki` | raw source와 Wiki page를 모두 읽습니다. |
-| `Raw` | raw source만 읽습니다. |
-| `Wiki` | 정리된 Wiki page만 읽습니다. |
-
-### 실행 범위
-
-| 값 | 설명 |
-| --- | --- |
-| `선택 문서` | source picker에서 선택한 문서만 읽습니다. |
-| `전체 문서` | 해당 layer의 전체 문서를 읽습니다. |
-
-### scan unit
-
-현재 IPC는 다음 scan unit을 지원합니다.
-
-- `auto`
-- `section`
-- `article`
-- `heading`
-- `chunk`
-
-UI에서는 기본적으로 `auto`를 사용합니다. 내부적으로 outline을 만든 뒤 candidate unit을 선택하고, 각 unit에서 evidence row를 추출한 다음 Markdown 답변을 합성합니다.
-
-### 출력 파일
-
-
-```text
-```
-
-주요 파일:
-
-- `plan.json`
-- `trace.jsonl`
-- `units.jsonl`
-- `result.json`
-- `result.md`
-
-`saveMode`가 `derived_doc`이면 결과는 `wiki/queries/<slug>.md` 형태의 Wiki page로도 저장됩니다.
 
 ## 3.2 Knowledge
 
@@ -376,12 +338,11 @@ Markdown folder import는 일반 `.md`를 Wiki page로 가져오는 기능이고
 Admin의 연결 section에서 다음 값을 설정합니다.
 
 - upstream Base URL
-- upstream profile ID
 - upstream token
 - 기본 모델
 - Provider/API endpoint path
 
-설정 저장 후 일부 값은 즉시 반영됩니다. Provider listen host와 port처럼 프로세스 시작 시 필요한 값은 재시작이 필요할 수 있습니다.
+설정 저장 후 provider request body limit, upstream idle timeout, rate limit, API path, RAG, Agentic, upstream 연결 설정은 실행 중인 runtime에 반영됩니다. 저장한 upstream token도 현재 profile과 같으면 즉시 적용됩니다. Provider listen host/port, Wiki 저장·검색·embedding/rerank 설정, logging 설정은 시작 시 구성된 store와 service가 계속 사용하므로 `재시작 필요`가 표시됩니다.
 
 기본 endpoint path:
 
@@ -468,7 +429,7 @@ Semantic vector는 기본 ON이며 bundled multilingual E5 local embedding을 �
 | embedding device | `auto` |
 | embedding dtype | `q8` |
 | semantic limit | `20` |
-| vector sync mode | `manual` |
+| vector sync mode | `after_commit` |
 
 Vector relevance는 cosine distance를 `1 / (1 + distance)`로 변환합니다. `semanticScoreThreshold` 미만의 vector hit는 제거됩니다. 값을 `0`으로 두면 cutoff를 끕니다.
 
@@ -476,7 +437,7 @@ E5 입력은 query에는 `query:`, 문서 chunk에는 `passage:` prefix를 붙�
 
 Admin의 `Warm embedding`은 사용자가 눌렀을 때만 모델을 미리 적재합니다. 앱 시작 시에는 자동 적재하지 않습니다. vector drain/rebuild 진행 화면에는 측정 가능한 경우 docs/s, 경과 시간, ETA, write batch 수가 표시됩니다. 인덱싱은 embedding text를 CPU 4개/WebGPU 8개씩 안전하게 처리하되, SQLite/LanceDB 문서 쓰기는 최대 32개 또는 본문 512 KiB 단위로 따로 묶습니다.
 
-Wiki가 생성되거나 갱신되면 semantic vector queue는 기본 `after_commit` 모드에서 짧게 지연·병합된 뒤 백그라운드로 자동 처리됩니다. 앱 재시작 때 남아 있는 queue도 자동으로 이어서 처리합니다. 기존 설치의 과거 기본값 `manual`은 최초 로드 때 `vectorSyncModeVersion=2`와 함께 `after_commit`으로 한 번 마이그레이션됩니다. 이후 `manual` 모드를 명시한 환경에서는 Admin drain을 실행할 때까지 queue를 유지합니다.
+Wiki가 생성되거나 갱신되면 semantic vector queue는 기본 `after_commit` 모드에서 짧게 지연·병합된 뒤 전용 vector drain 프로세스에서 자동 처리됩니다. SQLite queue 조회, embedding text 준비, hash 계산, LanceDB write/finalize는 Electron 메인 이벤트 루프에서 실행하지 않습니다. 앱 재시작 때 남아 있는 queue도 자동으로 이어서 처리합니다. 기존 설치의 과거 기본값 `manual`은 최초 로드 때 `vectorSyncModeVersion=2`와 함께 `after_commit`으로 한 번 마이그레이션됩니다. 이후 `manual` 모드를 명시한 환경에서는 Admin drain을 실행할 때까지 queue를 유지합니다.
 
 ### Local rerank
 
@@ -566,6 +527,7 @@ Semantic vector는 기본 ON입니다.
 - Admin의 `Full rebuild`는 사용자가 명시적으로 실행할 때만 전체 table을 재생성합니다.
 - `Full rebuild`는 초기화된 table에 append-only로 쓰고 작업 마지막에 한 번만 optimize/index 점검을 수행합니다.
 - vector queue는 `(finalize_pending, created_at, id)` 복합 인덱스, Wiki JOIN 조회, batch transaction으로 처리합니다.
+- 자동 `after_commit` drain은 필요할 때 시작되는 장기 실행 utility process가 담당합니다. 로컬 embedding 요청은 `index` 우선순위로 기존 shared embedding host에 전달하므로 이미 준비된 모델을 재사용합니다. 명시적 Admin drain/rebuild는 기존 managed worker 경로를 유지합니다.
 - 성공한 physical write는 table identity, mode, 최종 status/revision만 담은 durable finalize marker로 남깁니다. 앱 종료나 finalize 실패 뒤에는 다음 drain이 재임베딩 없이 복구하고, embedding table identity가 달라졌거나 table이 사라졌다면 현재 설정의 일반 재색인 작업으로 안전하게 되돌립니다.
 - 임베딩이 꺼진 동안 문서가 바뀌거나 마지막 완료 table과 현재 embedding fingerprint의 table identity가 다르면 durable `full rebuild required` 상태를 유지합니다. 같은 rebuild generation의 명시적 전체 재구축이 완전히 끝날 때만 해제합니다.
 - Admin의 `Warm embedding`은 명시적으로만 모델을 준비하며 최근 cold/warm 실행 시간과 queue wait를 상태에 표시합니다.
@@ -667,10 +629,14 @@ Agentic은 Chat 안에서 켜는 모드가 아니라 왼쪽 메뉴의 `Agentic` 
 2. `workspace 선택` 버튼으로 agent가 작업할 프로젝트 폴더를 선택합니다.
 3. 선택된 폴더 아래 `.agentic/workspace.json`과 `.agentic/policy.json`이 없으면 자동 생성됩니다.
 4. 화면의 scope panel에서 read roots, write mode, execute mode, deny paths를 확인합니다.
-5. task prompt를 입력하고 `Run`을 누릅니다.
-6. runtime event, tool activity, approval 대기, process 상태를 Agentic 화면에서 확인합니다.
+5. 필요하면 workspace action에서 Explorer 또는 VS Code로 폴더를 엽니다.
+6. 첫 실행 전 Agentic 모델을 선택합니다.
+7. task prompt를 입력하거나 파일을 첨부하고 `Run`을 누릅니다.
+8. runtime event, tool activity, TODO evidence, approval 대기, process 상태를 Agentic 화면에서 확인합니다.
 
-Agentic의 모델 선택은 Chat과 독립적입니다. 새 Agentic 대화에서는 첫 실행 전에 모델을 선택할 수 있고, 첫 실행 이후에는 해당 대화에 모델이 고정됩니다. 다른 모델을 사용하려면 `새 대화`를 시작하세요. 후속 실행과 approval 승인 후 재개도 처음 선택한 모델을 계속 사용합니다.
+Agentic의 모델 선택은 Chat과 독립적입니다. 새 Agentic 대화에서는 첫 실행 전에 모델을 선택할 수 있고, 첫 실행 이후에는 해당 대화에 모델이 고정됩니다. 다른 모델을 사용하려면 `새 대화`를 시작하세요. 후속 실행과 approval 승인 후 재개도 처음 선택한 모델을 계속 사용합니다. renderer와 main IPC가 저장된 thread model을 함께 검사하므로 불일치는 `agentic_thread_model_mismatch`로 거부됩니다.
+
+Agentic composer의 `+` 메뉴에서 파일 첨부와 slash command를 선택할 수 있습니다. 첨부 제한과 변환 규칙은 Chat과 같고, text 파일은 작업 prompt에 포함되며 image는 multimodal user content로 전달됩니다. 대화 상단의 `찾기`는 현재 Agentic transcript의 일치 결과를 이동합니다.
 
 Agentic runtime의 예상하지 못한 오류 재시도는 `unexpectedRetryMaxAttempts`로 제한합니다. 기본값은 추가 재시도 3회이며 허용 범위는 0~20회입니다. `unexpectedRetryDelayMs`는 첫 재시도 지연으로 기본 1000ms이고, 이후 최대 30초까지 지수적으로 증가합니다. Context capacity 오류는 이 일반 재시도에 들어가지 않고 deterministic compaction, LLM compaction, minimal history reset을 각각 한 번만 거친 뒤에도 실패하면 종료됩니다.
 
@@ -693,9 +659,13 @@ Approval을 승인하면 `agentic:decide-approval`은 승인 결정과 replay �
 
 Admin > Skills의 `Install Superpowers`는 `obra/Superpowers`를 앱 data의 `agentic/skill-packs/superpowers`에 설치하거나 업데이트합니다. 이 기능은 Superpowers를 MCP 서버나 임의 command hook으로 실행하지 않고, `.codex-plugin/plugin.json`의 `skills` 경로만 읽어 Agentic Skills로 노출합니다. 설치된 `using-superpowers` skill은 Agentic session의 bootstrap guidance에 짧게 포함됩니다.
 
-Agentic 작업 입력 첫 줄의 slash command는 해당 turn에만 적용됩니다. `/plan`은 plan/writing-plans 계열 skill, `/구현`은 test-driven-development 계열 skill, `/debug`는 systematic-debugging, `/review`는 requesting-code-review, `/delegate`는 subagent-driven-development를 우선 적용합니다. `/design`은 workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽고 UI, frontend, renderer, CSS, visual, transcript rendering 관련 작업에만 참고합니다. 일반 요청에도 해당 디자인 키워드가 있으면 같은 컨텍스트를 자동 적용합니다.
+Agentic 작업 입력 첫 줄의 slash command는 해당 turn에만 적용됩니다. `/plan`은 plan/writing-plans 계열 skill, `/구현`은 test-driven-development 계열 skill, `/debug`는 systematic-debugging, `/review`는 requesting-code-review, `/delegate`는 subagent-driven-development를 우선 적용합니다. `/design`은 workspace 루트의 `design.md` 또는 `DESIGN.md`를 Project Design Context로 읽고 UI, frontend, renderer, CSS, visual, transcript rendering 관련 작업에만 참고합니다. 일반 요청에도 해당 디자인 키워드가 있으면 같은 컨텍스트를 자동 적용합니다. `/misra`는 설정된 Private Airgap Docs MCP의 `MISRA 룰북`(`/standards/misra`)에 `query_docs`를 실행하도록 MCP route를 제한합니다. 필요한 서버나 library가 없으면 unavailable을 명시하고 다른 근거로 자동 대체하지 않습니다.
 
-MCP는 Agentic 전용 기능입니다. Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+MCP의 전체 tool/resource/prompt 기능은 Agentic에서 사용하고, 일반 Chat은 허용된 읽기 전용 데이터 검색 결과만 RAG 근거로 사용합니다. Admin > MCP에서 `Install manifest`, `Import MCP ZIP`, `Add stdio server` 중 하나로 서버를 등록합니다. 등록 후 앱은 `agentic.mcp.servers[]` 설정을 자동으로 갱신하고 즉시 discovery test를 실행합니다. v1은 tools/list, tools/call, resources/list, resources/templates/list, resources/read, prompts/list, prompts/get을 지원하지만 transport는 stdio만 지원합니다. `dist/private-agent-airgap-mcp-0.5.22.zip`은 `Import MCP ZIP`으로 설치하며, Python 표준 라이브러리만으로 seed 문서를 조회하는 MCP 서버로 실행됩니다.
+
+앱은 MCP stdio 서버를 별도 utility process에서 장기 실행합니다. 앱 시작은 서버 warmup 완료를 기다리지 않으며, background discovery가 진행되는 동안 첫 요청이 오면 같은 시작 작업에 합류합니다. 준비된 연결은 Chat RAG, Agentic, 승인 replay, Admin 사이에서 공유되므로 두 번째 이후 요청은 일반적으로 프로세스 시작과 discovery 시간을 다시 내지 않습니다. 요청 취소나 화면 작업 종료는 해당 scope만 닫고, 앱 종료·서버 비활성화·설정 변경·Admin reload만 실제 서버 전송을 닫습니다.
+
+Admin > MCP 상태의 `warm/cold`, discovery ms, call ms, restart 횟수로 병목을 구분합니다. Chat RAG 상세 정보의 `MCP cold`는 프로세스 시작/discovery가 포함된 경우이고 `MCP warm`은 연결 재사용, `MCP timeout`은 요청 상한 초과입니다. MCP가 실패해도 일반 Chat은 Wiki-only 검색을 계속합니다. 설정의 env/args 및 stderr에 포함될 수 있는 비밀값은 상태와 trace에서 redaction됩니다.
 
 DuckDuckGo 웹 검색이 필요하면 Windows x64용 GitHub Release asset인 `PersonalArchive-0.6.20-duckduckgo-mcp-win-x64.zip`을 내려받고 **Admin > MCP > Import MCP ZIP**에서 선택하세요. ZIP에는 CPython 3.13.14와 모든 Python 의존성이 들어 있으므로 별도 계정, 로그인, API 키, 시스템 Python, pip, uv, Node.js가 필요하지 않습니다. 등록 후 Agentic에서 `search`로 DuckDuckGo를 검색하고 `fetch_content`로 공개 HTTP(S) 페이지의 본문을 가져올 수 있습니다. 두 도구는 읽기 전용이며 private·loopback·link-local·cloud metadata 주소를 차단합니다. 일반 HTTP 요청이 거부되면 번들된 `curl_cffi` fallback을 사용할 수 있습니다. 이 ZIP을 가져오는 것만으로 일반 Chat RAG 설정이나 동작이 바뀌지는 않습니다.
 
@@ -819,11 +789,15 @@ Portable 실행:
 | 채팅 history | `data/llm_wiki.sqlite` |
 | Agentic session DB | `data/agentic/state.sqlite` |
 | Agentic approvals/processes | `data/agentic/approvals.json`, `data/agentic/processes/` |
+| Agentic skill packs | `data/agentic/skill-packs/` |
+| 관리형 MCP packages | `data/mcp/packages/` |
+| Chat/Agentic 이미지 첨부 | `data/attachments/chat/` |
 | Provider key | `data/secrets/provider_key.bin` |
 | upstream token | `data/secrets/openwebui_token_<profile>.bin` |
 | master key | `data/secrets/local_secret_key.bin` |
 | 로그 | `data/logs/app.log` |
 | bootstrap 오류 | `data/logs/bootstrap-error.log` |
+| renderer 진단 | `data/logs/renderer-diagnostics.log` |
 | Wiki assets | `data/wiki_assets/` |
 | LanceDB | `data/lancedb/wiki_vectors/` |
 | Transformers cache | `data/models/transformers/` |
@@ -897,6 +871,8 @@ npm run smoke:wiki-materialize
 npm run smoke:wiki-lifecycle
 npm run smoke:wiki-query
 npm run smoke:wiki-vector-sync
+npm run smoke:wiki-vector-drain-process
+npm run smoke:wiki-vector-repair-resync
 npm run smoke:wiki-rag-worker
 npm run smoke:wiki-import-folder
 npm run smoke:wiki-kb-zip
@@ -920,6 +896,10 @@ npm run smoke:agentic-long-form
 npm run smoke:agentic-cancel
 npm run smoke:agentic-openai-json-fallback
 npm run smoke:agentic-openai-native-then-fallback
+npm run smoke:agentic-slash-commands
+npm run smoke:agentic-mcp-management
+npm run smoke:mcp-process-manager
+npm run smoke:mcp-rag
 ```
 
 UI:
@@ -929,6 +909,24 @@ npm run smoke:workspace-ui
 npm run smoke:knowledge-wiki-ui
 npm run smoke:admin-ui
 npm run smoke:admin-diagnostics-ui
+npm run smoke:chat-attachments
+npm run smoke:chat-attachment-paste-ui
+npm run smoke:conversation-find
+npm run smoke:html-preview
+npm run smoke:long-prompt-rendering
+npm run smoke:chat-model-sync
+npm run smoke:renderer-bootstrap-resilience
+npm run smoke:help-about-menu
+```
+
+Lifecycle과 packaging:
+
+```bash
+npm run smoke:main-lifecycle
+npm run smoke:graceful-gpu-shutdown
+npm run smoke:sqlite-lifecycle
+npm run smoke:open-source-license-notice
+npm run smoke:packaged-lancedb-deps
 ```
 
 실제 LLM 또는 모델 다운로드가 필요한 검증:

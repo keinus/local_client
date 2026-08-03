@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { ensureAgenticHome } = require('../src/agentic/privateHome');
+const { appendBoundedText } = require('../src/agentic/toolOutput');
 const { ensureAgenticWorkspace } = require('../src/agentic/workspaceRegistry');
 const { createAgenticToolRegistry } = require('../src/agentic/toolRegistry');
 const { createCodeExecutionTools, resolvePython } = require('../src/agentic/tools/codeExecutionTool');
@@ -71,6 +72,13 @@ function pythonTreeCode(markerPath, readyPath, markerDelaySeconds = 2) {
 }
 
 async function main() {
+  const overflowedOutput = appendBoundedText('', 'x'.repeat(5000), 4096);
+  const completedOutput = appendBoundedText(overflowedOutput, '\n', 4096);
+  assert(
+    completedOutput.includes('Output truncated while process was running'),
+    'a trailing chunk should preserve the live output truncation marker'
+  );
+
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'agentic-process-life-'));
   const dataRoot = path.join(tempRoot, 'data');
   const workspaceRoot = path.join(tempRoot, 'repo');

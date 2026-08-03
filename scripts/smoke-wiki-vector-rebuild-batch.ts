@@ -165,6 +165,7 @@ const {
   searchWikiDocs,
   relatedWikiDocs,
   scheduleVectorSyncDrain,
+  setBackgroundVectorDrainRunner,
   stopBackgroundVectorDrains,
   wikiStats
 } = require('../src/wikiStore');
@@ -1123,8 +1124,54 @@ async function main() {
     };
 
     resetVectorStats();
+    assert(typeof setBackgroundVectorDrainRunner === 'function',
+      'background vector drain runner setter must be exported');
     assert(typeof stopBackgroundVectorDrains === 'function',
       'background vector drain stop API must be exported');
+    const missingRunnerRoot = tempDataRoot('local-rag-wiki-vector-background-runner-missing');
+    initWiki(missingRunnerRoot, config);
+    createWikiDoc(missingRunnerRoot, {
+      layer: 'wiki',
+      type: 'concept',
+      path: 'wiki/concepts/background-runner-missing.md',
+      title: 'Background runner missing',
+      bodyMarkdown: '# Background runner missing\n\nThe main process must leave this queue row untouched.'
+    }, config);
+    const backgroundStopConfig = {
+      wiki: {
+        ...config.wiki,
+        vectorSyncMode: 'after_commit',
+        vectorSyncBatchSize: 1
+      }
+    };
+    setBackgroundVectorDrainRunner(null);
+    const missingRunnerScheduled = scheduleVectorSyncDrain(missingRunnerRoot, {
+      limit: 1,
+      batchSize: 1,
+      delayMs: 0
+    }, backgroundStopConfig);
+    assert(missingRunnerScheduled.scheduled === true,
+      'missing process runner should preserve background scheduling state');
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const missingRunnerStats = wikiStats(missingRunnerRoot, config);
+    assert(upsertCalls === 0,
+      `missing process runner must not fall back to inline vector writes, got ${upsertCalls}`);
+    assert(Number(missingRunnerStats.vectorQueue?.total || 0) === 1,
+      'missing process runner should leave the durable queue row pending');
+    await stopBackgroundVectorDrains(missingRunnerRoot, backgroundStopConfig);
+
+    let backgroundRunnerCalls = 0;
+    let backgroundRunnerSignal: AbortSignal | null = null;
+    setBackgroundVectorDrainRunner((runnerDataRoot, runnerInput, runnerConfig, options) => {
+      backgroundRunnerCalls += 1;
+      backgroundRunnerSignal = options?.signal || null;
+      assert(backgroundRunnerSignal instanceof AbortSignal,
+        'background runner should receive an AbortSignal');
+      return retryVectorSyncQueue(runnerDataRoot, {
+        ...runnerInput,
+        shouldCancel: () => backgroundRunnerSignal?.aborted === true
+      }, runnerConfig);
+    });
     const backgroundStopRoot = tempDataRoot('local-rag-wiki-vector-background-stop');
     initWiki(backgroundStopRoot, config);
     for (let index = 0; index < 3; index += 1) {
@@ -1136,13 +1183,6 @@ async function main() {
         bodyMarkdown: `# Background stop ${index}\n\nShutdown should stop after the active batch.`
       }, config);
     }
-    const backgroundStopConfig = {
-      wiki: {
-        ...config.wiki,
-        vectorSyncMode: 'after_commit',
-        vectorSyncBatchSize: 1
-      }
-    };
     let releaseActiveUpsert;
     const activeUpsertGate = new Promise((resolve) => {
       releaseActiveUpsert = resolve;
@@ -1166,6 +1206,10 @@ async function main() {
     const backgroundStopStats = wikiStats(backgroundStopRoot, config);
     assert(backgroundStopped.ok && backgroundStopped.stopped === true,
       `active background drain should stop cleanly: ${JSON.stringify(backgroundStopped)}`);
+    assert(backgroundRunnerCalls === 1,
+      `background scheduler should delegate exactly one command, got ${backgroundRunnerCalls}`);
+    assert(backgroundRunnerSignal?.aborted === true,
+      'stopping a background drain should abort the delegated command');
     assert(upsertCalls === 1, `shutdown should finish only the active batch, got ${upsertCalls} writes`);
     assert(Number(backgroundStopStats.vectorQueue?.total || 0) === 2,
       `shutdown should leave two later rows queued, got ${backgroundStopStats.vectorQueue?.total}`);
@@ -1185,6 +1229,7 @@ async function main() {
       remaining: backgroundStopStats.vectorQueue.total,
       stoppedReason: scheduleAfterStop.reason
     };
+    setBackgroundVectorDrainRunner(null);
 
     resetVectorStats();
     const disabledRoot = tempDataRoot('local-rag-wiki-vector-disabled-drain');

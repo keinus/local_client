@@ -222,7 +222,7 @@ row count가 4096 이상이면 `vector` column에 cosine IVF_PQ index를 만들�
 
 Wiki 문서가 생성되거나 갱신되면 `vector_sync_queue`에 upsert 작업이 쌓인다. queue는 `(finalize_pending, created_at, id)` 복합 인덱스로 실제 처리 가능한 오래된 항목부터 읽고, `wiki_docs`와 JOIN해 N+1 조회를 피한다. 처리 결과의 queue 상태와 Wiki vector 상태 갱신은 batch transaction으로 반영한다. vector sync가 실행되면 대상 문서의 vector hash를 계산하고 LanceDB에 upsert한다. 성공한 physical write는 table identity, write mode, 최종 status/revision만 가진 durable finalize marker로 전환되고, job-end optimize/index가 성공한 뒤 `wiki_docs.vector_status` 반영과 marker 삭제가 하나의 transaction에서 완료된다. 앱 종료나 finalize 실패 뒤에는 다음 drain이 marker만으로 재임베딩 없는 복구를 시도한다. embedding table identity mismatch 또는 table 소실이면 marker를 일반 pending 작업으로 되돌려 현재 설정으로 다시 색인한다. 삭제 시에는 LanceDB row도 삭제할 수 있다.
 
-기본 runtime 설정은 `vectorSyncMode=after_commit`이다. 연속 write는 짧은 delay 동안 하나의 background drain으로 병합되고, 남은 queue는 다음 batch로 이어 처리한다. 일시 실패는 제한된 exponential backoff로 재시도하며, 시작 시 남은 queue도 자동 재개한다. 명시적 `manual` 모드는 Admin drain이 시작될 때까지 queue를 유지한다.
+기본 runtime 설정은 `vectorSyncMode=after_commit`이다. 연속 write는 짧은 delay 동안 하나의 background drain으로 병합되고, 남은 queue는 다음 batch로 이어 처리한다. 자동 drain의 SQLite, text/hash 준비, LanceDB write/finalize는 지연 생성되는 전용 utility process에서 수행되며 Electron 메인 프로세스는 scheduling과 메시지 중계만 담당한다. 로컬 embedding은 별도 모델을 적재하지 않고 기존 shared embedding host에 `index` 우선순위로 요청해 warm runtime을 재사용한다. 명시적 manual drain/rebuild는 기존 managed worker 경로를 유지한다. 일시 실패는 제한된 exponential backoff로 재시도하며, 시작 시 남은 queue도 자동 재개한다. 명시적 `manual` 모드는 Admin drain이 시작될 때까지 queue를 유지한다.
 
 SQLite의 vector state는 `requires_full_rebuild`, generation, 마지막으로 완성된 `indexed_table_name`을 durable하게 기록한다. 임베딩 비활성 상태에서 생긴 문서 변경, 전체 재구축 준비, 현재 embedding fingerprint table과 완료 table의 identity 불일치는 generation을 올리고 전체 재구축 필요 상태를 유지한다. 전체 재구축은 queue를 먼저 영속화한 뒤 LanceDB table을 초기화하며, 같은 generation의 모든 append-only write와 finalization이 끝난 경우에만 상태를 해제한다. 중간에 문서나 설정이 다시 바뀌면 이전 작업은 superseded로 끝나고 상태를 잘못 해제하지 않는다.
 
@@ -255,7 +255,7 @@ Provider는 OpenAI-compatible chat completion endpoint를 제공한다. 요청�
 
 RAG query는 마지막 user message에서 text content만 추출해 만든다. provider는 `body.messages`를 역순으로 탐색하여 마지막 user message를 찾고, `extractTextContent()`로 text part만 모은 뒤 trim한다. image attachment가 있으면 RAG를 비활성화하는 UI 경로가 있고, provider 자체도 Chat content validation을 수행한다.
 
-이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고, 이전 대화는 LLM prompt history로 남긴다. 이후 body budget이 초과되면 이전 history가 deterministic summary로 압축될 수 있다.
+이 설계는 대화 전체를 검색 query로 사용하지 않는다. 최신 user intent를 검색 query로 삼고, 이전 대화는 LLM prompt history로 남긴다. 이후 body budget이 초과되면 이전 history가 deterministic summary로 압축될 수 있다. Renderer의 Chat composer는 image/text attachment metadata가 하나라도 있으면 `metadata.rag.enabled=false`로 payload를 만들기 때문에 일반 UI 경로에서는 첨부 해석과 Wiki/MCP 검색을 같은 요청에 섞지 않는다. Provider API를 직접 호출하는 client는 attachment metadata만으로 RAG가 자동 해제되지 않으므로 `metadata.rag.enabled`를 명시해야 한다.
 
 ### 5.3 RAG enable 조건
 
@@ -342,6 +342,8 @@ MCP 검색은 모든 MCP 도구를 자동 호출하지 않는다. 서버가 enab
 
 결과는 `source_uri=mcp://...`, `source_type=mcp`, `mcp_server_id`, `mcp_tool_name`과 원문 text를 가진 `docHit`으로 변환된다. 이후 citation 번호, prompt-injection 방어 문구, context/body budget, citation audit은 Wiki와 동일한 기존 파이프라인을 통과한다. MCP timeout이나 서버별 오류는 `ragTrace.mcp_search`에 격리되고 Wiki 검색과 Chat 응답은 계속된다.
 
+MCP RAG adapter는 요청마다 stdio 서버를 만들지 않는다. 메인 프로세스의 scoped facade가 MCP utility process에 RPC를 보내고, utility process의 server registry가 연결과 discovery cache를 유지한다. Chat scope의 `close()`와 요청 취소는 해당 RPC만 정리하며 공유 전송을 닫지 않는다. 설정 fingerprint가 같은 서버는 그대로 유지되고, 변경·비활성화·명시적 reload 대상 서버만 교체된다. Utility process가 비정상 종료되면 진행 중 요청은 실패하지만 main process의 inline manager로 우회하지 않으며, 다음 요청이 새 process를 시작하고 최신 설정을 다시 적용한다.
+
 ### 6.5 Timing trace
 
 Worker는 다음 timing을 기록한다.
@@ -363,6 +365,17 @@ Worker는 다음 timing을 기록한다.
 - `context_repack_ms`
 - `trace_finalize_ms`
 - `inject_ms`
+- `mcp_search_ms`
+
+`ragTrace.mcp_search.servers[]`는 MCP 내부 시간을 별도로 기록한다.
+
+- `connection_reused`: 요청 시작 시 준비된 연결과 discovery cache를 재사용했는지 여부
+- `wait_ms`: 준비된 연결을 기다린 시간
+- `discovery_ms`: 이 요청이 부담한 discovery 시간. warm 재사용이면 `0`
+- `tool_ms`: 해당 서버의 읽기 전용 검색 도구 실행 시간 합계
+- `restart_count`: utility process 수명 안에서 해당 서버를 교체한 횟수
+
+Renderer는 이를 `MCP warm`, `MCP cold`, `MCP timeout`으로 요약한다. `mcp_search_ms`는 기존 전체 MCP 구간이며 서버별 시간을 다시 더해 전체 시간에 중복 산입하지 않는다.
 - `post_search_ms`
 - `total_ms`
 
@@ -783,6 +796,10 @@ RAG 구현은 여러 smoke script로 검증된다. package script 기준 주요 
 | `smoke:wiki-vector-chunks` | tokenizer 검증 chunk 경계, 384/64/512 token 예산, 경계 검색 회귀 |
 | `smoke:wiki-vector-queue-plan` | queue 생성 순서 복합 인덱스와 query plan |
 | `smoke:wiki-vector-drain-total` | worker가 1000건을 넘는 queue를 누락 없이 drain |
+| `smoke:wiki-vector-drain-process` | automatic `after_commit` utility process RPC, batch drain, cancel/shutdown |
+| `smoke:wiki-vector-repair-resync` | durable finalize 및 identity mismatch 복구 |
+| `smoke:mcp-process-manager` | persistent MCP utility process 연결 재사용, 설정 reconcile, crash recovery |
+| `smoke:mcp-rag` | read-only MCP hit의 Wiki RAG 병합과 failure isolation |
 | `smoke:wiki-reranker-real` | reranker real model |
 
 `benchmark:wiki-vector-drain`은 fixture 생성부터 실제 vector queue, tokenizer-aware chunking, LanceDB write, SQLite 상태 갱신까지 product core path를 측정한다. 기본 `stub` mode는 bundled E5 tokenizer를 그대로 사용하고 embedding 추론만 고정 vector로 대체하므로 chunking/storage 병목을 분리해 볼 수 있다.

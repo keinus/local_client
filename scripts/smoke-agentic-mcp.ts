@@ -69,6 +69,16 @@ server.registerTool('slow_tool', {
   return { content: [{ type: 'text', text: 'slow done' }] };
 });
 
+server.registerTool('delayed_echo', {
+  title: 'Delayed Echo',
+  description: 'Waits before echoing so request-scoped cancellation can be verified.',
+  inputSchema: { text: z.string(), delayMs: z.number().int().min(0).max(10000) },
+  annotations: { readOnlyHint: true, destructiveHint: false }
+}, async ({ text, delayMs }) => {
+  await new Promise((resolve) => setTimeout(resolve, delayMs));
+  return { content: [{ type: 'text', text: 'delayed:' + text }] };
+});
+
 server.registerTool('collision.tool', {
   title: 'Collision A',
   description: 'Name collision smoke tool A.',
@@ -386,6 +396,37 @@ async function main() {
 
   const manager = createMcpManager({ agenticConfig: { ...config.agentic, mcp: mcpConfig } });
   try {
+    const managedScopes = [];
+    const managedCalls = [];
+    const createMcpClient = (options: any = {}) => {
+      const scope = { purpose: String(options.purpose || ''), closed: false };
+      managedScopes.push(scope);
+      const underlyingServerId = (serverId) => manager.getServer(serverId) ? serverId : 'mock_docs';
+      return {
+        discoverServer: async (serverId, callOptions: any = {}) => {
+          const discovered = await manager.discoverServer(underlyingServerId(serverId), callOptions);
+          return {
+            ...discovered,
+            server: {
+              ...discovered.server,
+              id: serverId,
+              title: serverId === 'private_airgap_docs' ? 'Private Airgap Docs MCP' : discovered.server?.title
+            }
+          };
+        },
+        discoverAll: (callOptions: any = {}) => manager.discoverAll(callOptions),
+        status: (callOptions: any = {}) => manager.status(callOptions),
+        callTool: (serverId, toolName, args: any = {}, callOptions: any = {}) => {
+          managedCalls.push({ purpose: scope.purpose, serverId, toolName });
+          return manager.callTool(underlyingServerId(serverId), toolName, args, callOptions);
+        },
+        readResource: (serverId, uri, callOptions: any = {}) => manager.readResource(underlyingServerId(serverId), uri, callOptions),
+        getPrompt: (serverId, name, args: any = {}, callOptions: any = {}) => manager.getPrompt(underlyingServerId(serverId), name, args, callOptions),
+        async close() {
+          scope.closed = true;
+        }
+      };
+    };
     const discoveries = await manager.discoverAll({ force: true, probeAll: true });
     const discovery = discoveries[0];
     assert(discovery?.available === true, `mock MCP server should be available: ${discovery?.error || ''}`);
@@ -393,6 +434,21 @@ async function main() {
     assert(discovery.resources.some((resource) => resource.uri === 'mock://guide'), 'resources/list should expose guide');
     assert(discovery.resourceTemplates.length >= 1, 'resources/templates/list should expose template');
     assert(discovery.prompts.some((prompt) => prompt.name === 'summarize'), 'prompts/list should expose summarize');
+
+    const requestController = new AbortController();
+    const requestStartedAt = Date.now();
+    const delayedCall = manager.callTool(
+      'mock_docs',
+      'delayed_echo',
+      { text: 'late', delayMs: 2000 },
+      { signal: requestController.signal }
+    );
+    setTimeout(() => requestController.abort('smoke_request_cancel'), 50);
+    const canceledCall = await withTimeout(delayedCall, 1000, 'request-scoped MCP cancellation was ignored');
+    assert(canceledCall.ok === false && /abort|cancel/i.test(String(canceledCall.error || '')), 'request-scoped MCP call should abort');
+    assert(Date.now() - requestStartedAt < 1000, 'request-scoped MCP cancellation should settle before the server result');
+    const afterRequestCancel = await manager.callTool('mock_docs', 'echo_text', { text: 'still-ready' });
+    assert(afterRequestCancel.ok === true && afterRequestCancel.content[0]?.text === 'echo:still-ready', 'one aborted MCP call must not close the shared transport');
 
     const registry = createAgenticToolRegistry({
       dataRoot,
@@ -489,9 +545,15 @@ async function main() {
     assert(approval.approval_required === true && approval.operation === 'mcp_tool', 'mutating MCP tool should request approval');
     const pending = listPendingApprovals(dataRoot, workspace.id).find((row) => row.id === approval.approvalId);
     assert(pending?.request?.replay?.operation === 'mcp_tool', 'MCP approval should persist replay metadata');
-    const decided = await decideApproval(dataRoot, approval.approvalId, { approved: true, decidedBy: 'smoke' });
+    const decided = await decideApproval(dataRoot, approval.approvalId, {
+      approved: true,
+      decidedBy: 'smoke',
+      createMcpClient
+    });
     assert(decided.replayResult?.ok === true, 'approved MCP replay should execute the original MCP tool');
     assert(decided.replayResult?.toolName === 'write_note', 'MCP replay should preserve original tool name');
+    assert(managedCalls.filter((row) => row.purpose === 'approval_replay').length === 1, 'approved MCP replay should dispatch once through a managed scope');
+    assert(managedScopes.some((scope) => scope.purpose === 'approval_replay' && scope.closed), 'approved MCP replay should close only its managed scope');
 
     const timeoutManager = createMcpManager({
       agenticConfig: {
@@ -565,7 +627,8 @@ async function main() {
 
     const runtime = new PrivateAgentRuntime({
       dataRoot,
-      agenticConfig: { ...config.agentic, mcp: mcpConfig }
+      agenticConfig: { ...config.agentic, mcp: mcpConfig },
+      createMcpClient
     });
     try {
       await runtime.buildRegistryAsync({
@@ -606,7 +669,8 @@ async function main() {
     const misraRuntime = new PrivateAgentRuntime({
       dataRoot,
       agenticCommand: 'misra',
-      agenticConfig: { ...config.agentic, mcp: misraConfig }
+      agenticConfig: { ...config.agentic, mcp: misraConfig },
+      createMcpClient
     });
     try {
       await misraRuntime.buildRegistryAsync({
@@ -635,6 +699,8 @@ async function main() {
     } finally {
       await misraRuntime.closeMcpManager();
     }
+    assert(managedScopes.filter((scope) => scope.purpose === 'agentic_runtime').length === 2, 'two Agentic runtimes should each acquire a managed scope');
+    assert(managedScopes.filter((scope) => scope.purpose === 'agentic_runtime').every((scope) => scope.closed), 'Agentic runtime cleanup should release scopes without closing shared transport');
   } finally {
     await manager.close();
   }
