@@ -81,6 +81,13 @@ Boundary rules:
 - A feature factory stores cross-feature callbacks but must not invoke them during construction.
 - All feature factories must finish before any mount, render, event binding, preload subscription, or background refresh begins.
 
+The only browser-safe external source dependency is
+`src/wikiChangeSetReviewState.ts`. During the monolith and pre-Knowledge phases,
+`renderer/app.ts` may import it. Phase 5 transfers that import to
+`renderer/features/knowledge/*` and removes the composition-root allowance.
+The boundary smoke encodes both the exact target and the allowed source path;
+all other renderer-to-`src` imports fail.
+
 ## State and Shared Ownership
 
 `renderer/state.ts` exports a factory for the existing single mutable state object. Defaults that require stored values or generated identifiers are supplied explicitly or obtained from shared helpers; the state module must not call a feature-owned function.
