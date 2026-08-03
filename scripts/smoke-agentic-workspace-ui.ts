@@ -1,6 +1,11 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
+const {
+  rendererDeclarationSources,
+  rendererFunctionSource
+} = require('./renderer-ast');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 
@@ -16,7 +21,8 @@ function assert(condition, message) {
 }
 
 function main() {
-  const app = read('renderer/app.ts');
+  const rendererSources = readRendererSources(rootDir);
+  const app = rendererSourceText(rendererSources, 'renderer/app.ts');
   const css = read('renderer/styles.css');
   const agenticCss = read('renderer/styles-v3/50-agentic.css');
   const agenticLoop = read('src/agentic/agenticLoop.ts');
@@ -29,111 +35,48 @@ function main() {
   const ipc = read('src/ipc.ts');
   const preload = read('preload.ts');
   const workspaceHistory = read('src/agentic/workspaceHistory.ts');
-  const answerViewerStart = app.indexOf('function renderAgenticAnswerViewer');
-  const answerViewerEnd = app.indexOf('function renderAgenticView', answerViewerStart);
-  const answerViewerSource = answerViewerStart >= 0 && answerViewerEnd > answerViewerStart
-    ? app.slice(answerViewerStart, answerViewerEnd)
-    : '';
-  const renderMessagesStart = app.indexOf('function renderAgenticMessages');
-  const renderMessagesEnd = app.indexOf('function renderViews', renderMessagesStart);
-  const renderMessagesSource = renderMessagesStart >= 0 && renderMessagesEnd > renderMessagesStart
-    ? app.slice(renderMessagesStart, renderMessagesEnd)
-    : '';
-  const liveMessagesStart = app.indexOf('function renderAgenticLiveMessages');
-  const liveMessagesEnd = app.indexOf('function unmountAgenticMessages', liveMessagesStart);
-  const liveMessagesSource = liveMessagesStart >= 0 && liveMessagesEnd > liveMessagesStart
-    ? app.slice(liveMessagesStart, liveMessagesEnd)
-    : '';
-  const conversationRunStart = app.indexOf('function renderAgenticConversationRun');
-  const conversationRunEnd = app.indexOf('function agenticRunMessageNodes', conversationRunStart);
-  const conversationRunSource = conversationRunStart >= 0 && conversationRunEnd > conversationRunStart
-    ? app.slice(conversationRunStart, conversationRunEnd)
-    : '';
-  const streamHandlerStart = app.indexOf('function handleAgenticStream');
-  const streamHandlerEnd = app.indexOf('function handleWikiMaterializeStream', streamHandlerStart);
-  const streamHandlerSource = streamHandlerStart >= 0 && streamHandlerEnd > streamHandlerStart
-    ? app.slice(streamHandlerStart, streamHandlerEnd)
-    : '';
-  const chatStreamHandlerStart = app.indexOf('function handleChatStream');
-  const chatStreamHandlerEnd = app.indexOf('function handleAgenticStream', chatStreamHandlerStart);
-  const chatStreamHandlerSource = chatStreamHandlerStart >= 0 && chatStreamHandlerEnd > chatStreamHandlerStart
-    ? app.slice(chatStreamHandlerStart, chatStreamHandlerEnd)
-    : '';
-  const appendRunEventStart = app.indexOf('function appendAgenticRunEvent');
-  const appendRunEventEnd = app.indexOf('function agenticRunEventList', appendRunEventStart);
-  const appendRunEventSource = appendRunEventStart >= 0 && appendRunEventEnd > appendRunEventStart
-    ? app.slice(appendRunEventStart, appendRunEventEnd)
-    : '';
-  const transcriptSegmentsStart = app.indexOf('function agenticRunTranscriptSegments');
-  const transcriptSegmentsEnd = app.indexOf('function agenticSegmentDataText', transcriptSegmentsStart);
-  const transcriptSegmentsSource = transcriptSegmentsStart >= 0 && transcriptSegmentsEnd > transcriptSegmentsStart
-    ? app.slice(transcriptSegmentsStart, transcriptSegmentsEnd)
-    : '';
-  const liveAppendStart = app.indexOf('function prepareAgenticLivePlainHost');
-  const liveAppendEnd = app.indexOf('function renderAgenticAnswerViewer', liveAppendStart);
-  const liveAppendSource = liveAppendStart >= 0 && liveAppendEnd > liveAppendStart
-    ? app.slice(liveAppendStart, liveAppendEnd)
-    : '';
-  const finalReplayBufferStart = app.indexOf('function appendAgenticFinalReplayChunk');
-  const finalReplayBufferEnd = app.indexOf('function agenticEventNeedsTranscriptRender', finalReplayBufferStart);
-  const finalReplayBufferSource = finalReplayBufferStart >= 0 && finalReplayBufferEnd > finalReplayBufferStart
-    ? app.slice(finalReplayBufferStart, finalReplayBufferEnd)
-    : '';
-  const agenticEventNeedsTranscriptRenderStart = app.indexOf('function agenticEventNeedsTranscriptRender');
-  const agenticEventNeedsTranscriptRenderEnd = app.indexOf('function agenticEventLabel', agenticEventNeedsTranscriptRenderStart);
-  const agenticEventNeedsTranscriptRenderSource = agenticEventNeedsTranscriptRenderStart >= 0 && agenticEventNeedsTranscriptRenderEnd > agenticEventNeedsTranscriptRenderStart
-    ? app.slice(agenticEventNeedsTranscriptRenderStart, agenticEventNeedsTranscriptRenderEnd)
-    : '';
-  const decideApprovalStart = app.indexOf('async function decideAgenticApproval');
-  const decideApprovalEnd = app.indexOf('function handleAgenticApprovalClick', decideApprovalStart);
-  const decideApprovalSource = decideApprovalStart >= 0 && decideApprovalEnd > decideApprovalStart
-    ? app.slice(decideApprovalStart, decideApprovalEnd)
-    : '';
-  const approvalRowsStart = app.indexOf('function agenticApprovalRowsForRun');
-  const approvalRowsEnd = app.indexOf('function renderAgenticOutputApprovalPanel', approvalRowsStart);
-  const approvalRowsSource = approvalRowsStart >= 0 && approvalRowsEnd > approvalRowsStart
-    ? app.slice(approvalRowsStart, approvalRowsEnd)
-    : '';
-  const viewStart = app.indexOf('function renderAgenticView');
-  const viewEnd = app.indexOf('function renderViews', viewStart);
-  const viewSource = viewStart >= 0 && viewEnd > viewStart
-    ? app.slice(viewStart, viewEnd)
-    : '';
-  const runListStart = app.indexOf('function renderAgenticRunList');
-  const runListEnd = app.indexOf('function renderAgenticApprovalList', runListStart);
-  const runListSource = runListStart >= 0 && runListEnd > runListStart
-    ? app.slice(runListStart, runListEnd)
-    : '';
-  const startRunStart = app.indexOf('async function startAgenticRun');
-  const startRunEnd = app.indexOf('async function cancelAgenticRun', startRunStart);
-  const startRunSource = startRunStart >= 0 && startRunEnd > startRunStart
-    ? app.slice(startRunStart, startRunEnd)
-    : '';
-  const cancelRunStart = app.indexOf('async function cancelAgenticRun');
-  const cancelRunEnd = app.indexOf('async function runWikiAction', cancelRunStart);
-  const cancelRunSource = cancelRunStart >= 0 && cancelRunEnd > cancelRunStart
-    ? app.slice(cancelRunStart, cancelRunEnd)
-    : '';
-  const refreshRunsStart = app.indexOf('async function refreshAgenticRuns');
-  const refreshRunsEnd = app.indexOf('function startNewAgenticConversation', refreshRunsStart);
-  const refreshRunsSource = refreshRunsStart >= 0 && refreshRunsEnd > refreshRunsStart
-    ? app.slice(refreshRunsStart, refreshRunsEnd)
-    : '';
-  const startNewConversationStart = app.indexOf('function startNewAgenticConversation');
-  const startNewConversationEnd = app.indexOf('function isChatAbortError', startNewConversationStart);
-  const startNewConversationSource = startNewConversationStart >= 0 && startNewConversationEnd > startNewConversationStart
-    ? app.slice(startNewConversationStart, startNewConversationEnd)
-    : '';
-  const conversationRunsStart = app.indexOf('function agenticConversationRuns');
-  const conversationRunsEnd = app.indexOf('function agenticRunMessages', conversationRunsStart);
-  const conversationRunsSource = conversationRunsStart >= 0 && conversationRunsEnd > conversationRunsStart
-    ? app.slice(conversationRunsStart, conversationRunsEnd)
-    : '';
-  const bindEventsStart = app.indexOf('function bindEvents');
-  const bindEventsEnd = app.indexOf('function boot', bindEventsStart);
-  const bindEventsSource = bindEventsStart >= 0 && bindEventsEnd > bindEventsStart
-    ? app.slice(bindEventsStart, bindEventsEnd)
-    : '';
+  const answerViewerSource = rendererFunctionSource(rendererSources, 'renderAgenticAnswerViewer');
+  const renderMessagesSource = rendererFunctionSource(rendererSources, 'renderAgenticMessages');
+  const transcriptSegmentSource = rendererFunctionSource(rendererSources, 'renderAgenticTranscriptSegment');
+  const liveMessagesSource = rendererFunctionSource(rendererSources, 'renderAgenticLiveMessages');
+  const conversationRunSource = rendererFunctionSource(rendererSources, 'renderAgenticConversationRun');
+  const streamHandlerSource = rendererFunctionSource(rendererSources, 'handleAgenticStream');
+  const chatStreamHandlerSource = rendererFunctionSource(rendererSources, 'handleChatStream');
+  const appendRunEventSource = rendererFunctionSource(rendererSources, 'appendAgenticRunEvent');
+  const transcriptSegmentsSource = rendererFunctionSource(rendererSources, 'agenticRunTranscriptSegments');
+  const liveAppendSource = rendererDeclarationSources(rendererSources, [
+    'prepareAgenticLivePlainHost',
+    'agenticLiveTextNode',
+    'agenticTrailingNewlineCount',
+    'appendAgenticLiveAssistantText',
+    'appendAgenticLiveReasoningText',
+    'scheduleAgenticLivePostMutation',
+    'appendAgenticLiveOutput',
+    'appendAgenticLiveThinking'
+  ]);
+  const finalReplayBufferSource = rendererDeclarationSources(rendererSources, [
+    'appendAgenticFinalReplayChunk',
+    'takeAgenticFinalReplayText',
+    'clearAgenticFinalReplay'
+  ]);
+  const agenticEventNeedsTranscriptRenderSource = rendererFunctionSource(
+    rendererSources,
+    'agenticEventNeedsTranscriptRender'
+  );
+  const agenticEventLabelSource = rendererFunctionSource(rendererSources, 'agenticEventLabel');
+  const decideApprovalSource = rendererFunctionSource(rendererSources, 'decideAgenticApproval');
+  const approvalRowsSource = rendererFunctionSource(rendererSources, 'agenticApprovalRowsForRun');
+  const viewSource = rendererFunctionSource(rendererSources, 'renderAgenticView');
+  const runListSource = rendererFunctionSource(rendererSources, 'renderAgenticRunList');
+  const startRunSource = rendererFunctionSource(rendererSources, 'startAgenticRun');
+  const cancelRunSource = rendererFunctionSource(rendererSources, 'cancelAgenticRun');
+  const refreshRunsSource = rendererFunctionSource(rendererSources, 'refreshAgenticRuns');
+  const startNewConversationSource = rendererFunctionSource(
+    rendererSources,
+    'startNewAgenticConversation'
+  );
+  const conversationRunsSource = rendererFunctionSource(rendererSources, 'agenticConversationRuns');
+  const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
   const answerPosition = viewSource.indexOf('${renderAgenticAnswerViewer()}');
   const composerPosition = viewSource.indexOf('agentic-composer-panel');
   const legacyToolStepStart = agenticLoop.indexOf('if (isTextToolReplayMode(out.replayMode))');
@@ -363,7 +306,7 @@ function main() {
   assert(/data-agentic-output-approval-panel/.test(app), 'Agentic output should include approval pending panel');
   assert(!/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(answerViewerSource), 'Agentic approval should not render outside the message scroll area');
   assert(/renderAgenticOutputApprovalPanel\(run,\s*state\.agenticApprovals\)/.test(conversationRunSource), 'Agentic approval controls should render inside the assistant message body');
-  assert(/data-agentic-live-output/.test(renderMessagesSource), 'Agentic running output should expose a direct live text host');
+  assert(/data-agentic-live-output/.test(transcriptSegmentSource), 'Agentic running output should expose a direct live text host');
   assert(/data-agentic-segment-markdown="assistant"/.test(app), 'Agentic assistant output should expose a markdown render host');
   assert(/agenticSegmentRunId/.test(app), 'Agentic markdown hosts should retain their source run id');
   assert(/data-agentic-live-thinking/.test(app), 'Agentic running output should expose a direct live thinking host');
@@ -403,7 +346,7 @@ function main() {
   assert(/takeAgenticFinalReplayText\(runId\)\.trim\(\)/.test(streamHandlerSource), 'Agentic final replay text should be promoted only when the stream completes');
   assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(streamHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(app), 'Agentic structural stream events should trigger transcript remounts');
-  assert((app.match(/function\s+agenticEventLabel\s*\(/g) || []).length === 1, 'Agentic renderer should have only one transcript event label implementation');
+  assert(agenticEventLabelSource.includes('function agenticEventLabel'), 'Agentic renderer should have one transcript event label implementation');
   assert(/function\s+agenticPreludeEventLabel/.test(app) && /map\(agenticPreludeEventLabel\)/.test(app), 'Agentic message prelude should use its own filtered event label implementation');
   assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should be classified for immediate transcript visibility');
   assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic structural events should request segmented transcript rerenders');

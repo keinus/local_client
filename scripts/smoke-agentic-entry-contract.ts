@@ -1,6 +1,8 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const { readRendererSources } = require('./renderer-source-index');
+const { rendererDeclarationSources } = require('./renderer-ast');
 
 const rootDir = path.resolve(__dirname, '..', '..');
 
@@ -16,7 +18,17 @@ function assert(condition, message) {
 }
 
 function main() {
-  const renderer = read('renderer/app.ts');
+  const rendererSources = readRendererSources(rootDir);
+  const renderer = rendererDeclarationSources(rendererSources, [
+    'VIEW_META',
+    'MENU',
+    'state',
+    'renderAgenticWorkspaceActions',
+    'renderAgenticView',
+    'mergeAgenticFinalEventList',
+    'startAgenticRun',
+    'decideAgenticApproval'
+  ]);
   const preload = read('preload.ts');
   const ipc = read('src/ipc.ts');
   const html = read('renderer/index.html');
