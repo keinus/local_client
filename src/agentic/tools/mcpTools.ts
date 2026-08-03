@@ -5,6 +5,7 @@ const {
   mcpToolReadOnly,
   normalizeInputSchema
 } = require('../mcpManager');
+const { createMcpToolSearchController, createMcpToolSearchTool } = require('../mcpToolSearch');
 
 function unavailableMcpManager() {
   const unavailable = async () => {
@@ -324,7 +325,8 @@ function createDiscoveredMcpTools(manager, discoveries, options: any = {}) {
           serverId,
           toolName: originalName,
           sanitizedToolName: name,
-          readOnly
+          readOnly,
+          deferred: true
         },
         spec: toolSpec(
           name,
@@ -365,9 +367,14 @@ function createMcpTools(options: any = {}) {
   const discoveries = Array.isArray(options.mcpDiscoveries || options.mcpDiscovery)
     ? (options.mcpDiscoveries || options.mcpDiscovery)
     : [];
+  const controller = options.mcpToolSearchController || options.mcp_tool_search_controller || createMcpToolSearchController();
+  const bridgeTools = createBridgeTools(manager, agenticConfig, options);
+  const discoveredTools = createDiscoveredMcpTools(manager, discoveries, options);
+  controller.replaceCatalog(discoveredTools, discoveries);
   return {
-    ...createBridgeTools(manager, agenticConfig, options),
-    ...createDiscoveredMcpTools(manager, discoveries, options)
+    ...bridgeTools,
+    tool_search: createMcpToolSearchTool(controller, () => isMcpEnabled(agenticConfig)),
+    ...discoveredTools
   };
 }
 

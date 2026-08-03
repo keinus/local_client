@@ -484,6 +484,8 @@ async function main() {
     assert(registry.resolveToolsetNames(['mcp:mock_docs']).includes('mcp:mock_docs'), 'dynamic mcp:<serverId> toolset should resolve');
     const availableToolsets = registry.getAvailableToolsets();
     assert(availableToolsets.some((row) => row.name === 'mcp:mock_docs' && row.available !== false), 'available toolsets should include MCP server toolset');
+    const loadedForExecution = await registry.execute('tool_search', { select: [echoTool, writeTool, largeTool] });
+    assert(loadedForExecution.loaded?.length === 3, 'tool_search should reveal MCP tools before direct execution');
 
     const listed = await registry.execute('mcp_list_resources', { serverId: 'mock_docs' });
     assert(listed.ok === true && listed.servers[0].resources.length >= 1, 'mcp_list_resources should return resources');
@@ -644,11 +646,100 @@ async function main() {
         toolsets: ['private_agent']
       });
       assert(runtime.toolSpecs.some((row) => row.function?.name === 'mcp_list_resources'), 'PrivateAgentRuntime should expose MCP bridge schemas');
-      assert(runtime.toolSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__mock_docs__echo_text')), 'PrivateAgentRuntime should expose discovered MCP tool schemas');
+      assert(runtime.toolSpecs.some((row) => row.function?.name === 'tool_search'), 'PrivateAgentRuntime should expose MCP tool_search');
+      assert(!runtime.toolSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__mock_docs__echo_text')), 'PrivateAgentRuntime should defer discovered MCP tool schemas');
+      const runtimeSearch = await runtime.registry.execute('tool_search', { select: ['mock_docs:echo_text'] });
+      assert(runtimeSearch.loaded?.length === 1, 'PrivateAgentRuntime tool_search should load an exact MCP tool');
+      runtime.refreshToolSpecs();
+      assert(runtime.toolSpecs.some((row) => row.function?.name === runtimeSearch.loaded[0]), 'PrivateAgentRuntime should expose searched MCP schemas on refresh');
+      runtime.todoStore.set([{ id: 'mcp_scope_a', content: 'Use the searched MCP tool', status: 'in_progress' }]);
+      runtime.refreshToolSpecs();
+      assert(runtime.toolSpecs.some((row) => row.function?.name === runtimeSearch.loaded[0]), 'first explicit todo should adopt searched MCP schemas');
+      runtime.todoStore.set([{ id: 'mcp_scope_b', content: 'Start a different MCP task', status: 'in_progress' }]);
+      runtime.refreshToolSpecs();
+      assert(!runtime.toolSpecs.some((row) => row.function?.name === runtimeSearch.loaded[0]), 'changing active todos should clear searched MCP schemas');
       const eventInput = runtime.toolEventInput({ name: echoTool, arguments: { text: 'hello' } });
       assert(eventInput._mcp?.serverId === 'mock_docs' && eventInput._mcp?.toolName === 'echo_text', 'MCP tool events should include original MCP metadata');
     } finally {
       await runtime.closeMcpManager();
+    }
+
+    const searchLoopRuntime = new PrivateAgentRuntime({
+      dataRoot,
+      workspaceContext: {
+        workspaceId: workspace.id,
+        workspaceRoot,
+        policy: workspace.policy
+      },
+      sessionId: 'mcp-search-loop-session',
+      threadId: 'mcp-search-loop-thread',
+      agenticConfig: { ...config.agentic, mcp: mcpConfig },
+      createMcpClient,
+      runtime: { baseUrl: 'http://mcp-search-loop.invalid', model: 'mcp-search-loop-model' },
+      messages: [{ role: 'user', content: 'Use the MCP echo capability once.' }],
+      toolsets: ['private_agent'],
+      maxSteps: 4
+    });
+    let searchLoopRequest = 0;
+    searchLoopRuntime.requestToolChatWithFallback = async (request) => {
+      searchLoopRequest += 1;
+      const visibleNames = (Array.isArray(request.tools) ? request.tools : []).map((row) => row.function?.name);
+      if (searchLoopRequest === 1) {
+        assert(visibleNames.includes('tool_search'), 'first model step should expose tool_search');
+        assert(!visibleNames.includes(echoTool), 'first model step should not expose deferred MCP schemas');
+        return {
+          content: '',
+          reasoning: '',
+          finishReason: 'tool_calls',
+          replayMode: 'native',
+          strategy: 'native',
+          toolCalls: [{
+            id: 'call_search_echo',
+            name: 'tool_search',
+            arguments: { select: ['mock_docs:echo_text'] },
+            raw: {
+              id: 'call_search_echo',
+              type: 'function',
+              function: { name: 'tool_search', arguments: JSON.stringify({ select: ['mock_docs:echo_text'] }) }
+            }
+          }]
+        };
+      }
+      if (searchLoopRequest === 2) {
+        assert(visibleNames.includes(echoTool), 'next model step should expose the searched native MCP schema');
+        return {
+          content: '',
+          reasoning: '',
+          finishReason: 'tool_calls',
+          replayMode: 'native',
+          strategy: 'native',
+          toolCalls: [{
+            id: 'call_searched_echo',
+            name: echoTool,
+            arguments: { text: 'loop' },
+            raw: {
+              id: 'call_searched_echo',
+              type: 'function',
+              function: { name: echoTool, arguments: JSON.stringify({ text: 'loop' }) }
+            }
+          }]
+        };
+      }
+      return {
+        content: 'MCP search loop complete.',
+        reasoning: '',
+        finishReason: 'stop',
+        replayMode: 'native',
+        strategy: 'native',
+        toolCalls: []
+      };
+    };
+    try {
+      const searchLoopOutput = await searchLoopRuntime.runConversation();
+      assert(searchLoopOutput.finalText === 'MCP search loop complete.', 'searched MCP loop should complete after native tool execution');
+      assert(searchLoopRequest === 3, 'searched MCP loop should use search, native tool, and final model steps');
+    } finally {
+      await searchLoopRuntime.closeMcpManager();
     }
 
     const misraConfig = {
@@ -687,7 +778,8 @@ async function main() {
         toolsets: ['private_agent']
       });
       assert(misraRuntime.mcpRouting?.server?.id === 'private_airgap_docs' && misraRuntime.mcpRouting?.available === true, '/misra runtime should select the configured Airgap Docs MCP');
-      assert(misraRuntime.toolSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__private_airgap_docs__echo_text')), '/misra runtime should expose selected Airgap Docs MCP tools');
+      assert(misraRuntime.toolSpecs.some((row) => row.function?.name === 'tool_search'), '/misra runtime should expose tool_search for the selected Airgap Docs MCP');
+      assert(!misraRuntime.toolSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__private_airgap_docs__echo_text')), '/misra runtime should defer unrelated selected-server MCP tools');
       assert(!misraRuntime.toolSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__other_docs__')), '/misra runtime should hide non-selected MCP tools');
       let otherMcpRejected = false;
       try {
@@ -699,7 +791,7 @@ async function main() {
     } finally {
       await misraRuntime.closeMcpManager();
     }
-    assert(managedScopes.filter((scope) => scope.purpose === 'agentic_runtime').length === 2, 'two Agentic runtimes should each acquire a managed scope');
+    assert(managedScopes.filter((scope) => scope.purpose === 'agentic_runtime').length === 3, 'three Agentic runtimes should each acquire a managed scope');
     assert(managedScopes.filter((scope) => scope.purpose === 'agentic_runtime').every((scope) => scope.closed), 'Agentic runtime cleanup should release scopes without closing shared transport');
   } finally {
     await manager.close();

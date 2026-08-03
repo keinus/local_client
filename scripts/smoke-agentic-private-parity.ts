@@ -82,7 +82,8 @@ function testCanonicalToolsetsAndRegistry() {
   });
   const mcpSpecs = mcpRegistry.toolSpecs({ toolsets: ['private_agent'] });
   assert(mcpSpecs.some((row) => row.function?.name === 'mcp_list_resources'), 'private_agent should include MCP bridge tools when configured');
-  assert(mcpSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__mock_docs__search')), 'private_agent should include discovered MCP tools when configured');
+  assert(mcpSpecs.some((row) => row.function?.name === 'tool_search'), 'private_agent should include MCP tool_search when configured');
+  assert(!mcpSpecs.some((row) => String(row.function?.name || '').startsWith('mcp__mock_docs__search')), 'private_agent should defer discovered MCP tools until searched');
   const specs = registry.toolSpecs({ toolsets: ['private_agent'] });
   const readFile = specs.find((row) => row.function?.name === 'read_file')?.function;
   assert(readFile?.parameters?.properties?.offset, 'read_file should support offset pagination');
@@ -197,6 +198,8 @@ function testPromptBuilderPrivateContext() {
   const qwenCore = buildCoreAgenticInstructions(['read_file'], 'qwen3-vl');
   assert(qwenCore.includes('## Qwen Agentic Runtime'), 'workspace-free Qwen runs should receive Qwen-only Agentic instructions');
   assert(!buildCoreAgenticInstructions(['read_file'], 'gpt-4o').includes('## Qwen Agentic Runtime'), 'workspace-free non-Qwen runs must not receive Qwen-only instructions');
+  const toolSearchCore = buildCoreAgenticInstructions(['tool_search'], 'gpt-4o');
+  assert(toolSearchCore.includes('Search before claiming an external capability is unavailable.'), 'core prompt should explain deferred MCP tool search');
 }
 
 async function testToolExecutorParallelPolicy() {

@@ -97,8 +97,32 @@ async function main() {
     ]
   });
   const mcpNames = mcpRegistry.names({ toolsets: ['mcp'] });
+  const discoveredSearchTool = mcpNames.find((name) => name.startsWith('mcp__mock_docs__search'));
+  const initialMcpSpecs = mcpRegistry.toolSpecs({ toolsets: ['mcp'] });
+  assert(initialMcpSpecs.some((tool) => tool.function?.name === 'tool_search'), 'configured MCP should expose tool_search');
+  assert(!initialMcpSpecs.some((tool) => tool.function?.name === discoveredSearchTool), 'discovered MCP schemas should start deferred');
   assert(mcpNames.includes('mcp_list_resources'), 'configured MCP should expose bridge tools');
-  assert(mcpNames.some((name) => name.startsWith('mcp__mock_docs__search')), 'configured MCP should expose discovered provider-safe tools');
+  assert(discoveredSearchTool, 'configured MCP should register discovered provider-safe tools in the internal catalog');
+  let hiddenMcpRejected = false;
+  try {
+    await mcpRegistry.execute(discoveredSearchTool, { query: 'before reveal' });
+  } catch (err) {
+    hiddenMcpRejected = String(err?.message || err).includes(`mcp_tool_not_loaded:${discoveredSearchTool}`);
+  }
+  assert(hiddenMcpRejected, 'unrevealed MCP tools should reject direct execution');
+  const searchedTools = await mcpRegistry.execute('tool_search', { query: 'search mock MCP docs' });
+  assert(searchedTools.loaded?.includes(discoveredSearchTool), 'tool_search should load the matching native MCP tool');
+  const revealedMcpSpecs = mcpRegistry.toolSpecs({ toolsets: ['mcp'] });
+  assert(revealedMcpSpecs.some((tool) => tool.function?.name === discoveredSearchTool), 'searched MCP schema should be exposed');
+  assert(!JSON.stringify(searchedTools).includes('inputSchema'), 'tool_search result should not duplicate full MCP schemas');
+  mcpRegistry.syncMcpToolScope('turn:registry-smoke');
+  assert(mcpRegistry.syncMcpToolScope('todo:first') === false, 'first explicit todo should adopt current MCP exposure');
+  assert(revealedMcpSpecs.some((tool) => tool.function?.name === discoveredSearchTool), 'adopting the first todo should preserve revealed schemas');
+  assert(mcpRegistry.syncMcpToolScope('todo:second') === true, 'changing explicit todos should clear MCP exposure');
+  assert(!mcpRegistry.toolSpecs({ toolsets: ['mcp'] }).some((tool) => tool.function?.name === discoveredSearchTool), 'new todo scope should start with deferred MCP schemas');
+  const serverScopedSpecs = mcpRegistry.toolSpecs({ toolsets: ['mcp:mock_docs'] });
+  assert(serverScopedSpecs.some((tool) => tool.function?.name === 'tool_search'), 'server-scoped MCP toolsets should retain tool_search');
+  assert(!serverScopedSpecs.some((tool) => tool.function?.name === discoveredSearchTool), 'server-scoped MCP schemas should remain deferred until searched');
   assert(!mcpNames.some((name) => name.startsWith('mcp__other_docs__search')), 'restricted MCP scope should exclude non-selected server tools');
   const bridgeDiscoveries = [];
   const scopedBridgeTools = createMcpTools({

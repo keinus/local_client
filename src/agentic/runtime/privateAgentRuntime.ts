@@ -761,6 +761,7 @@ class PrivateAgentRuntime {
   continuationRevision: number;
   latestUserInstruction: string;
   currentRuntimeTaskTodoId: string;
+  activeToolsets: any;
 
   constructor(options: any = {}) {
     this.options = options;
@@ -784,6 +785,7 @@ class PrivateAgentRuntime {
     this.continuationRevision = 0;
     this.latestUserInstruction = '';
     this.currentRuntimeTaskTodoId = RUNTIME_TASK_TODO_ID;
+    this.activeToolsets = options.toolsets || options.toolset || 'private_agent';
     this.todoStore = this.createRuntimeTodoStore();
     this.workLedger = this.createEmptyWorkLedger();
     this.mcpManager = null;
@@ -1912,6 +1914,30 @@ class PrivateAgentRuntime {
     }
   }
 
+  currentMcpToolScopeId() {
+    const todos = typeof this.todoStore?.list === 'function' ? this.todoStore.list() : [];
+    const active = todos.find((item) => (
+      String(item?.id || '') !== RUNTIME_TASK_TODO_ID &&
+      String(item?.status || '') === 'in_progress'
+    ));
+    if (active?.id) return `todo:${String(active.id)}`;
+    const turnId = String(this.options.runId || this.options.requestId || this.sessionId || 'runtime').trim() || 'runtime';
+    return `turn:${turnId}`;
+  }
+
+  refreshToolSpecs(filterOptions: any = {}) {
+    if (!this.registry) {
+      this.toolSpecs = [];
+      this.toolNames = [];
+      return this.toolSpecs;
+    }
+    this.registry.syncMcpToolScope?.(this.currentMcpToolScopeId());
+    const toolsets = filterOptions.toolsets || filterOptions.toolset || this.activeToolsets || 'private_agent';
+    this.toolSpecs = this.registry.toolSpecs({ ...filterOptions, toolsets });
+    this.toolNames = toolNamesFromSpecs(this.toolSpecs);
+    return this.toolSpecs;
+  }
+
   buildRegistry(input: any = {}) {
     const mcpServerScope = input.mcpServerScope || input.mcp_server_scope || (
       this.mcpRouting?.restricted === true
@@ -1921,6 +1947,7 @@ class PrivateAgentRuntime {
           }
         : null
     );
+    this.activeToolsets = input.toolsets || input.toolset || this.activeToolsets || 'private_agent';
     this.registry = createAgenticToolRegistry({
       dataRoot: input.dataRoot,
       wikiConfig: input.wikiConfig,
@@ -1945,8 +1972,13 @@ class PrivateAgentRuntime {
       mcpDiscoveries: input.mcpDiscoveries || this.mcpDiscoveries,
       mcpServerScope
     });
-    this.toolSpecs = this.registry.toolSpecs({ toolsets: input.toolsets || input.toolset || 'private_agent' });
-    this.toolNames = toolNamesFromSpecs(this.toolSpecs);
+    const command = this.activeAgenticCommand(input);
+    const routedServerId = this.mcpRouting?.restricted === true
+      ? String(this.mcpRouting.serverIds?.[0] || this.mcpRouting.server?.id || '')
+      : '';
+    const routedToolName = String(command?.mcpToolName || command?.mcp_tool_name || '').trim();
+    if (routedServerId && routedToolName) this.registry.revealMcpTool?.(routedServerId, routedToolName);
+    this.refreshToolSpecs({ toolsets: this.activeToolsets });
     return this.registry;
   }
 
@@ -2940,6 +2972,7 @@ class PrivateAgentRuntime {
     for (let step = 1; step <= maxSteps; step += 1) {
       iterationBudget.nextStep();
       this.assertNotAborted();
+      this.refreshToolSpecs();
       this.emit({ type: 'step_start', step });
       const streamed = { text: '', reasoning: '' };
       const out = await this.requestToolChatWithFallback({

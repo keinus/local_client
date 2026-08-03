@@ -73,8 +73,8 @@ const TOOLSETS = {
   },
   mcp: {
     name: 'mcp',
-    description: 'Configured MCP resources, prompts, and discovered server tools.',
-    tools: ['mcp_list_resources', 'mcp_read_resource', 'mcp_list_prompts', 'mcp_get_prompt']
+    description: 'Configured MCP resources, prompts, and deferred server tools.',
+    tools: ['tool_search', 'mcp_list_resources', 'mcp_read_resource', 'mcp_list_prompts', 'mcp_get_prompt']
   }
 };
 
@@ -143,6 +143,9 @@ function resolveAllowedToolNames(input, availableToolNames, options: any = {}) {
       allowed.push(toolName);
     }
     if (toolsetForTool && (toolsetName === 'mcp' || toolsetName.startsWith('mcp:'))) {
+      if (toolsetName.startsWith('mcp:') && available.has('tool_search') && !allowed.includes('tool_search')) {
+        allowed.push('tool_search');
+      }
       for (const toolName of available) {
         const entryToolset = toolsetForTool(toolName);
         if (toolsetName === 'mcp') {

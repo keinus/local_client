@@ -21,6 +21,7 @@ const { createCodeExecutionTools } = require('./tools/codeExecutionTool');
 const { createCronjobTools } = require('./tools/cronjobTool');
 const { createKanbanTools } = require('./tools/kanbanTools');
 const { createMcpTools } = require('./tools/mcpTools');
+const { createMcpToolSearchController } = require('./mcpToolSearch');
 const { createGitTools } = require('./tools/gitTool');
 const { readPersistedToolResult } = require('./toolOutput');
 
@@ -284,6 +285,9 @@ function createAgenticToolRegistry(options: any = {}) {
   const mcpDiscoveries = Array.isArray(options.mcpDiscoveries || options.mcpDiscovery)
     ? (options.mcpDiscoveries || options.mcpDiscovery)
     : [];
+  const mcpToolSearchController = options.mcpToolSearchController
+    || options.mcp_tool_search_controller
+    || createMcpToolSearchController();
 
   function assertNotAborted(signal) {
     if (signal?.aborted) {
@@ -677,6 +681,7 @@ function createAgenticToolRegistry(options: any = {}) {
     onEvent: options.onEvent,
     mcpManager: options.mcpManager,
     mcpDiscoveries,
+    mcpToolSearchController,
     mcpServerScope: options.mcpServerScope || options.mcp_server_scope,
     usedNames: Object.keys(tools)
   }));
@@ -736,9 +741,17 @@ function createAgenticToolRegistry(options: any = {}) {
   return {
     toolSpecs(filterOptions: any = {}) {
       const allowed = new Set(selectedToolNames(filterOptions.toolsets || filterOptions.toolset || defaultToolsets));
-      return registry.getDefinitions(allowed, filterOptions);
+      const exposed = new Set([...allowed].filter((name) => {
+        const mcp = registry.getEntry(name)?.metadata?.mcp;
+        return mcp?.deferred !== true || mcpToolSearchController.isRevealed(name);
+      }));
+      return registry.getDefinitions(exposed, filterOptions);
     },
     async execute(name, input, ctx: any = {}) {
+      const mcp = registry.getEntry(name)?.metadata?.mcp;
+      if (mcp?.deferred === true && !mcpToolSearchController.isRevealed(name)) {
+        throw new Error(`mcp_tool_not_loaded:${name}`);
+      }
       return await registry.execute(name, input, ctx);
     },
     names(filterOptions: any = {}) {
@@ -784,6 +797,18 @@ function createAgenticToolRegistry(options: any = {}) {
     },
     resolveToolsetNames(selection = defaultToolsets) {
       return resolveToolsetNames(selection, { availableToolsets: availableToolsetNames() });
+    },
+    syncMcpToolScope(scopeId) {
+      return mcpToolSearchController.syncScope(scopeId);
+    },
+    clearRevealedMcpTools() {
+      return mcpToolSearchController.clear();
+    },
+    getRevealedMcpToolNames() {
+      return mcpToolSearchController.getRevealedNames();
+    },
+    revealMcpTool(serverId, toolName) {
+      return mcpToolSearchController.revealExact(serverId, toolName);
     },
     registry
   };
