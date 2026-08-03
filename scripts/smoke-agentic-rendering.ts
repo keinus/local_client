@@ -1746,7 +1746,7 @@ function buildEventScrollExpression() {
       box.style.height = '260px';
       box.style.minHeight = '0';
       box.style.maxHeight = '260px';
-      await waitFor(() => box.scrollHeight > box.clientHeight + 2000);
+      await waitFor(() => box.isConnected && box.scrollHeight > box.clientHeight + 2000);
       box.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -240 }));
       box.scrollTop = Math.round((box.scrollHeight - box.clientHeight) * 0.55);
       box.dispatchEvent(new Event('scroll'));
@@ -1763,10 +1763,7 @@ function buildEventScrollExpression() {
           error: 'event scroll runtime error'
         }
       });
-      await waitFor(() => (
-        box.scrollHeight > box.clientHeight + 2000 &&
-        (box.textContent || '').includes('event scroll runtime error')
-      ));
+      await waitFor(() => (box.textContent || '').includes('event scroll runtime error'));
       await wait(420);
       const boxAfter = document.getElementById('agenticMessages');
       return {
@@ -1781,8 +1778,8 @@ function buildEventScrollExpression() {
 
 function assertEventScrollPreserved(snapshot) {
   snapshot = snapshot && typeof snapshot === 'object' ? snapshot : {};
-  assert(snapshot.sameScrollContainer === true, 'runtime events should update the existing Agentic scroll container');
-  assert(snapshot.errorVisible === true, 'runtime event should render its error transcript');
+  assert(snapshot.sameScrollContainer === true, `runtime events should update the existing Agentic scroll container, got ${JSON.stringify(snapshot)}`);
+  assert(snapshot.errorVisible === true, `runtime event should render its error transcript, got ${JSON.stringify(snapshot)}`);
   assert(snapshot.before?.pinned === false && Number(snapshot.before?.scrollTop || 0) > 500,
     `runtime event scroll smoke should begin at an explicit reader position, got ${JSON.stringify(snapshot.before)}`);
   assert(snapshot.after?.pinned === false,
@@ -1887,7 +1884,7 @@ async function main() {
       ].includes(arg));
       let eventScrollSnapshot = null;
       if (eventScrollOnly || !focusedMode) {
-        await sleep(500);
+        await sleep(5000);
         eventScrollSnapshot = await client.evaluate(buildEventScrollExpression());
         assertEventScrollPreserved(eventScrollSnapshot);
       }

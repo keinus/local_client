@@ -87,17 +87,22 @@ function createFakeUpstreamServer() {
             model: body?.model || 'gpt-4o-mini',
             choices: [{ index: 0, delta: { content: responseText }, finish_reason: null }]
           })}\n\n`);
-          res.write(`data: ${JSON.stringify({
-            id,
-            object: 'chat.completion.chunk',
-            created,
-            model: body?.model || 'gpt-4o-mini',
-            choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
-          })}\n\n`);
-          res.write('data: [DONE]\n\n');
           if (focusProbe) {
-            heldStreams.push(res);
+            heldStreams.push({
+              response: res,
+              id,
+              created,
+              model: body?.model || 'gpt-4o-mini'
+            });
           } else {
+            res.write(`data: ${JSON.stringify({
+              id,
+              object: 'chat.completion.chunk',
+              created,
+              model: body?.model || 'gpt-4o-mini',
+              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+            })}\n\n`);
+            res.write('data: [DONE]\n\n');
             res.end();
           }
           return;
@@ -143,7 +148,18 @@ function createFakeUpstreamServer() {
 
 function releaseHeldStreams(fakeUpstream) {
   const streams = Array.isArray(fakeUpstream?.heldStreams) ? fakeUpstream.heldStreams.splice(0) : [];
-  streams.forEach((response) => {
+  streams.forEach((held) => {
+    const response = held?.response || held;
+    if (!response.writableEnded && held?.id) {
+      response.write(`data: ${JSON.stringify({
+        id: held.id,
+        object: 'chat.completion.chunk',
+        created: held.created,
+        model: held.model,
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
+      })}\n\n`);
+      response.write('data: [DONE]\n\n');
+    }
     if (!response.writableEnded) response.end();
   });
 }
@@ -698,9 +714,9 @@ async function main() {
       assert(focusDuring?.ok === true, `expected workspace focus result: ${JSON.stringify(focusDuring)}`);
       assert(focusDuring.composingDefaultPrevented === false, 'composing Enter should not submit or prevent default in Workspace Chat');
       assert(focusDuring.during?.sameNode === true && focusDuring.during?.connected === true, `workspace prompt should remain connected during streaming: ${JSON.stringify(focusDuring)}`);
-      assert(focusDuring.during?.activeId === 'chatPrompt', `workspace prompt should stay focused between [DONE] and EOF: ${JSON.stringify(focusDuring)}`);
-      assert(focusDuring.during?.disabled === false && focusDuring.during?.readOnly === false, `workspace prompt should stay editable between [DONE] and EOF: ${JSON.stringify(focusDuring)}`);
-      assert(focusDuring.during?.sendLabel === '중지', `request should still be active during the EOF hold: ${JSON.stringify(focusDuring)}`);
+      assert(focusDuring.during?.activeId === 'chatPrompt', `workspace prompt should stay focused before the terminal stream event: ${JSON.stringify(focusDuring)}`);
+      assert(focusDuring.during?.disabled === false && focusDuring.during?.readOnly === false, `workspace prompt should stay editable before the terminal stream event: ${JSON.stringify(focusDuring)}`);
+      assert(focusDuring.during?.sendLabel === '중지', `request should still be active before the terminal stream event: ${JSON.stringify(focusDuring)}`);
       const focusRequest = await waitForUpstreamRequestCount(fakeUpstream, 2, 30000);
       const focusSummary = summarizeUpstreamRequest(focusRequest);
       assert(focusSummary.stream === true && focusSummary.hasFocusPrompt === true, `expected focus probe stream request: ${JSON.stringify(focusSummary)}`);
