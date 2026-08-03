@@ -203,7 +203,16 @@ function main() {
   assert(/\.chat-messages\s*\{[\s\S]*--chat-prose-size:\s*14px !important;/.test(stylesText), 'workspace markdown prose should use a compact reading size');
   assert(/\.chat-messages\s+\.markdown-viewer\s*\{[\s\S]*font-family:\s*'Noto Sans KR'/.test(stylesText), 'workspace markdown should explicitly use the app Korean UI font stack');
   assert(/\.chat-messages\s+\.markdown-viewer h1\s*\{[\s\S]*font-size:\s*22px;/.test(stylesText), 'workspace markdown h1 should not render as oversized document title text');
-  assert(appText.includes("['wikiRawSearch', 'wikiDocSearch'].includes(wikiStateKey)"), 'wiki search fields should preserve focus on input');
+  assert(appText.includes("wikiRawSearch: 'wikiRawSearchDraft'") && appText.includes("wikiDocSearch: 'wikiDocSearchDraft'"),
+    'wiki search input should update draft state without applying the filter');
+  const wikiSearchSubmitStart = appText.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter')");
+  const wikiSearchSubmitEnd = appText.indexOf("if (event.target.id === 'wikiFolderDraftName')", wikiSearchSubmitStart);
+  assert(wikiSearchSubmitStart >= 0 && wikiSearchSubmitEnd > wikiSearchSubmitStart, 'wiki search Enter submit handler missing');
+  const wikiSearchSubmitBlock = appText.slice(wikiSearchSubmitStart, wikiSearchSubmitEnd);
+  assert(wikiSearchSubmitBlock.includes('event.isComposing || Number(event.keyCode) === 229'),
+    'wiki search Enter submit should ignore IME composition');
+  assert(wikiSearchSubmitBlock.includes("state[searchKey] = state[draftKey]"),
+    'wiki search Enter submit should apply the draft query');
   assert(appText.includes('renderWikiTreeNode'), 'wiki navigator should render tree nodes');
   assert(appText.includes('renderWikiTreeLeaf'), 'wiki navigator should render compact page leaf rows');
   assert(appText.includes('wiki-tree-list'), 'wiki navigator should expose a tree list class');

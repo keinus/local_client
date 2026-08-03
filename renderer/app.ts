@@ -410,6 +410,7 @@ const state = {
   wikiStats: null,
   wikiSelectedPath: '',
   wikiDocSearch: '',
+  wikiDocSearchDraft: '',
   wikiSearchScope: 'all',
   wikiCategoryFilter: 'all',
   wikiSourceFilter: 'all',
@@ -417,6 +418,7 @@ const state = {
   wikiTagFilter: '',
   wikiTreeCollapsedPaths: {},
   wikiRawSearch: '',
+  wikiRawSearchDraft: '',
   wikiDocDetails: {},
   wikiEditorMode: 'view',
   wikiEditingPath: '',
@@ -13577,7 +13579,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </div>
           <label class="field knowledge-search-field">
             <span>Raw 검색</span>
-            <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearch)}" placeholder="제목, 내용, 태그 검색" />
+            <input id="wikiRawSearch" value="${escAttr(state.wikiRawSearchDraft)}" placeholder="제목, 내용, 태그 검색" />
           </label>
           ${wikiSelectionModeEnabled('raw') ? '<p class="wiki-selection-hint">체크박스로 여러 Source를 선택해 폴더를 이동할 수 있습니다.</p>' : ''}
         </section>
@@ -13631,7 +13633,7 @@ function renderWikiKnowledgeWorkbench(sidebar, detail) {
           </div>
           <label class="field knowledge-search-field">
             <span>Wiki 검색</span>
-            <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearch)}" placeholder="Wiki 제목, 본문, 태그 검색" />
+            <input id="wikiDocSearch" value="${escAttr(state.wikiDocSearchDraft)}" placeholder="Wiki 제목, 본문, 태그 검색" />
           </label>
           ${wikiSelectionModeEnabled('wiki') ? '<p class="wiki-selection-hint">체크박스로 여러 Wiki를 선택해 이동하거나 삭제할 수 있습니다.</p>' : ''}
           ${renderWikiNavigatorFilters(rows)}
@@ -17031,8 +17033,8 @@ function bindEvents() {
     }
     if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
     const wikiFieldMap = {
-      wikiRawSearch: 'wikiRawSearch',
-      wikiDocSearch: 'wikiDocSearch',
+      wikiRawSearch: 'wikiRawSearchDraft',
+      wikiDocSearch: 'wikiDocSearchDraft',
       wikiSearchScope: 'wikiSearchScope',
       wikiCategoryFilter: 'wikiCategoryFilter',
       wikiSourceFilter: 'wikiSourceFilter',
@@ -17046,17 +17048,9 @@ function bindEvents() {
     };
     const wikiStateKey = wikiFieldMap[event.target.id];
     if (wikiStateKey) {
-      const restoreSearchFocus = ['wikiRawSearch', 'wikiDocSearch'].includes(wikiStateKey)
-        ? {
-            id: event.target.id,
-            start: Number(event.target.selectionStart || 0),
-            end: Number(event.target.selectionEnd || event.target.selectionStart || 0)
-          }
-        : null;
       state[wikiStateKey] = event.target.value || '';
       if (['wikiRawSearch', 'wikiDocSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
         renderKnowledgeWorkbench();
-        if (restoreSearchFocus) restoreInputFocusAfterRender(restoreSearchFocus.id, restoreSearchFocus);
       }
       return;
     }
@@ -17192,6 +17186,18 @@ function bindEvents() {
   });
 
   knowledgeView.addEventListener('keydown', (event) => {
+    if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter') {
+      if (event.isComposing || Number(event.keyCode) === 229) return;
+      event.preventDefault();
+      const rawSearch = event.target.id === 'wikiRawSearch';
+      const draftKey = rawSearch ? 'wikiRawSearchDraft' : 'wikiDocSearchDraft';
+      const searchKey = rawSearch ? 'wikiRawSearch' : 'wikiDocSearch';
+      state[draftKey] = event.target.value || '';
+      state[searchKey] = state[draftKey];
+      state.wikiSelectedPath = '';
+      renderKnowledgeWorkbench();
+      return;
+    }
     if (event.target.id === 'wikiFolderDraftName') {
       if (event.key === 'Enter') {
         event.preventDefault();
