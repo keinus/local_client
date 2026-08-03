@@ -762,7 +762,13 @@ function buildRenderExpression() {
       window.__agenticSmokeRender.appendEvent(streamErrorEvent);
       await waitFor(() => {
         const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
-        return transcript?.querySelector('[data-agentic-segment-kind="error"]')?.textContent?.includes('UND_ERR_SOCKET');
+        const errorSegment = transcript?.querySelector('[data-agentic-segment-kind="error"]');
+        const details = errorSegment?.querySelector('details');
+        if (details && !details.open) {
+          details.open = true;
+          details.dispatchEvent(new Event('toggle'));
+        }
+        return errorSegment?.textContent?.includes('UND_ERR_SOCKET');
       });
       const streamErrorCompletionState = window.__agenticSmokeRender.completeRun({
         runId: 'agentic_stream_error_preservation_smoke',
@@ -781,7 +787,13 @@ function buildRenderExpression() {
       });
       await waitFor(() => {
         const transcript = document.querySelector('[data-agentic-transcript-run-id="agentic_stream_error_preservation_smoke"]');
-        const errorText = transcript?.querySelector('[data-agentic-segment-kind="error"]')?.textContent || '';
+        const errorSegment = transcript?.querySelector('[data-agentic-segment-kind="error"]');
+        const details = errorSegment?.querySelector('details');
+        if (details && !details.open) {
+          details.open = true;
+          details.dispatchEvent(new Event('toggle'));
+        }
+        const errorText = errorSegment?.textContent || '';
         return errorText.includes('TypeError: terminated') &&
           errorText.includes('UND_ERR_SOCKET') &&
           errorText.includes('other side closed');
@@ -1089,6 +1101,68 @@ function buildRenderExpression() {
       const cancelPreservationSnapshot = {
         messageText: document.getElementById('agenticMessages')?.textContent || ''
       };
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_error_group_smoke',
+        status: 'failed',
+        prompt: 'group retained loop errors',
+        finalText: 'failed final summary',
+        error: 'terminal run failure',
+        agenticEvents: [
+          { type: 'step_start', step: 4 },
+          { type: 'runtime_retry', step: 4, message: 'first loop failure', output: { status: 'retrying', code: 'retry_one' } },
+          { type: 'runtime_retry', step: 4, message: 'second <span data-error-injection="true">loop</span> failure', output: { status: 'retrying', code: 'retry_two' } },
+          { type: 'runtime_error', step: 4, message: 'terminal loop failure', output: { status: 'failed', code: 'retry_terminal' } },
+          { type: 'model_step', step: 4, output: { finishReason: 'tool_calls' } },
+          { type: 'step_start', step: 5 },
+          { type: 'run_error', message: 'cancel summary', output: { status: 'failed', code: 'cancelled' } }
+        ],
+        errorLog: [
+          { step: 5, type: 'stream_error', message: 'later step failure', output: { status: 'retrying', code: 'socket_closed' } }
+        ]
+      });
+      await waitFor(() => document.querySelectorAll('[data-agentic-error-group]').length === 3);
+      const errorGroups = [...document.querySelectorAll('[data-agentic-error-group]')];
+      const step4ErrorGroup = document.querySelector('[data-agentic-error-group="step:4"]');
+      const step5ErrorGroup = document.querySelector('[data-agentic-error-group="step:5"]');
+      const runErrorGroup = document.querySelector('[data-agentic-error-group="run"]');
+      const errorGroupsClosedByDefault = errorGroups.every((group) => group.querySelector('details')?.open === false);
+      const step4Details = step4ErrorGroup?.querySelector('details');
+      const runDetails = runErrorGroup?.querySelector('details');
+      if (step4Details) {
+        step4Details.open = true;
+        step4Details.dispatchEvent(new Event('toggle'));
+      }
+      if (runDetails) {
+        runDetails.open = true;
+        runDetails.dispatchEvent(new Event('toggle'));
+      }
+      await waitFor(() => step4ErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
+      await waitFor(() => runErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
+      const step4ActivityGroup = document.querySelector('[data-agentic-step-activity="4"]');
+      const errorGroupSnapshot = {
+        groups: errorGroups.length,
+        step4Count: step4ErrorGroup?.getAttribute('data-agentic-error-count') || '',
+        step5Count: step5ErrorGroup?.getAttribute('data-agentic-error-count') || '',
+        runCount: runErrorGroup?.getAttribute('data-agentic-error-count') || '',
+        allClosed: errorGroupsClosedByDefault,
+        step4Title: step4ErrorGroup?.querySelector('.agentic-segment-title')?.textContent || '',
+        step5Title: step5ErrorGroup?.querySelector('.agentic-segment-title')?.textContent || '',
+        runTitle: runErrorGroup?.querySelector('.agentic-segment-title')?.textContent || '',
+        step4Entries: step4ErrorGroup?.querySelectorAll('[data-agentic-error-item]').length || 0,
+        step4Statuses: [...(step4ErrorGroup?.querySelectorAll('.agentic-error-group-item-head .pill') || [])]
+          .map((pill) => pill.textContent || ''),
+        step4EntryTexts: [...(step4ErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code') || [])]
+          .map((entry) => entry.textContent || ''),
+        step4BeforeActivity: Boolean(step4ErrorGroup && step4ActivityGroup && (
+          step4ErrorGroup.compareDocumentPosition(step4ActivityGroup) & Node.DOCUMENT_POSITION_FOLLOWING
+        )),
+        step5Status: step5ErrorGroup?.querySelector('.agentic-error-group-item-head .pill')?.textContent || '',
+        runEntries: runErrorGroup?.querySelectorAll('[data-agentic-error-item]').length || 0,
+        runText: runErrorGroup?.textContent || '',
+        injectedElements: step4ErrorGroup?.querySelectorAll('[data-error-injection]').length || 0,
+        step4Text: step4ErrorGroup?.textContent || '',
+        standaloneErrorCards: document.querySelectorAll('.agentic-segment-error:not(.agentic-error-group)').length
+      };
       window.__agenticSmokeRender.renderRuns({
         threadId: 'agentic-thinking-history-merge-thread',
         selectedRunId: 'agentic_thinking_history_merge_run',
@@ -1217,10 +1291,94 @@ function buildRenderExpression() {
         historyNewChatSnapshot,
         historySelectedSnapshot,
         cancelPreservationSnapshot,
+        errorGroupSnapshot,
         thinkingHistoryMergeSnapshot,
         commandUiSnapshot,
         agenticPromptAutoGrowSnapshot,
         runHistoryLayoutSnapshot
+      };
+    })();
+  `;
+}
+
+function buildErrorGroupRenderExpression() {
+  return `
+    (async () => {
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const waitFor = async (predicate, timeoutMs = 10000, stepMs = 80) => {
+        const startedAt = Date.now();
+        while (Date.now() - startedAt < timeoutMs) {
+          const value = await predicate();
+          if (value) return value;
+          await wait(stepMs);
+        }
+        throw new Error('wait_timeout:' + predicate.toString());
+      };
+      await waitFor(() => window.__agenticSmokeRender);
+      window.__agenticSmokeRender.renderRun({
+        runId: 'agentic_error_group_smoke',
+        status: 'failed',
+        prompt: 'group retained loop errors',
+        finalText: 'failed final summary',
+        error: 'terminal run failure',
+        agenticEvents: [
+          { type: 'step_start', step: 4 },
+          { type: 'runtime_retry', step: 4, message: 'first loop failure', output: { status: 'retrying', code: 'retry_one' } },
+          { type: 'runtime_retry', step: 4, message: 'second <span data-error-injection="true">loop</span> failure', output: { status: 'retrying', code: 'retry_two' } },
+          { type: 'runtime_error', step: 4, message: 'terminal loop failure', output: { status: 'failed', code: 'retry_terminal' } },
+          { type: 'model_step', step: 4, output: { finishReason: 'tool_calls' } },
+          { type: 'step_start', step: 5 },
+          { type: 'run_error', message: 'cancel summary', output: { status: 'failed', code: 'cancelled' } }
+        ],
+        errorLog: [
+          { step: 5, type: 'stream_error', message: 'later step failure', output: { status: 'retrying', code: 'socket_closed' } }
+        ]
+      });
+      await waitFor(() => document.querySelectorAll('[data-agentic-error-group]').length === 3);
+      const errorGroups = [...document.querySelectorAll('[data-agentic-error-group]')];
+      const step4ErrorGroup = document.querySelector('[data-agentic-error-group="step:4"]');
+      const step5ErrorGroup = document.querySelector('[data-agentic-error-group="step:5"]');
+      const runErrorGroup = document.querySelector('[data-agentic-error-group="run"]');
+      const errorGroupsClosedByDefault = errorGroups.every((group) => group.querySelector('details')?.open === false);
+      const step4Details = step4ErrorGroup?.querySelector('details');
+      const runDetails = runErrorGroup?.querySelector('details');
+      if (step4Details) {
+        step4Details.open = true;
+        step4Details.dispatchEvent(new Event('toggle'));
+      }
+      if (runDetails) {
+        runDetails.open = true;
+        runDetails.dispatchEvent(new Event('toggle'));
+      }
+      await waitFor(() => step4ErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
+      await waitFor(() => runErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code').length === 3);
+      const step4ActivityGroup = document.querySelector('[data-agentic-step-activity="4"]');
+      return {
+        ok: true,
+        errorGroupSnapshot: {
+          groups: errorGroups.length,
+          step4Count: step4ErrorGroup?.getAttribute('data-agentic-error-count') || '',
+          step5Count: step5ErrorGroup?.getAttribute('data-agentic-error-count') || '',
+          runCount: runErrorGroup?.getAttribute('data-agentic-error-count') || '',
+          allClosed: errorGroupsClosedByDefault,
+          step4Title: step4ErrorGroup?.querySelector('.agentic-segment-title')?.textContent || '',
+          step5Title: step5ErrorGroup?.querySelector('.agentic-segment-title')?.textContent || '',
+          runTitle: runErrorGroup?.querySelector('.agentic-segment-title')?.textContent || '',
+          step4Entries: step4ErrorGroup?.querySelectorAll('[data-agentic-error-item]').length || 0,
+          step4Statuses: [...(step4ErrorGroup?.querySelectorAll('.agentic-error-group-item-head .pill') || [])]
+            .map((pill) => pill.textContent || ''),
+          step4EntryTexts: [...(step4ErrorGroup?.querySelectorAll('[data-agentic-error-item] .agentic-segment-code') || [])]
+            .map((entry) => entry.textContent || ''),
+          step4BeforeActivity: Boolean(step4ErrorGroup && step4ActivityGroup && (
+            step4ErrorGroup.compareDocumentPosition(step4ActivityGroup) & Node.DOCUMENT_POSITION_FOLLOWING
+          )),
+          step5Status: step5ErrorGroup?.querySelector('.agentic-error-group-item-head .pill')?.textContent || '',
+          runEntries: runErrorGroup?.querySelectorAll('[data-agentic-error-item]').length || 0,
+          runText: runErrorGroup?.textContent || '',
+          injectedElements: step4ErrorGroup?.querySelectorAll('[data-error-injection]').length || 0,
+          step4Text: step4ErrorGroup?.textContent || '',
+          standaloneErrorCards: document.querySelectorAll('.agentic-segment-error:not(.agentic-error-group)').length
+        }
       };
     })();
   `;
@@ -1712,11 +1870,13 @@ async function main() {
       const completionOnly = process.argv.includes('--completion-only');
       const approvalOnly = process.argv.includes('--approval-only');
       const eventScrollOnly = process.argv.includes('--event-scroll-only');
+      const errorGroupOnly = process.argv.includes('--error-group-only');
       const finalReplayOnly = process.argv.includes('--final-replay-only');
       const contextCompressionOnly = process.argv.includes('--context-compression-only');
       const focusedMode = process.argv.some((arg) => [
         '--approval-only',
         '--completion-only',
+        '--error-group-only',
         '--event-scroll-only',
         '--final-replay-only',
         '--context-compression-only',
@@ -1738,6 +1898,8 @@ async function main() {
       const result: any = await client.evaluate(
         approvalOnly
           ? buildApprovalRenderExpression()
+          : errorGroupOnly
+            ? buildErrorGroupRenderExpression()
           : contextCompressionOnly
             ? buildContextCompressionRenderExpression()
           : completionOnly
@@ -1746,6 +1908,36 @@ async function main() {
               ? buildFinalReplayExpression()
               : buildRenderExpression()
       );
+      if (errorGroupOnly) {
+        const snapshot = result?.errorGroupSnapshot || {};
+        assert(result?.ok === true, `expected error group render result, got ${result?.error || JSON.stringify(result)}`);
+        assert(snapshot.groups === 3, `retained errors should render in three step-scoped groups, got ${JSON.stringify(snapshot)}`);
+        assert(snapshot.step4Count === '3', `step 4 should group three errors, got ${snapshot.step4Count}`);
+        assert(snapshot.step5Count === '1', `step 5 should group one error, got ${snapshot.step5Count}`);
+        assert(snapshot.runCount === '3', `run-level events and synthetic errors should remain together, got ${snapshot.runCount}`);
+        assert(snapshot.allClosed === true, 'error groups should be closed by default');
+        assert(String(snapshot.step4Title || '').includes('Step 4 오류'), `step 4 group title missing: ${snapshot.step4Title}`);
+        assert(String(snapshot.step5Title || '').includes('Step 5 오류'), `step 5 group title missing: ${snapshot.step5Title}`);
+        assert(String(snapshot.runTitle || '').includes('실행 오류'), `run-level group title missing: ${snapshot.runTitle}`);
+        assert(snapshot.step4Entries === 3, `expanded step 4 should expose three distinct errors, got ${snapshot.step4Entries}`);
+        assert(JSON.stringify(snapshot.step4Statuses) === JSON.stringify(['retrying', 'retrying', 'failed']), `expanded diagnostics should preserve retry status, got ${JSON.stringify(snapshot.step4Statuses)}`);
+        assert(String(snapshot.step4EntryTexts?.[0] || '').includes('retry_one'), `first step error should remain distinct, got ${JSON.stringify(snapshot.step4EntryTexts)}`);
+        assert(String(snapshot.step4EntryTexts?.[1] || '').includes('retry_two'), `second step error should remain distinct, got ${JSON.stringify(snapshot.step4EntryTexts)}`);
+        assert(String(snapshot.step4EntryTexts?.[2] || '').includes('retry_terminal'), `terminal step error should remain distinct, got ${JSON.stringify(snapshot.step4EntryTexts)}`);
+        assert(String(snapshot.step4EntryTexts?.[1] || '').includes('<span data-error-injection="true">loop</span>'), 'diagnostic HTML metacharacters should remain literal text');
+        assert(snapshot.step4BeforeActivity === true, 'step error group should stay at the first error occurrence before later step activity');
+        assert(snapshot.step5Status === 'retrying', `nested error-log output status should be preserved, got ${snapshot.step5Status}`);
+        assert(snapshot.runEntries === 3, `expanded run group should expose event, final, and run errors, got ${snapshot.runEntries}`);
+        assert(String(snapshot.runText || '').includes('cancel summary'), 'run_error event should remain in the run-level group');
+        assert(String(snapshot.runText || '').includes('failed final summary'), 'failed synthetic final text should remain in the run-level group');
+        assert(String(snapshot.runText || '').includes('terminal run failure'), 'synthetic run.error should remain in the run-level group');
+        assert(snapshot.injectedElements === 0, `diagnostic text should not inject DOM elements, got ${snapshot.injectedElements}`);
+        assert(String(snapshot.step4Text || '').includes('retry_one'), 'expanded diagnostics should preserve error codes');
+        assert(String(snapshot.step4Text || '').includes('terminal loop failure'), 'expanded diagnostics should preserve error messages');
+        assert(snapshot.standaloneErrorCards === 0, `grouped errors should not remain as standalone expanded cards, got ${snapshot.standaloneErrorCards}`);
+        console.log(JSON.stringify({ ok: true, errorGroupSnapshot: snapshot }));
+        return;
+      }
       if (contextCompressionOnly) {
         assert(result?.ok === true, 'expected context compression render result');
         assert(result.cardCount === 3, `each compaction phase should render as a card, got ${result.cardCount}`);
@@ -2057,6 +2249,30 @@ async function main() {
       assert(result.historySelectedSnapshot?.activeItems === 1, `selected execution history should mark exactly one active item, got ${result.historySelectedSnapshot?.activeItems}`);
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('partial answer before cancel'), 'cancelled Agentic refresh should preserve partial transcript output');
       assert(String(result.cancelPreservationSnapshot?.messageText || '').includes('client_disconnected'), 'cancelled Agentic refresh should keep the terminal disconnect reason without replacing transcript output');
+      assert(result.errorGroupSnapshot?.groups === 3, `retained errors should render in three step-scoped groups, got ${JSON.stringify(result.errorGroupSnapshot)}`);
+      assert(result.errorGroupSnapshot?.step4Count === '3', `step 4 should group three errors, got ${result.errorGroupSnapshot?.step4Count}`);
+      assert(result.errorGroupSnapshot?.step5Count === '1', `step 5 should group one error, got ${result.errorGroupSnapshot?.step5Count}`);
+      assert(result.errorGroupSnapshot?.runCount === '3', `run-level events and synthetic errors should remain together, got ${result.errorGroupSnapshot?.runCount}`);
+      assert(result.errorGroupSnapshot?.allClosed === true, 'error groups should be closed by default');
+      assert(String(result.errorGroupSnapshot?.step4Title || '').includes('Step 4 오류'), `step 4 group title missing: ${result.errorGroupSnapshot?.step4Title}`);
+      assert(String(result.errorGroupSnapshot?.step5Title || '').includes('Step 5 오류'), `step 5 group title missing: ${result.errorGroupSnapshot?.step5Title}`);
+      assert(String(result.errorGroupSnapshot?.runTitle || '').includes('실행 오류'), `run-level group title missing: ${result.errorGroupSnapshot?.runTitle}`);
+      assert(result.errorGroupSnapshot?.step4Entries === 3, `expanded step 4 should expose three distinct errors, got ${result.errorGroupSnapshot?.step4Entries}`);
+      assert(JSON.stringify(result.errorGroupSnapshot?.step4Statuses) === JSON.stringify(['retrying', 'retrying', 'failed']), `expanded diagnostics should preserve retry status, got ${JSON.stringify(result.errorGroupSnapshot?.step4Statuses)}`);
+      assert(String(result.errorGroupSnapshot?.step4EntryTexts?.[0] || '').includes('retry_one'), `first step error should remain distinct, got ${JSON.stringify(result.errorGroupSnapshot?.step4EntryTexts)}`);
+      assert(String(result.errorGroupSnapshot?.step4EntryTexts?.[1] || '').includes('retry_two'), `second step error should remain distinct, got ${JSON.stringify(result.errorGroupSnapshot?.step4EntryTexts)}`);
+      assert(String(result.errorGroupSnapshot?.step4EntryTexts?.[2] || '').includes('retry_terminal'), `terminal step error should remain distinct, got ${JSON.stringify(result.errorGroupSnapshot?.step4EntryTexts)}`);
+      assert(String(result.errorGroupSnapshot?.step4EntryTexts?.[1] || '').includes('<span data-error-injection="true">loop</span>'), 'diagnostic HTML metacharacters should remain literal text');
+      assert(result.errorGroupSnapshot?.step4BeforeActivity === true, 'step error group should stay at the first error occurrence before later step activity');
+      assert(result.errorGroupSnapshot?.step5Status === 'retrying', `nested error-log output status should be preserved, got ${result.errorGroupSnapshot?.step5Status}`);
+      assert(result.errorGroupSnapshot?.runEntries === 3, `expanded run group should expose event, final, and run errors, got ${result.errorGroupSnapshot?.runEntries}`);
+      assert(String(result.errorGroupSnapshot?.runText || '').includes('cancel summary'), 'run_error event should remain in the run-level group');
+      assert(String(result.errorGroupSnapshot?.runText || '').includes('failed final summary'), 'failed synthetic final text should remain in the run-level group');
+      assert(String(result.errorGroupSnapshot?.runText || '').includes('terminal run failure'), 'synthetic run.error should remain in the run-level group');
+      assert(result.errorGroupSnapshot?.injectedElements === 0, `diagnostic text should not inject DOM elements, got ${result.errorGroupSnapshot?.injectedElements}`);
+      assert(String(result.errorGroupSnapshot?.step4Text || '').includes('retry_one'), 'expanded diagnostics should preserve error codes');
+      assert(String(result.errorGroupSnapshot?.step4Text || '').includes('terminal loop failure'), 'expanded diagnostics should preserve error messages');
+      assert(result.errorGroupSnapshot?.standaloneErrorCards === 0, `grouped errors should not remain as standalone expanded cards, got ${result.errorGroupSnapshot?.standaloneErrorCards}`);
       assert(result.thinkingHistoryMergeSnapshot?.text === 'AB', `completed history refresh should not duplicate thinking, got ${result.thinkingHistoryMergeSnapshot?.text}`);
       assert(result.thinkingHistoryMergeSnapshot?.reasoningSegments === 1, `completed history refresh should keep one reasoning segment, got ${result.thinkingHistoryMergeSnapshot?.reasoningSegments}`);
       const layout = result.runHistoryLayoutSnapshot || {};
