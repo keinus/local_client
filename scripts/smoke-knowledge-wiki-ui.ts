@@ -642,7 +642,7 @@ function main() {
   assert(appText.includes('expectedSourceRevision'), 'Source saves should use optimistic revision protection');
   assert(appText.includes('sourceRevision: source.sourceRevision || 1'), 'Chat filing should preserve Source revision provenance');
   assert(appText.includes('function wikiEditorFormIsDirty'), 'Wiki edit forms should protect unsaved metadata and body changes');
-  assert(appText.includes('adminWikiIncludeNeedsRefreshInRag'), 'Admin should expose an explicit stale-Wiki RAG opt-in');
+  assert(rendererFilesContaining(rendererSources, 'adminWikiIncludeNeedsRefreshInRag').length > 0, 'Admin should expose an explicit stale-Wiki RAG opt-in');
   assert(stylesText.includes('min-height: 180px'), 'Knowledge tree should retain a usable minimum height');
   assert(rendererLacks(rendererSources, 'wikiRawMarkdownForDisplay'), 'raw source should not use a read-only markdown renderer transform');
   assert(rendererLacks(rendererSources, 'wiki-raw-markdown-section'), 'raw source should not mount the markdown renderer in read mode');

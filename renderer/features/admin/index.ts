@@ -1,5 +1,6 @@
 const { createAgenticAdminView } = require('./agentic-admin');
 const { createAdminController } = require('./controller');
+const { bindAdminEvents } = require('./events');
 const {
   createAdminConfigForm,
   previewMegabytesToBytes,
@@ -27,8 +28,7 @@ function createAdminFeature({
   renderStatusSummary,
   setInfo,
   synchronizeKnowledgeJobs,
-  refreshHistory,
-  bindAdminEvents
+  refreshHistory
 }) {
   let adminView = null;
 

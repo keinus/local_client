@@ -1077,6 +1077,51 @@ async function checkAdminFeatureConstruction() {
   ]), `Admin job notification order changed: ${JSON.stringify(notificationOrder)}`);
 }
 
+function checkAdminEventRegistration() {
+  const registrations = [];
+  const elements: Record<string, any> = {};
+  const documentStub = {
+    getElementById(id) {
+      if (!elements[id]) {
+        elements[id] = {
+          addEventListener(type) {
+            registrations.push(`${id}:${type}`);
+          }
+        };
+      }
+      return elements[id];
+    }
+  };
+  const eventsModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/events.ts',
+    { document: documentStub }
+  );
+  assertExactKeys(eventsModule, ['bindAdminEvents'], 'Admin events module exports changed');
+  const methods = new Proxy({}, {
+    get() {
+      return () => undefined;
+    }
+  });
+  eventsModule.bindAdminEvents({
+    state: {},
+    view: methods,
+    configForm: methods,
+    agenticAdminView: methods,
+    controller: methods,
+    jobsView: methods,
+    jobService: methods
+  });
+  assert(registrations[0] === 'refreshJobs:click', 'Admin first listener changed');
+  assert(registrations.includes('view-admin:keydown'), 'Admin keydown delegation missing');
+  assert(registrations.includes('view-admin:click'), 'Admin click delegation missing');
+  assert(registrations.includes('view-admin:input'), 'Admin input delegation missing');
+  assert(registrations.includes('view-admin:change'), 'Admin change delegation missing');
+  assert(registrations.at(-1) === 'checkUpstreamToken:click', 'Admin final listener changed');
+  const duplicateRegistrations = registrations.filter((registration, index) => registrations.indexOf(registration) !== index);
+  assert(duplicateRegistrations.length === 0, `Admin listener registration duplicated: ${JSON.stringify(duplicateRegistrations)}`);
+}
+
 async function main() {
   checkConfigFormConstruction();
   checkAgenticAdminConstruction();
@@ -1084,6 +1129,7 @@ async function main() {
   checkAdminViewConstruction();
   await checkAdminControllerConstruction();
   await checkAdminFeatureConstruction();
+  checkAdminEventRegistration();
   console.log(JSON.stringify({ ok: true }));
 }
 
