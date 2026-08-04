@@ -3,7 +3,7 @@ const path = require('node:path');
 const { sanitizeChatAttachmentMetadata } = require('../src/attachmentStore');
 const { __test } = require('../src/providerServer');
 const { readRendererSources, rendererContains } = require('./renderer-source-index');
-const { rendererDeclarationSources, rendererFunctionSource } = require('./renderer-ast');
+const { rendererDeclaration, rendererDeclarationSources, rendererFunctionSource } = require('./renderer-ast');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -74,12 +74,16 @@ function main() {
   ]);
   const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
   const attachmentViews = rendererDeclarationSources(rendererSources, [
-    'state',
+    'createRendererState',
     'renderViews',
     'renderAgenticView',
     'addAgenticAttachmentFiles',
     'startAgenticRun'
   ]);
+  const preparedOwner = rendererDeclaration(rendererSources, 'prepareChatTextAttachment');
+  assert(preparedOwner.relativePath === 'renderer/shared/attachments.ts', 'text attachment preparation owner mismatch');
+  const addOwner = rendererDeclaration(rendererSources, 'addChatAttachmentFiles');
+  assert(addOwner.relativePath === 'renderer/app.ts', 'Chat attachment controller moved during Shared phase');
   assert(/CHAT_TEXT_MIME_TYPES/.test(attachmentDefinitions), 'renderer text MIME allowlist missing');
   assert(/CHAT_ATTACHMENT_ACCEPT/.test(attachmentDefinitions), 'renderer file input accept list missing');
   assert(/function\s+prepareChatTextAttachment/.test(attachmentDefinitions), 'renderer text attachment preparation missing');

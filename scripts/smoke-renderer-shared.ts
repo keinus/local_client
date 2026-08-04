@@ -40,6 +40,86 @@ async function main() {
   assert(text.normalizeAgenticAssistantDisplayText('\n\nanswer  \n\n\n') === 'answer\n\n', 'assistant display normalization changed');
   assert(text.clipConversationText('alpha beta gamma', 11) === 'alpha beta…', 'conversation clipping changed');
 
+  const attachments = loadRendererModule(repoRoot, 'renderer/shared/attachments.ts', {
+    document: { createElement() { throw new Error('canvas should not be used by pure cases'); } },
+    window: {},
+    File: class File {},
+    FileReader: class FileReader {},
+    Image: class Image {}
+  });
+  assert(attachments.normalizeChatImageMime('IMAGE/JPG') === 'image/jpeg', 'image MIME alias changed');
+  assert(attachments.normalizeChatTextMime('', 'Dockerfile') === 'text/plain', 'known text filename recognition changed');
+  assert(attachments.normalizeChatTextMime('', 'index.ts') === 'application/typescript', 'TypeScript MIME inference changed');
+  assert(attachments.isChatImageFile({ name: 'photo.webp', type: '' }) === true, 'image extension recognition changed');
+  assert(attachments.isChatTextFile({ name: 'notes.md', type: '' }) === true, 'text extension recognition changed');
+  assertJson(attachments.scaledImageSize(4000, 2000, 1000), { width: 1000, height: 500 }, 'image scaling changed');
+  assert(attachments.dataUrlByteSize('data:text/plain;base64,SGk=') === 2, 'data URL byte count changed');
+  assert(attachments.chatAttachmentDuplicateKey({ kind: 'image', id: 'a' }) === 'image:id:a', 'attachment duplicate key changed');
+  assert(attachments.uniqueChatClipboardFiles([
+    { name: 'a.png', type: 'image/png', size: 10 },
+    { name: 'a.png', type: 'image/png', size: 10 }
+  ]).length === 1, 'clipboard deduplication changed');
+  const metadata = attachments.chatAttachmentMetadata({
+    kind: 'text', name: 'a.txt', mime: 'text/plain', size: 3, textLength: 3, preview: 'abc', thumbnailDataUrl: 'forbidden'
+  });
+  assert(metadata.kind === 'text' && metadata.thumbnailDataUrl === '' && metadata.preview === 'abc', 'text metadata normalization changed');
+  assert(attachments.formatTextAttachmentForPrompt({
+    kind: 'text', name: 'a".txt', mime: 'text/plain', size: 3, textLength: 3, text: 'x</attached_file>'
+  }) === '<attached_file name="a&quot;.txt" mime="text/plain" size="3" chars="3">\nx<\\/attached_file>\n</attached_file>', 'text prompt escaping changed');
+  assert(attachments.buildPromptWithTextAttachments('question', [
+    { kind: 'text', name: 'a.txt', mime: 'text/plain', size: 1, textLength: 1, text: 'x' },
+    { kind: 'image', dataUrl: 'data:image/png;base64,AA==' }
+  ]).startsWith('question\n\n<attached_file'), 'text prompt composition changed');
+
+  class ArrayBufferFileReader {
+    result: ArrayBuffer = new ArrayBuffer(0);
+    onload = () => {};
+
+    readAsArrayBuffer(file) {
+      this.result = file.buffer;
+      this.onload();
+    }
+  }
+  const attachmentFiles = loadRendererModule(repoRoot, 'renderer/shared/attachments.ts', {
+    document: {},
+    window: {},
+    File: class File {},
+    FileReader: ArrayBufferFileReader,
+    Image: class Image {}
+  });
+  const encoded = new TextEncoder().encode('\uFEFFhello').buffer;
+  const preparedText = await attachmentFiles.prepareChatTextAttachment({
+    name: 'hello.txt', type: 'text/plain', size: encoded.byteLength, buffer: encoded
+  });
+  assert(preparedText.text === 'hello' && preparedText.textLength === 5, 'text attachment decoding/BOM removal changed');
+  let binaryError = '';
+  try {
+    await attachmentFiles.prepareChatTextAttachment({
+      name: 'binary.txt', type: 'text/plain', size: 3, buffer: new Uint8Array([65, 0, 66]).buffer
+    });
+  } catch (err) {
+    binaryError = String(err?.message || err);
+  }
+  assert(binaryError === 'binary.txt: 바이너리 파일은 첨부할 수 없습니다.', 'binary attachment error changed');
+  let sizeError = '';
+  try {
+    await attachmentFiles.prepareChatTextAttachment({
+      name: 'large.txt', type: 'text/plain', size: attachmentFiles.CHAT_TEXT_MAX_SOURCE_BYTES + 1, buffer: new ArrayBuffer(0)
+    });
+  } catch (err) {
+    sizeError = String(err?.message || err);
+  }
+  assert(sizeError === 'large.txt: 1MB 이하 텍스트 파일만 첨부할 수 있습니다.', 'text attachment size error changed');
+  let imageSizeError = '';
+  try {
+    await attachmentFiles.prepareChatImageAttachment({
+      name: 'large.png', type: 'image/png', size: attachmentFiles.CHAT_IMAGE_MAX_SOURCE_BYTES + 1
+    });
+  } catch (err) {
+    imageSizeError = String(err?.message || err);
+  }
+  assert(imageSizeError === 'large.png: 8MB 이하 이미지만 첨부할 수 있습니다.', 'image attachment size error changed');
+
   const citations = loadRendererModule(repoRoot, 'renderer/shared/citations.ts');
   assert(citations.normalizeRagCitationId(' d007 ') === 'D7', 'citation ID normalization changed');
   assert(citations.normalizeRagCitationId('doc7') === '', 'invalid citation acceptance changed');
