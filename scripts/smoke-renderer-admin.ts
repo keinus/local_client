@@ -261,8 +261,99 @@ function checkConfigFormConstruction() {
   );
 }
 
+function checkAgenticAdminConstruction() {
+  const guard = constructionGuard();
+  const agenticModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/agentic-admin.ts',
+    guard.globals
+  );
+  assertExactKeys(agenticModule, ['createAgenticAdminView'], 'Agentic Admin module exports changed');
+  const state = {
+    adminSkills: [
+      { origin: 'builtin', name: 'builtin-skill', title: 'Built in', description: 'core', enabled: true },
+      { origin: 'user', name: 'user-skill', title: 'User skill', description: 'custom', enabled: true }
+    ],
+    adminSkillQuery: '',
+    adminSkillFilter: 'user',
+    adminSelectedSkillKey: '',
+    adminSkillEditor: null,
+    adminSkillPacks: [],
+    adminSkillPackBusy: false,
+    adminSkillsError: '',
+    adminSkillsLoading: false,
+    adminAgenticMcpJsonDraft: JSON.stringify({
+      enabled: true,
+      servers: [{ id: 'server-a', env: { API_KEY: 'secret' } }]
+    }),
+    adminAgenticMcpInstallations: {
+      enabled: true,
+      installed: [{ id: 'server-b', title: 'Server B', command: 'node', enabled: true }]
+    },
+    adminAgenticMcpStatus: {
+      enabled: true,
+      servers: [{ id: 'server-a', available: true, tools: 1 }]
+    },
+    adminAgenticMcpBusy: false,
+    adminAgenticMcpError: '',
+    adminAgenticMcpSelectedServerId: '',
+    adminAgenticMcpManualOpen: false,
+    adminAgenticMcpManifestOpen: false,
+    adminAgenticMcpManifestDraft: '',
+    adminAgenticToolDiagnostics: { python: { available: true, executable: 'python' } },
+    adminAgenticProcesses: [{ id: 'proc-a', status: 'running', pid: 42, command: 'node task.js' }],
+    adminAgenticToolError: '',
+    adminAgenticToolLoading: false
+  };
+  const view = agenticModule.createAgenticAdminView({
+    state,
+    getCurrentConfig: guard.boundary('getCurrentConfig', () => ({
+      agentic: {
+        mcp: {
+          enabled: true,
+          discoveryTimeoutMs: 5000,
+          callTimeoutMs: 300000,
+          cacheTtlMs: 30000,
+          servers: [{ id: 'server-a', title: 'Server A', command: 'node', enabled: true }]
+        },
+        toolOutput: { maxBytes: 100000, persistOverBytes: 60000 },
+        approvals: { mode: 'manual', timeoutMs: 300000, alwaysAllow: false },
+        terminal: { backend: 'local', defaultTimeoutMs: 300000 },
+        codeExecution: { pythonPath: '', mode: 'project' },
+        skills: { skillManageEnabled: true, guardMode: 'strict' }
+      }
+    })),
+    renderAdminUi: guard.boundary('renderAdminUi', () => undefined)
+  });
+  guard.assertSilent('Agentic Admin view');
+  assertExactKeys(view, [
+    'adminSkillKey',
+    'adminSkillByKey',
+    'filteredAdminSkills',
+    'adminSkillsHtml',
+    'renderAdminSkills',
+    'defaultSkillTemplate',
+    'defaultAgenticMcpSettings',
+    'adminAgenticMcpJson',
+    'adminAgenticMcpSecretWarning',
+    'updateAdminMcpSecretWarning',
+    'adminMcpInstalledRows',
+    'adminMcpRowById',
+    'adminMcpManagementHtml',
+    'renderAdminMcpPanel',
+    'renderAdminMcpUi',
+    'adminAgenticToolsHtml'
+  ], 'Agentic Admin view API changed');
+  assert(view.filteredAdminSkills().map((skill) => skill.name).join(',') === 'user-skill', 'Admin skill filtering changed');
+  assert(view.adminSkillKey({ origin: 'user', name: 'user-skill' }) === 'user:user-skill', 'Admin skill key changed');
+  assert(view.adminAgenticMcpSecretWarning().includes('server-a.API_KEY'), 'Admin MCP secret warning changed');
+  assert(view.adminMcpInstalledRows().map((row) => row.id).join(',') === 'server-a,server-b', 'Admin MCP row merge order changed');
+  assert(view.adminAgenticToolsHtml().includes('data-admin-process-kill="proc-a"'), 'Admin process action markup changed');
+}
+
 function main() {
   checkConfigFormConstruction();
+  checkAgenticAdminConstruction();
   console.log(JSON.stringify({ ok: true }));
 }
 

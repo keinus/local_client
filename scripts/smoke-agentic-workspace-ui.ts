@@ -28,6 +28,8 @@ function main() {
   const conversationTextSource = rendererSourceText(rendererSources, 'renderer/shared/conversation-text.ts');
   const agenticEventsSource = rendererSourceText(rendererSources, 'renderer/shared/agentic-events.ts');
   const modelsSource = rendererSourceText(rendererSources, 'renderer/shared/models.ts');
+  const agenticAdminSource = rendererSourceText(rendererSources, 'renderer/features/admin/agentic-admin.ts');
+  const adminConfigFormSource = rendererSourceText(rendererSources, 'renderer/features/admin/config-form.ts');
   const css = read('renderer/styles.css');
   const agenticCss = read('renderer/styles-v3/50-agentic.css');
   const agenticLoop = read('src/agentic/agenticLoop.ts');
@@ -424,8 +426,8 @@ function main() {
   assert(!/const\s+conversationId/.test(viewSource), 'Agentic view should not compute a raw thread id for display');
   assert(!/esc\(runId\s*\|\|\s*'pending'\)/.test(runListSource), 'Agentic run list should not render raw run ids');
   assert(!/esc\(run\.runId\s*\|\|\s*'pending'\)/.test(answerViewerSource), 'Agentic answer meta should not render raw run ids');
-  assert(/adminAgenticAlwaysAllow/.test(app), 'Admin always allow approval option missing');
-  assert(/cfg\.agentic\.approvals\.alwaysAllow/.test(app), 'Admin always allow option should be saved');
+  assert(/adminAgenticAlwaysAllow/.test(agenticAdminSource), 'Admin always allow approval option missing');
+  assert(/cfg\.agentic\.approvals\.alwaysAllow/.test(adminConfigFormSource), 'Admin always allow option should be saved');
   assert(/waiting_approval/.test(app), 'Agentic approval waiting status missing');
   assert(/approval_required/.test(app), 'Agentic approval required event handling missing');
   assert(/agentic-layout/.test(css), 'Agentic layout style missing');
