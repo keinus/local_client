@@ -1767,19 +1767,24 @@ git commit -m "test(renderer): lock phase 2 module ownership"
 - Consumes all Phase 2 modules and the existing Electron/CDP and real-model smoke harnesses.
 - Produces evidence that Chat, Admin, Knowledge/Wiki, Agentic, attachment/focus, and conversation-find user flows remain operational.
 
-- [ ] **Step 1: Run self-launching targeted Electron smokes**
+- [ ] **Step 1: Run four self-launching targeted Electron smokes and one Agentic workspace source contract**
 
-Run:
+Run the four self-launching Electron UI smokes:
 
 ```powershell
 npm.cmd run smoke:chat-attachment-paste-ui
 npm.cmd run smoke:conversation-find
 npm.cmd run smoke:agentic-rendering
-npm.cmd run smoke:agentic-workspace-ui
 npm.cmd run smoke:knowledge-kb-lifecycle-ui
 ```
 
-Expected: every UI smoke exits zero. If a smoke fails, reproduce it alone, identify the first behavior/order difference, add a focused assertion to the relevant Phase 2 smoke, then fix only that regression and rerun the task's targeted gate.
+Run the Node-only Agentic workspace static source contract:
+
+```powershell
+npm.cmd run smoke:agentic-workspace-ui
+```
+
+Expected: all four runtime UI smokes exit zero, and the static source contract exits zero with `{"ok":true,"checks":236}`. If a runtime UI smoke fails, reproduce it alone and identify the first behavior/order difference. If the static contract fails, reproduce it alone and identify the first source ownership or contract mismatch. Add a focused assertion to the relevant Phase 2 smoke, fix only that regression, and rerun the affected targeted gate.
 
 - [ ] **Step 2: Run the external-CDP Workspace and Admin flows against one isolated app**
 
