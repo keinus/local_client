@@ -198,10 +198,72 @@ function checkMessagesView() {
   );
 }
 
+function checkView() {
+  const guard = constructionGuard();
+  const { createChatView } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/view.ts',
+    guard.globals
+  );
+  const noop = guard.boundary('callback');
+  const view = createChatView({
+    state: {},
+    modelService: {
+      fallbackModelId: noop,
+      availableModelRecords: noop,
+      findModelRecord: noop
+    },
+    history: {
+      latestThreadPreview: noop,
+      threadDisplayTitle: noop,
+      threadSearchText: noop
+    },
+    rag: { renderRagSearchDebugDetails: noop },
+    messagesView: { renderMessages: noop },
+    sessionPresets: {},
+    sessionPresetLabels: {},
+    shellPorts: {
+      resizePromptElement: noop,
+      nextPaintFrame: noop,
+      conversationFindToolbarHtml: noop
+    },
+    knowledgePorts: { wikiStatCount: noop },
+    jobService: { activeJobCount: noop }
+  });
+  guard.assertSilent('view');
+  assertExactKeys(view, [
+    'mount', 'mergeWorkspaceConversationRenderOptions',
+    'scheduleWorkspaceConversationRender', 'flushWorkspaceConversationRender',
+    'showChatNotice', 'workspacePromptElement', 'setActiveWorkspacePromptValue',
+    'isCompactWorkspaceViewport', 'workspaceChatControlsExpanded',
+    'workspacePromptMaxHeight', 'resizeWorkspacePrompt',
+    'workspaceChatScrollElement', 'markWorkspaceChatProgrammaticScroll',
+    'isWorkspaceChatProgrammaticScroll', 'rememberWorkspaceChatScroll',
+    'workspaceChatScrollTopBeforeRender', 'syncWorkspaceChatScrollAfterRender',
+    'restoreWorkspaceChatScrollAfterRender', 'afterConversationRender',
+    'shouldHonorAsyncWorkspaceForceScroll', 'syncWorkspaceRangePair',
+    'renderWorkspaceTuningUi', 'workspaceRagModeLabel', 'workspaceRagTone',
+    'workspaceRetrievalLabel', 'currentChatStatusLabel', 'chatStatusTone',
+    'chatStatusDetail', 'currentThreadRecord', 'currentThreadTitle',
+    'currentWorkspaceMode', 'syncWorkspaceSidebarMode',
+    'workspaceStatusPillHtml', 'workspaceSignalCardHtml',
+    'chatSuggestionCardHtml', 'renderStatusSummary',
+    'syncWorkspaceStatusPanel', 'syncChatComposerState',
+    'normalizeSessionTuningValue', 'hasDuplicateChatAttachment',
+    'addChatAttachmentFiles', 'removeChatAttachment',
+    'renderChatAttachmentPreview', 'currentSessionPresetKey',
+    'filteredThreads', 'renderSessionPresetButtons', 'renderModelSelect',
+    'renderThreadList', 'renderWorkspaceSidebar', 'renderWorkspaceModeUi',
+    'renderWorkspaceConversation', 'syncChatControls'
+  ], 'view API changed');
+  assert(view.normalizeSessionTuningValue('17', 20) === 17, 'session tuning normalization changed');
+}
+
 function main() {
   checkHistory();
   checkRag();
   checkMessagesView();
+  checkView();
   console.log(JSON.stringify({ ok: true }));
 }
 

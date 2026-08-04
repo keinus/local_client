@@ -172,19 +172,19 @@ git commit -m "refactor(renderer): extract chat message presentation"
 - `createChatView({ state, modelService, history, messagesView, attachmentService, dom, ports })` returns `mount`, `showNotice`, `mergeWorkspaceConversationRenderOptions`, `scheduleWorkspaceConversationRender`, `flushWorkspaceConversationRender`, `workspacePromptElement`, `setActiveWorkspacePromptValue`, `workspaceChatControlsExpanded`, `resizeWorkspacePrompt`, `workspaceChatScrollElement`, `rememberWorkspaceChatScroll`, `afterConversationRender`, `renderWorkspaceTuningUi`, `currentWorkspaceMode`, `renderStatusSummary`, `syncWorkspaceStatusPanel`, `syncChatComposerState`, `normalizeSessionTuningValue`, `hasDuplicateChatAttachment`, `addChatAttachmentFiles`, `removeChatAttachment`, `renderChatAttachmentPreview`, `currentSessionPresetKey`, `filteredThreads`, `renderSessionPresetButtons`, `renderModelSelect`, `renderThreadList`, `renderWorkspaceSidebar`, `renderWorkspaceModeUi`, `renderWorkspaceConversation`, and `syncChatControls`.
 - Shell ports are `conversationFindToolbarHtml`, `conversationFindState`, `syncConversationFindHighlights`, and `nextPaintFrame`; they remain lazy named callbacks.
 
-- [ ] **Step 1: Add the failing view ownership/API contract**
+- [x] **Step 1: Add the failing view ownership/API contract**
 
 Add `renderer/features/chat/view.ts` and exact factory members to the architecture smoke, then run it and confirm the missing-module failure.
 
-- [ ] **Step 2: Move workspace mount and state-only rendering**
+- [x] **Step 2: Move workspace mount and state-only rendering**
 
 Move only the `workspace.innerHTML` block from `renderViews()` into `mount()`. Keep Agentic, Knowledge, Admin mounting and `updateView()` in `app.ts`, replacing Chat calls with view/facade calls.
 
-- [ ] **Step 3: Move status, controls, composer, attachments, thread rail, and scroll logic**
+- [x] **Step 3: Move status, controls, composer, attachments, thread rail, and scroll logic**
 
 Keep shared file decoding in `shared/attachments.ts` and generic scroll primitives in `shared/dom.ts`. Inject `resizePromptElement` and `nextPaintFrame` because Agentic/Shell still use them. Preserve requestAnimationFrame counts, pinned-scroll rules, focus, attachment limits, and notices exactly.
 
-- [ ] **Step 4: Verify view behavior and commit**
+- [x] **Step 4: Verify view behavior and commit**
 
 Run:
 

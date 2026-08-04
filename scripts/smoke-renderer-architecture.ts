@@ -109,10 +109,10 @@ const phase2OwnerContracts = [
     'activeVectorDrainJob', 'currentVectorJob'
   ]],
   ['renderer/app.ts', [
-    'persistActiveThreadId', 'showChatNotice', 'showIngestNotice',
+    'persistActiveThreadId', 'showIngestNotice',
     'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
-    'hasDuplicateChatAttachment', 'hasDuplicateAgenticAttachment',
-    'addChatAttachmentFiles', 'addAgenticAttachmentFiles', 'bindEvents', 'bootstrap'
+    'hasDuplicateAgenticAttachment', 'addAgenticAttachmentFiles',
+    'bindEvents', 'bootstrap'
   ]]
 ];
 
@@ -220,13 +220,15 @@ const phase3ExportContracts = [
 const phase4OwnerContracts = [
   ['renderer/features/chat/history.ts', ['createChatHistory']],
   ['renderer/features/chat/rag.ts', ['createChatRag']],
-  ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']]
+  ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']],
+  ['renderer/features/chat/view.ts', ['createChatView']]
 ];
 
 const phase4ExportContracts = [
   ['renderer/features/chat/history.ts', ['createChatHistory']],
   ['renderer/features/chat/rag.ts', ['createChatRag']],
-  ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']]
+  ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']],
+  ['renderer/features/chat/view.ts', ['createChatView']]
 ];
 
 const phase4FactoryContracts = [
@@ -258,6 +260,20 @@ const phase4FactoryContracts = [
       'mountChatWikiSaveActions', 'chatWikiDraftTitle',
       'showChatWikiDraftModal', 'renderMessages', 'showChatCitationModal',
       'handleChatCitationClick'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/chat/view.ts',
+    factoryName: 'createChatView',
+    members: [
+      'mount', 'scheduleWorkspaceConversationRender',
+      'flushWorkspaceConversationRender', 'showChatNotice',
+      'workspacePromptElement', 'resizeWorkspacePrompt',
+      'workspaceChatScrollElement', 'renderStatusSummary',
+      'syncChatComposerState', 'addChatAttachmentFiles',
+      'renderChatAttachmentPreview', 'renderModelSelect',
+      'renderWorkspaceSidebar', 'renderWorkspaceConversation',
+      'syncChatControls'
     ]
   }
 ];

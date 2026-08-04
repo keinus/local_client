@@ -75,6 +75,7 @@ function main() {
   const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
   const attachmentViews = rendererDeclarationSources(rendererSources, [
     'createRendererState',
+    'createChatView',
     'renderViews',
     'renderAgenticView',
     'addAgenticAttachmentFiles',
@@ -83,7 +84,7 @@ function main() {
   const preparedOwner = rendererDeclaration(rendererSources, 'prepareChatTextAttachment');
   assert(preparedOwner.relativePath === 'renderer/shared/attachments.ts', 'text attachment preparation owner mismatch');
   const addOwner = rendererDeclaration(rendererSources, 'addChatAttachmentFiles');
-  assert(addOwner.relativePath === 'renderer/app.ts', 'Chat attachment controller moved during Shared phase');
+  assert(addOwner.relativePath === 'renderer/features/chat/view.ts', 'Chat attachment view owner mismatch');
   assert(/CHAT_TEXT_MIME_TYPES/.test(attachmentDefinitions), 'renderer text MIME allowlist missing');
   assert(/CHAT_ATTACHMENT_ACCEPT/.test(attachmentDefinitions), 'renderer file input accept list missing');
   assert(/function\s+prepareChatTextAttachment/.test(attachmentDefinitions), 'renderer text attachment preparation missing');
