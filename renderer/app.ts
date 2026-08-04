@@ -55,6 +55,20 @@ const {
   loadStoredAgenticThreadId,
   loadStoredAgenticWorkspaceId
 } = require('./shared/storage');
+const {
+  setInfo,
+  setValue,
+  setChecked,
+  setNotice,
+  focusElementWithoutScroll,
+  scrollScrollableToBottom,
+  scrollMaxTop,
+  elementHasVerticalScroll,
+  elementAllowsVerticalScroll,
+  scrollDistanceFromBottom,
+  shouldKeepScrollAtBottom,
+  restoreScrollablePosition
+} = require('./shared/dom');
 
 const VIEW_META = {
   workspace: { title: 'Chat', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
@@ -739,16 +753,6 @@ function adminSubnavHtml() {
   `;
 }
 
-function setInfo(id, value) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  if (typeof value === 'string') {
-    el.textContent = value;
-    return;
-  }
-  el.textContent = JSON.stringify(value, null, 2);
-}
-
 function structuredSummary(value) {
   if (Array.isArray(value)) return `array ${formatNumber(value.length)}`;
   if (value && typeof value === 'object') return `object ${formatNumber(Object.keys(value).length)} fields`;
@@ -1010,33 +1014,6 @@ function renderAdminHistoryReview(messages, groups, meta) {
     </div>
   `;
 }
-function setValue(id, value) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.value = value == null ? '' : String(value);
-}
-
-function setChecked(id, value) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.checked = Boolean(value);
-}
-
-function setNotice(id, text, tone = 'neutral') {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.textContent = text;
-  el.className = `notice ${tone}`;
-  if (id === 'ingestResultNotice') {
-    const hasText = Boolean(String(text || '').trim());
-    const panel = el.closest('.knowledge-status-panel');
-    if (panel) {
-      panel.hidden = !hasText;
-      panel.classList.toggle('hidden', !hasText);
-    }
-  }
-}
-
 function showChatNotice(text, tone = 'neutral') {
   setNotice('chatSystemMessage', text, tone);
 }
@@ -1097,16 +1074,6 @@ function workspacePromptElement() {
   return document.getElementById('chatPrompt');
 }
 
-function focusElementWithoutScroll(element) {
-  if (!element || typeof element.focus !== 'function' || element.disabled) return false;
-  try {
-    element.focus({ preventScroll: true });
-  } catch {
-    element.focus();
-  }
-  return document.activeElement === element;
-}
-
 function setActiveWorkspacePromptValue(value) {
   state.chatDraft = String(value || '');
 }
@@ -1156,34 +1123,6 @@ function resizeAgenticPrompt(promptEl = document.getElementById('agenticTaskProm
   resizePromptElement(promptEl);
 }
 
-function scrollScrollableToBottom(el, options = {}) {
-  if (!el) return;
-  const smooth = Boolean(options.smooth);
-  try {
-    el.scrollTo({
-      top: el.scrollHeight,
-      behavior: smooth ? 'smooth' : 'auto'
-    });
-  } catch {
-    el.scrollTop = el.scrollHeight;
-  }
-}
-
-function scrollMaxTop(el) {
-  if (!el) return 0;
-  return Math.max(0, Number(el.scrollHeight || 0) - Number(el.clientHeight || 0));
-}
-
-function elementHasVerticalScroll(el) {
-  return scrollMaxTop(el) > 1;
-}
-
-function elementAllowsVerticalScroll(el) {
-  if (!el || typeof window.getComputedStyle !== 'function') return false;
-  const style = window.getComputedStyle(el);
-  return /(auto|scroll|overlay)/.test(String(style.overflowY || ''));
-}
-
 function workspaceChatScrollElement(el = null) {
   const box = el || document.getElementById('chatMessages');
   if (box && elementHasVerticalScroll(box)) return box;
@@ -1218,22 +1157,6 @@ function isWorkspaceChatProgrammaticScroll(el) {
   const now = Number(performance?.now?.() || Date.now());
   if (now > Number(state.workspaceChatProgrammaticScrollUntil || 0)) return false;
   return Math.abs(Number(el.scrollTop || 0) - Number(state.workspaceChatProgrammaticScrollTargetTop || 0)) <= 6;
-}
-
-function scrollDistanceFromBottom(el) {
-  if (!el) return 0;
-  return Math.max(0, Number(el.scrollHeight || 0) - Number(el.scrollTop || 0) - Number(el.clientHeight || 0));
-}
-
-function shouldKeepScrollAtBottom(el, threshold = 8) {
-  if (!el) return false;
-  return scrollDistanceFromBottom(el) <= Math.max(0, Number(threshold || 0));
-}
-
-function restoreScrollablePosition(el, scrollTop) {
-  if (!el) return;
-  const maxTop = scrollMaxTop(el);
-  el.scrollTop = Math.max(0, Math.min(Number(scrollTop || 0), maxTop));
 }
 
 function rememberWorkspaceChatScroll(el) {

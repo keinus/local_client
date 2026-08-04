@@ -69,6 +69,52 @@ async function main() {
   });
   assert(throwingStorage.loadStoredAgenticThreadId() === '', 'best-effort storage read changed');
   throwingStorage.saveStoredAgenticThreadId('ignored');
+
+  const noticePanel = { hidden: true, classList: { hidden: true, toggle(_name, force) { this.hidden = force; } } };
+  const elements = {
+    info: { textContent: '' },
+    value: { value: '' },
+    checked: { checked: false },
+    ingestResultNotice: {
+      textContent: '',
+      className: '',
+      closest() { return noticePanel; }
+    }
+  };
+  let activeElement = null;
+  const document = {
+    getElementById(id) { return elements[id] || null; },
+    get activeElement() { return activeElement; }
+  };
+  const dom = loadRendererModule(repoRoot, 'renderer/shared/dom.ts', {
+    document,
+    window: { getComputedStyle: (el) => el.computedStyle }
+  });
+  dom.setInfo('info', { ok: true });
+  dom.setValue('value', 42);
+  dom.setChecked('checked', 1);
+  dom.setNotice('ingestResultNotice', '?꾨즺', 'good');
+  assert(elements.info.textContent === '{\n  "ok": true\n}', 'info JSON rendering changed');
+  assert(elements.value.value === '42', 'element value assignment changed');
+  assert(elements.checked.checked === true, 'checkbox assignment changed');
+  assert(elements.ingestResultNotice.className === 'notice good', 'notice class changed');
+  assert(noticePanel.hidden === false && noticePanel.classList.hidden === false, 'ingest notice panel visibility changed');
+
+  const focusable = { disabled: false, focus() { activeElement = this; } };
+  assert(dom.focusElementWithoutScroll(focusable) === true, 'focus-without-scroll result changed');
+  const scrollBox = { scrollHeight: 200, clientHeight: 50, scrollTop: 145, computedStyle: { overflowY: 'auto' } };
+  assert(dom.scrollMaxTop(scrollBox) === 150, 'scroll max changed');
+  assert(dom.scrollDistanceFromBottom(scrollBox) === 5, 'scroll distance changed');
+  assert(dom.shouldKeepScrollAtBottom(scrollBox, 8) === true, 'bottom pin threshold changed');
+  assert(dom.elementHasVerticalScroll(scrollBox) === true, 'vertical scroll detection changed');
+  assert(dom.elementAllowsVerticalScroll(scrollBox) === true, 'overflow policy detection changed');
+  dom.restoreScrollablePosition(scrollBox, 999);
+  assert(scrollBox.scrollTop === 150, 'scroll restoration clamp changed');
+  const fallbackScrollBox = { scrollHeight: 90, scrollTop: 0, scrollTo() { throw new Error('unsupported'); } };
+  dom.scrollScrollableToBottom(fallbackScrollBox);
+  assert(fallbackScrollBox.scrollTop === 90, 'scroll-to-bottom fallback changed');
+  dom.setNotice('ingestResultNotice', '', 'neutral');
+  assert(noticePanel.hidden === true && noticePanel.classList.hidden === true, 'empty ingest notice panel visibility changed');
   console.log(JSON.stringify({ ok: true }));
 }
 
