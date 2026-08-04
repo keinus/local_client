@@ -75,6 +75,7 @@ function main() {
   guard.assertSilent();
   assert(Object.keys(first).length === 198, `state property count changed: ${Object.keys(first).length}`);
   assert(JSON.stringify(first) === JSON.stringify(stateDefaults), 'state defaults or property order changed');
+  assert(first.agenticWorkspacePolicy === null, 'Agentic workspace policy default changed');
   assert(first.agenticThreadId === 'agentic-fixed', 'injected Agentic thread ID normalization changed');
 
   first.messages.push({ role: 'user' });
