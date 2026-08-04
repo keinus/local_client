@@ -657,10 +657,31 @@ function main() {
   assert(appText.includes('wikiDirectCreateDraftFromSource'), 'raw source should support direct Wiki page creation without LLM');
   assert(appText.includes('반영'), 'change-set review should expose the 반영 action');
   assertIncludesAny(appText, ['전체 거절', '변경 거절'], 'change-set review should expose reject');
-  const refreshJobsBlock = rendererFunctionSource(rendererSources, 'refreshJobs');
-  assert(refreshJobsBlock.includes('renderWikiImportStatus();'), 'job polling should refresh markdown import progress in-place');
-  assert(refreshJobsBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh vector queue and drain/rebuild progress in-place');
-  assert(!refreshJobsBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
+  const jobServiceStart = appText.indexOf('const { refreshJobs, cancelSelectedJob } = createJobService({');
+  const jobServiceEnd = appText.indexOf('\n});', jobServiceStart);
+  assert(jobServiceStart >= 0 && jobServiceEnd > jobServiceStart, 'job service composition callback missing');
+  const jobServiceBlock = appText.slice(jobServiceStart, jobServiceEnd);
+  const jobRefreshOrder = [
+    "document.getElementById('cancelJobId')",
+    'cancelEl.value = activeJob.job_id;',
+    "setValue('jobFilter', state.jobFilter);",
+    'await syncWikiImportState();',
+    'await syncWikiKbImportState();',
+    'await syncVectorState();',
+    'renderWikiImportStatus();',
+    'renderKbZipStatus();',
+    'renderAdminVectorStatus();',
+    'renderJobs();',
+    'renderOpsSummary();',
+    "setInfo('jobsRaw', state.jobs);"
+  ];
+  let priorJobRefreshIndex = -1;
+  for (const statement of jobRefreshOrder) {
+    const statementIndex = jobServiceBlock.indexOf(statement);
+    assert(statementIndex > priorJobRefreshIndex, `job refresh callback order changed at ${statement}`);
+    priorJobRefreshIndex = statementIndex;
+  }
+  assert(!jobServiceBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
   const payloadTooLargeBlock = rendererFunctionSource(rendererSources, 'isPayloadTooLargeResponse');
   assert(payloadTooLargeBlock.includes('available context size'), 'chat history compaction should detect context-size errors');
   assert(payloadTooLargeBlock.includes('too many tokens'), 'chat history compaction should detect token-limit errors');
@@ -710,7 +731,7 @@ function main() {
   assert(appText.includes('const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);'), 'Admin vector queue should show durable pending rows');
   assert(appText.includes('const liveStaged = Number(activeDrainProgress.staged);'), 'Admin vector queue should prefer live staged progress while draining');
   assert(appText.includes('const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;'), 'Admin vector queue should distinguish total and staged rows');
-  assert(refreshJobsBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
+  assert(jobServiceBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
   assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
   assert(!ipcText.includes('setVectorSyncDrainRunner'), 'Vector background drain hook should be removed for manual drain mode');
   assert(ipcText.includes("kind: 'wiki_vector_drain'") && ipcText.includes('startManagedWorkerJob'), 'Vector drain jobs should run through worker job infrastructure');

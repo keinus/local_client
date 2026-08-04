@@ -114,8 +114,73 @@ async function checkModels() {
   assert(calls.at(-1)[0] === 'admin' && calls.at(-1)[1] === false, 'admin final notification order changed');
 }
 
+async function checkJobs() {
+  const { createJobService } = loadRendererModule(repoRoot, 'renderer/shared/jobs.ts');
+  const state = { jobs: [] };
+  const calls = [];
+  let getAppApiCalls = 0;
+  let listResult = [
+    { job_id: 'done', status: 'completed' },
+    { job_id: 'active', status: 'running' }
+  ];
+  let cancelError: Error | null = null;
+  const api = {
+    async listJobs(payload) {
+      calls.push(['list', payload]);
+      return listResult;
+    },
+    async cancelJob(payload) {
+      calls.push(['cancel', payload]);
+      if (cancelError) throw cancelError;
+    }
+  };
+  const service = createJobService({
+    state,
+    getAppApi: () => {
+      getAppApiCalls += 1;
+      return api;
+    },
+    terminalStatuses: new Set(['completed', 'failed', 'canceled']),
+    async onJobsChanged({ jobs, activeJob }) {
+      calls.push(['changed', jobs.length, activeJob?.job_id || '']);
+    },
+    onCancelError(error) {
+      calls.push(['error', error.message]);
+    }
+  });
+  assert(calls.length === 0 && getAppApiCalls === 0, 'job service construction has side effects');
+  await service.refreshJobs();
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['list', { limit: 50 }],
+    ['changed', 2, 'active']
+  ]), `job refresh order changed: ${JSON.stringify(calls)}`);
+  assert(state.jobs === listResult, 'job list assignment identity changed');
+
+  calls.length = 0;
+  listResult = [];
+  await service.cancelSelectedJob('active');
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['cancel', { jobId: 'active' }],
+    ['list', { limit: 50 }],
+    ['changed', 0, '']
+  ]), `job cancel/refresh order changed: ${JSON.stringify(calls)}`);
+
+  calls.length = 0;
+  cancelError = new Error('cancel failed');
+  await service.cancelSelectedJob('active');
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['cancel', { jobId: 'active' }],
+    ['error', 'cancel failed']
+  ]), `job cancel error boundary changed: ${JSON.stringify(calls)}`);
+
+  calls.length = 0;
+  await service.cancelSelectedJob('');
+  assert(calls.length === 0, 'empty job ID no longer returns early');
+}
+
 async function main() {
   await checkModels();
+  await checkJobs();
   console.log(JSON.stringify({ ok: true }));
 }
 

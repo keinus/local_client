@@ -244,6 +244,7 @@ const state = createRendererState({
 });
 
 const { createModelService } = require('./shared/models');
+const { createJobService } = require('./shared/jobs');
 
 const {
   fallbackModelId,
@@ -267,6 +268,29 @@ const {
   },
   onAdminModelsChanged() {
     renderAdminModelCatalog();
+  }
+});
+
+const { refreshJobs, cancelSelectedJob } = createJobService({
+  state,
+  getAppApi,
+  terminalStatuses: TERMINAL_JOB_STATUSES,
+  async onJobsChanged({ activeJob }) {
+    const cancelEl = document.getElementById('cancelJobId');
+    if (cancelEl && activeJob?.job_id) cancelEl.value = activeJob.job_id;
+    setValue('jobFilter', state.jobFilter);
+    await syncWikiImportState();
+    await syncWikiKbImportState();
+    await syncVectorState();
+    renderWikiImportStatus();
+    renderKbZipStatus();
+    renderAdminVectorStatus();
+    renderJobs();
+    renderOpsSummary();
+    setInfo('jobsRaw', state.jobs);
+  },
+  onCancelError(err) {
+    setInfo('jobsRaw', '오류: ' + err.message);
   }
 });
 
@@ -13680,23 +13704,6 @@ async function refreshHistory(options = {}) {
   return true;
 }
 
-async function refreshJobs() {
-  state.jobs = (await window.appApi.listJobs({ limit: 50 })) || [];
-  const active = state.jobs.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || '')));
-  const cancelEl = document.getElementById('cancelJobId');
-  if (cancelEl && active?.job_id) cancelEl.value = active.job_id;
-  setValue('jobFilter', state.jobFilter);
-  await syncWikiImportState();
-  await syncWikiKbImportState();
-  await syncVectorState();
-  renderWikiImportStatus();
-  renderKbZipStatus();
-  renderAdminVectorStatus();
-  renderJobs();
-  renderOpsSummary();
-  setInfo('jobsRaw', state.jobs);
-}
-
 function clearPendingStream() {
   state.pendingMessages = [];
   state.activeStreamRequestId = '';
@@ -14954,16 +14961,6 @@ async function startAdminVectorDrain() {
     showAdminNotice(`Vector drain 시작 실패: ${err.message}`, 'danger');
   } finally {
     renderAdminVectorProgress();
-  }
-}
-
-async function cancelSelectedJob(jobId) {
-  if (!jobId) return;
-  try {
-    await window.appApi.cancelJob({ jobId });
-    await refreshJobs();
-  } catch (err) {
-    setInfo('jobsRaw', '오류: ' + err.message);
   }
 }
 
