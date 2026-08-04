@@ -125,7 +125,7 @@ function main() {
   assert(/agenticRunWorkspaceId\(row\)\s*===\s*currentWorkspaceId/.test(app), 'Agentic thread model lock must include the current workspace');
   assert(/function\s+agenticModelLocked/.test(app), 'Agentic thread model lock helper missing');
   assert(/function\s+resolveAgenticModelSelection/.test(app), 'Agentic model selection resolver missing');
-  assert(!/capable\[0\]\?\.id\s*\|\|\s*configured/.test(app), 'Agentic default must not fall back to an explicitly unsupported configured model');
+  assert(!/capable\[0\]\?\.id\s*\|\|\s*configured/.test(modelsSource), 'Agentic default must not fall back to an explicitly unsupported configured model');
   assert(/agenticCommandMenuOpen:\s*false/.test(stateSource), 'Agentic command menu state missing');
   assert(/AGENTIC_COMMAND_MENU_ITEMS/.test(app), 'Agentic command menu definition missing');
   assert(/function\s+agenticCommandFromPrompt/.test(app), 'Agentic renderer command parser missing');

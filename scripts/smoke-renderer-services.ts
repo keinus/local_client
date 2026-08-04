@@ -141,6 +141,10 @@ async function checkModels() {
   state.configSnapshot = { saved: { upstream: { model: 'agent' } } };
   assert(service.agenticCapableModelRecords().map((row) => row.id).join(',') === 'agent', 'Agentic model filtering changed');
   assert(service.defaultAgenticModelId() === 'agent', 'default Agentic model selection changed');
+  state.configSnapshot = { saved: { upstream: { model: 'blocked' } } };
+  assert(service.defaultAgenticModelId() === 'agent', 'default Agentic model capable fallback changed');
+  state.modelOptions = [{ id: 'blocked', recommendedForAgentic: false }];
+  assert(service.defaultAgenticModelId() === '', 'default Agentic model must be empty without a capable model');
   state.modelOptions = [];
   state.configSnapshot = null;
   await service.refreshRuntimeModels();
