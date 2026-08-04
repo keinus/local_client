@@ -351,9 +351,169 @@ function checkAgenticAdminConstruction() {
   assert(view.adminAgenticToolsHtml().includes('data-admin-process-kill="proc-a"'), 'Admin process action markup changed');
 }
 
+function checkAdminJobsViewConstruction() {
+  const guard = constructionGuard();
+  const elements: Record<string, any> = {};
+  for (const id of [
+    'jobsList',
+    'jobCountPill',
+    'adminVectorStatusGrid',
+    'adminVectorNotice',
+    'adminVectorProgress',
+    'adminRebuildVectorIndexBtn',
+    'adminFullRebuildVectorIndexBtn',
+    'adminDrainVectorSyncBtn',
+    'adminPrewarmEmbeddingBtn',
+    'adminWikiSemanticSearchEnabled',
+    'adminWikiSemanticScoreThreshold',
+    'opsSummary',
+    'cancelJobId',
+    'jobFilter',
+    'jobsRaw'
+  ]) {
+    elements[id] = {
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      innerHTML: '',
+      textContent: '',
+      className: ''
+    };
+  }
+  elements.adminWikiSemanticSearchEnabled.checked = true;
+  elements.adminWikiSemanticScoreThreshold.value = '0.7';
+  guard.globals.document = {
+    getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null)
+  };
+  const jobsModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/jobs-view.ts',
+    guard.globals
+  );
+  assertExactKeys(jobsModule, ['createAdminJobsView'], 'Admin jobs module exports changed');
+  const drainJob = {
+    job_id: 'drain-active',
+    kind: 'wiki_vector_drain',
+    status: 'running',
+    phase: 'write',
+    created_at: '2026-08-04T00:00:00.000Z',
+    payload: { mode: 'repair' },
+    progress: { current: 2, total: 5, unit: 'docs', processed: 2, remaining: 3, elapsedMs: 2000 },
+    stats: { processed: 2, remaining: 3, failed: 0 }
+  };
+  const state = {
+    jobs: [
+      drainJob,
+      {
+        job_id: 'failed-job',
+        kind: 'generic_job',
+        status: 'failed',
+        created_at: '2026-08-04T00:01:00.000Z',
+        error: 'failed'
+      }
+    ],
+    jobFilter: 'all',
+    threads: [],
+    messages: [{ role: 'user', content: 'hello' }],
+    historyMeta: { mode: 'sqlite' },
+    status: {
+      historyStoreMode: 'sqlite',
+      lanceEnabled: true,
+      wikiVectorSupport: {
+        ok: true,
+        lanceOk: true,
+        embeddingEnabled: true,
+        embeddingProvider: 'local_transformers',
+        embeddingModel: 'intfloat/multilingual-e5-small',
+        embeddingDimensions: 384,
+        embeddingDevice: 'auto',
+        embeddingDtype: 'q8',
+        tableName: 'wiki_vectors',
+        rowCount: 2,
+        vectorIndexReady: true,
+        docIdIndexReady: true
+      }
+    },
+    wikiStats: {
+      vectorPending: 3,
+      vectorFailed: 0,
+      vectorQueue: { total: 3, staged: 2, reasons: [{ reason: 'queue_pending', count: 3 }] },
+      vectorReindex: { needed: false, reasons: [] }
+    }
+  };
+  const calls = [];
+  const jobsView = jobsModule.createAdminJobsView({
+    state,
+    getCurrentConfig: guard.boundary('getCurrentConfig', () => ({
+      wiki: {
+        semanticSearchEnabled: true,
+        semanticScoreThreshold: 0.7,
+        embeddingProvider: 'local_transformers',
+        embeddingModel: 'intfloat/multilingual-e5-small',
+        embeddingDimensions: 384,
+        embeddingDevice: 'auto',
+        embeddingDtype: 'q8'
+      }
+    })),
+    jobService: {
+      isTerminalJobStatus: (status) => ['completed', 'failed', 'canceled'].includes(String(status || '')),
+      activeJobCount: () => state.jobs.filter((job) => !['completed', 'failed', 'canceled'].includes(job.status)).length,
+      activeVectorDrainJob: () => drainJob,
+      currentVectorJob: () => drainJob
+    },
+    jobTone: (status) => status === 'failed' ? 'danger' : status === 'completed' ? 'good' : status === 'canceled' ? 'muted' : 'warning',
+    previewUnitNumber: guard.boundary('previewUnitNumber', (raw, fallback) => {
+      const value = Number(raw);
+      return Number.isFinite(value) && value >= 0 && value <= 1 ? value : fallback;
+    }),
+    renderSidebarSummary: guard.boundary('renderSidebarSummary', () => calls.push('sidebar')),
+    renderAdminOverview: guard.boundary('renderAdminOverview', () => calls.push('overview'))
+  });
+  guard.assertSilent('Admin jobs view');
+  assertExactKeys(jobsView, [
+    'adminMiniStatHtml',
+    'formatCompactJobDuration',
+    'renderAdminVectorStatus',
+    'renderAdminVectorProgress',
+    'renderOpsSummary',
+    'renderJobs',
+    'setJobControls',
+    'renderRawJobs',
+    'renderCancelError'
+  ], 'Admin jobs view API changed');
+
+  jobsView.renderJobs();
+  assert(elements.jobsList.innerHTML.includes('wiki_vector_drain'), 'Admin job kind rendering changed');
+  assert(elements.jobsList.innerHTML.includes('data-job-cancel="drain-active"'), 'Admin cancel action changed');
+
+  state.jobFilter = 'completed';
+  jobsView.renderJobs();
+  assert(elements.jobsList.innerHTML.includes('작업 내역이 없습니다.'), 'Admin empty job filter rendering changed');
+  state.jobFilter = 'all';
+
+  jobsView.renderAdminVectorStatus();
+  assert(elements.adminVectorStatusGrid.innerHTML.includes('Semantic vector'), 'Admin vector support rendering changed');
+  jobsView.renderAdminVectorProgress();
+  assert(elements.adminVectorProgress.className.includes('warning'), 'Admin vector progress tone changed');
+  assert(elements.adminVectorProgress.innerHTML.includes('remaining='), 'Admin vector progress detail changed');
+  assert(elements.adminDrainVectorSyncBtn.disabled === true, 'Admin vector action disablement changed');
+
+  jobsView.setJobControls({ activeJob: drainJob });
+  assert(elements.cancelJobId.value === 'drain-active' && elements.jobFilter.value === 'all', 'Admin job controls changed');
+  jobsView.renderRawJobs();
+  assert(elements.jobsRaw.textContent.includes('drain-active'), 'Admin raw jobs rendering changed');
+  jobsView.renderCancelError(new Error('cancel failed'));
+  assert(elements.jobsRaw.textContent === '오류: cancel failed', 'Admin cancel error rendering changed');
+
+  jobsView.renderOpsSummary();
+  assert(calls.join(',') === 'sidebar,overview', 'Admin operations callback order changed');
+}
+
 function main() {
   checkConfigFormConstruction();
   checkAgenticAdminConstruction();
+  checkAdminJobsViewConstruction();
   console.log(JSON.stringify({ ok: true }));
 }
 

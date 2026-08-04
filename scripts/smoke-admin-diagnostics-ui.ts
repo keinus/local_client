@@ -28,6 +28,7 @@ function main() {
   const buildAdminApiPathsSource = rendererFunctionSource(rendererSources, 'buildAdminApiPathsFromForm');
   const buildModelCatalogRequestSource = rendererFunctionSource(rendererSources, 'buildModelCatalogRequestFromForm');
   const readConfigFormSource = rendererFunctionSource(rendererSources, 'readConfigForm');
+  const renderAdminVectorStatusSource = rendererFunctionSource(rendererSources, 'renderAdminVectorStatus');
 
   assert(!htmlText.includes('view-operations'), 'top-level Operations view should be removed from index.html');
   assert(!appText.includes("{ key: 'operations'"), 'Operations should not be present in MENU');
@@ -144,19 +145,19 @@ function main() {
   assert(!appText.includes('<option value="webgpu">webgpu</option>'), 'Admin should not render WebGPU as a saved setting');
   assert(!appText.includes('adminWikiEmbeddingDtype'), 'Admin should not expose embedding dtype selection');
   assert(appText.includes('adminWikiSemanticScoreThreshold'), 'Admin should expose semantic score cutoff field');
-  assert(appText.includes('support.ok ?? (support.embeddingEnabled && lanceOk)'), 'Admin vector status should require LanceDB before reporting search enabled');
+  assert(renderAdminVectorStatusSource.includes('support.ok ?? (support.embeddingEnabled && lanceOk)'), 'Admin vector status should require LanceDB before reporting search enabled');
   assert(appText.includes("state.status?.wikiVectorSupport?.ok ? 'Enabled' : 'Disabled'"), 'Admin overview should report vector enabled from full vector support status');
   assert(appText.includes('adminRebuildVectorIndexBtn'), 'Admin should expose vector rebuild action');
   assert(appText.includes('adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild action');
-  assert(appText.includes('embeddingRuntimeDevice'), 'Admin should render the active embedding runtime device when available');
-  assert(appText.includes('embeddingDeviceFallbackReason'), 'Admin should render WebGPU-to-CPU fallback reason');
-  assert(appText.includes('vectorIndexReady'), 'Admin should render vector index readiness');
-  assert(appText.includes('docIdIndexReady'), 'Admin should render doc_id index readiness');
-  assert(appText.includes('vectorQueue.staged'), 'Admin should read the durable staged vector count');
-  assert(appText.includes("'total / staged'"), 'Admin Queue should explain total and staged values');
-  assert(appText.includes("adminMiniStatHtml('Queue', queueProgressValue"), 'Admin Queue should render combined progress');
+  assert(renderAdminVectorStatusSource.includes('embeddingRuntimeDevice'), 'Admin should render the active embedding runtime device when available');
+  assert(renderAdminVectorStatusSource.includes('embeddingDeviceFallbackReason'), 'Admin should render WebGPU-to-CPU fallback reason');
+  assert(renderAdminVectorStatusSource.includes('vectorIndexReady'), 'Admin should render vector index readiness');
+  assert(renderAdminVectorStatusSource.includes('docIdIndexReady'), 'Admin should render doc_id index readiness');
+  assert(renderAdminVectorStatusSource.includes('vectorQueue.staged'), 'Admin should read the durable staged vector count');
+  assert(renderAdminVectorStatusSource.includes("'total / staged'"), 'Admin Queue should explain total and staged values');
+  assert(renderAdminVectorStatusSource.includes("adminMiniStatHtml('Queue', queueProgressValue"), 'Admin Queue should render combined progress');
   assert(ipcText.includes('settleSavedEmbeddingDevice'), 'config save IPC should settle the local embedding device before saving');
-  assert(appText.includes('renderAdminVectorStatus'), 'Admin should render vector support status');
+  assert(renderAdminVectorStatusSource.includes('wikiVectorSupport'), 'Admin should render vector support status');
   assert(!appText.includes('admin-hero-panel'), 'Admin should not use the old hero layout');
   assert(!appText.includes('운영 제어 센터'), 'Admin should not show verbose hero copy');
   assert(!appText.includes('현재 위치에서 바로 저장'), 'Admin should not keep the verbose sticky action copy');

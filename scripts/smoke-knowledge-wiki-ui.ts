@@ -703,9 +703,7 @@ function main() {
     'onJobsChanged'
   );
   const jobRefreshOrder = [
-    "document.getElementById('cancelJobId')",
-    'cancelEl.value = activeJob.job_id;',
-    "setValue('jobFilter', state.jobFilter);",
+    'setJobControls({ activeJob });',
     'await syncWikiImportState();',
     'await syncWikiKbImportState();',
     'await syncVectorState();',
@@ -714,7 +712,7 @@ function main() {
     'renderAdminVectorStatus();',
     'renderJobs();',
     'renderOpsSummary();',
-    "setInfo('jobsRaw', state.jobs);"
+    'renderRawJobs();'
   ];
   let priorJobRefreshIndex = -1;
   for (const statement of jobRefreshOrder) {
@@ -731,12 +729,14 @@ function main() {
   assert(appText.includes('요청이 커서 RAG 문서와 이전 대화를 압축해 보냈습니다.'), 'renderer should tell the user when RAG and history were compacted');
   assert(rendererFunctionSource(rendererSources, 'vectorRebuildJobs').includes('wiki_vector_rebuild'), 'renderer should track vector rebuild jobs');
   assert(rendererFunctionSource(rendererSources, 'vectorDrainJobs').includes('wiki_vector_drain'), 'renderer should track vector drain jobs');
-  assert(appText.includes('function renderAdminVectorProgress'), 'Admin should render vector drain/rebuild job progress');
-  assert(appText.includes('function formatVectorJobThroughput'), 'Admin should format optional vector throughput metrics');
-  for (const metric of ['elapsedMs', 'docsPerSecond', 'etaMs', 'writeBatches']) {
-    assert(appText.includes(`vectorJobMetric(sources, '${metric}')`), `Vector progress should read optional ${metric}`);
-  }
   const vectorProgressBlock = rendererFunctionSource(rendererSources, 'renderAdminVectorProgress');
+  const vectorThroughputBlock = rendererFunctionSource(rendererSources, 'formatVectorJobThroughput');
+  const vectorStatusBlock = rendererFunctionSource(rendererSources, 'renderAdminVectorStatus');
+  assert(vectorProgressBlock.includes('currentVectorJob()'), 'Admin should render vector drain/rebuild job progress');
+  assert(vectorThroughputBlock.includes('docsPerSecond'), 'Admin should format optional vector throughput metrics');
+  for (const metric of ['elapsedMs', 'docsPerSecond', 'etaMs', 'writeBatches']) {
+    assert(vectorThroughputBlock.includes(`vectorJobMetric(sources, '${metric}')`), `Vector progress should read optional ${metric}`);
+  }
   assert(vectorProgressBlock.includes('formatVectorJobThroughput(job)'), 'Admin vector progress should append throughput details when available');
   assert(appText.includes('.startWikiVectorRebuildJob'), 'Vector rebuild should start through the background job API');
   assert(appText.includes('.startWikiVectorDrainJob'), 'Vector drain should start through the background job API');
@@ -764,14 +764,14 @@ function main() {
     blockedPrewarmBranch >= 0 && warmedPrewarmBranch > blockedPrewarmBranch,
     'Admin embedding warmup must reject non-local/unavailable states before rendering success'
   );
-  assert(appText.includes("lastEmbedding.outcome === 'completed'"), 'Admin embedding telemetry should label cold/warm only for completed requests');
-  assert(appText.includes("typeof lastEmbedding.coldStart === 'boolean'"), 'Admin embedding telemetry should keep unknown cold/warm state unlabeled');
-  assert(appText.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
-  assert(appText.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');
-  assert(appText.includes('const activeDrain = activeVectorDrainJob();'), 'Admin vector queue should use the active drain job');
-  assert(appText.includes('const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);'), 'Admin vector queue should show durable pending rows');
-  assert(appText.includes('const liveStaged = Number(activeDrainProgress.staged);'), 'Admin vector queue should prefer live staged progress while draining');
-  assert(appText.includes('const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;'), 'Admin vector queue should distinguish total and staged rows');
+  assert(vectorStatusBlock.includes("lastEmbedding.outcome === 'completed'"), 'Admin embedding telemetry should label cold/warm only for completed requests');
+  assert(vectorStatusBlock.includes("typeof lastEmbedding.coldStart === 'boolean'"), 'Admin embedding telemetry should keep unknown cold/warm state unlabeled');
+  assert(vectorStatusBlock.includes('adminVectorQueueReasons'), 'Admin should render vector queue reason summary');
+  assert(vectorStatusBlock.includes('adminVectorReindexReasons'), 'Admin should render vector reindex reason summary');
+  assert(vectorStatusBlock.includes('const activeDrain = activeVectorDrainJob();'), 'Admin vector queue should use the active drain job');
+  assert(vectorStatusBlock.includes('const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);'), 'Admin vector queue should show durable pending rows');
+  assert(vectorStatusBlock.includes('const liveStaged = Number(activeDrainProgress.staged);'), 'Admin vector queue should prefer live staged progress while draining');
+  assert(vectorStatusBlock.includes('const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;'), 'Admin vector queue should distinguish total and staged rows');
   assert(jobServiceBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
   assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
   assert(!ipcText.includes('setVectorSyncDrainRunner'), 'Vector background drain hook should be removed for manual drain mode');
