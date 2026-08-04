@@ -51,6 +51,7 @@
     "smoke:renderer-module-runtime": "npm run build:node && node build/scripts/smoke-renderer-module-runtime.js",
     "smoke:renderer-shared": "npm run build:node && node build/scripts/smoke-renderer-shared.js",
     "smoke:renderer-state": "npm run build:node && node build/scripts/smoke-renderer-state.js",
+    "smoke:renderer-services": "npm run build:node && node build/scripts/smoke-renderer-services.js",
     "smoke:chat-model-sync": "npm run build:node && node build/scripts/smoke-chat-model-sync.js",
     "smoke:long-prompt-rendering": "npm run build && node build/scripts/smoke-long-prompt-rendering.js",
     "smoke:knowledge-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
