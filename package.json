@@ -48,6 +48,7 @@
     "smoke:renderer-bootstrap-resilience": "npm run build && node build/scripts/smoke-renderer-bootstrap-resilience.js",
     "smoke:renderer-source-index": "npm run build:node && node build/scripts/smoke-renderer-source-index.js",
     "smoke:renderer-architecture": "npm run build:node && node build/scripts/smoke-renderer-architecture.js",
+    "smoke:renderer-module-runtime": "npm run build:node && node build/scripts/smoke-renderer-module-runtime.js",
     "smoke:chat-model-sync": "npm run build:node && node build/scripts/smoke-chat-model-sync.js",
     "smoke:long-prompt-rendering": "npm run build && node build/scripts/smoke-long-prompt-rendering.js",
     "smoke:knowledge-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
