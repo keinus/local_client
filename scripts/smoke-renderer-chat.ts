@@ -156,7 +156,7 @@ function checkMessagesView() {
       citationAuditPrelude: noop
     },
     modelService: { findModelRecord: noop },
-    sessionPresetLabels: {},
+    getSessionPresetLabels: noop,
     view: {
       currentSessionPresetKey: noop,
       chatSuggestionCardHtml: noop,
@@ -259,11 +259,83 @@ function checkView() {
   assert(view.normalizeSessionTuningValue('17', 20) === 17, 'session tuning normalization changed');
 }
 
+function checkController() {
+  const guard = constructionGuard();
+  const { createChatController } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/controller.ts',
+    guard.globals
+  );
+  const noop = guard.boundary('callback');
+  const controller = createChatController({
+    state: {},
+    getAppApi: guard.boundary('getAppApi', {}),
+    modelService: { fallbackModelId: noop },
+    history: {
+      answerPolicyMessage: noop,
+      setPromptResources: noop,
+      currentThreadPayloadMessages: noop,
+      buildChatAttempts: noop,
+      isPayloadTooLargeResponse: noop,
+      parseContextCapacityError: noop,
+      getThreadGroups: noop,
+      mergeHistoryMessages: noop,
+      resolveActiveThreadId: noop,
+      visiblePendingMessages: noop,
+      hasMatchingHistoryMessage: noop,
+      messageClientRequestId: noop,
+      messageThreadId: noop,
+      beginPendingStream: noop,
+      releaseActiveChatRequest: noop,
+      finalizeCanceledPendingChat: noop,
+      parseAssistantFromCompletion: noop,
+      parseAssistantFromSse: noop
+    },
+    rag: { applyRagTraceToDebug: noop, resetCompactionNotice: noop },
+    view: {
+      syncChatControls: noop,
+      renderStatusSummary: noop,
+      renderWorkspaceSidebar: noop,
+      renderWorkspaceConversation: noop,
+      shouldHonorAsyncWorkspaceForceScroll: noop,
+      flushWorkspaceConversationRender: noop,
+      workspacePromptElement: noop,
+      syncChatComposerState: noop,
+      showChatNotice: noop,
+      renderModelSelect: noop,
+      resizeWorkspacePrompt: noop,
+      renderChatAttachmentPreview: noop,
+      scheduleWorkspaceConversationRender: noop
+    },
+    adminPorts: {
+      selectHistoryReviewThread: noop,
+      renderOpsSummary: noop,
+      onHistoryChanged: noop
+    },
+    agenticPorts: { handleStream: noop, eventLabel: noop },
+    shellPorts: { nextPaintFrame: noop }
+  });
+  guard.assertSilent('controller');
+  assertExactKeys(controller, [
+    'sessionPresets', 'sessionPresetLabels', 'createNewThreadId',
+    'persistActiveThreadId', 'applyInitialChatDefaults', 'applySessionPreset',
+    'buildPayload', 'estimateJsonPayloadBytes', 'prepareRagPayloadForSend',
+    'submitChatWithCompactionFallback', 'refreshHistory',
+    'refreshHistoryPreservingPending', 'restoreWorkspacePromptFocusAfterRequest',
+    'isChatAbortError', 'cancelActiveChat', 'handleChatStream', 'sendChat',
+    'loadPromptResources'
+  ], 'controller API changed');
+  assert(controller.sessionPresets.balanced.docTopK === 20, 'balanced preset changed');
+  assert(controller.sessionPresetLabels.deep === 'Deep Wiki', 'preset label changed');
+  assert(/^thread-/.test(controller.createNewThreadId()), 'thread id format changed');
+}
+
 function main() {
   checkHistory();
   checkRag();
   checkMessagesView();
   checkView();
+  checkController();
   console.log(JSON.stringify({ ok: true }));
 }
 

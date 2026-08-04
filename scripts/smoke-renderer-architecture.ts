@@ -109,7 +109,7 @@ const phase2OwnerContracts = [
     'activeVectorDrainJob', 'currentVectorJob'
   ]],
   ['renderer/app.ts', [
-    'persistActiveThreadId', 'showIngestNotice',
+    'showIngestNotice',
     'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
     'hasDuplicateAgenticAttachment', 'addAgenticAttachmentFiles',
     'bindEvents', 'bootstrap'
@@ -221,14 +221,16 @@ const phase4OwnerContracts = [
   ['renderer/features/chat/history.ts', ['createChatHistory']],
   ['renderer/features/chat/rag.ts', ['createChatRag']],
   ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']],
-  ['renderer/features/chat/view.ts', ['createChatView']]
+  ['renderer/features/chat/view.ts', ['createChatView']],
+  ['renderer/features/chat/controller.ts', ['createChatController']]
 ];
 
 const phase4ExportContracts = [
   ['renderer/features/chat/history.ts', ['createChatHistory']],
   ['renderer/features/chat/rag.ts', ['createChatRag']],
   ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']],
-  ['renderer/features/chat/view.ts', ['createChatView']]
+  ['renderer/features/chat/view.ts', ['createChatView']],
+  ['renderer/features/chat/controller.ts', ['createChatController']]
 ];
 
 const phase4FactoryContracts = [
@@ -274,6 +276,18 @@ const phase4FactoryContracts = [
       'renderChatAttachmentPreview', 'renderModelSelect',
       'renderWorkspaceSidebar', 'renderWorkspaceConversation',
       'syncChatControls'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/chat/controller.ts',
+    factoryName: 'createChatController',
+    members: [
+      'sessionPresets', 'sessionPresetLabels', 'createNewThreadId',
+      'persistActiveThreadId', 'applyInitialChatDefaults',
+      'applySessionPreset', 'buildPayload', 'prepareRagPayloadForSend',
+      'submitChatWithCompactionFallback', 'refreshHistory',
+      'refreshHistoryPreservingPending', 'restoreWorkspacePromptFocusAfterRequest',
+      'cancelActiveChat', 'handleChatStream', 'sendChat', 'loadPromptResources'
     ]
   }
 ];

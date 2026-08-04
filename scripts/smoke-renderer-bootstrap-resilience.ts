@@ -41,7 +41,7 @@ function main() {
     'renderer should expose a visible diagnostic when the preload bridge is unavailable'
   );
   assert(
-    loadPromptResources.includes('window.appApi?.getPromptResource'),
+    loadPromptResources.includes('getAppApi()?.getPromptResource'),
     'prompt resource loading should tolerate a missing preload bridge'
   );
   console.log(JSON.stringify({ ok: true }));

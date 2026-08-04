@@ -209,22 +209,22 @@ Commit with `refactor(renderer): extract chat workspace view`.
 - Modify: `scripts/smoke-renderer-architecture.ts`
 
 **Interfaces:**
-- `createChatController({ state, getAppApi, getCurrentConfig, modelService, history, rag, view, attachmentService, ports })` returns `createNewThreadId`, `persistActiveThreadId`, `applyInitialChatDefaults`, `applySessionPreset`, `buildPayload`, `estimateJsonPayloadBytes`, `prepareRagPayloadForSend`, `submitChatWithCompactionFallback`, `refreshHistory`, `refreshHistoryPreservingPending`, `restoreWorkspacePromptFocusAfterRequest`, `isChatAbortError`, `cancelActiveChat`, `handleChatStream`, `sendChat`, and `loadPromptResources`.
+- `createChatController({ state, getAppApi, getCurrentConfig, modelService, history, rag, view, attachmentService, ports })` returns `sessionPresets`, `sessionPresetLabels`, `createNewThreadId`, `persistActiveThreadId`, `applyInitialChatDefaults`, `applySessionPreset`, `buildPayload`, `estimateJsonPayloadBytes`, `prepareRagPayloadForSend`, `submitChatWithCompactionFallback`, `refreshHistory`, `refreshHistoryPreservingPending`, `restoreWorkspacePromptFocusAfterRequest`, `isChatAbortError`, `cancelActiveChat`, `handleChatStream`, `sendChat`, and `loadPromptResources`.
 - Controller ports are `selectHistoryReviewThread`, `onHistoryChanged`, and `renderAdminOpsSummary`; they are invoked in the current history refresh order.
 
-- [ ] **Step 1: Add failing controller ownership/API assertions**
+- [x] **Step 1: Add failing controller ownership/API assertions**
 
 Require `createChatController` and every public member above. Run the architecture smoke and confirm the missing-module failure.
 
-- [ ] **Step 2: Move defaults, payload, history, cancellation, stream, and send bodies**
+- [x] **Step 2: Move defaults, payload, history, cancellation, stream, and send bodies**
 
 Move `SESSION_PRESETS`, `SESSION_PRESET_LABELS`, `WORKSPACE_CHAT_MAX_TOKENS`, prepared-RAG limits, thread persistence, initial defaults, payload building, preflight, history refresh/merge, request ownership, cancellation, send, stream, and prompt-resource loading. Preserve all payload keys and exact retry order.
 
-- [ ] **Step 3: Replace direct Admin calls with ordered ports**
+- [x] **Step 3: Replace direct Admin calls with ordered ports**
 
 Keep the existing sequence `selectHistoryReviewThread` before state persistence and `onHistoryChanged` after Chat/status rendering. No controller port may run during construction.
 
-- [ ] **Step 4: Verify lifecycle behavior and commit**
+- [x] **Step 4: Verify lifecycle behavior and commit**
 
 Run build, Chat/architecture smokes, bootstrap resilience, history, continuation, stream resilience, context, attachments, and model-sync smokes. Commit with `refactor(renderer): extract chat controller`.
 

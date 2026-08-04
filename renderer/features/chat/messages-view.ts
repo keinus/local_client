@@ -17,13 +17,12 @@ function createChatMessagesView({
   history,
   rag,
   modelService,
-  sessionPresetLabels,
+  getSessionPresetLabels,
   view,
   conversationFind,
   knowledgePorts,
   showNotice: showChatNotice
 }) {
-  const SESSION_PRESET_LABELS = sessionPresetLabels;
   const { pendingMessagesForThread } = history;
   const {
     messageRagTrace,
@@ -62,7 +61,7 @@ function createChatMessagesView({
     const modelMeta = findModelRecord(state.model);
     const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
     const presetKey = currentSessionPresetKey();
-    const presetLabel = SESSION_PRESET_LABELS[presetKey] || '사용자 설정';
+    const presetLabel = getSessionPresetLabels()[presetKey] || '사용자 설정';
     const wikiPageCount = wikiStatCount('byLayer', 'wiki');
     const rawSourceCount = wikiStatCount('byLayer', 'raw');
     const retrievalLabel = workspaceRetrievalLabel();
