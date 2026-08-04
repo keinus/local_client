@@ -15,6 +15,29 @@ const {
   hasDirtyMaterializeDrafts,
   buildWikiChangeSetApplyPayload
 } = require('../src/wikiChangeSetReviewState');
+const {
+  esc,
+  escAttr,
+  deepClone,
+  formatTime,
+  formatNumber,
+  formatCharsCompact,
+  formatBytesCompact,
+  isoToMs,
+  safeDateLabel,
+  parseStructuredText,
+  compactJsonPreview,
+  parseTags,
+  parseDelimitedValues,
+  serializeDelimitedValues
+} = require('./shared/format');
+const {
+  compactConversationText,
+  appendReadableTextChunk,
+  appendAgenticReasoningChunk,
+  normalizeAgenticAssistantDisplayText,
+  clipConversationText
+} = require('./shared/conversation-text');
 
 const VIEW_META = {
   workspace: { title: 'Chat', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
@@ -638,32 +661,6 @@ async function persistActiveThreadId(threadId) {
   return value;
 }
 
-function esc(value) {
-  return String(value == null ? '' : value)
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
-function deepClone(value) {
-  return JSON.parse(JSON.stringify(value == null ? null : value));
-}
-
-function formatTime(ms) {
-  if (!ms) return '-';
-  const d = new Date(ms);
-  if (Number.isNaN(d.getTime())) return '-';
-  return d.toLocaleString('ko-KR');
-}
-
-function formatNumber(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return '-';
-  return num.toLocaleString('ko-KR');
-}
-
 function wikiStatCount(group, key) {
   const stats = state.wikiStats && typeof state.wikiStats === 'object' ? state.wikiStats : {};
   const rows = Array.isArray(stats[group]) ? stats[group] : [];
@@ -672,22 +669,6 @@ function wikiStatCount(group, key) {
   const row = rows.find((item) => String(item?.[keyField] || '').trim() === target);
   const count = Number(row?.count || 0);
   return Number.isFinite(count) ? count : 0;
-}
-
-function formatCharsCompact(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return '-';
-  if (num >= 1000000) {
-    const scaled = num / 1000000;
-    const digits = scaled >= 10 ? 0 : 1;
-    return `${scaled.toFixed(digits)}M chars`;
-  }
-  if (num >= 1000) {
-    const scaled = num / 1000;
-    const digits = scaled >= 10 ? 0 : 1;
-    return `${scaled.toFixed(digits)}k chars`;
-  }
-  return `${formatNumber(num)} chars`;
 }
 
 function wikiRawSourceLimitChars() {
@@ -915,20 +896,6 @@ function confirmWikiSourceNavigation(nextPath = '', options = {}) {
   return ok;
 }
 
-function formatBytesCompact(value) {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return '-';
-  const units = ['B', 'KB', 'MB', 'GB'];
-  let scaled = num;
-  let index = 0;
-  while (scaled >= 1024 && index < units.length - 1) {
-    scaled /= 1024;
-    index += 1;
-  }
-  const digits = scaled >= 10 || index === 0 ? 0 : 1;
-  return `${scaled.toFixed(digits)} ${units[index]}`;
-}
-
 function bytesToAdminMegabytes(value, fallbackBytes = BYTES_PER_MB) {
   const fallback = Number.isFinite(Number(fallbackBytes)) && Number(fallbackBytes) > 0 ? Number(fallbackBytes) : BYTES_PER_MB;
   const normalized = Number.isFinite(Number(value)) && Number(value) > 0 ? Number(value) : fallback;
@@ -1048,32 +1015,6 @@ function setInfo(id, value) {
     return;
   }
   el.textContent = JSON.stringify(value, null, 2);
-}
-
-function parseStructuredText(value) {
-  if (value && typeof value === 'object') return { ok: true, value };
-  const raw = String(value || '').trim();
-  if (!raw) return { ok: false, value: null };
-  const fenced = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  const candidate = (fenced ? fenced[1] : raw).trim();
-  if (!/^[{[]/.test(candidate)) return { ok: false, value: null };
-  try {
-    const parsed = JSON.parse(candidate);
-    return { ok: true, value: parsed };
-  } catch {
-    return { ok: false, value: null };
-  }
-}
-
-function compactJsonPreview(value, maxChars = 1200) {
-  let raw = '';
-  try {
-    raw = JSON.stringify(value, null, 2);
-  } catch {
-    raw = String(value || '');
-  }
-  if (raw.length <= maxChars) return raw;
-  return `${raw.slice(0, Math.max(0, maxChars - 20)).trimEnd()}\n... truncated ...`;
 }
 
 function structuredSummary(value) {
@@ -2403,86 +2344,6 @@ function parseAssistantFromSse(sse) {
   return out.trim();
 }
 
-function parseTags(value) {
-  return parseDelimitedValues(value, 32);
-}
-
-function parseDelimitedValues(value, limit = 32) {
-  const max = Math.max(1, Number(limit || 0) || 32);
-  const raw = Array.isArray(value) ? value.join(',') : String(value || '');
-  return [...new Set(
-    raw
-      .split(/[,\n]/)
-      .map((part) => part.trim())
-      .filter(Boolean)
-  )].slice(0, max);
-}
-
-function serializeDelimitedValues(values, limit = 32) {
-  return parseDelimitedValues(values, limit).join(', ');
-}
-
-function compactConversationText(text) {
-  return String(text || '').replace(/\s+/g, ' ').trim();
-}
-
-function appendReadableTextChunk(previous, chunk) {
-  const before = String(previous || '');
-  const next = String(chunk || '');
-  if (!before || !next) return `${before}${next}`;
-  if (/\s$/.test(before) || /^\s/.test(next)) return `${before}${next}`;
-  const last = before.slice(-1);
-  const first = next[0];
-  if (/[,.;:!?)}\]%]/.test(first)) return `${before}${next}`;
-  if (/[(\[{]$/.test(last)) return `${before}${next}`;
-  if (/[A-Za-z0-9_]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) return `${before}${next}`;
-  return `${before} ${next}`;
-}
-
-function appendAgenticReasoningChunk(previous, chunk) {
-  const before = String(previous || '');
-  const next = String(chunk || '');
-  if (!before || !next) return `${before}${next}`;
-  if (/\s$/.test(before) || /^\s/.test(next)) return `${before}${next}`;
-  const last = before.slice(-1);
-  const first = next[0];
-  if (/[,.;:!?)}\]%]/.test(first)) return `${before}${next}`;
-  if (/[(\[{]$/.test(last)) return `${before}${next}`;
-  if (/[A-Za-z0-9_]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) return `${before}${next}`;
-  if (/[\u3131-\uD79D]$/.test(last) && /^[\u3131-\uD79D]/.test(first)) return `${before}${next}`;
-  if (/`$/.test(last) || /^`/.test(first)) return `${before} ${next}`;
-  if ((/[\u3131-\uD79D]$/.test(last) && /^[A-Za-z0-9_]/.test(first)) || (/[A-Za-z0-9_]$/.test(last) && /^[\u3131-\uD79D]/.test(first))) {
-    return `${before} ${next}`;
-  }
-  return appendReadableTextChunk(before, next);
-}
-
-function normalizeAgenticAssistantDisplayText(text, options: any = {}) {
-  const raw = String(text || '').replace(/\r\n?/g, '\n');
-  if (!raw.trim()) return '';
-  let display = raw.replace(/^(?:[ \t]*\n)+/, '');
-  const trailingMatch = display.match(/[ \t]*(?:\n[ \t]*)+$/);
-  if (trailingMatch) {
-    const trailing = trailingMatch[0];
-    const newlineCount = (trailing.match(/\n/g) || []).length;
-    const maxTrailingNewlines = Math.max(0, Number(options.maxTrailingNewlines ?? 2) || 0);
-    const keep = Math.min(newlineCount, maxTrailingNewlines);
-    display = `${display.slice(0, display.length - trailing.length).replace(/[ \t]+$/, '')}${'\n'.repeat(keep)}`;
-  }
-  if (options.preserveTrailingInlineSpace !== true) {
-    display = display.replace(/[ \t]+$/, '');
-  }
-  return display;
-}
-
-function clipConversationText(text, maxChars) {
-  const normalized = compactConversationText(text);
-  const safeMax = Math.max(1, Number(maxChars || 0));
-  if (!normalized || normalized.length <= safeMax) return normalized;
-  if (safeMax <= 1) return normalized.slice(0, safeMax);
-  return `${normalized.slice(0, safeMax - 1).trimEnd()}…`;
-}
-
 function normalizePayloadMessage(message) {
   if (!message || typeof message !== 'object') return null;
   const role = ['system', 'user', 'assistant', 'tool'].includes(message.role) ? message.role : '';
@@ -2725,15 +2586,6 @@ function currentProfileId() {
   return String(state.configSnapshot?.saved?.upstream?.profileId || state.configSnapshot?.applied?.upstream?.profileId || 'default');
 }
 
-function isoToMs(value) {
-  const parsed = Date.parse(String(value || ''));
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function safeDateLabel(value) {
-  return formatTime(isoToMs(value));
-}
-
 function isKnowledgeStackMode() {
   try {
     return Boolean(window.matchMedia && window.matchMedia('(max-width: 980px), (max-width: 1080px) and (orientation: portrait)').matches);
@@ -2793,10 +2645,6 @@ function renderKnowledgeMobileBackButton() {
       목록으로
     </button>
   `;
-}
-
-function escAttr(value) {
-  return esc(value).replaceAll('`', '&#96;');
 }
 
 function normalizeChatImageMime(value) {
