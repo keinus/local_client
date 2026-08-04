@@ -9,10 +9,129 @@ const {
   assertSoleRendererEntry,
   assertRendererModuleApi
 } = require('./renderer-architecture');
+const {
+  rendererDeclaration,
+  commonJsExportNames
+} = require('./renderer-ast');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
+
+function assertDeclarationOwners(sources, relativePath, names) {
+  for (const name of names) {
+    const declaration = rendererDeclaration(sources, name);
+    assert(
+      declaration.relativePath === relativePath,
+      `renderer declaration owner mismatch:${name}:${declaration.relativePath}:${relativePath}`
+    );
+  }
+}
+
+function assertExactExports(sources, relativePath, expectedNames) {
+  const actual = commonJsExportNames(sources, relativePath).sort();
+  const expected = [...expectedNames].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `renderer module exports mismatch:${relativePath}:${JSON.stringify(actual)}`
+  );
+}
+
+const phase2OwnerContracts = [
+  ['renderer/shared/format.ts', [
+    'esc', 'escAttr', 'deepClone', 'formatTime', 'formatNumber', 'formatCharsCompact',
+    'formatBytesCompact', 'isoToMs', 'safeDateLabel', 'parseStructuredText',
+    'compactJsonPreview', 'parseTags', 'parseDelimitedValues', 'serializeDelimitedValues'
+  ]],
+  ['renderer/shared/conversation-text.ts', [
+    'compactConversationText', 'appendReadableTextChunk', 'appendAgenticReasoningChunk',
+    'normalizeAgenticAssistantDisplayText', 'clipConversationText'
+  ]],
+  ['renderer/shared/storage.ts', [
+    'STORAGE_KEY_PREFIX', 'LEGACY_STORAGE_KEY_PREFIX',
+    'LAST_ACTIVE_THREAD_STORAGE_KEY', 'LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
+    'LAST_AGENTIC_THREAD_STORAGE_KEY', 'AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY', 'LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
+    'LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY', 'LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'readStoragePreference', 'writeStoragePreference', 'saveStoredActiveThreadId',
+    'saveStoredAgenticThreadId', 'saveStoredAgenticWorkspaceId',
+    'loadStoredAgenticThreadId', 'loadStoredAgenticWorkspaceId'
+  ]],
+  ['renderer/state.ts', ['createConversationFindState', 'createRendererState']],
+  ['renderer/shared/dom.ts', [
+    'setInfo', 'setValue', 'setChecked', 'setNotice', 'focusElementWithoutScroll',
+    'scrollScrollableToBottom', 'scrollMaxTop', 'elementHasVerticalScroll',
+    'elementAllowsVerticalScroll', 'scrollDistanceFromBottom',
+    'shouldKeepScrollAtBottom', 'restoreScrollablePosition'
+  ]],
+  ['renderer/shared/citations.ts', [
+    'normalizeRagCitationId', 'usedRagCitationIds', 'wikiPathFromCitation',
+    'buildRagCitationMap', 'buildMarkdownCitationMap'
+  ]],
+  ['renderer/shared/agentic-events.ts', [
+    'agenticEventErrorMessage', 'agenticMergeableDeltaEvent', 'agenticAlwaysRetainEvent',
+    'trimAgenticEventRows', 'agenticDeltaMergeKey', 'mergeAgenticRunEventList',
+    'mergeAgenticFinalEventList', 'agenticEventFingerprint', 'agenticTerminalErrorMergeKey',
+    'canonicalAgenticEventList', 'agenticTextDeltaEvent', 'agenticTextDeltaValue',
+    'mergeAgenticTextDeltaSnapshots', 'mergeAgenticEventListsPreservingLocal',
+    'agenticEventNeedsTranscriptRender', 'agenticEventCanPatchLiveTranscript',
+    'agenticEventRequiresApproval'
+  ]],
+  ['renderer/shared/attachments.ts', [
+    'BYTES_PER_MB', 'CHAT_IMAGE_MIME_TYPES', 'CHAT_TEXT_MIME_TYPES',
+    'CHAT_TEXT_EXTENSIONS', 'CHAT_TEXT_FILENAMES', 'CHAT_ATTACHMENT_ACCEPT',
+    'CHAT_TEXT_ATTACHMENT_ACCEPT', 'CHAT_ATTACHMENT_MAX_COUNT',
+    'CHAT_IMAGE_MAX_SOURCE_BYTES', 'CHAT_IMAGE_MAX_OUTPUT_BYTES', 'CHAT_IMAGE_MAX_EDGE',
+    'CHAT_IMAGE_THUMB_MAX_EDGE', 'CHAT_IMAGE_DEFAULT_PROMPT', 'CHAT_TEXT_DEFAULT_PROMPT',
+    'CHAT_TEXT_MAX_SOURCE_BYTES', 'CHAT_TEXT_PREVIEW_MAX_CHARS',
+    'normalizeChatImageMime', 'chatFileBaseName', 'chatFileExtension',
+    'normalizeChatTextMime', 'readFileAsArrayBuffer', 'isProbablyBinaryBuffer',
+    'dataUrlByteSize', 'readFileAsDataUrl', 'loadImageFromDataUrl', 'scaledImageSize',
+    'drawImageToCanvas', 'jpegDataUrlUnderLimit', 'renderImageDataUrl',
+    'prepareChatImageAttachment', 'chatAttachmentMetadata', 'chatAttachmentMetadataList',
+    'chatAttachmentDuplicateKey', 'buildUserMessageContent', 'isChatImageFile',
+    'isChatTextFile', 'chatAttachmentFileDedupKey', 'chatAttachmentFileDedupKeys',
+    'uniqueChatClipboardFiles', 'chatImageExtensionForMime', 'chatClipboardImageFile',
+    'chatAttachmentFileFromClipboardItem', 'chatAttachmentFilesFromClipboard',
+    'attachmentPromptAttr', 'safeAttachedFileContent', 'formatTextAttachmentForPrompt',
+    'buildPromptWithTextAttachments', 'prepareChatTextAttachment'
+  ]],
+  ['renderer/shared/models.ts', [
+    'createModelService', 'fallbackModelId', 'fallbackModelRecord', 'availableModelRecords',
+    'availableAdminModelRecords', 'normalizeStoredModelMeta', 'findModelRecord',
+    'findAdminModelRecord', 'agenticCapableModelRecords', 'defaultAgenticModelId',
+    'refreshRuntimeModels', 'refreshAdminModelCatalog'
+  ]],
+  ['renderer/shared/jobs.ts', ['createJobService', 'refreshJobs', 'cancelSelectedJob']],
+  ['renderer/app.ts', [
+    'persistActiveThreadId', 'showChatNotice', 'showIngestNotice', 'showAdminNotice',
+    'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
+    'hasDuplicateChatAttachment', 'hasDuplicateAgenticAttachment',
+    'addChatAttachmentFiles', 'addAgenticAttachmentFiles', 'bindEvents', 'bootstrap'
+  ]]
+];
+
+const ownerNames = Object.fromEntries(phase2OwnerContracts);
+const phase2ExportContracts = [
+  ['renderer/shared/format.ts', ownerNames['renderer/shared/format.ts']],
+  ['renderer/shared/conversation-text.ts', ownerNames['renderer/shared/conversation-text.ts']],
+  ['renderer/shared/storage.ts', [
+    'LAST_ACTIVE_THREAD_STORAGE_KEY', 'LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
+    'LAST_AGENTIC_THREAD_STORAGE_KEY', 'AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY', 'LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY',
+    'LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY', 'LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY',
+    'readStoragePreference', 'writeStoragePreference', 'saveStoredActiveThreadId',
+    'saveStoredAgenticThreadId', 'saveStoredAgenticWorkspaceId',
+    'loadStoredAgenticThreadId', 'loadStoredAgenticWorkspaceId'
+  ]],
+  ['renderer/state.ts', ownerNames['renderer/state.ts']],
+  ['renderer/shared/dom.ts', ownerNames['renderer/shared/dom.ts']],
+  ['renderer/shared/citations.ts', ownerNames['renderer/shared/citations.ts']],
+  ['renderer/shared/agentic-events.ts', ownerNames['renderer/shared/agentic-events.ts']],
+  ['renderer/shared/attachments.ts', ownerNames['renderer/shared/attachments.ts']],
+  ['renderer/shared/models.ts', ['createModelService']],
+  ['renderer/shared/jobs.ts', ['createJobService']]
+];
 
 function assertThrows(operation, expectedMessage) {
   let caught = null;
@@ -183,6 +302,35 @@ function main() {
   }
 
   const repoRoot = path.resolve(__dirname, '..', '..');
+  const sources = readRendererSources(repoRoot);
+  for (const [relativePath, names] of phase2OwnerContracts) {
+    assertDeclarationOwners(sources, relativePath, names);
+  }
+  for (const [relativePath, names] of phase2ExportContracts) {
+    assertExactExports(sources, relativePath, names);
+  }
+  assertRendererModuleApi(sources, {
+    relativePath: 'renderer/shared/models.ts',
+    factoryName: 'createModelService',
+    members: [
+      'fallbackModelId',
+      'fallbackModelRecord',
+      'availableModelRecords',
+      'availableAdminModelRecords',
+      'normalizeStoredModelMeta',
+      'findModelRecord',
+      'findAdminModelRecord',
+      'agenticCapableModelRecords',
+      'defaultAgenticModelId',
+      'refreshRuntimeModels',
+      'refreshAdminModelCatalog'
+    ]
+  });
+  assertRendererModuleApi(sources, {
+    relativePath: 'renderer/shared/jobs.ts',
+    factoryName: 'createJobService',
+    members: ['refreshJobs', 'cancelSelectedJob']
+  });
   const realIssues = unresolvedRendererIdentifiers(repoRoot);
   assert(
     realIssues.length === 0,

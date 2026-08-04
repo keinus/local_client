@@ -8,6 +8,60 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function assertExactKeys(value, expectedKeys, message) {
+  const actual = Object.keys(value).sort();
+  const expected = [...expectedKeys].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `${message}: ${JSON.stringify(actual)}`
+  );
+}
+
+function constructionGuard() {
+  const touches = [];
+  let active = true;
+  function touch(name) {
+    if (!active) return;
+    touches.push(name);
+    throw new Error(`service construction touched ${name}`);
+  }
+  function boundary(name, operation) {
+    return (...args) => {
+      touch(name);
+      return operation(...args);
+    };
+  }
+  function browserGlobal(name) {
+    return new Proxy({}, {
+      get(_target, property) {
+        touch(`${name}.${String(property)}`);
+        return undefined;
+      },
+      set(_target, property) {
+        touch(`${name}.${String(property)}`);
+        return true;
+      }
+    });
+  }
+  return {
+    globals: {
+      window: browserGlobal('window'),
+      document: browserGlobal('document'),
+      setTimeout: boundary('setTimeout', setTimeout),
+      clearTimeout: boundary('clearTimeout', clearTimeout),
+      setInterval: boundary('setInterval', setInterval),
+      clearInterval: boundary('clearInterval', clearInterval),
+      requestAnimationFrame: boundary('requestAnimationFrame', () => 0),
+      cancelAnimationFrame: boundary('cancelAnimationFrame', () => undefined)
+    },
+    boundary,
+    assertSilent(serviceName) {
+      assert(touches.length === 0, `${serviceName} construction side effects: ${JSON.stringify(touches)}`);
+      active = false;
+    }
+  };
+}
+
 function modelState() {
   return {
     view: 'agentic',
@@ -25,7 +79,10 @@ function modelState() {
 }
 
 async function checkModels() {
-  const { createModelService } = loadRendererModule(repoRoot, 'renderer/shared/models.ts');
+  const guard = constructionGuard();
+  const modelModule = loadRendererModule(repoRoot, 'renderer/shared/models.ts', guard.globals);
+  assertExactKeys(modelModule, ['createModelService'], 'model module exports changed');
+  const { createModelService } = modelModule;
   const state = modelState();
   const calls = [];
   let response: any = { models: [{ id: 'qwen', label: 'Qwen' }], sourceUrl: 'http://models', error: '' };
@@ -38,12 +95,34 @@ async function checkModels() {
   };
   const service = createModelService({
     state,
-    getAppApi: () => api,
-    getCurrentConfig: () => ({ upstream: { model: 'saved-model', modelMeta: { label: 'Saved' } } }),
-    onRuntimeModelsChanged: () => calls.push(['runtime', state.modelOptionsLoading, state.modelOptions.length]),
-    onAdminModelsChanged: () => calls.push(['admin', state.adminModelOptionsLoading, state.adminModelOptions.length])
+    getAppApi: guard.boundary('getAppApi', () => api),
+    getCurrentConfig: guard.boundary(
+      'getCurrentConfig',
+      () => ({ upstream: { model: 'saved-model', modelMeta: { label: 'Saved' } } })
+    ),
+    onRuntimeModelsChanged: guard.boundary(
+      'onRuntimeModelsChanged',
+      () => calls.push(['runtime', state.modelOptionsLoading, state.modelOptions.length])
+    ),
+    onAdminModelsChanged: guard.boundary(
+      'onAdminModelsChanged',
+      () => calls.push(['admin', state.adminModelOptionsLoading, state.adminModelOptions.length])
+    )
   });
-  assert(calls.length === 0, 'model service construction has side effects');
+  guard.assertSilent('model service');
+  assertExactKeys(service, [
+    'fallbackModelId',
+    'fallbackModelRecord',
+    'availableModelRecords',
+    'availableAdminModelRecords',
+    'normalizeStoredModelMeta',
+    'findModelRecord',
+    'findAdminModelRecord',
+    'agenticCapableModelRecords',
+    'defaultAgenticModelId',
+    'refreshRuntimeModels',
+    'refreshAdminModelCatalog'
+  ], 'model service API changed');
   assert(service.fallbackModelId() === 'saved-model', 'fallback model ID changed');
   assert(service.fallbackModelRecord().label === 'Saved', 'fallback model metadata changed');
   const normalized = service.normalizeStoredModelMeta({
@@ -115,13 +194,17 @@ async function checkModels() {
 }
 
 async function checkJobs() {
-  const { createJobService } = loadRendererModule(repoRoot, 'renderer/shared/jobs.ts');
+  const guard = constructionGuard();
+  const jobModule = loadRendererModule(repoRoot, 'renderer/shared/jobs.ts', guard.globals);
+  assertExactKeys(jobModule, ['createJobService'], 'job module exports changed');
+  const { createJobService } = jobModule;
   const state = { jobs: [] };
   const calls = [];
-  let getAppApiCalls = 0;
   let listResult = [
     { job_id: 'done', status: 'completed' },
-    { job_id: 'active', status: 'running' }
+    { job_id: 'active-first', status: 'running' },
+    { job_id: 'active-later', status: 'queued' },
+    { job_id: 'failed', status: 'failed' }
   ];
   let cancelError: Error | null = null;
   const api = {
@@ -136,40 +219,42 @@ async function checkJobs() {
   };
   const service = createJobService({
     state,
-    getAppApi: () => {
-      getAppApiCalls += 1;
-      return api;
-    },
+    getAppApi: guard.boundary('getAppApi', () => api),
     terminalStatuses: new Set(['completed', 'failed', 'canceled']),
-    async onJobsChanged({ jobs, activeJob }) {
+    onJobsChanged: guard.boundary('onJobsChanged', async ({ jobs, activeJob }) => {
       calls.push(['changed', jobs.length, activeJob?.job_id || '']);
-    },
-    onCancelError(error) {
+    }),
+    onCancelError: guard.boundary('onCancelError', (error) => {
       calls.push(['error', error.message]);
-    }
+    })
   });
-  assert(calls.length === 0 && getAppApiCalls === 0, 'job service construction has side effects');
+  guard.assertSilent('job service');
+  assertExactKeys(
+    service,
+    ['refreshJobs', 'cancelSelectedJob'],
+    'job service API changed'
+  );
   await service.refreshJobs();
   assert(JSON.stringify(calls) === JSON.stringify([
     ['list', { limit: 50 }],
-    ['changed', 2, 'active']
+    ['changed', 4, 'active-first']
   ]), `job refresh order changed: ${JSON.stringify(calls)}`);
   assert(state.jobs === listResult, 'job list assignment identity changed');
 
   calls.length = 0;
   listResult = [];
-  await service.cancelSelectedJob('active');
+  await service.cancelSelectedJob('active-first');
   assert(JSON.stringify(calls) === JSON.stringify([
-    ['cancel', { jobId: 'active' }],
+    ['cancel', { jobId: 'active-first' }],
     ['list', { limit: 50 }],
     ['changed', 0, '']
   ]), `job cancel/refresh order changed: ${JSON.stringify(calls)}`);
 
   calls.length = 0;
   cancelError = new Error('cancel failed');
-  await service.cancelSelectedJob('active');
+  await service.cancelSelectedJob('active-first');
   assert(JSON.stringify(calls) === JSON.stringify([
-    ['cancel', { jobId: 'active' }],
+    ['cancel', { jobId: 'active-first' }],
     ['error', 'cancel failed']
   ]), `job cancel error boundary changed: ${JSON.stringify(calls)}`);
 

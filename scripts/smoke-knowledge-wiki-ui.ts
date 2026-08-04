@@ -1,12 +1,52 @@
 /* eslint-disable no-console */
 const fs = require('node:fs');
 const path = require('node:path');
+const ts = require('typescript');
 const zlib = require('node:zlib');
 const { readRendererSources, rendererSourceText, rendererFilesContaining } = require('./renderer-source-index');
 const { rendererDeclarationSources, rendererFunctionSource } = require('./renderer-ast');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
+}
+
+function rendererFactoryCallbackSource(source, factoryName, callbackName) {
+  const sourceFile = ts.createSourceFile(
+    'renderer/app.ts',
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+  const matches = [];
+  function propertyName(node) {
+    return ts.isIdentifier(node) || ts.isStringLiteralLike(node) ? node.text : '';
+  }
+  function visit(node) {
+    if (
+      ts.isCallExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === factoryName
+      && node.arguments.length === 1
+      && ts.isObjectLiteralExpression(node.arguments[0])
+    ) {
+      for (const property of node.arguments[0].properties) {
+        if (
+          (ts.isMethodDeclaration(property) || ts.isPropertyAssignment(property))
+          && propertyName(property.name) === callbackName
+        ) {
+          matches.push(property.getText(sourceFile));
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  assert(
+    matches.length === 1,
+    `renderer factory callback mismatch:${factoryName}:${callbackName}:${matches.length}`
+  );
+  return matches[0];
 }
 
 function rendererLacks(sources, needle) {
@@ -657,10 +697,11 @@ function main() {
   assert(appText.includes('wikiDirectCreateDraftFromSource'), 'raw source should support direct Wiki page creation without LLM');
   assert(appText.includes('반영'), 'change-set review should expose the 반영 action');
   assertIncludesAny(appText, ['전체 거절', '변경 거절'], 'change-set review should expose reject');
-  const jobServiceStart = appText.indexOf('const { refreshJobs, cancelSelectedJob } = createJobService({');
-  const jobServiceEnd = appText.indexOf('\n});', jobServiceStart);
-  assert(jobServiceStart >= 0 && jobServiceEnd > jobServiceStart, 'job service composition callback missing');
-  const jobServiceBlock = appText.slice(jobServiceStart, jobServiceEnd);
+  const jobServiceBlock = rendererFactoryCallbackSource(
+    appText,
+    'createJobService',
+    'onJobsChanged'
+  );
   const jobRefreshOrder = [
     "document.getElementById('cancelJobId')",
     'cancelEl.value = activeJob.job_id;',

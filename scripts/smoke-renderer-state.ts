@@ -9,17 +9,73 @@ function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+function assertExactKeys(value, expectedKeys, message) {
+  const actual = Object.keys(value).sort();
+  const expected = [...expectedKeys].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `${message}: ${JSON.stringify(actual)}`
+  );
+}
+
+function constructionGuard() {
+  const touches = [];
+  let active = true;
+  function touch(name) {
+    if (!active) return;
+    touches.push(name);
+    throw new Error(`renderer state construction touched ${name}`);
+  }
+  function browserGlobal(name) {
+    return new Proxy({}, {
+      get(_target, property) {
+        touch(`${name}.${String(property)}`);
+        return undefined;
+      },
+      set(_target, property) {
+        touch(`${name}.${String(property)}`);
+        return true;
+      }
+    });
+  }
+  function timer(name, operation) {
+    return (...args) => {
+      touch(name);
+      return operation(...args);
+    };
+  }
+  return {
+    globals: {
+      window: browserGlobal('window'),
+      document: browserGlobal('document'),
+      setTimeout: timer('setTimeout', setTimeout),
+      clearTimeout: timer('clearTimeout', clearTimeout),
+      setInterval: timer('setInterval', setInterval),
+      clearInterval: timer('clearInterval', clearInterval),
+      requestAnimationFrame: timer('requestAnimationFrame', () => 0),
+      cancelAnimationFrame: timer('cancelAnimationFrame', () => undefined)
+    },
+    assertSilent() {
+      assert(touches.length === 0, `renderer state construction side effects: ${JSON.stringify(touches)}`);
+      active = false;
+    }
+  };
+}
+
 function main() {
-  let sideEffects = 0;
-  const { createRendererState } = loadRendererModule(repoRoot, 'renderer/state.ts', {
-    window: new Proxy({}, { get() { sideEffects += 1; return undefined; } }),
-    document: new Proxy({}, { get() { sideEffects += 1; return undefined; } })
-  });
+  const guard = constructionGuard();
+  const stateModule = loadRendererModule(repoRoot, 'renderer/state.ts', guard.globals);
+  assertExactKeys(
+    stateModule,
+    ['createConversationFindState', 'createRendererState'],
+    'renderer state module exports changed'
+  );
+  const { createRendererState } = stateModule;
   const first = createRendererState({ initialAgenticThreadId: ' agentic-fixed ' });
+  guard.assertSilent();
   assert(Object.keys(first).length === 198, `state property count changed: ${Object.keys(first).length}`);
   assert(JSON.stringify(first) === JSON.stringify(stateDefaults), 'state defaults or property order changed');
   assert(first.agenticThreadId === 'agentic-fixed', 'injected Agentic thread ID normalization changed');
-  assert(sideEffects === 0, `state construction touched browser globals ${sideEffects} times`);
 
   first.messages.push({ role: 'user' });
   first.agenticContextPanels.git = true;
