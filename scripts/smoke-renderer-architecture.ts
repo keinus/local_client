@@ -116,6 +116,72 @@ const phase2OwnerContracts = [
   ]]
 ];
 
+const phase3OwnerContracts = [
+  ['renderer/features/admin/config-form.ts', [
+    'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
+    'ensureMegabytesToBytes', 'ensurePositiveInt', 'ensureUnitNumber',
+    'previewPositiveInt', 'previewUnitNumber', 'adminApiPathDefaults',
+    'adminApiPaths', 'readAdminApiPath', 'buildAdminApiPathsFromForm',
+    'currentProfileId', 'syncAdminRangePair', 'syncConfigForm',
+    'readConfigForm', 'buildModelCatalogRequestFromForm'
+  ]],
+  ['renderer/features/admin/agentic-admin.ts', [
+    'createAgenticAdminView', 'adminSkillKey', 'adminSkillByKey',
+    'filteredAdminSkills', 'adminSkillRowHtml', 'defaultSkillTemplate',
+    'adminSkillEditorHtml', 'adminSkillPackSummaryHtml', 'adminSkillsHtml',
+    'renderAdminSkills', 'defaultAgenticMcpSettings', 'adminAgenticMcpJson',
+    'adminAgenticMcpSecretWarning', 'updateAdminMcpSecretWarning',
+    'adminAgenticMcpStatusHtml', 'adminMcpConfig', 'adminMcpServersFromConfig',
+    'adminMcpStatusById', 'adminMcpInstalledRows', 'adminMcpStatusLabel',
+    'adminMcpMetricLine', 'adminMcpInstalledRowHtml', 'adminMcpManualFormHtml',
+    'adminMcpManifestFormHtml', 'adminMcpSelectedRow', 'adminMcpRowById',
+    'adminMcpDetailsHtml', 'adminMcpManagementHtml', 'renderAdminMcpPanel',
+    'renderAdminMcpUi', 'adminAgenticToolsHtml'
+  ]],
+  ['renderer/features/admin/jobs-view.ts', [
+    'createAdminJobsView', 'metricCardHtml', 'adminMiniStatHtml',
+    'formatJobProgress', 'formatCompactJobDuration', 'vectorJobMetric',
+    'formatVectorJobThroughput', 'summarizeJobStats', 'filteredJobs',
+    'embeddingProviderLabel', 'vectorReasonLabel', 'vectorReasonRowsHtml',
+    'renderAdminVectorStatus', 'renderAdminVectorProgress', 'renderOpsSummary',
+    'renderJobs', 'setJobControls', 'renderRawJobs', 'renderCancelError'
+  ]],
+  ['renderer/features/admin/view.ts', [
+    'ADMIN_SECTIONS', 'createAdminView', 'adminOverviewCardHtml',
+    'adminSectionKeys', 'normalizeAdminSection', 'adminSubnavHtml',
+    'structuredSummary', 'structuredScalarHtml', 'structuredValueHtml',
+    'historyRoleLabel', 'historyContentText', 'historyContentPreview',
+    'historyMessageContentHtml', 'historyMetadataHtml',
+    'historyMessageReviewHtml', 'resolveHistoryReviewThreadId',
+    'buildHistoryReviewTurns', 'historyTurnMessageHtml',
+    'historyTurnReviewHtml', 'renderAdminHistoryReview', 'showAdminNotice',
+    'renderAdminUi', 'formatModelMetaValue', 'renderAdminModelCatalog',
+    'renderTokenMeta', 'adminCommandBarHtml', 'adminConnectionSettingsHtml',
+    'adminEndpointSettingsHtml', 'adminTokenSettingsHtml',
+    'adminSettingsFolderChevronHtml', 'adminRagSettingsHtml',
+    'adminVectorSettingsHtml', 'adminHistoryReviewHtml',
+    'adminAdvancedSettingsHtml', 'renderAdminOverview', 'mountAdminView',
+    'renderAdminView', 'selectHistoryReviewThread'
+  ]],
+  ['renderer/features/admin/controller.ts', [
+    'createAdminController', 'refreshAdminSkills',
+    'installAdminSuperpowersSkillPack', 'refreshAdminAgenticTools',
+    'refreshAdminAgenticMcp', 'reloadAdminAgenticMcp',
+    'testAdminAgenticMcpServer', 'installAdminAgenticMcpZip',
+    'setAdminAgenticMcpEnabled', 'setAdminAgenticMcpServerEnabled',
+    'removeAdminAgenticMcpServer', 'linesFromTextarea',
+    'saveManualAdminAgenticMcpServer', 'installAdminAgenticMcpManifest',
+    'killAdminAgenticProcess', 'openAdminSkill', 'beginNewAdminSkill',
+    'saveAdminSkillEditor', 'importAdminSkillFolder', 'deleteAdminSkill',
+    'toggleAdminSkillPinned', 'toggleBuiltinAdminSkill', 'refreshConfig',
+    'refreshStatus', 'refreshTokenMeta', 'saveAdminConfig',
+    'saveUpstreamToken', 'prewarmAdminEmbedding', 'rebuildAdminVectorIndex',
+    'startAdminVectorDrain'
+  ]],
+  ['renderer/features/admin/events.ts', ['bindAdminEvents']],
+  ['renderer/features/admin/index.ts', ['createAdminFeature', 'onJobsChanged']]
+];
+
 const ownerNames = Object.fromEntries(phase2OwnerContracts);
 const phase2ExportContracts = [
   ['renderer/shared/format.ts', ownerNames['renderer/shared/format.ts']],
@@ -136,6 +202,91 @@ const phase2ExportContracts = [
   ['renderer/shared/attachments.ts', ownerNames['renderer/shared/attachments.ts']],
   ['renderer/shared/models.ts', ['createModelService']],
   ['renderer/shared/jobs.ts', ['createJobService']]
+];
+
+const phase3ExportContracts = [
+  ['renderer/features/admin/config-form.ts', [
+    'createAdminConfigForm', 'previewMegabytesToBytes',
+    'previewPositiveInt', 'previewUnitNumber', 'syncAdminRangePair'
+  ]],
+  ['renderer/features/admin/agentic-admin.ts', ['createAgenticAdminView']],
+  ['renderer/features/admin/jobs-view.ts', ['createAdminJobsView']],
+  ['renderer/features/admin/view.ts', ['createAdminView']],
+  ['renderer/features/admin/controller.ts', ['createAdminController']],
+  ['renderer/features/admin/events.ts', ['bindAdminEvents']],
+  ['renderer/features/admin/index.ts', ['createAdminFeature']]
+];
+
+const phase3FactoryContracts = [
+  {
+    relativePath: 'renderer/features/admin/config-form.ts',
+    factoryName: 'createAdminConfigForm',
+    members: [
+      'syncConfigForm', 'readConfigForm', 'buildModelCatalogRequestFromForm',
+      'currentProfileId'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/agentic-admin.ts',
+    factoryName: 'createAgenticAdminView',
+    members: [
+      'adminSkillKey', 'adminSkillByKey', 'filteredAdminSkills', 'adminSkillsHtml',
+      'renderAdminSkills', 'defaultSkillTemplate', 'defaultAgenticMcpSettings',
+      'adminAgenticMcpJson', 'adminAgenticMcpSecretWarning',
+      'updateAdminMcpSecretWarning', 'adminMcpInstalledRows', 'adminMcpRowById',
+      'adminMcpManagementHtml', 'renderAdminMcpPanel', 'renderAdminMcpUi',
+      'adminAgenticToolsHtml'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/jobs-view.ts',
+    factoryName: 'createAdminJobsView',
+    members: [
+      'adminMiniStatHtml', 'formatCompactJobDuration', 'renderAdminVectorStatus',
+      'renderAdminVectorProgress', 'renderOpsSummary', 'renderJobs',
+      'setJobControls', 'renderRawJobs', 'renderCancelError'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/view.ts',
+    factoryName: 'createAdminView',
+    members: [
+      'mount', 'render', 'renderAdminUi', 'renderAdminOverview',
+      'renderAdminModelCatalog', 'renderTokenMeta', 'selectHistoryReviewThread',
+      'renderAdminHistoryReview', 'showAdminNotice', 'renderOpsSummary',
+      'renderAdminVectorStatus'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/controller.ts',
+    factoryName: 'createAdminController',
+    members: [
+      'refreshAdminSkills', 'installAdminSuperpowersSkillPack',
+      'refreshAdminAgenticTools', 'refreshAdminAgenticMcp',
+      'reloadAdminAgenticMcp', 'testAdminAgenticMcpServer',
+      'installAdminAgenticMcpZip', 'setAdminAgenticMcpEnabled',
+      'setAdminAgenticMcpServerEnabled', 'removeAdminAgenticMcpServer',
+      'saveManualAdminAgenticMcpServer', 'installAdminAgenticMcpManifest',
+      'killAdminAgenticProcess', 'openAdminSkill', 'beginNewAdminSkill',
+      'saveAdminSkillEditor', 'importAdminSkillFolder', 'deleteAdminSkill',
+      'toggleAdminSkillPinned', 'toggleBuiltinAdminSkill', 'refreshConfig',
+      'refreshStatus', 'refreshTokenMeta', 'saveAdminConfig',
+      'saveUpstreamToken', 'prewarmAdminEmbedding', 'rebuildAdminVectorIndex',
+      'startAdminVectorDrain'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/index.ts',
+    factoryName: 'createAdminFeature',
+    members: [
+      'mount', 'render', 'bindEvents', 'syncConfigForm', 'refreshConfig',
+      'refreshStatus', 'refreshTokenMeta', 'refreshModelCatalog',
+      'refreshSkills', 'refreshAgenticTools', 'refreshAgenticMcp',
+      'onModelsChanged', 'onJobsChanged', 'onJobCancelError',
+      'selectHistoryReviewThread', 'onHistoryChanged', 'renderOpsSummary',
+      'showNotice', 'renderVectorStatus'
+    ]
+  }
 ];
 
 function assertThrows(operation, expectedMessage) {
@@ -311,8 +462,17 @@ function main() {
   for (const [relativePath, names] of phase2OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
   }
+  for (const [relativePath, names] of phase3OwnerContracts) {
+    assertDeclarationOwners(sources, relativePath, names);
+  }
   for (const [relativePath, names] of phase2ExportContracts) {
     assertExactExports(sources, relativePath, names);
+  }
+  for (const [relativePath, names] of phase3ExportContracts) {
+    assertExactExports(sources, relativePath, names);
+  }
+  for (const contract of phase3FactoryContracts) {
+    assertRendererModuleApi(sources, contract);
   }
   assertRendererModuleApi(sources, {
     relativePath: 'renderer/shared/models.ts',
