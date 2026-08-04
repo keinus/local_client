@@ -109,7 +109,7 @@ const phase2OwnerContracts = [
     'activeVectorDrainJob', 'currentVectorJob'
   ]],
   ['renderer/app.ts', [
-    'persistActiveThreadId', 'showChatNotice', 'showIngestNotice', 'showAdminNotice',
+    'persistActiveThreadId', 'showChatNotice', 'showIngestNotice',
     'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
     'hasDuplicateChatAttachment', 'hasDuplicateAgenticAttachment',
     'addChatAttachmentFiles', 'addAgenticAttachmentFiles', 'bindEvents', 'bootstrap'

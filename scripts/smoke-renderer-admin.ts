@@ -510,10 +510,162 @@ function checkAdminJobsViewConstruction() {
   assert(calls.join(',') === 'sidebar,overview', 'Admin operations callback order changed');
 }
 
+function checkAdminViewConstruction() {
+  const guard = constructionGuard();
+  function classList() {
+    return {
+      toggle() {},
+      remove() {}
+    };
+  }
+  const elements: Record<string, any> = {};
+  for (const id of [
+    'view-admin',
+    'adminAdvancedSections',
+    'upstreamToken',
+    'toggleUpstreamTokenVisibility',
+    'adminDocTopKDefaultHint',
+    'adminContextMaxCharsTotalHint',
+    'adminContextDocsMaxCharsHint',
+    'adminUpstreamMaxBytesHint',
+    'adminLogRotateMaxBytes',
+    'adminLogRotateMaxBytesHint'
+  ]) {
+    elements[id] = {
+      value: '',
+      checked: false,
+      hidden: false,
+      innerHTML: '',
+      textContent: '',
+      className: '',
+      classList: classList(),
+      attributes: {},
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      }
+    };
+  }
+  elements.adminLogRotateMaxBytes.value = '20';
+  const sectionButtons: Record<string, any> = {};
+  const sectionPanels: Record<string, any> = {};
+  for (const key of ['runtime', 'retrieval', 'skills', 'tools', 'mcp', 'history', 'advanced']) {
+    sectionButtons[key] = {
+      dataset: { adminSection: key },
+      classList: classList(),
+      attributes: {},
+      tabIndex: -1,
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      }
+    };
+    sectionPanels[key] = {
+      dataset: { adminSectionPanel: key },
+      classList: classList(),
+      hidden: false
+    };
+  }
+  guard.globals.document = {
+    getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null),
+    querySelectorAll: guard.boundary('document.querySelectorAll', (selector) => {
+      if (selector === '[data-admin-section]') return Object.values(sectionButtons);
+      if (selector === '[data-admin-section-panel]') return Object.values(sectionPanels);
+      return [];
+    })
+  };
+  const viewModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/view.ts',
+    guard.globals
+  );
+  assertExactKeys(viewModule, ['createAdminView'], 'Admin view module exports changed');
+  const state = {
+    adminSection: 'runtime',
+    adminTokenVisible: false,
+    configSnapshot: {
+      saved: {
+        provider: { upstreamTimeoutMs: 900000 },
+        upstream: { baseUrl: 'http://127.0.0.1:1234', profileId: 'profile-a', model: 'model-a' },
+        rag: { enabledDefault: true, docTopKDefault: 20, contextMaxCharsTotal: 64000 },
+        wiki: {},
+        logging: {},
+        agentic: {}
+      }
+    },
+    status: { upstream: {}, wikiVectorSupport: { ok: true } },
+    tokenMeta: { exists: true },
+    model: 'model-a',
+    adminModelOptions: [],
+    adminModelOptionsLoading: false,
+    adminModelOptionsError: '',
+    adminModelOptionsSourceUrl: '',
+    historyReviewThreadId: '',
+    threadId: 'a'
+  };
+  const adminView = viewModule.createAdminView({
+    state,
+    getCurrentConfig: guard.boundary('getCurrentConfig', () => JSON.parse(JSON.stringify(state.configSnapshot.saved))),
+    modelService: {
+      fallbackModelId: guard.boundary('fallbackModelId', () => 'model-a'),
+      availableAdminModelRecords: guard.boundary('availableAdminModelRecords', () => []),
+      findAdminModelRecord: guard.boundary('findAdminModelRecord', () => null),
+      findModelRecord: guard.boundary('findModelRecord', () => null)
+    },
+    configHelpers: {
+      previewMegabytesToBytes: guard.boundary('previewMegabytesToBytes', () => 20 * 1048576),
+      previewPositiveInt: guard.boundary('previewPositiveInt', (raw, fallback) => Number(raw) || fallback),
+      syncAdminRangePair: guard.boundary('syncAdminRangePair', (_numberId, _rangeId, options) => options.fallback)
+    },
+    agenticAdminView: {
+      adminSkillsHtml: () => '<section>skills</section>',
+      adminAgenticToolsHtml: () => '<section>tools</section>',
+      adminMcpManagementHtml: () => '<section>mcp</section>',
+      renderAdminSkills: guard.boundary('renderAdminSkills', () => undefined)
+    },
+    jobsView: {
+      adminMiniStatHtml: () => '<article>stat</article>',
+      formatCompactJobDuration: () => '1s',
+      renderOpsSummary: () => undefined,
+      renderAdminVectorStatus: guard.boundary('renderAdminVectorStatus', () => undefined)
+    },
+    threadDisplayTitle: guard.boundary('threadDisplayTitle', (row) => row.threadId || 'thread')
+  });
+  guard.assertSilent('Admin view');
+  assertExactKeys(adminView, [
+    'mount',
+    'render',
+    'renderAdminUi',
+    'renderAdminOverview',
+    'renderAdminModelCatalog',
+    'renderTokenMeta',
+    'selectHistoryReviewThread',
+    'renderAdminHistoryReview',
+    'showAdminNotice',
+    'renderOpsSummary',
+    'renderAdminVectorStatus'
+  ], 'Admin view API changed');
+
+  adminView.mount();
+  assert(elements['view-admin'].innerHTML.includes('id="admin-panel-runtime"'), 'Admin runtime host changed');
+  assert(elements['view-admin'].innerHTML.includes('id="admin-panel-history"'), 'Admin history host changed');
+
+  state.adminSection = 'history';
+  adminView.renderAdminUi();
+  assert(sectionButtons.history.attributes['aria-selected'] === 'true', 'Admin selected tab ARIA changed');
+  assert(sectionPanels.runtime.hidden === true && sectionPanels.history.hidden === false, 'Admin section visibility changed');
+
+  const selected = adminView.selectHistoryReviewThread({
+    groups: [{ threadId: 'a' }, { threadId: 'b' }],
+    preferredThreadId: 'b',
+    fallbackThreadId: 'a'
+  });
+  assert(selected === 'b', 'Admin history thread selection changed');
+}
+
 function main() {
   checkConfigFormConstruction();
   checkAgenticAdminConstruction();
   checkAdminJobsViewConstruction();
+  checkAdminViewConstruction();
   console.log(JSON.stringify({ ok: true }));
 }
 
