@@ -24,6 +24,9 @@ function main() {
   const preloadText = readRepoFile('preload.ts');
   const adminStylesText = readRepoFile('renderer', 'styles-v3', '70-admin.css');
   const responsiveStylesText = readRepoFile('renderer', 'styles-v3', '90-responsive.css');
+  const buildAdminApiPathsSource = rendererFunctionSource(rendererSources, 'buildAdminApiPathsFromForm');
+  const buildModelCatalogRequestSource = rendererFunctionSource(rendererSources, 'buildModelCatalogRequestFromForm');
+  const readConfigFormSource = rendererFunctionSource(rendererSources, 'readConfigForm');
 
   assert(!htmlText.includes('view-operations'), 'top-level Operations view should be removed from index.html');
   assert(!appText.includes("{ key: 'operations'"), 'Operations should not be present in MENU');
@@ -98,15 +101,15 @@ function main() {
   assert(appText.includes('<strong>Upstream max</strong>'), 'Admin should label upstream hard cap as Upstream max');
   assert(!appText.includes('adminUpstreamPromptMaxBytes'), 'Admin should not expose the legacy upstream prompt max setting id');
   assert(!appText.includes('Upstream prompt max'), 'Admin should not use the legacy upstream prompt max label');
-  assert(appText.includes('function buildAdminApiPathsFromForm()'), 'Admin should build model sync apiPaths from the current form draft');
-  assert(appText.includes('apiPaths: buildAdminApiPathsFromForm()'), 'Admin model sync should send current API Paths form values');
+  assert(buildAdminApiPathsSource.includes('readAdminApiPath'), 'Admin should build model sync apiPaths from the current form draft');
+  assert(buildModelCatalogRequestSource.includes('apiPaths: buildAdminApiPathsFromForm()'), 'Admin model sync should send current API Paths form values');
   assert(ipcText.includes('p.apiPaths'), 'model catalog IPC should accept explicit API Paths from Admin model sync');
   assert(!appText.includes('adminUpstreamOpenWebUiModelCatalogPath'), 'Admin should not expose Open WebUI model catalog path setting');
   assert(!appText.includes('adminUpstreamOpenWebUiChatCompletionsPath'), 'Admin should not expose Open WebUI chat path setting');
   assert(!appText.includes('adminUpstreamOpenWebUiV1ChatCompletionsPath'), 'Admin should not expose Open WebUI v1 chat path setting');
   assert(!appText.includes('Open WebUI models'), 'Admin should not render Open WebUI model path label');
   assert(!appText.includes('Open WebUI chat'), 'Admin should not render Open WebUI chat path label');
-  assert(appText.includes('cfg.apiPaths'), 'Admin config form should read and write apiPaths');
+  assert(readConfigFormSource.includes('cfg.apiPaths'), 'Admin config form should read and write apiPaths');
   assert(appText.includes('placeholder="http://192.168.50.23:8080"'), 'Admin Base URL should be the immutable upstream base URL, not a full endpoint');
   assert(appText.includes('admin-vector-card'), 'Admin should expose semantic embedding vector settings');
   assert(appText.includes('class="admin-retrieval-layout"'), 'Admin RAG should use a dedicated single-flow layout');

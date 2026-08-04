@@ -32,6 +32,7 @@ const suites = [
   nodeScript('smoke-renderer-shared'),
   nodeScript('smoke-renderer-state'),
   nodeScript('smoke-renderer-services'),
+  nodeScript('smoke-renderer-admin'),
   nodeScript('smoke-long-prompt-rendering'),
   nodeScript('smoke-context'),
   nodeScript('smoke-citation-audit'),
