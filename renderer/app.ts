@@ -38,6 +38,23 @@ const {
   normalizeAgenticAssistantDisplayText,
   clipConversationText
 } = require('./shared/conversation-text');
+const {
+  LAST_ACTIVE_THREAD_STORAGE_KEY,
+  LAST_AGENTIC_WORKSPACE_STORAGE_KEY,
+  LAST_AGENTIC_THREAD_STORAGE_KEY,
+  AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+  LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY,
+  LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY,
+  LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY,
+  LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+  readStoragePreference,
+  writeStoragePreference,
+  saveStoredActiveThreadId,
+  saveStoredAgenticThreadId,
+  saveStoredAgenticWorkspaceId,
+  loadStoredAgenticThreadId,
+  loadStoredAgenticWorkspaceId
+} = require('./shared/storage');
 
 const VIEW_META = {
   workspace: { title: 'Chat', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
@@ -99,16 +116,6 @@ const workspacePromptResources = {
 let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
 let lastRagCompactionNoticeKey = '';
 
-const STORAGE_KEY_PREFIX = 'personal-archive';
-const LEGACY_STORAGE_KEY_PREFIX = 'local-rag';
-const LAST_ACTIVE_THREAD_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-active-thread-id`;
-const LAST_AGENTIC_WORKSPACE_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-agentic-workspace-id`;
-const LAST_AGENTIC_THREAD_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:last-agentic-thread-id`;
-const AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY = `${STORAGE_KEY_PREFIX}:agentic-smoke-render-hook`;
-const LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-active-thread-id`;
-const LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-agentic-workspace-id`;
-const LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:last-agentic-thread-id`;
-const LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY = `${LEGACY_STORAGE_KEY_PREFIX}:agentic-smoke-render-hook`;
 const BYTES_PER_MB = 1024 * 1024;
 const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
 const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
@@ -293,223 +300,11 @@ const SESSION_PRESET_LABELS = Object.freeze({
   fast: 'Fast'
 });
 
-function createConversationFindState() {
-  return {
-    open: false,
-    query: '',
-    activeIndex: 0,
-    matchCount: 0,
-    returnFocusId: ''
-  };
-}
+const { createConversationFindState, createRendererState } = require('./state');
 
-const state = {
-  view: 'workspace',
-  threadId: 'default',
-  model: 'local-mvp-model',
-  modelOptions: [],
-  modelOptionsLoading: false,
-  modelOptionsError: '',
-  modelOptionsSourceUrl: '',
-  adminModelOptions: [],
-  adminModelOptionsLoading: false,
-  adminModelOptionsError: '',
-  adminModelOptionsSourceUrl: '',
-  ragEnabled: true,
-  agenticEnabled: false,
-  docTopK: 20,
-  stream: true,
-  threads: [],
-  messages: [],
-  pendingMessages: [],
-  activeChatRequestId: '',
-  activeStreamRequestId: '',
-  activeChatThreadId: '',
-  historyRefreshGeneration: 0,
-  jobs: [],
-  sending: false,
-  cancelingChat: false,
-  ragSearching: false,
-  ragSearchDebug: null,
-  ragSearchDebugRequestId: '',
-  status: null,
-  workspaceStatusExpanded: false,
-  docSources: [],
-  historyMeta: null,
-  configSnapshot: null,
-  tokenMeta: null,
-  chatInitialized: false,
-  historyInitialized: false,
-  adminSection: 'runtime',
-  adminTokenVisible: false,
-  adminSkills: [],
-  adminSkillPacks: [],
-  adminSkillPackBusy: false,
-  adminSkillsLoading: false,
-  adminSkillsError: '',
-  adminSkillFilter: 'all',
-  adminSkillQuery: '',
-  adminSelectedSkillKey: '',
-  adminSkillEditor: null,
-  adminAgenticToolConfig: null,
-  adminAgenticToolDiagnostics: null,
-  adminAgenticToolLoading: false,
-  adminAgenticToolError: '',
-  adminAgenticProcesses: [],
-  adminAgenticProcessError: '',
-  adminAgenticMcpStatus: null,
-  adminAgenticMcpInstallations: null,
-  adminAgenticMcpError: '',
-  adminAgenticMcpBusy: false,
-  adminAgenticMcpJsonDraft: '',
-  adminAgenticMcpSelectedServerId: '',
-  adminAgenticMcpManualOpen: false,
-  adminAgenticMcpManifestOpen: false,
-  adminAgenticMcpManifestDraft: '',
-  historyReviewThreadId: '',
-  threadQuery: '',
-  jobFilter: 'all',
-  workspaceMode: 'chat',
-  workspaceControlsExpanded: false,
-  workspaceChatControlsExpanded: false,
-  workspaceSidebarMode: 'threads',
-  workspaceChatPinnedToBottom: true,
-  workspaceChatScrollTop: 0,
-  workspaceChatScrollRestoreToken: 0,
-  workspaceChatUserScrollToken: 0,
-  workspaceChatProgrammaticScroll: false,
-  workspaceChatProgrammaticScrollToken: 0,
-  workspaceChatProgrammaticScrollUntil: 0,
-  workspaceChatProgrammaticScrollTargetTop: 0,
-  agenticPinnedToBottom: true,
-  agenticScrollTop: 0,
-  agenticScrollRestoreToken: 0,
-  agenticUserScrollToken: 0,
-  agenticUserScrollIntentUntil: 0,
-  agenticProgrammaticScroll: false,
-  agenticProgrammaticScrollToken: 0,
-  agenticProgrammaticScrollUntil: 0,
-  agenticProgrammaticScrollTargetTop: 0,
-  agenticContextPanels: {
-    git: false,
-    tasks: true,
-    runs: true
-  },
-  conversationFind: {
-    workspace: createConversationFindState(),
-    agentic: createConversationFindState()
-  },
-  agenticWorkspaceId: '',
-  agenticWorkspaceRootLabel: '',
-  agenticWorkspaceDisplayName: '',
-  agenticWorkspacePolicy: null,
-  agenticGitStatus: null,
-  agenticGitDiff: null,
-  agenticGitWorktrees: [],
-  agenticGitScope: 'unstaged',
-  agenticGitDiffPath: '',
-  agenticGitModalOpen: false,
-  agenticGitBusy: false,
-  agenticGitError: '',
-  agenticGitCommitMessage: '',
-  agenticGitWorktreeName: '',
-  agenticGitWorktreeBase: '',
-  agenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId(),
-  agenticModel: 'local-mvp-model',
-  agenticTaskDraft: '',
-  agenticCommandMenuOpen: false,
-  agenticAttachments: [],
-  agenticRuns: [],
-  agenticRunEvents: [],
-  agenticApprovals: [],
-  agenticApprovalBusyIds: [],
-  agenticFinalizedApprovalIds: [],
-  agenticApprovalsLoaded: false,
-  agenticApprovalsRefreshing: false,
-  agenticApprovalsRefreshGeneration: 0,
-  agenticRunning: false,
-  agenticCanceling: false,
-  agenticRunId: '',
-  agenticSelectedRunId: '',
-  agenticStreamRequestId: '',
-  agenticRunsRefreshGeneration: 0,
-  agenticFinalReplayChunksByRunId: {},
-  uiBusyCount: 0,
-  chatDraft: '',
-  chatAttachments: [],
-  chatAttachmentPendingCount: 0,
-  agenticAttachmentPendingCount: 0,
-  knowledgeTab: 'wiki',
-  wikiDocs: [],
-  wikiFolders: [],
-  wikiTreeChildrenByPath: {},
-  wikiTreeLoadingPaths: {},
-  wikiTreeErrorByPath: {},
-  wikiFilterDocsByKey: {},
-  wikiFilterLoadingByKey: {},
-  wikiFilterErrorByKey: {},
-  wikiStats: null,
-  wikiSelectedPath: '',
-  wikiDocSearch: '',
-  wikiDocSearchDraft: '',
-  wikiSearchScope: 'all',
-  wikiCategoryFilter: 'all',
-  wikiSourceFilter: 'all',
-  wikiSortMode: 'sidebar',
-  wikiTagFilter: '',
-  wikiTreeCollapsedPaths: {},
-  wikiRawSearch: '',
-  wikiRawSearchDraft: '',
-  wikiDocDetails: {},
-  wikiEditorMode: 'view',
-  wikiEditingPath: '',
-  wikiEditorBaselineKey: '',
-  wikiEditorBaselinePayload: '',
-  wikiEditorDraftKey: '',
-  wikiEditorDraftPayload: null,
-  wikiEditorDraftFolder: '',
-  wikiMaterializingPath: '',
-  wikiMaterializeStreamRequestId: '',
-  wikiMaterializeStreamDrafts: {},
-  wikiMaterializedDocs: {},
-  wikiSourceDrafts: {},
-  wikiChangeSets: [],
-  wikiChangeSetCurrentDocs: {},
-  wikiChangeSetIncludedById: {},
-  wikiChangeSetAcceptedOmissionsById: {},
-  wikiMaterializeDraftsById: {},
-  wikiAiDrafts: {},
-  wikiRevisionsByPath: {},
-  wikiRevisionLoadingPaths: {},
-  wikiLintByPath: {},
-  wikiLintLoadingPaths: {},
-  chatWikiDraft: null,
-  wikiCreateDraft: null,
-  wikiFolderDraft: null,
-  wikiFolderMoveDraft: null,
-  wikiMoveSelectedPaths: [],
-  wikiSelectionModeByLayer: { wiki: false, raw: false },
-  wikiBulkMoveTargetByLayer: { wiki: 'wiki', raw: 'raw' },
-  wikiRawTitle: '',
-  wikiRawTags: '',
-  wikiRawSummary: '',
-  wikiRawBody: '',
-  wikiImportFolderPath: '',
-  wikiImportTargetMode: 'folder_name',
-  wikiImportTargetPath: '',
-  wikiImportConflictPolicy: 'skip',
-  wikiImportJobId: '',
-  wikiKbImportJobId: '',
-  wikiVectorDrainJobId: '',
-  wikiVectorRebuildJobId: '',
-  lastAppliedWikiVectorDrainJobId: '',
-  lastAppliedWikiVectorRebuildJobId: '',
-  lastAppliedWikiImportJobId: '',
-  lastNotifiedWikiImportJobId: '',
-  lastAppliedWikiKbImportJobId: '',
-  lastNotifiedWikiKbImportJobId: '',
-  knowledgeMobilePane: 'list'
-};
+const state = createRendererState({
+  initialAgenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId()
+});
 
 let jobsPollTimer = null;
 let workspaceConversationRenderFrame = 0;
@@ -575,69 +370,6 @@ function createNewThreadId() {
 
 function createNewAgenticThreadId() {
   return `agentic-${Date.now()}`;
-}
-
-function readStoragePreference(primaryKey, legacyKey = '') {
-  if (!window.localStorage) return '';
-  const current = String(window.localStorage.getItem(primaryKey) || '').trim();
-  if (current || !legacyKey) return current;
-  const legacy = String(window.localStorage.getItem(legacyKey) || '').trim();
-  if (legacy) {
-    window.localStorage.setItem(primaryKey, legacy);
-  }
-  return legacy;
-}
-
-function writeStoragePreference(primaryKey, legacyKey, value) {
-  if (!window.localStorage) return;
-  const normalized = String(value || '').trim();
-  if (normalized) {
-    window.localStorage.setItem(primaryKey, normalized);
-    if (legacyKey) window.localStorage.setItem(legacyKey, normalized);
-    return;
-  }
-  window.localStorage.removeItem(primaryKey);
-  if (legacyKey) window.localStorage.removeItem(legacyKey);
-}
-
-function saveStoredActiveThreadId(threadId) {
-  try {
-    writeStoragePreference(LAST_ACTIVE_THREAD_STORAGE_KEY, LEGACY_LAST_ACTIVE_THREAD_STORAGE_KEY, threadId);
-  } catch {
-    // Best-effort UI preference only.
-  }
-}
-
-function saveStoredAgenticThreadId(threadId) {
-  try {
-    writeStoragePreference(LAST_AGENTIC_THREAD_STORAGE_KEY, LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY, threadId);
-  } catch {
-    // Best-effort UI preference only.
-  }
-}
-
-function saveStoredAgenticWorkspaceId(workspaceId) {
-  try {
-    writeStoragePreference(LAST_AGENTIC_WORKSPACE_STORAGE_KEY, LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY, workspaceId);
-  } catch {
-    // Best-effort UI preference only.
-  }
-}
-
-function loadStoredAgenticThreadId() {
-  try {
-    return readStoragePreference(LAST_AGENTIC_THREAD_STORAGE_KEY, LEGACY_LAST_AGENTIC_THREAD_STORAGE_KEY);
-  } catch {
-    return '';
-  }
-}
-
-function loadStoredAgenticWorkspaceId() {
-  try {
-    return readStoragePreference(LAST_AGENTIC_WORKSPACE_STORAGE_KEY, LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY);
-  } catch {
-    return '';
-  }
 }
 
 async function persistActiveThreadId(threadId) {

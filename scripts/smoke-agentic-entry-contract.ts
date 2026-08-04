@@ -22,7 +22,7 @@ function main() {
   const renderer = rendererDeclarationSources(rendererSources, [
     'VIEW_META',
     'MENU',
-    'state',
+    'createRendererState',
     'renderAgenticWorkspaceActions',
     'renderAgenticView',
     'mergeAgenticFinalEventList',
