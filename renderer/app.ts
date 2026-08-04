@@ -143,25 +143,7 @@ const SESSION_PRESETS = {
   deep: { docTopK: 30 },
   fast: { docTopK: 8 }
 };
-
-const CHAT_HISTORY_COMPACTION = Object.freeze({
-  preserveRecentMessages: 2,
-  partialSummaryChars: 2600,
-  fullSummaryChars: 1600,
-  partialPerMessageChars: 280,
-  fullPerMessageChars: 160
-});
-
-const HISTORY_RECENT_LIMIT = 600;
-const HISTORY_ACTIVE_THREAD_LIMIT = 2000;
 const WORKSPACE_CHAT_MAX_TOKENS = 8192;
-const WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE = Object.freeze({ role: 'system', content: '' });
-const workspacePromptResources = {
-  historyCompactionSummaryFull: '',
-  historyCompactionSummaryRecent: ''
-};
-let workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
-let lastRagCompactionNoticeKey = '';
 
 const PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES = 6 * BYTES_PER_MB;
 const PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT = 20;
@@ -232,6 +214,8 @@ const state = createRendererState({
 
 const { createModelService } = require('./shared/models');
 const { createJobService } = require('./shared/jobs');
+const { createChatHistory } = require('./features/chat/history');
+const { createChatRag } = require('./features/chat/rag');
 const { createAdminFeature } = require('./features/admin');
 
 let adminFeature = null;
@@ -257,6 +241,74 @@ const {
   defaultAgenticModelId,
   refreshRuntimeModels
 } = modelService;
+
+let chatRag = null;
+const chatHistory = createChatHistory({
+  state,
+  renderWorkspaceConversation,
+  restoreWorkspacePromptFocusAfterRequest,
+  syncChatComposerState,
+  flushWorkspaceConversationRender,
+  messageThinkingContent: (...args) => chatRag.messageThinkingContent(...args)
+});
+
+chatRag = createChatRag({
+  state,
+  showNotice: showChatNotice,
+  renderStatus: renderStatusSummary
+});
+
+const {
+  setPromptResources,
+  answerPolicyMessage,
+  latestThreadPreview,
+  threadDisplayTitle,
+  threadSearchText,
+  parseAssistantFromCompletion,
+  parseAssistantFromSse,
+  normalizePayloadMessage,
+  currentThreadPayloadMessages,
+  splitHistoryForCompaction,
+  buildCompactionSummaryMessage,
+  buildChatAttempts,
+  isPayloadTooLargeResponse,
+  parseContextCapacityError,
+  getThreadGroups,
+  historyMessageKey,
+  mergeHistoryMessages,
+  resolveActiveThreadId,
+  clearPendingStream,
+  messageThreadId,
+  pendingMessagesForThread,
+  visiblePendingMessages,
+  messageClientRequestId,
+  hasMatchingHistoryMessage,
+  beginPendingStream,
+  releaseActiveChatRequest,
+  finalizeCanceledPendingChat
+} = chatHistory;
+
+const {
+  renderRagSearchDebugDetails,
+  renderRagTraceSummary,
+  ragTraceCompactionNoticeKey,
+  resetCompactionNotice,
+  maybeShowRagCompactionNotice,
+  applyRagTraceToDebug,
+  messageRagTrace,
+  messageThinkingContent,
+  messageAttachments,
+  stripDuplicateThinkingContent,
+  messageCitationAudit,
+  messageAgenticEvents,
+  agenticPreludeEventLabel,
+  agenticPrelude,
+  ragTraceTimingParts,
+  mcpSearchStateLabel,
+  ragTracePrelude,
+  citationAuditTimingParts,
+  citationAuditPrelude
+} = chatRag;
 
 const jobService = createJobService({
   state,
@@ -619,29 +671,6 @@ function confirmWikiSourceNavigation(nextPath = '', options = {}) {
     state.wikiMaterializeDraftsById = clearDirtyMaterializeDrafts(state.wikiMaterializeDraftsById);
   }
   return ok;
-}
-
-function latestThreadPreview(msgs) {
-  const latest = Array.isArray(msgs) ? msgs[msgs.length - 1] : null;
-  const content = String(latest?.content || '').replace(/\s+/g, ' ').trim();
-  return content ? content.slice(0, 44) : '아직 메시지가 없습니다.';
-}
-
-function threadDisplayTitle(row) {
-  const messages = Array.isArray(row?.messages) ? row.messages : [];
-  const firstUser = messages.find((msg) => msg?.role === 'user' && compactConversationText(msg?.content));
-  const firstMessage = messages.find((msg) => compactConversationText(msg?.content));
-  const titleSource = compactConversationText(firstUser?.content || firstMessage?.content || '');
-  if (titleSource) return clipConversationText(titleSource, 30);
-  return String(row?.threadId || '') === 'default' ? '기본 대화' : '새 대화';
-}
-
-function threadSearchText(row) {
-  return [
-    row?.threadId,
-    threadDisplayTitle(row),
-    latestThreadPreview(row?.messages)
-  ].map((value) => String(value || '').toLowerCase()).join(' ');
 }
 
 function compactMetricHtml(title, value, note, tone = '') {
@@ -1248,193 +1277,6 @@ function bindEmptyConversationActions(container) {
   });
 }
 
-function renderRagSearchDebugDetails() {
-  const debug = state.ragSearchDebug && typeof state.ragSearchDebug === 'object' ? state.ragSearchDebug : null;
-  if (!debug || !String(debug.query || '').trim()) return '';
-  const hits = Array.isArray(debug.hits) ? debug.hits : [];
-  const terms = Array.isArray(debug.terms) ? debug.terms : [];
-  const bm25Query = String(debug.bm25Query || '').trim();
-  const ragTrace = debug.ragTrace && typeof debug.ragTrace === 'object' ? debug.ragTrace : null;
-  const status = String(debug.status || '').trim();
-  const countLabel = status === 'searching' ? '검색 중' : `${formatNumber(hits.length)}개`;
-  const ragTraceHtml = ragTrace ? renderRagTraceSummary(ragTrace) : '';
-  const rowsHtml = hits.slice(0, 8).map((row, index) => {
-    const pathValue = String(row?.path || row?.source_uri || '').trim();
-    const title = String(row?.title || pathValue || 'Wiki').trim();
-    const sources = Array.isArray(row?.search_sources)
-      ? row.search_sources.join('+')
-      : String(row?.search_match_type || 'search');
-    const score = Number(row?.search_score || 0);
-    const scoreText = score ? `score ${score.toFixed(2)}` : '';
-    const summary = String(row?.summary || row?.body_text || '').replace(/\s+/g, ' ').trim().slice(0, 220);
-    return `
-      <li class="rag-debug-row">
-        <button type="button" class="wiki-inspector-link" data-wiki-select-doc="${escAttr(pathValue)}">
-          <strong>${esc(`${index + 1}. ${title}`)}</strong>
-          <span>${esc([pathValue, sources ? `source ${sources}` : '', scoreText].filter(Boolean).join(' · '))}</span>
-        </button>
-        ${summary ? `<p>${esc(summary)}</p>` : ''}
-      </li>
-    `;
-  }).join('');
-  const body = status === 'error'
-    ? `<p class="empty-note">검색 디버그 실패: ${esc(debug.error || 'unknown_error')}</p>`
-    : hits.length
-      ? `<ol class="rag-debug-list">${rowsHtml}</ol>`
-      : `<p class="empty-note">${status === 'searching' ? '검색 후보를 가져오는 중입니다.' : '검색 후보가 없습니다.'}</p>`;
-  return `
-    <details class="details-block workspace-status-details rag-debug-details" open>
-      <summary>최근 RAG 검색 결과 · ${esc(countLabel)}</summary>
-      <div class="rag-debug-query">${esc(String(debug.query || '').trim())}</div>
-      ${ragTraceHtml}
-      ${terms.length ? `<div class="rag-debug-terms">${terms.map((term) => `<span>${esc(term)}</span>`).join('')}</div>` : ''}
-      ${bm25Query ? `<pre class="rag-debug-fts-query">${esc(bm25Query)}</pre>` : ''}
-      ${body}
-    </details>
-  `;
-}
-
-function renderRagTraceSummary(trace) {
-  const requested = Number(trace.requested_top_k || 0);
-  const retrieved = Number(trace.retrieved_count || 0);
-  const included = Number(trace.included_count || 0);
-  const compacted = Number(trace.compacted_count || 0);
-  const omitted = Number(trace.omitted_count || 0);
-  const clipped = Number(trace.clipped_count || 0);
-  const chars = Number(trace.context_chars || 0);
-  const budget = Number(trace.context_docs_budget || 0);
-  const upstreamBudgetApplied = trace.upstream_prompt_budget_applied === true;
-  const upstreamPromptBytes = Number(trace.upstream_prompt_estimated_bytes || 0);
-  const upstreamPromptBudget = Number(trace.upstream_prompt_budget_bytes || 0);
-  const historyCompactionApplied = trace.history_compaction_applied === true;
-  const historyOriginalCount = Number(trace.history_compaction_original_message_count || 0);
-  const historyPreservedCount = Number(trace.history_compaction_preserved_message_count || 0);
-  const historySummaryChars = Number(trace.history_compaction_summary_chars || 0);
-  const largeStreamMode = String(trace.large_rag_stream_mode || '').trim();
-  const strategy = String(trace.compaction_strategy || '');
-  const targetChars = Number(trace.compaction_target_chars || 0);
-  const omittedHits = Array.isArray(trace.omitted_hits) ? trace.omitted_hits : [];
-  const timings = trace.timings && typeof trace.timings === 'object' ? trace.timings : {};
-  const hasTiming = (key) => Object.prototype.hasOwnProperty.call(timings, key);
-  const firstTiming = (...keys) => {
-    for (const key of keys) {
-      if (hasTiming(key)) {
-        const value = Number(timings[key]);
-        return { found: true, value: Number.isFinite(value) ? value : 0 };
-      }
-    }
-    return { found: false, value: 0 };
-  };
-  const timingLabel = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
-  const totalMs = firstTiming('provider_worker_total_ms', 'total_ms');
-  const preSearchMs = firstTiming('pre_search_ms');
-  const searchMs = firstTiming('search_ms', 'search_total_ms');
-  const mcpSearchMs = firstTiming('mcp_search_ms');
-  const postSearchMs = firstTiming('post_search_ms');
-  const bm25Ms = firstTiming('search_bm25_ms');
-  const ftsMs = firstTiming('search_fts_ms');
-  const semanticMs = firstTiming('search_semantic_ms');
-  const rerankMs = firstTiming('search_rerank_ms');
-  const mapMs = firstTiming('map_docs_ms');
-  const budgetMs = firstTiming('adaptive_budget_ms');
-  const packMs = firstTiming('context_pack_ms');
-  const compactMs = firstTiming('compaction_ms');
-  const repackMs = firstTiming('context_repack_ms');
-  const traceMs = firstTiming('trace_finalize_ms');
-  const injectMs = firstTiming('inject_ms');
-  const workerOverheadMs = firstTiming('provider_worker_overhead_ms');
-  const mcpRetrieved = Number(trace?.mcp_search?.retrieved_count || 0);
-  const mcpState = mcpSearchStateLabel(trace);
-  const summary = [
-    requested ? `통합 근거 ${formatNumber(requested)} 요청` : '통합 근거',
-    `검색 ${formatNumber(retrieved)}`,
-    mcpRetrieved ? `MCP ${formatNumber(mcpRetrieved)}` : '',
-    mcpState,
-    `포함 ${formatNumber(included)}`,
-    timingLabel('전체', totalMs),
-    timingLabel('검색전', preSearchMs),
-    timingLabel('검색', searchMs),
-    timingLabel(mcpState || 'MCP', mcpSearchMs),
-    timingLabel('검색후', postSearchMs),
-    timingLabel('BM25', bm25Ms),
-    timingLabel('FTS', ftsMs),
-    timingLabel('Vector', semanticMs),
-    timingLabel('Rerank', rerankMs),
-    timingLabel('Map', mapMs),
-    timingLabel('Budget', budgetMs),
-    timingLabel('Pack', packMs),
-    timingLabel('Compact', compactMs),
-    timingLabel('Repack', repackMs),
-    timingLabel('Trace', traceMs),
-    timingLabel('Inject', injectMs),
-    timingLabel('Worker', workerOverheadMs),
-    upstreamBudgetApplied ? 'upstream budget applied' : '',
-    upstreamPromptBytes ? `upstream ${formatBytesCompact(upstreamPromptBytes)}${upstreamPromptBudget ? ` / ${formatBytesCompact(upstreamPromptBudget)}` : ''}` : '',
-    historyCompactionApplied ? `history compact ${formatNumber(historyPreservedCount)} / ${formatNumber(historyOriginalCount)}${historySummaryChars ? ` ${formatCharsCompact(historySummaryChars)}` : ''}` : '',
-    largeStreamMode ? `stream ${largeStreamMode}` : '',
-    compacted ? `compact ${formatNumber(compacted)}${strategy === 'balanced_all' ? ' 균등' : ''}${targetChars ? ` ${formatNumber(targetChars)}자` : ''}` : '',
-    clipped ? `clip ${formatNumber(clipped)}` : '',
-    omitted ? `누락 ${formatNumber(omitted)}` : '',
-    chars ? `${formatCharsCompact(chars)} / ${formatCharsCompact(budget)}` : ''
-  ].filter(Boolean).join(' · ');
-  const omittedHtml = omittedHits.length
-    ? `<ul class="rag-debug-omitted">${omittedHits.slice(0, 6).map((row) => {
-        const title = String(row?.title || row?.source_uri || 'Wiki').trim();
-        const reason = String(row?.reason || 'context_budget').trim();
-        const score = Number(row?.score || 0);
-        return `<li>${esc(title)}<span>${esc(`${reason}${score ? ` · score ${score.toFixed(2)}` : ''}`)}</span></li>`;
-      }).join('')}</ul>`
-    : '';
-  return `
-    <div class="rag-debug-trace">
-      <strong>${esc(summary)}</strong>
-      ${omittedHtml}
-    </div>
-  `;
-}
-
-function ragTraceCompactionNoticeKey(trace) {
-  if (!trace || typeof trace !== 'object') return '';
-  const upstreamApplied = trace.upstream_prompt_budget_applied === true;
-  const historyApplied = trace.history_compaction_applied === true;
-  if (!upstreamApplied && !historyApplied) return '';
-  return [
-    upstreamApplied ? 'upstream' : '',
-    historyApplied ? 'history' : '',
-    Number(trace.upstream_prompt_original_estimated_bytes || 0),
-    Number(trace.upstream_prompt_estimated_bytes || 0),
-    Number(trace.history_compaction_summary_chars || 0)
-  ].join(':');
-}
-
-function maybeShowRagCompactionNotice(trace) {
-  const key = ragTraceCompactionNoticeKey(trace);
-  if (!key || key === lastRagCompactionNoticeKey) return;
-  lastRagCompactionNoticeKey = key;
-  const historyApplied = trace.history_compaction_applied === true;
-  const upstreamApplied = trace.upstream_prompt_budget_applied === true;
-  if (historyApplied && upstreamApplied) {
-    showChatNotice('요청이 커서 RAG 문서와 이전 대화를 압축해 보냈습니다.', 'warning');
-    return;
-  }
-  if (historyApplied) {
-    showChatNotice('요청이 커서 이전 대화를 압축해 보냈습니다.', 'warning');
-    return;
-  }
-  showChatNotice('요청이 커서 RAG 문서를 압축해 보냈습니다.', 'warning');
-}
-
-function applyRagTraceToDebug(ragTrace) {
-  if (!ragTrace || typeof ragTrace !== 'object') return;
-  maybeShowRagCompactionNotice(ragTrace);
-  if (!state.ragSearchDebug || typeof state.ragSearchDebug !== 'object') return;
-  state.ragSearchDebug = {
-    ...state.ragSearchDebug,
-    ragTrace
-  };
-  renderStatusSummary();
-}
-
 function renderStatusSummary() {
   const summary = state.status
     ? {
@@ -1600,198 +1442,6 @@ function syncChatComposerState() {
 
   resizeWorkspacePrompt();
   renderStatusSummary();
-}
-
-function parseAssistantFromCompletion(output) {
-  const message = output?.body?.choices?.[0]?.message || {};
-  const content = message.content;
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    return content
-      .filter((part) => part && part.type === 'text' && typeof part.text === 'string')
-      .map((part) => part.text)
-      .join('\n');
-  }
-  return '';
-}
-
-function parseAssistantFromSse(sse) {
-  if (!sse) return '';
-  const lines = String(sse).split('\n');
-  let out = '';
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith('data:')) continue;
-    const payload = trimmed.slice(5).trim();
-    if (!payload || payload === '[DONE]') continue;
-    try {
-      const parsed = JSON.parse(payload);
-      const streamDelta = parsed?.choices?.[0]?.delta;
-      const delta = typeof streamDelta?.content === 'string' ? streamDelta.content : '';
-      if (typeof delta === 'string') out += delta;
-    } catch {
-      // Ignore malformed SSE frames in debug preview.
-    }
-  }
-  return out.trim();
-}
-
-function normalizePayloadMessage(message) {
-  if (!message || typeof message !== 'object') return null;
-  const role = ['system', 'user', 'assistant', 'tool'].includes(message.role) ? message.role : '';
-  if (!role) return null;
-  const content = compactConversationText(message.content);
-  if (!content) return null;
-  return { role, content };
-}
-
-function currentThreadPayloadMessages(threadId = state.threadId) {
-  return [
-    ...(Array.isArray(state.messages) ? state.messages : []),
-    ...visiblePendingMessages(threadId)
-  ]
-    .map(normalizePayloadMessage)
-    .filter(Boolean);
-}
-
-function splitHistoryForCompaction(historyMessages, preserveCount = CHAT_HISTORY_COMPACTION.preserveRecentMessages) {
-  const history = Array.isArray(historyMessages) ? historyMessages : [];
-  const safePreserveCount = Math.max(0, Math.min(Number(preserveCount || 0), history.length));
-  if (!safePreserveCount) {
-    return { older: [...history], recent: [] };
-  }
-  return {
-    older: history.slice(0, history.length - safePreserveCount),
-    recent: history.slice(history.length - safePreserveCount)
-  };
-}
-
-function buildCompactionSummaryMessage(messages, options = {}) {
-  const rows = (Array.isArray(messages) ? messages : [])
-    .map(normalizePayloadMessage)
-    .filter(Boolean);
-  if (!rows.length) return null;
-
-  const maxChars = Math.max(400, Number(options.maxChars || CHAT_HISTORY_COMPACTION.fullSummaryChars));
-  const perMessageChars = Math.max(80, Number(options.perMessageChars || CHAT_HISTORY_COMPACTION.fullPerMessageChars));
-  const preserveRecent = Boolean(options.preserveRecent);
-  const intro = preserveRecent
-    ? workspacePromptResources.historyCompactionSummaryRecent
-    : workspacePromptResources.historyCompactionSummaryFull;
-
-  let remaining = Math.max(0, maxChars - intro.length - 2);
-  const lines = [];
-
-  for (let index = 0; index < rows.length; index += 1) {
-    if (remaining < 32) break;
-    const row = rows[index];
-    const roleLabel = row.role === 'user' ? 'User' : row.role === 'assistant' ? 'Assistant' : 'System';
-    const prefix = `${index + 1}. ${roleLabel}: `;
-    const clipped = clipConversationText(row.content, Math.min(perMessageChars, Math.max(48, remaining - prefix.length)));
-    if (!clipped) continue;
-    const line = `${prefix}${clipped}`;
-    if (line.length > remaining) break;
-    lines.push(line);
-    remaining -= line.length + 1;
-  }
-
-  const content = lines.length ? [intro, '', ...lines].filter((line) => line !== '').join('\n') : intro;
-  const trimmed = String(content || '').trim();
-  if (!trimmed) return null;
-  return { role: 'system', content: trimmed.slice(0, maxChars) };
-}
-
-function buildChatAttempts(currentText, attachments = [], historyMessages = null) {
-  const text = String(currentText || '').trim();
-  const currentUser = { role: 'user', content: buildUserMessageContent(text, attachments) };
-  const history = Array.isArray(historyMessages) ? historyMessages : currentThreadPayloadMessages();
-  const attempts = [
-    {
-      key: 'raw',
-      notice: '',
-      messages: [...history, currentUser]
-    }
-  ];
-
-  if (!history.length) {
-    return attempts;
-  }
-
-  const { older, recent } = splitHistoryForCompaction(history);
-  if (older.length) {
-    const partialSummary = buildCompactionSummaryMessage(older, {
-      preserveRecent: true,
-      maxChars: CHAT_HISTORY_COMPACTION.partialSummaryChars,
-      perMessageChars: CHAT_HISTORY_COMPACTION.partialPerMessageChars
-    });
-    if (partialSummary) {
-      attempts.push({
-        key: 'compact-older',
-        notice: 'payload가 커서 이전 대화를 압축하는 중입니다. 최근 대화는 원문으로 유지합니다.',
-        messages: [partialSummary, ...recent, currentUser]
-      });
-    }
-  }
-
-  const fullSummary = buildCompactionSummaryMessage(history, {
-    preserveRecent: false,
-    maxChars: CHAT_HISTORY_COMPACTION.fullSummaryChars,
-    perMessageChars: CHAT_HISTORY_COMPACTION.fullPerMessageChars
-  });
-  if (fullSummary) {
-    attempts.push({
-      key: 'compact-all',
-      notice: older.length ? 'payload가 계속 커서 이전 대화 전체를 압축하는 중입니다.' : 'payload가 커서 이전 대화 전체를 압축하는 중입니다.',
-      messages: [fullSummary, currentUser]
-    });
-  }
-
-  return attempts;
-}
-
-function isPayloadTooLargeResponse(output) {
-  const status = Number(output?.status || 0);
-  if (![400, 413].includes(status)) return false;
-  const code = String(output?.body?.error?.code || '').trim().toLowerCase();
-  const message = String(output?.body?.error?.message || '').trim().toLowerCase();
-  const contextTooLarge =
-    message.includes('available context size') ||
-    message.includes('context length') ||
-    message.includes('context window') ||
-    message.includes('context size') ||
-    message.includes('too many tokens') ||
-    message.includes('token limit') ||
-    message.includes('prompt is too long') ||
-    (message.includes('request') && message.includes('tokens') && message.includes('exceeds'));
-  return (
-    code === 'request_too_large' ||
-    code.includes('too_large') ||
-    code.includes('context') ||
-    code.includes('token') ||
-    contextTooLarge ||
-    message.includes('request entity too large') ||
-    message.includes('payload too large') ||
-    (message.includes('payload') && message.includes('large'))
-  );
-}
-
-function parseContextCapacityError(output) {
-  const status = Number(output?.status || 0);
-  if (![400, 413].includes(status)) return null;
-  const message = String(output?.body?.error?.message || output?.body?.message || '').trim();
-  if (!message) return null;
-  const requestedMatch = message.match(/request\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i);
-  const availableMatch =
-    message.match(/available\s+context\s+size\s*\(\s*([0-9][0-9,]*)\s*tokens?\s*\)/i) ||
-    message.match(/(?:context\s+(?:size|window|length)|token\s+limit)[^0-9]{0,40}([0-9][0-9,]*)\s*tokens?/i);
-  const requestedTokens = requestedMatch ? Number(requestedMatch[1].replace(/,/g, '')) : 0;
-  const availableTokens = availableMatch ? Number(availableMatch[1].replace(/,/g, '')) : 0;
-  return {
-    status,
-    message,
-    requested_tokens: Number.isFinite(requestedTokens) ? requestedTokens : 0,
-    available_context_tokens: Number.isFinite(availableTokens) ? availableTokens : 0
-  };
 }
 
 function nextPaintFrame() {
@@ -2114,255 +1764,6 @@ function renderAgenticAttachmentPreview() {
       </figure>
     `;
   }).join('');
-}
-
-function messageRagTrace(message) {
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : message?.metadata && typeof message.metadata === 'object'
-      ? message.metadata
-      : {};
-  return metadata?.rag_trace && typeof metadata.rag_trace === 'object'
-    ? metadata.rag_trace
-    : message?.rag_trace && typeof message.rag_trace === 'object'
-      ? message.rag_trace
-      : null;
-}
-
-function messageThinkingContent(message) {
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : message?.metadata && typeof message.metadata === 'object'
-      ? message.metadata
-      : {};
-  return String(
-    metadata?.reasoning_content ||
-      metadata?.reasoning ||
-      metadata?.thinking_content ||
-      metadata?.thinking ||
-      message?.reasoning_content ||
-      message?.reasoning ||
-      message?.thinking_content ||
-      message?.thinking ||
-      ''
-  ).trim();
-}
-
-function messageAttachments(message) {
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : message?.metadata && typeof message.metadata === 'object'
-      ? message.metadata
-      : {};
-  return chatAttachmentMetadataList(metadata?.attachments || message?.attachments);
-}
-
-function stripDuplicateThinkingContent(content, thinking) {
-  const text = String(content || '');
-  const thought = String(thinking || '').trim();
-  if (!thought) return text;
-  const trimmedText = text.trim();
-  if (trimmedText === thought) return '';
-  if (trimmedText.startsWith(thought)) {
-    return trimmedText.slice(thought.length).replace(/^\s+/, '');
-  }
-  return text;
-}
-
-function messageCitationAudit(message) {
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : message?.metadata && typeof message.metadata === 'object'
-      ? message.metadata
-      : {};
-  return metadata?.citation_audit && typeof metadata.citation_audit === 'object'
-    ? metadata.citation_audit
-    : message?.citation_audit && typeof message.citation_audit === 'object'
-      ? message.citation_audit
-      : null;
-}
-
-function messageAgenticEvents(message) {
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : message?.metadata && typeof message.metadata === 'object'
-      ? message.metadata
-      : {};
-  const traceEvents = Array.isArray(metadata?.agentic_trace?.events) ? metadata.agentic_trace.events : [];
-  const metadataEvents = Array.isArray(metadata?.agentic_events) ? metadata.agentic_events : [];
-  const directEvents = Array.isArray(message?.agentic_events) ? message.agentic_events : [];
-  const seen = new Set();
-  return [...traceEvents, ...metadataEvents, ...directEvents].filter((event) => {
-    const key = [
-      String(event?.type || ''),
-      String(event?.step || ''),
-      String(event?.tool || ''),
-      String(event?.callId || ''),
-      String(event?.finishReason || ''),
-      String(event?.text || event?.message || '')
-    ].join('|');
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  }).slice(0, 12);
-}
-
-function agenticPreludeEventLabel(event) {
-  const error = agenticEventErrorMessage(event);
-  if (error) return `Agentic 오류: ${error}`;
-  const type = String(event?.type || '');
-  const tool = String(event?.tool || '').trim();
-  const cleanLabels = {
-    tool_batch_start: '도구 batch 실행',
-    tool_call_delta: '도구 호출 준비',
-    tool_delta: '도구 출력 수신',
-    model_step: 'LLM 응답 수신',
-    plan_start: '계획 작성 시작',
-    plan_ready: '계획 준비 완료',
-    approval_required: '승인 필요',
-    approval_approving: '승인 처리 중',
-    approval_rejecting: '거절 처리 중',
-    approval_approved: '승인 완료',
-    approval_rejected: '거절 완료',
-    approval_error: '승인 오류',
-    approval_continuation: '승인 후 재개 완료',
-    approval_continuation_error: '승인 후 재개 오류',
-    context_compression: 'context 압축',
-    private_runtime_done: 'agent 실행 완료',
-    recovery: '복구 재시도',
-    recovery_limit: '복구 반복 중단',
-    recovery_partial_final: '부분 결과 반환',
-    run_start: '실행 시작',
-    run_completed: '실행 완료',
-    run_failed: '실행 실패',
-    run_error: '실행 오류',
-    run_cancel: '실행 취소',
-    run_cancel_error: '실행 취소 오류',
-    run_waiting_approval: '승인 대기',
-    stream_error: 'stream 오류',
-    workspace_selected: 'workspace 선택',
-    workspace_opened: 'workspace 열기',
-    workspace_open_error: 'workspace 열기 오류',
-    workspace_error: 'workspace 오류',
-    conversation_new: '새 대화'
-  };
-  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
-  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
-  if (type === 'section_start') return `Section 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'section_finish') return `Section 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'step_start') return `Step ${Number(event?.step || 0)} 시작`;
-  if (type === 'step_finish') return `Step ${Number(event?.step || 0)} 완료`;
-  if (cleanLabels[type]) return cleanLabels[type];
-  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
-  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
-  if (type === 'plan_start') return '보고서 계획 수립';
-  if (type === 'plan_ready') return '보고서 계획 완료';
-  if (type === 'section_start') return `섹션 작성 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'section_finish') return `섹션 작성 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'step_start') return `step ${Number(event?.step || 0)} 시작`;
-  if (type === 'step_finish') return `step ${Number(event?.step || 0)} 종료`;
-  return '';
-}
-
-function agenticPrelude(message) {
-  const rows = [...new Set(messageAgenticEvents(message).map(agenticPreludeEventLabel).filter(Boolean))].slice(0, 6);
-  return rows.length ? `> Agentic: ${rows.join(' · ')}\n\n` : '';
-}
-
-function ragTraceTimingParts(trace) {
-  const timings = trace?.timings && typeof trace.timings === 'object' ? trace.timings : {};
-  const hasTiming = (key) => Object.prototype.hasOwnProperty.call(timings, key);
-  const firstTiming = (...keys) => {
-    for (const key of keys) {
-      if (hasTiming(key)) {
-        const value = Number(timings[key]);
-        return { found: true, value: Number.isFinite(value) ? value : 0 };
-      }
-    }
-    return { found: false, value: 0 };
-  };
-  const timingPart = (label, timing) => timing.found ? `${label} ${formatNumber(timing.value)}ms` : '';
-  const mcpState = mcpSearchStateLabel(trace);
-  return [
-    timingPart('전체', firstTiming('provider_worker_total_ms', 'total_ms')),
-    timingPart('검색전', firstTiming('pre_search_ms')),
-    timingPart('검색', firstTiming('search_ms', 'search_total_ms')),
-    timingPart(mcpState || 'MCP', firstTiming('mcp_search_ms')),
-    timingPart('검색후', firstTiming('post_search_ms')),
-    timingPart('BM25', firstTiming('search_bm25_ms')),
-    timingPart('FTS', firstTiming('search_fts_ms')),
-    timingPart('Vector', firstTiming('search_semantic_ms')),
-    timingPart('Rerank', firstTiming('search_rerank_ms')),
-    timingPart('Map', firstTiming('map_docs_ms')),
-    timingPart('Budget', firstTiming('adaptive_budget_ms')),
-    timingPart('Pack', firstTiming('context_pack_ms')),
-    timingPart('Compact', firstTiming('compaction_ms')),
-    timingPart('Repack', firstTiming('context_repack_ms')),
-    timingPart('Trace', firstTiming('trace_finalize_ms')),
-    timingPart('Inject', firstTiming('inject_ms')),
-    timingPart('Worker', firstTiming('provider_worker_overhead_ms'))
-  ].filter(Boolean);
-}
-
-function mcpSearchStateLabel(trace) {
-  const mcpSearch = trace?.mcp_search && typeof trace.mcp_search === 'object' ? trace.mcp_search : {};
-  const errors = Array.isArray(mcpSearch.errors) ? mcpSearch.errors : [];
-  const servers = Array.isArray(mcpSearch.servers) ? mcpSearch.servers : [];
-  if (errors.some((error) => /timeout/i.test(String(error || '')))) return 'MCP timeout';
-  if (!servers.length) return '';
-  if (servers.some((server) => server?.connection_reused !== true)) return 'MCP cold';
-  return 'MCP warm';
-}
-
-function ragTracePrelude(message) {
-  const trace = messageRagTrace(message);
-  if (!trace || typeof trace !== 'object') return '';
-  const requested = Number(trace.requested_top_k || 0);
-  const retrieved = Number(trace.retrieved_count || 0);
-  const included = Number(trace.included_count || 0);
-  const mcpRetrieved = Number(trace?.mcp_search?.retrieved_count || 0);
-  const timingParts = ragTraceTimingParts(trace);
-  if (!requested && !retrieved && !included && !timingParts.length) return '';
-  const parts = [
-    requested ? `통합 근거 ${formatNumber(requested)} 요청` : '통합 근거',
-    `검색 ${formatNumber(retrieved)}`,
-    mcpRetrieved ? `MCP ${formatNumber(mcpRetrieved)}` : '',
-    `포함 ${formatNumber(included)}`,
-    ...timingParts
-  ].filter(Boolean);
-  return `> RAG 검색: ${parts.join(' · ')}\n\n`;
-}
-
-function citationAuditTimingParts(audit) {
-  const timings = audit?.ragSearchTimings && typeof audit.ragSearchTimings === 'object'
-    ? audit.ragSearchTimings
-    : {};
-  const parts = [];
-  const timingPart = (key, label) => {
-    if (!Object.prototype.hasOwnProperty.call(timings, key)) return;
-    const value = Number(timings[key]);
-    if (Number.isFinite(value) && value >= 0) parts.push(`${label} ${formatNumber(value)}ms`);
-  };
-  timingPart('bm25Ms', 'BM25');
-  timingPart('semanticMs', 'Semantic');
-  timingPart('rerankMs', 'Rerank');
-  return parts;
-}
-
-function citationAuditPrelude(message) {
-  const audit = messageCitationAudit(message);
-  const timingParts = citationAuditTimingParts(audit);
-  if (!audit?.enabled || (audit.ok && !timingParts.length)) return '';
-  const parts = [];
-  const missing = Number(audit.missingCitationCount || audit.uncitedFactualSentences?.length || 0);
-  if (missing > 0) parts.push(`미인용 문장 ${missing}`);
-  const unsupported = Array.isArray(audit.unsupportedCitationIds) ? audit.unsupportedCitationIds.filter(Boolean) : [];
-  if (unsupported.length) parts.push(`미지원 ID ${unsupported.slice(0, 4).join(', ')}`);
-  const used = Array.isArray(audit.usedCitationIds) ? audit.usedCitationIds.length : 0;
-  const available = Array.isArray(audit.availableCitationIds) ? audit.availableCitationIds.length : 0;
-  if (used || available) parts.push(`사용 ${used}/${available}`);
-  parts.push(...timingParts);
-  return parts.length ? `> Citation audit: ${parts.join(' · ')}\n\n` : '';
 }
 
 function applyInitialChatDefaults(config) {
@@ -6253,94 +5654,6 @@ function updateView() {
   adminFeature.render();
   renderWorkspaceConversation();
   afterConversationRender(() => syncVisibleConversationFindHighlights({ scroll: false }), 2);
-}
-
-function getThreadGroups(messages, threadRows = []) {
-  const byThread = new Map();
-  for (const row of Array.isArray(threadRows) ? threadRows : []) {
-    const threadId = String(row?.thread_id || '').trim();
-    if (!threadId) continue;
-    byThread.set(threadId, {
-      messages: [],
-      updatedAt: Number(row?.updated_at || 0)
-    });
-  }
-
-  for (const msg of messages) {
-    const threadId = String(msg.thread_id || 'default');
-    if (!byThread.has(threadId)) {
-      byThread.set(threadId, { messages: [], updatedAt: 0 });
-    }
-    const bucket = byThread.get(threadId);
-    bucket.messages.push(msg);
-    bucket.updatedAt = Math.max(bucket.updatedAt, Number(msg?.created_at || 0));
-  }
-
-  const groups = Array.from(byThread.entries()).map(([threadId, bucket]) => {
-    const sorted = [...(bucket?.messages || [])].sort((a, b) => a.created_at - b.created_at);
-    return {
-      threadId,
-      messages: sorted,
-      updatedAt: Math.max(Number(bucket?.updatedAt || 0), Number(sorted[sorted.length - 1]?.created_at || 0))
-    };
-  });
-
-  groups.sort((a, b) => b.updatedAt - a.updatedAt);
-  return groups;
-}
-
-function historyMessageKey(message) {
-  const messageId = String(message?.message_id || '').trim();
-  if (messageId) return `id:${messageId}`;
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : {};
-  const clientRequestId = String(metadata.client_request_id || metadata.clientRequestId || '').trim();
-  if (clientRequestId) {
-    return [
-      'client',
-      String(message?.thread_id || 'default'),
-      String(message?.role || ''),
-      clientRequestId
-    ].join(':');
-  }
-  return [
-    'fallback',
-    String(message?.thread_id || 'default'),
-    String(message?.role || ''),
-    String(message?.created_at || ''),
-    String(message?.content || '').slice(0, 80)
-  ].join(':');
-}
-
-function mergeHistoryMessages(...lists) {
-  const merged = new Map();
-  for (const list of lists) {
-    for (const message of Array.isArray(list) ? list : []) {
-      const key = historyMessageKey(message);
-      const existing = merged.get(key);
-      merged.set(key, existing ? { ...existing, ...message } : message);
-    }
-  }
-  return Array.from(merged.values());
-}
-
-function resolveActiveThreadId(groups, preferredThreadId = '') {
-  const rows = Array.isArray(groups) ? groups : [];
-  const preferredId = String(preferredThreadId || '').trim();
-  if (preferredId && rows.some((row) => row.threadId === preferredId)) {
-    return preferredId;
-  }
-  if (preferredId && preferredId.startsWith('thread-')) {
-    return preferredId;
-  }
-
-  const currentId = String(state.threadId || '').trim();
-  if (currentId && rows.some((row) => row.threadId === currentId)) {
-    return currentId;
-  }
-
-  return rows[0]?.threadId || currentId || 'default';
 }
 
 function renderThreadList() {
@@ -10372,8 +9685,9 @@ function syncChatControls() {
 
 function buildPayload(messages, clientRequestId = '', attachments = [], requestContext = {}) {
   const payloadMessages = Array.isArray(messages) ? messages : [];
-  const policyMessages = String(workspaceAnswerPolicyMessage?.content || '').trim()
-    ? [workspaceAnswerPolicyMessage]
+  const workspacePolicyMessage = answerPolicyMessage();
+  const policyMessages = String(workspacePolicyMessage?.content || '').trim()
+    ? [workspacePolicyMessage]
     : [];
   const attachmentMetadata = chatAttachmentMetadataList(attachments);
   const context = requestContext && typeof requestContext === 'object' ? requestContext : {};
@@ -10734,7 +10048,7 @@ async function refreshHistory(options = {}) {
   const historyWasInitialized = Boolean(state.historyInitialized);
   const threadIdAtStart = String(state.threadId || '').trim();
   const [recent, threads, meta] = await Promise.all([
-    window.appApi.listHistory({ limit: HISTORY_RECENT_LIMIT }),
+    window.appApi.listHistory({ limit: chatHistory.recentLimit }),
     typeof window.appApi.listHistoryThreads === 'function' ? window.appApi.listHistoryThreads() : [],
     window.appApi.historyMeta()
   ]);
@@ -10748,7 +10062,7 @@ async function refreshHistory(options = {}) {
     ...new Set([workspacePreferredThreadId, reviewPreferredThreadId].filter(Boolean))
   ];
   const threadMessageLists = await Promise.all(
-    threadIdsToLoad.map((threadId) => window.appApi.listHistory({ threadId, limit: HISTORY_ACTIVE_THREAD_LIMIT }))
+    threadIdsToLoad.map((threadId) => window.appApi.listHistory({ threadId, limit: chatHistory.activeThreadLimit }))
   );
   if (refreshGeneration !== state.historyRefreshGeneration) return false;
   const all = mergeHistoryMessages(recent || [], ...threadMessageLists);
@@ -10781,54 +10095,6 @@ async function refreshHistory(options = {}) {
   return true;
 }
 
-function clearPendingStream() {
-  state.pendingMessages = [];
-  state.activeStreamRequestId = '';
-}
-
-function messageThreadId(message) {
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : message?.metadata && typeof message.metadata === 'object'
-      ? message.metadata
-      : {};
-  return String(message?.thread_id || message?.threadId || metadata.thread_id || metadata.threadId || '').trim();
-}
-
-function pendingMessagesForThread(threadId = state.threadId) {
-  const targetThreadId = String(threadId || '').trim();
-  return (Array.isArray(state.pendingMessages) ? state.pendingMessages : [])
-    .filter((message) => {
-      const pendingThreadId = messageThreadId(message);
-      return !targetThreadId || !pendingThreadId || pendingThreadId === targetThreadId;
-    });
-}
-
-function visiblePendingMessages(threadId = state.threadId) {
-  return pendingMessagesForThread(threadId)
-    .map((msg) => ({ ...msg, streaming: false }))
-    .filter((msg) => msg.role !== 'assistant' || String(msg.content || '').trim() || messageThinkingContent(msg));
-}
-
-function messageClientRequestId(message) {
-  const metadata = message?.metadata_json && typeof message.metadata_json === 'object'
-    ? message.metadata_json
-    : message?.metadata && typeof message.metadata === 'object'
-      ? message.metadata
-      : {};
-  return String(metadata.client_request_id || metadata.clientRequestId || '').trim();
-}
-
-function hasMatchingHistoryMessage(message) {
-  const clientRequestId = messageClientRequestId(message);
-  return (Array.isArray(state.messages) ? state.messages : []).some((row) => {
-    if (String(row?.role || '') !== String(message?.role || '')) return false;
-    const rowClientRequestId = messageClientRequestId(row);
-    if (clientRequestId || rowClientRequestId) return clientRequestId && rowClientRequestId === clientRequestId;
-    return String(row?.content || '').trim() === String(message?.content || '').trim();
-  });
-}
-
 async function refreshHistoryPreservingPending(options = {}) {
   flushWorkspaceConversationRender();
   const targetThreadId = String(options.preferredThreadId || state.activeChatThreadId || state.threadId || '').trim();
@@ -10851,27 +10117,6 @@ async function refreshHistoryPreservingPending(options = {}) {
   }
 }
 
-function beginPendingStream(promptText, streamEnabled, clientRequestId = '', attachments = [], threadId = state.threadId) {
-  const now = Date.now();
-  const attachmentMetadata = chatAttachmentMetadataList(attachments);
-  const requestThreadId = String(threadId || '').trim();
-  const metadata = {
-    ...(clientRequestId ? { client_request_id: clientRequestId } : {}),
-    ...(requestThreadId ? { thread_id: requestThreadId } : {}),
-    ...(attachmentMetadata.length ? { attachments: attachmentMetadata } : {})
-  };
-  const existingPending = visiblePendingMessages(requestThreadId)
-    .filter((msg) => !clientRequestId || messageClientRequestId(msg) !== clientRequestId);
-  state.pendingMessages = [
-    ...existingPending,
-    { role: 'user', content: promptText, created_at: now, thread_id: requestThreadId, metadata_json: metadata }
-  ];
-  if (streamEnabled) {
-    state.pendingMessages.push({ role: 'assistant', content: '', created_at: now + 1, streaming: true, thread_id: requestThreadId, metadata_json: metadata });
-  }
-  renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-}
-
 function restoreWorkspacePromptFocusAfterRequest(requestThreadId) {
   const expectedThreadId = String(requestThreadId || '').trim();
   if (state.view !== 'workspace' || (expectedThreadId && expectedThreadId !== String(state.threadId || '').trim())) return;
@@ -10889,28 +10134,6 @@ function restoreWorkspacePromptFocusAfterRequest(requestThreadId) {
     if (![null, document.body, document.documentElement, currentPrompt, currentSendBtn].includes(currentActive)) return;
     focusElementWithoutScroll(currentPrompt);
   });
-}
-
-function releaseActiveChatRequest(options: any = {}) {
-  const expectedRequestId = String(options.clientRequestId || '').trim();
-  if (expectedRequestId && expectedRequestId !== String(state.activeChatRequestId || '').trim()) return;
-  state.activeChatRequestId = '';
-  state.activeStreamRequestId = '';
-  state.activeChatThreadId = '';
-  state.sending = false;
-  state.cancelingChat = false;
-  state.ragSearching = false;
-  syncChatComposerState();
-  restoreWorkspacePromptFocusAfterRequest(options.requestThreadId);
-}
-
-function finalizeCanceledPendingChat() {
-  flushWorkspaceConversationRender();
-  state.activeStreamRequestId = '';
-  state.pendingMessages = state.pendingMessages
-    .map((msg) => ({ ...msg, streaming: false }))
-    .filter((msg) => msg.role !== 'assistant' || String(msg.content || '').trim());
-  renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
 }
 
 function applyAgenticWorkspaceSelection(workspace, options = {}) {
@@ -11285,7 +10508,7 @@ async function sendChat() {
   state.sending = true;
   state.cancelingChat = false;
   state.agenticEnabled = false;
-  lastRagCompactionNoticeKey = '';
+  resetCompactionNotice();
   state.ragSearching = Boolean(requestContext.ragEnabled && !attachmentsForSend.length);
   if (!state.ragSearching) {
     state.ragSearchDebug = null;
@@ -14028,16 +13251,13 @@ async function loadPromptResources() {
       appApi.getPromptResource({ id: 'workspace/history-compaction-summary-recent.system.md' }),
       appApi.getPromptResource({ id: 'workspace/history-compaction-summary-full.system.md' })
     ]);
-    const content = String(prompt?.content || '').trim();
-    if (content) {
-      workspaceAnswerPolicyMessage = Object.freeze({ role: 'system', content });
-    }
-    workspacePromptResources.historyCompactionSummaryRecent = String(historyRecent?.content || '').trim();
-    workspacePromptResources.historyCompactionSummaryFull = String(historyFull?.content || '').trim();
+    setPromptResources({
+      answerPolicy: prompt?.content,
+      recentSummary: historyRecent?.content,
+      fullSummary: historyFull?.content
+    });
   } catch {
-    workspaceAnswerPolicyMessage = WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE;
-    workspacePromptResources.historyCompactionSummaryRecent = '';
-    workspacePromptResources.historyCompactionSummaryFull = '';
+    setPromptResources();
   }
 }
 

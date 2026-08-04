@@ -217,6 +217,16 @@ const phase3ExportContracts = [
   ['renderer/features/admin/index.ts', ['createAdminFeature']]
 ];
 
+const phase4OwnerContracts = [
+  ['renderer/features/chat/history.ts', ['createChatHistory']],
+  ['renderer/features/chat/rag.ts', ['createChatRag']]
+];
+
+const phase4ExportContracts = [
+  ['renderer/features/chat/history.ts', ['createChatHistory']],
+  ['renderer/features/chat/rag.ts', ['createChatRag']]
+];
+
 const phase3FactoryContracts = [
   {
     relativePath: 'renderer/features/admin/config-form.ts',
@@ -465,10 +475,16 @@ function main() {
   for (const [relativePath, names] of phase3OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
   }
+  for (const [relativePath, names] of phase4OwnerContracts) {
+    assertDeclarationOwners(sources, relativePath, names);
+  }
   for (const [relativePath, names] of phase2ExportContracts) {
     assertExactExports(sources, relativePath, names);
   }
   for (const [relativePath, names] of phase3ExportContracts) {
+    assertExactExports(sources, relativePath, names);
+  }
+  for (const [relativePath, names] of phase4ExportContracts) {
     assertExactExports(sources, relativePath, names);
   }
   for (const contract of phase3FactoryContracts) {

@@ -1,0 +1,149 @@
+/* eslint-disable no-console */
+const path = require('node:path');
+const { loadRendererModule } = require('./renderer-module-runtime');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function assertExactKeys(value, expectedKeys, message) {
+  const actual = Object.keys(value).sort();
+  const expected = [...expectedKeys].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `${message}: ${JSON.stringify(actual)}`
+  );
+}
+
+function constructionGuard() {
+  const touches = [];
+  let active = true;
+  function touch(name) {
+    if (!active) return;
+    touches.push(name);
+    throw new Error(`Chat construction touched ${name}`);
+  }
+  const browserGlobal = (name) => new Proxy({}, {
+    get(_target, property) {
+      touch(`${name}.${String(property)}`);
+      return undefined;
+    },
+    set(_target, property) {
+      touch(`${name}.${String(property)}`);
+      return true;
+    }
+  });
+  return {
+    globals: {
+      window: browserGlobal('window'),
+      document: browserGlobal('document')
+    },
+    boundary(name, result: any = undefined) {
+      return () => {
+        touch(name);
+        return result;
+      };
+    },
+    assertSilent(label) {
+      assert(touches.length === 0, `${label} construction side effects: ${JSON.stringify(touches)}`);
+      active = false;
+    }
+  };
+}
+
+function checkHistory() {
+  const guard = constructionGuard();
+  const { createChatHistory } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/history.ts',
+    guard.globals
+  );
+  const state = {
+    threadId: 't-1',
+    messages: [],
+    pendingMessages: [
+      { thread_id: 't-1', role: 'assistant', content: 'pending', metadata_json: { client_request_id: 'r-1' } },
+      { thread_id: 't-2', role: 'assistant', content: 'other', metadata_json: { client_request_id: 'r-2' } }
+    ],
+    threads: []
+  };
+  const history = createChatHistory({
+    state,
+    renderWorkspaceConversation: guard.boundary('renderWorkspaceConversation'),
+    restoreWorkspacePromptFocusAfterRequest: guard.boundary('restoreWorkspacePromptFocusAfterRequest'),
+    syncChatComposerState: guard.boundary('syncChatComposerState'),
+    flushWorkspaceConversationRender: guard.boundary('flushWorkspaceConversationRender'),
+    messageThinkingContent: () => ''
+  });
+  guard.assertSilent('history');
+  assertExactKeys(history, [
+    'recentLimit', 'activeThreadLimit', 'setPromptResources',
+    'answerPolicyMessage', 'latestThreadPreview',
+    'threadDisplayTitle', 'threadSearchText', 'parseAssistantFromCompletion',
+    'parseAssistantFromSse', 'normalizePayloadMessage',
+    'currentThreadPayloadMessages', 'splitHistoryForCompaction',
+    'buildCompactionSummaryMessage', 'buildChatAttempts',
+    'isPayloadTooLargeResponse', 'parseContextCapacityError', 'getThreadGroups',
+    'historyMessageKey', 'mergeHistoryMessages', 'resolveActiveThreadId',
+    'clearPendingStream', 'messageThreadId', 'pendingMessagesForThread',
+    'visiblePendingMessages', 'messageClientRequestId',
+    'hasMatchingHistoryMessage', 'beginPendingStream',
+    'releaseActiveChatRequest', 'finalizeCanceledPendingChat'
+  ], 'history API changed');
+  assert(history.recentLimit === 600, 'recent history limit changed');
+  assert(history.activeThreadLimit === 2000, 'active thread history limit changed');
+  history.setPromptResources({
+    answerPolicy: 'policy',
+    recentSummary: 'recent',
+    fullSummary: 'full'
+  });
+  assert(history.answerPolicyMessage().content === 'policy', 'answer policy changed');
+  assert(history.messageThreadId({ thread_id: ' t-1 ' }) === 't-1', 'thread id normalization changed');
+  assert(history.pendingMessagesForThread('t-1').length === 1, 'pending thread filtering changed');
+  assert(history.messageClientRequestId(state.pendingMessages[0]) === 'r-1', 'request id projection changed');
+}
+
+function checkRag() {
+  const guard = constructionGuard();
+  const { createChatRag } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/rag.ts',
+    guard.globals
+  );
+  const state = { ragSearchDebug: null, ragSearchDebugRequestId: '' };
+  const rag = createChatRag({
+    state,
+    showNotice: guard.boundary('showNotice'),
+    renderStatus: guard.boundary('renderStatus')
+  });
+  guard.assertSilent('RAG');
+  assertExactKeys(rag, [
+    'renderRagSearchDebugDetails', 'renderRagTraceSummary',
+    'ragTraceCompactionNoticeKey', 'resetCompactionNotice',
+    'maybeShowRagCompactionNotice', 'applyRagTraceToDebug', 'messageRagTrace',
+    'messageThinkingContent', 'messageAttachments',
+    'stripDuplicateThinkingContent', 'messageCitationAudit',
+    'messageAgenticEvents', 'agenticPreludeEventLabel', 'agenticPrelude',
+    'ragTraceTimingParts', 'mcpSearchStateLabel', 'ragTracePrelude',
+    'citationAuditTimingParts', 'citationAuditPrelude'
+  ], 'RAG API changed');
+  assert(rag.messageRagTrace({ rag_trace: { query: 'q' } }).query === 'q', 'RAG trace projection changed');
+  assert(rag.messageThinkingContent({ thinking: ' thought ' }) === 'thought', 'thinking projection changed');
+  assert(Array.isArray(rag.messageAttachments({ attachments: [] })), 'attachment projection changed');
+  rag.resetCompactionNotice();
+}
+
+function main() {
+  checkHistory();
+  checkRag();
+  console.log(JSON.stringify({ ok: true }));
+}
+
+try {
+  main();
+} catch (err) {
+  console.error(`SMOKE FAIL: ${err?.message || err}`);
+  process.exit(1);
+}
