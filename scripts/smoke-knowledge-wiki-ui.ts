@@ -298,7 +298,7 @@ function main() {
   ];
   for (const method of apiMethods) {
     assert(preloadText.includes(method), `missing preload method ${method}`);
-    assert(appText.includes(`.${method}`), `renderer does not use ${method}`);
+    assert(rendererFilesContaining(rendererSources, `.${method}`).length > 0, `renderer does not use ${method}`);
   }
   for (const retainedMethod of ['wikiListDocs', 'wikiListFolders']) {
     assert(preloadText.includes(retainedMethod), `missing retained preload method ${retainedMethod}`);
@@ -554,8 +554,8 @@ function main() {
   assert(knowledgeStylesText.includes('.wiki-coverage-auto-omission'), 'automatic source omissions should remain readable');
   assert(appText.includes('return withUiBusy(async () => {'), 'wiki actions should keep the busy cursor active while awaiting IPC');
   assert(appText.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
-  assert(appText.includes('savedModelMissing'), 'Admin model catalog should keep unavailable saved default model visible');
-  assert(appText.includes('현재 모델 목록에 없습니다'), 'Admin model catalog should warn when saved default model is unavailable');
+  assert(rendererFilesContaining(rendererSources, 'savedModelMissing').length > 0, 'Admin model catalog should keep unavailable saved default model visible');
+  assert(rendererFilesContaining(rendererSources, '현재 모델 목록에 없습니다').length > 0, 'Admin model catalog should warn when saved default model is unavailable');
   assert(appText.includes('materialize_llm_model_not_found'), 'materialize model-not-found errors should get a targeted message');
   assert(rendererLacks(rendererSources, 'function renderWikiDocList'), 'unused wiki document list renderer should be removed');
   assert(rendererLacks(rendererSources, 'function wikiSourceListTitle'), 'unused raw source list title helper should be removed');
@@ -702,25 +702,37 @@ function main() {
     'createJobService',
     'onJobsChanged'
   );
-  const jobRefreshOrder = [
-    'setJobControls({ activeJob });',
+  assert(jobServiceBlock.includes('return adminFeature.onJobsChanged({ activeJob });'), 'job refresh should delegate to the Admin feature');
+  const knowledgeJobSyncBlock = rendererFunctionSource(rendererSources, 'synchronizeKnowledgeJobs');
+  const knowledgeJobSyncOrder = [
     'await syncWikiImportState();',
     'await syncWikiKbImportState();',
     'await syncVectorState();',
     'renderWikiImportStatus();',
-    'renderKbZipStatus();',
+    'renderKbZipStatus();'
+  ];
+  let priorKnowledgeSyncIndex = -1;
+  for (const statement of knowledgeJobSyncOrder) {
+    const statementIndex = knowledgeJobSyncBlock.indexOf(statement);
+    assert(statementIndex > priorKnowledgeSyncIndex, `Knowledge job sync order changed at ${statement}`);
+    priorKnowledgeSyncIndex = statementIndex;
+  }
+  const adminJobRefreshBlock = rendererFunctionSource(rendererSources, 'onJobsChanged');
+  const adminJobRefreshOrder = [
+    'setJobControls({ activeJob });',
+    'await synchronizeKnowledgeJobs();',
     'renderAdminVectorStatus();',
     'renderJobs();',
     'renderOpsSummary();',
     'renderRawJobs();'
   ];
   let priorJobRefreshIndex = -1;
-  for (const statement of jobRefreshOrder) {
-    const statementIndex = jobServiceBlock.indexOf(statement);
+  for (const statement of adminJobRefreshOrder) {
+    const statementIndex = adminJobRefreshBlock.indexOf(statement);
     assert(statementIndex > priorJobRefreshIndex, `job refresh callback order changed at ${statement}`);
     priorJobRefreshIndex = statementIndex;
   }
-  assert(!jobServiceBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
+  assert(!knowledgeJobSyncBlock.includes('renderKnowledgeWorkbench()'), 'job polling must not periodically rerender Sources/Wiki');
   const payloadTooLargeBlock = rendererFunctionSource(rendererSources, 'isPayloadTooLargeResponse');
   assert(payloadTooLargeBlock.includes('available context size'), 'chat history compaction should detect context-size errors');
   assert(payloadTooLargeBlock.includes('too many tokens'), 'chat history compaction should detect token-limit errors');
@@ -738,13 +750,13 @@ function main() {
     assert(vectorThroughputBlock.includes(`vectorJobMetric(sources, '${metric}')`), `Vector progress should read optional ${metric}`);
   }
   assert(vectorProgressBlock.includes('formatVectorJobThroughput(job)'), 'Admin vector progress should append throughput details when available');
-  assert(appText.includes('.startWikiVectorRebuildJob'), 'Vector rebuild should start through the background job API');
-  assert(appText.includes('.startWikiVectorDrainJob'), 'Vector drain should start through the background job API');
+  assert(rendererFilesContaining(rendererSources, '.startWikiVectorRebuildJob').length > 0, 'Vector rebuild should start through the background job API');
+  assert(rendererFilesContaining(rendererSources, '.startWikiVectorDrainJob').length > 0, 'Vector drain should start through the background job API');
   assert(rendererLacks(rendererSources, 'adminWikiEmbeddingDevice'), 'Admin should not expose local embedding device selection');
   assert(rendererLacks(rendererSources, 'adminWikiEmbeddingDtype'), 'Admin should not expose local embedding dtype selection');
-  assert(appText.includes('adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild separate from repair resync');
-  assert(appText.includes('adminPrewarmEmbeddingBtn'), 'Admin should expose an explicit embedding warmup action');
-  assert(appText.includes('async function prewarmAdminEmbedding'), 'Admin embedding warmup handler missing');
+  assert(rendererFilesContaining(rendererSources, 'adminFullRebuildVectorIndexBtn').length > 0, 'Admin should expose explicit full vector rebuild separate from repair resync');
+  assert(rendererFilesContaining(rendererSources, 'adminPrewarmEmbeddingBtn').length > 0, 'Admin should expose an explicit embedding warmup action');
+  assert(rendererFilesContaining(rendererSources, 'async function prewarmAdminEmbedding').length > 0, 'Admin embedding warmup handler missing');
   assert(ipcText.includes("ipcMain.handle('wiki:prewarm-embedding'"), 'Embedding warmup IPC handler missing');
   const prewarmHandlerBlock = rendererFunctionSource(rendererSources, 'prewarmAdminEmbedding');
   for (const contract of [
@@ -772,7 +784,7 @@ function main() {
   assert(vectorStatusBlock.includes('const durablePending = Number(vectorQueue.total ?? stats.vectorPending ?? 0);'), 'Admin vector queue should show durable pending rows');
   assert(vectorStatusBlock.includes('const liveStaged = Number(activeDrainProgress.staged);'), 'Admin vector queue should prefer live staged progress while draining');
   assert(vectorStatusBlock.includes('const queueProgressValue = `${formatNumber(durablePending)} / ${formatNumber(staged)}`;'), 'Admin vector queue should distinguish total and staged rows');
-  assert(jobServiceBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
+  assert(adminJobRefreshBlock.includes('renderAdminVectorStatus();'), 'job polling should refresh the Admin vector queue card');
   assert(ipcText.includes("startWorker('wikiVectorSyncWorker.js'"), 'Vector sync should have a dedicated worker entrypoint');
   assert(!ipcText.includes('setVectorSyncDrainRunner'), 'Vector background drain hook should be removed for manual drain mode');
   assert(ipcText.includes("kind: 'wiki_vector_drain'") && ipcText.includes('startManagedWorkerJob'), 'Vector drain jobs should run through worker job infrastructure');

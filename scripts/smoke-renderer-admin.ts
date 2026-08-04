@@ -947,12 +947,143 @@ async function checkAdminControllerConstruction() {
   assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 2, 'Admin vector drain finally render changed');
 }
 
+async function checkAdminFeatureConstruction() {
+  const guard = constructionGuard();
+  const renderOrder = [];
+  function trackedElement(name, trackedProperty) {
+    const element: Record<string, any> = {
+      checked: false,
+      disabled: false,
+      hidden: false,
+      className: '',
+      classList: { toggle() {}, remove() {} },
+      setAttribute() {}
+    };
+    let trackedValue = '';
+    Object.defineProperty(element, trackedProperty, {
+      get() {
+        return trackedValue;
+      },
+      set(value) {
+        trackedValue = value;
+        renderOrder.push(name);
+      }
+    });
+    return element;
+  }
+  const elements: Record<string, any> = {
+    cancelJobId: trackedElement('controls', 'value'),
+    jobFilter: { value: 'all' },
+    adminVectorStatusGrid: trackedElement('vector', 'innerHTML'),
+    adminVectorNotice: { textContent: '', className: '' },
+    adminVectorProgress: { className: '', innerHTML: '' },
+    jobsList: trackedElement('jobs', 'innerHTML'),
+    opsSummary: trackedElement('ops', 'innerHTML'),
+    jobsRaw: trackedElement('raw', 'textContent'),
+    adminDrainVectorSyncBtn: { disabled: false },
+    adminRebuildVectorIndexBtn: { disabled: false },
+    adminFullRebuildVectorIndexBtn: { disabled: false }
+  };
+  guard.globals.document = {
+    getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null)
+  };
+  const featureModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/index.ts',
+    guard.globals
+  );
+  assertExactKeys(featureModule, ['createAdminFeature'], 'Admin feature module exports changed');
+  const state: Record<string, any> = {
+    jobs: [],
+    threads: [],
+    messages: [],
+    jobFilter: 'all',
+    status: { wikiVectorSupport: { ok: false } },
+    wikiStats: null,
+    configSnapshot: { saved: { upstream: {}, rag: {}, wiki: {}, logging: {}, agentic: {} } },
+    adminSection: 'runtime',
+    adminModelOptions: []
+  };
+  const feature = featureModule.createAdminFeature({
+    state,
+    getAppApi: guard.boundary('getAppApi', () => ({})),
+    getCurrentConfig: guard.boundary('getCurrentConfig', () => ({
+      upstream: {},
+      rag: {},
+      wiki: {},
+      logging: {},
+      agentic: {}
+    })),
+    modelService: {
+      fallbackModelId: guard.boundary('fallbackModelId', () => ''),
+      availableAdminModelRecords: guard.boundary('availableAdminModelRecords', () => []),
+      normalizeStoredModelMeta: guard.boundary('normalizeStoredModelMeta', (record) => record),
+      findModelRecord: guard.boundary('findModelRecord', () => null),
+      findAdminModelRecord: guard.boundary('findAdminModelRecord', () => null),
+      refreshRuntimeModels: guard.boundary('refreshRuntimeModels', async () => undefined),
+      refreshAdminModelCatalog: guard.boundary('refreshAdminModelCatalog', async () => undefined)
+    },
+    jobService: {
+      isTerminalJobStatus: guard.boundary('isTerminalJobStatus', () => false),
+      activeJobCount: guard.boundary('activeJobCount', () => 0),
+      activeVectorDrainJob: guard.boundary('activeVectorDrainJob', () => null),
+      currentVectorJob: guard.boundary('currentVectorJob', () => null)
+    },
+    jobTone: guard.boundary('jobTone', () => ''),
+    renderSidebarSummary: guard.boundary('renderSidebarSummary', () => undefined),
+    threadDisplayTitle: guard.boundary('threadDisplayTitle', () => 'thread'),
+    applyInitialChatDefaults: guard.boundary('applyInitialChatDefaults', () => undefined),
+    syncChatControls: guard.boundary('syncChatControls', () => undefined),
+    renderKnowledgeSummary: guard.boundary('renderKnowledgeSummary', () => undefined),
+    renderWorkspaceSidebar: guard.boundary('renderWorkspaceSidebar', () => undefined),
+    renderWorkspaceConversation: guard.boundary('renderWorkspaceConversation', () => undefined),
+    renderStatusSummary: guard.boundary('renderStatusSummary', () => undefined),
+    setInfo: guard.boundary('setInfo', () => undefined),
+    synchronizeKnowledgeJobs: guard.boundary('synchronizeKnowledgeJobs', async () => renderOrder.push('knowledge')),
+    bindAdminEvents: guard.boundary('bindAdminEvents', () => undefined)
+  });
+  guard.assertSilent('Admin feature');
+  assertExactKeys(feature, [
+    'mount',
+    'render',
+    'bindEvents',
+    'syncConfigForm',
+    'refreshConfig',
+    'refreshStatus',
+    'refreshTokenMeta',
+    'refreshModelCatalog',
+    'refreshSkills',
+    'refreshAgenticTools',
+    'refreshAgenticMcp',
+    'onModelsChanged',
+    'onJobsChanged',
+    'onJobCancelError',
+    'selectHistoryReviewThread',
+    'onHistoryChanged',
+    'renderOpsSummary',
+    'showNotice',
+    'renderVectorStatus'
+  ], 'Admin feature API changed');
+
+  await feature.onJobsChanged({ activeJob: { job_id: 'job-one', status: 'running' } });
+  const notificationOrder = renderOrder.filter((name) => ['controls', 'knowledge', 'vector', 'jobs', 'ops', 'raw'].includes(name));
+  assert(JSON.stringify(notificationOrder) === JSON.stringify([
+    'controls',
+    'knowledge',
+    'vector',
+    'jobs',
+    'ops',
+    'raw'
+  ]), `Admin job notification order changed: ${JSON.stringify(notificationOrder)}`);
+}
+
 async function main() {
   checkConfigFormConstruction();
   checkAgenticAdminConstruction();
   checkAdminJobsViewConstruction();
   checkAdminViewConstruction();
   await checkAdminControllerConstruction();
+  await checkAdminFeatureConstruction();
   console.log(JSON.stringify({ ok: true }));
 }
 

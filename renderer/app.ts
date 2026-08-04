@@ -232,31 +232,11 @@ const state = createRendererState({
 
 const { createModelService } = require('./shared/models');
 const { createJobService } = require('./shared/jobs');
-const { createAgenticAdminView } = require('./features/admin/agentic-admin');
-const { createAdminController } = require('./features/admin/controller');
-const { createAdminJobsView } = require('./features/admin/jobs-view');
-const { createAdminView } = require('./features/admin/view');
-const {
-  createAdminConfigForm,
-  previewMegabytesToBytes,
-  previewPositiveInt,
-  previewUnitNumber,
-  syncAdminRangePair
-} = require('./features/admin/config-form');
+const { createAdminFeature } = require('./features/admin');
 
-const {
-  fallbackModelId,
-  fallbackModelRecord,
-  availableModelRecords,
-  availableAdminModelRecords,
-  normalizeStoredModelMeta,
-  findModelRecord,
-  findAdminModelRecord,
-  agenticCapableModelRecords,
-  defaultAgenticModelId,
-  refreshRuntimeModels,
-  refreshAdminModelCatalog
-} = createModelService({
+let adminFeature = null;
+
+const modelService = createModelService({
   state,
   getAppApi,
   getCurrentConfig: currentConfig,
@@ -265,154 +245,50 @@ const {
     if (!state.modelOptionsLoading && state.view === 'agentic') renderAgenticView();
   },
   onAdminModelsChanged() {
-    renderAdminModelCatalog();
+    adminFeature.onModelsChanged();
   }
 });
 
-const agenticAdminView = createAgenticAdminView({
-  state,
-  getCurrentConfig: currentConfig,
-  renderAdminUi: () => adminView.renderAdminUi()
-});
-
 const {
-  adminSkillKey,
-  adminSkillByKey,
-  filteredAdminSkills,
-  adminSkillsHtml,
-  renderAdminSkills,
-  defaultSkillTemplate,
-  defaultAgenticMcpSettings,
-  adminAgenticMcpJson,
-  adminAgenticMcpSecretWarning,
-  updateAdminMcpSecretWarning,
-  adminMcpInstalledRows,
-  adminMcpRowById,
-  adminMcpManagementHtml,
-  renderAdminMcpPanel,
-  renderAdminMcpUi,
-  adminAgenticToolsHtml
-} = agenticAdminView;
+  fallbackModelId,
+  availableModelRecords,
+  findModelRecord,
+  agenticCapableModelRecords,
+  defaultAgenticModelId,
+  refreshRuntimeModels
+} = modelService;
 
 const jobService = createJobService({
   state,
   getAppApi,
   terminalStatuses: TERMINAL_JOB_STATUSES,
-  async onJobsChanged({ activeJob }) {
-    setJobControls({ activeJob });
-    await syncWikiImportState();
-    await syncWikiKbImportState();
-    await syncVectorState();
-    renderWikiImportStatus();
-    renderKbZipStatus();
-    renderAdminVectorStatus();
-    renderJobs();
-    renderOpsSummary();
-    renderRawJobs();
+  onJobsChanged({ activeJob }) {
+    return adminFeature.onJobsChanged({ activeJob });
   },
   onCancelError(err) {
-    renderCancelError(err);
+    adminFeature.onJobCancelError(err);
   }
 });
 
 const {
   refreshJobs,
   cancelSelectedJob,
-  isTerminalJobStatus,
   activeJobCount,
-  vectorRebuildJobs,
-  vectorDrainJobs,
-  vectorJobs,
   latestVectorRebuildJob,
   latestVectorDrainJob,
   activeVectorRebuildJob,
-  activeVectorDrainJob,
-  currentVectorJob
+  activeVectorDrainJob
 } = jobService;
 
-const adminJobsView = createAdminJobsView({
-  state,
-  getCurrentConfig: currentConfig,
-  jobService,
-  jobTone,
-  previewUnitNumber,
-  renderSidebarSummary,
-  renderAdminOverview: () => adminView.renderAdminOverview()
-});
-
-const {
-  adminMiniStatHtml,
-  formatCompactJobDuration,
-  renderAdminVectorStatus,
-  renderAdminVectorProgress,
-  renderOpsSummary,
-  renderJobs,
-  setJobControls,
-  renderRawJobs,
-  renderCancelError
-} = adminJobsView;
-
-const adminView = createAdminView({
-  state,
-  getCurrentConfig: currentConfig,
-  modelService: {
-    fallbackModelId,
-    availableAdminModelRecords,
-    findAdminModelRecord,
-    findModelRecord
-  },
-  configHelpers: {
-    previewMegabytesToBytes,
-    previewPositiveInt,
-    syncAdminRangePair
-  },
-  agenticAdminView,
-  jobsView: adminJobsView,
-  threadDisplayTitle
-});
-
-const {
-  renderAdminUi,
-  renderAdminOverview,
-  renderAdminModelCatalog,
-  renderTokenMeta,
-  selectHistoryReviewThread,
-  renderAdminHistoryReview,
-  showAdminNotice
-} = adminView;
-
-const adminConfigForm = createAdminConfigForm({
-  state,
-  getCurrentConfig: currentConfig,
-  modelService: {
-    normalizeStoredModelMeta,
-    findAdminModelRecord
-  },
-  adminAgenticMcpJson,
-  renderAdminMcpPanel,
-  renderAdminUi,
-  renderAdminModelCatalog,
-  renderAdminOverview
-});
-
-const {
-  syncConfigForm,
-  readConfigForm,
-  buildModelCatalogRequestFromForm,
-  currentProfileId
-} = adminConfigForm;
-
-const adminController = createAdminController({
+adminFeature = createAdminFeature({
   state,
   getAppApi,
-  configForm: adminConfigForm,
-  adminView,
-  jobsView: adminJobsView,
-  agenticAdminView,
-  modelService: {
-    refreshRuntimeModels,
-    refreshAdminModelCatalog
-  },
+  getCurrentConfig: currentConfig,
+  modelService,
+  jobService,
+  jobTone,
+  renderSidebarSummary,
+  threadDisplayTitle,
   applyInitialChatDefaults,
   syncChatControls,
   renderKnowledgeSummary,
@@ -420,40 +296,10 @@ const adminController = createAdminController({
   renderWorkspaceConversation,
   renderStatusSummary,
   setInfo,
-  refreshJobs
+  synchronizeKnowledgeJobs,
+  refreshHistory,
+  bindAdminEvents: bindLegacyAdminEvents
 });
-
-const {
-  refreshAdminSkills,
-  installAdminSuperpowersSkillPack,
-  refreshAdminAgenticTools,
-  refreshAdminAgenticMcp,
-  reloadAdminAgenticMcp,
-  testAdminAgenticMcpServer,
-  installAdminAgenticMcpZip,
-  setAdminAgenticMcpEnabled,
-  setAdminAgenticMcpServerEnabled,
-  removeAdminAgenticMcpServer,
-  saveManualAdminAgenticMcpServer,
-  installAdminAgenticMcpManifest,
-  killAdminAgenticProcess,
-  openAdminSkill,
-  beginNewAdminSkill,
-  saveAdminSkillEditor,
-  importAdminSkillFolder,
-  deleteAdminSkill,
-  toggleAdminSkillPinned,
-  toggleBuiltinAdminSkill,
-  refreshConfig,
-  refreshStatus,
-  refreshTokenMeta,
-  saveAdminConfig,
-  saveUpstreamToken,
-  prewarmAdminEmbedding,
-  rebuildAdminVectorIndex,
-  startAdminVectorDrain
-} = adminController;
-
 let jobsPollTimer = null;
 let workspaceConversationRenderFrame = 0;
 let workspaceConversationRenderOptions: any = null;
@@ -826,7 +672,7 @@ function showRendererBootstrapWarning(message, tone = 'warning') {
   const text = String(message || '').trim();
   if (!text) return;
   console.warn(`[PersonalArchive renderer] ${text}`);
-  showAdminNotice(text, tone);
+  adminFeature.showNotice(text, tone);
   showChatNotice(text, tone);
 }
 
@@ -6389,7 +6235,7 @@ function renderViews() {
     </section>
   `;
 
-  adminView.mount();
+  adminFeature.mount();
 }
 
 function updateView() {
@@ -6405,7 +6251,7 @@ function updateView() {
   renderAgenticView();
   renderKnowledgeSummary();
   renderKnowledgeWorkbench();
-  adminView.render();
+  adminFeature.render();
   renderWorkspaceConversation();
   afterConversationRender(() => syncVisibleConversationFindHighlights({ scroll: false }), 2);
 }
@@ -7542,7 +7388,7 @@ async function refreshWikiStateAfterDocMove(oldPath, newPath, movedDoc = null, o
     state.wikiSelectedPath = targetPath || state.wikiDocs[0]?.path || '';
   }
   await refreshSelectedWikiDocDetail();
-  renderAdminVectorStatus();
+  adminFeature.renderVectorStatus();
 }
 
 async function refreshWikiStateAfterDocBulkMove(oldPaths = [], movedDocs = [], options = {}) {
@@ -7569,7 +7415,7 @@ async function refreshWikiStateAfterDocBulkMove(oldPaths = [], movedDocs = [], o
     state.wikiSelectedPath = moved[0]?.path || state.wikiDocs[0]?.path || '';
   }
   await refreshSelectedWikiDocDetail();
-  renderAdminVectorStatus();
+  adminFeature.renderVectorStatus();
 }
 
 async function refreshWikiStateAfterDocBulkDelete(deletedPaths = [], options = {}) {
@@ -7589,7 +7435,7 @@ async function refreshWikiStateAfterDocBulkDelete(deletedPaths = [], options = {
     state.wikiSelectedPath = state.wikiDocs.find((row) => wikiPathLayer(row.path, row.layer || layerValue) === layerValue)?.path || '';
   }
   await refreshSelectedWikiDocDetail();
-  renderAdminVectorStatus();
+  adminFeature.renderVectorStatus();
 }
 
 async function loadMoreWikiTreeDocs(layer, parentPath) {
@@ -10758,7 +10604,15 @@ async function refreshWikiState() {
     state.wikiSelectedPath = state.wikiDocs[0]?.path || '';
   }
   await refreshSelectedWikiDocDetail();
-  renderAdminVectorStatus();
+  adminFeature.renderVectorStatus();
+}
+
+async function synchronizeKnowledgeJobs() {
+  await syncWikiImportState();
+  await syncWikiKbImportState();
+  await syncVectorState();
+  renderWikiImportStatus();
+  renderKbZipStatus();
 }
 
 async function syncWikiImportState() {
@@ -10861,7 +10715,7 @@ async function syncVectorState() {
   if (!drainChanged && !rebuildChanged) return;
   if (drainChanged) state.lastAppliedWikiVectorDrainJobId = completedDrainId;
   if (rebuildChanged) state.lastAppliedWikiVectorRebuildJobId = completedRebuildId;
-  await Promise.all([refreshWikiState(), refreshStatus()]);
+  await Promise.all([refreshWikiState(), adminFeature.refreshStatus()]);
 }
 
 async function refreshKbStats(options = {}) {
@@ -10904,7 +10758,7 @@ async function refreshHistory(options = {}) {
   state.historyMeta = meta;
   state.threads = groups;
   state.threadId = resolveActiveThreadId(groups, preferredThreadId);
-  state.historyReviewThreadId = selectHistoryReviewThread({
+  state.historyReviewThreadId = adminFeature.selectHistoryReviewThread({
     groups,
     preferredThreadId: reviewPreferredThreadId,
     fallbackThreadId: state.threadId
@@ -10917,9 +10771,9 @@ async function refreshHistory(options = {}) {
 
   renderWorkspaceSidebar();
   renderWorkspaceConversation({ forceScrollToBottom });
-  renderOpsSummary();
+  adminFeature.renderOpsSummary();
   renderStatusSummary();
-  renderAdminHistoryReview(all || [], groups, meta);
+  adminFeature.onHistoryChanged({ messages: all || [], groups, meta });
   setInfo('historySummary', {
     thread_count: groups.length,
     store: meta,
@@ -12450,6 +12304,320 @@ async function runWikiLint(docPath) {
     delete state.wikiLintLoadingPaths[pathValue];
     renderKnowledgeWorkbench();
   }
+}
+
+function bindLegacyAdminEvents({
+  state,
+  view,
+  configForm,
+  agenticAdminView,
+  controller,
+  jobsView,
+  jobService
+}) {
+  const {
+    renderAdminUi,
+    renderAdminOverview,
+    renderAdminModelCatalog,
+    showAdminNotice,
+    refreshHistory,
+    refreshAdminModelCatalog
+  } = view;
+  const {
+    syncConfigForm,
+    buildModelCatalogRequestFromForm
+  } = configForm;
+  const {
+    renderAdminMcpUi,
+    renderAdminSkills,
+    updateAdminMcpSecretWarning
+  } = agenticAdminView;
+  const {
+    refreshAdminSkills,
+    installAdminSuperpowersSkillPack,
+    refreshAdminAgenticTools,
+    refreshAdminAgenticMcp,
+    reloadAdminAgenticMcp,
+    testAdminAgenticMcpServer,
+    installAdminAgenticMcpZip,
+    setAdminAgenticMcpEnabled,
+    setAdminAgenticMcpServerEnabled,
+    removeAdminAgenticMcpServer,
+    saveManualAdminAgenticMcpServer,
+    installAdminAgenticMcpManifest,
+    killAdminAgenticProcess,
+    openAdminSkill,
+    beginNewAdminSkill,
+    saveAdminSkillEditor,
+    importAdminSkillFolder,
+    deleteAdminSkill,
+    toggleAdminSkillPinned,
+    toggleBuiltinAdminSkill,
+    refreshConfig,
+    refreshStatus,
+    refreshTokenMeta,
+    saveAdminConfig,
+    saveUpstreamToken,
+    prewarmAdminEmbedding,
+    rebuildAdminVectorIndex,
+    startAdminVectorDrain
+  } = controller;
+  const { renderJobs } = jobsView;
+  const { refreshJobs, cancelSelectedJob } = jobService;
+
+  document.getElementById('refreshJobs')?.addEventListener('click', refreshJobs);
+  document.getElementById('jobFilter')?.addEventListener('change', (event) => {
+    state.jobFilter = event.target.value || 'all';
+    renderJobs();
+  });
+  document.getElementById('cancelJob')?.addEventListener('click', () => cancelSelectedJob(document.getElementById('cancelJobId')?.value?.trim() || ''));
+  document.getElementById('jobsList')?.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-job-cancel]');
+    if (!button) return;
+    cancelSelectedJob(button.dataset.jobCancel);
+  });
+
+  document.getElementById('refreshStatus')?.addEventListener('click', refreshStatus);
+  document.getElementById('refreshHistory').addEventListener('click', refreshHistory);
+  document.getElementById('loadConfigBtn').addEventListener('click', async () => {
+    await Promise.all([refreshConfig(), refreshStatus(), refreshTokenMeta()]);
+    await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
+  });
+  document.getElementById('resetConfigDraftBtn').addEventListener('click', () => {
+    syncConfigForm();
+    showAdminNotice('저장된 설정값으로 폼을 되돌렸습니다. 아직 저장은 하지 않았습니다.', 'neutral');
+  });
+  document.getElementById('saveConfigBtn').addEventListener('click', saveAdminConfig);
+  document.getElementById('refreshAdminModelCatalogBtn').addEventListener('click', () => {
+    refreshAdminModelCatalog(buildModelCatalogRequestFromForm({ strict: true })).catch((err) => {
+      state.adminModelOptionsError = err.message;
+      renderAdminModelCatalog();
+    });
+  });
+  document.getElementById('toggleUpstreamTokenVisibility').addEventListener('click', () => {
+    state.adminTokenVisible = !state.adminTokenVisible;
+    renderAdminUi();
+  });
+  document.getElementById('adminModelSelect').addEventListener('change', () => {
+    renderAdminModelCatalog();
+  });
+  document.getElementById('view-admin').addEventListener('keydown', (event) => {
+    const sectionButton = event.target.closest('[data-admin-section]');
+    if (!sectionButton || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(document.querySelectorAll('[data-admin-section]'));
+    const currentIndex = buttons.indexOf(sectionButton);
+    if (currentIndex < 0 || !buttons.length) return;
+    event.preventDefault();
+    const nextIndex = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? buttons.length - 1
+        : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+    const nextButton = buttons[nextIndex];
+    state.adminSection = nextButton.dataset.adminSection;
+    renderAdminUi();
+    nextButton.focus();
+    if (state.adminSection === 'tools') void refreshAdminAgenticTools();
+    if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
+  });
+  document.getElementById('view-admin').addEventListener('click', (event) => {
+    const sectionButton = event.target.closest('[data-admin-section]');
+    if (sectionButton) {
+      state.adminSection = sectionButton.dataset.adminSection;
+      renderAdminUi();
+      if (state.adminSection === 'tools') void refreshAdminAgenticTools();
+      if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
+      return;
+    }
+    const agenticToolButton = event.target.closest('[data-admin-agentic-tool-action]');
+    if (agenticToolButton) {
+      const action = agenticToolButton.dataset.adminAgenticToolAction || '';
+      if (action === 'refresh' || action === 'processes') void refreshAdminAgenticTools();
+      return;
+    }
+    const mcpButton = event.target.closest('[data-admin-mcp-action]');
+    if (mcpButton) {
+      const action = mcpButton.dataset.adminMcpAction || '';
+      const serverId = mcpButton.dataset.adminMcpServerId || '';
+      if (action === 'refresh') void refreshAdminAgenticMcp();
+      if (action === 'reload') void reloadAdminAgenticMcp();
+      if (action === 'import-zip') void installAdminAgenticMcpZip();
+      if (action === 'test') void testAdminAgenticMcpServer(serverId);
+      if (action === 'details') {
+        state.adminAgenticMcpSelectedServerId = serverId;
+        renderAdminMcpUi();
+      }
+      if (action === 'toggle-server') {
+        void setAdminAgenticMcpServerEnabled(serverId, mcpButton.dataset.adminMcpEnabled === 'true');
+      }
+      if (action === 'remove') void removeAdminAgenticMcpServer(serverId);
+      if (action === 'toggle-manual') {
+        state.adminAgenticMcpManualOpen = !state.adminAgenticMcpManualOpen;
+        renderAdminMcpUi();
+      }
+      if (action === 'save-manual') void saveManualAdminAgenticMcpServer();
+      if (action === 'toggle-manifest') {
+        state.adminAgenticMcpManifestOpen = !state.adminAgenticMcpManifestOpen;
+        renderAdminMcpUi();
+      }
+      if (action === 'install-manifest') void installAdminAgenticMcpManifest();
+      if (action === 'save-json') void saveAdminConfig();
+      return;
+    }
+    const processKillButton = event.target.closest('[data-admin-process-kill]');
+    if (processKillButton) {
+      void killAdminAgenticProcess(processKillButton.dataset.adminProcessKill || '');
+      return;
+    }
+    const skillActionButton = event.target.closest('[data-admin-skill-action]');
+    if (skillActionButton) {
+      const action = skillActionButton.dataset.adminSkillAction || '';
+      const skillKey = skillActionButton.dataset.adminSkillKey || state.adminSelectedSkillKey;
+      if (action === 'refresh') void refreshAdminSkills();
+      if (action === 'new') beginNewAdminSkill();
+      if (action === 'import') void importAdminSkillFolder();
+      if (action === 'install-superpowers') void installAdminSuperpowersSkillPack();
+      if (action === 'view') void openAdminSkill(skillKey, 'view');
+      if (action === 'edit') void openAdminSkill(skillKey, 'edit');
+      if (action === 'edit-selected') {
+        const editor = state.adminSkillEditor || {};
+        if (editor.origin === 'user') {
+          state.adminSkillEditor = { ...editor, mode: 'edit' };
+          renderAdminSkills();
+        }
+      }
+      if (action === 'cancel-edit') {
+        const editor = state.adminSkillEditor || {};
+        if (editor.mode === 'create') {
+          state.adminSkillEditor = null;
+          renderAdminSkills();
+        } else if (editor.key) {
+          void openAdminSkill(editor.key, 'view');
+        }
+      }
+      if (action === 'save') void saveAdminSkillEditor();
+      if (action === 'delete') void deleteAdminSkill(skillKey);
+      if (action === 'pin') void toggleAdminSkillPinned(skillKey);
+      if (action === 'toggle') void toggleBuiltinAdminSkill(skillKey);
+      return;
+    }
+    const skillRow = event.target.closest('[data-admin-skill-key]');
+    if (skillRow) {
+      const skillKey = skillRow.dataset.adminSkillKey || '';
+      if (skillKey && skillKey !== state.adminSelectedSkillKey) void openAdminSkill(skillKey, 'view');
+      return;
+    }
+    const historyThreadButton = event.target.closest('[data-history-thread-id]');
+    if (historyThreadButton) {
+      const threadId = String(historyThreadButton.dataset.historyThreadId || '').trim();
+      if (!threadId || threadId === state.historyReviewThreadId) return;
+      state.historyReviewThreadId = threadId;
+      void refreshHistory({ preferredHistoryThreadId: threadId });
+      return;
+    }
+    const rebuildVectorButton = event.target.closest('#adminRebuildVectorIndexBtn');
+    if (rebuildVectorButton) {
+      void rebuildAdminVectorIndex();
+      return;
+    }
+    const fullRebuildVectorButton = event.target.closest('#adminFullRebuildVectorIndexBtn');
+    if (fullRebuildVectorButton) {
+      void rebuildAdminVectorIndex(true);
+      return;
+    }
+    const drainVectorButton = event.target.closest('#adminDrainVectorSyncBtn');
+    if (drainVectorButton) {
+      void startAdminVectorDrain();
+      return;
+    }
+    const prewarmEmbeddingButton = event.target.closest('#adminPrewarmEmbeddingBtn');
+    if (prewarmEmbeddingButton) {
+      void prewarmAdminEmbedding();
+    }
+  });
+  document.getElementById('view-admin').addEventListener('input', (event) => {
+    if (event.target?.id === 'adminSkillQuery') {
+      state.adminSkillQuery = String(event.target.value || '');
+      renderAdminSkills();
+      return;
+    }
+    if (event.target?.id === 'adminSkillContentInput' && state.adminSkillEditor) {
+      state.adminSkillEditor = {
+        ...state.adminSkillEditor,
+        content: String(event.target.value || '')
+      };
+      return;
+    }
+    if (event.target?.id === 'adminAgenticMcpJson') {
+      state.adminAgenticMcpJsonDraft = String(event.target.value || '');
+      updateAdminMcpSecretWarning();
+    }
+    if (event.target?.id === 'adminMcpManifestJson') {
+      state.adminAgenticMcpManifestDraft = String(event.target.value || '');
+    }
+  });
+  document.getElementById('view-admin').addEventListener('change', (event) => {
+    if (event.target?.id === 'adminSkillFilter') {
+      state.adminSkillFilter = String(event.target.value || 'all');
+      renderAdminSkills();
+      return;
+    }
+    if (event.target?.matches?.('[data-admin-mcp-enabled-toggle]')) {
+      void setAdminAgenticMcpEnabled(Boolean(event.target.checked));
+    }
+  });
+  [
+    ['adminDocTopKDefault', 'adminDocTopKDefaultRange'],
+    ['adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange'],
+    ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange'],
+    ['adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange']
+  ].forEach(([numberId, rangeId]) => {
+    const numberEl = document.getElementById(numberId);
+    const rangeEl = document.getElementById(rangeId);
+    if (!numberEl || !rangeEl) return;
+    numberEl.addEventListener('input', () => {
+      renderAdminUi();
+      renderAdminOverview();
+    });
+    rangeEl.addEventListener('input', (event) => {
+      if (numberEl) {
+        numberEl.value = String(event.target.value || numberEl.value || '');
+      }
+      renderAdminUi();
+      renderAdminOverview();
+    });
+  });
+  [
+    'adminBaseUrl',
+    'adminRagEnabledDefault',
+    'adminRagMcpSearchEnabled',
+    'adminDocTopKDefault',
+    'adminUpstreamTimeoutMs',
+    'adminContextMaxCharsTotal',
+    'adminContextDocsMaxChars',
+    'adminUpstreamMaxBytes',
+    'adminWikiSemanticSearchEnabled',
+    'adminWikiIncludeNeedsRefreshInRag',
+    'adminWikiEmbeddingTimeoutMs',
+    'adminWikiRerankCandidateLimit',
+    'adminWikiRerankBatchSize',
+    'adminWikiRerankMaxLength',
+    'adminWikiRerankTimeoutMs',
+    'adminWikiRerankScoreWeight',
+    'adminLogLevel',
+    'adminLogRotateMaxBytes'
+  ].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', renderAdminOverview);
+    document.getElementById(id)?.addEventListener('change', renderAdminOverview);
+  });
+  ['adminLogRotateMaxBytes'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', renderAdminUi);
+    document.getElementById(id)?.addEventListener('change', renderAdminUi);
+  });
+
+  document.getElementById('saveUpstreamToken').addEventListener('click', saveUpstreamToken);
+
+  document.getElementById('checkUpstreamToken').addEventListener('click', refreshTokenMeta);
 }
 
 function bindEvents() {
@@ -14162,259 +14330,7 @@ function bindEvents() {
     renderKnowledgeWorkbench();
   });
 
-  document.getElementById('refreshJobs')?.addEventListener('click', refreshJobs);
-  document.getElementById('jobFilter')?.addEventListener('change', (event) => {
-    state.jobFilter = event.target.value || 'all';
-    renderJobs();
-  });
-  document.getElementById('cancelJob')?.addEventListener('click', () => cancelSelectedJob(document.getElementById('cancelJobId')?.value?.trim() || ''));
-  document.getElementById('jobsList')?.addEventListener('click', (event) => {
-    const button = event.target.closest('[data-job-cancel]');
-    if (!button) return;
-    cancelSelectedJob(button.dataset.jobCancel);
-  });
-
-  document.getElementById('refreshStatus')?.addEventListener('click', refreshStatus);
-  document.getElementById('refreshHistory').addEventListener('click', refreshHistory);
-  document.getElementById('loadConfigBtn').addEventListener('click', async () => {
-    await Promise.all([refreshConfig(), refreshStatus(), refreshTokenMeta()]);
-    await refreshAdminModelCatalog(buildModelCatalogRequestFromForm());
-  });
-  document.getElementById('resetConfigDraftBtn').addEventListener('click', () => {
-    syncConfigForm();
-    showAdminNotice('저장된 설정값으로 폼을 되돌렸습니다. 아직 저장은 하지 않았습니다.', 'neutral');
-  });
-  document.getElementById('saveConfigBtn').addEventListener('click', saveAdminConfig);
-  document.getElementById('refreshAdminModelCatalogBtn').addEventListener('click', () => {
-    refreshAdminModelCatalog(buildModelCatalogRequestFromForm({ strict: true })).catch((err) => {
-      state.adminModelOptionsError = err.message;
-      renderAdminModelCatalog();
-    });
-  });
-  document.getElementById('toggleUpstreamTokenVisibility').addEventListener('click', () => {
-    state.adminTokenVisible = !state.adminTokenVisible;
-    renderAdminUi();
-  });
-  document.getElementById('adminModelSelect').addEventListener('change', () => {
-    renderAdminModelCatalog();
-  });
-  document.getElementById('view-admin').addEventListener('keydown', (event) => {
-    const sectionButton = event.target.closest('[data-admin-section]');
-    if (!sectionButton || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    const buttons = Array.from(document.querySelectorAll('[data-admin-section]'));
-    const currentIndex = buttons.indexOf(sectionButton);
-    if (currentIndex < 0 || !buttons.length) return;
-    event.preventDefault();
-    const nextIndex = event.key === 'Home'
-      ? 0
-      : event.key === 'End'
-        ? buttons.length - 1
-        : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
-    const nextButton = buttons[nextIndex];
-    state.adminSection = nextButton.dataset.adminSection;
-    renderAdminUi();
-    nextButton.focus();
-    if (state.adminSection === 'tools') void refreshAdminAgenticTools();
-    if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
-  });
-  document.getElementById('view-admin').addEventListener('click', (event) => {
-    const sectionButton = event.target.closest('[data-admin-section]');
-    if (sectionButton) {
-      state.adminSection = sectionButton.dataset.adminSection;
-      renderAdminUi();
-      if (state.adminSection === 'tools') void refreshAdminAgenticTools();
-      if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
-      return;
-    }
-    const agenticToolButton = event.target.closest('[data-admin-agentic-tool-action]');
-    if (agenticToolButton) {
-      const action = agenticToolButton.dataset.adminAgenticToolAction || '';
-      if (action === 'refresh' || action === 'processes') void refreshAdminAgenticTools();
-      return;
-    }
-    const mcpButton = event.target.closest('[data-admin-mcp-action]');
-    if (mcpButton) {
-      const action = mcpButton.dataset.adminMcpAction || '';
-      const serverId = mcpButton.dataset.adminMcpServerId || '';
-      if (action === 'refresh') void refreshAdminAgenticMcp();
-      if (action === 'reload') void reloadAdminAgenticMcp();
-      if (action === 'import-zip') void installAdminAgenticMcpZip();
-      if (action === 'test') void testAdminAgenticMcpServer(serverId);
-      if (action === 'details') {
-        state.adminAgenticMcpSelectedServerId = serverId;
-        renderAdminMcpUi();
-      }
-      if (action === 'toggle-server') {
-        void setAdminAgenticMcpServerEnabled(serverId, mcpButton.dataset.adminMcpEnabled === 'true');
-      }
-      if (action === 'remove') void removeAdminAgenticMcpServer(serverId);
-      if (action === 'toggle-manual') {
-        state.adminAgenticMcpManualOpen = !state.adminAgenticMcpManualOpen;
-        renderAdminMcpUi();
-      }
-      if (action === 'save-manual') void saveManualAdminAgenticMcpServer();
-      if (action === 'toggle-manifest') {
-        state.adminAgenticMcpManifestOpen = !state.adminAgenticMcpManifestOpen;
-        renderAdminMcpUi();
-      }
-      if (action === 'install-manifest') void installAdminAgenticMcpManifest();
-      if (action === 'save-json') void saveAdminConfig();
-      return;
-    }
-    const processKillButton = event.target.closest('[data-admin-process-kill]');
-    if (processKillButton) {
-      void killAdminAgenticProcess(processKillButton.dataset.adminProcessKill || '');
-      return;
-    }
-    const skillActionButton = event.target.closest('[data-admin-skill-action]');
-    if (skillActionButton) {
-      const action = skillActionButton.dataset.adminSkillAction || '';
-      const skillKey = skillActionButton.dataset.adminSkillKey || state.adminSelectedSkillKey;
-      if (action === 'refresh') void refreshAdminSkills();
-      if (action === 'new') beginNewAdminSkill();
-      if (action === 'import') void importAdminSkillFolder();
-      if (action === 'install-superpowers') void installAdminSuperpowersSkillPack();
-      if (action === 'view') void openAdminSkill(skillKey, 'view');
-      if (action === 'edit') void openAdminSkill(skillKey, 'edit');
-      if (action === 'edit-selected') {
-        const editor = state.adminSkillEditor || {};
-        if (editor.origin === 'user') {
-          state.adminSkillEditor = { ...editor, mode: 'edit' };
-          renderAdminSkills();
-        }
-      }
-      if (action === 'cancel-edit') {
-        const editor = state.adminSkillEditor || {};
-        if (editor.mode === 'create') {
-          state.adminSkillEditor = null;
-          renderAdminSkills();
-        } else if (editor.key) {
-          void openAdminSkill(editor.key, 'view');
-        }
-      }
-      if (action === 'save') void saveAdminSkillEditor();
-      if (action === 'delete') void deleteAdminSkill(skillKey);
-      if (action === 'pin') void toggleAdminSkillPinned(skillKey);
-      if (action === 'toggle') void toggleBuiltinAdminSkill(skillKey);
-      return;
-    }
-    const skillRow = event.target.closest('[data-admin-skill-key]');
-    if (skillRow) {
-      const skillKey = skillRow.dataset.adminSkillKey || '';
-      if (skillKey && skillKey !== state.adminSelectedSkillKey) void openAdminSkill(skillKey, 'view');
-      return;
-    }
-    const historyThreadButton = event.target.closest('[data-history-thread-id]');
-    if (historyThreadButton) {
-      const threadId = String(historyThreadButton.dataset.historyThreadId || '').trim();
-      if (!threadId || threadId === state.historyReviewThreadId) return;
-      state.historyReviewThreadId = threadId;
-      void refreshHistory({ preferredHistoryThreadId: threadId });
-      return;
-    }
-    const rebuildVectorButton = event.target.closest('#adminRebuildVectorIndexBtn');
-    if (rebuildVectorButton) {
-      void rebuildAdminVectorIndex();
-      return;
-    }
-    const fullRebuildVectorButton = event.target.closest('#adminFullRebuildVectorIndexBtn');
-    if (fullRebuildVectorButton) {
-      void rebuildAdminVectorIndex(true);
-      return;
-    }
-    const drainVectorButton = event.target.closest('#adminDrainVectorSyncBtn');
-    if (drainVectorButton) {
-      void startAdminVectorDrain();
-      return;
-    }
-    const prewarmEmbeddingButton = event.target.closest('#adminPrewarmEmbeddingBtn');
-    if (prewarmEmbeddingButton) {
-      void prewarmAdminEmbedding();
-    }
-  });
-  document.getElementById('view-admin').addEventListener('input', (event) => {
-    if (event.target?.id === 'adminSkillQuery') {
-      state.adminSkillQuery = String(event.target.value || '');
-      renderAdminSkills();
-      return;
-    }
-    if (event.target?.id === 'adminSkillContentInput' && state.adminSkillEditor) {
-      state.adminSkillEditor = {
-        ...state.adminSkillEditor,
-        content: String(event.target.value || '')
-      };
-      return;
-    }
-    if (event.target?.id === 'adminAgenticMcpJson') {
-      state.adminAgenticMcpJsonDraft = String(event.target.value || '');
-      updateAdminMcpSecretWarning();
-    }
-    if (event.target?.id === 'adminMcpManifestJson') {
-      state.adminAgenticMcpManifestDraft = String(event.target.value || '');
-    }
-  });
-  document.getElementById('view-admin').addEventListener('change', (event) => {
-    if (event.target?.id === 'adminSkillFilter') {
-      state.adminSkillFilter = String(event.target.value || 'all');
-      renderAdminSkills();
-      return;
-    }
-    if (event.target?.matches?.('[data-admin-mcp-enabled-toggle]')) {
-      void setAdminAgenticMcpEnabled(Boolean(event.target.checked));
-    }
-  });
-  [
-    ['adminDocTopKDefault', 'adminDocTopKDefaultRange'],
-    ['adminContextMaxCharsTotal', 'adminContextMaxCharsTotalRange'],
-    ['adminContextDocsMaxChars', 'adminContextDocsMaxCharsRange'],
-    ['adminUpstreamMaxBytes', 'adminUpstreamMaxBytesRange']
-  ].forEach(([numberId, rangeId]) => {
-    const numberEl = document.getElementById(numberId);
-    const rangeEl = document.getElementById(rangeId);
-    if (!numberEl || !rangeEl) return;
-    numberEl.addEventListener('input', () => {
-      renderAdminUi();
-      renderAdminOverview();
-    });
-    rangeEl.addEventListener('input', (event) => {
-      if (numberEl) {
-        numberEl.value = String(event.target.value || numberEl.value || '');
-      }
-      renderAdminUi();
-      renderAdminOverview();
-    });
-  });
-  [
-    'adminBaseUrl',
-    'adminRagEnabledDefault',
-    'adminRagMcpSearchEnabled',
-    'adminDocTopKDefault',
-    'adminUpstreamTimeoutMs',
-    'adminContextMaxCharsTotal',
-    'adminContextDocsMaxChars',
-    'adminUpstreamMaxBytes',
-    'adminWikiSemanticSearchEnabled',
-    'adminWikiIncludeNeedsRefreshInRag',
-    'adminWikiEmbeddingTimeoutMs',
-    'adminWikiRerankCandidateLimit',
-    'adminWikiRerankBatchSize',
-    'adminWikiRerankMaxLength',
-    'adminWikiRerankTimeoutMs',
-    'adminWikiRerankScoreWeight',
-    'adminLogLevel',
-    'adminLogRotateMaxBytes'
-  ].forEach((id) => {
-    document.getElementById(id)?.addEventListener('input', renderAdminOverview);
-    document.getElementById(id)?.addEventListener('change', renderAdminOverview);
-  });
-  ['adminLogRotateMaxBytes'].forEach((id) => {
-    document.getElementById(id)?.addEventListener('input', renderAdminUi);
-    document.getElementById(id)?.addEventListener('change', renderAdminUi);
-  });
-
-  document.getElementById('saveUpstreamToken').addEventListener('click', saveUpstreamToken);
-
-  document.getElementById('checkUpstreamToken').addEventListener('click', refreshTokenMeta);
+  adminFeature.bindEvents();
 }
 
 async function loadPromptResources() {
@@ -14702,7 +14618,7 @@ async function bootstrap() {
   bindEvents();
   installAgenticSmokeRenderHook();
   syncChatControls();
-  syncConfigForm();
+  adminFeature.syncConfigForm();
 
   const appApi = getAppApi();
   if (!appApi) {
@@ -14729,23 +14645,23 @@ async function bootstrap() {
     state.configSnapshot = await appApi.getRuntimeConfig();
     applyInitialChatDefaults(state.configSnapshot.saved || state.configSnapshot.applied);
     syncChatControls();
-    syncConfigForm();
+    adminFeature.syncConfigForm();
   } catch (err) {
     showRendererBootstrapWarning(`초기 설정을 불러오지 못했습니다: ${err.message}`, 'warning');
   }
 
   const settled = await Promise.allSettled([
-    refreshConfig(),
-    refreshStatus(),
+    adminFeature.refreshConfig(),
+    adminFeature.refreshStatus(),
     refreshHistory({ forceScrollToBottom: true }),
     refreshKbStats(),
     refreshJobs(),
-    refreshTokenMeta(),
+    adminFeature.refreshTokenMeta(),
     refreshRuntimeModels(),
-    refreshAdminModelCatalog(buildModelCatalogRequestFromForm()),
-    refreshAdminSkills(),
-    refreshAdminAgenticTools(),
-    refreshAdminAgenticMcp(),
+    adminFeature.refreshModelCatalog(),
+    adminFeature.refreshSkills(),
+    adminFeature.refreshAgenticTools(),
+    adminFeature.refreshAgenticMcp(),
     restoreAgenticWorkspaceSelection()
   ]);
   const failed = settled
@@ -14764,6 +14680,6 @@ async function bootstrap() {
 }
 
 bootstrap().catch((err) => {
-  showAdminNotice(`초기화 실패: ${err.message}`, 'danger');
+  adminFeature.showNotice(`초기화 실패: ${err.message}`, 'danger');
   showChatNotice(`초기화 실패: ${err.message}`, 'danger');
 });
