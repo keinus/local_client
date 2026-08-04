@@ -60,6 +60,7 @@ const phase2OwnerContracts = [
   ['renderer/state.ts', ['createConversationFindState', 'createRendererState']],
   ['renderer/shared/dom.ts', [
     'setInfo', 'setValue', 'setChecked', 'setNotice', 'focusElementWithoutScroll',
+    'afterConversationRender',
     'scrollScrollableToBottom', 'scrollMaxTop', 'elementHasVerticalScroll',
     'elementAllowsVerticalScroll', 'scrollDistanceFromBottom',
     'shouldKeepScrollAtBottom', 'restoreScrollablePosition'
@@ -218,11 +219,74 @@ const phase3ExportContracts = [
 ];
 
 const phase4OwnerContracts = [
-  ['renderer/features/chat/history.ts', ['createChatHistory']],
-  ['renderer/features/chat/rag.ts', ['createChatRag']],
-  ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']],
-  ['renderer/features/chat/view.ts', ['createChatView']],
-  ['renderer/features/chat/controller.ts', ['createChatController']]
+  ['renderer/features/chat/history.ts', [
+    'createChatHistory', 'CHAT_HISTORY_COMPACTION', 'HISTORY_RECENT_LIMIT',
+    'HISTORY_ACTIVE_THREAD_LIMIT', 'WORKSPACE_ANSWER_POLICY_FALLBACK_MESSAGE',
+    'latestThreadPreview', 'threadDisplayTitle', 'threadSearchText',
+    'parseAssistantFromCompletion', 'parseAssistantFromSse',
+    'normalizePayloadMessage', 'currentThreadPayloadMessages',
+    'splitHistoryForCompaction', 'buildCompactionSummaryMessage',
+    'buildChatAttempts', 'isPayloadTooLargeResponse', 'parseContextCapacityError',
+    'getThreadGroups', 'historyMessageKey', 'mergeHistoryMessages',
+    'resolveActiveThreadId', 'clearPendingStream', 'messageThreadId',
+    'pendingMessagesForThread', 'visiblePendingMessages',
+    'messageClientRequestId', 'hasMatchingHistoryMessage', 'beginPendingStream',
+    'releaseActiveChatRequest', 'finalizeCanceledPendingChat',
+    'setPromptResources', 'answerPolicyMessage'
+  ]],
+  ['renderer/features/chat/rag.ts', [
+    'createChatRag', 'renderRagSearchDebugDetails', 'renderRagTraceSummary',
+    'ragTraceCompactionNoticeKey', 'maybeShowRagCompactionNotice',
+    'applyRagTraceToDebug', 'messageRagTrace', 'messageThinkingContent',
+    'messageAttachments', 'stripDuplicateThinkingContent', 'messageCitationAudit',
+    'messageAgenticEvents', 'agenticPreludeEventLabel', 'agenticPrelude',
+    'ragTraceTimingParts', 'mcpSearchStateLabel', 'ragTracePrelude',
+    'citationAuditTimingParts', 'citationAuditPrelude', 'resetCompactionNotice'
+  ]],
+  ['renderer/features/chat/messages-view.ts', [
+    'createChatMessagesView', 'emptyConversationHtml',
+    'bindEmptyConversationActions', 'mountChatWikiSaveActions',
+    'chatWikiDraftTitle', 'closeChatWikiDraftModal', 'buildChatWikiDraft',
+    'showChatWikiDraftModal', 'renderMessages', 'closeChatCitationModal',
+    'citationMetaHtml', 'showChatCitationModal', 'handleChatCitationClick'
+  ]],
+  ['renderer/features/chat/view.ts', [
+    'createChatView', 'mergeWorkspaceConversationRenderOptions',
+    'scheduleWorkspaceConversationRender', 'flushWorkspaceConversationRender',
+    'showChatNotice', 'workspacePromptElement', 'setActiveWorkspacePromptValue',
+    'isCompactWorkspaceViewport', 'workspaceChatControlsExpanded',
+    'workspacePromptMaxHeight', 'resizeWorkspacePrompt',
+    'workspaceChatScrollElement', 'markWorkspaceChatProgrammaticScroll',
+    'isWorkspaceChatProgrammaticScroll', 'rememberWorkspaceChatScroll',
+    'workspaceChatScrollTopBeforeRender', 'syncWorkspaceChatScrollAfterRender',
+    'restoreWorkspaceChatScrollAfterRender', 'shouldHonorAsyncWorkspaceForceScroll',
+    'syncWorkspaceRangePair', 'renderWorkspaceTuningUi', 'workspaceRagModeLabel',
+    'workspaceRagTone', 'workspaceRetrievalLabel', 'currentChatStatusLabel',
+    'chatStatusTone', 'chatStatusDetail', 'currentThreadRecord',
+    'currentThreadTitle', 'currentWorkspaceMode', 'syncWorkspaceSidebarMode',
+    'workspaceStatusPillHtml', 'workspaceSignalCardHtml',
+    'chatSuggestionCardHtml', 'renderStatusSummary', 'syncWorkspaceStatusPanel',
+    'syncChatComposerState', 'normalizeSessionTuningValue',
+    'hasDuplicateChatAttachment', 'addChatAttachmentFiles',
+    'removeChatAttachment', 'renderChatAttachmentPreview',
+    'currentSessionPresetKey', 'filteredThreads', 'renderSessionPresetButtons',
+    'renderModelSelect', 'renderThreadList', 'renderWorkspaceSidebar',
+    'renderWorkspaceModeUi', 'renderWorkspaceConversation', 'syncChatControls',
+    'mountChatView'
+  ]],
+  ['renderer/features/chat/controller.ts', [
+    'createChatController', 'SESSION_PRESETS', 'SESSION_PRESET_LABELS',
+    'WORKSPACE_CHAT_MAX_TOKENS', 'PREPARED_RAG_PAYLOAD_BODY_SOFT_LIMIT_BYTES',
+    'PREPARED_RAG_PAYLOAD_DOC_TOP_K_LIMIT', 'createNewThreadId',
+    'persistActiveThreadId', 'applyInitialChatDefaults', 'applySessionPreset',
+    'buildPayload', 'estimateJsonPayloadBytes', 'prepareRagPayloadForSend',
+    'submitChatWithCompactionFallback', 'refreshHistory',
+    'refreshHistoryPreservingPending', 'restoreWorkspacePromptFocusAfterRequest',
+    'isChatAbortError', 'cancelActiveChat', 'handleChatStream', 'sendChat',
+    'loadPromptResources'
+  ]],
+  ['renderer/features/chat/events.ts', ['bindChatEvents']],
+  ['renderer/features/chat/index.ts', ['createChatFeature', 'renderChatFeature']]
 ];
 
 const phase4ExportContracts = [
@@ -230,7 +294,9 @@ const phase4ExportContracts = [
   ['renderer/features/chat/rag.ts', ['createChatRag']],
   ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']],
   ['renderer/features/chat/view.ts', ['createChatView']],
-  ['renderer/features/chat/controller.ts', ['createChatController']]
+  ['renderer/features/chat/controller.ts', ['createChatController']],
+  ['renderer/features/chat/events.ts', ['bindChatEvents']],
+  ['renderer/features/chat/index.ts', ['createChatFeature']]
 ];
 
 const phase4FactoryContracts = [
@@ -288,6 +354,20 @@ const phase4FactoryContracts = [
       'submitChatWithCompactionFallback', 'refreshHistory',
       'refreshHistoryPreservingPending', 'restoreWorkspacePromptFocusAfterRequest',
       'cancelActiveChat', 'handleChatStream', 'sendChat', 'loadPromptResources'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/chat/index.ts',
+    factoryName: 'createChatFeature',
+    members: [
+      'mount', 'render', 'bindEvents', 'showNotice',
+      'workspacePromptElement', 'resizePrompt', 'renderSidebar',
+      'renderConversation', 'renderStatus', 'syncControls',
+      'onModelsChanged', 'threadDisplayTitle', 'createNewThreadId',
+      'persistActiveThreadId', 'applyInitialDefaults', 'applySessionPreset',
+      'refreshHistory', 'pendingMessagesForThread', 'clearPendingStream',
+      'cancel', 'send', 'handleStream', 'handleCitationClick',
+      'loadPromptResources'
     ]
   }
 ];
@@ -507,6 +587,32 @@ function checkSoleEntryContract() {
   });
 }
 
+function checkChatAppBoundary(sources) {
+  const appSource = sources.get('renderer/app.ts') || '';
+  assert(
+    /require\('\.\/features\/chat'\)/.test(appSource),
+    'renderer Chat facade import missing'
+  );
+  assert(
+    !/require\('\.\/features\/chat\/(?:history|rag|messages-view|view|controller|events)'\)/.test(appSource),
+    'renderer app must not import Chat implementation modules'
+  );
+  assert(
+    /chatFeature\.bindEvents\(\)/.test(appSource),
+    'renderer app must delegate Chat event registration to the facade'
+  );
+  assert(
+    !/#newThreadBtn|sessionRagEnabled|sessionDocTopK|sendChatBtn|chatFileInput|data-session-preset/.test(appSource),
+    'renderer app still contains Chat-host event implementation'
+  );
+  assert(
+    /window\.addEventListener\('resize'/.test(appSource)
+      && /window\.addEventListener\('beforeunload'/.test(appSource)
+      && /window\.addEventListener\('chat:citation-click'/.test(appSource),
+    'renderer app must retain global Chat-adjacent listeners'
+  );
+}
+
 function main() {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-architecture-'));
   try {
@@ -534,6 +640,7 @@ function main() {
 
   const repoRoot = path.resolve(__dirname, '..', '..');
   const sources = readRendererSources(repoRoot);
+  checkChatAppBoundary(sources);
   for (const [relativePath, names] of phase2OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
   }

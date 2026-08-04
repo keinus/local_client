@@ -45,6 +45,16 @@ function focusElementWithoutScroll(element) {
   return document.activeElement === element;
 }
 
+function afterConversationRender(callback, frameCount = 2) {
+  let remaining = Math.max(1, Math.min(12, Number(frameCount || 2)));
+  const restore = () => {
+    callback();
+    remaining -= 1;
+    if (remaining > 0) window.requestAnimationFrame(restore);
+  };
+  window.requestAnimationFrame(restore);
+}
+
 function scrollScrollableToBottom(el, options = {}) {
   if (!el) return;
   const smooth = Boolean(options.smooth);
@@ -95,6 +105,7 @@ module.exports = {
   setChecked,
   setNotice,
   focusElementWithoutScroll,
+  afterConversationRender,
   scrollScrollableToBottom,
   scrollMaxTop,
   elementHasVerticalScroll,

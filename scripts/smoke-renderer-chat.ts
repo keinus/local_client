@@ -330,12 +330,154 @@ function checkController() {
   assert(/^thread-/.test(controller.createNewThreadId()), 'thread id format changed');
 }
 
+function checkFeature() {
+  const guard = constructionGuard();
+  const { createChatFeature } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/index.ts',
+    guard.globals
+  );
+  const noop = guard.boundary('callback');
+  const feature = createChatFeature({
+    state: {},
+    getAppApi: noop,
+    modelService: {
+      fallbackModelId: noop,
+      availableModelRecords: noop,
+      findModelRecord: noop
+    },
+    jobService: { activeJobCount: noop },
+    shellPorts: {
+      resizePromptElement: noop,
+      nextPaintFrame: noop,
+      conversationFindToolbarHtml: noop
+    },
+    conversationFind: {
+      conversationFindState: noop,
+      syncConversationFindHighlights: noop
+    },
+    knowledgePorts: {
+      wikiStatCount: noop,
+      wikiDocSourceLinks: noop,
+      slugifyClient: noop,
+      wikiTypeFromPath: noop,
+      getWikiDoc: noop,
+      createWikiDoc: noop,
+      onWikiDraftSaved: noop,
+      openKnowledgeDoc: noop
+    },
+    adminPorts: {
+      selectHistoryReviewThread: noop,
+      renderOpsSummary: noop,
+      onHistoryChanged: noop
+    },
+    agenticPorts: { handleStream: noop, eventLabel: noop }
+  });
+  guard.assertSilent('Chat feature');
+  assertExactKeys(feature, [
+    'mount', 'render', 'bindEvents', 'showNotice',
+    'workspacePromptElement', 'resizePrompt', 'renderSidebar',
+    'renderConversation', 'renderStatus', 'syncControls',
+    'onModelsChanged', 'threadDisplayTitle', 'createNewThreadId',
+    'persistActiveThreadId', 'applyInitialDefaults', 'applySessionPreset',
+    'refreshHistory', 'pendingMessagesForThread', 'clearPendingStream',
+    'cancel', 'send', 'handleStream', 'handleCitationClick',
+    'loadPromptResources'
+  ], 'Chat feature API changed');
+}
+
+function checkEvents() {
+  const registrations = [];
+  const targets = new Map();
+  function target(id) {
+    if (!targets.has(id)) {
+      targets.set(id, {
+        id,
+        dataset: {},
+        addEventListener(type) {
+          registrations.push(`${id}:${type}`);
+        }
+      });
+    }
+    return targets.get(id);
+  }
+  const { createChatFeature } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/index.ts',
+    {
+      window: {},
+      document: {
+        activeElement: null,
+        getElementById: (id) => target(id),
+        querySelectorAll: () => [target('session-preset-1'), target('session-preset-2')]
+      }
+    }
+  );
+  const noop = () => undefined;
+  const feature = createChatFeature({
+    state: {},
+    getAppApi: noop,
+    modelService: {
+      fallbackModelId: noop,
+      availableModelRecords: noop,
+      findModelRecord: noop,
+      refreshRuntimeModels: noop
+    },
+    jobService: { activeJobCount: noop },
+    shellPorts: {
+      resizePromptElement: noop,
+      nextPaintFrame: noop,
+      conversationFindToolbarHtml: noop
+    },
+    conversationFind: {
+      conversationFindState: noop,
+      syncConversationFindHighlights: noop
+    },
+    knowledgePorts: {
+      wikiStatCount: noop,
+      wikiDocSourceLinks: noop,
+      slugifyClient: noop,
+      wikiTypeFromPath: noop,
+      getWikiDoc: noop,
+      createWikiDoc: noop,
+      onWikiDraftSaved: noop,
+      openKnowledgeDoc: noop
+    },
+    adminPorts: {
+      selectHistoryReviewThread: noop,
+      renderOpsSummary: noop,
+      onHistoryChanged: noop
+    },
+    agenticPorts: { handleStream: noop, eventLabel: noop }
+  });
+  feature.bindEvents();
+  feature.bindEvents();
+  assert(
+    JSON.stringify(registrations) === JSON.stringify([
+      'view-workspace:click', 'view-workspace:input',
+      'workspaceModelSelect:change', 'sessionRagEnabled:change',
+      'sessionStream:change', 'sessionDocTopK:change',
+      'sessionDocTopK:input', 'sessionDocTopKRange:input',
+      'refreshModelListBtn:click', 'toggleWorkspaceStatusBtn:click',
+      'toggleWorkspaceChatControlsBtn:click', 'sendChatBtn:click',
+      'attachChatImageBtn:click', 'chatFileInput:change',
+      'chatAttachmentPreview:click', 'clearChatPromptBtn:click',
+      'chatPrompt:input', 'chatPrompt:keydown', 'chatPrompt:paste',
+      'chatMessages:scroll', 'chatMessages:click', 'view-workspace:scroll',
+      'session-preset-1:click', 'session-preset-2:click'
+    ]),
+    `Chat event registration changed: ${JSON.stringify(registrations)}`
+  );
+}
+
 function main() {
   checkHistory();
   checkRag();
   checkMessagesView();
   checkView();
   checkController();
+  checkFeature();
+  checkEvents();
   console.log(JSON.stringify({ ok: true }));
 }
 

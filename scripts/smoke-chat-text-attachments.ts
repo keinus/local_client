@@ -72,7 +72,7 @@ function main() {
     'chatAttachmentFilesFromClipboard',
     'isChatTextFile'
   ]);
-  const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
+  const bindEventsSource = rendererFunctionSource(rendererSources, 'bindChatEvents');
   const attachmentViews = rendererDeclarationSources(rendererSources, [
     'createRendererState',
     'createChatView',

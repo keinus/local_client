@@ -61,6 +61,7 @@ const {
   setChecked,
   setNotice,
   focusElementWithoutScroll,
+  afterConversationRender,
   scrollScrollableToBottom,
   scrollMaxTop,
   elementHasVerticalScroll,
@@ -200,21 +201,18 @@ const state = createRendererState({
 
 const { createModelService } = require('./shared/models');
 const { createJobService } = require('./shared/jobs');
-const { createChatHistory } = require('./features/chat/history');
-const { createChatRag } = require('./features/chat/rag');
-const { createChatMessagesView } = require('./features/chat/messages-view');
-const { createChatView } = require('./features/chat/view');
-const { createChatController } = require('./features/chat/controller');
+const { createChatFeature } = require('./features/chat');
 const { createAdminFeature } = require('./features/admin');
 
 let adminFeature = null;
+let chatFeature = null;
 
 const modelService = createModelService({
   state,
   getAppApi,
   getCurrentConfig: currentConfig,
   onRuntimeModelsChanged() {
-    renderModelSelect();
+    chatFeature.onModelsChanged();
     if (!state.modelOptionsLoading && state.view === 'agentic') renderAgenticView();
   },
   onAdminModelsChanged() {
@@ -230,196 +228,6 @@ const {
   defaultAgenticModelId,
   refreshRuntimeModels
 } = modelService;
-
-let chatRag = null;
-let chatView = null;
-let chatController = null;
-const chatHistory = createChatHistory({
-  state,
-  renderWorkspaceConversation: (...args) => chatView.renderWorkspaceConversation(...args),
-  restoreWorkspacePromptFocusAfterRequest: (...args) => chatController.restoreWorkspacePromptFocusAfterRequest(...args),
-  syncChatComposerState: (...args) => chatView.syncChatComposerState(...args),
-  flushWorkspaceConversationRender: (...args) => chatView.flushWorkspaceConversationRender(...args),
-  messageThinkingContent: (...args) => chatRag.messageThinkingContent(...args)
-});
-
-chatRag = createChatRag({
-  state,
-  showNotice: (...args) => chatView.showChatNotice(...args),
-  renderStatus: (...args) => chatView.renderStatusSummary(...args)
-});
-
-const {
-  setPromptResources,
-  answerPolicyMessage,
-  latestThreadPreview,
-  threadDisplayTitle,
-  threadSearchText,
-  parseAssistantFromCompletion,
-  parseAssistantFromSse,
-  normalizePayloadMessage,
-  currentThreadPayloadMessages,
-  splitHistoryForCompaction,
-  buildCompactionSummaryMessage,
-  buildChatAttempts,
-  isPayloadTooLargeResponse,
-  parseContextCapacityError,
-  getThreadGroups,
-  historyMessageKey,
-  mergeHistoryMessages,
-  resolveActiveThreadId,
-  clearPendingStream,
-  messageThreadId,
-  pendingMessagesForThread,
-  visiblePendingMessages,
-  messageClientRequestId,
-  hasMatchingHistoryMessage,
-  beginPendingStream,
-  releaseActiveChatRequest,
-  finalizeCanceledPendingChat
-} = chatHistory;
-
-const {
-  renderRagSearchDebugDetails,
-  renderRagTraceSummary,
-  ragTraceCompactionNoticeKey,
-  resetCompactionNotice,
-  maybeShowRagCompactionNotice,
-  applyRagTraceToDebug,
-  messageRagTrace,
-  messageThinkingContent,
-  messageAttachments,
-  stripDuplicateThinkingContent,
-  messageCitationAudit,
-  messageAgenticEvents,
-  agenticPreludeEventLabel,
-  agenticPrelude,
-  ragTraceTimingParts,
-  mcpSearchStateLabel,
-  ragTracePrelude,
-  citationAuditTimingParts,
-  citationAuditPrelude
-} = chatRag;
-
-const chatMessagesView = createChatMessagesView({
-  state,
-  history: chatHistory,
-  rag: chatRag,
-  modelService,
-  getSessionPresetLabels: () => chatController.sessionPresetLabels,
-  view: {
-    currentSessionPresetKey: (...args) => chatView.currentSessionPresetKey(...args),
-    chatSuggestionCardHtml: (...args) => chatView.chatSuggestionCardHtml(...args),
-    workspaceRetrievalLabel: (...args) => chatView.workspaceRetrievalLabel(...args),
-    workspacePromptElement: (...args) => chatView.workspacePromptElement(...args),
-    resizeWorkspacePrompt: (...args) => chatView.resizeWorkspacePrompt(...args),
-    afterConversationRender: (...args) => chatView.afterConversationRender(...args),
-    workspaceChatScrollElement: (...args) => chatView.workspaceChatScrollElement(...args),
-    workspaceChatScrollTopBeforeRender: (...args) => chatView.workspaceChatScrollTopBeforeRender(...args),
-    restoreWorkspaceChatScrollAfterRender: (...args) => chatView.restoreWorkspaceChatScrollAfterRender(...args)
-  },
-  conversationFind: {
-    conversationFindState,
-    syncConversationFindHighlights
-  },
-  knowledgePorts: {
-    wikiStatCount,
-    wikiDocSourceLinks,
-    slugifyClient,
-    wikiTypeFromPath,
-    getWikiDoc: (path) => window.appApi.wikiGetDoc({ path }),
-    createWikiDoc: (payload) => window.appApi.wikiCreateDoc(payload),
-    async onWikiDraftSaved(path) {
-      await refreshWikiState();
-      state.knowledgeTab = 'wiki';
-      state.wikiSelectedPath = path;
-      clearWikiEditorMode();
-      setView('knowledge');
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      showIngestNotice('Chat 답변을 검토한 내용으로 Wiki에 저장했습니다.', 'good');
-    },
-    openKnowledgeDoc(path) {
-      state.wikiSelectedPath = path;
-      clearWikiEditorMode();
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      setView('knowledge');
-      void loadWikiDocDetail(path)
-        .catch(() => null)
-        .then(() => renderKnowledgeWorkbench());
-    }
-  },
-  showNotice: (...args) => chatView.showChatNotice(...args)
-});
-
-const {
-  emptyConversationHtml,
-  bindEmptyConversationActions,
-  mountChatWikiSaveActions,
-  chatWikiDraftTitle,
-  closeChatWikiDraftModal,
-  buildChatWikiDraft,
-  showChatWikiDraftModal,
-  renderMessages,
-  closeChatCitationModal,
-  citationMetaHtml,
-  showChatCitationModal,
-  handleChatCitationClick
-} = chatMessagesView;
-
-chatController = createChatController({
-  state,
-  getAppApi,
-  modelService,
-  history: chatHistory,
-  rag: chatRag,
-  view: {
-    syncChatControls: (...args) => chatView.syncChatControls(...args),
-    renderStatusSummary: (...args) => chatView.renderStatusSummary(...args),
-    renderWorkspaceSidebar: (...args) => chatView.renderWorkspaceSidebar(...args),
-    renderWorkspaceConversation: (...args) => chatView.renderWorkspaceConversation(...args),
-    shouldHonorAsyncWorkspaceForceScroll: (...args) => chatView.shouldHonorAsyncWorkspaceForceScroll(...args),
-    flushWorkspaceConversationRender: (...args) => chatView.flushWorkspaceConversationRender(...args),
-    workspacePromptElement: (...args) => chatView.workspacePromptElement(...args),
-    syncChatComposerState: (...args) => chatView.syncChatComposerState(...args),
-    showChatNotice: (...args) => chatView.showChatNotice(...args),
-    renderModelSelect: (...args) => chatView.renderModelSelect(...args),
-    resizeWorkspacePrompt: (...args) => chatView.resizeWorkspacePrompt(...args),
-    renderChatAttachmentPreview: (...args) => chatView.renderChatAttachmentPreview(...args),
-    scheduleWorkspaceConversationRender: (...args) => chatView.scheduleWorkspaceConversationRender(...args)
-  },
-  adminPorts: {
-    selectHistoryReviewThread: (...args) => adminFeature.selectHistoryReviewThread(...args),
-    renderOpsSummary: (...args) => adminFeature.renderOpsSummary(...args),
-    onHistoryChanged: (...args) => adminFeature.onHistoryChanged(...args)
-  },
-  agenticPorts: {
-    handleStream: handleAgenticStream,
-    eventLabel: agenticEventLabel
-  },
-  shellPorts: { nextPaintFrame }
-});
-
-const {
-  sessionPresets,
-  sessionPresetLabels,
-  createNewThreadId,
-  persistActiveThreadId,
-  applyInitialChatDefaults,
-  applySessionPreset,
-  buildPayload,
-  estimateJsonPayloadBytes,
-  prepareRagPayloadForSend,
-  submitChatWithCompactionFallback,
-  refreshHistory,
-  refreshHistoryPreservingPending,
-  restoreWorkspacePromptFocusAfterRequest,
-  isChatAbortError,
-  cancelActiveChat,
-  handleChatStream,
-  sendChat,
-  loadPromptResources
-} = chatController;
 
 const jobService = createJobService({
   state,
@@ -443,77 +251,74 @@ const {
   activeVectorDrainJob
 } = jobService;
 
-chatView = createChatView({
+chatFeature = createChatFeature({
   state,
+  getAppApi,
   modelService,
-  history: chatHistory,
-  rag: chatRag,
-  messagesView: chatMessagesView,
-  sessionPresets,
-  sessionPresetLabels,
+  jobService,
   shellPorts: {
     resizePromptElement,
     nextPaintFrame,
     conversationFindToolbarHtml
   },
-  knowledgePorts: { wikiStatCount },
-  jobService
+  conversationFind: {
+    conversationFindState,
+    syncConversationFindHighlights
+  },
+  knowledgePorts: {
+    wikiStatCount,
+    wikiDocSourceLinks,
+    slugifyClient,
+    wikiTypeFromPath,
+    getWikiDoc: (path) => getAppApi().wikiGetDoc({ path }),
+    createWikiDoc: (payload) => getAppApi().wikiCreateDoc(payload),
+    async onWikiDraftSaved(path) {
+      await refreshWikiState();
+      state.knowledgeTab = 'wiki';
+      state.wikiSelectedPath = path;
+      clearWikiEditorMode();
+      setView('knowledge');
+      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+      renderKnowledgeWorkbench();
+      showIngestNotice('Chat 답변을 검토한 내용으로 Wiki에 저장했습니다.', 'good');
+    },
+    openKnowledgeDoc(path) {
+      state.wikiSelectedPath = path;
+      clearWikiEditorMode();
+      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
+      setView('knowledge');
+      void loadWikiDocDetail(path)
+        .catch(() => null)
+        .then(() => renderKnowledgeWorkbench());
+    }
+  },
+  adminPorts: {
+    selectHistoryReviewThread: (...args) => adminFeature.selectHistoryReviewThread(...args),
+    renderOpsSummary: (...args) => adminFeature.renderOpsSummary(...args),
+    onHistoryChanged: (...args) => adminFeature.onHistoryChanged(...args)
+  },
+  agenticPorts: {
+    handleStream: handleAgenticStream,
+    eventLabel: agenticEventLabel
+  }
 });
 
 const {
   mount: mountChatView,
-  mergeWorkspaceConversationRenderOptions,
-  scheduleWorkspaceConversationRender,
-  flushWorkspaceConversationRender,
-  showChatNotice,
-  workspacePromptElement,
-  setActiveWorkspacePromptValue,
-  isCompactWorkspaceViewport,
-  workspaceChatControlsExpanded,
-  workspacePromptMaxHeight,
-  resizeWorkspacePrompt,
-  workspaceChatScrollElement,
-  markWorkspaceChatProgrammaticScroll,
-  isWorkspaceChatProgrammaticScroll,
-  rememberWorkspaceChatScroll,
-  workspaceChatScrollTopBeforeRender,
-  syncWorkspaceChatScrollAfterRender,
-  restoreWorkspaceChatScrollAfterRender,
-  afterConversationRender,
-  shouldHonorAsyncWorkspaceForceScroll,
-  syncWorkspaceRangePair,
-  renderWorkspaceTuningUi,
-  workspaceRagModeLabel,
-  workspaceRagTone,
-  workspaceRetrievalLabel,
-  currentChatStatusLabel,
-  chatStatusTone,
-  chatStatusDetail,
-  currentThreadRecord,
-  currentThreadTitle,
-  currentWorkspaceMode,
-  syncWorkspaceSidebarMode,
-  workspaceStatusPillHtml,
-  workspaceSignalCardHtml,
-  chatSuggestionCardHtml,
-  renderStatusSummary,
-  syncWorkspaceStatusPanel,
-  syncChatComposerState,
-  normalizeSessionTuningValue,
-  hasDuplicateChatAttachment,
-  addChatAttachmentFiles,
-  removeChatAttachment,
-  renderChatAttachmentPreview,
-  currentSessionPresetKey,
-  filteredThreads,
-  renderSessionPresetButtons,
-  renderModelSelect,
-  renderThreadList,
-  renderWorkspaceSidebar,
-  renderWorkspaceModeUi,
-  renderWorkspaceConversation,
-  syncChatControls
-} = chatView;
+  render: renderWorkspaceModeUi,
+  showNotice: showChatNotice,
+  resizePrompt: resizeWorkspacePrompt,
+  renderStatus: renderStatusSummary,
+  renderSidebar: renderWorkspaceSidebar,
+  renderConversation: renderWorkspaceConversation,
+  syncControls: syncChatControls,
+  threadDisplayTitle,
+  handleCitationClick: handleChatCitationClick,
+  applyInitialDefaults: applyInitialChatDefaults,
+  refreshHistory,
+  handleStream: handleChatStream,
+  loadPromptResources
+} = chatFeature;
 
 adminFeature = createAdminFeature({
   state,
@@ -859,10 +664,13 @@ async function withUiBusy(fn) {
 
 const PROMPT_AUTOSIZE_CHAR_LIMIT = 32 * 1024;
 
-function resizePromptElement(promptEl) {
+function resizePromptElement(promptEl, requestedMaxHeight = null) {
   if (!promptEl) return;
 
-  const maxHeight = workspacePromptMaxHeight();
+  const viewportLimit = Math.round((Number(window.innerHeight || 0) || 0) * 0.42);
+  const defaultMaxHeight = Math.max(180, Math.min(400, viewportLimit || 400));
+  const requested = Number(requestedMaxHeight);
+  const maxHeight = Number.isFinite(requested) && requested > 0 ? requested : defaultMaxHeight;
   promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
   if (String(promptEl.value || '').length >= PROMPT_AUTOSIZE_CHAR_LIMIT) {
     promptEl.style.height = `${maxHeight}px`;
@@ -10031,166 +9839,7 @@ function bindEvents() {
     void addAgenticAttachmentFiles(files);
   });
 
-  const workspaceViewHost = document.getElementById('view-workspace');
-  workspaceViewHost.addEventListener('click', async (event) => {
-    const threadNavigationTarget = event.target.closest('#newThreadBtn, #threadList [data-thread-id]');
-    if (threadNavigationTarget && (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0)) {
-      showChatNotice(state.sending ? '응답이 끝난 뒤 스레드를 변경할 수 있습니다.' : '첨부 처리가 끝난 뒤 스레드를 변경할 수 있습니다.', 'warning');
-      return;
-    }
-    if (event.target.closest('#newThreadBtn')) {
-      state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
-      state.threadId = createNewThreadId();
-      state.messages = [];
-      state.chatDraft = '';
-      state.chatAttachments = [];
-      clearPendingStream();
-      renderWorkspaceSidebar();
-      renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-      renderStatusSummary();
-      showChatNotice(`새 스레드 생성: ${state.threadId}`, 'neutral');
-      focusElementWithoutScroll(workspacePromptElement());
-      await persistActiveThreadId(state.threadId);
-      return;
-    }
-
-    const button = event.target.closest('#threadList [data-thread-id]');
-    if (!button) return;
-    const nextThreadId = String(button.dataset.threadId || '').trim();
-    if (!nextThreadId || nextThreadId === state.threadId) return;
-    state.historyRefreshGeneration = Math.max(0, Number(state.historyRefreshGeneration || 0)) + 1;
-    state.threadId = nextThreadId;
-    const current = state.threads.find((row) => row.threadId === state.threadId);
-    state.messages = current ? current.messages : [];
-    state.chatAttachments = [];
-    clearPendingStream();
-    renderWorkspaceSidebar();
-    renderWorkspaceConversation({ forceScrollToBottom: true, forceScrollFromAnyPosition: true });
-    renderStatusSummary();
-    await persistActiveThreadId(state.threadId);
-  });
-  workspaceViewHost.addEventListener('input', (event) => {
-    if (event.target?.id !== 'threadSearch') return;
-    state.threadQuery = event.target.value || '';
-    renderWorkspaceSidebar();
-  });
-
-  document.getElementById('workspaceModelSelect').addEventListener('change', (event) => {
-    state.model = String(event.target.value || '').trim() || fallbackModelId();
-    syncChatControls();
-  });
-  document.getElementById('sessionRagEnabled').addEventListener('change', (event) => {
-    state.ragEnabled = Boolean(event.target.checked);
-    if (!state.ragEnabled) {
-      state.ragSearchDebug = null;
-      state.ragSearchDebugRequestId = '';
-    }
-    syncChatControls();
-    renderStatusSummary();
-  });
-  document.getElementById('sessionStream').addEventListener('change', (event) => {
-    state.stream = Boolean(event.target.checked);
-    syncChatControls();
-  });
-  document.getElementById('sessionDocTopK').addEventListener('change', (event) => {
-    state.docTopK = normalizeSessionTuningValue(event.target.value, state.docTopK);
-    syncChatControls();
-  });
-  document.getElementById('sessionDocTopK').addEventListener('input', (event) => {
-    state.docTopK = normalizeSessionTuningValue(event.target.value, state.docTopK);
-    renderWorkspaceTuningUi();
-    renderStatusSummary();
-  });
-  document.getElementById('sessionDocTopKRange').addEventListener('input', (event) => {
-    state.docTopK = normalizeSessionTuningValue(event.target.value, state.docTopK);
-    syncChatControls();
-  });
-  document.getElementById('refreshModelListBtn').addEventListener('click', () => {
-    refreshRuntimeModels().catch((err) => {
-      state.modelOptionsError = err.message;
-      renderModelSelect();
-    });
-  });
-  const workspaceStatusToggle = document.getElementById('toggleWorkspaceStatusBtn');
-  if (workspaceStatusToggle) {
-    workspaceStatusToggle.addEventListener('click', () => {
-      state.workspaceStatusExpanded = !state.workspaceStatusExpanded;
-      syncWorkspaceStatusPanel();
-    });
-  }
-  document.getElementById('toggleWorkspaceChatControlsBtn').addEventListener('click', () => {
-    state.workspaceChatControlsExpanded = !workspaceChatControlsExpanded();
-    renderWorkspaceModeUi();
-  });
-  document.getElementById('sendChatBtn').addEventListener('click', () => {
-    if (state.sending) {
-      cancelActiveChat();
-      return;
-    }
-    sendChat();
-  });
-  document.getElementById('attachChatImageBtn')?.addEventListener('click', () => {
-    if (state.sending || Number(state.chatAttachmentPendingCount || 0) > 0) return;
-    document.getElementById('chatFileInput')?.click();
-  });
-  document.getElementById('chatFileInput')?.addEventListener('change', (event) => {
-    const files = event.target?.files;
-    void addChatAttachmentFiles(files);
-    if (event.target) event.target.value = '';
-  });
-  document.getElementById('chatAttachmentPreview')?.addEventListener('click', (event) => {
-    const removeButton = event.target.closest('[data-chat-attachment-remove]');
-    if (!removeButton) return;
-    removeChatAttachment(removeButton.dataset.chatAttachmentRemove);
-  });
-  document.getElementById('clearChatPromptBtn').addEventListener('click', () => {
-    if (Number(state.chatAttachmentPendingCount || 0) > 0) return;
-    const promptEl = workspacePromptElement();
-    if (!promptEl) return;
-    setActiveWorkspacePromptValue('');
-    state.chatAttachments = [];
-    renderChatAttachmentPreview();
-    promptEl.value = '';
-    resizeWorkspacePrompt();
-    promptEl.focus();
-  });
-  document.getElementById('chatPrompt').addEventListener('input', (event) => {
-    setActiveWorkspacePromptValue(event.target.value || '');
-    resizeWorkspacePrompt();
-  });
-  document.getElementById('chatPrompt').addEventListener('keydown', (event) => {
-    if (event.key === 'Enter' && !event.shiftKey) {
-      if (event.isComposing || Number(event.keyCode) === 229) return;
-      event.preventDefault();
-      if (state.sending) return;
-      sendChat();
-    }
-  });
-  document.getElementById('chatPrompt')?.addEventListener('paste', (event) => {
-    if (currentWorkspaceMode() !== 'chat' || state.sending) return;
-    const files = chatAttachmentFilesFromClipboard(event.clipboardData);
-    if (!files.length) return;
-    event.preventDefault();
-    void addChatAttachmentFiles(files);
-  });
-  document.getElementById('chatMessages').addEventListener('scroll', () => {
-    rememberWorkspaceChatScroll(workspaceChatScrollElement());
-  }, { passive: true });
-  document.getElementById('chatMessages').addEventListener('click', (event) => {
-    const saveWikiButton = event.target.closest('[data-chat-save-wiki]');
-    if (!saveWikiButton) return;
-    const index = Number(saveWikiButton.dataset.chatSaveWiki || -1);
-    const combined = [...state.messages, ...pendingMessagesForThread(state.threadId)];
-    const message = Number.isFinite(index) && index >= 0 ? combined[index] : null;
-    if (!message || message.role !== 'assistant' || message.streaming) {
-      showChatNotice('Wiki에 저장할 완료된 Assistant 답변을 찾을 수 없습니다.', 'warning');
-      return;
-    }
-    void showChatWikiDraftModal(message);
-  });
-  document.getElementById('view-workspace').addEventListener('scroll', () => {
-    rememberWorkspaceChatScroll(workspaceChatScrollElement());
-  }, { passive: true });
+  chatFeature.bindEvents();
   window.addEventListener('resize', () => {
     renderWorkspaceModeUi();
     resizeWorkspacePrompt();
@@ -10207,9 +9856,6 @@ function bindEvents() {
   });
   window.addEventListener('chat:citation-click', (event) => {
     void handleChatCitationClick(event);
-  });
-  document.querySelectorAll('[data-session-preset]').forEach((button) => {
-    button.addEventListener('click', () => applySessionPreset(button.dataset.sessionPreset));
   });
 
   const knowledgeView = document.getElementById('view-knowledge');

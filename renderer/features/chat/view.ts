@@ -10,6 +10,7 @@ const {
   setValue,
   setChecked,
   setNotice,
+  afterConversationRender,
   scrollScrollableToBottom,
   scrollMaxTop,
   elementHasVerticalScroll,
@@ -39,8 +40,6 @@ function createChatView({
   knowledgePorts,
   jobService
 }) {
-  const SESSION_PRESETS = sessionPresets;
-  const SESSION_PRESET_LABELS = sessionPresetLabels;
   const {
     fallbackModelId,
     availableModelRecords,
@@ -122,7 +121,7 @@ function createChatView({
   }
 
   function resizeWorkspacePrompt() {
-    resizePromptElement(workspacePromptElement());
+    resizePromptElement(workspacePromptElement(), workspacePromptMaxHeight());
   }
 
   function workspaceChatScrollElement(el = null) {
@@ -218,16 +217,6 @@ function createChatView({
         syncWorkspaceChatScrollAfterRender(targetEl, false);
       }
     }, frameCount);
-  }
-
-  function afterConversationRender(callback, frameCount = 2) {
-    let remaining = Math.max(1, Math.min(12, Number(frameCount || 2)));
-    const restore = () => {
-      callback();
-      remaining -= 1;
-      if (remaining > 0) window.requestAnimationFrame(restore);
-    };
-    window.requestAnimationFrame(restore);
   }
 
   function shouldHonorAsyncWorkspaceForceScroll(requested, userScrollToken) {
@@ -369,7 +358,7 @@ function createChatView({
     const modelMeta = findModelRecord(state.model);
     const modelLabel = String(modelMeta?.label || modelMeta?.id || state.model || 'Model').trim() || 'Model';
     const presetKey = currentSessionPresetKey();
-    const presetLabel = SESSION_PRESET_LABELS[presetKey] || '사용자 설정';
+    const presetLabel = sessionPresetLabels[presetKey] || '사용자 설정';
     const currentThread = currentThreadRecord();
     const messageCount = Array.isArray(currentThread?.messages) ? currentThread.messages.length : Array.isArray(state.messages) ? state.messages.length : 0;
     const upstream = state.status?.upstream || {};
@@ -628,7 +617,7 @@ function createChatView({
   }
 
   function currentSessionPresetKey() {
-    return Object.entries(SESSION_PRESETS).find(([, preset]) => {
+    return Object.entries(sessionPresets).find(([, preset]) => {
       return Number(preset.docTopK) === Number(state.docTopK);
     })?.[0] || '';
   }
@@ -808,7 +797,7 @@ function createChatView({
     syncChatComposerState();
   }
 
-  function mount() {
+  function mountChatView() {
     const workspace = document.getElementById('view-workspace');
   workspace.innerHTML = `
       <div class="workspace-shell workspace-console-shell">
@@ -851,10 +840,10 @@ function createChatView({
                 <select id="workspaceModelSelect" aria-label="대화 모델"></select>
               </label>
               <div class="workspace-primary-presets" aria-label="Wiki RAG 프리셋">
-                ${Object.keys(SESSION_PRESETS)
+                ${Object.keys(sessionPresets)
                   .map(
                     (key) =>
-                      `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(SESSION_PRESET_LABELS[key] || key)}</button>`
+                      `<button type="button" class="session-preset" data-session-preset="${escAttr(key)}">${esc(sessionPresetLabels[key] || key)}</button>`
                   )
                   .join('')}
               </div>
@@ -949,7 +938,7 @@ function createChatView({
   }
 
   return {
-    mount,
+    mount: mountChatView,
     mergeWorkspaceConversationRenderOptions,
     scheduleWorkspaceConversationRender,
     flushWorkspaceConversationRender,
