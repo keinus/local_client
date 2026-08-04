@@ -271,7 +271,7 @@ const {
   }
 });
 
-const { refreshJobs, cancelSelectedJob } = createJobService({
+const jobService = createJobService({
   state,
   getAppApi,
   terminalStatuses: TERMINAL_JOB_STATUSES,
@@ -293,6 +293,21 @@ const { refreshJobs, cancelSelectedJob } = createJobService({
     setInfo('jobsRaw', '오류: ' + err.message);
   }
 });
+
+const {
+  refreshJobs,
+  cancelSelectedJob,
+  isTerminalJobStatus,
+  activeJobCount,
+  vectorRebuildJobs,
+  vectorDrainJobs,
+  vectorJobs,
+  latestVectorRebuildJob,
+  latestVectorDrainJob,
+  activeVectorRebuildJob,
+  activeVectorDrainJob,
+  currentVectorJob
+} = jobService;
 
 let jobsPollTimer = null;
 let workspaceConversationRenderFrame = 0;
@@ -2773,67 +2788,12 @@ function applyInitialChatDefaults(config) {
   state.chatInitialized = true;
 }
 
-function activeJobCount() {
-  return state.jobs.filter((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))).length;
-}
-
 function wikiImportJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_import');
 }
 
 function wikiKbImportJobs() {
   return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_kb_import');
-}
-
-function vectorRebuildJobs() {
-  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_vector_rebuild');
-}
-
-function vectorDrainJobs() {
-  return (Array.isArray(state.jobs) ? state.jobs : []).filter((job) => String(job.kind || '') === 'wiki_vector_drain');
-}
-
-function vectorJobs() {
-  return (Array.isArray(state.jobs) ? state.jobs : [])
-    .filter((job) => new Set(['wiki_vector_drain', 'wiki_vector_rebuild']).has(String(job.kind || '')));
-}
-
-function latestVectorRebuildJob() {
-  return vectorRebuildJobs()[0] || null;
-}
-
-function latestVectorDrainJob() {
-  return vectorDrainJobs()[0] || null;
-}
-
-function activeVectorRebuildJob() {
-  const rows = vectorRebuildJobs();
-  const preferredId = String(state.wikiVectorRebuildJobId || '').trim();
-  if (preferredId) {
-    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
-    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
-      return preferred;
-    }
-  }
-  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
-}
-
-function activeVectorDrainJob() {
-  const rows = vectorDrainJobs();
-  const preferredId = String(state.wikiVectorDrainJobId || '').trim();
-  if (preferredId) {
-    const preferred = rows.find((job) => String(job?.job_id || '') === preferredId);
-    if (preferred && !TERMINAL_JOB_STATUSES.has(String(preferred.status || ''))) {
-      return preferred;
-    }
-  }
-  return rows.find((job) => !TERMINAL_JOB_STATUSES.has(String(job.status || ''))) || null;
-}
-
-function currentVectorJob() {
-  const active = activeVectorDrainJob() || activeVectorRebuildJob();
-  if (active) return active;
-  return vectorJobs()[0] || latestVectorDrainJob() || latestVectorRebuildJob();
 }
 
 function latestWikiImportJob() {

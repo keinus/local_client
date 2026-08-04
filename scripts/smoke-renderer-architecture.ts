@@ -102,7 +102,12 @@ const phase2OwnerContracts = [
     'findAdminModelRecord', 'agenticCapableModelRecords', 'defaultAgenticModelId',
     'refreshRuntimeModels', 'refreshAdminModelCatalog'
   ]],
-  ['renderer/shared/jobs.ts', ['createJobService', 'refreshJobs', 'cancelSelectedJob']],
+  ['renderer/shared/jobs.ts', [
+    'createJobService', 'refreshJobs', 'cancelSelectedJob', 'isTerminalJobStatus',
+    'activeJobCount', 'vectorRebuildJobs', 'vectorDrainJobs', 'vectorJobs',
+    'latestVectorRebuildJob', 'latestVectorDrainJob', 'activeVectorRebuildJob',
+    'activeVectorDrainJob', 'currentVectorJob'
+  ]],
   ['renderer/app.ts', [
     'persistActiveThreadId', 'showChatNotice', 'showIngestNotice', 'showAdminNotice',
     'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
@@ -329,7 +334,20 @@ function main() {
   assertRendererModuleApi(sources, {
     relativePath: 'renderer/shared/jobs.ts',
     factoryName: 'createJobService',
-    members: ['refreshJobs', 'cancelSelectedJob']
+    members: [
+      'refreshJobs',
+      'cancelSelectedJob',
+      'isTerminalJobStatus',
+      'activeJobCount',
+      'vectorRebuildJobs',
+      'vectorDrainJobs',
+      'vectorJobs',
+      'latestVectorRebuildJob',
+      'latestVectorDrainJob',
+      'activeVectorRebuildJob',
+      'activeVectorDrainJob',
+      'currentVectorJob'
+    ]
   });
   const realIssues = unresolvedRendererIdentifiers(repoRoot);
   assert(

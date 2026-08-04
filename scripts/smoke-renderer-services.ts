@@ -202,7 +202,11 @@ async function checkJobs() {
   const jobModule = loadRendererModule(repoRoot, 'renderer/shared/jobs.ts', guard.globals);
   assertExactKeys(jobModule, ['createJobService'], 'job module exports changed');
   const { createJobService } = jobModule;
-  const state = { jobs: [] };
+  const state = {
+    jobs: [],
+    wikiVectorDrainJobId: '',
+    wikiVectorRebuildJobId: ''
+  };
   const calls = [];
   let listResult = [
     { job_id: 'done', status: 'completed' },
@@ -235,7 +239,20 @@ async function checkJobs() {
   guard.assertSilent('job service');
   assertExactKeys(
     service,
-    ['refreshJobs', 'cancelSelectedJob'],
+    [
+      'refreshJobs',
+      'cancelSelectedJob',
+      'isTerminalJobStatus',
+      'activeJobCount',
+      'vectorRebuildJobs',
+      'vectorDrainJobs',
+      'vectorJobs',
+      'latestVectorRebuildJob',
+      'latestVectorDrainJob',
+      'activeVectorRebuildJob',
+      'activeVectorDrainJob',
+      'currentVectorJob'
+    ],
     'job service API changed'
   );
   await service.refreshJobs();
@@ -265,6 +282,21 @@ async function checkJobs() {
   calls.length = 0;
   await service.cancelSelectedJob('');
   assert(calls.length === 0, 'empty job ID no longer returns early');
+
+  state.jobs = [
+    { job_id: 'drain-old', kind: 'wiki_vector_drain', status: 'completed' },
+    { job_id: 'rebuild-active', kind: 'wiki_vector_rebuild', status: 'running' },
+    { job_id: 'drain-active', kind: 'wiki_vector_drain', status: 'queued' },
+    { job_id: 'other', kind: 'wiki_import', status: 'failed' }
+  ];
+  state.wikiVectorDrainJobId = 'drain-active';
+  state.wikiVectorRebuildJobId = 'rebuild-active';
+  assert(service.activeJobCount() === 2, 'active job count changed');
+  assert(service.vectorJobs().map((job) => job.job_id).join(',') === 'drain-old,rebuild-active,drain-active', 'vector job order changed');
+  assert(service.activeVectorDrainJob().job_id === 'drain-active', 'preferred active drain changed');
+  assert(service.activeVectorRebuildJob().job_id === 'rebuild-active', 'preferred active rebuild changed');
+  assert(service.currentVectorJob().job_id === 'drain-active', 'current vector job priority changed');
+  assert(service.isTerminalJobStatus('canceled') === true, 'terminal status recognition changed');
 }
 
 async function main() {
