@@ -661,17 +661,302 @@ function checkAdminViewConstruction() {
   assert(selected === 'b', 'Admin history thread selection changed');
 }
 
-function main() {
+async function checkAdminControllerConstruction() {
+  const guard = constructionGuard();
+  const calls = [];
+  const notices = [];
+  const state: Record<string, any> = {};
+  const elements: Record<string, any> = {
+    upstreamToken: { value: 'secret-token' },
+    adminMcpManualId: { value: 'manual-one' },
+    adminMcpManualTitle: { value: 'Manual One' },
+    adminMcpManualCommand: { value: 'node' },
+    adminMcpManualArgs: { value: 'server.js\n--stdio' },
+    adminMcpManualCwd: { value: 'C:\\workspace' },
+    adminMcpManualEnvFromHost: { value: 'TOKEN\nHOME' },
+    adminMcpManualAutoApprove: { checked: true },
+    adminMcpManifestJson: { value: '{"name":"manifest-one"}' },
+    adminSkillNameInput: { value: 'demo-skill' },
+    adminSkillContentInput: { value: '# Demo' },
+    adminSkillOverwriteInput: { checked: false },
+    adminPrewarmEmbeddingBtn: { disabled: false },
+    adminRebuildVectorIndexBtn: { disabled: false },
+    adminFullRebuildVectorIndexBtn: { disabled: false },
+    adminDrainVectorSyncBtn: { disabled: false }
+  };
+  let configDraft: Record<string, any> = {};
+  let mcpRow: Record<string, any> | null = null;
+  let skillRecord: Record<string, any> | null = null;
+  let runtimeModelRefreshCount = 0;
+  const catalogRequests = [];
+  guard.globals.document = {
+    getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null)
+  };
+  guard.globals.window = {
+    confirm: guard.boundary('window.confirm', () => true)
+  };
+  const api: Record<string, any> = {
+    async getRuntimeConfig() {
+      calls.push(['api:getRuntimeConfig']);
+      return { saved: {}, applied: {}, restartRequired: false };
+    },
+    async getStatus() {
+      calls.push(['api:getStatus']);
+      return { ok: true };
+    }
+  };
+  const controllerModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/controller.ts',
+    guard.globals
+  );
+  assertExactKeys(controllerModule, ['createAdminController'], 'Admin controller module exports changed');
+  const controller = controllerModule.createAdminController({
+    state,
+    getAppApi: guard.boundary('getAppApi', () => api),
+    configForm: {
+      syncConfigForm: guard.boundary('syncConfigForm', () => calls.push(['admin:sync-form'])),
+      readConfigForm: guard.boundary('readConfigForm', () => configDraft),
+      buildModelCatalogRequestFromForm: guard.boundary('buildModelCatalogRequestFromForm', () => ({})),
+      currentProfileId: guard.boundary('currentProfileId', () => 'profile-a')
+    },
+    adminView: {
+      renderAdminUi: guard.boundary('renderAdminUi', () => calls.push(['admin:ui'])),
+      renderAdminOverview: guard.boundary('renderAdminOverview', () => calls.push(['admin:overview'])),
+      renderTokenMeta: guard.boundary('renderTokenMeta', () => calls.push(['admin:token'])),
+      showAdminNotice: guard.boundary('showAdminNotice', (message, tone) => {
+        calls.push(['admin:notice']);
+        notices.push({ message, tone });
+      })
+    },
+    jobsView: {
+      renderOpsSummary: guard.boundary('renderOpsSummary', () => calls.push(['admin:ops'])),
+      renderAdminVectorStatus: guard.boundary('renderAdminVectorStatus', () => calls.push(['admin:vector'])),
+      renderAdminVectorProgress: guard.boundary('renderAdminVectorProgress', () => calls.push(['admin:vector-progress'])),
+      formatCompactJobDuration: guard.boundary('formatCompactJobDuration', () => '1ms')
+    },
+    agenticAdminView: {
+      renderAdminSkills: guard.boundary('renderAdminSkills', () => calls.push(['admin:skills'])),
+      renderAdminMcpUi: guard.boundary('renderAdminMcpUi', () => calls.push(['admin:mcp'])),
+      adminMcpInstalledRows: guard.boundary('adminMcpInstalledRows', () => []),
+      adminMcpRowById: guard.boundary('adminMcpRowById', () => mcpRow),
+      adminSkillByKey: guard.boundary('adminSkillByKey', () => skillRecord),
+      defaultSkillTemplate: guard.boundary('defaultSkillTemplate', () => '# Skill')
+    },
+    modelService: {
+      refreshRuntimeModels: guard.boundary('refreshRuntimeModels', async () => {
+        runtimeModelRefreshCount += 1;
+      }),
+      refreshAdminModelCatalog: guard.boundary('refreshAdminModelCatalog', async (request) => {
+        catalogRequests.push(request);
+      })
+    },
+    applyInitialChatDefaults: guard.boundary('applyInitialChatDefaults', () => calls.push(['chat:apply-defaults'])),
+    syncChatControls: guard.boundary('syncChatControls', () => calls.push(['chat:sync-controls'])),
+    renderKnowledgeSummary: guard.boundary('renderKnowledgeSummary', () => calls.push(['knowledge:summary'])),
+    renderWorkspaceSidebar: guard.boundary('renderWorkspaceSidebar', () => calls.push(['workspace:sidebar'])),
+    renderWorkspaceConversation: guard.boundary('renderWorkspaceConversation', () => calls.push(['workspace:conversation'])),
+    renderStatusSummary: guard.boundary('renderStatusSummary', () => calls.push(['renderer:status'])),
+    setInfo: guard.boundary('setInfo', () => calls.push(['admin:raw-config'])),
+    refreshJobs: guard.boundary('refreshJobs', async () => calls.push(['jobs:refresh']))
+  });
+  guard.assertSilent('Admin controller');
+  assertExactKeys(controller, [
+    'refreshAdminSkills',
+    'installAdminSuperpowersSkillPack',
+    'refreshAdminAgenticTools',
+    'refreshAdminAgenticMcp',
+    'reloadAdminAgenticMcp',
+    'testAdminAgenticMcpServer',
+    'installAdminAgenticMcpZip',
+    'setAdminAgenticMcpEnabled',
+    'setAdminAgenticMcpServerEnabled',
+    'removeAdminAgenticMcpServer',
+    'saveManualAdminAgenticMcpServer',
+    'installAdminAgenticMcpManifest',
+    'killAdminAgenticProcess',
+    'openAdminSkill',
+    'beginNewAdminSkill',
+    'saveAdminSkillEditor',
+    'importAdminSkillFolder',
+    'deleteAdminSkill',
+    'toggleAdminSkillPinned',
+    'toggleBuiltinAdminSkill',
+    'refreshConfig',
+    'refreshStatus',
+    'refreshTokenMeta',
+    'saveAdminConfig',
+    'saveUpstreamToken',
+    'prewarmAdminEmbedding',
+    'rebuildAdminVectorIndex',
+    'startAdminVectorDrain'
+  ], 'Admin controller API changed');
+
+  await controller.refreshConfig();
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['api:getRuntimeConfig'],
+    ['chat:apply-defaults'],
+    ['chat:sync-controls'],
+    ['admin:sync-form'],
+    ['knowledge:summary'],
+    ['admin:ops'],
+    ['admin:raw-config'],
+    ['admin:notice'],
+    ['admin:overview']
+  ]), `Admin config refresh order changed: ${JSON.stringify(calls)}`);
+
+  calls.length = 0;
+  await controller.refreshStatus();
+  assert(JSON.stringify(calls) === JSON.stringify([
+    ['api:getStatus'],
+    ['knowledge:summary'],
+    ['workspace:sidebar'],
+    ['workspace:conversation'],
+    ['admin:ops'],
+    ['renderer:status'],
+    ['admin:overview'],
+    ['admin:vector']
+  ]), `Admin status refresh order changed: ${JSON.stringify(calls)}`);
+
+  calls.length = 0;
+  notices.length = 0;
+  configDraft = { upstream: { model: 'saved-model' }, wiki: {} };
+  let savedConfigPayload = null;
+  api.saveRuntimeConfig = async (payload) => {
+    savedConfigPayload = payload;
+    return {
+      saved: { upstream: { model: 'saved-model' } },
+      applied: { upstream: { model: 'saved-model' } },
+      restartRequired: false,
+      embeddingDeviceProbe: {}
+    };
+  };
+  api.upstreamTokenMeta = async ({ profileId }) => ({ profileId, exists: true });
+  await controller.saveAdminConfig();
+  assert(savedConfigPayload?.config === configDraft, 'Admin config save payload changed');
+  assert(state.model === 'saved-model', 'Admin config save model synchronization changed');
+  assert(runtimeModelRefreshCount === 1 && catalogRequests.length === 1, 'Admin config save refresh fanout changed');
+  assert(notices.at(-1)?.tone === 'good', 'Admin config save success notice changed');
+
+  notices.length = 0;
+  api.saveRuntimeConfig = async () => {
+    throw new Error('config rejected');
+  };
+  await controller.saveAdminConfig();
+  assert(notices.at(-1)?.tone === 'danger' && notices.at(-1)?.message.includes('config rejected'), 'Admin config save error handling changed');
+
+  notices.length = 0;
+  let savedTokenPayload = null;
+  api.saveUpstreamToken = async (payload) => {
+    savedTokenPayload = payload;
+  };
+  await controller.saveUpstreamToken();
+  assert(JSON.stringify(savedTokenPayload) === JSON.stringify({ profileId: 'profile-a', token: 'secret-token' }), 'Admin token save payload changed');
+  assert(elements.upstreamToken.value === '', 'Admin token field cleanup changed');
+  assert(notices.at(-1)?.tone === 'good', 'Admin token save notice changed');
+
+  api.listAgenticMcpInstallations = async () => ({ installations: [] });
+  api.getAgenticMcpStatus = async () => ({ ok: true, servers: [] });
+  let savedMcpPayload = null;
+  api.saveAgenticMcpServer = async (payload) => {
+    savedMcpPayload = payload;
+    return { installations: { installations: [] } };
+  };
+  await controller.saveManualAdminAgenticMcpServer();
+  assert(JSON.stringify(savedMcpPayload) === JSON.stringify({
+    server: {
+      id: 'manual-one',
+      title: 'Manual One',
+      enabled: true,
+      type: 'stdio',
+      command: 'node',
+      args: ['server.js', '--stdio'],
+      cwd: 'C:\\workspace',
+      envFromHost: ['TOKEN', 'HOME'],
+      autoApproveReadOnly: true
+    }
+  }), 'Admin manual MCP payload changed');
+  assert(state.adminAgenticMcpBusy === false, 'Admin manual MCP busy cleanup changed');
+
+  let manifestPayload = null;
+  api.installAgenticMcpManifest = async (payload) => {
+    manifestPayload = payload;
+    return { server: { id: 'manifest-one' }, installations: { installations: [] } };
+  };
+  await controller.installAdminAgenticMcpManifest();
+  assert(JSON.stringify(manifestPayload) === JSON.stringify({ manifestJson: '{"name":"manifest-one"}' }), 'Admin MCP manifest payload changed');
+  assert(state.adminAgenticMcpManifestOpen === false && state.adminAgenticMcpBusy === false, 'Admin MCP manifest cleanup changed');
+
+  notices.length = 0;
+  mcpRow = { id: 'managed-one', title: 'Managed One', packageRoot: 'C:\\managed\\one' };
+  api.removeAgenticMcpServer = async () => ({ ok: false, packageDir: 'C:\\managed\\one', error: 'cleanup failed' });
+  api.openPathInExplorer = async () => {
+    throw new Error('explorer failed');
+  };
+  await controller.removeAdminAgenticMcpServer('managed-one');
+  assert(state.adminAgenticMcpError === 'cleanup failed', 'Admin MCP cleanup failure state changed');
+  assert(state.adminAgenticMcpBusy === false, 'Admin MCP removal busy cleanup changed');
+  assert(notices.some((notice) => notice.message.includes('explorer failed') && notice.tone === 'danger'), 'Admin MCP cleanup explorer error changed');
+
+  notices.length = 0;
+  state.adminSkillEditor = { mode: 'create', name: '', content: '' };
+  skillRecord = { name: 'demo-skill', origin: 'user', editable: true };
+  let savedSkillPayload = null;
+  api.saveAgenticSkill = async (payload) => {
+    savedSkillPayload = payload;
+    return { skill: { name: 'demo-skill' } };
+  };
+  api.listAgenticSkills = async () => ({ skills: [skillRecord] });
+  api.listAgenticSkillPacks = async () => ({ packs: [] });
+  api.getAgenticSkill = async () => ({ skill: { ...skillRecord, content: '# Demo' } });
+  await controller.saveAdminSkillEditor();
+  assert(JSON.stringify(savedSkillPayload) === JSON.stringify({ name: 'demo-skill', content: '# Demo', overwrite: false }), 'Admin Skill save payload changed');
+  assert(state.adminSelectedSkillKey === 'user:demo-skill' && state.adminSkillEditor?.mode === 'view', 'Admin Skill save selection changed');
+
+  notices.length = 0;
+  let prewarmPayload = null;
+  api.wikiPrewarmEmbedding = async (payload) => {
+    prewarmPayload = payload;
+    throw new Error('prewarm failed');
+  };
+  await controller.prewarmAdminEmbedding();
+  assert(JSON.stringify(prewarmPayload) === JSON.stringify({}), 'Admin embedding prewarm payload changed');
+  assert(elements.adminPrewarmEmbeddingBtn.disabled === false, 'Admin embedding prewarm finally cleanup changed');
+  assert(notices.at(-1)?.tone === 'danger' && notices.at(-1)?.message.includes('prewarm failed'), 'Admin embedding prewarm error changed');
+
+  calls.length = 0;
+  let rebuildPayload = null;
+  api.startWikiVectorRebuildJob = async (payload) => {
+    rebuildPayload = payload;
+    return { job_id: 'rebuild-one' };
+  };
+  await controller.rebuildAdminVectorIndex(true);
+  assert(JSON.stringify(rebuildPayload) === JSON.stringify({ forceFullRebuild: true }), 'Admin vector rebuild payload changed');
+  assert(state.wikiVectorRebuildJobId === 'rebuild-one', 'Admin vector rebuild job state changed');
+  assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 2, 'Admin vector rebuild finally render changed');
+
+  calls.length = 0;
+  let drainPayload = null;
+  api.startWikiVectorDrainJob = async (payload) => {
+    drainPayload = payload;
+    return { job_id: 'drain-one', reason: 'queue_empty' };
+  };
+  await controller.startAdminVectorDrain();
+  assert(JSON.stringify(drainPayload) === JSON.stringify({}), 'Admin vector drain payload changed');
+  assert(state.wikiVectorDrainJobId === 'drain-one', 'Admin vector drain job state changed');
+  assert(calls.filter(([name]) => name === 'admin:vector-progress').length === 2, 'Admin vector drain finally render changed');
+}
+
+async function main() {
   checkConfigFormConstruction();
   checkAgenticAdminConstruction();
   checkAdminJobsViewConstruction();
   checkAdminViewConstruction();
+  await checkAdminControllerConstruction();
   console.log(JSON.stringify({ ok: true }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.message || err}`);
   process.exit(1);
-}
+});

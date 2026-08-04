@@ -23,24 +23,23 @@ async function main() {
   );
 
   const calls: string[] = [];
+  const appApi = {
+    saveRuntimeConfig: async () => {
+      calls.push('save');
+      return {
+        saved: { upstream: { model: 'new-default-model' } },
+        applied: { upstream: { model: 'new-default-model' } },
+        restartRequired: false
+      };
+    }
+  };
   const context: any = {
     state: {
       model: 'old-chat-model',
       configSnapshot: null,
       adminAgenticMcpJsonDraft: ''
     },
-    window: {
-      appApi: {
-        saveRuntimeConfig: async () => {
-          calls.push('save');
-          return {
-            saved: { upstream: { model: 'new-default-model' } },
-            applied: { upstream: { model: 'new-default-model' } },
-            restartRequired: false
-          };
-        }
-      }
-    },
+    getAppApi: () => appApi,
     readConfigForm: () => ({
       upstream: { model: 'new-default-model' },
       wiki: {}

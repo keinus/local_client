@@ -21,12 +21,14 @@ function main() {
   const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
   const agenticAdminText = rendererSourceText(rendererSources, 'renderer/features/admin/agentic-admin.ts');
   const adminConfigFormText = rendererSourceText(rendererSources, 'renderer/features/admin/config-form.ts');
+  const adminControllerText = rendererSourceText(rendererSources, 'renderer/features/admin/controller.ts');
   const adminJobsViewText = rendererSourceText(rendererSources, 'renderer/features/admin/jobs-view.ts');
   const adminViewText = rendererSourceText(rendererSources, 'renderer/features/admin/view.ts');
   const rendererAdminText = [
     appText,
     agenticAdminText,
     adminConfigFormText,
+    adminControllerText,
     adminJobsViewText,
     adminViewText
   ].join('\n');
