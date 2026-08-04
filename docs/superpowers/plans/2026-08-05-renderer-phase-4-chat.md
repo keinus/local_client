@@ -128,20 +128,20 @@ git commit -m "refactor(renderer): extract chat history and rag"
 - `createChatMessagesView({ state, history, rag, ports, conversationFind, scroll })` returns `emptyConversationHtml`, `bindEmptyConversationActions`, `mountChatWikiSaveActions`, `chatWikiDraftTitle`, `closeChatWikiDraftModal`, `buildChatWikiDraft`, `showChatWikiDraftModal`, `renderMessages`, `closeChatCitationModal`, `citationMetaHtml`, `showChatCitationModal`, and `handleChatCitationClick`.
 - `ports` contains only `getWikiDoc`, `createWikiDoc`, `wikiDocSourceLinks`, `wikiTypeFromPath`, `openKnowledgeDoc`, and `onWikiDraftSaved`; these are lazy callbacks and are not invoked during factory construction.
 
-- [ ] **Step 1: Add the failing messages-view contract**
+- [x] **Step 1: Add the failing messages-view contract**
 
 Add `renderer/features/chat/messages-view.ts` ownership/export/factory assertions and run `npm.cmd run smoke:renderer-architecture`.
 Expected: FAIL on the missing module.
 
-- [ ] **Step 2: Move empty/message Markdown rendering**
+- [x] **Step 2: Move empty/message Markdown rendering**
 
 Move the current message mapping, fallback HTML, Wiki action mounting, animation-frame remount, scroll restoration, and conversation-find highlight scheduling without changing operation order.
 
-- [ ] **Step 3: Move Wiki filing and citation modals**
+- [x] **Step 3: Move Wiki filing and citation modals**
 
 Move the exact modal markup and handlers. Replace direct Knowledge calls with the six named ports while retaining payload keys, source-link ordering, warning text, focus behavior, Escape behavior, and error boundaries.
 
-- [ ] **Step 4: Verify message/citation behavior and commit**
+- [x] **Step 4: Verify message/citation behavior and commit**
 
 Run:
 

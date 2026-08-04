@@ -135,9 +135,73 @@ function checkRag() {
   rag.resetCompactionNotice();
 }
 
+function checkMessagesView() {
+  const guard = constructionGuard();
+  const { createChatMessagesView } = loadRendererModule(
+    repoRoot,
+    'renderer/features/chat/messages-view.ts',
+    guard.globals
+  );
+  const noop = guard.boundary('callback');
+  const messagesView = createChatMessagesView({
+    state: {},
+    history: { pendingMessagesForThread: noop },
+    rag: {
+      messageRagTrace: noop,
+      messageThinkingContent: noop,
+      messageAttachments: noop,
+      stripDuplicateThinkingContent: noop,
+      agenticPrelude: noop,
+      ragTracePrelude: noop,
+      citationAuditPrelude: noop
+    },
+    modelService: { findModelRecord: noop },
+    sessionPresetLabels: {},
+    view: {
+      currentSessionPresetKey: noop,
+      chatSuggestionCardHtml: noop,
+      workspaceRetrievalLabel: noop,
+      workspacePromptElement: noop,
+      resizeWorkspacePrompt: noop,
+      afterConversationRender: noop,
+      workspaceChatScrollElement: noop,
+      workspaceChatScrollTopBeforeRender: noop,
+      restoreWorkspaceChatScrollAfterRender: noop
+    },
+    conversationFind: {
+      conversationFindState: noop,
+      syncConversationFindHighlights: noop
+    },
+    knowledgePorts: {
+      wikiStatCount: noop,
+      wikiDocSourceLinks: noop,
+      slugifyClient: noop,
+      wikiTypeFromPath: noop,
+      getWikiDoc: noop,
+      createWikiDoc: noop,
+      onWikiDraftSaved: noop,
+      openKnowledgeDoc: noop
+    },
+    showNotice: noop
+  });
+  guard.assertSilent('messages view');
+  assertExactKeys(messagesView, [
+    'emptyConversationHtml', 'bindEmptyConversationActions',
+    'mountChatWikiSaveActions', 'chatWikiDraftTitle',
+    'closeChatWikiDraftModal', 'buildChatWikiDraft',
+    'showChatWikiDraftModal', 'renderMessages', 'closeChatCitationModal',
+    'citationMetaHtml', 'showChatCitationModal', 'handleChatCitationClick'
+  ], 'messages view API changed');
+  assert(
+    messagesView.chatWikiDraftTitle({ content: '# Selected title\nbody' }) === 'Selected title',
+    'Wiki draft title projection changed'
+  );
+}
+
 function main() {
   checkHistory();
   checkRag();
+  checkMessagesView();
   console.log(JSON.stringify({ ok: true }));
 }
 

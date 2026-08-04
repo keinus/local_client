@@ -219,12 +219,47 @@ const phase3ExportContracts = [
 
 const phase4OwnerContracts = [
   ['renderer/features/chat/history.ts', ['createChatHistory']],
-  ['renderer/features/chat/rag.ts', ['createChatRag']]
+  ['renderer/features/chat/rag.ts', ['createChatRag']],
+  ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']]
 ];
 
 const phase4ExportContracts = [
   ['renderer/features/chat/history.ts', ['createChatHistory']],
-  ['renderer/features/chat/rag.ts', ['createChatRag']]
+  ['renderer/features/chat/rag.ts', ['createChatRag']],
+  ['renderer/features/chat/messages-view.ts', ['createChatMessagesView']]
+];
+
+const phase4FactoryContracts = [
+  {
+    relativePath: 'renderer/features/chat/history.ts',
+    factoryName: 'createChatHistory',
+    members: [
+      'recentLimit', 'activeThreadLimit', 'setPromptResources',
+      'answerPolicyMessage', 'threadDisplayTitle', 'buildChatAttempts',
+      'getThreadGroups', 'mergeHistoryMessages', 'pendingMessagesForThread',
+      'beginPendingStream', 'releaseActiveChatRequest', 'finalizeCanceledPendingChat'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/chat/rag.ts',
+    factoryName: 'createChatRag',
+    members: [
+      'renderRagSearchDebugDetails', 'renderRagTraceSummary',
+      'resetCompactionNotice', 'applyRagTraceToDebug', 'messageRagTrace',
+      'messageThinkingContent', 'messageAttachments', 'agenticPrelude',
+      'ragTracePrelude', 'citationAuditPrelude'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/chat/messages-view.ts',
+    factoryName: 'createChatMessagesView',
+    members: [
+      'emptyConversationHtml', 'bindEmptyConversationActions',
+      'mountChatWikiSaveActions', 'chatWikiDraftTitle',
+      'showChatWikiDraftModal', 'renderMessages', 'showChatCitationModal',
+      'handleChatCitationClick'
+    ]
+  }
 ];
 
 const phase3FactoryContracts = [
@@ -488,6 +523,9 @@ function main() {
     assertExactExports(sources, relativePath, names);
   }
   for (const contract of phase3FactoryContracts) {
+    assertRendererModuleApi(sources, contract);
+  }
+  for (const contract of phase4FactoryContracts) {
     assertRendererModuleApi(sources, contract);
   }
   assertRendererModuleApi(sources, {
