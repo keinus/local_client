@@ -40,6 +40,41 @@ async function main() {
   assert(text.normalizeAgenticAssistantDisplayText('\n\nanswer  \n\n\n') === 'answer\n\n', 'assistant display normalization changed');
   assert(text.clipConversationText('alpha beta gamma', 11) === 'alpha beta…', 'conversation clipping changed');
 
+  const citations = loadRendererModule(repoRoot, 'renderer/shared/citations.ts');
+  assert(citations.normalizeRagCitationId(' d007 ') === 'D7', 'citation ID normalization changed');
+  assert(citations.normalizeRagCitationId('doc7') === '', 'invalid citation acceptance changed');
+  assert(citations.wikiPathFromCitation({ source_uri: 'wiki:guide/setup', section_path: 'ignored' }) === 'guide/setup', 'wiki source URI parsing changed');
+  assert(citations.wikiPathFromCitation({ section_path: 'fallback/path' }) === 'fallback/path', 'citation section fallback changed');
+  const citationMap = citations.buildRagCitationMap({
+    included_hits: [
+      { citation_id: 'D1', source_uri: 'wiki:a', title: 'A' },
+      { citation_id: 'D2', source_uri: 'wiki:b', title: 'B' }
+    ]
+  }, 'used [D2] only');
+  assertJson(Object.keys(citationMap), ['D2'], 'unused RAG citations are no longer filtered');
+  assertJson(Object.keys(citations.buildMarkdownCitationMap(
+    'one [D3, D1] [[guide/setup|Setup]] L2-4\nnext 【D2】 [[guide/next]]'
+  )), ['D3', 'D1', 'D2'], 'markdown citation order changed');
+
+  const events = loadRendererModule(repoRoot, 'renderer/shared/agentic-events.ts');
+  assert(events.agenticEventErrorMessage({ type: 'runtime_error', output: { message: 'broken' } }) === 'broken', 'nested Agentic error extraction changed');
+  assert(events.agenticEventRequiresApproval({ type: 'tool_result', output: { approval_required: true } }) === true, 'approval predicate changed');
+  assert(events.agenticEventNeedsTranscriptRender('tool_result') === true, 'transcript render predicate changed');
+  assert(events.agenticEventCanPatchLiveTranscript('reasoning_delta') === true, 'live patch predicate changed');
+  assert(events.agenticEventCanPatchLiveTranscript('tool_result') === false, 'non-delta live patch predicate changed');
+  const mergedDelta = events.mergeAgenticFinalEventList([
+    { type: 'reasoning_delta', step: 1, delta: '한국' },
+    { type: 'reasoning_delta', step: 1, delta: '어' }
+  ]);
+  assert(mergedDelta.length === 1, 'mergeable reasoning deltas no longer fold');
+  assert(mergedDelta[0].reasoning === '한국어', 'reasoning delta content changed');
+  const preserved = events.mergeAgenticEventListsPreservingLocal(
+    [{ type: 'stream_error', message: 'local-only' }],
+    [{ type: 'run_completed', message: 'remote' }]
+  );
+  assert(preserved.some((row) => row.message === 'local-only'), 'local terminal event was dropped');
+  assert(preserved.some((row) => row.message === 'remote'), 'remote event was dropped');
+
   const values = new Map();
   const localStorage = {
     getItem(key) { return values.has(key) ? values.get(key) : null; },

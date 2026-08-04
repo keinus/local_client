@@ -1,0 +1,276 @@
+const { appendAgenticReasoningChunk } = require('./conversation-text');
+
+function agenticEventErrorMessage(event) {
+  if (!event || typeof event !== 'object') return '';
+  const type = String(event.type || event.event || '').trim();
+  if (!new Set(['runtime_error', 'runtime_retry', 'run_error', 'run_failed', 'stream_error', 'recovery_limit']).has(type)) return '';
+  const output = event.output && typeof event.output === 'object' ? event.output : {};
+  if (type === 'recovery_limit' && output.partialFinal === true) return '';
+  return String(event.message || output.error || output.message || event.error || type).trim();
+}
+
+function agenticMergeableDeltaEvent(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  return ['reasoning_delta', 'text_delta', 'step_text_delta', 'section_delta', 'tool_call_delta', 'tool_delta'].includes(type);
+}
+
+function agenticAlwaysRetainEvent(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  return [
+    'tool_result',
+    'todo_snapshot',
+    'approval_required',
+    'approval_approved',
+    'approval_rejected',
+    'approval_error',
+    'approval_continuation',
+    'approval_continuation_error',
+    'model_step',
+    'runtime_error',
+    'runtime_retry',
+    'context_compression',
+    'stream_error',
+    'recovery',
+    'recovery_limit',
+    'run_start',
+    'run_completed',
+    'run_failed',
+    'run_error',
+    'run_cancel',
+    'run_cancel_error',
+    'run_waiting_approval',
+    'private_runtime_done'
+  ].includes(type);
+}
+
+function trimAgenticEventRows(rows, limit = 240) {
+  const source = Array.isArray(rows) ? rows : [];
+  const max = Math.max(20, Number(limit || 240));
+  if (source.length <= max) return source;
+  let removable = source.length - max;
+  const kept = [];
+  for (const row of source) {
+    if (removable > 0 && !agenticAlwaysRetainEvent(row)) {
+      removable -= 1;
+      continue;
+    }
+    kept.push(row);
+  }
+  return kept.length > max ? kept.slice(-max) : kept;
+}
+
+function agenticDeltaMergeKey(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  const step = Number(event?.step || 0) || 0;
+  const section = String(event?.section || event?.message || '').trim();
+  const callId = String(event?.callId || event?.call_id || '').trim();
+  const streamName = String(event?.output?.stream || '').trim();
+  return `${type}:${step}:${callId}:${streamName}:${section}`;
+}
+
+function mergeAgenticRunEventList(events, event) {
+  const rows = Array.isArray(events) ? [...events] : [];
+  if (!agenticMergeableDeltaEvent(event)) return trimAgenticEventRows([...rows, event], 240);
+  const key = agenticDeltaMergeKey(event);
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (!agenticMergeableDeltaEvent(row) || agenticDeltaMergeKey(row) !== key) continue;
+    const merged = { ...row };
+    if (String(event.type || '') === 'reasoning_delta') {
+      merged.reasoning = appendAgenticReasoningChunk(String(row.reasoning || row.reasoning_content || row.text || row.delta || ''), String(event.reasoning || event.reasoning_content || event.text || event.delta || ''));
+      delete merged.text;
+      delete merged.delta;
+    } else if (String(event.type || '') === 'tool_call_delta') {
+      const previousInput = row.input && typeof row.input === 'object' ? row.input : {};
+      const nextInput = event.input && typeof event.input === 'object' ? event.input : {};
+      const previousPreview = String(previousInput.argumentsPreview || '');
+      const nextDelta = String(nextInput.argumentsDelta || nextInput.argumentsPreview || '');
+      merged.tool = String(event.tool || row.tool || '');
+      merged.callId = String(event.callId || row.callId || '');
+      merged.input = {
+        ...previousInput,
+        ...nextInput,
+        argumentsPreview: `${previousPreview}${nextDelta}`.slice(-1200)
+      };
+    } else if (String(event.type || '') === 'tool_delta') {
+      const previousOutput = row.output && typeof row.output === 'object' ? row.output : {};
+      const nextOutput = event.output && typeof event.output === 'object' ? event.output : {};
+      merged.tool = String(event.tool || row.tool || '');
+      merged.callId = String(event.callId || row.callId || '');
+      merged.output = {
+        ...previousOutput,
+        ...nextOutput,
+        text: `${String(previousOutput.text || '')}${String(nextOutput.text || event.text || '')}`.slice(-20000)
+      };
+    } else {
+      merged.text = `${String(row.text || row.delta || '')}${String(event.text || event.delta || '')}`;
+      delete merged.delta;
+    }
+    rows[index] = merged;
+    return trimAgenticEventRows(rows, 240);
+  }
+  return trimAgenticEventRows([...rows, event], 240);
+}
+
+function mergeAgenticFinalEventList(currentEvents, returnedEvents) {
+  const incoming = Array.isArray(returnedEvents)
+    ? returnedEvents.filter((event) => event && typeof event === 'object')
+    : [];
+  const current = Array.isArray(currentEvents)
+    ? currentEvents.filter((event) => event && typeof event === 'object')
+    : [];
+  return mergeAgenticEventListsPreservingLocal(current, incoming);
+}
+
+function agenticEventFingerprint(event) {
+  try {
+    return JSON.stringify(event);
+  } catch {
+    return String(event || '');
+  }
+}
+
+function agenticTerminalErrorMergeKey(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  if (!['stream_error', 'run_error'].includes(type)) return '';
+  const message = String(event?.message || event?.error || event?.output?.error || event?.output?.message || '').trim();
+  if (!message) return '';
+  return `${type}:${Number(event?.step || 0) || 0}:${message}`;
+}
+
+function canonicalAgenticEventList(events) {
+  let rows = [];
+  for (const event of Array.isArray(events) ? events : []) {
+    if (!event || typeof event !== 'object') continue;
+    rows = mergeAgenticRunEventList(rows, event);
+  }
+  return rows;
+}
+
+function agenticTextDeltaEvent(event) {
+  return ['reasoning_delta', 'text_delta', 'step_text_delta', 'section_delta']
+    .includes(String(event?.type || event?.event || '').trim());
+}
+
+function agenticTextDeltaValue(event) {
+  const type = String(event?.type || event?.event || '').trim();
+  if (type === 'reasoning_delta') {
+    return String(event?.reasoning || event?.reasoning_content || event?.text || event?.delta || '');
+  }
+  return String(event?.text || event?.delta || event?.content || '');
+}
+
+function mergeAgenticTextDeltaSnapshots(localEvent, remoteEvent) {
+  const localText = agenticTextDeltaValue(localEvent);
+  const remoteText = agenticTextDeltaValue(remoteEvent);
+  const preferredText = remoteText.startsWith(localText)
+    ? remoteText
+    : localText.startsWith(remoteText)
+      ? localText
+      : remoteText.length > localText.length ? remoteText : localText;
+  const merged = { ...localEvent, ...remoteEvent };
+  if (String(merged.type || merged.event || '').trim() === 'reasoning_delta') {
+    merged.reasoning = preferredText;
+    delete merged.reasoning_content;
+    delete merged.text;
+    delete merged.delta;
+  } else {
+    merged.text = preferredText;
+    delete merged.delta;
+  }
+  return merged;
+}
+
+function mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents) {
+  let rows = canonicalAgenticEventList(localEvents);
+  const seen = new Set(rows.map(agenticEventFingerprint));
+  const incoming = canonicalAgenticEventList(remoteEvents);
+  for (const event of incoming) {
+    const key = agenticEventFingerprint(event);
+    if (seen.has(key)) continue;
+    const terminalErrorKey = agenticTerminalErrorMergeKey(event);
+    if (terminalErrorKey) {
+      const localIndex = rows.findIndex((row) => agenticTerminalErrorMergeKey(row) === terminalErrorKey);
+      if (localIndex >= 0) {
+        const localOutput = rows[localIndex]?.output && typeof rows[localIndex].output === 'object' ? rows[localIndex].output : {};
+        const remoteOutput = event?.output && typeof event.output === 'object' ? event.output : {};
+        rows[localIndex] = {
+          ...rows[localIndex],
+          ...event,
+          output: { ...localOutput, ...remoteOutput }
+        };
+        seen.add(agenticEventFingerprint(rows[localIndex]));
+        continue;
+      }
+    }
+    if (agenticTextDeltaEvent(event)) {
+      const deltaKey = agenticDeltaMergeKey(event);
+      const localIndex = rows.findIndex((row) => (
+        agenticTextDeltaEvent(row) && agenticDeltaMergeKey(row) === deltaKey
+      ));
+      if (localIndex >= 0) {
+        rows[localIndex] = mergeAgenticTextDeltaSnapshots(rows[localIndex], event);
+        seen.add(agenticEventFingerprint(rows[localIndex]));
+        continue;
+      }
+    }
+    rows = mergeAgenticRunEventList(rows, event);
+    seen.add(key);
+  }
+  return rows;
+}
+
+function agenticEventNeedsTranscriptRender(type) {
+  return [
+    'step_start',
+    'section_start',
+    'reasoning_delta',
+    'step_finish',
+    'model_step',
+    'tool_start',
+    'tool_call_delta',
+    'tool_delta',
+    'tool_result',
+    'todo_snapshot',
+    'tool_batch_start',
+    'context_compression',
+    'run_cancel',
+    'run_cancel_error',
+    'recovery',
+    'recovery_limit',
+    'recovery_partial_final',
+    'stream_error',
+    'runtime_error',
+    'runtime_retry',
+    'private_runtime_done'
+  ].includes(String(type || '').trim());
+}
+
+function agenticEventCanPatchLiveTranscript(type) {
+  return ['text_delta', 'step_text_delta', 'section_delta', 'reasoning_delta'].includes(String(type || '').trim());
+}
+
+function agenticEventRequiresApproval(event) {
+  const output = event && typeof event.output === 'object' ? event.output : {};
+  return String(event?.type || '') === 'tool_result' && output.approval_required === true;
+}
+
+module.exports = {
+  agenticEventErrorMessage,
+  agenticMergeableDeltaEvent,
+  agenticAlwaysRetainEvent,
+  trimAgenticEventRows,
+  agenticDeltaMergeKey,
+  mergeAgenticRunEventList,
+  mergeAgenticFinalEventList,
+  agenticEventFingerprint,
+  agenticTerminalErrorMergeKey,
+  canonicalAgenticEventList,
+  agenticTextDeltaEvent,
+  agenticTextDeltaValue,
+  mergeAgenticTextDeltaSnapshots,
+  mergeAgenticEventListsPreservingLocal,
+  agenticEventNeedsTranscriptRender,
+  agenticEventCanPatchLiveTranscript,
+  agenticEventRequiresApproval
+};
