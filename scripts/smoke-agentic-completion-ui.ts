@@ -117,8 +117,11 @@ function buildCompletionExpression() {
       }
 
       await waitFor('agentic_api', () => typeof window.appApi?.startAgenticRun === 'function');
-      await wait(1000);
-      document.querySelector('[data-view="agentic"]')?.click();
+      const agenticMenuButton = await waitFor(
+        'agentic_menu_button',
+        () => document.querySelector('[data-view="agentic"]')
+      );
+      agenticMenuButton.click();
       await waitFor('agentic_view_visible', () => {
         const view = document.getElementById('view-agentic');
         return view && !view.classList.contains('hidden');
