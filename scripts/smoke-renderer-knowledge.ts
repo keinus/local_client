@@ -121,7 +121,60 @@ function assertModuleContract(sources, relativePath, expectedExports) {
   );
 }
 
-function assertFactoryMembers(relativePath, factoryName, expectedMembers) {
+function guardedMethodPort(guard, label, methodNames) {
+  return Object.fromEntries(methodNames.map((name) => [
+    name,
+    guard.boundary(`${label}.${name}`)
+  ]));
+}
+
+function guardedKnowledgeViewDependencies(guard) {
+  return {
+    state: {},
+    esc: guard.boundary('shared.esc'),
+    escAttr: guard.boundary('shared.escAttr'),
+    formatNumber: guard.boundary('shared.formatNumber'),
+    safeDateLabel: guard.boundary('shared.safeDateLabel'),
+    buildMarkdownCitationMap: guard.boundary('shared.buildMarkdownCitationMap'),
+    setNotice: guard.boundary('shared.setNotice'),
+    tabDefs: [],
+    tabs: new Set(),
+    freshnessMeta: {},
+    managementMeta: {},
+    callbacks: guardedMethodPort(guard, 'callbacks', [
+      'renderSidebarSummary', 'pathLeaf', 'ensureFilterDocs',
+      'selectedDocForTab', 'lintFindings', 'canCancelMaterialize'
+    ]),
+    tree: guardedMethodPort(guard, 'tree', [
+      'docs', 'docByPath', 'pageCategory', 'sortOrder', 'canEditDoc',
+      'canDeleteDoc', 'filteredRawDocs', 'filteredPages', 'filterModeActive',
+      'activeFolderDraft', 'activeFolderMoveDraft', 'renderStructureList',
+      'renderNavigatorFilters', 'renderCategoryOptions',
+      'nextSortOrderForCategory', 'isAdminSystemPath', 'isGeneratedPath',
+      'parentFolderPathForDoc', 'captureListScroll', 'restoreListScroll',
+      'renderFolderDraftPanel', 'renderFolderMovePanel', 'renderFolderOptions',
+      'renderMoveControl', 'renderBulkMoveBar', 'selectionModeEnabled',
+      'renderSelectionModeToggle'
+    ]),
+    editor: guardedMethodPort(guard, 'editor', [
+      'statCount', 'docFreshnessStatus', 'docManagementMode',
+      'editorSessionKey', 'typeFromPath', 'docSourceLinks',
+      'renderFreshnessBadge', 'renderManagementBadge', 'currentMobilePane',
+      'renderMobileBackButton', 'renderRawToolbar', 'renderDocActionStrip',
+      'renderDocBody', 'captureEditorBaseline'
+    ]),
+    review: guardedMethodPort(guard, 'review', [
+      'activeMaterializedDocForRaw', 'renderChangeSetPreview',
+      'renderChangeSetReview'
+    ]),
+    imports: guardedMethodPort(guard, 'imports', [
+      'renderImportPanel', 'renderImportStatus', 'renderKbZipPanel',
+      'renderKbZipStatus'
+    ])
+  };
+}
+
+function assertFactoryMembers(relativePath, factoryName, expectedMembers, dependencyFactory = null) {
   const sources = readRendererSources(repoRoot);
   if (!sources.has(relativePath)) {
     assertExactKeys({}, expectedMembers, `${factoryName} API changed`);
@@ -130,7 +183,10 @@ function assertFactoryMembers(relativePath, factoryName, expectedMembers) {
   const moduleExports = loadRendererModule(repoRoot, relativePath, guard.globals);
   const factory = moduleExports[factoryName];
   assert(typeof factory === 'function', `renderer factory missing:${factoryName}:${relativePath}`);
-  const api = factory({ state: {}, callbacks: {} });
+  const dependencies = dependencyFactory
+    ? dependencyFactory(guard)
+    : { state: {}, callbacks: {} };
+  const api = factory(dependencies);
   guard.assertSilent(factoryName);
   assertExactKeys(api, expectedMembers, `${factoryName} API changed`);
 }
@@ -205,7 +261,7 @@ function main() {
     'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
     'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
     'renderImportStatuses', 'sourceDisplayTitle'
-  ]);
+  ], guardedKnowledgeViewDependencies);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);
   }
