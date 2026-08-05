@@ -1,9 +1,4 @@
-const { createKnowledgeReview } = require('./features/knowledge/review');
-const { createKnowledgeTree } = require('./features/knowledge/tree');
-const { createKnowledgeEditor } = require('./features/knowledge/editor');
-const { createKnowledgeImport } = require('./features/knowledge/import');
-const { createKnowledgeView } = require('./features/knowledge/view');
-const { createKnowledgeController } = require('./features/knowledge/controller');
+const { createKnowledgeFeature } = require('./features/knowledge');
 const {
   esc,
   escAttr,
@@ -195,7 +190,7 @@ const state = createRendererState({
   initialAgenticThreadId: loadStoredAgenticThreadId() || createNewAgenticThreadId()
 });
 
-let knowledgeController = null;
+let knowledgeFeature = null;
 
 function wikiDocDetailCache() {
   if (!state.wikiDocDetails || typeof state.wikiDocDetails !== 'object') {
@@ -203,268 +198,6 @@ function wikiDocDetailCache() {
   }
   return state.wikiDocDetails;
 }
-
-const knowledgeReview = createKnowledgeReview({
-  state,
-  esc,
-  escAttr,
-  formatNumber,
-  buildMarkdownCitationMap,
-  parseTags,
-  getAppApi,
-  callbacks: {
-    typeFromPath: (...args) => wikiTypeFromPath(...args),
-    docByPath: (...args) => wikiDocByPath(...args),
-    isStackMode: (...args) => isKnowledgeStackMode(...args),
-    setMobilePane: (...args) => setKnowledgeMobilePane(...args),
-    renderMarkdownHosts: (...args) => renderWikiMarkdownHosts(...args),
-    setDetailHtml: (...args) => setKnowledgeDetailHtml(...args),
-    refreshChangeSets: (...args) => knowledgeController.refreshChangeSets(...args),
-    refreshDocument: (...args) => knowledgeController.refreshSelectedDocument(...args)
-  }
-});
-
-const {
-  activeMaterializedDocForRaw,
-  activeMaterializeStreamForRaw,
-  normalizeChangeSetItem: normalizeWikiChangeSetItem,
-  normalizeChangeSet: normalizeWikiChangeSet,
-  rememberChangeSet: rememberWikiChangeSet,
-  hydrateCurrentDocs: hydrateWikiChangeSetCurrentDocs,
-  resetToRawSourceDetail,
-  renderChangeSetPreview: renderWikiChangeSetPreview,
-  renderChangeSetReview: renderWikiChangeSetReview,
-  collectMaterializedDoc,
-  findChangeSet: findWikiChangeSet,
-  collectChangeSetDraft: collectWikiChangeSetDraft,
-  hasDirtyDrafts: hasDirtyMaterializeDrafts,
-  clearDirtyDrafts: clearDirtyMaterializeDrafts,
-  setItemIncluded: setWikiChangeSetItemIncluded,
-  includedItemIds: includedWikiChangeSetItemIds,
-  setOmissionAccepted: setWikiChangeSetOmissionAccepted,
-  acceptedOmissionIds: acceptedWikiChangeSetOmissionUnitIds,
-  coverageBlockReason: wikiChangeSetCoverageBlockReason,
-  buildApplyPayload: buildWikiChangeSetApplyPayload,
-  clearDraft: clearMaterializeDraft,
-  isSingleMaterializeChangeSet
-} = knowledgeReview;
-
-const knowledgeTree = createKnowledgeTree({
-  state,
-  esc,
-  escAttr,
-  formatNumber,
-  slugifyClient,
-  pathLeaf: wikiPathLeaf,
-  docDetailCache: wikiDocDetailCache,
-  restoreScrollablePosition,
-  callbacks: {
-    loadTreeChildren: (...args) => knowledgeController.loadTreeChildren(...args),
-    loadMoreTreeDocs: (...args) => knowledgeController.loadMoreTreeDocs(...args),
-    loadMoreFilterDocs: (...args) => knowledgeController.loadMoreFilterDocs(...args),
-    confirmNavigation: (...args) => confirmWikiSourceNavigation(...args),
-    renderWorkbench: (...args) => renderKnowledgeWorkbench(...args),
-    clearEditorMode: (...args) => clearWikiEditorMode(...args)
-  }
-});
-
-const {
-  pageCategory: wikiPageCategory,
-  sortOrder: wikiSortOrder,
-  sortablePagesForCategory: wikiSortablePagesForCategory,
-  canEditDoc: canEditWikiDoc,
-  canDeleteDoc: canDeleteWikiDoc,
-  docs: wikiDocs,
-  folders: wikiFolders,
-  treeLayer: wikiTreeLayer,
-  pathLayer: wikiPathLayer,
-  docByPath: wikiDocByPath,
-  treeAncestorPaths: wikiTreeAncestorPaths,
-  treeRefreshPathsForDocMove: wikiTreeRefreshPathsForDocMove,
-  rowsForLayer: wikiRowsForLayer,
-  cacheTreeChildren: cacheWikiTreeChildren,
-  removeDocPathFromState: removeWikiDocPathFromState,
-  rewriteClientPathState: rewriteWikiClientPathState,
-  removeClientPathState: removeWikiClientPathState,
-  openFolderDraft: openWikiFolderDraft,
-  openFolderMoveDraft: openWikiFolderMoveDraft,
-  selectedMoveDocs: selectedWikiMoveDocs,
-  selectedDeleteDocs: selectedWikiDeleteDocs,
-  clearMoveSelection: clearWikiMoveSelection,
-  renderStructureList: renderWikiStructureList,
-  renderNavigatorFilters: renderWikiNavigatorFilters,
-  handleTreeScroll: handleKnowledgeTreeScroll,
-  initialPageRenderLimit: WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT,
-  nodePageRenderLimit: WIKI_TREE_NODE_PAGE_RENDER_LIMIT,
-  filterPageLimit: WIKI_LIST_FILTER_PAGE_LIMIT,
-  availableCategories: wikiAvailableCategories,
-  renderCategoryOptions: renderWikiCategoryOptions,
-  nextSortOrderForCategory: nextWikiSortOrderForCategory,
-  filteredRawDocs: filteredWikiRawDocs,
-  filteredPages: filteredWikiPages,
-  isAdminSystemPath: isAdminWikiSystemPath,
-  isGeneratedPath: isGeneratedWikiPath,
-  treeRootPath: wikiTreeRootPath,
-  normalizeTreeParentPath: normalizeWikiTreeParentPath,
-  treeCacheKey: wikiTreeCacheKey,
-  treeChildrenForPath: wikiTreeChildrenForPath,
-  isTreePathLoading: isWikiTreePathLoading,
-  mergeDocs: mergeWikiDocs,
-  mergeRowsByPath: mergeWikiRowsByPath,
-  parentFolderPathForDoc: wikiParentFolderPathForDoc,
-  treeLoadedDocCount: wikiTreeLoadedDocCount,
-  treeHasMoreDocs: wikiTreeHasMoreDocs,
-  treeNextPageOffset: wikiTreeNextPageOffset,
-  filterModeActive: wikiFilterModeActive,
-  filterSearchQuery: wikiFilterSearchQuery,
-  filterCacheKey: wikiFilterCacheKey,
-  filterCache: wikiFilterCache,
-  filterLoading: wikiFilterLoading,
-  folderDescendantDocCount: wikiFolderDescendantDocCount,
-  docFileName: wikiDocFileName,
-  setMoveDocSelected: setWikiMoveDocSelected,
-  activeFolderDraft: activeWikiFolderDraft,
-  activeFolderMoveDraft: activeWikiFolderMoveDraft,
-  folderDraftTargetPath: wikiFolderDraftTargetPath,
-  folderMoveTargetPath: wikiFolderMoveTargetPath,
-  removeTreeCollapsedPathPrefix: removeWikiTreeCollapsedPathPrefix,
-  captureListScroll: captureKnowledgeListScroll,
-  restoreListScroll: restoreKnowledgeListScroll,
-  renderFolderDraftPanel: renderWikiFolderDraftPanel,
-  renderFolderMovePanel: renderWikiFolderMovePanel,
-  renderFolderOptions: renderWikiFolderOptions,
-  renderMoveControl: renderWikiMoveControl,
-  renderBulkMoveBar: renderWikiBulkMoveBar,
-  selectionModeEnabled: wikiSelectionModeEnabled,
-  renderSelectionModeToggle: renderWikiSelectionModeToggle
-} = knowledgeTree;
-
-const knowledgeEditor = createKnowledgeEditor({
-  state,
-  esc,
-  escAttr,
-  formatNumber,
-  parseTags,
-  parseDelimitedValues,
-  slugifyClient,
-  freshnessMeta: WIKI_FRESHNESS_META,
-  managementMeta: WIKI_MANAGEMENT_META,
-  hasDirtyMaterializeDrafts,
-  clearDirtyMaterializeDrafts,
-  docByPath: wikiDocByPath,
-  canEditDoc: canEditWikiDoc,
-  canDeleteDoc: canDeleteWikiDoc,
-  renderMoveControl: renderWikiMoveControl,
-  callbacks: {
-    sourceDisplayTitle: (...args) => wikiSourceDisplayTitle(...args)
-  }
-});
-
-const {
-  statCount: wikiStatCount,
-  rawSourceLimitChars: wikiRawSourceLimitChars,
-  renderRawBodySizeMeter: renderWikiRawBodySizeMeter,
-  updateRawBodySizeMeter: updateWikiRawBodySizeMeter,
-  docFreshnessStatus: wikiDocFreshnessStatus,
-  docManagementMode: wikiDocManagementMode,
-  sourceDraftIsDirty: wikiSourceDraftIsDirty,
-  rememberEditorDraftFromForm: rememberWikiEditorDraftFromForm,
-  clearEditorMode: clearWikiEditorMode,
-  clearEditorBaseline: clearWikiEditorBaseline,
-  confirmNavigation: confirmWikiSourceNavigation,
-  isStackMode: isKnowledgeStackMode,
-  setMobilePane: setKnowledgeMobilePane,
-  chipFieldLimitForId,
-  chipFieldValuesFromId,
-  renderChipItemsHtml,
-  detailFormPayload: wikiDetailFormPayload,
-  typeFromPath: wikiTypeFromPath,
-  docSourceLinks: wikiDocSourceLinks,
-  sourceEditorValue: wikiSourceEditorValue,
-  renderFreshnessBadge: renderWikiFreshnessBadge,
-  renderManagementBadge: renderWikiManagementBadge,
-  sourceDraftState: wikiSourceDraftState,
-  hasDirtySourceDrafts: hasDirtyWikiSourceDrafts,
-  editorSessionKey: wikiEditorSessionKey,
-  captureEditorBaseline: captureWikiEditorBaseline,
-  editorFormIsDirty: wikiEditorFormIsDirty,
-  rememberSourceDraft: rememberWikiSourceDraft,
-  clearSourceDraft: clearWikiSourceDraft,
-  syncSourceDirtyUi: syncWikiSourceDirtyUi,
-  currentMobilePane: currentKnowledgeMobilePane,
-  renderMobileBackButton: renderKnowledgeMobileBackButton,
-  renderRawToolbar: renderWikiRawToolbar,
-  renderDocActionStrip: renderWikiDocActionStrip,
-  renderDocBody: renderWikiDocBody
-} = knowledgeEditor;
-
-const knowledgeImport = createKnowledgeImport({
-  state,
-  esc,
-  escAttr,
-  formatNumber,
-  jobTone,
-  terminalJobStatuses: TERMINAL_JOB_STATUSES,
-  callbacks: {
-    syncVectorState: (...args) => knowledgeController.synchronizeJobs(...args),
-    showNotice: (...args) => showIngestNotice(...args),
-    clearEditorMode: (...args) => clearWikiEditorMode(...args),
-    refreshState: (...args) => knowledgeController.refresh(...args),
-    renderSummary: (...args) => renderKnowledgeSummary(...args),
-    renderSidebar: (...args) => renderWorkspaceSidebar(...args)
-  }
-});
-
-const {
-  importErrorMessage: wikiImportErrorMessage,
-  kbImportErrorMessage: wikiKbImportErrorMessage,
-  renderImportPanel: renderWikiImportPanel,
-  renderImportStatus: renderWikiImportStatus,
-  renderKbZipPanel,
-  renderKbZipStatus,
-  synchronizeJobs: synchronizeKnowledgeJobs,
-  syncImportState: syncWikiImportState,
-  syncKbImportState: syncWikiKbImportState
-} = knowledgeImport;
-
-const knowledgeView = createKnowledgeView({
-  state,
-  esc,
-  escAttr,
-  formatNumber,
-  safeDateLabel,
-  buildMarkdownCitationMap,
-  setNotice,
-  tabDefs: WIKI_TAB_DEFS,
-  tabs: WIKI_TABS,
-  freshnessMeta: WIKI_FRESHNESS_META,
-  managementMeta: WIKI_MANAGEMENT_META,
-  tree: knowledgeTree,
-  editor: knowledgeEditor,
-  review: knowledgeReview,
-  imports: knowledgeImport,
-  callbacks: {
-    renderSidebarSummary: (...args) => renderSidebarSummary(...args),
-    pathLeaf: (...args) => wikiPathLeaf(...args),
-    ensureFilterDocs: (...args) => knowledgeController.ensureFilterDocs(...args),
-    selectedDocForTab: (...args) => selectedWikiDocForTab(...args),
-    lintFindings: (...args) => wikiLintFindings(...args),
-    canCancelMaterialize: (...args) => knowledgeController.canCancelMaterialize(...args)
-  }
-});
-
-const {
-  mount: mountKnowledgeView,
-  render: renderKnowledgeView,
-  showNotice: showIngestNotice,
-  renderSummary: renderKnowledgeSummary,
-  renderWorkbench: renderKnowledgeWorkbench,
-  setDetailHtml: setKnowledgeDetailHtml,
-  renderMarkdownHosts: renderWikiMarkdownHosts,
-  refreshInputFocus: refreshKnowledgeInputFocus,
-  renderImportStatuses: renderKnowledgeImportStatuses,
-  sourceDisplayTitle: wikiSourceDisplayTitle
-} = knowledgeView;
 
 
 const { createModelService } = require('./shared/models');
@@ -519,56 +252,39 @@ const {
   activeVectorDrainJob
 } = jobService;
 
-knowledgeController = createKnowledgeController({
+knowledgeFeature = createKnowledgeFeature({
   state,
-  docDetailCache: wikiDocDetailCache,
+  esc,
+  escAttr,
+  formatNumber,
+  safeDateLabel,
+  buildMarkdownCitationMap,
+  parseTags,
+  parseDelimitedValues,
+  serializeDelimitedValues,
+  setNotice,
   slugifyClient,
+  pathLeaf: wikiPathLeaf,
+  docDetailCache: wikiDocDetailCache,
   lintFindings: wikiLintFindings,
-  tree: knowledgeTree,
-  editor: knowledgeEditor,
-  review: knowledgeReview,
-  imports: knowledgeImport,
-  view: knowledgeView,
+  restoreScrollablePosition,
+  freshnessMeta: WIKI_FRESHNESS_META,
+  managementMeta: WIKI_MANAGEMENT_META,
+  terminalJobStatuses: TERMINAL_JOB_STATUSES,
+  tabDefs: WIKI_TAB_DEFS,
+  tabs: WIKI_TABS,
+  jobTone,
   getAppApi,
   withUiBusy,
   jobService,
-  callbacks: {
-    formatNumber,
-    setInfo,
-    setView,
-    renderWorkspaceSidebar,
-    renderWorkspaceConversation,
-    parseTags,
-    renderVectorStatus: (...args) => adminFeature.renderVectorStatus(...args),
-    refreshAdminStatus: (...args) => adminFeature.refreshStatus(...args)
-  }
+  setInfo,
+  setView,
+  renderSidebarSummary,
+  renderWorkspaceSidebar: (...args) => chatFeature.renderSidebar(...args),
+  renderWorkspaceConversation: (...args) => chatFeature.renderConversation(...args),
+  renderVectorStatus: (...args) => adminFeature.renderVectorStatus(...args),
+  refreshAdminStatus: (...args) => adminFeature.refreshStatus(...args)
 });
-
-const {
-  getDocument: getWikiDocument,
-  createDocument: createWikiDocument,
-  onDraftSaved: onWikiDraftSaved,
-  openDocument: openWikiDocument,
-  loadTreeChildren: loadWikiTreeChildren,
-  loadMoreTreeDocs: loadMoreWikiTreeDocs,
-  loadMoreFilterDocs: loadMoreWikiFilterDocs,
-  loadDocument: loadWikiDocDetail,
-  refreshSelectedDocument: refreshSelectedWikiDocDetail,
-  refreshChangeSets: refreshWikiChangeSets,
-  refresh: refreshWikiState,
-  refreshStats: refreshKbStats,
-  runAction: runWikiAction,
-  saveRawSource: saveWikiRawSourceEditor,
-  materializeRawSource: materializeWikiRawSource,
-  cancelMaterialize: cancelWikiMaterialize,
-  openChangeSet: openWikiChangeSet,
-  applyChangeSet: applyWikiChangeSet,
-  rejectChangeSet: rejectWikiChangeSet,
-  draftEditWithLlm: draftWikiEditWithLlm,
-  loadRevisions: loadWikiRevisions,
-  runLint: runWikiLint,
-  handleMaterializeStream: handleWikiMaterializeStream
-} = knowledgeController;
 
 chatFeature = createChatFeature({
   state,
@@ -585,14 +301,14 @@ chatFeature = createChatFeature({
     syncConversationFindHighlights
   },
   knowledgePorts: {
-    wikiStatCount,
-    wikiDocSourceLinks,
+    wikiStatCount: (...args) => knowledgeFeature.statCount(...args),
+    wikiDocSourceLinks: (...args) => knowledgeFeature.docSourceLinks(...args),
     slugifyClient,
-    wikiTypeFromPath,
-    getWikiDoc: (...args) => knowledgeController.getDocument(...args),
-    createWikiDoc: (...args) => knowledgeController.createDocument(...args),
-    onWikiDraftSaved: (...args) => knowledgeController.onDraftSaved(...args),
-    openKnowledgeDoc: (...args) => knowledgeController.openDocument(...args)
+    wikiTypeFromPath: (...args) => knowledgeFeature.typeFromPath(...args),
+    getWikiDoc: (...args) => knowledgeFeature.getDocument(...args),
+    createWikiDoc: (...args) => knowledgeFeature.createDocument(...args),
+    onWikiDraftSaved: (...args) => knowledgeFeature.onDraftSaved(...args),
+    openKnowledgeDoc: (...args) => knowledgeFeature.openDocument(...args)
   },
   adminPorts: {
     selectHistoryReviewThread: (...args) => adminFeature.selectHistoryReviewThread(...args),
@@ -633,12 +349,12 @@ adminFeature = createAdminFeature({
   threadDisplayTitle,
   applyInitialChatDefaults,
   syncChatControls,
-  renderKnowledgeSummary,
+  renderKnowledgeSummary: (...args) => knowledgeFeature.renderSummary(...args),
   renderWorkspaceSidebar,
   renderWorkspaceConversation,
   renderStatusSummary,
   setInfo,
-  synchronizeKnowledgeJobs,
+  synchronizeKnowledgeJobs: (...args) => knowledgeFeature.synchronizeJobs(...args),
   refreshHistory
 });
 let jobsPollTimer = null;
@@ -1138,7 +854,7 @@ function setPrimaryNavigationOpen(open) {
 
 function setView(view) {
   const nextView = view === 'operations' ? 'admin' : view;
-  if (state.view === 'knowledge' && nextView !== 'knowledge' && !confirmWikiSourceNavigation('', { force: true })) {
+  if (state.view === 'knowledge' && nextView !== 'knowledge' && !knowledgeFeature.confirmNavigation('', { force: true })) {
     return;
   }
   state.view = Object.prototype.hasOwnProperty.call(VIEW_META, nextView) ? nextView : 'workspace';
@@ -1153,8 +869,8 @@ function renderSidebarSummary() {
 
   const upstreamReady = Boolean(state.status?.upstream?.appliedBaseUrl);
   const tokenReady = Boolean(state.status?.upstream?.appliedTokenConfigured || state.status?.upstream?.storedTokenExists);
-  const rawCount = wikiStatCount('byLayer', 'raw');
-  const wikiCount = wikiStatCount('byLayer', 'wiki');
+  const rawCount = knowledgeFeature.statCount('byLayer', 'raw');
+  const wikiCount = knowledgeFeature.statCount('byLayer', 'wiki');
   const activeJobs = activeJobCount();
 
   el.innerHTML = [
@@ -4478,7 +4194,7 @@ function renderViews() {
     renderAgenticView();
   }
 
-  mountKnowledgeView();
+  knowledgeFeature.mount();
 
   adminFeature.mount();
 }
@@ -4494,8 +4210,7 @@ function updateView() {
   renderWorkspaceSidebar();
   renderWorkspaceModeUi();
   renderAgenticView();
-  renderKnowledgeSummary();
-  renderKnowledgeWorkbench();
+  knowledgeFeature.render();
   adminFeature.render();
   renderWorkspaceConversation();
   afterConversationRender(() => syncVisibleConversationFindHighlights({ scroll: false }), 2);
@@ -4518,26 +4233,6 @@ function updateView() {
 
 
 
-
-
-function firstWikiDocForTab(tab, rows = null) {
-  if (Array.isArray(rows)) return rows[0] || null;
-  if (tab === 'raw') return filteredWikiRawDocs()[0] || null;
-  if (tab === 'wiki') return filteredWikiPages()[0] || null;
-  return null;
-}
-
-function selectedWikiDocForTab(tab = state.knowledgeTab, rows = null) {
-  const selected = wikiDocByPath(state.wikiSelectedPath);
-  const visibleRows = Array.isArray(rows) ? rows : null;
-  if (selected) {
-    if (tab === 'raw' && (visibleRows || filteredWikiRawDocs()).some((row) => row.path === selected.path)) return selected;
-    if (tab === 'wiki' && (visibleRows || filteredWikiPages()).some((row) => row.path === selected.path)) return selected;
-  }
-  const fallback = firstWikiDocForTab(tab, visibleRows);
-  if (fallback) state.wikiSelectedPath = fallback.path;
-  return fallback;
-}
 
 
 
@@ -5575,11 +5270,7 @@ function bindEvents() {
     resizeAgenticPrompt();
   });
   window.addEventListener('beforeunload', (event) => {
-    if (
-      !hasDirtyWikiSourceDrafts()
-      && !wikiEditorFormIsDirty()
-      && !hasDirtyMaterializeDrafts(state.wikiMaterializeDraftsById)
-    ) return;
+    if (knowledgeFeature.confirmNavigation('', { force: true, beforeUnload: true })) return;
     event.preventDefault();
     event.returnValue = '';
   });
@@ -5587,831 +5278,7 @@ function bindEvents() {
     void handleChatCitationClick(event);
   });
 
-  const knowledgeView = document.getElementById('view-knowledge');
-  knowledgeView.addEventListener('scroll', handleKnowledgeTreeScroll, { passive: true, capture: true });
-  knowledgeView.addEventListener('toggle', (event) => {
-    const menu = event.target?.closest?.('.wiki-tree-action-menu');
-    if (!menu?.open) return;
-    knowledgeView.querySelectorAll('.wiki-tree-action-menu[open]').forEach((other) => {
-      if (other !== menu) other.open = false;
-    });
-  }, true);
-  knowledgeView.addEventListener('input', (event) => {
-    if (event.target.id === 'wikiFolderDraftName') {
-      state.wikiFolderDraft = {
-        ...(state.wikiFolderDraft || {}),
-        name: event.target.value || ''
-      };
-      const target = document.getElementById('wikiFolderDraftTargetPath');
-      if (target) target.value = wikiFolderDraftTargetPath(state.wikiFolderDraft);
-      return;
-    }
-    const changeSetEditor = event.target.closest?.('[data-wiki-change-set-editor]');
-    if (changeSetEditor && event.target.matches?.(
-      '[data-wiki-change-set-title], [data-wiki-change-set-summary], [data-wiki-change-set-tags], [data-wiki-change-set-body]'
-    )) {
-      collectWikiChangeSetDraft(changeSetEditor.dataset.wikiChangeSetEditor || '');
-      if (event.target.matches('[data-wiki-change-set-body]')) {
-        renderWikiChangeSetPreview(changeSetEditor.querySelector('[data-wiki-change-set-preview]'));
-      }
-      return;
-    }
-    if (event.target.matches?.('[data-wiki-source-body], #wikiDetailBody, #wikiRawBody')) {
-      updateWikiRawBodySizeMeter(event.target);
-    }
-    const sourceBodyEditor = event.target.closest?.('[data-wiki-source-body]');
-    if (sourceBodyEditor) {
-      const rawPath = String(sourceBodyEditor.dataset.wikiSourceBody || '').trim();
-      rememberWikiSourceDraft(rawPath, sourceBodyEditor.value || '');
-      syncWikiSourceDirtyUi(rawPath);
-    } else if (event.target.id === 'wikiDetailBody') {
-      const editingDoc = wikiDocByPath(state.wikiEditingPath || state.wikiSelectedPath);
-      if (editingDoc?.layer === 'raw' && editingDoc?.path) {
-        rememberWikiSourceDraft(editingDoc.path, event.target.value || '');
-        syncWikiSourceDirtyUi(editingDoc.path);
-      }
-    }
-    if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
-    const wikiFieldMap = {
-      wikiRawSearch: 'wikiRawSearchDraft',
-      wikiDocSearch: 'wikiDocSearchDraft',
-      wikiSearchScope: 'wikiSearchScope',
-      wikiCategoryFilter: 'wikiCategoryFilter',
-      wikiSourceFilter: 'wikiSourceFilter',
-      wikiSortMode: 'wikiSortMode',
-      wikiRawTitle: 'wikiRawTitle',
-      wikiRawTags: 'wikiRawTags',
-      wikiRawSummary: 'wikiRawSummary',
-      wikiRawBody: 'wikiRawBody',
-      wikiImportFolderPath: 'wikiImportFolderPath',
-      wikiImportTargetPath: 'wikiImportTargetPath'
-    };
-    const wikiStateKey = wikiFieldMap[event.target.id];
-    if (wikiStateKey) {
-      state[wikiStateKey] = event.target.value || '';
-      if (['wikiRawSearch', 'wikiDocSearch', 'wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(wikiStateKey)) {
-        renderKnowledgeWorkbench();
-      }
-      return;
-    }
-  });
-
-  knowledgeView.addEventListener('change', (event) => {
-    if (event.target.matches?.('[id^="wikiDetail"]')) rememberWikiEditorDraftFromForm();
-    if (![
-      'wikiSearchScope',
-      'wikiCategoryFilter',
-      'wikiSourceFilter',
-      'wikiSortMode',
-      'wikiImportTargetMode',
-      'wikiImportConflictPolicy'
-    ].includes(event.target.id)) return;
-    if (event.target.id === 'wikiSearchScope') state.wikiSearchScope = event.target.value || 'all';
-    if (event.target.id === 'wikiCategoryFilter') state.wikiCategoryFilter = event.target.value || 'all';
-    if (event.target.id === 'wikiSourceFilter') state.wikiSourceFilter = event.target.value || 'all';
-    if (event.target.id === 'wikiSortMode') state.wikiSortMode = event.target.value || 'sidebar';
-    if (event.target.id === 'wikiImportTargetMode') state.wikiImportTargetMode = event.target.value || 'folder_name';
-    if (event.target.id === 'wikiImportConflictPolicy') state.wikiImportConflictPolicy = event.target.value || 'skip';
-    if (['wikiSearchScope', 'wikiCategoryFilter', 'wikiSourceFilter', 'wikiSortMode'].includes(event.target.id)) {
-      state.wikiSelectedPath = '';
-    }
-    renderKnowledgeWorkbench();
-  });
-
-  knowledgeView.addEventListener('change', (event) => {
-    const omissionCheckbox = event.target.closest?.('[data-wiki-coverage-omission]');
-    if (omissionCheckbox) {
-      const changeSet = findWikiChangeSet(omissionCheckbox.dataset.wikiChangeSetId || '');
-      if (!changeSet || isSingleMaterializeChangeSet(changeSet)) return;
-      state.wikiChangeSetAcceptedOmissionsById = setWikiChangeSetOmissionAccepted(
-        state.wikiChangeSetAcceptedOmissionsById,
-        changeSet,
-        omissionCheckbox.dataset.wikiCoverageOmission || '',
-        omissionCheckbox.checked
-      );
-      omissionCheckbox.closest('.wiki-coverage-omission')?.classList.toggle('accepted', omissionCheckbox.checked);
-      const review = omissionCheckbox.closest('[data-wiki-change-set-review]');
-      const applyButton = review?.querySelector('[data-wiki-apply-change-set]');
-      const footerCopy = review?.querySelector('.wiki-change-set-footer .panel-copy');
-      const status = String(changeSet.status || 'draft').toLowerCase();
-      const coverageBlockReason = wikiChangeSetCoverageBlockReason(changeSet, {
-        includedById: state.wikiChangeSetIncludedById,
-        acceptedOmissionsById: state.wikiChangeSetAcceptedOmissionsById
-      });
-      if (applyButton) {
-        applyButton.disabled = status === 'conflict' || Boolean(coverageBlockReason);
-        applyButton.textContent = status === 'conflict' ? '새 초안 필요' : coverageBlockReason ? '검토 완료 필요' : '변경 적용';
-      }
-      if (footerCopy && status !== 'conflict') {
-        footerCopy.textContent = coverageBlockReason || '원본 반영 검사를 통과한 선택 문서만 원자적으로 적용합니다.';
-      }
-      return;
-    }
-    const changeSetCheckbox = event.target.closest?.('[data-wiki-change-set-include]');
-    if (!changeSetCheckbox) return;
-    const changeSet = findWikiChangeSet(changeSetCheckbox.dataset.wikiChangeSetId || '');
-    if (!changeSet || isSingleMaterializeChangeSet(changeSet)) return;
-    state.wikiChangeSetIncludedById = setWikiChangeSetItemIncluded(
-      state.wikiChangeSetIncludedById,
-      changeSet,
-      changeSetCheckbox.dataset.wikiChangeSetInclude || '',
-      changeSetCheckbox.checked
-    );
-    renderKnowledgeWorkbench();
-  });
-
-  knowledgeView.addEventListener('change', (event) => {
-    const select = event.target.closest('[data-wiki-linked-page-select]');
-    if (!select) return;
-    const wikiPath = String(select.value || '').trim();
-    if (!wikiPath) return;
-    if (!confirmWikiSourceNavigation(wikiPath)) {
-      select.value = '';
-      return;
-    }
-    state.knowledgeTab = 'wiki';
-    state.wikiSelectedPath = wikiPath;
-    clearWikiEditorMode();
-    if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-    renderKnowledgeWorkbench();
-    void loadWikiDocDetail(wikiPath)
-      .catch(() => null)
-      .then(() => renderKnowledgeWorkbench());
-  });
-
-  knowledgeView.addEventListener('change', (event) => {
-    const checkbox = event.target.closest('[data-wiki-select-move-doc]');
-    if (checkbox) {
-      setWikiMoveDocSelected(checkbox.dataset.wikiSelectMoveDoc || '', checkbox.checked);
-      renderKnowledgeWorkbench();
-      return;
-    }
-    const bulkTarget = event.target.closest('[data-wiki-bulk-move-target]');
-    if (bulkTarget) {
-      const layer = wikiTreeLayer(bulkTarget.dataset.wikiBulkMoveTarget || state.knowledgeTab);
-      state.wikiBulkMoveTargetByLayer = {
-        ...(state.wikiBulkMoveTargetByLayer || {}),
-        [layer]: String(bulkTarget.value || layer).trim() || layer
-      };
-      renderKnowledgeWorkbench();
-      return;
-    }
-    const folderMoveTarget = event.target.closest('[data-wiki-folder-move-target]');
-    if (folderMoveTarget && state.wikiFolderMoveDraft) {
-      state.wikiFolderMoveDraft = {
-        ...state.wikiFolderMoveDraft,
-        targetParentPath: String(folderMoveTarget.value || state.wikiFolderMoveDraft.layer || 'wiki').trim()
-      };
-      renderKnowledgeWorkbench();
-    }
-  });
-
-  knowledgeView.addEventListener('change', (event) => {
-    const select = event.target.closest('[data-wiki-move-doc-folder]');
-    if (!select) return;
-    const docPath = select.dataset.wikiMoveDocFolder || '';
-    const folderPath = String(select.value || '').trim();
-    const doc = wikiDocByPath(docPath);
-    if (!doc || !folderPath) return;
-    void knowledgeController.moveDocument(docPath, folderPath);
-  });
-
-  knowledgeView.addEventListener('keydown', (event) => {
-    if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter') {
-      if (event.isComposing || Number(event.keyCode) === 229) return;
-      event.preventDefault();
-      const rawSearch = event.target.id === 'wikiRawSearch';
-      const draftKey = rawSearch ? 'wikiRawSearchDraft' : 'wikiDocSearchDraft';
-      const searchKey = rawSearch ? 'wikiRawSearch' : 'wikiDocSearch';
-      state[draftKey] = event.target.value || '';
-      state[searchKey] = state[draftKey];
-      state.wikiSelectedPath = '';
-      renderKnowledgeWorkbench();
-      return;
-    }
-    if (event.target.id === 'wikiFolderDraftName') {
-      if (event.key === 'Enter') {
-        event.preventDefault();
-        document.querySelector('[data-wiki-folder-draft-save]')?.click();
-      } else if (event.key === 'Escape') {
-        event.preventDefault();
-        document.querySelector('[data-wiki-folder-draft-cancel]')?.click();
-      }
-      return;
-    }
-    const treeItem = event.target.closest?.('.wiki-tree-list [role="treeitem"]');
-    if (treeItem) {
-      const tree = treeItem.closest('.wiki-tree-list');
-      const visibleItems = [...(tree?.querySelectorAll('[role="treeitem"]') || [])]
-        .filter((item) => item.getClientRects().length > 0);
-      const index = visibleItems.indexOf(treeItem);
-      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
-        event.preventDefault();
-        const nextIndex = event.key === 'Home'
-          ? 0
-          : event.key === 'End'
-            ? visibleItems.length - 1
-            : Math.max(0, Math.min(visibleItems.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
-        visibleItems[nextIndex]?.focus();
-        return;
-      }
-      if (event.key === 'ArrowRight' && treeItem.matches('[data-wiki-toggle-tree]')) {
-        event.preventDefault();
-        if (treeItem.getAttribute('aria-expanded') === 'false') {
-          treeItem.click();
-        } else {
-          treeItem.closest('.wiki-tree-folder')?.querySelector('.wiki-tree-children [role="treeitem"]')?.focus();
-        }
-        return;
-      }
-      if (event.key === 'ArrowLeft' && treeItem.matches('[data-wiki-toggle-tree]')) {
-        event.preventDefault();
-        if (treeItem.getAttribute('aria-expanded') === 'true') {
-          treeItem.click();
-        } else {
-          treeItem.closest('.wiki-tree-children')?.closest('.wiki-tree-folder')?.querySelector(':scope > .wiki-tree-folder-head')?.focus();
-        }
-        return;
-      }
-    }
-    const editor = event.target.closest('.knowledge-chip-editor');
-    if (!editor) return;
-    if (event.key !== 'Enter' && event.key !== ',') return;
-    event.preventDefault();
-    const targetId = editor.dataset.chipEditorFor || '';
-    const hidden = document.getElementById(targetId);
-    if (!hidden) return;
-    const next = parseDelimitedValues(`${hidden.value},${editor.value}`, chipFieldLimitForId(targetId));
-    hidden.value = serializeDelimitedValues(next, chipFieldLimitForId(targetId));
-    const list = editor.closest('.knowledge-chip-shell')?.querySelector('.knowledge-chip-list');
-    if (list) {
-      list.innerHTML = renderChipItemsHtml(targetId, next);
-    }
-    editor.value = '';
-  });
-
-  knowledgeView.addEventListener('focusout', (event) => {
-    const editor = event.target.closest('.knowledge-chip-editor');
-    if (!editor || !editor.value.trim()) return;
-    const targetId = editor.dataset.chipEditorFor || '';
-    const hidden = document.getElementById(targetId);
-    if (!hidden) return;
-    const next = parseDelimitedValues(`${hidden.value},${editor.value}`, chipFieldLimitForId(targetId));
-    hidden.value = serializeDelimitedValues(next, chipFieldLimitForId(targetId));
-    const list = editor.closest('.knowledge-chip-shell')?.querySelector('.knowledge-chip-list');
-    if (list) {
-      list.innerHTML = renderChipItemsHtml(targetId, next);
-    }
-    editor.value = '';
-  });
-
-  knowledgeView.addEventListener('click', (event) => {
-    if (!event.target.closest?.('.wiki-tree-action-menu')) {
-      knowledgeView.querySelectorAll('.wiki-tree-action-menu[open]').forEach((menu) => {
-        menu.open = false;
-      });
-    }
-    const wikiSelectionModeButton = event.target.closest('[data-wiki-toggle-selection-mode]');
-    if (wikiSelectionModeButton) {
-      const layer = wikiTreeLayer(wikiSelectionModeButton.dataset.wikiToggleSelectionMode || state.knowledgeTab);
-      const active = !wikiSelectionModeEnabled(layer);
-      state.wikiSelectionModeByLayer = {
-        ...(state.wikiSelectionModeByLayer || {}),
-        [layer]: active
-      };
-      if (!active) {
-        state.wikiMoveSelectedPaths = (Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : [])
-          .filter((pathValue) => wikiPathLayer(pathValue, layer) !== layer);
-      }
-      renderKnowledgeWorkbench();
-      return;
-    }
-    const wikiTreeLoadMoreButton = event.target.closest('[data-wiki-tree-load-more]');
-    if (wikiTreeLoadMoreButton) {
-      void loadMoreWikiTreeDocs(
-        wikiTreeLoadMoreButton.dataset.wikiTreeLayer || wikiTreeLayer(state.knowledgeTab),
-        wikiTreeLoadMoreButton.dataset.wikiTreeLoadMore || ''
-      );
-      return;
-    }
-
-    const wikiRefreshButton = event.target.closest('[data-wiki-refresh]');
-    if (wikiRefreshButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      void runWikiAction(async () => ({ ok: true, ...(await refreshWikiState()) }), 'LLM Wiki 상태를 새로고침했습니다.');
-      return;
-    }
-
-    const wikiNewPageButton = event.target.closest('[data-wiki-new-page]');
-    if (wikiNewPageButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      state.knowledgeTab = 'wiki';
-      state.wikiEditorMode = 'create';
-      state.wikiEditingPath = '';
-      clearWikiEditorBaseline();
-      state.wikiCreateDraft = {
-        layer: 'wiki',
-        type: 'concept',
-        category: 'concept',
-        path: 'wiki/',
-        title: '',
-        summary: '',
-        tags: [],
-        body_markdown: '# 새 Wiki\n\n',
-        management_mode: 'human_curated',
-        revision: 1
-      };
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiEditSchemaButton = event.target.closest('[data-wiki-edit-schema]');
-    if (wikiEditSchemaButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      void withUiBusy(async () => {
-        const schema = await loadWikiDocDetail('schema.md');
-        if (!schema) throw new Error('schema.md를 찾을 수 없습니다.');
-        state.knowledgeTab = 'wiki';
-        state.wikiSelectedPath = 'schema.md';
-        state.wikiEditorMode = 'edit';
-        state.wikiEditingPath = 'schema.md';
-        clearWikiEditorBaseline();
-        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-        renderKnowledgeWorkbench();
-      }).catch((err) => showIngestNotice(`Schema 열기 실패: ${err.message}`, 'danger'));
-      return;
-    }
-
-    const wikiOpenSystemDocButton = event.target.closest('[data-wiki-open-system-doc]');
-    if (wikiOpenSystemDocButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      const systemPath = String(wikiOpenSystemDocButton.dataset.wikiOpenSystemDoc || '').trim();
-      if (!['index.md', 'log.md'].includes(systemPath)) return;
-      void withUiBusy(async () => {
-        const doc = await loadWikiDocDetail(systemPath);
-        if (!doc) throw new Error(`${systemPath}를 찾을 수 없습니다.`);
-        state.knowledgeTab = 'wiki';
-        state.wikiSelectedPath = systemPath;
-        clearWikiEditorMode();
-        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-        renderKnowledgeWorkbench();
-      }).catch((err) => showIngestNotice(`System 문서 열기 실패: ${err.message}`, 'danger'));
-      return;
-    }
-
-    const wikiOpenChangeSetButton = event.target.closest('[data-wiki-open-change-set]');
-    if (wikiOpenChangeSetButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      void openWikiChangeSet(wikiOpenChangeSetButton.dataset.wikiOpenChangeSet || '');
-      return;
-    }
-
-    const wikiApplyChangeSetButton = event.target.closest('[data-wiki-apply-change-set]');
-    if (wikiApplyChangeSetButton) {
-      void applyWikiChangeSet(wikiApplyChangeSetButton.dataset.wikiApplyChangeSet || '');
-      return;
-    }
-
-    const wikiRejectChangeSetButton = event.target.closest('[data-wiki-reject-change-set]');
-    if (wikiRejectChangeSetButton) {
-      void rejectWikiChangeSet(wikiRejectChangeSetButton.dataset.wikiRejectChangeSet || '');
-      return;
-    }
-
-    const wikiAiEditButton = event.target.closest('[data-wiki-ai-edit]');
-    if (wikiAiEditButton) {
-      void draftWikiEditWithLlm(wikiAiEditButton.dataset.wikiAiEdit || '');
-      return;
-    }
-
-    const wikiShowRevisionsButton = event.target.closest('[data-wiki-show-revisions]');
-    if (wikiShowRevisionsButton) {
-      void loadWikiRevisions(wikiShowRevisionsButton.dataset.wikiShowRevisions || '');
-      return;
-    }
-
-    const wikiRestoreRevisionButton = event.target.closest('[data-wiki-restore-revision]');
-    if (wikiRestoreRevisionButton) {
-      const pathValue = String(wikiRestoreRevisionButton.dataset.wikiRestoreRevision || '').trim();
-      const revision = Number(wikiRestoreRevisionButton.dataset.wikiRevision || 0);
-      const revisionId = String(wikiRestoreRevisionButton.dataset.wikiRevisionId || '').trim();
-      void knowledgeController.restoreRevision(pathValue, revision, revisionId);
-      return;
-    }
-
-    const wikiOpenLintFindingButton = event.target.closest('[data-wiki-open-lint-finding]');
-    if (wikiOpenLintFindingButton) {
-      const findingPath = String(wikiOpenLintFindingButton.dataset.wikiOpenLintFinding || '').trim();
-      if (!findingPath || !confirmWikiSourceNavigation(findingPath)) return;
-      void withUiBusy(async () => {
-        const findingDoc = await loadWikiDocDetail(findingPath);
-        if (!findingDoc) throw new Error(`문서를 찾을 수 없습니다: ${findingPath}`);
-        state.knowledgeTab = findingDoc.layer === 'raw' ? 'raw' : 'wiki';
-        state.wikiSelectedPath = findingPath;
-        clearWikiEditorMode();
-        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-        renderKnowledgeWorkbench();
-      }).catch((err) => showIngestNotice(`Lint 문서 열기 실패: ${err.message}`, 'danger'));
-      return;
-    }
-
-    const wikiRunLintButton = event.target.closest('[data-wiki-run-lint]');
-    if (wikiRunLintButton) {
-      void runWikiLint(wikiRunLintButton.dataset.wikiRunLint || '');
-      return;
-    }
-
-    const wikiClearMoveSelectionButton = event.target.closest('[data-wiki-clear-move-selection]');
-    if (wikiClearMoveSelectionButton) {
-      clearWikiMoveSelection(wikiClearMoveSelectionButton.dataset.wikiClearMoveSelection || state.knowledgeTab);
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiBulkMoveButton = event.target.closest('[data-wiki-bulk-move]');
-    if (wikiBulkMoveButton) {
-      const layer = wikiTreeLayer(wikiBulkMoveButton.dataset.wikiBulkMove || state.knowledgeTab);
-      void knowledgeController.bulkMoveDocuments(layer);
-      return;
-    }
-
-    const wikiBulkDeleteButton = event.target.closest('[data-wiki-bulk-delete]');
-    if (wikiBulkDeleteButton) {
-      const layer = wikiTreeLayer(wikiBulkDeleteButton.dataset.wikiBulkDelete || state.knowledgeTab);
-      void knowledgeController.bulkDeleteDocuments(layer);
-      return;
-    }
-
-    const wikiJobCancelButton = event.target.closest('[data-job-cancel]');
-    if (wikiJobCancelButton) {
-      void knowledgeController.cancelJob(wikiJobCancelButton.dataset.jobCancel || '');
-      return;
-    }
-
-    const kbExportZipButton = event.target.closest('[data-kb-export-zip]');
-    if (kbExportZipButton) {
-      void knowledgeController.exportKbZip();
-      return;
-    }
-
-    const kbImportZipButton = event.target.closest('[data-kb-import-zip]');
-    if (kbImportZipButton) {
-      void knowledgeController.importKbZip();
-      return;
-    }
-
-    const wikiImportMarkdownButton = event.target.closest('[data-wiki-import-markdown-folder]');
-    if (wikiImportMarkdownButton) {
-      state.knowledgeTab = 'wiki';
-      state.wikiEditorMode = 'import';
-      state.wikiEditingPath = '';
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiImportPickFolderButton = event.target.closest('[data-wiki-import-pick-folder]');
-    if (wikiImportPickFolderButton) {
-      void knowledgeController.selectImportFolder();
-      return;
-    }
-
-    const wikiImportRunButton = event.target.closest('[data-wiki-import-run]');
-    if (wikiImportRunButton) {
-      void knowledgeController.startMarkdownImport();
-      return;
-    }
-
-    const wikiTagFilterButton = event.target.closest('[data-wiki-filter-tag]');
-    if (wikiTagFilterButton) {
-      state.knowledgeTab = 'wiki';
-      state.wikiTagFilter = wikiTagFilterButton.dataset.wikiFilterTag || '';
-      state.wikiSelectedPath = '';
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiClearTagFilterButton = event.target.closest('[data-wiki-clear-tag-filter]');
-    if (wikiClearTagFilterButton) {
-      state.wikiTagFilter = '';
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiFilterLoadMoreButton = event.target.closest('[data-wiki-filter-load-more]');
-    if (wikiFilterLoadMoreButton) {
-      const layer = wikiFilterLoadMoreButton.dataset.wikiFilterLoadMore || state.knowledgeTab;
-      void loadMoreWikiFilterDocs(layer);
-      return;
-    }
-
-    const wikiTreeToggleButton = event.target.closest('[data-wiki-toggle-tree]');
-    if (wikiTreeToggleButton) {
-      const key = wikiTreeToggleButton.dataset.wikiToggleTree || '';
-      const expanded = wikiTreeToggleButton.getAttribute('aria-expanded') === 'true';
-      const layer = wikiTreeToggleButton.closest('.wiki-source-stack') ? 'raw' : 'wiki';
-      state.wikiTreeCollapsedPaths = {
-        ...(state.wikiTreeCollapsedPaths || {}),
-        [key]: expanded
-      };
-      renderKnowledgeWorkbench();
-      if (!expanded) {
-        void loadWikiTreeChildren(layer, key)
-          .catch((err) => showIngestNotice(`목록 로드 실패: ${err.message}`, 'danger'));
-      }
-      return;
-    }
-
-    const wikiAddFolderButton = event.target.closest('[data-wiki-add-folder]');
-    if (wikiAddFolderButton) {
-      const parentPath = wikiAddFolderButton.dataset.wikiAddFolder || wikiAddFolderButton.dataset.wikiFolderLayer || 'wiki';
-      const layer = wikiAddFolderButton.dataset.wikiFolderLayer || (String(parentPath).startsWith('raw') ? 'raw' : 'wiki');
-      state.wikiFolderMoveDraft = null;
-      openWikiFolderDraft('create', { layer, parentPath });
-      renderKnowledgeWorkbench();
-      refreshKnowledgeInputFocus();
-      return;
-    }
-
-    const wikiRenameFolderButton = event.target.closest('[data-wiki-rename-folder]');
-    if (wikiRenameFolderButton) {
-      const pathValue = wikiRenameFolderButton.dataset.wikiRenameFolder || '';
-      const layer = wikiRenameFolderButton.dataset.wikiFolderLayer || (pathValue.startsWith('raw/') ? 'raw' : 'wiki');
-      if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
-      const parent = pathValue.split('/').filter(Boolean).slice(0, -1).join('/');
-      const name = pathValue.split('/').filter(Boolean).pop() || '';
-      state.wikiFolderMoveDraft = null;
-      openWikiFolderDraft('rename', { layer, parentPath: parent || layer, path: pathValue, name });
-      renderKnowledgeWorkbench();
-      refreshKnowledgeInputFocus();
-      return;
-    }
-
-    const wikiMoveFolderButton = event.target.closest('[data-wiki-move-folder]');
-    if (wikiMoveFolderButton) {
-      const pathValue = wikiMoveFolderButton.dataset.wikiMoveFolder || '';
-      const layer = wikiMoveFolderButton.dataset.wikiFolderLayer || (pathValue.startsWith('raw/') ? 'raw' : 'wiki');
-      if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
-      state.wikiFolderDraft = null;
-      openWikiFolderMoveDraft({ layer, path: pathValue });
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiFolderDraftPanel = event.target.closest('[data-wiki-folder-draft-panel]');
-    if (wikiFolderDraftPanel && !event.target.closest('button')) {
-      refreshKnowledgeInputFocus();
-      return;
-    }
-
-    const wikiFolderDraftSaveButton = event.target.closest('[data-wiki-folder-draft-save]');
-    if (wikiFolderDraftSaveButton) {
-      const draft = state.wikiFolderDraft && typeof state.wikiFolderDraft === 'object' ? state.wikiFolderDraft : null;
-      const mode = draft?.mode === 'rename' ? 'rename' : 'create';
-      void (mode === 'rename' ? knowledgeController.renameFolder() : knowledgeController.createFolder());
-      return;
-    }
-
-    const wikiFolderDraftCancelButton = event.target.closest('[data-wiki-folder-draft-cancel]');
-    if (wikiFolderDraftCancelButton) {
-      state.wikiFolderDraft = null;
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiFolderMoveSaveButton = event.target.closest('[data-wiki-folder-move-save]');
-    if (wikiFolderMoveSaveButton) {
-      void knowledgeController.moveFolder();
-      return;
-    }
-
-    const wikiFolderMoveCancelButton = event.target.closest('[data-wiki-folder-move-cancel]');
-    if (wikiFolderMoveCancelButton) {
-      state.wikiFolderMoveDraft = null;
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiDeleteFolderButton = event.target.closest('[data-wiki-delete-folder]');
-    if (wikiDeleteFolderButton) {
-      const pathValue = wikiDeleteFolderButton.dataset.wikiDeleteFolder || '';
-      const layer = wikiDeleteFolderButton.dataset.wikiFolderLayer || (pathValue.startsWith('raw/') ? 'raw' : 'wiki');
-      if (!pathValue || pathValue === 'raw' || pathValue === 'wiki') return;
-      void knowledgeController.deleteFolder(pathValue, layer);
-      return;
-    }
-
-    const wikiOpenSourceButton = event.target.closest('[data-wiki-open-source]');
-    if (wikiOpenSourceButton) {
-      const rawPath = wikiOpenSourceButton.dataset.wikiOpenSource || '';
-      if (!rawPath) return;
-      if (!confirmWikiSourceNavigation(rawPath)) return;
-      state.knowledgeTab = 'raw';
-      state.wikiSelectedPath = rawPath;
-      clearWikiEditorMode();
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      void loadWikiDocDetail(rawPath)
-        .catch(() => null)
-        .then(() => renderKnowledgeWorkbench());
-      return;
-    }
-
-    const wikiOpenLinkedWikiButton = event.target.closest('[data-wiki-open-linked-wiki]');
-    if (wikiOpenLinkedWikiButton) {
-      const wikiPath = wikiOpenLinkedWikiButton.dataset.wikiOpenLinkedWiki || '';
-      if (!wikiPath) return;
-      if (!confirmWikiSourceNavigation(wikiPath)) return;
-      state.knowledgeTab = 'wiki';
-      state.wikiSelectedPath = wikiPath;
-      clearWikiEditorMode();
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      void loadWikiDocDetail(wikiPath)
-        .catch(() => null)
-        .then(() => renderKnowledgeWorkbench());
-      return;
-    }
-
-    const wikiReorderButton = event.target.closest('[data-wiki-reorder-doc]');
-    if (wikiReorderButton) {
-      const docPath = wikiReorderButton.dataset.wikiReorderDoc || '';
-      const dir = Number(wikiReorderButton.dataset.wikiReorderDir || 0);
-      void knowledgeController.reorderDocuments(docPath, dir);
-      return;
-    }
-
-    const wikiSelectDocButton = event.target.closest('[data-wiki-select-doc]');
-    if (wikiSelectDocButton) {
-      const nextPath = wikiSelectDocButton.dataset.wikiSelectDoc || '';
-      if (!confirmWikiSourceNavigation(nextPath)) return;
-      state.wikiSelectedPath = nextPath;
-      clearWikiEditorMode();
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      void loadWikiDocDetail(state.wikiSelectedPath)
-        .catch(() => null)
-        .then(() => renderKnowledgeWorkbench());
-      return;
-    }
-
-    const wikiNewRawButton = event.target.closest('[data-wiki-new-raw]');
-    if (wikiNewRawButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      state.knowledgeTab = 'raw';
-      state.wikiEditorMode = 'createRaw';
-      state.wikiEditingPath = '';
-      state.wikiCreateDraft = null;
-      clearWikiEditorBaseline();
-      if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiAddRawButton = event.target.closest('[data-wiki-add-raw]');
-    if (wikiAddRawButton) {
-      void knowledgeController.createRawSource({
-        title: document.getElementById('wikiRawTitle')?.value?.trim() || '',
-        summary: document.getElementById('wikiRawSummary')?.value || '',
-        tags: parseTags(document.getElementById('wikiRawTags')?.value || ''),
-        bodyMarkdown: document.getElementById('wikiRawBody')?.value || '',
-        resetQuickDraft: true
-      });
-      return;
-    }
-
-    const wikiDirectPageFromSourceButton = event.target.closest('[data-wiki-direct-page-from-source]');
-    if (wikiDirectPageFromSourceButton) {
-      const rawPath = wikiDirectPageFromSourceButton.dataset.wikiDirectPageFromSource || '';
-      void knowledgeController.createChangeSetFromSource(rawPath);
-      return;
-    }
-
-    const wikiEditDocButton = event.target.closest('[data-wiki-direct-edit], [data-wiki-edit-doc]');
-    if (wikiEditDocButton) {
-      const docPath = wikiEditDocButton.dataset.wikiDirectEdit || wikiEditDocButton.dataset.wikiEditDoc || '';
-      if (!confirmWikiSourceNavigation(docPath)) return;
-      void withUiBusy(async () => {
-        const detailDoc = await loadWikiDocDetail(docPath);
-        if (!detailDoc) throw new Error('편집할 Wiki를 찾을 수 없습니다.');
-        state.wikiSelectedPath = docPath;
-        state.wikiEditorMode = 'edit';
-        state.wikiEditingPath = docPath;
-        clearWikiEditorBaseline();
-        if (isKnowledgeStackMode()) setKnowledgeMobilePane('detail');
-        renderKnowledgeWorkbench();
-      }).catch((err) => showIngestNotice(`Wiki 편집 열기 실패: ${err.message}`, 'danger'));
-      return;
-    }
-
-    const wikiCancelEditButton = event.target.closest('[data-wiki-cancel-edit]');
-    if (wikiCancelEditButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      clearWikiEditorMode();
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const wikiCreateRawButton = event.target.closest('[data-wiki-create-raw]');
-    if (wikiCreateRawButton) {
-      void knowledgeController.createRawSource();
-      return;
-    }
-
-    const wikiCreateDocButton = event.target.closest('[data-wiki-create-doc]');
-    if (wikiCreateDocButton) {
-      void knowledgeController.createDocument();
-      return;
-    }
-
-    const wikiSaveSourceBodyButton = event.target.closest('[data-wiki-save-source-body]');
-    if (wikiSaveSourceBodyButton) {
-      const rawPath = wikiSaveSourceBodyButton.dataset.wikiSaveSourceBody || '';
-      void runWikiAction(async () => {
-        const out = await saveWikiRawSourceEditor(rawPath, { force: true });
-        if (out?.path) {
-          state.wikiSelectedPath = out.path;
-          clearWikiEditorMode();
-        }
-        return out;
-      }, 'Source를 저장했습니다. 연결된 Wiki는 갱신 필요 상태로 유지됩니다.');
-      return;
-    }
-
-    const wikiSaveDocButton = event.target.closest('[data-wiki-save-doc]');
-    if (wikiSaveDocButton) {
-      const docPath = wikiSaveDocButton.dataset.wikiSaveDoc || '';
-      void knowledgeController.saveDocument(docPath);
-      return;
-    }
-    const wikiDeleteDocButton = event.target.closest('[data-wiki-delete-doc]');
-    if (wikiDeleteDocButton) {
-      const docPath = wikiDeleteDocButton.dataset.wikiDeleteDoc || '';
-      void knowledgeController.deleteDocument(docPath);
-      return;
-    }
-    const wikiCancelMaterializeButton = event.target.closest('[data-wiki-cancel-materialize]');
-    if (wikiCancelMaterializeButton) {
-      void cancelWikiMaterialize();
-      return;
-    }
-
-    const wikiMaterializeButton = event.target.closest('[data-wiki-save-and-materialize], [data-wiki-materialize]');
-    if (wikiMaterializeButton) {
-      const docPath = wikiMaterializeButton.dataset.wikiSaveAndMaterialize || wikiMaterializeButton.dataset.wikiMaterialize || '';
-      if (!docPath || state.wikiMaterializingPath) return;
-      void materializeWikiRawSource(docPath);
-      return;
-    }
-
-    const wikiSaveMaterializedDocButton = event.target.closest('[data-wiki-save-materialized-doc]');
-    if (wikiSaveMaterializedDocButton) {
-      const rawPath = wikiSaveMaterializedDocButton.dataset.wikiSaveMaterializedDoc || '';
-      void knowledgeController.saveMaterializedDocument(rawPath);
-      return;
-    }
-    const tabButton = event.target.closest('[data-knowledge-tab]');
-    if (tabButton) {
-      const nextTab = tabButton.dataset.knowledgeTab || 'raw';
-      if (nextTab !== state.knowledgeTab && !confirmWikiSourceNavigation('', { force: true })) return;
-      state.knowledgeTab = nextTab;
-      clearWikiEditorMode();
-      setKnowledgeMobilePane('list');
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const mobileBackButton = event.target.closest('[data-knowledge-mobile-back]');
-    if (mobileBackButton) {
-      if (!confirmWikiSourceNavigation('', { force: true })) return;
-      setKnowledgeMobilePane('list');
-      renderKnowledgeWorkbench();
-      return;
-    }
-
-    const chipRemoveButton = event.target.closest('[data-chip-remove]');
-    if (chipRemoveButton) {
-      const targetId = chipRemoveButton.dataset.chipRemove || '';
-      const value = chipRemoveButton.dataset.chipValue || '';
-      const hidden = document.getElementById(targetId);
-      if (!hidden) return;
-      const next = chipFieldValuesFromId(targetId, hidden.value).filter((item) => item !== value);
-      hidden.value = serializeDelimitedValues(next, chipFieldLimitForId(targetId));
-      const list = chipRemoveButton.closest('.knowledge-chip-shell')?.querySelector('.knowledge-chip-list');
-      if (list) {
-        list.innerHTML = renderChipItemsHtml(targetId, next);
-      }
-      return;
-    }
-
-
-  });
-
-  window.addEventListener('resize', () => {
-    if (state.view !== 'knowledge') return;
-    renderKnowledgeWorkbench();
-  });
+  knowledgeFeature.bindEvents();
 
   adminFeature.bindEvents();
 }
@@ -6694,7 +5561,7 @@ async function bootstrap() {
     appApi.onChatStream(handleChatStream);
   }
   if (typeof appApi.onWikiMaterializeStream === 'function') {
-    appApi.onWikiMaterializeStream(handleWikiMaterializeStream);
+    appApi.onWikiMaterializeStream(knowledgeFeature.handleMaterializeStream);
   }
   if (typeof appApi.onShutdownProgress === 'function') {
     appApi.onShutdownProgress(renderShutdownProgress);
@@ -6715,7 +5582,7 @@ async function bootstrap() {
     adminFeature.refreshConfig(),
     adminFeature.refreshStatus(),
     refreshHistory({ forceScrollToBottom: true }),
-    refreshKbStats(),
+    knowledgeFeature.refreshStats(),
     refreshJobs(),
     adminFeature.refreshTokenMeta(),
     refreshRuntimeModels(),

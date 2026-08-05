@@ -222,9 +222,12 @@ function createKnowledgeEditor(dependencies: any = {}) {
   function confirmWikiSourceNavigation(nextPath = '', options = {}) {
     const currentPath = String(options.path || state.wikiSelectedPath || '').trim();
     const samePath = String(nextPath || '').trim() === currentPath && !options.force;
-    const sourceDirty = Boolean(currentPath && wikiSourceDraftIsDirty(currentPath) && !(samePath && state.wikiEditorMode === 'view'));
+    const sourceDirty = options.beforeUnload
+      ? hasDirtyWikiSourceDrafts()
+      : Boolean(currentPath && wikiSourceDraftIsDirty(currentPath) && !(samePath && state.wikiEditorMode === 'view'));
     const editorDirty = Boolean(wikiEditorFormIsDirty());
     const materializeDirty = reviewHasDirtyDrafts(state.wikiMaterializeDraftsById);
+    if (options.beforeUnload) return !sourceDirty && !editorDirty && !materializeDirty;
     if (!sourceDirty && !editorDirty && !materializeDirty) return true;
     const dirtyLabels = [
       sourceDirty ? 'Source' : '',

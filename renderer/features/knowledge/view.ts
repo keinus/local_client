@@ -55,6 +55,25 @@ function createKnowledgeView(dependencies: any = {}) {
     `;
   }
 
+  function firstWikiDocForTab(tab, rows = null) {
+    if (Array.isArray(rows)) return rows[0] || null;
+    if (tab === 'raw') return tree.filteredRawDocs()[0] || null;
+    if (tab === 'wiki') return tree.filteredPages()[0] || null;
+    return null;
+  }
+
+  function selectedWikiDocForTab(tab = state.knowledgeTab, rows = null) {
+    const selected = tree.docByPath(state.wikiSelectedPath);
+    const visibleRows = Array.isArray(rows) ? rows : null;
+    if (selected) {
+      if (tab === 'raw' && (visibleRows || tree.filteredRawDocs()).some((row) => row.path === selected.path)) return selected;
+      if (tab === 'wiki' && (visibleRows || tree.filteredPages()).some((row) => row.path === selected.path)) return selected;
+    }
+    const fallback = firstWikiDocForTab(tab, visibleRows);
+    if (fallback) state.wikiSelectedPath = fallback.path;
+    return fallback;
+  }
+
   function showKnowledgeNotice(text, tone = 'neutral') {
     setNotice('ingestResultNotice', text, tone);
   }
@@ -903,7 +922,7 @@ function createKnowledgeView(dependencies: any = {}) {
       const filterActive = tree.filterModeActive('raw');
       if (filterActive) callbacks.ensureFilterDocs('raw');
       const rows = tree.filteredRawDocs();
-      const selected = state.wikiEditorMode === 'createRaw' ? null : callbacks.selectedDocForTab('raw', rows);
+      const selected = state.wikiEditorMode === 'createRaw' ? null : selectedWikiDocForTab('raw', rows);
       activeSelectedDoc = selected;
       sidebar.innerHTML = `
         <div class="knowledge-column-stack knowledge-library-stack wiki-source-stack ${tree.activeFolderDraft('raw') || tree.activeFolderMoveDraft('raw') ? 'has-folder-draft' : ''}">
@@ -945,7 +964,7 @@ function createKnowledgeView(dependencies: any = {}) {
       const specialEditingDoc = ['schema.md', 'index.md', 'log.md'].includes(systemPath)
         ? tree.docByPath(systemPath)
         : null;
-      const selected = specialEditingDoc || callbacks.selectedDocForTab('wiki', rows);
+      const selected = specialEditingDoc || selectedWikiDocForTab('wiki', rows);
       activeSelectedDoc = selected;
       sidebar.innerHTML = `
         <div class="knowledge-column-stack knowledge-library-stack wiki-navigator-stack ${tree.activeFolderDraft('wiki') || tree.activeFolderMoveDraft('wiki') ? 'has-folder-draft' : ''}">

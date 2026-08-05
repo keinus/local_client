@@ -12,7 +12,9 @@ const moduleContracts = [
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
   ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
-  ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']]
+  ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']],
+  ['renderer/features/knowledge/events.ts', ['bindKnowledgeEvents']],
+  ['renderer/features/knowledge/index.ts', ['createKnowledgeFeature']]
 ];
 
 const facadeMembers = [
@@ -86,6 +88,8 @@ function constructionGuard() {
     globals: {
       window: browserGlobal('window'),
       document: browserGlobal('document'),
+      localStorage: browserGlobal('localStorage'),
+      sessionStorage: browserGlobal('sessionStorage'),
       setTimeout: (...args) => touch(`setTimeout:${args.length}`),
       clearTimeout: (...args) => touch(`clearTimeout:${args.length}`),
       setInterval: (...args) => touch(`setInterval:${args.length}`),
@@ -144,7 +148,7 @@ function guardedKnowledgeViewDependencies(guard) {
     managementMeta: {},
     callbacks: guardedMethodPort(guard, 'callbacks', [
       'renderSidebarSummary', 'pathLeaf', 'ensureFilterDocs',
-      'selectedDocForTab', 'lintFindings', 'canCancelMaterialize'
+      'lintFindings', 'canCancelMaterialize'
     ]),
     tree: guardedMethodPort(guard, 'tree', [
       'docs', 'docByPath', 'pageCategory', 'sortOrder', 'canEditDoc',
@@ -233,6 +237,135 @@ function guardedKnowledgeControllerDependencies(guard) {
   };
 }
 
+function createNavigationEditor(state, options: any = {}) {
+  const calls = options.calls || [];
+  const elements = options.elements || {};
+  const document = {
+    getElementById(id) {
+      return elements[id] || null;
+    },
+    querySelectorAll() {
+      return [];
+    }
+  };
+  const window = {
+    confirm() {
+      calls.push('confirm');
+      return options.confirmResult !== false;
+    }
+  };
+  const { createKnowledgeEditor } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/editor.ts',
+    { document, window }
+  );
+  const editor = createKnowledgeEditor({
+    state,
+    parseTags: () => [],
+    slugifyClient: (value) => String(value || ''),
+    hasDirtyMaterializeDrafts() {
+      calls.push('materialize-dirty');
+      return Boolean(options.materializeDirty);
+    },
+    clearDirtyMaterializeDrafts(value) {
+      calls.push('materialize-discard');
+      return value;
+    },
+    callbacks: {
+      sourceDisplayTitle() {
+        calls.push('callback');
+      }
+    }
+  });
+  return { editor, calls };
+}
+
+function checkNavigationModes() {
+  const cases = [
+    {
+      label: 'source draft',
+      state: {
+        wikiSelectedPath: 'raw.md',
+        wikiSourceDrafts: { 'raw.md': { dirty: true } },
+        wikiMaterializeDraftsById: {}
+      },
+      options: {}
+    },
+    {
+      label: 'editor form',
+      state: {
+        wikiEditorMode: 'edit',
+        wikiEditingPath: 'wiki.md',
+        wikiEditorBaselineKey: 'edit:wiki.md',
+        wikiEditorBaselinePayload: 'different',
+        wikiMaterializeDraftsById: {}
+      },
+      options: { elements: { wikiDetailBody: { value: 'changed' } } }
+    },
+    {
+      label: 'materialize draft',
+      state: { wikiMaterializeDraftsById: { draft: {} } },
+      options: { materializeDirty: true }
+    },
+    {
+      label: 'clean state',
+      state: { wikiMaterializeDraftsById: {} },
+      options: {},
+      expected: true
+    }
+  ];
+  for (const testCase of cases) {
+    const stateBefore = JSON.stringify(testCase.state);
+    const { editor, calls } = createNavigationEditor(testCase.state, testCase.options);
+    const result = editor.confirmNavigation('', { force: true, beforeUnload: true });
+    assert(typeof result === 'boolean', `beforeunload ${testCase.label} probe must be synchronous`);
+    assert(result === Boolean(testCase.expected), `beforeunload ${testCase.label} dirty predicate missing`);
+    assert(!calls.includes('confirm'), `beforeunload ${testCase.label} opened a confirmation`);
+    assert(!calls.includes('materialize-discard'), `beforeunload ${testCase.label} discarded a draft`);
+    assert(!calls.includes('callback'), `beforeunload ${testCase.label} invoked a callback`);
+    assert(JSON.stringify(testCase.state) === stateBefore, `beforeunload ${testCase.label} mutated dirty state`);
+  }
+
+  const order = [];
+  let editorBaselineKey = 'edit:raw.md';
+  const drafts = new Proxy({ 'raw.md': { dirty: true } }, {
+    deleteProperty(target, property) {
+      order.push('source-discard');
+      return Reflect.deleteProperty(target, property);
+    }
+  });
+  const state: any = {
+    wikiSelectedPath: 'raw.md',
+    wikiEditingPath: 'raw.md',
+    wikiEditorMode: 'edit',
+    wikiEditorBaselinePayload: 'different',
+    wikiSourceDrafts: drafts,
+    wikiMaterializeDraftsById: { draft: {} }
+  };
+  Object.defineProperty(state, 'wikiEditorBaselineKey', {
+    enumerable: true,
+    get() {
+      return editorBaselineKey;
+    },
+    set(value) {
+      editorBaselineKey = value;
+      if (value === '') order.push('editor-discard');
+    }
+  });
+  const { editor } = createNavigationEditor(state, {
+    calls: order,
+    materializeDirty: true,
+    elements: { wikiDetailBody: { value: 'changed' } }
+  });
+  editor.confirmNavigation('', { force: true });
+  assert(
+    JSON.stringify(order) === JSON.stringify([
+      'materialize-dirty', 'confirm', 'source-discard', 'editor-discard', 'materialize-discard'
+    ]),
+    `interactive dirty-navigation order changed:${JSON.stringify(order)}`
+  );
+}
+
 function checkKnowledgeControllerComposition(sources) {
   for (const dependencyOwner of ['wikiDocDetailCache', 'slugifyClient', 'wikiLintFindings']) {
     const declaration = rendererDeclaration(sources, dependencyOwner);
@@ -241,21 +374,37 @@ function checkKnowledgeControllerComposition(sources) {
       `Knowledge controller dependency owner mismatch:${dependencyOwner}:${declaration.relativePath}`
     );
   }
-  for (const removedHelper of ['firstWikiDocForTab', 'selectedWikiDocForTab', 'wikiPathLeaf', 'jobTone']) {
+  for (const removedHelper of ['wikiPathLeaf', 'jobTone']) {
     const declaration = rendererDeclaration(sources, removedHelper);
     assert(
       declaration.relativePath === 'renderer/app.ts',
       `unused Knowledge controller helper copied:${removedHelper}:${declaration.relativePath}`
     );
   }
-  const appSource = rendererSourceText(sources, 'renderer/app.ts');
-  const controllerCallStart = appSource.indexOf('knowledgeController = createKnowledgeController({');
-  const controllerCallEnd = appSource.indexOf('\n});', controllerCallStart);
+  for (const viewHelper of ['firstWikiDocForTab', 'selectedWikiDocForTab']) {
+    const declaration = rendererDeclaration(sources, viewHelper);
+    assert(
+      declaration.relativePath === 'renderer/features/knowledge/view.ts',
+      `Knowledge view helper owner mismatch:${viewHelper}:${declaration.relativePath}`
+    );
+  }
+  const indexSource = rendererSourceText(sources, 'renderer/features/knowledge/index.ts');
+  const controllerCallStart = indexSource.indexOf('controller = createKnowledgeController({');
+  const controllerCallEnd = indexSource.indexOf('\n  });', controllerCallStart);
   assert(controllerCallStart >= 0 && controllerCallEnd > controllerCallStart, 'Knowledge controller construction missing');
-  const controllerCall = appSource.slice(controllerCallStart, controllerCallEnd);
-  assert(controllerCall.includes('docDetailCache: wikiDocDetailCache'), 'Knowledge controller must share the app cache accessor');
-  assert(controllerCall.includes('slugifyClient,'), 'Knowledge controller must receive the app slugifier');
-  assert(controllerCall.includes('lintFindings: wikiLintFindings'), 'Knowledge controller must receive the app lint mapper');
+  const controllerCall = indexSource.slice(controllerCallStart, controllerCallEnd);
+  assert(controllerCall.includes('docDetailCache: dependencies.docDetailCache'), 'Knowledge controller must receive the facade cache accessor');
+  assert(controllerCall.includes('slugifyClient: dependencies.slugifyClient'), 'Knowledge controller must receive the facade slugifier');
+  assert(controllerCall.includes('lintFindings: dependencies.lintFindings'), 'Knowledge controller must receive the facade lint mapper');
+
+  const appSource = rendererSourceText(sources, 'renderer/app.ts');
+  const featureCallStart = appSource.indexOf('knowledgeFeature = createKnowledgeFeature({');
+  const featureCallEnd = appSource.indexOf('\n});', featureCallStart);
+  assert(featureCallStart >= 0 && featureCallEnd > featureCallStart, 'Knowledge facade construction missing');
+  const featureCall = appSource.slice(featureCallStart, featureCallEnd);
+  assert(featureCall.includes('docDetailCache: wikiDocDetailCache'), 'Knowledge facade must share the app cache accessor');
+  assert(featureCall.includes('slugifyClient,'), 'Knowledge facade must receive the app slugifier');
+  assert(featureCall.includes('lintFindings: wikiLintFindings'), 'Knowledge facade must receive the app lint mapper');
 }
 
 function assertFactoryMembers(relativePath, factoryName, expectedMembers, dependencyFactory = null) {
@@ -282,13 +431,44 @@ function checkKnowledgeFeature() {
     'renderer/features/knowledge/index.ts',
     guard.globals
   );
-  const feature = createKnowledgeFeature({});
+  const feature = createKnowledgeFeature({
+    state: {},
+    esc: guard.boundary('dependencies.esc'),
+    escAttr: guard.boundary('dependencies.escAttr'),
+    formatNumber: guard.boundary('dependencies.formatNumber'),
+    safeDateLabel: guard.boundary('dependencies.safeDateLabel'),
+    buildMarkdownCitationMap: guard.boundary('dependencies.buildMarkdownCitationMap'),
+    parseTags: guard.boundary('dependencies.parseTags'),
+    parseDelimitedValues: guard.boundary('dependencies.parseDelimitedValues'),
+    serializeDelimitedValues: guard.boundary('dependencies.serializeDelimitedValues'),
+    setNotice: guard.boundary('dependencies.setNotice'),
+    slugifyClient: guard.boundary('dependencies.slugifyClient'),
+    pathLeaf: guard.boundary('dependencies.pathLeaf'),
+    docDetailCache: guard.boundary('dependencies.docDetailCache'),
+    lintFindings: guard.boundary('dependencies.lintFindings'),
+    restoreScrollablePosition: guard.boundary('dependencies.restoreScrollablePosition'),
+    jobTone: guard.boundary('dependencies.jobTone'),
+    getAppApi: guard.boundary('dependencies.getAppApi'),
+    withUiBusy: guard.boundary('dependencies.withUiBusy'),
+    setInfo: guard.boundary('dependencies.setInfo'),
+    setView: guard.boundary('dependencies.setView'),
+    jobService: guardedMethodPort(guard, 'dependencies.jobService', [
+      'refreshJobs', 'cancelSelectedJob', 'latestVectorRebuildJob',
+      'latestVectorDrainJob', 'activeVectorRebuildJob', 'activeVectorDrainJob'
+    ]),
+    renderSidebarSummary: guard.boundary('dependencies.renderSidebarSummary'),
+    renderWorkspaceSidebar: guard.boundary('dependencies.renderWorkspaceSidebar'),
+    renderWorkspaceConversation: guard.boundary('dependencies.renderWorkspaceConversation'),
+    renderVectorStatus: guard.boundary('dependencies.renderVectorStatus'),
+    refreshAdminStatus: guard.boundary('dependencies.refreshAdminStatus')
+  });
   guard.assertSilent('Knowledge feature');
   assertExactKeys(feature, facadeMembers, 'Knowledge feature API changed');
 }
 
 function main() {
   checkExactKeyGuard();
+  checkNavigationModes();
   const sources = readRendererSources(repoRoot);
   checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
@@ -366,7 +546,7 @@ function main() {
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);
   }
-  if (sources.has('renderer/features/knowledge/index.ts')) checkKnowledgeFeature();
+  checkKnowledgeFeature();
   console.log(JSON.stringify({ ok: true }));
 }
 

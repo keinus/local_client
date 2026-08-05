@@ -1,0 +1,248 @@
+const { createKnowledgeReview } = require('./review');
+const { createKnowledgeTree } = require('./tree');
+const { createKnowledgeEditor } = require('./editor');
+const { createKnowledgeImport } = require('./import');
+const { createKnowledgeView } = require('./view');
+const { createKnowledgeController } = require('./controller');
+const { bindKnowledgeEvents } = require('./events');
+
+function createKnowledgeFeature(dependencies: any = {}) {
+  const { state = {} } = dependencies;
+  let editor;
+  let view;
+  let controller;
+
+  const review = createKnowledgeReview({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    formatNumber: dependencies.formatNumber,
+    buildMarkdownCitationMap: dependencies.buildMarkdownCitationMap,
+    parseTags: dependencies.parseTags,
+    getAppApi: dependencies.getAppApi,
+    callbacks: {
+      typeFromPath: (...args) => editor.typeFromPath(...args),
+      docByPath: (...args) => tree.docByPath(...args),
+      isStackMode: (...args) => editor.isStackMode(...args),
+      setMobilePane: (...args) => editor.setMobilePane(...args),
+      renderMarkdownHosts: (...args) => view.renderMarkdownHosts(...args),
+      setDetailHtml: (...args) => view.setDetailHtml(...args),
+      refreshChangeSets: (...args) => controller.refreshChangeSets(...args),
+      refreshDocument: (...args) => controller.refreshSelectedDocument(...args)
+    }
+  });
+
+  const tree = createKnowledgeTree({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    formatNumber: dependencies.formatNumber,
+    slugifyClient: dependencies.slugifyClient,
+    pathLeaf: dependencies.pathLeaf,
+    docDetailCache: dependencies.docDetailCache,
+    restoreScrollablePosition: dependencies.restoreScrollablePosition,
+    callbacks: {
+      loadTreeChildren: (...args) => controller.loadTreeChildren(...args),
+      loadMoreTreeDocs: (...args) => controller.loadMoreTreeDocs(...args),
+      loadMoreFilterDocs: (...args) => controller.loadMoreFilterDocs(...args),
+      confirmNavigation: (...args) => editor.confirmNavigation(...args),
+      renderWorkbench: (...args) => view.renderWorkbench(...args),
+      clearEditorMode: (...args) => editor.clearEditorMode(...args)
+    }
+  });
+
+  editor = createKnowledgeEditor({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    formatNumber: dependencies.formatNumber,
+    parseTags: dependencies.parseTags,
+    parseDelimitedValues: dependencies.parseDelimitedValues,
+    slugifyClient: dependencies.slugifyClient,
+    freshnessMeta: dependencies.freshnessMeta,
+    managementMeta: dependencies.managementMeta,
+    hasDirtyMaterializeDrafts: review.hasDirtyDrafts,
+    clearDirtyMaterializeDrafts: review.clearDirtyDrafts,
+    docByPath: tree.docByPath,
+    canEditDoc: tree.canEditDoc,
+    canDeleteDoc: tree.canDeleteDoc,
+    renderMoveControl: tree.renderMoveControl,
+    callbacks: {
+      sourceDisplayTitle: (...args) => view.sourceDisplayTitle(...args)
+    }
+  });
+
+  const imports = createKnowledgeImport({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    formatNumber: dependencies.formatNumber,
+    jobTone: dependencies.jobTone,
+    terminalJobStatuses: dependencies.terminalJobStatuses,
+    callbacks: {
+      syncVectorState: (...args) => controller.synchronizeJobs(...args),
+      showNotice: (...args) => view.showNotice(...args),
+      clearEditorMode: (...args) => editor.clearEditorMode(...args),
+      refreshState: (...args) => controller.refresh(...args),
+      renderSummary: (...args) => view.renderSummary(...args),
+      renderSidebar: (...args) => dependencies.renderWorkspaceSidebar(...args)
+    }
+  });
+
+  view = createKnowledgeView({
+    state,
+    esc: dependencies.esc,
+    escAttr: dependencies.escAttr,
+    formatNumber: dependencies.formatNumber,
+    safeDateLabel: dependencies.safeDateLabel,
+    buildMarkdownCitationMap: dependencies.buildMarkdownCitationMap,
+    setNotice: dependencies.setNotice,
+    tabDefs: dependencies.tabDefs,
+    tabs: dependencies.tabs,
+    freshnessMeta: dependencies.freshnessMeta,
+    managementMeta: dependencies.managementMeta,
+    tree,
+    editor,
+    review,
+    imports,
+    callbacks: {
+      renderSidebarSummary: (...args) => dependencies.renderSidebarSummary(...args),
+      pathLeaf: (...args) => dependencies.pathLeaf(...args),
+      ensureFilterDocs: (...args) => controller.ensureFilterDocs(...args),
+      lintFindings: (...args) => dependencies.lintFindings(...args),
+      canCancelMaterialize: (...args) => controller.canCancelMaterialize(...args)
+    }
+  });
+
+  controller = createKnowledgeController({
+    state,
+    docDetailCache: dependencies.docDetailCache,
+    slugifyClient: dependencies.slugifyClient,
+    lintFindings: dependencies.lintFindings,
+    tree,
+    editor,
+    review,
+    imports,
+    view,
+    getAppApi: dependencies.getAppApi,
+    withUiBusy: dependencies.withUiBusy,
+    jobService: dependencies.jobService,
+    callbacks: {
+      formatNumber: dependencies.formatNumber,
+      setInfo: dependencies.setInfo,
+      setView: dependencies.setView,
+      renderWorkspaceSidebar: dependencies.renderWorkspaceSidebar,
+      renderWorkspaceConversation: dependencies.renderWorkspaceConversation,
+      parseTags: dependencies.parseTags,
+      renderVectorStatus: (...args) => dependencies.renderVectorStatus(...args),
+      refreshAdminStatus: (...args) => dependencies.refreshAdminStatus(...args)
+    }
+  });
+
+  function bindKnowledgeFeatureEvents() {
+    return bindKnowledgeEvents({
+      host: document.getElementById('view-knowledge'),
+      state,
+      actions: {
+        applyChangeSet: controller.applyChangeSet,
+        bulkDeleteDocuments: controller.bulkDeleteDocuments,
+        bulkMoveDocuments: controller.bulkMoveDocuments,
+        cancelJob: controller.cancelJob,
+        cancelMaterialize: controller.cancelMaterialize,
+        changeSetCoverageBlockReason: review.coverageBlockReason,
+        chipFieldLimitForId: editor.chipFieldLimitForId,
+        chipFieldValuesFromId: editor.chipFieldValuesFromId,
+        clearEditorBaseline: editor.clearEditorBaseline,
+        clearEditorMode: editor.clearEditorMode,
+        clearMoveSelection: tree.clearMoveSelection,
+        collectChangeSetDraft: review.collectChangeSetDraft,
+        confirmNavigation: editor.confirmNavigation,
+        createChangeSetFromSource: controller.createChangeSetFromSource,
+        createDocument: controller.createDocument,
+        createFolder: controller.createFolder,
+        createRawSource: controller.createRawSource,
+        deleteDocument: controller.deleteDocument,
+        deleteFolder: controller.deleteFolder,
+        docByPath: tree.docByPath,
+        draftEditWithLlm: controller.draftEditWithLlm,
+        exportKbZip: controller.exportKbZip,
+        findChangeSet: review.findChangeSet,
+        folderDraftTargetPath: tree.folderDraftTargetPath,
+        handleTreeScroll: tree.handleTreeScroll,
+        importKbZip: controller.importKbZip,
+        isSingleMaterializeChangeSet: review.isSingleMaterializeChangeSet,
+        isStackMode: editor.isStackMode,
+        loadDocument: controller.loadDocument,
+        loadMoreFilterDocs: controller.loadMoreFilterDocs,
+        loadMoreTreeDocs: controller.loadMoreTreeDocs,
+        loadRevisions: controller.loadRevisions,
+        loadTreeChildren: controller.loadTreeChildren,
+        materializeRawSource: controller.materializeRawSource,
+        moveDocument: controller.moveDocument,
+        moveFolder: controller.moveFolder,
+        openChangeSet: controller.openChangeSet,
+        openFolderDraft: tree.openFolderDraft,
+        openFolderMoveDraft: tree.openFolderMoveDraft,
+        parseDelimitedValues: dependencies.parseDelimitedValues,
+        parseTags: dependencies.parseTags,
+        pathLayer: tree.pathLayer,
+        refresh: controller.refresh,
+        refreshInputFocus: view.refreshInputFocus,
+        rejectChangeSet: controller.rejectChangeSet,
+        rememberEditorDraftFromForm: editor.rememberEditorDraftFromForm,
+        rememberSourceDraft: editor.rememberSourceDraft,
+        renameFolder: controller.renameFolder,
+        renderChangeSetPreview: review.renderChangeSetPreview,
+        renderChipItemsHtml: editor.renderChipItemsHtml,
+        renderWorkbench: view.renderWorkbench,
+        reorderDocuments: controller.reorderDocuments,
+        restoreRevision: controller.restoreRevision,
+        runAction: controller.runAction,
+        runLint: controller.runLint,
+        saveDocument: controller.saveDocument,
+        saveMaterializedDocument: controller.saveMaterializedDocument,
+        saveRawSource: controller.saveRawSource,
+        selectionModeEnabled: tree.selectionModeEnabled,
+        serializeDelimitedValues: dependencies.serializeDelimitedValues,
+        setChangeSetItemIncluded: review.setItemIncluded,
+        setChangeSetOmissionAccepted: review.setOmissionAccepted,
+        setMobilePane: editor.setMobilePane,
+        setMoveDocSelected: tree.setMoveDocSelected,
+        showNotice: view.showNotice,
+        startMarkdownImport: controller.startMarkdownImport,
+        selectImportFolder: controller.selectImportFolder,
+        syncSourceDirtyUi: editor.syncSourceDirtyUi,
+        treeLayer: tree.treeLayer,
+        updateRawBodySizeMeter: editor.updateRawBodySizeMeter,
+        withUiBusy: dependencies.withUiBusy
+      }
+    });
+  }
+
+  return {
+    mount: view.mount,
+    render: view.render,
+    bindEvents: bindKnowledgeFeatureEvents,
+    showNotice: view.showNotice,
+    confirmNavigation: editor.confirmNavigation,
+    isStackMode: editor.isStackMode,
+    setMobilePane: editor.setMobilePane,
+    statCount: editor.statCount,
+    docSourceLinks: editor.docSourceLinks,
+    typeFromPath: editor.typeFromPath,
+    getDocument: controller.getDocument,
+    createDocument: controller.createDocument,
+    onDraftSaved: controller.onDraftSaved,
+    openDocument: controller.openDocument,
+    renderSummary: view.renderSummary,
+    synchronizeJobs: imports.synchronizeJobs,
+    refresh: controller.refresh,
+    refreshStats: controller.refreshStats,
+    handleMaterializeStream: controller.handleMaterializeStream,
+    clearEditorMode: editor.clearEditorMode,
+    loadDocument: controller.loadDocument,
+    renderWorkbench: view.renderWorkbench
+  };
+}
+
+module.exports = { createKnowledgeFeature };

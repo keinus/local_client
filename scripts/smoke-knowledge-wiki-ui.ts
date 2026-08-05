@@ -57,6 +57,33 @@ function assertIncludesAny(text, candidates, message) {
   assert(candidates.some((candidate) => text.includes(candidate)), `${message}: ${candidates.join(' | ')}`);
 }
 
+function assertFolderDraftFocusEvent(bindKnowledgeEventsSource) {
+  assert(
+    bindKnowledgeEventsSource.includes("event.target.closest('[data-wiki-folder-draft-panel]')"),
+    'folder draft panel click should focus the name input'
+  );
+  assert(
+    bindKnowledgeEventsSource.includes('refreshKnowledgeInputFocus();'),
+    'folder draft actions should focus the name input after rendering'
+  );
+}
+
+function checkFolderDraftFocusEvent(bindKnowledgeEventsSource) {
+  assertFolderDraftFocusEvent(bindKnowledgeEventsSource);
+  for (const mutated of [
+    bindKnowledgeEventsSource.replace('data-wiki-folder-draft-panel', 'data-wiki-folder-draft-panel-mutated'),
+    bindKnowledgeEventsSource.replaceAll('refreshKnowledgeInputFocus();', 'void 0;')
+  ]) {
+    let failure = null;
+    try {
+      assertFolderDraftFocusEvent(mutated);
+    } catch (err) {
+      failure = err;
+    }
+    assert(failure, 'folder draft focus event mutation was not rejected');
+  }
+}
+
 function actionAttributePattern(action) {
   return new RegExp(`(?:^|[^\\w-])${action}(?=[\\s=>])`);
 }
@@ -198,12 +225,12 @@ function main() {
   const knowledgeEditorText = rendererSourceText(rendererSources, 'renderer/features/knowledge/editor.ts');
   const knowledgeImportText = rendererSourceText(rendererSources, 'renderer/features/knowledge/import.ts');
   const knowledgeViewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/view.ts');
+  const bindKnowledgeEventsSource = rendererFunctionSource(rendererSources, 'bindKnowledgeEvents');
   const knowledgeControllerText = rendererSourceText(rendererSources, 'renderer/features/knowledge/controller.ts');
   const chatViewText = rendererSourceText(rendererSources, 'renderer/features/chat/view.ts');
   const chatControllerText = rendererSourceText(rendererSources, 'renderer/features/chat/controller.ts');
   const chatRagText = rendererSourceText(rendererSources, 'renderer/features/chat/rag.ts');
   const chatMessagesText = rendererSourceText(rendererSources, 'renderer/features/chat/messages-view.ts');
-  const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
   const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
   const stylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles.css'), 'utf8');
@@ -330,8 +357,7 @@ function main() {
   assert(knowledgeTreeText.includes('buildWikiTree'), 'wiki navigator should build a path-based tree');
   assert(knowledgeTreeText.includes('data-wiki-folder-draft-panel'), 'folder draft panel should expose a focusable click target');
   assert(knowledgeTreeText.includes('data-wiki-folder-draft-name'), 'folder draft name input should be explicitly marked');
-  assert(appText.includes("event.target.closest('[data-wiki-folder-draft-panel]')"), 'folder draft panel click should focus the name input');
-  assert(appText.includes('refreshKnowledgeInputFocus();'), 'folder draft actions should focus the name input after rendering');
+  checkFolderDraftFocusEvent(bindKnowledgeEventsSource);
   assert(knowledgeViewText.includes('restoreInputFocusAfterRender'), 'search inputs should restore focus after rerender');
   assert(appText.includes('function beginUiBusy'), 'renderer should expose a shared busy cursor guard');
   assert(appText.includes("document.documentElement.classList.toggle('app-busy', busy);"), 'busy state should toggle the root cursor class');
@@ -376,12 +402,12 @@ function main() {
   assert(/\.chat-messages\s*\{[\s\S]*--chat-prose-size:\s*14px !important;/.test(stylesText), 'workspace markdown prose should use a compact reading size');
   assert(/\.chat-messages\s+\.markdown-viewer\s*\{[\s\S]*font-family:\s*'Noto Sans KR'/.test(stylesText), 'workspace markdown should explicitly use the app Korean UI font stack');
   assert(/\.chat-messages\s+\.markdown-viewer h1\s*\{[\s\S]*font-size:\s*22px;/.test(stylesText), 'workspace markdown h1 should not render as oversized document title text');
-  assert(appText.includes("wikiRawSearch: 'wikiRawSearchDraft'") && appText.includes("wikiDocSearch: 'wikiDocSearchDraft'"),
+  assert(bindKnowledgeEventsSource.includes("wikiRawSearch: 'wikiRawSearchDraft'") && bindKnowledgeEventsSource.includes("wikiDocSearch: 'wikiDocSearchDraft'"),
     'wiki search input should update draft state without applying the filter');
-  const wikiSearchSubmitStart = bindEventsSource.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter')");
-  const wikiSearchSubmitEnd = bindEventsSource.indexOf("if (event.target.id === 'wikiFolderDraftName')", wikiSearchSubmitStart);
+  const wikiSearchSubmitStart = bindKnowledgeEventsSource.indexOf("if (['wikiRawSearch', 'wikiDocSearch'].includes(event.target.id) && event.key === 'Enter')");
+  const wikiSearchSubmitEnd = bindKnowledgeEventsSource.indexOf("if (event.target.id === 'wikiFolderDraftName')", wikiSearchSubmitStart);
   assert(wikiSearchSubmitStart >= 0 && wikiSearchSubmitEnd > wikiSearchSubmitStart, 'wiki search Enter submit handler missing');
-  const wikiSearchSubmitBlock = bindEventsSource.slice(wikiSearchSubmitStart, wikiSearchSubmitEnd);
+  const wikiSearchSubmitBlock = bindKnowledgeEventsSource.slice(wikiSearchSubmitStart, wikiSearchSubmitEnd);
   assert(wikiSearchSubmitBlock.includes('event.isComposing || Number(event.keyCode) === 229'),
     'wiki search Enter submit should ignore IME composition');
   assert(wikiSearchSubmitBlock.includes("state[searchKey] = state[draftKey]"),
@@ -416,15 +442,15 @@ function main() {
   assert(knowledgeControllerText.includes('offset: pageOffset'), 'wiki filters should pass a list-docs offset');
   assert(knowledgeControllerText.includes('hasMore: fetched.length > pageLimit'), 'wiki filters should track whether more rows are available');
   assert(knowledgeControllerText.includes('loadMoreWikiFilterDocs'), 'wiki filters should support incremental page loading');
-  assert(appText.includes('data-wiki-filter-load-more'), 'wiki filters should render a load-more sentinel row');
+  assert(knowledgeTreeText.includes('data-wiki-filter-load-more'), 'wiki filters should render a load-more sentinel row');
   assert(knowledgeControllerText.includes('sourceFilter: layerValue ==='), 'wiki filters should pass source filters to IPC');
   assert(knowledgeViewText.includes("if (filterActive) callbacks.ensureFilterDocs('wiki')"), 'wiki filters should trigger on-demand metadata loading');
   assert(knowledgeTreeText.includes("String(state.wikiSortMode || 'sidebar') !== 'sidebar'"), 'wiki sort mode should switch to filtered metadata results');
   assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki IPC should cap list-docs requests at 100000');
   assert(ipcText.includes("category: asString(p, 'category'"), 'wiki IPC should accept category filters');
   assert(ipcText.includes("sourceFilter: asString(p, 'sourceFilter'"), 'wiki IPC should accept source filters');
-  assert(knowledgeViewText.includes("callbacks.selectedDocForTab('wiki', rows)"), 'wiki render should reuse filtered rows when resolving selected doc');
-  assert(knowledgeViewText.includes("callbacks.selectedDocForTab('raw', rows)"), 'raw render should reuse filtered rows when resolving selected doc');
+  assert(knowledgeViewText.includes("selectedWikiDocForTab('wiki', rows)"), 'wiki render should reuse filtered rows when resolving selected doc');
+  assert(knowledgeViewText.includes("selectedWikiDocForTab('raw', rows)"), 'raw render should reuse filtered rows when resolving selected doc');
   assert(rendererLacks(rendererSources, 'function wikiFolderChildDocCount'), 'wiki tree should not recount every folder by scanning wikiDocs');
   assert(knowledgeTreeText.includes('WIKI_TREE_NODE_PAGE_RENDER_LIMIT'), 'wiki tree should cap per-folder leaf rendering for large lists');
   assert(knowledgeTreeText.includes('WIKI_TREE_INITIAL_PAGE_RENDER_LIMIT = 40'), 'wiki tree should keep the initial page compact');
@@ -450,7 +476,7 @@ function main() {
   assert(knowledgeControllerText.includes('wikiBulkMoveDocs'), 'wiki bulk move should be callable from renderer');
   assert(knowledgeControllerText.includes('refreshWikiStateAfterDocBulkMove'), 'wiki bulk move should avoid a broad refresh path');
   assert(knowledgeControllerText.includes('wikiBulkDeleteDocs'), 'wiki bulk delete should be callable from renderer');
-  assert(appText.includes('data-wiki-bulk-delete'), 'wiki bulk delete should be exposed from the selection bar');
+  assert(knowledgeTreeText.includes('data-wiki-bulk-delete'), 'wiki bulk delete should be exposed from the selection bar');
   assert(knowledgeControllerText.includes('refreshWikiStateAfterDocBulkDelete'), 'wiki bulk delete should avoid a broad refresh path');
   assert(rendererLacks(rendererSources, "return ['wiki', 'index'];"), 'wiki tree should not reserve a generated index page');
   assert(rendererLacks(rendererSources, ".replace(/^wiki\\//, '')"), 'wiki tree should not split wiki docs into a duplicate sources root');
@@ -490,8 +516,8 @@ function main() {
   const directDraftBlock = rendererFunctionSource(rendererSources, 'wikiDirectCreateDraftFromSource');
   assert(directDraftBlock.includes("const explicitTitle = String(raw?.title || '').trim();"), 'direct wiki add should preserve the raw source title entered by the user');
   assert(directDraftBlock.includes('const title = explicitTitle ||'), 'direct wiki add should prefer the explicit raw title before display fallbacks');
-  const directActionStart = bindEventsSource.indexOf("const wikiDirectPageFromSourceButton = event.target.closest('[data-wiki-direct-page-from-source]')");
-  const directActionEnd = bindEventsSource.indexOf("const wikiEditDocButton = event.target.closest", directActionStart);
+  const directActionStart = bindKnowledgeEventsSource.indexOf("const wikiDirectPageFromSourceButton = event.target.closest('[data-wiki-direct-page-from-source]')");
+  const directActionEnd = bindKnowledgeEventsSource.indexOf("const wikiEditDocButton = event.target.closest", directActionStart);
   assert(directActionStart >= 0 && directActionEnd > directActionStart, 'direct Source promotion handler missing');
   const directActionBlock = rendererFunctionSource(rendererSources, 'createWikiChangeSetFromSource');
   assert(directActionBlock.includes('wikiCreateChangeSet'), 'direct Source promotion must create a reviewable change set');
@@ -588,14 +614,18 @@ function main() {
   assert(changeSetReviewBlock.includes('isSingleMaterializeChangeSet(changeSet)'), 'editable review must be scoped to a single materialize change set');
   assert(legacyChangeSetReviewBlock.includes('data-wiki-change-set-include="${'), 'legacy review should retain per-item selection');
   assert(collectChangeSetDraftBlock.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
-  assert(appText.includes('hasDirtyMaterializeDrafts'), 'materialize review edits should participate in unload protection');
+  assert(
+    knowledgeEditorText.includes('reviewHasDirtyDrafts(state.wikiMaterializeDraftsById)')
+      && appText.includes("knowledgeFeature.confirmNavigation('', { force: true, beforeUnload: true })"),
+    'materialize review edits should participate in unload protection'
+  );
   assert(!materializeReviewBlock.includes('data-wiki-change-set-include="${'), 'single materialize review must not expose item selection');
   assert(!materializeReviewBlock.includes('data-wiki-coverage-omission="${'), 'single materialize omissions must remain advisory');
   assert(legacyCoverageReviewBlock.includes('data-wiki-coverage-omission="${'), 'legacy coverage review should retain omission approval');
   assert(knowledgeStylesText.includes('.wiki-coverage-review'), 'source coverage review should have a dedicated visual surface');
   assert(knowledgeStylesText.includes('.wiki-coverage-auto-omission'), 'automatic source omissions should remain readable');
   assert(knowledgeControllerText.includes('return withUiBusy(async () => {'), 'wiki actions should keep the busy cursor active while awaiting IPC');
-  assert(appText.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
+  assert(bindKnowledgeEventsSource.includes('void withUiBusy(async () => {'), 'LLM materialize should use the busy cursor while running');
   assert(rendererFilesContaining(rendererSources, 'savedModelMissing').length > 0, 'Admin model catalog should keep unavailable saved default model visible');
   assert(rendererFilesContaining(rendererSources, '현재 모델 목록에 없습니다').length > 0, 'Admin model catalog should warn when saved default model is unavailable');
   assert(knowledgeControllerText.includes('materialize_llm_model_not_found'), 'materialize model-not-found errors should get a targeted message');
@@ -675,7 +705,7 @@ function main() {
   assert(knowledgeEditorText.includes('function wikiRawSourceLimitChars'), 'raw source editor should read the raw body size limit from config');
   assert(knowledgeEditorText.includes('wiki.maxRawSourceChars'), 'raw source editor should name the applied wiki raw source limit setting');
   assert(knowledgeEditorText.includes('function renderWikiRawBodySizeMeter'), 'raw source editor should render the body size meter');
-  assert(appText.includes('updateWikiRawBodySizeMeter(event.target);'), 'raw source body size meter should update while typing');
+  assert(bindKnowledgeEventsSource.includes('updateWikiRawBodySizeMeter(event.target);'), 'raw source body size meter should update while typing');
   const docBodyBlock = rendererFunctionSource(rendererSources, 'renderWikiDocBody');
   assert(docBodyBlock.includes('wiki-raw-editor-section'), 'raw source detail should use an editable source editor');
   assert(docBodyBlock.includes('data-wiki-source-body'), 'raw source detail should expose an editable source body textarea');
