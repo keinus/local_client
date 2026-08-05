@@ -462,14 +462,14 @@ function buildLifecycleExpression() {
       sourceTreeButton.click();
 
       markStep('edit_source');
-      const sourceEditor = await waitForStableElement(
-        'stable_source_editor',
-        () => findByData('[data-wiki-source-body]', 'wikiSourceBody', rawPath)
-      );
       const sourceBefore = await appApi.wikiGetDoc({ path: rawPath });
       const beforeRevision = sourceRevision(sourceBefore);
       const beforeHash = contentHash(sourceBefore);
       if (!beforeRevision || !beforeHash) throw new Error('source_optimistic_baseline_missing');
+      const sourceEditor = await waitForStableElement(
+        'stable_source_editor',
+        () => findByData('[data-wiki-source-body]', 'wikiSourceBody', rawPath)
+      );
 
       sourceEditor.value = initialBody + '\\n\\n' + savedMarker;
       sourceEditor.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: savedMarker }));
