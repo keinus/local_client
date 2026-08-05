@@ -7,7 +7,8 @@ const { loadRendererModule } = require('./renderer-module-runtime');
 const repoRoot = path.resolve(__dirname, '..', '..');
 
 const moduleContracts = [
-  ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']]
+  ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
+  ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']]
 ];
 
 const facadeMembers = [
@@ -127,6 +128,29 @@ function main() {
     'setItemIncluded', 'includedItemIds', 'setOmissionAccepted',
     'acceptedOmissionIds', 'coverageBlockReason', 'buildApplyPayload',
     'clearDraft', 'isSingleMaterializeChangeSet'
+  ]);
+  assertFactoryMembers('renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
+    'pageCategory', 'sortOrder', 'sortablePagesForCategory', 'canEditDoc',
+    'canDeleteDoc', 'docs', 'folders', 'treeLayer', 'pathLayer', 'docByPath',
+    'treeAncestorPaths', 'treeRefreshPathsForDocMove', 'rowsForLayer',
+    'cacheTreeChildren', 'removeDocPathFromState', 'rewriteClientPathState',
+    'removeClientPathState', 'openFolderDraft', 'openFolderMoveDraft',
+    'selectedMoveDocs', 'selectedDeleteDocs', 'clearMoveSelection',
+    'renderStructureList', 'renderNavigatorFilters', 'handleTreeScroll',
+    'initialPageRenderLimit', 'nodePageRenderLimit', 'filterPageLimit',
+    'availableCategories', 'renderCategoryOptions', 'nextSortOrderForCategory',
+    'filteredRawDocs', 'filteredPages', 'isAdminSystemPath', 'isGeneratedPath',
+    'treeRootPath', 'normalizeTreeParentPath', 'treeCacheKey',
+    'treeChildrenForPath', 'isTreePathLoading', 'mergeDocs', 'mergeRowsByPath',
+    'parentFolderPathForDoc', 'treeLoadedDocCount', 'treeHasMoreDocs',
+    'treeNextPageOffset', 'filterModeActive', 'filterSearchQuery',
+    'filterCacheKey', 'filterCache', 'filterLoading',
+    'folderDescendantDocCount', 'docFileName', 'setMoveDocSelected',
+    'activeFolderDraft', 'activeFolderMoveDraft', 'folderDraftTargetPath',
+    'folderMoveTargetPath', 'removeTreeCollapsedPathPrefix',
+    'captureListScroll', 'restoreListScroll', 'renderFolderDraftPanel',
+    'renderFolderMovePanel', 'renderFolderOptions', 'renderMoveControl',
+    'renderBulkMoveBar', 'selectionModeEnabled', 'renderSelectionModeToggle'
   ]);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);
