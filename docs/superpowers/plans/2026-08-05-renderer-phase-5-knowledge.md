@@ -45,20 +45,19 @@ Add `['smoke:renderer-knowledge', []]` immediately after the Chat renderer smoke
 
 - [ ] **Step 2: Write the failing exact module contract**
 
-Create a smoke that requires these exact modules and exports:
+Create a smoke that initially requires the first exact module and export:
 
 ```ts
 const moduleContracts = [
-  ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
-  ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
-  ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
-  ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
-  ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
-  ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']],
-  ['renderer/features/knowledge/events.ts', ['bindKnowledgeEvents']],
-  ['renderer/features/knowledge/index.ts', ['createKnowledgeFeature']]
+  ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']]
 ];
 ```
+
+Tasks 3 through 7 append their own modules to this array immediately before
+their RED run. Task 7 completes the final array with `tree.ts`, `editor.ts`,
+`import.ts`, `view.ts`, `controller.ts`, `events.ts`, and `index.ts` in that
+order. This keeps each task red for its own missing production module and green
+after that module is implemented.
 
 Define the exact final facade ports:
 
@@ -98,7 +97,7 @@ git commit -m "test(renderer): define knowledge feature contract"
 
 **Files:**
 - Create: `renderer/features/knowledge/review.ts`
-- Modify: `renderer/app.ts:1-17,5511-5648,6866-7200,9182-9201,9359-9529`
+- Modify: `renderer/app.ts:1-17,5511-5648,6866-7319,9182-9201,9359-9529`
 - Modify: `scripts/smoke-renderer-knowledge.ts`
 - Test: `scripts/smoke-knowledge-wiki-ui.ts`
 - Test: `scripts/smoke-knowledge-kb-lifecycle-ui.ts`
