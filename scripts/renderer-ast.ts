@@ -83,6 +83,51 @@ function rendererFunctionDeclarationNames(sources, relativePath) {
   return [...new Set(names)].sort((left, right) => left.localeCompare(right, 'en'));
 }
 
+function directExecutableBindingRecords(statements) {
+  const records = [];
+  for (const statement of statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name) {
+      records.push({ name: statement.name.text, body: statement.body || null });
+      continue;
+    }
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (
+        !ts.isIdentifier(declaration.name)
+        || !declaration.initializer
+        || (!ts.isArrowFunction(declaration.initializer) && !ts.isFunctionExpression(declaration.initializer))
+      ) {
+        continue;
+      }
+      records.push({
+        name: declaration.name.text,
+        body: ts.isBlock(declaration.initializer.body) ? declaration.initializer.body : null
+      });
+    }
+  }
+  return records;
+}
+
+function rendererOwnedExecutableBindingNames(sources, relativePath, factoryName) {
+  const source = rendererSourceText(sources, relativePath);
+  const sourceFile = sourceFileFor(relativePath, source);
+  const moduleRecords = directExecutableBindingRecords(sourceFile.statements);
+  const factories = moduleRecords.filter((record) => record.name === factoryName);
+  if (factories.length === 0) {
+    throw new Error(`renderer_owner_factory_missing:${relativePath}:${factoryName}`);
+  }
+  if (factories.length !== 1) {
+    throw new Error(`renderer_owner_factory_duplicate:${relativePath}:${factoryName}:${factories.length}`);
+  }
+  if (!factories[0].body) {
+    throw new Error(`renderer_owner_factory_block_missing:${relativePath}:${factoryName}`);
+  }
+  const factoryRecords = directExecutableBindingRecords(factories[0].body.statements);
+  return [...moduleRecords, ...factoryRecords]
+    .map((record) => record.name)
+    .sort((left, right) => left.localeCompare(right, 'en'));
+}
+
 function rendererDeclarationSources(sources, names) {
   return names.map((name) => rendererDeclarationSource(sources, name)).join('\n\n');
 }
@@ -196,6 +241,7 @@ module.exports = {
   rendererDeclarationSource,
   rendererFunctionSource,
   rendererFunctionDeclarationNames,
+  rendererOwnedExecutableBindingNames,
   rendererDeclarationSources,
   commonJsExportNames,
   rendererFactoryMemberNames

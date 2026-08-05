@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const ts = require('typescript');
 const {
   readRendererSources,
   rendererFilesContaining,
@@ -18,7 +19,7 @@ const {
   rendererDeclaration,
   commonJsExportNames,
   rendererFactoryMemberNames,
-  rendererFunctionDeclarationNames
+  rendererOwnedExecutableBindingNames
 } = require('./renderer-ast');
 
 function assert(condition, message) {
@@ -72,14 +73,14 @@ const phase5NonFunctionOwnerNames = new Set([
   'KNOWLEDGE_FRESHNESS_META', 'KNOWLEDGE_MANAGEMENT_META'
 ]);
 
-function assertExactOwnedFunctions(sources, relativePath, ownerNames) {
-  const actual = rendererFunctionDeclarationNames(sources, relativePath).sort();
+function assertExactOwnedExecutableBindings(sources, relativePath, factoryName, ownerNames) {
+  const actual = rendererOwnedExecutableBindingNames(sources, relativePath, factoryName).sort();
   const expected = ownerNames
     .filter((name) => !phase5NonFunctionOwnerNames.has(name))
     .sort();
   assert(
     JSON.stringify(actual) === JSON.stringify(expected),
-    `renderer owned functions mismatch:${relativePath}:${JSON.stringify(actual)}`
+    `renderer owned executable bindings mismatch:${relativePath}:${JSON.stringify(actual)}`
   );
 }
 
@@ -348,8 +349,9 @@ const phase4ExportContracts = [
 ];
 
 const phase5OwnerContracts = [
-  ['renderer/features/knowledge/review.ts', [
+  ['renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
     'createKnowledgeReview', 'activeMaterializedDocForRaw',
+    'typeFromPath', 'docByPath', 'isStackMode', 'setMobilePane',
     'activeMaterializeStreamForRaw', 'normalizeWikiChangeSetItem',
     'normalizeWikiChangeSet', 'rememberWikiChangeSet',
     'hydrateWikiChangeSetCurrentDocs', 'resetToRawSourceDetail',
@@ -359,8 +361,9 @@ const phase5OwnerContracts = [
     'renderWikiLegacyChangeSetReview', 'renderWikiChangeSetReview',
     'collectMaterializedDoc', 'findWikiChangeSet', 'collectWikiChangeSetDraft'
   ]],
-  ['renderer/features/knowledge/tree.ts', [
+  ['renderer/features/knowledge/tree.ts', 'createKnowledgeTree', [
     'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
+    'requestMoreWikiTreeDocs', 'requestMoreWikiFilterDocs',
     'wikiSortOrder', 'wikiPagePathDepth', 'compareWikiSidebarRows',
     'wikiAvailableCategories', 'renderWikiCategoryOptions',
     'nextWikiSortOrderForCategory', 'wikiSortablePagesForCategory',
@@ -404,8 +407,9 @@ const phase5OwnerContracts = [
     'renderLazyWikiFolder', 'renderLazyWikiTree', 'renderWikiTreeNode',
     'renderWikiStructureList', 'renderWikiNavigatorFilters'
   ]],
-  ['renderer/features/knowledge/editor.ts', [
+  ['renderer/features/knowledge/editor.ts', 'createKnowledgeEditor', [
     'createKnowledgeEditor', 'wikiStatCount', 'wikiRawSourceLimitChars',
+    'editorSourceDisplayTitle',
     'renderWikiRawBodySizeMeter', 'updateWikiRawBodySizeMeter',
     'wikiDocFreshnessStatus', 'wikiDocManagementMode',
     'renderWikiFreshnessBadge', 'renderWikiManagementBadge',
@@ -425,8 +429,11 @@ const phase5OwnerContracts = [
     'renderWikiDocActionStrip', 'renderWikiDocBody', 'wikiDetailFormPayload',
     'wikiTypeFromPath', 'wikiSourceEditorValue'
   ]],
-  ['renderer/features/knowledge/import.ts', [
+  ['renderer/features/knowledge/import.ts', 'createKnowledgeImport', [
     'createKnowledgeImport', 'wikiImportJobs', 'wikiKbImportJobs',
+    'synchronizeVectorStateForImport', 'showKnowledgeImportNotice',
+    'clearEditorModeAfterImport', 'refreshKnowledgeAfterImport',
+    'renderKnowledgeSummaryAfterImport', 'renderKnowledgeSidebarAfterImport',
     'latestWikiImportJob', 'activeWikiImportJob',
     'latestCompletedWikiImportJob', 'currentWikiImportPanelJob',
     'latestWikiKbImportJob', 'activeWikiKbImportJob',
@@ -444,7 +451,7 @@ const phase5OwnerContracts = [
     'renderWikiImportPanel', 'synchronizeKnowledgeJobs',
     'syncWikiImportState', 'syncWikiKbImportState'
   ]],
-  ['renderer/features/knowledge/view.ts', [
+  ['renderer/features/knowledge/view.ts', 'createKnowledgeView', [
     'createKnowledgeView', 'mountKnowledgeView', 'firstWikiDocForTab',
     'selectedWikiDocForTab', 'showKnowledgeNotice', 'renderKnowledgeSummary',
     'wikiTabCount', 'renderWikiTabSwitch', 'wikiSourceTitleComparable',
@@ -463,7 +470,7 @@ const phase5OwnerContracts = [
     'renderWikiKnowledgeWorkbench', 'renderKnowledgeWorkbench',
     'renderKnowledgeView', 'renderKnowledgeImportStatuses'
   ]],
-  ['renderer/features/knowledge/controller.ts', [
+  ['renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
     'createKnowledgeController', 'knowledgeAppApi', 'cacheWikiDocDetail',
     'loadWikiTreeChildren', 'reloadWikiTreePaths',
     'refreshWikiStateAfterDocMove', 'refreshWikiStateAfterDocBulkMove',
@@ -490,10 +497,10 @@ const phase5OwnerContracts = [
     'saveWikiDocument', 'deleteWikiDocument', 'saveWikiMaterializedDocument',
     'cancelKnowledgeJob'
   ]],
-  ['renderer/features/knowledge/events.ts', [
+  ['renderer/features/knowledge/events.ts', 'bindKnowledgeEvents', [
     'boundKnowledgeHosts', 'bindKnowledgeEvents'
   ]],
-  ['renderer/features/knowledge/index.ts', [
+  ['renderer/features/knowledge/index.ts', 'createKnowledgeFeature', [
     'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',
     'KNOWLEDGE_MANAGEMENT_META', 'knowledgeDocDetailCache',
     'knowledgePathLeaf', 'knowledgeLintFindings', 'createKnowledgeFeature',
@@ -854,6 +861,10 @@ function checkDependencyRules() {
     'src/wikiChangeSetReviewState.ts': 'module.exports = {};\n'
   }, 'external-renderer-require');
   assertDependencyViolation({
+    'renderer/features/knowledge/view.ts': "require('../../../src/wikiChangeSetReviewState');\n",
+    'src/wikiChangeSetReviewState.ts': 'module.exports = {};\n'
+  }, 'external-renderer-require');
+  assertDependencyViolation({
     'renderer/features/knowledge/view.ts': "require('../../state');\n",
     'renderer/state.ts': 'module.exports = {};\n'
   }, 'forbidden-renderer-layer');
@@ -977,34 +988,181 @@ function checkChatAppBoundary(sources) {
   );
 }
 
+function bindingIdentifierNames(name, output = []) {
+  if (ts.isIdentifier(name)) {
+    output.push(name.text);
+  } else if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    for (const element of name.elements) {
+      if (ts.isBindingElement(element)) bindingIdentifierNames(element.name, output);
+    }
+  }
+  return output;
+}
+
+function moduleBindingRecords(sourceFile) {
+  const records = [];
+  for (const statement of sourceFile.statements) {
+    if (ts.isFunctionDeclaration(statement) && statement.name) {
+      records.push({ name: statement.name.text, executable: true });
+      continue;
+    }
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      const executable = Boolean(
+        declaration.initializer
+        && (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))
+      );
+      for (const name of bindingIdentifierNames(declaration.name)) {
+        records.push({ name, executable });
+      }
+    }
+  }
+  return records;
+}
+
+function enclosingFunctionDeclarationName(node) {
+  let current = node.parent;
+  while (current) {
+    if (ts.isFunctionDeclaration(current)) return current.name?.text || '';
+    if (ts.isFunctionLike(current)) return '';
+    current = current.parent;
+  }
+  return '';
+}
+
+function knowledgeAppStructure(appSource) {
+  const sourceFile = ts.createSourceFile(
+    'renderer/app.ts',
+    appSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+  const stateMembers = [];
+  const selectorCalls = [];
+  const knowledgeViewMembers = [];
+  let approvedBusySelectorCount = 0;
+  let approvedBusyInertAssignmentCount = 0;
+
+  function visit(node) {
+    if (
+      ts.isPropertyAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'state'
+      && /^(?:wiki|knowledge)/i.test(node.name.text)
+    ) {
+      stateMembers.push(node.name.text);
+    }
+    if (
+      ts.isElementAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'state'
+      && node.argumentExpression
+      && ts.isStringLiteralLike(node.argumentExpression)
+      && /^(?:wiki|knowledge)/i.test(node.argumentExpression.text)
+    ) {
+      stateMembers.push(node.argumentExpression.text);
+    }
+    if (
+      ts.isPropertyAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'knowledgeView'
+    ) {
+      knowledgeViewMembers.push(node.name.text);
+      if (
+        node.name.text === 'inert'
+        && ts.isBinaryExpression(node.parent)
+        && node.parent.left === node
+        && node.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+        approvedBusyInertAssignmentCount += 1;
+      }
+    }
+    if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && ['getElementById', 'querySelector', 'querySelectorAll'].includes(node.expression.name.text)
+      && node.arguments.length > 0
+      && ts.isStringLiteralLike(node.arguments[0])
+      && /(?:wiki|knowledge)/i.test(node.arguments[0].text)
+    ) {
+      const method = node.expression.name.text;
+      const selector = node.arguments[0].text;
+      const declaration = ts.isVariableDeclaration(node.parent) ? node.parent : null;
+      const approved = method === 'getElementById'
+        && selector === 'view-knowledge'
+        && enclosingFunctionDeclarationName(node) === 'syncUiBusyState'
+        && declaration
+        && ts.isIdentifier(declaration.name)
+        && declaration.name.text === 'knowledgeView'
+        && declaration.initializer === node;
+      if (approved) approvedBusySelectorCount += 1;
+      else selectorCalls.push(`${method}:${selector}`);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+
+  return {
+    moduleBindings: moduleBindingRecords(sourceFile),
+    stateMembers,
+    selectorCalls,
+    knowledgeViewMembers,
+    approvedBusySelectorCount,
+    approvedBusyInertAssignmentCount
+  };
+}
+
 function assertKnowledgeAppBoundary(appSource) {
+  const dependencyRequests = literalRelativeRequires('renderer/app.ts', appSource);
+  const knowledgeDependencyRequests = dependencyRequests.filter((request) =>
+    /^\.\/features\/knowledge(?:\/|$)/.test(request)
+    || /wikiChangeSetReviewState/.test(request)
+  );
   assert(
-    appSource.includes("require('./features/knowledge')"),
+    knowledgeDependencyRequests.includes('./features/knowledge'),
     'Knowledge facade import missing'
   );
   assert(
-    !appSource.includes("require('./features/knowledge/"),
+    knowledgeDependencyRequests.length === 1
+      && knowledgeDependencyRequests[0] === './features/knowledge',
     'app bypasses Knowledge facade'
   );
+
+  const structure = knowledgeAppStructure(appSource);
+  const executableBindings = structure.moduleBindings
+    .filter((record) => record.executable && /(?:wiki|knowledge)/i.test(record.name))
+    .map((record) => record.name);
   assert(
-    !appSource.includes("require('../src/wikiChangeSetReviewState')"),
-    'app retains review-state import'
+    executableBindings.length === 0,
+    `renderer app still owns Knowledge executable bindings:${JSON.stringify(executableBindings)}`
+  );
+  const compositionBindings = structure.moduleBindings
+    .filter((record) => /(?:wiki|knowledge)/i.test(record.name))
+    .map((record) => record.name)
+    .sort();
+  const approvedCompositionBindings = [
+    'createKnowledgeFeature',
+    'knowledgeFeature',
+    'wikiPathFromCitation'
+  ].sort();
+  assert(
+    JSON.stringify(compositionBindings) === JSON.stringify(approvedCompositionBindings),
+    `renderer app Knowledge composition bindings mismatch:${JSON.stringify(compositionBindings)}`
   );
   assert(
-    !/\b(?:WIKI_TAB_DEFS|WIKI_TABS|WIKI_FRESHNESS_META|WIKI_MANAGEMENT_META)\b/.test(appSource),
-    'renderer app still owns Knowledge presentation policy'
+    structure.stateMembers.length === 0,
+    `renderer app still accesses Knowledge state:${JSON.stringify(structure.stateMembers)}`
   );
   assert(
-    !/function\s+(?:wikiDocDetailCache|wikiPathLeaf|wikiLintFindings)\b/.test(appSource),
-    'renderer app still owns Knowledge selectors or transforms'
+    structure.selectorCalls.length === 0,
+    `renderer app still owns Knowledge selectors:${JSON.stringify(structure.selectorCalls)}`
   );
   assert(
-    !/data-wiki-|wikiRawSearch|wikiDocSearch|wikiCategoryFilter|wikiSourceFilter|wikiSortMode/.test(appSource),
-    'renderer app still contains Knowledge selector implementation'
-  );
-  assert(
-    !/getElementById\(['"]view-knowledge['"]\)[\s\S]{0,120}addEventListener/.test(appSource),
-    'renderer app still owns #view-knowledge listeners'
+    structure.approvedBusySelectorCount === 1
+      && structure.approvedBusyInertAssignmentCount === 1
+      && structure.knowledgeViewMembers.every((member) => member === 'inert'),
+    'renderer app approved Knowledge busy selector mismatch'
   );
   assert(
     /knowledgeFeature\.bindEvents\(\)/.test(appSource),
@@ -1047,7 +1205,27 @@ function checkPhase5ContractMutations(sources) {
     ],
     [
       `${appSource}\ndocument.getElementById('view-knowledge')?.addEventListener('click', () => {});\n`,
-      'renderer app still owns #view-knowledge listeners'
+      'renderer app still owns Knowledge selectors'
+    ],
+    [
+      `${appSource}\nrequire("./features/knowledge/controller");\n`,
+      'app bypasses Knowledge facade'
+    ],
+    [
+      `${appSource}\ndocument.querySelector('#view-knowledge')?.addEventListener('click', () => {});\n`,
+      'renderer app still owns Knowledge selectors'
+    ],
+    [
+      `${appSource}\ndocument.querySelector('#knowledgeSidebar');\n`,
+      'renderer app still owns Knowledge selectors'
+    ],
+    [
+      `${appSource}\nfunction renderUnauthorizedWikiPanel() {}\n`,
+      'renderer app still owns Knowledge executable bindings'
+    ],
+    [
+      `${appSource}\nstate.wikiDocs;\n`,
+      'renderer app still accesses Knowledge state'
     ]
   ]) {
     assertThrows(
@@ -1056,18 +1234,49 @@ function checkPhase5ContractMutations(sources) {
     );
   }
 
-  const duplicateOwnerSources = new Map(sources);
-  duplicateOwnerSources.set(
-    'renderer/app.ts',
-    `${appSource}\nfunction renderKnowledgeWorkbench() {}\n`
+  assertThrows(
+    () => assertKnowledgeAppBoundary(
+      `${appSource}\nfunction renderKnowledgeWorkbench() {}\n`
+    ),
+    'renderer app still owns Knowledge executable bindings'
+  );
+
+  const indexOwnerContract = phase5OwnerContracts.find(
+    ([relativePath]) => relativePath === 'renderer/features/knowledge/index.ts'
+  );
+  const indexFactoryName = indexOwnerContract?.[1] || '';
+  const indexOwnerNames = indexOwnerContract?.[2] || [];
+  const extraDirectBindingSources = new Map(sources);
+  extraDirectBindingSources.set(
+    'renderer/features/knowledge/index.ts',
+    rendererSourceText(sources, 'renderer/features/knowledge/index.ts').replace(
+      '  function bindKnowledgeFeatureEvents() {',
+      '  const unexpectedKnowledgeBinding = () => {};\n\n  function bindKnowledgeFeatureEvents() {'
+    )
   );
   assertThrows(
-    () => assertDeclarationOwners(
-      duplicateOwnerSources,
-      'renderer/features/knowledge/view.ts',
-      ['renderKnowledgeWorkbench']
+    () => assertExactOwnedExecutableBindings(
+      extraDirectBindingSources,
+      'renderer/features/knowledge/index.ts',
+      indexFactoryName,
+      indexOwnerNames
     ),
-    'renderer_declaration_duplicate:renderKnowledgeWorkbench'
+    'renderer owned executable bindings mismatch:renderer/features/knowledge/index.ts'
+  );
+
+  const nestedBindingSources = new Map(sources);
+  nestedBindingSources.set(
+    'renderer/features/knowledge/index.ts',
+    rendererSourceText(sources, 'renderer/features/knowledge/index.ts').replace(
+      '  function bindKnowledgeFeatureEvents() {',
+      '  function bindKnowledgeFeatureEvents() {\n    const nestedKnowledgeCallback = () => {};'
+    )
+  );
+  assertExactOwnedExecutableBindings(
+    nestedBindingSources,
+    'renderer/features/knowledge/index.ts',
+    indexFactoryName,
+    indexOwnerNames
   );
 }
 
@@ -1109,9 +1318,8 @@ function main() {
   for (const [relativePath, names] of phase4OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
   }
-  for (const [relativePath, names] of phase5OwnerContracts) {
-    assertDeclarationOwners(sources, relativePath, names);
-    assertExactOwnedFunctions(sources, relativePath, names);
+  for (const [relativePath, factoryName, names] of phase5OwnerContracts) {
+    assertExactOwnedExecutableBindings(sources, relativePath, factoryName, names);
   }
   for (const [relativePath, names] of phase2ExportContracts) {
     assertExactExports(sources, relativePath, names);
@@ -1139,6 +1347,7 @@ function main() {
     assertExactDependencies(sources, relativePath, requests);
   }
   checkKnowledgeSourceImportContract(sources);
+  checkDependencyRules();
   checkPhase5ContractMutations(sources);
   assertRendererModuleApi(sources, {
     relativePath: 'renderer/shared/models.ts',
@@ -1180,7 +1389,6 @@ function main() {
     realIssues.length === 0,
     `unresolved renderer identifiers:\n${JSON.stringify(realIssues, null, 2)}`
   );
-  checkDependencyRules();
   checkModuleApiContract();
   checkSoleEntryContract();
   const realViolations = rendererDependencyViolations(repoRoot);

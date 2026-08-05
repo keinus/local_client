@@ -489,23 +489,19 @@ git commit -m "refactor(renderer): compose knowledge feature"
 - [x] **Step 1: Add exhaustive owner and exact export contracts**
 
 Create `phase5OwnerContracts`, `phase5ExportContracts`, and
-`phase5FactoryContracts`. List every top-level declaration now owned by each
-Knowledge module. Require exact single-factory exports for leaves and exact
-facade members for `index.ts`.
+`phase5FactoryContracts`. List every module-scope and direct factory-scope
+executable binding now owned by each Knowledge module, including named arrow and
+function-expression bindings while excluding nested callbacks and lexical
+locals. Require exact single-factory exports for leaves and exact facade members
+for `index.ts`.
 
 - [x] **Step 2: Close the app boundary**
 
-Assert:
-
-```ts
-assert(appSource.includes("require('./features/knowledge')"), 'Knowledge facade import missing');
-assert(!appSource.includes("require('./features/knowledge/"), 'app bypasses Knowledge facade');
-assert(!appSource.includes("require('../src/wikiChangeSetReviewState')"), 'app retains review-state import');
-```
-
-Reject Knowledge selectors and `#view-knowledge` listener ownership in
-`renderer/app.ts`; retain only the approved facade import and Shell/global
-listeners.
+Parse app dependencies and require exactly `./features/knowledge` for Knowledge,
+regardless of quote style. Structurally reject Knowledge state access, direct
+Wiki/Knowledge executable bindings, and Knowledge DOM selector ownership except
+the exact inert busy selector. Retain only the approved facade composition
+bindings and Shell/global listeners.
 
 - [x] **Step 3: Retarget source smokes to exact owners**
 
@@ -564,3 +560,8 @@ Critical/Important/Minor findings, and verify that no Knowledge implementation
 or direct review-state import remains in `renderer/app.ts`. Fix valid findings,
 rerun the affected focused tests, and repeat `npm.cmd run smoke:all` before
 claiming completion.
+
+Review correction round 1 closed three Important gaps: scope-correct ownership
+of 13 factory-direct arrow bindings, a structural positive app boundary, and an
+external review-state exception restricted to exact `review.ts`. The focused
+checks, 17-command matrix, and 126-suite full gate were rerun from scratch.

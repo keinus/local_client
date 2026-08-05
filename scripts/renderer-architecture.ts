@@ -9,12 +9,11 @@ const {
 
 const UNRESOLVED_IDENTIFIER_CODES = new Set([2304, 2503, 2552, 18004]);
 const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
-  sourcePath?: string;
-  sourcePrefix?: string;
+  sourcePath: string;
   targetPath: string;
 }> = [
   {
-    sourcePrefix: 'renderer/features/knowledge/',
+    sourcePath: 'renderer/features/knowledge/review.ts',
     targetPath: 'src/wikiChangeSetReviewState.ts'
   }
 ];
@@ -134,10 +133,7 @@ function isAllowedRendererLayer(sourcePath, targetPath) {
 function isAllowedExternalRendererDependency(sourcePath, targetPath) {
   return ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES.some((rule) =>
     rule.targetPath === targetPath
-    && (
-      rule.sourcePath === sourcePath
-      || (rule.sourcePrefix && sourcePath.startsWith(rule.sourcePrefix))
-    )
+    && rule.sourcePath === sourcePath
   );
 }
 
