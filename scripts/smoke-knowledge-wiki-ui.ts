@@ -57,6 +57,21 @@ function assertIncludesAny(text, candidates, message) {
   assert(candidates.some((candidate) => text.includes(candidate)), `${message}: ${candidates.join(' | ')}`);
 }
 
+function actionAttributePattern(action) {
+  return new RegExp(`(?:^|[^\\w-])${action}(?=[\\s=>])`);
+}
+
+function checkActionAttributePattern() {
+  for (const action of ['data-wiki-import-run', 'data-kb-export-zip', 'data-kb-import-zip']) {
+    const pattern = actionAttributePattern(action);
+    assert(pattern.test(`<button ${action}>`), `action attribute matcher rejected valid boolean attribute:${action}`);
+    assert(pattern.test(`<button ${action}="1">`), `action attribute matcher rejected valid valued attribute:${action}`);
+    assert(!pattern.test(`<button x-${action}>`), `action attribute matcher accepted prefixed attribute:${action}`);
+    assert(!pattern.test(`<button ${action}-mutated>`), `action attribute matcher accepted suffixed attribute:${action}`);
+    assert(!pattern.test('<button data-unrelated>'), `action attribute matcher accepted deleted attribute:${action}`);
+  }
+}
+
 function rendererPayloadAsset(repoRoot, key) {
   const payloadPath = path.join(repoRoot, 'build', 'renderer', 'renderer.payload');
   const payload = JSON.parse(fs.readFileSync(payloadPath, 'utf8'));
@@ -174,6 +189,7 @@ function runWikiChangeSetReviewStateSmoke() {
 }
 
 function main() {
+  checkActionAttributePattern();
   const repoRoot = path.join(__dirname, '..', '..');
   const rendererSources = readRendererSources(repoRoot);
   const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
@@ -240,7 +256,7 @@ function main() {
   for (const [owner, actions] of actionOwnerContracts) {
     const ownerSource = rendererFunctionSource(rendererSources, owner);
     for (const action of actions) {
-      const actionPattern = new RegExp(`${action}(?=[\\s=>])`);
+      const actionPattern = actionAttributePattern(action);
       assert(actionPattern.test(ownerSource), `missing UI action ${owner}:${action}`);
     }
   }
