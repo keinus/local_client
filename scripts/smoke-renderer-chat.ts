@@ -38,7 +38,13 @@ function constructionGuard() {
   return {
     globals: {
       window: browserGlobal('window'),
-      document: browserGlobal('document')
+      document: browserGlobal('document'),
+      setTimeout: (...args) => touch(`setTimeout:${args.length}`),
+      clearTimeout: (...args) => touch(`clearTimeout:${args.length}`),
+      setInterval: (...args) => touch(`setInterval:${args.length}`),
+      clearInterval: (...args) => touch(`clearInterval:${args.length}`),
+      requestAnimationFrame: (...args) => touch(`requestAnimationFrame:${args.length}`),
+      cancelAnimationFrame: (...args) => touch(`cancelAnimationFrame:${args.length}`)
     },
     boundary(name, result: any = undefined) {
       return () => {

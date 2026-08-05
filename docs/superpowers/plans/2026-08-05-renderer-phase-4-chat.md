@@ -171,6 +171,7 @@ git commit -m "refactor(renderer): extract chat message presentation"
 **Interfaces:**
 - `createChatView({ state, modelService, history, messagesView, attachmentService, dom, ports })` returns `mount`, `showNotice`, `mergeWorkspaceConversationRenderOptions`, `scheduleWorkspaceConversationRender`, `flushWorkspaceConversationRender`, `workspacePromptElement`, `setActiveWorkspacePromptValue`, `workspaceChatControlsExpanded`, `resizeWorkspacePrompt`, `workspaceChatScrollElement`, `rememberWorkspaceChatScroll`, `afterConversationRender`, `renderWorkspaceTuningUi`, `currentWorkspaceMode`, `renderStatusSummary`, `syncWorkspaceStatusPanel`, `syncChatComposerState`, `normalizeSessionTuningValue`, `hasDuplicateChatAttachment`, `addChatAttachmentFiles`, `removeChatAttachment`, `renderChatAttachmentPreview`, `currentSessionPresetKey`, `filteredThreads`, `renderSessionPresetButtons`, `renderModelSelect`, `renderThreadList`, `renderWorkspaceSidebar`, `renderWorkspaceModeUi`, `renderWorkspaceConversation`, and `syncChatControls`.
 - Shell ports are `conversationFindToolbarHtml`, `conversationFindState`, `syncConversationFindHighlights`, and `nextPaintFrame`; they remain lazy named callbacks.
+- Implementation note: the internal view factory also retains named projection and scroll-policy helpers consumed by `messages-view.ts` and `controller.ts`. They stay private to `createChatFeature`; only the exact 24-port facade below crosses the feature boundary. Task 5 intentionally resolves the mutual view/controller/message dependencies with lazy named closures, and the construction-silence smoke guards DOM, preload callbacks, timers, and animation frames against early invocation.
 
 - [x] **Step 1: Add the failing view ownership/API contract**
 
@@ -242,19 +243,19 @@ Run build, Chat/architecture smokes, bootstrap resilience, history, continuation
 - `createChatFeature(dependencies)` constructs history, RAG, messages view, view, and controller without browser/preload/timer side effects.
 - The exact public facade is `mount`, `render`, `bindEvents`, `showNotice`, `workspacePromptElement`, `resizePrompt`, `renderSidebar`, `renderConversation`, `renderStatus`, `syncControls`, `onModelsChanged`, `threadDisplayTitle`, `createNewThreadId`, `persistActiveThreadId`, `applyInitialDefaults`, `applySessionPreset`, `refreshHistory`, `pendingMessagesForThread`, `clearPendingStream`, `cancel`, `send`, `handleStream`, `handleCitationClick`, and `loadPromptResources`.
 
-- [ ] **Step 1: Add failing facade and construction-silence assertions**
+- [x] **Step 1: Add failing facade and construction-silence assertions**
 
 Assert the exact public keys above and use a browser-global proxy to prove factory construction does not touch DOM, preload, timers, or animation frames.
 
-- [ ] **Step 2: Construct Chat before Admin and wire lazy cycles**
+- [x] **Step 2: Construct Chat before Admin and wire lazy cycles**
 
 Declare `let chatFeature = null; let adminFeature = null;`, create the model service with lazy Chat/Admin notifications, construct Chat, then construct Admin with the existing named Chat methods sourced from `chatFeature`. Factories must finish before `renderViews()` or `bindEvents()`.
 
-- [ ] **Step 3: Route lifecycle and stream calls through the facade**
+- [x] **Step 3: Route lifecycle and stream calls through the facade**
 
 Use `chatFeature.mount()` inside `renderViews()`, facade render calls in `updateView()`, `chatFeature.handleStream` for the preload Chat stream, and facade bootstrap methods for prompt loading, defaults, model refresh, and history refresh.
 
-- [ ] **Step 4: Verify facade wiring and commit**
+- [x] **Step 4: Verify facade wiring and commit**
 
 Run Chat/Admin/architecture/services/bootstrap/model-sync/workspace smokes and commit with `refactor(renderer): compose chat feature`.
 
@@ -271,19 +272,19 @@ Run Chat/Admin/architecture/services/bootstrap/model-sync/workspace smokes and c
 - `bindChatEvents({ state, view, controller, history, modelService, attachmentService })` owns the workspace-host thread click/input handlers; model, RAG, stream, Top-K, model refresh, status/control toggles; send/cancel; attachment input/remove; prompt clear/input/keydown/paste; Chat message scroll/save; workspace scroll; and session preset button handlers.
 - Window `resize`, `beforeunload`, and `chat:citation-click` remain registered in `app.ts`; their bodies call facade methods where Chat behavior is needed.
 
-- [ ] **Step 1: Add failing event ownership and one-bind behavior assertions**
+- [x] **Step 1: Add failing event ownership and one-bind behavior assertions**
 
 Assert `bindChatEvents` is the only exported event symbol and bind against a fake DOM that records event target/type/order.
 
-- [ ] **Step 2: Move Chat listener bodies verbatim**
+- [x] **Step 2: Move Chat listener bodies verbatim**
 
 Preserve listener order, async boundaries, IME guard, attachment-pending guard, request cancellation branch, scroll options, prompt focus, and session preset ordering.
 
-- [ ] **Step 3: Bind through the facade at the existing position**
+- [x] **Step 3: Bind through the facade at the existing position**
 
 Replace the Chat block inside `bindEvents()` with `chatFeature.bindEvents()` between Agentic and Knowledge registration. Keep the three global listeners in their existing relative order.
 
-- [ ] **Step 4: Verify events and commit**
+- [x] **Step 4: Verify events and commit**
 
 Run Chat/architecture/workspace/attachment-paste/bootstrap smokes and commit with `refactor(renderer): extract chat events`.
 
@@ -298,15 +299,15 @@ Run Chat/architecture/workspace/attachment-paste/bootstrap smokes and commit wit
 - Every Chat-owned declaration is present exactly once in its locked file.
 - `renderer/app.ts` contains Chat construction/wiring and global-listener delegation only; no Chat transformation, rendering, controller, or Chat-host event implementation remains.
 
-- [ ] **Step 1: Add the complete exact ownership matrix**
+- [x] **Step 1: Add the complete exact ownership matrix**
 
 Lock every factory/private declaration to its Chat file, exact CommonJS exports, exact factory APIs, zero unresolved identifiers, zero dependency violations, and sole renderer entry.
 
-- [ ] **Step 2: Migrate remaining expected-module source assertions**
+- [x] **Step 2: Migrate remaining expected-module source assertions**
 
 Use `rendererFunctionSource()` or the exact Chat module source. Do not concatenate renderer files and do not leave duplicate compatibility implementations in `app.ts`.
 
-- [ ] **Step 3: Run targeted and full verification**
+- [x] **Step 3: Run targeted and full verification**
 
 ```powershell
 npm.cmd run build
@@ -332,7 +333,7 @@ git diff --check
 
 Expected: every command exits 0; `smoke:all` reports all suites passing, including the new Chat suite.
 
-- [ ] **Step 4: Commit the phase gate**
+- [x] **Step 4: Commit the phase gate**
 
 ```powershell
 git add -- renderer scripts package.json docs/superpowers/plans/2026-08-05-renderer-phase-4-chat.md

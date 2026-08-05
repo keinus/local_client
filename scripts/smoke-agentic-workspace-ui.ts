@@ -49,6 +49,15 @@ function main() {
   const conversationRunSource = rendererFunctionSource(rendererSources, 'renderAgenticConversationRun');
   const streamHandlerSource = rendererFunctionSource(rendererSources, 'handleAgenticStream');
   const chatStreamHandlerSource = rendererFunctionSource(rendererSources, 'handleChatStream');
+  const chatRenderSchedulerSource = rendererFunctionSource(
+    rendererSources,
+    'scheduleWorkspaceConversationRender'
+  );
+  const agenticPreludeEventLabelSource = rendererFunctionSource(
+    rendererSources,
+    'agenticPreludeEventLabel'
+  );
+  const agenticPreludeSource = rendererFunctionSource(rendererSources, 'agenticPrelude');
   const appendRunEventSource = rendererFunctionSource(rendererSources, 'appendAgenticRunEvent');
   const transcriptSegmentsSource = rendererFunctionSource(rendererSources, 'agenticRunTranscriptSegments');
   const liveAppendSource = rendererDeclarationSources(rendererSources, [
@@ -151,7 +160,7 @@ function main() {
   assert(/function\s+handleAgenticStream/.test(app), 'agentic stream handler missing');
   assert(!/if\s*\(event\.done\)\s*\{\s*state\.agenticStreamRequestId\s*=\s*''/.test(streamHandlerSource), 'Agentic done event must not release request ownership before start-run IPC settles');
   assert(/if\s*\(state\.agenticStreamRequestId\s*===\s*streamRequestId\)\s*\{\s*state\.agenticRunning\s*=\s*false;\s*state\.agenticStreamRequestId\s*=\s*'';/.test(startRunSource), 'Agentic start-run finally should release the matching request and running state together');
-  assert(/function\s+scheduleWorkspaceConversationRender/.test(app), 'workspace chat stream render scheduler missing');
+  assert(/function\s+scheduleWorkspaceConversationRender/.test(chatRenderSchedulerSource), 'workspace chat stream render scheduler missing');
   assert(/scheduleWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream handler should coalesce conversation renders');
   assert(/flushWorkspaceConversationRender\(\)/.test(chatStreamHandlerSource), 'Workspace chat stream completion should flush pending conversation renders');
   assert(/function\s+renderAgenticRunList/.test(app), 'run list renderer missing');
@@ -355,7 +364,11 @@ function main() {
   assert(/agenticEventCanPatchLiveTranscript\(type\)/.test(streamHandlerSource), 'Agentic patchable deltas should bypass structural transcript rerenders after a successful live patch');
   assert(/function\s+agenticEventNeedsTranscriptRender/.test(agenticEventsSource), 'Agentic structural stream events should trigger transcript remounts');
   assert(agenticEventLabelSource.includes('function agenticEventLabel'), 'Agentic renderer should have one transcript event label implementation');
-  assert(/function\s+agenticPreludeEventLabel/.test(app) && /map\(agenticPreludeEventLabel\)/.test(app), 'Agentic message prelude should use its own filtered event label implementation');
+  assert(
+    /function\s+agenticPreludeEventLabel/.test(agenticPreludeEventLabelSource)
+      && /map\(agenticPreludeEventLabel\)/.test(agenticPreludeSource),
+    'Agentic message prelude should use its own filtered event label implementation'
+  );
   assert(/'reasoning_delta'/.test(agenticEventNeedsTranscriptRenderSource), 'Agentic reasoning deltas should be classified for immediate transcript visibility');
   assert(/agenticEventNeedsTranscriptRender\(type\)[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic structural events should request segmented transcript rerenders');
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
@@ -415,7 +428,7 @@ function main() {
   assert(/event\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic reasoning stream should request a coalesced visible thinking update');
   assert(/appendAgenticRunThinking\(runId,\s*agentic\.reasoning\)/.test(streamHandlerSource), 'Agentic progress reasoning should be stored as thinking');
   assert(/agentic\.reasoning[\s\S]*transcriptNeedsRender\s*=\s*true/.test(streamHandlerSource), 'Agentic progress reasoning should request a coalesced visible thinking update');
-  assert(/reasoning_content\s*=\s*appendReadableTextChunk\(String\(pendingAssistant\.reasoning_content\s*\|\|\s*''\),\s*event\.reasoning\)/.test(app), 'Workspace thinking chunks should be joined with a readable boundary');
+  assert(/reasoning_content\s*=\s*appendReadableTextChunk\(String\(pendingAssistant\.reasoning_content\s*\|\|\s*''\),\s*event\.reasoning\)/.test(chatStreamHandlerSource), 'Workspace thinking chunks should be joined with a readable boundary');
   assert(!/appendAgenticRunOutput\(runId,\s*event\.reasoning\)/.test(streamHandlerSource), 'Agentic reasoning should not be appended as plain answer text');
   assert(/command:\s*commandText/.test(read('src/agentic/tools/terminalTool.ts')) && /cwd,/.test(read('src/agentic/tools/terminalTool.ts')), 'Terminal tool result should retain command and cwd context');
   assert(/function\s+eventTextField/.test(providerServer), 'Agentic provider stream should preserve text/reasoning whitespace in wire events');

@@ -177,6 +177,10 @@ function main() {
   const repoRoot = path.join(__dirname, '..', '..');
   const rendererSources = readRendererSources(repoRoot);
   const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
+  const chatViewText = rendererSourceText(rendererSources, 'renderer/features/chat/view.ts');
+  const chatControllerText = rendererSourceText(rendererSources, 'renderer/features/chat/controller.ts');
+  const chatRagText = rendererSourceText(rendererSources, 'renderer/features/chat/rag.ts');
+  const chatMessagesText = rendererSourceText(rendererSources, 'renderer/features/chat/messages-view.ts');
   const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
   const ipcText = fs.readFileSync(path.join(repoRoot, 'src', 'ipc.ts'), 'utf8');
   const preloadText = fs.readFileSync(path.join(repoRoot, 'preload.ts'), 'utf8');
@@ -232,8 +236,6 @@ function main() {
     'data-wiki-show-revisions',
     'data-wiki-restore-revision',
     'data-wiki-run-lint',
-    'data-chat-save-wiki',
-    'data-chat-wiki-draft-save',
     'data-wiki-import-markdown-folder',
     'data-wiki-import-pick-folder',
     'data-wiki-import-run',
@@ -242,6 +244,9 @@ function main() {
   ];
   for (const action of actions) {
     assert(appText.includes(action), `missing UI action ${action}`);
+  }
+  for (const action of ['data-chat-save-wiki', 'data-chat-wiki-draft-save']) {
+    assert(chatMessagesText.includes(action), `missing Chat UI action ${action}`);
   }
   assert(appText.includes('function wikiImportErrorMessage'), 'markdown import should map worker errors to user-facing messages');
   assert(appText.includes('Markdown 파일(.md)이 없습니다'), 'markdown import should explain empty-folder failures');
@@ -314,12 +319,15 @@ function main() {
   assert(appText.includes('function beginUiBusy'), 'renderer should expose a shared busy cursor guard');
   assert(appText.includes("document.documentElement.classList.toggle('app-busy', busy);"), 'busy state should toggle the root cursor class');
   assert(stylesText.includes('html.app-busy *'), 'busy state should force a progress cursor across interactive UI');
-  assert(appText.includes('id="sessionRagEnabled"'), 'workspace should expose a RAG on/off toggle');
-  assert(appText.includes('workspaceRagModeLabel'), 'workspace should render the current RAG mode from state');
-  assert(appText.includes('enabled: Boolean(state.ragEnabled)'), 'workspace chat payload should honor the RAG toggle');
+  assert(chatViewText.includes('id="sessionRagEnabled"'), 'workspace should expose a RAG on/off toggle');
+  assert(chatViewText.includes('workspaceRagModeLabel'), 'workspace should render the current RAG mode from state');
+  assert(
+    rendererFunctionSource(rendererSources, 'buildPayload').includes("context.ragEnabled : state.ragEnabled) && !attachmentMetadata.length"),
+    'workspace chat payload should honor the RAG toggle'
+  );
   assert(rendererLacks(rendererSources, '일반 RAG 고정'), 'workspace RAG mode must not be fixed on in the UI');
   const workspaceSummaryBlock = rendererFunctionSource(rendererSources, 'renderStatusSummary');
-  assert(workspaceSummaryBlock.includes("SESSION_PRESET_LABELS[presetKey] || '사용자 설정'"), 'workspace preset fallback copy should be readable Korean');
+  assert(workspaceSummaryBlock.includes("sessionPresetLabels[presetKey] || '사용자 설정'"), 'workspace preset fallback copy should be readable Korean');
   assert(workspaceSummaryBlock.includes("workspaceStatusPillHtml('대화 상태'"), 'workspace status pill label should be readable Korean');
   assert(!workspaceSummaryBlock.includes("'???"), 'workspace summary must not include broken question-mark labels');
   assert(!workspaceSummaryBlock.includes("'??"), 'workspace summary must not include broken question-mark labels');
@@ -331,13 +339,13 @@ function main() {
   assert(workspaceModeBlock.includes("chatToggle.textContent = chatControlsExpanded ? '세부 설정 닫기' : '세부 설정';"), 'workspace chat settings toggle copy should be readable Korean');
   assert(workspaceModeBlock.includes("composerLabel.textContent = '질문';"), 'workspace composer label should be readable Korean');
   assert(!workspaceModeBlock.includes("'??"), 'workspace mode copy must not include broken question-mark labels');
-  assert(appText.includes('workspace-shell workspace-console-shell'), 'workspace should use compact console shell chrome');
-  assert(appText.includes('workspace-mode-panel workspace-runtime-strip'), 'workspace runtime controls should use compact Raw/Wiki-style strip chrome');
+  assert(chatViewText.includes('workspace-shell workspace-console-shell'), 'workspace should use compact console shell chrome');
+  assert(chatViewText.includes('workspace-mode-panel workspace-runtime-strip'), 'workspace runtime controls should use compact Raw/Wiki-style strip chrome');
   assert(rendererLacks(rendererSources, 'workspaceChatControlsNotice'), 'workspace should not render the duplicate top runtime summary pill');
-  assert(appText.includes('workspace-runtime-primary-bar'), 'workspace should keep model and presets in a compact primary bar');
-  assert(appText.includes('workspace-runtime-secondary-grid'), 'workspace should move advanced controls into a secondary panel');
-  assert(appText.includes('conversation-panel chat-stage-panel workspace-chat-layout'), 'workspace conversation should expose a dedicated balanced chat layout class');
-  assert(appText.includes('chat-scroll-wrap workspace-message-stage'), 'workspace message list should expose a dedicated flexible stage class');
+  assert(chatViewText.includes('workspace-runtime-primary-bar'), 'workspace should keep model and presets in a compact primary bar');
+  assert(chatViewText.includes('workspace-runtime-secondary-grid'), 'workspace should move advanced controls into a secondary panel');
+  assert(chatViewText.includes('conversation-panel chat-stage-panel workspace-chat-layout'), 'workspace conversation should expose a dedicated balanced chat layout class');
+  assert(chatViewText.includes('chat-scroll-wrap workspace-message-stage'), 'workspace message list should expose a dedicated flexible stage class');
   assert(/\.workspace-console-shell\s*\{[\s\S]*grid-template-rows:\s*auto minmax\(0,\s*1fr\);/.test(stylesText), 'workspace shell should give the conversation the flexible row');
   assert(/\.workspace-console-shell\s+\.workspace-session-header\s*\{[\s\S]*display:\s*none;/.test(stylesText), 'workspace should not spend vertical space on a large title header');
   assert(/\.workspace-runtime-primary-bar\s*\{[\s\S]*grid-template-columns:\s*minmax\(220px,\s*1fr\) minmax\(300px,\s*auto\) auto;/.test(stylesText), 'workspace primary bar should align model, presets, and details toggle');
@@ -514,10 +522,10 @@ function main() {
   assert(citationAuditPreludeBlock.includes('function citationAuditPrelude'), 'citation audit prelude renderer missing');
   assert(citationAuditPreludeBlock.includes('BM25'), 'citation audit prelude should display BM25 timing');
   assert(citationAuditPreludeBlock.includes('Semantic'), 'citation audit prelude should display semantic search timing');
-  assert(appText.includes('function parseContextCapacityError'), 'workspace chat should parse 400/413 context capacity errors');
-  assert(appText.includes('compact_on_context_error'), 'workspace chat should request RAG compaction only after context capacity errors');
-  assert(appText.includes('context_error: contextCapacityError'), 'workspace chat should pass parsed context limit to RAG prepare');
-  assert(appText.includes('![400, 413].includes(status)'), 'workspace chat should not compact for non-400/413 errors');
+  assert(rendererFunctionSource(rendererSources, 'parseContextCapacityError').includes('function parseContextCapacityError'), 'workspace chat should parse 400/413 context capacity errors');
+  assert(chatControllerText.includes('compact_on_context_error'), 'workspace chat should request RAG compaction only after context capacity errors');
+  assert(chatControllerText.includes('context_error: contextCapacityError'), 'workspace chat should pass parsed context limit to RAG prepare');
+  assert(rendererFunctionSource(rendererSources, 'parseContextCapacityError').includes('![400, 413].includes(status)'), 'workspace chat should not compact for non-400/413 errors');
   const ragWorkerText = fs.readFileSync(path.join(repoRoot, 'src', 'workers', 'ragWorker.ts'), 'utf8');
   assert(ragWorkerText.includes('normalizeContextError(payload.contextError)'), 'RAG worker should accept renderer context-capacity error metadata');
   assert(ragWorkerText.includes('modelProfileWithContextLimit(modelProfile'), 'RAG worker should size budgets from the upstream-reported context limit');
@@ -529,7 +537,7 @@ function main() {
   assert(appText.includes('data-wiki-markdown-doc'), 'wiki document markdown mount point missing');
   assert(appText.includes('window.ChatMarkdownViewer.renderMarkdown'), 'wiki detail must use shared markdown renderer');
   assert(appText.includes('setKnowledgeDetailHtml'), 'wiki detail renderer should mount markdown after HTML replacement');
-  assert(appText.includes('modalCard.focus({ preventScroll: true });'), 'citation modal focus should not move the underlying markdown scroll position');
+  assert(chatMessagesText.includes('modalCard.focus({ preventScroll: true });'), 'citation modal focus should not move the underlying markdown scroll position');
   assert(rendererLacks(rendererSources, "modal.dataset.chatCitationClose = 'backdrop'"), 'citation modal should not close from backdrop clicks');
   assert(rendererLacks(rendererSources, "if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
   assert(appText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
@@ -574,21 +582,21 @@ function main() {
   assertIncludesAny(appText, ['Revision', '리비전', '버전 기록', '변경 이력'], 'Wiki detail should expose revision history');
   assertIncludesAny(appText, ['복원', '이 버전으로 복원'], 'revision history should expose restore action');
   assertIncludesAny(appText, ['Lint', 'lint', '지식 점검'], 'Knowledge UI should expose lint findings');
-  assert(appText.includes('자동 저장하지 않습니다.'), 'Chat filing must be explicit rather than automatic');
-  assert(appText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');
-  assert(appText.includes('data.chatSourceStrip') || appText.includes('dataset.chatSourceStrip'), 'Chat answers should mount a compact source strip for RAG citations');
+  assert(chatMessagesText.includes('자동 저장하지 않습니다.'), 'Chat filing must be explicit rather than automatic');
+  assert(chatMessagesText.includes('검토한 내용으로 Wiki 저장'), 'Chat filing should require a reviewed draft save');
+  assert(chatMessagesText.includes('data.chatSourceStrip') || chatMessagesText.includes('dataset.chatSourceStrip'), 'Chat answers should mount a compact source strip for RAG citations');
   const chatCitationFilterBlock = rendererDeclarationSources(rendererSources, [
     'usedRagCitationIds',
     'buildRagCitationMap'
   ]);
   assert(chatCitationFilterBlock.includes('const usedIds = usedRagCitationIds(markdown);'), 'Chat citation map should derive used IDs from the answer');
   assert(chatCitationFilterBlock.includes('!usedIds.has(citationId)'), 'Chat citation map should exclude retrieved but unused sources');
-  assert(appText.includes('buildRagCitationMap(messageRagTrace(message), message?.content)'), 'Chat source strips and Wiki drafts should filter citations against answer content');
-  assert(appText.includes('buildRagCitationMap(ragTrace, msg.content)'), 'Chat markdown should receive only citations used by the answer');
+  assert(chatMessagesText.includes('buildRagCitationMap(messageRagTrace(message), message?.content)'), 'Chat source strips and Wiki drafts should filter citations against answer content');
+  assert(chatMessagesText.includes('buildRagCitationMap(ragTrace, msg.content)'), 'Chat markdown should receive only citations used by the answer');
   const wikiCitationPathBlock = rendererFunctionSource(rendererSources, 'wikiPathFromCitation');
   assert(wikiCitationPathBlock.includes("if (sourceUri) return '';"), 'non-Wiki MCP citations must not be treated as Wiki paths');
   assert(chatCitationFilterBlock.includes('mcp_server_id'), 'Chat citation metadata should retain the MCP server id');
-  assert(appText.includes("startsWith('mcp://')"), 'MCP citation chips should expose a safe metadata view');
+  assert(chatMessagesText.includes("startsWith('mcp://')"), 'MCP citation chips should expose a safe metadata view');
   const buildCitationMap = new Function(`${rendererDeclarationSources(rendererSources, [
     'normalizeRagCitationId',
     'usedRagCitationIds',
@@ -640,7 +648,7 @@ function main() {
   assert(appText.includes('resetToRawSourceDetail(raw.path);'), 'direct wiki change-set flow should return to the refreshed raw source detail view');
   assert(appText.includes('wikiCreateChangeSet'), 'direct Source promotion should create a reviewable change set');
   assert(appText.includes('expectedSourceRevision'), 'Source saves should use optimistic revision protection');
-  assert(appText.includes('sourceRevision: source.sourceRevision || 1'), 'Chat filing should preserve Source revision provenance');
+  assert(chatMessagesText.includes('sourceRevision: source.sourceRevision || 1'), 'Chat filing should preserve Source revision provenance');
   assert(appText.includes('function wikiEditorFormIsDirty'), 'Wiki edit forms should protect unsaved metadata and body changes');
   assert(rendererFilesContaining(rendererSources, 'adminWikiIncludeNeedsRefreshInRag').length > 0, 'Admin should expose an explicit stale-Wiki RAG opt-in');
   assert(stylesText.includes('min-height: 180px'), 'Knowledge tree should retain a usable minimum height');
@@ -736,9 +744,9 @@ function main() {
   const payloadTooLargeBlock = rendererFunctionSource(rendererSources, 'isPayloadTooLargeResponse');
   assert(payloadTooLargeBlock.includes('available context size'), 'chat history compaction should detect context-size errors');
   assert(payloadTooLargeBlock.includes('too many tokens'), 'chat history compaction should detect token-limit errors');
-  assert(appText.includes('function maybeShowRagCompactionNotice'), 'renderer should surface RAG/history compaction notices');
-  assert(appText.includes('history_compaction_applied'), 'renderer should inspect history compaction trace');
-  assert(appText.includes('요청이 커서 RAG 문서와 이전 대화를 압축해 보냈습니다.'), 'renderer should tell the user when RAG and history were compacted');
+  assert(chatRagText.includes('function maybeShowRagCompactionNotice'), 'renderer should surface RAG/history compaction notices');
+  assert(chatRagText.includes('history_compaction_applied'), 'renderer should inspect history compaction trace');
+  assert(chatRagText.includes('요청이 커서 RAG 문서와 이전 대화를 압축해 보냈습니다.'), 'renderer should tell the user when RAG and history were compacted');
   assert(rendererFunctionSource(rendererSources, 'vectorRebuildJobs').includes('wiki_vector_rebuild'), 'renderer should track vector rebuild jobs');
   assert(rendererFunctionSource(rendererSources, 'vectorDrainJobs').includes('wiki_vector_drain'), 'renderer should track vector drain jobs');
   const vectorProgressBlock = rendererFunctionSource(rendererSources, 'renderAdminVectorProgress');
