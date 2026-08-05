@@ -1,0 +1,119 @@
+/* eslint-disable no-console */
+const path = require('node:path');
+const { readRendererSources } = require('./renderer-source-index');
+const { rendererDeclaration, commonJsExportNames } = require('./renderer-ast');
+const { loadRendererModule } = require('./renderer-module-runtime');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+
+const moduleContracts = [
+  ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']]
+];
+
+const facadeMembers = [
+  'mount', 'render', 'bindEvents', 'showNotice', 'confirmNavigation',
+  'isStackMode', 'setMobilePane', 'statCount', 'docSourceLinks',
+  'typeFromPath', 'getDocument', 'createDocument', 'onDraftSaved',
+  'openDocument', 'renderSummary', 'synchronizeJobs', 'refresh',
+  'refreshStats', 'handleMaterializeStream', 'clearEditorMode',
+  'loadDocument', 'renderWorkbench'
+];
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function assertExactKeys(value, expectedKeys, message) {
+  const actual = Object.keys(value).sort();
+  const expected = [...expectedKeys].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `${message}: ${JSON.stringify(actual)}`
+  );
+}
+
+function constructionGuard() {
+  const touches = [];
+  let active = true;
+  function touch(name) {
+    if (!active) return;
+    touches.push(name);
+    throw new Error(`Knowledge construction touched ${name}`);
+  }
+  const browserGlobal = (name) => new Proxy({}, {
+    get(_target, property) {
+      touch(`${name}.${String(property)}`);
+      return undefined;
+    },
+    set(_target, property) {
+      touch(`${name}.${String(property)}`);
+      return true;
+    }
+  });
+  return {
+    globals: {
+      window: browserGlobal('window'),
+      document: browserGlobal('document'),
+      setTimeout: (...args) => touch(`setTimeout:${args.length}`),
+      clearTimeout: (...args) => touch(`clearTimeout:${args.length}`),
+      setInterval: (...args) => touch(`setInterval:${args.length}`),
+      clearInterval: (...args) => touch(`clearInterval:${args.length}`),
+      requestAnimationFrame: (...args) => touch(`requestAnimationFrame:${args.length}`),
+      cancelAnimationFrame: (...args) => touch(`cancelAnimationFrame:${args.length}`)
+    },
+    boundary(name, result: any = undefined) {
+      return () => {
+        touch(name);
+        return result;
+      };
+    },
+    assertSilent(label) {
+      assert(touches.length === 0, `${label} construction side effects: ${JSON.stringify(touches)}`);
+      active = false;
+    }
+  };
+}
+
+function assertModuleContract(sources, relativePath, expectedExports) {
+  for (const exportName of expectedExports) {
+    const declaration = rendererDeclaration(sources, exportName);
+    assert(
+      declaration.relativePath === relativePath,
+      `renderer declaration owner mismatch:${exportName}:${declaration.relativePath}:${relativePath}`
+    );
+  }
+  const actual = commonJsExportNames(sources, relativePath).sort();
+  const expected = [...expectedExports].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `renderer module exports mismatch:${relativePath}:${JSON.stringify(actual)}`
+  );
+}
+
+function checkKnowledgeFeature() {
+  const guard = constructionGuard();
+  const { createKnowledgeFeature } = loadRendererModule(
+    repoRoot,
+    'renderer/features/knowledge/index.ts',
+    guard.globals
+  );
+  const feature = createKnowledgeFeature({});
+  guard.assertSilent('Knowledge feature');
+  assertExactKeys(feature, facadeMembers, 'Knowledge feature API changed');
+}
+
+function main() {
+  const sources = readRendererSources(repoRoot);
+  for (const [relativePath, expectedExports] of moduleContracts) {
+    assertModuleContract(sources, relativePath, expectedExports);
+  }
+  if (sources.has('renderer/features/knowledge/index.ts')) checkKnowledgeFeature();
+  console.log(JSON.stringify({ ok: true }));
+}
+
+try {
+  main();
+} catch (err) {
+  console.error(`SMOKE FAIL: ${err?.message || err}`);
+  process.exit(1);
+}
