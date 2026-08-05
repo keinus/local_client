@@ -177,6 +177,7 @@ function main() {
   const repoRoot = path.join(__dirname, '..', '..');
   const rendererSources = readRendererSources(repoRoot);
   const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
+  const knowledgeReviewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/review.ts');
   const chatViewText = rendererSourceText(rendererSources, 'renderer/features/chat/view.ts');
   const chatControllerText = rendererSourceText(rendererSources, 'renderer/features/chat/controller.ts');
   const chatRagText = rendererSourceText(rendererSources, 'renderer/features/chat/rag.ts');
@@ -546,10 +547,10 @@ function main() {
   assert(appText.includes('data-wiki-change-set-editor'), 'materialize review should expose one editable draft');
   assert(appText.includes('data-wiki-change-set-preview'), 'materialize review should render a Markdown preview');
   assert(appText.includes('collectWikiChangeSetDraft'), 'apply should collect reviewed draft fields');
-  assert(appText.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
+  assert(knowledgeReviewText.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
   assert(appText.includes('isSingleMaterializeChangeSet(changeSet)'), 'editable review must be scoped to a single materialize change set');
   assert(appText.includes('data-wiki-change-set-include'), 'legacy review should retain per-item selection');
-  assert(appText.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
+  assert(knowledgeReviewText.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
   assert(appText.includes('hasDirtyMaterializeDrafts'), 'materialize review edits should participate in unload protection');
   const materializeReviewBlock = rendererFunctionSource(
     rendererSources,
@@ -643,7 +644,7 @@ function main() {
   assert(appText.includes('wiki-raw-editor-section'), 'raw source detail should use an editable source editor');
   assert(appText.includes('data-wiki-source-body'), 'raw source detail should expose an editable source body textarea');
   assert(appText.includes('wiki-raw-detail-card'), 'raw source detail should keep the source scroll surface');
-  assert(appText.includes('function resetToRawSourceDetail'), 'raw source actions should reset back to the source detail view');
+  assert(knowledgeReviewText.includes('function resetToRawSourceDetail'), 'raw source actions should reset back to the source detail view');
   assert(appText.includes('resetToRawSourceDetail(docPath);'), 'LLM materialize should clear stale source action state before starting');
   assert(appText.includes('resetToRawSourceDetail(raw.path);'), 'direct wiki change-set flow should return to the refreshed raw source detail view');
   assert(appText.includes('wikiCreateChangeSet'), 'direct Source promotion should create a reviewable change set');
@@ -704,7 +705,7 @@ function main() {
   assert(appText.includes('data-wiki-change-set-preview'), 'materialize review should expose the Markdown preview host');
   assert(appText.includes('wikiDirectCreateDraftFromSource'), 'raw source should support direct Wiki page creation without LLM');
   assert(appText.includes('반영'), 'change-set review should expose the 반영 action');
-  assertIncludesAny(appText, ['전체 거절', '변경 거절'], 'change-set review should expose reject');
+  assertIncludesAny(knowledgeReviewText, ['전체 거절', '변경 거절'], 'change-set review should expose reject');
   const jobServiceBlock = rendererFactoryCallbackSource(
     appText,
     'createJobService',

@@ -90,6 +90,20 @@ function assertModuleContract(sources, relativePath, expectedExports) {
   );
 }
 
+function assertFactoryMembers(relativePath, factoryName, expectedMembers) {
+  const sources = readRendererSources(repoRoot);
+  if (!sources.has(relativePath)) {
+    assertExactKeys({}, expectedMembers, `${factoryName} API changed`);
+  }
+  const guard = constructionGuard();
+  const moduleExports = loadRendererModule(repoRoot, relativePath, guard.globals);
+  const factory = moduleExports[factoryName];
+  assert(typeof factory === 'function', `renderer factory missing:${factoryName}:${relativePath}`);
+  const api = factory({ state: {}, callbacks: {} });
+  guard.assertSilent(factoryName);
+  assertExactKeys(api, expectedMembers, `${factoryName} API changed`);
+}
+
 function checkKnowledgeFeature() {
   const guard = constructionGuard();
   const { createKnowledgeFeature } = loadRendererModule(
@@ -104,6 +118,16 @@ function checkKnowledgeFeature() {
 
 function main() {
   const sources = readRendererSources(repoRoot);
+  assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
+    'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
+    'normalizeChangeSetItem', 'normalizeChangeSet', 'rememberChangeSet',
+    'hydrateCurrentDocs', 'resetToRawSourceDetail', 'renderChangeSetPreview',
+    'renderChangeSetReview', 'collectMaterializedDoc', 'findChangeSet',
+    'collectChangeSetDraft', 'hasDirtyDrafts', 'clearDirtyDrafts',
+    'setItemIncluded', 'includedItemIds', 'setOmissionAccepted',
+    'acceptedOmissionIds', 'coverageBlockReason', 'buildApplyPayload',
+    'clearDraft', 'isSingleMaterializeChangeSet'
+  ]);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);
   }

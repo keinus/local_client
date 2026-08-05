@@ -104,7 +104,7 @@ git commit -m "test(renderer): define knowledge feature contract"
 
 **Interfaces:**
 - Consumes: `state`; shared `esc`, `escAttr`, `formatNumber`, `buildMarkdownCitationMap`; view callbacks `renderMarkdownHosts`, `setDetailHtml`; controller callbacks `refreshChangeSets`, `refreshDocument`.
-- Produces: `createKnowledgeReview(dependencies)` with `activeMaterializedDocForRaw`, `activeMaterializeStreamForRaw`, `normalizeChangeSetItem`, `normalizeChangeSet`, `rememberChangeSet`, `hydrateCurrentDocs`, `resetToRawSourceDetail`, `renderChangeSetPreview`, `renderChangeSetReview`, `collectMaterializedDoc`, `findChangeSet`, `collectChangeSetDraft`, `hasDirtyDrafts`, and `clearDirtyDrafts`.
+- Produces: `createKnowledgeReview(dependencies)` with `activeMaterializedDocForRaw`, `activeMaterializeStreamForRaw`, `normalizeChangeSetItem`, `normalizeChangeSet`, `rememberChangeSet`, `hydrateCurrentDocs`, `resetToRawSourceDetail`, `renderChangeSetPreview`, `renderChangeSetReview`, `collectMaterializedDoc`, `findChangeSet`, `collectChangeSetDraft`, `hasDirtyDrafts`, `clearDirtyDrafts`, `setItemIncluded`, `includedItemIds`, `setOmissionAccepted`, `acceptedOmissionIds`, `coverageBlockReason`, `buildApplyPayload`, `clearDraft`, and `isSingleMaterializeChangeSet`.
 
 - [ ] **Step 1: Narrow the red smoke to the review factory API**
 
