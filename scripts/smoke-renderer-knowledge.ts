@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 const path = require('node:path');
-const { readRendererSources } = require('./renderer-source-index');
+const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
 const { rendererDeclaration, commonJsExportNames } = require('./renderer-ast');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
@@ -178,6 +178,9 @@ function guardedKnowledgeViewDependencies(guard) {
 function guardedKnowledgeControllerDependencies(guard) {
   return {
     state: {},
+    docDetailCache: guard.boundary('shared.docDetailCache'),
+    slugifyClient: guard.boundary('shared.slugifyClient'),
+    lintFindings: guard.boundary('shared.lintFindings'),
     getAppApi: guard.boundary('runtime.getAppApi'),
     withUiBusy: guard.boundary('runtime.withUiBusy'),
     tree: guardedMethodPort(guard, 'tree', [
@@ -224,10 +227,35 @@ function guardedKnowledgeControllerDependencies(guard) {
     ]),
     callbacks: guardedMethodPort(guard, 'callbacks', [
       'formatNumber', 'setInfo', 'setView', 'renderWorkspaceSidebar',
-      'renderWorkspaceConversation', 'slugifyClient', 'pathLeaf',
-      'lintFindings', 'parseTags', 'renderVectorStatus', 'refreshAdminStatus'
+      'renderWorkspaceConversation', 'parseTags', 'renderVectorStatus',
+      'refreshAdminStatus'
     ])
   };
+}
+
+function checkKnowledgeControllerComposition(sources) {
+  for (const dependencyOwner of ['wikiDocDetailCache', 'slugifyClient', 'wikiLintFindings']) {
+    const declaration = rendererDeclaration(sources, dependencyOwner);
+    assert(
+      declaration.relativePath === 'renderer/app.ts',
+      `Knowledge controller dependency owner mismatch:${dependencyOwner}:${declaration.relativePath}`
+    );
+  }
+  for (const removedHelper of ['firstWikiDocForTab', 'selectedWikiDocForTab', 'wikiPathLeaf', 'jobTone']) {
+    const declaration = rendererDeclaration(sources, removedHelper);
+    assert(
+      declaration.relativePath === 'renderer/app.ts',
+      `unused Knowledge controller helper copied:${removedHelper}:${declaration.relativePath}`
+    );
+  }
+  const appSource = rendererSourceText(sources, 'renderer/app.ts');
+  const controllerCallStart = appSource.indexOf('knowledgeController = createKnowledgeController({');
+  const controllerCallEnd = appSource.indexOf('\n});', controllerCallStart);
+  assert(controllerCallStart >= 0 && controllerCallEnd > controllerCallStart, 'Knowledge controller construction missing');
+  const controllerCall = appSource.slice(controllerCallStart, controllerCallEnd);
+  assert(controllerCall.includes('docDetailCache: wikiDocDetailCache'), 'Knowledge controller must share the app cache accessor');
+  assert(controllerCall.includes('slugifyClient,'), 'Knowledge controller must receive the app slugifier');
+  assert(controllerCall.includes('lintFindings: wikiLintFindings'), 'Knowledge controller must receive the app lint mapper');
 }
 
 function assertFactoryMembers(relativePath, factoryName, expectedMembers, dependencyFactory = null) {
@@ -262,6 +290,7 @@ function checkKnowledgeFeature() {
 function main() {
   checkExactKeyGuard();
   const sources = readRendererSources(repoRoot);
+  checkKnowledgeControllerComposition(sources);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
     'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
     'normalizeChangeSetItem', 'normalizeChangeSet', 'rememberChangeSet',

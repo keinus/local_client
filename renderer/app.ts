@@ -521,6 +521,9 @@ const {
 
 knowledgeController = createKnowledgeController({
   state,
+  docDetailCache: wikiDocDetailCache,
+  slugifyClient,
+  lintFindings: wikiLintFindings,
   tree: knowledgeTree,
   editor: knowledgeEditor,
   review: knowledgeReview,
