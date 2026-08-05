@@ -179,6 +179,8 @@ function main() {
   const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
   const knowledgeReviewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/review.ts');
   const knowledgeTreeText = rendererSourceText(rendererSources, 'renderer/features/knowledge/tree.ts');
+  const knowledgeEditorText = rendererSourceText(rendererSources, 'renderer/features/knowledge/editor.ts');
+  const knowledgeImportText = rendererSourceText(rendererSources, 'renderer/features/knowledge/import.ts');
   const chatViewText = rendererSourceText(rendererSources, 'renderer/features/chat/view.ts');
   const chatControllerText = rendererSourceText(rendererSources, 'renderer/features/chat/controller.ts');
   const chatRagText = rendererSourceText(rendererSources, 'renderer/features/chat/rag.ts');
@@ -245,18 +247,18 @@ function main() {
     'data-kb-import-zip'
   ];
   for (const action of actions) {
-    assert(appText.includes(action), `missing UI action ${action}`);
+    assert(rendererFilesContaining(rendererSources, action).length > 0, `missing UI action ${action}`);
   }
   for (const action of ['data-chat-save-wiki', 'data-chat-wiki-draft-save']) {
     assert(chatMessagesText.includes(action), `missing Chat UI action ${action}`);
   }
-  assert(appText.includes('function wikiImportErrorMessage'), 'markdown import should map worker errors to user-facing messages');
-  assert(appText.includes('Markdown 파일(.md)이 없습니다'), 'markdown import should explain empty-folder failures');
-  assert(appText.includes('function formatWikiImportProgress'), 'markdown import should expose current/total progress text');
-  assert(appText.includes('function renderWikiImportStatus'), 'markdown import status should update without full workbench rerender');
-  assert(appText.includes('function syncWikiImportControlsState'), 'markdown import controls should follow background job status');
-  assert(appText.includes('백그라운드에서 진행 중입니다.'), 'markdown import should show background job status');
-  assert(appText.includes('Markdown 가져오기를 완료했습니다.'), 'markdown import should show completion copy');
+  assert(knowledgeImportText.includes('function wikiImportErrorMessage'), 'markdown import should map worker errors to user-facing messages');
+  assert(knowledgeImportText.includes('Markdown 파일(.md)이 없습니다'), 'markdown import should explain empty-folder failures');
+  assert(knowledgeImportText.includes('function formatWikiImportProgress'), 'markdown import should expose current/total progress text');
+  assert(knowledgeImportText.includes('function renderWikiImportStatus'), 'markdown import status should update without full workbench rerender');
+  assert(knowledgeImportText.includes('function syncWikiImportControlsState'), 'markdown import controls should follow background job status');
+  assert(knowledgeImportText.includes('백그라운드에서 진행 중입니다.'), 'markdown import should show background job status');
+  assert(knowledgeImportText.includes('Markdown 가져오기를 완료했습니다.'), 'markdown import should show completion copy');
   for (const extraAction of [
     'data-wiki-suggest-split',
     'data-wiki-save-split',
@@ -542,7 +544,7 @@ function main() {
   assert(chatMessagesText.includes('modalCard.focus({ preventScroll: true });'), 'citation modal focus should not move the underlying markdown scroll position');
   assert(rendererLacks(rendererSources, "modal.dataset.chatCitationClose = 'backdrop'"), 'citation modal should not close from backdrop clicks');
   assert(rendererLacks(rendererSources, "if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
-  assert(appText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
+  assert(knowledgeEditorText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
   assert(appText.includes('기본 설정으로 Wiki를 생성 중입니다'), 'raw source materialize should show immediate default-generation progress');
   const materializeReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiMaterializeChangeSetReview');
   const legacyCoverageReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiLegacyCoverageReview');
@@ -574,10 +576,12 @@ function main() {
   assert(!treeLeafBlock.includes('data-wiki-materialize'), 'raw source materialize button should not appear in the left tree');
   assert(treeLeafBlock.includes('wikiTreeLeafTitle(row)'), 'wiki tree rows should use compact display titles');
   assert(!treeLeafBlock.includes('wikiTreeDisplayPath(row)'), 'wiki tree rows should not render visible path/file metadata');
-  assert(appText.includes('wiki_link_count'), 'raw source detail should expose whether the source has been added to wiki');
-  assert(appText.includes('Wiki 추가됨'), 'raw source detail should show a wiki-added badge');
-  assertIncludesAny(appText, ['저장하고 연결 Wiki 갱신', '저장하고 Wiki 갱신'], 'linked source primary action should save and refresh Wiki');
-  assertIncludesAny(appText, ['저장하고 Wiki 초안 만들기', '저장하고 Wiki 변경안 만들기'], 'unlinked source primary action should save and create a Wiki draft');
+  const sourceActionStripBlock = rendererFunctionSource(rendererSources, 'renderWikiDocActionStrip');
+  assert(sourceActionStripBlock.includes('wiki_link_count'), 'raw source detail should expose whether the source has been added to wiki');
+  assert(sourceActionStripBlock.includes('Wiki 추가됨'), 'raw source detail should show a wiki-added badge');
+  const sourceDirtyUiBlock = rendererFunctionSource(rendererSources, 'syncWikiSourceDirtyUi');
+  assertIncludesAny(sourceDirtyUiBlock, ['저장하고 연결 Wiki 갱신', '저장하고 Wiki 갱신'], 'linked source primary action should save and refresh Wiki');
+  assertIncludesAny(sourceDirtyUiBlock, ['저장하고 Wiki 초안 만들기', '저장하고 Wiki 변경안 만들기'], 'unlinked source primary action should save and create a Wiki draft');
   assert(appText.includes('AI로 수정'), 'Wiki detail should expose AI-assisted editing');
   assertIncludesAny(appText, ['직접 편집', '수정'], 'Wiki detail should expose direct editing');
   assert(appText.includes('변경 검토'), 'change sets should be presented as a review step');
@@ -636,15 +640,16 @@ function main() {
   assert(!docDetailBlock.includes("raw ? 'RAW SOURCE'"), 'raw source detail should not show RAW SOURCE top pill');
   assert(!docDetailBlock.includes("raw ? 'SOURCE'"), 'raw source detail should not show SOURCE eyebrow');
   assertIncludesAny(appText, ['wiki-source-split-editor', 'wiki-change-set-review'], 'raw source materialize flow should expose source and change review');
-  assert(appText.includes('wiki-source-command-strip'), 'raw source command strip should not share a row with the source title');
+  assert(sourceActionStripBlock.includes('wiki-source-command-strip'), 'raw source command strip should not share a row with the source title');
   assert(appText.includes("const materializing = raw && !createMode && Boolean(currentPath)"), 'raw source create mode should not look like materializing');
   assertIncludesAny(appText, ['sourceSplit', 'wiki-change-set-review'], 'raw source should show materialize/change-set review state');
-  assert(appText.includes('function wikiRawSourceLimitChars'), 'raw source editor should read the raw body size limit from config');
-  assert(appText.includes('wiki.maxRawSourceChars'), 'raw source editor should name the applied wiki raw source limit setting');
-  assert(appText.includes('function renderWikiRawBodySizeMeter'), 'raw source editor should render the body size meter');
+  assert(knowledgeEditorText.includes('function wikiRawSourceLimitChars'), 'raw source editor should read the raw body size limit from config');
+  assert(knowledgeEditorText.includes('wiki.maxRawSourceChars'), 'raw source editor should name the applied wiki raw source limit setting');
+  assert(knowledgeEditorText.includes('function renderWikiRawBodySizeMeter'), 'raw source editor should render the body size meter');
   assert(appText.includes('updateWikiRawBodySizeMeter(event.target);'), 'raw source body size meter should update while typing');
-  assert(appText.includes('wiki-raw-editor-section'), 'raw source detail should use an editable source editor');
-  assert(appText.includes('data-wiki-source-body'), 'raw source detail should expose an editable source body textarea');
+  const docBodyBlock = rendererFunctionSource(rendererSources, 'renderWikiDocBody');
+  assert(docBodyBlock.includes('wiki-raw-editor-section'), 'raw source detail should use an editable source editor');
+  assert(docBodyBlock.includes('data-wiki-source-body'), 'raw source detail should expose an editable source body textarea');
   assert(appText.includes('wiki-raw-detail-card'), 'raw source detail should keep the source scroll surface');
   assert(knowledgeReviewText.includes('function resetToRawSourceDetail'), 'raw source actions should reset back to the source detail view');
   assert(appText.includes('resetToRawSourceDetail(docPath);'), 'LLM materialize should clear stale source action state before starting');
@@ -652,7 +657,7 @@ function main() {
   assert(appText.includes('wikiCreateChangeSet'), 'direct Source promotion should create a reviewable change set');
   assert(appText.includes('expectedSourceRevision'), 'Source saves should use optimistic revision protection');
   assert(chatMessagesText.includes('sourceRevision: source.sourceRevision || 1'), 'Chat filing should preserve Source revision provenance');
-  assert(appText.includes('function wikiEditorFormIsDirty'), 'Wiki edit forms should protect unsaved metadata and body changes');
+  assert(knowledgeEditorText.includes('function wikiEditorFormIsDirty'), 'Wiki edit forms should protect unsaved metadata and body changes');
   assert(rendererFilesContaining(rendererSources, 'adminWikiIncludeNeedsRefreshInRag').length > 0, 'Admin should expose an explicit stale-Wiki RAG opt-in');
   assert(stylesText.includes('min-height: 180px'), 'Knowledge tree should retain a usable minimum height');
   assert(rendererLacks(rendererSources, 'wikiRawMarkdownForDisplay'), 'raw source should not use a read-only markdown renderer transform');
@@ -666,7 +671,7 @@ function main() {
   assert(/\.wiki-tree-action-menu\s*>\s*summary\s*\{[\s\S]*?width:\s*28px;/.test(knowledgeStylesText), 'wiki tree secondary actions should use a compact icon trigger');
   assert(/\.wiki-tree-page-shell\s*>\s*\.wiki-tree-action-menu,[\s\S]*?opacity:\s*0;/.test(knowledgeStylesText), 'wiki tree action menus should stay quiet until hover or focus');
   assert(knowledgeTreeText.includes('class="wiki-tree-more-icon"'), 'wiki tree action menus should use an icon instead of repeated management text');
-  assert(appText.includes("'(max-width: 980px), (max-width: 1080px) and (orientation: portrait)'"), 'Knowledge stack mode should include 1080px portrait screens');
+  assert(knowledgeEditorText.includes("'(max-width: 980px), (max-width: 1080px) and (orientation: portrait)'"), 'Knowledge stack mode should include 1080px portrait screens');
   assert(/@media\s*\(min-width:\s*981px\)\s*and\s*\(max-width:\s*1080px\)\s*and\s*\(orientation:\s*portrait\)/.test(responsiveStylesText), 'Knowledge portrait breakpoint should stack the reader at 981-1080px');
   assert(/\.wiki-page-markdown-section\s*\{[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown section should not create a nested scroll surface');
   assert(/\.wiki-page-markdown-section\s+\.wiki-markdown-render-host\s*\{[\s\S]*?--chat-prose-size:\s*17px;[\s\S]*?height:\s*auto;[\s\S]*?overflow:\s*visible;/.test(knowledgeStylesText), 'wiki markdown host should use readable prose sizing and the page scroll surface');
@@ -720,7 +725,7 @@ function main() {
   const knowledgeJobSyncOrder = [
     'await syncWikiImportState();',
     'await syncWikiKbImportState();',
-    'await syncVectorState();',
+    'await synchronizeVectorStateForImport();',
     'renderWikiImportStatus();',
     'renderKbZipStatus();'
   ];

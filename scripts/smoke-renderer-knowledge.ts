@@ -8,7 +8,9 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 
 const moduleContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
-  ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']]
+  ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
+  ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
+  ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']]
 ];
 
 const facadeMembers = [
@@ -179,6 +181,24 @@ function main() {
     'captureListScroll', 'restoreListScroll', 'renderFolderDraftPanel',
     'renderFolderMovePanel', 'renderFolderOptions', 'renderMoveControl',
     'renderBulkMoveBar', 'selectionModeEnabled', 'renderSelectionModeToggle'
+  ]);
+  assertFactoryMembers('renderer/features/knowledge/editor.ts', 'createKnowledgeEditor', [
+    'statCount', 'rawSourceLimitChars', 'renderRawBodySizeMeter',
+    'updateRawBodySizeMeter', 'docFreshnessStatus', 'docManagementMode',
+    'sourceDraftIsDirty', 'rememberEditorDraftFromForm', 'clearEditorMode',
+    'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'setMobilePane',
+    'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml',
+    'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'sourceEditorValue',
+    'renderFreshnessBadge', 'renderManagementBadge', 'sourceDraftState',
+    'hasDirtySourceDrafts', 'editorSessionKey', 'captureEditorBaseline',
+    'editorFormIsDirty', 'rememberSourceDraft', 'clearSourceDraft',
+    'syncSourceDirtyUi', 'currentMobilePane', 'renderMobileBackButton',
+    'renderRawToolbar', 'renderDocActionStrip', 'renderDocBody'
+  ]);
+  assertFactoryMembers('renderer/features/knowledge/import.ts', 'createKnowledgeImport', [
+    'importErrorMessage', 'kbImportErrorMessage', 'renderImportPanel',
+    'renderImportStatus', 'renderKbZipPanel', 'renderKbZipStatus',
+    'synchronizeJobs', 'syncImportState', 'syncKbImportState'
   ]);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);
