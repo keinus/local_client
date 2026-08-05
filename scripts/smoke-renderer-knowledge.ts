@@ -25,12 +25,39 @@ function assert(condition, message) {
 }
 
 function assertExactKeys(value, expectedKeys, message) {
-  const actual = Object.keys(value).sort();
+  const ownKeys = Reflect.ownKeys(value);
+  const actual = ownKeys.filter((key) => typeof key === 'string').sort();
   const expected = [...expectedKeys].sort();
+  const nonEnumerable = actual.filter((key) => !Object.prototype.propertyIsEnumerable.call(value, key));
+  const symbols = ownKeys
+    .filter((key) => typeof key === 'symbol')
+    .map((key) => String(key));
   assert(
-    JSON.stringify(actual) === JSON.stringify(expected),
-    `${message}: ${JSON.stringify(actual)}`
+    JSON.stringify(actual) === JSON.stringify(expected)
+      && nonEnumerable.length === 0
+      && symbols.length === 0,
+    `${message}: ${JSON.stringify({ keys: actual, nonEnumerable, symbols })}`
   );
+}
+
+function assertExactKeyGuardRejects(value, label) {
+  let failure = null;
+  try {
+    assertExactKeys(value, ['visible'], 'exact key guard');
+  } catch (err) {
+    failure = err;
+  }
+  assert(failure, `exact key guard accepted ${label}`);
+}
+
+function checkExactKeyGuard() {
+  const hiddenSupport = { visible: true };
+  Object.defineProperty(hiddenSupport, 'support', { value: {} });
+  assertExactKeyGuardRejects(hiddenSupport, 'non-enumerable support');
+
+  const symbolMember = { visible: true };
+  symbolMember[Symbol('hidden')] = true;
+  assertExactKeyGuardRejects(symbolMember, 'symbol member');
 }
 
 function constructionGuard() {
@@ -118,6 +145,7 @@ function checkKnowledgeFeature() {
 }
 
 function main() {
+  checkExactKeyGuard();
   const sources = readRendererSources(repoRoot);
   assertFactoryMembers('renderer/features/knowledge/review.ts', 'createKnowledgeReview', [
     'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
