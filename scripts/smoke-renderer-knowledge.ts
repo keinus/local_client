@@ -11,7 +11,8 @@ const moduleContracts = [
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
   ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
-  ['renderer/features/knowledge/view.ts', ['createKnowledgeView']]
+  ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
+  ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']]
 ];
 
 const facadeMembers = [
@@ -174,6 +175,61 @@ function guardedKnowledgeViewDependencies(guard) {
   };
 }
 
+function guardedKnowledgeControllerDependencies(guard) {
+  return {
+    state: {},
+    getAppApi: guard.boundary('runtime.getAppApi'),
+    withUiBusy: guard.boundary('runtime.withUiBusy'),
+    tree: guardedMethodPort(guard, 'tree', [
+      'treeLayer', 'pathLayer', 'normalizeTreeParentPath', 'treeCacheKey',
+      'treeChildrenForPath', 'cacheTreeChildren', 'treeLoadedDocCount',
+      'treeHasMoreDocs', 'treeNextPageOffset', 'isTreePathLoading',
+      'treeRefreshPathsForDocMove', 'treeRootPath', 'removeDocPathFromState',
+      'mergeDocs', 'availableCategories', 'docByPath', 'filterModeActive',
+      'filterCacheKey', 'filterSearchQuery', 'mergeRowsByPath',
+      'filterLoading', 'filterCache', 'captureListScroll', 'restoreListScroll',
+      'initialPageRenderLimit', 'nodePageRenderLimit', 'filterPageLimit',
+      'docs', 'filteredRawDocs', 'filteredPages', 'parentFolderPathForDoc',
+      'nextSortOrderForCategory', 'rewriteClientPathState', 'removeClientPathState',
+      'treeAncestorPaths', 'folderDescendantDocCount', 'docFileName',
+      'sortOrder', 'pageCategory', 'sortablePagesForCategory',
+      'selectedMoveDocs', 'selectedDeleteDocs', 'clearMoveSelection',
+      'folderDraftTargetPath', 'folderMoveTargetPath',
+      'removeTreeCollapsedPathPrefix', 'canDeleteDoc'
+    ]),
+    editor: guardedMethodPort(guard, 'editor', [
+      'sourceDraftIsDirty', 'sourceEditorValue', 'sourceDraftState',
+      'clearSourceDraft', 'clearEditorMode', 'clearEditorBaseline',
+      'isStackMode', 'setMobilePane', 'typeFromPath', 'docManagementMode',
+      'detailFormPayload', 'confirmNavigation'
+    ]),
+    review: guardedMethodPort(guard, 'review', [
+      'normalizeChangeSet', 'rememberChangeSet', 'hydrateCurrentDocs',
+      'resetToRawSourceDetail', 'findChangeSet', 'collectChangeSetDraft',
+      'includedItemIds', 'coverageBlockReason', 'buildApplyPayload',
+      'clearDraft', 'isSingleMaterializeChangeSet',
+      'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
+      'collectMaterializedDoc'
+    ]),
+    imports: guardedMethodPort(guard, 'imports', [
+      'importErrorMessage', 'kbImportErrorMessage'
+    ]),
+    view: guardedMethodPort(guard, 'view', [
+      'renderWorkbench', 'renderSummary', 'showNotice',
+      'sourceDisplayTitle', 'renderImportStatuses'
+    ]),
+    jobService: guardedMethodPort(guard, 'jobService', [
+      'refreshJobs', 'cancelSelectedJob', 'latestVectorRebuildJob',
+      'latestVectorDrainJob', 'activeVectorRebuildJob', 'activeVectorDrainJob'
+    ]),
+    callbacks: guardedMethodPort(guard, 'callbacks', [
+      'formatNumber', 'setInfo', 'setView', 'renderWorkspaceSidebar',
+      'renderWorkspaceConversation', 'slugifyClient', 'pathLeaf',
+      'lintFindings', 'parseTags', 'renderVectorStatus', 'refreshAdminStatus'
+    ])
+  };
+}
+
 function assertFactoryMembers(relativePath, factoryName, expectedMembers, dependencyFactory = null) {
   const sources = readRendererSources(repoRoot);
   if (!sources.has(relativePath)) {
@@ -262,6 +318,22 @@ function main() {
     'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
     'renderImportStatuses', 'sourceDisplayTitle'
   ], guardedKnowledgeViewDependencies);
+  assertFactoryMembers('renderer/features/knowledge/controller.ts', 'createKnowledgeController', [
+    'getDocument', 'createDocument', 'onDraftSaved', 'openDocument',
+    'loadTreeChildren', 'loadMoreTreeDocs', 'loadMoreFilterDocs',
+    'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets',
+    'refresh', 'refreshStats', 'runAction', 'saveRawSource',
+    'materializeRawSource', 'cancelMaterialize', 'openChangeSet',
+    'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm',
+    'loadRevisions', 'runLint', 'handleMaterializeStream',
+    'ensureFilterDocs', 'canCancelMaterialize', 'synchronizeJobs',
+    'moveDocument', 'restoreRevision', 'bulkMoveDocuments',
+    'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
+    'selectImportFolder', 'startMarkdownImport', 'createFolder',
+    'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
+    'createRawSource', 'createChangeSetFromSource', 'saveDocument',
+    'deleteDocument', 'saveMaterializedDocument', 'cancelJob'
+  ], guardedKnowledgeControllerDependencies);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);
   }

@@ -14,6 +14,8 @@ function main() {
   const vectorText = fs.readFileSync(path.join(root, 'src', 'wikiVectorStore.ts'), 'utf8');
   const rendererSources = readRendererSources(root);
   const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
+  const knowledgeViewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/view.ts');
+  const knowledgeReviewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/review.ts');
   const preloadText = fs.readFileSync(path.join(root, 'preload.ts'), 'utf8');
   const afterPackText = fs.readFileSync(path.join(root, 'scripts', 'electron-after-pack.ts'), 'utf8');
   const configText = fs.readFileSync(path.join(root, 'src', 'config.ts'), 'utf8');
@@ -108,17 +110,17 @@ function main() {
   assert(!fs.existsSync(path.join(root, 'resources', 'models', 'transformers', 'Xenova', `${'bge'}-${'m3'}`)), 'removed embedding model directory should not be bundled');
 
   ['wiki', 'raw'].forEach((tab) => {
-    assert(appText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI missing wiki tab ${tab}`);
+    assert(knowledgeViewText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI missing wiki tab ${tab}`);
   });
-  assert(!appText.includes('data-knowledge-tab="lint"'), 'Knowledge UI should not expose lint tab');
-  assert(!appText.includes('data-knowledge-tab="drafts"'), 'Knowledge UI should not expose draft tab');
-  assert(appText.includes('data-wiki-run-lint'), 'Knowledge UI should expose schema/lint findings');
-  assert(appText.includes('data-wiki-change-set-item'), 'Knowledge UI should expose multi-document change-set review');
+  assert(!knowledgeViewText.includes('data-knowledge-tab="lint"'), 'Knowledge UI should not expose lint tab');
+  assert(!knowledgeViewText.includes('data-knowledge-tab="drafts"'), 'Knowledge UI should not expose draft tab');
+  assert(knowledgeViewText.includes('data-wiki-run-lint'), 'Knowledge UI should expose schema/lint findings');
+  assert(knowledgeReviewText.includes('data-wiki-change-set-item'), 'Knowledge UI should expose multi-document change-set review');
   ['overview', 'query', 'schema', 'index', 'log', 'graph', 'health'].forEach((tab) => {
-    assert(!appText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI should not expose legacy tab ${tab}`);
+    assert(!knowledgeViewText.includes(`data-knowledge-tab="${tab}"`), `Knowledge UI should not expose legacy tab ${tab}`);
   });
-  assert(!appText.includes('data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
-  assert(!appText.includes('data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
+  assert(!knowledgeViewText.includes('data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
+  assert(!knowledgeViewText.includes('data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
 
   console.log(JSON.stringify({ ok: true }));
 }
