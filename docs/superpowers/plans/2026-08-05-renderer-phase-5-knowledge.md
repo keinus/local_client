@@ -300,7 +300,7 @@ git commit -m "refactor(renderer): extract knowledge editor and import"
 
 **Interfaces:**
 - Consumes: `state`, tree/editor/review/import APIs, shared format/DOM/citation primitives, and lazy controller callbacks.
-- Produces: `createKnowledgeView(dependencies)` with `mount`, `render`, `showNotice`, `renderSummary`, `renderWorkbench`, `setDetailHtml`, `renderMarkdownHosts`, `refreshInputFocus`, and `renderImportStatuses`.
+- Produces: `createKnowledgeView(dependencies)` with `mount`, `render`, `showNotice`, `renderSummary`, `renderWorkbench`, `setDetailHtml`, `renderMarkdownHosts`, `refreshInputFocus`, `renderImportStatuses`, and `sourceDisplayTitle`. The progressive smoke asserts this exact 10-member internal API; `sourceDisplayTitle` is the named lazy port shared by the still-local Task 6 controller and the editor composition. The final Knowledge facade remains the exact 22 members defined in Task 1.
 
 - [ ] **Step 1: Add the exact view factory test and run it red**
 

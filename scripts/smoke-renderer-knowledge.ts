@@ -10,7 +10,8 @@ const moduleContracts = [
   ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
   ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
   ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
-  ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']]
+  ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
+  ['renderer/features/knowledge/view.ts', ['createKnowledgeView']]
 ];
 
 const facadeMembers = [
@@ -199,6 +200,11 @@ function main() {
     'importErrorMessage', 'kbImportErrorMessage', 'renderImportPanel',
     'renderImportStatus', 'renderKbZipPanel', 'renderKbZipStatus',
     'synchronizeJobs', 'syncImportState', 'syncKbImportState'
+  ]);
+  assertFactoryMembers('renderer/features/knowledge/view.ts', 'createKnowledgeView', [
+    'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
+    'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
+    'renderImportStatuses', 'sourceDisplayTitle'
   ]);
   for (const [relativePath, expectedExports] of moduleContracts) {
     assertModuleContract(sources, relativePath, expectedExports);

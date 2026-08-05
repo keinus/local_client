@@ -109,8 +109,10 @@ const phase2OwnerContracts = [
     'latestVectorRebuildJob', 'latestVectorDrainJob', 'activeVectorRebuildJob',
     'activeVectorDrainJob', 'currentVectorJob'
   ]],
+  ['renderer/features/knowledge/view.ts', [
+    'showKnowledgeNotice'
+  ]],
   ['renderer/app.ts', [
-    'showIngestNotice',
     'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
     'hasDuplicateAgenticAttachment', 'addAgenticAttachmentFiles',
     'bindEvents', 'bootstrap'
