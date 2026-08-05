@@ -1,5 +1,5 @@
 function createKnowledgeTree(dependencies: any = {}) {
-  const state = dependencies.state || {};
+  const knowledgeState = dependencies.state || {};
   const callbacks = dependencies.callbacks || {};
   const escapeHtml = dependencies.esc;
   const escapeAttribute = dependencies.escAttr;
@@ -9,8 +9,8 @@ function createKnowledgeTree(dependencies: any = {}) {
   const docDetailCache = dependencies.docDetailCache;
   const restoreScrollPosition = dependencies.restoreScrollablePosition;
   const WIKI_SOURCE_FILE_EXTENSION_RE = /\.(?:md|markdown|txt|pdf|docx?|html?|csv|json|ya?ml|xlsx?|pptx?|hwp|hwpx)$/i;
-  const loadMoreWikiTreeDocs = (...args) => callbacks.loadMoreTreeDocs(...args);
-  const loadMoreWikiFilterDocs = (...args) => callbacks.loadMoreFilterDocs(...args);
+  const requestMoreWikiTreeDocs = (...args) => callbacks.loadMoreTreeDocs(...args);
+  const requestMoreWikiFilterDocs = (...args) => callbacks.loadMoreFilterDocs(...args);
 
   const WIKI_DEFAULT_CATEGORIES = Object.freeze(['concept', 'source_summary', 'uncategorized']);
 
@@ -96,17 +96,17 @@ function createKnowledgeTree(dependencies: any = {}) {
 
   function filteredWikiRawDocs() {
     return wikiRowsForLayer('raw')
-      .filter((row) => wikiSearchMatches(row, state.wikiRawSearch))
+      .filter((row) => wikiSearchMatches(row, knowledgeState.wikiRawSearch))
       .sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
   }
 
   function filteredWikiPages() {
-    const categoryFilter = String(state.wikiCategoryFilter || 'all').trim();
-    const sourceFilter = String(state.wikiSourceFilter || 'all').trim();
-    const tagFilter = String(state.wikiTagFilter || '').trim();
-    const sortMode = String(state.wikiSortMode || 'sidebar').trim();
-    const searchScope = String(state.wikiSearchScope || 'all').trim();
-    const query = String(state.wikiDocSearch || '').trim().toLowerCase();
+    const categoryFilter = String(knowledgeState.wikiCategoryFilter || 'all').trim();
+    const sourceFilter = String(knowledgeState.wikiSourceFilter || 'all').trim();
+    const tagFilter = String(knowledgeState.wikiTagFilter || '').trim();
+    const sortMode = String(knowledgeState.wikiSortMode || 'sidebar').trim();
+    const searchScope = String(knowledgeState.wikiSearchScope || 'all').trim();
+    const query = String(knowledgeState.wikiDocSearch || '').trim().toLowerCase();
     const rows = wikiRowsForLayer('wiki')
       .filter((row) => !isAdminWikiSystemPath(row.path))
       .filter((row) => {
@@ -157,11 +157,11 @@ function createKnowledgeTree(dependencies: any = {}) {
   }
 
   function wikiDocs() {
-    return Array.isArray(state.wikiDocs) ? state.wikiDocs : [];
+    return Array.isArray(knowledgeState.wikiDocs) ? knowledgeState.wikiDocs : [];
   }
 
   function wikiFolders(layer = '') {
-    const rows = Array.isArray(state.wikiFolders) ? state.wikiFolders : [];
+    const rows = Array.isArray(knowledgeState.wikiFolders) ? knowledgeState.wikiFolders : [];
     const layerValue = String(layer || '').trim();
     return layerValue ? rows.filter((row) => String(row.layer || '') === layerValue) : rows;
   }
@@ -189,17 +189,17 @@ function createKnowledgeTree(dependencies: any = {}) {
 
   function wikiTreeChildrenForPath(layer = 'wiki', parentPath = '') {
     const key = wikiTreeCacheKey(layer, parentPath);
-    return state.wikiTreeChildrenByPath?.[key] || null;
+    return knowledgeState.wikiTreeChildrenByPath?.[key] || null;
   }
 
   function isWikiTreePathLoading(layer = 'wiki', parentPath = '') {
     const key = wikiTreeCacheKey(layer, parentPath);
-    return Boolean(state.wikiTreeLoadingPaths?.[key]);
+    return Boolean(knowledgeState.wikiTreeLoadingPaths?.[key]);
   }
 
   function wikiTreePathError(layer = 'wiki', parentPath = '') {
     const key = wikiTreeCacheKey(layer, parentPath);
-    return String(state.wikiTreeErrorByPath?.[key] || '');
+    return String(knowledgeState.wikiTreeErrorByPath?.[key] || '');
   }
 
   function mergeWikiDocs(rows) {
@@ -209,7 +209,7 @@ function createKnowledgeTree(dependencies: any = {}) {
       const pathValue = String(row?.path || '').trim();
       if (pathValue) byPath.set(pathValue, { ...(byPath.get(pathValue) || {}), ...row });
     });
-    state.wikiDocs = [...byPath.values()];
+    knowledgeState.wikiDocs = [...byPath.values()];
   }
 
   function mergeWikiFolders(rows) {
@@ -219,7 +219,7 @@ function createKnowledgeTree(dependencies: any = {}) {
       const pathValue = String(row?.path || '').trim();
       if (pathValue) byPath.set(pathValue, { ...(byPath.get(pathValue) || {}), ...row });
     });
-    state.wikiFolders = [...byPath.values()];
+    knowledgeState.wikiFolders = [...byPath.values()];
   }
 
   function mergeWikiRowsByPath(previousRows, nextRows) {
@@ -275,20 +275,20 @@ function createKnowledgeTree(dependencies: any = {}) {
   function removeWikiDocPathFromState(docPath) {
     const pathValue = String(docPath || '').trim();
     if (!pathValue) return;
-    state.wikiDocs = wikiDocs().filter((row) => String(row.path || '') !== pathValue);
+    knowledgeState.wikiDocs = wikiDocs().filter((row) => String(row.path || '') !== pathValue);
     delete docDetailCache()[pathValue];
     const stripPayloadDocs = (payload) => {
       if (!payload || !Array.isArray(payload.docs)) return payload;
       const docs = payload.docs.filter((row) => String(row.path || '') !== pathValue);
       return docs.length === payload.docs.length ? payload : { ...payload, docs };
     };
-    state.wikiTreeChildrenByPath = Object.fromEntries(
-      Object.entries(state.wikiTreeChildrenByPath || {})
+    knowledgeState.wikiTreeChildrenByPath = Object.fromEntries(
+      Object.entries(knowledgeState.wikiTreeChildrenByPath || {})
         .map(([key, payload]) => [key, stripPayloadDocs(payload)])
     );
-    state.wikiFilterDocsByKey = {};
-    state.wikiFilterLoadingByKey = {};
-    state.wikiFilterErrorByKey = {};
+    knowledgeState.wikiFilterDocsByKey = {};
+    knowledgeState.wikiFilterLoadingByKey = {};
+    knowledgeState.wikiFilterErrorByKey = {};
   }
 
   function wikiTreeLoadedDocCount(payload) {
@@ -311,7 +311,7 @@ function createKnowledgeTree(dependencies: any = {}) {
     const layerValue = wikiTreeLayer(layer);
     const pathValue = normalizeWikiTreeParentPath(layerValue, parentPath);
     const key = wikiTreeCacheKey(layerValue, pathValue);
-    const previous = state.wikiTreeChildrenByPath?.[key] || null;
+    const previous = knowledgeState.wikiTreeChildrenByPath?.[key] || null;
     const append = Boolean(options.append && previous);
     const docs = append
       ? mergeWikiRowsByPath(previous.docs, payload?.docs)
@@ -330,8 +330,8 @@ function createKnowledgeTree(dependencies: any = {}) {
       next_page_offset: Number(payload?.next_page_offset ?? docs.length),
       loaded: true
     };
-    state.wikiTreeChildrenByPath = {
-      ...(state.wikiTreeChildrenByPath || {}),
+    knowledgeState.wikiTreeChildrenByPath = {
+      ...(knowledgeState.wikiTreeChildrenByPath || {}),
       [key]: normalized
     };
     mergeWikiDocs(normalized.docs);
@@ -364,31 +364,31 @@ function createKnowledgeTree(dependencies: any = {}) {
     if (!list?.classList?.contains('wiki-structure-list')) return;
     const sentinel = knowledgeTreeLoadMoreSentinel(list);
     if (sentinel) {
-      const layer = sentinel.dataset.wikiTreeLayer || knowledgeListTabFromElement(list) || state.knowledgeTab;
+      const layer = sentinel.dataset.wikiTreeLayer || knowledgeListTabFromElement(list) || knowledgeState.knowledgeTab;
       const parentPath = sentinel.dataset.wikiTreeLoadMore || wikiTreeRootPath(layer);
-      void loadMoreWikiTreeDocs(layer, parentPath);
+      void requestMoreWikiTreeDocs(layer, parentPath);
       return;
     }
     const filterSentinel = knowledgeFilterLoadMoreSentinel(list);
     if (!filterSentinel) return;
-    const layer = filterSentinel.dataset.wikiFilterLoadMore || knowledgeListTabFromElement(list) || state.knowledgeTab;
-    void loadMoreWikiFilterDocs(layer);
+    const layer = filterSentinel.dataset.wikiFilterLoadMore || knowledgeListTabFromElement(list) || knowledgeState.knowledgeTab;
+    void requestMoreWikiFilterDocs(layer);
   }
 
   function wikiFilterModeActive(layer = 'wiki') {
     const layerValue = wikiTreeLayer(layer);
-    if (layerValue === 'raw') return Boolean(String(state.wikiRawSearch || '').trim());
+    if (layerValue === 'raw') return Boolean(String(knowledgeState.wikiRawSearch || '').trim());
     return Boolean(
-      String(state.wikiDocSearch || '').trim() ||
-      String(state.wikiCategoryFilter || 'all') !== 'all' ||
-      String(state.wikiSourceFilter || 'all') !== 'all' ||
-      String(state.wikiSortMode || 'sidebar') !== 'sidebar' ||
-      String(state.wikiTagFilter || '').trim()
+      String(knowledgeState.wikiDocSearch || '').trim() ||
+      String(knowledgeState.wikiCategoryFilter || 'all') !== 'all' ||
+      String(knowledgeState.wikiSourceFilter || 'all') !== 'all' ||
+      String(knowledgeState.wikiSortMode || 'sidebar') !== 'sidebar' ||
+      String(knowledgeState.wikiTagFilter || '').trim()
     );
   }
 
   function wikiFilterSearchQuery(layer = 'wiki') {
-    return String(wikiTreeLayer(layer) === 'raw' ? state.wikiRawSearch : state.wikiDocSearch || '').trim();
+    return String(wikiTreeLayer(layer) === 'raw' ? knowledgeState.wikiRawSearch : knowledgeState.wikiDocSearch || '').trim();
   }
 
   function wikiFilterCacheKey(layer = 'wiki') {
@@ -402,28 +402,28 @@ function createKnowledgeTree(dependencies: any = {}) {
     return JSON.stringify({
       layer: layerValue,
       query: wikiFilterSearchQuery(layerValue),
-      searchScope: String(state.wikiSearchScope || 'all'),
-      category: String(state.wikiCategoryFilter || 'all'),
-      source: String(state.wikiSourceFilter || 'all'),
-      sort: String(state.wikiSortMode || 'sidebar'),
-      tag: String(state.wikiTagFilter || '')
+      searchScope: String(knowledgeState.wikiSearchScope || 'all'),
+      category: String(knowledgeState.wikiCategoryFilter || 'all'),
+      source: String(knowledgeState.wikiSourceFilter || 'all'),
+      sort: String(knowledgeState.wikiSortMode || 'sidebar'),
+      tag: String(knowledgeState.wikiTagFilter || '')
     });
   }
 
   function wikiFilterCache(layer = 'wiki') {
     if (!wikiFilterModeActive(layer)) return null;
     const key = wikiFilterCacheKey(layer);
-    return state.wikiFilterDocsByKey?.[key] || null;
+    return knowledgeState.wikiFilterDocsByKey?.[key] || null;
   }
 
   function wikiFilterLoading(layer = 'wiki') {
     if (!wikiFilterModeActive(layer)) return false;
-    return Boolean(state.wikiFilterLoadingByKey?.[wikiFilterCacheKey(layer)]);
+    return Boolean(knowledgeState.wikiFilterLoadingByKey?.[wikiFilterCacheKey(layer)]);
   }
 
   function wikiFilterError(layer = 'wiki') {
     if (!wikiFilterModeActive(layer)) return '';
-    return String(state.wikiFilterErrorByKey?.[wikiFilterCacheKey(layer)] || '');
+    return String(knowledgeState.wikiFilterErrorByKey?.[wikiFilterCacheKey(layer)] || '');
   }
 
   function wikiRowsForLayer(layer = 'wiki') {
@@ -482,8 +482,8 @@ function createKnowledgeTree(dependencies: any = {}) {
   function wikiTreeNodeExpanded(parts, context = {}) {
     const key = wikiTreeNodeKey(parts);
     if (!key) return true;
-    if (state.wikiTreeCollapsedPaths && Object.prototype.hasOwnProperty.call(state.wikiTreeCollapsedPaths, key)) {
-      return state.wikiTreeCollapsedPaths[key] !== true;
+    if (knowledgeState.wikiTreeCollapsedPaths && Object.prototype.hasOwnProperty.call(knowledgeState.wikiTreeCollapsedPaths, key)) {
+      return knowledgeState.wikiTreeCollapsedPaths[key] !== true;
     }
     return !(context.largeTree && parts.length > 1);
   }
@@ -587,7 +587,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   }
 
   function wikiMoveSelectionSet() {
-    return new Set(Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : []);
+    return new Set(Array.isArray(knowledgeState.wikiMoveSelectedPaths) ? knowledgeState.wikiMoveSelectedPaths : []);
   }
 
   function isWikiMoveDocSelected(pathValue) {
@@ -600,10 +600,10 @@ function createKnowledgeTree(dependencies: any = {}) {
     const selectedSet = wikiMoveSelectionSet();
     if (selected) selectedSet.add(pathKey);
     else selectedSet.delete(pathKey);
-    state.wikiMoveSelectedPaths = [...selectedSet];
+    knowledgeState.wikiMoveSelectedPaths = [...selectedSet];
   }
 
-  function selectedWikiMoveDocs(layer = state.knowledgeTab) {
+  function selectedWikiMoveDocs(layer = knowledgeState.knowledgeTab) {
     const layerValue = wikiTreeLayer(layer);
     const selectedSet = wikiMoveSelectionSet();
     return wikiDocs()
@@ -612,7 +612,7 @@ function createKnowledgeTree(dependencies: any = {}) {
       .filter(canMoveWikiDoc);
   }
 
-  function selectedWikiDeleteDocs(layer = state.knowledgeTab) {
+  function selectedWikiDeleteDocs(layer = knowledgeState.knowledgeTab) {
     const layerValue = wikiTreeLayer(layer);
     if (layerValue !== 'wiki') return [];
     const selectedSet = wikiMoveSelectionSet();
@@ -625,10 +625,10 @@ function createKnowledgeTree(dependencies: any = {}) {
   function clearWikiMoveSelection(layer = '') {
     const layerValue = String(layer || '').trim();
     if (!layerValue) {
-      state.wikiMoveSelectedPaths = [];
+      knowledgeState.wikiMoveSelectedPaths = [];
       return;
     }
-    state.wikiMoveSelectedPaths = [...wikiMoveSelectionSet()]
+    knowledgeState.wikiMoveSelectedPaths = [...wikiMoveSelectionSet()]
       .filter((pathValue) => wikiPathLayer(pathValue, layerValue) !== wikiTreeLayer(layerValue));
   }
 
@@ -636,7 +636,7 @@ function createKnowledgeTree(dependencies: any = {}) {
     const layer = String(options.layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
     const pathValue = String(options.path || '').trim();
     const parentPath = String(options.parentPath || '').trim() || layer;
-    state.wikiFolderDraft = {
+    knowledgeState.wikiFolderDraft = {
       mode: mode === 'rename' ? 'rename' : 'create',
       layer,
       parentPath,
@@ -648,7 +648,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   function openWikiFolderMoveDraft(options = {}) {
     const layer = wikiTreeLayer(options.layer || (String(options.path || '').startsWith('raw') ? 'raw' : 'wiki'));
     const pathValue = normalizeWikiTreeParentPath(layer, options.path || layer);
-    state.wikiFolderMoveDraft = {
+    knowledgeState.wikiFolderMoveDraft = {
       layer,
       path: pathValue,
       targetParentPath: wikiFolderParentPath(pathValue, layer)
@@ -656,14 +656,14 @@ function createKnowledgeTree(dependencies: any = {}) {
   }
 
   function activeWikiFolderDraft(layer) {
-    const draft = state.wikiFolderDraft && typeof state.wikiFolderDraft === 'object' ? state.wikiFolderDraft : null;
+    const draft = knowledgeState.wikiFolderDraft && typeof knowledgeState.wikiFolderDraft === 'object' ? knowledgeState.wikiFolderDraft : null;
     if (!draft) return null;
     const layerValue = String(layer || 'wiki') === 'raw' ? 'raw' : 'wiki';
     return draft.layer === layerValue ? draft : null;
   }
 
   function activeWikiFolderMoveDraft(layer) {
-    const draft = state.wikiFolderMoveDraft && typeof state.wikiFolderMoveDraft === 'object' ? state.wikiFolderMoveDraft : null;
+    const draft = knowledgeState.wikiFolderMoveDraft && typeof knowledgeState.wikiFolderMoveDraft === 'object' ? knowledgeState.wikiFolderMoveDraft : null;
     if (!draft) return null;
     const layerValue = wikiTreeLayer(layer);
     return draft.layer === layerValue ? draft : null;
@@ -695,31 +695,31 @@ function createKnowledgeTree(dependencies: any = {}) {
 
   function rewriteWikiTreeCollapsedPathPrefix(oldPrefix, nextPrefix) {
     const nextState: Record<string, any> = {};
-    Object.entries(state.wikiTreeCollapsedPaths || {}).forEach(([pathValue, collapsed]) => {
+    Object.entries(knowledgeState.wikiTreeCollapsedPaths || {}).forEach(([pathValue, collapsed]) => {
       const rewritten = rewriteWikiPathPrefix(pathValue, oldPrefix, nextPrefix);
       if (rewritten) nextState[rewritten] = collapsed;
     });
-    state.wikiTreeCollapsedPaths = nextState;
+    knowledgeState.wikiTreeCollapsedPaths = nextState;
   }
 
   function removeWikiTreeCollapsedPathPrefix(pathPrefix) {
     const prefix = String(pathPrefix || '').replace(/\/+$/g, '');
     if (!prefix) return;
-    state.wikiTreeCollapsedPaths = Object.fromEntries(
-      Object.entries(state.wikiTreeCollapsedPaths || {})
+    knowledgeState.wikiTreeCollapsedPaths = Object.fromEntries(
+      Object.entries(knowledgeState.wikiTreeCollapsedPaths || {})
         .filter(([pathValue]) => pathValue !== prefix && !pathValue.startsWith(`${prefix}/`))
     );
   }
 
   function rewriteWikiClientPathState(oldPrefix, nextPrefix) {
     rewriteWikiTreeCollapsedPathPrefix(oldPrefix, nextPrefix);
-    state.wikiSelectedPath = rewriteWikiPathPrefix(state.wikiSelectedPath, oldPrefix, nextPrefix);
-    state.wikiEditingPath = rewriteWikiPathPrefix(state.wikiEditingPath, oldPrefix, nextPrefix);
-    state.wikiMaterializingPath = rewriteWikiPathPrefix(state.wikiMaterializingPath, oldPrefix, nextPrefix);
-    state.wikiMoveSelectedPaths = (Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : [])
+    knowledgeState.wikiSelectedPath = rewriteWikiPathPrefix(knowledgeState.wikiSelectedPath, oldPrefix, nextPrefix);
+    knowledgeState.wikiEditingPath = rewriteWikiPathPrefix(knowledgeState.wikiEditingPath, oldPrefix, nextPrefix);
+    knowledgeState.wikiMaterializingPath = rewriteWikiPathPrefix(knowledgeState.wikiMaterializingPath, oldPrefix, nextPrefix);
+    knowledgeState.wikiMoveSelectedPaths = (Array.isArray(knowledgeState.wikiMoveSelectedPaths) ? knowledgeState.wikiMoveSelectedPaths : [])
       .map((pathValue) => rewriteWikiPathPrefix(pathValue, oldPrefix, nextPrefix));
-    state.wikiBulkMoveTargetByLayer = Object.fromEntries(
-      Object.entries(state.wikiBulkMoveTargetByLayer || {})
+    knowledgeState.wikiBulkMoveTargetByLayer = Object.fromEntries(
+      Object.entries(knowledgeState.wikiBulkMoveTargetByLayer || {})
         .map(([layer, pathValue]) => [layer, rewriteWikiPathPrefix(pathValue, oldPrefix, nextPrefix)])
     );
   }
@@ -732,10 +732,10 @@ function createKnowledgeTree(dependencies: any = {}) {
       const value = String(pathValue || '').trim();
       return value === prefix || value.startsWith(`${prefix}/`);
     };
-    if (isWithin(state.wikiSelectedPath)) state.wikiSelectedPath = '';
-    if (isWithin(state.wikiEditingPath)) state.wikiEditingPath = '';
-    if (isWithin(state.wikiMaterializingPath)) state.wikiMaterializingPath = '';
-    state.wikiMoveSelectedPaths = (Array.isArray(state.wikiMoveSelectedPaths) ? state.wikiMoveSelectedPaths : [])
+    if (isWithin(knowledgeState.wikiSelectedPath)) knowledgeState.wikiSelectedPath = '';
+    if (isWithin(knowledgeState.wikiEditingPath)) knowledgeState.wikiEditingPath = '';
+    if (isWithin(knowledgeState.wikiMaterializingPath)) knowledgeState.wikiMaterializingPath = '';
+    knowledgeState.wikiMoveSelectedPaths = (Array.isArray(knowledgeState.wikiMoveSelectedPaths) ? knowledgeState.wikiMoveSelectedPaths : [])
       .filter((pathValue) => !isWithin(pathValue));
   }
 
@@ -756,7 +756,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   }
 
   function restoreKnowledgeListScroll(snapshot) {
-    if (!snapshot || snapshot.tab !== String(state.knowledgeTab || '')) return;
+    if (!snapshot || snapshot.tab !== String(knowledgeState.knowledgeTab || '')) return;
     const restore = () => {
       const el = document.querySelector('#knowledgeSidebar .wiki-structure-list');
       if (!el || knowledgeListTabFromElement(el) !== snapshot.tab) return;
@@ -883,7 +883,7 @@ function createKnowledgeTree(dependencies: any = {}) {
     const selectedDocs = selectedWikiMoveDocs(layerValue);
     const deleteDocs = selectedWikiDeleteDocs(layerValue);
     const count = selectedDocs.length;
-    const target = String(state.wikiBulkMoveTargetByLayer?.[layerValue] || layerValue);
+    const target = String(knowledgeState.wikiBulkMoveTargetByLayer?.[layerValue] || layerValue);
     const disabled = count === 0;
     const deleteDisabled = deleteDocs.length === 0;
     const deleteButton = layerValue === 'wiki'
@@ -908,7 +908,7 @@ function createKnowledgeTree(dependencies: any = {}) {
   }
 
   function wikiSelectionModeEnabled(layer) {
-    return Boolean(state.wikiSelectionModeByLayer?.[wikiTreeLayer(layer)]);
+    return Boolean(knowledgeState.wikiSelectionModeByLayer?.[wikiTreeLayer(layer)]);
   }
 
   function renderWikiSelectionModeToggle(layer) {
@@ -956,7 +956,7 @@ function createKnowledgeTree(dependencies: any = {}) {
 
   function renderWikiTreeLeaf(row, depth) {
     const leafDepth = Math.max(0, Math.min(6, Number(depth || 0)));
-    const active = String(row.path || '') === String(state.wikiSelectedPath || '');
+    const active = String(row.path || '') === String(knowledgeState.wikiSelectedPath || '');
     const title = wikiTreeLeafTitle(row);
     const moveable = canMoveWikiDoc(row);
     const checked = isWikiMoveDocSelected(row.path);
@@ -1056,7 +1056,7 @@ function createKnowledgeTree(dependencies: any = {}) {
 
   function wikiLazyTreeFolderExpanded(folderPath) {
     const key = String(folderPath || '').trim();
-    return Boolean(key) && state.wikiTreeCollapsedPaths[key] === false;
+    return Boolean(key) && knowledgeState.wikiTreeCollapsedPaths[key] === false;
   }
 
   function renderWikiTreeLoadingRow(depth) {
@@ -1204,11 +1204,11 @@ function createKnowledgeTree(dependencies: any = {}) {
     });
     const tags = [...tagSet].sort((a, b) => a.localeCompare(b, 'ko')).slice(0, 24);
     const filterActive =
-      String(state.wikiSearchScope || 'all') !== 'all' ||
-      String(state.wikiCategoryFilter || 'all') !== 'all' ||
-      String(state.wikiSourceFilter || 'all') !== 'all' ||
-      String(state.wikiSortMode || 'sidebar') !== 'sidebar' ||
-      String(state.wikiTagFilter || '').trim();
+      String(knowledgeState.wikiSearchScope || 'all') !== 'all' ||
+      String(knowledgeState.wikiCategoryFilter || 'all') !== 'all' ||
+      String(knowledgeState.wikiSourceFilter || 'all') !== 'all' ||
+      String(knowledgeState.wikiSortMode || 'sidebar') !== 'sidebar' ||
+      String(knowledgeState.wikiTagFilter || '').trim();
     return `
       <details class="wiki-filter-details" ${filterActive ? 'open' : ''}>
         <summary>
@@ -1219,44 +1219,44 @@ function createKnowledgeTree(dependencies: any = {}) {
           <label class="field">
             <span>검색 범위</span>
             <select id="wikiSearchScope">
-              <option value="all" ${state.wikiSearchScope === 'all' ? 'selected' : ''}>전체</option>
-              <option value="title" ${state.wikiSearchScope === 'title' ? 'selected' : ''}>제목만</option>
-              <option value="tag" ${state.wikiSearchScope === 'tag' ? 'selected' : ''}>태그만</option>
+              <option value="all" ${knowledgeState.wikiSearchScope === 'all' ? 'selected' : ''}>전체</option>
+              <option value="title" ${knowledgeState.wikiSearchScope === 'title' ? 'selected' : ''}>제목만</option>
+              <option value="tag" ${knowledgeState.wikiSearchScope === 'tag' ? 'selected' : ''}>태그만</option>
             </select>
           </label>
           <label class="field">
             <span>카테고리</span>
             <select id="wikiCategoryFilter">
-              ${renderWikiCategoryOptions(state.wikiCategoryFilter, { includeAll: true })}
+              ${renderWikiCategoryOptions(knowledgeState.wikiCategoryFilter, { includeAll: true })}
             </select>
           </label>
           <label class="field">
             <span>Source</span>
             <select id="wikiSourceFilter">
-              <option value="all" ${state.wikiSourceFilter === 'all' ? 'selected' : ''}>전체</option>
-              <option value="linked" ${state.wikiSourceFilter === 'linked' ? 'selected' : ''}>Source 연결</option>
-              <option value="unlinked" ${state.wikiSourceFilter === 'unlinked' ? 'selected' : ''}>Source 없음</option>
+              <option value="all" ${knowledgeState.wikiSourceFilter === 'all' ? 'selected' : ''}>전체</option>
+              <option value="linked" ${knowledgeState.wikiSourceFilter === 'linked' ? 'selected' : ''}>Source 연결</option>
+              <option value="unlinked" ${knowledgeState.wikiSourceFilter === 'unlinked' ? 'selected' : ''}>Source 없음</option>
             </select>
           </label>
           <label class="field">
             <span>정렬</span>
             <select id="wikiSortMode">
-              <option value="sidebar" ${state.wikiSortMode === 'sidebar' ? 'selected' : ''}>Sidebar 순서</option>
-              <option value="updated" ${state.wikiSortMode === 'updated' ? 'selected' : ''}>최근 수정</option>
-              <option value="title" ${state.wikiSortMode === 'title' ? 'selected' : ''}>Title A-Z</option>
-              <option value="source" ${state.wikiSortMode === 'source' ? 'selected' : ''}>Source 연결 우선</option>
+              <option value="sidebar" ${knowledgeState.wikiSortMode === 'sidebar' ? 'selected' : ''}>Sidebar 순서</option>
+              <option value="updated" ${knowledgeState.wikiSortMode === 'updated' ? 'selected' : ''}>최근 수정</option>
+              <option value="title" ${knowledgeState.wikiSortMode === 'title' ? 'selected' : ''}>Title A-Z</option>
+              <option value="source" ${knowledgeState.wikiSortMode === 'source' ? 'selected' : ''}>Source 연결 우선</option>
             </select>
           </label>
         </div>
-        ${state.wikiTagFilter ? `
+        ${knowledgeState.wikiTagFilter ? `
           <div class="wiki-active-filter">
-            <span class="pill good">#${escapeHtml(state.wikiTagFilter)}</span>
+            <span class="pill good">#${escapeHtml(knowledgeState.wikiTagFilter)}</span>
             <button type="button" class="secondary slim-btn" data-wiki-clear-tag-filter="1">태그 해제</button>
           </div>
         ` : ''}
         ${tags.length ? `
           <div class="wiki-tag-cloud" aria-label="Wiki tags">
-            ${tags.map((tag) => `<button type="button" class="pill subtle wiki-tag-button ${tag === state.wikiTagFilter ? 'active' : ''}" data-wiki-filter-tag="${escapeAttribute(tag)}">#${escapeHtml(tag)}</button>`).join('')}
+            ${tags.map((tag) => `<button type="button" class="pill subtle wiki-tag-button ${tag === knowledgeState.wikiTagFilter ? 'active' : ''}" data-wiki-filter-tag="${escapeAttribute(tag)}">#${escapeHtml(tag)}</button>`).join('')}
           </div>
         ` : ''}
       </details>

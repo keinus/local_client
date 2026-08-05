@@ -1,7 +1,12 @@
 /* eslint-disable no-console */
 const path = require('node:path');
 const { readRendererSources, rendererSourceText } = require('./renderer-source-index');
-const { rendererDeclaration, commonJsExportNames } = require('./renderer-ast');
+const {
+  rendererDeclaration,
+  rendererDeclarationSource,
+  rendererFunctionSource,
+  commonJsExportNames
+} = require('./renderer-ast');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -367,20 +372,23 @@ function checkNavigationModes() {
 }
 
 function checkKnowledgeControllerComposition(sources) {
-  for (const dependencyOwner of ['wikiDocDetailCache', 'slugifyClient', 'wikiLintFindings']) {
+  for (const dependencyOwner of ['knowledgeDocDetailCache', 'knowledgePathLeaf', 'knowledgeLintFindings']) {
     const declaration = rendererDeclaration(sources, dependencyOwner);
     assert(
-      declaration.relativePath === 'renderer/app.ts',
+      declaration.relativePath === 'renderer/features/knowledge/index.ts',
       `Knowledge controller dependency owner mismatch:${dependencyOwner}:${declaration.relativePath}`
     );
   }
-  for (const removedHelper of ['wikiPathLeaf', 'jobTone']) {
-    const declaration = rendererDeclaration(sources, removedHelper);
-    assert(
-      declaration.relativePath === 'renderer/app.ts',
-      `unused Knowledge controller helper copied:${removedHelper}:${declaration.relativePath}`
-    );
-  }
+  const slugifyDeclaration = rendererDeclaration(sources, 'slugifyClient');
+  assert(
+    slugifyDeclaration.relativePath === 'renderer/app.ts',
+    `shared Chat/Knowledge slugifier owner mismatch:${slugifyDeclaration.relativePath}`
+  );
+  const jobToneDeclaration = rendererDeclaration(sources, 'jobTone');
+  assert(
+    jobToneDeclaration.relativePath === 'renderer/app.ts',
+    `shared Admin/Knowledge job tone owner mismatch:${jobToneDeclaration.relativePath}`
+  );
   for (const viewHelper of ['firstWikiDocForTab', 'selectedWikiDocForTab']) {
     const declaration = rendererDeclaration(sources, viewHelper);
     assert(
@@ -389,22 +397,68 @@ function checkKnowledgeControllerComposition(sources) {
     );
   }
   const indexSource = rendererSourceText(sources, 'renderer/features/knowledge/index.ts');
+  const tabDefinitions = rendererDeclarationSource(sources, 'KNOWLEDGE_TAB_DEFS');
+  assert(
+    tabDefinitions.includes("{ id: 'wiki', label: 'Wiki' }")
+      && tabDefinitions.includes("{ id: 'raw', label: 'Sources' }"),
+    'Knowledge tab policy changed during ownership transfer'
+  );
+  const freshnessMeta = rendererDeclarationSource(sources, 'KNOWLEDGE_FRESHNESS_META');
+  assert(
+    freshnessMeta.includes("current: { label: '최신', tone: 'good' }")
+      && freshnessMeta.includes("needs_refresh: { label: '갱신 필요', tone: 'warning' }"),
+    'Knowledge freshness policy changed during ownership transfer'
+  );
+  const managementMeta = rendererDeclarationSource(sources, 'KNOWLEDGE_MANAGEMENT_META');
+  assert(
+    managementMeta.includes("llm_managed: { label: 'LLM 관리', tone: 'accent' }")
+      && managementMeta.includes("source: { label: 'Source', tone: 'neutral' }"),
+    'Knowledge management policy changed during ownership transfer'
+  );
+  const pathLeafSource = rendererFunctionSource(sources, 'knowledgePathLeaf');
+  assert(
+    pathLeafSource.includes(".trim().replace(/\\\\/g, '/').split(/[?#]/)[0]")
+      && pathLeafSource.includes('return decodeURIComponent(leaf);'),
+    'Knowledge path-leaf behavior changed during ownership transfer'
+  );
+  const lintFindingsSource = rendererFunctionSource(sources, 'knowledgeLintFindings');
+  assert(
+    lintFindingsSource.includes('Array.isArray(result?.findings)')
+      && lintFindingsSource.includes('Array.isArray(result?.issues)'),
+    'Knowledge lint normalization changed during ownership transfer'
+  );
+  assert(
+    indexSource.includes('const docDetailCache = dependencies.docDetailCache || (() => knowledgeDocDetailCache(state));'),
+    'Knowledge cache accessor must be created once per facade'
+  );
+  const treeCallStart = indexSource.indexOf('const tree = createKnowledgeTree({');
+  const treeCallEnd = indexSource.indexOf('\n  });', treeCallStart);
+  assert(treeCallStart >= 0 && treeCallEnd > treeCallStart, 'Knowledge tree construction missing');
+  const treeCall = indexSource.slice(treeCallStart, treeCallEnd);
+  assert(treeCall.includes('docDetailCache,'), 'Knowledge tree must share the feature cache accessor');
   const controllerCallStart = indexSource.indexOf('controller = createKnowledgeController({');
   const controllerCallEnd = indexSource.indexOf('\n  });', controllerCallStart);
   assert(controllerCallStart >= 0 && controllerCallEnd > controllerCallStart, 'Knowledge controller construction missing');
   const controllerCall = indexSource.slice(controllerCallStart, controllerCallEnd);
-  assert(controllerCall.includes('docDetailCache: dependencies.docDetailCache'), 'Knowledge controller must receive the facade cache accessor');
+  assert(controllerCall.includes('docDetailCache,'), 'Knowledge controller must receive the feature-owned cache accessor');
   assert(controllerCall.includes('slugifyClient: dependencies.slugifyClient'), 'Knowledge controller must receive the facade slugifier');
-  assert(controllerCall.includes('lintFindings: dependencies.lintFindings'), 'Knowledge controller must receive the facade lint mapper');
+  assert(controllerCall.includes('lintFindings,'), 'Knowledge controller must receive the feature-owned lint mapper');
 
   const appSource = rendererSourceText(sources, 'renderer/app.ts');
   const featureCallStart = appSource.indexOf('knowledgeFeature = createKnowledgeFeature({');
   const featureCallEnd = appSource.indexOf('\n});', featureCallStart);
   assert(featureCallStart >= 0 && featureCallEnd > featureCallStart, 'Knowledge facade construction missing');
   const featureCall = appSource.slice(featureCallStart, featureCallEnd);
-  assert(featureCall.includes('docDetailCache: wikiDocDetailCache'), 'Knowledge facade must share the app cache accessor');
   assert(featureCall.includes('slugifyClient,'), 'Knowledge facade must receive the app slugifier');
-  assert(featureCall.includes('lintFindings: wikiLintFindings'), 'Knowledge facade must receive the app lint mapper');
+  for (const removedAppDependency of [
+    'docDetailCache:', 'pathLeaf:', 'lintFindings:', 'freshnessMeta:',
+    'managementMeta:', 'tabDefs:', 'tabs:'
+  ]) {
+    assert(
+      !featureCall.includes(removedAppDependency),
+      `Knowledge facade retains app-owned implementation dependency:${removedAppDependency}`
+    );
+  }
 }
 
 function assertFactoryMembers(relativePath, factoryName, expectedMembers, dependencyFactory = null) {

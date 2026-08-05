@@ -69,6 +69,20 @@ function rendererFunctionSource(sources, name) {
   return declaration.text;
 }
 
+function rendererFunctionDeclarationNames(sources, relativePath) {
+  const source = rendererSourceText(sources, relativePath);
+  const sourceFile = sourceFileFor(relativePath, source);
+  const names = [];
+  function visit(node) {
+    if (ts.isFunctionDeclaration(node) && node.name?.text) {
+      names.push(node.name.text);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return [...new Set(names)].sort((left, right) => left.localeCompare(right, 'en'));
+}
+
 function rendererDeclarationSources(sources, names) {
   return names.map((name) => rendererDeclarationSource(sources, name)).join('\n\n');
 }
@@ -181,6 +195,7 @@ module.exports = {
   rendererDeclaration,
   rendererDeclarationSource,
   rendererFunctionSource,
+  rendererFunctionDeclarationNames,
   rendererDeclarationSources,
   commonJsExportNames,
   rendererFactoryMemberNames

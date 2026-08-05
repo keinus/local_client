@@ -8,11 +8,11 @@ const {
 } = require('./renderer-ast');
 
 const UNRESOLVED_IDENTIFIER_CODES = new Set([2304, 2503, 2552, 18004]);
-const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES = [
-  {
-    sourcePath: 'renderer/app.ts',
-    targetPath: 'src/wikiChangeSetReviewState.ts'
-  },
+const ALLOWED_EXTERNAL_RENDERER_DEPENDENCIES: Array<{
+  sourcePath?: string;
+  sourcePrefix?: string;
+  targetPath: string;
+}> = [
   {
     sourcePrefix: 'renderer/features/knowledge/',
     targetPath: 'src/wikiChangeSetReviewState.ts'
@@ -272,6 +272,7 @@ function assertSoleRendererEntry(repoRoot) {
 }
 
 module.exports = {
+  literalRelativeRequires,
   unresolvedRendererIdentifiers,
   rendererDependencyViolations,
   assertSoleRendererEntry,

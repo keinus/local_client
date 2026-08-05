@@ -115,7 +115,7 @@ function createKnowledgeController({
     parseTags
   } = callbacks;
 
-  function appApi() {
+  function knowledgeAppApi() {
     return getAppApi();
   }
 
@@ -146,7 +146,7 @@ function createKnowledgeController({
     state.wikiTreeErrorByPath = { ...(state.wikiTreeErrorByPath || {}), [key]: '' };
     if (!options.skipRender) renderKnowledgeWorkbench();
     try {
-      const payload = await appApi().wikiListTreeChildren({
+      const payload = await knowledgeAppApi().wikiListTreeChildren({
         layer: layerValue,
         parentPath: pathValue,
         pageLimit,
@@ -293,7 +293,7 @@ function createKnowledgeController({
         ? Math.max(0, Number(cached?.nextPageOffset || 0))
         : Math.max(0, Number(options.pageOffset || 0));
       const pageLimit = WIKI_LIST_FILTER_PAGE_LIMIT;
-      const rows = await appApi().wikiListDocs({
+      const rows = await knowledgeAppApi().wikiListDocs({
         layer: layerValue,
         status: 'active',
         query: wikiFilterSearchQuery(layerValue),
@@ -361,8 +361,8 @@ function createKnowledgeController({
 
   async function loadWikiDocDetail(docPath) {
     const pathValue = String(docPath || '').trim();
-    if (!pathValue || typeof appApi()?.wikiGetDoc !== 'function') return null;
-    const detail = await appApi().wikiGetDoc({ path: pathValue });
+    if (!pathValue || typeof knowledgeAppApi()?.wikiGetDoc !== 'function') return null;
+    const detail = await knowledgeAppApi().wikiGetDoc({ path: pathValue });
     return cacheWikiDocDetail(detail);
   }
 
@@ -373,9 +373,9 @@ function createKnowledgeController({
   }
 
   async function refreshWikiChangeSets() {
-    if (typeof appApi()?.wikiListChangeSets !== 'function') return [];
+    if (typeof knowledgeAppApi()?.wikiListChangeSets !== 'function') return [];
     try {
-      const out = await appApi().wikiListChangeSets({ limit: 50 });
+      const out = await knowledgeAppApi().wikiListChangeSets({ limit: 50 });
       const rows = Array.isArray(out) ? out : Array.isArray(out?.changeSets) ? out.changeSets : Array.isArray(out?.change_sets) ? out.change_sets : [];
       const refreshed = rows.map(normalizeWikiChangeSet).filter((row) => row && ['draft', 'draft_ready', 'conflict', 'pending'].includes(String(row.status || 'draft').toLowerCase()));
       const refreshedIds = new Set(refreshed.map((row) => String(row.id || '')));
@@ -464,10 +464,10 @@ function createKnowledgeController({
   }
 
   async function refreshWikiState() {
-    if (typeof appApi()?.wikiInit !== 'function') return;
+    if (typeof knowledgeAppApi()?.wikiInit !== 'function') return;
     const selectedPathBeforeRefresh = String(state.wikiSelectedPath || '').trim();
-    await appApi().wikiInit();
-    const stats = await appApi().wikiStats();
+    await knowledgeAppApi().wikiInit();
+    const stats = await knowledgeAppApi().wikiStats();
     state.wikiStats = stats || null;
     state.wikiDocs = [];
     state.wikiFolders = [];
@@ -623,7 +623,7 @@ function createKnowledgeController({
       ? String(options.bodyMarkdown || '')
       : wikiSourceEditorValue(key);
     const draftUpdatedAt = Number(wikiSourceDraftState(key)?.updatedAt || 0);
-    const out = await appApi().wikiReplaceRawSource({
+    const out = await knowledgeAppApi().wikiReplaceRawSource({
       path: key,
       title: Object.prototype.hasOwnProperty.call(options, 'title') ? options.title : doc.title || wikiSourceDisplayTitle(doc),
       summary: Object.prototype.hasOwnProperty.call(options, 'summary') ? options.summary : doc.summary || '',
@@ -643,9 +643,9 @@ function createKnowledgeController({
     let savedDoc = { ...doc, ...responseDoc };
     const savedPath = String(savedDoc?.path || out?.path || key).trim() || key;
     savedDoc.path = savedPath;
-    if (typeof appApi()?.wikiGetDoc === 'function') {
+    if (typeof knowledgeAppApi()?.wikiGetDoc === 'function') {
       try {
-        const refreshed = await appApi().wikiGetDoc({ path: savedPath });
+        const refreshed = await knowledgeAppApi().wikiGetDoc({ path: savedPath });
         if (refreshed) savedDoc = { ...savedDoc, ...refreshed };
       } catch {
         // Preserve the saved row plus the pre-save relationship metadata until the next refresh.
@@ -691,7 +691,7 @@ function createKnowledgeController({
       };
       showIngestNotice('기본 설정으로 Wiki를 생성 중입니다. 생성 후 원본 반영 검사를 자동으로 수행합니다.', 'warning');
       renderKnowledgeWorkbench();
-      const out = await appApi().wikiMaterializeRawSource({ path: docPath, streamRequestId });
+      const out = await knowledgeAppApi().wikiMaterializeRawSource({ path: docPath, streamRequestId });
       setInfo('ingestResult', out);
       const normalizedChangeSet = rememberWikiChangeSet(out);
       if (normalizedChangeSet) await hydrateWikiChangeSetCurrentDocs(normalizedChangeSet);
@@ -728,14 +728,14 @@ function createKnowledgeController({
 
   async function cancelWikiMaterialize() {
     const streamRequestId = String(state.wikiMaterializeStreamRequestId || '').trim();
-    if (!streamRequestId || typeof appApi()?.wikiCancelMaterialize !== 'function') return;
+    if (!streamRequestId || typeof knowledgeAppApi()?.wikiCancelMaterialize !== 'function') return;
     const button = document.querySelector('[data-wiki-cancel-materialize]');
     if (button) {
       button.disabled = true;
       button.textContent = '취소 중…';
     }
     try {
-      await appApi().wikiCancelMaterialize({
+      await knowledgeAppApi().wikiCancelMaterialize({
         streamRequestId,
         reason: 'user_canceled'
       });
@@ -753,9 +753,9 @@ function createKnowledgeController({
     const id = String(changeSetId || '').trim();
     if (!id) return;
     let changeSet = findWikiChangeSet(id);
-    if (typeof appApi()?.wikiGetChangeSet === 'function') {
+    if (typeof knowledgeAppApi()?.wikiGetChangeSet === 'function') {
       try {
-        changeSet = normalizeWikiChangeSet(await appApi().wikiGetChangeSet({ changeSetId: id })) || changeSet;
+        changeSet = normalizeWikiChangeSet(await knowledgeAppApi().wikiGetChangeSet({ changeSetId: id })) || changeSet;
       } catch {
         // Keep the summary row when the full read is temporarily unavailable.
       }
@@ -790,7 +790,7 @@ function createKnowledgeController({
 
   async function applyWikiChangeSet(changeSetId) {
     const changeSet = findWikiChangeSet(changeSetId);
-    if (!changeSet || typeof appApi()?.wikiApplyChangeSet !== 'function') {
+    if (!changeSet || typeof knowledgeAppApi()?.wikiApplyChangeSet !== 'function') {
       showIngestNotice('적용할 변경 세트를 찾을 수 없습니다.', 'warning');
       return;
     }
@@ -823,7 +823,7 @@ function createKnowledgeController({
     await runWikiAction(async () => {
       let out = null;
       try {
-        out = await appApi().wikiApplyChangeSet(applyPayload);
+        out = await knowledgeAppApi().wikiApplyChangeSet(applyPayload);
       } catch (err) {
         const message = String(err?.message || err || '');
         if (!message.includes('wiki_change_set_conflict') && !message.includes('materialized_doc_conflict')) throw err;
@@ -866,13 +866,13 @@ function createKnowledgeController({
 
   async function rejectWikiChangeSet(changeSetId) {
     const changeSet = findWikiChangeSet(changeSetId);
-    if (!changeSet || typeof appApi()?.wikiRejectChangeSet !== 'function') {
+    if (!changeSet || typeof knowledgeAppApi()?.wikiRejectChangeSet !== 'function') {
       showIngestNotice('거절할 변경 세트를 찾을 수 없습니다.', 'warning');
       return;
     }
     if (!window.confirm('이 Wiki 변경 초안 전체를 거절할까요?')) return;
     await runWikiAction(async () => {
-      const out = await appApi().wikiRejectChangeSet({ changeSetId: changeSet.id });
+      const out = await knowledgeAppApi().wikiRejectChangeSet({ changeSetId: changeSet.id });
       state.wikiChangeSets = (state.wikiChangeSets || []).filter((row) => String(row?.id || '') !== String(changeSet.id));
       Object.keys(state.wikiMaterializedDocs || {}).forEach((key) => {
         if (normalizeWikiChangeSet(state.wikiMaterializedDocs[key])?.id === changeSet.id) delete state.wikiMaterializedDocs[key];
@@ -889,14 +889,14 @@ function createKnowledgeController({
     const pathValue = String(docPath || '').trim();
     const instruction = window.prompt('이 Wiki를 어떻게 수정할까요?\n현재 Wiki와 연결 Source를 함께 읽고 변경 초안을 만듭니다.', 'Source의 최신 내용에 맞게 정확성과 구조를 개선해줘.');
     if (!instruction?.trim()) return;
-    if (typeof appApi()?.wikiDraftEditWithLlm !== 'function') {
+    if (typeof knowledgeAppApi()?.wikiDraftEditWithLlm !== 'function') {
       showIngestNotice('AI Wiki 수정 API를 사용할 수 없습니다.', 'danger');
       return;
     }
     await withUiBusy(async () => {
       try {
         showIngestNotice('기존 Wiki와 Source를 바탕으로 AI 변경 초안을 만들고 있습니다.', 'warning');
-        const out = await appApi().wikiDraftEditWithLlm({ path: pathValue, instruction: instruction.trim() });
+        const out = await knowledgeAppApi().wikiDraftEditWithLlm({ path: pathValue, instruction: instruction.trim() });
         const changeSet = rememberWikiChangeSet(out);
         if (!changeSet) throw new Error('AI가 적용 가능한 변경 세트를 반환하지 않았습니다.');
         await hydrateWikiChangeSetCurrentDocs(changeSet);
@@ -911,11 +911,11 @@ function createKnowledgeController({
 
   async function loadWikiRevisions(docPath) {
     const pathValue = String(docPath || '').trim();
-    if (!pathValue || typeof appApi()?.wikiListRevisions !== 'function') return;
+    if (!pathValue || typeof knowledgeAppApi()?.wikiListRevisions !== 'function') return;
     state.wikiRevisionLoadingPaths = { ...(state.wikiRevisionLoadingPaths || {}), [pathValue]: true };
     renderKnowledgeWorkbench();
     try {
-      const out = await appApi().wikiListRevisions({ path: pathValue });
+      const out = await knowledgeAppApi().wikiListRevisions({ path: pathValue });
       state.wikiRevisionsByPath = { ...(state.wikiRevisionsByPath || {}), [pathValue]: out };
     } catch (err) {
       showIngestNotice(`Revision 기록을 불러오지 못했습니다: ${err.message}`, 'danger');
@@ -927,12 +927,12 @@ function createKnowledgeController({
 
   async function runWikiLint(docPath) {
     const pathValue = String(docPath || '').trim();
-    if (!pathValue || typeof appApi()?.wikiRunLint !== 'function') return;
+    if (!pathValue || typeof knowledgeAppApi()?.wikiRunLint !== 'function') return;
     state.wikiLintLoadingPaths = { ...(state.wikiLintLoadingPaths || {}), [pathValue]: true };
     renderKnowledgeWorkbench();
     try {
       const doc = wikiDocByPath(pathValue);
-      const out = await appApi().wikiRunLint({
+      const out = await knowledgeAppApi().wikiRunLint({
         path: pathValue,
         paths: [pathValue],
         layer: doc?.layer === 'raw' ? 'raw' : 'wiki'
@@ -949,7 +949,7 @@ function createKnowledgeController({
   }
 
   function canCancelWikiMaterialize() {
-    return typeof appApi()?.wikiCancelMaterialize === 'function';
+    return typeof knowledgeAppApi()?.wikiCancelMaterialize === 'function';
   }
 
   async function synchronizeKnowledgeControllerJobs() {
@@ -957,17 +957,17 @@ function createKnowledgeController({
   }
 
   async function getWikiDocument(path) {
-    return appApi().wikiGetDoc({ path });
+    return knowledgeAppApi().wikiGetDoc({ path });
   }
 
   async function createWikiDocument(payload) {
-    if (payload && typeof payload === 'object') return appApi().wikiCreateDoc(payload);
+    if (payload && typeof payload === 'object') return knowledgeAppApi().wikiCreateDoc(payload);
     return runWikiAction(async () => {
       const draft = wikiDetailFormPayload();
       if (!draft.path || draft.path === 'wiki/' || !draft.title || !draft.bodyMarkdown.trim()) {
         throw new Error('Wiki path, 제목, 본문을 입력하세요.');
       }
-      const out = await appApi().wikiCreateDoc({
+      const out = await knowledgeAppApi().wikiCreateDoc({
         layer: 'wiki',
         path: draft.path,
         title: draft.title,
@@ -1019,7 +1019,7 @@ function createKnowledgeController({
     const nextPath = `${targetFolder.replace(/\/+$/g, '')}/${wikiDocFileName(doc)}`;
     if (nextPath === doc.path) return doc;
     return runWikiAction(async () => {
-      const out = await appApi().wikiMoveDoc({
+      const out = await knowledgeAppApi().wikiMoveDoc({
         path: doc.path,
         newPath: nextPath,
         title: doc.title || wikiDocFileName(doc),
@@ -1038,13 +1038,13 @@ function createKnowledgeController({
     const path = String(pathValue || '').trim();
     const revisionNumber = Number(revision || 0);
     const id = String(revisionId || '').trim();
-    if (!path || (!revisionNumber && !id) || typeof appApi()?.wikiRestoreRevision !== 'function') return null;
+    if (!path || (!revisionNumber && !id) || typeof knowledgeAppApi()?.wikiRestoreRevision !== 'function') return null;
     if (!editor.confirmNavigation('', { force: true, path })) return null;
     if (!window.confirm(`${path}를 revision ${revisionNumber || id} 상태로 복원할까요? 현재 내용도 새 revision으로 보존됩니다.`)) return null;
     return runWikiAction(async () => {
       let currentDoc = wikiDocByPath(path);
       if (!String(currentDoc?.content_hash || currentDoc?.contentHash || '')) currentDoc = await loadWikiDocDetail(path) || currentDoc;
-      const out = await appApi().wikiRestoreRevision({
+      const out = await knowledgeAppApi().wikiRestoreRevision({
         path,
         revision: revisionNumber,
         revisionId: id,
@@ -1067,7 +1067,7 @@ function createKnowledgeController({
       return null;
     }
     return runWikiAction(async () => {
-      const out = await appApi().wikiBulkMoveDocs({ layer, paths, targetFolder });
+      const out = await knowledgeAppApi().wikiBulkMoveDocs({ layer, paths, targetFolder });
       clearWikiMoveSelection(layer);
       if (out?.moved?.[0]?.path) state.wikiSelectedPath = out.moved[0].path;
       return out;
@@ -1085,7 +1085,7 @@ function createKnowledgeController({
     }
     if (!window.confirm(`선택한 Wiki ${formatNumber(paths.length)}개를 삭제할까요?`)) return null;
     return runWikiAction(async () => {
-      const out = await appApi().wikiBulkDeleteDocs({ paths });
+      const out = await knowledgeAppApi().wikiBulkDeleteDocs({ paths });
       clearWikiMoveSelection(layer);
       if (paths.includes(String(state.wikiSelectedPath || ''))) state.wikiSelectedPath = '';
       clearWikiEditorMode();
@@ -1096,7 +1096,7 @@ function createKnowledgeController({
   }
 
   async function exportWikiKbZip() {
-    const api = appApi();
+    const api = knowledgeAppApi();
     if (typeof api?.selectSaveFile !== 'function' || typeof api?.wikiExportKbZip !== 'function') {
       showIngestNotice('KB ZIP 내보내기 API를 사용할 수 없습니다.', 'danger');
       return null;
@@ -1121,7 +1121,7 @@ function createKnowledgeController({
   }
 
   async function importWikiKbZip() {
-    const api = appApi();
+    const api = knowledgeAppApi();
     if (typeof api?.selectFile !== 'function' || typeof api?.startWikiKbImportJob !== 'function') {
       showIngestNotice('KB ZIP 가져오기 API를 사용할 수 없습니다.', 'danger');
       return null;
@@ -1146,7 +1146,7 @@ function createKnowledgeController({
   }
 
   async function selectWikiImportFolder() {
-    const api = appApi();
+    const api = knowledgeAppApi();
     if (typeof api?.selectDirectory !== 'function') {
       showIngestNotice('폴더 선택 API를 사용할 수 없습니다.', 'danger');
       return null;
@@ -1177,7 +1177,7 @@ function createKnowledgeController({
       return null;
     }
     try {
-      const out = await appApi().startWikiImportJob({
+      const out = await knowledgeAppApi().startWikiImportJob({
         folderPath: state.wikiImportFolderPath,
         targetMode: state.wikiImportTargetMode,
         targetPath: state.wikiImportTargetMode === 'custom' ? state.wikiImportTargetPath : '',
@@ -1205,8 +1205,8 @@ function createKnowledgeController({
     const nextPath = wikiFolderDraftTargetPath({ ...draft, name });
     return runWikiAction(async () => {
       const out = mode === 'rename'
-        ? await appApi().wikiRenameFolder({ layer: draft.layer, path: draft.path, newPath: nextPath, name })
-        : await appApi().wikiCreateFolder({ layer: draft.layer, path: nextPath, name });
+        ? await knowledgeAppApi().wikiRenameFolder({ layer: draft.layer, path: draft.path, newPath: nextPath, name })
+        : await knowledgeAppApi().wikiCreateFolder({ layer: draft.layer, path: nextPath, name });
       state.wikiFolderDraft = null;
       if (mode === 'rename') rewriteWikiClientPathState(draft.path, nextPath);
       state.wikiTreeCollapsedPaths = { ...(state.wikiTreeCollapsedPaths || {}), [nextPath]: false };
@@ -1235,7 +1235,7 @@ function createKnowledgeController({
       return null;
     }
     return runWikiAction(async () => {
-      const out = await appApi().wikiMoveFolder({ layer: draft.layer, path: oldPath, targetParentPath: draft.targetParentPath });
+      const out = await knowledgeAppApi().wikiMoveFolder({ layer: draft.layer, path: oldPath, targetParentPath: draft.targetParentPath });
       state.wikiFolderMoveDraft = null;
       rewriteWikiClientPathState(oldPath, nextPath);
       state.wikiTreeCollapsedPaths = { ...(state.wikiTreeCollapsedPaths || {}), [nextPath]: false };
@@ -1253,7 +1253,7 @@ function createKnowledgeController({
       : `${path} 폴더와 하위 폴더를 삭제할까요?`;
     if (!window.confirm(confirmText)) return null;
     return runWikiAction(async () => {
-      const out = await appApi().wikiDeleteFolder({ layer, path });
+      const out = await knowledgeAppApi().wikiDeleteFolder({ layer, path });
       removeWikiClientPathState(path);
       clearWikiEditorMode();
       return out;
@@ -1275,7 +1275,7 @@ function createKnowledgeController({
     const nextRows = [...rows];
     const [moving] = nextRows.splice(currentIndex, 1);
     nextRows.splice(nextIndex, 0, moving);
-    return runWikiAction(() => appApi().wikiReorderDocs({
+    return runWikiAction(() => knowledgeAppApi().wikiReorderDocs({
       items: nextRows.map((row, index) => ({ path: row.path, category, sortOrder: (index + 1) * 10 }))
     }), 'Sidebar 순서를 저장했습니다.');
   }
@@ -1283,7 +1283,7 @@ function createKnowledgeController({
   async function createWikiRawSource(payload = null) {
     const input = payload || wikiDetailFormPayload();
     return runWikiAction(async () => {
-      const out = await appApi().wikiAddRawSource({
+      const out = await knowledgeAppApi().wikiAddRawSource({
         path: input.path,
         title: input.title || '',
         summary: input.summary || '',
@@ -1313,15 +1313,15 @@ function createKnowledgeController({
       return null;
     }
     return runWikiAction(async () => {
-      if (typeof appApi()?.wikiCreateChangeSet !== 'function') throw new Error('Wiki 변경 세트 API를 사용할 수 없습니다.');
+      if (typeof knowledgeAppApi()?.wikiCreateChangeSet !== 'function') throw new Error('Wiki 변경 세트 API를 사용할 수 없습니다.');
       const savedRaw = wikiSourceDraftIsDirty(rawPath) ? await saveWikiRawSourceEditor(rawPath) : rawDoc;
       const raw = await loadWikiDocDetail(savedRaw.path || rawPath).catch(() => null) || savedRaw;
       if (!String(raw.body_markdown || raw.bodyMarkdown || '').trim()) throw new Error('본문이 비어 있는 Source는 Wiki 변경안으로 만들 수 없습니다.');
       const draft = wikiDirectCreateDraftFromSource(raw);
       let existing = wikiDocByPath(draft.path);
-      if (existing?.path && typeof appApi()?.wikiGetDoc === 'function') existing = await loadWikiDocDetail(existing.path).catch(() => existing) || existing;
+      if (existing?.path && typeof knowledgeAppApi()?.wikiGetDoc === 'function') existing = await loadWikiDocDetail(existing.path).catch(() => existing) || existing;
       const provenance = wikiDirectSourceProvenance(raw, draft);
-      const out = await appApi().wikiCreateChangeSet({
+      const out = await knowledgeAppApi().wikiCreateChangeSet({
         title: existing ? `Source 기반 Wiki 갱신: ${draft.title}` : `Source 기반 Wiki 생성: ${draft.title}`,
         summary: 'LLM 호출 없이 현재 Source revision으로 만든 검토용 변경안입니다.',
         sourceRawDocId: raw.id || '',
@@ -1400,10 +1400,10 @@ function createKnowledgeController({
         if (Array.isArray(doc?.claims)) updatePayload.claims = doc.claims;
         if (Array.isArray(doc?.evidence)) updatePayload.evidence = doc.evidence;
         if (Array.isArray(doc?.source_links)) updatePayload.sourceLinks = doc.source_links;
-        if (docPath === 'schema.md') out = await appApi().wikiUpdateDoc(updatePayload);
+        if (docPath === 'schema.md') out = await knowledgeAppApi().wikiUpdateDoc(updatePayload);
         else {
-          if (typeof appApi()?.wikiMoveAndUpdateDoc !== 'function') throw new Error('원자적 Wiki 편집 API를 사용할 수 없습니다.');
-          out = await appApi().wikiMoveAndUpdateDoc(updatePayload);
+          if (typeof knowledgeAppApi()?.wikiMoveAndUpdateDoc !== 'function') throw new Error('원자적 Wiki 편집 API를 사용할 수 없습니다.');
+          out = await knowledgeAppApi().wikiMoveAndUpdateDoc(updatePayload);
         }
         if (out?.status === 'split_required') throw new Error('Wiki 본문이 너무 큽니다. 저장하지 않았습니다. 내용을 여러 Wiki로 나눠주세요.');
       }
@@ -1423,7 +1423,7 @@ function createKnowledgeController({
     }
     if (!window.confirm(`${docPath} 항목을 삭제할까요?`)) return null;
     return runWikiAction(async () => {
-      const out = await appApi().wikiDeleteDoc({ path: docPath });
+      const out = await knowledgeAppApi().wikiDeleteDoc({ path: docPath });
       if (String(state.wikiSelectedPath || '') === docPath) state.wikiSelectedPath = '';
       clearWikiEditorMode();
       return out;
@@ -1461,9 +1461,9 @@ function createKnowledgeController({
       if (existing?.layer === 'wiki') {
         const expectedHash = String(materialized?.document?.baseContentHash || '');
         if (expectedHash && String(existing.content_hash || '') !== expectedHash) throw new Error(`materialized_doc_conflict:${doc.targetPath}`);
-        saved = await appApi().wikiUpdateDoc(payload);
+        saved = await knowledgeAppApi().wikiUpdateDoc(payload);
       } else {
-        saved = await appApi().wikiCreateDoc({ ...payload, layer: 'wiki' });
+        saved = await knowledgeAppApi().wikiCreateDoc({ ...payload, layer: 'wiki' });
       }
       delete state.wikiMaterializedDocs?.[rawPath];
       state.knowledgeTab = 'wiki';

@@ -110,27 +110,7 @@ const MENU = [
   { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
-const WIKI_TAB_DEFS = Object.freeze([
-  { id: 'wiki', label: 'Wiki' },
-  { id: 'raw', label: 'Sources' }
-]);
-const WIKI_TABS = new Set(WIKI_TAB_DEFS.map((tab) => tab.id));
-
-
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
-const WIKI_FRESHNESS_META = Object.freeze({
-  current: { label: '최신', tone: 'good' },
-  synced: { label: '최신', tone: 'good' },
-  needs_refresh: { label: '갱신 필요', tone: 'warning' },
-  draft_ready: { label: '초안 준비', tone: 'accent' },
-  conflict: { label: '충돌', tone: 'danger' }
-});
-const WIKI_MANAGEMENT_META = Object.freeze({
-  llm_managed: { label: 'LLM 관리', tone: 'accent' },
-  human_curated: { label: '사람 관리', tone: 'neutral' },
-  hybrid: { label: '혼합 관리', tone: 'good' },
-  source: { label: 'Source', tone: 'neutral' }
-});
 const AGENTIC_COMMAND_LABELS = Object.freeze({
   plan: '플랜',
   implement: '구현',
@@ -191,13 +171,6 @@ const state = createRendererState({
 });
 
 let knowledgeFeature = null;
-
-function wikiDocDetailCache() {
-  if (!state.wikiDocDetails || typeof state.wikiDocDetails !== 'object') {
-    state.wikiDocDetails = {};
-  }
-  return state.wikiDocDetails;
-}
 
 
 const { createModelService } = require('./shared/models');
@@ -264,15 +237,8 @@ knowledgeFeature = createKnowledgeFeature({
   serializeDelimitedValues,
   setNotice,
   slugifyClient,
-  pathLeaf: wikiPathLeaf,
-  docDetailCache: wikiDocDetailCache,
-  lintFindings: wikiLintFindings,
   restoreScrollablePosition,
-  freshnessMeta: WIKI_FRESHNESS_META,
-  managementMeta: WIKI_MANAGEMENT_META,
   terminalJobStatuses: TERMINAL_JOB_STATUSES,
-  tabDefs: WIKI_TAB_DEFS,
-  tabs: WIKI_TABS,
   jobTone,
   getAppApi,
   withUiBusy,
@@ -4245,34 +4211,6 @@ function slugifyClient(text, fallback = 'source') {
     .slice(0, 80);
   return slug || fallback;
 }
-
-
-function wikiPathLeaf(value) {
-  const raw = String(value || '').trim().replace(/\\/g, '/').split(/[?#]/)[0];
-  const leaf = raw.split('/').filter(Boolean).pop() || raw;
-  try {
-    return decodeURIComponent(leaf);
-  } catch {
-    return leaf;
-  }
-}
-
-
-
-
-
-
-
-
-function wikiLintFindings(result) {
-  return Array.isArray(result?.findings)
-    ? result.findings
-    : Array.isArray(result?.issues)
-      ? result.issues
-      : [];
-}
-
-
 
 
 function jobTone(status) {

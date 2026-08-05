@@ -6,8 +6,55 @@ const { createKnowledgeView } = require('./view');
 const { createKnowledgeController } = require('./controller');
 const { bindKnowledgeEvents } = require('./events');
 
+const KNOWLEDGE_TAB_DEFS = Object.freeze([
+  { id: 'wiki', label: 'Wiki' },
+  { id: 'raw', label: 'Sources' }
+]);
+const KNOWLEDGE_TABS = new Set(KNOWLEDGE_TAB_DEFS.map((tab) => tab.id));
+const KNOWLEDGE_FRESHNESS_META = Object.freeze({
+  current: { label: '최신', tone: 'good' },
+  synced: { label: '최신', tone: 'good' },
+  needs_refresh: { label: '갱신 필요', tone: 'warning' },
+  draft_ready: { label: '초안 준비', tone: 'accent' },
+  conflict: { label: '충돌', tone: 'danger' }
+});
+const KNOWLEDGE_MANAGEMENT_META = Object.freeze({
+  llm_managed: { label: 'LLM 관리', tone: 'accent' },
+  human_curated: { label: '사람 관리', tone: 'neutral' },
+  hybrid: { label: '혼합 관리', tone: 'good' },
+  source: { label: 'Source', tone: 'neutral' }
+});
+
+function knowledgeDocDetailCache(state) {
+  if (!state.wikiDocDetails || typeof state.wikiDocDetails !== 'object') {
+    state.wikiDocDetails = {};
+  }
+  return state.wikiDocDetails;
+}
+
+function knowledgePathLeaf(value) {
+  const raw = String(value || '').trim().replace(/\\/g, '/').split(/[?#]/)[0];
+  const leaf = raw.split('/').filter(Boolean).pop() || raw;
+  try {
+    return decodeURIComponent(leaf);
+  } catch {
+    return leaf;
+  }
+}
+
+function knowledgeLintFindings(result) {
+  return Array.isArray(result?.findings)
+    ? result.findings
+    : Array.isArray(result?.issues)
+      ? result.issues
+      : [];
+}
+
 function createKnowledgeFeature(dependencies: any = {}) {
   const { state = {} } = dependencies;
+  const docDetailCache = dependencies.docDetailCache || (() => knowledgeDocDetailCache(state));
+  const pathLeaf = dependencies.pathLeaf || knowledgePathLeaf;
+  const lintFindings = dependencies.lintFindings || knowledgeLintFindings;
   let editor;
   let view;
   let controller;
@@ -38,8 +85,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
     escAttr: dependencies.escAttr,
     formatNumber: dependencies.formatNumber,
     slugifyClient: dependencies.slugifyClient,
-    pathLeaf: dependencies.pathLeaf,
-    docDetailCache: dependencies.docDetailCache,
+    pathLeaf,
+    docDetailCache,
     restoreScrollablePosition: dependencies.restoreScrollablePosition,
     callbacks: {
       loadTreeChildren: (...args) => controller.loadTreeChildren(...args),
@@ -59,8 +106,8 @@ function createKnowledgeFeature(dependencies: any = {}) {
     parseTags: dependencies.parseTags,
     parseDelimitedValues: dependencies.parseDelimitedValues,
     slugifyClient: dependencies.slugifyClient,
-    freshnessMeta: dependencies.freshnessMeta,
-    managementMeta: dependencies.managementMeta,
+    freshnessMeta: KNOWLEDGE_FRESHNESS_META,
+    managementMeta: KNOWLEDGE_MANAGEMENT_META,
     hasDirtyMaterializeDrafts: review.hasDirtyDrafts,
     clearDirtyMaterializeDrafts: review.clearDirtyDrafts,
     docByPath: tree.docByPath,
@@ -97,28 +144,28 @@ function createKnowledgeFeature(dependencies: any = {}) {
     safeDateLabel: dependencies.safeDateLabel,
     buildMarkdownCitationMap: dependencies.buildMarkdownCitationMap,
     setNotice: dependencies.setNotice,
-    tabDefs: dependencies.tabDefs,
-    tabs: dependencies.tabs,
-    freshnessMeta: dependencies.freshnessMeta,
-    managementMeta: dependencies.managementMeta,
+    tabDefs: KNOWLEDGE_TAB_DEFS,
+    tabs: KNOWLEDGE_TABS,
+    freshnessMeta: KNOWLEDGE_FRESHNESS_META,
+    managementMeta: KNOWLEDGE_MANAGEMENT_META,
     tree,
     editor,
     review,
     imports,
     callbacks: {
       renderSidebarSummary: (...args) => dependencies.renderSidebarSummary(...args),
-      pathLeaf: (...args) => dependencies.pathLeaf(...args),
+      pathLeaf: (...args) => pathLeaf(...args),
       ensureFilterDocs: (...args) => controller.ensureFilterDocs(...args),
-      lintFindings: (...args) => dependencies.lintFindings(...args),
+      lintFindings: (...args) => lintFindings(...args),
       canCancelMaterialize: (...args) => controller.canCancelMaterialize(...args)
     }
   });
 
   controller = createKnowledgeController({
     state,
-    docDetailCache: dependencies.docDetailCache,
+    docDetailCache,
     slugifyClient: dependencies.slugifyClient,
-    lintFindings: dependencies.lintFindings,
+    lintFindings,
     tree,
     editor,
     review,

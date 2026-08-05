@@ -2,8 +2,13 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { readRendererSources } = require('./renderer-source-index');
 const {
+  readRendererSources,
+  rendererFilesContaining,
+  rendererSourceText
+} = require('./renderer-source-index');
+const {
+  literalRelativeRequires,
   unresolvedRendererIdentifiers,
   rendererDependencyViolations,
   assertSoleRendererEntry,
@@ -11,7 +16,9 @@ const {
 } = require('./renderer-architecture');
 const {
   rendererDeclaration,
-  commonJsExportNames
+  commonJsExportNames,
+  rendererFactoryMemberNames,
+  rendererFunctionDeclarationNames
 } = require('./renderer-ast');
 
 function assert(condition, message) {
@@ -34,6 +41,45 @@ function assertExactExports(sources, relativePath, expectedNames) {
   assert(
     JSON.stringify(actual) === JSON.stringify(expected),
     `renderer module exports mismatch:${relativePath}:${JSON.stringify(actual)}`
+  );
+}
+
+function assertExactFactoryMembers(sources, contract) {
+  const actual = rendererFactoryMemberNames(
+    sources,
+    contract.relativePath,
+    contract.factoryName
+  ).sort();
+  const expected = [...contract.members].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `renderer factory members mismatch:${contract.relativePath}:${contract.factoryName}:${JSON.stringify(actual)}`
+  );
+}
+
+function assertExactDependencies(sources, relativePath, expectedRequests) {
+  const source = rendererSourceText(sources, relativePath);
+  const actual = literalRelativeRequires(relativePath, source).sort();
+  const expected = [...expectedRequests].sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `renderer module dependencies mismatch:${relativePath}:${JSON.stringify(actual)}`
+  );
+}
+
+const phase5NonFunctionOwnerNames = new Set([
+  'boundKnowledgeHosts', 'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS',
+  'KNOWLEDGE_FRESHNESS_META', 'KNOWLEDGE_MANAGEMENT_META'
+]);
+
+function assertExactOwnedFunctions(sources, relativePath, ownerNames) {
+  const actual = rendererFunctionDeclarationNames(sources, relativePath).sort();
+  const expected = ownerNames
+    .filter((name) => !phase5NonFunctionOwnerNames.has(name))
+    .sort();
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `renderer owned functions mismatch:${relativePath}:${JSON.stringify(actual)}`
   );
 }
 
@@ -301,6 +347,295 @@ const phase4ExportContracts = [
   ['renderer/features/chat/index.ts', ['createChatFeature']]
 ];
 
+const phase5OwnerContracts = [
+  ['renderer/features/knowledge/review.ts', [
+    'createKnowledgeReview', 'activeMaterializedDocForRaw',
+    'activeMaterializeStreamForRaw', 'normalizeWikiChangeSetItem',
+    'normalizeWikiChangeSet', 'rememberWikiChangeSet',
+    'hydrateWikiChangeSetCurrentDocs', 'resetToRawSourceDetail',
+    'renderWikiChangeSetPreview', 'wikiChangeBodyPreview',
+    'wikiChangeLineStats', 'renderWikiLegacyCoverageReview',
+    'renderWikiCoverageReview', 'renderWikiMaterializeChangeSetReview',
+    'renderWikiLegacyChangeSetReview', 'renderWikiChangeSetReview',
+    'collectMaterializedDoc', 'findWikiChangeSet', 'collectWikiChangeSetDraft'
+  ]],
+  ['renderer/features/knowledge/tree.ts', [
+    'createKnowledgeTree', 'wikiSearchMatches', 'wikiPageCategory',
+    'wikiSortOrder', 'wikiPagePathDepth', 'compareWikiSidebarRows',
+    'wikiAvailableCategories', 'renderWikiCategoryOptions',
+    'nextWikiSortOrderForCategory', 'wikiSortablePagesForCategory',
+    'filteredWikiRawDocs', 'filteredWikiPages', 'isAdminWikiSystemPath',
+    'isGeneratedWikiPath', 'canEditWikiDoc', 'canDeleteWikiDoc',
+    'wikiDocs', 'wikiFolders', 'wikiTreeLayer', 'wikiTreeRootPath',
+    'normalizeWikiTreeParentPath', 'wikiTreeCacheKey',
+    'wikiTreeChildrenForPath', 'isWikiTreePathLoading', 'wikiTreePathError',
+    'mergeWikiDocs', 'mergeWikiFolders', 'mergeWikiRowsByPath',
+    'wikiPathLayer', 'wikiParentFolderPathForDoc', 'wikiTreeAncestorPaths',
+    'wikiTreeRefreshPathsForDocMove', 'removeWikiDocPathFromState',
+    'wikiTreeLoadedDocCount', 'wikiTreeHasMoreDocs', 'wikiTreeNextPageOffset',
+    'cacheWikiTreeChildren', 'knowledgeTreeLoadMoreSentinel',
+    'knowledgeFilterLoadMoreSentinel', 'handleKnowledgeTreeScroll',
+    'wikiFilterModeActive', 'wikiFilterSearchQuery', 'wikiFilterCacheKey',
+    'wikiFilterCache', 'wikiFilterLoading', 'wikiFilterError',
+    'wikiRowsForLayer', 'wikiDocByPath', 'wikiTreeLeafTitle',
+    'wikiTreePathParts', 'createWikiTreeNode', 'wikiTreeNodeKey',
+    'wikiTreeNodeExpanded', 'wikiFolderDescendantDocCount', 'buildWikiTree',
+    'wikiTreeCountCache', 'wikiTreePageCount', 'createWikiTreeRenderContext',
+    'compareWikiTreePages', 'wikiDocFolderPath', 'wikiDocFileName',
+    'wikiFolderParentPath', 'canMoveWikiDoc', 'wikiMoveSelectionSet',
+    'isWikiMoveDocSelected', 'setWikiMoveDocSelected',
+    'selectedWikiMoveDocs', 'selectedWikiDeleteDocs',
+    'clearWikiMoveSelection', 'openWikiFolderDraft',
+    'openWikiFolderMoveDraft', 'activeWikiFolderDraft',
+    'activeWikiFolderMoveDraft', 'wikiFolderDraftTargetPath',
+    'wikiFolderMoveTargetPath', 'rewriteWikiPathPrefix',
+    'rewriteWikiTreeCollapsedPathPrefix', 'removeWikiTreeCollapsedPathPrefix',
+    'rewriteWikiClientPathState', 'removeWikiClientPathState',
+    'knowledgeListTabFromElement', 'captureKnowledgeListScroll',
+    'restoreKnowledgeListScroll', 'renderWikiFolderDraftPanel',
+    'renderWikiFolderMoveOptions', 'renderWikiFolderMovePanel',
+    'renderWikiFolderOptions', 'renderWikiMoveControl', 'renderWikiBulkMoveBar',
+    'wikiSelectionModeEnabled', 'renderWikiSelectionModeToggle',
+    'renderWikiTreeDocActions', 'renderWikiTreeLeaf',
+    'renderWikiTreeFolderActions', 'wikiTreeRenderedPageLimit',
+    'renderWikiTreeOverflow', 'renderWikiTreeLoadMoreRow',
+    'renderWikiFilterLoadMoreRow', 'wikiLazyTreeFolderExpanded',
+    'renderWikiTreeLoadingRow', 'renderWikiTreeErrorRow',
+    'renderLazyWikiFolder', 'renderLazyWikiTree', 'renderWikiTreeNode',
+    'renderWikiStructureList', 'renderWikiNavigatorFilters'
+  ]],
+  ['renderer/features/knowledge/editor.ts', [
+    'createKnowledgeEditor', 'wikiStatCount', 'wikiRawSourceLimitChars',
+    'renderWikiRawBodySizeMeter', 'updateWikiRawBodySizeMeter',
+    'wikiDocFreshnessStatus', 'wikiDocManagementMode',
+    'renderWikiFreshnessBadge', 'renderWikiManagementBadge',
+    'wikiSourceDraftState', 'wikiSourceDraftValue', 'wikiSourceDraftIsDirty',
+    'hasDirtyWikiSourceDrafts', 'wikiEditorSessionKey',
+    'serializedWikiEditorPayload', 'captureWikiEditorBaseline',
+    'wikiEditorFormIsDirty', 'rememberWikiEditorDraftFromForm',
+    'clearWikiEditorBaseline', 'rememberWikiSourceDraft',
+    'clearWikiSourceDraft', 'syncWikiSourceDirtyUi', 'discardWikiSourceDraft',
+    'confirmWikiSourceNavigation', 'isKnowledgeStackMode',
+    'setKnowledgeMobilePane', 'currentKnowledgeMobilePane',
+    'chipFieldKindForId', 'chipFieldPrefix', 'chipFieldLimitForId',
+    'chipFieldValuesFromId', 'renderChipItemsHtml',
+    'renderKnowledgeMobileBackButton', 'clearWikiEditorMode',
+    'wikiDocSourceLinks', 'renderWikiRawToolbar', 'wikiEditButtonHtml',
+    'wikiDeleteButtonHtml', 'wikiSaveCancelButtonsHtml',
+    'renderWikiDocActionStrip', 'renderWikiDocBody', 'wikiDetailFormPayload',
+    'wikiTypeFromPath', 'wikiSourceEditorValue'
+  ]],
+  ['renderer/features/knowledge/import.ts', [
+    'createKnowledgeImport', 'wikiImportJobs', 'wikiKbImportJobs',
+    'latestWikiImportJob', 'activeWikiImportJob',
+    'latestCompletedWikiImportJob', 'currentWikiImportPanelJob',
+    'latestWikiKbImportJob', 'activeWikiKbImportJob',
+    'latestCompletedWikiKbImportJob', 'currentWikiKbImportPanelJob',
+    'parseWikiImportError', 'wikiImportErrorMessage', 'wikiImportStatusLabel',
+    'formatWikiImportProgress', 'summarizeWikiImportStats',
+    'wikiImportCompletionMessage', 'wikiKbImportErrorMessage',
+    'wikiKbImportStatusLabel', 'formatWikiKbImportProgress',
+    'summarizeWikiKbImportStats', 'wikiKbImportCompletionMessage',
+    'wikiImportFolderName', 'wikiImportDefaultTargetPath',
+    'renderWikiImportStatusHtml', 'renderWikiImportStatusPillHtml',
+    'renderWikiImportActionsHtml', 'syncWikiImportControlsState',
+    'renderWikiImportStatus', 'renderKbZipStatusHtml',
+    'renderKbZipStatusPillHtml', 'renderKbZipPanel', 'renderKbZipStatus',
+    'renderWikiImportPanel', 'synchronizeKnowledgeJobs',
+    'syncWikiImportState', 'syncWikiKbImportState'
+  ]],
+  ['renderer/features/knowledge/view.ts', [
+    'createKnowledgeView', 'mountKnowledgeView', 'firstWikiDocForTab',
+    'selectedWikiDocForTab', 'showKnowledgeNotice', 'renderKnowledgeSummary',
+    'wikiTabCount', 'renderWikiTabSwitch', 'wikiSourceTitleComparable',
+    'wikiRawTitleLooksLikeFileName', 'wikiTitleLooksLikeFileName',
+    'wikiPageDisplayTitle', 'wikiSourceDisplayTitle', 'wikiMarkdownPreview',
+    'wikiExtractLinks', 'wikiDocOutlinks', 'wikiDocBacklinks',
+    'renderWikiInlineTags', 'focusInputById', 'restoreInputFocusAfterRender',
+    'focusWikiFolderDraftName', 'unmountWikiMarkdownHosts',
+    'renderWikiMarkdownHosts', 'setKnowledgeDetailHtml',
+    'renderWikiPendingChangeSetsPanel', 'renderWikiSystemMaintenancePanel',
+    'renderMaterializedDocEditor', 'renderWikiSourceReadHeader',
+    'renderWikiDocContextSection', 'renderWikiDocContextPanel',
+    'normalizedWikiRevisionsForPath', 'renderWikiRevisionPanel',
+    'wikiLintSummaryText', 'renderWikiLintPanel', 'renderWikiReadDetail',
+    'renderWikiDocDetail', 'renderWikiDocRelations',
+    'renderWikiKnowledgeWorkbench', 'renderKnowledgeWorkbench',
+    'renderKnowledgeView', 'renderKnowledgeImportStatuses'
+  ]],
+  ['renderer/features/knowledge/controller.ts', [
+    'createKnowledgeController', 'knowledgeAppApi', 'cacheWikiDocDetail',
+    'loadWikiTreeChildren', 'reloadWikiTreePaths',
+    'refreshWikiStateAfterDocMove', 'refreshWikiStateAfterDocBulkMove',
+    'refreshWikiStateAfterDocBulkDelete', 'loadMoreWikiTreeDocs',
+    'loadWikiFilterDocs', 'ensureWikiFilterDocs', 'loadMoreWikiFilterDocs',
+    'loadWikiDocDetail', 'refreshSelectedWikiDocDetail',
+    'refreshWikiChangeSets', 'wikiDirectCreateDraftFromSource',
+    'wikiDirectSourceProvenance', 'expandedWikiTreePaths',
+    'rehydrateExpandedWikiTreePaths', 'refreshWikiState', 'syncVectorState',
+    'refreshKbStats', 'handleWikiMaterializeStream', 'runWikiAction',
+    'friendlyWikiErrorMessage', 'mergeWikiDocIntoState',
+    'saveWikiRawSourceEditor', 'materializeWikiRawSource',
+    'cancelWikiMaterialize', 'openWikiChangeSet', 'applyWikiChangeSet',
+    'rejectWikiChangeSet', 'draftWikiEditWithLlm', 'loadWikiRevisions',
+    'runWikiLint', 'canCancelWikiMaterialize',
+    'synchronizeKnowledgeControllerJobs', 'getWikiDocument',
+    'createWikiDocument', 'onWikiDraftSaved', 'openWikiDocument',
+    'moveWikiDocument', 'restoreWikiRevision', 'bulkMoveWikiDocuments',
+    'bulkDeleteWikiDocuments', 'exportWikiKbZip', 'importWikiKbZip',
+    'selectWikiImportFolder', 'startWikiMarkdownImport',
+    'saveWikiFolderDraft', 'createWikiFolder', 'renameWikiFolder',
+    'moveWikiFolder', 'deleteWikiFolder', 'reorderWikiDocuments',
+    'createWikiRawSource', 'createWikiChangeSetFromSource',
+    'saveWikiDocument', 'deleteWikiDocument', 'saveWikiMaterializedDocument',
+    'cancelKnowledgeJob'
+  ]],
+  ['renderer/features/knowledge/events.ts', [
+    'boundKnowledgeHosts', 'bindKnowledgeEvents'
+  ]],
+  ['renderer/features/knowledge/index.ts', [
+    'KNOWLEDGE_TAB_DEFS', 'KNOWLEDGE_TABS', 'KNOWLEDGE_FRESHNESS_META',
+    'KNOWLEDGE_MANAGEMENT_META', 'knowledgeDocDetailCache',
+    'knowledgePathLeaf', 'knowledgeLintFindings', 'createKnowledgeFeature',
+    'bindKnowledgeFeatureEvents'
+  ]]
+];
+
+const phase5ExportContracts = [
+  ['renderer/features/knowledge/review.ts', ['createKnowledgeReview']],
+  ['renderer/features/knowledge/tree.ts', ['createKnowledgeTree']],
+  ['renderer/features/knowledge/editor.ts', ['createKnowledgeEditor']],
+  ['renderer/features/knowledge/import.ts', ['createKnowledgeImport']],
+  ['renderer/features/knowledge/view.ts', ['createKnowledgeView']],
+  ['renderer/features/knowledge/controller.ts', ['createKnowledgeController']],
+  ['renderer/features/knowledge/events.ts', ['bindKnowledgeEvents']],
+  ['renderer/features/knowledge/index.ts', ['createKnowledgeFeature']]
+];
+
+const phase5FactoryContracts = [
+  {
+    relativePath: 'renderer/features/knowledge/review.ts',
+    factoryName: 'createKnowledgeReview',
+    members: [
+      'activeMaterializedDocForRaw', 'activeMaterializeStreamForRaw',
+      'normalizeChangeSetItem', 'normalizeChangeSet', 'rememberChangeSet',
+      'hydrateCurrentDocs', 'resetToRawSourceDetail', 'renderChangeSetPreview',
+      'renderChangeSetReview', 'collectMaterializedDoc', 'findChangeSet',
+      'collectChangeSetDraft', 'hasDirtyDrafts', 'clearDirtyDrafts',
+      'setItemIncluded', 'includedItemIds', 'setOmissionAccepted',
+      'acceptedOmissionIds', 'coverageBlockReason', 'buildApplyPayload',
+      'clearDraft', 'isSingleMaterializeChangeSet'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/tree.ts',
+    factoryName: 'createKnowledgeTree',
+    members: [
+      'pageCategory', 'sortOrder', 'sortablePagesForCategory', 'canEditDoc',
+      'canDeleteDoc', 'docs', 'folders', 'treeLayer', 'pathLayer', 'docByPath',
+      'treeAncestorPaths', 'treeRefreshPathsForDocMove', 'rowsForLayer',
+      'cacheTreeChildren', 'removeDocPathFromState', 'rewriteClientPathState',
+      'removeClientPathState', 'openFolderDraft', 'openFolderMoveDraft',
+      'selectedMoveDocs', 'selectedDeleteDocs', 'clearMoveSelection',
+      'renderStructureList', 'renderNavigatorFilters', 'handleTreeScroll',
+      'initialPageRenderLimit', 'nodePageRenderLimit', 'filterPageLimit',
+      'availableCategories', 'renderCategoryOptions', 'nextSortOrderForCategory',
+      'filteredRawDocs', 'filteredPages', 'isAdminSystemPath', 'isGeneratedPath',
+      'treeRootPath', 'normalizeTreeParentPath', 'treeCacheKey',
+      'treeChildrenForPath', 'isTreePathLoading', 'mergeDocs', 'mergeRowsByPath',
+      'parentFolderPathForDoc', 'treeLoadedDocCount', 'treeHasMoreDocs',
+      'treeNextPageOffset', 'filterModeActive', 'filterSearchQuery',
+      'filterCacheKey', 'filterCache', 'filterLoading',
+      'folderDescendantDocCount', 'docFileName', 'setMoveDocSelected',
+      'activeFolderDraft', 'activeFolderMoveDraft', 'folderDraftTargetPath',
+      'folderMoveTargetPath', 'removeTreeCollapsedPathPrefix',
+      'captureListScroll', 'restoreListScroll', 'renderFolderDraftPanel',
+      'renderFolderMovePanel', 'renderFolderOptions', 'renderMoveControl',
+      'renderBulkMoveBar', 'selectionModeEnabled', 'renderSelectionModeToggle'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/editor.ts',
+    factoryName: 'createKnowledgeEditor',
+    members: [
+      'statCount', 'rawSourceLimitChars', 'renderRawBodySizeMeter',
+      'updateRawBodySizeMeter', 'docFreshnessStatus', 'docManagementMode',
+      'sourceDraftIsDirty', 'rememberEditorDraftFromForm', 'clearEditorMode',
+      'clearEditorBaseline', 'confirmNavigation', 'isStackMode', 'setMobilePane',
+      'chipFieldLimitForId', 'chipFieldValuesFromId', 'renderChipItemsHtml',
+      'detailFormPayload', 'typeFromPath', 'docSourceLinks', 'sourceEditorValue',
+      'renderFreshnessBadge', 'renderManagementBadge', 'sourceDraftState',
+      'hasDirtySourceDrafts', 'editorSessionKey', 'captureEditorBaseline',
+      'editorFormIsDirty', 'rememberSourceDraft', 'clearSourceDraft',
+      'syncSourceDirtyUi', 'currentMobilePane', 'renderMobileBackButton',
+      'renderRawToolbar', 'renderDocActionStrip', 'renderDocBody'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/import.ts',
+    factoryName: 'createKnowledgeImport',
+    members: [
+      'importErrorMessage', 'kbImportErrorMessage', 'renderImportPanel',
+      'renderImportStatus', 'renderKbZipPanel', 'renderKbZipStatus',
+      'synchronizeJobs', 'syncImportState', 'syncKbImportState'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/view.ts',
+    factoryName: 'createKnowledgeView',
+    members: [
+      'mount', 'render', 'showNotice', 'renderSummary', 'renderWorkbench',
+      'setDetailHtml', 'renderMarkdownHosts', 'refreshInputFocus',
+      'renderImportStatuses', 'sourceDisplayTitle'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/controller.ts',
+    factoryName: 'createKnowledgeController',
+    members: [
+      'getDocument', 'createDocument', 'onDraftSaved', 'openDocument',
+      'loadTreeChildren', 'loadMoreTreeDocs', 'loadMoreFilterDocs',
+      'loadDocument', 'refreshSelectedDocument', 'refreshChangeSets',
+      'refresh', 'refreshStats', 'runAction', 'saveRawSource',
+      'materializeRawSource', 'cancelMaterialize', 'openChangeSet',
+      'applyChangeSet', 'rejectChangeSet', 'draftEditWithLlm',
+      'loadRevisions', 'runLint', 'handleMaterializeStream',
+      'ensureFilterDocs', 'canCancelMaterialize', 'synchronizeJobs',
+      'moveDocument', 'restoreRevision', 'bulkMoveDocuments',
+      'bulkDeleteDocuments', 'exportKbZip', 'importKbZip',
+      'selectImportFolder', 'startMarkdownImport', 'createFolder',
+      'renameFolder', 'moveFolder', 'deleteFolder', 'reorderDocuments',
+      'createRawSource', 'createChangeSetFromSource', 'saveDocument',
+      'deleteDocument', 'saveMaterializedDocument', 'cancelJob'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/knowledge/index.ts',
+    factoryName: 'createKnowledgeFeature',
+    members: [
+      'mount', 'render', 'bindEvents', 'showNotice', 'confirmNavigation',
+      'isStackMode', 'setMobilePane', 'statCount', 'docSourceLinks',
+      'typeFromPath', 'getDocument', 'createDocument', 'onDraftSaved',
+      'openDocument', 'renderSummary', 'synchronizeJobs', 'refresh',
+      'refreshStats', 'handleMaterializeStream', 'clearEditorMode',
+      'loadDocument', 'renderWorkbench'
+    ]
+  }
+];
+
+const phase5DependencyContracts = [
+  ['renderer/features/knowledge/review.ts', ['../../../src/wikiChangeSetReviewState']],
+  ['renderer/features/knowledge/tree.ts', []],
+  ['renderer/features/knowledge/editor.ts', []],
+  ['renderer/features/knowledge/import.ts', []],
+  ['renderer/features/knowledge/view.ts', []],
+  ['renderer/features/knowledge/controller.ts', []],
+  ['renderer/features/knowledge/events.ts', []],
+  ['renderer/features/knowledge/index.ts', [
+    './review', './tree', './editor', './import', './view', './controller', './events'
+  ]]
+];
+
 const phase4FactoryContracts = [
   {
     relativePath: 'renderer/features/chat/history.ts',
@@ -514,6 +849,33 @@ function checkDependencyRules() {
     'renderer/features/chat/view.ts': "require('../../../src/ipc');\n",
     'src/ipc.ts': 'module.exports = {};\n'
   }, 'external-renderer-require');
+  assertDependencyViolation({
+    'renderer/app.ts': "require('../src/wikiChangeSetReviewState');\n",
+    'src/wikiChangeSetReviewState.ts': 'module.exports = {};\n'
+  }, 'external-renderer-require');
+  assertDependencyViolation({
+    'renderer/features/knowledge/view.ts': "require('../../state');\n",
+    'renderer/state.ts': 'module.exports = {};\n'
+  }, 'forbidden-renderer-layer');
+  assertDependencyViolation({
+    'renderer/features/knowledge/view.ts': "require('../chat/view');\n",
+    'renderer/features/chat/view.ts': 'module.exports = {};\n'
+  }, 'forbidden-renderer-layer');
+  assertDependencyViolation({
+    'renderer/features/knowledge/review.ts': "require('../../../src/ipc');\n",
+    'src/ipc.ts': 'module.exports = {};\n'
+  }, 'external-renderer-require');
+
+  withFixture({
+    'renderer/features/knowledge/review.ts': "require('../../../src/wikiChangeSetReviewState');\n",
+    'src/wikiChangeSetReviewState.ts': 'module.exports = {};\n'
+  }, (fixtureRoot) => {
+    const violations = rendererDependencyViolations(fixtureRoot);
+    assert(
+      violations.length === 0,
+      `allowed Knowledge source dependency failed: ${JSON.stringify(violations)}`
+    );
+  });
 
   withFixture({
     'renderer/app.ts': [
@@ -615,6 +977,100 @@ function checkChatAppBoundary(sources) {
   );
 }
 
+function assertKnowledgeAppBoundary(appSource) {
+  assert(
+    appSource.includes("require('./features/knowledge')"),
+    'Knowledge facade import missing'
+  );
+  assert(
+    !appSource.includes("require('./features/knowledge/"),
+    'app bypasses Knowledge facade'
+  );
+  assert(
+    !appSource.includes("require('../src/wikiChangeSetReviewState')"),
+    'app retains review-state import'
+  );
+  assert(
+    !/\b(?:WIKI_TAB_DEFS|WIKI_TABS|WIKI_FRESHNESS_META|WIKI_MANAGEMENT_META)\b/.test(appSource),
+    'renderer app still owns Knowledge presentation policy'
+  );
+  assert(
+    !/function\s+(?:wikiDocDetailCache|wikiPathLeaf|wikiLintFindings)\b/.test(appSource),
+    'renderer app still owns Knowledge selectors or transforms'
+  );
+  assert(
+    !/data-wiki-|wikiRawSearch|wikiDocSearch|wikiCategoryFilter|wikiSourceFilter|wikiSortMode/.test(appSource),
+    'renderer app still contains Knowledge selector implementation'
+  );
+  assert(
+    !/getElementById\(['"]view-knowledge['"]\)[\s\S]{0,120}addEventListener/.test(appSource),
+    'renderer app still owns #view-knowledge listeners'
+  );
+  assert(
+    /knowledgeFeature\.bindEvents\(\)/.test(appSource),
+    'renderer app must delegate Knowledge event registration to the facade'
+  );
+  assert(
+    /window\.addEventListener\('resize'/.test(appSource)
+      && /window\.addEventListener\('beforeunload'/.test(appSource)
+      && /window\.addEventListener\('chat:citation-click'/.test(appSource)
+      && /document\.addEventListener\('keydown', handleConversationFindKeydown\)/.test(appSource)
+      && /getElementById\('view-agentic'\)\?\.addEventListener/.test(appSource),
+    'renderer app must retain approved Shell and global listeners'
+  );
+}
+
+function checkKnowledgeSourceImportContract(sources) {
+  const importOwners = rendererFilesContaining(
+    sources,
+    /require\(['"]\.\.\/\.\.\/\.\.\/src\/wikiChangeSetReviewState['"]\)/
+  );
+  assert(
+    JSON.stringify(importOwners) === JSON.stringify(['renderer/features/knowledge/review.ts']),
+    `Knowledge review-state import owner mismatch:${JSON.stringify(importOwners)}`
+  );
+}
+
+function checkPhase5ContractMutations(sources) {
+  const appSource = rendererSourceText(sources, 'renderer/app.ts');
+  for (const [mutated, expectedMessage] of [
+    [
+      appSource.replace(
+        "require('./features/knowledge')",
+        "require('./features/knowledge/view')"
+      ),
+      'Knowledge facade import missing'
+    ],
+    [
+      `${appSource}\nrequire('./features/knowledge/controller');\n`,
+      'app bypasses Knowledge facade'
+    ],
+    [
+      `${appSource}\ndocument.getElementById('view-knowledge')?.addEventListener('click', () => {});\n`,
+      'renderer app still owns #view-knowledge listeners'
+    ]
+  ]) {
+    assertThrows(
+      () => assertKnowledgeAppBoundary(mutated),
+      expectedMessage
+    );
+  }
+
+  const duplicateOwnerSources = new Map(sources);
+  duplicateOwnerSources.set(
+    'renderer/app.ts',
+    `${appSource}\nfunction renderKnowledgeWorkbench() {}\n`
+  );
+  assertThrows(
+    () => assertDeclarationOwners(
+      duplicateOwnerSources,
+      'renderer/features/knowledge/view.ts',
+      ['renderKnowledgeWorkbench']
+    ),
+    'renderer_declaration_duplicate:renderKnowledgeWorkbench'
+  );
+}
+
 function main() {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-architecture-'));
   try {
@@ -643,6 +1099,7 @@ function main() {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const sources = readRendererSources(repoRoot);
   checkChatAppBoundary(sources);
+  assertKnowledgeAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
   for (const [relativePath, names] of phase2OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
   }
@@ -651,6 +1108,10 @@ function main() {
   }
   for (const [relativePath, names] of phase4OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
+  }
+  for (const [relativePath, names] of phase5OwnerContracts) {
+    assertDeclarationOwners(sources, relativePath, names);
+    assertExactOwnedFunctions(sources, relativePath, names);
   }
   for (const [relativePath, names] of phase2ExportContracts) {
     assertExactExports(sources, relativePath, names);
@@ -661,12 +1122,24 @@ function main() {
   for (const [relativePath, names] of phase4ExportContracts) {
     assertExactExports(sources, relativePath, names);
   }
+  for (const [relativePath, names] of phase5ExportContracts) {
+    assertExactExports(sources, relativePath, names);
+  }
   for (const contract of phase3FactoryContracts) {
     assertRendererModuleApi(sources, contract);
   }
   for (const contract of phase4FactoryContracts) {
     assertRendererModuleApi(sources, contract);
   }
+  for (const contract of phase5FactoryContracts) {
+    assertRendererModuleApi(sources, contract);
+    assertExactFactoryMembers(sources, contract);
+  }
+  for (const [relativePath, requests] of phase5DependencyContracts) {
+    assertExactDependencies(sources, relativePath, requests);
+  }
+  checkKnowledgeSourceImportContract(sources);
+  checkPhase5ContractMutations(sources);
   assertRendererModuleApi(sources, {
     relativePath: 'renderer/shared/models.ts',
     factoryName: 'createModelService',

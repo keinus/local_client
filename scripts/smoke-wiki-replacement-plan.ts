@@ -13,7 +13,6 @@ function main() {
   const storeText = fs.readFileSync(path.join(root, 'src', 'wikiStore.ts'), 'utf8');
   const vectorText = fs.readFileSync(path.join(root, 'src', 'wikiVectorStore.ts'), 'utf8');
   const rendererSources = readRendererSources(root);
-  const appText = rendererSourceText(rendererSources, 'renderer/app.ts');
   const knowledgeViewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/view.ts');
   const knowledgeReviewText = rendererSourceText(rendererSources, 'renderer/features/knowledge/review.ts');
   const preloadText = fs.readFileSync(path.join(root, 'preload.ts'), 'utf8');

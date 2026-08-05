@@ -4,7 +4,11 @@ const path = require('node:path');
 const ts = require('typescript');
 const zlib = require('node:zlib');
 const { readRendererSources, rendererSourceText, rendererFilesContaining } = require('./renderer-source-index');
-const { rendererDeclarationSources, rendererFunctionSource } = require('./renderer-ast');
+const {
+  rendererDeclarationSource,
+  rendererDeclarationSources,
+  rendererFunctionSource
+} = require('./renderer-ast');
 
 function assert(cond, message) {
   if (!cond) throw new Error(message);
@@ -238,6 +242,9 @@ function main() {
   const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
   const markdownBundleText = rendererPayloadAsset(repoRoot, 'chatMarkdownViewer');
+  const beginUiBusyBlock = rendererFunctionSource(rendererSources, 'beginUiBusy');
+  const syncUiBusyStateBlock = rendererFunctionSource(rendererSources, 'syncUiBusyState');
+  const bindEventsBlock = rendererFunctionSource(rendererSources, 'bindEvents');
   runWikiChangeSetReviewStateSmoke();
   const tabs = ['wiki', 'raw'];
   for (const tab of tabs) {
@@ -359,8 +366,8 @@ function main() {
   assert(knowledgeTreeText.includes('data-wiki-folder-draft-name'), 'folder draft name input should be explicitly marked');
   checkFolderDraftFocusEvent(bindKnowledgeEventsSource);
   assert(knowledgeViewText.includes('restoreInputFocusAfterRender'), 'search inputs should restore focus after rerender');
-  assert(appText.includes('function beginUiBusy'), 'renderer should expose a shared busy cursor guard');
-  assert(appText.includes("document.documentElement.classList.toggle('app-busy', busy);"), 'busy state should toggle the root cursor class');
+  assert(beginUiBusyBlock.includes('function beginUiBusy'), 'renderer should expose a shared busy cursor guard');
+  assert(syncUiBusyStateBlock.includes("document.documentElement.classList.toggle('app-busy', busy);"), 'busy state should toggle the root cursor class');
   assert(stylesText.includes('html.app-busy *'), 'busy state should force a progress cursor across interactive UI');
   assert(chatViewText.includes('id="sessionRagEnabled"'), 'workspace should expose a RAG on/off toggle');
   assert(chatViewText.includes('workspaceRagModeLabel'), 'workspace should render the current RAG mode from state');
@@ -428,7 +435,11 @@ function main() {
   assert(ipcText.includes("includeBody: asBoolean(p, 'includeBody', false)"), 'wiki list IPC should default to metadata-only projection');
   assert(knowledgeTreeText.includes('renderLazyWikiTree'), 'wiki tree should render from lazy children cache');
   assert(knowledgeTreeText.includes('wikiTreeChildrenByPath'), 'wiki tree should cache loaded folder children by path');
-  assert(knowledgeTreeText.includes('state.wikiTreeCollapsedPaths[key] === false'), 'wiki folders should stay collapsed unless explicitly expanded');
+  assert(
+    rendererFunctionSource(rendererSources, 'wikiLazyTreeFolderExpanded')
+      .includes('knowledgeState.wikiTreeCollapsedPaths[key] === false'),
+    'wiki folders should stay collapsed unless explicitly expanded'
+  );
   assert(knowledgeControllerText.includes('rehydrateExpandedWikiTreePaths'), 'full Wiki refresh should rehydrate every expanded folder path');
   assert(knowledgeTreeText.includes('rewriteWikiClientPathState'), 'folder rename and move should preserve selected and expanded descendant paths');
   assert(knowledgeTreeText.includes('removeWikiClientPathState'), 'folder delete should clear removed subtree state');
@@ -445,7 +456,11 @@ function main() {
   assert(knowledgeTreeText.includes('data-wiki-filter-load-more'), 'wiki filters should render a load-more sentinel row');
   assert(knowledgeControllerText.includes('sourceFilter: layerValue ==='), 'wiki filters should pass source filters to IPC');
   assert(knowledgeViewText.includes("if (filterActive) callbacks.ensureFilterDocs('wiki')"), 'wiki filters should trigger on-demand metadata loading');
-  assert(knowledgeTreeText.includes("String(state.wikiSortMode || 'sidebar') !== 'sidebar'"), 'wiki sort mode should switch to filtered metadata results');
+  assert(
+    rendererFunctionSource(rendererSources, 'wikiFilterModeActive')
+      .includes("String(knowledgeState.wikiSortMode || 'sidebar') !== 'sidebar'"),
+    'wiki sort mode should switch to filtered metadata results'
+  );
   assert(ipcText.includes('WIKI_LIST_DOCS_LIMIT_MAX = 100000'), 'wiki IPC should cap list-docs requests at 100000');
   assert(ipcText.includes("category: asString(p, 'category'"), 'wiki IPC should accept category filters');
   assert(ipcText.includes("sourceFilter: asString(p, 'sourceFilter'"), 'wiki IPC should accept source filters');
@@ -616,7 +631,7 @@ function main() {
   assert(collectChangeSetDraftBlock.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
   assert(
     knowledgeEditorText.includes('reviewHasDirtyDrafts(state.wikiMaterializeDraftsById)')
-      && appText.includes("knowledgeFeature.confirmNavigation('', { force: true, beforeUnload: true })"),
+      && bindEventsBlock.includes("knowledgeFeature.confirmNavigation('', { force: true, beforeUnload: true })"),
     'materialize review edits should participate in unload protection'
   );
   assert(!materializeReviewBlock.includes('data-wiki-change-set-include="${'), 'single materialize review must not expose item selection');
@@ -644,7 +659,11 @@ function main() {
   assert(knowledgeViewText.includes('AI로 수정'), 'Wiki detail should expose AI-assisted editing');
   assertIncludesAny(knowledgeViewText, ['직접 편집', '수정'], 'Wiki detail should expose direct editing');
   assert(knowledgeViewText.includes('변경 검토'), 'change sets should be presented as a review step');
-  assertIncludesAny(appText, ['최신', '갱신 필요'], 'freshness badge should expose user-facing state copy');
+  assertIncludesAny(
+    rendererDeclarationSource(rendererSources, 'KNOWLEDGE_FRESHNESS_META'),
+    ['최신', '갱신 필요'],
+    'freshness badge should expose user-facing state copy'
+  );
   assertIncludesAny(knowledgeViewText, ['Revision', '리비전', '버전 기록', '변경 이력'], 'Wiki detail should expose revision history');
   assertIncludesAny(knowledgeViewText, ['복원', '이 버전으로 복원'], 'revision history should expose restore action');
   assertIncludesAny(knowledgeViewText, ['Lint', 'lint', '지식 점검'], 'Knowledge UI should expose lint findings');
