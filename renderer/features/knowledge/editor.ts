@@ -469,7 +469,7 @@ function createKnowledgeEditor(dependencies: any = {}) {
         </section>
       `;
     }
-  
+
     return `
       <section class="knowledge-markdown-section knowledge-flex-field" aria-label="${escAttr(label)}">
         <div class="knowledge-markdown-head">

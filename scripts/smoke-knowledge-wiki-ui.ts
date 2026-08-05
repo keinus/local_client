@@ -203,51 +203,46 @@ function main() {
   }
   assert(rendererLacks(rendererSources, 'data-knowledge-tab="docs"'), 'legacy docs tab must not be exposed in Knowledge UI');
   assert(rendererLacks(rendererSources, 'data-knowledge-tab="code"'), 'legacy code tab must not be exposed in Knowledge UI');
-  const actions = [
-    'data-wiki-new-raw',
-    'data-wiki-create-raw',
-    'data-wiki-edit-doc',
-    'data-wiki-save-doc',
-    'data-wiki-save-source-body',
-    'data-wiki-reorder-doc',
-    'data-wiki-delete-doc',
-    'data-wiki-toggle-tree',
-    'data-wiki-select-move-doc',
-    'data-wiki-bulk-move',
-    'data-wiki-bulk-move-target',
-    'data-wiki-add-folder',
-    'data-wiki-rename-folder',
-    'data-wiki-move-folder',
-    'data-wiki-folder-move-save',
-    'data-wiki-folder-move-cancel',
-    'data-wiki-delete-folder',
-    'data-wiki-folder-draft-save',
-    'data-wiki-folder-draft-cancel',
-    'data-wiki-move-doc-folder',
-    'data-wiki-materialize',
-    'data-wiki-direct-page-from-source',
-    'data-wiki-save-materialized-doc',
-    'data-wiki-save-and-materialize',
-    'data-wiki-freshness',
-    'data-wiki-management-mode',
-    'data-wiki-change-set-editor',
-    'data-wiki-change-set-body',
-    'data-wiki-change-set-preview',
-    'data-wiki-apply-change-set',
-    'data-wiki-reject-change-set',
-    'data-wiki-ai-edit',
-    'data-wiki-new-page',
-    'data-wiki-show-revisions',
-    'data-wiki-restore-revision',
-    'data-wiki-run-lint',
-    'data-wiki-import-markdown-folder',
-    'data-wiki-import-pick-folder',
-    'data-wiki-import-run',
-    'data-kb-export-zip',
-    'data-kb-import-zip'
+  const actionOwnerContracts = [
+    ['renderWikiRawToolbar', ['data-wiki-new-raw', 'data-wiki-add-folder']],
+    ['wikiSaveCancelButtonsHtml', ['data-wiki-create-raw', 'data-wiki-save-doc']],
+    ['wikiEditButtonHtml', ['data-wiki-edit-doc']],
+    ['wikiDeleteButtonHtml', ['data-wiki-delete-doc']],
+    ['renderWikiDocActionStrip', [
+      'data-wiki-save-source-body', 'data-wiki-materialize',
+      'data-wiki-direct-page-from-source', 'data-wiki-save-and-materialize'
+    ]],
+    ['renderWikiTreeDocActions', ['data-wiki-reorder-doc']],
+    ['renderWikiTreeNode', ['data-wiki-toggle-tree']],
+    ['renderWikiTreeLeaf', ['data-wiki-select-move-doc']],
+    ['renderWikiBulkMoveBar', ['data-wiki-bulk-move', 'data-wiki-bulk-move-target']],
+    ['renderWikiTreeFolderActions', ['data-wiki-rename-folder', 'data-wiki-move-folder', 'data-wiki-delete-folder']],
+    ['renderWikiFolderMovePanel', ['data-wiki-folder-move-save', 'data-wiki-folder-move-cancel']],
+    ['renderWikiFolderDraftPanel', ['data-wiki-folder-draft-save', 'data-wiki-folder-draft-cancel']],
+    ['renderWikiMoveControl', ['data-wiki-move-doc-folder']],
+    ['renderMaterializedDocEditor', ['data-wiki-save-materialized-doc']],
+    ['renderWikiFreshnessBadge', ['data-wiki-freshness']],
+    ['renderWikiManagementBadge', ['data-wiki-management-mode']],
+    ['renderWikiMaterializeChangeSetReview', [
+      'data-wiki-change-set-editor', 'data-wiki-change-set-body',
+      'data-wiki-change-set-preview', 'data-wiki-apply-change-set',
+      'data-wiki-reject-change-set'
+    ]],
+    ['renderWikiReadDetail', ['data-wiki-ai-edit']],
+    ['renderWikiKnowledgeWorkbench', ['data-wiki-new-page']],
+    ['renderWikiRevisionPanel', ['data-wiki-show-revisions', 'data-wiki-restore-revision']],
+    ['renderWikiLintPanel', ['data-wiki-run-lint']],
+    ['renderViews', ['data-wiki-import-markdown-folder']],
+    ['renderWikiImportPanel', ['data-wiki-import-pick-folder']],
+    ['renderWikiImportActionsHtml', ['data-wiki-import-run']],
+    ['renderKbZipPanel', ['data-kb-export-zip', 'data-kb-import-zip']]
   ];
-  for (const action of actions) {
-    assert(rendererFilesContaining(rendererSources, action).length > 0, `missing UI action ${action}`);
+  for (const [owner, actions] of actionOwnerContracts) {
+    const ownerSource = rendererFunctionSource(rendererSources, owner);
+    for (const action of actions) {
+      const actionPattern = new RegExp(`${action}(?=[\\s=>])`);
+      assert(actionPattern.test(ownerSource), `missing UI action ${owner}:${action}`);
+    }
   }
   for (const action of ['data-chat-save-wiki', 'data-chat-wiki-draft-save']) {
     assert(chatMessagesText.includes(action), `missing Chat UI action ${action}`);
@@ -823,7 +818,8 @@ function main() {
   assert(rendererLacks(rendererSources, 'CODE INDEX'), 'legacy code index card must not remain in renderer Knowledge UI');
   assert(rendererFilesContaining(rendererSources, /function renderKnowledgeWorkbench\(\) \{[\s\S]*data-doc-source-uri[\s\S]*function renderKnowledgeModal/).length === 0, 'legacy doc workbench fallback still reachable');
   assert(rendererFilesContaining(rendererSources, /function renderKnowledgeModal\(\) \{[\s\S]*(data-doc-create|data-code-create)[\s\S]*function renderOpsSummary/).length === 0, 'legacy add document/code modal still reachable');
-  console.log(JSON.stringify({ ok: true, tabs: tabs.length, actions: actions.length }));
+  const actionCount = actionOwnerContracts.reduce((total, [, actions]) => total + actions.length, 0);
+  console.log(JSON.stringify({ ok: true, tabs: tabs.length, actions: actionCount }));
 }
 
 try {
