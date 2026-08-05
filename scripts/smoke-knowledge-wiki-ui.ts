@@ -543,22 +543,23 @@ function main() {
   assert(rendererLacks(rendererSources, "if (event.key === 'Escape') closeChatCitationModal();"), 'citation modal should not close from Escape');
   assert(appText.includes('LLM으로 Wiki 생성'), 'raw source materialize button should be explicitly named');
   assert(appText.includes('기본 설정으로 Wiki를 생성 중입니다'), 'raw source materialize should show immediate default-generation progress');
-  assert(appText.includes('원본 반영 검사'), 'materialize review should expose source coverage before apply');
-  assert(appText.includes('data-wiki-change-set-editor'), 'materialize review should expose one editable draft');
-  assert(appText.includes('data-wiki-change-set-preview'), 'materialize review should render a Markdown preview');
+  const materializeReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiMaterializeChangeSetReview');
+  const legacyCoverageReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiLegacyCoverageReview');
+  const legacyChangeSetReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiLegacyChangeSetReview');
+  const changeSetReviewBlock = rendererFunctionSource(rendererSources, 'renderWikiChangeSetReview');
+  const collectChangeSetDraftBlock = rendererFunctionSource(rendererSources, 'collectWikiChangeSetDraft');
+  assert(materializeReviewBlock.includes('원본 반영 검사'), 'materialize review should expose source coverage before apply');
+  assert(materializeReviewBlock.includes('data-wiki-change-set-editor="${'), 'materialize review should expose one editable draft');
+  assert(materializeReviewBlock.includes('data-wiki-change-set-preview="${'), 'materialize review should render a Markdown preview');
   assert(appText.includes('collectWikiChangeSetDraft'), 'apply should collect reviewed draft fields');
-  assert(knowledgeReviewText.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
-  assert(appText.includes('isSingleMaterializeChangeSet(changeSet)'), 'editable review must be scoped to a single materialize change set');
-  assert(appText.includes('data-wiki-change-set-include'), 'legacy review should retain per-item selection');
-  assert(knowledgeReviewText.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
+  assert(legacyChangeSetReviewBlock.includes('function renderWikiLegacyChangeSetReview'), 'direct, AI, and multi-item sets should retain the legacy review renderer');
+  assert(changeSetReviewBlock.includes('isSingleMaterializeChangeSet(changeSet)'), 'editable review must be scoped to a single materialize change set');
+  assert(legacyChangeSetReviewBlock.includes('data-wiki-change-set-include="${'), 'legacy review should retain per-item selection');
+  assert(collectChangeSetDraftBlock.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
   assert(appText.includes('hasDirtyMaterializeDrafts'), 'materialize review edits should participate in unload protection');
-  const materializeReviewBlock = rendererFunctionSource(
-    rendererSources,
-    'renderWikiMaterializeChangeSetReview'
-  );
-  assert(!materializeReviewBlock.includes('data-wiki-change-set-include'), 'single materialize review must not expose item selection');
-  assert(!materializeReviewBlock.includes('data-wiki-coverage-omission'), 'single materialize omissions must remain advisory');
-  assert(appText.includes('data-wiki-coverage-omission'), 'legacy coverage review should retain omission approval');
+  assert(!materializeReviewBlock.includes('data-wiki-change-set-include="${'), 'single materialize review must not expose item selection');
+  assert(!materializeReviewBlock.includes('data-wiki-coverage-omission="${'), 'single materialize omissions must remain advisory');
+  assert(legacyCoverageReviewBlock.includes('data-wiki-coverage-omission="${'), 'legacy coverage review should retain omission approval');
   assert(knowledgeStylesText.includes('.wiki-coverage-review'), 'source coverage review should have a dedicated visual surface');
   assert(knowledgeStylesText.includes('.wiki-coverage-auto-omission'), 'automatic source omissions should remain readable');
   assert(appText.includes('return withUiBusy(async () => {'), 'wiki actions should keep the busy cursor active while awaiting IPC');
@@ -701,11 +702,13 @@ function main() {
   assert(kbPanelBlock.includes('kb-portability-panel'), 'portability panel should use compact portability styling');
   assert(!kbPanelBlock.includes('<h3>KB ZIP</h3>'), 'portability panel should not show a KB ZIP heading');
   assert(!kbPanelBlock.includes('>KB ZIP '), 'portability panel buttons should not repeat KB ZIP copy');
-  assert(appText.includes('data-wiki-change-set-editor'), 'materialize output should expose one editable Wiki document');
-  assert(appText.includes('data-wiki-change-set-preview'), 'materialize review should expose the Markdown preview host');
+  assert(materializeReviewBlock.includes('data-wiki-change-set-editor="${'), 'materialize output should expose one editable Wiki document');
+  assert(materializeReviewBlock.includes('data-wiki-change-set-preview="${'), 'materialize review should expose the Markdown preview host');
   assert(appText.includes('wikiDirectCreateDraftFromSource'), 'raw source should support direct Wiki page creation without LLM');
-  assert(appText.includes('반영'), 'change-set review should expose the 반영 action');
-  assertIncludesAny(knowledgeReviewText, ['전체 거절', '변경 거절'], 'change-set review should expose reject');
+  assert(materializeReviewBlock.includes("'반영'"), 'single materialize review should expose the 반영 action');
+  assert(legacyChangeSetReviewBlock.includes("'변경 적용'"), 'legacy change-set review should expose the 변경 적용 action');
+  assert(materializeReviewBlock.includes('data-wiki-reject-change-set="${'), 'single materialize review should expose reject');
+  assert(legacyChangeSetReviewBlock.includes('data-wiki-reject-change-set="${'), 'legacy change-set review should expose reject');
   const jobServiceBlock = rendererFactoryCallbackSource(
     appText,
     'createJobService',
