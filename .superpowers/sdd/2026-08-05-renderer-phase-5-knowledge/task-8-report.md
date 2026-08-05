@@ -141,3 +141,33 @@ source exception, and the mutations described above. The correction was
 verified by the four focused checks, the fresh 17-command matrix, and the fresh
 126-suite full gate; this report does not attribute those corrections to the
 earlier zero-finding review.
+
+## Final branch-wide review correction wave
+
+The final root review found one remaining Important app-boundary bypass and one
+Minor documentation mismatch. Production modules remained unchanged.
+
+- A generically named delegated click handler using
+  `event.target.closest('[data-wiki-delete-doc]')` passed the previous selector
+  check. Its mutation produced RED in 64.7 seconds with
+  `expected error containing renderer app still contains Knowledge action literals`.
+  The AST gate now rejects every `data-wiki-*` and `data-knowledge-*` literal,
+  including literals consumed through `closest`, `matches`, or equivalent
+  event-body code.
+- After that guard advanced the test, a generic `handleArchive()` calling
+  `getAppApi()?.wikiDeleteDoc(...)` produced the second RED in 62.4 seconds with
+  `expected error containing renderer app still accesses Wiki preload methods`.
+  The gate now rejects Wiki-named property and element access. The only positive
+  exception is the existing `appApi.onWikiMaterializeStream` subscription inside
+  `bootstrap`; its `typeof` guard and subscription call are required exactly
+  twice.
+- The plan now states the enforced 35-member editor API instead of 36.
+
+Fresh final-wave verification passed:
+
+- `npm.cmd run smoke:renderer-architecture` — 69.9 seconds
+- `npm.cmd run smoke:renderer-knowledge` — 12.0 seconds
+- `npm.cmd run smoke:renderer-source-index` — 9.8 seconds
+- `npm.cmd run smoke:knowledge-wiki-ui` — 26.0 seconds
+
+The final-wave diff and cumulative Phase 5 range also pass `git diff --check`.

@@ -1038,13 +1038,38 @@ function knowledgeAppStructure(appSource) {
     true,
     ts.ScriptKind.TS
   );
+  const knowledgeActionLiterals = [];
   const stateMembers = [];
+  const wikiPreloadMethodAccesses = [];
   const selectorCalls = [];
   const knowledgeViewMembers = [];
+  let approvedWikiStreamAccessCount = 0;
   let approvedBusySelectorCount = 0;
   let approvedBusyInertAssignmentCount = 0;
 
   function visit(node) {
+    if (
+      ts.isStringLiteralLike(node)
+      && /data-(?:wiki|knowledge)-/i.test(node.text)
+    ) {
+      knowledgeActionLiterals.push(node.text);
+    }
+    if (ts.isPropertyAccessExpression(node) && /wiki/i.test(node.name.text)) {
+      const approved = node.name.text === 'onWikiMaterializeStream'
+        && ts.isIdentifier(node.expression)
+        && node.expression.text === 'appApi'
+        && enclosingFunctionDeclarationName(node) === 'bootstrap';
+      if (approved) approvedWikiStreamAccessCount += 1;
+      else wikiPreloadMethodAccesses.push(node.name.text);
+    }
+    if (
+      ts.isElementAccessExpression(node)
+      && node.argumentExpression
+      && ts.isStringLiteralLike(node.argumentExpression)
+      && /wiki/i.test(node.argumentExpression.text)
+    ) {
+      wikiPreloadMethodAccesses.push(node.argumentExpression.text);
+    }
     if (
       ts.isPropertyAccessExpression(node)
       && ts.isIdentifier(node.expression)
@@ -1105,9 +1130,12 @@ function knowledgeAppStructure(appSource) {
 
   return {
     moduleBindings: moduleBindingRecords(sourceFile),
+    knowledgeActionLiterals,
     stateMembers,
+    wikiPreloadMethodAccesses,
     selectorCalls,
     knowledgeViewMembers,
+    approvedWikiStreamAccessCount,
     approvedBusySelectorCount,
     approvedBusyInertAssignmentCount
   };
@@ -1153,6 +1181,18 @@ function assertKnowledgeAppBoundary(appSource) {
   assert(
     structure.stateMembers.length === 0,
     `renderer app still accesses Knowledge state:${JSON.stringify(structure.stateMembers)}`
+  );
+  assert(
+    structure.knowledgeActionLiterals.length === 0,
+    `renderer app still contains Knowledge action literals:${JSON.stringify(structure.knowledgeActionLiterals)}`
+  );
+  assert(
+    structure.wikiPreloadMethodAccesses.length === 0,
+    `renderer app still accesses Wiki preload methods:${JSON.stringify(structure.wikiPreloadMethodAccesses)}`
+  );
+  assert(
+    structure.approvedWikiStreamAccessCount === 2,
+    `renderer app approved Wiki stream subscription mismatch:${structure.approvedWikiStreamAccessCount}`
   );
   assert(
     structure.selectorCalls.length === 0,
@@ -1226,6 +1266,14 @@ function checkPhase5ContractMutations(sources) {
     [
       `${appSource}\nstate.wikiDocs;\n`,
       'renderer app still accesses Knowledge state'
+    ],
+    [
+      `${appSource}\ndocument.addEventListener('click', (event) => {\n  const trigger = event.target.closest('[data-wiki-delete-doc]');\n  if (trigger) trigger.setAttribute('aria-busy', 'true');\n});\n`,
+      'renderer app still contains Knowledge action literals'
+    ],
+    [
+      `${appSource}\nfunction handleArchive() {\n  return getAppApi()?.wikiDeleteDoc('wiki/archive.md');\n}\n`,
+      'renderer app still accesses Wiki preload methods'
     ]
   ]) {
     assertThrows(
