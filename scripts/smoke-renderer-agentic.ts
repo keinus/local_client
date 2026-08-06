@@ -42,23 +42,29 @@ const AGENTIC_AUXILIARY_EXPORTS = Object.freeze({
 
 const AGENTIC_FACTORY_MEMBERS = Object.freeze({
   transcript: [
-    'canonicalAgenticCommandName', 'agenticCommandFromPrompt',
+    'canonicalAgenticCommandName', 'agenticCommandToken', 'agenticCommandFromPrompt',
     'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
     'agenticRunDisplayPrompt', 'renderAgenticCommandBadge',
     'agenticRunTitle', 'agenticRunTimeLabel', 'agenticRunIdValue',
     'agenticRunThreadId', 'agenticRunWorkspaceId', 'agenticRunEventList',
     'mergeAgenticRunPreservingLocal', 'agenticRunTranscriptSegments',
+    'agenticLatestReasoningSegment',
     'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
     'agenticEventRequiresApproval', 'agenticEventNeedsTranscriptRender',
-    'agenticEventCanPatchLiveTranscript', 'agenticErrorGroups',
-    'agenticSegmentKind', 'agenticSegmentTitle', 'agenticSegmentSummary',
+    'agenticEventCanPatchLiveTranscript', 'agenticErrorStatus',
+    'agenticStreamErrorEvent', 'agenticErrorGroups',
+    'agenticSegmentKind', 'agenticIsStepActivitySegment',
+    'agenticErrorGroupKey', 'agenticSegmentTitle', 'agenticSegmentSummary',
+    'agenticSegmentDataText',
+    'agenticInlineSummary', 'agenticModelStepSummary',
     'agenticStepActivitySummary', 'agenticStepActivityTone',
     'agenticTodosFromOutput', 'agenticTodoEvidenceText',
     'agenticTodoStatusTone', 'agenticTodoStatusLabel',
     'agenticToolInputSummary', 'agenticToolResultSummary',
     'latestAgenticTodoOutput', 'agenticCurrentActivity',
     'agenticRunAnswerText', 'agenticRunThinkingText', 'isAgenticRunLive',
-    'agenticInputBlocked', 'agenticConversationRuns', 'agenticRunMessages',
+    'agenticInputBlocked', 'shouldRenderAgenticManualMessages',
+    'agenticConversationRuns', 'agenticRunMessages',
     'agenticConversationMessages'
   ],
   transcriptView: [
@@ -260,6 +266,150 @@ function assertFactoryContract(sources, key) {
   const api = factory(guard.dependencies);
   guard.assertSilent(factoryName);
   assertExactKeys(api, AGENTIC_FACTORY_MEMBERS[key], `${factoryName} API changed`);
+  if (key === 'transcript') {
+    assertTranscriptBehavior(factory);
+    assertTranscriptOwnershipMutation(sources);
+  }
+}
+
+function assertTranscriptOwnershipMutation(sources) {
+  const mutatedSources = new Map(sources);
+  const appPath = 'renderer/app.ts';
+  mutatedSources.set(
+    appPath,
+    `${mutatedSources.get(appPath)}\nfunction agenticEventLabel(event) { return String(event || ''); }\n`
+  );
+  assert.throws(
+    () => rendererDeclaration(mutatedSources, 'agenticEventLabel'),
+    /renderer_declaration_duplicate:agenticEventLabel:2/,
+    'Agentic transcript source contract must reject a duplicate app owner'
+  );
+}
+
+function assertTranscriptBehavior(createAgenticTranscript) {
+  const format = loadRendererModule(repoRoot, 'renderer/shared/format.ts');
+  const conversationText = loadRendererModule(repoRoot, 'renderer/shared/conversation-text.ts');
+  const events = loadRendererModule(repoRoot, 'renderer/shared/agentic-events.ts');
+  const state = {
+    agenticRuns: [],
+    agenticThreadId: 'thread-current',
+    agenticSelectedRunId: '',
+    agenticRunId: '',
+    agenticRunning: false,
+    agenticCanceling: false,
+    agenticStreamRequestId: ''
+  };
+  const transcript = createAgenticTranscript({
+    state,
+    activeAgenticRun: () => null,
+    esc: format.esc,
+    escAttr: format.escAttr,
+    formatBytesCompact: format.formatBytesCompact,
+    formatNumber: format.formatNumber,
+    appendAgenticReasoningChunk: conversationText.appendAgenticReasoningChunk,
+    clipConversationText: conversationText.clipConversationText,
+    agenticEventErrorMessage: events.agenticEventErrorMessage,
+    agenticEventRequiresApproval: events.agenticEventRequiresApproval,
+    agenticEventNeedsTranscriptRender: events.agenticEventNeedsTranscriptRender,
+    agenticEventCanPatchLiveTranscript: events.agenticEventCanPatchLiveTranscript,
+    mergeAgenticEventListsPreservingLocal: events.mergeAgenticEventListsPreservingLocal
+  });
+
+  const plainValue = (value) => JSON.parse(JSON.stringify(value));
+  assert.deepStrictEqual(
+    plainValue(transcript.agenticCommandFromPrompt('/plan inspect renderer')),
+    { command: 'plan', label: '플랜', token: '/plan', prompt: 'inspect renderer' }
+  );
+  assert.deepStrictEqual(
+    plainValue(transcript.normalizeAgenticCommandForDisplay('구현')),
+    { command: 'implement', label: '구현', token: '/구현' }
+  );
+  assert.equal(transcript.agenticCommandToken('구현'), '/구현');
+  assert.equal(transcript.agenticInlineSummary('alpha   beta', 50), 'alpha beta');
+  assert.equal(transcript.agenticModelStepSummary({ tool_calls: 1 }), '1 tool call');
+  assert.equal(transcript.agenticErrorStatus({ output: { retrying: true } }), 'retrying');
+  assert.deepStrictEqual(
+    plainValue(transcript.agenticStreamErrorEvent({
+      error: 'stream failed',
+      errorDetails: { code: 'E_STREAM' }
+    })),
+    {
+      type: 'stream_error',
+      message: 'stream failed',
+      output: { ok: false, status: 'failed', error: 'stream failed', code: 'E_STREAM' }
+    }
+  );
+  assert.equal(transcript.agenticRunIdValue({ run_id: 'run-1' }), 'run-1');
+  assert.equal(transcript.agenticRunThreadId({ thread_id: 'thread-1' }), 'thread-1');
+  assert.equal(transcript.agenticRunWorkspaceId({ workspace_id: 'workspace-1' }), 'workspace-1');
+
+  const localFinalText = 'complete local final answer preserved after truncated history refresh';
+  const merged = transcript.mergeAgenticRunPreservingLocal({
+    runId: 'run-merge',
+    liveOutput: 'short',
+    finalText: '[...agentic history truncated: 999 chars...]',
+    agenticEvents: [
+      { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call-1', output: { ok: true } }
+    ]
+  }, {
+    runId: 'run-merge',
+    threadId: 'thread-local',
+    workspaceId: 'workspace-local',
+    liveOutput: 'complete local streamed output',
+    finalText: localFinalText,
+    errorDetails: { phase: 'local' },
+    agenticEvents: [
+      { type: 'text_delta', step: 1, text: 'local delta' }
+    ]
+  });
+  assert.equal(merged.threadId, 'thread-local');
+  assert.equal(merged.workspaceId, 'workspace-local');
+  assert.equal(merged.liveOutput, 'complete local streamed output');
+  assert.equal(merged.finalText, localFinalText);
+  assert.equal(merged.errorDetails.phase, 'local');
+  assert.equal(transcript.agenticRunEventList(merged).length, 2);
+
+  const segments = transcript.agenticRunTranscriptSegments({
+    runId: 'run-segments',
+    status: 'completed',
+    finalText: 'final answer',
+    agenticEvents: [
+      { type: 'step_start', step: 1 },
+      { type: 'tool_start', step: 1, tool: 'read_file', callId: 'call-1', input: { path: 'README.md' } },
+      { type: 'tool_result', step: 1, tool: 'read_file', callId: 'call-1', output: { ok: true, content: 'read ok' } },
+      { type: 'text_delta', step: 1, text: 'final answer' }
+    ]
+  });
+  assert.deepStrictEqual(
+    Array.from(segments, (segment: any) => segment.kind),
+    ['step_header', 'command', 'tool_result', 'assistant_text']
+  );
+
+  const groupedErrors = transcript.agenticErrorGroups([
+    { kind: 'error', step: 2, text: 'first' },
+    { kind: 'assistant_text', step: 2, text: 'ignored' },
+    { kind: 'error', step: 2, text: 'second' },
+    { kind: 'error', step: 0, text: 'run error' }
+  ]);
+  assert.equal(groupedErrors.size, 2);
+  assert.equal(groupedErrors.get('step:2').length, 2);
+  assert.equal(groupedErrors.get('run').length, 1);
+
+  const todos = transcript.agenticTodosFromOutput({
+    result: {
+      todos: [
+        { id: 'todo-1', content: 'Inspect renderer', status: 'completed', evidence: 'smoke passed' },
+        { id: 'todo-2', content: 'Extract transcript', status: 'in_progress' }
+      ]
+    }
+  });
+  assert.equal(todos.length, 2);
+  assert.equal(transcript.agenticTodoEvidenceText(todos[0]), 'smoke passed');
+  assert.equal(transcript.agenticToolInputSummary('terminal', { command: 'npm test' }), 'npm test');
+  assert.equal(
+    transcript.agenticToolResultSummary('search_files', { results: [{}, {}], truncated: true }),
+    '2 results truncated'
+  );
 }
 
 function assertAuxiliaryContracts(sources) {

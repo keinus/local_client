@@ -166,30 +166,36 @@ git commit -m "test(renderer): define agentic feature contract"
 - Modify: `scripts/smoke-agentic-workspace-ui.ts`
 
 **Interfaces:**
-- Consumes: `state`; `esc`, `escAttr`, `formatTime`, and `safeDateLabel`; conversation-text helpers; and shared Agentic event helpers.
-- Produces: `createAgenticTranscript(dependencies)` with the exact 41-member internal API below. Only the factory is exported from the module.
+- Consumes: `state`; `esc`, `escAttr`, `formatBytesCompact`, and `formatNumber`; `appendAgenticReasoningChunk` and `clipConversationText`; shared Agentic event helpers; and a lazy named `activeAgenticRun` callback.
+- Produces: `createAgenticTranscript(dependencies)` with the exact 51-member internal API below. Only the factory is exported from the module.
 
 The exact internal API is:
 
 ```ts
 [
-  'canonicalAgenticCommandName', 'agenticCommandFromPrompt',
+  'canonicalAgenticCommandName', 'agenticCommandToken', 'agenticCommandFromPrompt',
   'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
   'agenticRunDisplayPrompt', 'renderAgenticCommandBadge',
   'agenticRunTitle', 'agenticRunTimeLabel', 'agenticRunIdValue',
   'agenticRunThreadId', 'agenticRunWorkspaceId', 'agenticRunEventList',
   'mergeAgenticRunPreservingLocal', 'agenticRunTranscriptSegments',
+  'agenticLatestReasoningSegment',
   'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
   'agenticEventRequiresApproval', 'agenticEventNeedsTranscriptRender',
-  'agenticEventCanPatchLiveTranscript', 'agenticErrorGroups',
-  'agenticSegmentKind', 'agenticSegmentTitle', 'agenticSegmentSummary',
+  'agenticEventCanPatchLiveTranscript', 'agenticErrorStatus',
+  'agenticStreamErrorEvent', 'agenticErrorGroups',
+  'agenticSegmentKind', 'agenticIsStepActivitySegment',
+  'agenticErrorGroupKey', 'agenticSegmentTitle', 'agenticSegmentSummary',
+  'agenticSegmentDataText',
+  'agenticInlineSummary', 'agenticModelStepSummary',
   'agenticStepActivitySummary', 'agenticStepActivityTone',
   'agenticTodosFromOutput', 'agenticTodoEvidenceText',
   'agenticTodoStatusTone', 'agenticTodoStatusLabel',
   'agenticToolInputSummary', 'agenticToolResultSummary',
   'latestAgenticTodoOutput', 'agenticCurrentActivity',
   'agenticRunAnswerText', 'agenticRunThinkingText', 'isAgenticRunLive',
-  'agenticInputBlocked', 'agenticConversationRuns', 'agenticRunMessages',
+  'agenticInputBlocked', 'shouldRenderAgenticManualMessages',
+  'agenticConversationRuns', 'agenticRunMessages',
   'agenticConversationMessages'
 ]
 ```
@@ -198,7 +204,7 @@ The exact internal API is:
 
 In the `transcript` stage, require the module, assert the sole
 `createAgenticTranscript` export, assert exact `Reflect.ownKeys()` equality for
-the 41 members, and add deterministic checks for:
+the 51 members, and add deterministic checks for:
 
 ```ts
 assert.deepStrictEqual(agenticCommandFromPrompt('/plan inspect renderer'), {
@@ -244,6 +250,7 @@ function createAgenticTranscript(dependencies: any = {}) {
   const { state } = dependencies;
   return {
     canonicalAgenticCommandName,
+    agenticCommandToken,
     agenticCommandFromPrompt,
     normalizeAgenticCommandForDisplay,
     agenticCommandFromRun,
@@ -257,16 +264,24 @@ function createAgenticTranscript(dependencies: any = {}) {
     agenticRunEventList,
     mergeAgenticRunPreservingLocal,
     agenticRunTranscriptSegments,
+    agenticLatestReasoningSegment,
     agenticEventLabel,
     agenticEventSummary,
     agenticEventOutputText,
     agenticEventRequiresApproval,
     agenticEventNeedsTranscriptRender,
     agenticEventCanPatchLiveTranscript,
+    agenticErrorStatus,
+    agenticStreamErrorEvent,
     agenticErrorGroups,
     agenticSegmentKind,
+    agenticIsStepActivitySegment,
+    agenticErrorGroupKey,
     agenticSegmentTitle,
     agenticSegmentSummary,
+    agenticSegmentDataText,
+    agenticInlineSummary,
+    agenticModelStepSummary,
     agenticStepActivitySummary,
     agenticStepActivityTone,
     agenticTodosFromOutput,
@@ -281,6 +296,7 @@ function createAgenticTranscript(dependencies: any = {}) {
     agenticRunThinkingText,
     isAgenticRunLive,
     agenticInputBlocked,
+    shouldRenderAgenticManualMessages,
     agenticConversationRuns,
     agenticRunMessages,
     agenticConversationMessages
@@ -301,7 +317,7 @@ controller actions in `renderer/app.ts`.
 - [ ] **Step 4: Instantiate once and keep temporary aliases exact**
 
 Create one `agenticTranscript` after shared services and before any consumer.
-Destructure the exact 41 methods under their existing declaration names so
+Destructure the exact 51 methods under their existing declaration names so
 unmoved app code calls the same identifiers. Delete the moved bodies and
 constants from `app.ts`; do not retain compatibility copies.
 

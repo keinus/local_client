@@ -1,4 +1,5 @@
 const { createKnowledgeFeature } = require('./features/knowledge');
+const { createAgenticTranscript } = require('./features/agentic/transcript');
 const {
   esc,
   escAttr,
@@ -76,9 +77,9 @@ const {
   agenticTextDeltaValue,
   mergeAgenticTextDeltaSnapshots,
   mergeAgenticEventListsPreservingLocal,
-  agenticEventNeedsTranscriptRender,
-  agenticEventCanPatchLiveTranscript,
-  agenticEventRequiresApproval
+  agenticEventNeedsTranscriptRender: sharedAgenticEventNeedsTranscriptRender,
+  agenticEventCanPatchLiveTranscript: sharedAgenticEventCanPatchLiveTranscript,
+  agenticEventRequiresApproval: sharedAgenticEventRequiresApproval
 } = require('./shared/agentic-events');
 const {
   BYTES_PER_MB,
@@ -111,49 +112,6 @@ const MENU = [
   { key: 'admin', label: 'Admin', detail: '런타임 설정' }
 ];
 const TERMINAL_JOB_STATUSES = new Set(['completed', 'failed', 'canceled']);
-const AGENTIC_COMMAND_LABELS = Object.freeze({
-  plan: '플랜',
-  implement: '구현',
-  debug: '디버그',
-  review: '리뷰',
-  delegate: '분담',
-  design: '디자인',
-  misra: 'MISRA'
-});
-const AGENTIC_COMMAND_TOKENS = Object.freeze({
-  plan: '/plan',
-  implement: '/구현',
-  debug: '/debug',
-  review: '/review',
-  delegate: '/delegate',
-  design: '/design',
-  misra: '/misra'
-});
-const AGENTIC_COMMAND_ALIASES = Object.freeze({
-  plan: 'plan',
-  planning: 'plan',
-  '계획': 'plan',
-  implement: 'implement',
-  implementation: 'implement',
-  impl: 'implement',
-  '구현': 'implement',
-  debug: 'debug',
-  debugging: 'debug',
-  '디버그': 'debug',
-  review: 'review',
-  '리뷰': 'review',
-  delegate: 'delegate',
-  delegation: 'delegate',
-  '분담': 'delegate',
-  design: 'design',
-  ui: 'design',
-  ux: 'design',
-  frontend: 'design',
-  'front-end': 'design',
-  visual: 'design',
-  '디자인': 'design',
-  misra: 'misra'
-});
 const AGENTIC_COMMAND_MENU_ITEMS = Object.freeze([
   { action: 'attach', label: '파일 첨부' },
   { command: 'plan', label: '플랜' },
@@ -202,6 +160,76 @@ const {
   defaultAgenticModelId,
   refreshRuntimeModels
 } = modelService;
+
+const agenticTranscript = createAgenticTranscript({
+  state,
+  activeAgenticRun: (...args) => activeAgenticRun(...args),
+  esc,
+  escAttr,
+  formatBytesCompact,
+  formatNumber,
+  appendAgenticReasoningChunk,
+  clipConversationText,
+  agenticEventErrorMessage,
+  agenticEventRequiresApproval: sharedAgenticEventRequiresApproval,
+  agenticEventNeedsTranscriptRender: sharedAgenticEventNeedsTranscriptRender,
+  agenticEventCanPatchLiveTranscript: sharedAgenticEventCanPatchLiveTranscript,
+  mergeAgenticEventListsPreservingLocal
+});
+
+const {
+  canonicalAgenticCommandName,
+  agenticCommandToken,
+  agenticCommandFromPrompt,
+  normalizeAgenticCommandForDisplay,
+  agenticCommandFromRun,
+  agenticRunDisplayPrompt,
+  renderAgenticCommandBadge,
+  agenticRunTitle,
+  agenticRunTimeLabel,
+  agenticRunIdValue,
+  agenticRunThreadId,
+  agenticRunWorkspaceId,
+  agenticRunEventList,
+  mergeAgenticRunPreservingLocal,
+  agenticRunTranscriptSegments,
+  agenticLatestReasoningSegment,
+  agenticEventLabel,
+  agenticEventSummary,
+  agenticEventOutputText,
+  agenticEventRequiresApproval,
+  agenticEventNeedsTranscriptRender,
+  agenticEventCanPatchLiveTranscript,
+  agenticErrorStatus,
+  agenticStreamErrorEvent,
+  agenticErrorGroups,
+  agenticSegmentKind,
+  agenticIsStepActivitySegment,
+  agenticErrorGroupKey,
+  agenticSegmentTitle,
+  agenticSegmentSummary,
+  agenticSegmentDataText,
+  agenticInlineSummary,
+  agenticModelStepSummary,
+  agenticStepActivitySummary,
+  agenticStepActivityTone,
+  agenticTodosFromOutput,
+  agenticTodoEvidenceText,
+  agenticTodoStatusTone,
+  agenticTodoStatusLabel,
+  agenticToolInputSummary,
+  agenticToolResultSummary,
+  latestAgenticTodoOutput,
+  agenticCurrentActivity,
+  agenticRunAnswerText,
+  agenticRunThinkingText,
+  isAgenticRunLive,
+  agenticInputBlocked,
+  shouldRenderAgenticManualMessages,
+  agenticConversationRuns,
+  agenticRunMessages,
+  agenticConversationMessages
+} = agenticTranscript;
 
 const jobService = createJobService({
   state,
@@ -903,79 +931,6 @@ function agenticStatusTone(status) {
   return 'subtle';
 }
 
-function canonicalAgenticCommandName(value) {
-  const key = String(value || '').trim().toLowerCase();
-  return AGENTIC_COMMAND_ALIASES[key] || '';
-}
-
-function agenticCommandFromPrompt(value) {
-  const raw = String(value || '');
-  const trimmed = raw.trimStart();
-  if (!trimmed.startsWith('/')) return null;
-  const match = trimmed.match(/^\/([A-Za-z0-9_-]+|[\u3131-\uD79D]+)(?:\s+([\s\S]*))?$/);
-  if (!match) return null;
-  const command = canonicalAgenticCommandName(match[1]);
-  if (!command) return null;
-  return {
-    command,
-    label: AGENTIC_COMMAND_LABELS[command] || command,
-    token: `/${match[1]}`,
-    prompt: String(match[2] || '').trim()
-  };
-}
-
-function normalizeAgenticCommandForDisplay(value) {
-  if (!value) return null;
-  if (typeof value === 'string') {
-    const command = canonicalAgenticCommandName(value) || String(value || '').trim().toLowerCase();
-    if (!AGENTIC_COMMAND_LABELS[command]) return null;
-    return {
-      command,
-      label: AGENTIC_COMMAND_LABELS[command],
-      token: AGENTIC_COMMAND_TOKENS[command] || ''
-    };
-  }
-  if (typeof value !== 'object' || Array.isArray(value)) return null;
-  const command = canonicalAgenticCommandName(value.command || value.name || value.mode);
-  if (!command) return null;
-  return {
-    ...value,
-    command,
-    label: AGENTIC_COMMAND_LABELS[command] || command,
-    token: value.token || AGENTIC_COMMAND_TOKENS[command] || ''
-  };
-}
-
-function agenticCommandFromRun(run) {
-  if (!run || typeof run !== 'object') return null;
-  const explicit = normalizeAgenticCommandForDisplay(
-    run.agenticCommand ||
-    run.agentic_command ||
-    run.slashCommand ||
-    run.slash_command ||
-    run.metadata?.agentic?.command ||
-    run.command
-  );
-  if (explicit) return explicit;
-  return agenticCommandFromPrompt(run.prompt || run.task || run.rawPrompt || run.raw_prompt);
-}
-
-function agenticRunDisplayPrompt(run) {
-  if (!run || typeof run !== 'object') return '';
-  const prompt = String(run.prompt || run.task || '').trim();
-  const parsed = agenticCommandFromPrompt(prompt);
-  return parsed ? parsed.prompt : prompt;
-}
-
-function renderAgenticCommandBadge(run, options: any = {}) {
-  const command = normalizeAgenticCommandForDisplay(run) || agenticCommandFromRun(run);
-  if (!command) return '';
-  const label = command.label || command.command;
-  const token = command.token || AGENTIC_COMMAND_TOKENS[command.command] || '';
-  const compact = options.compact === true ? ' compact' : '';
-  const title = token ? `${label} ${token}` : label;
-  return `<span class="agentic-command-badge${compact}" title="${escAttr(title)}">${esc(label)}</span>`;
-}
 
 function renderAgenticCommandMenu(disabled) {
   const isDisabled = disabled === true;
@@ -986,7 +941,7 @@ function renderAgenticCommandMenu(disabled) {
         if (item.action === 'attach') {
           return `<button type="button" role="menuitem" data-agentic-command-menu-action="attach">${esc(item.label)}</button>`;
         }
-        const token = AGENTIC_COMMAND_TOKENS[item.command] || '';
+        const token = agenticCommandToken(item.command);
         return `<button type="button" role="menuitem" data-agentic-command-menu-action="command" data-agentic-command="${escAttr(item.command)}"><span>${esc(item.label)}</span><small>${esc(token)}</small></button>`;
       }).join('')}
     </div>
@@ -1001,7 +956,7 @@ function renderAgenticCommandMenu(disabled) {
 
 function applyAgenticCommandDraft(commandName) {
   const command = canonicalAgenticCommandName(commandName);
-  const token = AGENTIC_COMMAND_TOKENS[command];
+  const token = agenticCommandToken(command);
   if (!token || state.agenticRunning) return;
   const promptEl = document.getElementById('agenticTaskPrompt');
   const current = String(promptEl?.value || state.agenticTaskDraft || '');
@@ -1024,40 +979,6 @@ function applyAgenticCommandDraft(commandName) {
   }, 0);
 }
 
-function agenticRunTitle(run) {
-  if (!run || typeof run !== 'object') return '제목 없는 실행';
-  const prompt = agenticRunDisplayPrompt(run);
-  if (prompt) return clipConversationText(prompt.replace(/\s+/g, ' '), 86);
-  const command = agenticCommandFromRun(run);
-  if (command?.label) return `${command.label} 작업`;
-  const answer = String(run.finalText || run.summary || '').trim();
-  if (answer) return clipConversationText(answer.replace(/\s+/g, ' '), 86);
-  return '제목 없는 실행';
-}
-
-function agenticRunTimeLabel(value) {
-  if (!value) return '';
-  const date = typeof value === 'number' ? new Date(value) : new Date(String(value));
-  if (!Number.isFinite(date.getTime())) return '';
-  return date.toLocaleString(undefined, {
-    month: 'short',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit'
-  });
-}
-
-function agenticRunIdValue(run, fallback = '') {
-  return String(run?.runId || run?.run_id || fallback || '').trim();
-}
-
-function agenticRunThreadId(run) {
-  return String(run?.threadId || run?.thread_id || '').trim();
-}
-
-function agenticRunWorkspaceId(run) {
-  return String(run?.workspaceId || run?.workspace_id || '').trim();
-}
 
 function agenticRunMatchesCurrentThread(run) {
   const currentThreadId = String(state.agenticThreadId || '').trim();
@@ -1148,521 +1069,7 @@ function appendAgenticRunEvent(runId, event) {
   });
 }
 
-function longerAgenticText(primary, fallback) {
-  const first = typeof primary === 'string' ? primary : String(primary || '');
-  const second = typeof fallback === 'string' ? fallback : String(fallback || '');
-  return first.length >= second.length ? first : second;
-}
 
-function agenticTextLooksTruncated(text) {
-  return /\[\.\.\.agentic history truncated:/i.test(String(text || ''));
-}
-
-function preferredAgenticFinalText(remoteValue, localValue) {
-  const remoteText = typeof remoteValue === 'string' ? remoteValue : String(remoteValue || '');
-  const localText = typeof localValue === 'string' ? localValue : String(localValue || '');
-  if (!remoteText.trim()) return localText;
-  if (agenticTextLooksTruncated(remoteText) && localText.length > remoteText.length) return localText;
-  return remoteText;
-}
-
-function agenticRunEventList(run) {
-  if (!run || typeof run !== 'object') return [];
-  if (Array.isArray(run.agenticEvents)) return run.agenticEvents;
-  if (Array.isArray(run.events)) return run.events;
-  if (Array.isArray(run.agentic_events)) return run.agentic_events;
-  if (Array.isArray(run.agentic_trace?.events)) return run.agentic_trace.events;
-  return [];
-}
-
-function mergeAgenticRunPreservingLocal(refreshed, local) {
-  if (!local || typeof local !== 'object') return refreshed;
-  const remote = refreshed && typeof refreshed === 'object' ? refreshed : {};
-  const localEvents = agenticRunEventList(local);
-  const remoteEvents = agenticRunEventList(remote);
-  const liveOutput = String(local.liveOutput || local.live_output || '').trim();
-  const liveThinking = String(local.liveThinking || local.live_thinking || local.thinking || local.reasoning || '').trim();
-  const remoteLiveOutput = String(remote.liveOutput || remote.live_output || '').trim();
-  const remoteLiveThinking = String(remote.liveThinking || remote.live_thinking || remote.thinking || remote.reasoning || '').trim();
-  const remoteFinalText = String(remote.finalText || remote.final_text || remote.answer || remote.result || '').trim();
-  const localFinalText = String(local.finalText || local.final_text || '').trim();
-  const merged = {
-    ...local,
-    ...remote
-  };
-  if (!agenticRunThreadId(merged) && agenticRunThreadId(local)) {
-    merged.threadId = agenticRunThreadId(local);
-    merged.thread_id = agenticRunThreadId(local);
-  }
-  if (!String(merged.workspaceId || merged.workspace_id || '').trim() && String(local.workspaceId || local.workspace_id || '').trim()) {
-    merged.workspaceId = local.workspaceId || local.workspace_id;
-    merged.workspace_id = local.workspace_id || local.workspaceId;
-  }
-  const mergedEvents = mergeAgenticEventListsPreservingLocal(localEvents, remoteEvents);
-  if (mergedEvents.length) {
-    merged.agenticEvents = mergedEvents;
-    delete merged.events;
-    delete merged.agentic_events;
-  }
-  if (liveOutput || remoteLiveOutput) {
-    merged.liveOutput = longerAgenticText(remote.liveOutput || remote.live_output || '', local.liveOutput || local.live_output || '');
-    merged.live_output = merged.liveOutput;
-  }
-  if (liveThinking || remoteLiveThinking) {
-    merged.liveThinking = longerAgenticText(
-      remote.liveThinking || remote.live_thinking || remote.thinking || remote.reasoning || '',
-      local.liveThinking || local.live_thinking || local.thinking || local.reasoning || ''
-    );
-    merged.live_thinking = merged.liveThinking;
-  }
-  if (remoteFinalText || localFinalText) {
-    merged.finalText = preferredAgenticFinalText(remote.finalText || remote.final_text || remote.answer || remote.result || '', local.finalText || local.final_text || '');
-    merged.final_text = merged.finalText;
-  }
-  const remoteErrorDetails = remote.errorDetails || remote.error_details || null;
-  const localErrorDetails = local.errorDetails || local.error_details || null;
-  if (!remoteErrorDetails && localErrorDetails) {
-    merged.errorDetails = localErrorDetails;
-    merged.error_details = localErrorDetails;
-  }
-  return merged;
-}
-
-function agenticTranscriptSegmentId(runId, step, kind, key) {
-  const safeRunId = String(runId || 'run').trim() || 'run';
-  const safeStep = Number(step || 0) || 0;
-  const safeKind = String(kind || 'segment').trim() || 'segment';
-  const safeKey = String(key || '').trim() || '0';
-  return `${safeRunId}:${safeStep}:${safeKind}:${safeKey}`;
-}
-
-function agenticSegmentAppendText(segment, chunk) {
-  const text = String(chunk || '');
-  if (!segment || !text) return segment;
-  const previous = String(segment.text || '');
-  segment.text = (String(segment.kind || '') === 'reasoning'
-    ? appendAgenticReasoningChunk(previous, text)
-    : `${previous}${text}`);
-  return segment;
-}
-
-function agenticAppendSegmentText(segments, runId, step, kind, key, chunk, extra = {}) {
-  const id = agenticTranscriptSegmentId(runId, step, kind, key);
-  let segment = segments.find((row) => row.id === id);
-  if (!segment) {
-    segment = {
-      id,
-      kind,
-      step: Number(step || 0) || 0,
-      text: '',
-      ...extra
-    };
-    segments.push(segment);
-  } else {
-    Object.assign(segment, extra);
-  }
-  return agenticSegmentAppendText(segment, chunk);
-}
-
-function agenticMergeSegmentObject(previous, next) {
-  if (previous && typeof previous === 'object' && next && typeof next === 'object' && !Array.isArray(previous) && !Array.isArray(next)) {
-    return {
-      ...previous,
-      ...next,
-      argumentsPreview: `${String(previous.argumentsPreview || '')}${String(next.argumentsDelta || next.argumentsPreview || '')}`.slice(-1200)
-    };
-  }
-  return next == null ? previous : next;
-}
-
-function agenticUpsertSegment(segments, segment) {
-  const id = String(segment?.id || '').trim();
-  if (!id) {
-    segments.push(segment);
-    return segment;
-  }
-  const existing = segments.find((row) => String(row?.id || '') === id);
-  if (!existing) {
-    segments.push(segment);
-    return segment;
-  }
-  const input = agenticMergeSegmentObject(existing.input, segment.input);
-  const output = agenticMergeSegmentObject(existing.output, segment.output);
-  Object.assign(existing, {
-    ...segment,
-    input,
-    output,
-    text: segment.text || existing.text
-  });
-  return existing;
-}
-
-function agenticSegmentTextFromEvent(event) {
-  const text = String(event?.text || event?.delta || event?.message || '').trim();
-  if (text) return text;
-  const output = event?.output && typeof event.output === 'object' ? event.output : {};
-  return String(output.message || output.error || output.reason || '').trim();
-}
-
-function agenticFinalTextAlreadyRendered(segments, finalText) {
-  const text = String(finalText || '').trim();
-  if (!text) return true;
-  const normalizedText = text.replace(/\s+/g, ' ');
-  return (Array.isArray(segments) ? segments : []).some((segment) => {
-    const kind = String(segment?.kind || '');
-    if (kind !== 'assistant_text' && kind !== 'error') return false;
-    const rendered = String(segment?.text || '').trim();
-    const normalizedRendered = rendered.replace(/\s+/g, ' ');
-    return rendered === text ||
-      normalizedRendered === normalizedText ||
-      (text.length >= 24 && normalizedRendered.endsWith(normalizedText)) ||
-      (text.length > 80 && normalizedRendered.includes(normalizedText));
-  });
-}
-
-const AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS = new Set([
-  'empty_response',
-  'intermediate_ack',
-  'invalid_tool',
-  'invalid_json',
-  'artifact_incomplete',
-  'action_not_executed',
-  'insufficient_work_coverage'
-]);
-
-function agenticSupersededTextSteps(events) {
-  const steps = new Set();
-  for (const event of Array.isArray(events) ? events : []) {
-    const type = String(event?.type || event?.event || '').trim();
-    if (type !== 'recovery' && type !== 'recovery_limit') continue;
-    const output = event?.output && typeof event.output === 'object' ? event.output : {};
-    const reason = String(output.reason || event?.reason || '').trim();
-    const step = Number(event?.step || 0) || 0;
-    if (step > 0 && AGENTIC_SUPERSEDED_TEXT_RECOVERY_REASONS.has(reason)) {
-      steps.add(step);
-    }
-  }
-  return steps;
-}
-
-function agenticErrorDetailText(row: any = {}) {
-  const output = row?.output && typeof row.output === 'object' ? row.output : {};
-  const message = String(row.message || row.error || output.error || output.message || output.reason || '').trim();
-  const status = agenticErrorStatus(row);
-  const type = String(row.type || row.event || '').trim();
-  const code = String(row.code || output.code || '').trim();
-  const timeoutMs = Number(row.timeoutMs || output.timeoutMs || 0);
-  const stack = String(row.stack || output.stack || '').trim();
-  const details = { ...output };
-  delete details.ok;
-  delete details.status;
-  delete details.error;
-  delete details.message;
-  delete details.reason;
-  delete details.code;
-  delete details.timeoutMs;
-  delete details.stack;
-  const detailText = Object.keys(details).length ? agenticSegmentDataText(details) : '';
-  return [
-    status ? `status: ${status}` : '',
-    type ? `type: ${type}` : '',
-    code ? `code: ${code}` : '',
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? `timeoutMs: ${timeoutMs}` : '',
-    message ? `error: ${message}` : '',
-    stack ? `stack:\n${stack}` : '',
-    detailText ? `details:\n${detailText}` : ''
-  ].filter(Boolean).join('\n').trim();
-}
-
-function agenticErrorStatus(row: any = {}) {
-  const output = row?.output && typeof row.output === 'object' ? row.output : {};
-  if (row?.retrying === true || output.retrying === true) return 'retrying';
-  return String(row?.status || output.status || 'failed').trim() || 'failed';
-}
-
-function agenticStreamErrorEvent(event: any = {}) {
-  const message = String(event.error || event.message || 'stream_error').trim() || 'stream_error';
-  const details = event.errorDetails && typeof event.errorDetails === 'object'
-    ? event.errorDetails
-    : event.error_details && typeof event.error_details === 'object'
-      ? event.error_details
-      : {};
-  const output = {
-    ok: false,
-    status: 'failed',
-    error: message,
-    ...details
-  };
-  output.ok = false;
-  output.status = 'failed';
-  output.error = message;
-  return {
-    type: 'stream_error',
-    message,
-    output
-  };
-}
-
-function agenticRunErrorLogRows(run) {
-  const rows = Array.isArray(run?.errorLog) ? run.errorLog
-    : Array.isArray(run?.error_log) ? run.error_log
-      : [];
-  return rows.filter((row) => row && typeof row === 'object').slice(-20);
-}
-
-function agenticRunTranscriptSegments(run, options: any = {}) {
-  const runId = agenticRunIdValue(run, 'pending');
-  const events = agenticRunEventList(run);
-  const supersededTextSteps = agenticSupersededTextSteps(events);
-  const segments = [];
-  for (let index = 0; index < events.length; index += 1) {
-    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
-    const type = String(event.type || event.event || '').trim();
-    const step = Number(event.step || 0) || 0;
-    const tool = String(event.tool || '').trim();
-    const callId = String(event.callId || event.call_id || '').trim();
-    if (type === 'step_start') {
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, 'step_header', index),
-        kind: 'step_header',
-        step,
-        text: agenticSegmentTextFromEvent(event) || `Step ${step || ''} - LLM이 다음 행동을 결정 중입니다`
-      });
-      continue;
-    }
-    if (type === 'reasoning_delta' || event.reasoning) {
-      const reasoningText = String(event.reasoning || event.reasoning_content || event.text || event.delta || '');
-      agenticAppendSegmentText(segments, runId, step, 'reasoning', step || index, reasoningText, {
-        streaming: options.active === true
-      });
-      continue;
-    }
-    if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
-      if ((type === 'text_delta' || type === 'step_text_delta') && supersededTextSteps.has(step)) {
-        continue;
-      }
-      agenticAppendSegmentText(segments, runId, step, 'assistant_text', step || index, String(event.text || event.delta || ''), {
-        streaming: options.active === true
-      });
-      continue;
-    }
-    if (type === 'final_text') {
-      const finalText = String(event.text || event.finalText || event.final_text || event.output?.text || event.output?.message || '').trim();
-      if (finalText && !agenticFinalTextAlreadyRendered(segments, finalText)) {
-        segments.push({
-          id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `final-${index}`),
-          kind: 'assistant_text',
-          step,
-          status: 'completed',
-          text: finalText
-        });
-      }
-      continue;
-    }
-    if (type === 'section_start') {
-      const heading = String(event.message || event.output?.heading || '').trim() || `Section ${step || ''}`;
-      agenticAppendSegmentText(segments, runId, step, 'assistant_text', `section-${step || index}`, `## ${heading}\n\n`, {
-        streaming: options.active === true
-      });
-      continue;
-    }
-    if (type === 'model_step') {
-      const output = event.output && typeof event.output === 'object' ? event.output : {};
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, 'model_status', index),
-        kind: 'model_status',
-        step,
-        output,
-        status: 'completed',
-        text: agenticModelStepSummary(output)
-      });
-      continue;
-    }
-    if (type === 'tool_start') {
-      agenticUpsertSegment(segments, {
-        id: agenticTranscriptSegmentId(runId, step, 'command', callId || index),
-        kind: 'command',
-        step,
-        callId,
-        tool,
-        input: event.input,
-        status: 'running',
-        text: tool || 'tool'
-      });
-      continue;
-    }
-    if (type === 'tool_call_delta') {
-      agenticUpsertSegment(segments, {
-        id: agenticTranscriptSegmentId(runId, step, 'command', callId || `prepare-${index}`),
-        kind: 'command',
-        step,
-        callId,
-        tool,
-        input: event.input,
-        status: 'running',
-        text: tool || 'tool'
-      });
-      continue;
-    }
-    if (type === 'tool_delta') {
-      const output = event.output && typeof event.output === 'object' ? event.output : {};
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, 'tool_stream', `${callId || index}:${output.stream || ''}`),
-        kind: 'tool_stream',
-        step,
-        callId,
-        tool,
-        output,
-        status: 'streaming',
-        text: String(output.text || event.text || '')
-      });
-      continue;
-    }
-    if (type === 'tool_result') {
-      const output = event.output == null ? {} : event.output;
-      const outputObject = output && typeof output === 'object' ? output : {};
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, agenticEventRequiresApproval(event) ? 'approval' : 'tool_result', callId || index),
-        kind: agenticEventRequiresApproval(event) ? 'approval' : 'tool_result',
-        step,
-        callId,
-        tool,
-        output,
-        status: outputObject.ok === false ? 'failed' : 'completed',
-        text: tool || 'tool'
-      });
-      continue;
-    }
-    if (type === 'recovery' || type === 'recovery_limit') {
-      const retrying = event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying';
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, 'recovery', index),
-        kind: 'recovery',
-        step,
-        output: event.output,
-        status: type === 'recovery_limit' && !retrying ? 'failed' : 'running',
-        text: agenticEventOutputText(event).trim() || agenticSegmentTextFromEvent(event)
-      });
-      continue;
-    }
-    if (agenticEventErrorMessage(event)) {
-      const retrying = event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying';
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, 'error', index),
-        kind: 'error',
-        step,
-        status: retrying ? 'retrying' : 'failed',
-        text: agenticErrorDetailText({
-          ...event,
-          status: retrying ? 'retrying' : 'failed',
-          message: agenticEventErrorMessage(event)
-        }) || agenticEventErrorMessage(event)
-      });
-      continue;
-    }
-    if (type === 'context_compression') {
-      const phase = String(event?.output?.phase || 'completed').trim();
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, 'context_compression', index),
-        kind: 'context_compression',
-        step,
-        output: event.output,
-        status: phase === 'failed' ? 'failed' : phase === 'started' ? 'running' : 'completed',
-        text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
-      });
-      continue;
-    }
-    if (type === 'tool_batch_start' || type === 'plan_start' || type === 'plan_ready') {
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, step, 'assistant_text', `${type}-${index}`),
-        kind: 'assistant_text',
-        step,
-        text: agenticEventOutputText(event).trim() || agenticEventLabel(event)
-      });
-    }
-  }
-  const existingErrorText = new Set(segments
-    .filter((segment) => String(segment?.kind || '') === 'error')
-    .map((segment) => String(segment?.text || '').trim())
-    .filter(Boolean));
-  for (const [index, row] of agenticRunErrorLogRows(run).entries()) {
-    const text = agenticErrorDetailText(row);
-    if (!text || existingErrorText.has(text)) continue;
-    existingErrorText.add(text);
-    segments.push({
-      id: agenticTranscriptSegmentId(runId, Number(row.step || 0) || 0, 'error_log', index),
-      kind: 'error',
-      step: Number(row.step || 0) || 0,
-      status: agenticErrorStatus(row),
-      text
-    });
-  }
-  const finalText = String(run?.finalText || run?.final_text || run?.answer || run?.result || '').trim();
-  if (finalText) {
-    if (!agenticFinalTextAlreadyRendered(segments, finalText)) {
-      const status = String(run?.status || '').trim().toLowerCase();
-      const finalStep = status === 'failed'
-        ? 0
-        : segments.reduce((max, segment) => Math.max(max, Number(segment?.step || 0) || 0), 0);
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, finalStep, status === 'failed' ? 'error' : 'assistant_text', 'final'),
-        kind: status === 'failed' ? 'error' : 'assistant_text',
-        step: finalStep,
-        status: status === 'failed' ? 'failed' : 'completed',
-        text: finalText
-      });
-    }
-  }
-  const runError = String(run?.error || '').trim();
-  const errorAlreadyRendered = runError && segments.some((segment) => (
-    String(segment?.kind || '') === 'error' && String(segment?.text || '').includes(runError)
-  ));
-  if (runError && !errorAlreadyRendered) {
-    const errorDetails = run?.errorDetails && typeof run.errorDetails === 'object'
-      ? run.errorDetails
-      : run?.error_details && typeof run.error_details === 'object'
-        ? run.error_details
-        : {};
-    segments.push({
-      id: agenticTranscriptSegmentId(runId, 0, 'error', 'run-error'),
-      kind: 'error',
-      step: 0,
-      status: 'failed',
-      text: agenticErrorDetailText({
-        type: 'run_error',
-        message: runError,
-        output: errorDetails
-      }) || runError
-    });
-  }
-  if (!segments.length) {
-    const fallback = String(run?.liveOutput || run?.finalText || run?.answer || run?.result || run?.error || '').trim();
-    if (fallback) {
-      segments.push({
-        id: agenticTranscriptSegmentId(runId, 0, 'assistant_text', 'fallback'),
-        kind: 'assistant_text',
-        step: 0,
-        text: fallback
-      });
-    }
-  }
-  return segments;
-}
-
-function agenticLatestReasoningSegment(run) {
-  const segments = agenticRunTranscriptSegments(run, { active: true });
-  return [...segments].reverse().find((segment) => String(segment.kind || '') === 'reasoning') || null;
-}
-
-function agenticSegmentDataText(value) {
-  if (value == null) return '';
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value || '');
-  }
-}
 
 function agenticLazyCodeValueHasContent(value) {
   if (value == null) return false;
@@ -1741,158 +1148,6 @@ function handleAgenticLazyDetailsToggle(event) {
   else clearAgenticLazyCodeHosts(details);
 }
 
-function agenticInlineSummary(value, maxChars = 180) {
-  const limit = Math.max(20, Number(maxChars || 180));
-  const raw = String(value == null ? '' : value);
-  const sampled = raw.length > limit * 6
-    ? `${raw.slice(0, limit * 4)} ${raw.slice(-Math.max(20, limit))}`
-    : raw;
-  const text = sampled.replace(/\s+/g, ' ').trim();
-  if (text.length <= limit) return text;
-  return `${text.slice(0, Math.max(1, limit - 3)).trimEnd()}...`;
-}
-
-function agenticFirstPresent(obj, keys) {
-  const source = obj && typeof obj === 'object' ? obj : {};
-  for (const key of keys) {
-    const value = source[key];
-    if (value == null) continue;
-    const text = String(value).trim();
-    if (text) return text;
-  }
-  return '';
-}
-
-function agenticModelStepSummary(output) {
-  const data = output && typeof output === 'object' ? output : {};
-  const strategy = agenticFirstPresent(data, ['tool_call_strategy', 'toolCallStrategy', 'strategy']);
-  const replay = agenticFirstPresent(data, ['replay_mode', 'replayMode']);
-  const finish = agenticFirstPresent(data, ['finish_reason', 'finishReason']);
-  const toolCalls = Number(data.tool_calls ?? data.toolCalls ?? 0);
-  const streamedText = Number(data.streamed_text_chars ?? data.streamedTextChars ?? 0);
-  const streamedReasoning = Number(data.streamed_reasoning_chars ?? data.streamedReasoningChars ?? 0);
-  const warnings = Array.isArray(data.warnings) ? data.warnings.length : 0;
-  const parts = [
-    strategy ? `strategy: ${strategy}` : '',
-    replay ? `mode: ${replay}` : '',
-    finish ? `finish: ${finish}` : '',
-    toolCalls ? `${toolCalls} tool call${toolCalls === 1 ? '' : 's'}` : 'no tool calls',
-    streamedText ? `${formatNumber(streamedText)} text chars streamed` : '',
-    streamedReasoning ? `${formatNumber(streamedReasoning)} reasoning chars streamed` : '',
-    warnings ? `${warnings} warning${warnings === 1 ? '' : 's'}` : ''
-  ].filter(Boolean);
-  return parts.length ? agenticInlineSummary(parts.join(' | '), 240) : 'LLM step completed';
-}
-
-function agenticTodoSummaryFromRows(rows) {
-  const todos = Array.isArray(rows) ? rows : [];
-  if (!todos.length) return '';
-  const counts = todos.reduce((acc, todo) => {
-    const status = String(todo?.status || 'pending').trim() || 'pending';
-    acc[status] = Number(acc[status] || 0) + 1;
-    return acc;
-  }, {});
-  const active = todos.find((todo) => String(todo?.status || '') === 'in_progress') || todos.find((todo) => String(todo?.status || '') === 'pending') || todos[0];
-  const parts = [
-    counts.in_progress ? `${counts.in_progress} in progress` : '',
-    counts.pending ? `${counts.pending} pending` : '',
-    counts.completed ? `${counts.completed} done` : '',
-    todos.some((todo) => String(todo?.status || '') === 'completed' && !agenticTodoEvidenceText(todo)) ? 'evidence missing' : ''
-  ].filter(Boolean);
-  const activeText = agenticInlineSummary(active?.content || '', 120);
-  return `${parts.join(', ') || `${todos.length} item${todos.length === 1 ? '' : 's'}`}${activeText ? ` - ${activeText}` : ''}`;
-}
-
-function agenticTodosFromOutput(output) {
-  const data = output && typeof output === 'object' ? output : {};
-  const todos = Array.isArray(data.todos)
-    ? data.todos
-    : Array.isArray(data.result?.todos)
-      ? data.result.todos
-      : data.todo
-        ? [data.todo]
-        : [];
-  return todos.filter((todo) => todo && typeof todo === 'object');
-}
-
-function agenticTodoEvidenceText(todo) {
-  return String(todo?.evidence || todo?.completionEvidence || todo?.completion_evidence || '').trim();
-}
-
-function agenticTodoStatusTone(todo) {
-  const status = String(todo?.status || 'pending').trim();
-  if (status === 'completed') return agenticTodoEvidenceText(todo) ? 'good' : 'warning';
-  if (status === 'in_progress') return 'warning';
-  if (status === 'cancelled') return 'danger';
-  return '';
-}
-
-function agenticTodoStatusLabel(todo) {
-  const status = String(todo?.status || 'pending').trim();
-  if (status === 'completed') return '완료';
-  if (status === 'in_progress') return '진행 중';
-  if (status === 'cancelled') return '취소';
-  return '대기';
-}
-
-function agenticToolInputSummary(tool, input) {
-  const name = String(tool || '').trim();
-  const data = input && typeof input === 'object' ? input : {};
-  if (name === 'todo') {
-    const action = String(data.action || '').trim() || 'update';
-    const rows = Array.isArray(data.items) ? data.items : [];
-    const itemText = data.content || rows.map((item) => item?.content).filter(Boolean).join('; ');
-    return agenticInlineSummary(`todo ${action}${itemText ? `: ${itemText}` : ''}`, 180);
-  }
-  if (name === 'terminal' || name === 'process' || name === 'execute_code') {
-    const command = agenticFirstPresent(data, ['command', 'cmd', 'code', 'script']);
-    return command ? agenticInlineSummary(command, 180) : '';
-  }
-  if (name.includes('search')) {
-    const query = agenticFirstPresent(data, ['query', 'pattern', 'q']);
-    const path = agenticFirstPresent(data, ['path', 'root', 'cwd']);
-    return agenticInlineSummary([query ? `query: ${query}` : '', path ? `path: ${path}` : ''].filter(Boolean).join(' | '), 180);
-  }
-  const pathValue = agenticFirstPresent(data, ['path', 'file', 'targetPath', 'target_path', 'relativePath', 'relative_path']);
-  if (pathValue) return agenticInlineSummary(pathValue, 180);
-  const keys = Object.keys(data).filter((key) => data[key] != null).slice(0, 3);
-  return keys.length ? agenticInlineSummary(keys.map((key) => `${key}: ${agenticInlineSummary(data[key], 60)}`).join(' | '), 180) : '';
-}
-
-function agenticToolResultSummary(tool, output) {
-  const name = String(tool || '').trim();
-  const data = output && typeof output === 'object' ? output : {};
-  if (data.ok === false) return agenticInlineSummary(data.error || data.message || 'failed', 180);
-  if (name === 'todo') {
-    return agenticTodoSummaryFromRows(data.todos || (data.todo ? [data.todo] : []));
-  }
-  if (Array.isArray(data.results)) {
-    const truncated = data.truncated ? ' truncated' : '';
-    return `${formatNumber(data.results.length)} result${data.results.length === 1 ? '' : 's'}${truncated}`;
-  }
-  if (Array.isArray(data.files)) {
-    return `${formatNumber(data.files.length)} file${data.files.length === 1 ? '' : 's'}`;
-  }
-  if (typeof data.content === 'string') {
-    const pathValue = agenticFirstPresent(data, ['path', 'relativePath', 'relative_path']);
-    return agenticInlineSummary(`${pathValue ? `${pathValue} - ` : ''}${formatBytesCompact(data.content.length)} text`, 180);
-  }
-  const exitCode = data.exitCode ?? data.exit_code ?? data.code;
-  const command = agenticFirstPresent(data, ['command', 'cmd']);
-  const stdout = agenticFirstPresent(data, ['stdout', 'output']);
-  const stderr = agenticFirstPresent(data, ['stderr', 'error']);
-  if (exitCode != null || stdout || stderr) {
-    return agenticInlineSummary([
-      command ? `cmd: ${command}` : '',
-      exitCode != null ? `exit ${exitCode}` : '',
-      stdout ? `stdout: ${stdout}` : '',
-      stderr ? `stderr: ${stderr}` : ''
-    ].filter(Boolean).join(' | '), 180);
-  }
-  const message = agenticFirstPresent(data, ['message', 'summary', 'status', 'path']);
-  if (message) return agenticInlineSummary(message, 180);
-  return data.ok === true ? 'completed' : '';
-}
 
 function renderAgenticTodoRows(output, options: any = {}) {
   const todos = agenticTodosFromOutput(output);
@@ -1964,96 +1219,6 @@ function clearAgenticFinalReplay(runId) {
   state.agenticFinalReplayChunksByRunId = buffers;
 }
 
-function agenticEventLabel(event) {
-  const error = agenticEventErrorMessage(event);
-  if (error) return `Agentic 오류: ${error}`;
-  const type = String(event?.type || event?.event || 'event');
-  const tool = String(event?.tool || '').trim();
-  const cleanLabels = {
-    tool_batch_start: '도구 batch 실행',
-    tool_call_delta: '도구 호출 준비',
-    tool_delta: '도구 출력 수신',
-    todo_snapshot: 'TODO 갱신',
-    model_step: 'LLM 응답 수신',
-    plan_start: '계획 작성 시작',
-    plan_ready: '계획 준비 완료',
-    approval_required: '승인 필요',
-    approval_approving: '승인 처리 중',
-    approval_rejecting: '거절 처리 중',
-    approval_approved: '승인 완료',
-    approval_rejected: '거절 완료',
-    approval_error: '승인 오류',
-    approval_continuation: '승인 후 재개 완료',
-    approval_continuation_error: '승인 후 재개 오류',
-    context_compression: 'context 압축',
-    private_runtime_done: 'agent 실행 완료',
-    recovery: '복구 재시도',
-    recovery_limit: '복구 반복 중단',
-    recovery_partial_final: '부분 결과 반환',
-    run_start: '실행 시작',
-    run_completed: '실행 완료',
-    run_failed: '실행 실패',
-    run_error: '실행 오류',
-    run_cancel: '실행 취소',
-    run_cancel_error: '실행 취소 오류',
-    run_waiting_approval: '승인 대기',
-    stream_error: 'stream 오류',
-    workspace_selected: 'workspace 선택',
-    workspace_opened: 'workspace 열기',
-    workspace_open_error: 'workspace 열기 오류',
-    workspace_error: 'workspace 오류',
-    conversation_new: '새 대화'
-  };
-  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
-  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
-  if (type === 'section_start') return `Section 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'section_finish') return `Section 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'step_start') return `Step ${Number(event?.step || 0)} 시작`;
-  if (type === 'step_finish') return `Step ${Number(event?.step || 0)} 완료`;
-  if (cleanLabels[type]) return cleanLabels[type];
-  if (type === 'tool_start') return `${tool || 'tool'} 실행`;
-  if (type === 'tool_result') return `${tool || 'tool'} ${event?.output?.ok === false ? '실패' : '완료'}`;
-  if (type === 'tool_batch_start') return '도구 batch 실행';
-  if (type === 'plan_start') return '계획 수립 시작';
-  if (type === 'plan_ready') return '계획 준비 완료';
-  if (type === 'section_start') return `섹션 시작: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'section_finish') return `섹션 완료: ${String(event?.message || '').trim() || Number(event?.step || 0)}`;
-  if (type === 'step_start') return `step ${Number(event?.step || 0)} 시작`;
-  if (type === 'step_finish') return `step ${Number(event?.step || 0)} 완료`;
-  const labels: Record<string, string> = {
-    approval_required: '승인 필요',
-    approval_approving: '승인 처리 중',
-    approval_rejecting: '거절 처리 중',
-    approval_approved: '승인 완료',
-    approval_rejected: '거절 완료',
-    approval_error: '승인 오류',
-    approval_continuation: '승인 후 재개 완료',
-    approval_continuation_error: '승인 후 재개 오류',
-    context_compression: 'context 압축',
-    private_runtime_done: 'agent 실행 완료',
-    recovery: '복구 재시도',
-    recovery_limit: '복구 반복 중단',
-    recovery_partial_final: '부분 결과 반환',
-    run_start: '실행 시작',
-    run_completed: '실행 완료',
-    run_failed: '실행 실패',
-    run_error: '실행 오류',
-    run_cancel: '실행 취소',
-    run_cancel_error: '실행 취소 오류',
-    run_waiting_approval: '승인 대기',
-    stream_error: 'stream 오류',
-    workspace_selected: 'workspace 선택',
-    workspace_error: 'workspace 오류',
-    conversation_new: '새 대화'
-  };
-  return labels[type] || type.replace(/_/g, ' ');
-}
-
-function agenticEventSummary(event) {
-  if (!event || typeof event !== 'object') return '';
-  const raw = event.message || event.tool || event.step || event.name || event.status || '';
-  return clipConversationText(String(raw || '').replace(/\s+/g, ' ').trim(), 220);
-}
 
 function currentAgenticRunIdForApproval() {
   const active = activeAgenticRun();
@@ -2528,137 +1693,6 @@ async function initSelectedAgenticGitRepository() {
   }
 }
 
-function latestAgenticTodoOutput(run) {
-  const events = agenticRunEventList(run);
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
-    const type = String(event.type || event.event || '').trim();
-    if (type !== 'todo_snapshot') continue;
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    if (agenticTodosFromOutput(output).length) return output;
-  }
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
-    const type = String(event.type || event.event || '').trim();
-    const tool = String(event.tool || event.name || '').trim();
-    if (type !== 'tool_result' || tool !== 'todo') continue;
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    if (agenticTodosFromOutput(output).length) return output;
-  }
-  return null;
-}
-
-function agenticTerminalProgress(status) {
-  const value = String(status || '').trim().toLowerCase();
-  if (value === 'waiting_approval') {
-    return { runLabel: '승인 대기', activityLabel: '승인 대기', tone: 'warning' };
-  }
-  if (['completed', 'succeeded', 'success'].includes(value)) {
-    return { runLabel: '완료', activityLabel: '완료', tone: 'good' };
-  }
-  if (['failed', 'error'].includes(value)) {
-    return { runLabel: '실패', activityLabel: '실패', tone: 'danger' };
-  }
-  if (['canceled', 'cancelled'].includes(value)) {
-    return { runLabel: '취소', activityLabel: '취소', tone: 'warning' };
-  }
-  if (value === 'rejected') {
-    return { runLabel: '거절', activityLabel: '거절', tone: 'warning' };
-  }
-  return null;
-}
-
-function agenticToolActivityFailed(event) {
-  const output = event?.output && typeof event.output === 'object' ? event.output : {};
-  const status = String(event?.status || output.status || '').trim().toLowerCase();
-  const exitCode = output.exitCode ?? output.exit_code;
-  return ['failed', 'error'].includes(status) ||
-    event?.error != null ||
-    output.ok === false ||
-    output.success === false ||
-    (exitCode != null && Number(exitCode) !== 0);
-}
-
-function agenticCurrentActivity(run) {
-  const rawStatus = String(run?.status || '').trim().toLowerCase();
-  const status = rawStatus || (state.agenticRunning && run ? 'running' : '');
-  const terminal = agenticTerminalProgress(status);
-  if (terminal) return { ...terminal, status, source: 'run_status' };
-
-  const runLabel = ['running'].includes(status)
-    ? '실행 중'
-    : ['queued', 'pending'].includes(status)
-      ? '대기'
-      : run
-        ? '상태 확인 중'
-        : '없음';
-  const base = {
-    status: status || 'idle',
-    runLabel,
-    activityLabel: status === 'running' ? '실행 준비 중' : status ? '실행 대기' : '대기 중',
-    tone: status === 'running' ? 'info' : 'subtle',
-    source: 'run_status'
-  };
-  const events = agenticRunEventList(run);
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index] && typeof events[index] === 'object' ? events[index] : {};
-    const type = String(event.type || event.event || '').trim();
-    const step = Number(event.step || 0) || 0;
-    const tool = String(event.tool || event.name || '').trim() || '도구';
-    if (type === 'context_compression') {
-      const output = event?.output && typeof event.output === 'object' ? event.output : {};
-      const strategy = String(output.strategy || 'deterministic').trim();
-      const phase = String(output.phase || 'completed').trim();
-      const strategyLabel = strategy === 'llm'
-        ? 'LLM 요약'
-        : strategy === 'history_reset'
-          ? '최소 이력 재구성'
-          : '규칙 기반 압축';
-      const phaseLabel = phase === 'started' ? '진행 중' : phase === 'failed' ? '실패' : '완료';
-      return {
-        ...base,
-        activityLabel: `컨텍스트 복구 · ${strategyLabel} ${phaseLabel}`,
-        tone: phase === 'failed' ? 'danger' : phase === 'completed' ? 'good' : 'warning',
-        source: type
-      };
-    }
-    if (type === 'runtime_retry' || event?.output?.retrying === true || String(event?.output?.status || '').trim() === 'retrying') {
-      return { ...base, activityLabel: '오류 발생 · 재시도 중', tone: 'danger', source: type || 'runtime_retry' };
-    }
-    if (agenticEventErrorMessage(event)) {
-      return { ...agenticTerminalProgress('failed'), status: 'failed', source: type || 'event' };
-    }
-    if (['run_waiting_approval', 'approval_required'].includes(type) || agenticEventRequiresApproval(event)) {
-      return { ...agenticTerminalProgress('waiting_approval'), status: 'waiting_approval', source: type || 'tool_result' };
-    }
-    if (['run_completed', 'private_runtime_done'].includes(type)) {
-      return { ...agenticTerminalProgress('completed'), status: 'completed', source: type };
-    }
-    if (['run_failed', 'run_error', 'runtime_error', 'stream_error'].includes(type)) {
-      return { ...agenticTerminalProgress('failed'), status: 'failed', source: type };
-    }
-    if (type === 'run_cancel') {
-      return { ...agenticTerminalProgress('canceled'), status: 'canceled', source: type };
-    }
-    if (type === 'step_start') {
-      return { ...base, activityLabel: step ? `Step ${step} · 판단 중` : 'Step · 판단 중', source: type };
-    }
-    if (type === 'model_step') {
-      return { ...base, activityLabel: '응답 분석/도구 결정', source: type };
-    }
-    if (type === 'tool_start' || type === 'tool_delta') {
-      return { ...base, activityLabel: `${tool} 실행 중`, source: type };
-    }
-    if (type === 'tool_result') {
-      const failed = agenticToolActivityFailed(event);
-      return { ...base, activityLabel: `${tool} ${failed ? '실패' : '완료'}`, tone: failed ? 'danger' : 'good', source: type };
-    }
-    if (type === 'step_finish') {
-      return { ...base, activityLabel: step ? `Step ${step} 완료` : 'Step 완료', tone: 'good', source: type };
-    }
-  }
-  return base;
-}
 
 function renderAgenticTodoPanel() {
   const run = agenticTodoPanelRun();
@@ -2709,208 +1743,6 @@ function renderAgenticTodoPanelMount() {
   }
 }
 
-function agenticRunAnswerText(run) {
-  if (!run) return '';
-  const status = String(run.status || 'completed');
-  const answer = String(run.finalText || run.answer || run.result || '').trim();
-  const liveOutput = String(run.liveOutput || '').trim();
-  const statusDetail = String(run.statusDetail || run.status_detail || '').trim();
-  const errorLog = agenticRunErrorLogRows(run).map(agenticErrorDetailText).filter(Boolean).join('\n\n');
-  const error = errorLog || statusDetail || String(run.error || '').trim();
-  if (status === 'waiting_approval') {
-    return liveOutput || answer || '승인이 필요합니다. 이 Agentic 작업을 계속하려면 왼쪽 승인 요청을 검토하세요.';
-  }
-  return answer || liveOutput || error || (status === 'running' ? 'Agent가 실행 중입니다. 중간 출력이 여기에 표시됩니다.' : '이 실행에서 반환된 LLM 답변이 없습니다.');
-}
-
-function agenticRunThinkingText(run) {
-  return String(run?.liveThinking || run?.thinking || run?.reasoning || run?.reasoning_content || '').trim();
-}
-
-function agenticRecoveryReasonMessage(reason, output: any = {}) {
-  const value = String(reason || '').trim();
-  if (output.partialFinal === true) return '복구 한도에 도달해 수집된 증거를 부분 결과로 정리합니다.';
-  const labels = {
-    empty_response: '모델이 최종 답변/도구 호출 없이 멈춰 복구합니다.',
-    truncation: '응답 길이 초과로 끊긴 부분부터 이어갑니다.',
-    intermediate_ack: '중간 확인 답변이라 실제 작업을 계속합니다.',
-    invalid_tool: '지원하지 않는 도구 호출을 고쳐 다시 시도합니다.',
-    invalid_json: '잘못된 tool JSON을 고쳐 다시 시도합니다.',
-    insufficient_work_coverage: '근거/작업 커버리지가 부족해 계속 진행합니다.',
-    artifact_incomplete: '요청 산출물 검증이 끝나지 않아 계속 진행합니다.'
-  };
-  return labels[value] || '복구 지시를 추가해 다시 시도합니다.';
-}
-
-function agenticRecoveryOutputLine(event) {
-  const output = event?.output && typeof event.output === 'object' ? event.output : {};
-  const reason = String(output.reason || '').trim() || 'unknown';
-  const count = Number(output.count || 0);
-  const max = Number(output.max || 0);
-  const countLabel = count > 0 && max > 0 ? ` ${count}/${max}` : '';
-  return `[복구: ${reason}${countLabel}] ${agenticRecoveryReasonMessage(reason, output)}`;
-}
-
-function agenticEventOutputText(event) {
-  if (!event || typeof event !== 'object') return '';
-  const error = agenticEventErrorMessage(event);
-  if (error) return `\n\n[Agentic 오류] ${error}\n\n`;
-  const type = String(event.type || '').trim();
-  const tool = String(event.tool || '').trim();
-  if (type === 'tool_call_delta') return '';
-  if (type === 'tool_delta') {
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    const streamName = String(output.stream || '').trim();
-    const text = String(output.text || event.text || '').trim();
-    return text ? `[${tool || 'tool'}${streamName ? ` ${streamName}` : ''}] ${text}` : '';
-  }
-  if (type === 'tool_start') return `[${tool || 'tool'}] 실행 중`;
-  if (type === 'tool_batch_start') {
-    const count = Number(event.output?.count || 0);
-    return `[tools] ${count > 0 ? `${count}개` : '여러'} 도구 실행 중`;
-  }
-  if (type === 'tool_result') {
-    if (agenticEventRequiresApproval(event)) return '';
-    return `[${tool || 'tool'}] ${event.output?.ok === false ? '실패' : '완료'}`;
-  }
-  if (type === 'recovery') {
-    return agenticRecoveryOutputLine(event);
-  }
-  if (type === 'recovery_partial_final') {
-    return '[복구] 수집된 증거를 바탕으로 부분 결과를 반환합니다.';
-  }
-  if (type === 'context_compression') {
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    const strategy = String(output.strategy || 'deterministic').trim();
-    const phase = String(output.phase || 'completed').trim();
-    const strategyLabel = strategy === 'llm'
-      ? 'LLM 요약'
-      : strategy === 'history_reset'
-        ? '최소 이력 재구성'
-        : '규칙 기반 압축';
-    const phaseLabel = phase === 'started' ? '시작' : phase === 'failed' ? '실패' : '완료';
-    const requestAttempt = Number(output.requestAttempt || 0);
-    const beforeMessages = Number(output.beforeMessageCount || output.sourceMessageCount || 0);
-    const afterMessages = Number(output.afterMessageCount || output.retainedTailCount || 0);
-    const beforeTokens = Number(output.beforeEstimatedTokens || 0);
-    const afterTokens = Number(output.afterEstimatedTokens || 0);
-    const metrics = [
-      requestAttempt ? `요청 ${formatNumber(requestAttempt)}회차` : '',
-      beforeMessages || afterMessages ? `메시지 ${formatNumber(beforeMessages)} → ${formatNumber(afterMessages)}` : '',
-      beforeTokens || afterTokens ? `예상 토큰 ${formatNumber(beforeTokens)} → ${formatNumber(afterTokens)}` : ''
-    ].filter(Boolean).join(' · ');
-    return `컨텍스트 복구 · ${strategyLabel} ${phaseLabel}${metrics ? ` (${metrics})` : ''}`;
-  }
-  if (type === 'step_start') return `[step ${Number(event.step || 0) || ''}] 다음 행동을 결정합니다.`;
-  if (type === 'step_finish') return `[step ${Number(event.step || 0) || ''}] 완료`;
-  if (type === 'plan_start') return '[계획] 작성 중';
-  if (type === 'plan_ready') return '[계획] 준비 완료';
-  if (type === 'private_runtime_done') return '[agent] 실행 완료';
-  if (type === 'tool_call_delta') return '';
-  if (type === 'tool_delta') {
-    const output = event.output && typeof event.output === 'object' ? event.output : {};
-    const streamName = String(output.stream || '').trim();
-    const text = String(output.text || event.text || '');
-    return text ? `\n\n[${tool || 'tool'}${streamName ? ` ${streamName}` : ''}]\n${text}\n\n` : '';
-  }
-  if (type === 'tool_start') return `\n\n[${tool || 'tool'}] 실행 중...\n\n`;
-  if (type === 'tool_batch_start') {
-    const count = Number(event.output?.count || 0);
-    return `\n\n[tools] ${count > 0 ? `${count}개` : '여러'} 도구 실행 중...\n\n`;
-  }
-  if (type === 'tool_result') {
-    if (agenticEventRequiresApproval(event)) return '';
-    return `\n\n[${tool || 'tool'}] ${event.output?.ok === false ? '실패' : '완료'}\n\n`;
-  }
-  if (type === 'text_delta' || type === 'step_text_delta') return String(event.text || '');
-  if (type === 'recovery') {
-    return `\n\n${agenticRecoveryOutputLine(event)}\n\n`;
-  }
-  if (type === 'recovery_partial_final') {
-    return '\n\n[복구] 수집된 증거를 바탕으로 부분 결과를 반환합니다.\n\n';
-  }
-  if (type === 'step_start') return `\n\n[step ${Number(event.step || 0) || ''}] LLM 판단: 다음 행동을 결정합니다. 도구 호출 또는 최종 답변을 선택하는 단계입니다.\n\n`;
-  if (type === 'step_finish') return `\n\n[step ${Number(event.step || 0) || ''}] 완료\n\n`;
-  if (type === 'plan_start') return `\n\n[계획] 계획을 작성 중입니다...\n\n`;
-  if (type === 'plan_ready') return `\n\n[계획] 계획이 준비되었습니다\n\n`;
-  if (type === 'private_runtime_done') return `\n\n[agent] 실행이 완료되었습니다\n\n`;
-  return '';
-}
-
-function isAgenticRunLive(run) {
-  const status = String(run?.status || '').trim().toLowerCase();
-  return status === 'running' || status === 'waiting_approval';
-}
-
-function agenticInputBlocked(run = activeAgenticRun()) {
-  const status = String(run?.status || '').trim().toLowerCase();
-  return state.agenticRunning === true ||
-    state.agenticCanceling === true ||
-    Boolean(state.agenticStreamRequestId) ||
-    status === 'running' ||
-    status === 'queued' ||
-    status === 'pending' ||
-    status === 'waiting_approval';
-}
-
-function shouldRenderAgenticManualMessages(run) {
-  const status = String(run?.status || '').trim().toLowerCase();
-  return status === 'running' || status === 'waiting_approval' || agenticRunEventList(run).length > 0;
-}
-
-function agenticConversationRuns() {
-  const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
-  const currentThreadId = String(state.agenticThreadId || '').trim();
-  const currentThreadRuns = currentThreadId
-    ? runs.filter((run) => agenticRunThreadId(run) === currentThreadId).reverse()
-    : [];
-  const selectedId = String(state.agenticSelectedRunId || '').trim();
-  if (selectedId) {
-    const selected = runs.find((run) => agenticRunIdValue(run) === selectedId);
-    if (selected && currentThreadId && agenticRunThreadId(selected) === currentThreadId) {
-      return currentThreadRuns.length ? currentThreadRuns : [selected];
-    }
-    return selected ? [selected] : [];
-  }
-  const activeRunId = String(state.agenticRunId || '').trim();
-  if (state.agenticRunning && activeRunId) {
-    const active = runs.find((run) => agenticRunIdValue(run) === activeRunId);
-    if (active && currentThreadId && agenticRunThreadId(active) === currentThreadId) {
-      return currentThreadRuns.length ? currentThreadRuns : [active];
-    }
-    if (active) return [active];
-  }
-  return currentThreadRuns;
-}
-
-function agenticRunMessages(run) {
-  if (!run) return [];
-  const runId = agenticRunIdValue(run, 'pending');
-  const status = String(run.status || 'completed');
-  const prompt = agenticRunDisplayPrompt(run);
-  const content = agenticRunAnswerText(run);
-  const messages = [];
-  if (prompt) {
-    messages.push({
-      id: `${runId}-prompt`,
-      role: 'user',
-      content: prompt,
-      created_at: run.startedAt || run.createdAt
-    });
-  }
-  messages.push({
-    id: `${runId}-answer`,
-    role: 'assistant',
-    content,
-    created_at: run.completedAt || run.updatedAt || run.startedAt || run.createdAt,
-    streaming: status === 'running'
-  });
-  return messages;
-}
-
-function agenticConversationMessages() {
-  return agenticConversationRuns().flatMap(agenticRunMessages);
-}
 
 function renderAgenticLiveThinkingHtml(run, isActive) {
   const thinking = agenticRunThinkingText(run);
@@ -2933,92 +1765,6 @@ function renderAgenticLiveThinkingHtml(run, isActive) {
   `;
 }
 
-const AGENTIC_STEP_ACTIVITY_KINDS = ['model_status', 'command', 'tool_stream', 'tool_result'];
-
-function agenticSegmentKind(segment) {
-  return String(segment?.kind || '').trim();
-}
-
-function agenticIsStepActivitySegment(segment) {
-  return AGENTIC_STEP_ACTIVITY_KINDS.includes(agenticSegmentKind(segment));
-}
-
-function agenticErrorGroupKey(segment) {
-  const step = Number(segment?.step || 0) || 0;
-  return step > 0 ? `step:${step}` : 'run';
-}
-
-function agenticErrorGroups(segments) {
-  const groups = new Map();
-  for (const segment of Array.isArray(segments) ? segments : []) {
-    if (agenticSegmentKind(segment) !== 'error') continue;
-    const key = agenticErrorGroupKey(segment);
-    const group = groups.get(key) || [];
-    group.push(segment);
-    groups.set(key, group);
-  }
-  return groups;
-}
-
-function agenticSegmentTitle(segment) {
-  const kind = agenticSegmentKind(segment);
-  const step = Number(segment?.step || 0) || 0;
-  const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
-  const streamName = String(output.stream || '').trim();
-  const tool = String(segment?.tool || '').trim();
-  const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
-  if (kind === 'step_header') return `Step ${step || ''}`;
-  if (kind === 'reasoning') return `Reasoning${step ? ` - step ${step}` : ''}`;
-  if (kind === 'command') return `Command${tool ? ` - ${tool}` : ''}`;
-  if (kind === 'tool_result') return `Result${tool ? ` - ${tool}` : ''}`;
-  if (kind === 'tool_stream') return `${consoleStream ? 'Console' : 'Stream'}${streamName ? ` ${streamName}` : ''}`;
-  if (kind === 'model_status') return 'LLM result';
-  if (kind === 'approval') return 'Approval required';
-  if (kind === 'error') return 'Error';
-  if (kind === 'recovery') return 'Recovery';
-  if (kind === 'context_compression') return '컨텍스트 복구';
-  return `Output${step ? ` - step ${step}` : ''}`;
-}
-
-function agenticSegmentSummary(segment) {
-  const kind = agenticSegmentKind(segment);
-  if (kind === 'command') return agenticToolInputSummary(segment?.tool, segment?.input);
-  if (kind === 'tool_result') return agenticToolResultSummary(segment?.tool, segment?.output);
-  if (kind === 'tool_stream') {
-    const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
-    const text = String(output.text || segment?.text || '').trim();
-    return agenticInlineSummary(text, 180);
-  }
-  if (kind === 'model_status') return segment?.text || agenticModelStepSummary(segment?.output);
-  return agenticInlineSummary(segment?.text || '', 180);
-}
-
-function agenticStepActivitySummary(segments) {
-  const rows = Array.isArray(segments) ? segments : [];
-  const counts = rows.reduce((acc, segment) => {
-    const kind = agenticSegmentKind(segment);
-    acc[kind] = Number(acc[kind] || 0) + 1;
-    return acc;
-  }, {});
-  const countParts = [
-    counts.command ? `${counts.command} command${counts.command === 1 ? '' : 's'}` : '',
-    counts.tool_stream ? `${counts.tool_stream} stream${counts.tool_stream === 1 ? '' : 's'}` : '',
-    counts.tool_result ? `${counts.tool_result} result${counts.tool_result === 1 ? '' : 's'}` : '',
-    counts.model_status ? 'LLM status' : ''
-  ].filter(Boolean);
-  const detailParts = rows
-    .map((segment) => agenticSegmentSummary(segment))
-    .filter(Boolean)
-    .slice(0, 2);
-  return agenticInlineSummary([...countParts, ...detailParts].join(' | '), 260);
-}
-
-function agenticStepActivityTone(segments, isActive) {
-  const rows = Array.isArray(segments) ? segments : [];
-  if (rows.some((segment) => String(segment?.status || '') === 'failed')) return 'danger';
-  if (isActive && rows.some((segment) => ['running', 'streaming'].includes(String(segment?.status || '')))) return 'warning';
-  return 'good';
-}
 
 function renderAgenticStepActivityItem(segment, run, isActive, options: any = {}) {
   const kind = agenticSegmentKind(segment);
