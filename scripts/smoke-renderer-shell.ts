@@ -684,6 +684,218 @@ function checkShutdownBehavior() {
   assert(intervalClears === 1, 'shutdown interval cleared more than once');
 }
 
+function eventDependencies(overrides: any = {}) {
+  return {
+    setPrimaryNavigationOpen: () => undefined,
+    focusElementWithoutScroll: () => true,
+    handleConversationFindKeydown: () => undefined,
+    openConversationFind: () => undefined,
+    moveConversationFind: () => undefined,
+    closeConversationFind: () => undefined,
+    updateConversationFindQuery: () => undefined,
+    setView: () => undefined,
+    renderChatWorkspaceMode: () => undefined,
+    resizeChatPrompt: () => undefined,
+    resizeAgenticPrompt: () => undefined,
+    confirmKnowledgeNavigation: () => true,
+    handleChatCitationClick: () => undefined,
+    ...overrides
+  };
+}
+
+function checkEventsConstruction() {
+  const guard = constructionGuard();
+  const eventsModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/events.ts',
+    guard.globals
+  );
+  assertExactKeys(eventsModule, ['createShellEvents'], 'events exports changed');
+  const base = eventDependencies();
+  const guarded = {};
+  for (const [name, value] of Object.entries(base)) {
+    guarded[name] = guard.boundary(name, value);
+  }
+  const events = eventsModule.createShellEvents(guarded);
+  guard.assertSilent('events');
+  assertExactKeys(events, [
+    'bindGlobalEvents',
+    'bindNavigationEvents',
+    'bindQuickViewEvents'
+  ], 'events API changed');
+}
+
+async function checkEventsBehavior() {
+  const registrations = [];
+  const calls = [];
+  const documentHandlers: Record<string, any[]> = {};
+  const windowHandlers: Record<string, any[]> = {};
+  function eventHost(name, extra: any = {}) {
+    return {
+      ...extra,
+      handlers: {},
+      addEventListener(type, handler) {
+        registrations.push(`${name}:${type}`);
+        this.handlers[type] = handler;
+      }
+    };
+  }
+  const openNavBtn = eventHost('openNavBtn', {
+    id: 'openNavBtn',
+    focus() { calls.push('focus-open-nav'); }
+  });
+  const closeNavBtn = eventHost('closeNavBtn');
+  const navScrim = eventHost('navScrim');
+  const quickWorkspace = eventHost('quick-workspace', { dataset: { quickView: 'workspace' } });
+  const quickAdmin = eventHost('quick-admin', { dataset: { quickView: 'admin' } });
+  const document = {
+    body: {
+      classList: {
+        contains(name) {
+          calls.push(`contains:${name}`);
+          return true;
+        }
+      }
+    },
+    getElementById(id) {
+      return { openNavBtn, closeNavBtn, navScrim }[id] || null;
+    },
+    querySelectorAll(selector) {
+      calls.push(`query-all:${selector}`);
+      return selector === '[data-quick-view]' ? [quickWorkspace, quickAdmin] : [];
+    },
+    addEventListener(type, handler) {
+      registrations.push(`document:${type}`);
+      documentHandlers[type] = documentHandlers[type] || [];
+      documentHandlers[type].push(handler);
+    },
+    elementFromPoint(x, y) {
+      calls.push(`point:${x}:${y}`);
+      return {
+        closest(selector) {
+          calls.push(`closest-prompt:${selector}`);
+          return { id: 'chatPrompt' };
+        }
+      };
+    }
+  };
+  const window = {
+    requestAnimationFrame(operation) {
+      calls.push('raf');
+      operation();
+    },
+    addEventListener(type, handler) {
+      registrations.push(`window:${type}`);
+      windowHandlers[type] = windowHandlers[type] || [];
+      windowHandlers[type].push(handler);
+    }
+  };
+  let allowNavigation = true;
+  const eventsModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/events.ts',
+    { document, window }
+  );
+  const events = eventsModule.createShellEvents(eventDependencies({
+    setPrimaryNavigationOpen(open) { calls.push(`set-nav:${open}`); },
+    focusElementWithoutScroll(element) {
+      calls.push(`focus:${element?.id || ''}`);
+      return Boolean(element);
+    },
+    handleConversationFindKeydown(event) { calls.push(`find-key:${event.key}`); },
+    openConversationFind(surface) { calls.push(`find-open:${surface}`); },
+    moveConversationFind(surface, delta) { calls.push(`find-move:${surface}:${delta}`); },
+    closeConversationFind(surface) { calls.push(`find-close:${surface}`); },
+    updateConversationFindQuery(surface, value) { calls.push(`find-input:${surface}:${value}`); },
+    setView(view) { calls.push(`set-view:${view}`); },
+    renderChatWorkspaceMode() { calls.push('resize-chat-workspace'); },
+    resizeChatPrompt() { calls.push('resize-chat-prompt'); },
+    resizeAgenticPrompt() { calls.push('resize-agentic-prompt'); },
+    confirmKnowledgeNavigation() {
+      calls.push('confirm-unload');
+      return allowNavigation;
+    },
+    handleChatCitationClick(event) {
+      calls.push(`citation:${event.detail}`);
+      return Promise.resolve();
+    }
+  }));
+
+  events.bindNavigationEvents();
+  events.bindNavigationEvents();
+  assert(
+    JSON.stringify(registrations) === JSON.stringify([
+      'openNavBtn:click',
+      'closeNavBtn:click',
+      'navScrim:click',
+      'document:keydown',
+      'document:keydown',
+      'document:click',
+      'document:input'
+    ]),
+    `navigation listener order/guard changed:${JSON.stringify(registrations)}`
+  );
+
+  events.bindQuickViewEvents();
+  events.bindQuickViewEvents();
+  assertSubsequence(registrations, ['quick-workspace:click', 'quick-admin:click'], 'quick-view listener order changed');
+
+  events.bindGlobalEvents();
+  events.bindGlobalEvents();
+  assertSubsequence(registrations, [
+    'window:resize', 'window:beforeunload', 'window:chat:citation-click'
+  ], 'global listener order/guard changed');
+
+  calls.length = 0;
+  windowHandlers.resize[0]();
+  assert(
+    JSON.stringify(calls) === JSON.stringify([
+      'resize-chat-workspace', 'resize-chat-prompt', 'resize-agentic-prompt'
+    ]),
+    `resize handler order changed:${JSON.stringify(calls)}`
+  );
+
+  calls.length = 0;
+  const allowedUnload: any = {
+    preventDefault() { calls.push('prevent-unload'); },
+    returnValue: null
+  };
+  windowHandlers.beforeunload[0](allowedUnload);
+  assert(JSON.stringify(calls) === JSON.stringify(['confirm-unload']), 'allowed unload was canceled');
+  allowNavigation = false;
+  windowHandlers.beforeunload[0](allowedUnload);
+  assert(calls.includes('prevent-unload') && allowedUnload.returnValue === '', 'rejected unload fields changed');
+
+  calls.length = 0;
+  windowHandlers['chat:citation-click'][0]({ detail: 'D1' });
+  assert(JSON.stringify(calls) === JSON.stringify(['citation:D1']), 'citation dispatch changed');
+
+  calls.length = 0;
+  navScrim.handlers.click({ clientX: 0, clientY: 0, detail: 0 });
+  assert(JSON.stringify(calls) === JSON.stringify(['set-nav:false', 'focus:openNavBtn']), 'keyboard scrim dismissal changed');
+  calls.length = 0;
+  navScrim.handlers.click({ clientX: 10, clientY: 20, detail: 1 });
+  assertSubsequence(calls, ['set-nav:false', 'raf', 'point:10:20', 'focus:chatPrompt'], 'pointer scrim focus order changed');
+
+  calls.length = 0;
+  quickAdmin.handlers.click();
+  assert(JSON.stringify(calls) === JSON.stringify(['set-view:admin']), 'quick-view dispatch changed');
+
+  const clickHandler = documentHandlers.click[0];
+  calls.length = 0;
+  clickHandler({
+    target: {
+      closest(selector) {
+        return selector === '[data-conversation-find-next]'
+          ? { dataset: { conversationFindNext: 'workspace' } }
+          : null;
+      }
+    },
+    preventDefault() { calls.push('prevent-find'); }
+  });
+  assert(JSON.stringify(calls) === JSON.stringify(['prevent-find', 'find-move:workspace:1']), 'delegated find-next changed');
+}
+
 async function main() {
   checkConversationFindConstruction();
   checkConversationFindBehavior();
@@ -692,6 +904,8 @@ async function main() {
   await checkNextPaintFallback();
   checkShutdownConstruction();
   checkShutdownBehavior();
+  checkEventsConstruction();
+  await checkEventsBehavior();
   console.log(JSON.stringify({ ok: true }));
 }
 
