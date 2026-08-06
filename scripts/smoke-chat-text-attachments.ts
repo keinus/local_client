@@ -77,7 +77,6 @@ function main() {
     'createRendererState',
     'createChatView',
     'createAgenticView',
-    'renderViews',
     'addAgenticAttachmentFiles',
     'startAgenticRun'
   ]);

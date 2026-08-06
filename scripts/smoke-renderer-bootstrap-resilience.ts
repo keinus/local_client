@@ -13,10 +13,10 @@ function main() {
   const bootstrap = rendererFunctionSource(rendererSources, 'bootstrap');
   const loadPromptResources = rendererFunctionSource(rendererSources, 'loadPromptResources');
 
-  const renderIndex = bootstrap.indexOf('renderViews();');
-  const promptIndex = bootstrap.indexOf('await loadPromptResources();');
+  const renderIndex = bootstrap.indexOf('shellFeature.mount();');
+  const promptIndex = bootstrap.indexOf('await chatFeature.loadPromptResources();');
   const configIndex = bootstrap.indexOf('getRuntimeConfig');
-  assert(renderIndex >= 0, 'bootstrap should render the static UI shell');
+  assert(renderIndex >= 0, 'bootstrap should mount the static UI shell through the facade');
   assert(promptIndex >= 0, 'bootstrap should still load prompt resources');
   assert(configIndex >= 0, 'bootstrap should still load runtime config');
   assert(

@@ -167,7 +167,7 @@ const phase2OwnerContracts = [
     'hasDuplicateAgenticAttachment', 'addAgenticAttachmentFiles'
   ]],
   ['renderer/app.ts', [
-    'bindEvents', 'bootstrap'
+    'bootstrap'
   ]]
 ];
 
@@ -873,6 +873,107 @@ const phase6DependencyContracts = [
   ]]
 ];
 
+const phase7OwnerContracts = [
+  ['renderer/features/shell/conversation-find.ts', 'createConversationFind', [
+    'createConversationFind', 'normalizeConversationFindSurface',
+    'visibleConversationFindSurface', 'conversationFindState',
+    'conversationFindContainer', 'conversationFindCountLabel',
+    'conversationFindToolbarHtml', 'renderConversationFindControls',
+    'syncConversationFindHighlights', 'syncVisibleConversationFindHighlights',
+    'focusConversationFindInput', 'openConversationFind',
+    'closeConversationFind', 'updateConversationFindQuery',
+    'moveConversationFind', 'handleConversationFindKeydown'
+  ]],
+  ['renderer/features/shell/navigation.ts', 'createShellNavigation', [
+    'createShellNavigation', 'compactMetricHtml', 'showBootstrapWarning',
+    'syncUiBusyState', 'beginUiBusy', 'withUiBusy', 'resizePromptElement',
+    'nextPaintFrame', 'setPrimaryNavigationOpen', 'setView',
+    'renderSidebarSummary', 'navIconHtml', 'renderMenu', 'mount', 'render'
+  ]],
+  ['renderer/features/shell/shutdown.ts', 'createShutdownView', [
+    'createShutdownView', 'formatShutdownElapsed', 'renderShutdownProgress'
+  ]],
+  ['renderer/features/shell/events.ts', 'createShellEvents', [
+    'createShellEvents', 'bindNavigationEvents', 'bindQuickViewEvents',
+    'bindGlobalEvents'
+  ]],
+  ['renderer/features/shell/index.ts', 'createShellFeature', [
+    'createShellFeature'
+  ]]
+];
+
+const phase7ExportContracts = [
+  ['renderer/features/shell/conversation-find.ts', ['createConversationFind']],
+  ['renderer/features/shell/navigation.ts', ['createShellNavigation']],
+  ['renderer/features/shell/shutdown.ts', ['createShutdownView']],
+  ['renderer/features/shell/events.ts', ['createShellEvents']],
+  ['renderer/features/shell/index.ts', ['createShellFeature']]
+];
+
+const phase7FactoryContracts = [
+  {
+    relativePath: 'renderer/features/shell/conversation-find.ts',
+    factoryName: 'createConversationFind',
+    members: [
+      'conversationFindState', 'conversationFindToolbarHtml',
+      'syncConversationFindHighlights', 'syncVisibleConversationFindHighlights',
+      'handleConversationFindKeydown', 'openConversationFind',
+      'closeConversationFind', 'updateConversationFindQuery',
+      'moveConversationFind'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/shell/navigation.ts',
+    factoryName: 'createShellNavigation',
+    members: [
+      'mount', 'render', 'setView', 'setPrimaryNavigationOpen',
+      'renderSidebarSummary', 'showBootstrapWarning', 'withUiBusy',
+      'nextPaintFrame', 'resizePromptElement'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/shell/shutdown.ts',
+    factoryName: 'createShutdownView',
+    members: ['renderShutdownProgress']
+  },
+  {
+    relativePath: 'renderer/features/shell/events.ts',
+    factoryName: 'createShellEvents',
+    members: ['bindNavigationEvents', 'bindQuickViewEvents', 'bindGlobalEvents']
+  },
+  {
+    relativePath: 'renderer/features/shell/index.ts',
+    factoryName: 'createShellFeature',
+    members: [
+      'mount', 'render', 'setView', 'renderSidebarSummary',
+      'showBootstrapWarning', 'withUiBusy', 'nextPaintFrame',
+      'resizePromptElement', 'conversationFindState',
+      'conversationFindToolbarHtml', 'syncConversationFindHighlights',
+      'bindNavigationEvents', 'bindQuickViewEvents', 'bindGlobalEvents',
+      'renderShutdownProgress'
+    ]
+  }
+];
+
+const phase7DependencyContracts = [
+  ['renderer/features/shell/conversation-find.ts', []],
+  ['renderer/features/shell/navigation.ts', []],
+  ['renderer/features/shell/shutdown.ts', []],
+  ['renderer/features/shell/events.ts', []],
+  ['renderer/features/shell/index.ts', [
+    './conversation-find', './events', './navigation', './shutdown'
+  ]]
+];
+
+const phase7FacadeMembers = [
+  'mount', 'render', 'setView', 'renderSidebarSummary',
+  'showBootstrapWarning', 'withUiBusy', 'nextPaintFrame',
+  'resizePromptElement', 'conversationFindState',
+  'conversationFindToolbarHtml', 'syncConversationFindHighlights',
+  'bindNavigationEvents', 'bindQuickViewEvents', 'bindGlobalEvents',
+  'renderShutdownProgress'
+];
+
 const phase4FactoryContracts = [
   {
     relativePath: 'renderer/features/chat/history.ts',
@@ -1211,10 +1312,9 @@ function checkChatAppBoundary(sources) {
     'renderer app still contains Chat-host event implementation'
   );
   assert(
-    /window\.addEventListener\('resize'/.test(appSource)
-      && /window\.addEventListener\('beforeunload'/.test(appSource)
-      && /window\.addEventListener\('chat:citation-click'/.test(appSource),
-    'renderer app must retain global Chat-adjacent listeners'
+    /shellFeature\.bindGlobalEvents\(\)/.test(appSource)
+      && !/window\.addEventListener\(/.test(appSource),
+    'renderer app must delegate global Chat-adjacent listeners to Shell'
   );
 }
 
@@ -1429,23 +1529,22 @@ function assertKnowledgeAppBoundary(appSource) {
     `renderer app still owns Knowledge selectors:${JSON.stringify(structure.selectorCalls)}`
   );
   assert(
-    structure.approvedBusySelectorCount === 1
-      && structure.approvedBusyInertAssignmentCount === 1
-      && structure.knowledgeViewMembers.every((member) => member === 'inert'),
-    'renderer app approved Knowledge busy selector mismatch'
+    structure.approvedBusySelectorCount === 0
+      && structure.approvedBusyInertAssignmentCount === 0
+      && structure.knowledgeViewMembers.length === 0,
+    'renderer app still owns Knowledge busy presentation'
   );
   assert(
     /knowledgeFeature\.bindEvents\(\)/.test(appSource),
     'renderer app must delegate Knowledge event registration to the facade'
   );
   assert(
-    /window\.addEventListener\('resize'/.test(appSource)
-      && /window\.addEventListener\('beforeunload'/.test(appSource)
-      && /window\.addEventListener\('chat:citation-click'/.test(appSource)
-      && /document\.addEventListener\('keydown', handleConversationFindKeydown\)/.test(appSource)
+    /shellFeature\.bindNavigationEvents\(\)/.test(appSource)
+      && /shellFeature\.bindQuickViewEvents\(\)/.test(appSource)
+      && /shellFeature\.bindGlobalEvents\(\)/.test(appSource)
       && /agenticFeature\.bindToggleEvent\(\)/.test(appSource)
       && /agenticFeature\.bindEvents\(\)/.test(appSource),
-    'renderer app must retain approved Shell and global listeners'
+    'renderer app must retain approved Shell and Agentic event delegation'
   );
 }
 
@@ -2020,6 +2119,210 @@ function checkPhase6ContractMutations(sources) {
   );
 }
 
+function assertPhase7DependencyDirection(sources) {
+  for (const [relativePath, source] of sources.entries()) {
+    const requests = literalRelativeRequires(relativePath, source);
+    if (relativePath === 'renderer/app.ts') {
+      const shellRequests = requests.filter((request) => {
+        const normalized = path.posix.normalize(
+          path.posix.join(path.posix.dirname(relativePath), request)
+        );
+        return normalized.startsWith('renderer/features/shell');
+      });
+      assert(
+        shellRequests.length === 1 && shellRequests[0] === './features/shell',
+        `Shell app dependency direction mismatch:${JSON.stringify(shellRequests)}`
+      );
+    }
+    if (!relativePath.startsWith('renderer/features/shell/')) continue;
+    const invalidRequests = requests.filter((request) => {
+      const normalized = path.posix.normalize(
+        path.posix.join(path.posix.dirname(relativePath), request)
+      );
+      return !normalized.startsWith('renderer/features/shell/')
+        && !normalized.startsWith('renderer/shared/');
+    });
+    assert(
+      invalidRequests.length === 0,
+      `Shell module dependency direction mismatch:${relativePath}:${JSON.stringify(invalidRequests)}`
+    );
+  }
+}
+
+function assertShellAppBoundary(appSource) {
+  const dependencyRequests = literalRelativeRequires('renderer/app.ts', appSource);
+  const shellRequests = dependencyRequests.filter((request) => {
+    const normalized = path.posix.normalize(path.posix.join('renderer', request));
+    return normalized.startsWith('renderer/features/shell');
+  });
+  assert(
+    shellRequests.length === 1 && shellRequests[0] === './features/shell',
+    'renderer app must use the sole Shell facade import'
+  );
+
+  const sourceFile = ts.createSourceFile(
+    'renderer/app.ts',
+    appSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+  const executableBindings = moduleBindingRecords(sourceFile)
+    .filter((record) => record.executable)
+    .map((record) => record.name)
+    .sort();
+  const expectedBindings = ['bootstrap', 'currentConfig', 'getAppApi'].sort();
+  assert(
+    JSON.stringify(executableBindings) === JSON.stringify(expectedBindings),
+    `renderer app executable bindings mismatch:${JSON.stringify(executableBindings)}`
+  );
+
+  const lineCount = appSource.split(/\r?\n/).length;
+  assert(lineCount <= 500, `renderer app line limit exceeded:${lineCount}`);
+  assert(
+    !/function\s+(?:compactMetricHtml|showRendererBootstrapWarning|syncUiBusyState|beginUiBusy|withUiBusy|resizePromptElement|normalizeConversationFindSurface|visibleConversationFindSurface|conversationFindState|conversationFindContainer|conversationFindCountLabel|conversationFindToolbarHtml|renderConversationFindControls|syncConversationFindHighlights|syncVisibleConversationFindHighlights|focusConversationFindInput|openConversationFind|closeConversationFind|updateConversationFindQuery|moveConversationFind|handleConversationFindKeydown|nextPaintFrame|setPrimaryNavigationOpen|setView|renderSidebarSummary|navIconHtml|renderMenu|renderViews|updateView|bindEvents|formatShutdownElapsed|renderShutdownProgress)\b/.test(appSource),
+    'renderer app still owns Shell executable bindings'
+  );
+  assert(
+    !/\b(?:VIEW_META|MENU|PROMPT_AUTOSIZE_CHAR_LIMIT|SHUTDOWN_PHASES|shutdownStartedAt|shutdownElapsedTimer)\b/.test(appSource),
+    'renderer app still owns Shell constants or timer state'
+  );
+  assert(
+    !/document\.(?:getElementById|querySelector|querySelectorAll|addEventListener)|window\.addEventListener/.test(appSource),
+    'renderer app still owns Shell DOM or listener implementation'
+  );
+  assert(
+    !/data-(?:conversation-find|quick-view)|openNavBtn|closeNavBtn|navScrim|shutdownOverlay/.test(appSource),
+    'renderer app still contains Shell selectors or action literals'
+  );
+  assert(
+    !/state(?:\.|\[['"])(?:view|uiBusyCount|conversationFind)/.test(appSource),
+    'renderer app still owns Shell state policy'
+  );
+  const intervalCount = (appSource.match(/\bsetInterval\s*\(/g) || []).length;
+  assert(intervalCount === 1, `renderer app timer ownership mismatch:${intervalCount}`);
+  assert(
+    !/shellFeature(?:\.|\[['"])(?:setPrimaryNavigationOpen|syncVisibleConversationFindHighlights|handleConversationFindKeydown|openConversationFind|closeConversationFind|updateConversationFindQuery|moveConversationFind)/.test(appSource),
+    'renderer app calls an internal Shell API'
+  );
+  const shellCalls = [...appSource.matchAll(/shellFeature(?:\.|\[['"])([A-Za-z0-9_]+)/g)]
+    .map((match) => match[1]);
+  const invalidShellCalls = shellCalls.filter((name) => !phase7FacadeMembers.includes(name));
+  assert(
+    invalidShellCalls.length === 0,
+    `renderer app Shell facade calls mismatch:${JSON.stringify(invalidShellCalls)}`
+  );
+
+  const constructionMarkers = [
+    'const state = createRendererState',
+    'const modelService = createModelService',
+    'agenticFeature = createAgenticFeature',
+    'const jobService = createJobService',
+    'knowledgeFeature = createKnowledgeFeature',
+    'chatFeature = createChatFeature',
+    'adminFeature = createAdminFeature',
+    'shellFeature = createShellFeature'
+  ];
+  const constructionIndexes = constructionMarkers.map((marker) => appSource.indexOf(marker));
+  assert(
+    constructionIndexes.every((value) => value >= 0)
+      && constructionIndexes.every((value, index) => index === 0 || value > constructionIndexes[index - 1]),
+    `renderer composition order changed:${JSON.stringify(constructionIndexes)}`
+  );
+  assert(
+    /shellFeature\.bindNavigationEvents\(\);[\s\S]*agenticFeature\.bindToggleEvent\(\);[\s\S]*shellFeature\.bindQuickViewEvents\(\);[\s\S]*agenticFeature\.bindEvents\(\);[\s\S]*chatFeature\.bindEvents\(\);[\s\S]*shellFeature\.bindGlobalEvents\(\);[\s\S]*knowledgeFeature\.bindEvents\(\);[\s\S]*adminFeature\.bindEvents\(\);/.test(appSource),
+    'renderer event registration order changed'
+  );
+}
+
+function checkPhase7ContractMutations(sources) {
+  const appSource = rendererSourceText(sources, 'renderer/app.ts');
+  const mutations = [
+    [
+      appSource.replace("require('./features/shell')", 'require("./features/shell/events")'),
+      'renderer app must use the sole Shell facade import'
+    ],
+    [
+      `${appSource}\nfunction unexpectedShellBinding() {}\n`,
+      'renderer app executable bindings mismatch'
+    ],
+    [
+      `${appSource}\ndocument.querySelector('[data-conversation-find-open]');\n`,
+      'renderer app still owns Shell DOM or listener implementation'
+    ],
+    [
+      `${appSource}\ndocument.addEventListener('click', () => {});\n`,
+      'renderer app still owns Shell DOM or listener implementation'
+    ],
+    [
+      `${appSource}\nwindow.addEventListener('resize', () => {});\n`,
+      'renderer app still owns Shell DOM or listener implementation'
+    ],
+    [
+      `${appSource}\nsetInterval(() => {}, 1000);\n`,
+      'renderer app timer ownership mismatch'
+    ],
+    [
+      `${appSource}\nstate['conversationFind'];\n`,
+      'renderer app still owns Shell state policy'
+    ],
+    [
+      `${appSource}\nshellFeature['moveConversationFind']('workspace', 1);\n`,
+      'renderer app calls an internal Shell API'
+    ],
+    [
+      `${appSource}${'\n'.repeat(501)}`,
+      'renderer app line limit exceeded'
+    ]
+  ];
+  for (const [mutated, expectedMessage] of mutations) {
+    assertThrows(() => assertShellAppBoundary(mutated), expectedMessage);
+  }
+
+  const dependencyMutationSources = new Map(sources);
+  dependencyMutationSources.set(
+    'renderer/features/shell/events.ts',
+    `${rendererSourceText(sources, 'renderer/features/shell/events.ts')}\nrequire('../chat');\n`
+  );
+  assertThrows(
+    () => assertPhase7DependencyDirection(dependencyMutationSources),
+    'Shell module dependency direction mismatch'
+  );
+
+  const exportMutationSources = new Map(sources);
+  exportMutationSources.set(
+    'renderer/features/shell/index.ts',
+    rendererSourceText(sources, 'renderer/features/shell/index.ts').replace(
+      'module.exports = { createShellFeature };',
+      'module.exports = { createShellFeature, internalShell: true };'
+    )
+  );
+  assertThrows(
+    () => assertExactExports(
+      exportMutationSources,
+      'renderer/features/shell/index.ts',
+      ['createShellFeature']
+    ),
+    'renderer module exports mismatch:renderer/features/shell/index.ts'
+  );
+
+  const memberMutationSources = new Map(sources);
+  memberMutationSources.set(
+    'renderer/features/shell/index.ts',
+    rendererSourceText(sources, 'renderer/features/shell/index.ts').replace(
+      '    renderShutdownProgress: shutdown.renderShutdownProgress',
+      '    renderShutdownProgress: shutdown.renderShutdownProgress,\n    internalShell: navigation.setPrimaryNavigationOpen'
+    )
+  );
+  const indexContract = phase7FactoryContracts.find(
+    (contract) => contract.relativePath === 'renderer/features/shell/index.ts'
+  );
+  assertThrows(
+    () => assertExactFactoryMembers(memberMutationSources, indexContract),
+    'renderer factory members mismatch:renderer/features/shell/index.ts'
+  );
+}
+
 function main() {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-architecture-'));
   try {
@@ -2050,6 +2353,7 @@ function main() {
   checkChatAppBoundary(sources);
   assertKnowledgeAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
   assertAgenticAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
+  assertShellAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
   for (const [relativePath, names] of phase2OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
   }
@@ -2063,6 +2367,9 @@ function main() {
     assertExactOwnedExecutableBindings(sources, relativePath, factoryName, names);
   }
   for (const [relativePath, factoryName, names] of phase6OwnerContracts) {
+    assertExactOwnedExecutableBindings(sources, relativePath, factoryName, names);
+  }
+  for (const [relativePath, factoryName, names] of phase7OwnerContracts) {
     assertExactOwnedExecutableBindings(sources, relativePath, factoryName, names);
   }
   for (const [relativePath, names] of phase2ExportContracts) {
@@ -2080,6 +2387,9 @@ function main() {
   for (const [relativePath, names] of phase6ExportContracts) {
     assertExactExports(sources, relativePath, names);
   }
+  for (const [relativePath, names] of phase7ExportContracts) {
+    assertExactExports(sources, relativePath, names);
+  }
   for (const contract of phase3FactoryContracts) {
     assertRendererModuleApi(sources, contract);
   }
@@ -2094,17 +2404,26 @@ function main() {
     assertRendererModuleApi(sources, contract);
     assertExactFactoryMembers(sources, contract);
   }
+  for (const contract of phase7FactoryContracts) {
+    assertRendererModuleApi(sources, contract);
+    assertExactFactoryMembers(sources, contract);
+  }
   for (const [relativePath, requests] of phase5DependencyContracts) {
     assertExactDependencies(sources, relativePath, requests);
   }
   for (const [relativePath, requests] of phase6DependencyContracts) {
     assertExactDependencies(sources, relativePath, requests);
   }
+  for (const [relativePath, requests] of phase7DependencyContracts) {
+    assertExactDependencies(sources, relativePath, requests);
+  }
   checkKnowledgeSourceImportContract(sources);
   assertPhase6DependencyDirection(sources);
+  assertPhase7DependencyDirection(sources);
   checkDependencyRules();
   checkPhase5ContractMutations(sources);
   checkPhase6ContractMutations(sources);
+  checkPhase7ContractMutations(sources);
   assertRendererModuleApi(sources, {
     relativePath: 'renderer/shared/models.ts',
     factoryName: 'createModelService',

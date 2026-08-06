@@ -242,9 +242,8 @@ function main() {
   const responsiveStylesText = fs.readFileSync(path.join(repoRoot, 'renderer', 'styles-v3', '90-responsive.css'), 'utf8');
   const markdownViewerText = fs.readFileSync(path.join(repoRoot, 'renderer', 'chat-markdown-viewer.tsx'), 'utf8');
   const markdownBundleText = rendererPayloadAsset(repoRoot, 'chatMarkdownViewer');
-  const beginUiBusyBlock = rendererFunctionSource(rendererSources, 'beginUiBusy');
-  const syncUiBusyStateBlock = rendererFunctionSource(rendererSources, 'syncUiBusyState');
-  const bindEventsBlock = rendererFunctionSource(rendererSources, 'bindEvents');
+  const navigationSource = rendererSourceText(rendererSources, 'renderer/features/shell/navigation.ts');
+  const eventsSource = rendererSourceText(rendererSources, 'renderer/features/shell/events.ts');
   runWikiChangeSetReviewStateSmoke();
   const tabs = ['wiki', 'raw'];
   for (const tab of tabs) {
@@ -366,8 +365,8 @@ function main() {
   assert(knowledgeTreeText.includes('data-wiki-folder-draft-name'), 'folder draft name input should be explicitly marked');
   checkFolderDraftFocusEvent(bindKnowledgeEventsSource);
   assert(knowledgeViewText.includes('restoreInputFocusAfterRender'), 'search inputs should restore focus after rerender');
-  assert(beginUiBusyBlock.includes('function beginUiBusy'), 'renderer should expose a shared busy cursor guard');
-  assert(syncUiBusyStateBlock.includes("document.documentElement.classList.toggle('app-busy', busy);"), 'busy state should toggle the root cursor class');
+  assert(navigationSource.includes('function beginUiBusy'), 'renderer should expose a shared busy cursor guard');
+  assert(navigationSource.includes("document.documentElement.classList.toggle('app-busy', busy);"), 'busy state should toggle the root cursor class');
   assert(stylesText.includes('html.app-busy *'), 'busy state should force a progress cursor across interactive UI');
   assert(chatViewText.includes('id="sessionRagEnabled"'), 'workspace should expose a RAG on/off toggle');
   assert(chatViewText.includes('workspaceRagModeLabel'), 'workspace should render the current RAG mode from state');
@@ -631,7 +630,7 @@ function main() {
   assert(collectChangeSetDraftBlock.includes('rememberMaterializeDraft'), 'materialize review inputs should persist draft state before rerender');
   assert(
     knowledgeEditorText.includes('reviewHasDirtyDrafts(state.wikiMaterializeDraftsById)')
-      && bindEventsBlock.includes("knowledgeFeature.confirmNavigation('', { force: true, beforeUnload: true })"),
+      && eventsSource.includes("confirmKnowledgeNavigation('', { force: true, beforeUnload: true })"),
     'materialize review edits should participate in unload protection'
   );
   assert(!materializeReviewBlock.includes('data-wiki-change-set-include="${'), 'single materialize review must not expose item selection');
