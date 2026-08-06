@@ -1,4 +1,6 @@
 /* eslint-disable no-console */
+const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { loadRendererModule } = require('./renderer-module-runtime');
 
@@ -14,6 +16,28 @@ function assertExactKeys(value, expectedKeys, message) {
   assert(
     JSON.stringify(actual) === JSON.stringify(expected),
     `${message}: ${JSON.stringify(actual)}`
+  );
+}
+
+function assertExactKeyOrder(value, expectedKeys, message) {
+  const actual = Object.keys(value);
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expectedKeys),
+    `${message}: ${JSON.stringify(actual)}`
+  );
+}
+
+function assertThrows(operation, expectedMessage) {
+  let caught = null;
+  try {
+    operation();
+  } catch (err) {
+    caught = err;
+  }
+  assert(caught, `expected error containing ${expectedMessage}`);
+  assert(
+    String(caught?.message || caught).includes(expectedMessage),
+    `expected error containing ${expectedMessage}, got ${caught?.message || caught}`
   );
 }
 
@@ -96,16 +120,16 @@ function checkConversationFindConstruction() {
     revealAgenticFindMatches: guard.boundary('revealAgenticFindMatches', () => undefined)
   });
   guard.assertSilent('conversation find');
-  assertExactKeys(conversationFind, [
-    'closeConversationFind',
+  assertExactKeyOrder(conversationFind, [
     'conversationFindState',
     'conversationFindToolbarHtml',
-    'handleConversationFindKeydown',
-    'moveConversationFind',
-    'openConversationFind',
     'syncConversationFindHighlights',
     'syncVisibleConversationFindHighlights',
-    'updateConversationFindQuery'
+    'handleConversationFindKeydown',
+    'openConversationFind',
+    'closeConversationFind',
+    'updateConversationFindQuery',
+    'moveConversationFind'
   ], 'conversation find API changed');
 }
 
@@ -150,7 +174,7 @@ function checkConversationFindBehavior() {
     },
     applyFindHighlights(container, options) {
       calls.push(`apply:${container.id}:${options.namespace}:${options.query}:${options.activeIndex}:${options.scroll}`);
-      return { matchCount: 2, activeIndex: 1 };
+      return { matchCount: 2, activeIndex: options.activeIndex };
     }
   };
   const state = { view: 'workspace', conversationFind: {} };
@@ -245,7 +269,24 @@ function checkConversationFindBehavior() {
 
   workspaceFind.query = 'needle';
   workspaceFind.matchCount = 2;
-  workspaceFind.activeIndex = 1;
+  workspaceFind.activeIndex = 0;
+  calls.length = 0;
+  conversationFind.handleConversationFindKeydown({
+    target: findInput,
+    key: 'Enter',
+    isComposing: false,
+    keyCode: 13,
+    shiftKey: false,
+    preventDefault() { prevented += 1; }
+  });
+  assert(
+    prevented === 1
+      && workspaceFind.activeIndex === 1
+      && calls.includes('apply:chatMessages:workspace:needle:1:true'),
+    `Enter find direction changed:${JSON.stringify(calls)}`
+  );
+
+  calls.length = 0;
   conversationFind.handleConversationFindKeydown({
     target: findInput,
     key: 'Enter',
@@ -254,7 +295,12 @@ function checkConversationFindBehavior() {
     shiftKey: true,
     preventDefault() { prevented += 1; }
   });
-  assert(prevented === 1 && workspaceFind.activeIndex === 1, 'Shift+Enter find movement changed');
+  assert(
+    prevented === 2
+      && workspaceFind.activeIndex === 0
+      && calls.includes('apply:chatMessages:workspace:needle:0:true'),
+    `Shift+Enter find direction changed:${JSON.stringify(calls)}`
+  );
 
   workspaceFind.returnFocusId = 'returnButton';
   conversationFind.handleConversationFindKeydown({
@@ -315,16 +361,16 @@ function checkNavigationConstruction() {
   }
   const navigation = navigationModule.createShellNavigation(guarded);
   guard.assertSilent('navigation');
-  assertExactKeys(navigation, [
+  assertExactKeyOrder(navigation, [
     'mount',
-    'nextPaintFrame',
     'render',
-    'renderSidebarSummary',
-    'resizePromptElement',
-    'setPrimaryNavigationOpen',
     'setView',
+    'setPrimaryNavigationOpen',
+    'renderSidebarSummary',
     'showBootstrapWarning',
-    'withUiBusy'
+    'withUiBusy',
+    'nextPaintFrame',
+    'resizePromptElement'
   ], 'navigation API changed');
 }
 
@@ -590,7 +636,7 @@ function checkShutdownConstruction() {
   assertExactKeys(shutdownModule, ['createShutdownView'], 'shutdown exports changed');
   const shutdown = shutdownModule.createShutdownView();
   guard.assertSilent('shutdown');
-  assertExactKeys(shutdown, ['renderShutdownProgress'], 'shutdown API changed');
+  assertExactKeyOrder(shutdown, ['renderShutdownProgress'], 'shutdown API changed');
 }
 
 function checkShutdownBehavior() {
@@ -718,11 +764,78 @@ function checkEventsConstruction() {
   }
   const events = eventsModule.createShellEvents(guarded);
   guard.assertSilent('events');
-  assertExactKeys(events, [
-    'bindGlobalEvents',
+  assertExactKeyOrder(events, [
     'bindNavigationEvents',
-    'bindQuickViewEvents'
+    'bindQuickViewEvents',
+    'bindGlobalEvents'
   ], 'events API changed');
+}
+
+function eventGuardFixture(eventsModule, binderName) {
+  let registrations = 0;
+  const eventHost = () => ({
+    dataset: { quickView: 'workspace' },
+    addEventListener() { registrations += 1; },
+    focus() {}
+  });
+  const elements = {
+    openNavBtn: eventHost(),
+    closeNavBtn: eventHost(),
+    navScrim: eventHost()
+  };
+  const quickViews = [eventHost(), eventHost()];
+  const document = {
+    body: { classList: { contains: () => false } },
+    getElementById(id) { return elements[id] || null; },
+    querySelectorAll(selector) {
+      return selector === '[data-quick-view]' ? quickViews : [];
+    },
+    addEventListener() { registrations += 1; },
+    elementFromPoint() { return null; }
+  };
+  const window = {
+    requestAnimationFrame() {},
+    addEventListener() { registrations += 1; }
+  };
+  const moduleWithGlobals = eventsModule({ document, window });
+  const events = moduleWithGlobals.createShellEvents(eventDependencies());
+  events[binderName]();
+  const firstCount = registrations;
+  events[binderName]();
+  assert(firstCount > 0, `${binderName} did not register listeners`);
+  assert(
+    registrations === firstCount,
+    `${binderName} guard changed:${firstCount}:${registrations}`
+  );
+}
+
+function checkEventGuardMutations() {
+  const relativePath = 'renderer/features/shell/events.ts';
+  const source = fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
+  const mutations = [
+    ['bindNavigationEvents', '    if (boundNavigationHosts.has(document)) return;\n'],
+    ['bindQuickViewEvents', '    if (boundQuickViewHosts.has(document)) return;\n'],
+    ['bindGlobalEvents', '    if (boundGlobalHosts.has(window)) return;\n']
+  ];
+  for (const [binderName, guardLine] of mutations) {
+    const mutatedSource = source.replace(guardLine, '');
+    assert(mutatedSource !== source, `${binderName} guard mutation did not apply`);
+    const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-shell-events-'));
+    try {
+      const absolutePath = path.join(fixtureRoot, relativePath);
+      fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
+      fs.writeFileSync(absolutePath, mutatedSource, 'utf8');
+      assertThrows(
+        () => eventGuardFixture(
+          (globals) => loadRendererModule(fixtureRoot, relativePath, globals),
+          binderName
+        ),
+        `${binderName} guard changed`
+      );
+    } finally {
+      fs.rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+  }
 }
 
 async function checkEventsBehavior() {
@@ -822,9 +935,11 @@ async function checkEventsBehavior() {
   }));
 
   events.bindNavigationEvents();
+  const navigationRegistrations = JSON.stringify(registrations);
   events.bindNavigationEvents();
   assert(
-    JSON.stringify(registrations) === JSON.stringify([
+    JSON.stringify(registrations) === navigationRegistrations
+      && navigationRegistrations === JSON.stringify([
       'openNavBtn:click',
       'closeNavBtn:click',
       'navScrim:click',
@@ -837,14 +952,45 @@ async function checkEventsBehavior() {
   );
 
   events.bindQuickViewEvents();
+  const quickViewRegistrations = JSON.stringify(registrations);
   events.bindQuickViewEvents();
-  assertSubsequence(registrations, ['quick-workspace:click', 'quick-admin:click'], 'quick-view listener order changed');
+  assert(
+    JSON.stringify(registrations) === quickViewRegistrations
+      && quickViewRegistrations === JSON.stringify([
+        'openNavBtn:click',
+        'closeNavBtn:click',
+        'navScrim:click',
+        'document:keydown',
+        'document:keydown',
+        'document:click',
+        'document:input',
+        'quick-workspace:click',
+        'quick-admin:click'
+      ]),
+    `quick-view listener order/guard changed:${JSON.stringify(registrations)}`
+  );
 
   events.bindGlobalEvents();
+  const globalRegistrations = JSON.stringify(registrations);
   events.bindGlobalEvents();
-  assertSubsequence(registrations, [
-    'window:resize', 'window:beforeunload', 'window:chat:citation-click'
-  ], 'global listener order/guard changed');
+  assert(
+    JSON.stringify(registrations) === globalRegistrations
+      && globalRegistrations === JSON.stringify([
+        'openNavBtn:click',
+        'closeNavBtn:click',
+        'navScrim:click',
+        'document:keydown',
+        'document:keydown',
+        'document:click',
+        'document:input',
+        'quick-workspace:click',
+        'quick-admin:click',
+        'window:resize',
+        'window:beforeunload',
+        'window:chat:citation-click'
+      ]),
+    `global listener order/guard changed:${JSON.stringify(registrations)}`
+  );
 
   calls.length = 0;
   windowHandlers.resize[0]();
@@ -1000,6 +1146,7 @@ async function main() {
   checkShutdownConstruction();
   checkShutdownBehavior();
   checkEventsConstruction();
+  checkEventGuardMutations();
   await checkEventsBehavior();
   checkShellFacadeConstruction();
   checkShellFacadeDelegation();

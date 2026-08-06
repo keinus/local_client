@@ -58,6 +58,61 @@ function assertExactFactoryMembers(sources, contract) {
   );
 }
 
+function factoryMemberNamesInOrder(sources, contract) {
+  const source = rendererSourceText(sources, contract.relativePath);
+  const sourceFile = ts.createSourceFile(
+    contract.relativePath,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+  let factory = null;
+  function findFactory(node) {
+    if (factory) return;
+    if (ts.isFunctionDeclaration(node) && node.name?.text === contract.factoryName) {
+      factory = node;
+      return;
+    }
+    ts.forEachChild(node, findFactory);
+  }
+  findFactory(sourceFile);
+  assert(factory?.body, `renderer factory missing:${contract.relativePath}:${contract.factoryName}`);
+
+  const members = [];
+  function visit(node) {
+    if (node !== factory && ts.isFunctionLike(node)) return;
+    if (ts.isReturnStatement(node) && ts.isObjectLiteralExpression(node.expression)) {
+      for (const property of node.expression.properties) {
+        if (
+          ts.isPropertyAssignment(property)
+          || ts.isShorthandPropertyAssignment(property)
+          || ts.isMethodDeclaration(property)
+          || ts.isGetAccessorDeclaration(property)
+          || ts.isSetAccessorDeclaration(property)
+        ) {
+          const name = property.name;
+          if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name)) {
+            members.push(String(name.text));
+          }
+        }
+      }
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(factory.body);
+  return members;
+}
+
+function assertExactFactoryMemberOrder(sources, contract) {
+  const actual = factoryMemberNamesInOrder(sources, contract);
+  assert(
+    JSON.stringify(actual) === JSON.stringify(contract.members),
+    `renderer factory member order mismatch:${contract.relativePath}:${contract.factoryName}:${JSON.stringify(actual)}`
+  );
+}
+
 function assertExactDependencies(sources, relativePath, expectedRequests) {
   const source = rendererSourceText(sources, relativePath);
   const actual = literalRelativeRequires(relativePath, source).sort();
@@ -2201,6 +2256,22 @@ function assertShellAppBoundary(appSource) {
   );
   const intervalCount = (appSource.match(/\bsetInterval\s*\(/g) || []).length;
   assert(intervalCount === 1, `renderer app timer ownership mismatch:${intervalCount}`);
+  const intervalOwners = [];
+  function collectIntervalOwners(node) {
+    if (
+      ts.isCallExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'setInterval'
+    ) {
+      intervalOwners.push(enclosingFunctionDeclarationName(node));
+    }
+    ts.forEachChild(node, collectIntervalOwners);
+  }
+  collectIntervalOwners(sourceFile);
+  assert(
+    intervalOwners.length === 1 && intervalOwners[0] === 'bootstrap',
+    `renderer app timer must stay inside bootstrap:${JSON.stringify(intervalOwners)}`
+  );
   assert(
     !/shellFeature(?:\.|\[['"])(?:setPrimaryNavigationOpen|syncVisibleConversationFindHighlights|handleConversationFindKeydown|openConversationFind|closeConversationFind|updateConversationFindQuery|moveConversationFind)/.test(appSource),
     'renderer app calls an internal Shell API'
@@ -2229,14 +2300,55 @@ function assertShellAppBoundary(appSource) {
       && constructionIndexes.every((value, index) => index === 0 || value > constructionIndexes[index - 1]),
     `renderer composition order changed:${JSON.stringify(constructionIndexes)}`
   );
+  const bootstrap = sourceFile.statements.find(
+    (statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === 'bootstrap'
+  );
+  const eventMethodNames = new Set([
+    'bindNavigationEvents', 'bindToggleEvent', 'bindQuickViewEvents',
+    'bindEvents', 'bindGlobalEvents'
+  ]);
+  const eventCalls = [];
+  function collectBootstrapEventCalls(node) {
+    if (node !== bootstrap && ts.isFunctionLike(node)) return;
+    if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && ts.isIdentifier(node.expression.expression)
+      && eventMethodNames.has(node.expression.name.text)
+    ) {
+      eventCalls.push(`${node.expression.expression.text}.${node.expression.name.text}`);
+    }
+    ts.forEachChild(node, collectBootstrapEventCalls);
+  }
+  if (bootstrap?.body) collectBootstrapEventCalls(bootstrap.body);
+  const expectedEventCalls = [
+    'shellFeature.bindNavigationEvents',
+    'agenticFeature.bindToggleEvent',
+    'shellFeature.bindQuickViewEvents',
+    'agenticFeature.bindEvents',
+    'chatFeature.bindEvents',
+    'shellFeature.bindGlobalEvents',
+    'knowledgeFeature.bindEvents',
+    'adminFeature.bindEvents'
+  ];
   assert(
-    /shellFeature\.bindNavigationEvents\(\);[\s\S]*agenticFeature\.bindToggleEvent\(\);[\s\S]*shellFeature\.bindQuickViewEvents\(\);[\s\S]*agenticFeature\.bindEvents\(\);[\s\S]*chatFeature\.bindEvents\(\);[\s\S]*shellFeature\.bindGlobalEvents\(\);[\s\S]*knowledgeFeature\.bindEvents\(\);[\s\S]*adminFeature\.bindEvents\(\);/.test(appSource),
-    'renderer event registration order changed'
+    JSON.stringify(eventCalls) === JSON.stringify(expectedEventCalls),
+    `renderer event registration order changed:${JSON.stringify(eventCalls)}`
   );
 }
 
 function checkPhase7ContractMutations(sources) {
   const appSource = rendererSourceText(sources, 'renderer/app.ts');
+  const relocatedIntervalSource = appSource
+    .replace(
+      "  jobsPollTimer = setInterval(() => {\n    refreshJobs().catch(() => {});\n  }, 2500);\n",
+      ''
+    )
+    .replace(
+      'async function bootstrap() {',
+      "const relocatedJobsPollTimer = setInterval(() => {}, 2500);\n\nasync function bootstrap() {"
+    );
+  assert(relocatedIntervalSource !== appSource, 'renderer timer relocation mutation did not apply');
   const mutations = [
     [
       appSource.replace("require('./features/shell')", 'require("./features/shell/events")'),
@@ -2261,6 +2373,17 @@ function checkPhase7ContractMutations(sources) {
     [
       `${appSource}\nsetInterval(() => {}, 1000);\n`,
       'renderer app timer ownership mismatch'
+    ],
+    [
+      relocatedIntervalSource,
+      'renderer app timer must stay inside bootstrap'
+    ],
+    [
+      appSource.replace(
+        '  shellFeature.bindNavigationEvents();',
+        '  shellFeature.bindNavigationEvents();\n  shellFeature.bindQuickViewEvents();'
+      ),
+      'renderer event registration order changed'
     ],
     [
       `${appSource}\nstate['conversationFind'];\n`,
@@ -2320,6 +2443,22 @@ function checkPhase7ContractMutations(sources) {
   assertThrows(
     () => assertExactFactoryMembers(memberMutationSources, indexContract),
     'renderer factory members mismatch:renderer/features/shell/index.ts'
+  );
+
+  const orderMutationSources = new Map(sources);
+  orderMutationSources.set(
+    'renderer/features/shell/events.ts',
+    rendererSourceText(sources, 'renderer/features/shell/events.ts').replace(
+      '    bindNavigationEvents,\n    bindQuickViewEvents,',
+      '    bindQuickViewEvents,\n    bindNavigationEvents,'
+    )
+  );
+  const eventsContract = phase7FactoryContracts.find(
+    (contract) => contract.relativePath === 'renderer/features/shell/events.ts'
+  );
+  assertThrows(
+    () => assertExactFactoryMemberOrder(orderMutationSources, eventsContract),
+    'renderer factory member order mismatch:renderer/features/shell/events.ts'
   );
 }
 
@@ -2407,6 +2546,7 @@ function main() {
   for (const contract of phase7FactoryContracts) {
     assertRendererModuleApi(sources, contract);
     assertExactFactoryMembers(sources, contract);
+    assertExactFactoryMemberOrder(sources, contract);
   }
   for (const [relativePath, requests] of phase5DependencyContracts) {
     assertExactDependencies(sources, relativePath, requests);
