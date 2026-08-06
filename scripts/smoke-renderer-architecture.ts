@@ -159,8 +159,10 @@ const phase2OwnerContracts = [
   ['renderer/features/knowledge/view.ts', [
     'showKnowledgeNotice'
   ]],
+  ['renderer/features/agentic/workspace.ts', [
+    'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection'
+  ]],
   ['renderer/app.ts', [
-    'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
     'hasDuplicateAgenticAttachment', 'addAgenticAttachmentFiles',
     'bindEvents', 'bootstrap'
   ]]

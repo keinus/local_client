@@ -1,0 +1,288 @@
+function createAgenticThreadId() {
+  return `agentic-${Date.now()}`;
+}
+
+function createAgenticWorkspace(dependencies: any = {}) {
+  const {
+    state,
+    transcript,
+    modelService,
+    storage,
+    getAppApi,
+    resetOutputScrollState,
+    refreshApprovals,
+    refreshGit,
+    render,
+    addWorkspaceOpenEvent
+  } = dependencies;
+  const {
+    agenticRunIdValue,
+    agenticRunThreadId,
+    agenticRunWorkspaceId,
+    mergeAgenticRunPreservingLocal
+  } = transcript;
+  const {
+    agenticCapableModelRecords,
+    defaultAgenticModelId
+  } = modelService;
+  const {
+    loadStoredAgenticWorkspaceId,
+    saveStoredAgenticThreadId,
+    saveStoredAgenticWorkspaceId
+  } = storage;
+
+  function agenticThreadModel(threadId = state.agenticThreadId) {
+    const wantedThreadId = String(threadId || '').trim();
+    const currentWorkspaceId = String(state.agenticWorkspaceId || '').trim();
+    if (!wantedThreadId || !currentWorkspaceId) return '';
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+      .find((row) => (
+        agenticRunWorkspaceId(row) === currentWorkspaceId &&
+        agenticRunThreadId(row) === wantedThreadId &&
+        String(row?.model || '').trim()
+      ));
+    return String(run?.model || '').trim();
+  }
+
+  function agenticModelLocked() {
+    return Boolean(agenticThreadModel());
+  }
+
+  function resolveAgenticModelSelection() {
+    const lockedModel = agenticThreadModel();
+    if (lockedModel) return lockedModel;
+    const current = String(state.agenticModel || '').trim();
+    const capable = agenticCapableModelRecords();
+    return capable.find((row) => row.id === current)?.id || defaultAgenticModelId();
+  }
+
+  function agenticRunMatchesCurrentThread(run) {
+    const currentThreadId = String(state.agenticThreadId || '').trim();
+    return Boolean(currentThreadId && agenticRunThreadId(run) === currentThreadId);
+  }
+
+  function selectedAgenticRun(options: any = {}) {
+    const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    if (!runs.length) return null;
+    const selectedId = String(state.agenticSelectedRunId || state.agenticRunId || '').trim();
+    if (selectedId) {
+      const selected = runs.find((run) => agenticRunIdValue(run) === selectedId);
+      if (selected) return selected;
+    }
+    return options.fallbackToFirst === true ? runs[0] || null : null;
+  }
+
+  function activeAgenticRun() {
+    const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const currentId = String(state.agenticRunId || '').trim();
+    return (currentId ? runs.find((run) => agenticRunIdValue(run) === currentId) : null) || selectedAgenticRun();
+  }
+
+  function explicitlySelectedAgenticRun() {
+    const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const selectedId = String(state.agenticSelectedRunId || '').trim();
+    if (!selectedId) return null;
+    return runs.find((run) => agenticRunIdValue(run) === selectedId) || null;
+  }
+
+  function latestCurrentThreadAgenticRun() {
+    const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const currentThreadId = String(state.agenticThreadId || '').trim();
+    if (!currentThreadId) return null;
+    return runs.find((run) => agenticRunThreadId(run) === currentThreadId) || null;
+  }
+
+  function agenticTodoPanelRun() {
+    const active = activeAgenticRun();
+    const activeStatus = String(active?.status || '').trim().toLowerCase();
+    if (state.agenticRunning || activeStatus === 'running' || activeStatus === 'waiting_approval') return active;
+    return explicitlySelectedAgenticRun() || latestCurrentThreadAgenticRun() || active;
+  }
+
+  function applyAgenticWorkspaceSelection(workspace, options = {}) {
+    workspace = workspace && typeof workspace === 'object' ? workspace : {};
+    const workspaceId = String(workspace.id || workspace.workspaceId || '').trim();
+    if (!workspaceId) return false;
+    state.agenticRunsRefreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
+    state.agenticWorkspaceId = workspaceId;
+    state.agenticWorkspaceRootLabel = String(workspace.rootLabel || workspace.root || '').trim();
+    state.agenticWorkspaceDisplayName = String(workspace.displayName || workspace.name || state.agenticWorkspaceRootLabel || '').trim();
+    state.agenticWorkspacePolicy = workspace.policy && typeof workspace.policy === 'object' ? workspace.policy : null;
+    state.agenticRuns = [];
+    state.agenticRunId = '';
+    state.agenticSelectedRunId = '';
+    state.agenticApprovals = [];
+    state.agenticApprovalBusyIds = [];
+    state.agenticFinalizedApprovalIds = [];
+    state.agenticApprovalsLoaded = false;
+    state.agenticApprovalsRefreshing = false;
+    state.agenticApprovalsRefreshGeneration = Math.max(0, Number(state.agenticApprovalsRefreshGeneration || 0)) + 1;
+    state.agenticGitStatus = null;
+    state.agenticGitDiff = null;
+    state.agenticGitWorktrees = [];
+    state.agenticGitDiffPath = '';
+    state.agenticGitModalOpen = false;
+    state.agenticGitError = '';
+    state.agenticGitCommitMessage = '';
+    state.agenticGitWorktreeName = '';
+    state.agenticGitWorktreeBase = '';
+    saveStoredAgenticWorkspaceId(workspaceId);
+    if (options.event !== false) {
+      state.agenticRunEvents = [{ type: 'workspace_selected', message: state.agenticWorkspaceDisplayName }];
+    }
+    return true;
+  }
+
+  async function refreshAgenticRuns(options = {}) {
+    const appApi = getAppApi();
+    if (!state.agenticWorkspaceId || typeof appApi?.listAgenticRuns !== 'function') return;
+    const workspaceId = String(state.agenticWorkspaceId || '').trim();
+    const refreshGeneration = Math.max(0, Number(state.agenticRunsRefreshGeneration || 0)) + 1;
+    state.agenticRunsRefreshGeneration = refreshGeneration;
+    const selectedId = String(Object.prototype.hasOwnProperty.call(options, 'selectedRunId')
+      ? options.selectedRunId
+      : state.agenticSelectedRunId || state.agenticRunId || '').trim();
+    const autoSelect = options.autoSelect !== false;
+    const localRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const localRunById = new Map(localRuns.map((run) => [agenticRunIdValue(run), run]).filter(([id]) => id));
+    const activeRun = state.agenticRunning ? activeAgenticRun() : null;
+    const out = await appApi.listAgenticRuns({
+      workspaceId,
+      limit: 100
+    });
+    if (refreshGeneration !== state.agenticRunsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
+    let runs = Array.isArray(out?.runs) ? out.runs : [];
+    runs = runs.map((run) => mergeAgenticRunPreservingLocal(run, localRunById.get(agenticRunIdValue(run))));
+    if (activeRun) {
+      const activeId = agenticRunIdValue(activeRun);
+      if (activeId && !runs.some((run) => agenticRunIdValue(run) === activeId)) {
+        runs = [activeRun, ...runs];
+      }
+    }
+    state.agenticRuns = runs.slice(0, 100);
+    const lockedModel = agenticThreadModel();
+    state.agenticModel = lockedModel || resolveAgenticModelSelection();
+    const activeId = state.agenticRunning ? agenticRunIdValue(activeRun) : '';
+    if (activeId && state.agenticRuns.some((run) => agenticRunIdValue(run) === activeId)) {
+      state.agenticSelectedRunId = activeId;
+    } else if (selectedId && state.agenticRuns.some((run) => agenticRunIdValue(run) === selectedId)) {
+      state.agenticSelectedRunId = selectedId;
+    } else if (autoSelect) {
+      state.agenticSelectedRunId = agenticRunIdValue(state.agenticRuns[0] || null);
+    } else {
+      state.agenticSelectedRunId = '';
+    }
+    if (!state.agenticRunId || !state.agenticRunning) {
+      state.agenticRunId = state.agenticSelectedRunId;
+    }
+    if (options.render !== false) render();
+  }
+
+  function startNewAgenticConversation() {
+    if (state.agenticRunning) return;
+    const threadId = createAgenticThreadId();
+    state.agenticThreadId = threadId;
+    state.agenticTaskDraft = '';
+    state.agenticCommandMenuOpen = false;
+    state.agenticAttachments = [];
+    state.agenticRunEvents = [{ type: 'conversation_new', message: threadId }];
+    state.agenticRunId = '';
+    state.agenticSelectedRunId = '';
+    state.agenticStreamRequestId = '';
+    state.agenticCanceling = false;
+    state.agenticModel = defaultAgenticModelId();
+    state.agenticFinalReplayChunksByRunId = {};
+    resetOutputScrollState();
+    saveStoredAgenticThreadId(threadId);
+    render();
+    void refreshAgenticRuns({ autoSelect: false });
+  }
+
+  async function selectAgenticWorkspace() {
+    const appApi = getAppApi();
+    if (state.agenticRunning || Number(state.agenticAttachmentPendingCount || 0) > 0 || typeof appApi?.selectAgenticWorkspace !== 'function') return;
+    try {
+      const out = await appApi.selectAgenticWorkspace({
+        title: 'Agentic workspace 선택',
+        buttonLabel: 'workspace 선택'
+      });
+      if (out?.canceled) return;
+      const workspace = out?.workspace && typeof out.workspace === 'object' ? out.workspace : {};
+      applyAgenticWorkspaceSelection(workspace);
+      await refreshApprovals();
+      await refreshAgenticRuns({ render: false });
+      await refreshGit({ render: false });
+      render();
+    } catch (err) {
+      state.agenticRunEvents = [{
+        type: 'workspace_error',
+        message: err?.message || String(err || 'workspace_select_failed')
+      }];
+      render();
+    }
+  }
+
+  async function openSelectedAgenticWorkspace(action) {
+    const mode = action === 'vscode' ? 'vscode' : 'explorer';
+    const targetLabel = mode === 'vscode' ? 'VS Code' : '탐색기';
+    if (!state.agenticWorkspaceId) {
+      addWorkspaceOpenEvent('workspace_open_error', 'workspace를 먼저 선택하세요.');
+      return;
+    }
+    const apiName = mode === 'vscode' ? 'openAgenticWorkspaceInVSCode' : 'openAgenticWorkspaceInExplorer';
+    const opener = getAppApi()?.[apiName];
+    if (typeof opener !== 'function') {
+      addWorkspaceOpenEvent('workspace_open_error', `${targetLabel} 열기 API를 사용할 수 없습니다.`);
+      return;
+    }
+    try {
+      await opener({ workspaceId: state.agenticWorkspaceId });
+      addWorkspaceOpenEvent('workspace_opened', `${targetLabel}로 workspace를 열었습니다.`);
+    } catch (err) {
+      addWorkspaceOpenEvent('workspace_open_error', `${targetLabel}로 열기 실패: ${err?.message || err}`);
+    }
+  }
+
+  async function restoreAgenticWorkspaceSelection() {
+    const appApi = getAppApi();
+    if (state.agenticWorkspaceId || typeof appApi?.listAgenticWorkspaces !== 'function') return;
+    try {
+      const out = await appApi.listAgenticWorkspaces();
+      const workspaces = Array.isArray(out?.workspaces) ? out.workspaces : [];
+      const storedId = loadStoredAgenticWorkspaceId();
+      const workspace = workspaces.find((row) => String(row?.id || row?.workspaceId || '').trim() === storedId) || workspaces[0];
+      if (!workspace) {
+        saveStoredAgenticWorkspaceId('');
+        return;
+      }
+      if (applyAgenticWorkspaceSelection(workspace, { event: false })) {
+        await refreshApprovals();
+        await refreshAgenticRuns({ render: false });
+        await refreshGit({ render: false });
+        render();
+      }
+    } catch {
+      // Best-effort restore only; manual selection remains available.
+    }
+  }
+
+  return {
+    agenticThreadModel,
+    agenticModelLocked,
+    resolveAgenticModelSelection,
+    agenticRunMatchesCurrentThread,
+    selectedAgenticRun,
+    activeAgenticRun,
+    explicitlySelectedAgenticRun,
+    latestCurrentThreadAgenticRun,
+    agenticTodoPanelRun,
+    applyAgenticWorkspaceSelection,
+    refreshAgenticRuns,
+    startNewAgenticConversation,
+    selectAgenticWorkspace,
+    openSelectedAgenticWorkspace,
+    restoreAgenticWorkspaceSelection
+  };
+}
+
+module.exports = { createAgenticWorkspace, createAgenticThreadId };

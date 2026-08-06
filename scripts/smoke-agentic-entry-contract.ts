@@ -32,6 +32,7 @@ function main() {
   const preload = read('preload.ts');
   const ipc = read('src/ipc.ts');
   const html = read('renderer/index.html');
+  const app = read('renderer/app.ts');
 
   assert(/workspace:\s*\{\s*title:\s*'Chat'/.test(renderer), 'workspace view title should be Chat');
   assert(/\{\s*key:\s*'workspace',\s*label:\s*'Chat'/.test(renderer), 'workspace menu label should be Chat');
@@ -42,6 +43,9 @@ function main() {
   assert(/agenticRuns:\s*\[\]/.test(renderer), 'renderer state should include agenticRuns');
   assert(/agenticRunEvents:\s*\[\]/.test(renderer), 'renderer state should include agenticRunEvents');
   assert(/agenticApprovals:\s*\[\]/.test(renderer), 'renderer state should include agenticApprovals');
+  assert(/require\('\.\/features\/agentic\/workspace'\)/.test(app), 'renderer should import the temporary Agentic workspace leaf');
+  assert(/initialAgenticThreadId:\s*loadStoredAgenticThreadId\(\)\s*\|\|\s*createAgenticThreadId\(\)/.test(app), 'stored Agentic thread IDs should short-circuit new ID creation');
+  assert(!/createNewAgenticThreadId/.test(app), 'legacy Agentic thread ID creator should be removed');
   assert(/function\s+renderAgenticView\s*\(/.test(renderer), 'renderer should define renderAgenticView');
   assert(/id="agenticWorkspacePickerBtn"/.test(renderer), 'Agentic view should include workspace picker button');
   assert(/id="agenticTaskPrompt"/.test(renderer), 'Agentic view should include task textarea');
@@ -66,7 +70,7 @@ function main() {
   assert(/streamEvents\.push\(agentic\)/.test(ipc), 'agentic stream IPC should keep streamed agentic events');
   assert(/events:\s*streamEvents/.test(ipc), 'agentic stream IPC should return accumulated events to the renderer');
 
-  console.log(JSON.stringify({ ok: true, checks: 28 }));
+  console.log(JSON.stringify({ ok: true, checks: 31 }));
 }
 
 main();

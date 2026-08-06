@@ -271,6 +271,7 @@ function assertFactoryContract(sources, key) {
     assertTranscriptOwnershipMutation(sources);
   }
   if (key === 'transcriptView') assertTranscriptViewBehavior();
+  if (key === 'workspace') assertWorkspaceModuleBehavior();
 }
 
 function assertTranscriptOwnershipMutation(sources) {
@@ -344,6 +345,28 @@ function assertTranscriptViewBehavior() {
 
 function plainObject(value) {
   return JSON.parse(JSON.stringify(value));
+}
+
+function assertWorkspaceModuleBehavior() {
+  const originalNow = Date.now;
+  let nowReads = 0;
+  Date.now = () => {
+    nowReads += 1;
+    return 1700000000123;
+  };
+  try {
+    const workspaceModule = loadRendererModule(
+      repoRoot,
+      AGENTIC_MODULE_FACTORIES.workspace[0],
+      { Date }
+    );
+    assert.equal(workspaceModule.createAgenticThreadId(), 'agentic-1700000000123');
+    assert.equal(nowReads, 1, 'Agentic thread ID should read Date.now once per call');
+    assert.equal(workspaceModule.createAgenticThreadId(), 'agentic-1700000000123');
+    assert.equal(nowReads, 2, 'Agentic thread ID should read Date.now once on the second call');
+  } finally {
+    Date.now = originalNow;
+  }
 }
 
 function assertTranscriptBehavior(createAgenticTranscript) {
