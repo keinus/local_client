@@ -266,15 +266,330 @@ function checkConversationFindBehavior() {
   assert(calls.includes('focus:returnButton'), 'conversation find focus restoration changed');
 }
 
-function main() {
+function assertSubsequence(actual, expected, message) {
+  let index = 0;
+  for (const value of actual) {
+    if (value === expected[index]) index += 1;
+  }
+  assert(index === expected.length, `${message}: ${JSON.stringify(actual)}`);
+}
+
+function navigationDependencies(overrides: any = {}) {
+  return {
+    state: { view: 'workspace', uiBusyCount: 0, status: null },
+    esc: String,
+    formatNumber: String,
+    afterConversationRender: (operation) => operation(),
+    getKnowledgeStatCount: () => 0,
+    activeJobCount: () => 0,
+    confirmKnowledgeNavigation: () => true,
+    showAdminNotice: () => undefined,
+    showChatNotice: () => undefined,
+    mountChat: () => undefined,
+    mountAgentic: () => undefined,
+    mountKnowledge: () => undefined,
+    mountAdmin: () => undefined,
+    renderChatSidebar: () => undefined,
+    renderChatWorkspaceMode: () => undefined,
+    renderAgentic: () => undefined,
+    renderKnowledge: () => undefined,
+    renderAdmin: () => undefined,
+    renderChatConversation: () => undefined,
+    syncVisibleConversationFindHighlights: () => undefined,
+    ...overrides
+  };
+}
+
+function checkNavigationConstruction() {
+  const guard = constructionGuard();
+  const navigationModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/navigation.ts',
+    guard.globals
+  );
+  assertExactKeys(navigationModule, ['createShellNavigation'], 'navigation exports changed');
+  const base = navigationDependencies();
+  const guarded = {};
+  for (const [name, value] of Object.entries(base)) {
+    guarded[name] = typeof value === 'function' ? guard.boundary(name, value) : value;
+  }
+  const navigation = navigationModule.createShellNavigation(guarded);
+  guard.assertSilent('navigation');
+  assertExactKeys(navigation, [
+    'mount',
+    'nextPaintFrame',
+    'render',
+    'renderSidebarSummary',
+    'resizePromptElement',
+    'setPrimaryNavigationOpen',
+    'setView',
+    'showBootstrapWarning',
+    'withUiBusy'
+  ], 'navigation API changed');
+}
+
+async function checkNavigationBehavior() {
+  const calls = [];
+  function classList(name) {
+    const values = new Set();
+    return {
+      toggle(token, force) {
+        calls.push(`${name}:toggle:${token}:${force}`);
+        if (force) values.add(token);
+        else values.delete(token);
+      },
+      contains(token) {
+        return values.has(token);
+      },
+      add(token) {
+        calls.push(`${name}:add:${token}`);
+        values.add(token);
+      }
+    };
+  }
+  const root = { classList: classList('root') };
+  const body = {
+    classList: classList('body'),
+    attributes: {},
+    setAttribute(name, value) {
+      calls.push(`body:set:${name}:${value}`);
+      this.attributes[name] = value;
+    },
+    removeAttribute(name) {
+      calls.push(`body:remove:${name}`);
+      delete this.attributes[name];
+    }
+  };
+  const knowledgeView = { inert: false, classList: classList('view-knowledge') };
+  const menu = {
+    innerHTML: '',
+    querySelectorAll(selector) {
+      calls.push(`menu:query:${selector}`);
+      return [];
+    }
+  };
+  const sidebarSummary = { innerHTML: '' };
+  const openNavBtn = {
+    attributes: {},
+    setAttribute(name, value) {
+      calls.push(`open-nav:set:${name}:${value}`);
+      this.attributes[name] = value;
+    }
+  };
+  const elements = {
+    'view-workspace': { classList: classList('view-workspace') },
+    'view-agentic': { classList: classList('view-agentic') },
+    'view-knowledge': knowledgeView,
+    'view-admin': { classList: classList('view-admin') },
+    menu,
+    sidebarSummary,
+    openNavBtn
+  };
+  const document = {
+    documentElement: root,
+    body,
+    getElementById(id) {
+      calls.push(`get:${id}`);
+      return elements[id] || null;
+    }
+  };
+  const window = {
+    innerHeight: 1000,
+    requestAnimationFrame(operation) {
+      calls.push('raf');
+      operation();
+      return 1;
+    },
+    setTimeout(operation, delay) {
+      calls.push(`timeout:${delay}`);
+      operation();
+      return 2;
+    }
+  };
+  const state = {
+    view: 'workspace',
+    uiBusyCount: 0,
+    status: {
+      upstream: {
+        appliedBaseUrl: 'http://ready',
+        appliedTokenConfigured: true,
+        storedTokenExists: false
+      }
+    }
+  };
+  let allowNavigation = true;
+  const consoleOverride = {
+    warn(value) { calls.push(`warn:${value}`); },
+    log: console.log,
+    error: console.error
+  };
+  const navigationModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/navigation.ts',
+    { document, window, console: consoleOverride }
+  );
+  const navigation = navigationModule.createShellNavigation(navigationDependencies({
+    state,
+    afterConversationRender(operation, frames) {
+      calls.push(`after:${frames}`);
+      operation();
+    },
+    getKnowledgeStatCount(_group, layer) {
+      return layer === 'raw' ? 3 : 2;
+    },
+    activeJobCount: () => 1,
+    confirmKnowledgeNavigation() {
+      calls.push('confirm-knowledge');
+      return allowNavigation;
+    },
+    showAdminNotice(text, tone) { calls.push(`admin-notice:${text}:${tone}`); },
+    showChatNotice(text, tone) { calls.push(`chat-notice:${text}:${tone}`); },
+    mountChat: () => calls.push('mount-chat'),
+    mountAgentic: () => calls.push('mount-agentic'),
+    mountKnowledge: () => calls.push('mount-knowledge'),
+    mountAdmin: () => calls.push('mount-admin'),
+    renderChatSidebar: () => calls.push('render-chat-sidebar'),
+    renderChatWorkspaceMode: () => calls.push('render-chat-workspace'),
+    renderAgentic: () => calls.push('render-agentic'),
+    renderKnowledge: () => calls.push('render-knowledge'),
+    renderAdmin: () => calls.push('render-admin'),
+    renderChatConversation: () => calls.push('render-chat-conversation'),
+    syncVisibleConversationFindHighlights: (options) => calls.push(`sync-find:${options.scroll}`)
+  }));
+
+  calls.length = 0;
+  navigation.mount();
+  assert(
+    JSON.stringify(calls) === JSON.stringify([
+      'mount-chat', 'mount-agentic', 'mount-knowledge', 'mount-admin'
+    ]),
+    `Shell mount order changed:${JSON.stringify(calls)}`
+  );
+
+  calls.length = 0;
+  navigation.render();
+  assertSubsequence(calls, [
+    'render-chat-sidebar',
+    'render-chat-workspace',
+    'render-agentic',
+    'render-knowledge',
+    'render-admin',
+    'render-chat-conversation',
+    'after:2',
+    'sync-find:false'
+  ], 'Shell render order changed');
+
+  state.view = 'knowledge';
+  allowNavigation = false;
+  navigation.setView('workspace');
+  assert(state.view === 'knowledge', 'rejected Knowledge navigation mutated the active view');
+  allowNavigation = true;
+  navigation.setView('operations');
+  assert(state.view === 'admin', 'operations view alias changed');
+  navigation.setView('missing');
+  assert(state.view === 'workspace', 'invalid view fallback changed');
+
+  navigation.renderSidebarSummary();
+  const upstreamIndex = sidebarSummary.innerHTML.indexOf('Upstream');
+  const wikiIndex = sidebarSummary.innerHTML.indexOf('Wiki');
+  const jobsIndex = sidebarSummary.innerHTML.indexOf('Jobs');
+  assert(upstreamIndex >= 0 && upstreamIndex < wikiIndex && wikiIndex < jobsIndex, 'sidebar metric order changed');
+  assert(sidebarSummary.innerHTML.includes('3 raw sources'), 'sidebar raw count changed');
+
+  calls.length = 0;
+  navigation.showBootstrapWarning(' bridge ', 'danger');
+  assert(
+    JSON.stringify(calls) === JSON.stringify([
+      'warn:[PersonalArchive renderer] bridge',
+      'admin-notice:bridge:danger',
+      'chat-notice:bridge:danger'
+    ]),
+    `bootstrap warning order changed:${JSON.stringify(calls)}`
+  );
+
+  calls.length = 0;
+  const busyResult = await navigation.withUiBusy(async () => {
+    calls.push(`operation:busy:${state.uiBusyCount}`);
+    return 'done';
+  });
+  assert(busyResult === 'done', 'busy operation result changed');
+  assert(state.uiBusyCount === 0 && knowledgeView.inert === false, 'busy state did not release');
+  assertSubsequence(calls, ['root:toggle:app-busy:true', 'raf', 'operation:busy:1', 'root:toggle:app-busy:false'], 'busy paint/release order changed');
+
+  let rejected = false;
+  try {
+    await navigation.withUiBusy(async () => {
+      throw new Error('busy-failure');
+    });
+  } catch (err) {
+    rejected = err.message === 'busy-failure';
+  }
+  assert(rejected && state.uiBusyCount === 0, 'busy failure did not release state');
+
+  let longReads = 0;
+  const longPrompt = {
+    value: 'x'.repeat(32 * 1024),
+    style: {
+      height: '',
+      overflowY: '',
+      setProperty(name, value) { this[name] = value; }
+    },
+    get scrollHeight() {
+      longReads += 1;
+      return 999;
+    }
+  };
+  navigation.resizePromptElement(longPrompt);
+  assert(longReads === 0 && longPrompt.style.height === '400px' && longPrompt.style.overflowY === 'auto', 'long prompt fast path changed');
+
+  let shortReads = 0;
+  const shortPrompt = {
+    value: 'short',
+    style: {
+      height: '',
+      overflowY: '',
+      setProperty(name, value) { this[name] = value; }
+    },
+    get scrollHeight() {
+      shortReads += 1;
+      return 160;
+    }
+  };
+  navigation.resizePromptElement(shortPrompt);
+  assert(shortReads === 1 && shortPrompt.style.height === '160px' && shortPrompt.style.overflowY === 'hidden', 'short prompt sizing changed');
+}
+
+async function checkNextPaintFallback() {
+  const calls = [];
+  const navigationModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/navigation.ts',
+    {
+      document: {},
+      window: {
+        setTimeout(operation, delay) {
+          calls.push(`timeout:${delay}`);
+          operation();
+          return 1;
+        }
+      }
+    }
+  );
+  const navigation = navigationModule.createShellNavigation(navigationDependencies());
+  await navigation.nextPaintFrame();
+  assert(JSON.stringify(calls) === JSON.stringify(['timeout:50']), 'paint fallback timing changed');
+}
+
+async function main() {
   checkConversationFindConstruction();
   checkConversationFindBehavior();
+  checkNavigationConstruction();
+  await checkNavigationBehavior();
+  await checkNextPaintFallback();
   console.log(JSON.stringify({ ok: true }));
 }
 
-try {
-  main();
-} catch (err) {
+main().catch((err) => {
   console.error(`SMOKE FAIL: ${err?.message || err}`);
   process.exit(1);
-}
+});

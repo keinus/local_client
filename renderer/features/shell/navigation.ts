@@ -1,0 +1,243 @@
+const VIEW_META = {
+  workspace: { title: 'Chat', desc: '대화, 세션 설정, 시스템 상태를 함께 보는 기본 작업 화면입니다.' },
+  agentic: { title: 'Agentic', desc: 'workspace 폴더를 지정해 Private Agent 방식 작업을 실행합니다.' },
+  knowledge: { title: 'Knowledge', desc: 'LLM Wiki 조회, 원본, 검토를 관리합니다.' },
+  admin: { title: 'Admin', desc: '런타임 연결과 기본 정책을 관리합니다.' }
+};
+
+const MENU = [
+  { key: 'workspace', label: 'Chat', detail: '대화와 세션' },
+  { key: 'agentic', label: 'Agentic', detail: 'workspace 기반 자동 작업' },
+  { key: 'knowledge', label: 'Knowledge', detail: 'LLM Wiki 관리' },
+  { key: 'admin', label: 'Admin', detail: '런타임 설정' }
+];
+
+const PROMPT_AUTOSIZE_CHAR_LIMIT = 32 * 1024;
+
+function createShellNavigation({
+  state,
+  esc,
+  formatNumber,
+  afterConversationRender,
+  getKnowledgeStatCount,
+  activeJobCount,
+  confirmKnowledgeNavigation,
+  showAdminNotice,
+  showChatNotice,
+  mountChat,
+  mountAgentic,
+  mountKnowledge,
+  mountAdmin,
+  renderChatSidebar,
+  renderChatWorkspaceMode,
+  renderAgentic,
+  renderKnowledge,
+  renderAdmin,
+  renderChatConversation,
+  syncVisibleConversationFindHighlights
+}) {
+  function compactMetricHtml(title, value, note, tone = '') {
+    return `
+      <article class="compact-metric ${tone}">
+        <span class="compact-metric-label">${esc(title)}</span>
+        <strong class="compact-metric-value">${esc(value)}</strong>
+        <span class="compact-metric-note">${esc(note)}</span>
+      </article>
+    `;
+  }
+
+  function showBootstrapWarning(message, tone = 'warning') {
+    const text = String(message || '').trim();
+    if (!text) return;
+    console.warn(`[PersonalArchive renderer] ${text}`);
+    showAdminNotice(text, tone);
+    showChatNotice(text, tone);
+  }
+
+  function syncUiBusyState() {
+    const busy = Number(state.uiBusyCount || 0) > 0;
+    document.documentElement.classList.toggle('app-busy', busy);
+    document.body.classList.toggle('app-busy', busy);
+    if (busy) {
+      document.body.setAttribute('aria-busy', 'true');
+    } else {
+      document.body.removeAttribute('aria-busy');
+    }
+    const knowledgeView = document.getElementById('view-knowledge');
+    if (knowledgeView) knowledgeView.inert = busy;
+  }
+
+  function beginUiBusy() {
+    state.uiBusyCount = Math.max(0, Number(state.uiBusyCount || 0)) + 1;
+    syncUiBusyState();
+    return () => {
+      state.uiBusyCount = Math.max(0, Number(state.uiBusyCount || 0) - 1);
+      syncUiBusyState();
+    };
+  }
+
+  async function withUiBusy(fn) {
+    const release = beginUiBusy();
+    await nextPaintFrame();
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  function resizePromptElement(promptEl, requestedMaxHeight = null) {
+    if (!promptEl) return;
+
+    const viewportLimit = Math.round((Number(window.innerHeight || 0) || 0) * 0.42);
+    const defaultMaxHeight = Math.max(180, Math.min(400, viewportLimit || 400));
+    const requested = Number(requestedMaxHeight);
+    const maxHeight = Number.isFinite(requested) && requested > 0 ? requested : defaultMaxHeight;
+    promptEl.style.setProperty('--workspace-prompt-max-height', `${maxHeight}px`);
+    if (String(promptEl.value || '').length >= PROMPT_AUTOSIZE_CHAR_LIMIT) {
+      promptEl.style.height = `${maxHeight}px`;
+      promptEl.style.overflowY = 'auto';
+      return;
+    }
+
+    promptEl.style.height = 'auto';
+    const scrollHeight = Number(promptEl.scrollHeight || 0);
+    const nextHeight = Math.max(88, Math.min(scrollHeight, maxHeight));
+    promptEl.style.height = `${nextHeight}px`;
+    promptEl.style.overflowY = scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }
+
+  function nextPaintFrame() {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve();
+      };
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(finish);
+      }
+      window.setTimeout(finish, 50);
+    });
+  }
+
+  function setPrimaryNavigationOpen(open) {
+    const expanded = Boolean(open);
+    document.body.classList.toggle('nav-open', expanded);
+    document.getElementById('openNavBtn')?.setAttribute('aria-expanded', String(expanded));
+  }
+
+  function setView(view) {
+    const nextView = view === 'operations' ? 'admin' : view;
+    if (state.view === 'knowledge' && nextView !== 'knowledge' && !confirmKnowledgeNavigation('', { force: true })) {
+      return;
+    }
+    state.view = Object.prototype.hasOwnProperty.call(VIEW_META, nextView) ? nextView : 'workspace';
+    setPrimaryNavigationOpen(false);
+    render();
+  }
+
+  function renderSidebarSummary() {
+    const el = document.getElementById('sidebarSummary');
+    if (!el) return;
+
+    const upstreamReady = Boolean(state.status?.upstream?.appliedBaseUrl);
+    const tokenReady = Boolean(state.status?.upstream?.appliedTokenConfigured || state.status?.upstream?.storedTokenExists);
+    const rawCount = getKnowledgeStatCount('byLayer', 'raw');
+    const wikiCount = getKnowledgeStatCount('byLayer', 'wiki');
+    const activeJobs = activeJobCount();
+
+    el.innerHTML = [
+      compactMetricHtml('Upstream', upstreamReady ? 'Ready' : 'Setup', tokenReady ? '토큰 상태 확인됨' : '토큰 필요', upstreamReady ? 'good' : 'warning'),
+      compactMetricHtml('Wiki', `${formatNumber(wikiCount)}`, `${formatNumber(rawCount)} raw sources`, wikiCount ? 'good' : ''),
+      compactMetricHtml('Jobs', formatNumber(activeJobs), activeJobs > 0 ? '백그라운드 작업 진행 중' : '현재 대기 중', activeJobs > 0 ? 'warning' : '')
+    ].join('');
+  }
+
+  function navIconHtml(key) {
+    const paths = {
+      workspace: `
+        <path d="M7.5 18.5 3.75 21v-5.25A8.25 8.25 0 1 1 7.5 18.5Z" />
+        <path d="M8 9.25h8M8 13h5.5" />
+      `,
+      agentic: `
+        <rect x="4" y="5" width="16" height="14" rx="4" />
+        <path d="M9 12h.01M15 12h.01M9 16h6M12 5V2.5M9.5 2.5h5" />
+      `,
+      knowledge: `
+        <path d="M3.75 5.5A3.5 3.5 0 0 1 7.25 2H11v17.5H7.25a3.5 3.5 0 0 0-3.5 3V5.5Z" />
+        <path d="M20.25 5.5A3.5 3.5 0 0 0 16.75 2H13v17.5h3.75a3.5 3.5 0 0 1 3.5 3V5.5Z" />
+      `,
+      admin: `
+        <path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 4v6M6 14v6" />
+        <circle cx="14" cy="7" r="2" /><circle cx="6" cy="17" r="2" />
+      `
+    };
+    const body = paths[key] || paths.workspace;
+    return `<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${body}</svg>`;
+  }
+
+  function renderMenu() {
+    const container = document.getElementById('menu');
+    if (!container) return;
+    container.innerHTML = MENU.map((item) => {
+      const active = state.view === item.key ? 'active' : '';
+      return `
+        <button type="button" class="menu-item ${active}" data-view="${item.key}" ${active ? 'aria-current="page"' : ''}>
+          <span class="menu-item-icon">${navIconHtml(item.key)}</span>
+          <span class="menu-item-copy">
+            <span class="menu-item-label">${esc(item.label)}</span>
+            <span class="menu-item-detail">${esc(item.detail)}</span>
+          </span>
+        </button>
+      `;
+    }).join('');
+
+    container.querySelectorAll('.menu-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setView(btn.dataset.view);
+      });
+    });
+  }
+
+  function mount() {
+    mountChat();
+    mountAgentic();
+
+    mountKnowledge();
+
+    mountAdmin();
+  }
+
+  function render() {
+    Object.keys(VIEW_META).forEach((key) => {
+      const el = document.getElementById(`view-${key}`);
+      if (!el) return;
+      el.classList.toggle('hidden', key !== state.view);
+    });
+
+    renderMenu();
+    renderChatSidebar();
+    renderChatWorkspaceMode();
+    renderAgentic();
+    renderKnowledge();
+    renderAdmin();
+    renderChatConversation();
+    afterConversationRender(() => syncVisibleConversationFindHighlights({ scroll: false }), 2);
+  }
+
+  return {
+    mount,
+    render,
+    setView,
+    setPrimaryNavigationOpen,
+    renderSidebarSummary,
+    showBootstrapWarning,
+    withUiBusy,
+    nextPaintFrame,
+    resizePromptElement
+  };
+}
+
+module.exports = { createShellNavigation };
