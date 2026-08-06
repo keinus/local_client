@@ -896,6 +896,101 @@ async function checkEventsBehavior() {
   assert(JSON.stringify(calls) === JSON.stringify(['prevent-find', 'find-move:workspace:1']), 'delegated find-next changed');
 }
 
+function shellDependencies(overrides: any = {}) {
+  return {
+    ...navigationDependencies(),
+    ...eventDependencies(),
+    createConversationFindState: createFindState,
+    escAttr: String,
+    focusElementWithoutScroll: () => true,
+    getMarkdownViewer: () => null,
+    revealAgenticFindMatches: () => undefined,
+    ...overrides
+  };
+}
+
+function checkShellFacadeConstruction() {
+  const guard = constructionGuard();
+  const shellModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/index.ts',
+    guard.globals
+  );
+  assertExactKeys(shellModule, ['createShellFeature'], 'Shell index exports changed');
+  const base = shellDependencies();
+  const guarded = {};
+  for (const [name, value] of Object.entries(base)) {
+    guarded[name] = typeof value === 'function' ? guard.boundary(name, value) : value;
+  }
+  const shell = shellModule.createShellFeature(guarded);
+  guard.assertSilent('Shell facade');
+  assert(
+    JSON.stringify(Object.keys(shell)) === JSON.stringify([
+      'mount',
+      'render',
+      'setView',
+      'renderSidebarSummary',
+      'showBootstrapWarning',
+      'withUiBusy',
+      'nextPaintFrame',
+      'resizePromptElement',
+      'conversationFindState',
+      'conversationFindToolbarHtml',
+      'syncConversationFindHighlights',
+      'bindNavigationEvents',
+      'bindQuickViewEvents',
+      'bindGlobalEvents',
+      'renderShutdownProgress'
+    ]),
+    `Shell facade member order changed:${JSON.stringify(Object.keys(shell))}`
+  );
+  assert(!('setPrimaryNavigationOpen' in shell), 'Shell exposed internal navigation API');
+  assert(!('syncVisibleConversationFindHighlights' in shell), 'Shell exposed internal find API');
+}
+
+function checkShellFacadeDelegation() {
+  const calls = [];
+  const document = {
+    documentElement: { classList: { toggle() {}, add() {} } },
+    body: {
+      classList: { toggle() {}, contains() { return false; } },
+      setAttribute() {},
+      removeAttribute() {}
+    },
+    getElementById() { return null; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {}
+  };
+  const window = {
+    innerHeight: 1000,
+    requestAnimationFrame(operation) { operation(); },
+    setTimeout(operation) { operation(); },
+    addEventListener() {}
+  };
+  const shellModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/index.ts',
+    { document, window }
+  );
+  const shell = shellModule.createShellFeature(shellDependencies({
+    mountChat: () => calls.push('mount-chat'),
+    mountAgentic: () => calls.push('mount-agentic'),
+    mountKnowledge: () => calls.push('mount-knowledge'),
+    mountAdmin: () => calls.push('mount-admin')
+  }));
+  shell.mount();
+  assert(
+    JSON.stringify(calls) === JSON.stringify([
+      'mount-chat', 'mount-agentic', 'mount-knowledge', 'mount-admin'
+    ]),
+    `Shell facade mount delegation changed:${JSON.stringify(calls)}`
+  );
+  assert(shell.conversationFindState('invalid').open === false, 'Shell find facade delegation changed');
+  shell.bindQuickViewEvents();
+  shell.renderShutdownProgress({ phase: 'starting' });
+}
+
 async function main() {
   checkConversationFindConstruction();
   checkConversationFindBehavior();
@@ -906,6 +1001,8 @@ async function main() {
   checkShutdownBehavior();
   checkEventsConstruction();
   await checkEventsBehavior();
+  checkShellFacadeConstruction();
+  checkShellFacadeDelegation();
   console.log(JSON.stringify({ ok: true }));
 }
 
