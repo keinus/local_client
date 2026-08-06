@@ -1,0 +1,266 @@
+const { createAgenticTranscript } = require('./transcript');
+const { createAgenticWorkspace, createAgenticThreadId } = require('./workspace');
+const { createAgenticGit } = require('./git');
+const { createAgenticTranscriptView } = require('./transcript-view');
+const { createAgenticView } = require('./view');
+const { createAgenticRunController } = require('./run-controller');
+const { bindAgenticToggleEvent, bindAgenticEvents } = require('./events');
+const { createAgenticSmokeHook } = require('./smoke-hook');
+
+function createAgenticFeature(dependencies: any = {}) {
+  const {
+    state,
+    modelService,
+    getAppApi,
+    withUiBusy,
+    nextPaintFrame,
+    getMarkdownViewer,
+    showNotice,
+    renderViews,
+    updateView,
+    resizePromptElement,
+    conversationFindState,
+    syncConversationFindHighlights,
+    conversationFindToolbarHtml,
+    esc,
+    escAttr,
+    formatTime,
+    formatNumber,
+    formatCharsCompact,
+    formatBytesCompact,
+    appendAgenticReasoningChunk,
+    normalizeAgenticAssistantDisplayText,
+    clipConversationText,
+    afterConversationRender,
+    elementHasVerticalScroll,
+    restoreScrollablePosition,
+    scrollMaxTop,
+    scrollScrollableToBottom,
+    shouldKeepScrollAtBottom,
+    scrollDistanceFromBottom,
+    focusElementWithoutScroll,
+    saveStoredAgenticThreadId,
+    saveStoredAgenticWorkspaceId,
+    loadStoredAgenticWorkspaceId,
+    AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+    LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+    readStoragePreference,
+    agenticEventErrorMessage,
+    agenticEventRequiresApproval,
+    agenticEventNeedsTranscriptRender,
+    agenticEventCanPatchLiveTranscript,
+    mergeAgenticRunEventList,
+    mergeAgenticFinalEventList,
+    mergeAgenticEventListsPreservingLocal,
+    CHAT_ATTACHMENT_ACCEPT,
+    CHAT_ATTACHMENT_MAX_COUNT,
+    CHAT_IMAGE_DEFAULT_PROMPT,
+    CHAT_TEXT_DEFAULT_PROMPT,
+    prepareChatImageAttachment,
+    chatAttachmentMetadata,
+    chatAttachmentMetadataList,
+    chatAttachmentDuplicateKey,
+    buildUserMessageContent,
+    isChatImageFile,
+    buildPromptWithTextAttachments,
+    prepareChatTextAttachment,
+    chatAttachmentFilesFromClipboard
+  } = dependencies;
+  let workspace;
+  let git;
+  let transcriptView;
+  let view;
+  let controller;
+
+  const transcript = createAgenticTranscript({
+    state,
+    activeAgenticRun: (...args) => workspace.activeAgenticRun(...args),
+    esc,
+    escAttr,
+    formatBytesCompact,
+    formatNumber,
+    appendAgenticReasoningChunk,
+    clipConversationText,
+    agenticEventErrorMessage,
+    agenticEventRequiresApproval,
+    agenticEventNeedsTranscriptRender,
+    agenticEventCanPatchLiveTranscript,
+    mergeAgenticEventListsPreservingLocal
+  });
+
+  function addAgenticWorkspaceOpenEvent(type, message) {
+    state.agenticRunEvents = [
+      ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+      { type, message }
+    ].slice(-120);
+    view.render();
+  }
+
+  workspace = createAgenticWorkspace({
+    state,
+    transcript,
+    modelService,
+    storage: {
+      loadStoredAgenticWorkspaceId,
+      saveStoredAgenticThreadId,
+      saveStoredAgenticWorkspaceId
+    },
+    getAppApi,
+    resetOutputScrollState: (...args) => transcriptView.resetOutputScrollState(...args),
+    refreshApprovals: (...args) => controller.refreshApprovals(...args),
+    refreshGit: (...args) => git.refreshAgenticGit(...args),
+    render: (...args) => view.render(...args),
+    addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent
+  });
+
+  git = createAgenticGit({
+    state,
+    esc,
+    escAttr,
+    formatNumber,
+    getAppApi,
+    render: (...args) => view.render(...args),
+    addWorkspaceOpenEvent: addAgenticWorkspaceOpenEvent
+  });
+
+  transcriptView = createAgenticTranscriptView({
+    state,
+    transcript,
+    activeAgenticRun: (...args) => workspace.activeAgenticRun(...args),
+    esc,
+    escAttr,
+    formatTime,
+    afterConversationRender,
+    elementHasVerticalScroll,
+    restoreScrollablePosition,
+    scrollMaxTop,
+    scrollScrollableToBottom,
+    shouldKeepScrollAtBottom,
+    appendAgenticReasoningChunk,
+    normalizeAgenticAssistantDisplayText,
+    conversationFindState,
+    syncConversationFindHighlights,
+    getMarkdownViewer,
+    renderOutputApprovalPanel: (...args) => view.renderOutputApprovalPanel(...args),
+    renderTodoPanelMount: (...args) => view.renderTodoPanelMount(...args),
+    renderTodoRows: (...args) => view.renderTodoPanelMount(...args)
+  });
+
+  view = createAgenticView({
+    state,
+    transcript,
+    transcriptView,
+    git,
+    workspace,
+    modelService,
+    esc,
+    escAttr,
+    formatBytesCompact,
+    formatCharsCompact,
+    formatNumber,
+    focusElementWithoutScroll,
+    resizePromptElement,
+    conversationFindToolbarHtml,
+    CHAT_ATTACHMENT_ACCEPT,
+    CHAT_ATTACHMENT_MAX_COUNT
+  });
+
+  controller = createAgenticRunController({
+    state,
+    transcript,
+    transcriptView,
+    workspace,
+    git,
+    view,
+    modelService,
+    attachments: {
+      CHAT_ATTACHMENT_MAX_COUNT,
+      CHAT_IMAGE_DEFAULT_PROMPT,
+      CHAT_TEXT_DEFAULT_PROMPT,
+      prepareChatImageAttachment,
+      chatAttachmentMetadata,
+      chatAttachmentMetadataList,
+      chatAttachmentDuplicateKey,
+      buildUserMessageContent,
+      isChatImageFile,
+      buildPromptWithTextAttachments,
+      prepareChatTextAttachment
+    },
+    events: {
+      agenticEventErrorMessage,
+      mergeAgenticRunEventList,
+      mergeAgenticFinalEventList
+    },
+    storage: { saveStoredAgenticThreadId },
+    getAppApi,
+    withUiBusy,
+    nextPaintFrame,
+    appendAgenticReasoningChunk,
+    showNotice,
+    createThreadId: createAgenticThreadId
+  });
+
+  const smokeHook = createAgenticSmokeHook({
+    state,
+    transcript,
+    transcriptView,
+    view,
+    controller,
+    workspace,
+    storage: {
+      AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+      LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+      readStoragePreference
+    },
+    events: { mergeAgenticFinalEventList },
+    renderViews,
+    updateView,
+    scrollMaxTop,
+    scrollDistanceFromBottom
+  });
+
+  const actions = {
+    handleLazyDetailsToggle: transcriptView.handleLazyDetailsToggle,
+    handleApprovalClick: controller.handleApprovalClick,
+    resetOutputScrollState: transcriptView.resetOutputScrollState,
+    render: view.render,
+    openSelectedAgenticWorkspace: workspace.openSelectedAgenticWorkspace,
+    refreshAgenticGit: git.refreshAgenticGit,
+    initSelectedAgenticGitRepository: git.initSelectedAgenticGitRepository,
+    runSelectedAgenticGitAction: git.runSelectedAgenticGitAction,
+    selectAgenticWorkspace: workspace.selectAgenticWorkspace,
+    startNewAgenticConversation: workspace.startNewAgenticConversation,
+    applyCommandDraft: controller.applyCommandDraft,
+    removeAttachment: controller.removeAttachment,
+    startRun: controller.startRun,
+    cancelRun: controller.cancelRun,
+    resizePrompt: view.resizePrompt,
+    addAttachmentFiles: controller.addAttachmentFiles,
+    agenticModelLocked: workspace.agenticModelLocked,
+    agenticCapableModelRecords: modelService.agenticCapableModelRecords
+  };
+
+  return {
+    mount: view.mount,
+    render: view.render,
+    bindToggleEvent: () => bindAgenticToggleEvent({
+      host: document.getElementById('view-agentic'),
+      actions
+    }),
+    bindEvents: () => bindAgenticEvents({
+      host: document.getElementById('view-agentic'),
+      state,
+      actions,
+      attachmentFilesFromClipboard: chatAttachmentFilesFromClipboard
+    }),
+    resizePrompt: view.resizePrompt,
+    revealFindMatches: transcriptView.revealFindMatches,
+    onModelsChanged: view.onModelsChanged,
+    eventLabel: transcript.agenticEventLabel,
+    handleStream: controller.handleStream,
+    restoreWorkspaceSelection: workspace.restoreAgenticWorkspaceSelection,
+    installSmokeHook: smokeHook.installSmokeHook
+  };
+}
+
+module.exports = { createAgenticFeature, createAgenticThreadId };

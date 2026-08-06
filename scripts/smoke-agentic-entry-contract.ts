@@ -42,9 +42,9 @@ function main() {
   assert(/agenticRuns:\s*\[\]/.test(renderer), 'renderer state should include agenticRuns');
   assert(/agenticRunEvents:\s*\[\]/.test(renderer), 'renderer state should include agenticRunEvents');
   assert(/agenticApprovals:\s*\[\]/.test(renderer), 'renderer state should include agenticApprovals');
-  assert(/require\('\.\/features\/agentic\/workspace'\)/.test(app), 'renderer should import the temporary Agentic workspace leaf');
-  assert(/require\('\.\/features\/agentic\/view'\)/.test(app), 'renderer should import the temporary Agentic view leaf');
-  assert(/require\('\.\/features\/agentic\/run-controller'\)/.test(app), 'renderer should import the temporary Agentic controller leaf');
+  assert(/require\('\.\/features\/agentic'\)/.test(app), 'renderer should import the sole Agentic feature entry');
+  assert(!/require\(['"]\.\/features\/agentic\//.test(app), 'renderer should not import Agentic leaf modules');
+  assert(/agenticFeature\s*=\s*createAgenticFeature\(\{/.test(app), 'renderer should create one Agentic feature facade');
   assert(/initialAgenticThreadId:\s*loadStoredAgenticThreadId\(\)\s*\|\|\s*createAgenticThreadId\(\)/.test(app), 'stored Agentic thread IDs should short-circuit new ID creation');
   assert(!/createNewAgenticThreadId/.test(app), 'legacy Agentic thread ID creator should be removed');
   assert(/function\s+render\s*\(/.test(agenticView), 'renderer should define the Agentic render operation');

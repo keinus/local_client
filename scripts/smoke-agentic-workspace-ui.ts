@@ -34,6 +34,8 @@ function main() {
   const agenticWorkspaceSource = rendererSourceText(rendererSources, 'renderer/features/agentic/workspace.ts');
   const agenticViewSource = rendererSourceText(rendererSources, 'renderer/features/agentic/view.ts');
   const agenticControllerSource = rendererSourceText(rendererSources, 'renderer/features/agentic/run-controller.ts');
+  const agenticEventBindingsSource = rendererSourceText(rendererSources, 'renderer/features/agentic/events.ts');
+  const agenticSmokeHookSource = rendererSourceText(rendererSources, 'renderer/features/agentic/smoke-hook.ts');
   const agenticAdminSource = rendererSourceText(rendererSources, 'renderer/features/admin/agentic-admin.ts');
   const adminConfigFormSource = rendererSourceText(rendererSources, 'renderer/features/admin/config-form.ts');
   const css = read('renderer/styles.css');
@@ -99,7 +101,7 @@ function main() {
     'startNewAgenticConversation'
   );
   const conversationRunsSource = rendererFunctionSource(rendererSources, 'agenticConversationRuns');
-  const bindEventsSource = rendererFunctionSource(rendererSources, 'bindEvents');
+  const bindEventsSource = rendererFunctionSource(rendererSources, 'bindAgenticEvents');
   const answerPosition = viewSource.indexOf('${renderAgenticAnswerViewer()}');
   const composerPosition = viewSource.indexOf('agentic-composer-panel');
   const legacyToolStepStart = agenticLoop.indexOf('if (isTextToolReplayMode(out.replayMode))');
@@ -121,7 +123,7 @@ function main() {
   assert(/async function\s+restoreAgenticWorkspaceSelection/.test(agenticWorkspaceSource), 'agentic workspace restore helper missing');
   assert(/writeStoragePreference\(LAST_AGENTIC_WORKSPACE_STORAGE_KEY,\s*LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(storageSource), 'selected agentic workspace should be saved to localStorage with legacy migration');
   assert(/listAgenticWorkspaces/.test(agenticWorkspaceSource), 'agentic workspace restore should read saved workspaces');
-  assert(/restoreAgenticWorkspaceSelection\(\)/.test(app), 'bootstrap should restore the last agentic workspace');
+  assert(/agenticFeature\.restoreWorkspaceSelection\(\)/.test(app), 'bootstrap should restore the last agentic workspace');
   assert(/workspace\.policy/.test(agenticWorkspaceSource), 'workspace policy should be captured from IPC response');
   assert(/function\s+renderAgenticWorkspaceScopeSummary/.test(agenticViewSource), 'compact workspace scope summary renderer missing');
   assert(/agentic-workspace-meta/.test(agenticViewSource), 'workspace card should own the compact scope summary');
@@ -153,7 +155,7 @@ function main() {
   assert(/function\s+saveStoredAgenticThreadId/.test(storageSource), 'agentic conversation local persistence helper missing');
   assert(/function\s+startNewAgenticConversation/.test(agenticWorkspaceSource), 'new Agentic conversation helper missing');
   assert(/id="newAgenticConversationBtn"/.test(agenticViewSource), 'new Agentic conversation button missing');
-  assert(/startNewAgenticConversation\(\)/.test(app), 'new Agentic conversation click handler missing');
+  assert(/actions\.startNewAgenticConversation\(\)/.test(agenticEventBindingsSource), 'new Agentic conversation click handler missing');
   assert(/agenticStreamRequestId:\s*''/.test(stateSource), 'agentic stream state missing');
   assert(/function\s+selectedAgenticRun/.test(agenticWorkspaceSource), 'selected run helper missing');
   assert(/function\s+appendAgenticRunOutput/.test(agenticControllerSource), 'agentic live output appender missing');
@@ -245,8 +247,8 @@ function main() {
   assert(/function\s+findAgenticLiveThinkingHost/.test(transcriptViewSource), 'Agentic live thinking append should target the latest step host');
   assert(/findAgenticLiveThinkingHost\(box,\s*run\)/.test(transcriptViewSource), 'Agentic live thinking append should rerender when the latest step host is missing');
   assert(/STORAGE_KEY_PREFIX\s*=\s*'personal-archive'/.test(storageSource), 'Agentic renderer should use the Personal Archive storage prefix');
-  assert(/AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(app), 'Agentic renderer should expose a guarded smoke render hook');
-  assert(/LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(app), 'Agentic renderer should keep the legacy smoke render hook fallback');
+  assert(/AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(agenticSmokeHookSource), 'Agentic renderer should expose a guarded smoke render hook');
+  assert(/LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY/.test(agenticSmokeHookSource), 'Agentic renderer should keep the legacy smoke render hook fallback');
   assert(!/renderAgenticLiveThinkingHtml\(run,\s*isActive\)/.test(liveMessagesSource), 'Agentic live messages should not render one run-level thinking block');
   assert(!/thinking:\s*agenticRunThinkingText\(run\)/.test(transcriptSource), 'Agentic completed messages should not collapse all step reasoning into one thinking block');
   assert(/reasoning_delta/.test(transcriptSource) && /agenticAppendSegmentText/.test(transcriptSource), 'Agentic reasoning deltas should append to segment text, not answer text');
@@ -322,7 +324,7 @@ function main() {
   assert(/data-agentic-command="\$\{escAttr\(item\.command\)\}"/.test(agenticViewSource), 'Agentic command menu items should carry command ids');
   assert(/플랜/.test(agenticViewSource) && /디자인/.test(agenticViewSource) && /MISRA/.test(agenticViewSource) && /리뷰/.test(agenticViewSource) && /디버그/.test(agenticViewSource) && /분담/.test(agenticViewSource), 'Agentic command menu labels missing');
   assert(/misra:\s*'\/misra'/.test(transcriptSource), 'Agentic MISRA command token missing');
-  assert(/applyAgenticCommandDraft\(commandMenuItem\.getAttribute\('data-agentic-command'\)\)/.test(bindEventsSource), 'Agentic command menu selection should write the slash token into the draft');
+  assert(/actions\.applyCommandDraft\(commandMenuItem\.getAttribute\('data-agentic-command'\)\)/.test(bindEventsSource), 'Agentic command menu selection should write the slash token into the draft');
   assert(/state\.agenticCommandMenuOpen\s*=\s*!state\.agenticCommandMenuOpen/.test(bindEventsSource), 'Agentic plus button should toggle the command menu');
   assert(/id="agenticMessages"/.test(answerViewerSource), 'Agentic output should have a dedicated message host');
   assert(/renderAgenticCommandBadge\(run\)/.test(answerViewerSource), 'Agentic output header should render the command badge');
@@ -390,7 +392,7 @@ function main() {
   assert(!/renderAgenticView\(\)/.test(streamHandlerSource), 'Agentic stream handler should not rerender the whole view per delta');
   assert(/function\s+renderAgenticLazyCodeBlock/.test(transcriptViewSource), 'Agentic folded command/result details should use lazy code rendering');
   assert(/data-agentic-lazy-code-host/.test(transcriptViewSource), 'Agentic folded detail bodies should render lightweight lazy hosts');
-  assert(/handleAgenticLazyDetailsToggle/.test(app), 'Agentic lazy detail bodies should hydrate when details are opened');
+  assert(/actions\.handleLazyDetailsToggle/.test(agenticEventBindingsSource), 'Agentic lazy detail bodies should hydrate when details are opened');
   assert(/resetAgenticLazyCodeRegistry\(\)/.test(liveMessagesSource), 'Agentic lazy detail registry should reset with each transcript render');
   assert(/shouldStickToBottom\s*=\s*Boolean\(state\.agenticPinnedToBottom\)/.test(liveAppendSource), 'Agentic live output should respect whether the reader is pinned to the bottom');
   assert(/restoreAgenticOutputAfterMutation\(scrollEl/.test(liveAppendSource), 'Agentic live output should preserve the current reading position when unpinned');
@@ -417,10 +419,10 @@ function main() {
   assert(/rawPrompt:\s*prompt/.test(startRunSource), 'Agentic pending/final runs should retain the raw slash prompt');
   assert(/agenticCommand:\s*promptCommand/.test(startRunSource) || /agenticCommand:\s*completedCommand/.test(startRunSource), 'Agentic pending/final runs should retain command metadata for badges');
   assert(/promptEl\.value\s*=\s*''/.test(startRunSource), 'Agentic start should clear the visible task textarea after accepting a command');
-  assert(/agenticTaskPrompt[\s\S]*resizeAgenticPrompt\(event\.target\)/.test(bindEventsSource), 'Agentic composer input should resize with its content');
+  assert(/agenticTaskPrompt[\s\S]*actions\.resizePrompt\(event\.target\)/.test(bindEventsSource), 'Agentic composer input should resize with its content');
   assert(/agenticTaskPrompt[\s\S]*keydown/.test(bindEventsSource), 'Agentic composer should listen for keyboard submission');
   assert(/event\.key\s*===\s*'Enter'\s*&&\s*!event\.shiftKey/.test(bindEventsSource), 'Agentic Enter should submit without Shift');
-  assert(/event\.preventDefault\(\)[\s\S]*startAgenticRun\(\)/.test(bindEventsSource), 'Agentic Enter submit should prevent newline and start the run');
+  assert(/event\.preventDefault\(\)[\s\S]*actions\.startRun\(\)/.test(bindEventsSource), 'Agentic Enter submit should prevent newline and start the run');
   assert(/event\.streamRequestId\s*!==\s*state\.agenticStreamRequestId/.test(agenticControllerSource), 'agentic stream id guard missing');
   assert(/liveOutput/.test(agenticControllerSource), 'agentic live output state missing');
   assert(!/agenticApprovalPanel/.test(viewSource), 'left Agentic approval panel should be removed from the sidebar');
@@ -430,7 +432,7 @@ function main() {
   assert(/data-agentic-approval-run-id/.test(agenticViewSource), 'approval buttons should carry their owning run id');
   assert(/data-agentic-decision/.test(agenticViewSource), 'approval buttons should carry decision hook');
   assert(/function\s+handleAgenticApprovalClick/.test(agenticControllerSource), 'approval click handler helper missing');
-  assert(/handleAgenticApprovalClick\(approvalButton\)/.test(app), 'approval click handler should be wired in Agentic view');
+  assert(/actions\.handleApprovalClick\(approvalButton\)/.test(agenticEventBindingsSource), 'approval click handler should be wired in Agentic view');
   assert(/approvalStreamRequestId/.test(decideApprovalSource), 'approval resume should allocate a stream request id');
   assert(/continue:\s*false/.test(decideApprovalSource), 'approval decision should not use legacy inline continuation by default');
   assert(/resumeAgenticRun/.test(decideApprovalSource), 'approval approval should call the resume IPC bridge');

@@ -628,6 +628,35 @@ function assertAuxiliaryContracts(sources) {
   for (const [relativePath, expectedExports] of Object.values(AGENTIC_AUXILIARY_EXPORTS)) {
     assertSourceModuleContract(sources, relativePath, expectedExports);
   }
+  const eventsModule = loadRendererModule(
+    repoRoot,
+    AGENTIC_AUXILIARY_EXPORTS.events[0],
+    { document: { getElementById() { return null; } } }
+  );
+  const recorder = eventTargetRecorder();
+  const actions = new Proxy({}, { get() { return () => undefined; } });
+  const eventDependencies = {
+    host: recorder.host,
+    state: {},
+    actions,
+    attachmentFilesFromClipboard: () => []
+  };
+  eventsModule.bindAgenticToggleEvent(eventDependencies);
+  eventsModule.bindAgenticToggleEvent(eventDependencies);
+  eventsModule.bindAgenticEvents(eventDependencies);
+  eventsModule.bindAgenticEvents(eventDependencies);
+  assert.deepStrictEqual(
+    recorder.registrations.map(({ type, options }) => [type, options]),
+    [
+      ['toggle', true],
+      ['click', undefined],
+      ['input', undefined],
+      ['change', undefined],
+      ['keydown', undefined],
+      ['paste', undefined]
+    ],
+    'Agentic event registration order or one-bind guard changed'
+  );
   const guard = constructionGuard();
   const smokeHookModule = loadRendererModule(
     repoRoot,
@@ -647,8 +676,6 @@ async function assertFinalContracts(sources) {
     AGENTIC_INDEX_EXPORTS
   );
   await assertFactoryContract(sources, 'index');
-  const recorder = eventTargetRecorder();
-  assert.deepStrictEqual(recorder.registrations, [], 'event recorder must start empty');
 }
 
 async function main() {

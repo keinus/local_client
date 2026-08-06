@@ -50,6 +50,75 @@ function checkKnowledgeEventBinding(repoRoot) {
   );
 }
 
+function checkAgenticEventBinding(repoRoot) {
+  const registrations = [];
+  const listeners = new Map();
+  const host = {
+    addEventListener(type, listener, options = null) {
+      registrations.push(['view', type, options]);
+      listeners.set(type, listener);
+    }
+  };
+  const calls = [];
+  const actions = new Proxy({}, {
+    get(_target, property) {
+      if (property === 'handleApprovalClick') return (button) => calls.push(['approval', button.id]);
+      if (property === 'startRun') return () => calls.push(['start']);
+      if (property === 'handleLazyDetailsToggle') return () => calls.push(['toggle']);
+      return () => undefined;
+    }
+  });
+  const { bindAgenticToggleEvent, bindAgenticEvents } = loadRendererModule(
+    repoRoot,
+    'renderer/features/agentic/events.ts',
+    { document: { getElementById() { return null; } } }
+  );
+  const dependencies = {
+    host,
+    state: {},
+    actions,
+    attachmentFilesFromClipboard: () => []
+  };
+  bindAgenticToggleEvent(dependencies);
+  bindAgenticToggleEvent(dependencies);
+  bindAgenticEvents(dependencies);
+  bindAgenticEvents(dependencies);
+  assert(
+    JSON.stringify(registrations) === JSON.stringify([
+      ['view', 'toggle', true],
+      ['view', 'click', null],
+      ['view', 'input', null],
+      ['view', 'change', null],
+      ['view', 'keydown', null],
+      ['view', 'paste', null]
+    ]),
+    `Agentic event order or one-bind contract changed:${JSON.stringify(registrations)}`
+  );
+
+  const approvalButton = { id: 'approval-1' };
+  listeners.get('click')({
+    target: {
+      closest(selector) {
+        return selector === '[data-agentic-approval]' ? approvalButton : null;
+      }
+    },
+    preventDefault() {},
+    stopPropagation() {}
+  });
+  listeners.get('keydown')({
+    target: { id: 'agenticTaskPrompt' },
+    key: 'Enter',
+    shiftKey: false,
+    isComposing: false,
+    keyCode: 13,
+    preventDefault() {}
+  });
+  assert(
+    JSON.stringify(calls) === JSON.stringify([['approval', 'approval-1'], ['start']]),
+    `Agentic named action routing changed:${JSON.stringify(calls)}`
+  );
+}
+
 function main() {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-module-runtime-'));
@@ -73,6 +142,7 @@ function main() {
     fs.rmSync(fixtureRoot, { recursive: true, force: true });
   }
   checkKnowledgeEventBinding(repoRoot);
+  checkAgenticEventBinding(repoRoot);
   console.log(JSON.stringify({ ok: true }));
 }
 

@@ -1,10 +1,5 @@
 const { createKnowledgeFeature } = require('./features/knowledge');
-const { createAgenticTranscript } = require('./features/agentic/transcript');
-const { createAgenticTranscriptView } = require('./features/agentic/transcript-view');
-const { createAgenticGit } = require('./features/agentic/git');
-const { createAgenticWorkspace, createAgenticThreadId } = require('./features/agentic/workspace');
-const { createAgenticView } = require('./features/agentic/view');
-const { createAgenticRunController } = require('./features/agentic/run-controller');
+const { createAgenticFeature, createAgenticThreadId } = require('./features/agentic');
 const {
   esc,
   escAttr,
@@ -134,7 +129,7 @@ const { createAdminFeature } = require('./features/admin');
 
 let adminFeature = null;
 let chatFeature = null;
-let agenticView = null;
+let agenticFeature = null;
 
 const modelService = createModelService({
   state,
@@ -142,7 +137,7 @@ const modelService = createModelService({
   getCurrentConfig: currentConfig,
   onRuntimeModelsChanged() {
     chatFeature.onModelsChanged();
-    agenticView.onModelsChanged();
+    agenticFeature.onModelsChanged();
   },
   onAdminModelsChanged() {
     adminFeature.onModelsChanged();
@@ -158,251 +153,64 @@ const {
   refreshRuntimeModels
 } = modelService;
 
-const agenticTranscript = createAgenticTranscript({
+agenticFeature = createAgenticFeature({
   state,
-  activeAgenticRun: (...args) => activeAgenticRun(...args),
-  esc,
-  escAttr,
-  formatBytesCompact,
-  formatNumber,
-  appendAgenticReasoningChunk,
-  clipConversationText,
-  agenticEventErrorMessage,
-  agenticEventRequiresApproval: sharedAgenticEventRequiresApproval,
-  agenticEventNeedsTranscriptRender: sharedAgenticEventNeedsTranscriptRender,
-  agenticEventCanPatchLiveTranscript: sharedAgenticEventCanPatchLiveTranscript,
-  mergeAgenticEventListsPreservingLocal
-});
-
-const {
-  canonicalAgenticCommandName,
-  agenticCommandToken,
-  agenticCommandFromPrompt,
-  normalizeAgenticCommandForDisplay,
-  agenticCommandFromRun,
-  agenticRunDisplayPrompt,
-  renderAgenticCommandBadge,
-  agenticRunTitle,
-  agenticRunTimeLabel,
-  agenticRunIdValue,
-  agenticRunThreadId,
-  agenticRunWorkspaceId,
-  agenticRunEventList,
-  mergeAgenticRunPreservingLocal,
-  agenticRunTranscriptSegments,
-  agenticLatestReasoningSegment,
-  agenticEventLabel,
-  agenticEventSummary,
-  agenticEventOutputText,
-  agenticEventRequiresApproval,
-  agenticEventNeedsTranscriptRender,
-  agenticEventCanPatchLiveTranscript,
-  agenticErrorStatus,
-  agenticStreamErrorEvent,
-  agenticErrorGroups,
-  agenticSegmentKind,
-  agenticIsStepActivitySegment,
-  agenticErrorGroupKey,
-  agenticSegmentTitle,
-  agenticSegmentSummary,
-  agenticSegmentDataText,
-  agenticInlineSummary,
-  agenticModelStepSummary,
-  agenticStepActivitySummary,
-  agenticStepActivityTone,
-  agenticTodosFromOutput,
-  agenticTodoEvidenceText,
-  agenticTodoStatusTone,
-  agenticTodoStatusLabel,
-  agenticToolInputSummary,
-  agenticToolResultSummary,
-  latestAgenticTodoOutput,
-  agenticCurrentActivity,
-  agenticRunAnswerText,
-  agenticRunThinkingText,
-  isAgenticRunLive,
-  agenticInputBlocked,
-  shouldRenderAgenticManualMessages,
-  agenticConversationRuns,
-  agenticRunMessages,
-  agenticConversationMessages
-} = agenticTranscript;
-
-const agenticTranscriptView = createAgenticTranscriptView({
-  state,
-  transcript: agenticTranscript,
-  activeAgenticRun: (...args) => activeAgenticRun(...args),
+  modelService,
+  getAppApi,
+  withUiBusy,
+  nextPaintFrame,
+  getMarkdownViewer: () => window.ChatMarkdownViewer,
+  showNotice: (...args) => showChatNotice(...args),
+  renderViews,
+  updateView,
+  resizePromptElement,
+  conversationFindState,
+  syncConversationFindHighlights,
+  conversationFindToolbarHtml,
   esc,
   escAttr,
   formatTime,
+  formatNumber,
+  formatCharsCompact,
+  formatBytesCompact,
+  appendAgenticReasoningChunk,
+  normalizeAgenticAssistantDisplayText,
+  clipConversationText,
   afterConversationRender,
   elementHasVerticalScroll,
   restoreScrollablePosition,
   scrollMaxTop,
   scrollScrollableToBottom,
   shouldKeepScrollAtBottom,
-  appendAgenticReasoningChunk,
-  normalizeAgenticAssistantDisplayText,
-  conversationFindState: (...args) => conversationFindState(...args),
-  syncConversationFindHighlights: (...args) => syncConversationFindHighlights(...args),
-  getMarkdownViewer: () => window.ChatMarkdownViewer,
-  renderOutputApprovalPanel: (...args) => renderAgenticOutputApprovalPanel(...args),
-  renderTodoPanelMount: (...args) => renderAgenticTodoPanelMount(...args),
-  renderTodoRows: (...args) => renderAgenticTodoPanelMount(...args)
-});
-
-const {
-  scheduleMessagesRender: scheduleAgenticMessagesRender,
-  flushMessagesRender: flushAgenticMessagesRender,
-  renderRunMessagesFromState: renderAgenticRunMessagesFromState,
-  renderMessages: renderAgenticMessages,
-  unmountMessages: unmountAgenticMessages,
-  detachMessagesForViewRender: detachAgenticMessagesForViewRender,
-  appendLiveOutput: appendAgenticLiveOutput,
-  appendLiveThinking: appendAgenticLiveThinking,
-  resetOutputScrollState: resetAgenticOutputScrollState,
-  outputScrollElement: agenticOutputScrollElement,
-  revealFindMatches: revealAgenticLazyFindMatches,
-  handleLazyDetailsToggle: handleAgenticLazyDetailsToggle,
-  bindOutputScroll: bindAgenticOutputScroll,
-  snapshotRenderCounters: snapshotAgenticRenderCounters
-} = agenticTranscriptView;
-
-const agenticGit = createAgenticGit({
-  state,
-  esc,
-  escAttr,
-  formatNumber,
-  getAppApi,
-  render: (...args) => renderAgenticView(...args),
-  addWorkspaceOpenEvent: (...args) => addAgenticWorkspaceOpenEvent(...args)
-});
-
-const {
-  renderAgenticGitPanel,
-  renderAgenticGitModal,
-  refreshAgenticGit,
-  runSelectedAgenticGitAction,
-  initSelectedAgenticGitRepository
-} = agenticGit;
-
-const agenticWorkspace = createAgenticWorkspace({
-  state,
-  transcript: agenticTranscript,
-  modelService,
-  storage: {
-    loadStoredAgenticWorkspaceId,
-    saveStoredAgenticThreadId,
-    saveStoredAgenticWorkspaceId
-  },
-  getAppApi,
-  resetOutputScrollState: (...args) => resetAgenticOutputScrollState(...args),
-  refreshApprovals: (...args) => refreshAgenticApprovals(...args),
-  refreshGit: (...args) => refreshAgenticGit(...args),
-  render: (...args) => renderAgenticView(...args),
-  addWorkspaceOpenEvent: (...args) => addAgenticWorkspaceOpenEvent(...args)
-});
-
-const {
-  agenticThreadModel,
-  agenticModelLocked,
-  resolveAgenticModelSelection,
-  agenticRunMatchesCurrentThread,
-  selectedAgenticRun,
-  activeAgenticRun,
-  explicitlySelectedAgenticRun,
-  latestCurrentThreadAgenticRun,
-  agenticTodoPanelRun,
-  applyAgenticWorkspaceSelection,
-  refreshAgenticRuns,
-  startNewAgenticConversation,
-  selectAgenticWorkspace,
-  openSelectedAgenticWorkspace,
-  restoreAgenticWorkspaceSelection
-} = agenticWorkspace;
-
-agenticView = createAgenticView({
-  state,
-  transcript: agenticTranscript,
-  transcriptView: agenticTranscriptView,
-  git: agenticGit,
-  workspace: agenticWorkspace,
-  modelService,
-  esc,
-  escAttr,
-  formatBytesCompact,
-  formatCharsCompact,
-  formatNumber,
+  scrollDistanceFromBottom,
   focusElementWithoutScroll,
-  resizePromptElement,
-  conversationFindToolbarHtml,
+  saveStoredAgenticThreadId,
+  saveStoredAgenticWorkspaceId,
+  loadStoredAgenticWorkspaceId,
+  AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+  LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
+  readStoragePreference,
+  agenticEventErrorMessage,
+  agenticEventRequiresApproval: sharedAgenticEventRequiresApproval,
+  agenticEventNeedsTranscriptRender: sharedAgenticEventNeedsTranscriptRender,
+  agenticEventCanPatchLiveTranscript: sharedAgenticEventCanPatchLiveTranscript,
+  mergeAgenticRunEventList,
+  mergeAgenticFinalEventList,
+  mergeAgenticEventListsPreservingLocal,
   CHAT_ATTACHMENT_ACCEPT,
-  CHAT_ATTACHMENT_MAX_COUNT
+  CHAT_ATTACHMENT_MAX_COUNT,
+  CHAT_IMAGE_DEFAULT_PROMPT,
+  CHAT_TEXT_DEFAULT_PROMPT,
+  prepareChatImageAttachment,
+  chatAttachmentMetadata,
+  chatAttachmentMetadataList,
+  chatAttachmentDuplicateKey,
+  buildUserMessageContent,
+  isChatImageFile,
+  buildPromptWithTextAttachments,
+  prepareChatTextAttachment,
+  chatAttachmentFilesFromClipboard
 });
-
-const {
-  mount: mountAgenticView,
-  render: renderAgenticView,
-  resizePrompt: resizeAgenticPrompt,
-  renderAttachmentPreview: renderAgenticAttachmentPreview,
-  renderOutputApprovalPanel: renderAgenticOutputApprovalPanel,
-  renderTodoPanelMount: renderAgenticTodoPanelMount
-} = agenticView;
-
-const agenticRunController = createAgenticRunController({
-  state,
-  transcript: agenticTranscript,
-  transcriptView: agenticTranscriptView,
-  workspace: agenticWorkspace,
-  git: agenticGit,
-  view: agenticView,
-  modelService,
-  attachments: {
-    CHAT_ATTACHMENT_MAX_COUNT,
-    CHAT_IMAGE_DEFAULT_PROMPT,
-    CHAT_TEXT_DEFAULT_PROMPT,
-    prepareChatImageAttachment,
-    chatAttachmentMetadata,
-    chatAttachmentMetadataList,
-    chatAttachmentDuplicateKey,
-    buildUserMessageContent,
-    isChatImageFile,
-    buildPromptWithTextAttachments,
-    prepareChatTextAttachment
-  },
-  events: {
-    agenticEventErrorMessage,
-    mergeAgenticRunEventList,
-    mergeAgenticFinalEventList
-  },
-  storage: { saveStoredAgenticThreadId },
-  getAppApi,
-  withUiBusy,
-  nextPaintFrame,
-  appendAgenticReasoningChunk,
-  showNotice: (...args) => showChatNotice(...args),
-  createThreadId: createAgenticThreadId
-});
-
-const {
-  hasDuplicateAttachment: hasDuplicateAgenticAttachment,
-  addAttachmentFiles: addAgenticAttachmentFiles,
-  removeAttachment: removeAgenticAttachment,
-  applyCommandDraft: applyAgenticCommandDraft,
-  updateRun: updateAgenticRun,
-  appendRunOutput: appendAgenticRunOutput,
-  appendRunThinking: appendAgenticRunThinking,
-  appendRunEvent: appendAgenticRunEvent,
-  appendFinalReplayChunk: appendAgenticFinalReplayChunk,
-  takeFinalReplayText: takeAgenticFinalReplayText,
-  clearFinalReplay: clearAgenticFinalReplay,
-  refreshApprovals: refreshAgenticApprovals,
-  decideApproval: decideAgenticApproval,
-  handleApprovalClick: handleAgenticApprovalClick,
-  startRun: startAgenticRun,
-  cancelRun: cancelAgenticRun,
-  handleStream: handleAgenticStream
-} = agenticRunController;
 
 const jobService = createJobService({
   state,
@@ -483,8 +291,8 @@ chatFeature = createChatFeature({
     onHistoryChanged: (...args) => adminFeature.onHistoryChanged(...args)
   },
   agenticPorts: {
-    handleStream: handleAgenticStream,
-    eventLabel: agenticEventLabel
+    handleStream: agenticFeature.handleStream,
+    eventLabel: agenticFeature.eventLabel
   }
 });
 
@@ -703,7 +511,7 @@ function syncConversationFindHighlights(surface, options: any = {}) {
     renderConversationFindControls(key);
     return;
   }
-  if (key === 'agentic') revealAgenticLazyFindMatches(container, query);
+  if (key === 'agentic') agenticFeature.revealFindMatches(container, query);
   const result = api.applyFindHighlights(container, {
     namespace: key,
     query,
@@ -1004,7 +812,7 @@ function renderMenu() {
 
 function renderViews() {
   mountChatView();
-  mountAgenticView();
+  agenticFeature.mount();
 
   knowledgeFeature.mount();
 
@@ -1021,7 +829,7 @@ function updateView() {
   renderMenu();
   renderWorkspaceSidebar();
   renderWorkspaceModeUi();
-  renderAgenticView();
+  agenticFeature.render();
   knowledgeFeature.render();
   adminFeature.render();
   renderWorkspaceConversation();
@@ -1078,13 +886,6 @@ function jobTone(status) {
 
 
 
-function addAgenticWorkspaceOpenEvent(type, message) {
-  state.agenticRunEvents = [
-    ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
-    { type, message }
-  ].slice(-120);
-  renderAgenticView();
-}
 
 
 
@@ -1170,198 +971,19 @@ function bindEvents() {
     if (!input) return;
     updateConversationFindQuery(input.dataset.conversationFindInput, input.value || '');
   });
-  document.getElementById('view-agentic')?.addEventListener('toggle', handleAgenticLazyDetailsToggle, true);
+  agenticFeature.bindToggleEvent();
 
   document.querySelectorAll('[data-quick-view]').forEach((button) => {
     button.addEventListener('click', () => setView(button.dataset.quickView));
   });
 
-  document.getElementById('view-agentic')?.addEventListener('click', (event) => {
-    const target = event.target;
-    const approvalButton = target?.closest?.('[data-agentic-approval]');
-    if (approvalButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      handleAgenticApprovalClick(approvalButton);
-      return;
-    }
-    const runButton = target?.closest?.('[data-agentic-run-id]');
-    if (runButton) {
-      state.agenticSelectedRunId = String(runButton.getAttribute('data-agentic-run-id') || '');
-      resetAgenticOutputScrollState();
-      renderAgenticView();
-      return;
-    }
-    const workspaceActionButton = target?.closest?.('[data-agentic-workspace-action]');
-    if (workspaceActionButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (workspaceActionButton.disabled) return;
-      openSelectedAgenticWorkspace(String(workspaceActionButton.getAttribute('data-agentic-workspace-action') || ''));
-      return;
-    }
-    const gitModalClose = target?.closest?.('[data-agentic-git-modal-close]');
-    if (gitModalClose || target?.getAttribute?.('data-agentic-git-modal-backdrop') != null) {
-      event.preventDefault();
-      event.stopPropagation();
-      state.agenticGitModalOpen = false;
-      renderAgenticView();
-      return;
-    }
-    const gitDetailsButton = target?.closest?.('[data-agentic-git-details]');
-    if (gitDetailsButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (gitDetailsButton.disabled) return;
-      state.agenticGitModalOpen = true;
-      renderAgenticView();
-      return;
-    }
-    const gitRefreshButton = target?.closest?.('[data-agentic-git-refresh]');
-    if (gitRefreshButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (gitRefreshButton.disabled) return;
-      void refreshAgenticGit({ render: true });
-      return;
-    }
-    const gitInitButton = target?.closest?.('[data-agentic-git-init]');
-    if (gitInitButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (gitInitButton.disabled) return;
-      void initSelectedAgenticGitRepository();
-      return;
-    }
-    const gitScopeButton = target?.closest?.('[data-agentic-git-scope]');
-    if (gitScopeButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (gitScopeButton.disabled) return;
-      state.agenticGitScope = String(gitScopeButton.getAttribute('data-agentic-git-scope') || 'unstaged');
-      void refreshAgenticGit({ render: true });
-      return;
-    }
-    const gitFileButton = target?.closest?.('[data-agentic-git-file]');
-    if (gitFileButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      state.agenticGitDiffPath = String(gitFileButton.getAttribute('data-agentic-git-file') || '').trim();
-      void refreshAgenticGit({ render: true });
-      return;
-    }
-    const gitActionButton = target?.closest?.('[data-agentic-git-action]');
-    if (gitActionButton) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (gitActionButton.disabled) return;
-      void runSelectedAgenticGitAction(gitActionButton);
-      return;
-    }
-    if (target?.closest?.('#agenticWorkspacePickerBtn')) {
-      selectAgenticWorkspace();
-      return;
-    }
-    if (target?.closest?.('#newAgenticConversationBtn')) {
-      startNewAgenticConversation();
-      return;
-    }
-    const commandMenuItem = target?.closest?.('[data-agentic-command-menu-action]');
-    if (commandMenuItem) {
-      const action = String(commandMenuItem.getAttribute('data-agentic-command-menu-action') || '');
-      state.agenticCommandMenuOpen = false;
-      if (action === 'attach') {
-        if (state.agenticRunning) return;
-        renderAgenticView();
-        setTimeout(() => document.getElementById('agenticFileInput')?.click(), 0);
-        return;
-      }
-      if (action === 'command') {
-        applyAgenticCommandDraft(commandMenuItem.getAttribute('data-agentic-command'));
-        return;
-      }
-    }
-    if (target?.closest?.('#attachAgenticFileBtn')) {
-      if (state.agenticRunning) return;
-      state.agenticCommandMenuOpen = !state.agenticCommandMenuOpen;
-      renderAgenticView();
-      return;
-    }
-    const removeAttachmentButton = target?.closest?.('[data-agentic-attachment-remove]');
-    if (removeAttachmentButton) {
-      removeAgenticAttachment(removeAttachmentButton.dataset.agenticAttachmentRemove);
-      return;
-    }
-    if (target?.closest?.('#startAgenticRunBtn')) {
-      startAgenticRun();
-      return;
-    }
-    if (target?.closest?.('#cancelAgenticRunBtn')) {
-      cancelAgenticRun();
-      return;
-    }
-    if (state.agenticCommandMenuOpen && !target?.closest?.('#agenticCommandMenu')) {
-      state.agenticCommandMenuOpen = false;
-      renderAgenticView();
-    }
-  });
-  document.getElementById('view-agentic')?.addEventListener('input', (event) => {
-    if (event.target?.id === 'agenticTaskPrompt') {
-      state.agenticTaskDraft = String(event.target.value || '');
-      resizeAgenticPrompt(event.target);
-    } else if (event.target?.id === 'agenticGitCommitMessage') {
-      state.agenticGitCommitMessage = String(event.target.value || '');
-    } else if (event.target?.id === 'agenticGitWorktreeName') {
-      state.agenticGitWorktreeName = String(event.target.value || '');
-    } else if (event.target?.id === 'agenticGitWorktreeBase') {
-      state.agenticGitWorktreeBase = String(event.target.value || '');
-    }
-  });
-  document.getElementById('view-agentic')?.addEventListener('change', (event) => {
-    if (event.target?.id === 'agenticFileInput') {
-      const files = event.target?.files;
-      void addAgenticAttachmentFiles(files);
-      if (event.target) event.target.value = '';
-    }
-    if (event.target?.id !== 'agenticModelSelect' || agenticModelLocked()) return;
-    const selectedModel = String(event.target.value || '').trim();
-    if (!agenticCapableModelRecords().some((row) => row.id === selectedModel)) return;
-    state.agenticModel = selectedModel;
-    renderAgenticView();
-  });
-  document.getElementById('view-agentic')?.addEventListener('keydown', (event) => {
-    if (state.agenticGitModalOpen && event.key === 'Escape') {
-      event.preventDefault();
-      state.agenticGitModalOpen = false;
-      renderAgenticView();
-      return;
-    }
-    if (state.agenticCommandMenuOpen && event.key === 'Escape') {
-      event.preventDefault();
-      state.agenticCommandMenuOpen = false;
-      renderAgenticView();
-      return;
-    }
-    if (event.target?.id === 'agenticTaskPrompt' && event.key === 'Enter' && !event.shiftKey) {
-      if (event.isComposing || Number(event.keyCode) === 229) return;
-      event.preventDefault();
-      if (state.agenticRunning) return;
-      startAgenticRun();
-    }
-  });
-  document.getElementById('view-agentic')?.addEventListener('paste', (event) => {
-    if (event.target?.id !== 'agenticTaskPrompt' || state.agenticRunning) return;
-    const files = chatAttachmentFilesFromClipboard(event.clipboardData);
-    if (!files.length) return;
-    event.preventDefault();
-    void addAgenticAttachmentFiles(files);
-  });
+  agenticFeature.bindEvents();
 
   chatFeature.bindEvents();
   window.addEventListener('resize', () => {
     renderWorkspaceModeUi();
     resizeWorkspacePrompt();
-    resizeAgenticPrompt();
+    agenticFeature.resizePrompt();
   });
   window.addEventListener('beforeunload', (event) => {
     if (knowledgeFeature.confirmNavigation('', { force: true, beforeUnload: true })) return;
@@ -1377,188 +999,7 @@ function bindEvents() {
   adminFeature.bindEvents();
 }
 
-function agenticSmokeRenderHookEnabled() {
-  try {
-    return readStoragePreference(
-      AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY,
-      LEGACY_AGENTIC_SMOKE_RENDER_HOOK_STORAGE_KEY
-    ) === '1';
-  } catch {
-    return false;
-  }
-}
 
-function installAgenticSmokeRenderHook() {
-  if (!agenticSmokeRenderHookEnabled()) return;
-  window.__agenticSmokeRender = {
-    renderRun(run) {
-      const input = run && typeof run === 'object' ? run : {};
-      const runId = agenticRunIdValue(input, 'agentic_smoke_run');
-      return this.renderRuns({
-        threadId: input.threadId || input.thread_id || 'agentic-smoke-thread',
-        selectedRunId: runId,
-        activeRunId: runId,
-        running: String(input.status || '').toLowerCase() === 'running',
-        runs: [{ ...input, runId }]
-      });
-    },
-    renderRuns(input) {
-      input = input && typeof input === 'object' ? input : {};
-      const rows = Array.isArray(input.runs) ? input.runs : [];
-      const threadId = String(input.threadId || input.thread_id || 'agentic-smoke-thread').trim();
-      const activeRunId = String(input.activeRunId || input.active_run_id || '').trim();
-      const selectedRunId = Object.prototype.hasOwnProperty.call(input, 'selectedRunId')
-        ? String(input.selectedRunId || '').trim()
-        : activeRunId;
-      state.view = 'agentic';
-      state.agenticWorkspaceId = 'agentic-smoke-workspace';
-      state.agenticWorkspaceDisplayName = 'Agentic Smoke Workspace';
-      state.agenticWorkspaceRootLabel = 'D:\\Study\\local_client';
-      state.agenticThreadId = threadId;
-      state.agenticApprovals = Array.isArray(input.approvals) ? input.approvals : [];
-      state.agenticFinalizedApprovalIds = Array.isArray(input.finalizedApprovalIds) ? input.finalizedApprovalIds : [];
-      state.agenticApprovalsLoaded = input.approvalsLoaded !== false;
-      state.agenticApprovalsRefreshing = input.approvalsRefreshing === true;
-      state.agenticRunning = input.running === true || rows.some((row) => (
-        agenticRunIdValue(row) === activeRunId && String(row?.status || '').toLowerCase() === 'running'
-      ));
-      state.agenticRunId = activeRunId;
-      state.agenticSelectedRunId = selectedRunId;
-      const localRunById = new Map((Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-        .map((row) => [agenticRunIdValue(row), row])
-        .filter(([id]) => id));
-      state.agenticRuns = rows.map((row, index) => {
-        const item = row && typeof row === 'object' ? row : {};
-        const itemRunId = agenticRunIdValue(item, `agentic_smoke_run_${index}`);
-        const itemThreadId = String(item.threadId || item.thread_id || threadId).trim();
-        const normalized = {
-          runId: itemRunId,
-          threadId: itemThreadId,
-          thread_id: itemThreadId,
-          status: item.status || 'running',
-          prompt: item.prompt || item.task || 'Agentic smoke render',
-          rawPrompt: item.rawPrompt || item.raw_prompt || '',
-          raw_prompt: item.rawPrompt || item.raw_prompt || '',
-          ...(item.agenticCommand || item.agentic_command ? {
-            agenticCommand: item.agenticCommand || item.agentic_command,
-            agentic_command: item.agentic_command || item.agenticCommand
-          } : {}),
-          liveOutput: item.liveOutput || '',
-          liveThinking: item.liveThinking || '',
-          finalText: item.finalText || item.final_text || '',
-          error: item.error || '',
-          errorDetails: item.errorDetails || item.error_details || null,
-          errorLog: Array.isArray(item.errorLog || item.error_log) ? [...(item.errorLog || item.error_log)] : [],
-          agenticEvents: Array.isArray(item.agenticEvents || item.events) ? [...(item.agenticEvents || item.events)] : [],
-          startedAt: item.startedAt || item.createdAt || new Date().toISOString(),
-          completedAt: item.completedAt || item.updatedAt || item.startedAt || item.createdAt || new Date().toISOString()
-        };
-        return mergeAgenticRunPreservingLocal(normalized, localRunById.get(itemRunId));
-      });
-      renderViews();
-      updateView();
-      return this.snapshot();
-    },
-    completeRun(run) {
-      const input = run && typeof run === 'object' ? run : {};
-      const runId = agenticRunIdValue(input, state.agenticRunId || state.agenticSelectedRunId);
-      const existing = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
-        .find((row) => agenticRunIdValue(row) === runId);
-      if (!runId || !existing) return this.snapshot();
-      const finalEvents = mergeAgenticFinalEventList(
-        agenticRunEventList(existing),
-        Array.isArray(input.agenticEvents || input.events) ? (input.agenticEvents || input.events) : []
-      );
-      updateAgenticRun(runId, {
-        ...input,
-        runId,
-        status: input.status || 'completed',
-        finalText: input.finalText || input.final_text || existing.finalText || '',
-        liveOutput: input.liveOutput || input.live_output || input.finalText || input.final_text || existing.liveOutput || '',
-        agenticEvents: finalEvents,
-        error: input.error || existing.error || '',
-        errorDetails: input.errorDetails || input.error_details || existing.errorDetails || existing.error_details || null,
-        completedAt: input.completedAt || new Date().toISOString()
-      });
-      state.agenticRunning = false;
-      state.agenticStreamRequestId = '';
-      state.agenticRunId = runId;
-      state.agenticSelectedRunId = runId;
-      if (!flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
-        renderAgenticMessages();
-      }
-      renderAgenticView({ preserveMessages: true, refreshRunId: runId });
-      return this.snapshot();
-    },
-    appendEvent(event) {
-      const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
-      const type = String(event?.type || '').trim();
-      let patched = false;
-      appendAgenticRunEvent(runId, event);
-      if (event?.reasoning) {
-        appendAgenticRunThinking(runId, event.reasoning);
-        patched = appendAgenticLiveThinking(runId, event.reasoning) || patched;
-      }
-      if (event?.text || event?.delta) {
-        const chunk = event.text || event.delta;
-        appendAgenticRunOutput(runId, chunk);
-        if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
-          patched = appendAgenticLiveOutput(runId, chunk) || patched;
-        }
-      }
-      if (!patched || !agenticEventCanPatchLiveTranscript(type)) {
-        if (!renderAgenticRunMessagesFromState(runId)) renderAgenticMessages();
-      }
-      return this.snapshot();
-    },
-    streamEvent(event) {
-      const input = event && typeof event === 'object' ? event : {};
-      const streamRequestId = String(input.streamRequestId || state.agenticStreamRequestId || 'agentic-smoke-stream').trim();
-      state.agenticStreamRequestId = streamRequestId;
-      handleAgenticStream({ ...input, streamRequestId });
-      flushAgenticMessagesRender();
-      return this.snapshot();
-    },
-    resetScroll() {
-      resetAgenticOutputScrollState();
-      return this.scrollSnapshot();
-    },
-    scrollSnapshot() {
-      const box = agenticOutputScrollElement(document.getElementById('agenticMessages'));
-      const stage = document.querySelector('#view-agentic .agentic-message-stage');
-      return {
-        pinned: Boolean(state.agenticPinnedToBottom),
-        scrollTop: Math.round(Number(box?.scrollTop || 0)),
-        maxTop: Math.round(scrollMaxTop(box)),
-        scrollHeight: Math.round(Number(box?.scrollHeight || 0)),
-        clientHeight: Math.round(Number(box?.clientHeight || 0)),
-        overflowY: box ? String(window.getComputedStyle(box).overflowY || '') : '',
-        stageScrollTop: Math.round(Number(stage?.scrollTop || 0)),
-        stageScrollHeight: Math.round(Number(stage?.scrollHeight || 0)),
-        stageClientHeight: Math.round(Number(stage?.clientHeight || 0)),
-        stageOverflowY: stage ? String(window.getComputedStyle(stage).overflowY || '') : '',
-        distanceFromBottom: Math.round(scrollDistanceFromBottom(box)),
-        jumpHidden: Boolean(document.getElementById('agenticJumpToLatestBtn')?.hidden)
-      };
-    },
-    snapshot() {
-      const box = document.getElementById('agenticMessages');
-      const run = selectedAgenticRun();
-      return {
-        reasoningSegments: box ? box.querySelectorAll('[data-agentic-segment-kind="reasoning"]').length : 0,
-        liveThinkingHosts: box ? box.querySelectorAll('[data-agentic-live-thinking="true"]').length : 0,
-        liveThinkingSegmentId: box?.querySelector('[data-agentic-live-thinking="true"]')?.dataset?.agenticSegmentId || '',
-        ...snapshotAgenticRenderCounters(),
-        approvalControlCount: box ? box.querySelectorAll('[data-agentic-approval]').length : 0,
-        approvalIds: box ? [...box.querySelectorAll('[data-agentic-approval]')].map((button) => String(button.getAttribute('data-agentic-approval') || '')) : [],
-        approvalRunIds: box ? [...box.querySelectorAll('[data-agentic-approval]')].map((button) => String(button.getAttribute('data-agentic-approval-run-id') || '')) : [],
-        eventTypes: agenticRunEventList(run).map((event) => String(event?.type || event?.event || '')),
-        finalText: String(run?.finalText || run?.final_text || ''),
-        text: box?.innerText || ''
-      };
-    }
-  };
-}
 
 const SHUTDOWN_PHASES = {
   starting: { progress: 5, status: '종료 준비 중', detail: '종료 요청을 확인하고 새 작업 접수를 중지합니다.' },
@@ -1633,7 +1074,7 @@ async function bootstrap() {
   renderViews();
   updateView();
   bindEvents();
-  installAgenticSmokeRenderHook();
+  agenticFeature.installSmokeHook();
   syncChatControls();
   adminFeature.syncConfigForm();
 
@@ -1679,7 +1120,7 @@ async function bootstrap() {
     adminFeature.refreshSkills(),
     adminFeature.refreshAgenticTools(),
     adminFeature.refreshAgenticMcp(),
-    restoreAgenticWorkspaceSelection()
+    agenticFeature.restoreWorkspaceSelection()
   ]);
   const failed = settled
     .map((entry, index) => ({ entry, index }))
