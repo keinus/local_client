@@ -55,6 +55,7 @@
     "smoke:renderer-admin": "npm run build:node && node build/scripts/smoke-renderer-admin.js",
     "smoke:renderer-chat": "npm run build:node && node build/scripts/smoke-renderer-chat.js",
     "smoke:renderer-knowledge": "npm run build:node && node build/scripts/smoke-renderer-knowledge.js",
+    "smoke:renderer-agentic": "npm run build:node && node build/scripts/smoke-renderer-agentic.js",
     "smoke:chat-model-sync": "npm run build:node && node build/scripts/smoke-chat-model-sync.js",
     "smoke:long-prompt-rendering": "npm run build && node build/scripts/smoke-long-prompt-rendering.js",
     "smoke:knowledge-ui": "npm run build && node build/scripts/smoke-knowledge-wiki-ui.js",
