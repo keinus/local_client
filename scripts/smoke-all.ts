@@ -36,6 +36,7 @@ const suites = [
   nodeScript('smoke-renderer-chat'),
   nodeScript('smoke-renderer-knowledge'),
   nodeScript('smoke-renderer-agentic'),
+  nodeScript('smoke-renderer-shell'),
   nodeScript('smoke-long-prompt-rendering'),
   nodeScript('smoke-context'),
   nodeScript('smoke-citation-audit'),
