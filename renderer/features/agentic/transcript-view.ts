@@ -1,0 +1,1103 @@
+function createAgenticTranscriptView(dependencies: any = {}) {
+  const {
+    state,
+    transcript,
+    activeAgenticRun,
+    esc,
+    escAttr,
+    formatTime,
+    afterConversationRender,
+    elementHasVerticalScroll,
+    restoreScrollablePosition,
+    scrollMaxTop,
+    scrollScrollableToBottom,
+    shouldKeepScrollAtBottom,
+    appendAgenticReasoningChunk,
+    normalizeAgenticAssistantDisplayText,
+    conversationFindState,
+    syncConversationFindHighlights,
+    getMarkdownViewer,
+    renderOutputApprovalPanel,
+    renderTodoPanelMount,
+    renderTodoRows
+  } = dependencies;
+  const {
+    agenticConversationRuns,
+    agenticErrorGroupKey,
+    agenticErrorGroups,
+    agenticErrorStatus,
+    agenticInlineSummary,
+    agenticIsStepActivitySegment,
+    agenticLatestReasoningSegment,
+    agenticModelStepSummary,
+    agenticRunIdValue,
+    agenticRunMessages,
+    agenticRunThinkingText,
+    agenticRunTranscriptSegments,
+    agenticSegmentDataText,
+    agenticSegmentKind,
+    agenticSegmentSummary,
+    agenticSegmentTitle,
+    agenticStepActivitySummary,
+    agenticStepActivityTone,
+    agenticToolInputSummary,
+    agenticToolResultSummary,
+    isAgenticRunLive,
+    shouldRenderAgenticManualMessages
+  } = transcript;
+
+  function markdownViewer() {
+    return typeof getMarkdownViewer === 'function' ? getMarkdownViewer() : null;
+  }
+
+  let agenticMessagesRenderFrame = 0;
+
+  let agenticMessagesFullRenderCount = 0;
+
+  let agenticRunPartialRenderCount = 0;
+
+  let agenticLiveOutputAppendCount = 0;
+
+  let agenticLiveThinkingPatchCount = 0;
+
+  let agenticLivePostMutationFrame = 0;
+
+  let agenticOutputMutationObserver: MutationObserver | null = null;
+
+  let agenticLazyCodeByKey = new Map();
+
+  function scheduleAgenticMessagesRender() {
+    if (agenticMessagesRenderFrame) return;
+    agenticMessagesRenderFrame = window.requestAnimationFrame(() => {
+      agenticMessagesRenderFrame = 0;
+      if (!renderAgenticRunMessagesFromState()) renderAgenticMessages();
+    });
+  }
+
+  function flushAgenticMessagesRender() {
+    if (!agenticMessagesRenderFrame) return false;
+    window.cancelAnimationFrame(agenticMessagesRenderFrame);
+    agenticMessagesRenderFrame = 0;
+    if (!renderAgenticRunMessagesFromState()) renderAgenticMessages();
+    return true;
+  }
+
+  function agenticLazyCodeValueHasContent(value) {
+    if (value == null) return false;
+    if (typeof value === 'string') return Boolean(value.trim());
+    if (typeof value === 'number' || typeof value === 'boolean') return true;
+    if (Array.isArray(value)) return value.length > 0;
+    if (typeof value === 'object') return Object.keys(value).length > 0;
+    return Boolean(String(value || '').trim());
+  }
+
+  function agenticLazyCodeKey(runId, segmentId, part) {
+    return [runId || 'run', segmentId || 'segment', part || 'body'].join('::');
+  }
+
+  function resetAgenticLazyCodeRegistry() {
+    agenticLazyCodeByKey = new Map();
+  }
+
+  function registerAgenticLazyCode(key, value) {
+    if (!key || !agenticLazyCodeValueHasContent(value)) return false;
+    agenticLazyCodeByKey.set(String(key), { value, text: '' });
+    return true;
+  }
+
+  function agenticLazyCodeText(key) {
+    const row = agenticLazyCodeByKey.get(String(key || ''));
+    if (!row) return '';
+    if (!row.text) {
+      row.text = agenticSegmentDataText(row.value);
+    }
+    return row.text;
+  }
+
+  function renderAgenticLazyCodeBlock(value, key, options: any = {}) {
+    if (!registerAgenticLazyCode(key, value)) return '';
+    if (options.renderNow === true) {
+      return `<pre class="agentic-segment-code">${esc(agenticLazyCodeText(key))}</pre>`;
+    }
+    return `<div class="agentic-segment-code-slot" data-agentic-lazy-code-host="${escAttr(key)}"></div>`;
+  }
+
+  function hydrateAgenticLazyCodeHosts(root) {
+    if (!root) return;
+    root.querySelectorAll?.('[data-agentic-lazy-code-host]')?.forEach((host) => {
+      const key = String(host.getAttribute('data-agentic-lazy-code-host') || '').trim();
+      if (!key || host.querySelector?.('.agentic-segment-code')) return;
+      const text = agenticLazyCodeText(key);
+      host.innerHTML = text ? `<pre class="agentic-segment-code">${esc(text)}</pre>` : '';
+    });
+  }
+
+  function clearAgenticLazyCodeHosts(root) {
+    if (!root) return;
+    root.querySelectorAll?.('[data-agentic-lazy-code-host]')?.forEach((host) => {
+      host.innerHTML = '';
+    });
+  }
+
+  function revealAgenticLazyFindMatches(root, query) {
+    const needle = String(query || '').trim().toLocaleLowerCase();
+    if (!root || !needle) return;
+    root.querySelectorAll?.('[data-agentic-lazy-code-host]')?.forEach((host) => {
+      const key = String(host.getAttribute('data-agentic-lazy-code-host') || '').trim();
+      if (!key || !agenticLazyCodeText(key).toLocaleLowerCase().includes(needle)) return;
+      const details = host.closest?.('.agentic-segment-details, .agentic-step-activity-details');
+      if (details instanceof HTMLDetailsElement) details.open = true;
+      hydrateAgenticLazyCodeHosts(details || host.parentElement || host);
+    });
+  }
+
+  function handleAgenticLazyDetailsToggle(event) {
+    const details = event?.target;
+    if (!details?.matches?.('.agentic-segment-details, .agentic-step-activity-details')) return;
+    if (!details.querySelector?.('[data-agentic-lazy-code-host]')) return;
+    if (details.open) hydrateAgenticLazyCodeHosts(details);
+    else clearAgenticLazyCodeHosts(details);
+  }
+
+  function renderAgenticLiveThinkingHtml(run, isActive) {
+    const thinking = agenticRunThinkingText(run);
+    if (!thinking && !isActive) return '';
+    const runId = agenticRunIdValue(run);
+    return `
+      <details class="message-think-details">
+        <summary class="message-think-summary">
+          <span class="message-think-title">Thinking</span>
+          <span class="message-think-summary-spacer"></span>
+          ${isActive ? '<span class="message-think-state">streaming</span>' : ''}
+        </summary>
+        <div class="message-think-body">
+          <div class="message-think-toolbar">
+            <span class="message-think-note">${isActive ? '스트리밍 중인 thinking 내용' : '모델이 생성한 thinking 내용'}</span>
+          </div>
+          <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${isActive ? 'true' : 'false'}" data-agentic-live-thinking-run-id="${escAttr(runId)}">${esc(thinking)}</div>
+        </div>
+      </details>
+    `;
+  }
+
+  function renderAgenticStepActivityItem(segment, run, isActive, options: any = {}) {
+    const kind = agenticSegmentKind(segment);
+    const runId = agenticRunIdValue(run);
+    const tool = String(segment?.tool || '').trim();
+    const output = segment?.output && typeof segment.output === 'object' ? segment.output : {};
+    const streamName = String(output.stream || '').trim();
+    const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
+    const liveSegment = isActive && options.liveActivityId === segment?.id;
+    const title = agenticSegmentTitle(segment);
+    const summary = agenticSegmentSummary(segment);
+    const inputValue = kind === 'command' ? segment?.input : null;
+    const outputValue = kind === 'model_status' || kind === 'tool_result'
+      ? segment?.output
+      : kind === 'tool_stream'
+        ? String(output.text || segment?.text || '')
+        : null;
+    const todoRows = kind === 'tool_result' ? renderTodoRows(segment?.output) : '';
+    const streamTone = streamName === 'stderr' ? 'warning' : '';
+    const statusTone = kind === 'tool_result'
+      ? (segment?.status === 'failed' ? 'danger' : 'good')
+      : kind === 'tool_stream'
+        ? streamTone
+        : kind === 'command' && liveSegment
+          ? 'warning'
+          : '';
+    const pillText = kind === 'model_status'
+      ? 'llm'
+      : kind === 'command'
+        ? (liveSegment ? 'running' : (tool || 'tool'))
+        : kind === 'tool_stream'
+          ? (liveSegment ? 'streaming' : (streamName || 'stream'))
+          : String(segment?.status || 'completed');
+    const attrs = `data-agentic-segment-id="${escAttr(segment?.id)}" data-agentic-segment-kind="${escAttr(kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''} data-agentic-segment-run-id="${escAttr(runId)}"`;
+    const classes = [
+      'agentic-step-activity-item',
+      `agentic-step-activity-${kind.replace(/_/g, '-')}`,
+      consoleStream ? 'agentic-segment-console' : ''
+    ].filter(Boolean).join(' ');
+    const renderDetailsNow = options.groupOpen === true;
+    const inputHtml = renderAgenticLazyCodeBlock(inputValue, agenticLazyCodeKey(runId, segment?.id, 'input'), { renderNow: renderDetailsNow });
+    const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment?.id, 'output'), { renderNow: renderDetailsNow });
+    return `
+      <article class="${escAttr(classes)}" ${attrs}>
+        <div class="agentic-step-activity-item-head">
+          <span class="agentic-segment-summary-copy">
+            <span class="agentic-segment-title">${esc(title)}</span>
+            ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+          </span>
+          <span class="pill ${escAttr(statusTone)}">${esc(pillText)}</span>
+        </div>
+        ${todoRows}
+        ${inputHtml}
+        ${outputHtml}
+      </article>
+    `;
+  }
+
+  function renderAgenticStepActivityGroup(segments, run, isActive, options: any = {}) {
+    const rows = Array.isArray(segments) ? segments : [];
+    if (!rows.length) return '';
+    const step = Number(rows[0]?.step || 0) || 0;
+    const title = `Step ${step || ''} activity`;
+    const summary = agenticStepActivitySummary(rows);
+    const liveActivity = rows.some((segment) => String(segment?.id || '') === String(options.liveActivityId || ''));
+    const tone = agenticStepActivityTone(rows, liveActivity);
+    const attrs = `data-agentic-step-activity="${escAttr(step || '0')}"${liveActivity ? ' data-agentic-segment-live="true"' : ''}`;
+    return `
+      <section class="agentic-transcript-segment agentic-step-activity-group" ${attrs}>
+        <details class="agentic-segment-details agentic-step-activity-details">
+          <summary class="agentic-segment-summary">
+            <span class="agentic-segment-summary-row">
+              <span class="agentic-segment-summary-copy">
+                <span class="agentic-segment-title">${esc(title)}</span>
+                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+              </span>
+              <span class="pill ${escAttr(tone)}">${esc(`${rows.length} event${rows.length === 1 ? '' : 's'}`)}</span>
+            </span>
+          </summary>
+          <div class="agentic-step-activity-list">
+            ${rows.map((segment) => renderAgenticStepActivityItem(segment, run, isActive, {
+              ...options,
+              groupOpen: false
+            })).join('')}
+          </div>
+        </details>
+      </section>
+    `;
+  }
+
+  function renderAgenticErrorGroup(segments, run) {
+    const rows = (Array.isArray(segments) ? segments : [])
+      .filter((segment) => agenticSegmentKind(segment) === 'error');
+    if (!rows.length) return '';
+    const runId = agenticRunIdValue(run);
+    const key = agenticErrorGroupKey(rows[0]);
+    const step = Number(rows[0]?.step || 0) || 0;
+    const title = step > 0 ? `Step ${step} 오류` : '실행 오류';
+    const summary = agenticInlineSummary(rows[0]?.text || '', 180);
+    return `
+      <article
+        class="agentic-transcript-segment agentic-segment-error agentic-error-group"
+        data-agentic-segment-id="${escAttr(rows[0]?.id || `${runId}-${key}`)}"
+        data-agentic-segment-kind="error"
+        data-agentic-error-group="${escAttr(key)}"
+        data-agentic-error-count="${escAttr(rows.length)}"
+      >
+        <details class="agentic-segment-details agentic-error-group-details">
+          <summary class="agentic-segment-summary">
+            <span class="agentic-segment-summary-row">
+              <span class="agentic-segment-summary-copy">
+                <span class="agentic-segment-title">${esc(title)}</span>
+                ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+              </span>
+              <span class="pill danger">${esc(`${rows.length}건`)}</span>
+            </span>
+          </summary>
+          <div class="agentic-error-group-list">
+            ${rows.map((segment, index) => {
+              const status = agenticErrorStatus(segment);
+              const statusTone = status === 'retrying' ? 'warning' : 'danger';
+              const detailHtml = renderAgenticLazyCodeBlock(
+                segment?.text || '',
+                agenticLazyCodeKey(runId, segment?.id, 'error')
+              );
+              return `
+                <section class="agentic-error-group-item" data-agentic-error-item="${escAttr(index + 1)}">
+                  <div class="agentic-error-group-item-head">
+                    <span>오류 ${esc(index + 1)}</span>
+                    <span class="pill ${escAttr(statusTone)}">${esc(status)}</span>
+                  </div>
+                  ${detailHtml}
+                </section>
+              `;
+            }).join('')}
+          </div>
+        </details>
+      </article>
+    `;
+  }
+
+  function renderAgenticTranscriptSegment(segment, run, isActive, options: any = {}) {
+    const kind = agenticSegmentKind(segment) || 'assistant_text';
+    const runId = agenticRunIdValue(run);
+    const step = Number(segment?.step || 0) || 0;
+    const tool = String(segment?.tool || '').trim();
+    const output = segment.output && typeof segment.output === 'object' ? segment.output : {};
+    const streamName = String(output.stream || '').trim();
+    const consoleStream = kind === 'tool_stream' && ['stdout', 'stderr', 'stdin'].includes(streamName) && ['terminal', 'process', 'execute_code'].includes(tool);
+    const liveSegment = options.liveOutput === true ||
+      options.liveThinking === true ||
+      (isActive && ['running', 'streaming'].includes(String(segment?.status || '').trim()));
+    const title = agenticSegmentTitle(segment);
+    const attrs = `data-agentic-segment-id="${escAttr(segment.id)}" data-agentic-segment-kind="${escAttr(segment.kind)}"${liveSegment ? ' data-agentic-segment-live="true"' : ''}`;
+    if (kind === 'step_header') {
+      return `
+        <div class="agentic-transcript-segment agentic-segment-step-header" ${attrs}>
+          <span>${esc(segment.text || title)}</span>
+        </div>
+      `;
+    }
+    if (kind === 'reasoning') {
+      const streaming = options.liveThinking === true;
+      return `
+        <article class="agentic-transcript-segment agentic-segment-reasoning" ${attrs}>
+          <details class="message-think-details">
+            <summary class="message-think-summary">
+              <span class="message-think-title">${esc(title)}</span>
+              <span class="message-think-summary-spacer"></span>
+              ${streaming ? '<span class="message-think-state">streaming</span>' : ''}
+            </summary>
+            <div class="message-think-body">
+              <div class="message-think-toolbar">
+                <span class="message-think-note">step-scoped reasoning</span>
+              </div>
+              <div class="message-think-markdown markdown-viewer" data-agentic-live-thinking="${streaming ? 'true' : 'false'}" data-agentic-segment-markdown="reasoning" data-agentic-live-thinking-run-id="${escAttr(runId)}" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}">${esc(segment.text || '')}</div>
+            </div>
+          </details>
+        </article>
+      `;
+    }
+    if (kind === 'command') {
+      const summary = agenticToolInputSummary(segment.tool, segment.input);
+      const inputHtml = renderAgenticLazyCodeBlock(segment.input, agenticLazyCodeKey(runId, segment.id, 'input'));
+      return `
+        <article class="agentic-transcript-segment agentic-segment-command" ${attrs}>
+          <details class="agentic-segment-details">
+            <summary class="agentic-segment-summary">
+              <span class="agentic-segment-summary-row">
+                <span class="agentic-segment-summary-copy">
+                  <span class="agentic-segment-title">${esc(title)}</span>
+                  ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+                </span>
+                <span class="pill ${isActive ? 'warning' : ''}">${esc(isActive && segment.status === 'running' ? 'running' : (segment.tool || 'tool'))}</span>
+              </span>
+            </summary>
+            ${inputHtml}
+          </details>
+        </article>
+      `;
+    }
+    if (kind === 'model_status') {
+      const summary = segment.text || agenticModelStepSummary(segment.output);
+      const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'));
+      return `
+        <article class="agentic-transcript-segment agentic-segment-model" ${attrs}>
+          <details class="agentic-segment-details">
+            <summary class="agentic-segment-summary">
+              <span class="agentic-segment-summary-row">
+                <span class="agentic-segment-summary-copy">
+                  <span class="agentic-segment-title">${esc(title)}</span>
+                  ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+                </span>
+                <span class="pill">llm</span>
+              </span>
+            </summary>
+            ${outputHtml}
+          </details>
+        </article>
+      `;
+    }
+    if (kind === 'tool_result') {
+      const summary = agenticToolResultSummary(segment.tool, segment.output);
+      const todoRows = renderTodoRows(segment.output);
+      const outputHtml = renderAgenticLazyCodeBlock(segment.output, agenticLazyCodeKey(runId, segment.id, 'output'));
+      return `
+        <article class="agentic-transcript-segment agentic-segment-result" ${attrs}>
+          <details class="agentic-segment-details">
+            <summary class="agentic-segment-summary">
+              <span class="agentic-segment-summary-row">
+                <span class="agentic-segment-summary-copy">
+                  <span class="agentic-segment-title">${esc(title)}</span>
+                  ${summary ? `<span class="agentic-segment-subtitle">${esc(summary)}</span>` : ''}
+                </span>
+                <span class="pill ${segment.status === 'failed' ? 'danger' : 'good'}">${esc(segment.status || 'completed')}</span>
+              </span>
+            </summary>
+            ${todoRows}
+            ${outputHtml}
+          </details>
+        </article>
+      `;
+    }
+    if (kind === 'tool_stream') {
+      const streamTone = streamName === 'stderr' ? 'warning' : '';
+      const outputValue = String(output.text || segment.text || '');
+      const outputHtml = renderAgenticLazyCodeBlock(outputValue, agenticLazyCodeKey(runId, segment.id, 'output'));
+      return `
+        <article class="agentic-transcript-segment agentic-segment-result ${consoleStream ? 'agentic-segment-console' : ''}" ${attrs}>
+          <details class="agentic-segment-details">
+            <summary class="agentic-segment-summary">
+              <span class="agentic-segment-summary-row">
+                <span class="agentic-segment-summary-copy">
+                  <span class="agentic-segment-title">${esc(title)}</span>
+                  ${streamName ? `<span class="agentic-segment-subtitle">${esc(streamName)}</span>` : ''}
+                </span>
+                <span class="pill ${streamTone}">${esc(isActive ? 'streaming' : (streamName || 'stream'))}</span>
+              </span>
+            </summary>
+            ${outputHtml}
+          </details>
+        </article>
+      `;
+    }
+    if (kind === 'approval') {
+      return `
+        <article class="agentic-transcript-segment agentic-segment-approval" ${attrs}>
+          <div class="agentic-segment-head">
+            <span class="agentic-segment-title">${esc(title)}</span>
+            <span class="pill warning">waiting</span>
+          </div>
+          <p>Approval is required before this command can continue.</p>
+        </article>
+      `;
+    }
+    if (kind === 'recovery' || kind === 'context_compression') {
+      const compression = kind === 'context_compression';
+      const compressionPhase = String(segment?.output?.phase || '').trim();
+      const pillTone = compression && compressionPhase === 'failed'
+        ? 'danger'
+        : compression && compressionPhase === 'completed'
+          ? 'good'
+          : 'warning';
+      return `
+        <article class="agentic-transcript-segment agentic-segment-${escAttr(compression ? 'recovery' : kind)}" ${attrs}>
+          <div class="agentic-segment-head">
+            <span class="agentic-segment-title">${esc(title)}</span>
+            <span class="pill ${pillTone}">${esc(compressionPhase || segment.status || kind)}</span>
+          </div>
+          <div class="agentic-segment-text">${esc(segment.text || '')}</div>
+        </article>
+      `;
+    }
+    return `<article class="agentic-transcript-segment agentic-segment-text" ${attrs}><div class="agentic-live-output markdown-viewer" data-agentic-segment-markdown="assistant" data-agentic-segment-run-id="${escAttr(runId)}" data-agentic-segment-id="${escAttr(segment.id)}" ${options.liveOutput ? 'data-agentic-live-output="true"' : ''}>${esc(normalizeAgenticAssistantDisplayText(segment.text || '', { preserveTrailingInlineSpace: options.liveOutput === true }))}</div></article>`;
+  }
+
+  function renderAgenticTranscriptSegmentsFromRows(segments, run, isActive) {
+    const lastSegment = [...segments].reverse().find((segment) => String(segment.kind || '').trim()) || null;
+    const liveReasoning = String(lastSegment?.kind || '') === 'reasoning' ? lastSegment : null;
+    const liveOutput = String(lastSegment?.kind || '') === 'assistant_text' ? lastSegment : null;
+    const liveActivity = agenticIsStepActivitySegment(lastSegment) ? lastSegment : null;
+    const rows = Array.isArray(segments) ? segments : [];
+    const errorGroups = agenticErrorGroups(rows);
+    const renderedErrorGroups = new Set();
+    const html = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const segment = rows[index];
+      if (agenticSegmentKind(segment) === 'error') {
+        const key = agenticErrorGroupKey(segment);
+        if (!renderedErrorGroups.has(key)) {
+          renderedErrorGroups.add(key);
+          html.push(renderAgenticErrorGroup(errorGroups.get(key) || [segment], run));
+        }
+        continue;
+      }
+      if (agenticIsStepActivitySegment(segment)) {
+        const step = Number(segment?.step || 0) || 0;
+        const activityRows = [];
+        while (index < rows.length && agenticIsStepActivitySegment(rows[index]) && (Number(rows[index]?.step || 0) || 0) === step) {
+          activityRows.push(rows[index]);
+          index += 1;
+        }
+        index -= 1;
+        html.push(renderAgenticStepActivityGroup(activityRows, run, isActive, {
+          liveActivityId: isActive ? liveActivity?.id : ''
+        }));
+        continue;
+      }
+      html.push(renderAgenticTranscriptSegment(segment, run, isActive, {
+        liveOutput: isActive && liveOutput?.id === segment.id,
+        liveThinking: isActive && liveReasoning?.id === segment.id
+      }));
+    }
+    return html.join('');
+  }
+
+  function renderAgenticTranscriptSegments(run, isActive) {
+    return renderAgenticTranscriptSegmentsFromRows(agenticRunTranscriptSegments(run, { active: isActive }), run, isActive);
+  }
+
+  function unmountAgenticLiveThinkingMarkdownHosts(root) {
+    if (!root || typeof markdownViewer()?.unmountMarkdown !== 'function') return;
+    root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+      markdownViewer().unmountMarkdown(host);
+    });
+  }
+
+  function renderAgenticThinkingMarkdownHost(host, thinking) {
+    if (!host) return false;
+    const rawContent = String(thinking || '');
+    const segmentKind = String(host.dataset.agenticSegmentMarkdown || (host.dataset.agenticLiveThinking ? 'thinking' : 'segment')).trim() || 'segment';
+    const content = segmentKind === 'assistant'
+      ? normalizeAgenticAssistantDisplayText(rawContent)
+      : rawContent;
+    if (markdownViewer()?.renderMarkdown) {
+      const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || 'live').trim() || 'live';
+      const segmentId = String(host.dataset.agenticSegmentId || '').trim();
+      markdownViewer().renderMarkdown(host, {
+        content,
+        emptyText: '',
+        messageKey: `agentic-${segmentKind}-${runId}${segmentId ? `-${segmentId}` : ''}`
+      });
+      return true;
+    }
+    host.textContent = content;
+    return false;
+  }
+
+  function renderAgenticLiveThinkingMarkdownHosts(root) {
+    if (!root) return;
+    const runs = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const segmentCacheByRunId = new Map();
+    root.querySelectorAll('[data-agentic-live-thinking], [data-agentic-segment-markdown]').forEach((host) => {
+      const runId = String(host.dataset.agenticSegmentRunId || host.dataset.agenticLiveThinkingRunId || '').trim();
+      const run = runs.find((row) => agenticRunIdValue(row) === runId) || activeAgenticRun();
+      const resolvedRunId = agenticRunIdValue(run, runId || 'active');
+      if (!segmentCacheByRunId.has(resolvedRunId)) {
+        segmentCacheByRunId.set(resolvedRunId, agenticRunTranscriptSegments(run, { active: isAgenticRunLive(run) }));
+      }
+      const segments = segmentCacheByRunId.get(resolvedRunId) || [];
+      const segmentId = String(host.dataset.agenticSegmentId || '').trim();
+      const segment = segmentId ? segments.find((row) => String(row.id || '') === segmentId) : null;
+      const fallback = host.dataset.agenticLiveThinking != null ? agenticRunThinkingText(run) : String(host.textContent || '');
+      const content = segment ? String(segment.text || '') : fallback;
+      const displayContent = String(host.dataset.agenticSegmentMarkdown || '') === 'assistant'
+        ? normalizeAgenticAssistantDisplayText(content, { preserveTrailingInlineSpace: host.dataset.agenticLiveOutput === 'true' })
+        : content;
+      const livePlain = isAgenticRunLive(run) && (
+        host.dataset.agenticLiveOutput === 'true' ||
+        host.dataset.agenticLiveThinking === 'true'
+      );
+      if (livePlain) {
+        if (markdownViewer()?.unmountMarkdown) {
+          markdownViewer().unmountMarkdown(host);
+        }
+        host.dataset.agenticLivePlain = 'true';
+        if (String(host.textContent || '') !== displayContent) host.textContent = displayContent;
+        return;
+      }
+      renderAgenticThinkingMarkdownHost(host, displayContent);
+    });
+  }
+
+  function findAgenticLiveThinkingHost(box, run) {
+    if (!box) return null;
+    const latest = agenticLatestReasoningSegment(run);
+    if (!latest) return box.querySelector('[data-agentic-live-thinking="true"]');
+    return [...box.querySelectorAll('[data-agentic-segment-markdown="reasoning"]')]
+      .find((host) => String(host.dataset.agenticSegmentId || '') === String(latest.id || '') && String(host.dataset.agenticLiveThinking || '') === 'true') || null;
+  }
+
+  function renderAgenticConversationRun(run, activeRunId) {
+    const runId = agenticRunIdValue(run, 'pending');
+    const prompt = String(run?.prompt || run?.task || '').trim();
+    const status = String(run?.status || '').trim().toLowerCase();
+    const time = run?.startedAt || run?.createdAt;
+    const isActive = runId === activeRunId && (isAgenticRunLive(run) || status === 'waiting_approval');
+    const segments = agenticRunTranscriptSegments(run, { active: isActive });
+    const approvalHtml = runId === activeRunId ? renderOutputApprovalPanel(run, state.agenticApprovals) : '';
+    return `
+      ${prompt ? `
+        <article class="message user" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="user">
+          <span class="message-meta"><span class="message-role">사용자</span><span>${esc(formatTime(time))}</span></span>
+          <div class="message-body">${esc(prompt)}</div>
+        </article>
+      ` : ''}
+      <article class="message assistant" data-agentic-run-message-id="${escAttr(runId)}" data-agentic-run-message-role="assistant" ${isActive ? `data-agentic-live-run-id="${escAttr(runId)}"` : ''}>
+        <span class="message-meta">
+          <span class="message-role">모델</span>
+          <span>${esc(formatTime(run?.updatedAt || run?.completedAt || time))}</span>
+          ${isActive ? '<span class="message-streaming">스트리밍</span>' : ''}
+        </span>
+        <div class="message-body">
+          ${isActive && !segments.length ? '<p class="empty-note agentic-live-placeholder" data-agentic-live-placeholder>출력을 기다리는 중입니다...</p>' : ''}
+          <div class="agentic-transcript" data-agentic-transcript-run-id="${escAttr(runId)}">
+            ${renderAgenticTranscriptSegmentsFromRows(segments, run, isActive)}
+          </div>
+          ${approvalHtml}
+        </div>
+      </article>
+    `;
+  }
+
+  function agenticRunMessageNodes(box, runId) {
+    const id = String(runId || '').trim();
+    if (!box || !id) return [];
+    return [...box.querySelectorAll('[data-agentic-run-message-id]')]
+      .filter((node) => String(node.dataset.agenticRunMessageId || '') === id);
+  }
+
+  function renderAgenticRunMessagesInPlace(box, run, activeRun = activeAgenticRun()) {
+    if (!box || !run) return false;
+    const runId = agenticRunIdValue(run);
+    if (!runId) return false;
+    const scrollEl = agenticOutputScrollElement(box);
+    const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
+    const previousScrollTop = Number.isFinite(Number(scrollEl?.scrollTop))
+      ? Number(scrollEl.scrollTop)
+      : Number(state.agenticScrollTop || 0);
+    const currentNodes = agenticRunMessageNodes(box, runId);
+    const template = document.createElement('template');
+    template.innerHTML = renderAgenticConversationRun(run, agenticRunIdValue(activeRun, 'pending')).trim();
+    const nextNodes = [...template.content.children];
+    if (!nextNodes.length) return false;
+    currentNodes.forEach((node) => unmountAgenticLiveThinkingMarkdownHosts(node));
+    const fragment = template.content;
+    if (currentNodes.length) {
+      currentNodes[0].before(fragment);
+      currentNodes.forEach((node) => node.remove());
+    } else {
+      box.querySelectorAll(':scope > .empty-note').forEach((node) => node.remove());
+      box.appendChild(fragment);
+    }
+    nextNodes.forEach((node) => renderAgenticLiveThinkingMarkdownHosts(node));
+    renderTodoPanelMount();
+    restoreAgenticOutputAfterMutation(scrollEl, {
+      shouldStickToBottom,
+      previousScrollTop,
+      frameCount: 8
+    });
+    agenticRunPartialRenderCount += 1;
+    return true;
+  }
+
+  function renderAgenticRunMessagesFromState(runId = '') {
+    const id = String(runId || state.agenticRunId || state.agenticSelectedRunId || '').trim();
+    if (!id) return false;
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+      .find((row) => agenticRunIdValue(row) === id);
+    const box = document.getElementById('agenticMessages');
+    return renderAgenticRunMessagesInPlace(box, run, activeAgenticRun());
+  }
+
+  function renderAgenticLiveMessages(box, activeRun) {
+    const activeRunId = agenticRunIdValue(activeRun, 'pending');
+    const rows = agenticConversationRuns();
+    resetAgenticLazyCodeRegistry();
+    unmountAgenticLiveThinkingMarkdownHosts(box);
+    box.innerHTML = rows.length
+      ? rows.map((run) => renderAgenticConversationRun(run, activeRunId)).join('')
+      : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
+    renderAgenticLiveThinkingMarkdownHosts(box);
+  }
+
+  function unmountAgenticMessages() {
+    agenticOutputMutationObserver?.disconnect();
+    agenticOutputMutationObserver = null;
+    const box = document.getElementById('agenticMessages');
+    if (!box) return;
+    unmountAgenticLiveThinkingMarkdownHosts(box);
+    if (typeof markdownViewer()?.unmountConversation === 'function') {
+      markdownViewer().unmountConversation(box);
+    }
+  }
+
+  function renderAgenticMessages() {
+    const box = document.getElementById('agenticMessages');
+    if (!box) return;
+    if (agenticLivePostMutationFrame) {
+      window.cancelAnimationFrame(agenticLivePostMutationFrame);
+      agenticLivePostMutationFrame = 0;
+    }
+    const scrollEl = agenticOutputScrollElement(box);
+    const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
+    const previousScrollTop = Number.isFinite(Number(state.agenticScrollTop))
+      ? Number(state.agenticScrollTop)
+      : Number(scrollEl?.scrollTop || 0);
+    agenticMessagesFullRenderCount += 1;
+    const run = activeAgenticRun();
+    const rows = agenticConversationRuns();
+    const messages = rows.flatMap(agenticRunMessages);
+    if (rows.length || shouldRenderAgenticManualMessages(run)) {
+      if (typeof markdownViewer()?.unmountConversation === 'function') {
+        markdownViewer().unmountConversation(box);
+      }
+      renderAgenticLiveMessages(box, run);
+    } else if (markdownViewer()?.renderConversation) {
+      markdownViewer().renderConversation(box, {
+        messages,
+        emptyText: 'workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.'
+      });
+    } else {
+      box.innerHTML = messages.length
+        ? messages.map((message) => {
+            const role = message.role === 'user' ? 'user' : 'assistant';
+            const roleName = role === 'user' ? '사용자' : '모델';
+            const streaming = message.streaming ? '<span class="message-streaming">스트리밍</span>' : '';
+            return `
+              <article class="message ${role}">
+                <span class="message-meta"><span class="message-role">${roleName}</span><span>${esc(formatTime(message.created_at))}</span>${streaming}</span>
+                <div class="message-body">${esc(message.content || '')}</div>
+              </article>
+            `;
+          }).join('')
+        : '<p class="empty-note">workspace를 선택하고 작업을 입력한 뒤 agent를 실행하세요.</p>';
+    }
+    const hasStreamingMessage = messages.some((message) => message.streaming);
+    restoreAgenticOutputAfterMutation(scrollEl, {
+      shouldStickToBottom,
+      previousScrollTop,
+      frameCount: hasStreamingMessage ? 8 : 2
+    });
+    const find = conversationFindState('agentic');
+    if (find.open && String(find.query || '').trim()) {
+      afterConversationRender(() => syncConversationFindHighlights('agentic', { scroll: false }), hasStreamingMessage ? 8 : 2);
+    }
+    renderTodoPanelMount();
+  }
+
+  function agenticOutputScrollElement(box = null) {
+    return box || document.getElementById('agenticMessages') || document.querySelector('#view-agentic .agentic-message-stage');
+  }
+
+  function markAgenticProgrammaticScroll(el, targetTop) {
+    const token = state.agenticProgrammaticScrollToken + 1;
+    state.agenticProgrammaticScrollToken = token;
+    state.agenticProgrammaticScroll = true;
+    state.agenticProgrammaticScrollUntil = Number(performance?.now?.() || Date.now()) + 600;
+    state.agenticProgrammaticScrollTargetTop = Math.max(0, Number(targetTop || 0));
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (state.agenticProgrammaticScrollToken !== token) return;
+        state.agenticProgrammaticScroll = false;
+        state.agenticProgrammaticScrollUntil = 0;
+        state.agenticProgrammaticScrollTargetTop = 0;
+      });
+    });
+  }
+
+  function isAgenticProgrammaticScroll(el) {
+    if (!state.agenticProgrammaticScroll || !el) return false;
+    const now = Number(performance?.now?.() || Date.now());
+    if (now > Number(state.agenticProgrammaticScrollUntil || 0)) return false;
+    return Math.abs(Number(el.scrollTop || 0) - Number(state.agenticProgrammaticScrollTargetTop || 0)) <= 6;
+  }
+
+  function markAgenticUserScrollIntent(durationMs = 1200) {
+    state.agenticUserScrollIntentUntil = Number(performance?.now?.() || Date.now()) + Math.max(100, Number(durationMs || 1200));
+  }
+
+  function hasAgenticUserScrollIntent() {
+    const now = Number(performance?.now?.() || Date.now());
+    return now <= Number(state.agenticUserScrollIntentUntil || 0);
+  }
+
+  function syncAgenticOutputScrollAfterRender(el, pinned) {
+    if (!el) return;
+    state.agenticPinnedToBottom = Boolean(pinned) || shouldKeepScrollAtBottom(el, 24);
+    state.agenticScrollTop = Number(el.scrollTop || 0);
+    syncAgenticJumpToLatestButton();
+  }
+
+  function pinAgenticOutputToBottom(el) {
+    if (!el) return;
+    const maxTop = scrollMaxTop(el);
+    markAgenticProgrammaticScroll(el, maxTop);
+    scrollScrollableToBottom(el);
+    restoreScrollablePosition(el, maxTop);
+    syncAgenticOutputScrollAfterRender(el, true);
+  }
+
+  function scrollAgenticOutputToBottom(box = null) {
+    const scrollEl = agenticOutputScrollElement(box);
+    if (!scrollEl) return;
+    state.agenticScrollRestoreToken += 1;
+    pinAgenticOutputToBottom(scrollEl);
+  }
+
+  function syncAgenticJumpToLatestButton() {
+    const button = document.getElementById('agenticJumpToLatestBtn');
+    if (!button) return;
+    const pinned = Boolean(state.agenticPinnedToBottom);
+    button.hidden = pinned;
+    button.classList.toggle('hidden', pinned);
+  }
+
+  function resetAgenticOutputScrollState() {
+    state.agenticPinnedToBottom = true;
+    state.agenticScrollTop = 0;
+    state.agenticScrollRestoreToken += 1;
+    state.agenticUserScrollToken += 1;
+    state.agenticUserScrollIntentUntil = 0;
+    state.agenticProgrammaticScrollToken += 1;
+    state.agenticProgrammaticScroll = false;
+    state.agenticProgrammaticScrollUntil = 0;
+    state.agenticProgrammaticScrollTargetTop = 0;
+    syncAgenticJumpToLatestButton();
+  }
+
+  function rememberAgenticOutputScroll(scrollEl) {
+    if (!scrollEl) return;
+    const programmatic = isAgenticProgrammaticScroll(scrollEl);
+    const explicitUserScroll = !programmatic && hasAgenticUserScrollIntent();
+    if (explicitUserScroll) {
+      state.agenticScrollRestoreToken += 1;
+      state.agenticUserScrollToken += 1;
+    }
+    state.agenticScrollTop = Number(scrollEl.scrollTop || 0);
+    if (programmatic || explicitUserScroll) {
+      state.agenticPinnedToBottom = shouldKeepScrollAtBottom(scrollEl, 24);
+    } else if (state.agenticPinnedToBottom) {
+      scheduleAgenticLivePostMutation();
+    }
+    syncAgenticJumpToLatestButton();
+  }
+
+  function restoreAgenticOutputAfterMutation(scrollEl, options = {}) {
+    if (!scrollEl) return;
+    const shouldStickToBottom = Boolean(options.shouldStickToBottom);
+    const previousScrollTop = Number(options.previousScrollTop || 0);
+    const scheduledUserScrollToken = state.agenticUserScrollToken;
+    const frameCount = Math.max(1, Math.min(12, Number(options.frameCount || 2)));
+    const restoreToken = state.agenticScrollRestoreToken + 1;
+    state.agenticScrollRestoreToken = restoreToken;
+    if (shouldStickToBottom && state.agenticUserScrollToken === scheduledUserScrollToken) {
+      pinAgenticOutputToBottom(scrollEl);
+    }
+    afterConversationRender(() => {
+      if (state.agenticScrollRestoreToken !== restoreToken) return;
+      const target = agenticOutputScrollElement(document.getElementById('agenticMessages')) || scrollEl;
+      if (shouldStickToBottom) {
+        const userMovedAfterSchedule = state.agenticUserScrollToken !== scheduledUserScrollToken;
+        if (userMovedAfterSchedule) {
+          state.agenticScrollRestoreToken += 1;
+          syncAgenticOutputScrollAfterRender(target, false);
+          return;
+        }
+        pinAgenticOutputToBottom(target);
+      } else {
+        markAgenticProgrammaticScroll(target, Math.max(0, Math.min(previousScrollTop, scrollMaxTop(target))));
+        restoreScrollablePosition(target, previousScrollTop);
+        syncAgenticOutputScrollAfterRender(target, false);
+      }
+    }, frameCount);
+  }
+
+  function bindAgenticOutputScroll() {
+    agenticOutputMutationObserver?.disconnect();
+    agenticOutputMutationObserver = null;
+    const scrollEl = agenticOutputScrollElement(document.getElementById('agenticMessages'));
+    if (!scrollEl) return;
+    if (scrollEl.dataset.agenticScrollBound !== 'true') {
+      scrollEl.dataset.agenticScrollBound = 'true';
+      scrollEl.addEventListener('wheel', () => markAgenticUserScrollIntent(), { passive: true });
+      scrollEl.addEventListener('touchstart', () => markAgenticUserScrollIntent(), { passive: true });
+      scrollEl.addEventListener('touchmove', () => markAgenticUserScrollIntent(), { passive: true });
+      scrollEl.addEventListener('pointerdown', (event) => {
+        const rect = scrollEl.getBoundingClientRect();
+        const scrollbarWidth = Math.max(0, Number(scrollEl.offsetWidth || 0) - Number(scrollEl.clientWidth || 0));
+        const scrollbarHitWidth = Math.max(14, scrollbarWidth + 2);
+        const onScrollbar = elementHasVerticalScroll(scrollEl) && Number(event.clientX || 0) >= rect.right - scrollbarHitWidth;
+        if (onScrollbar || event.pointerType === 'touch' || Number(event.button) === 1) {
+          markAgenticUserScrollIntent(1800);
+        }
+      }, { passive: true });
+      scrollEl.addEventListener('keydown', (event) => {
+        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(String(event.key || ''))) {
+          markAgenticUserScrollIntent();
+        }
+      });
+      scrollEl.addEventListener('scroll', () => rememberAgenticOutputScroll(scrollEl), { passive: true });
+    }
+    const jumpButton = document.getElementById('agenticJumpToLatestBtn');
+    jumpButton?.addEventListener('click', () => scrollAgenticOutputToBottom(scrollEl));
+    if (typeof MutationObserver !== 'undefined') {
+      agenticOutputMutationObserver = new MutationObserver(() => {
+        if (!state.agenticPinnedToBottom) return;
+        pinAgenticOutputToBottom(scrollEl);
+        scheduleAgenticLivePostMutation();
+      });
+      agenticOutputMutationObserver.observe(scrollEl, {
+        childList: true,
+        subtree: true,
+        characterData: true
+      });
+    }
+    if (state.agenticPinnedToBottom) scheduleAgenticLivePostMutation();
+    syncAgenticJumpToLatestButton();
+  }
+
+  function prepareAgenticLivePlainHost(host) {
+    if (!host || host.dataset.agenticLivePlain === 'true') return;
+    const currentText = String(host.textContent || '');
+    if (markdownViewer()?.unmountMarkdown) {
+      markdownViewer().unmountMarkdown(host);
+    }
+    host.textContent = currentText;
+    host.dataset.agenticLivePlain = 'true';
+  }
+
+  function agenticLiveTextNode(host) {
+    if (!host) return null;
+    const onlyChild = host.childNodes?.length === 1 ? host.firstChild : null;
+    if (onlyChild && onlyChild.nodeType === 3 && typeof onlyChild.appendData === 'function') return onlyChild;
+    const currentText = String(host.textContent || '');
+    host.textContent = '';
+    const textNode = document.createTextNode(currentText);
+    host.appendChild(textNode);
+    return textNode;
+  }
+
+  function agenticTrailingNewlineCount(value) {
+    const match = String(value || '').match(/[ \t]*(?:\n[ \t]*)+$/);
+    return match ? (match[0].match(/\n/g) || []).length : 0;
+  }
+
+  function appendAgenticLiveAssistantText(host, value) {
+    const textNode = agenticLiveTextNode(host);
+    if (!textNode) return false;
+    let chunk = String(value || '').replace(/\r\n?/g, '\n');
+    if (!textNode.data) {
+      if (!chunk.trim()) return true;
+      chunk = chunk.replace(/^(?:[ \t]*\n)+/, '');
+    }
+    const trailingMatch = chunk.match(/[ \t]*(?:\n[ \t]*)+$/);
+    if (trailingMatch) {
+      const trailing = trailingMatch[0];
+      const prefix = chunk.slice(0, chunk.length - trailing.length).replace(/[ \t]+$/, '');
+      const previousTrailing = prefix
+        ? 0
+        : Number(host.dataset.agenticLiveTrailingNewlines || agenticTrailingNewlineCount(textNode.data.slice(-128)) || 0);
+      const incomingTrailing = (trailing.match(/\n/g) || []).length;
+      const keptTrailing = Math.min(incomingTrailing, Math.max(0, 2 - previousTrailing));
+      chunk = `${prefix}${'\n'.repeat(keptTrailing)}`;
+      host.dataset.agenticLiveTrailingNewlines = String(Math.min(2, previousTrailing + keptTrailing));
+    } else {
+      host.dataset.agenticLiveTrailingNewlines = '0';
+    }
+    if (chunk) textNode.appendData(chunk);
+    return true;
+  }
+
+  function appendAgenticLiveReasoningText(host, value) {
+    const textNode = agenticLiveTextNode(host);
+    if (!textNode) return false;
+    const chunk = String(value || '');
+    if (!chunk) return true;
+    const tail = textNode.data.slice(-1);
+    const combined = appendAgenticReasoningChunk(tail, chunk);
+    textNode.appendData(combined.slice(tail.length));
+    return true;
+  }
+
+  function scheduleAgenticLivePostMutation() {
+    if (agenticLivePostMutationFrame) return;
+    agenticLivePostMutationFrame = window.requestAnimationFrame(() => {
+      agenticLivePostMutationFrame = 0;
+      const target = agenticOutputScrollElement(document.getElementById('agenticMessages'));
+      if (!target) return;
+      if (state.agenticPinnedToBottom) {
+        pinAgenticOutputToBottom(target);
+      }
+      syncAgenticJumpToLatestButton();
+      const find = conversationFindState('agentic');
+      if (find.open && String(find.query || '').trim()) {
+        syncConversationFindHighlights('agentic', { scroll: false });
+      }
+    });
+  }
+
+  function appendAgenticLiveOutput(runId, text) {
+    const id = String(runId || '').trim();
+    const chunk = String(text || '');
+    if (!id || !chunk) return false;
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id) || activeAgenticRun();
+    if (!run || agenticRunIdValue(run) !== id) return false;
+    const box = document.getElementById('agenticMessages');
+    if (!box) return false;
+    const scrollEl = agenticOutputScrollElement(box);
+    const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
+    const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
+    let output = box.querySelector('[data-agentic-live-output]');
+    let renderedFromState = false;
+    if (!output) {
+      if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
+      output = box.querySelector('[data-agentic-live-output]');
+      renderedFromState = true;
+    }
+    if (!output) {
+      restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
+      return true;
+    }
+    const placeholder = box.querySelector('[data-agentic-live-placeholder]');
+    if (placeholder) placeholder.remove();
+    if (!renderedFromState) {
+      prepareAgenticLivePlainHost(output);
+      appendAgenticLiveAssistantText(output, chunk);
+      agenticLiveOutputAppendCount += 1;
+    }
+    scheduleAgenticLivePostMutation();
+    return true;
+  }
+
+  function appendAgenticLiveThinking(runId, text) {
+    const id = String(runId || '').trim();
+    const chunk = String(text || '');
+    if (!id || !chunk) return false;
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id) || activeAgenticRun();
+    if (!run || agenticRunIdValue(run) !== id) return false;
+    const box = document.getElementById('agenticMessages');
+    if (!box) return false;
+    const scrollEl = agenticOutputScrollElement(box);
+    const shouldStickToBottom = Boolean(state.agenticPinnedToBottom);
+    const previousScrollTop = Number(scrollEl?.scrollTop || state.agenticScrollTop || 0);
+    let output = findAgenticLiveThinkingHost(box, run);
+    let renderedFromState = false;
+    if (!output) {
+      if (!renderAgenticRunMessagesFromState(id)) renderAgenticMessages();
+      output = findAgenticLiveThinkingHost(box, run);
+      renderedFromState = true;
+    }
+    if (!output) {
+      restoreAgenticOutputAfterMutation(scrollEl, { shouldStickToBottom, previousScrollTop, frameCount: 8 });
+      return true;
+    }
+    const placeholder = box.querySelector('[data-agentic-live-placeholder]');
+    if (placeholder) placeholder.remove();
+    if (!renderedFromState) {
+      prepareAgenticLivePlainHost(output);
+      appendAgenticLiveReasoningText(output, chunk);
+      agenticLiveThinkingPatchCount += 1;
+    }
+    scheduleAgenticLivePostMutation();
+    return true;
+  }
+
+  function detachAgenticMessagesForViewRender() {
+    agenticOutputMutationObserver?.disconnect();
+    agenticOutputMutationObserver = null;
+    const box = document.getElementById('agenticMessages');
+    if (box) box.remove();
+    return box;
+  }
+
+  function snapshotRenderCounters() {
+    return {
+      fullRenderCount: agenticMessagesFullRenderCount,
+      partialRenderCount: agenticRunPartialRenderCount,
+      liveOutputAppendCount: agenticLiveOutputAppendCount,
+      liveThinkingPatchCount: agenticLiveThinkingPatchCount
+    };
+  }
+
+  return {
+    scheduleMessagesRender: scheduleAgenticMessagesRender,
+    flushMessagesRender: flushAgenticMessagesRender,
+    renderRunMessagesFromState: renderAgenticRunMessagesFromState,
+    renderMessages: renderAgenticMessages,
+    unmountMessages: unmountAgenticMessages,
+    detachMessagesForViewRender: detachAgenticMessagesForViewRender,
+    appendLiveOutput: appendAgenticLiveOutput,
+    appendLiveThinking: appendAgenticLiveThinking,
+    resetOutputScrollState: resetAgenticOutputScrollState,
+    outputScrollElement: agenticOutputScrollElement,
+    revealFindMatches: revealAgenticLazyFindMatches,
+    handleLazyDetailsToggle: handleAgenticLazyDetailsToggle,
+    bindOutputScroll: bindAgenticOutputScroll,
+    snapshotRenderCounters
+  };
+}
+
+module.exports = { createAgenticTranscriptView };

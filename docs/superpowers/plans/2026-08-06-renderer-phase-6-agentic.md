@@ -362,7 +362,7 @@ git commit -m "refactor(renderer): extract agentic transcript"
 - Modify: `scripts/smoke-conversation-find.ts`
 
 **Interfaces:**
-- Consumes: `state`, the Task 2 transcript API, format/DOM/scroll helpers, an injected `getMarkdownViewer()` accessor, and lazy named view callbacks `renderOutputApprovalPanel` and `renderTodoPanelMount`.
+- Consumes: `state`, the Task 2 transcript API, format/DOM/scroll helpers, an injected `getMarkdownViewer()` accessor, and lazy named view callbacks `renderOutputApprovalPanel`, `renderTodoPanelMount`, and `renderTodoRows`.
 - Produces: `createAgenticTranscriptView(dependencies)` with exactly 14 internal methods:
 
 ```ts

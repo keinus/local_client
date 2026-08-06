@@ -270,6 +270,7 @@ function assertFactoryContract(sources, key) {
     assertTranscriptBehavior(factory);
     assertTranscriptOwnershipMutation(sources);
   }
+  if (key === 'transcriptView') assertTranscriptViewBehavior();
 }
 
 function assertTranscriptOwnershipMutation(sources) {
@@ -284,6 +285,65 @@ function assertTranscriptOwnershipMutation(sources) {
     /renderer_declaration_duplicate:agenticEventLabel:2/,
     'Agentic transcript source contract must reject a duplicate app owner'
   );
+}
+
+function assertTranscriptViewBehavior() {
+  let pendingFrame = null;
+  const canceledFrames = [];
+  const transcriptViewModule = loadRendererModule(
+    repoRoot,
+    AGENTIC_MODULE_FACTORIES.transcriptView[0],
+    {
+      window: {
+        requestAnimationFrame(callback) {
+          pendingFrame = callback;
+          return 17;
+        },
+        cancelAnimationFrame(frameId) {
+          canceledFrames.push(frameId);
+        }
+      },
+      document: {
+        getElementById() { return null; },
+        querySelector() { return null; }
+      },
+      MutationObserver: function MutationObserver() {}
+    }
+  );
+  const transcript = new Proxy({}, {
+    get() { return () => undefined; }
+  });
+  const view = transcriptViewModule.createAgenticTranscriptView({
+    state: {
+      agenticRunId: '',
+      agenticSelectedRunId: '',
+      agenticRuns: [],
+      agenticPinnedToBottom: true
+    },
+    transcript,
+    activeAgenticRun: () => null,
+    conversationFindState: () => ({ open: false, query: '' }),
+    renderTodoPanelMount: () => undefined
+  });
+
+  assert.deepStrictEqual(
+    plainObject(view.snapshotRenderCounters()),
+    {
+      fullRenderCount: 0,
+      partialRenderCount: 0,
+      liveOutputAppendCount: 0,
+      liveThinkingPatchCount: 0
+    }
+  );
+  view.scheduleMessagesRender();
+  assert.equal(typeof pendingFrame, 'function');
+  assert.equal(view.flushMessagesRender(), true);
+  assert.deepStrictEqual(canceledFrames, [17]);
+  assert.equal(view.flushMessagesRender(), false);
+}
+
+function plainObject(value) {
+  return JSON.parse(JSON.stringify(value));
 }
 
 function assertTranscriptBehavior(createAgenticTranscript) {
