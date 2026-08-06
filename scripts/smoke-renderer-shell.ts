@@ -580,12 +580,118 @@ async function checkNextPaintFallback() {
   assert(JSON.stringify(calls) === JSON.stringify(['timeout:50']), 'paint fallback timing changed');
 }
 
+function checkShutdownConstruction() {
+  const guard = constructionGuard();
+  const shutdownModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/shutdown.ts',
+    guard.globals
+  );
+  assertExactKeys(shutdownModule, ['createShutdownView'], 'shutdown exports changed');
+  const shutdown = shutdownModule.createShutdownView();
+  guard.assertSilent('shutdown');
+  assertExactKeys(shutdown, ['renderShutdownProgress'], 'shutdown API changed');
+}
+
+function checkShutdownBehavior() {
+  const calls = [];
+  const overlay: any = { hidden: true, dataset: {} };
+  const title = { textContent: '' };
+  const detail = { textContent: '' };
+  const status = { textContent: '' };
+  const elapsed = { textContent: '' };
+  const progressNode = {
+    attributes: {},
+    setAttribute(name, value) {
+      calls.push(`progress:${name}:${value}`);
+      this.attributes[name] = value;
+    }
+  };
+  const progressBar = { style: { width: '' } };
+  const elements = {
+    shutdownOverlay: overlay,
+    shutdownTitle: title,
+    shutdownDetail: detail,
+    shutdownStatus: status,
+    shutdownElapsed: elapsed,
+    shutdownProgress: progressNode,
+    shutdownProgressBar: progressBar
+  };
+  const document = {
+    documentElement: {
+      classList: {
+        add(name) { calls.push(`root:add:${name}`); }
+      }
+    },
+    getElementById(id) {
+      calls.push(`get:${id}`);
+      return elements[id] || null;
+    }
+  };
+  let now = 100000;
+  let intervalHandler = null;
+  let intervalCreates = 0;
+  let intervalClears = 0;
+  const shutdownModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/shell/shutdown.ts',
+    {
+      document,
+      Date: { now: () => now },
+      setInterval(operation, delay) {
+        calls.push(`interval:${delay}`);
+        intervalHandler = operation;
+        intervalCreates += 1;
+        return 17;
+      },
+      clearInterval(id) {
+        calls.push(`clear-interval:${id}`);
+        intervalClears += 1;
+      }
+    }
+  );
+  const shutdown = shutdownModule.createShutdownView();
+  const phases = [
+    ['starting', 5],
+    ['canceling_jobs', 18],
+    ['stopping_provider', 32],
+    ['canceling_queue', 44],
+    ['waiting_for_gpu', 58],
+    ['stopping_gpu', 72],
+    ['closing_storage', 86],
+    ['closing_database', 94]
+  ];
+  for (const [phase, percentage] of phases) {
+    shutdown.renderShutdownProgress({ phase, elapsedMs: 65000 });
+    assert(overlay.dataset.phase === phase, `shutdown phase changed:${phase}`);
+    assert(progressNode.attributes['aria-valuenow'] === String(percentage), `shutdown progress changed:${phase}`);
+    assert(progressBar.style.width === `${percentage}%`, `shutdown width changed:${phase}`);
+  }
+  assert(intervalCreates === 1, `shutdown interval duplicated:${intervalCreates}`);
+  assert(overlay.hidden === false, 'shutdown overlay did not open');
+  assert(elapsed.textContent === '1분 5초', `shutdown elapsed format changed:${elapsed.textContent}`);
+  assert(typeof intervalHandler === 'function', 'shutdown elapsed interval missing');
+  now += 1000;
+  intervalHandler();
+  assert(elapsed.textContent === '1분 6초', `shutdown elapsed tick changed:${elapsed.textContent}`);
+
+  shutdown.renderShutdownProgress({ phase: 'complete' });
+  assert(progressNode.attributes['aria-valuenow'] === '100', 'shutdown completion progress changed');
+  assert(progressBar.style.width === '100%', 'shutdown completion width changed');
+  assert(intervalClears === 1 && calls.includes('clear-interval:17'), 'shutdown interval cleanup changed');
+
+  shutdown.renderShutdownProgress({ phase: 'complete' });
+  assert(intervalClears === 1, 'shutdown interval cleared more than once');
+}
+
 async function main() {
   checkConversationFindConstruction();
   checkConversationFindBehavior();
   checkNavigationConstruction();
   await checkNavigationBehavior();
   await checkNextPaintFallback();
+  checkShutdownConstruction();
+  checkShutdownBehavior();
   console.log(JSON.stringify({ ok: true }));
 }
 
