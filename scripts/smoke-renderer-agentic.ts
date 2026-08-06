@@ -256,7 +256,7 @@ function assertSourceModuleContract(sources, relativePath, expectedExports) {
   );
 }
 
-function assertFactoryContract(sources, key) {
+async function assertFactoryContract(sources, key) {
   const [relativePath, factoryName] = AGENTIC_MODULE_FACTORIES[key];
   assertSourceModuleContract(sources, relativePath, moduleExportsFor(key));
   const guard = constructionGuard();
@@ -272,6 +272,7 @@ function assertFactoryContract(sources, key) {
   }
   if (key === 'transcriptView') assertTranscriptViewBehavior();
   if (key === 'workspace') assertWorkspaceModuleBehavior();
+  if (key === 'controller') await assertControllerBehavior(factory);
 }
 
 function assertTranscriptOwnershipMutation(sources) {
@@ -367,6 +368,134 @@ function assertWorkspaceModuleBehavior() {
   } finally {
     Date.now = originalNow;
   }
+}
+
+async function assertControllerBehavior(createAgenticRunController) {
+  const state: any = {
+    agenticAttachments: [{ name: 'duplicate.txt', kind: 'text' }],
+    agenticAttachmentPendingCount: 0,
+    agenticRunEvents: [],
+    agenticRuns: [{ runId: 'run-1', liveOutput: '', agenticEvents: [] }],
+    agenticRunId: 'run-1',
+    agenticSelectedRunId: 'run-1',
+    agenticStreamRequestId: 'stream-current',
+    agenticWorkspaceId: 'workspace-1',
+    agenticApprovals: [{ id: 'approval-existing' }],
+    agenticApprovalsRefreshGeneration: 0,
+    agenticApprovalsRefreshing: false,
+    agenticFinalReplayChunksByRunId: {},
+    agenticCanceling: false
+  };
+  let scheduleCount = 0;
+  let api: any = {
+    listAgenticApprovals: async () => ({ approvals: [] }),
+    cancelAgenticRun: async () => ({ ok: true })
+  };
+  const transcript = {
+    canonicalAgenticCommandName: (value) => String(value || ''),
+    agenticCommandToken: (value) => value ? `/${value}` : '',
+    agenticCommandFromPrompt: () => null,
+    agenticRunIdValue: (run) => String(run?.runId || ''),
+    agenticRunThreadId: (run) => String(run?.threadId || ''),
+    agenticEventOutputText: (event) => String(event?.text || ''),
+    agenticEventRequiresApproval: () => false,
+    agenticEventNeedsTranscriptRender: (type) => type === 'text_delta',
+    agenticEventCanPatchLiveTranscript: () => false,
+    agenticStreamErrorEvent: (event) => ({ type: 'stream_error', message: event?.error || '' }),
+    agenticRunEventList: (run) => Array.isArray(run?.agenticEvents) ? run.agenticEvents : [],
+    selectedAgenticRun: () => state.agenticRuns[0],
+    mergeAgenticFinalEventList: (left, right) => [...left, ...right]
+  };
+  const controller = createAgenticRunController({
+    state,
+    transcript,
+    transcriptView: {
+      scheduleMessagesRender: () => { scheduleCount += 1; },
+      flushMessagesRender: () => false,
+      renderRunMessagesFromState: () => true,
+      renderMessages: () => undefined,
+      appendLiveOutput: () => false,
+      appendLiveThinking: () => false,
+      resetOutputScrollState: () => undefined
+    },
+    workspace: {
+      activeAgenticRun: () => state.agenticRuns[0],
+      selectedAgenticRun: () => state.agenticRuns[0],
+      agenticThreadModel: () => '',
+      resolveAgenticModelSelection: () => 'model-1',
+      refreshAgenticRuns: async () => undefined
+    },
+    git: { refreshAgenticGit: async () => undefined },
+    view: {
+      render: () => undefined,
+      resizePrompt: () => undefined,
+      renderAttachmentPreview: () => undefined
+    },
+    modelService: {
+      agenticCapableModelRecords: () => [{ id: 'model-1' }],
+      defaultAgenticModelId: () => 'model-1'
+    },
+    attachments: {
+      CHAT_ATTACHMENT_MAX_COUNT: 5,
+      CHAT_IMAGE_DEFAULT_PROMPT: 'image',
+      CHAT_TEXT_DEFAULT_PROMPT: 'text',
+      isChatImageFile: () => false,
+      prepareChatImageAttachment: async (file) => file,
+      prepareChatTextAttachment: async (file) => ({ ...file, kind: 'text', text: 'body' }),
+      chatAttachmentMetadata: (value) => ({ ...value }),
+      chatAttachmentMetadataList: (values) => values,
+      chatAttachmentDuplicateKey: (value) => String(value?.name || ''),
+      buildPromptWithTextAttachments: (prompt) => prompt,
+      buildUserMessageContent: (prompt) => prompt
+    },
+    events: {
+      agenticEventErrorMessage: () => '',
+      mergeAgenticRunEventList: (rows, event) => [...rows, event],
+      mergeAgenticFinalEventList: (left, right) => [...left, ...right]
+    },
+    storage: { saveStoredAgenticThreadId: () => undefined },
+    getAppApi: () => api,
+    withUiBusy: async (operation) => operation(),
+    nextPaintFrame: async () => undefined,
+    showNotice: () => undefined,
+    createThreadId: () => 'thread-1'
+  });
+
+  await controller.addAttachmentFiles([{ name: 'duplicate.txt' }]);
+  assert.equal(state.agenticAttachments.length, 1, 'duplicate attachment should not append');
+
+  controller.handleStream({
+    streamRequestId: 'stream-stale',
+    agentic: { type: 'text_delta', text: 'stale' }
+  });
+  assert.equal(state.agenticRuns[0].liveOutput, '', 'stale stream request should not mutate the run');
+  controller.handleStream({
+    streamRequestId: 'stream-current',
+    agentic: { type: 'text_delta', text: 'once' }
+  });
+  assert.equal(state.agenticRuns[0].liveOutput, 'once', 'matching text delta should append once');
+  assert.equal(scheduleCount, 1, 'matching text delta should schedule one coalesced render');
+
+  let resolveApprovals;
+  api.listAgenticApprovals = () => new Promise((resolve) => { resolveApprovals = resolve; });
+  const refreshPromise = controller.refreshApprovals();
+  state.agenticWorkspaceId = 'workspace-2';
+  state.agenticApprovalsRefreshGeneration += 1;
+  resolveApprovals({ approvals: [{ id: 'approval-stale' }] });
+  await refreshPromise;
+  assert.deepStrictEqual(
+    plainObject(state.agenticApprovals),
+    [{ id: 'approval-existing' }],
+    'stale approval refresh should preserve the current workspace state'
+  );
+
+  state.agenticWorkspaceId = 'workspace-1';
+  api.cancelAgenticRun = async () => ({ ok: true });
+  await controller.cancelRun();
+  assert.equal(state.agenticCanceling, false, 'successful cancellation should clear canceling state');
+  api.cancelAgenticRun = async () => { throw new Error('cancel failed'); };
+  await controller.cancelRun();
+  assert.equal(state.agenticCanceling, false, 'failed cancellation should clear canceling state');
 }
 
 function assertTranscriptBehavior(createAgenticTranscript) {
@@ -510,27 +639,30 @@ function assertAuxiliaryContracts(sources) {
   assertExactKeys(smokeHook, AGENTIC_FACTORY_MEMBERS.smokeHook, 'Agentic smoke hook API changed');
 }
 
-function assertFinalContracts(sources) {
+async function assertFinalContracts(sources) {
   assertAuxiliaryContracts(sources);
   assertSourceModuleContract(
     sources,
     AGENTIC_MODULE_FACTORIES.index[0],
     AGENTIC_INDEX_EXPORTS
   );
-  assertFactoryContract(sources, 'index');
+  await assertFactoryContract(sources, 'index');
   const recorder = eventTargetRecorder();
   assert.deepStrictEqual(recorder.registrations, [], 'event recorder must start empty');
 }
 
-function main() {
+async function main() {
   const stage = String(process.argv[2] || 'final').trim();
   const moduleKeys = STAGE_MODULES[stage];
   assert(moduleKeys, `unknown Agentic renderer smoke stage:${stage}`);
   checkExactKeyGuard();
   const sources = readRendererSources(repoRoot);
-  for (const key of moduleKeys) assertFactoryContract(sources, key);
-  if (stage === 'final') assertFinalContracts(sources);
+  for (const key of moduleKeys) await assertFactoryContract(sources, key);
+  if (stage === 'final') await assertFinalContracts(sources);
   console.log(JSON.stringify({ ok: true, stage, modules: moduleKeys.length }));
 }
 
-main();
+main().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

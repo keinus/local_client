@@ -76,8 +76,8 @@ function main() {
   const attachmentViews = rendererDeclarationSources(rendererSources, [
     'createRendererState',
     'createChatView',
+    'createAgenticView',
     'renderViews',
-    'renderAgenticView',
     'addAgenticAttachmentFiles',
     'startAgenticRun'
   ]);
@@ -85,6 +85,8 @@ function main() {
   assert(preparedOwner.relativePath === 'renderer/shared/attachments.ts', 'text attachment preparation owner mismatch');
   const addOwner = rendererDeclaration(rendererSources, 'addChatAttachmentFiles');
   assert(addOwner.relativePath === 'renderer/features/chat/view.ts', 'Chat attachment view owner mismatch');
+  const addAgenticOwner = rendererDeclaration(rendererSources, 'addAgenticAttachmentFiles');
+  assert(addAgenticOwner.relativePath === 'renderer/features/agentic/run-controller.ts', 'Agentic attachment controller owner mismatch');
   assert(/CHAT_TEXT_MIME_TYPES/.test(attachmentDefinitions), 'renderer text MIME allowlist missing');
   assert(/CHAT_ATTACHMENT_ACCEPT/.test(attachmentDefinitions), 'renderer file input accept list missing');
   assert(/function\s+prepareChatTextAttachment/.test(attachmentDefinitions), 'renderer text attachment preparation missing');
@@ -105,6 +107,7 @@ function main() {
   assert(/id="agenticAttachmentPreview"/.test(attachmentViews), 'Agentic attachment preview missing');
   assert(/id="agenticFileInput"/.test(attachmentViews), 'Agentic file input missing');
   assert(/function\s+addAgenticAttachmentFiles/.test(attachmentViews), 'Agentic text attachment helper missing');
+  assert(/hasDuplicateAgenticAttachment\(nextAttachment\)/.test(attachmentViews), 'Agentic text attachments should reject duplicates before append');
   assert(/buildPromptWithTextAttachments\(prompt,\s*agenticAttachmentsForSend\)/.test(attachmentViews), 'Agentic start should merge text attachments into the prompt');
 
   console.log(JSON.stringify({ ok: true }));

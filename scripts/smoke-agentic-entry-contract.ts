@@ -44,6 +44,7 @@ function main() {
   assert(/agenticApprovals:\s*\[\]/.test(renderer), 'renderer state should include agenticApprovals');
   assert(/require\('\.\/features\/agentic\/workspace'\)/.test(app), 'renderer should import the temporary Agentic workspace leaf');
   assert(/require\('\.\/features\/agentic\/view'\)/.test(app), 'renderer should import the temporary Agentic view leaf');
+  assert(/require\('\.\/features\/agentic\/run-controller'\)/.test(app), 'renderer should import the temporary Agentic controller leaf');
   assert(/initialAgenticThreadId:\s*loadStoredAgenticThreadId\(\)\s*\|\|\s*createAgenticThreadId\(\)/.test(app), 'stored Agentic thread IDs should short-circuit new ID creation');
   assert(!/createNewAgenticThreadId/.test(app), 'legacy Agentic thread ID creator should be removed');
   assert(/function\s+render\s*\(/.test(agenticView), 'renderer should define the Agentic render operation');
@@ -70,7 +71,7 @@ function main() {
   assert(/streamEvents\.push\(agentic\)/.test(ipc), 'agentic stream IPC should keep streamed agentic events');
   assert(/events:\s*streamEvents/.test(ipc), 'agentic stream IPC should return accumulated events to the renderer');
 
-  console.log(JSON.stringify({ ok: true, checks: 32 }));
+  console.log(JSON.stringify({ ok: true, checks: 33 }));
 }
 
 main();

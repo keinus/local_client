@@ -1,0 +1,831 @@
+function createAgenticRunController(dependencies: any = {}) {
+  const {
+    state,
+    transcript,
+    transcriptView,
+    workspace,
+    git,
+    view,
+    modelService,
+    attachments,
+    events,
+    storage,
+    getAppApi,
+    withUiBusy,
+    nextPaintFrame,
+    appendAgenticReasoningChunk,
+    showNotice,
+    createThreadId
+  } = dependencies;
+  const {
+    canonicalAgenticCommandName,
+    agenticCommandToken,
+    agenticCommandFromPrompt,
+    agenticRunIdValue,
+    agenticRunThreadId,
+    agenticEventOutputText,
+    agenticEventRequiresApproval,
+    agenticEventNeedsTranscriptRender,
+    agenticEventCanPatchLiveTranscript,
+    agenticStreamErrorEvent
+  } = transcript;
+  const {
+    scheduleMessagesRender: scheduleAgenticMessagesRender,
+    flushMessagesRender: flushAgenticMessagesRender,
+    renderRunMessagesFromState: renderAgenticRunMessagesFromState,
+    renderMessages: renderAgenticMessages,
+    appendLiveOutput: appendAgenticLiveOutput,
+    appendLiveThinking: appendAgenticLiveThinking,
+    resetOutputScrollState: resetAgenticOutputScrollState
+  } = transcriptView;
+  const {
+    activeAgenticRun,
+    selectedAgenticRun,
+    agenticThreadModel,
+    resolveAgenticModelSelection,
+    refreshAgenticRuns
+  } = workspace;
+  const { refreshAgenticGit } = git;
+  const {
+    render: renderAgenticView,
+    resizePrompt: resizeAgenticPrompt,
+    renderAttachmentPreview: renderAgenticAttachmentPreview
+  } = view;
+  const { agenticCapableModelRecords, defaultAgenticModelId } = modelService;
+  const {
+    CHAT_ATTACHMENT_MAX_COUNT,
+    CHAT_IMAGE_DEFAULT_PROMPT,
+    CHAT_TEXT_DEFAULT_PROMPT,
+    prepareChatImageAttachment,
+    chatAttachmentMetadata,
+    chatAttachmentMetadataList,
+    chatAttachmentDuplicateKey,
+    buildUserMessageContent,
+    isChatImageFile,
+    buildPromptWithTextAttachments,
+    prepareChatTextAttachment
+  } = attachments;
+  const {
+    agenticEventErrorMessage,
+    mergeAgenticRunEventList,
+    mergeAgenticFinalEventList
+  } = events;
+  const { saveStoredAgenticThreadId } = storage;
+
+  function hasDuplicateAgenticAttachment(attachment) {
+    const key = chatAttachmentDuplicateKey(attachment);
+    if (!key) return false;
+    return (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])
+      .some((row) => chatAttachmentDuplicateKey(row) === key);
+  }
+
+  async function addAgenticAttachmentFiles(fileList) {
+    const appApi = getAppApi();
+    if (state.agenticRunning) return;
+    const files = Array.from(fileList || []).filter(Boolean);
+    if (!files.length) return;
+    const current = Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [];
+    const room = Math.max(0, CHAT_ATTACHMENT_MAX_COUNT - current.length);
+    if (!room) {
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        { type: 'attachment_error', message: `첨부는 최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지 가능합니다.` }
+      ];
+      renderAgenticView();
+      return;
+    }
+    let added = 0;
+    const errors = [];
+    state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0)) + 1;
+    renderAgenticAttachmentPreview();
+    try {
+      for (const file of files.slice(0, room)) {
+        try {
+          if ((Array.isArray(state.agenticAttachments) ? state.agenticAttachments : []).length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+          if (isChatImageFile(file)) {
+            if (typeof appApi?.saveChatAttachment !== 'function') {
+              throw new Error('이미지 첨부 저장 기능을 사용할 수 없습니다.');
+            }
+            const prepared = await prepareChatImageAttachment(file);
+            const saved = await appApi.saveChatAttachment(prepared);
+            const nextAttachment = {
+              ...chatAttachmentMetadata(saved),
+              kind: 'image',
+              dataUrl: prepared.dataUrl,
+              thumbnailDataUrl: saved?.thumbnailDataUrl || prepared.thumbnailDataUrl,
+              clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+            };
+            if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
+            if (state.agenticAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+            state.agenticAttachments.push(nextAttachment);
+          } else {
+            const prepared = await prepareChatTextAttachment(file);
+            const nextAttachment = {
+              ...chatAttachmentMetadata(prepared),
+              text: prepared.text,
+              clientId: `${Date.now()}-${Math.random().toString(16).slice(2)}`
+            };
+            if (hasDuplicateAgenticAttachment(nextAttachment)) continue;
+            if (state.agenticAttachments.length >= CHAT_ATTACHMENT_MAX_COUNT) break;
+            state.agenticAttachments.push(nextAttachment);
+          }
+          added += 1;
+          renderAgenticAttachmentPreview();
+          await nextPaintFrame();
+        } catch (err) {
+          errors.push(err.message || '첨부에 실패했습니다.');
+        }
+      }
+    } finally {
+      state.agenticAttachmentPendingCount = Math.max(0, Number(state.agenticAttachmentPendingCount || 0) - 1);
+      renderAgenticAttachmentPreview();
+    }
+    if (files.length > room) {
+      errors.push(`최대 ${CHAT_ATTACHMENT_MAX_COUNT}개까지만 첨부했습니다.`);
+    }
+    if (added || errors.length) {
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        ...(added ? [{ type: 'attachment_added', message: `첨부 ${added}개를 추가했습니다.` }] : []),
+        ...errors.map((message) => ({ type: 'attachment_error', message }))
+      ];
+      renderAgenticView();
+    }
+  }
+
+  function removeAgenticAttachment(clientId) {
+    const id = String(clientId || '').trim();
+    state.agenticAttachments = (Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])
+      .filter((row) => String(row?.clientId || row?.id || '') !== id);
+    renderAgenticAttachmentPreview();
+  }
+
+  function applyAgenticCommandDraft(commandName) {
+    const command = canonicalAgenticCommandName(commandName);
+    const token = agenticCommandToken(command);
+    if (!token || state.agenticRunning) return;
+    const promptEl = document.getElementById('agenticTaskPrompt');
+    const current = String(promptEl?.value || state.agenticTaskDraft || '');
+    const parsed = agenticCommandFromPrompt(current);
+    const body = String(parsed ? parsed.prompt : current).trimStart();
+    const next = body ? `${token} ${body}` : `${token} `;
+    state.agenticTaskDraft = next;
+    state.agenticCommandMenuOpen = false;
+    renderAgenticView();
+    setTimeout(() => {
+      const nextPromptEl: any = document.getElementById('agenticTaskPrompt');
+      if (!nextPromptEl) return;
+      nextPromptEl.focus();
+      nextPromptEl.value = next;
+      const end = next.length;
+      if (typeof nextPromptEl.setSelectionRange === 'function') {
+        nextPromptEl.setSelectionRange(end, end);
+      }
+      resizeAgenticPrompt(nextPromptEl);
+    }, 0);
+  }
+
+  function updateAgenticRun(runId, patch) {
+    const id = String(runId || '').trim();
+    if (!id) return;
+    state.agenticRuns = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).map((run) => (
+      agenticRunIdValue(run) === id ? { ...run, ...(patch || {}) } : run
+    ));
+  }
+
+  function appendAgenticRunOutput(runId, text) {
+    const id = String(runId || '').trim();
+    const chunk = String(text || '');
+    if (!id || !chunk) return;
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+    const previous = String(run?.liveOutput || '');
+    updateAgenticRun(id, {
+      liveOutput: `${previous}${chunk}`,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  function appendAgenticRunThinking(runId, text) {
+    const id = String(runId || '').trim();
+    const chunk = String(text || '');
+    if (!id || !chunk) return;
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+    const previous = String(run?.liveThinking || run?.thinking || run?.reasoning || '');
+    updateAgenticRun(id, {
+      liveThinking: appendAgenticReasoningChunk(previous, chunk),
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  function appendAgenticRunEvent(runId, event) {
+    const id = String(runId || '').trim();
+    if (!id || !event || typeof event !== 'object') return;
+    const run = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((row) => agenticRunIdValue(row) === id);
+    const events = mergeAgenticRunEventList(
+      Array.isArray(run?.agenticEvents) ? run.agenticEvents : Array.isArray(run?.events) ? run.events : [],
+      event
+    );
+    updateAgenticRun(id, {
+      agenticEvents: events,
+      updatedAt: new Date().toISOString()
+    });
+  }
+
+  function appendAgenticFinalReplayChunk(runId, text) {
+    const id = String(runId || '').trim();
+    const chunk = String(text || '');
+    if (!id || !chunk) return;
+    const buffers = state.agenticFinalReplayChunksByRunId || {};
+    const chunks = Array.isArray(buffers[id]) ? buffers[id] : [];
+    chunks.push(chunk);
+    buffers[id] = chunks;
+    state.agenticFinalReplayChunksByRunId = buffers;
+  }
+
+  function takeAgenticFinalReplayText(runId) {
+    const id = String(runId || '').trim();
+    if (!id) return '';
+    const buffers = state.agenticFinalReplayChunksByRunId || {};
+    const chunks = Array.isArray(buffers[id]) ? buffers[id] : [];
+    delete buffers[id];
+    state.agenticFinalReplayChunksByRunId = buffers;
+    return chunks.join('');
+  }
+
+  function clearAgenticFinalReplay(runId) {
+    const id = String(runId || '').trim();
+    if (!id || !state.agenticFinalReplayChunksByRunId?.[id]) return;
+    const buffers = state.agenticFinalReplayChunksByRunId || {};
+    delete buffers[id];
+    state.agenticFinalReplayChunksByRunId = buffers;
+  }
+
+  function currentAgenticRunIdForApproval() {
+    const active = activeAgenticRun();
+    return String(agenticRunIdValue(active) || state.agenticRunId || state.agenticSelectedRunId || '').trim();
+  }
+
+  async function refreshAgenticApprovals() {
+    const appApi = getAppApi();
+    const workspaceId = String(state.agenticWorkspaceId || '').trim();
+    const refreshGeneration = Math.max(0, Number(state.agenticApprovalsRefreshGeneration || 0)) + 1;
+    state.agenticApprovalsRefreshGeneration = refreshGeneration;
+    if (!workspaceId || typeof appApi?.listAgenticApprovals !== 'function') {
+      state.agenticApprovals = [];
+      state.agenticApprovalsLoaded = Boolean(workspaceId);
+      state.agenticApprovalsRefreshing = false;
+      return;
+    }
+    state.agenticApprovalsRefreshing = true;
+    try {
+      const out = await appApi.listAgenticApprovals({ workspaceId });
+      if (refreshGeneration !== state.agenticApprovalsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
+      state.agenticApprovals = Array.isArray(out?.approvals) ? out.approvals : [];
+      state.agenticApprovalsLoaded = true;
+    } catch {
+      if (refreshGeneration !== state.agenticApprovalsRefreshGeneration || workspaceId !== String(state.agenticWorkspaceId || '').trim()) return;
+      state.agenticApprovals = [];
+      state.agenticApprovalsLoaded = false;
+    } finally {
+      if (refreshGeneration === state.agenticApprovalsRefreshGeneration && workspaceId === String(state.agenticWorkspaceId || '').trim()) {
+        state.agenticApprovalsRefreshing = false;
+      }
+    }
+  }
+
+  async function decideAgenticApproval(approvalId, approved, approvalRunId = '') {
+    const appApi = getAppApi();
+    const id = String(approvalId || '').trim();
+    if (!id || typeof appApi?.decideAgenticApproval !== 'function') return;
+    if ((Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).includes(id)) return;
+    const listedApproval = (Array.isArray(state.agenticApprovals) ? state.agenticApprovals : [])
+      .find((row) => String(row?.id || '').trim() === id);
+    const targetRunId = String(approvalRunId || listedApproval?.runId || listedApproval?.run_id || currentAgenticRunIdForApproval()).trim();
+    const targetRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+      .find((run) => agenticRunIdValue(run) === targetRunId);
+    const targetThreadId = agenticRunThreadId(targetRun) || (targetRunId === currentAgenticRunIdForApproval()
+      ? String(state.agenticThreadId || '').trim()
+      : '');
+    const targetModel = String(
+      targetRun?.model ||
+      agenticThreadModel(targetThreadId) ||
+      (targetThreadId ? state.agenticModel : '') ||
+      ''
+    ).trim();
+    if (targetThreadId) {
+      state.agenticThreadId = targetThreadId;
+      saveStoredAgenticThreadId(targetThreadId);
+    }
+    if (targetModel) state.agenticModel = targetModel;
+    const approvalStreamRequestId = approved === true
+      ? `agentic-approval-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`
+      : '';
+    if (approved === true && targetRunId) {
+      state.agenticRunning = true;
+      state.agenticRunId = targetRunId;
+      state.agenticSelectedRunId = targetRunId;
+      state.agenticStreamRequestId = approvalStreamRequestId;
+      const marker = '\n\n[승인됨] Agentic 작업을 이어서 진행합니다...\n\n';
+      appendAgenticRunOutput(targetRunId, marker);
+    }
+    state.agenticApprovalBusyIds = [...new Set([...(Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []), id])];
+    state.agenticRunEvents = [
+      ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+      { type: approved ? 'approval_approving' : 'approval_rejecting', message: id }
+    ].slice(-120);
+    renderAgenticView();
+    try {
+      const out = await appApi.decideAgenticApproval({
+        approvalId: id,
+        approved: approved === true,
+        continue: false
+      });
+      state.agenticFinalizedApprovalIds = [...new Set([
+        ...(Array.isArray(state.agenticFinalizedApprovalIds) ? state.agenticFinalizedApprovalIds : []),
+        id
+      ])].slice(-500);
+      await refreshAgenticApprovals();
+      const continuation = approved === true && typeof appApi?.resumeAgenticRun === 'function'
+        ? await appApi.resumeAgenticRun({
+            approvalId: id,
+            runId: targetRunId,
+            ...(targetThreadId ? { threadId: targetThreadId } : {}),
+            model: targetModel,
+            stream: true,
+            streamRequestId: approvalStreamRequestId
+          })
+        : null;
+      if (targetRunId) {
+        if (approved === true && continuation) {
+          const continuationText = String(continuation.finalText || continuation.error || '').trim();
+          const continuationStatus = continuation.status || (continuation.ok ? 'completed' : 'failed');
+          const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === targetRunId);
+          const finalEvents = mergeAgenticFinalEventList(
+            currentRun?.agenticEvents || currentRun?.events || [],
+            Array.isArray(continuation?.events) ? continuation.events : []
+          );
+          updateAgenticRun(targetRunId, {
+            status: continuationStatus,
+            finalText: continuationText || currentRun?.liveOutput || currentRun?.finalText || '',
+            liveOutput: currentRun?.liveOutput || continuationText || currentRun?.finalText || '',
+            liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
+            agenticEvents: finalEvents,
+            completedAt: new Date().toISOString()
+          });
+        } else if (approved === true) {
+          updateAgenticRun(targetRunId, {
+            status: 'failed',
+            error: 'approval_continuation_missing',
+            completedAt: new Date().toISOString()
+          });
+        } else if (approved !== true) {
+          updateAgenticRun(targetRunId, {
+            status: 'rejected',
+            completedAt: new Date().toISOString()
+          });
+        }
+      }
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        { type: approved ? 'approval_approved' : 'approval_rejected', message: id },
+        ...(continuation
+          ? [{
+              type: continuation.ok ? 'approval_continuation' : 'approval_continuation_error',
+              message: continuation.finalText || continuation.error || continuation.runId || ''
+            }]
+          : [])
+      ];
+      if (continuation) {
+        await refreshAgenticRuns({ render: false });
+      }
+    } catch (err) {
+      const errorMessage = err?.message || String(err || 'approval_failed');
+      if (errorMessage.includes('approval_already_decided') || errorMessage.includes('approval_not_found')) {
+        state.agenticFinalizedApprovalIds = [...new Set([
+          ...(Array.isArray(state.agenticFinalizedApprovalIds) ? state.agenticFinalizedApprovalIds : []),
+          id
+        ])].slice(-500);
+        await refreshAgenticApprovals();
+        state.agenticRunEvents = [
+          ...state.agenticRunEvents,
+          { type: 'approval_stale', message: id }
+        ];
+      } else {
+        state.agenticRunEvents = [
+          ...state.agenticRunEvents,
+          { type: 'approval_error', message: errorMessage }
+        ];
+      }
+    } finally {
+      state.agenticApprovalBusyIds = (Array.isArray(state.agenticApprovalBusyIds) ? state.agenticApprovalBusyIds : []).filter((row) => row !== id);
+      if (approved === true) {
+        clearAgenticFinalReplay(targetRunId);
+        state.agenticRunning = false;
+        state.agenticStreamRequestId = '';
+      }
+      await refreshAgenticGit({ render: false });
+    }
+    renderAgenticView();
+  }
+
+  function handleAgenticApprovalClick(button) {
+    if (!button) return false;
+    const approvalId = button.getAttribute('data-agentic-approval');
+    const approvalRunId = button.getAttribute('data-agentic-approval-run-id');
+    const approved = button.getAttribute('data-agentic-decision') === 'approve';
+    void decideAgenticApproval(approvalId, approved, approvalRunId);
+    return true;
+  }
+
+  async function startAgenticRun() {
+    const appApi = getAppApi();
+    if (state.agenticRunning || state.agenticCanceling || typeof appApi?.startAgenticRun !== 'function') return;
+    if (Number(state.agenticAttachmentPendingCount || 0) > 0) {
+      state.agenticRunEvents = [
+        ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+        { type: 'attachment_pending', message: '첨부 처리가 끝난 뒤 실행해 주세요.' }
+      ].slice(-120);
+      renderAgenticView();
+      return;
+    }
+    const promptEl = document.getElementById('agenticTaskPrompt');
+    const agenticAttachmentsForSend = [...(Array.isArray(state.agenticAttachments) ? state.agenticAttachments : [])];
+    const rawPrompt = String(state.agenticTaskDraft || promptEl?.value || '').trim();
+    const hasTextAttachments = agenticAttachmentsForSend.some((attachment) => String(attachment?.kind || '') === 'text');
+    const prompt = rawPrompt || (agenticAttachmentsForSend.length ? (hasTextAttachments ? CHAT_TEXT_DEFAULT_PROMPT : CHAT_IMAGE_DEFAULT_PROMPT) : '');
+    const promptCommand = agenticCommandFromPrompt(prompt);
+    const displayPrompt = promptCommand ? promptCommand.prompt : prompt;
+    const promptWithAttachments = buildPromptWithTextAttachments(prompt, agenticAttachmentsForSend).trim();
+    const userContent = buildUserMessageContent(prompt, agenticAttachmentsForSend);
+    const workspaceId = String(state.agenticWorkspaceId || '').trim();
+    if (!workspaceId || (!promptWithAttachments && !agenticAttachmentsForSend.length)) return;
+    const startedAt = new Date().toISOString();
+    const pendingRunId = `agentic_run_client_${Date.now()}`;
+    const streamRequestId = `agentic-stream-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const threadId = String(state.agenticThreadId || '').trim() || createThreadId();
+    const modelEl = document.getElementById('agenticModelSelect');
+    const selectedModel = String(modelEl?.value || state.agenticModel || '').trim();
+    const capableSelectedModel = agenticCapableModelRecords().some((row) => row.id === selectedModel)
+      ? selectedModel
+      : '';
+    const agenticModel = agenticThreadModel(threadId) ||
+      capableSelectedModel ||
+      resolveAgenticModelSelection();
+    if (!agenticModel) {
+      state.agenticRunEvents = [
+        ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+        { type: 'model_error', message: 'Agentic 모델을 선택하세요.' }
+      ].slice(-120);
+      renderAgenticView();
+      return;
+    }
+    state.agenticModel = agenticModel;
+    state.agenticStreamRequestId = streamRequestId;
+    state.agenticThreadId = threadId;
+    saveStoredAgenticThreadId(threadId);
+    const existingRuns = Array.isArray(state.agenticRuns) ? state.agenticRuns : [];
+    const pendingRun = {
+      runId: pendingRunId,
+      threadId,
+      thread_id: threadId,
+      workspaceId,
+      workspace_id: workspaceId,
+      model: agenticModel,
+      status: 'running',
+      prompt: displayPrompt,
+      rawPrompt: prompt,
+      raw_prompt: prompt,
+      ...(promptCommand ? { agenticCommand: promptCommand, agentic_command: promptCommand } : {}),
+      finalText: '',
+      liveOutput: '',
+      liveThinking: '',
+      agenticEvents: [{ type: 'run_start', message: 'Agentic run requested' }],
+      startedAt
+    };
+    state.agenticRunning = true;
+    state.agenticCanceling = false;
+    state.agenticRunId = pendingRunId;
+    state.agenticSelectedRunId = pendingRunId;
+    resetAgenticOutputScrollState();
+    state.agenticRuns = [pendingRun, ...existingRuns].slice(0, 100);
+    state.agenticRunEvents = [{ type: 'run_start', message: 'Agentic 실행을 요청했습니다' }];
+    state.agenticTaskDraft = '';
+    state.agenticCommandMenuOpen = false;
+    state.agenticAttachments = [];
+    if (promptEl) promptEl.value = '';
+    renderAgenticView({ preserveMessages: true, refreshRunId: pendingRunId });
+    let rejectedModelMismatch = false;
+    try {
+      const out = await appApi.startAgenticRun({
+        workspaceId,
+        prompt: promptWithAttachments,
+        runId: pendingRunId,
+        model: agenticModel,
+        stream: true,
+        streamRequestId,
+        threadId,
+        userContent,
+        attachments: chatAttachmentMetadataList(agenticAttachmentsForSend)
+      });
+      const runId = String(out?.runId || out?.run_id || pendingRunId);
+      const status = out?.status || (out?.ok ? 'completed' : 'failed');
+      const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
+      const completedCommand = out?.agenticCommand || out?.agentic_command || currentRun?.agenticCommand || currentRun?.agentic_command || promptCommand;
+      const errorText = String(out?.error || out?.body?.error?.message || out?.body?.message?.error || '').trim();
+      const returnedFinalText = String(out?.finalText || out?.body?.choices?.[0]?.message?.content || out?.body?.message?.content || '').trim();
+      const finalText = returnedFinalText || (status === 'failed'
+        ? String(currentRun?.finalText || '')
+        : String(currentRun?.finalText || currentRun?.liveOutput || ''));
+      const errorDetails = out?.errorDetails && typeof out.errorDetails === 'object'
+        ? out.errorDetails
+        : out?.error_details && typeof out.error_details === 'object'
+          ? out.error_details
+          : currentRun?.errorDetails || currentRun?.error_details || null;
+      const finalEvents = mergeAgenticFinalEventList(
+        currentRun?.agenticEvents || currentRun?.events || state.agenticRunEvents || [],
+        Array.isArray(out?.events) ? out.events : []
+      );
+      const completedAt = out?.completedAt || new Date().toISOString();
+      state.agenticRunId = runId;
+      state.agenticSelectedRunId = runId;
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        { type: status === 'waiting_approval' ? 'run_waiting_approval' : out?.ok ? 'run_completed' : 'run_failed', message: out?.body?.error?.message || runId || status }
+      ];
+      state.agenticRuns = [
+        {
+          runId,
+          threadId,
+          thread_id: threadId,
+          workspaceId,
+          workspace_id: workspaceId,
+          model: agenticModel,
+          status,
+          prompt: displayPrompt,
+          rawPrompt: prompt,
+          raw_prompt: prompt,
+          ...(completedCommand ? { agenticCommand: completedCommand, agentic_command: completedCommand } : {}),
+          finalText,
+          liveOutput: currentRun?.liveOutput || finalText,
+          liveThinking: currentRun?.liveThinking || currentRun?.thinking || '',
+          agenticEvents: finalEvents,
+          error: errorText,
+          ...(errorDetails ? { errorDetails, error_details: errorDetails } : {}),
+          startedAt,
+          completedAt
+        },
+        ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => {
+          const id = agenticRunIdValue(run);
+          return id !== pendingRunId && id !== runId;
+        })
+      ].slice(0, 100);
+      await refreshAgenticRuns({ render: false });
+    } catch (err) {
+      const message = err?.message || String(err || 'agentic_run_failed');
+      const runErrorEvent = {
+        type: 'run_error',
+        message,
+        output: {
+          ok: false,
+          status: 'failed',
+          error: message,
+          ...(err?.name ? { code: String(err.name) } : {})
+        }
+      };
+      if (String(message).includes('agentic_thread_model_mismatch')) {
+        rejectedModelMismatch = true;
+        state.agenticRunId = '';
+        state.agenticSelectedRunId = '';
+        state.agenticRunEvents = [
+          ...state.agenticRunEvents,
+          { type: 'model_error', message: '이 대화에 고정된 모델을 다시 불러옵니다.' }
+        ].slice(-120);
+        state.agenticRuns = (Array.isArray(state.agenticRuns) ? state.agenticRuns : [])
+          .filter((run) => agenticRunIdValue(run) !== pendingRunId);
+        try {
+          await refreshAgenticRuns({ render: false, autoSelect: false });
+        } catch {
+          // Keep the rejected optimistic row removed even when history refresh fails.
+        }
+        state.agenticModel = agenticThreadModel(threadId) || defaultAgenticModelId();
+      } else {
+        const currentRun = (Array.isArray(state.agenticRuns) ? state.agenticRuns : []).find((run) => agenticRunIdValue(run) === pendingRunId);
+        state.agenticRunId = pendingRunId;
+        state.agenticSelectedRunId = pendingRunId;
+        state.agenticRunEvents = [
+          ...state.agenticRunEvents,
+          runErrorEvent
+        ];
+        state.agenticRuns = [
+          {
+            ...pendingRun,
+            ...(currentRun || {}),
+            status: 'failed',
+            finalText: '',
+            error: message,
+            agenticEvents: mergeAgenticFinalEventList(
+              currentRun?.agenticEvents || currentRun?.events || pendingRun.agenticEvents || [],
+              [runErrorEvent]
+            ),
+            completedAt: new Date().toISOString()
+          },
+          ...(Array.isArray(state.agenticRuns) ? state.agenticRuns : []).filter((run) => agenticRunIdValue(run) !== pendingRunId)
+        ].slice(0, 100);
+      }
+    } finally {
+      clearAgenticFinalReplay(pendingRunId);
+      clearAgenticFinalReplay(state.agenticRunId);
+      if (state.agenticStreamRequestId === streamRequestId) {
+        state.agenticRunning = false;
+        state.agenticStreamRequestId = '';
+      }
+      state.agenticCanceling = false;
+      await refreshAgenticApprovals();
+      await refreshAgenticGit({ render: false });
+      renderAgenticView({
+        preserveMessages: true,
+        refreshRunId: state.agenticSelectedRunId || (rejectedModelMismatch ? '' : pendingRunId)
+      });
+    }
+  }
+
+  async function cancelAgenticRun() {
+    const appApi = getAppApi();
+    if (state.agenticCanceling || typeof appApi?.cancelAgenticRun !== 'function') return;
+    const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
+    state.agenticCanceling = true;
+    renderAgenticView();
+    try {
+      const out = await appApi.cancelAgenticRun({
+        runId,
+        reason: 'renderer_canceled'
+      });
+      const canceledAt = out?.canceledAt || new Date().toISOString();
+      const cancelEvent = { type: 'run_cancel', message: out?.ok ? '취소를 요청했습니다' : '활성 실행이 없습니다' };
+      if (runId && out?.ok) {
+        appendAgenticRunEvent(runId, cancelEvent);
+        updateAgenticRun(runId, {
+          status: 'cancelled',
+          completedAt: canceledAt
+        });
+        clearAgenticFinalReplay(runId);
+      }
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        cancelEvent
+      ];
+      renderAgenticView();
+    } catch (err) {
+      if (runId) {
+        appendAgenticRunEvent(runId, { type: 'run_cancel_error', message: err?.message || String(err || 'cancel_failed') });
+      }
+      state.agenticRunEvents = [
+        ...state.agenticRunEvents,
+        { type: 'run_cancel_error', message: err?.message || String(err || 'cancel_failed') }
+      ];
+      renderAgenticView();
+    } finally {
+      state.agenticCanceling = false;
+      renderAgenticView();
+    }
+  }
+
+  function handleAgenticStream(event) {
+    if (!event || event.streamRequestId !== state.agenticStreamRequestId) return;
+    const runId = String(state.agenticRunId || state.agenticSelectedRunId || '').trim();
+    if (!runId) return;
+    let transcriptNeedsRender = false;
+    if (event.agentic) {
+      const agentic = event.agentic;
+      const agenticError = agenticEventErrorMessage(agentic);
+      let liveTranscriptPatched = false;
+      appendAgenticRunEvent(runId, agentic);
+      state.agenticRunEvents = [
+        ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+        agentic
+      ].slice(-120);
+      const type = String(agentic.type || '');
+      if (type === 'section_start') {
+        const heading = String(agentic.message || agentic.output?.heading || '').trim();
+        const chunk = `${String(selectedAgenticRun()?.liveOutput || '').trim() ? '\n\n' : ''}## ${heading || `Section ${agentic.step || ''}`}\n\n`;
+        appendAgenticRunOutput(runId, chunk);
+        transcriptNeedsRender = true;
+      } else if (type === 'section_delta') {
+        const chunk = agentic.text || agentic.delta || '';
+        appendAgenticRunOutput(runId, chunk);
+        if (chunk) {
+          liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
+          if (!liveTranscriptPatched) transcriptNeedsRender = true;
+        }
+      } else if (type === 'context_compression') {
+        transcriptNeedsRender = true;
+      } else if (agenticEventRequiresApproval(agentic)) {
+        const chunk = `\n\n[승인 필요] 계속하려면 대기 중인 승인 요청을 검토하세요.\n\n`;
+        appendAgenticRunOutput(runId, chunk);
+        updateAgenticRun(runId, { status: 'waiting_approval' });
+        transcriptNeedsRender = true;
+        void refreshAgenticApprovals().then(() => scheduleAgenticMessagesRender());
+      } else {
+        const chunk = agenticError ? '' : agenticEventOutputText(agentic);
+        if (chunk) {
+          appendAgenticRunOutput(runId, chunk);
+          if (type === 'text_delta' || type === 'step_text_delta' || type === 'section_delta') {
+            liveTranscriptPatched = appendAgenticLiveOutput(runId, chunk);
+            if (!liveTranscriptPatched) transcriptNeedsRender = true;
+          }
+        }
+      }
+      if (agentic.reasoning) {
+        appendAgenticRunThinking(runId, agentic.reasoning);
+        const thinkingPatched = appendAgenticLiveThinking(runId, agentic.reasoning);
+        liveTranscriptPatched = thinkingPatched || liveTranscriptPatched;
+        if (!thinkingPatched) transcriptNeedsRender = true;
+      }
+      if (!agenticEventRequiresApproval(agentic)) {
+        if (agenticError) {
+          const retrying = type === 'runtime_retry' || agentic?.output?.retrying === true || String(agentic?.output?.status || '').trim() === 'retrying';
+          updateAgenticRun(runId, retrying
+            ? {
+                status: 'running',
+                error: agenticError,
+                errorDetails: agentic.output && typeof agentic.output === 'object' ? agentic.output : null,
+                updatedAt: new Date().toISOString()
+              }
+            : {
+                status: 'failed',
+                error: agenticError,
+                errorDetails: agentic.output && typeof agentic.output === 'object' ? agentic.output : null,
+                completedAt: new Date().toISOString()
+              });
+          showNotice(`Agentic 오류: ${agenticError}`, 'danger');
+        } else {
+          updateAgenticRun(runId, { status: 'running' });
+        }
+      }
+      if (agenticEventNeedsTranscriptRender(type) && !(agenticEventCanPatchLiveTranscript(type) && liveTranscriptPatched)) {
+        transcriptNeedsRender = true;
+      }
+    }
+    if (event.delta) {
+      // Agentic progress renders from event.agentic; this OpenAI-compatible delta is the final replay.
+      appendAgenticFinalReplayChunk(runId, event.delta);
+    }
+    if (event.reasoning) {
+      appendAgenticRunEvent(runId, { type: 'reasoning_delta', step: 0, reasoning: event.reasoning });
+      appendAgenticRunThinking(runId, event.reasoning);
+      if (!appendAgenticLiveThinking(runId, event.reasoning)) transcriptNeedsRender = true;
+    }
+    if (event.error) {
+      const streamError = agenticStreamErrorEvent(event);
+      appendAgenticRunEvent(runId, streamError);
+      state.agenticRunEvents = [
+        ...(Array.isArray(state.agenticRunEvents) ? state.agenticRunEvents : []),
+        streamError
+      ].slice(-120);
+      updateAgenticRun(runId, {
+        error: String(streamError.message || ''),
+        errorDetails: streamError.output,
+        status: 'failed'
+      });
+      clearAgenticFinalReplay(runId);
+      transcriptNeedsRender = true;
+    }
+    if (transcriptNeedsRender) {
+      scheduleAgenticMessagesRender();
+    }
+    if (event.done) {
+      const finalReplayText = takeAgenticFinalReplayText(runId).trim();
+      if (finalReplayText) {
+        updateAgenticRun(runId, {
+          finalText: finalReplayText,
+          updatedAt: new Date().toISOString()
+        });
+      }
+      if (!flushAgenticMessagesRender() && !renderAgenticRunMessagesFromState(runId)) {
+        renderAgenticMessages();
+      }
+    }
+  }
+
+  return {
+    hasDuplicateAttachment: hasDuplicateAgenticAttachment,
+    addAttachmentFiles: addAgenticAttachmentFiles,
+    removeAttachment: removeAgenticAttachment,
+    applyCommandDraft: applyAgenticCommandDraft,
+    updateRun: updateAgenticRun,
+    appendRunOutput: appendAgenticRunOutput,
+    appendRunThinking: appendAgenticRunThinking,
+    appendRunEvent: appendAgenticRunEvent,
+    appendFinalReplayChunk: appendAgenticFinalReplayChunk,
+    takeFinalReplayText: takeAgenticFinalReplayText,
+    clearFinalReplay: clearAgenticFinalReplay,
+    refreshApprovals: refreshAgenticApprovals,
+    decideApproval: decideAgenticApproval,
+    handleApprovalClick: handleAgenticApprovalClick,
+    startRun: startAgenticRun,
+    cancelRun: cancelAgenticRun,
+    handleStream: handleAgenticStream
+  };
+}
+
+module.exports = { createAgenticRunController };
