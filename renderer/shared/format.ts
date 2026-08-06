@@ -112,6 +112,15 @@ function escAttr(value) {
   return esc(value).replaceAll('`', '&#96;');
 }
 
+function slugifyClient(text, fallback = 'source') {
+  const slug = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9가-힣]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return slug || fallback;
+}
+
 module.exports = {
   esc,
   escAttr,
@@ -126,5 +135,6 @@ module.exports = {
   compactJsonPreview,
   parseTags,
   parseDelimitedValues,
-  serializeDelimitedValues
+  serializeDelimitedValues,
+  slugifyClient
 };

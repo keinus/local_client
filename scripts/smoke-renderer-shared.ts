@@ -12,10 +12,22 @@ function assertJson(actual, expected, message) {
   assert(JSON.stringify(actual) === JSON.stringify(expected), `${message}: ${JSON.stringify(actual)}`);
 }
 
+function assertExactKeys(value, expectedKeys, message) {
+  const actual = Object.keys(value).sort();
+  const expected = [...expectedKeys].sort();
+  assert(JSON.stringify(actual) === JSON.stringify(expected), `${message}: ${JSON.stringify(actual)}`);
+}
+
 async function main() {
   const format = loadRendererModule(repoRoot, 'renderer/shared/format.ts');
   const text = loadRendererModule(repoRoot, 'renderer/shared/conversation-text.ts');
 
+  assertExactKeys(format, [
+    'compactJsonPreview', 'deepClone', 'esc', 'escAttr', 'formatBytesCompact',
+    'formatCharsCompact', 'formatNumber', 'formatTime', 'isoToMs',
+    'parseDelimitedValues', 'parseStructuredText', 'parseTags', 'safeDateLabel',
+    'serializeDelimitedValues', 'slugifyClient'
+  ], 'format module exports changed');
   assert(format.esc(`&<>"'`) === '&amp;&lt;&gt;&quot;&#39;', 'HTML escaping changed');
   assert(format.escAttr('`') === '&#96;', 'attribute escaping changed');
   const original = { nested: { value: 1 } };
@@ -32,6 +44,8 @@ async function main() {
   assertJson(format.parseDelimitedValues(' a, b\na,a ', 2), ['a', 'b'], 'delimited value order/dedup changed');
   assert(format.serializeDelimitedValues(['a', 'a', 'b'], 32) === 'a, b', 'delimited serialization changed');
   assert(format.compactJsonPreview({ value: '1234567890' }, 24).endsWith('... truncated ...'), 'JSON preview clipping changed');
+  assert(format.slugifyClient('Hello 한국 Wiki') === 'hello-한국-wiki', 'slugifyClient normalization changed');
+  assert(format.slugifyClient('---', 'source') === 'source', 'slugifyClient fallback changed');
 
   assert(text.compactConversationText('  alpha\n beta  ') === 'alpha beta', 'conversation compaction changed');
   assert(text.appendReadableTextChunk('alpha', 'beta') === 'alphabeta', 'ASCII stream chunk joining changed');

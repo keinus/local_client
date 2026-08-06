@@ -381,12 +381,12 @@ function checkKnowledgeControllerComposition(sources) {
   }
   const slugifyDeclaration = rendererDeclaration(sources, 'slugifyClient');
   assert(
-    slugifyDeclaration.relativePath === 'renderer/app.ts',
+    slugifyDeclaration.relativePath === 'renderer/shared/format.ts',
     `shared Chat/Knowledge slugifier owner mismatch:${slugifyDeclaration.relativePath}`
   );
   const jobToneDeclaration = rendererDeclaration(sources, 'jobTone');
   assert(
-    jobToneDeclaration.relativePath === 'renderer/app.ts',
+    jobToneDeclaration.relativePath === 'renderer/shared/jobs.ts',
     `shared Admin/Knowledge job tone owner mismatch:${jobToneDeclaration.relativePath}`
   );
   for (const viewHelper of ['firstWikiDocForTab', 'selectedWikiDocForTab']) {

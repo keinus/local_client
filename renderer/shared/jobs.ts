@@ -98,4 +98,12 @@ function createJobService({
   };
 }
 
-module.exports = { createJobService };
+function jobTone(status) {
+  const value = String(status || 'queued');
+  if (value === 'failed') return 'danger';
+  if (value === 'completed') return 'good';
+  if (value === 'canceled') return 'muted';
+  return 'warning';
+}
+
+module.exports = { createJobService, jobTone };

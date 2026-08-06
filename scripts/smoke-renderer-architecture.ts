@@ -88,7 +88,8 @@ const phase2OwnerContracts = [
   ['renderer/shared/format.ts', [
     'esc', 'escAttr', 'deepClone', 'formatTime', 'formatNumber', 'formatCharsCompact',
     'formatBytesCompact', 'isoToMs', 'safeDateLabel', 'parseStructuredText',
-    'compactJsonPreview', 'parseTags', 'parseDelimitedValues', 'serializeDelimitedValues'
+    'compactJsonPreview', 'parseTags', 'parseDelimitedValues', 'serializeDelimitedValues',
+    'slugifyClient'
   ]],
   ['renderer/shared/conversation-text.ts', [
     'compactConversationText', 'appendReadableTextChunk', 'appendAgenticReasoningChunk',
@@ -154,7 +155,7 @@ const phase2OwnerContracts = [
     'createJobService', 'refreshJobs', 'cancelSelectedJob', 'isTerminalJobStatus',
     'activeJobCount', 'vectorRebuildJobs', 'vectorDrainJobs', 'vectorJobs',
     'latestVectorRebuildJob', 'latestVectorDrainJob', 'activeVectorRebuildJob',
-    'activeVectorDrainJob', 'currentVectorJob'
+    'activeVectorDrainJob', 'currentVectorJob', 'jobTone'
   ]],
   ['renderer/features/knowledge/view.ts', [
     'showKnowledgeNotice'
@@ -255,7 +256,7 @@ const phase2ExportContracts = [
   ['renderer/shared/agentic-events.ts', ownerNames['renderer/shared/agentic-events.ts']],
   ['renderer/shared/attachments.ts', ownerNames['renderer/shared/attachments.ts']],
   ['renderer/shared/models.ts', ['createModelService']],
-  ['renderer/shared/jobs.ts', ['createJobService']]
+  ['renderer/shared/jobs.ts', ['createJobService', 'jobTone']]
 ];
 
 const phase3ExportContracts = [

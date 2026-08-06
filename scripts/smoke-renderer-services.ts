@@ -200,7 +200,11 @@ async function checkModels() {
 async function checkJobs() {
   const guard = constructionGuard();
   const jobModule = loadRendererModule(repoRoot, 'renderer/shared/jobs.ts', guard.globals);
-  assertExactKeys(jobModule, ['createJobService'], 'job module exports changed');
+  assertExactKeys(jobModule, ['createJobService', 'jobTone'], 'job module exports changed');
+  assert(jobModule.jobTone('failed') === 'danger', 'failed job tone changed');
+  assert(jobModule.jobTone('completed') === 'good', 'completed job tone changed');
+  assert(jobModule.jobTone('canceled') === 'muted', 'canceled job tone changed');
+  assert(jobModule.jobTone('running') === 'warning', 'active job tone changed');
   const { createJobService } = jobModule;
   const state = {
     jobs: [],

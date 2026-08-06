@@ -14,7 +14,8 @@ const {
   compactJsonPreview,
   parseTags,
   parseDelimitedValues,
-  serializeDelimitedValues
+  serializeDelimitedValues,
+  slugifyClient
 } = require('./shared/format');
 const {
   compactConversationText,
@@ -123,7 +124,7 @@ let knowledgeFeature = null;
 
 
 const { createModelService } = require('./shared/models');
-const { createJobService } = require('./shared/jobs');
+const { createJobService, jobTone } = require('./shared/jobs');
 const { createChatFeature } = require('./features/chat');
 const { createAdminFeature } = require('./features/admin');
 
@@ -853,25 +854,6 @@ function updateView() {
 
 
 
-
-
-function slugifyClient(text, fallback = 'source') {
-  const slug = String(text || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9가-힣]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 80);
-  return slug || fallback;
-}
-
-
-function jobTone(status) {
-  const value = String(status || 'queued');
-  if (value === 'failed') return 'danger';
-  if (value === 'completed') return 'good';
-  if (value === 'canceled') return 'muted';
-  return 'warning';
-}
 
 
 
