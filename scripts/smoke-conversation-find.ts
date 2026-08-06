@@ -85,6 +85,9 @@ function buildFindExpression() {
       }
 
       await waitFor(() => window.appApi && window.ChatMarkdownViewer?.renderConversation && window.ChatMarkdownViewer?.applyFindHighlights, 30000, 80, 'viewer_ready');
+      // The smoke hook is installed before bootstrap's async history/model refreshes settle.
+      // Wait for those initial renders so they cannot replace the injected conversation fixture.
+      await wait(1500);
       document.querySelector('[data-view="workspace"]')?.click();
       await waitFor(() => document.getElementById('chatMessages'), 30000, 80, 'workspace_messages_host');
 
