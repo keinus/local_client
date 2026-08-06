@@ -148,8 +148,6 @@ const {
   fallbackModelId,
   availableModelRecords,
   findModelRecord,
-  agenticCapableModelRecords,
-  defaultAgenticModelId,
   refreshRuntimeModels
 } = modelService;
 

@@ -272,6 +272,7 @@ async function assertFactoryContract(sources, key) {
   }
   if (key === 'transcriptView') assertTranscriptViewBehavior();
   if (key === 'workspace') assertWorkspaceModuleBehavior();
+  if (key === 'view') assertViewTodoRowsBehavior();
   if (key === 'controller') await assertControllerBehavior(factory);
 }
 
@@ -370,6 +371,55 @@ function assertWorkspaceModuleBehavior() {
   }
 }
 
+function assertViewTodoRowsBehavior() {
+  let documentReads = 0;
+  const viewModule = loadRendererModule(
+    repoRoot,
+    AGENTIC_MODULE_FACTORIES.view[0],
+    {
+      document: {
+        getElementById() {
+          documentReads += 1;
+          return null;
+        },
+        querySelector() {
+          documentReads += 1;
+          return null;
+        }
+      }
+    }
+  );
+  const transcript = new Proxy({
+    agenticTodosFromOutput: (output) => Array.isArray(output?.todos) ? output.todos : [],
+    agenticTodoEvidenceText: (todo) => String(todo?.evidence || ''),
+    agenticTodoStatusTone: (todo) => String(todo?.status || ''),
+    agenticTodoStatusLabel: (todo) => String(todo?.status || '')
+  }, {
+    get(target, property) {
+      if (Object.prototype.hasOwnProperty.call(target, property)) return target[property];
+      return () => undefined;
+    }
+  });
+  const methods = new Proxy({}, { get() { return () => undefined; } });
+  const view = viewModule.createAgenticView({
+    state: {},
+    transcript,
+    transcriptView: methods,
+    git: methods,
+    workspace: methods,
+    modelService: methods,
+    esc: String,
+    escAttr: String,
+    formatNumber: String
+  });
+  const html = view.renderTodoPanelMount({
+    todos: [{ status: 'completed', content: 'preserve tool todo', evidence: 'smoke passed' }]
+  });
+  assert.match(String(html || ''), /preserve tool todo/);
+  assert.match(String(html || ''), /smoke passed/);
+  assert.equal(documentReads, 0, 'todo row rendering should not mount the side panel');
+}
+
 async function assertControllerBehavior(createAgenticRunController) {
   const state: any = {
     agenticAttachments: [{ name: 'duplicate.txt', kind: 'text' }],
@@ -387,6 +437,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     agenticCanceling: false
   };
   let scheduleCount = 0;
+  let renderCount = 0;
   let api: any = {
     listAgenticApprovals: async () => ({ approvals: [] }),
     cancelAgenticRun: async () => ({ ok: true })
@@ -427,7 +478,7 @@ async function assertControllerBehavior(createAgenticRunController) {
     },
     git: { refreshAgenticGit: async () => undefined },
     view: {
-      render: () => undefined,
+      render: () => { renderCount += 1; },
       resizePrompt: () => undefined,
       renderAttachmentPreview: () => undefined
     },
@@ -491,11 +542,15 @@ async function assertControllerBehavior(createAgenticRunController) {
 
   state.agenticWorkspaceId = 'workspace-1';
   api.cancelAgenticRun = async () => ({ ok: true });
+  const renderCountBeforeSuccess = renderCount;
   await controller.cancelRun();
   assert.equal(state.agenticCanceling, false, 'successful cancellation should clear canceling state');
+  assert.equal(renderCount - renderCountBeforeSuccess, 2, 'successful cancellation should render start and final state once each');
   api.cancelAgenticRun = async () => { throw new Error('cancel failed'); };
+  const renderCountBeforeFailure = renderCount;
   await controller.cancelRun();
   assert.equal(state.agenticCanceling, false, 'failed cancellation should clear canceling state');
+  assert.equal(renderCount - renderCountBeforeFailure, 2, 'failed cancellation should render start and final state once each');
 }
 
 function assertTranscriptBehavior(createAgenticTranscript) {

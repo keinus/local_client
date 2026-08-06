@@ -374,7 +374,8 @@ function createAgenticView(dependencies: any = {}) {
     `;
   }
 
-  function renderAgenticTodoPanelMount() {
+  function renderAgenticTodoPanelMount(output: any = undefined, options: any = {}) {
+    if (arguments.length > 0) return renderAgenticTodoRows(output, options);
     const mount = document.getElementById('agenticTodoPanelMount');
     if (mount) mount.innerHTML = renderAgenticTodoPanel();
     const progress = agenticCurrentActivity(agenticTodoPanelRun());
@@ -540,7 +541,6 @@ function createAgenticView(dependencies: any = {}) {
     const runStatus = String(run?.status || '').trim().toLowerCase();
     const inputBlocked = agenticInputBlocked(run);
     const runButtonLabel = runStatus === 'waiting_approval' ? '승인 대기' : inputBlocked ? '실행 중' : '실행';
-    const gitStatus = state.agenticGitStatus && typeof state.agenticGitStatus === 'object' ? state.agenticGitStatus : null;
     const progress = agenticCurrentActivity(agenticTodoPanelRun());
     const runCount = Array.isArray(state.agenticRuns) ? state.agenticRuns.length : 0;
 

@@ -1072,7 +1072,7 @@ git add -- renderer scripts package.json docs/superpowers/plans/2026-08-06-rende
 git commit -m "test(renderer): lock agentic feature ownership"
 ```
 
-- [ ] **Step 9: Request independent task and branch review**
+- [x] **Step 9: Request independent task and branch review**
 
 For each task, compare its exact commit range with this plan and the approved
 design, report Critical/Important/Minor findings, fix valid Critical/Important

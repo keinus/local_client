@@ -1468,6 +1468,8 @@ function agenticAppStructure(appSource) {
   const facadeMembers = [];
   const preloadMembers = [];
   const policyBindings = [];
+  const agenticHostBindings = new Set();
+  const preloadBindings = new Set(['appApi']);
   let hostListenerCount = 0;
 
   function containsDirectAgenticPolicy(node) {
@@ -1514,6 +1516,37 @@ function agenticAppStructure(appSource) {
     return '';
   }
 
+  function propertyChainRootName(node) {
+    let current = node;
+    while (current) {
+      if (ts.isIdentifier(current)) return current.text;
+      if (ts.isCallExpression(current)) current = current.expression;
+      else if (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) {
+        current = current.expression;
+      } else return '';
+    }
+    return '';
+  }
+
+  function moduleExecutableOwnerName(node) {
+    let current = node;
+    while (current) {
+      if (ts.isFunctionDeclaration(current) && current.parent === sourceFile) {
+        return current.name?.text || '';
+      }
+      if (
+        (ts.isArrowFunction(current) || ts.isFunctionExpression(current))
+        && ts.isVariableDeclaration(current.parent)
+        && ts.isVariableStatement(current.parent.parent.parent)
+        && current.parent.parent.parent.parent === sourceFile
+      ) {
+        return bindingIdentifierNames(current.parent.name)[0] || '';
+      }
+      current = current.parent;
+    }
+    return '';
+  }
+
   function listenerHostSelector(node) {
     if (!ts.isCallExpression(node)) return '';
     if (!ts.isPropertyAccessExpression(node.expression)) return '';
@@ -1521,6 +1554,30 @@ function agenticAppStructure(appSource) {
     if (node.arguments.length === 0 || !ts.isStringLiteralLike(node.arguments[0])) return '';
     return node.arguments[0].text;
   }
+
+  function collectAgenticAliases(node) {
+    if (
+      ts.isVariableDeclaration(node)
+      && ts.isIdentifier(node.name)
+      && node.initializer
+    ) {
+      const selector = listenerHostSelector(node.initializer);
+      if (/^(?:view-agentic|#view-agentic)$/.test(selector)) {
+        agenticHostBindings.add(node.name.text);
+      }
+      const chain = propertyChainText(node.initializer);
+      const rootName = propertyChainRootName(node.initializer);
+      if (
+        chain === 'getAppApi'
+        || chain === 'window.appApi'
+        || preloadBindings.has(rootName)
+      ) {
+        preloadBindings.add(node.name.text);
+      }
+    }
+    ts.forEachChild(node, collectAgenticAliases);
+  }
+  collectAgenticAliases(sourceFile);
 
   function visit(node) {
     if (ts.isStringLiteralLike(node) && /data-agentic-/i.test(node.text)) {
@@ -1552,6 +1609,15 @@ function agenticAppStructure(appSource) {
       facadeMembers.push(node.name.text);
     }
     if (
+      ts.isElementAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'agenticFeature'
+      && node.argumentExpression
+      && ts.isStringLiteralLike(node.argumentExpression)
+    ) {
+      facadeMembers.push(node.argumentExpression.text);
+    }
+    if (
       (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))
       && /agentic/i.test(
         ts.isPropertyAccessExpression(node)
@@ -1562,8 +1628,14 @@ function agenticAppStructure(appSource) {
       )
     ) {
       const chain = propertyChainText(node);
-      if (/^(?:getAppApi|window\.appApi|appApi)\./.test(chain)) {
+      const rootName = propertyChainRootName(node);
+      if (
+        /^(?:getAppApi|window\.appApi|appApi)\./.test(chain)
+        || preloadBindings.has(rootName)
+      ) {
         preloadMembers.push(chain);
+        const ownerName = moduleExecutableOwnerName(node);
+        if (ownerName) policyBindings.push(ownerName);
       }
     }
     if (
@@ -1582,7 +1654,13 @@ function agenticAppStructure(appSource) {
       && node.expression.name.text === 'addEventListener'
     ) {
       const selector = listenerHostSelector(node.expression.expression);
-      if (/^(?:view-agentic|#view-agentic)$/.test(selector)) hostListenerCount += 1;
+      const receiver = node.expression.expression;
+      if (
+        /^(?:view-agentic|#view-agentic)$/.test(selector)
+        || (ts.isIdentifier(receiver) && agenticHostBindings.has(receiver.text))
+      ) {
+        hostListenerCount += 1;
+      }
     }
     ts.forEachChild(node, visit);
   }
@@ -1840,6 +1918,10 @@ function checkPhase6ContractMutations(sources) {
       'renderer app still owns the Agentic host listener'
     ],
     [
+      `${appSource}\nconst host = document.getElementById('view-agentic');\nhost?.addEventListener('click', () => {});\n`,
+      'renderer app still owns the Agentic host listener'
+    ],
+    [
       `${appSource}\nstate.agenticRunId;\n`,
       'renderer app still accesses Agentic state'
     ],
@@ -1852,6 +1934,10 @@ function checkPhase6ContractMutations(sources) {
       'renderer app still accesses Agentic preload methods'
     ],
     [
+      `${appSource}\ngetAppApi()?.['startAgenticRun']({ prompt: 'test' });\n`,
+      'renderer app still accesses Agentic preload methods'
+    ],
+    [
       `${appSource}\nfunction handleAgenticRequest() {\n  return getAppApi()?.startAgenticRun({ prompt: 'test' });\n}\n`,
       'renderer app still owns Agentic executable bindings'
     ],
@@ -1860,7 +1946,15 @@ function checkPhase6ContractMutations(sources) {
       'renderer app still owns Agentic executable bindings'
     ],
     [
+      `${appSource}\nfunction handleRequest() {\n  const api = getAppApi();\n  return api?.startAgenticRun({ prompt: 'test' });\n}\n`,
+      'renderer app still owns Agentic executable bindings'
+    ],
+    [
       `${appSource}\nagenticFeature.internalThing();\n`,
+      'renderer app Agentic facade calls mismatch'
+    ],
+    [
+      `${appSource}\nagenticFeature['internalThing']();\n`,
       'renderer app Agentic facade calls mismatch'
     ]
   ];

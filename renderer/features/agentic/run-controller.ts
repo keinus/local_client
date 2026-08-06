@@ -674,7 +674,6 @@ function createAgenticRunController(dependencies: any = {}) {
         ...state.agenticRunEvents,
         cancelEvent
       ];
-      renderAgenticView();
     } catch (err) {
       if (runId) {
         appendAgenticRunEvent(runId, { type: 'run_cancel_error', message: err?.message || String(err || 'cancel_failed') });
@@ -683,7 +682,6 @@ function createAgenticRunController(dependencies: any = {}) {
         ...state.agenticRunEvents,
         { type: 'run_cancel_error', message: err?.message || String(err || 'cancel_failed') }
       ];
-      renderAgenticView();
     } finally {
       state.agenticCanceling = false;
       renderAgenticView();
