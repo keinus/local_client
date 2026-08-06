@@ -647,6 +647,231 @@ const phase5DependencyContracts = [
   ]]
 ];
 
+const phase6OwnerContracts = [
+  ['renderer/features/agentic/transcript.ts', 'createAgenticTranscript', [
+    'agenticAppendSegmentText', 'agenticCommandFromPrompt', 'agenticCommandFromRun',
+    'agenticCommandToken', 'agenticConversationMessages', 'agenticConversationRuns',
+    'agenticCurrentActivity', 'agenticErrorDetailText', 'agenticErrorGroupKey',
+    'agenticErrorGroups', 'agenticErrorStatus', 'agenticEventLabel',
+    'agenticEventOutputText', 'agenticEventSummary', 'agenticFinalTextAlreadyRendered',
+    'agenticFirstPresent', 'agenticInlineSummary', 'agenticInputBlocked',
+    'agenticIsStepActivitySegment', 'agenticLatestReasoningSegment',
+    'agenticMergeSegmentObject', 'agenticModelStepSummary', 'agenticRecoveryOutputLine',
+    'agenticRecoveryReasonMessage', 'agenticRunAnswerText', 'agenticRunDisplayPrompt',
+    'agenticRunErrorLogRows', 'agenticRunEventList', 'agenticRunIdValue',
+    'agenticRunMessages', 'agenticRunThinkingText', 'agenticRunThreadId',
+    'agenticRunTimeLabel', 'agenticRunTitle', 'agenticRunTranscriptSegments',
+    'agenticRunWorkspaceId', 'agenticSegmentAppendText', 'agenticSegmentDataText',
+    'agenticSegmentKind', 'agenticSegmentSummary', 'agenticSegmentTextFromEvent',
+    'agenticSegmentTitle', 'agenticStepActivitySummary', 'agenticStepActivityTone',
+    'agenticStreamErrorEvent', 'agenticSupersededTextSteps', 'agenticTerminalProgress',
+    'agenticTextLooksTruncated', 'agenticTodoEvidenceText', 'agenticTodosFromOutput',
+    'agenticTodoStatusLabel', 'agenticTodoStatusTone', 'agenticTodoSummaryFromRows',
+    'agenticToolActivityFailed', 'agenticToolInputSummary', 'agenticToolResultSummary',
+    'agenticTranscriptSegmentId', 'agenticUpsertSegment', 'canonicalAgenticCommandName',
+    'createAgenticTranscript', 'isAgenticRunLive', 'latestAgenticTodoOutput',
+    'longerAgenticText', 'mergeAgenticRunPreservingLocal',
+    'normalizeAgenticCommandForDisplay', 'preferredAgenticFinalText',
+    'renderAgenticCommandBadge', 'shouldRenderAgenticManualMessages'
+  ]],
+  ['renderer/features/agentic/transcript-view.ts', 'createAgenticTranscriptView', [
+    'agenticLazyCodeKey', 'agenticLazyCodeText', 'agenticLazyCodeValueHasContent',
+    'agenticLiveTextNode', 'agenticOutputScrollElement', 'agenticRunMessageNodes',
+    'agenticTrailingNewlineCount', 'appendAgenticLiveAssistantText',
+    'appendAgenticLiveOutput', 'appendAgenticLiveReasoningText',
+    'appendAgenticLiveThinking', 'bindAgenticOutputScroll', 'clearAgenticLazyCodeHosts',
+    'createAgenticTranscriptView', 'detachAgenticMessagesForViewRender',
+    'findAgenticLiveThinkingHost', 'flushAgenticMessagesRender',
+    'handleAgenticLazyDetailsToggle', 'hasAgenticUserScrollIntent',
+    'hydrateAgenticLazyCodeHosts', 'isAgenticProgrammaticScroll',
+    'markAgenticProgrammaticScroll', 'markAgenticUserScrollIntent', 'markdownViewer',
+    'pinAgenticOutputToBottom', 'prepareAgenticLivePlainHost',
+    'registerAgenticLazyCode', 'rememberAgenticOutputScroll',
+    'renderAgenticConversationRun', 'renderAgenticErrorGroup',
+    'renderAgenticLazyCodeBlock', 'renderAgenticLiveMessages',
+    'renderAgenticLiveThinkingHtml', 'renderAgenticLiveThinkingMarkdownHosts',
+    'renderAgenticMessages', 'renderAgenticRunMessagesFromState',
+    'renderAgenticRunMessagesInPlace', 'renderAgenticStepActivityGroup',
+    'renderAgenticStepActivityItem', 'renderAgenticThinkingMarkdownHost',
+    'renderAgenticTranscriptSegment', 'renderAgenticTranscriptSegments',
+    'renderAgenticTranscriptSegmentsFromRows', 'resetAgenticLazyCodeRegistry',
+    'resetAgenticOutputScrollState', 'restoreAgenticOutputAfterMutation',
+    'revealAgenticLazyFindMatches', 'scheduleAgenticLivePostMutation',
+    'scheduleAgenticMessagesRender', 'scrollAgenticOutputToBottom',
+    'snapshotRenderCounters', 'syncAgenticJumpToLatestButton',
+    'syncAgenticOutputScrollAfterRender', 'unmountAgenticLiveThinkingMarkdownHosts',
+    'unmountAgenticMessages'
+  ]],
+  ['renderer/features/agentic/git.ts', 'createAgenticGit', [
+    'agenticGitCountSummary', 'agenticGitStatusLabel', 'agenticGitStatusTone',
+    'createAgenticGit', 'initSelectedAgenticGitRepository', 'refreshAgenticGit',
+    'renderAgenticGitFileRows', 'renderAgenticGitModal', 'renderAgenticGitPanel',
+    'renderAgenticGitScopeButtons', 'renderAgenticGitWorktrees',
+    'runSelectedAgenticGitAction'
+  ]],
+  ['renderer/features/agentic/workspace.ts', 'createAgenticWorkspace', [
+    'activeAgenticRun', 'agenticModelLocked', 'agenticRunMatchesCurrentThread',
+    'agenticThreadModel', 'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection',
+    'createAgenticThreadId', 'createAgenticWorkspace', 'explicitlySelectedAgenticRun',
+    'latestCurrentThreadAgenticRun', 'openSelectedAgenticWorkspace',
+    'refreshAgenticRuns', 'resolveAgenticModelSelection',
+    'restoreAgenticWorkspaceSelection', 'selectAgenticWorkspace',
+    'selectedAgenticRun', 'startNewAgenticConversation'
+  ]],
+  ['renderer/features/agentic/view.ts', 'createAgenticView', [
+    'agenticApprovalRowsForRun', 'agenticContextPanelOpen', 'agenticStatusTone',
+    'agenticWorkspaceActionIcon', 'bindAgenticContextPanels',
+    'captureAgenticPromptFocus', 'createAgenticView', 'mount', 'onModelsChanged',
+    'render', 'renderAgenticAnswerViewer', 'renderAgenticApprovalList',
+    'renderAgenticAttachmentPreview', 'renderAgenticCommandMenu',
+    'renderAgenticContextPanel', 'renderAgenticModelControl',
+    'renderAgenticOutputApprovalPanel', 'renderAgenticRunList',
+    'renderAgenticTodoPanel', 'renderAgenticTodoPanelMount',
+    'renderAgenticTodoRows', 'renderAgenticWorkspaceActions',
+    'renderAgenticWorkspaceScopeSummary', 'resizePrompt',
+    'restoreAgenticPromptFocus'
+  ]],
+  ['renderer/features/agentic/run-controller.ts', 'createAgenticRunController', [
+    'addAgenticAttachmentFiles', 'appendAgenticFinalReplayChunk',
+    'appendAgenticRunEvent', 'appendAgenticRunOutput', 'appendAgenticRunThinking',
+    'applyAgenticCommandDraft', 'cancelAgenticRun', 'clearAgenticFinalReplay',
+    'createAgenticRunController', 'currentAgenticRunIdForApproval',
+    'decideAgenticApproval', 'handleAgenticApprovalClick', 'handleAgenticStream',
+    'hasDuplicateAgenticAttachment', 'refreshAgenticApprovals',
+    'removeAgenticAttachment', 'startAgenticRun', 'takeAgenticFinalReplayText',
+    'updateAgenticRun'
+  ]],
+  ['renderer/features/agentic/events.ts', 'bindAgenticEvents', [
+    'bindAgenticEvents', 'bindAgenticToggleEvent'
+  ]],
+  ['renderer/features/agentic/smoke-hook.ts', 'createAgenticSmokeHook', [
+    'agenticSmokeRenderHookEnabled', 'createAgenticSmokeHook',
+    'installAgenticSmokeRenderHook'
+  ]],
+  ['renderer/features/agentic/index.ts', 'createAgenticFeature', [
+    'addAgenticWorkspaceOpenEvent', 'createAgenticFeature'
+  ]]
+];
+
+const phase6ExportContracts = [
+  ['renderer/features/agentic/transcript.ts', ['createAgenticTranscript']],
+  ['renderer/features/agentic/transcript-view.ts', ['createAgenticTranscriptView']],
+  ['renderer/features/agentic/git.ts', ['createAgenticGit']],
+  ['renderer/features/agentic/workspace.ts', ['createAgenticThreadId', 'createAgenticWorkspace']],
+  ['renderer/features/agentic/view.ts', ['createAgenticView']],
+  ['renderer/features/agentic/run-controller.ts', ['createAgenticRunController']],
+  ['renderer/features/agentic/events.ts', ['bindAgenticEvents', 'bindAgenticToggleEvent']],
+  ['renderer/features/agentic/smoke-hook.ts', ['createAgenticSmokeHook']],
+  ['renderer/features/agentic/index.ts', ['createAgenticFeature', 'createAgenticThreadId']]
+];
+
+const phase6FactoryContracts = [
+  {
+    relativePath: 'renderer/features/agentic/transcript.ts',
+    factoryName: 'createAgenticTranscript',
+    members: [
+      'canonicalAgenticCommandName', 'agenticCommandToken', 'agenticCommandFromPrompt',
+      'normalizeAgenticCommandForDisplay', 'agenticCommandFromRun',
+      'agenticRunDisplayPrompt', 'renderAgenticCommandBadge', 'agenticRunTitle',
+      'agenticRunTimeLabel', 'agenticRunIdValue', 'agenticRunThreadId',
+      'agenticRunWorkspaceId', 'agenticRunEventList', 'mergeAgenticRunPreservingLocal',
+      'agenticRunTranscriptSegments', 'agenticLatestReasoningSegment',
+      'agenticEventLabel', 'agenticEventSummary', 'agenticEventOutputText',
+      'agenticEventRequiresApproval', 'agenticEventNeedsTranscriptRender',
+      'agenticEventCanPatchLiveTranscript', 'agenticErrorStatus',
+      'agenticStreamErrorEvent', 'agenticErrorGroups', 'agenticSegmentKind',
+      'agenticIsStepActivitySegment', 'agenticErrorGroupKey', 'agenticSegmentTitle',
+      'agenticSegmentSummary', 'agenticSegmentDataText', 'agenticInlineSummary',
+      'agenticModelStepSummary', 'agenticStepActivitySummary',
+      'agenticStepActivityTone', 'agenticTodosFromOutput', 'agenticTodoEvidenceText',
+      'agenticTodoStatusTone', 'agenticTodoStatusLabel', 'agenticToolInputSummary',
+      'agenticToolResultSummary', 'latestAgenticTodoOutput', 'agenticCurrentActivity',
+      'agenticRunAnswerText', 'agenticRunThinkingText', 'isAgenticRunLive',
+      'agenticInputBlocked', 'shouldRenderAgenticManualMessages',
+      'agenticConversationRuns', 'agenticRunMessages', 'agenticConversationMessages'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/agentic/transcript-view.ts',
+    factoryName: 'createAgenticTranscriptView',
+    members: [
+      'scheduleMessagesRender', 'flushMessagesRender', 'renderRunMessagesFromState',
+      'renderMessages', 'unmountMessages', 'detachMessagesForViewRender',
+      'appendLiveOutput', 'appendLiveThinking', 'resetOutputScrollState',
+      'outputScrollElement', 'revealFindMatches', 'handleLazyDetailsToggle',
+      'bindOutputScroll', 'snapshotRenderCounters'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/agentic/git.ts',
+    factoryName: 'createAgenticGit',
+    members: [
+      'renderAgenticGitPanel', 'renderAgenticGitModal', 'refreshAgenticGit',
+      'runSelectedAgenticGitAction', 'initSelectedAgenticGitRepository'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/agentic/workspace.ts',
+    factoryName: 'createAgenticWorkspace',
+    members: [
+      'agenticThreadModel', 'agenticModelLocked', 'resolveAgenticModelSelection',
+      'agenticRunMatchesCurrentThread', 'selectedAgenticRun', 'activeAgenticRun',
+      'explicitlySelectedAgenticRun', 'latestCurrentThreadAgenticRun',
+      'agenticTodoPanelRun', 'applyAgenticWorkspaceSelection', 'refreshAgenticRuns',
+      'startNewAgenticConversation', 'selectAgenticWorkspace',
+      'openSelectedAgenticWorkspace', 'restoreAgenticWorkspaceSelection'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/agentic/view.ts',
+    factoryName: 'createAgenticView',
+    members: [
+      'mount', 'render', 'resizePrompt', 'onModelsChanged',
+      'renderAttachmentPreview', 'renderOutputApprovalPanel', 'renderTodoPanelMount'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/agentic/run-controller.ts',
+    factoryName: 'createAgenticRunController',
+    members: [
+      'hasDuplicateAttachment', 'addAttachmentFiles', 'removeAttachment',
+      'applyCommandDraft', 'updateRun', 'appendRunOutput', 'appendRunThinking',
+      'appendRunEvent', 'appendFinalReplayChunk', 'takeFinalReplayText',
+      'clearFinalReplay', 'refreshApprovals', 'decideApproval',
+      'handleApprovalClick', 'startRun', 'cancelRun', 'handleStream'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/agentic/smoke-hook.ts',
+    factoryName: 'createAgenticSmokeHook',
+    members: ['agenticSmokeRenderHookEnabled', 'installSmokeHook']
+  },
+  {
+    relativePath: 'renderer/features/agentic/index.ts',
+    factoryName: 'createAgenticFeature',
+    members: [
+      'mount', 'render', 'bindToggleEvent', 'bindEvents', 'resizePrompt',
+      'revealFindMatches', 'onModelsChanged', 'eventLabel', 'handleStream',
+      'restoreWorkspaceSelection', 'installSmokeHook'
+    ]
+  }
+];
+
+const phase6DependencyContracts = [
+  ['renderer/features/agentic/transcript.ts', []],
+  ['renderer/features/agentic/transcript-view.ts', []],
+  ['renderer/features/agentic/git.ts', []],
+  ['renderer/features/agentic/workspace.ts', []],
+  ['renderer/features/agentic/view.ts', []],
+  ['renderer/features/agentic/run-controller.ts', []],
+  ['renderer/features/agentic/events.ts', []],
+  ['renderer/features/agentic/smoke-hook.ts', []],
+  ['renderer/features/agentic/index.ts', [
+    './events', './git', './run-controller', './smoke-hook', './transcript',
+    './transcript-view', './view', './workspace'
+  ]]
+];
+
 const phase4FactoryContracts = [
   {
     relativePath: 'renderer/features/chat/history.ts',
@@ -1217,9 +1442,259 @@ function assertKnowledgeAppBoundary(appSource) {
       && /window\.addEventListener\('beforeunload'/.test(appSource)
       && /window\.addEventListener\('chat:citation-click'/.test(appSource)
       && /document\.addEventListener\('keydown', handleConversationFindKeydown\)/.test(appSource)
-      && /getElementById\('view-agentic'\)\?\.addEventListener/.test(appSource),
+      && /agenticFeature\.bindToggleEvent\(\)/.test(appSource)
+      && /agenticFeature\.bindEvents\(\)/.test(appSource),
     'renderer app must retain approved Shell and global listeners'
   );
+}
+
+const phase6FacadeMembers = [
+  'mount', 'render', 'bindToggleEvent', 'bindEvents', 'resizePrompt',
+  'revealFindMatches', 'onModelsChanged', 'eventLabel', 'handleStream',
+  'restoreWorkspaceSelection', 'installSmokeHook'
+];
+
+function agenticAppStructure(appSource) {
+  const sourceFile = ts.createSourceFile(
+    'renderer/app.ts',
+    appSource,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+  const actionLiterals = [];
+  const stateMembers = [];
+  const selectorCalls = [];
+  const facadeMembers = [];
+  const preloadMembers = [];
+  const policyBindings = [];
+  let hostListenerCount = 0;
+
+  function containsDirectAgenticPolicy(node) {
+    const text = node.getText(sourceFile);
+    return /data-agentic-/i.test(text)
+      || /state(?:\?\.)?\.agentic/i.test(text)
+      || /state\s*\[\s*['"]agentic/i.test(text)
+      || /(?:getAppApi\(\)|window\.appApi|appApi)(?:\?\.|\.)[A-Za-z0-9_$]*Agentic/.test(text);
+  }
+
+  for (const statement of sourceFile.statements) {
+    if (
+      ts.isFunctionDeclaration(statement)
+      && statement.name
+      && containsDirectAgenticPolicy(statement)
+    ) {
+      policyBindings.push(statement.name.text);
+    }
+    if (!ts.isVariableStatement(statement)) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (
+        declaration.initializer
+        && (ts.isArrowFunction(declaration.initializer) || ts.isFunctionExpression(declaration.initializer))
+        && containsDirectAgenticPolicy(declaration.initializer)
+      ) {
+        policyBindings.push(...bindingIdentifierNames(declaration.name));
+      }
+    }
+  }
+
+  function propertyChainText(node) {
+    if (ts.isIdentifier(node)) return node.text;
+    if (ts.isCallExpression(node)) return propertyChainText(node.expression);
+    if (ts.isPropertyAccessExpression(node)) {
+      return `${propertyChainText(node.expression)}.${node.name.text}`;
+    }
+    if (
+      ts.isElementAccessExpression(node)
+      && node.argumentExpression
+      && ts.isStringLiteralLike(node.argumentExpression)
+    ) {
+      return `${propertyChainText(node.expression)}.${node.argumentExpression.text}`;
+    }
+    return '';
+  }
+
+  function listenerHostSelector(node) {
+    if (!ts.isCallExpression(node)) return '';
+    if (!ts.isPropertyAccessExpression(node.expression)) return '';
+    if (!['getElementById', 'querySelector'].includes(node.expression.name.text)) return '';
+    if (node.arguments.length === 0 || !ts.isStringLiteralLike(node.arguments[0])) return '';
+    return node.arguments[0].text;
+  }
+
+  function visit(node) {
+    if (ts.isStringLiteralLike(node) && /data-agentic-/i.test(node.text)) {
+      actionLiterals.push(node.text);
+    }
+    if (
+      ts.isPropertyAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'state'
+      && /^agentic/i.test(node.name.text)
+    ) {
+      stateMembers.push(node.name.text);
+    }
+    if (
+      ts.isElementAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'state'
+      && node.argumentExpression
+      && ts.isStringLiteralLike(node.argumentExpression)
+      && /^agentic/i.test(node.argumentExpression.text)
+    ) {
+      stateMembers.push(node.argumentExpression.text);
+    }
+    if (
+      ts.isPropertyAccessExpression(node)
+      && ts.isIdentifier(node.expression)
+      && node.expression.text === 'agenticFeature'
+    ) {
+      facadeMembers.push(node.name.text);
+    }
+    if (
+      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node))
+      && /agentic/i.test(
+        ts.isPropertyAccessExpression(node)
+          ? node.name.text
+          : ts.isStringLiteralLike(node.argumentExpression)
+            ? node.argumentExpression.text
+            : ''
+      )
+    ) {
+      const chain = propertyChainText(node);
+      if (/^(?:getAppApi|window\.appApi|appApi)\./.test(chain)) {
+        preloadMembers.push(chain);
+      }
+    }
+    if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && ['getElementById', 'querySelector', 'querySelectorAll', 'closest'].includes(node.expression.name.text)
+      && node.arguments.length > 0
+      && ts.isStringLiteralLike(node.arguments[0])
+      && /agentic/i.test(node.arguments[0].text)
+    ) {
+      selectorCalls.push(node.arguments[0].text);
+    }
+    if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === 'addEventListener'
+    ) {
+      const selector = listenerHostSelector(node.expression.expression);
+      if (/^(?:view-agentic|#view-agentic)$/.test(selector)) hostListenerCount += 1;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+
+  return {
+    actionLiterals,
+    stateMembers,
+    selectorCalls,
+    facadeMembers,
+    preloadMembers,
+    policyBindings,
+    hostListenerCount,
+    moduleBindings: moduleBindingRecords(sourceFile)
+  };
+}
+
+function assertAgenticAppBoundary(appSource) {
+  const dependencyRequests = literalRelativeRequires('renderer/app.ts', appSource);
+  const agenticDependencyRequests = dependencyRequests.filter((request) => {
+    const normalized = path.posix.normalize(path.posix.join('renderer', request));
+    return normalized.startsWith('renderer/features/agentic');
+  });
+  assert(
+    agenticDependencyRequests.length === 1
+      && agenticDependencyRequests[0] === './features/agentic',
+    'renderer app must use the sole Agentic facade import'
+  );
+
+  const structure = agenticAppStructure(appSource);
+  const executableBindings = structure.moduleBindings
+    .filter((record) => record.executable && /agentic/i.test(record.name))
+    .map((record) => record.name);
+  assert(
+    executableBindings.length === 0 && structure.policyBindings.length === 0,
+    `renderer app still owns Agentic executable bindings:${JSON.stringify([
+      ...executableBindings,
+      ...structure.policyBindings
+    ])}`
+  );
+  assert(
+    structure.actionLiterals.length === 0,
+    `renderer app still contains Agentic action literals:${JSON.stringify(structure.actionLiterals)}`
+  );
+  assert(
+    structure.stateMembers.length === 0,
+    `renderer app still accesses Agentic state:${JSON.stringify(structure.stateMembers)}`
+  );
+  assert(
+    structure.preloadMembers.length === 0,
+    `renderer app still accesses Agentic preload methods:${JSON.stringify(structure.preloadMembers)}`
+  );
+  assert(
+    structure.hostListenerCount === 0,
+    'renderer app still owns the Agentic host listener'
+  );
+  const invalidSelectors = structure.selectorCalls.filter((selector) =>
+    !['#agenticMessages', '#agenticTaskPrompt', '#view-agentic', '#chatPrompt, #agenticTaskPrompt']
+      .includes(selector)
+  );
+  assert(
+    invalidSelectors.length === 0,
+    `renderer app still owns Agentic selectors:${JSON.stringify(invalidSelectors)}`
+  );
+  const actualFacadeMembers = [...new Set(structure.facadeMembers)].sort();
+  const expectedFacadeMembers = [...phase6FacadeMembers].sort();
+  assert(
+    JSON.stringify(actualFacadeMembers) === JSON.stringify(expectedFacadeMembers),
+    `renderer app Agentic facade calls mismatch:${JSON.stringify(actualFacadeMembers)}`
+  );
+}
+
+function assertPhase6DependencyDirection(sources) {
+  for (const [relativePath, source] of sources.entries()) {
+    const requests = literalRelativeRequires(relativePath, source);
+    if (relativePath === 'renderer/app.ts') {
+      const agenticRequests = requests.filter((request) => {
+        const normalized = path.posix.normalize(
+          path.posix.join(path.posix.dirname(relativePath), request)
+        );
+        return normalized.startsWith('renderer/features/agentic');
+      });
+      assert(
+        agenticRequests.length === 1 && agenticRequests[0] === './features/agentic',
+        `Agentic app dependency direction mismatch:${JSON.stringify(agenticRequests)}`
+      );
+    }
+    if (relativePath.startsWith('renderer/shared/')) {
+      const featureRequests = requests.filter((request) =>
+        path.posix.normalize(
+          path.posix.join(path.posix.dirname(relativePath), request)
+        ).startsWith('renderer/features/')
+      );
+      assert(
+        featureRequests.length === 0,
+        `renderer shared module depends on a feature:${relativePath}:${JSON.stringify(featureRequests)}`
+      );
+    }
+    if (relativePath.startsWith('renderer/features/agentic/')) {
+      const invalidRequests = requests.filter((request) => {
+        const normalized = path.posix.normalize(
+          path.posix.join(path.posix.dirname(relativePath), request)
+        );
+        return !normalized.startsWith('renderer/features/agentic/')
+          && !normalized.startsWith('renderer/shared/');
+      });
+      assert(
+        invalidRequests.length === 0,
+        `Agentic module dependency direction mismatch:${relativePath}:${JSON.stringify(invalidRequests)}`
+      );
+    }
+  }
 }
 
 function checkKnowledgeSourceImportContract(sources) {
@@ -1332,6 +1807,124 @@ function checkPhase5ContractMutations(sources) {
   );
 }
 
+function checkPhase6ContractMutations(sources) {
+  const appSource = rendererSourceText(sources, 'renderer/app.ts');
+  const mutations = [
+    [
+      appSource.replace(
+        "require('./features/agentic')",
+        "require('./features/agentic/view')"
+      ),
+      'renderer app must use the sole Agentic facade import'
+    ],
+    [
+      appSource.replace(
+        "require('./features/agentic')",
+        'require("./features/agentic/view")'
+      ),
+      'renderer app must use the sole Agentic facade import'
+    ],
+    [
+      appSource.replace(
+        "require('./features/agentic')",
+        "require('./features/agentic/../agentic/view')"
+      ),
+      'renderer app must use the sole Agentic facade import'
+    ],
+    [
+      `${appSource}\ndocument.addEventListener('click', (event) => {\n  event.target.closest('[data-agentic-approval]');\n});\n`,
+      'renderer app still contains Agentic action literals'
+    ],
+    [
+      `${appSource}\ndocument.getElementById('view-agentic')?.addEventListener('click', () => {});\n`,
+      'renderer app still owns the Agentic host listener'
+    ],
+    [
+      `${appSource}\nstate.agenticRunId;\n`,
+      'renderer app still accesses Agentic state'
+    ],
+    [
+      `${appSource}\nstate['agenticRunId'];\n`,
+      'renderer app still accesses Agentic state'
+    ],
+    [
+      `${appSource}\ngetAppApi()?.startAgenticRun({ prompt: 'test' });\n`,
+      'renderer app still accesses Agentic preload methods'
+    ],
+    [
+      `${appSource}\nfunction handleAgenticRequest() {\n  return getAppApi()?.startAgenticRun({ prompt: 'test' });\n}\n`,
+      'renderer app still owns Agentic executable bindings'
+    ],
+    [
+      `${appSource}\nfunction handleRequest() {\n  return getAppApi()?.startAgenticRun({ prompt: 'test' });\n}\n`,
+      'renderer app still owns Agentic executable bindings'
+    ],
+    [
+      `${appSource}\nagenticFeature.internalThing();\n`,
+      'renderer app Agentic facade calls mismatch'
+    ]
+  ];
+  for (const [mutated, expectedMessage] of mutations) {
+    assertThrows(() => assertAgenticAppBoundary(mutated), expectedMessage);
+  }
+
+  const dependencyMutationSources = new Map(sources);
+  dependencyMutationSources.set(
+    'renderer/app.ts',
+    appSource.replace(
+      "require('./features/agentic')",
+      "require('./features/agentic/../agentic/view')"
+    )
+  );
+  assertThrows(
+    () => assertPhase6DependencyDirection(dependencyMutationSources),
+    'Agentic app dependency direction mismatch'
+  );
+
+  const sharedMutationSources = new Map(sources);
+  sharedMutationSources.set(
+    'renderer/shared/format.ts',
+    `${rendererSourceText(sources, 'renderer/shared/format.ts')}\nrequire('../features/agentic');\n`
+  );
+  assertThrows(
+    () => assertPhase6DependencyDirection(sharedMutationSources),
+    'renderer shared module depends on a feature'
+  );
+
+  const siblingMutationSources = new Map(sources);
+  siblingMutationSources.set(
+    'renderer/features/agentic/transcript.ts',
+    `${rendererSourceText(sources, 'renderer/features/agentic/transcript.ts')}\nrequire('../chat');\n`
+  );
+  assertThrows(
+    () => assertPhase6DependencyDirection(siblingMutationSources),
+    'Agentic module dependency direction mismatch'
+  );
+
+  const indexOwnerContract = phase6OwnerContracts.find(
+    ([relativePath]) => relativePath === 'renderer/features/agentic/index.ts'
+  );
+  const indexFactoryName = indexOwnerContract?.[1] || '';
+  const indexOwnerNames = indexOwnerContract?.[2] || [];
+  const extraBindingSources = new Map(sources);
+  extraBindingSources.set(
+    'renderer/features/agentic/index.ts',
+    rendererSourceText(sources, 'renderer/features/agentic/index.ts').replace(
+      'function createAgenticFeature(dependencies: any = {}) {',
+      'const unexpectedAgenticBinding = () => {};\n\nfunction createAgenticFeature(dependencies: any = {}) {'
+    )
+  );
+  assertThrows(
+    () => assertExactOwnedExecutableBindings(
+      extraBindingSources,
+      'renderer/features/agentic/index.ts',
+      indexFactoryName,
+      indexOwnerNames
+    ),
+    'renderer owned executable bindings mismatch:renderer/features/agentic/index.ts'
+  );
+}
+
 function main() {
   const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-architecture-'));
   try {
@@ -1361,6 +1954,7 @@ function main() {
   const sources = readRendererSources(repoRoot);
   checkChatAppBoundary(sources);
   assertKnowledgeAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
+  assertAgenticAppBoundary(rendererSourceText(sources, 'renderer/app.ts'));
   for (const [relativePath, names] of phase2OwnerContracts) {
     assertDeclarationOwners(sources, relativePath, names);
   }
@@ -1371,6 +1965,9 @@ function main() {
     assertDeclarationOwners(sources, relativePath, names);
   }
   for (const [relativePath, factoryName, names] of phase5OwnerContracts) {
+    assertExactOwnedExecutableBindings(sources, relativePath, factoryName, names);
+  }
+  for (const [relativePath, factoryName, names] of phase6OwnerContracts) {
     assertExactOwnedExecutableBindings(sources, relativePath, factoryName, names);
   }
   for (const [relativePath, names] of phase2ExportContracts) {
@@ -1385,6 +1982,9 @@ function main() {
   for (const [relativePath, names] of phase5ExportContracts) {
     assertExactExports(sources, relativePath, names);
   }
+  for (const [relativePath, names] of phase6ExportContracts) {
+    assertExactExports(sources, relativePath, names);
+  }
   for (const contract of phase3FactoryContracts) {
     assertRendererModuleApi(sources, contract);
   }
@@ -1395,12 +1995,21 @@ function main() {
     assertRendererModuleApi(sources, contract);
     assertExactFactoryMembers(sources, contract);
   }
+  for (const contract of phase6FactoryContracts) {
+    assertRendererModuleApi(sources, contract);
+    assertExactFactoryMembers(sources, contract);
+  }
   for (const [relativePath, requests] of phase5DependencyContracts) {
     assertExactDependencies(sources, relativePath, requests);
   }
+  for (const [relativePath, requests] of phase6DependencyContracts) {
+    assertExactDependencies(sources, relativePath, requests);
+  }
   checkKnowledgeSourceImportContract(sources);
+  assertPhase6DependencyDirection(sources);
   checkDependencyRules();
   checkPhase5ContractMutations(sources);
+  checkPhase6ContractMutations(sources);
   assertRendererModuleApi(sources, {
     relativePath: 'renderer/shared/models.ts',
     factoryName: 'createModelService',

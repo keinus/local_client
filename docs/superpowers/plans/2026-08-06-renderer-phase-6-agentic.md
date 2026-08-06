@@ -72,7 +72,7 @@
 - Consumes: `readRendererSources`, exact declaration/factory/export helpers, fake DOM/event targets, and current renderer shared modules.
 - Produces: `smoke:renderer-agentic`, progressive stages `transcript`, `transcript-view`, `git-workspace`, `view`, `controller`, and `final`, plus the exact facade constants used through Phase 6.
 
-- [ ] **Step 1: Define exact module, index, and facade contracts**
+- [x] **Step 1: Define exact module, index, and facade contracts**
 
 Create these constants verbatim in `scripts/smoke-renderer-agentic.ts`:
 
@@ -118,7 +118,7 @@ factory completed up to that stage, and `final` must require all nine modules,
 the exact two index exports, and the exact 11 facade members using
 `Reflect.ownKeys()` rather than subset checks.
 
-- [ ] **Step 2: Add construction-silence and event-target fixtures**
+- [x] **Step 2: Add construction-silence and event-target fixtures**
 
 Create spies that throw on `document` lookup/mutation, storage, supplied
 callbacks, preload methods, Markdown viewer methods, `addEventListener`,
@@ -126,7 +126,7 @@ callbacks, preload methods, Markdown viewer methods, `addEventListener`,
 construction. Create a stable fake `#view-agentic` host that records listener
 type, capture/options, and registration count for the final event test.
 
-- [ ] **Step 3: Register the smoke**
+- [x] **Step 3: Register the smoke**
 
 Add:
 
@@ -138,7 +138,7 @@ Insert `nodeScript('smoke-renderer-agentic')` in `scripts/smoke-all.ts`
 immediately after `nodeScript('smoke-renderer-knowledge')`, preserving the
 renderer feature order.
 
-- [ ] **Step 4: Build and prove the final contract is red**
+- [x] **Step 4: Build and prove the final contract is red**
 
 ```powershell
 npm.cmd run build:node
@@ -149,7 +149,7 @@ Expected: build succeeds, then the smoke exits nonzero because
 `renderer/features/agentic/transcript.ts` does not exist. The failure message
 must name that exact path.
 
-- [ ] **Step 5: Commit the red contract**
+- [x] **Step 5: Commit the red contract**
 
 ```powershell
 git add -- scripts/smoke-renderer-agentic.ts scripts/smoke-all.ts package.json
@@ -200,7 +200,7 @@ The exact internal API is:
 ]
 ```
 
-- [ ] **Step 1: Make the transcript stage assert the exact API and representative outputs**
+- [x] **Step 1: Make the transcript stage assert the exact API and representative outputs**
 
 In the `transcript` stage, require the module, assert the sole
 `createAgenticTranscript` export, assert exact `Reflect.ownKeys()` equality for
@@ -234,7 +234,7 @@ node build/scripts/smoke-renderer-agentic.js transcript
 
 Expected: FAIL on the missing transcript module.
 
-- [ ] **Step 2: Move command, run identity, and event merge declarations**
+- [x] **Step 2: Move command, run identity, and event merge declarations**
 
 Move the command constants and functions from `AGENTIC_COMMAND_LABELS` through
 `renderAgenticCommandBadge`; run identity/time/text preference helpers; event
@@ -306,7 +306,7 @@ function createAgenticTranscript(dependencies: any = {}) {
 module.exports = { createAgenticTranscript };
 ```
 
-- [ ] **Step 3: Move todo, tool, activity, and conversation projections**
+- [x] **Step 3: Move todo, tool, activity, and conversation projections**
 
 Move the non-DOM todo/tool/activity helpers, run answer/thinking helpers,
 live/input state predicates, conversation run/message projection, and their
@@ -314,14 +314,14 @@ private dependencies into the same factory. Leave HTML-producing todo rows,
 transcript HTML, DOM mutation, state mutation, workspace selection, and run
 controller actions in `renderer/app.ts`.
 
-- [ ] **Step 4: Instantiate once and keep temporary aliases exact**
+- [x] **Step 4: Instantiate once and keep temporary aliases exact**
 
 Create one `agenticTranscript` after shared services and before any consumer.
 Destructure the exact 51 methods under their existing declaration names so
 unmoved app code calls the same identifiers. Delete the moved bodies and
 constants from `app.ts`; do not retain compatibility copies.
 
-- [ ] **Step 5: Retarget only the source assertions owned by this task**
+- [x] **Step 5: Retarget only the source assertions owned by this task**
 
 In `smoke-agentic-rendering.ts` and `smoke-agentic-workspace-ui.ts`, replace
 `renderer/app.ts` assumptions for moved functions with
@@ -329,7 +329,7 @@ In `smoke-agentic-rendering.ts` and `smoke-agentic-workspace-ui.ts`, replace
 app-specific wiring assertions against `renderer/app.ts`. Add a mutation that
 duplicates `agenticEventLabel` in app and require the source contract to fail.
 
-- [ ] **Step 6: Run the transcript gate**
+- [x] **Step 6: Run the transcript gate**
 
 ```powershell
 npm.cmd run build
@@ -344,7 +344,7 @@ npm.cmd run smoke:renderer-architecture
 Expected: all commands exit zero, and current transcript/event outputs remain
 unchanged.
 
-- [ ] **Step 7: Commit transcript extraction**
+- [x] **Step 7: Commit transcript extraction**
 
 ```powershell
 git add -- renderer/features/agentic/transcript.ts renderer/app.ts scripts/smoke-renderer-agentic.ts scripts/smoke-agentic-rendering.ts scripts/smoke-agentic-workspace-ui.ts
@@ -377,7 +377,7 @@ git commit -m "refactor(renderer): extract agentic transcript"
 ]
 ```
 
-- [ ] **Step 1: Add a red exact transcript-view contract**
+- [x] **Step 1: Add a red exact transcript-view contract**
 
 The `transcript-view` stage must first pass the Task 2 transcript checks, then
 require `createAgenticTranscriptView`, assert the exact 14 members, and verify
@@ -390,7 +390,7 @@ node build/scripts/smoke-renderer-agentic.js transcript-view
 
 Expected: FAIL on the missing transcript-view module.
 
-- [ ] **Step 2: Move lazy code and transcript HTML**
+- [x] **Step 2: Move lazy code and transcript HTML**
 
 Move `agenticLazyCodeByKey`, lazy code register/hydrate/clear/find helpers,
 step/error/transcript HTML renderers, conversation-run markup, and message node
@@ -398,7 +398,7 @@ selection into `createAgenticTranscriptView`. Replace calls to moved
 transformation helpers with the injected transcript API. Keep data attributes,
 HTML order, escaping, labels, and lazy keys unchanged.
 
-- [ ] **Step 3: Move Markdown and message lifecycle**
+- [x] **Step 3: Move Markdown and message lifecycle**
 
 Move live-thinking Markdown unmount/render/mount, run-message in-place update,
 full message render, and manual/live message selection. Enforce this exact
@@ -412,7 +412,7 @@ ChatMarkdownViewer.unmount(oldHost)
 
 The accessor must be called only during render methods, never construction.
 
-- [ ] **Step 4: Move scrolling, observers, counters, and live patches**
+- [x] **Step 4: Move scrolling, observers, counters, and live patches**
 
 Move the render frame IDs, render/patch counters, output mutation observer,
 scroll intent/pinning/jump helpers, live plain text-node preparation, assistant
@@ -436,14 +436,14 @@ pending frame, and `false` when no frame existed. Existing callers ignore the
 return value; the smoke hook uses it to preserve the current pending-frame
 branch without exposing a render-frame variable.
 
-- [ ] **Step 5: Instantiate and remove moved app bodies**
+- [x] **Step 5: Instantiate and remove moved app bodies**
 
 Create one transcript-view factory using the Task 2 transcript API. Destructure
 temporary aliases under the existing names used by the still-local view,
 controller, conversation-find, events, and smoke hook. Delete all moved
 implementations and module-level render counters from `app.ts`.
 
-- [ ] **Step 6: Retarget DOM/source assertions and run the focused gate**
+- [x] **Step 6: Retarget DOM/source assertions and run the focused gate**
 
 Retarget only moved declaration assertions to `transcript-view.ts`. Add
 mutation-sensitive assertions for Markdown lifecycle order, exactly one output
@@ -461,7 +461,7 @@ npm.cmd run smoke:markdown-security
 npm.cmd run smoke:renderer-architecture
 ```
 
-- [ ] **Step 7: Commit transcript DOM extraction**
+- [x] **Step 7: Commit transcript DOM extraction**
 
 ```powershell
 git add -- renderer/features/agentic/transcript-view.ts renderer/app.ts scripts/smoke-renderer-agentic.ts scripts/smoke-agentic-rendering.ts scripts/smoke-agentic-workspace-ui.ts scripts/smoke-conversation-find.ts
@@ -507,7 +507,7 @@ git commit -m "refactor(renderer): extract agentic transcript view"
 
 - Produces: `workspace.ts` exact module exports `createAgenticWorkspace` and `createAgenticThreadId`.
 
-- [ ] **Step 1: Add red Git/workspace contracts**
+- [x] **Step 1: Add red Git/workspace contracts**
 
 The `git-workspace` stage asserts exact exports, exact five/15 method lists,
 construction silence, and:
@@ -519,7 +519,7 @@ assert.equal(createAgenticThreadId(), `agentic-${stubbedNow}`);
 Stub `Date.now`, assert it is read exactly once per explicit call, and restore
 it in `finally`. Run the stage and require failure on the missing Git module.
 
-- [ ] **Step 2: Move Git presentation and preload actions**
+- [x] **Step 2: Move Git presentation and preload actions**
 
 Move Git status labels/tones/counts, scope/file/worktree markup, panel/modal,
 refresh, action, and init functions into `createAgenticGit`. Preserve direct
@@ -527,7 +527,7 @@ preload optional checks, payload shapes, confirmation text, busy flags, state
 write order, notice rows, and render timing. Supply render as a lazy callback;
 do not call it during factory construction.
 
-- [ ] **Step 3: Move thread/model/run selection policy**
+- [x] **Step 3: Move thread/model/run selection policy**
 
 Move `createNewAgenticThreadId` as the renamed pure
 `createAgenticThreadId`; move thread model, lock, selection, current-thread run
@@ -535,7 +535,7 @@ matching, selected/active/latest run helpers, and todo-panel run selection into
 `createAgenticWorkspace`. Preserve the exact ID format and model fallback
 order.
 
-- [ ] **Step 4: Move workspace actions, history, and restore**
+- [x] **Step 4: Move workspace actions, history, and restore**
 
 Move workspace application, run refresh, new conversation, select/open
 workspace actions, stored workspace/thread writes, open event rows, and
@@ -548,7 +548,7 @@ apply selection -> refresh approvals -> refresh runs without render
   -> refresh Git without render -> render view
 ```
 
-- [ ] **Step 5: Preserve pre-state initialization through the pure export**
+- [x] **Step 5: Preserve pre-state initialization through the pure export**
 
 Temporarily import the initializer from
 `./features/agentic/workspace` and replace:
@@ -568,7 +568,7 @@ exists. Instantiate Git and workspace once, destructure their temporary APIs,
 and delete all moved app declarations. Task 7 replaces this temporary leaf
 import with the sole `./features/agentic` entry.
 
-- [ ] **Step 6: Retarget exact owners and run the focused gate**
+- [x] **Step 6: Retarget exact owners and run the focused gate**
 
 ```powershell
 npm.cmd run build
@@ -585,7 +585,7 @@ npm.cmd run smoke:renderer-architecture
 Expected: all commands exit zero with unchanged workspace restore, model lock,
 run ordering, and Git behavior.
 
-- [ ] **Step 7: Commit Git/workspace extraction**
+- [x] **Step 7: Commit Git/workspace extraction**
 
 ```powershell
 git add -- renderer/features/agentic/git.ts renderer/features/agentic/workspace.ts renderer/app.ts scripts/smoke-renderer-agentic.ts scripts/smoke-agentic-workspace-ui.ts scripts/smoke-agentic-entry-contract.ts
@@ -614,14 +614,14 @@ git commit -m "refactor(renderer): extract agentic workspace and git"
 ]
 ```
 
-- [ ] **Step 1: Add a red exact view contract**
+- [x] **Step 1: Add a red exact view contract**
 
 The `view` stage must require all earlier stages, assert the sole
 `createAgenticView` export and exact seven methods, and instantiate with throwing
 DOM/model/Shell callbacks to prove construction silence. Run the stage and
 require failure on the missing view module.
 
-- [ ] **Step 2: Move attachments, command menu, and summary panels**
+- [x] **Step 2: Move attachments, command menu, and summary panels**
 
 Move Agentic attachment preview, status tone, command menu, run list, approval
 panels, workspace scope/actions, todo rows/panel, `renderAgenticContextPanel`,
@@ -632,7 +632,7 @@ Keep run-list, approval-list, workspace summary/actions, todo-row/panel, answer,
 model-control, status-tone, and command-menu declarations private as well;
 return only the seven methods in the contract above.
 
-- [ ] **Step 3: Move host markup and render orchestration**
+- [x] **Step 3: Move host markup and render orchestration**
 
 Move prompt focus capture/restore and the complete `renderAgenticView` body.
 Rename the public internal operation to `render` while keeping a temporary
@@ -640,7 +640,7 @@ Rename the public internal operation to `render` while keeping a temporary
 attachment preview, prompt resize, message partial/full fallback, context
 binding, output scroll binding, and focus restore order exact.
 
-- [ ] **Step 4: Move Agentic mounting and model notification**
+- [x] **Step 4: Move Agentic mounting and model notification**
 
 Implement:
 
@@ -661,7 +661,7 @@ Move only the existing Agentic block from `renderViews()` into `mount` and the
 model-service callback condition into `onModelsChanged`. The exact surrounding
 Chat -> Agentic -> Knowledge -> Admin mount order remains app-owned.
 
-- [ ] **Step 5: Replace app callers with temporary view aliases**
+- [x] **Step 5: Replace app callers with temporary view aliases**
 
 Instantiate one view, destructure the exact seven methods under the old names
 needed by local transcript-view/controller/events/hook callers, replace direct model-service render
@@ -669,7 +669,7 @@ with `agenticView.onModelsChanged()`, and delete moved view bodies. Keep
 `renderViews()` and `updateView()` calling the temporary mount/render aliases
 in their current positions.
 
-- [ ] **Step 6: Verify markup, focus, scrolling, and completion**
+- [x] **Step 6: Verify markup, focus, scrolling, and completion**
 
 ```powershell
 npm.cmd run build
@@ -685,7 +685,7 @@ npm.cmd run smoke:renderer-module-runtime
 npm.cmd run smoke:renderer-architecture
 ```
 
-- [ ] **Step 7: Commit Agentic view extraction**
+- [x] **Step 7: Commit Agentic view extraction**
 
 ```powershell
 git add -- renderer/features/agentic/view.ts renderer/app.ts scripts/smoke-renderer-agentic.ts scripts/smoke-agentic-workspace-ui.ts scripts/smoke-agentic-rendering.ts scripts/smoke-agentic-completion-ui.ts
@@ -716,7 +716,7 @@ git commit -m "refactor(renderer): extract agentic view"
 ]
 ```
 
-- [ ] **Step 1: Add a red controller contract with behavior fixtures**
+- [x] **Step 1: Add a red controller contract with behavior fixtures**
 
 The `controller` stage asserts the sole factory export, exact 17 members,
 construction silence, and representative operations using fake state and
@@ -730,21 +730,21 @@ preload:
 
 Run the stage and require failure on the missing controller module.
 
-- [ ] **Step 2: Move attachments, command draft, and run mutation helpers**
+- [x] **Step 2: Move attachments, command draft, and run mutation helpers**
 
 Move duplicate detection, file preparation, remove/preview coordination,
 command draft application, run update/output/thinking/event helpers, and final
 replay buffer operations. Preserve attachment limits, error event rows,
 client IDs, prompt updates, reset timing, and replay cleanup.
 
-- [ ] **Step 3: Move approval lifecycle**
+- [x] **Step 3: Move approval lifecycle**
 
 Move current approval run selection, refresh generation guards, decision,
 continuation model/thread recovery, finalized IDs, busy IDs, and approval click
 dispatch. Keep every optional preload check, payload property, event row,
 render boundary, and `try/catch/finally` order unchanged.
 
-- [ ] **Step 4: Move run start and cancellation**
+- [x] **Step 4: Move run start and cancellation**
 
 Move the complete start and cancel functions. Preserve prompt validation,
 attachment prompt/user-content construction, stream request ID, optimistic
@@ -752,7 +752,7 @@ row shape, model lock selection, returned run normalization, final event merge,
 model-mismatch recovery, cleanup in `finally`, cancellation reason, and
 cancel-error behavior. Do not split or generalize their error boundaries.
 
-- [ ] **Step 5: Move Agentic stream handling**
+- [x] **Step 5: Move Agentic stream handling**
 
 Move `handleAgenticStream` and its private controller-only dependencies.
 Preserve request ownership checks, event merge order, approval refresh timing,
@@ -760,14 +760,14 @@ incremental assistant/reasoning patch paths, scheduled render behavior,
 terminal flush, and final replay dedupe. Do not replace it with a generic event
 dispatcher.
 
-- [ ] **Step 6: Instantiate and keep external call sites named**
+- [x] **Step 6: Instantiate and keep external call sites named**
 
 Create one controller, destructure temporary aliases under the existing app
 names, rewire workspace lazy callbacks to controller approval methods, and
 delete all moved bodies/state buffers from app. Chat continues using the
 temporary `handleAgenticStream` and `agenticEventLabel` callbacks until Task 7.
 
-- [ ] **Step 7: Run the controller gate**
+- [x] **Step 7: Run the controller gate**
 
 ```powershell
 npm.cmd run build
@@ -784,7 +784,7 @@ npm.cmd run smoke:renderer-chat
 npm.cmd run smoke:renderer-architecture
 ```
 
-- [ ] **Step 8: Commit run controller extraction**
+- [x] **Step 8: Commit run controller extraction**
 
 ```powershell
 git add -- renderer/features/agentic/run-controller.ts renderer/app.ts scripts/smoke-renderer-agentic.ts scripts/smoke-agentic-workspace-ui.ts scripts/smoke-chat-text-attachments.ts
@@ -808,7 +808,7 @@ git commit -m "refactor(renderer): extract agentic run controller"
 - Consumes: all completed Agentic factories, shared helpers, state, model service, `getAppApi`, `withUiBusy`, and named app-owned Shell callbacks that remain for Phase 7.
 - Produces: `bindAgenticToggleEvent`, `bindAgenticEvents`, `createAgenticSmokeHook`, `createAgenticFeature`, exact index exports `createAgenticFeature`/`createAgenticThreadId`, and the exact 11-member public facade. The smoke-hook factory returns exactly `agenticSmokeRenderHookEnabled` and `installSmokeHook`.
 
-- [ ] **Step 1: Make the final stage red on missing events/index**
+- [x] **Step 1: Make the final stage red on missing events/index**
 
 The default/final smoke requires:
 
@@ -832,7 +832,7 @@ assert.deepStrictEqual(
 Run `npm.cmd run smoke:renderer-agentic`; expected failure names the missing
 events or index module.
 
-- [ ] **Step 2: Move Agentic listener blocks verbatim**
+- [x] **Step 2: Move Agentic listener blocks verbatim**
 
 Use module-level `WeakSet` guards named `toggleBoundHosts` and
 `eventBoundHosts`. `bindAgenticToggleEvent` guards the stable host and copies
@@ -859,7 +859,7 @@ order, Hangul literals, optional chaining, and void/non-void call style. Export
 only `bindAgenticToggleEvent` and `bindAgenticEvents`. Do not move Shell
 conversation-find or quick-view listeners.
 
-- [ ] **Step 3: Move the smoke hook without surface drift**
+- [x] **Step 3: Move the smoke hook without surface drift**
 
 Move `agenticSmokeRenderHookEnabled` and the complete hook installer into
 `createAgenticSmokeHook(dependencies)` in `smoke-hook.ts`; export only that
@@ -871,7 +871,7 @@ default IDs, snapshot fields, counter values, scroll snapshot fields, stream
 defaults, and method ordering. The installer is a no-op unless the
 current/legacy preference resolves to `'1'`.
 
-- [ ] **Step 4: Compose factories with lazy named cycles**
+- [x] **Step 4: Compose factories with lazy named cycles**
 
 Implement `createAgenticFeature(dependencies)` by creating the six factories in
 this exact order: `createAgenticTranscript`, `createAgenticWorkspace`,
@@ -883,7 +883,7 @@ prove construction never invokes the closure. After the controller exists,
 create the smoke-hook adapter and the two facade event binders. Return an
 explicitly spelled 11-member object; do not spread any internal API.
 
-- [ ] **Step 5: Replace app aliases with the exact facade**
+- [x] **Step 5: Replace app aliases with the exact facade**
 
 Create one `agenticFeature` after shared services and before dependent feature
 lifecycle calls. Rewire:
@@ -900,7 +900,7 @@ lifecycle calls. Rewire:
 Delete every temporary Agentic factory/API alias from app. Keep only the one
 Agentic feature binding and the pure pre-state initializer import.
 
-- [ ] **Step 6: Verify event order, one-bind behavior, facade wiring, and hook**
+- [x] **Step 6: Verify event order, one-bind behavior, facade wiring, and hook**
 
 The progressive smoke must assert exact registration order:
 
@@ -927,7 +927,7 @@ npm.cmd run smoke:agentic-completion-ui
 npm.cmd run smoke:conversation-find
 ```
 
-- [ ] **Step 7: Commit the Agentic facade**
+- [x] **Step 7: Commit the Agentic facade**
 
 ```powershell
 git add -- renderer/features/agentic renderer/features/chat/index.ts renderer/app.ts scripts/smoke-renderer-agentic.ts scripts/smoke-renderer-module-runtime.ts scripts/smoke-agentic-entry-contract.ts scripts/smoke-agentic-workspace-ui.ts
@@ -949,7 +949,7 @@ git commit -m "refactor(renderer): compose agentic feature"
 - Consumes: completed Agentic modules, Phase 1 architecture helpers, and all Phase 6 source/runtime smokes.
 - Produces: exhaustive Phase 6 owner/export/factory/dependency/app-boundary contracts, retargeted source assertions, a green targeted matrix, and a green registered full gate.
 
-- [ ] **Step 1: Add exhaustive executable-binding ownership**
+- [x] **Step 1: Add exhaustive executable-binding ownership**
 
 Create `phase6OwnerContracts`, `phase6ExportContracts`, and
 `phase6FactoryContracts`. For every Agentic file, enumerate exact module-scope
@@ -959,7 +959,7 @@ each executable binding appears in exactly one approved module, every leaf has
 its exact export list, `workspace.ts` has exactly two exports, `index.ts` has
 exactly two exports, and every factory has its exact internal/public members.
 
-- [ ] **Step 2: Enforce Agentic dependency direction and sole entry**
+- [x] **Step 2: Enforce Agentic dependency direction and sole entry**
 
 Require literal relative imports to resolve and enforce:
 
@@ -973,7 +973,7 @@ Reject imports from Agentic to Chat/Admin/Knowledge/Shell/app/state and reject
 app imports of `features/agentic/*` submodules. Test both quote styles and an
 elementary alternate relative path mutation.
 
-- [ ] **Step 3: Add a structural positive app boundary**
+- [x] **Step 3: Add a structural positive app boundary**
 
 Parse `renderer/app.ts` and allow only:
 
@@ -997,7 +997,7 @@ Add mutation fixtures for every rejection category, including a generic
 delegated listener using `closest('[data-agentic-approval]')` and a generic
 `getAppApi()?.startAgenticRun({ prompt: 'test' })` call.
 
-- [ ] **Step 4: Retarget every moved source assertion to its exact owner**
+- [x] **Step 4: Retarget every moved source assertion to its exact owner**
 
 Search all `scripts/smoke-*.ts` files for Agentic declaration assertions that
 still name `renderer/app.ts` or inspect `bindEvents`. Replace each with
@@ -1005,7 +1005,7 @@ still name `renderer/app.ts` or inspect `bindEvents`. Replace each with
 Agentic module source. Keep only true composition/Shell assertions against app.
 Do not concatenate renderer source or keep a dead compatibility declaration.
 
-- [ ] **Step 5: Run the complete targeted Phase 6 matrix**
+- [x] **Step 5: Run the complete targeted Phase 6 matrix**
 
 Run these commands sequentially:
 
@@ -1043,7 +1043,7 @@ npm.cmd run smoke:markdown-security
 Expected: every command exits zero. UI smokes must report no renderer runtime
 errors, unchanged markup/focus/scroll snapshots, and unchanged hook fields.
 
-- [ ] **Step 6: Run the registered full gate**
+- [x] **Step 6: Run the registered full gate**
 
 ```powershell
 npm.cmd run smoke:all
@@ -1052,7 +1052,7 @@ npm.cmd run smoke:all
 Expected: build succeeds and every registered suite, including the new
 `smoke:renderer-agentic`, exits zero.
 
-- [ ] **Step 7: Audit scope, plan completion, and diff hygiene**
+- [x] **Step 7: Audit scope, plan completion, and diff hygiene**
 
 ```powershell
 git diff --check 8de3056..HEAD
@@ -1065,7 +1065,7 @@ dependency, version, release, or unrelated feature production file changed.
 Mark every completed checkbox in this plan only after its command has fresh
 green evidence.
 
-- [ ] **Step 8: Commit the final Phase 6 gate**
+- [x] **Step 8: Commit the final Phase 6 gate**
 
 ```powershell
 git add -- renderer scripts package.json docs/superpowers/plans/2026-08-06-renderer-phase-6-agentic.md

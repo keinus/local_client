@@ -118,7 +118,7 @@ function main() {
   assert(/id="view-agentic"/.test(read('renderer/index.html')), 'Agentic view host missing');
   assert(/function\s+render\(/.test(agenticViewSource), 'Agentic view render operation missing');
   assert(/agenticWorkspacePolicy:\s*null/.test(stateSource), 'agenticWorkspacePolicy state missing');
-  assert(/LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(app), 'last agentic workspace storage key missing');
+  assert(/LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(storageSource), 'last agentic workspace storage key missing');
   assert(/function\s+saveStoredAgenticWorkspaceId/.test(storageSource), 'agentic workspace local persistence helper missing');
   assert(/async function\s+restoreAgenticWorkspaceSelection/.test(agenticWorkspaceSource), 'agentic workspace restore helper missing');
   assert(/writeStoragePreference\(LAST_AGENTIC_WORKSPACE_STORAGE_KEY,\s*LEGACY_LAST_AGENTIC_WORKSPACE_STORAGE_KEY/.test(storageSource), 'selected agentic workspace should be saved to localStorage with legacy migration');
@@ -151,7 +151,7 @@ function main() {
   assert(/function\s+agenticCommandFromPrompt/.test(transcriptSource), 'Agentic renderer command parser missing');
   assert(/function\s+renderAgenticCommandBadge/.test(transcriptSource), 'Agentic command badge renderer missing');
   assert(/function\s+renderAgenticCommandMenu/.test(agenticViewSource), 'Agentic plus command menu renderer missing');
-  assert(/LAST_AGENTIC_THREAD_STORAGE_KEY/.test(app), 'last agentic conversation storage key missing');
+  assert(/LAST_AGENTIC_THREAD_STORAGE_KEY/.test(storageSource), 'last agentic conversation storage key missing');
   assert(/function\s+saveStoredAgenticThreadId/.test(storageSource), 'agentic conversation local persistence helper missing');
   assert(/function\s+startNewAgenticConversation/.test(agenticWorkspaceSource), 'new Agentic conversation helper missing');
   assert(/id="newAgenticConversationBtn"/.test(agenticViewSource), 'new Agentic conversation button missing');
