@@ -2339,11 +2339,12 @@ function assertShellAppBoundary(appSource) {
 
 function checkPhase7ContractMutations(sources) {
   const appSource = rendererSourceText(sources, 'renderer/app.ts');
-  const relocatedIntervalSource = appSource
-    .replace(
-      "  jobsPollTimer = setInterval(() => {\n    refreshJobs().catch(() => {});\n  }, 2500);\n",
-      ''
-    )
+  const intervalRemovedSource = appSource.replace(
+    /  jobsPollTimer = setInterval\(\(\) => \{\r?\n    refreshJobs\(\)\.catch\(\(\) => \{\}\);\r?\n  \}, 2500\);\r?\n/,
+    ''
+  );
+  assert(intervalRemovedSource !== appSource, 'renderer timer relocation mutation did not remove interval');
+  const relocatedIntervalSource = intervalRemovedSource
     .replace(
       'async function bootstrap() {',
       "const relocatedJobsPollTimer = setInterval(() => {}, 2500);\n\nasync function bootstrap() {"
@@ -2445,14 +2446,14 @@ function checkPhase7ContractMutations(sources) {
     'renderer factory members mismatch:renderer/features/shell/index.ts'
   );
 
-  const orderMutationSources = new Map(sources);
-  orderMutationSources.set(
-    'renderer/features/shell/events.ts',
-    rendererSourceText(sources, 'renderer/features/shell/events.ts').replace(
-      '    bindNavigationEvents,\n    bindQuickViewEvents,',
-      '    bindQuickViewEvents,\n    bindNavigationEvents,'
-    )
+  const eventsSource = rendererSourceText(sources, 'renderer/features/shell/events.ts');
+  const orderMutationSource = eventsSource.replace(
+    /    bindNavigationEvents,(\r?\n)    bindQuickViewEvents,/,
+    '    bindQuickViewEvents,$1    bindNavigationEvents,'
   );
+  assert(orderMutationSource !== eventsSource, 'renderer event member order mutation did not apply');
+  const orderMutationSources = new Map(sources);
+  orderMutationSources.set('renderer/features/shell/events.ts', orderMutationSource);
   const eventsContract = phase7FactoryContracts.find(
     (contract) => contract.relativePath === 'renderer/features/shell/events.ts'
   );

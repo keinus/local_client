@@ -813,12 +813,12 @@ function checkEventGuardMutations() {
   const relativePath = 'renderer/features/shell/events.ts';
   const source = fs.readFileSync(path.join(repoRoot, relativePath), 'utf8');
   const mutations = [
-    ['bindNavigationEvents', '    if (boundNavigationHosts.has(document)) return;\n'],
-    ['bindQuickViewEvents', '    if (boundQuickViewHosts.has(document)) return;\n'],
-    ['bindGlobalEvents', '    if (boundGlobalHosts.has(window)) return;\n']
+    ['bindNavigationEvents', /    if \(boundNavigationHosts\.has\(document\)\) return;\r?\n/],
+    ['bindQuickViewEvents', /    if \(boundQuickViewHosts\.has\(document\)\) return;\r?\n/],
+    ['bindGlobalEvents', /    if \(boundGlobalHosts\.has\(window\)\) return;\r?\n/]
   ];
-  for (const [binderName, guardLine] of mutations) {
-    const mutatedSource = source.replace(guardLine, '');
+  for (const [binderName, guardPattern] of mutations) {
+    const mutatedSource = source.replace(guardPattern, '');
     assert(mutatedSource !== source, `${binderName} guard mutation did not apply`);
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'renderer-shell-events-'));
     try {
