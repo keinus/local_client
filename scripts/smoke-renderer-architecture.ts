@@ -303,21 +303,11 @@ const phase3OwnerContracts = [
     'renderJobs', 'setJobControls', 'renderRawJobs', 'renderCancelError'
   ]],
   ['renderer/features/admin/view.ts', [
-    'ADMIN_SECTIONS', 'createAdminView', 'adminOverviewCardHtml',
-    'adminSectionKeys', 'normalizeAdminSection', 'adminSubnavHtml',
-    'structuredSummary', 'structuredScalarHtml', 'structuredValueHtml',
-    'historyRoleLabel', 'historyContentText', 'historyContentPreview',
-    'historyMessageContentHtml', 'historyMetadataHtml',
-    'historyMessageReviewHtml', 'resolveHistoryReviewThreadId',
-    'buildHistoryReviewTurns', 'historyTurnMessageHtml',
-    'historyTurnReviewHtml', 'renderAdminHistoryReview', 'showAdminNotice',
-    'renderAdminUi', 'formatModelMetaValue', 'renderAdminModelCatalog',
-    'renderTokenMeta', 'adminCommandBarHtml', 'adminConnectionSettingsHtml',
-    'adminEndpointSettingsHtml', 'adminTokenSettingsHtml',
-    'adminSettingsFolderChevronHtml', 'adminRagSettingsHtml',
-    'adminVectorSettingsHtml', 'adminHistoryReviewHtml',
-    'adminAdvancedSettingsHtml', 'renderAdminOverview', 'mountAdminView',
-    'renderAdminView', 'selectHistoryReviewThread'
+    'createAdminView', 'adminPageByKey', 'adminPageTitle',
+    'adminCommandBarHtml', 'mountAdminView', 'renderAdminUi',
+    'renderAdminOverview', 'renderAdminModelCatalog', 'renderTokenMeta',
+    'selectHistoryReviewThread', 'renderAdminHistoryReview',
+    'showAdminNotice', 'renderAdminView'
   ]],
   ['renderer/features/admin/controller.ts', [
     'createAdminController', 'refreshAdminSkills',
@@ -404,7 +394,14 @@ const phase3DependencyContracts = [
   ['renderer/features/admin/pages/skills.ts', ['../../../shared/format']],
   ['renderer/features/admin/pages/mcp.ts', ['../../../shared/format']],
   ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format']],
-  ['renderer/features/admin/pages/records.ts', ['../../../shared/format']]
+  ['renderer/features/admin/pages/records.ts', ['../../../shared/format']],
+  ['renderer/features/admin/view.ts', ['../../shared/dom']],
+  ['renderer/features/admin/index.ts', [
+    '../../shared/dom', './agentic-admin', './config-form', './controller',
+    './draft-state', './events', './jobs-view', './navigation',
+    './pages/ai-connection', './pages/operations', './pages/records',
+    './pages/retrieval', './settings-search', './view'
+  ]]
 ];
 
 const phase4OwnerContracts = [

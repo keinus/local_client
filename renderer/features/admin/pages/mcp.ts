@@ -309,12 +309,10 @@ function createAdminMcpPage({ state, getCurrentConfig, renderAdminUi }) {
   }
 
   function renderAdminMcpPanel() {
-    const pagePanel = document.querySelector('[data-admin-page-panel="mcp"]');
-    const legacyPanel = document.querySelector('[data-admin-section-panel="mcp"]');
-    const panel = pagePanel || legacyPanel;
+    const panel = document.querySelector('[data-admin-page-panel="mcp"]');
     if (!panel) return;
     const advancedOpen = Boolean(panel.querySelector('.admin-mcp-advanced')?.open);
-    panel.innerHTML = pagePanel ? adminMcpPageBodyHtml() : adminMcpManagementHtml();
+    panel.innerHTML = adminMcpPageBodyHtml();
     const advanced = panel.querySelector('.admin-mcp-advanced');
     if (advanced && advancedOpen) advanced.open = true;
   }

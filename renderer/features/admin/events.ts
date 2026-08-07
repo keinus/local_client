@@ -57,6 +57,15 @@ function bindAdminEvents({
   const { renderJobs } = jobsView;
   const { refreshJobs, cancelSelectedJob } = jobService;
 
+  function selectAdminPage(page) {
+    state.adminSection = page;
+    state.adminNavigationOpen = false;
+    renderAdminUi();
+    if (state.adminSection === 'agent-runtime') void refreshAdminAgenticTools();
+    if (state.adminSection === 'skills') void refreshAdminSkills();
+    if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
+  }
+
   document.getElementById('refreshJobs')?.addEventListener('click', refreshJobs);
   document.getElementById('jobFilter')?.addEventListener('change', (event) => {
     state.jobFilter = event.target.value || 'all';
@@ -94,31 +103,35 @@ function bindAdminEvents({
     renderAdminModelCatalog();
   });
   document.getElementById('view-admin').addEventListener('keydown', (event) => {
-    const sectionButton = event.target.closest('[data-admin-section]');
-    if (!sectionButton || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-    const buttons = Array.from(document.querySelectorAll('[data-admin-section]'));
-    const currentIndex = buttons.indexOf(sectionButton);
+    const pageButton = event.target.closest('[data-admin-page]');
+    if (!pageButton || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    const buttons = Array.from(document.querySelectorAll('[data-admin-page]'));
+    const currentIndex = buttons.indexOf(pageButton);
     if (currentIndex < 0 || !buttons.length) return;
     event.preventDefault();
     const nextIndex = event.key === 'Home'
       ? 0
       : event.key === 'End'
         ? buttons.length - 1
-        : (currentIndex + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+        : (currentIndex + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
     const nextButton = buttons[nextIndex];
-    state.adminSection = nextButton.dataset.adminSection;
-    renderAdminUi();
+    selectAdminPage(nextButton.dataset.adminPage);
     nextButton.focus();
-    if (state.adminSection === 'tools') void refreshAdminAgenticTools();
-    if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
   });
   document.getElementById('view-admin').addEventListener('click', (event) => {
-    const sectionButton = event.target.closest('[data-admin-section]');
-    if (sectionButton) {
-      state.adminSection = sectionButton.dataset.adminSection;
+    const pageButton = event.target.closest('[data-admin-page]');
+    if (pageButton) {
+      selectAdminPage(pageButton.dataset.adminPage);
+      return;
+    }
+    if (event.target.closest('#adminNavigationToggle')) {
+      state.adminNavigationOpen = !state.adminNavigationOpen;
       renderAdminUi();
-      if (state.adminSection === 'tools') void refreshAdminAgenticTools();
-      if (state.adminSection === 'mcp') void refreshAdminAgenticMcp();
+      return;
+    }
+    if (event.target.closest('[data-admin-navigation-close]')) {
+      state.adminNavigationOpen = false;
+      renderAdminUi();
       return;
     }
     const agenticToolButton = event.target.closest('[data-admin-agentic-tool-action]');

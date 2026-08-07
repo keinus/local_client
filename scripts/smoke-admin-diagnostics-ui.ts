@@ -20,10 +20,14 @@ function main() {
   const rendererSources = readRendererSources(repoRoot);
   const agenticAdminText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/mcp.ts');
   const skillsPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/skills.ts');
+  const aiConnectionPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/ai-connection.ts');
+  const agentRuntimePageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/agent-runtime.ts');
+  const retrievalPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/retrieval.ts');
+  const operationsPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/operations.ts');
+  const recordsPageText = rendererSourceText(rendererSources, 'renderer/features/admin/pages/records.ts');
   const htmlText = readRepoFile('renderer', 'index.html');
   const ipcText = readRepoFile('src', 'ipc.ts');
   const preloadText = readRepoFile('preload.ts');
-  const adminStylesText = readRepoFile('renderer', 'styles-v3', '70-admin.css');
   const responsiveStylesText = readRepoFile('renderer', 'styles-v3', '90-responsive.css');
   const buildAdminApiPathsSource = rendererFunctionSource(rendererSources, 'buildAdminApiPathsFromForm');
   const buildModelCatalogRequestSource = rendererFunctionSource(rendererSources, 'buildModelCatalogRequestFromForm');
@@ -36,8 +40,11 @@ function main() {
   assert(!rendererContains(rendererSources, 'operations.innerHTML'), 'Operations should not render as a standalone view');
   assert(rendererContains(rendererSources, "view === 'operations' ? 'admin'"), 'legacy operations navigation should redirect to Admin');
   assert(rendererContains(rendererSources, 'admin-command-bar'), 'Admin should use a compact command bar');
-  assert(rendererContains(rendererSources, 'admin-subnav'), 'Admin should expose a sub menu');
-  assert(rendererContains(rendererSources, 'admin-config-grid'), 'Admin should use the reorganized config grid');
+  assert(rendererContains(rendererSources, 'admin-navigation'), 'Admin should expose vertical settings navigation');
+  assert(rendererContains(rendererSources, 'admin-control-deck'), 'Admin should render the control-deck shell');
+  assert(rendererContains(rendererSources, 'adminSettingsSearch'), 'Admin should expose global settings search');
+  assert(rendererContains(rendererSources, 'adminModifiedOnly'), 'Admin should expose the modified-only filter');
+  assert(rendererContains(rendererSources, 'adminNavigationToggle'), 'Admin should expose mobile navigation controls');
   assert(rendererContains(rendererSources, "key: 'skills'"), 'Admin should expose Skills section');
   assert(rendererDeclarationSource(rendererSources, 'adminSkillsHtml').includes('function adminSkillsHtml()'), 'Admin should render Skills section');
   assert(rendererContains(rendererSources, "key: 'mcp'"), 'Admin should expose dedicated MCP section');
@@ -88,9 +95,10 @@ function main() {
   assert(ipcText.includes("agentic:list-skill-packs"), 'IPC should expose skill pack list handler');
   assert(ipcText.includes("agentic:install-superpowers-skill-pack"), 'IPC should expose Superpowers skill pack install handler');
   assert(rendererContains(rendererSources, 'listAgenticSkills'), 'Admin should call skill list API');
-  assert(rendererContains(rendererSources, 'admin-runtime-grid'), 'Admin runtime tab should use a dedicated aligned grid');
-  assert(rendererContains(rendererSources, 'admin-connection-fields'), 'Admin connection fields should use aligned connection columns');
-  assert(rendererContains(rendererSources, 'admin-path-grid'), 'Admin API path fields should use an aligned path grid');
+  assert(agentRuntimePageText.includes('data-admin-page-panel="agent-runtime"'), 'Admin should expose a dedicated agent runtime page');
+  assert(agentRuntimePageText.includes('admin-settings-list'), 'Agent runtime should use the shared settings-row layout');
+  assert(aiConnectionPageText.includes('data-admin-page-panel="ai-connection"'), 'Admin should expose a dedicated AI connection page');
+  assert(aiConnectionPageText.includes('admin-settings-list'), 'AI connection should use the shared settings-row layout');
   assert(!rendererContains(rendererSources, 'checkAdminBaseUrlBtn'), 'Admin URL check action should be removed');
   assert(!rendererContains(rendererSources, 'adminBaseUrlStatus'), 'Admin should not render separate Base URL validation status');
   assert(!rendererContains(rendererSources, 'renderAdminBaseUrlStatus'), 'Admin should not keep separate Base URL check rendering');
@@ -101,7 +109,7 @@ function main() {
   assert(rendererContains(rendererSources, 'adminProviderWikiQueryPath'), 'Admin should expose provider Wiki query route setting');
   assert(rendererContains(rendererSources, 'adminUpstreamModelCatalogPath'), 'Admin should expose upstream model catalog path setting');
   assert(rendererContains(rendererSources, 'adminUpstreamMaxBytes'), 'Admin should expose upstream max setting');
-  assert(rendererContains(rendererSources, '<strong>Upstream max</strong>'), 'Admin should label upstream hard cap as Upstream max');
+  assert(retrievalPageText.includes('<strong>Upstream JSON budget</strong>'), 'Admin should label the upstream request budget clearly');
   assert(!rendererContains(rendererSources, 'adminUpstreamPromptMaxBytes'), 'Admin should not expose the legacy upstream prompt max setting id');
   assert(!rendererContains(rendererSources, 'Upstream prompt max'), 'Admin should not use the legacy upstream prompt max label');
   assert(buildAdminApiPathsSource.includes('readAdminApiPath'), 'Admin should build model sync apiPaths from the current form draft');
@@ -114,30 +122,32 @@ function main() {
   assert(!rendererContains(rendererSources, 'Open WebUI chat'), 'Admin should not render Open WebUI chat path label');
   assert(readConfigFormSource.includes('cfg.apiPaths'), 'Admin config form should read and write apiPaths');
   assert(rendererContains(rendererSources, 'placeholder="http://192.168.50.23:8080"'), 'Admin Base URL should be the immutable upstream base URL, not a full endpoint');
-  assert(rendererContains(rendererSources, 'admin-vector-card'), 'Admin should expose semantic embedding vector settings');
-  assert(rendererContains(rendererSources, 'class="admin-retrieval-layout"'), 'Admin RAG should use a dedicated single-flow layout');
-  assert(rendererDeclarationSource(rendererSources, 'adminSettingsFolderChevronHtml').includes('function adminSettingsFolderChevronHtml()'), 'Admin RAG folders should use a reusable SVG disclosure icon');
-  assert(rendererContains(rendererSources, 'data-admin-rag-folder="request-budget"'), 'Admin RAG should fold the upstream request limit');
-  assert(rendererContains(rendererSources, 'data-admin-rag-folder="vector-tuning"'), 'Admin RAG should fold low-frequency vector tuning');
-  assert(rendererContains(rendererSources, 'data-admin-rag-folder="vector-maintenance"'), 'Admin RAG should fold vector maintenance actions');
-  assert(rendererContains(rendererSources, 'data-admin-rag-folder="vector-diagnostics"'), 'Admin RAG should fold vector diagnostics');
-  assert(rendererContains(rendererSources, 'class="admin-settings-list admin-primary-settings-list"'), 'Admin RAG should use one shared settings-row layout');
-  assert(rendererContains(rendererSources, 'class="admin-aligned-range-control"'), 'Admin RAG ranges should share one slider/value layout');
-  const ragSettingsBlock = rendererFunctionSource(rendererSources, 'adminRagSettingsHtml');
-  const vectorSettingsBlock = rendererFunctionSource(rendererSources, 'adminVectorSettingsHtml');
-  const requestFolderStart = ragSettingsBlock.indexOf('data-admin-rag-folder="request-budget"');
-  const tuningFolderStart = vectorSettingsBlock.indexOf('data-admin-rag-folder="vector-tuning"');
-  assert(ragSettingsBlock.indexOf('adminDocTopKDefault') < requestFolderStart, 'Top-K should stay outside collapsed folders');
-  assert(ragSettingsBlock.indexOf('adminContextMaxCharsTotal') < requestFolderStart, 'total context should stay outside collapsed folders');
-  assert(ragSettingsBlock.indexOf('adminContextDocsMaxChars') < requestFolderStart, 'Wiki context should stay outside collapsed folders');
-  assert(ragSettingsBlock.indexOf('adminUpstreamMaxBytes') > requestFolderStart, 'upstream max should live in the request-limit folder');
-  assert(vectorSettingsBlock.indexOf('adminWikiSemanticScoreThreshold') < tuningFolderStart, 'semantic cutoff should stay outside collapsed folders');
-  assert(vectorSettingsBlock.indexOf('adminWikiEmbeddingTimeoutMs') > tuningFolderStart, 'embedding timeout should live in vector tuning');
-  assert(vectorSettingsBlock.indexOf('adminVectorStatusGrid') > vectorSettingsBlock.indexOf('data-admin-rag-folder="vector-diagnostics"'), 'vector diagnostics should own the status grid');
-  assert(adminStylesText.includes('.admin-retrieval-layout'), 'Admin RAG single-flow styles missing');
-  assert(adminStylesText.includes('grid-template-columns: minmax(220px, 0.75fr) minmax(420px, 1.25fr)'), 'Admin RAG rows should share fixed label and control columns');
-  assert(adminStylesText.includes('.admin-retrieval-layout .admin-panel-head'), 'Admin RAG headings should keep their content edge on narrow screens');
-  assert(adminStylesText.includes('.admin-settings-folder[open] > summary .admin-settings-folder-chevron'), 'Admin RAG folder open state should rotate its disclosure icon');
+  assert(retrievalPageText.includes('class="admin-settings-list"'), 'Retrieval should use the shared settings-row layout');
+  assert(retrievalPageText.includes('class="admin-aligned-range-control"'), 'Retrieval ranges should share one slider/value layout');
+  for (const settingId of [
+    'adminDocTopKDefault',
+    'adminContextMaxCharsTotal',
+    'adminContextDocsMaxChars',
+    'adminUpstreamMaxBytes',
+    'adminReversePacking',
+    'adminWikiSemanticScoreThreshold',
+    'adminWikiEmbeddingTimeoutMs',
+    'adminWikiRerankCandidateLimit'
+  ]) {
+    assert(retrievalPageText.includes(settingId), `Retrieval page should own ${settingId}`);
+  }
+  assert(!retrievalPageText.includes('adminFullRebuildVectorIndexBtn'), 'Retrieval page should not own vector maintenance actions');
+  for (const operationId of [
+    'adminPrewarmEmbeddingBtn',
+    'adminDrainVectorSyncBtn',
+    'adminRebuildVectorIndexBtn',
+    'adminFullRebuildVectorIndexBtn',
+    'adminVectorStatusGrid',
+    'adminVectorProgress',
+    'jobsList'
+  ]) {
+    assert(operationsPageText.includes(operationId), `Operations page should own ${operationId}`);
+  }
   assert(responsiveStylesText.includes('.admin-setting-row'), 'Admin RAG setting rows should collapse on mobile');
   assert(!rendererContains(rendererSources, 'adminWikiEmbeddingProvider'), 'Admin should not expose embedding provider selection');
   assert(!rendererContains(rendererSources, '<option value="local_transformers">local_transformers</option>'), 'Admin should not render embedding provider options');
@@ -147,7 +157,6 @@ function main() {
   assert(!rendererContains(rendererSources, 'adminWikiEmbeddingDtype'), 'Admin should not expose embedding dtype selection');
   assert(rendererContains(rendererSources, 'adminWikiSemanticScoreThreshold'), 'Admin should expose semantic score cutoff field');
   assert(renderAdminVectorStatusSource.includes('support.ok ?? (support.embeddingEnabled && lanceOk)'), 'Admin vector status should require LanceDB before reporting search enabled');
-  assert(rendererContains(rendererSources, "state.status?.wikiVectorSupport?.ok ? 'Enabled' : 'Disabled'"), 'Admin overview should report vector enabled from full vector support status');
   assert(rendererContains(rendererSources, 'adminRebuildVectorIndexBtn'), 'Admin should expose vector rebuild action');
   assert(rendererContains(rendererSources, 'adminFullRebuildVectorIndexBtn'), 'Admin should expose explicit full vector rebuild action');
   assert(renderAdminVectorStatusSource.includes('embeddingRuntimeDevice'), 'Admin should render the active embedding runtime device when available');
@@ -168,10 +177,20 @@ function main() {
   assert(menuBlock.includes("key: 'admin'"), 'Admin menu entry missing');
   assert(!menuBlock.includes('operations'), 'Operations must not be a top-level menu entry');
 
-  const sectionsBlock = rendererDeclarationSource(rendererSources, 'ADMIN_SECTIONS');
-  assert(!sectionsBlock.includes("key: 'analysis'"), 'Admin should not expose analysis section');
-  assert(!sectionsBlock.includes("key: 'diagnostics'"), 'Admin should not expose diagnostics section');
-  assert(!sectionsBlock.includes("key: 'wiki-system'"), 'Admin should not expose unused Wiki schema section');
+  const pagesBlock = rendererDeclarationSource(rendererSources, 'ADMIN_PAGE_GROUPS');
+  for (const pageKey of ['ai-connection', 'retrieval', 'agent-runtime', 'skills', 'mcp', 'operations', 'records']) {
+    assert(pagesBlock.includes(`key: '${pageKey}'`), `Admin navigation should expose ${pageKey}`);
+  }
+  assert(!pagesBlock.includes("key: 'advanced'"), 'Admin should not expose an Advanced catch-all page');
+  assert(!pagesBlock.includes("key: 'analysis'"), 'Admin should not expose analysis page');
+  assert(!pagesBlock.includes("key: 'diagnostics'"), 'Admin should not expose diagnostics page');
+  assert(!pagesBlock.includes("key: 'wiki-system'"), 'Admin should not expose unused Wiki schema page');
+  assert(!rendererContains(rendererSources, 'ADMIN_SECTIONS'), 'Legacy Admin section registry should be removed');
+  assert(!rendererContains(rendererSources, 'adminSubnavHtml'), 'Legacy Admin subnav renderer should be removed');
+  assert(!rendererContains(rendererSources, 'adminAdvancedSettingsHtml'), 'Legacy Advanced renderer should be removed');
+  assert(!rendererContains(rendererSources, 'data-admin-section-panel='), 'Legacy Admin section-panel selectors should be removed');
+  assert(!rendererContains(rendererSources, 'data-admin-section="advanced"'), 'Legacy Advanced section selector should be removed');
+  assert(!rendererContains(rendererSources, 'adminAdvancedSections'), 'Legacy Advanced section host should be removed');
   assert(!rendererContains(rendererSources, 'function adminDiagnosticsHtml()'), 'Admin diagnostics renderer should be removed');
   assert(!rendererContains(rendererSources, '${adminDiagnosticsHtml()}'), 'Admin view should not include diagnostics markup');
   assert(!rendererContains(rendererSources, 'function adminAnalysisSettingsHtml()'), 'Admin analysis renderer should be removed');
@@ -179,20 +198,16 @@ function main() {
   assert(!rendererContains(rendererSources, 'adminWikiSystemPanel'), 'Admin should not render the unused Wiki schema panel');
   assert(!rendererContains(rendererSources, 'adminWikiSchemaBody'), 'Admin should not expose Wiki schema editing fields');
   assert(!rendererContains(rendererSources, 'adminShowAdvanced'), 'Advanced visibility toggle should be removed');
-  assert(rendererContains(rendererSources, 'id="adminAdvancedSections" class="admin-advanced-zone"'), 'Advanced settings should always render visible');
-  assert(rendererContains(rendererSources, 'class="admin-advanced-grid admin-config-grid"'), 'Advanced settings should reuse the standard Admin two-column layout');
   assert(rendererContains(rendererSources, 'id="adminReversePackingHint"'), 'Reverse packing should explain its retrieval-order effect');
   assert(rendererContains(rendererSources, 'id="adminUpstreamTimeoutMsHint"'), 'API timeout should explain its runtime effect');
   assert(rendererContains(rendererSources, 'id="adminLogLevelHint"'), 'Log level should explain its diagnostic tradeoff');
   assert(rendererContains(rendererSources, 'id="adminLogRotateMaxFilesHint"'), 'Log rotation should explain its retention effect');
-  assert(rendererDeclarationSource(rendererSources, 'adminHistoryReviewHtml').includes('function adminHistoryReviewHtml()'), 'Admin history review renderer missing');
-  assert(rendererContains(rendererSources, 'historyReview'), 'Admin history review host missing');
-  assert(rendererContains(rendererSources, 'renderAdminHistoryReview'), 'Admin history review should render structured history');
-  assert(rendererContains(rendererSources, 'data-history-thread-id'), 'Admin history thread cards should be clickable');
-  assert(rendererContains(rendererSources, 'buildHistoryReviewTurns'), 'Admin history should group user and assistant messages into turns');
-  assert(rendererContains(rendererSources, '사용자 질의'), 'Admin history should label user queries');
-  assert(rendererContains(rendererSources, 'LLM 응답'), 'Admin history should label assistant answers');
-  assert(rendererContains(rendererSources, '${adminHistoryReviewHtml()}'), 'Admin view should include history review markup');
+  assert(rendererDeclarationSource(rendererSources, 'recordsPageHtml').includes('function recordsPageHtml()'), 'Admin records page renderer missing');
+  assert(recordsPageText.includes('id="historyReview"'), 'Admin records page should own the history review host');
+  assert(recordsPageText.includes('renderRecordsHistoryReview'), 'Admin records page should render structured history');
+  assert(recordsPageText.includes('data-history-thread-id'), 'Admin history thread cards should be clickable');
+  assert(recordsPageText.includes('buildRecordsReviewTurns'), 'Admin history should group user and assistant messages into turns');
+  assert(recordsPageText.includes('User') && recordsPageText.includes('Assistant'), 'Admin history should label user and assistant messages');
 
   assert(rendererDeclarationSource(rendererSources, 'wikiStatCount').includes('function wikiStatCount('), 'Admin/workspace renderers must define wikiStatCount before using wiki stats');
   assert(rendererContains(rendererSources, 'const WIKI_TAB_DEFS'), 'Knowledge renderer must define WIKI_TAB_DEFS before rendering wiki tabs');

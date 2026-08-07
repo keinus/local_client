@@ -1,5 +1,6 @@
 const { createAgenticAdminView } = require('./agentic-admin');
 const { createAdminController } = require('./controller');
+const { createAdminDraftState } = require('./draft-state');
 const { bindAdminEvents } = require('./events');
 const {
   createAdminConfigForm,
@@ -9,7 +10,14 @@ const {
   syncAdminRangePair
 } = require('./config-form');
 const { createAdminJobsView } = require('./jobs-view');
+const navigation = require('./navigation');
+const { createAdminAiConnectionPage } = require('./pages/ai-connection');
+const { createAdminOperationsPage } = require('./pages/operations');
+const { createAdminRecordsPage } = require('./pages/records');
+const { createAdminRetrievalPage } = require('./pages/retrieval');
+const settingsSearch = require('./settings-search');
 const { createAdminView } = require('./view');
+const { setNotice: setDomNotice } = require('../../shared/dom');
 
 function createAdminFeature({
   state,
@@ -31,6 +39,7 @@ function createAdminFeature({
   refreshHistory
 }) {
   let adminView = null;
+  const draftState = createAdminDraftState();
 
   const agenticAdminView = createAgenticAdminView({
     state,
@@ -48,7 +57,7 @@ function createAdminFeature({
     renderAdminOverview: () => adminView.renderAdminOverview()
   });
 
-  adminView = createAdminView({
+  const aiConnectionPage = createAdminAiConnectionPage({
     state,
     getCurrentConfig,
     modelService: {
@@ -57,14 +66,68 @@ function createAdminFeature({
       findAdminModelRecord: modelService.findAdminModelRecord,
       findModelRecord: modelService.findModelRecord
     },
-    configHelpers: {
-      previewMegabytesToBytes,
-      previewPositiveInt,
-      syncAdminRangePair
+    adminMiniStatHtml: jobsView.adminMiniStatHtml,
+    setNotice: setDomNotice
+  });
+  const retrievalPage = createAdminRetrievalPage({
+    state,
+    configHelpers: { syncAdminRangePair },
+    jobsView
+  });
+  const operationsPage = createAdminOperationsPage({ agenticAdminView, jobsView });
+  const recordsPage = createAdminRecordsPage({ state, threadDisplayTitle });
+  const pages = [
+    {
+      key: 'ai-connection',
+      html: aiConnectionPage.html,
+      render: aiConnectionPage.renderStatus,
+      renderModelCatalog: aiConnectionPage.renderModelCatalog,
+      renderTokenMeta: aiConnectionPage.renderTokenMeta
     },
-    agenticAdminView,
-    jobsView,
-    threadDisplayTitle
+    {
+      key: 'retrieval',
+      html: retrievalPage.html,
+      render: () => {
+        retrievalPage.renderHints();
+        retrievalPage.renderStatus();
+      }
+    },
+    {
+      key: 'agent-runtime',
+      html: agenticAdminView.adminAgenticRuntimeHtml,
+      render: agenticAdminView.renderAdminAgenticRuntimeStatus
+    },
+    {
+      key: 'skills',
+      html: agenticAdminView.adminSkillsHtml,
+      render: agenticAdminView.renderAdminSkills
+    },
+    {
+      key: 'mcp',
+      html: agenticAdminView.adminMcpManagementHtml,
+      render: agenticAdminView.renderAdminMcpPanel
+    },
+    {
+      key: 'operations',
+      html: operationsPage.html,
+      render: operationsPage.renderStatus
+    },
+    {
+      key: 'records',
+      html: recordsPage.html,
+      render: recordsPage.renderStatus,
+      renderHistoryReview: recordsPage.renderHistoryReview,
+      selectHistoryReviewThread: recordsPage.selectHistoryReviewThread
+    }
+  ];
+
+  adminView = createAdminView({
+    state,
+    navigation,
+    pages,
+    draftState,
+    settingsSearch,
+    jobsView
   });
 
   const configForm = createAdminConfigForm({

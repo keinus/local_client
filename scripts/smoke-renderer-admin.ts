@@ -707,6 +707,124 @@ function checkAdminViewConstruction() {
   assert(selected === 'b', 'Admin history thread selection changed');
 }
 
+function checkAdminControlDeckViewConstruction() {
+  const guard = constructionGuard();
+  function classList() {
+    return {
+      values: new Set(),
+      toggle(name, force) {
+        if (force === true) this.values.add(name);
+        else if (force === false) this.values.delete(name);
+      },
+      remove(name) {
+        this.values.delete(name);
+      }
+    };
+  }
+  const elements: Record<string, any> = {};
+  for (const id of [
+    'view-admin', 'adminPageTitle', 'adminNavigationToggle',
+    'upstreamToken', 'toggleUpstreamTokenVisibility', 'adminNotice'
+  ]) {
+    elements[id] = {
+      hidden: false,
+      innerHTML: '',
+      textContent: '',
+      type: '',
+      attributes: {},
+      classList: classList(),
+      setAttribute(name, value) {
+        this.attributes[name] = String(value);
+      }
+    };
+  }
+  const pageKeys = [
+    'ai-connection', 'retrieval', 'agent-runtime', 'skills',
+    'mcp', 'operations', 'records'
+  ];
+  const pageButtons = Object.fromEntries(pageKeys.map((key) => [key, {
+    dataset: { adminPage: key },
+    attributes: {},
+    tabIndex: -1,
+    classList: classList(),
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+    }
+  }]));
+  const pagePanels = Object.fromEntries(pageKeys.map((key) => [key, {
+    dataset: { adminPagePanel: key },
+    hidden: false,
+    classList: classList()
+  }]));
+  guard.globals.document = {
+    getElementById: guard.boundary('document.getElementById', (id) => elements[id] || null),
+    querySelectorAll: guard.boundary('document.querySelectorAll', (selector) => {
+      if (selector === '[data-admin-page]') return Object.values(pageButtons);
+      if (selector === '[data-admin-page-panel]') return Object.values(pagePanels);
+      return [];
+    })
+  };
+  const navigationModule = loadRendererModule(repoRoot, 'renderer/features/admin/navigation.ts');
+  const renderCalls = [];
+  const pages = pageKeys.map((key) => ({
+    key,
+    html: () => `<section data-admin-page-panel="${key}"></section>`,
+    render: guard.boundary(`render:${key}`, () => renderCalls.push(key)),
+    renderModelCatalog: key === 'ai-connection' ? () => undefined : undefined,
+    renderTokenMeta: key === 'ai-connection' ? () => undefined : undefined,
+    renderHistoryReview: key === 'records' ? () => undefined : undefined,
+    selectHistoryReviewThread: key === 'records'
+      ? ({ preferredThreadId }) => preferredThreadId
+      : undefined
+  }));
+  const viewModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/view.ts',
+    guard.globals
+  );
+  const state = {
+    adminSection: 'ai-connection',
+    adminNavigationOpen: false,
+    adminTokenVisible: false
+  };
+  const adminView = viewModule.createAdminView({
+    state,
+    navigation: navigationModule,
+    pages,
+    draftState: {},
+    settingsSearch: {},
+    jobsView: {
+      renderOpsSummary: guard.boundary('renderOpsSummary', () => undefined),
+      renderAdminVectorStatus: guard.boundary('renderAdminVectorStatus', () => undefined)
+    }
+  });
+  guard.assertSilent('Admin control deck view');
+  assertExactKeys(adminView, [
+    'mount', 'render', 'renderAdminUi', 'renderAdminOverview',
+    'renderAdminModelCatalog', 'renderTokenMeta', 'selectHistoryReviewThread',
+    'renderAdminHistoryReview', 'showAdminNotice', 'renderOpsSummary',
+    'renderAdminVectorStatus'
+  ], 'Admin view API changed');
+
+  adminView.mount();
+  const markup = elements['view-admin'].innerHTML;
+  for (const page of pageKeys) {
+    assert(markup.includes(`data-admin-page-panel="${page}"`), `Admin page missing: ${page}`);
+  }
+  assert(!markup.includes('admin-panel-advanced'), 'old advanced panel remained');
+  assert(!markup.includes('role="tablist"'), 'old horizontal tab semantics remained');
+  assert(markup.includes('id="adminSettingsSearch"'), 'settings search input missing');
+  assert(markup.includes('id="adminModifiedOnly"'), 'modified filter missing');
+  assert(markup.includes('id="adminNavigationToggle"'), 'mobile navigation toggle missing');
+
+  state.adminSection = 'records';
+  adminView.renderAdminUi();
+  assert(pageButtons.records.attributes['aria-current'] === 'page', 'Admin active page ARIA changed');
+  assert(pagePanels['ai-connection'].hidden === true && pagePanels.records.hidden === false, 'Admin page visibility changed');
+  assert(renderCalls.at(-1) === 'records', 'Admin active page renderer changed');
+  assert(adminView.selectHistoryReviewThread({ preferredThreadId: 'b' }) === 'b', 'Admin records delegation changed');
+}
+
 function checkAdminNavigation() {
   const navigationModule = loadRendererModule(
     repoRoot,
@@ -1436,7 +1554,7 @@ async function main() {
   checkAdminAiConnectionPage();
   checkAdminRetrievalAndOperationsPages();
   checkAdminRecordsPage();
-  checkAdminViewConstruction();
+  checkAdminControlDeckViewConstruction();
   await checkAdminControllerConstruction();
   await checkAdminFeatureConstruction();
   checkAdminEventRegistration();

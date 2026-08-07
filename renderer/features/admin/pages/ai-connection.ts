@@ -47,7 +47,7 @@ function createAdminAiConnectionPage({
               <small>OpenAI 호환 API 엔드포인트 주소를 입력하세요.</small>
             </span>
             <span class="admin-setting-control">
-              <input id="adminBaseUrl" placeholder="http://127.0.0.1:8080/v1" />
+              <input id="adminBaseUrl" placeholder="http://192.168.50.23:8080" />
             </span>
           </label>
           <label class="admin-setting-row" data-admin-setting-id="adminModelSelect">
