@@ -45,6 +45,7 @@ async function main() {
       wiki: {}
     }),
     syncConfigForm: () => calls.push('sync-config-form'),
+    renderAdminUi: () => calls.push('render-admin-ui'),
     setInfo: () => {},
     showAdminNotice: () => {},
     refreshStatus: async () => calls.push('refresh-status'),
