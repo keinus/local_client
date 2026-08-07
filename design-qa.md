@@ -2,10 +2,10 @@
 
 **비교 대상**
 
-- Source visual truth: `D:\study\local_client\.worktrees\admin-settings-redesign\docs\superpowers\specs\assets\2026-08-07-admin-settings-redesign-option-2.png`
-- Implementation screenshot: `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\admin-1487x1058.png`
-- Side-by-side evidence: `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\comparison-1487x1058.png`
-- Responsive evidence: `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\admin-1440x900.png`, `D:\study\local_client\.worktrees\admin-settings-redesign\output\admin-settings-redesign\admin-1024x768.png`
+- Source visual truth: `docs/superpowers/specs/assets/2026-08-07-admin-settings-redesign-option-2.png`
+- Implementation screenshot: `output/admin-settings-redesign/admin-1487x1058.png`
+- Side-by-side evidence: `output/admin-settings-redesign/comparison-1487x1058.png`
+- Responsive evidence: `output/admin-settings-redesign/admin-1440x900.png`, `output/admin-settings-redesign/admin-1024x768.png`
 - Viewport: primary `1487 x 1058` CSS px; supplemental `1440 x 900`, `1024 x 768`
 - Pixels and density: source `1487 x 1058` px, implementation `1487 x 1058` px, CSS viewport `1487 x 1058`, device scale factor `1`; no density resampling
 - State: dark theme, Admin > AI 연결, populated local model state, saved settings success state
