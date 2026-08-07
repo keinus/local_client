@@ -252,6 +252,17 @@ const phase3OwnerContracts = [
     'createAdminOperationsPage', 'operationsMaintenanceHtml',
     'operationsJobsHtml', 'operationsPageHtml', 'renderOperationsStatus'
   ]],
+  ['renderer/features/admin/pages/records.ts', [
+    'createAdminRecordsPage', 'recordsMiniStatHtml', 'recordsStructuredSummary',
+    'recordsStructuredScalarHtml', 'recordsStructuredValueHtml',
+    'recordsRoleLabel', 'recordsContentText', 'recordsContentPreview',
+    'recordsMessageContentHtml', 'recordsMetadataHtml',
+    'recordsMessageReviewHtml', 'resolveRecordsReviewThreadId',
+    'buildRecordsReviewTurns', 'recordsTurnMessageHtml',
+    'recordsTurnReviewHtml', 'renderRecordsHistoryReview',
+    'selectRecordsHistoryReviewThread', 'recordsLoggingHtml',
+    'recordsPageHtml', 'renderRecordsStatus'
+  ]],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
     'ensureMegabytesToBytes', 'ensurePositiveInt', 'ensureUnitNumber',
@@ -362,6 +373,7 @@ const phase3ExportContracts = [
   ['renderer/features/admin/pages/ai-connection.ts', ['createAdminAiConnectionPage']],
   ['renderer/features/admin/pages/retrieval.ts', ['createAdminRetrievalPage']],
   ['renderer/features/admin/pages/operations.ts', ['createAdminOperationsPage']],
+  ['renderer/features/admin/pages/records.ts', ['createAdminRecordsPage']],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'previewMegabytesToBytes',
     'previewPositiveInt', 'previewUnitNumber', 'syncAdminRangePair'
@@ -391,7 +403,8 @@ const phase3DependencyContracts = [
   ]],
   ['renderer/features/admin/pages/skills.ts', ['../../../shared/format']],
   ['renderer/features/admin/pages/mcp.ts', ['../../../shared/format']],
-  ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format']]
+  ['renderer/features/admin/pages/agent-runtime.ts', ['../../../shared/format']],
+  ['renderer/features/admin/pages/records.ts', ['../../../shared/format']]
 ];
 
 const phase4OwnerContracts = [
@@ -1215,6 +1228,14 @@ const phase3FactoryContracts = [
     members: [
       'adminAgenticProcessesHtml', 'adminAgenticRuntimeHtml',
       'renderAdminAgenticRuntimeStatus', 'adminAgenticToolsHtml'
+    ]
+  },
+  {
+    relativePath: 'renderer/features/admin/pages/records.ts',
+    factoryName: 'createAdminRecordsPage',
+    members: [
+      'html', 'renderHistoryReview', 'renderStatus',
+      'selectHistoryReviewThread'
     ]
   },
   {

@@ -936,6 +936,36 @@ function checkAdminRetrievalAndOperationsPages() {
   );
 }
 
+function checkAdminRecordsPage() {
+  const guard = constructionGuard();
+  const recordsModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/pages/records.ts',
+    guard.globals
+  );
+  assertExactKeys(recordsModule, ['createAdminRecordsPage'], 'Admin records page exports changed');
+  const recordsPage = recordsModule.createAdminRecordsPage({
+    state: { historyReviewThreadId: '', threadId: 'a' },
+    threadDisplayTitle: guard.boundary('threadDisplayTitle', (row) => row.threadId)
+  });
+  guard.assertSilent('Admin records page');
+  assertExactKeys(recordsPage, [
+    'html', 'renderHistoryReview', 'renderStatus', 'selectHistoryReviewThread'
+  ], 'Admin records page API changed');
+  const recordsHtml = recordsPage.html();
+  for (const id of [
+    'refreshHistory', 'historyReview', 'historySummary',
+    'adminLogLevel', 'adminLogRotateMaxBytes', 'adminLogRotateMaxFiles'
+  ]) {
+    assert(recordsHtml.includes(`id="${id}"`), `records target missing: ${id}`);
+  }
+  assert(recordsPage.selectHistoryReviewThread({
+    groups: [{ threadId: 'a' }, { threadId: 'b' }],
+    preferredThreadId: 'b',
+    fallbackThreadId: 'a'
+  }) === 'b', 'records selection changed');
+}
+
 async function checkAdminControllerConstruction() {
   const guard = constructionGuard();
   const calls = [];
@@ -1405,6 +1435,7 @@ async function main() {
   checkAdminSettingsSearchAndDraft();
   checkAdminAiConnectionPage();
   checkAdminRetrievalAndOperationsPages();
+  checkAdminRecordsPage();
   checkAdminViewConstruction();
   await checkAdminControllerConstruction();
   await checkAdminFeatureConstruction();
