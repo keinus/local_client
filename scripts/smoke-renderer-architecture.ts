@@ -227,6 +227,10 @@ const phase2OwnerContracts = [
 ];
 
 const phase3OwnerContracts = [
+  ['renderer/features/admin/navigation.ts', [
+    'ADMIN_PAGE_GROUPS', 'ADMIN_PAGE_ALIASES', 'adminPageKeys',
+    'normalizeAdminPage', 'adminNavigationHtml'
+  ]],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'bytesToAdminMegabytes', 'previewMegabytesToBytes',
     'ensureMegabytesToBytes', 'ensurePositiveInt', 'ensureUnitNumber',
@@ -315,6 +319,10 @@ const phase2ExportContracts = [
 ];
 
 const phase3ExportContracts = [
+  ['renderer/features/admin/navigation.ts', [
+    'ADMIN_PAGE_GROUPS', 'adminNavigationHtml', 'adminPageKeys',
+    'normalizeAdminPage'
+  ]],
   ['renderer/features/admin/config-form.ts', [
     'createAdminConfigForm', 'previewMegabytesToBytes',
     'previewPositiveInt', 'previewUnitNumber', 'syncAdminRangePair'
@@ -325,6 +333,10 @@ const phase3ExportContracts = [
   ['renderer/features/admin/controller.ts', ['createAdminController']],
   ['renderer/features/admin/events.ts', ['bindAdminEvents']],
   ['renderer/features/admin/index.ts', ['createAdminFeature']]
+];
+
+const phase3DependencyContracts = [
+  ['renderer/features/admin/navigation.ts', ['../../shared/format']]
 ];
 
 const phase4OwnerContracts = [
@@ -2548,6 +2560,9 @@ function main() {
     assertRendererModuleApi(sources, contract);
     assertExactFactoryMembers(sources, contract);
     assertExactFactoryMemberOrder(sources, contract);
+  }
+  for (const [relativePath, requests] of phase3DependencyContracts) {
+    assertExactDependencies(sources, relativePath, requests);
   }
   for (const [relativePath, requests] of phase5DependencyContracts) {
     assertExactDependencies(sources, relativePath, requests);

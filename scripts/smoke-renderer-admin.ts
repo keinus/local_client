@@ -661,6 +661,38 @@ function checkAdminViewConstruction() {
   assert(selected === 'b', 'Admin history thread selection changed');
 }
 
+function checkAdminNavigation() {
+  const navigationModule = loadRendererModule(
+    repoRoot,
+    'renderer/features/admin/navigation.ts'
+  );
+  assertExactKeys(navigationModule, [
+    'ADMIN_PAGE_GROUPS', 'adminNavigationHtml', 'adminPageKeys',
+    'normalizeAdminPage'
+  ], 'Admin navigation exports changed');
+  assert(
+    navigationModule.adminPageKeys().join(',') ===
+      'ai-connection,retrieval,agent-runtime,skills,mcp,operations,records',
+    'Admin page order changed'
+  );
+  assert(navigationModule.normalizeAdminPage('runtime') === 'ai-connection', 'runtime alias changed');
+  assert(navigationModule.normalizeAdminPage('advanced') === 'ai-connection', 'advanced alias changed');
+  assert(navigationModule.normalizeAdminPage('history') === 'records', 'history alias changed');
+  assert(navigationModule.normalizeAdminPage('unknown') === 'ai-connection', 'Admin fallback changed');
+  const navigationHtml = navigationModule.adminNavigationHtml('retrieval');
+  assert(navigationHtml.includes('data-admin-page="retrieval"'), 'retrieval navigation missing');
+  assert(navigationHtml.includes('aria-current="page"'), 'active page ARIA missing');
+  assert(!navigationHtml.includes('data-admin-page="advanced"'), 'advanced page must not exist');
+
+  const stateModule = loadRendererModule(repoRoot, 'renderer/state.ts');
+  const state = stateModule.createRendererState();
+  assert(state.adminSection === 'ai-connection', 'Admin initial page changed');
+  assert(state.adminSettingsQuery === '', 'Admin search default changed');
+  assert(state.adminSettingsModifiedOnly === false, 'Admin modified filter default changed');
+  assert(state.adminNavigationOpen === false, 'Admin navigation drawer default changed');
+  assert(state.adminSettingsHighlightId === '', 'Admin highlight default changed');
+}
+
 async function checkAdminControllerConstruction() {
   const guard = constructionGuard();
   const calls = [];
@@ -1126,6 +1158,7 @@ async function main() {
   checkConfigFormConstruction();
   checkAgenticAdminConstruction();
   checkAdminJobsViewConstruction();
+  checkAdminNavigation();
   checkAdminViewConstruction();
   await checkAdminControllerConstruction();
   await checkAdminFeatureConstruction();
